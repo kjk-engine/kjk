@@ -205,6 +205,10 @@ pub(crate) enum Verb {
         /// the lamps' set. It implies --placeables
         #[arg(long)]
         placeable_light: bool,
+        /// Minimum linear radiance floor in deep crevices for set `b` `.klm`
+        /// lightmaps (0.0 leaves areas dark where 3-bounce GI reaches zero)
+        #[arg(long, default_value_t = 0.0)]
+        ambient_floor: f32,
         /// Bake nothing. Print the fingerprint of each of the module's
         /// areas in the game files as they are now: the format, and the
         /// digests of the rooms and of the placeables. The game compares it
@@ -656,6 +660,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             skylights,
             placeables,
             placeable_light,
+            ambient_floor,
             fingerprint,
             stamp,
             out,
@@ -724,6 +729,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                     .collect(),
                 placeables: placeables || placeable_light,
                 placeable_light,
+                ambient_floor,
             };
             detail_bake::run(&discover(), &module, game.as_deref(), &lights, &options, &out)
         }
@@ -802,8 +808,54 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 size.unwrap_or((1280, 960)),
                 (out, file.as_deref()),
             ),
-            GuiVerb::Sweep { game } => gui_verbs::sweep(&discover(), game.as_deref()),
+            GuiVerb::Sweep { game, out } => gui_verbs::sweep(&discover(), game.as_deref(), out),
             GuiVerb::Sheet { game, out } => gui_verbs::sheet(&discover(), &game, out),
+            GuiVerb::Catalogue {
+                story,
+                at,
+                game,
+                cmds,
+                headless,
+            } => match gui_catalogue::start(story.as_deref(), &at, game.as_deref()) {
+                Ok(start) => play(
+                    cmds.as_deref().unwrap_or(""),
+                    headless,
+                    size.unwrap_or(scene::HEADLESS_SIZE),
+                    runtime::Scene::Catalogue(Box::new(start)),
+                ),
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::from(2)
+                }
+            },
+            GuiVerb::Census { out } => gui_catalogue::census(&discover(), out),
+            GuiVerb::Captures { rewrite } => gui_catalogue::captures(&discover(), rewrite),
+            GuiVerb::Fonts { game } => gui_catalogue::fonts(&discover(), game.as_deref()),
+            GuiVerb::LayoutText { game, name } => {
+                gui_catalogue::layout_text(&discover(), &game, &name)
+            }
+            GuiVerb::List { json } => gui_catalogue::list(json),
+            GuiVerb::Show { module } => gui_catalogue::show(&module),
+            GuiVerb::Story {
+                module,
+                story,
+                at,
+                input,
+                game,
+                out,
+                watch,
+            } => gui_catalogue::story(
+                &discover(),
+                &gui_catalogue::Choice {
+                    module: &module,
+                    story: story.as_deref(),
+                    size: at,
+                    input,
+                    game,
+                },
+                out,
+                watch,
+            ),
         },
         Verb::Sim { verb } => sim(verb, size.unwrap_or(scene::HEADLESS_SIZE)),
         Verb::Playthrough {
@@ -981,6 +1033,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                         made,
                         party,
                         read_ms: 0,
+                        placed_party: Vec::new(),
                     },
                 )
             }
@@ -990,10 +1043,16 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             DialogueVerb::Motion { game, modules } => {
                 crate::motion::sweep(&discover(), &game, &modules)
             }
+            DialogueVerb::Moves { game, modules } => {
+                crate::nav_scorecard::moves(&discover(), &game, &modules)
+            }
             DialogueVerb::Check {
                 game,
                 modules,
                 jobs,
+                positions,
+                scorecard,
+                compare,
                 report,
             } => scene_check::check(
                 &discover(),
@@ -1002,6 +1061,9 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 jobs.unwrap_or_else(|| {
                     std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).max(1))
                 }),
+                positions,
+                scorecard.as_deref(),
+                compare.as_deref(),
                 report.as_deref(),
             ),
         },
@@ -1288,6 +1350,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 duel_lag_verbs::duel_lag(&discover(), seconds, seeds)
             }
             CombatVerb::Balance(options) => balance_verbs::balance(&discover(), &options),
+            CombatVerb::Bosses { verb } => boss_verbs::bosses(&discover(), &verb),
         },
         Verb::Net { verb } => match verb {
             NetVerb::Probes => net_verbs::probes(),
@@ -1347,9 +1410,9 @@ pub(crate) enum GuiVerb {
         game: String,
         /// The screen, as play opens it (`chargen:solo`, `options`, ...)
         name: String,
-        /// Steps in turn, each `press TAG`, `set KEY VALUE` (a setting, as `display.grass true`), `type TEXT`, `scroll N` (wheel notches down where the pointer is, the window middle at first), `point X Y` (the pointer moved to that pixel of the frame, which hovers what is there), `key MOVE` (`Down`, `Activate`, `NextTab`: a screen move, after which the focus is printed), `raw NAME` (a key, mouse button or pad chord pressed: `KeyZ`, `MouseBack`, `Pad:LB+South`), `pad KIND` (`xbox`, `playstation`, `nintendo`, `deck`), `session RULES` (a session running under `ja` or `mda`), `stands FOLDER` (the character page's member standing in that skeleton's stance set, as `_humanoid_obi`), `pazaak turn N` or `pazaak played N` (on `pazaak_game`: whose turn it is, 0 the player's, or a hand card played away) or `level CLASS N` (the member a level N character of that classes.2da row with the experience for the next level, so `levelup` opens on level N + 1)
+        /// Steps in turn, each `press TAG`, `row TAG N` (a click on row N of a list, from 0), `set KEY VALUE` (a setting, as `display.grass true`), `type TEXT`, `scroll N` (wheel notches down where the pointer is, the window middle at first), `point X Y` (the pointer moved to that pixel of the frame, which hovers what is there), `hover TAG` (the pointer moved onto the middle of that control), `key MOVE` (`Down`, `Activate`, `NextTab`: a screen move, after which the focus is printed), `raw NAME` (a key, mouse button or pad chord pressed: `KeyZ`, `MouseBack`, `Pad:LB+South`), `pad KIND` (`xbox`, `playstation`, `nintendo`, `deck`), `session RULES` (a session running under `ja` or `mda`), `stands FOLDER` (the character page's member standing in that skeleton's stance set, as `_humanoid_obi`), `pazaak turn N` or `pazaak played N` (on `pazaak_game`: whose turn it is, 0 the main character's, or a hand card played away), `level CLASS N` (the member a level N character of that classes.2da row with the experience for the next level, so `levelup` opens on level N + 1), or one of the others a wrong step lists
         #[arg(long = "step")]
-        steps: Vec<String>,
+        steps: Vec<ui::catalogue::Step>,
         /// Output folder; defaults to kjk-artifacts/gui/<game>
         #[arg(long)]
         out: Option<std::path::PathBuf>,
@@ -1365,6 +1428,98 @@ pub(crate) enum GuiVerb {
     Sweep {
         /// k1 or tsl; both by default
         game: Option<String>,
+        /// Also draw every layout at rest into this folder, one PNG and one
+        /// control tree (JSON) each, under a folder for each game
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// The UI catalogue: every screen module, its status and its stories
+    /// (data/ui/stories)
+    List {
+        /// The modules, stories, sizes and inputs as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// One module's notes and its stories with their steps
+    Show {
+        /// The screen module, as `options` or `pages`
+        module: String,
+    },
+    /// Draw a module's stories, a PNG and a control tree each, at the
+    /// catalogue's sizes and inputs
+    Story {
+        /// The screen module, as `options` or `pages`
+        module: String,
+        /// One story, by name or slug; all by default
+        story: Option<String>,
+        /// One size (`deck`, `1080p`, `4k`, `4x3`,
+        /// `ultrawide`); all five by default. It is not called `size`, which
+        /// is the headless frame size every verb takes.
+        #[arg(long)]
+        at: Option<ui::catalogue::Size>,
+        /// `pad` or `mouse`; both by default
+        #[arg(long)]
+        input: Option<ui::catalogue::Input>,
+        /// k1 or tsl; each the story names by default
+        #[arg(long, value_parser = ui::catalogue::game)]
+        game: Option<Game>,
+        /// Output folder; defaults to kjk-artifacts/gui/catalogue
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+        /// Keep running, and draw the stories again each time their story
+        /// file, a layout file, a capture or the design tokens change
+        #[arg(long)]
+        watch: bool,
+    },
+    /// Check that no capture of play (data/ui/captures) holds the game's
+    /// words, against the talk table of each game installed
+    Captures {
+        /// Write each capture again first, keeping only what a capture
+        /// keeps today and naming its game's lines
+        #[arg(long)]
+        rewrite: bool,
+    },
+    /// The UI catalogue in the game: a story's screen opened live on a
+    /// virtual screen of one of the five sizes
+    Catalogue {
+        /// The story, as `options/At rest`: its screen module, a slash, and
+        /// its name or slug. The first story by default
+        #[arg(long)]
+        story: Option<String>,
+        /// The size it opens at (`deck`, `1080p`, `4k`, `4x3`, `ultrawide`)
+        #[arg(long, default_value = "1080p")]
+        at: String,
+        /// k1 or tsl; the first game the story names by default
+        #[arg(long)]
+        game: Option<String>,
+        /// Commands to run, e.g. 'wait 30f; screenshot first; quit'
+        #[arg(long)]
+        cmds: Option<String>,
+        /// Run without a window, rendering into an off-screen image
+        #[arg(long)]
+        headless: bool,
+    },
+    /// Count what the layouts of each install use (fonts, colours, border
+    /// textures, control kinds) into data/ui/census.json
+    Census {
+        /// Output file; defaults to the repository's data/ui/census.json
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
+    /// Every font of each install (or one): its sheets, their glyphs'
+    /// height, the design tokens and layouts that use it, and whether it
+    /// draws
+    Fonts {
+        /// k1 or tsl; both by default
+        game: Option<String>,
+    },
+    /// Write a KOTOR layout out as the text of a kjk layout file, to copy
+    /// its controls from (docs/UI-LAYOUTS.md, "Layout files")
+    LayoutText {
+        /// k1 or tsl
+        game: String,
+        /// The layout, without `.gui`, as a screen names it (`optionsmain`)
+        name: String,
     },
     /// Every layout of an install on one contact sheet.
     Sheet {
@@ -1790,6 +1945,13 @@ pub(crate) enum CombatVerb {
     /// to kill, swings, hits, blocks by kind, reactions, kicks, locks and
     /// meters per matchup and rules, and every fight in `facts.json`
     Balance(balance_verbs::Options),
+    /// The boss fight benchmarks (`data/benchmarks/bosses`): the document
+    /// of their parties, each boss staged against its party, and the Force
+    /// measurement of the rebalance plan's step 0
+    Bosses {
+        #[command(subcommand)]
+        verb: boss_verbs::BossVerb,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1906,6 +2068,14 @@ pub(crate) enum DialogueVerb {
         game: String,
         modules: Vec<String>,
     },
+    /// Static inventory of scripted move (`ActionMoveTo*`,
+    /// `ActionForceMoveTo*`) and jump (`ActionJumpTo*`, `JumpTo*`) call sites
+    /// across module scripts and dialogues
+    Moves {
+        /// k1 or tsl
+        game: String,
+        modules: Vec<String>,
+    },
     /// Every conversation of a game's modules (K1's or TSL's) played headless (the sweep's
     /// runs, then one for each object's conversation they did not reach),
     /// each line checked: animations resolve, voices are heard, shots
@@ -1922,6 +2092,16 @@ pub(crate) enum DialogueVerb {
         /// by default
         #[arg(long)]
         jobs: Option<usize>,
+        /// Replay each conversation from N deterministic party start positions
+        /// (1 = default start only)
+        #[arg(long, default_value_t = 1)]
+        positions: usize,
+        /// Write the per-module navigation scorecard JSON to this path
+        #[arg(long)]
+        scorecard: Option<std::path::PathBuf>,
+        /// Compare the navigation scorecard against a previous scorecard JSON
+        #[arg(long)]
+        compare: Option<std::path::PathBuf>,
         /// Check the one module here and write its JSON to this file (the
         /// children's part)
         #[arg(long, hide = true)]
@@ -2578,6 +2758,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                     net: sim_host::Net::Solo,
                     seat: sim::Seat(0),
                     step_policy: sim_host::StepPolicy::from_env(),
+                    rules: std::sync::Arc::new(rules::RuleBook::defaults()),
                 })),
             )
         }

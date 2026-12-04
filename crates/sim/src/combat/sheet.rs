@@ -56,6 +56,17 @@ impl<const WORDS: usize> Rows<WORDS> {
         (0..Self::ROWS).filter(|row| self.has(*row))
     }
 
+    /// Rebuilds the set by mapping each row through `map`, dropping unmapped rows.
+    pub(crate) fn remap(self, mut map: impl FnMut(u16) -> Option<u16>) -> Self {
+        let mut out = Self::default();
+        for row in self.rows() {
+            if let Some(new_row) = map(row) {
+                out.insert(new_row);
+            }
+        }
+        out
+    }
+
     /// How many of `rows` are in the set (a feat line's tier).
     pub fn count(&self, rows: &[u16]) -> u8 {
         rows.iter().filter(|row| self.has(**row)).count() as u8
@@ -775,10 +786,15 @@ pub enum Side {
 /// character sheet's pose), as NWN's good and evil (reone's thresholds
 /// too: `rules::combat::sheet::LIGHT_LEAST`, `DARK_MOST`).
 pub fn side(good_evil: u8) -> Side {
-    use rules::combat::sheet;
-    if good_evil >= sheet::LIGHT_LEAST {
+    side_with_rules(good_evil, &rules::DEFAULTS)
+}
+
+/// [`side`] reading a live [`rules::RuleBook`].
+pub fn side_with_rules(good_evil: u8, book: &rules::RuleBook) -> Side {
+    let sheet = &book.combat.sheet;
+    if good_evil >= sheet.light_least {
         Side::Light
-    } else if good_evil <= sheet::DARK_MOST {
+    } else if good_evil <= sheet.dark_most {
         Side::Dark
     } else {
         Side::Neutral
@@ -875,12 +891,17 @@ impl Sheet {
     /// and feat specials (`combat::specials`), and refills as the Force does
     /// (C13).
     pub fn pool(&self) -> u16 {
-        use rules::combat::sheet;
+        self.pool_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Sheet::pool`] reading a live [`rules::RuleBook`].
+    pub fn pool_with_rules(&self, book: &rules::RuleBook) -> u16 {
+        let sheet = &book.combat.sheet;
         if self.max_fp > 0 {
             self.force_points()
         } else {
-            (sheet::STAMINA_BASE + sheet::STAMINA_PER_CON * self.modifier(Ability::Constitution))
-                .max(sheet::STAMINA_LEAST) as u16
+            (sheet.stamina_base + sheet.stamina_per_con * self.modifier(Ability::Constitution))
+                .max(sheet.stamina_least) as u16
         }
     }
 
@@ -971,7 +992,12 @@ impl Sheet {
     /// KOTOR's defence: `rules::combat::sheet::DEFENCE_BASE` + the DEX
     /// modifier (up to the armour's cap) + the rest + Dueling's.
     pub fn defence(&self) -> i32 {
-        rules::combat::sheet::DEFENCE_BASE
+        self.defence_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Sheet::defence`] reading a live [`rules::RuleBook`].
+    pub fn defence_with_rules(&self, book: &rules::RuleBook) -> i32 {
+        book.combat.sheet.defence_base
             + self.dex_defence()
             + i32::from(self.defence)
             + passive::dueling(self)
@@ -999,8 +1025,13 @@ impl Sheet {
     /// ability's modifier, and the rule that a skill only the trained may
     /// use is 0 without ranks, are the caller's (`stealth::total`).
     pub fn skill(&self, skill: usize) -> i32 {
+        self.skill_with_rules(skill, &rules::DEFAULTS)
+    }
+
+    /// [`Sheet::skill`] reading a live [`rules::RuleBook`].
+    pub fn skill_with_rules(&self, skill: usize, book: &rules::RuleBook) -> i32 {
         let ranks = self.skills.get(skill).copied().unwrap_or(0);
-        i32::from(ranks) + passive::skill_bonus(&self.feats, skill)
+        i32::from(ranks) + passive::skill_bonus_with_rules(&self.feats, skill, book)
     }
 
     /// What a creature whose sheet could not be read fights as: level 1,

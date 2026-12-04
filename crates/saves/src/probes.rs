@@ -285,6 +285,10 @@ pub fn story_probes() -> sim::probe::Checks {
         ("hint_rows_follow_the_original", hint_rows()),
         ("story_restores_twins_left", restores_twins_left(&save)),
         ("story_restores_twins_here", restores_twins_here(&save)),
+        (
+            "story_scales_creatures_by_pc_level",
+            scales_creatures_by_pc_level(),
+        ),
     ];
     let _ = std::fs::remove_dir_all(&root);
     checks
@@ -612,6 +616,8 @@ fn round_trip(
         snapshot: world.snapshot(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     let (mut before, mut after) = (story.clone(), Story::of(&again, level));
     for (_, _, blank) in excluded {
@@ -885,6 +891,8 @@ fn restores_item_fields(level: &sim::Level, save: &sim::Save) -> Result<String, 
         snapshot: world.snapshot(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     let sorted = |story: &Story| {
         let mut items = story.items.get("party").cloned().unwrap_or(Vec::new());
@@ -1331,5 +1339,68 @@ fn hint_rows() -> Result<String, String> {
     check(
         shown == [Some(101), Some(202), Some(103), Some(101)],
         format!("each planet goes down its own rows and starts over: {shown:?}"),
+    )
+}
+
+/// Restoring a story with `G_PC_LEVEL` set scales placed creatures whose
+/// template names an `autobalance.2da` row (`multiplier_set`), updating both
+/// `max_hp` and `fighter.hp` rather than leaving them at the unscaled start.
+fn scales_creatures_by_pc_level() -> Result<String, String> {
+    use sim::combat::Sheet;
+    use sim::combat::balance::Balance;
+    use sim::module::{Global, ObjectData, Placement};
+    let ground = sim::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    data.globals.insert("g_pc_level".into(), Global::Number);
+    let mut foe = ObjectData::unknown("scaled_foe", data.entry.position, 0.0);
+    foe.tag = "scaled_foe".into();
+    foe.multiplier_set = 1;
+    foe.sheet = Some(Sheet {
+        max_hp: 40,
+        level: 4,
+        ..Sheet::dev_soldier()
+    });
+    data.placements.push(Placement::Own(foe));
+    let xp = sim::script::xp::Experience {
+        balance: vec![
+            Balance::default(),
+            Balance {
+                vitality: 0.5,
+                level: 1.0,
+                ..Balance::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let library =
+        sim::script::Library::new(Default::default(), Default::default(), Default::default())
+            .with_experience(xp);
+    let level = ground.with_module(data).with_scripts(library);
+    let mut story = Story {
+        schema: STORY_SCHEMA,
+        place: story::StoryPlace {
+            module: level.place().ok_or("no place")?.module.clone(),
+            ..Default::default()
+        },
+        ..Story::default()
+    };
+    story.globals.numbers.insert("G_PC_LEVEL".into(), 20);
+    let (mut world, _) = story.restore(&level, 1, &|_| None)?;
+    let snap = world.snapshot();
+    let objects = sim::Instances::in_snapshot(&level, &snap);
+    let ent = snap
+        .entities
+        .iter()
+        .find(|entity| {
+            objects
+                .of_entity(entity)
+                .is_some_and(|data| data.tag == "scaled_foe")
+        })
+        .ok_or("no scaled_foe")?;
+    let max_hp = ent.sheet.map_or(0, |s| s.max_hp);
+    let hp = ent.fighter.map_or(0, |f| f.hp);
+    check(
+        max_hp > 40 && hp == i32::from(max_hp) * 100,
+        format!("restored scaled_foe max_hp={max_hp}, hp={hp}"),
     )
 }

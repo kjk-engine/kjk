@@ -3,8 +3,8 @@
 
 use super::super::super::SimWorld;
 use super::super::Remotes;
-use super::super::flight::{self, FLOOR_MAX_M, FLOOR_MIN_M, LEASH_M};
-use super::{bare, droids};
+use super::super::flight::{self, FLOOR_MAX_M, FLOOR_MIN_M, HALF_SIZE_M, LEASH_M};
+use super::{bare, bare_on, droids};
 use crate::input::{Command, Seat, TickInput, buttons};
 use crate::probe::{Checks, check};
 use crate::snapshot::Snapshot;
@@ -19,6 +19,7 @@ pub(super) fn probes() -> Checks {
         ("recall", recall()),
         ("slides_along_walls", slides()),
         ("back_to_a_wall", backed()),
+        ("stays_out_of_floor_gaps", gaps()),
     ]
 }
 
@@ -231,5 +232,108 @@ fn backed() -> Result<String, String> {
     check(
         !flight::inside(&level, back) && back[0] > wall_x && seen,
         format!("the wall at x {wall_x:.2}, the droid back at {back:?}, the leader sees it {seen}"),
+    )
+}
+
+/// Flown across a walkable platform toward a 5 m deep decorative pit sealed
+/// by a `WALK_CLIP` edge wall (Telos Academy, issue 859), it stops at the
+/// edge wall, hovers above the platform without dropping into the pit,
+/// slides along the edge, and recalls on the platform side even when the
+/// leader stands with their back to the pit.
+fn gaps() -> Result<String, String> {
+    use collision::{Contents, LevelBuilder, Tag, UNIT, player::HALF_WIDTH};
+    use std::sync::Arc;
+
+    let set_back = HALF_WIDTH * UNIT;
+    let mut builder = LevelBuilder::new();
+    let solid = Tag::level(Contents::SOLID, 1);
+    let pit = Tag::level(Contents::SOLID, 0);
+    // Walkable platform (x in [-6, 0]) and a 5 m pit beside it (x in [0, 6]).
+    builder.aabb([-6.0, -6.0, -0.5], [0.0, 6.0, 0.0], solid);
+    builder.aabb([0.0, -6.0, -5.5], [6.0, 6.0, -5.0], pit);
+    builder.aabb([-0.1, -6.0, -5.5], [0.0, 6.0, 0.0], pit);
+    // Outer walls so nothing leaves the room.
+    builder.aabb([-6.5, -6.5, -5.5], [-6.0, 6.5, 6.0], pit);
+    builder.aabb([6.0, -6.5, -5.5], [6.5, 6.5, 6.0], pit);
+    builder.aabb([-6.5, -6.5, -5.5], [6.5, -6.0, 6.0], pit);
+    builder.aabb([-6.5, 6.0, -5.5], [6.5, 6.5, 6.0], pit);
+    // Edge wall set back from the walkable rim at x = 0, as `edges` builds it.
+    builder.aabb(
+        [set_back, -6.0, -0.1],
+        [set_back + 0.1, 6.0, 10.0],
+        Tag::level(Contents::WALK_CLIP, 0),
+    );
+    let ground = crate::determinism::proving_ground();
+    let mut module = (**ground.module().ok_or("the ground has no module")?).clone();
+    module.entry.position = [-2.0, 0.0, 0.0];
+    module.entry.yaw = 0.0;
+    module.placements.clear();
+    let level = crate::Level::new(
+        "gaps",
+        Arc::new(builder.build()),
+        Arc::new(crate::world::AnimTable::stand_in()),
+    )
+    .with_module(module);
+
+    let mut world = bare_on(2, level)?;
+    let first = fly(&mut world, keys(0, 0, 0, 0, 0.0));
+    if droids(&first) != [1] {
+        return Err(format!("no droid to fly: {:?}", droids(&first)));
+    }
+    let max_x = set_back - HALF_SIZE_M + 0.05;
+    let min_z = FLOOR_MIN_M - 0.05;
+    let mut edge_at = [0.0; 3];
+    for step in 0..300 {
+        edge_at = droid(&fly(&mut world, keys(127, 0, 0, 0, 0.0)))?;
+        if edge_at[2] < min_z || edge_at[0] > max_x {
+            return Err(format!(
+                "step {step} dropped/crossed edge to {edge_at:?} (max_x {max_x:.3}, min_z {min_z:.3})"
+            ));
+        }
+    }
+    let start_y = edge_at[1];
+    let mut slid = edge_at;
+    for step in 0..125 {
+        slid = droid(&fly(&mut world, keys(127, 127, 0, 0, 0.0)))?;
+        if slid[2] < min_z || slid[0] > max_x {
+            return Err(format!(
+                "slide step {step} dropped/crossed edge to {slid:?}"
+            ));
+        }
+    }
+    let dy = (slid[1] - start_y).abs();
+    // Leader standing right at the edge with back toward the pit (yaw = 180).
+    let units = 1.0 / UNIT;
+    {
+        let mut bodies = world.world.query::<(
+            &super::super::super::Avatar,
+            &mut super::super::super::Player,
+        )>();
+        for (avatar, mut player) in bodies.iter_mut(&mut world.world) {
+            if avatar.0 == Seat(0) {
+                player.0.origin[0] = -0.25 * units;
+                player.0.view[1] = 180.0;
+            }
+        }
+    }
+    let step_back = |world: &mut SimWorld, pressed: u16| {
+        let mut input = TickInput::default();
+        input.insert(Seat(0), keys(0, 0, 0, 0, 180.0));
+        input.insert(Seat(1), keys(0, 0, 0, pressed, 0.0));
+        let tick = world.tick() + 1;
+        crate::step(world, tick, &input, 8, crate::StepReason::Authority)
+    };
+    let recalled = droid(&step_back(&mut world, buttons::USE))?;
+    let settled = droid(&step_back(&mut world, 0))?;
+    check(
+        edge_at[0] > -1.0
+            && dy >= 1.0
+            && recalled[0] <= max_x
+            && recalled[2] >= min_z
+            && settled[0] <= max_x
+            && settled[2] >= min_z,
+        format!(
+            "at edge {edge_at:?}, slid dy={dy:.2} m, recalled {recalled:?}, next {settled:?} (max_x {max_x:.3})"
+        ),
     )
 }

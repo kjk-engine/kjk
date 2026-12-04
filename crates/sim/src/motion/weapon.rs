@@ -30,9 +30,6 @@ use crate::input::{buttons, holds};
 use crate::math;
 use crate::rng::SimRng;
 use crate::world::{BODY, COMBAT_MS};
-use rules::weapons_in_hand::knockdown;
-use rules::weapons_in_hand::moves;
-use rules::weapons_in_hand::saber_speed;
 
 use Anim::*;
 use SaberMove::*;
@@ -130,10 +127,16 @@ pub(super) fn gait_overrides(legs: Anim, running: bool) -> bool {
                 | BOTH_A1_SPECIAL
                 | BOTH_SABERFAST_STANCE
                 | BOTH_SABERSLOW_STANCE
+                | BOTH_SABERDUAL_STANCE
+                | BOTH_SABERSTAFF_STANCE
                 | BOTH_STAND1
                 | BOTH_STAND1TO2
                 | BOTH_STAND2
                 | BOTH_STAND2TO1
+                | BOTH_S1_S6
+                | BOTH_S6_S1
+                | BOTH_S1_S7
+                | BOTH_S7_S1
         )
         || (running && matches!(legs, BOTH_PAIN1 | BOTH_PAIN2 | BOTH_PAIN3))
         || anim::is_landing(legs)
@@ -223,9 +226,10 @@ impl Move<'_, '_> {
         ) || matches!(current, DUAL_FB | DUAL_LR)
         {
             still = true;
-            let turning = moves::FLIP_TURN[0] < legs.timer && legs.timer < moves::FLIP_TURN[1];
+            let moves = &self.rules.weapons_in_hand.moves;
+            let turning = moves.flip_turn[0] < legs.timer && legs.timer < moves.flip_turn[1];
             if matches!(legs.anim, BOTH_JUMPFLIPSTABDOWN | BOTH_JUMPFLIPSLASHDOWN1) && turning {
-                self.ps.view[1] += self.seconds * moves::FLIP_TURN_RATE;
+                self.ps.view[1] += self.seconds * moves.flip_turn_rate;
                 hold_view = true;
             }
         } else if matches!(
@@ -244,14 +248,15 @@ impl Move<'_, '_> {
         } else if current.kick() || is_kick(legs.anim) {
             still = true;
         } else if matches!(current, STABDOWN | STABDOWN_DUAL | STABDOWN_STAFF) {
-            if legs.timer < moves::STAB_DOWN_STILL {
+            let moves = &self.rules.weapons_in_hand.moves;
+            if legs.timer < moves.stab_down_still {
                 still = true;
                 hold_view = true;
             } else {
                 // Creeping onto the one lying there.
                 self.cmd.right = 0;
                 self.cmd.up = 0;
-                self.cmd.forward = moves::CREEP;
+                self.cmd.forward = moves.creep;
             }
         } else if matches!(current, PULL_ATTACK_STAB | PULL_ATTACK_SWING) {
             still = true;
@@ -263,11 +268,12 @@ impl Move<'_, '_> {
             A_LUNGE => {
                 self.cmd.right = 0;
                 self.cmd.up = 0;
-                self.cmd.forward = if self.ps.legs.timer > moves::LUNGE_DRIVE {
-                    127
-                } else {
-                    0
-                };
+                self.cmd.forward =
+                    if self.ps.legs.timer > self.rules.weapons_in_hand.moves.lunge_drive {
+                        127
+                    } else {
+                        0
+                    };
             }
             A_JUMP_T__B_ => {
                 if self.ps.ground.is_some() {
@@ -295,34 +301,35 @@ impl Move<'_, '_> {
         if current == A1_SPECIAL {
             return;
         }
+        let moves = &self.rules.weapons_in_hand.moves;
         let t = self.ps.legs.timer;
         let inside = |(low, high): (i32, i32)| low < t && t < high;
         match self.ps.legs.anim {
             BOTH_A7_SOULCAL if current == STAFF_SOULCAL => {
                 self.cmd.up = 0;
                 self.cmd.right = 0;
-                if inside((moves::SOULCAL_ROLL[0], moves::SOULCAL_ROLL[1])) {
+                if inside((moves.soulcal_roll[0], moves.soulcal_roll[1])) {
                     self.cmd.up = -127;
                     self.cmd.forward = self.cmd.forward.max(0);
-                } else if t >= moves::SOULCAL_CREEP {
-                    self.cmd.forward = moves::CREEP;
+                } else if t >= moves.soulcal_creep {
+                    self.cmd.forward = moves.creep;
                 } else {
                     self.cmd.forward = 0;
                 }
-                let hop = moves::SOULCAL_HOP[0] <= t && t < moves::SOULCAL_HOP[1];
+                let hop = moves.soulcal_hop[0] <= t && t < moves.soulcal_hop[1];
                 if hop && self.ps.ground.is_some() {
-                    self.hop(moves::HOP);
+                    self.hop(moves.hop);
                 }
             }
             BOTH_A2_SPECIAL => {
-                let steps = moves::MEDIUM_KATA_STEPS;
+                let steps = moves.medium_kata_steps;
                 let stepping = inside((steps[0], steps[1])) || inside((steps[2], steps[3]));
                 self.cmd.right = 0;
                 self.cmd.up = 0;
                 self.cmd.forward = if stepping { 127 } else { 0 };
             }
             BOTH_A3_SPECIAL => {
-                let step = moves::STRONG_KATA_STEP;
+                let step = moves.strong_kata_step;
                 self.cmd.right = 0;
                 self.cmd.up = 0;
                 self.cmd.forward = if inside((step[0], step[1])) { 127 } else { 0 };
@@ -349,25 +356,26 @@ impl Move<'_, '_> {
         let t = self.ps.legs.timer;
         let table = self.animator.table;
         let played = |anim: Anim| table.get(anim).length_ms() - t;
+        let moves = &self.rules.weapons_in_hand.moves;
 
         if flying_attack(current) && legs == current.data().anim {
             self.still();
             let grounded = self.ps.ground.is_some();
             if legs == BOTH_JUMPATTACK6 {
                 let p = played(BOTH_JUMPATTACK6);
-                if t >= moves::JUMP_ATTACK_PUSH[0] && p >= moves::JUMP_ATTACK_PUSH[1] {
+                if t >= moves.jump_attack_push[0] && p >= moves.jump_attack_push[1] {
                     self.cmd.forward = 127;
                 }
-                let w = moves::DUAL_HOP_WINDOWS;
+                let w = moves.dual_hop_windows;
                 let window = (t >= w[0] && p >= w[1]) || (t >= w[2] && p >= w[3]);
                 let on_someone = matches!(self.ps.ground, Some(Ground::Entity(n)) if n & BODY != 0);
                 if window && grounded && !on_someone {
-                    self.hop(moves::HOP);
+                    self.hop(moves.hop);
                 }
             } else {
                 match legs {
                     BOTH_BUTTERFLY_LEFT | BOTH_BUTTERFLY_RIGHT => {
-                        if t > moves::BUTTERFLY_PUSH {
+                        if t > moves.butterfly_push {
                             self.cmd.right = if legs == BOTH_BUTTERFLY_LEFT {
                                 -127
                             } else {
@@ -376,14 +384,14 @@ impl Move<'_, '_> {
                         }
                     }
                     _ => {
-                        let pushing = t >= moves::JUMP_ATTACK_PUSH[0]
-                            && played(legs) >= moves::JUMP_ATTACK_PUSH[1];
+                        let pushing = t >= moves.jump_attack_push[0]
+                            && played(legs) >= moves.jump_attack_push[1];
                         if pushing {
                             self.cmd.forward = 127;
                         }
                     }
                 }
-                let hops = moves::BUTTERFLY_HOPS;
+                let hops = moves.butterfly_hops;
                 let left = legs == BOTH_BUTTERFLY_LEFT;
                 let (from, until) = if left {
                     (hops[0], hops[1])
@@ -392,9 +400,9 @@ impl Move<'_, '_> {
                 };
                 if from <= t && t < until && grounded {
                     self.hop(if left {
-                        moves::BUTTERFLY_LEFT_HOP
+                        moves.butterfly_left_hop
                     } else {
-                        moves::HOP
+                        moves.hop
                     });
                 }
             }
@@ -403,13 +411,13 @@ impl Move<'_, '_> {
 
         match current {
             A_BACKFLIP_ATK if legs == BOTH_JUMPATTACK7 => {
-                let springs = t > moves::BACKFLIP[0]
-                    && played(BOTH_JUMPATTACK7) >= moves::BACKFLIP[1]
+                let springs = t > moves.backflip[0]
+                    && played(BOTH_JUMPATTACK7) >= moves.backflip[1]
                     && self.ps.ground.is_some();
                 if springs {
                     let (back, _, _) = math::angle_vectors([0.0, self.ps.view[1] + 180.0, 0.0]);
-                    self.ps.velocity = math::scale(back, moves::BACKFLIP_BACK);
-                    self.hop(moves::BACKFLIP_HOP);
+                    self.ps.velocity = math::scale(back, moves.backflip_back);
+                    self.hop(moves.backflip_hop);
                 }
                 self.still();
                 false
@@ -425,26 +433,27 @@ impl Move<'_, '_> {
         let Some(arms) = self.arms.as_deref() else {
             return speed;
         };
+        let saber_speed = &self.rules.weapons_in_hand.saber_speed;
         let saber = &arms.fighter.saber;
         let current = saber.current_move;
         let blade = arms.kit.blade(arms.fighter.hand).is_some();
         let backing = self.cmd.forward < 0;
         let factor = match saber.style {
             style if current.attack() && backing => match style {
-                Some(Style::Fast) => saber_speed::BACKING_OFF[0],
-                Some(Style::Medium | Style::Dual | Style::Staff) => saber_speed::BACKING_OFF[1],
-                Some(Style::Strong) => saber_speed::BACKING_OFF[2],
+                Some(Style::Fast) => saber_speed.backing_off[0],
+                Some(Style::Medium | Style::Dual | Style::Staff) => saber_speed.backing_off[1],
+                Some(Style::Strong) => saber_speed.backing_off[2],
                 None => 1.0,
             },
-            Some(Style::Strong) if is_spin(self.ps.legs.anim) => saber_speed::SPINNING[1],
-            _ if is_spin(self.ps.legs.anim) => saber_speed::SPINNING[0],
+            Some(Style::Strong) if is_spin(self.ps.legs.anim) => saber_speed.spinning[1],
+            _ if is_spin(self.ps.legs.anim) => saber_speed.spinning[0],
             style if blade && current.attack() => match style {
-                Some(Style::Medium | Style::Dual | Style::Staff) => saber_speed::ATTACKING[0],
-                Some(Style::Strong) => saber_speed::ATTACKING[1],
+                Some(Style::Medium | Style::Dual | Style::Staff) => saber_speed.attacking[0],
+                Some(Style::Strong) => saber_speed.attacking[1],
                 _ => 1.0,
             },
             Some(Style::Strong) if blade && current.transition() => {
-                saber_speed::STRONG_TRANSITION[usize::from(backing)]
+                saber_speed.strong_transition[usize::from(backing)]
             }
             _ => 1.0,
         };
@@ -597,7 +606,9 @@ impl Move<'_, '_> {
         // weapon its player drew stays `Sheath::Drawn`. With a gun,
         // [Feat attack] is an attack too.
         let feat = gun && self.cmd.holds & holds::FEAT != 0;
-        let attack = feat || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0;
+        let attack = feat
+            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
+            || self.power_throw(arms);
         if gun && (arms.drew || (attack && arms.fighter.weapon_away(now))) {
             self.animator.play(
                 self.ps,
@@ -605,8 +616,7 @@ impl Move<'_, '_> {
                 TORSO_RAISEWEAP1,
                 play_flags::OVER_ANY,
             );
-            let timer = arms.fighter.weapon_wait_ms.max(0);
-            arms.fighter.weapon_wait_ms = timer + rules::weapons_in_hand::change::RAISE_MS;
+            crate::combat::pair::raise(arms.fighter, self.rules.weapons_in_hand.change.raise_ms);
             // The gun was down, so a Sniper Shot that was steadying is
             // dropped.
             arms.fighter.shooting.lower();
@@ -688,7 +698,10 @@ impl Move<'_, '_> {
             || saber.lock_until > self.time_ms
             || saber.floored()
             || self.ps.ground.is_none()
-            || !crate::combat::saber::duel::meter::can_kick(i32::from(saber.duel.points));
+            || !crate::combat::saber::duel::meter::can_kick_with_rules(
+                i32::from(saber.duel.points),
+                self.rules,
+            );
         if !pressed || busy {
             return false;
         }
@@ -714,8 +727,9 @@ impl Move<'_, '_> {
             arms.fighter.weapon_wait_ms = self.ps.legs.timer.max(wait);
             // A lit blade's kick loses its Stamina as its move begins
             // (`meter::started`). Any other kick loses it here.
-            let cap = crate::combat::saber::duel::standing::cap(arms.kit.level);
-            crate::combat::saber::duel::meter::kicked(arms.fighter, cap);
+            let cap =
+                crate::combat::saber::duel::standing::cap_with_rules(arms.kit.level, self.rules);
+            crate::combat::saber::duel::meter::kicked_with_rules(arms.fighter, cap, self.rules);
         }
         self.still();
         true
@@ -727,16 +741,16 @@ impl Move<'_, '_> {
     /// swing turns two-sided (`saber::Move::DUAL_LR`, the same reach).
     fn kick_choice(&self, arms: &Arms) -> SaberMove {
         use super::saber::Way;
-        use rules::saber_moves::specials;
+        let specials = &self.rules.saber_moves.specials;
         let side = match (self.cmd.forward.signum(), self.cmd.right.signum()) {
             (_, 1) => SaberMove::KICK_R,
             (_, -1) => SaberMove::KICK_L,
             (-1, _) => return SaberMove::KICK_B,
             _ => return SaberMove::KICK_F,
         };
-        let half = [specials::MIRROR_BOX; 3];
+        let half = [specials.mirror_box; 3];
         let beside = |way| {
-            self.someone(arms, way, specials::MIRROR_REACH, half)
+            self.someone(arms, way, specials.mirror_reach, half)
                 .is_some()
         };
         match beside(Way::Right) && beside(Way::Left) {
@@ -758,8 +772,8 @@ impl Move<'_, '_> {
         let punch = crate::world::strikes::punch(fighter.saber.chain ^ 1);
         let table = self.animator.table;
         let hit = i64::from(crate::world::strikes::punch_hit_ms(table, punch));
-        let end =
-            i64::from(table.get(punch).length_ms()) + i64::from(rules::duel::kicks::SPIN_WINDOW_MS);
+        let end = i64::from(table.get(punch).length_ms())
+            + i64::from(self.rules.duel.kicks.spin_window_ms);
         let since = self.time_ms as i64 - fighter.punched_at as i64;
         (hit..=end).contains(&since)
     }
@@ -767,7 +781,7 @@ impl Move<'_, '_> {
     /// A kick that plays slower than JA's (`clip_speed`, the split kick) is
     /// held that much longer on the legs and the torso.
     fn slow_kick(&mut self, anim: Anim) {
-        let speed = super::clip_speed(anim);
+        let speed = super::anim::clip_speed_with_rules(anim, self.rules);
         if speed < 1.0 {
             for part in [&mut self.ps.legs, &mut self.ps.torso] {
                 if part.anim == anim && part.timer > 0 {
@@ -797,7 +811,7 @@ impl Move<'_, '_> {
             && saber.lock_until <= self.time_ms
             && !saber.floored()
             && self.ps.ground.is_some()
-            && meter::can_grab(i32::from(saber.duel.points));
+            && meter::can_grab_with_rules(i32::from(saber.duel.points), self.rules);
         if self.cmd.buttons & buttons::ALT_ATTACK == 0 || !free {
             return false;
         }
@@ -807,7 +821,7 @@ impl Move<'_, '_> {
         if self.ps.torso.anim != BOTH_KYLE_GRAB {
             return false;
         }
-        let held = rules::duel::grab::REACH_LEFT_MS[0];
+        let held = self.rules.duel.grab.reach_left_ms[0];
         self.ps.legs.timer += held;
         self.ps.torso.timer += held;
         self.ps.velocity[0] = 0.0;
@@ -817,7 +831,11 @@ impl Move<'_, '_> {
         // the grab reaches (`world::grapples::finisher`).
         arms.fighter.grab_pick =
             crate::world::grapples::keyed_finisher(self.cmd.forward, self.cmd.right).unwrap_or(0);
-        meter::grabbed(arms.fighter, standing::cap(arms.kit.level));
+        meter::grabbed_with_rules(
+            arms.fighter,
+            standing::cap_with_rules(arms.kit.level, self.rules),
+            self.rules,
+        );
         self.still();
         true
     }
@@ -830,8 +848,17 @@ impl Move<'_, '_> {
             TORSO_DROPWEAP1,
             play_flags::OVER_ANY | play_flags::HOLD_FULL,
         );
-        let drop = rules::weapons_in_hand::change::DROP_MS;
+        let drop = self.rules.weapons_in_hand.change.drop_ms;
         arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(drop);
+    }
+
+    /// Whether the command asks to throw the lightsaber in hand via the
+    /// Force power button (`throw::by_power`).
+    pub(super) fn power_throw(&self, arms: &Arms) -> bool {
+        arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
+            && arms.kit.throw.is_some_and(|known| {
+                crate::combat::saber::throw::by_power(&self.cmd) && self.cmd.force == known.row
+            })
     }
 
     /// Whether the blade in hand goes away, a sword or vibroblade to its
@@ -847,7 +874,8 @@ impl Move<'_, '_> {
     fn sheathes(&self, arms: &Arms) -> bool {
         let fighter = &*arms.fighter;
         let swinging = !matches!(fighter.saber.current_move, READY | NONE)
-            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0;
+            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
+            || self.power_throw(arms);
         fighter.saber.on
             && fighter.saber.change == Change::None
             && fighter.saber.thrown.is_none()
@@ -950,7 +978,7 @@ impl Move<'_, '_> {
             Hand::Risen => {
                 saber.change = Change::Raising;
                 saber.hand = Hand::None;
-                arms.fighter.weapon_wait_ms += rules::weapons_in_hand::change::RAISE_MS;
+                arms.fighter.weapon_wait_ms += self.rules.weapons_in_hand.change.raise_ms;
                 false
             }
             Hand::Knockdown => {
@@ -985,11 +1013,12 @@ impl Move<'_, '_> {
         // get-up or the acrobatic get-up (`rules::duel::meters::TIRED`).
         // A tired player can still roll away from the ground.
         let weary = arms.rules.duel() && arms.keyed && arms.fighter.saber.duel.tired();
+        let knockdown = &self.rules.weapons_in_hand.knockdown;
         let saber = &mut arms.fighter.saber;
         let acrobatic = |saber: &mut SaberState, ps: &mut super::MotionState| {
             saber.getup = Getup::Quick;
-            saber.hand_until = now + knockdown::FORCE_GETUP_MS;
-            ps.velocity[2] = knockdown::GETUP_LIFT;
+            saber.hand_until = now + knockdown.force_getup_ms;
+            ps.velocity[2] = knockdown.getup_lift;
         };
         if (keys.forward != 0) != (keys.right != 0) {
             let roll = match (keys.forward, keys.right) {
@@ -1009,13 +1038,13 @@ impl Move<'_, '_> {
             acrobatic(saber, self.ps);
         } else if !weary && keys.up != 0 {
             saber.getup = Getup::Force;
-            saber.hand_until = now + knockdown::FORCE_GETUP_MS;
-        } else if now - saber.hand_until > knockdown::LIE_MS {
+            saber.hand_until = now + knockdown.force_getup_ms;
+        } else if now - saber.hand_until > knockdown.lie_ms {
             if saber.quicker {
                 acrobatic(saber, self.ps);
             } else {
                 saber.getup = Getup::Plain;
-                saber.hand_until = now + knockdown::PLAIN_GETUP_MS;
+                saber.hand_until = now + knockdown.plain_getup_ms;
             }
         }
     }
@@ -1099,7 +1128,7 @@ impl Move<'_, '_> {
             return;
         }
         arms.fighter.saber.change = Change::Dropping;
-        arms.fighter.weapon_wait_ms += rules::weapons_in_hand::change::DROP_MS;
+        arms.fighter.weapon_wait_ms += self.rules.weapons_in_hand.change.drop_ms;
         self.animator
             .play(self.ps, Parts::UPPER, TORSO_DROPWEAP1, play_flags::OVER_ANY);
     }
@@ -1135,6 +1164,6 @@ impl Move<'_, '_> {
             );
         }
         arms.fighter.saber.change = Change::Raising;
-        arms.fighter.weapon_wait_ms += rules::weapons_in_hand::change::RAISE_MS;
+        arms.fighter.weapon_wait_ms += self.rules.weapons_in_hand.change.raise_ms;
     }
 }

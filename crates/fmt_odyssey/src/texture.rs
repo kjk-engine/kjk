@@ -132,6 +132,28 @@ impl Texture {
         }
     }
 
+    /// Whether every texel of its first level is completely transparent
+    /// (alpha 0 everywhere): an invisible body or head texture that uses a
+    /// zeroed alpha channel to hide the mesh.
+    pub fn all_transparent(&self) -> bool {
+        let mut first = self
+            .layers
+            .iter()
+            .filter_map(|chain| chain.first())
+            .peekable();
+        if first.peek().is_none() {
+            return false;
+        }
+        match self.format {
+            PixelFormat::Rgba8 => first.all(|mip| {
+                let pixels = mip.data.as_chunks::<4>().0;
+                !pixels.is_empty() && pixels.iter().all(|texel| texel[3] == 0)
+            }),
+            PixelFormat::Dxt5 => first.all(|mip| dxt::dxt5_all_transparent(&mip.data)),
+            _ => false,
+        }
+    }
+
     /// One mip level as RGBA8, rows from the top.
     pub fn rgba(&self, layer: usize, mip: usize) -> Option<Vec<u8>> {
         let rgba = self.stored_rgba(layer, mip)?;

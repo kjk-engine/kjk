@@ -730,6 +730,7 @@ impl Run {
             dialog: dialog.into(),
             bark: false,
             cue: None,
+            after_talk: None,
         });
         self.world.set_script_state(state);
         self.step(&[]);
@@ -929,6 +930,8 @@ impl Run {
             snapshot: self.last.clone(),
             script: self.world.script_state().clone(),
             stances: self.world.stance_ids(),
+            power_labels: self.world.power_labels(),
+            feat_labels: self.world.feat_labels(),
         };
         let save = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
         Ok(Run {
@@ -2082,6 +2085,7 @@ fn store_for_running_conversation(run: &mut Run) -> Result<Vec<Case>, String> {
         dialog: "probe_shop".into(),
         bark: false,
         cue: None,
+        after_talk: None,
     });
     run.world.set_script_state(state);
     run.step(&[]);

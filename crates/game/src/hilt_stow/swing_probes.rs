@@ -5,8 +5,9 @@
 use bevy::prelude::*;
 
 use super::hang::{Around, CONTACT_MARGIN, Pose, rest_pose};
+use super::skin::Surface;
 use super::swing::{Moment, Swing};
-use super::{HiltKind, HiltStowShape, HipRig};
+use super::{HiltKind, HiltStowShape, HipRig, Tapered, closest_between_tapered};
 use crate::probe_kit::{Checks, check, not_installed};
 use crate::viewer;
 
@@ -59,7 +60,7 @@ const STAFF_ABOVE_MOST: f32 = 0.16;
 const SIDE_BLADES_MOST: f32 = 15.0;
 
 /// The checks' names, in the order `probes` runs them.
-const NAMES: [&str; 7] = [
+const NAMES: [&str; 9] = [
     "swings in a run, within its cone",
     "settles after a run and a put-away",
     "still at idle",
@@ -67,6 +68,8 @@ const NAMES: [&str; 7] = [
     "a staff on the right hip",
     "a crossguard's side blades fore and aft",
     "time a step takes",
+    "still at tilted idle",
+    "above-loop contact turns lower end toward body",
 ];
 
 pub(super) fn probes() -> Checks {
@@ -111,6 +114,8 @@ pub(super) fn probes() -> Checks {
         staff_bounds(&body, &staff),
         crossguard_side(&body, &cross),
         step_time(&body, &single),
+        still_at_tilted_idle(&k1, &[single, staff]),
+        above_loop_contact(&staff),
     ];
     NAMES.into_iter().zip(results).collect()
 }
@@ -411,4 +416,184 @@ fn step_time(body: &Body, shape: &HiltStowShape) -> Result<String, String> {
         "{each} ns a frame for one hilt (the resting pose and up to 4 steps), {} frames",
         frames.len()
     ))
+}
+
+/// On K1's `pfbem` and `pfbam`, holding `s_female03` `pause1`'s lateral
+/// pelvis roll (-13.5°) for 5 seconds at each frame rate leaves both a
+/// single hilt and a double-bladed hilt settled within 1° of rest and
+/// turning less than 0.05° per frame after the first second.
+fn still_at_tilted_idle(
+    k1: &vfs::resolver::Resolver,
+    shapes: &[HiltStowShape],
+) -> Result<String, String> {
+    const BODIES: [&str; 2] = ["pfbem", "pfbam"];
+    const PAUSE1_ROLL: f32 = -13.5;
+    const HOLD_SECONDS: f32 = 5.0;
+    const SETTLE_AFTER: f32 = 1.0;
+    const FRAME_TURN_MOST: f32 = 0.05;
+
+    let pelvis_rot = Quat::from_rotation_y(PAUSE1_ROLL.to_radians());
+    let gravity = pelvis_rot.inverse() * Vec3::NEG_Z;
+    let mut wrong = Vec::new();
+    let mut worst_end = 0.0_f32;
+    let mut worst_step = 0.0_f32;
+
+    for body_name in BODIES {
+        let ir = viewer::model(k1, body_name)?.ok_or(format!("{body_name}: no model"))?;
+        let rig = HipRig::of(&ir).ok_or(format!("{body_name}: no rig"))?;
+        let rest = crate::cast::rest_of(&ir);
+        let local = |node: usize| {
+            let (_, translation, rotation) = rest[node];
+            Transform::from_translation(translation).with_rotation(rotation)
+        };
+        let thigh = local(rig.thighs[0]);
+        let shin = local(rig.shins[0]);
+        for shape in shapes {
+            let around = Around::of(&rig, shape, 0, (thigh, shin), gravity);
+            let rest_pose = rest_pose(shape, &rig, 0, &around);
+            for &rate in &RATES {
+                let count = (HOLD_SECONDS * rate).round() as usize;
+                let mut swing: Option<Swing> = None;
+                let mut frames = Vec::with_capacity(count + 1);
+                for frame in 0..=count {
+                    let t = frame as f32 / rate;
+                    let at = Moment {
+                        shape,
+                        rig: &rig,
+                        side: 0,
+                        around: &around,
+                        rest: rest_pose,
+                        pelvis: (Vec3::ZERO, pelvis_rot),
+                        pelvis_ms: f64::from(t) * 1000.0,
+                        gravity,
+                        ms: f64::from(t) * 1000.0,
+                    };
+                    let pose = match &mut swing {
+                        Some(swing) => swing.step(&at),
+                        None => {
+                            let fresh = Swing::new(&at, false);
+                            let pose = fresh.pose();
+                            swing = Some(fresh);
+                            pose
+                        }
+                    };
+                    frames.push((t, pose));
+                }
+                let end_off = frames.last().map_or(0.0, |(_, pose)| {
+                    degrees_between(pose.along, rest_pose.along)
+                });
+                let late_step = frames
+                    .windows(2)
+                    .filter(|pair| pair[1].0 >= SETTLE_AFTER)
+                    .map(|pair| degrees_between(pair[0].1.along, pair[1].1.along))
+                    .fold(0.0, f32::max);
+                worst_end = worst_end.max(end_off);
+                worst_step = worst_step.max(late_step);
+                if end_off > IDLE_MOST || late_step >= FRAME_TURN_MOST {
+                    wrong.push(format!(
+                        "{body_name} {:?} {rate}fps: end {end_off:.2}°, step {late_step:.3}°",
+                        shape.kind
+                    ));
+                }
+            }
+        }
+    }
+    check(
+        wrong.is_empty(),
+        format!(
+            "wrong: {wrong:?}; worst end {worst_end:.2}°, worst late step {worst_step:.4}°/frame"
+        ),
+    )
+}
+
+/// A made-up capsule against the upper end of a double-bladed hilt (on the
+/// body's `-X` side) turns the hilt's lower end inward toward the capsule's
+/// side while lifting the upper end out of the capsule.
+fn above_loop_contact(staff: &HiltStowShape) -> Result<String, String> {
+    let dummy_capsule = Tapered {
+        ends: [Vec3::ZERO, Vec3::NEG_Z * 0.4],
+        radii: [0.05, 0.05],
+    };
+    let rig = HipRig {
+        pelvis: 0,
+        thighs: [1, 2],
+        shins: [3, 4],
+        turn: Quat::IDENTITY,
+        out: [1.0, -1.0],
+        belt: [Vec3::new(0.18, 0.0, 0.0), Vec3::new(-0.18, 0.0, 0.0)],
+        hips: dummy_capsule,
+        thigh: [dummy_capsule, dummy_capsule],
+        shin: [dummy_capsule, dummy_capsule],
+        rest_legs: [
+            [dummy_capsule, dummy_capsule],
+            [dummy_capsule, dummy_capsule],
+        ],
+        cloth: Surface::default(),
+        arms: Surface::default(),
+    };
+    let rest = Pose {
+        top: Vec3::new(0.18, 0.0, 0.0),
+        along: Vec3::NEG_Z,
+        out: Vec3::X,
+    };
+    // Capsule on the -X (body) side overlapping the staff's upper end by 4 mm
+    // (clearable within CONE_IN = 4°).
+    let cap_radius = 0.03;
+    let overlap = 0.004;
+    let upper_capsule = Tapered {
+        ends: [
+            Vec3::new(rest.top.x - staff.radius - cap_radius + overlap, 0.0, 0.12),
+            Vec3::new(rest.top.x - staff.radius - cap_radius + overlap, 0.0, 0.20),
+        ],
+        radii: [cap_radius, cap_radius],
+    };
+    let around = Around {
+        capsules: vec![upper_capsule],
+        down: Vec3::NEG_Z,
+    };
+    let upper_dist = |pose: &Pose| {
+        let (from, _) = pose.ends(staff);
+        let to = pose.top - pose.along * super::hang::LEVER_LEAST;
+        closest_between_tapered(from, to, &upper_capsule).distance
+    };
+    let before_dist = upper_dist(&rest);
+    let mut swing: Option<Swing> = None;
+    let mut pose = rest;
+    for frame in 0..=60 {
+        let t = frame as f32 / 60.0;
+        let at = Moment {
+            shape: staff,
+            rig: &rig,
+            side: 0,
+            around: &around,
+            rest,
+            pelvis: (Vec3::ZERO, Quat::IDENTITY),
+            pelvis_ms: f64::from(t) * 1000.0,
+            gravity: Vec3::NEG_Z,
+            ms: f64::from(t) * 1000.0,
+        };
+        pose = match &mut swing {
+            Some(swing) => swing.step(&at),
+            None => {
+                let fresh = Swing::new(&at, false);
+                let pose = fresh.pose();
+                swing = Some(fresh);
+                pose
+            }
+        };
+    }
+    let after_dist = upper_dist(&pose);
+    let lower_turned_in = pose.along.x < rest.along.x - 0.01;
+    let upper_cleared = after_dist > before_dist && after_dist >= staff.radius;
+    check(
+        lower_turned_in && upper_cleared,
+        format!(
+            "along.x {:.3} -> {:.3}, upper dist {:.2} cm -> {:.2} cm (radius {:.2} cm)",
+            rest.along.x,
+            pose.along.x,
+            before_dist * 100.0,
+            after_dist * 100.0,
+            staff.radius * 100.0,
+        ),
+    )
 }

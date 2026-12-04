@@ -237,6 +237,7 @@ fn part(
         leg: !trunk,
         head: false,
         cape_only: false,
+        offset: 0.0,
     }
 }
 
@@ -525,6 +526,7 @@ fn on_free(ends: [Vec3; 2], radius: f32) -> Body {
             leg: true,
             head: false,
             cape_only: false,
+            offset: 0.0,
         }],
     }
 }
@@ -1216,6 +1218,7 @@ fn figure_with_kick() -> Body {
         leg: true,
         head: false,
         cape_only: false,
+        offset: 0.0,
     });
     body
 }

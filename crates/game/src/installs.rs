@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use fmt_odyssey::tlk::Tlk;
 use vfs::fingerprint::Fingerprint;
+use vfs::profile::{CleanManifest, InstallPurity, LayerKind, ProfileMount};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
@@ -27,26 +28,82 @@ pub struct Install {
     /// with the base resolver (`log_streams`): discovery runs before the
     /// log is set up, so a line logged there is lost.
     notes: Vec<String>,
+    patch_errors: Vec<String>,
+    profile_mount: Option<ProfileMount>,
+    profile_digest: Option<[u8; 32]>,
+    record_db: Option<Arc<record::RecordDB>>,
+    purity: InstallPurity,
     fingerprint: OnceLock<Fingerprint>,
+    pre_base: Mutex<Option<Resolver>>,
     base: OnceLock<(Result<Resolver, String>, f64)>,
 }
 
 type Opening = Arc<Mutex<Option<Arc<Install>>>>;
+type OpenKey = (PathBuf, Option<([u8; 32], PathBuf)>);
 
-/// Every install opened (or being opened), by its data folder.
-static OPENED: Mutex<BTreeMap<PathBuf, Opening>> = Mutex::new(BTreeMap::new());
+/// Every install opened (or being opened), by its data folder and optional profile digest.
+static OPENED: Mutex<BTreeMap<OpenKey, Opening>> = Mutex::new(BTreeMap::new());
+
+fn find_install(discovery: &Discovery, game: Game) -> Result<&vfs::Install, String> {
+    discovery
+        .get(game)
+        .ok_or_else(|| match discovery.refusal(game) {
+            Some(refusal) => format!("{}: {}", refusal.path.display(), refusal.reason),
+            None => format!("{}: not found (set {})", game.key(), game.env_var()),
+        })
+}
+
+fn default_vpatch_store() -> store::Store {
+    crate::store_verbs::opened()
+        .unwrap_or_else(|_| store::Store::at(std::env::temp_dir().join("kjk-vpatch-store")))
+}
 
 /// `game`'s install, opened once a process (a caller asking while another
 /// thread opens it waits for that one; one that failed is tried again).
 /// A game not found says why its folder was refused, when one was.
 pub fn open(discovery: &Discovery, game: Game) -> Result<Arc<Install>, String> {
-    let found = discovery
-        .get(game)
-        .ok_or_else(|| match discovery.refusal(game) {
-            Some(refusal) => format!("{}: {}", refusal.path.display(), refusal.reason),
-            None => format!("{}: not found (set {})", game.key(), game.env_var()),
-        })?;
-    opened(found)
+    let found = find_install(discovery, game)?;
+    opened(found, None)
+}
+
+/// Opens `game`'s install with a validated staging profile without mutating
+/// the unprofiled cache entry or base install directory.
+pub fn open_with_profile(
+    discovery: &Discovery,
+    game: Game,
+    loaded: &crate::profile::LoadedProfile,
+    manifest: Option<&CleanManifest>,
+) -> Result<Arc<Install>, String> {
+    let store = default_vpatch_store();
+    open_with_profile_in_store(discovery, game, loaded, manifest, &store)
+}
+
+/// Opens `game`'s install with a validated staging profile, materializing any
+/// enabled `LayerKind::TslPatch` layers into `store` without touching the base install.
+pub fn open_with_profile_in_store(
+    discovery: &Discovery,
+    game: Game,
+    loaded: &crate::profile::LoadedProfile,
+    manifest: Option<&CleanManifest>,
+    store: &store::Store,
+) -> Result<Arc<Install>, String> {
+    let found = find_install(discovery, game)?;
+    let mount = ProfileMount::stage(
+        loaded.profile.clone(),
+        Some(&loaded.base_dir),
+        &found.data_root,
+        manifest,
+    )
+    .map_err(|e| e.to_string())?;
+    opened(
+        found,
+        Some((
+            loaded.profile.digest(),
+            mount,
+            loaded.solved_mods.as_slice(),
+            store,
+        )),
+    )
 }
 
 /// The campaigns this machine may begin a new game of: the KOTOR games
@@ -76,11 +133,17 @@ pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
         .unwrap_or(Game::Kotor1)
 }
 
-fn opened(found: &vfs::Install) -> Result<Arc<Install>, String> {
+fn opened(
+    found: &vfs::Install,
+    profile: Option<([u8; 32], ProfileMount, &[record::SolvedMod], &store::Store)>,
+) -> Result<Arc<Install>, String> {
+    let key_part = profile
+        .as_ref()
+        .map(|(d, _, _, store)| (*d, store.root().to_path_buf()));
     let opening = OPENED
         .lock()
         .map_err(|_| "the installs' lock".to_string())?
-        .entry(found.data_root.clone())
+        .entry((found.data_root.clone(), key_part))
         .or_default()
         .clone();
     let mut opening = opening
@@ -90,20 +153,249 @@ fn opened(found: &vfs::Install) -> Result<Arc<Install>, String> {
         return Ok(install.clone());
     }
     let started = Instant::now();
-    let index = DirIndex::of_install(found).map_err(|error| error.to_string())?;
+    let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
+    let index_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let (profile_mount, profile_digest, record_db, purity, patch_errors, pre_base) = match profile {
+        Some((_, mut mount, solved_mods, store)) => {
+            let materialization =
+                materialize_profile_patches(found.game, &index, &mut mount, store)?;
+            let record_db = materialize_profile_records(
+                found.game,
+                &index,
+                &mount,
+                solved_mods,
+                materialization.reusable_pre_base.as_ref(),
+            )?;
+            let purity = mount.purity.clone();
+            let mut profile_digest = mount
+                .content_digest_with(&materialization.built_indices)
+                .map_err(|error| error.to_string())?;
+            if let Some(ref db) = record_db {
+                let rec_digest = db.digest();
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"kjk-profile-with-records-v1\n");
+                if let Some(base_digest) = profile_digest {
+                    hasher.update(&base_digest);
+                }
+                hasher.update(b"record_db\n");
+                hasher.update(&rec_digest);
+                profile_digest = Some(*hasher.finalize().as_bytes());
+            }
+            (
+                Some(mount),
+                profile_digest,
+                record_db,
+                purity,
+                materialization.errors,
+                materialization.reusable_pre_base,
+            )
+        }
+        None => (None, None, None, InstallPurity::Unknown, Vec::new(), None),
+    };
+    let mut notes: Vec<String> = [found.workshop_note(), found.ja_mod_note()]
+        .into_iter()
+        .flatten()
+        .collect();
+    notes.extend(patch_errors.iter().cloned());
     let install = Arc::new(Install {
         game: found.game,
-        index: Arc::new(index),
-        index_ms: started.elapsed().as_secs_f64() * 1000.0,
-        notes: [found.workshop_note(), found.ja_mod_note()]
-            .into_iter()
-            .flatten()
-            .collect(),
+        index,
+        index_ms,
+        notes,
+        patch_errors,
+        profile_mount,
+        profile_digest,
+        record_db,
+        purity,
         fingerprint: OnceLock::new(),
+        pre_base: Mutex::new(pre_base),
         base: OnceLock::new(),
     });
     *opening = Some(install.clone());
     Ok(install)
+}
+
+#[derive(Default)]
+struct PatchMaterialization {
+    errors: Vec<String>,
+    built_indices: BTreeMap<PathBuf, Arc<DirIndex>>,
+    reusable_pre_base: Option<Resolver>,
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+fn materialize_profile_patches(
+    game: Game,
+    index: &DirIndex,
+    mount: &mut ProfileMount,
+    store: &store::Store,
+) -> Result<PatchMaterialization, String> {
+    if mount.tsl_patches().next().is_none() {
+        return Ok(PatchMaterialization::default());
+    }
+    if !matches!(game, Game::Kotor1 | Game::Kotor2) {
+        bevy::log::warn!(
+            target: "installs",
+            game = game.key(),
+            "ignoring virtual tsl_patch layer(s) for non-KOTOR game {}",
+            game.key()
+        );
+        return Ok(PatchMaterialization::default());
+    }
+
+    let profile_indices: Vec<usize> = mount
+        .profile
+        .layers
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, layer)| layer.enabled.then_some(idx))
+        .collect();
+
+    let patch_layers: Vec<(usize, usize, String, PathBuf, Option<String>)> = mount
+        .active_layers
+        .iter()
+        .zip(profile_indices)
+        .enumerate()
+        .filter(|(_, (layer, _))| layer.kind == LayerKind::TslPatch)
+        .map(|(active_idx, (layer, profile_idx))| {
+            (
+                active_idx,
+                profile_idx,
+                layer.name.clone(),
+                layer.path.clone(),
+                layer.namespace.clone(),
+            )
+        })
+        .collect();
+
+    let mut out = PatchMaterialization::default();
+    let mut last_resolver: Option<Resolver> = None;
+
+    for (active_idx, profile_idx, layer_name, mod_path, namespace) in patch_layers {
+        let prefix_mount = mount.prefix_mount(active_idx);
+        let prefix_overlay_count = prefix_mount.overlay_dirs().count();
+        let need_rebuild = last_resolver
+            .as_ref()
+            .is_none_or(|resolver| resolver.overlay_dirs.len() != prefix_overlay_count);
+        if need_rebuild {
+            let pre_patch =
+                Resolver::base_with_profile(game, index, TextureQuality::High, &prefix_mount)
+                    .map_err(|error| error.to_string())?;
+            for ((_, dir), (_, dir_idx)) in prefix_mount
+                .overlay_dirs()
+                .zip(pre_patch.overlay_dirs.iter())
+            {
+                out.built_indices
+                    .entry(dir.to_path_buf())
+                    .or_insert_with(|| dir_idx.clone());
+            }
+            last_resolver = Some(pre_patch);
+        }
+
+        let pre_patch = last_resolver.as_ref().expect("pre_patch initialized");
+        let step = patcher::ModStep {
+            mod_root: mod_path.as_path(),
+            selector: namespace.as_deref().map(patcher::NamespaceSelector::ByName),
+        };
+        let base = patcher::BaseWorld {
+            index,
+            resolver: pre_patch,
+            mount: Some(&prefix_mount),
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            patcher::materialize_cached(store, &base, &[step])
+        }));
+
+        match outcome {
+            Ok(Ok(cached)) => {
+                bevy::log::info!(
+                    target: "installs",
+                    game = game.key(),
+                    layer = %layer_name,
+                    "virtual tsl_patch layer {:?} materialized ({} file(s), cache_hit={}) at {}",
+                    layer_name,
+                    cached.report.files_written.len(),
+                    cached.cache_hit,
+                    cached.dir.display()
+                );
+                mount.attach_tsl_patch_overlay(active_idx, cached.dir);
+                last_resolver = None;
+            }
+            Ok(Err(error)) => {
+                let msg = format!("tsl_patch layer {layer_name:?} failed and was skipped: {error}");
+                bevy::log::warn!(target: "installs", game = game.key(), "{msg}");
+                out.errors.push(msg);
+                mount.profile.layers[profile_idx].enabled = false;
+            }
+            Err(panic_payload) => {
+                let detail = panic_message(&*panic_payload);
+                let msg =
+                    format!("tsl_patch layer {layer_name:?} panicked and was skipped: {detail}");
+                bevy::log::warn!(target: "installs", game = game.key(), "{msg}");
+                out.errors.push(msg);
+                mount.profile.layers[profile_idx].enabled = false;
+            }
+        }
+    }
+
+    mount
+        .active_layers
+        .retain(|layer| layer.kind != LayerKind::TslPatch || layer.materialized_path.is_some());
+
+    if let Some(resolver) = last_resolver
+        && resolver.overlay_dirs.len() == mount.overlay_dirs().count()
+    {
+        out.reusable_pre_base = Some(resolver);
+    }
+
+    Ok(out)
+}
+
+fn materialize_profile_records(
+    game: Game,
+    index: &DirIndex,
+    mount: &ProfileMount,
+    solved_mods: &[record::SolvedMod],
+    reusable_pre_base: Option<&Resolver>,
+) -> Result<Option<Arc<record::RecordDB>>, String> {
+    if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
+        return Ok(None);
+    }
+    let has_records = solved_mods.iter().any(|m| m.root.join("records").is_dir());
+    if !has_records {
+        return Ok(None);
+    }
+    let owned_pre;
+    let pre_rec = match reusable_pre_base {
+        Some(pre) => pre,
+        None => {
+            owned_pre = Resolver::base_with_profile(game, index, TextureQuality::High, mount)
+                .map_err(|error| error.to_string())?;
+            &owned_pre
+        }
+    };
+    let db = record::RecordDB::build(game, index, pre_rec, solved_mods)
+        .map_err(|error| error.to_string())?;
+    if db.is_empty() {
+        return Ok(None);
+    }
+    if !db.conflicts().is_empty() {
+        bevy::log::warn!(
+            target: "installs",
+            game = game.key(),
+            "record db merged with {} field override conflict(s)",
+            db.conflicts().len()
+        );
+    }
+    Ok(Some(Arc::new(db)))
 }
 
 /// Opens every found install on a thread of its own: its index and its
@@ -113,11 +405,11 @@ pub fn warm(discovery: &Discovery) {
     for found in &discovery.installs {
         let found = found.clone();
         std::thread::spawn(move || {
-            if let Ok(install) = opened(&found) {
-                install.fingerprint();
+            if let Ok(install) = opened(&found, None) {
                 if matches!(install.game, Game::Kotor1 | Game::Kotor2) {
                     let _ = install.base();
                 }
+                install.fingerprint();
             }
         });
     }
@@ -203,21 +495,13 @@ fn log_texture_packs(game: Game, base: &Resolver) {
 /// Workshop item's) and the copies it hides.
 fn log_story_files(game: Game, base: &Resolver) {
     use fmt_odyssey::ResType;
-    /// Whether a file's bytes read, else why not.
-    type Reads = fn(&[u8]) -> Result<(), String>;
-    let checks: [(&str, &str, ResType, Reads); 2] = [
-        ("global.jrl", "global", ResType::JRL, |bytes| {
-            fmt_odyssey::gff::Gff::parse(bytes)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        }),
-        ("globalcat.2da", "globalcat", ResType::TWO_DA, |bytes| {
-            fmt_odyssey::twoda::TwoDa::parse(bytes)
-                .map(drop)
-                .map_err(|error| error.to_string())
-        }),
-    ];
-    for (file, name, restype, parse) in checks {
+    for (file, name, restype) in [
+        ("global.jrl", "global", ResType::JRL),
+        ("globalcat.2da", "globalcat", ResType::TWO_DA),
+        ("appearance.2da", "appearance", ResType::TWO_DA),
+        ("heads.2da", "heads", ResType::TWO_DA),
+        ("baseitems.2da", "baseitems", ResType::TWO_DA),
+    ] {
         let Some(found) = base.find(name, restype) else {
             bevy::log::warn!(target: "installs", game = game.key(), "{file}: the install has none");
             continue;
@@ -227,36 +511,86 @@ fn log_story_files(game: Game, base: &Resolver) {
             .iter()
             .map(|(layer, _)| layer.name.as_str())
             .collect();
-        let read = found
-            .location
-            .read()
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| parse(&bytes));
         let source = &found.layer.name;
-        match read {
-            Ok(()) => bevy::log::info!(
-                target: "installs",
-                game = game.key(),
-                "{file} is read from {source}; it hides {hidden:?}"
-            ),
-            Err(error) => bevy::log::warn!(
-                target: "installs",
-                game = game.key(),
-                "{file} from {source} does not read: {error}; it hides {hidden:?}"
-            ),
-        }
+        bevy::log::info!(
+            target: "installs",
+            game = game.key(),
+            "{file} is read from {source}; it hides {hidden:?}"
+        );
     }
-    let talk = base.talk.path().map(|path| path.display().to_string());
-    match (talk, base.talk.get()) {
-        (Some(path), Some(_)) => {
-            bevy::log::info!(target: "installs", game = game.key(), "dialog.tlk is read from {path}");
+    warn_wrong_game_appearance(game, base);
+    match base.talk.path() {
+        Some(path) if path.is_file() => {
+            bevy::log::info!(
+                target: "installs",
+                game = game.key(),
+                "dialog.tlk is read from {}",
+                path.display()
+            );
         }
-        (Some(path), None) => {
-            bevy::log::warn!(target: "installs", game = game.key(), "dialog.tlk from {path} does not read");
+        Some(path) => {
+            bevy::log::warn!(
+                target: "installs",
+                game = game.key(),
+                "dialog.tlk from {} is missing",
+                path.display()
+            );
         }
-        (None, _) => {
+        None => {
             bevy::log::warn!(target: "installs", game = game.key(), "dialog.tlk: the install has none");
         }
+    }
+}
+
+/// Checks whether a KOTOR 1 install has a KOTOR 2 (`TSL`) `appearance.2da`
+/// sitting in an override/mod layer (e.g. a TSL companion mod installed into
+/// K1's `Override/`), which replaces K1 NPC rows such as 455 (Kebla Yurt) with
+/// missing TSL models like `p_kreiabb`.
+pub(crate) fn appearance_2da_mismatch(
+    game: Game,
+    source: &str,
+    table: &fmt_odyssey::twoda::TwoDa,
+    has_p_kreiabb: bool,
+) -> Option<String> {
+    if game != Game::Kotor1 || source == "chitin.key" {
+        return None;
+    }
+    let has_tsl_cols = ["modelk", "modelm", "modeln"]
+        .iter()
+        .any(|col| table.column(col).is_some());
+    let row455_kreia = table
+        .text(455, "label")
+        .is_some_and(|l| l.eq_ignore_ascii_case("Party_NPC_Kreia"))
+        || table
+            .resref(455, "race")
+            .is_some_and(|r| r.eq_ignore_ascii_case("p_kreiabb"));
+    if (has_tsl_cols || row455_kreia) && !has_p_kreiabb {
+        return Some(format!(
+            "appearance.2da from {source} looks like a KOTOR 2 (TSL) table installed into KOTOR 1 \
+             (row 455 references missing TSL model p_kreiabb / TSL columns); vanilla K1 NPCs such \
+             as Kebla Yurt (row 455) will be invisible until the TSL mod is removed from K1 Override"
+        ));
+    }
+    None
+}
+
+fn warn_wrong_game_appearance(game: Game, base: &Resolver) {
+    use fmt_odyssey::ResType;
+    if game != Game::Kotor1 {
+        return;
+    }
+    let Some(found) = base.find("appearance", ResType::TWO_DA) else {
+        return;
+    };
+    let Ok(bytes) = found.location.read() else {
+        return;
+    };
+    let Ok(table) = fmt_odyssey::twoda::TwoDa::parse(&bytes) else {
+        return;
+    };
+    let has_p_kreiabb = base.find("p_kreiabb", ResType::MDL).is_some();
+    if let Some(msg) = appearance_2da_mismatch(game, &found.layer.name, &table, has_p_kreiabb) {
+        bevy::log::warn!(target: "installs", game = game.key(), "{msg}");
     }
 }
 
@@ -301,10 +635,66 @@ impl Install {
     }
 
     /// The world data two machines compare (`Fingerprint::world`), with
-    /// what KOTOR 2 lends KOTOR 1's data in it (`WorldData::with_lent`).
+    /// what KOTOR 2 lends KOTOR 1's data (`WorldData::with_lent`) and any
+    /// active virtual profile mod layers (`WorldData::with_profile`).
     pub fn world(&self, print: &Fingerprint) -> vfs::fingerprint::WorldData {
         let lent = self.base().ok().and_then(Resolver::lent_digest);
-        print.world().with_lent(lent)
+        print
+            .world()
+            .with_lent(lent)
+            .with_profile(self.profile_digest)
+    }
+
+    /// Whether this install was opened with a virtual profile mount.
+    pub fn is_profiled(&self) -> bool {
+        self.profile_mount.is_some()
+    }
+
+    /// Fast metadata-only world digest for local disk caching when
+    /// `fingerprint()` is unavailable (never imported or files changed).
+    pub fn fast_world_digest(&self) -> Option<[u8; 32]> {
+        let mut world = vfs::fingerprint::fast_world_digest(self.game, &self.index).ok()?;
+        let lent = self.base().ok().and_then(Resolver::lent_digest);
+        if lent.is_some() || self.profile_mount.is_some() {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(&world);
+            if let Some(lent) = lent {
+                hasher.update(&lent);
+            }
+            if let Some(mount) = &self.profile_mount {
+                hasher.update(b"kjk-profile-v1");
+                hasher.update(&mount.profile.digest());
+                for layer in &mount.active_layers {
+                    if layer.kind != vfs::profile::LayerKind::ModFolder {
+                        continue;
+                    }
+                    let index = DirIndex::build(&layer.path).ok()?;
+                    hasher.update(&(layer.name.len() as u64).to_le_bytes());
+                    hasher.update(layer.name.as_bytes());
+                    for (rel, path) in index.iter() {
+                        let meta = std::fs::metadata(path).ok()?;
+                        let modified = meta
+                            .modified()
+                            .ok()?
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |since| since.as_nanos());
+                        hasher.update(&(rel.len() as u64).to_le_bytes());
+                        hasher.update(rel.as_bytes());
+                        hasher.update(&meta.len().to_le_bytes());
+                        hasher.update(&modified.to_le_bytes());
+                    }
+                }
+            }
+            world = *hasher.finalize().as_bytes();
+        }
+        if let Some(profile) = self.profile_digest {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(&world);
+            hasher.update(vfs::fingerprint::PROFILE_GROUP.as_bytes());
+            hasher.update(&profile);
+            world = *hasher.finalize().as_bytes();
+        }
+        Some(world)
     }
 
     /// The resolver without a module, opened once.
@@ -320,9 +710,28 @@ impl Install {
     fn opened_base(&self) -> &(Result<Resolver, String>, f64) {
         self.base.get_or_init(|| {
             let started = Instant::now();
-            let mut base = Resolver::base(self.game, &self.index, TextureQuality::High)
-                .map_err(|error| error.to_string());
+            self.log_purity_warning();
+            let mut base = match self.pre_base.lock().ok().and_then(|mut guard| guard.take()) {
+                Some(resolver) => Ok(resolver),
+                None => match &self.profile_mount {
+                    Some(mount) => Resolver::base_with_profile(
+                        self.game,
+                        &self.index,
+                        TextureQuality::High,
+                        mount,
+                    ),
+                    None => Resolver::base(self.game, &self.index, TextureQuality::High),
+                }
+                .map_err(|error| error.to_string()),
+            };
             if let Ok(base) = &mut base {
+                if let Some(layer) = self
+                    .record_db
+                    .as_deref()
+                    .and_then(record::RecordDB::global_layer)
+                {
+                    *base = base.with_layer(layer);
+                }
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
                     lend_kotor2_powers(base);
@@ -337,15 +746,63 @@ impl Install {
     pub fn resolver(&self, module: Option<&str>) -> Result<Resolver, String> {
         let base = self.base()?;
         match module {
-            Some(module) => base
-                .with_module(&self.index, module)
-                .map_err(|error| error.to_string()),
+            Some(module) => {
+                let mut res = base
+                    .with_module(&self.index, module)
+                    .map_err(|error| error.to_string())?;
+                if let Some(layer) = self
+                    .record_db
+                    .as_deref()
+                    .and_then(|db| db.module_layer(module))
+                {
+                    res = res.with_layer(layer);
+                }
+                Ok(res)
+            }
             None => Ok(base.clone()),
         }
+    }
+
+    /// Purity status captured when staging this install (`Unknown` without a manifest).
+    pub fn purity(&self) -> InstallPurity {
+        self.purity.clone()
+    }
+
+    /// Diagnostics for any `tsl_patch` layers that failed or panicked while
+    /// opening this profile and were skipped so the game can still start.
+    pub fn patch_errors(&self) -> &[String] {
+        &self.patch_errors
+    }
+
+    /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.
+    pub fn record_db(&self) -> Option<&record::RecordDB> {
+        self.record_db.as_deref()
+    }
+
+    /// Materialized virtual overlay directories attached via the active profile
+    /// (such as cached `LayerKind::TslPatch` outputs).
+    pub fn materialized_overlays(&self) -> &[(String, PathBuf)] {
+        self.profile_mount
+            .as_ref()
+            .map_or(&[], |mount| mount.materialized_overlays.as_slice())
     }
 
     /// `dialog.tlk`, read once for every resolver of the install.
     pub fn talk(&self) -> Option<Arc<Tlk>> {
         self.base().ok()?.talk.get()
+    }
+}
+
+impl Install {
+    fn log_purity_warning(&self) {
+        if let InstallPurity::Dirty { modified, extra } = &self.purity {
+            bevy::log::warn!(
+                target: "installs",
+                game = self.game.key(),
+                "base install has {} modified and {} extra file(s) on disk; virtual staging leaves those untouched",
+                modified.len(),
+                extra.len()
+            );
+        }
     }
 }

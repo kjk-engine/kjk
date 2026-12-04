@@ -46,6 +46,13 @@ pub mod save {
     pub const FEAT_COOP_SHARED_TALK: crate::Since = crate::Since(crate::Stored::Save, 96);
     pub const CONSOLE_MOD_COMMANDS: crate::Since = crate::Since(crate::Stored::Save, 97);
     pub const MOD_COMPAT_2026_11_28: crate::Since = crate::Since(crate::Stored::Save, 98);
+    pub const FEAT_MISSING_FEATS: crate::Since = crate::Since(crate::Stored::Save, 99);
+    pub const FIX_STORY_BUGS_2026_12_01: crate::Since = crate::Since(crate::Stored::Save, 100);
+    pub const AI_CHOICES: crate::Since = crate::Since(crate::Stored::Save, 101);
+    pub const TSL_CUTSCENE_VALIDATION: crate::Since = crate::Since(crate::Stored::Save, 102);
+    pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Save, 103);
+    pub const FIX_MANAAN_BUGS: crate::Since = crate::Since(crate::Stored::Save, 104);
+    pub const SAVE_POWER_FEAT_LABELS: crate::Since = crate::Since(crate::Stored::Save, 105);
     #[allow(unused_imports)]
     pub use crate::pending::since::save::*;
 }
@@ -103,6 +110,14 @@ pub mod snapshot {
     pub const FEAT_COOP_NET_OVERHAUL: crate::Since = crate::Since(crate::Stored::Snapshot, 122);
     pub const CONSOLE: crate::Since = crate::Since(crate::Stored::Snapshot, 123);
     pub const MOD_COMPAT_2026_11_28: crate::Since = crate::Since(crate::Stored::Snapshot, 124);
+    pub const FEAT_MISSING_FEATS: crate::Since = crate::Since(crate::Stored::Snapshot, 125);
+    pub const SCRIPTED_NAVIGATION_OVERHAUL: crate::Since =
+        crate::Since(crate::Stored::Snapshot, 126);
+    pub const AI_CHOICES: crate::Since = crate::Since(crate::Stored::Snapshot, 127);
+    pub const FORCE_REBALANCE_FIXES: crate::Since = crate::Since(crate::Stored::Snapshot, 128);
+    pub const FORCE_REBALANCE_POINTS: crate::Since = crate::Since(crate::Stored::Snapshot, 129);
+    pub const DOOR_REOPEN_QUIET: crate::Since = crate::Since(crate::Stored::Snapshot, 130);
+    pub const CUTSCENE_FIXES: crate::Since = crate::Since(crate::Stored::Snapshot, 131);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }
@@ -113,6 +128,7 @@ pub mod pack {
     pub const COMPANION_THROWS: crate::Since = crate::Since(crate::Stored::Pack, 23);
     pub const FIX_UI_RULES: crate::Since = crate::Since(crate::Stored::Pack, 24);
     pub const FEAT_POWER_ROWS: crate::Since = crate::Since(crate::Stored::Pack, 25);
+    pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Pack, 26);
     #[allow(unused_imports)]
     pub use crate::pending::since::pack::*;
 }

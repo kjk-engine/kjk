@@ -149,11 +149,19 @@ pub(super) fn seat_actions(
                 Ok(())
             }
             // A feat attack chosen from the action bar (`Picks::set`): the
-            // seat's acting body's, at once.
+            // seat's acting body's, at once. A line already in use changes
+            // nothing the player sees, but the sheet is kept for the mark
+            // that the player picked the line (`Picks::player`).
             Action::Feat { hand, line } => {
                 let body = acting(view, seat.0, player);
-                let set = |sheet: &mut Sheet| crate::combat::picks::Picks::set(sheet, *hand, *line);
-                if !changed(view, out, body, set) {
+                let mut line_changed = false;
+                let set = |sheet: &mut Sheet| {
+                    let before = sheet.picks;
+                    line_changed = crate::combat::picks::Picks::set(sheet, *hand, *line);
+                    sheet.picks != before
+                };
+                changed(view, out, body, set);
+                if !line_changed {
                     continue;
                 }
                 Ok(())
@@ -531,6 +539,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
             dialog,
             bark: false,
             cue: None,
+            after_talk: None,
         });
         return;
     }
@@ -561,6 +570,9 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
         pending.asker = Some(user);
         state.pending.push(pending);
     } else if let Some(dialog) = view.conversation(object) {
+        if kind == Some(ObjectKind::Creature) {
+            state.clear_queue(object, host);
+        }
         state.talk.asked.push(script::dialogue::Start {
             owner: object,
             pc: player,
@@ -568,6 +580,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
             dialog: dialog.to_string(),
             bark: false,
             cue: None,
+            after_talk: None,
         });
     } else if kind == Some(ObjectKind::Placeable) {
         state.last.insert((object.0, script::last::USED), user.0);

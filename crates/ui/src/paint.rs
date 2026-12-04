@@ -36,7 +36,11 @@
 use fmt_odyssey::gui::align;
 use fmt_odyssey::gui::{Border, Control, Gui, Kind};
 
-use crate::draw::{DrawList, Quad, TextureId, Textures};
+use std::sync::Arc;
+
+use asset_odyssey::font::Font;
+
+use crate::draw::{DrawList, Mark, Quad, Sizing, TextureId, Textures, Words, sized};
 use crate::skin::{self, Source};
 
 /// The space between a KOTOR 2 row's icon square and its name.
@@ -116,7 +120,7 @@ const FLOW_ARROW_IMAGE: &str = "uibit_abi_arrow";
 /// taken (KOTOR 2's feat flow), an item the member may not wear (the equip
 /// list's `CSWGuiInGameItemEntry::SetCanUse`), a number items and effects
 /// lower (`bonus_colour`).
-pub(crate) const RED: [f32; 3] = [0.74, 0.11, 0.0];
+pub(crate) const RED: [f32; 3] = tokens::REFUSED;
 /// KOTOR 2's `CGuiInGame::COLOR_NEW_BONUS` and `COLOR_NEW_TEXT`.
 const NEW_BONUS: [f32; 3] = [0.95, 0.66, 0.3];
 const NEW_TEXT: [f32; 3] = [0.1, 0.7, 0.55];
@@ -133,8 +137,64 @@ pub fn bonus_colour(bonus: i32) -> [f32; 3] {
     }
 }
 
-/// KOTOR 2's near-black teal behind a panel's words (`Palette::panel`).
-pub(crate) const TSL_PANEL: [f32; 3] = [0.0, 0.05, 0.045];
+/// The palettes' colours, written by the build script from
+/// `data/ui/tokens.json`.
+pub(crate) mod tokens {
+    use super::{Catalogue, Device, Outline, Palette};
+    include!(concat!(env!("OUT_DIR"), "/tokens.rs"));
+}
+
+/// The UI catalogue's own colours in the game, which stand around the
+/// screens (`data/ui/tokens.json`, `catalogue`): those of its bar and
+/// notices, its device frame, its stripes backdrop and its outline view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Catalogue {
+    /// The name of a fact, such as "Story".
+    pub label: [f32; 3],
+    /// A fact's value.
+    pub value: [f32; 3],
+    /// A key's name.
+    pub key: [f32; 3],
+    /// The bar's plate.
+    pub plate: [f32; 3],
+    /// The lines between the bar's facts.
+    pub divider: [f32; 3],
+    pub device: Device,
+    /// The two greys of the stripes backdrop, dark then light.
+    pub stripes: [[f32; 3]; 2],
+    pub outline: Outline,
+}
+
+/// The colours of the device drawn around the screen (`device_frame`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Device {
+    pub body: [f32; 3],
+    /// A solid part, such as a stand.
+    pub solid: [f32; 3],
+    /// A stick, a button or a trackpad.
+    pub control: [f32; 3],
+    /// The lines around every part.
+    pub line: [f32; 3],
+}
+
+/// The colours of the catalogue's outline view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Outline {
+    /// The frames of each open screen, from the bottom one up.
+    pub screens: [[f32; 3]; 4],
+    /// The focused control's frame.
+    pub focus: [f32; 3],
+    /// The plate behind a control's tag.
+    pub tag_plate: [f32; 3],
+}
+
+/// A colour of three components with an alpha of 1.
+pub const fn opaque([red, green, blue]: [f32; 3]) -> [f32; 4] {
+    [red, green, blue, 1.0]
+}
+
+/// The UI catalogue's colours (`Catalogue`).
+pub const CATALOGUE: Catalogue = tokens::CATALOGUE;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
@@ -147,18 +207,8 @@ pub struct Palette {
 }
 
 impl Palette {
-    pub const K1: Palette = Palette {
-        base: [0.0, 0.639_216, 0.952_941],
-        hilight: [0.980_392, 1.0, 0.0],
-        disabled: [0.0, 0.349_02, 0.549_02],
-        panel: [0.0, 0.02, 0.05],
-    };
-    pub const TSL: Palette = Palette {
-        base: [0.192_157, 0.768_627, 0.647_059],
-        hilight: [0.768_627, 0.768_627, 0.686_275],
-        disabled: [0.513_725, 0.513_725, 0.415_686],
-        panel: TSL_PANEL,
-    };
+    pub const K1: Palette = tokens::K1;
+    pub const TSL: Palette = tokens::TSL;
 
     /// The colours of `game`'s own screens.
     pub fn of(game: vfs::Game) -> Palette {
@@ -178,12 +228,9 @@ pub struct Row {
     pub told: Option<u32>,
     /// A check box row's box is ticked (KOTOR 2's options lists).
     pub checked: bool,
-    /// Drawn in the disabled colour, while it is still pointed at and
-    /// described: an option that kjk does not do yet.
-    pub greyed: bool,
-    /// Drawn without a check box's mark, in a list whose rows are check
-    /// boxes: an options row that steps a choice or opens a page.
-    pub unmarked: bool,
+    /// Non-interactive section header: rendered as a dimmed/accented label,
+    /// with no checkbox, no arrows, and no hover/focus selection highlight.
+    pub section: bool,
     pub icon: Option<String>,
     /// An image at the row's right end, as tall as the row and as wide as
     /// its own shape (a pad's buttons, `icons`).
@@ -193,10 +240,9 @@ pub struct Row {
     pub value: Option<Vec<u8>>,
     pub frame: Option<String>,
     pub count: Option<u32>,
-    /// Drawn faded (waiting on the host).
-    pub dimmed: bool,
-    /// Drawn in red, chosen or not: an item the member may not wear.
-    pub refused: bool,
+    /// How its usual look is changed. A dimmed row is drawn faded, as one
+    /// waiting on the host.
+    pub look: Look,
     /// KOTOR 2's minus and plus arrows at the row's two ends, as its stepped
     /// options have them: an options row that steps a value down and up
     /// (`arrow_at`).
@@ -207,7 +253,10 @@ pub struct Row {
 }
 
 /// KOTOR 2's minus and plus arrows, the images its stepped options draw.
-const ARROW_IMAGES: [&str; 2] = ["uibit_arrowneg_p", "uibit_arrowpos_p"];
+const ARROW_IMAGES: [&str; 2] = [
+    crate::tokens::texture::ARROW_MINUS,
+    crate::tokens::texture::ARROW_PLUS,
+];
 /// The parts of a row with arrows that a pointer can be on
 /// (`arrow_at`): its minus arrow and its plus arrow. Anywhere else on the
 /// row is part 0.
@@ -288,6 +337,30 @@ pub struct ListView {
     pub follow: bool,
 }
 
+/// How a control's or a list row's usual look is changed. Any of these may
+/// be set together.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Look {
+    /// Its border, or the picture in its place, at the pulsing alpha
+    /// (`Painter::pulsing`): KOTOR's pulsing borders.
+    pub pulsing: bool,
+    /// Its text and border in red whether chosen or not: an item the member
+    /// may not wear.
+    pub refused: bool,
+    /// Its text and border in the disabled colour while it still takes a
+    /// press, or is still pointed at and described: K1's map page's return
+    /// button, where a press says why it is refused, and an option that
+    /// kjk does not do yet.
+    pub greyed: bool,
+    /// A check box drawn with its words alone, without its mark: an options
+    /// row that steps a choice or opens a page.
+    pub unmarked: bool,
+    /// Everything the control draws is in the disabled look (`dim`): faded
+    /// to the opacity `DIMMED` and in shades of grey. The HUD dims an action
+    /// bar slot that the character cannot use now.
+    pub dimmed: bool,
+}
+
 /// What a screen says of a control this frame.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ControlState {
@@ -333,21 +406,29 @@ pub struct ControlState {
     /// drawn in in place of the layout's bar colour (KOTOR's own vitality
     /// red and poisoned green): the art kept, unlike `tint`.
     pub bar: (Option<String>, Option<[f32; 3]>),
-    /// Its border, or the picture in its place, at the pulsing alpha
-    /// (`Painter::pulsing`): KOTOR's pulsing borders.
-    pub pulsing: bool,
-    /// Its text and border in red whether chosen or not (`Row::refused`).
-    pub refused: bool,
-    /// Its text and border in the disabled colour while it still takes a
-    /// press (K1's map page's return button, refused: a press says why).
-    pub greyed: bool,
-    /// A check box drawn with its words alone, without its mark
-    /// (`Row::unmarked`).
-    pub unmarked: bool,
-    /// Everything the control draws is in the disabled look (`dim`): faded
-    /// to the opacity `DIMMED` and in shades of grey. The HUD dims an action
-    /// bar slot that the character cannot use now.
-    pub dimmed: bool,
+    /// A colour the control shows as what it holds, apart from its frame
+    /// and its words: a swatch's (`crate::components`). It is the colour
+    /// itself, never recoloured for KOTOR 1.
+    pub shown_colour: Option<[f32; 3]>,
+    /// Numbers for the control's component by name, such as where a slider's
+    /// fill starts (`value_named`). Each component lists the names it reads
+    /// (`Component::values`), so a new component needs no new field here.
+    pub values: Vec<(&'static str, f32)>,
+    /// The stack sets it on an edit box that holds no words, so that the
+    /// layout's hint shows (`Own::hint`).
+    pub empty: bool,
+    /// How its usual look is changed.
+    pub look: Look,
+}
+
+impl ControlState {
+    /// The number the screen gives the control's component as `name`
+    /// (`values`).
+    pub fn value_named(&self, name: &str) -> Option<f32> {
+        (self.values.iter())
+            .find(|(known, _)| *known == name)
+            .map(|(_, value)| *value)
+    }
 }
 
 /// Whether a control shows words: the screen's, a strref's, or the
@@ -387,6 +468,54 @@ pub(crate) fn words_view(textures: &dyn Textures, state: &ControlState) -> Optio
     })
 }
 
+/// What every painter of one frame paints with besides its textures and
+/// its layout's source: the palette, a pulsing border's alpha this frame
+/// (`Stack::pulsing`), and whether each control leaves a mark for a
+/// control tree (`DrawList::marks`). Painters are handed out by
+/// `Brush::painter`, so none forgets the marks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Brush {
+    pub palette: Palette,
+    pulsing: f32,
+    marked: bool,
+}
+
+impl Brush {
+    pub fn new(palette: Palette, pulsing: f32, marked: bool) -> Brush {
+        Brush {
+            palette,
+            pulsing,
+            marked,
+        }
+    }
+
+    pub fn pulsing(self) -> f32 {
+        self.pulsing
+    }
+
+    /// Each control drawn leaves a mark for a control tree.
+    pub fn marks(self) -> bool {
+        self.marked
+    }
+
+    /// The same brush with what pulses at full alpha, for a list kept over
+    /// frames that is dimmed by each frame's pulse (`Painter::pulses`).
+    pub fn steady(self) -> Brush {
+        Brush {
+            pulsing: 1.0,
+            ..self
+        }
+    }
+
+    pub fn painter<'a>(self, textures: &'a mut dyn Textures, source: Source) -> Painter<'a> {
+        let mut painter = Painter::new(textures, self.palette);
+        painter.source = source;
+        painter.pulsing = self.pulsing;
+        painter.marked = self.marked;
+        painter
+    }
+}
+
 pub struct Painter<'a> {
     pub textures: &'a mut dyn Textures,
     pub palette: Palette,
@@ -401,6 +530,12 @@ pub struct Painter<'a> {
     /// 1 and multiplies these quads' alpha by the pulse of each frame.
     pub pulses: Vec<std::ops::Range<usize>>,
     pub refusals: Vec<String>,
+    /// Each control painted leaves a mark (`DrawList::marks`). Only the
+    /// headless renders want them.
+    marked: bool,
+    /// The mark of the control being painted, which the words it sets are
+    /// added to.
+    marking: Option<usize>,
 }
 
 /// A texture name that means "none".
@@ -475,7 +610,18 @@ impl<'a> Painter<'a> {
             pulsing: 1.0,
             pulses: Vec::new(),
             refusals: Vec::new(),
+            marked: false,
+            marking: None,
         }
+    }
+
+    /// The part of `control` inside its frame, where its words go.
+    pub(crate) fn inside_frame(&self, control: &Control) -> [f32; 4] {
+        let rect = rect_of(control);
+        control
+            .border
+            .as_ref()
+            .map_or(rect, |border| inner(rect, self.dimension(border)))
     }
 
     /// `border`'s dimension in layout pixels (`dimension`), at the
@@ -616,8 +762,6 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// `bytes` in `font` inside `rect`, wrapped, aligned and cut at the
-    /// box (at least one line shows).
     /// The image `name` as large as fits `area` with its own shape,
     /// centred across it at its top (a pad's buttons over an action slot).
     pub fn badge(&mut self, name: &str, area: [f32; 4], out: &mut DrawList) {
@@ -739,6 +883,40 @@ impl<'a> Painter<'a> {
         );
     }
 
+    /// What it paints next is `tag`, a control of kjk's own that no
+    /// layout holds, of `kind` at `rect`: its mark, when it leaves marks,
+    /// takes the words set until `close_own`, which is given what this
+    /// returns.
+    pub fn own(
+        &mut self,
+        tag: &str,
+        kind: Kind,
+        rect: [f32; 4],
+        out: &mut DrawList,
+    ) -> Option<usize> {
+        let outer = self.marking;
+        if self.marked {
+            self.marking = Some(out.marks.len());
+            out.marks.push(Mark {
+                tag: tag.to_string(),
+                id: -1,
+                kind,
+                component: None,
+                rect,
+                focused: false,
+                disabled: false,
+                strref: None,
+                words: Vec::new(),
+            });
+        }
+        outer
+    }
+
+    /// The control `own` opened closed.
+    pub fn close_own(&mut self, outer: Option<usize>) {
+        self.marking = outer;
+    }
+
     pub fn text(
         &mut self,
         font: &str,
@@ -748,13 +926,43 @@ impl<'a> Painter<'a> {
         color: [f32; 4],
         out: &mut DrawList,
     ) {
+        self.text_sized((font, 1.0), bytes, rect, alignment, color, out);
+    }
+
+    /// The font `name` at `size` times its own size (`font_at`).
+    pub fn font_at(&mut self, name: &str, size: f32) -> Option<(TextureId, Arc<Font>)> {
+        font_at(&mut *self.textures, self.source, name, size)
+    }
+
+    /// `bytes` in `font` at a size (`font_at`) inside `rect`, wrapped,
+    /// aligned and cut at the box (at least one line shows).
+    pub fn text_sized(
+        &mut self,
+        (font, size): (&str, f32),
+        bytes: &[u8],
+        rect: [f32; 4],
+        alignment: i32,
+        color: [f32; 4],
+        out: &mut DrawList,
+    ) {
         if bytes.is_empty() {
             return;
         }
-        let Some((id, font)) = self.textures.font(self.source, font) else {
+        let font_name = font;
+        let Some((id, font)) = self.font_at(font, size) else {
             self.refuse(format!("font {font}"));
             return;
         };
+        if let Some(mark) = self.marking.and_then(|at| out.marks.get_mut(at)) {
+            mark.words.push(Words {
+                bytes: bytes.to_vec(),
+                font_name: font_name.to_string(),
+                font: font.clone(),
+                texture: id,
+                rect,
+                color,
+            });
+        }
         let [l, t, w, h] = rect;
         let (tw, th) = self.textures.size(id);
         let (du, dv) = (0.5 / tw.max(1) as f32, 0.5 / th.max(1) as f32);
@@ -806,7 +1014,8 @@ impl<'a> Painter<'a> {
         let (Some(text), false) = (&control.text, state.shorter.is_empty()) else {
             return words;
         };
-        let Some((_, font)) = self.textures.font(self.source, &text.font) else {
+        let size = control.own.text_size.unwrap_or(1.0);
+        let Some((_, font)) = self.font_at(&text.font, size) else {
             return words;
         };
         let [_, _, width, height] = rect_of(control);
@@ -847,25 +1056,30 @@ impl<'a> Painter<'a> {
         state: &ControlState,
         base: Option<[f32; 3]>,
     ) -> [f32; 4] {
-        if state.disabled || state.greyed {
+        if state.disabled || state.look.greyed {
             return rgba(self.palette.disabled, 1.0);
         }
         let chosen = state.selected && control.kind != Kind::CheckBox;
         if state.focused || chosen {
-            let lit = control.hilight.as_ref().is_some_and(has_textures);
-            let alpha = if state.focused && !lit {
+            // A control with highlight art or drawn by a component shows its
+            // focus steadily, so its words do not pulse, unless the layout
+            // says otherwise (`Own::pulse`).
+            let steady =
+                control.hilight.as_ref().is_some_and(has_textures) || control.component.is_some();
+            let pulses = control.own.pulse.unwrap_or(!steady);
+            let alpha = if state.focused && pulses {
                 self.pulse
             } else {
                 1.0
             };
-            let color = if state.refused {
+            let color = if state.look.refused {
                 self.color(Some(RED))
             } else {
                 self.palette.hilight
             };
             return rgba(color, alpha);
         }
-        if state.refused {
+        if state.look.refused {
             return rgba(self.color(Some(RED)), 1.0);
         }
         let color = match state.tint {
@@ -899,6 +1113,25 @@ impl<'a> Painter<'a> {
         }
         let rect = rect_of(control);
         let from = out.quads.len();
+        let outer = self.marking;
+        if self.marked {
+            self.marking = Some(out.marks.len());
+            out.marks.push(Mark {
+                tag: control.tag.clone(),
+                id: control.id,
+                kind: control.kind,
+                component: (control.component.as_deref()).map(|placed| placed.name.clone()),
+                rect,
+                focused: state.focused,
+                disabled: state.disabled || state.look.greyed,
+                strref: match (&state.text, state.strref, &control.text) {
+                    (Some(_), _, _) => None,
+                    (None, Some(strref), _) => Some(strref),
+                    (None, None, text) => text.as_ref().and_then(|text| text.strref),
+                },
+                words: Vec::new(),
+            });
+        }
         let border = if control.kind == Kind::CheckBox {
             match (state.selected, state.focused) {
                 (true, true) => textured(&control.hilight_selected).or(textured(&control.selected)),
@@ -913,25 +1146,29 @@ impl<'a> Painter<'a> {
                 .flatten()
                 .or(control.border.as_ref())
         };
-        let alpha = if state.pulsing { self.pulsing } else { 1.0 };
+        let alpha = if state.look.pulsing {
+            self.pulsing
+        } else {
+            1.0
+        };
         let can_hover = !state.disabled
-            && !state.greyed
-            && !state.refused
+            && !state.look.greyed
+            && !state.look.refused
             && !state.focused
             && !state.selected
             && state.hovered;
         // The quads drawn at that alpha start here, when any is.
-        let mut pulses = state.pulsing.then_some(out.quads.len());
-        let marked = !(control.kind == Kind::CheckBox && state.unmarked);
+        let mut pulses = state.look.pulsing.then_some(out.quads.len());
+        let marked = !(control.kind == Kind::CheckBox && state.look.unmarked);
         if let Some(border) = border.filter(|_| marked) {
-            let mut tint = if state.disabled || state.greyed {
+            let mut tint = if state.disabled || state.look.greyed {
                 self.palette.disabled
-            } else if state.refused {
+            } else if state.look.refused {
                 self.color(Some(RED))
             } else {
                 state.tint.unwrap_or_else(|| self.color(border.color))
             };
-            if can_hover && !state.disabled && !state.greyed && !state.refused {
+            if can_hover && !state.disabled && !state.look.greyed && !state.look.refused {
                 tint = mix(tint, self.palette.hilight, HOVER_MIX);
             }
             let mut border = border.clone();
@@ -998,21 +1235,48 @@ impl<'a> Painter<'a> {
             Kind::Slider => self.thumb(control, state, out),
             _ => {}
         }
+        crate::components::paint(control, state, self, out);
         if control.kind != Kind::ListBox
             && let Some(text) = &control.text
         {
             let words = self.shown_words(control, state);
             let color = self.text_color(control, state, text.color);
             let font = text.font.clone();
-            let inner = control
-                .border
-                .as_ref()
-                .map_or(rect, |border| inner(rect, self.dimension(border)));
-            self.text(&font, &words, inner, text.alignment, color, out);
+            let size = control.own.text_size.unwrap_or(1.0);
+            let inner = self.inside_frame(control);
+            if let Some(hint) = control.own.hint.as_ref().filter(|_| state.empty) {
+                self.hint(control, (&font, size), hint, inner, out);
+            }
+            self.text_sized((&font, size), &words, inner, text.alignment, color, out);
         }
-        if state.dimmed {
+        if state.look.dimmed {
             dim(&mut out.quads[from..]);
         }
+        self.marking = outer;
+    }
+
+    /// An empty edit box's hint (`Own::hint`), in its hint colour or else
+    /// the disabled colour, after the room of the caret and a space, so the
+    /// caret blinks before the hint and the hint stays still.
+    fn hint(
+        &mut self,
+        control: &Control,
+        (font, size): (&str, f32),
+        hint: &[u8],
+        inner: [f32; 4],
+        out: &mut DrawList,
+    ) {
+        let caret = self
+            .font_at(font, size)
+            .map_or(0.0, |(_, font)| font.measure(b"_ "));
+        let [l, t, w, h] = inner;
+        let color = match control.own.hint_color {
+            Some(color) => self.color(Some(color)),
+            None => self.palette.disabled,
+        };
+        let alignment = control.text.as_ref().map_or(0, |text| text.alignment);
+        let rect = [l + caret, t, (w - caret).max(0.0), h];
+        self.text_sized((font, size), hint, rect, alignment, rgba(color, 1.0), out);
     }
 
     /// Where a check box's mark goes in its row `rect`: at the row's left,
@@ -1170,28 +1434,33 @@ impl<'a> Painter<'a> {
                 && !is_selected
                 && view.hover.is_some_and(|(hovered, _)| hovered == index);
             let row_state = ControlState {
-                focused: is_focused,
+                focused: !row.section && is_focused,
                 disabled: state.disabled,
-                selected: if proto.kind == Kind::CheckBox {
+                selected: if row.section {
+                    false
+                } else if proto.kind == Kind::CheckBox {
                     row.checked
                 } else {
                     row.checked || is_selected
                 },
-                hovered: is_hovered,
-                greyed: row.greyed,
-                unmarked: row.unmarked,
+                hovered: !row.section && is_hovered,
+                look: Look {
+                    greyed: row.look.greyed || row.section,
+                    unmarked: row.look.unmarked || row.section,
+                    dimmed: false,
+                    ..row.look
+                },
                 text: row.told.is_none().then(|| row.text.clone()),
                 strref: row.told,
                 skin_strref: row.told.is_some(),
-                refused: row.refused,
                 ..ControlState::default()
             };
             let start = out.quads.len();
             if row.cells.is_empty() {
                 self.row(&placed, row, &row_state, out);
-                if row.arrows {
+                if row.arrows && !row.section {
                     // KOTOR 2's own arrow colour, lit and greyed as the row.
-                    let tint = if row_state.focused || row.greyed {
+                    let tint = if row_state.focused || row.look.greyed {
                         self.text_color(&placed, &row_state, None)
                     } else {
                         rgba(self.color(Some(crate::skin::TSL_LAYOUT.base)), 1.0)
@@ -1212,7 +1481,7 @@ impl<'a> Painter<'a> {
                 quad.clip = Some(quad.clip.map_or(clip, |inner| intersect(inner, clip)));
                 // A dimmed row is only faded. The grey of `dim` is for
                 // disabled icons alone.
-                if row.dimmed {
+                if row.look.dimmed {
                     quad.color[3] *= DIMMED;
                 }
             }
@@ -1297,14 +1566,14 @@ impl<'a> Painter<'a> {
             gap = ROW_GAP;
         }
         let lit = proto.hilight.as_ref().filter(|border| has_textures(border));
-        let tint = if state.refused {
+        let tint = if state.look.refused {
             self.color(Some(RED))
         } else if state.focused || state.selected {
             lit.or(proto.border.as_ref())
                 .map_or(self.palette.hilight, |border| self.color(border.color))
         } else {
             let base = self.color(proto.border.as_ref().and_then(|border| border.color));
-            if state.hovered && !state.disabled && !state.greyed {
+            if state.hovered && !state.disabled && !state.look.greyed {
                 mix(base, self.palette.hilight, HOVER_MIX)
             } else {
                 base
@@ -1444,8 +1713,10 @@ impl<'a> Painter<'a> {
         let (width, height) = gui.frame();
         out.size = (width as f32, height as f32);
         let start = out.quads.len();
+        let marked = out.marks.len();
         let root = Control {
             kind: Kind::Panel,
+            id: -1,
             tag: gui.tag.clone(),
             extent: fmt_odyssey::gui::Rect {
                 left: 0,
@@ -1467,6 +1738,14 @@ impl<'a> Painter<'a> {
             if let Some(clip) = &mut quad.clip {
                 clip[0] += x;
                 clip[1] += y;
+            }
+        }
+        for mark in &mut out.marks[marked..] {
+            mark.rect[0] += x;
+            mark.rect[1] += y;
+            for words in &mut mark.words {
+                words.rect[0] += x;
+                words.rect[1] += y;
             }
         }
     }
@@ -1560,9 +1839,10 @@ pub fn row_height(
 ) -> i32 {
     let height = proto.extent.height;
     let font = proto.text.as_ref().map(|words| words.font.clone());
+    let size = proto.own.text_size.unwrap_or(1.0);
     let Some((_, font)) = font
         .filter(|_| fit)
-        .and_then(|font| textures.font(source, &font))
+        .and_then(|font| font_at(textures, source, &font, size))
     else {
         return height;
     };
@@ -1574,6 +1854,47 @@ pub fn row_height(
     let lines = wrap(&font, text, width).len();
     let frame = rect[3] - inner_height;
     height.max((lines as f32 * font.line_height() + frame).ceil() as i32)
+}
+
+/// The font `name`, read from `source`, at `size` times its own size
+/// (`Own::text_size`).
+///
+/// The size is rounded so that a line is a whole number of the display's
+/// physical pixels, which keeps the glyphs' edges sharp. Above its own size
+/// a font is read from its large sheet where the small one would be read
+/// (`SmallFonts`), since a large sheet drawn smaller is sharper than a small
+/// one drawn larger.
+pub fn font_at(
+    textures: &mut dyn Textures,
+    source: Source,
+    name: &str,
+    size: f32,
+) -> Option<(TextureId, Arc<Font>)> {
+    if size == 1.0 {
+        return textures.font(source, name);
+    }
+    let sizing = textures.sizing();
+    let (_, own) = textures.font(source, name)?;
+    let mut sheet = sizing;
+    if size > 1.0 && sizing.suffix == Some('a') {
+        let large = Sizing {
+            suffix: Some('b'),
+            ..sizing
+        };
+        if let Some((_, read)) = sized(textures, large, |textures| textures.font(source, name)) {
+            sheet = Sizing {
+                text: sizing.text * own.height / read.height.max(1.0),
+                ..large
+            };
+        }
+    }
+    let pixels = (own.height * size / sizing.pixel.max(f32::EPSILON)).round();
+    let exact = pixels * sizing.pixel / own.height.max(f32::EPSILON);
+    let drawn = Sizing {
+        text: sheet.text * exact,
+        ..sheet
+    };
+    sized(textures, drawn, |textures| textures.font(source, name))
 }
 
 /// A talk-table entry's `words` with its `tokens` (`<CUSTOM0>`, by name)

@@ -1,6 +1,27 @@
 # The game's screens (`ui`, `game::ui_view`)
 
 KOTOR's own `.gui` layouts, drawn by our GUI runtime over the live world.
+[`UI-GUIDELINES.md`](UI-GUIDELINES.md) holds the principles and the numbered rules every screen is held to.
+
+The tools for making a screen each have a page of their own.
+
+- [`UI-LAYOUTS.md`](UI-LAYOUTS.md) describes kjk's layout files, their
+  fields and repeated controls, the design tokens and the fonts.
+- [`UI-COMPONENTS.md`](UI-COMPONENTS.md) describes the components, what a
+  component's paint can use, and the steps to make a new one.
+- [`UI-CATALOGUE.md`](UI-CATALOGUE.md) describes the stories of every
+  screen, the control trees, the captures of play and the catalogue in the
+  game.
+- [`UI-LOOP.md`](UI-LOOP.md) describes the loop of editing a screen and
+  looking at it, with the watch, the headless catalogue and its command
+  file.
+
+A new screen is a module in `crates/ui/src/screens/` and one entry in
+`screens::SCREENS`. `screens::open` and the story stage read that table,
+and the options pages are in it too. A screen that needs stand-in data
+in the catalogue names a function of its own module in its entry
+(`screens::StandIn`, docs/UI-CATALOGUE.md, "Stand-ins").
+
 - **`fmt_odyssey::gui`** reads a layout; **`asset_odyssey::font`** a TXI
   bitmap font. Child extents are relative to the root; the frame is
   640 × 480 unless the root reaches past it (`mainmenu16x12`, `mipc28x6`).
@@ -505,12 +526,12 @@ The credits (`credits`, KOTOR 2's `credits_p`, skinned), which a script
 starts (`StartCreditSequence`: K1's ending): each `credits.2da` row's
 block of names rises through the list on black (`ListView::roll`, 40
 layout pixels a second [verify]), the music `credits` looping, then the
-main menu; Back goes there at once. The game's end without its death
-screen (`EndGame(FALSE)`) is the main menu at once, unless credits roll;
-both wait for the movies before them. A game won is noted beside the
-saves with each player's own character as it ended (`played.json`), for
-the main menu. With its death screen the game is
-lost: the fall's box (below).
+main menu; Back goes there at once. The game's end (`EndGame(FALSE)`)
+after credits or a credits-rolling ending movie goes to the main menu
+once credits finish, and notes the game won beside the saves with each
+player's own character as it ended (`played.json`); without credits, it
+is lost (the fall's box below). Both wait for the movies before them.
+With its death screen (`EndGame(TRUE)`) the game is lost too.
 
 Pazaak (`pazaak_wager`, `pazaak_setup`, `pazaak_game`;
 `game::pazaak_view`, `docs/PAZAAK.md`) is KOTOR's three screens over
@@ -670,7 +691,9 @@ Running and checking:
   offers Security too (below). The host's answer is the feedback log's,
   in the game's own lines. `kjk play --skill security=N` gives the
   players N ranks.
-- Console verbs: `ui open <screen>`, `ui show <layout>`, `ui press <TAG>`,
+- Console verbs: `ui open <screen>`, `ui show <layout>`, `ui capture NAME [FOLDER]`
+  (the view model of that moment as a capture of play; "Captures of play"
+  below), `ui press <TAG>`,
   `ui nav up|down|left|right|activate`, `ui type <text>`, `ui back`,
   `ui close`, `ui security [spike]`, `ui use TAG open|close|talk|use` (a
   Use of the nearest object so tagged), `ui wear TEMPLATE` and `ui unwear
@@ -712,6 +735,15 @@ Running and checking:
 - `kjk gui probes` runs the checks the approved test `gui_layouts` asserts.
   `kjk gui render k1 <layout>` draws one layout; `kjk gui sweep` paints
   every layout of each install; `kjk gui sheet` makes a contact sheet.
+- **Control trees** is described in docs/UI-CATALOGUE.md, "Control trees".
+- **UI catalogue** is described in docs/UI-CATALOGUE.md.
+- **Captures of play** is described in docs/UI-CATALOGUE.md, "Captures of play".
+- **The catalogue in the game** is described in docs/UI-CATALOGUE.md, "The catalogue in the game".
+- **3D views in the catalogue** is described in docs/UI-CATALOGUE.md, "3D views in the catalogue".
+- **Working with the catalogue** is described in docs/UI-LOOP.md.
+- **Design tokens** is described in docs/UI-LAYOUTS.md, "Design tokens".
+- **Layout files** is described in docs/UI-LAYOUTS.md.
+- **Components** is described in docs/UI-COMPONENTS.md.
 - Settings live in the user's config folder (`KJK_SETTINGS` overrides it).
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
@@ -930,7 +962,7 @@ Running and checking:
   rounded rim (its option buttons' `uibit_brdr_16wc`/`16we`) in the
   campaign's colour over a dark fill, "COMBAT DEBUG", then a row per key
   (the key in the highlight colour, what it does, its state at the right:
-  the foe F2 calls in, god mode bright when on).
+  the foe F3 calls in, god mode bright when on).
 The equip page: a slot chosen lists what the party carries that fits it,
 after "None" and, on a line of its own, what the slot holds marked
 "(Equipped)" (choosing that row changes nothing; the list's rows grow to

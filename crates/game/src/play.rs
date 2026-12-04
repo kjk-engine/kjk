@@ -107,6 +107,8 @@ pub struct Options<'a> {
     /// The character the first seat plays as, when one was made (a new
     /// world's only: a save's players are its own).
     pub made: Option<crate::persona::Made<'a>>,
+    /// Optional validated mod staging profile and runtime rulebook overlay.
+    pub profile: Option<Arc<crate::profile::LoadedProfile>>,
 }
 
 /// Everything a play run needs: the scene to draw, the sim to host, the
@@ -223,6 +225,8 @@ pub struct Wear {
     /// The model worn on the head (`headgear`), hung on its `gogglehook`.
     pub headgear: Option<String>,
     pub strides: [f32; 2],
+    /// Vertical look limit (`appearance.2da`'s `head_arc_v`), if present.
+    pub head_arc_v: Option<f32>,
     /// The env map its body and head are drawn with.
     pub envmap: asset_odyssey::creature::EnvMap,
 }
@@ -253,6 +257,7 @@ fn wears(
                 texture: None,
                 headgear: None,
                 strides: STRIDES,
+                head_arc_v: None,
                 envmap: Default::default(),
             })
             .collect());
@@ -280,6 +285,7 @@ fn wears(
                     texture: None,
                     headgear: None,
                     strides: STRIDES,
+                    head_arc_v: None,
                     envmap: Default::default(),
                 }
             }))
@@ -374,8 +380,9 @@ pub fn compose(
     let mut weather = viewer::SceneWeather::default();
     let mut sound = None;
     let mut probes = Default::default();
-    let (mut baked, mut dark_unlit) = (false, false);
+    let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
+    let (mut fitted_lights, mut water_sdf) = (None, None);
     let mut name = body.label.clone();
     // A module's scene comes first: its rooms and doors name their models
     // by index.
@@ -400,9 +407,12 @@ pub fn compose(
         notes.extend(module.creature_notes);
         sound = module.sound;
         probes = module.probes;
+        lightmaps = module.lightmaps;
         baked = module.baked;
         dark_unlit = module.dark_unlit;
         stored_lightmaps = module.stored_lightmaps;
+        fitted_lights = module.fitted_lights;
+        water_sdf = module.water_sdf;
     }
     let mut blades = Vec::new();
     let mut arms = BTreeMap::new();
@@ -448,9 +458,12 @@ pub fn compose(
         missing_body_textures: Vec::new(),
         default_envmap: None,
         probes,
+        lightmaps,
         baked,
         dark_unlit,
         stored_lightmaps,
+        fitted_lights,
+        water_sdf,
         entry: None,
         missing_models: Vec::new(),
         rooms,
@@ -721,17 +734,25 @@ pub fn load_for(
             .or(story_seats)
             .unwrap_or(1)
     });
+    let active_rules = options
+        .profile
+        .as_ref()
+        .map(|loaded| Arc::clone(&loaded.rules))
+        .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let (stage, ja) = std::thread::scope(|scope| {
-        let stage = scope.spawn(|| {
+        let profile = options.profile.as_deref();
+        let stage_anims = Arc::new(anims.clone());
+        let stage = scope.spawn(move || {
             timed("kotor stage", || {
-                Stage::named(
+                Stage::named_with_profile(
                     discovery,
                     stage_name,
                     arrive,
-                    Arc::new(anims.clone()),
+                    stage_anims,
                     true,
                     seats,
                     players,
+                    profile,
                 )
             })
         });
@@ -769,7 +790,17 @@ pub fn load_for(
     // The module stage's installer has the base layers open already.
     let base = timed("kotor resolver", || match &stage.installer {
         Some(installer) => installer.base_resolver().cloned(),
-        None => viewer::resolver(discovery, Game::Kotor1, None),
+        None => match options
+            .profile
+            .as_deref()
+            .filter(|loaded| loaded.profile.game == Game::Kotor1)
+        {
+            Some(loaded) => {
+                crate::installs::open_with_profile(discovery, Game::Kotor1, loaded, None)
+                    .and_then(|install| install.base().cloned())
+            }
+            None => viewer::resolver(discovery, Game::Kotor1, None),
+        },
     });
     // Through the first module's archives, as the armory and the wardrobe
     // read later (a module's own armour, body or weapon).
@@ -810,7 +841,7 @@ pub fn load_for(
             (world, Some(first))
         }
         (None, None, None) => {
-            let (world, first) = stage.world(1)?;
+            let (world, first) = stage.world_with_rules(1, Arc::clone(&active_rules))?;
             let mut world =
                 stage::with_followers(world, options.followers, stage.installer.as_deref())?;
             crate::by_hand::set_globals(&mut world, options.globals);
@@ -885,6 +916,9 @@ pub fn load_for(
             (world, first)
         }
     };
+    if options.profile.is_some() {
+        world.set_rules(Arc::clone(&active_rules));
+    }
     let bodies_started = std::time::Instant::now();
     let tsl = world.level().game() == sim::combat::passive::Game::Tsl;
     let wears = wears(
@@ -1036,6 +1070,7 @@ pub fn load_for(
         net: crate::sim_host::Net::Solo,
         seat: sim::Seat(options.seat),
         step_policy: crate::sim_host::StepPolicy::from_env(),
+        rules: active_rules,
     };
     let view = PlayViewSetup {
         bodies,
@@ -1092,6 +1127,18 @@ pub(crate) fn from_save(
             "the stance set {gone} is gone or has other frames on this machine, so no fighter plays it"
         );
     }
+    for gone in world.powers_gone() {
+        bevy::log::warn!(
+            target: "save-migrate",
+            "Force power {gone:?} is absent from the current mods and was cleared from saved sheets/bars"
+        );
+    }
+    for gone in world.feats_gone() {
+        bevy::log::warn!(
+            target: "save-migrate",
+            "feat {gone:?} is absent from the current mods and was cleared from saved sheets/items"
+        );
+    }
     if let Some(report) = world.reconciled() {
         bevy::log::warn!(target: "save-migrate", "{report}");
         for snap in &report.snaps {
@@ -1107,6 +1154,8 @@ pub(crate) fn from_save(
         snapshot: world.snapshot(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     bevy::log::info!(
         target: "saves",
@@ -1290,11 +1339,13 @@ fn kotor_body(
         gait,
         acted,
         loose,
+        head_arc_v,
     } = dressed;
     let body_rig = BodyRig::new(&models[0].ir, rig, hold)
         .walking(gait)
         .with_acted(acted)
-        .wearing(loose);
+        .wearing(loose)
+        .with_head_arc_v(head_arc_v);
     let body_rig = Arc::new(body_rig);
     Ok((models, textures, missing, Some(body_rig)))
 }
@@ -1313,6 +1364,7 @@ pub(crate) struct Dressed {
     pub acted: Vec<(u16, Arc<asset_odyssey::anim::AnimationIr>)>,
     /// The solver of its robe skirts and capes (`loose_parts::worn`).
     pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
+    pub head_arc_v: Option<f32>,
 }
 
 /// `wear`'s body (in its texture) standing at `at`, dressed, in an area
@@ -1379,6 +1431,7 @@ pub(crate) fn dress(
         },
         acted,
         loose,
+        head_arc_v: wear.head_arc_v,
     })
 }
 

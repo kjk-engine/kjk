@@ -54,6 +54,14 @@ the 12-core Mac: a one-line change in `sim` to a new `kjk` took 137 s,
 1%) and its hash is unchanged. CI sets `CARGO_INCREMENTAL=0`: it builds
 once.
 
+The `ui` crate builds at `opt-level` 1 in the dev profile
+(`[profile.dev.package.ui]` in `Cargo.toml`). The screens' pictures drawn
+on the CPU (`kjk gui story`, the probes, the catalogue's control trees)
+spend most of their time in its rasteriser. Measured 2026-11-28 on a busy
+Mac, one story of the modern character designer took 6.9 s at `opt-level`
+0 and 1.8 s at 1, and its pictures were the same to the byte. A rebuild
+after a change to `ui` took 9 s, no longer than before.
+
 Splitting the game out of `launcher` (2026-10-16, same Mac, warm target,
 `cargo build --release -p launcher`, a constant added to the file): a
 change to a verb (`chain.rs`) went from 18 s to 3.5 s, `cargo clippy -p
@@ -129,11 +137,11 @@ of its marks (`RELEASE.md`).
 
 Building it needs, besides the toolchain:
 
-- **NVIDIA's DLSS SDK** at the tag `dlss_wgpu` pairs with: **v310.5.3**
-  for `dlss_wgpu` 4.0.0 (Bevy 0.19, wgpu 29; the crate's readme has the
+- **NVIDIA's DLSS SDK** at the tag `dlss_wgpu` pairs with: **v310.9.1**
+  for `dlss_wgpu` 6.0.1 (Bevy 0.20, wgpu 30; the crate's readme has the
   chart, `Cargo.lock` the version). Read its licence first
   (`LICENSE.txt`, the NVIDIA RTX SDKs licence), then
-  `git clone --depth 1 --branch v310.5.3 https://github.com/NVIDIA/DLSS.git`
+  `git clone --depth 1 --branch v310.9.1 https://github.com/NVIDIA/DLSS.git`
   and set `DLSS_SDK` to that folder's absolute path. The build links its
   static NGX library (`lib/<platform>/`); a run finds the DLSS library in
   `$DLSS_SDK/lib/<platform>/rel/` while `DLSS_SDK` is set, or beside the

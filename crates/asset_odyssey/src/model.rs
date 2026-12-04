@@ -626,6 +626,8 @@ impl ModelIr {
             transparency_hint: mesh.transparency_hint,
             skinned: mesh.skin.is_some(),
             shadow: mesh.shadow,
+            // `mesh.background` (`backgroundgeometry`) is intentionally not
+            // forwarded: TSL sets it on foreground terrain, buildings, and trees.
             skin: None,
             self_illum: first_row(source, SELF_ILLUM)
                 .filter(|row| row.len() >= 3)

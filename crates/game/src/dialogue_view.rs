@@ -41,13 +41,14 @@
 //!   and the blend between them as the voice goes (reone's reading),
 //!   held at the first and last keys; the head rests when the line ends.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
 use audio::{Channel, Clip};
 use bevy::input::gamepad::GamepadButton;
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use fmt_odyssey::ResType;
@@ -105,7 +106,10 @@ pub(crate) fn reads(key: KeyCode) -> bool {
 pub(crate) struct ReplyInput {
     pub active: bool,
     pub focus: u8,
+    pub scroll: usize,
     pub pick: Option<Pick>,
+    line: Option<Line>,
+    wheel_accum: f32,
     pointed: Option<(Line, u8)>,
     answered: Option<Line>,
     host_only: Option<(Line, Vec<bool>)>,
@@ -172,8 +176,10 @@ pub fn install(app: &mut World, setup: Setup) {
         speaking: None,
         lip: None,
         pending_voice: None,
+        warned_voices: BTreeSet::new(),
         face: None,
         models: BTreeMap::new(),
+        chunks: SubtitleChunks::default(),
     });
 }
 
@@ -230,9 +236,89 @@ pub(crate) struct Screen {
     lip: Option<(Lip, u64)>,
     /// In-flight background read + decode for the active line's voice/lip.
     pending_voice: Option<PendingVoice>,
+    /// Voice keys already logged as missing/undecodable this session.
+    warned_voices: BTreeSet<String>,
     /// The speaker's mouth posed with its `talk` clip.
     face: Option<Face>,
     models: BTreeMap<String, Option<ModelIr>>,
+    chunks: SubtitleChunks,
+}
+
+const MAX_SUBTITLE_CHUNKS: usize = 8;
+
+/// Splits a dialogue subtitle on `##` break markers into queued display
+/// segments when the string has between 2 and `MAX_SUBTITLE_CHUNKS` segments.
+fn split_subtitle_chunks(raw: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i + 1 < raw.len() {
+        if &raw[i..i + 2] == b"##" {
+            parts.push(raw[start..i].trim_ascii().to_vec());
+            i += 2;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start == 0 {
+        return None;
+    }
+    parts.push(raw[start..].trim_ascii().to_vec());
+    if (2..=MAX_SUBTITLE_CHUNKS).contains(&parts.len()) {
+        Some(parts)
+    } else {
+        None
+    }
+}
+
+/// Per-conversation queue of subtitle segments split at `##` break markers so
+/// follow-up silent entries advance through the remaining segments.
+#[derive(Default)]
+struct SubtitleChunks {
+    conversation: Option<u32>,
+    line: Option<(u32, u32, u64)>,
+    current: Option<Vec<u8>>,
+    remaining: VecDeque<Vec<u8>>,
+}
+
+impl SubtitleChunks {
+    fn clear(&mut self) {
+        self.conversation = None;
+        self.line = None;
+        self.current = None;
+        self.remaining.clear();
+    }
+
+    fn resolve(&mut self, talk_id: u32, entry: u32, shown_ms: u64, raw: &[u8]) -> Vec<u8> {
+        let key = (talk_id, entry, shown_ms);
+        if self.line == Some(key)
+            && let Some(current) = &self.current
+        {
+            return current.clone();
+        }
+        if self.conversation != Some(talk_id) {
+            self.clear();
+            self.conversation = Some(talk_id);
+        }
+        self.line = Some(key);
+        let next = if let Some(queued) = self.remaining.pop_front() {
+            queued
+        } else if let Some(parts) = split_subtitle_chunks(raw) {
+            let mut iter = parts.into_iter();
+            match iter.next() {
+                Some(first) => {
+                    self.remaining.extend(iter);
+                    first
+                }
+                None => raw.to_vec(),
+            }
+        } else {
+            raw.to_vec()
+        };
+        self.current = Some(next.clone());
+        next
+    }
 }
 
 struct PendingVoice {
@@ -242,7 +328,17 @@ struct PendingVoice {
     shown_ms: u64,
     cue: String,
     name: String,
+    load_clip: bool,
     task: Task<(Option<Clip>, Option<Lip>)>,
+}
+
+/// Stops any active or in-flight line voice and clears lip-sync state.
+fn stop_active_line(screen: &mut Screen, hush: &mut Vec<(SimId, Channel)>) {
+    if let Some(was) = screen.speaking.take() {
+        hush.push((was, Channel::Voice));
+    }
+    screen.lip = None;
+    screen.pending_voice = None;
 }
 
 fn authority_or_presented<'a>(
@@ -745,14 +841,19 @@ fn show(
     let talk = shown(snapshot, own.0, watching.0);
     let leaves = talk.and_then(|talk| snapshot.may_leave(own.0, talk));
     let objects = sim::Instances::in_snapshot(&swap.level, snapshot);
+    let entry_said = talk.filter(|talk| talk.shown_ms != 0).map(|talk| {
+        let fill = Fill::to(snapshot, talk.pc);
+        let (raw, _) = words(&screen, talk, &swap, fill);
+        screen
+            .chunks
+            .resolve(talk.id, talk.entry, talk.shown_ms, &raw)
+    });
     // The line said: the entry's, by its speaker, or the reply a player took
     // while it is shown before it runs, by that player's character.
-    let line = talk.map(|talk| {
+    let line = talk.and_then(|talk| {
         let fill = Fill::to(snapshot, talk.pc);
-        match chosen_words(&screen, talk, &swap, fill) {
-            Some((by, said)) => (by, said),
-            None => (talk.speaker, words(&screen, talk, &swap, fill).0),
-        }
+        chosen_words(&screen, talk, &swap, fill)
+            .or_else(|| entry_said.as_ref().map(|said| (talk.speaker, said.clone())))
     });
     let view = talk.filter(|talk| !computer(&swap, talk)).map(|talk| {
         let fill = Fill::to(snapshot, talk.pc);
@@ -774,6 +875,7 @@ fn show(
             said,
             replies: if answering(talk) { offered } else { Vec::new() },
             focus: input.focus,
+            scroll: input.scroll,
             marks,
             host_only: input.host_only(talk).to_vec(),
             leave: leaves,
@@ -833,20 +935,14 @@ fn show(
         if screen.marks.take().is_some() {
             facts.0.remove("dialogue_marks");
         }
-        if let Some(speaker) = screen.speaking.take() {
-            hush.0.push((speaker, Channel::Voice));
-        }
-        screen.lip = None;
-        screen.pending_voice = None;
+        screen.chunks.clear();
+        stop_active_line(&mut screen, &mut hush.0);
         return;
     };
-    // A line played or skipped: its voice and lips stop.
-    if talk.until_ms == u64::MAX
-        && let Some(was) = screen.speaking.take()
-    {
-        hush.0.push((was, Channel::Voice));
-        screen.lip = None;
-        screen.pending_voice = None;
+    // A line played or skipped: its voice and lips stop, including any
+    // in-flight decode that has not yet started playing.
+    if talk.until_ms == u64::MAX {
+        stop_active_line(&mut screen, &mut hush.0);
     }
     if let Some(mut pending) = screen.pending_voice.take() {
         match block_on(poll_once(&mut pending.task)) {
@@ -871,6 +967,18 @@ fn show(
                     if let Some(fact) = facts.0.get_mut("dialogue") {
                         fact["voiced"] = serde_json::json!(true);
                     }
+                } else if pending.load_clip
+                    && screen
+                        .warned_voices
+                        .insert(format!("decode:{}", pending.name))
+                {
+                    warn!(
+                        target: "sound",
+                        dialog = %talk.dialog,
+                        entry = talk.entry,
+                        voice = %pending.name,
+                        "dialogue voice failed to load or decode"
+                    );
                 }
                 screen.lip = lip.map(|lip| (lip, pending.shown_ms));
                 if let Some(fact) = facts.0.get_mut("dialogue") {
@@ -883,6 +991,11 @@ fn show(
         }
     }
     let key = (talk.id, talk.entry, talk.shown_ms, talk.auto);
+    if talk.shown_ms == 0 {
+        screen.showing = Some(key);
+        facts.0.remove("dialogue");
+        return;
+    }
     if screen.showing == Some(key) {
         if let Some(fact) = facts.0.get_mut("dialogue") {
             fact["answering"] = serde_json::json!(answering(talk));
@@ -914,14 +1027,10 @@ fn show(
             .and_then(|library| library.dialogue(&talk.dialog))
             .is_some_and(|dlg| dlg.animated_cut || !dlg.camera_model.is_empty());
     if !carried {
-        if let Some(was) = screen.speaking.take() {
-            hush.0.push((was, Channel::Voice));
-        }
-        screen.lip = None;
-        screen.pending_voice = None;
+        stop_active_line(&mut screen, &mut hush.0);
     }
-    if let (Some((name, other)), Some(resolver)) = (voice, module_resolver(&mut screen, &swap)) {
-        let already_voiced = screen.voiced.iter().any(|voiced| voiced == &name);
+    if let (Some((name, other)), Some(resolver)) = (&voice, module_resolver(&mut screen, &swap)) {
+        let already_voiced = screen.voiced.iter().any(|voiced| voiced == name);
         let cue = format!("vo/{name}");
         let speaker_pos = speaker_at(snapshot, speaker);
         if already_voiced {
@@ -940,6 +1049,8 @@ fn show(
         let load_clip = !already_voiced;
         let shown_ms = talk.shown_ms;
         let task_name = name.clone();
+        let resolver = resolver.clone();
+        let other = other.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move {
             let clip = if load_clip {
                 voice_clip(&resolver, &task_name)
@@ -958,11 +1069,42 @@ fn show(
             speaker_pos,
             shown_ms,
             cue,
-            name,
+            name: name.clone(),
+            load_clip,
             task,
         });
+    } else if voice.is_none()
+        && let Some(candidates) = swap.level.scripts().and_then(|library| {
+            let dlg = library.dialogue(&talk.dialog)?;
+            let node = dlg.entries.get(talk.entry as usize)?;
+            Some(
+                [node.sound.as_str(), node.vo.as_str()]
+                    .into_iter()
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        && let Some(resolver) = module_resolver(&mut screen, &swap)
+    {
+        for candidate in candidates {
+            if resolver.voice(&candidate).is_some()
+                && screen.warned_voices.insert(format!("library:{candidate}"))
+            {
+                warn!(
+                    target: "sound",
+                    dialog = %talk.dialog,
+                    entry = talk.entry,
+                    voice = %candidate,
+                    "dialogue voice exists on disk but is missing from script library"
+                );
+            }
+        }
     }
-    let (said, replies) = words(&screen, talk, &swap, Fill::to(snapshot, talk.pc));
+    let (_, replies) = words(&screen, talk, &swap, Fill::to(snapshot, talk.pc));
+    let Some(said) = entry_said else {
+        return;
+    };
     facts.0.insert(
         "dialogue".into(),
         serde_json::json!({
@@ -1058,6 +1200,7 @@ fn answer(
         Option<Res<crate::reshade::Overlay>>,
     ),
     mut swallowed: ResMut<crate::swallow::Swallowed>,
+    mut wheel: MessageReader<MouseWheel>,
     mut last: Local<Option<Vec2>>,
     pad: Res<PadPresses>,
 ) {
@@ -1078,6 +1221,11 @@ fn answer(
     if active != input.active {
         input.active = active;
         input.focus = 0;
+        input.scroll = 0;
+        input.wheel_accum = 0.0;
+        if !active {
+            input.line = None;
+        }
         // A conversation that ends while ReShade's overlay is open leaves the
         // cursor free. `grab_cursor` takes it again once the overlay closes.
         let overlay = overlay.is_some_and(|overlay| overlay.0);
@@ -1118,21 +1266,22 @@ fn answer(
             swallowed.key(*code, &keys);
         }
     };
-    // The screen under the pointer, as it was last drawn.
+    // The screen as it was last drawn, and the pointer in window pixels.
+    let window_size = windows.iter().next().map(|(window, _)| window.size());
     let pointer = windows
         .iter()
         .find_map(|(window, _)| Some((window.cursor_position()?, window.size())));
-    let mut placed = pointer.and_then(|(at, size)| {
+    let placed = window_size.and_then(|size| {
         let placed = ui.as_deref_mut()?.dialog_placed((size.x, size.y))?;
-        Some((placed, (size.x, size.y), [at.x, at.y]))
+        Some((placed, (size.x, size.y)))
     });
     // Leave (R6): its key at any time, or a click on its row, while the
     // conversation may be left.
     let map = map.as_deref().unwrap_or(KeyMap::defaults());
     let leave_key = map.key(KeyAction::LeaveTalk);
-    let on_leave = placed
-        .as_ref()
-        .is_some_and(|(placed, window, at)| placed.leave_at(*window, *at));
+    let on_leave = pointer
+        .zip(placed.as_ref())
+        .is_some_and(|((at, _), (placed, window))| placed.leave_at(*window, [at.x, at.y]));
     if snapshot.may_leave(own.0, talk) == Some(true)
         && (map.key_pressed(KeyAction::LeaveTalk, &keys)
             || pad.any(&[GamepadButton::East])
@@ -1147,6 +1296,8 @@ fn answer(
     }
     if !answering(talk) {
         input.focus = 0;
+        input.scroll = 0;
+        input.wheel_accum = 0.0;
         if clicked || confirmed {
             input.pick = Some(Pick::Skip);
             take(&mut swallowed);
@@ -1156,8 +1307,34 @@ fn answer(
     // Answered, the line takes nothing more from this player: a point sent
     // after it would hide the answer from an authority yet to hear it.
     let line = (talk.id, talk.shown_ms);
+    if input.line != Some(line) {
+        input.line = Some(line);
+        input.scroll = 0;
+        input.wheel_accum = 0.0;
+    }
     if input.answered == Some(line) {
         return;
+    }
+    if let Some((placed, _)) = &placed {
+        input.scroll = input.scroll.min(placed.max_scroll);
+        if placed.max_scroll > 0 {
+            for event in wheel.read() {
+                input.wheel_accum += match event.unit {
+                    MouseScrollUnit::Line => event.y,
+                    MouseScrollUnit::Pixel => event.y / 40.0,
+                };
+            }
+            let notches = input.wheel_accum.trunc();
+            input.wheel_accum -= notches;
+            if notches != 0.0 {
+                let delta = -notches as i32;
+                input.scroll =
+                    (input.scroll as i32 + delta).clamp(0, placed.max_scroll as i32) as usize;
+            }
+        } else {
+            wheel.clear();
+            input.wheel_accum = 0.0;
+        }
     }
     let offered = talk.replies.len() as u8;
     let step =
@@ -1165,11 +1342,16 @@ fn answer(
             - i32::from(keys.just_pressed(KeyCode::ArrowUp) || pad.any(&[GamepadButton::DPadUp]))
             - pad.flick.y;
     input.focus = (i32::from(input.focus) + step).rem_euclid(i32::from(offered)) as u8;
+    if step != 0
+        && let Some((placed, _)) = &placed
+    {
+        input.scroll = placed.scroll_to(usize::from(input.focus));
+    }
     // The reply under the pointer; it takes the highlight when the pointer
     // moves.
-    let pointed = placed
-        .take()
-        .and_then(|(placed, window, at)| placed.row_at(window, at));
+    let pointed = pointer
+        .zip(placed.as_ref())
+        .and_then(|((at, _), (placed, window))| placed.row_at(*window, [at.x, at.y]));
     let moved = pointer.map(|(at, _)| at) != *last;
     *last = pointer.map(|(at, _)| at);
     if let Some(nth) = pointed.filter(|nth| *nth < offered && moved) {
@@ -1567,4 +1749,189 @@ pub fn name_probes() -> sim::probe::Checks {
         (name, sim::probe::check(got == wanted, format!("{got:?}")))
     })
     .collect()
+}
+
+/// Probes that `stop_active_line` cancels an in-flight `PendingVoice` decode
+/// even before playback has started (`speaking` is `None`), and hushes a
+/// speaking entity when playback has started.
+#[cfg(feature = "probes")]
+pub fn stop_line_probes() -> sim::probe::Checks {
+    use bevy::tasks::TaskPool;
+
+    let test_screen = || Screen {
+        tlk: None,
+        showing: Some((1, 0, 100, false)),
+        marks: None,
+        game: Game::Kotor1,
+        install: None,
+        module: None,
+        voiced: VecDeque::new(),
+        speaking: None,
+        lip: Some((
+            Lip {
+                length: 1.0,
+                keys: Vec::new(),
+            },
+            100,
+        )),
+        pending_voice: Some(PendingVoice {
+            key: (1, 0, 100, false),
+            speaker: SimId(42),
+            speaker_pos: Vec3::ZERO,
+            shown_ms: 100,
+            cue: "vo/test".into(),
+            name: "test".into(),
+            load_clip: true,
+            task: AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async { (None, None) }),
+        }),
+        warned_voices: BTreeSet::new(),
+        face: None,
+        models: BTreeMap::new(),
+        chunks: SubtitleChunks::default(),
+    };
+
+    let mut pending_screen = test_screen();
+    let mut pending_hush = Vec::new();
+    stop_active_line(&mut pending_screen, &mut pending_hush);
+    let pending_ok = pending_screen.pending_voice.is_none()
+        && pending_screen.lip.is_none()
+        && pending_hush.is_empty();
+
+    let mut speaking_screen = test_screen();
+    speaking_screen.speaking = Some(SimId(42));
+    let mut speaking_hush = Vec::new();
+    stop_active_line(&mut speaking_screen, &mut speaking_hush);
+    let speaking_ok = speaking_screen.pending_voice.is_none()
+        && speaking_screen.lip.is_none()
+        && speaking_screen.speaking.is_none()
+        && speaking_hush == vec![(SimId(42), Channel::Voice)];
+
+    vec![
+        (
+            "stop_active_line cancels pending decode before playback starts",
+            sim::probe::check(
+                pending_ok,
+                format!(
+                    "pending={}, lip={}, hush={pending_hush:?}",
+                    pending_screen.pending_voice.is_some(),
+                    pending_screen.lip.is_some()
+                ),
+            ),
+        ),
+        (
+            "stop_active_line hushes playing speaker",
+            sim::probe::check(
+                speaking_ok,
+                format!(
+                    "pending={}, lip={}, speaking={:?}, hush={speaking_hush:?}",
+                    speaking_screen.pending_voice.is_some(),
+                    speaking_screen.lip.is_some(),
+                    speaking_screen.speaking,
+                ),
+            ),
+        ),
+    ]
+}
+
+/// Probes that `SubtitleChunks` splits `##` dialogue lines across silent
+/// follow-up entries and resets on conversation changes.
+#[cfg(feature = "probes")]
+pub fn subtitle_chunk_probes() -> sim::probe::Checks {
+    let s = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let mut chunks = SubtitleChunks::default();
+    let plain = chunks.resolve(1, 0, 100, b"A normal subtitle line.");
+
+    chunks.clear();
+    let e6 = chunks.resolve(2, 6, 200, b"First line.##Second line for silent follow-up.");
+    let e7 = chunks.resolve(2, 7, 300, b"");
+    let e8 = chunks.resolve(2, 8, 400, b"After queue drains.");
+
+    chunks.clear();
+    let b1 = chunks.resolve(3, 13, 100, b"Part 1 ##   ## Part 3 ## Part 4");
+    let b2 = chunks.resolve(3, 14, 200, b"");
+    let b3 = chunks.resolve(3, 15, 300, b"");
+    let b4 = chunks.resolve(3, 16, 400, b"");
+
+    chunks.clear();
+    let frame1 = chunks.resolve(4, 0, 500, b"Head##Tail");
+    let frame2 = chunks.resolve(4, 0, 500, b"Head##Tail");
+    let frame3 = chunks.resolve(4, 1, 600, b"");
+
+    chunks.clear();
+    let _ = chunks.resolve(5, 0, 100, b"Alpha##Beta");
+    chunks.clear();
+    let after_clear = chunks.resolve(5, 1, 200, b"Fresh");
+    let _ = chunks.resolve(6, 0, 100, b"ConvA##QueuedA");
+    let switched = chunks.resolve(7, 0, 200, b"ConvB");
+
+    chunks.clear();
+    let nine = b"1##2##3##4##5##6##7##8##9";
+    let nine_first = chunks.resolve(8, 0, 100, nine);
+    let nine_next = chunks.resolve(8, 1, 200, b"After nine");
+
+    vec![
+        (
+            "plain subtitle passes through unchanged",
+            sim::probe::check(
+                plain == b"A normal subtitle line.",
+                format!("got {:?}", s(&plain)),
+            ),
+        ),
+        (
+            "two-part ## subtitle advances into silent follow-up entry",
+            sim::probe::check(
+                e6 == b"First line."
+                    && e7 == b"Second line for silent follow-up."
+                    && e8 == b"After queue drains.",
+                format!("e6={:?}, e7={:?}, e8={:?}", s(&e6), s(&e7), s(&e8)),
+            ),
+        ),
+        (
+            "whitespace-only ## segment yields blank beat",
+            sim::probe::check(
+                b1 == b"Part 1" && b2.is_empty() && b3 == b"Part 3" && b4 == b"Part 4",
+                format!(
+                    "b1={:?}, b2={:?}, b3={:?}, b4={:?}",
+                    s(&b1),
+                    s(&b2),
+                    s(&b3),
+                    s(&b4)
+                ),
+            ),
+        ),
+        (
+            "repeated calls for same entry stay on current chunk",
+            sim::probe::check(
+                frame1 == b"Head" && frame2 == b"Head" && frame3 == b"Tail",
+                format!(
+                    "frame1={:?}, frame2={:?}, frame3={:?}",
+                    s(&frame1),
+                    s(&frame2),
+                    s(&frame3)
+                ),
+            ),
+        ),
+        (
+            "clear and conversation change drop queued chunks",
+            sim::probe::check(
+                after_clear == b"Fresh" && switched == b"ConvB",
+                format!(
+                    "after_clear={:?}, switched={:?}",
+                    s(&after_clear),
+                    s(&switched)
+                ),
+            ),
+        ),
+        (
+            "more than eight ## chunks remain unsplit",
+            sim::probe::check(
+                nine_first == nine && nine_next == b"After nine",
+                format!(
+                    "nine_first={:?}, nine_next={:?}",
+                    s(&nine_first),
+                    s(&nine_next)
+                ),
+            ),
+        ),
+    ]
 }

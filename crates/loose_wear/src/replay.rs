@@ -803,8 +803,8 @@ pub fn replay_with(
     let ir = &worn.ir;
     let steps = crate::record::read(options.record)?;
     let clips: Vec<&AnimationIr> = worn.clips.iter().collect();
-    let model =
-        Model::new(ir, worn.head.as_ref(), &clips, Some(worn.game)).ok_or(format!("{}: no robe solver", ir.name))?;
+    let model = Model::new(ir, worn.head.as_ref(), &clips, Some(worn.game))
+        .ok_or(format!("{}: no robe solver", ir.name))?;
     let head_nodes = model.head_nodes().unwrap_or(0);
     let rest = rest_of(ir);
     let parents: Vec<Option<usize>> = rest.iter().map(|(parent, ..)| *parent).collect();

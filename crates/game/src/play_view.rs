@@ -1729,7 +1729,7 @@ fn draw(
         mut cues,
         mut cuts,
         mut hooks,
-        mut body_clips,
+        (mut body_clips, mut staged_models),
         mut steps,
         doors,
         mut loose,
@@ -1739,7 +1739,10 @@ fn draw(
         ResMut<Cues>,
         ResMut<crate::severing::Cuts>,
         Option<ResMut<crate::script_fx::HookVisuals>>,
-        Option<ResMut<crate::own_fx::BodyClips>>,
+        (
+            Option<ResMut<crate::own_fx::BodyClips>>,
+            Option<ResMut<crate::own_fx::StagedModels>>,
+        ),
         ResMut<crate::ambience::ClipSteps>,
         Res<crate::sim_host::PresentedDoors>,
         ResMut<crate::loose_parts::Solving>,
@@ -1858,7 +1861,8 @@ fn draw(
         let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
             .walking(redress.gait)
             .with_acted(redress.acted)
-            .wearing(redress.loose);
+            .wearing(redress.loose)
+            .with_head_arc_v(redress.head_arc_v);
         let rig = Arc::new(rig);
         let id = newest.own(seat).map(|entity| entity.id);
         retired.0.extend(
@@ -2044,6 +2048,7 @@ fn draw(
         &mut transforms,
         &mut Props {
             visibility: &mut visibility,
+            parents: &parents,
             lives: &mut lives,
             commands: &mut commands,
             root: root.iter().next(),
@@ -2053,7 +2058,16 @@ fn draw(
     if let Some(body_clips) = &mut body_clips {
         body_clips.0 = std::mem::take(&mut view.cast.body_clips);
     }
-    let staged = stage_stunts(view, ms, &scene.0, &mut transforms);
+    if let Some(staged_models) = &mut staged_models {
+        staged_models.0.clear();
+    }
+    let staged = stage_stunts(
+        view,
+        ms,
+        &scene.0,
+        &mut transforms,
+        staged_models.as_deref_mut(),
+    );
     // The hilts on the belts hang from the bodies as posed, a cutscene's
     // stunts too.
     view.cast
@@ -2134,11 +2148,21 @@ fn draw(
     let soles = cast::soles(at.origin);
     taken_shot.soles = soles;
     let camera_soles = side_camera_on_foe(&view.history, ms, (view.me, at.origin)).unwrap_or(soles);
+    // The pose is made from where the body is drawn, lowered for its feet
+    // (`foot_plant`).
+    let drawn_soles = soles - Vec3::Z * view.me.map_or(0.0, |me| view.cast.lowered_by(me));
     if let (Some((file, traced)), Some(posed), Some(rig)) =
         (&mut view.trace, &posed, view.cast.player_rig())
     {
         let correction = Vec3::from_array(view.own.correction).length();
-        write_trace(file, traced, rig, posed, (soles, ms, correction), &at.state);
+        write_trace(
+            file,
+            traced,
+            rig,
+            posed,
+            (drawn_soles, ms, correction),
+            &at.state,
+        );
     }
     if let (Some(audit), Some(posed), Some(rig), Some(id)) = (
         audit.as_deref_mut(),
@@ -2146,7 +2170,7 @@ fn draw(
         view.cast.player_rig(),
         view.me,
     ) {
-        let world = posed_world(rig, posed, soles);
+        let world = posed_world(rig, posed, drawn_soles);
         let drawn: Vec<(&str, Transform)> = anim_audit_log::audited_nodes(&rig.node_names())
             .into_iter()
             .filter_map(|(name, node)| Some((name, *world.get(node)?)))
@@ -3135,6 +3159,11 @@ fn publish_fire(view: &mut View, fire: &mut OwnFire) {
     if let Some(is) = is {
         let ms = view.render_ms;
         fire.bodies = bodies_as_drawn(&view.level, (&view.history, ms), is, |_| true);
+        if let Some(current) = view.history.last() {
+            let objects = Instances::in_snapshot(&view.level, current);
+            fire.bodies
+                .extend(current.shootable_mines((&view.level, &objects)));
+        }
     }
 }
 
@@ -3410,7 +3439,9 @@ impl LineShots {
 /// `camerahook` as last drawn (`Cast::camera_node`), else its soles raised
 /// by its model's height (`Cast::model_height`, the top of its meshes at
 /// rest; KOTOR raises the body's position by 0.1 m and a height of the
-/// model's own [verify]), else by a human's (`cast::HEAD_M`). The own body
+/// model's own [verify]), else by a human's (`cast::HEAD_M`). A model's own
+/// hook stays at the standing head height in any pose, so it is lowered by
+/// how far the drawn head has dropped below its rest height. The own body
 /// stands at `soles`, as predicted.
 fn head_point(
     view: &View,
@@ -3426,7 +3457,10 @@ fn head_point(
             None => Vec3::from_array(cast::entity(view.history.last()?, id)?.position),
         }
     };
-    let hook = view.cast.camera_node(id).and_then(drawn);
+    let hook = view.cast.camera_node(id).and_then(drawn).map(|hook| {
+        let head_drop = view.cast.head_drop(id, drawn).unwrap_or(0.0);
+        hook - Vec3::Z * head_drop.max(0.0)
+    });
     let height = view.cast.model_height(id).unwrap_or(cast::HEAD_M);
     Some(
         hook.filter(|hook| hook.distance(feet) <= HOOK_REACH)
@@ -4163,6 +4197,7 @@ fn stage_stunts(
     ms: f64,
     scene: &crate::viewer::LoadedScene,
     transforms: &mut Query<&mut Transform>,
+    mut staged_models: Option<&mut crate::own_fx::StagedModels>,
 ) -> Vec<(SimId, crate::clip_events::Heard)> {
     let mut heard = Vec::new();
     let Some(latest) = view.history.last() else {
@@ -4202,12 +4237,34 @@ fn stage_stunts(
                 .or_insert_with(|| model.animation(&name).cloned().map(Arc::new))
                 .clone()
         };
+        let stunt_name = stunt.to_ascii_lowercase();
+        let own_index = if stunt_name.is_empty() {
+            id.and_then(|id| view.cast.drawn_body(id)?.kotor.map(|(index, _)| index))
+                .or_else(|| {
+                    objects
+                        .placements()
+                        .find(|(_, o)| o.tag.eq_ignore_ascii_case(tag))
+                        .and_then(|(number, _)| scene.instance_models.get(&number).copied())
+                })
+        } else {
+            None
+        };
+        let resolved: Option<(String, &ModelIr)> = if stunt_name.is_empty() {
+            own_index
+                .and_then(|index| scene.models.get(index))
+                .map(|placed| (placed.ir.name.to_ascii_lowercase(), &placed.ir))
+        } else {
+            scene
+                .cutscene_models
+                .get(&stunt_name)
+                .map(|model| (stunt_name, model.as_ref()))
+        };
         let Some(StuntMark {
             clip,
             at_clip,
             place,
             turn,
-        }) = stunt_mark(&scene.cutscene_models, line, (tag, stunt), clip_of, seconds)
+        }) = resolved.and_then(|(key, model)| stunt_mark(&key, model, line, tag, clip_of, seconds))
         else {
             continue;
         };
@@ -4234,13 +4291,16 @@ fn stage_stunts(
                 .and_then(|(number, _)| scene.instance_models.get(&number))
                 .and_then(|&index| {
                     let (root, nodes) = view.models.get(index)?.as_ref()?;
-                    Some((scene.models.get(index)?, *root, nodes.as_slice()))
+                    Some((index, scene.models.get(index)?, *root, nodes.as_slice()))
                 });
-            if let Some((placed, root, nodes)) = placeable
-                && !on_mark((placed, root, nodes), mark, transforms)
-                && let Ok(mut t) = transforms.get_mut(root)
-            {
-                *t = Transform::from_translation(place).with_rotation(turn);
+            if let Some((index, placed, root, nodes)) = placeable {
+                if on_mark((placed, root, nodes), mark, transforms) {
+                    if let Some(staged_models) = &mut staged_models {
+                        staged_models.0.insert(index);
+                    }
+                } else if let Ok(mut t) = transforms.get_mut(root) {
+                    *t = Transform::from_translation(place).with_rotation(turn);
+                }
             }
             continue;
         };
@@ -4291,14 +4351,15 @@ struct StuntMark {
     turn: Quat,
 }
 
-/// The mark of participant `tag`'s stunt (`stunt`, a model of `models`) for
-/// `line`, `seconds` after it showed: its line's clip (its `AnimList` entry,
-/// else the camera's, by `clip_of`: the stunt's name, the clip's, its
-/// model), held at its end, played at scale 1 as reone plays stunts.
+/// The mark of participant `tag`'s stunt (`stunt`, `model`) for `line`,
+/// `seconds` after it showed: its line's clip (its `AnimList` entry, else the
+/// camera's, by `clip_of`: the stunt's name, the clip's, its model), held at
+/// its end, played at scale 1 as reone plays stunts.
 fn stunt_mark(
-    models: &BTreeMap<String, Arc<ModelIr>>,
+    stunt: &str,
+    model: &ModelIr,
     line: &fmt_odyssey::dlg::Node,
-    (tag, stunt): (&str, &str),
+    tag: &str,
     clip_of: impl FnOnce(String, String, &ModelIr) -> Option<Arc<AnimationIr>>,
     seconds: f32,
 ) -> Option<StuntMark> {
@@ -4306,10 +4367,8 @@ fn stunt_mark(
         let clip = fmt_odyssey::dlg::cut_clip(*animation)?;
         fmt_odyssey::dlg::same_participant(who, tag).then_some(clip.0)
     });
-    let stunt = stunt.to_ascii_lowercase();
-    let model = models.get(&stunt)?;
     let name = own.or_else(|| sim::script::camera_clip_name(line.camera_animation))?;
-    let clip = clip_of(stunt, name, model)?;
+    let clip = clip_of(stunt.to_string(), name, model)?;
     let dummy = model.node_index(hooks::CUTSCENE_DUMMY)?;
     let at_clip = seconds.min(clip.length);
     let (_, turn, place) =
@@ -4324,13 +4383,15 @@ fn stunt_mark(
 
 /// Where the view draws the participants of `talk`'s staged line at `ms`
 /// (`stage_stunts`): each one the scene names, by its stunt model of
-/// `models`, on its mark (game space, metres; its soles). None where the
-/// line is not staged.
+/// `models` (or `own` when the stunt entry leaves its model empty, meaning the
+/// participant's own model), on its mark (game space, metres; its soles).
+/// None where the line is not staged.
 pub fn staged_places(
     level: &sim::Level,
     snapshot: &Snapshot,
     talk: &sim::script::dialogue::Conversation,
     models: &BTreeMap<String, Arc<ModelIr>>,
+    mut own: impl FnMut(SimId) -> Option<Arc<ModelIr>>,
     ms: f64,
 ) -> Vec<(SimId, Vec3)> {
     let Some(dlg) = level
@@ -4357,7 +4418,15 @@ pub fn staged_places(
                 (SimId(talk.owner.0), SimId(talk.pc.0)),
                 |tag| cast::tagged(snapshot, &objects, tag),
             )?;
-            let mark = stunt_mark(models, line, (tag, stunt), clip_of, seconds)?;
+            let stunt_name = stunt.to_ascii_lowercase();
+            let owned;
+            let model = if stunt_name.is_empty() {
+                owned = own(id)?;
+                owned.as_ref()
+            } else {
+                models.get(&stunt_name)?.as_ref()
+            };
+            let mark = stunt_mark(&stunt_name, model, line, tag, clip_of, seconds)?;
             Some((id, mark.place))
         })
         .collect()

@@ -401,7 +401,7 @@ fn seat(
 }
 
 impl GunShape {
-    fn of(model: &ModelIr) -> Option<GunShape> {
+    pub(crate) fn of(model: &ModelIr) -> Option<GunShape> {
         let hooked = ["bullethook", "muzzlehook"].iter().find_map(|hook| {
             let node = model.node(hook)?;
             Some(crate::scene::to_mat4(&node.world).w_axis.truncate())
@@ -422,6 +422,9 @@ impl GunShape {
                     .filter_map(move |&[a, b, c]| Some([corner(a)?, corner(b)?, corner(c)?]))
             })
             .collect();
+        if triangles.is_empty() {
+            return None;
+        }
         let (lo, hi) = triangles.iter().flatten().fold(
             (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
             |(lo, hi), p| (lo.min(*p), hi.max(*p)),
@@ -1357,18 +1360,79 @@ pub fn sheet_models(
     let source = viewer::ResolverSource(resolver);
     let mut models = [None, None];
     for (slot, weapon) in sheet.weapons.iter().enumerate() {
-        let name = weapon.and_then(|weapon| {
-            worn[slot]
-                .as_deref()
-                .and_then(|template| asset_odyssey::creature::item_model(&source, template))
-                .or_else(|| {
-                    let base = i64::from(weapon.base_item);
-                    asset_odyssey::creature::weapon_model(&source, base, 1)
-                })
-        });
-        if let Some(name) = name {
-            models[slot] = viewer::cached(cache, resolver, &name)?;
+        let Some(weapon) = weapon else {
+            continue;
+        };
+        let base = i64::from(weapon.base_item);
+        let template = worn[slot].as_deref();
+        let explicit_null =
+            template.is_some_and(|t| t.to_ascii_lowercase().starts_with("g_w_null"));
+        let preferred =
+            template.and_then(|template| asset_odyssey::creature::item_model(&source, template));
+        let fallback = || asset_odyssey::creature::weapon_model(&source, base, 1);
+
+        let mut loaded = None;
+        if let Some(name) = &preferred {
+            match viewer::cached(cache, resolver, name) {
+                Ok(Some(ir)) if !ir.meshes.is_empty() || explicit_null => loaded = Some(ir),
+                Ok(Some(_)) => {
+                    warn!(
+                        target: "armory",
+                        slot,
+                        template = ?template,
+                        model = %name,
+                        "weapon model has no meshes; falling back to default variation"
+                    );
+                }
+                Ok(None) => {
+                    warn!(
+                        target: "armory",
+                        slot,
+                        template = ?template,
+                        model = %name,
+                        "weapon model not found; falling back to default variation"
+                    );
+                }
+                Err(error) => {
+                    warn!(
+                        target: "armory",
+                        slot,
+                        template = ?template,
+                        model = %name,
+                        %error,
+                        "weapon model failed to load; falling back to default variation"
+                    );
+                }
+            }
         }
+        if loaded.is_none()
+            && let Some(default_name) = fallback()
+            && preferred.as_deref() != Some(default_name.as_str())
+        {
+            match viewer::cached(cache, resolver, &default_name) {
+                Ok(Some(ir)) => loaded = Some(ir),
+                Ok(None) => {
+                    warn!(
+                        target: "armory",
+                        slot,
+                        base_item = weapon.base_item,
+                        model = %default_name,
+                        "fallback weapon model not found"
+                    );
+                }
+                Err(error) => {
+                    warn!(
+                        target: "armory",
+                        slot,
+                        base_item = weapon.base_item,
+                        model = %default_name,
+                        %error,
+                        "fallback weapon model failed to load"
+                    );
+                }
+            }
+        }
+        models[slot] = loaded;
     }
     Ok(models)
 }
@@ -1876,10 +1940,11 @@ pub fn armed(fighter: &Fighter, ms: f64, targeted: bool, equipped: bool) -> bool
 }
 
 /// What weapons draw with: the transforms (shared with the bodies), the
-/// models' visibility, the live blades, and the scene's root to hang a
-/// saber away from the hand from.
-pub struct Props<'a, 'w, 's, 'v, 'cw, 'cs> {
+/// models' visibility, their parents, the live blades, and the scene's root
+/// to hang a saber away from the hand from.
+pub struct Props<'a, 'w, 's, 'v, 'pw, 'ps, 'cw, 'cs> {
     pub visibility: &'a mut Query<'w, 's, &'v mut Visibility>,
+    pub parents: &'a Query<'pw, 'ps, &'static ChildOf>,
     pub lives: &'a mut LiveBlades,
     pub commands: &'a mut Commands<'cw, 'cs>,
     pub root: Option<Entity>,
@@ -2189,19 +2254,65 @@ impl Wielded {
             } else {
                 Hung::Hand
             };
-            if hung != wield.hung {
-                let (to, local) = match hung {
-                    Hung::Belt => wield.belt,
-                    Hung::Rest => wield.rest,
-                    Hung::Hand => None,
+            let hand = if slot == right {
+                Hand::Right
+            } else {
+                Hand::Left
+            };
+            let thrown = saber.thrown.filter(|_| slot == right);
+            let flying = thrown.is_some_and(|thrown| thrown.flight.flies());
+            let place = thrown.zip(at.thrown_at);
+            let parent = props.parents.get(wield.root).ok().map(ChildOf::parent);
+            // Away from the hand: hung from the scene where the snapshots
+            // have it; otherwise hung where `hung` says (hand, resting hand,
+            // or belt). One decision owns `ChildOf` so returning from a throw
+            // directly to the belt never leaves a holstered hilt parented to
+            // the hand, and any parent drift heals on the next frame.
+            match (place, props.root) {
+                (Some((thrown, units)), Some(root)) => {
+                    if !wield.away || parent != Some(root) {
+                        hang(props.commands, wield.root, root, None);
+                    }
+                    wield.away = true;
+                    wield.hung = hung;
+                    let turn = away_turn(&thrown, at.origin, at.ms);
+                    if let Ok(mut transform) = transforms.get_mut(wield.root) {
+                        *transform =
+                            Transform::from_translation(Vec3::from_array(units) * asset_ja::UNIT)
+                                .with_rotation(turn)
+                                * Transform::from_translation(-wield.middle);
+                    }
+                    drawn.away = Some(flight_name(thrown.flight));
                 }
-                .unwrap_or((wield.hand, wield.local));
-                // A hilt hung from its belt loop is placed each frame
-                // (`hang_hilts`).
-                let local = (hung != Hung::Belt || wield.hip.is_none()).then_some(local);
-                hang(props.commands, wield.root, to, local);
-                wield.settle = hung == Hung::Belt && wield.hung == Hung::Hand;
-                wield.hung = hung;
+                _ => {
+                    let returned = std::mem::take(&mut wield.away);
+                    let changed = hung != wield.hung;
+                    let (to, local) = match hung {
+                        Hung::Belt => wield.belt,
+                        Hung::Rest => wield.rest,
+                        Hung::Hand => None,
+                    }
+                    .unwrap_or((wield.hand, wield.local));
+                    let drifted = parent != Some(to);
+                    if changed || returned || drifted {
+                        // A hilt hung from its belt loop is placed each frame
+                        // (`hang_hilts`).
+                        let place_local =
+                            (hung != Hung::Belt || wield.hip.is_none()).then_some(local);
+                        hang(props.commands, wield.root, to, place_local);
+                        if returned
+                            && let Some(local) = place_local
+                            && let Ok(mut transform) = transforms.get_mut(wield.root)
+                        {
+                            *transform = local;
+                        }
+                        if changed || returned {
+                            wield.settle =
+                                hung == Hung::Belt && (wield.hung == Hung::Hand || returned);
+                        }
+                        wield.hung = hung;
+                    }
+                }
             }
             if shown {
                 drawn.shown.push(wield.name.clone());
@@ -2212,40 +2323,6 @@ impl Wielded {
             if let Some(power) = &mut wield.power {
                 let on = shown && at.armed;
                 drawn.powered.push(power.show(on, at.ms, transforms));
-            }
-            let hand = if slot == right {
-                Hand::Right
-            } else {
-                Hand::Left
-            };
-            let thrown = saber.thrown.filter(|_| slot == right);
-            let flying = thrown.is_some_and(|thrown| thrown.flight.flies());
-            let place = thrown.zip(at.thrown_at);
-            // Away from the hand: hung from the scene where the snapshots
-            // have it; back in it, hung from the hand again.
-            match (place, wield.away, props.root) {
-                (Some((thrown, units)), _, Some(root)) => {
-                    if !wield.away {
-                        hang(props.commands, wield.root, root, None);
-                        wield.away = true;
-                    }
-                    let turn = away_turn(&thrown, at.origin, at.ms);
-                    if let Ok(mut transform) = transforms.get_mut(wield.root) {
-                        *transform =
-                            Transform::from_translation(Vec3::from_array(units) * asset_ja::UNIT)
-                                .with_rotation(turn)
-                                * Transform::from_translation(-wield.middle);
-                    }
-                    drawn.away = Some(flight_name(thrown.flight));
-                }
-                (None, true, _) => {
-                    hang(props.commands, wield.root, wield.hand, None);
-                    if let Ok(mut transform) = transforms.get_mut(wield.root) {
-                        *transform = wield.local;
-                    }
-                    wield.away = false;
-                }
-                _ => {}
             }
             for (index, (&spec, &n)) in wield.blades.iter().zip(&wield.follows).enumerate() {
                 let sim = lit.iter().position(|lit| {
@@ -2463,6 +2540,10 @@ pub fn view_probes() -> sim::probe::Checks {
     checks.push(("crystal blades", crystal_blades()));
     checks.push(("short saber blades", short_saber_blades()));
     checks.push(("back lay", back_lays()));
+    checks.push((
+        "thrown saber returning to belt stays on pelvis",
+        thrown_saber_returning_to_belt_stays_on_pelvis(),
+    ));
     checks.extend(blade_probes());
     checks
 }
@@ -3383,4 +3464,117 @@ pub fn worn(
     (entity, sheet): (&sim::EntityState, &Sheet),
 ) -> [Option<String>; 2] {
     crate::armory::worn(snapshot, objects, catalog, (entity, sheet))
+}
+
+/// A thrown lightsaber returning on the same frame the character is holstered
+/// must hang from the pelvis, not get overwritten back onto the hand; and any
+/// `ChildOf` drift onto the hand while holstered heals on the next draw.
+#[cfg(feature = "probes")]
+fn thrown_saber_returning_to_belt_stays_on_pelvis() -> Result<String, String> {
+    use bevy::ecs::system::SystemState;
+    use sim::combat::saber::Thrown;
+
+    type DrawState = SystemState<(
+        Query<'static, 'static, &'static mut Transform>,
+        Query<'static, 'static, &'static mut Visibility>,
+        Query<'static, 'static, &'static ChildOf>,
+        Commands<'static, 'static>,
+    )>;
+
+    let mut world = World::new();
+    let scene_root = world.spawn(Transform::IDENTITY).id();
+    let hand = world.spawn(Transform::IDENTITY).id();
+    let pelvis = world.spawn(Transform::IDENTITY).id();
+    let hilt = world
+        .spawn((Transform::IDENTITY, Visibility::Inherited))
+        .id();
+
+    let sheet = Sheet::dev_jedi();
+    let hands = Hands {
+        carries: true,
+        held: [Some((hand, Transform::IDENTITY)), None],
+        hips: [Some((pelvis, Transform::IDENTITY)), None],
+        ..Hands::default()
+    };
+    let armed = Armed {
+        root: hilt,
+        name: "saber".into(),
+        blades: Vec::new(),
+        follows: Vec::new(),
+        ends: Vec::new(),
+        gun: None,
+        power: None,
+        lay: [Transform::IDENTITY; 2],
+        stow: None,
+    };
+    let mut state = DrawState::new(&mut world);
+    let mut wielded = {
+        let (_, _, _, mut commands) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("state: {e}"))?;
+        Wielded::new(&sheet, [Some(armed), None], &hands, &mut commands)
+    };
+    state.apply(&mut world);
+
+    let mut lives = LiveBlades::default();
+    let mut draw_step = |world: &mut World,
+                         wielded: &mut Wielded,
+                         fighter: &Fighter,
+                         armed: bool,
+                         thrown_at: Option<[f32; 3]>|
+     -> Result<Option<Entity>, String> {
+        let moment = Moment {
+            fighter,
+            alive: true,
+            ms: 1000.0,
+            origin: [0.0; 3],
+            thrown_at,
+            torso: "BOTH_STAND1",
+            armed,
+            hidden: Hide::None,
+            guns_in_hand: None,
+        };
+        let (mut transforms, mut visibility, parents, mut commands) =
+            state.get_mut(world).map_err(|e| format!("state: {e}"))?;
+        let mut props = Props {
+            visibility: &mut visibility,
+            parents: &parents,
+            lives: &mut lives,
+            commands: &mut commands,
+            root: Some(scene_root),
+        };
+        wielded.draw(&moment, &mut transforms, &mut props);
+        state.apply(world);
+        Ok(world.get::<ChildOf>(hilt).map(ChildOf::parent))
+    };
+
+    let mut fighter = Fighter::of(&sheet);
+    fighter.saber.thrown = Some(Thrown {
+        flight: Flight::Out,
+        at: [10.0, 0.0, 0.0],
+        velocity: [1.0, 0.0, 0.0],
+        since: 0,
+        aim_at: 0,
+        hit_until: 0,
+        level: 1,
+    });
+    let flying = draw_step(
+        &mut world,
+        &mut wielded,
+        &fighter,
+        true,
+        Some([10.0, 0.0, 0.0]),
+    )?;
+    fighter.saber.thrown = None;
+    fighter.sheath = Sheath::Holstered;
+    let returned = draw_step(&mut world, &mut wielded, &fighter, false, None)?;
+    world.entity_mut(hilt).insert(ChildOf(hand));
+    let healed = draw_step(&mut world, &mut wielded, &fighter, false, None)?;
+
+    sim::probe::check(
+        flying == Some(scene_root) && returned == Some(pelvis) && healed == Some(pelvis),
+        format!(
+            "flying={flying:?} (want {scene_root:?}), returned={returned:?} (want {pelvis:?}), healed={healed:?} (want {pelvis:?})"
+        ),
+    )
 }

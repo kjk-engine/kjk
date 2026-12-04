@@ -399,6 +399,20 @@ impl PhotoMode {
         self.on.is_some()
     }
 
+    #[cfg(feature = "probes")]
+    pub(crate) fn set_probe_on(&mut self, on: bool) {
+        self.on = on.then(|| Photo {
+            camera: Camera::of(([0.0; 3], [0.0; 3], crate::play_view::FOV_DEGREES)),
+            start_fov: crate::play_view::FOV_DEGREES,
+            speed: Speed::Stopped,
+            hide_own: false,
+            called_break: false,
+            seen_break: false,
+            idle: 0.0,
+            generation: 0,
+        });
+    }
+
     /// The photo camera's shot while photo mode is on.
     pub fn shot(&self) -> Option<TalkShot> {
         self.on.map(|photo| photo.camera.shot())
@@ -551,14 +565,6 @@ pub(crate) fn blank(actions: &Actions) -> Actions {
 /// outside `Actions`.
 pub fn off(photo: Option<Res<PhotoMode>>) -> bool {
     photo.is_none_or(|photo| !photo.is_on())
-}
-
-/// The corner lines (`ui_view` draws them, the first on top): their
-/// words, and how much of them shows, from 0 to 1.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Line {
-    pub(crate) words: [Vec<u8>; 2],
-    pub(crate) alpha: f32,
 }
 
 /// One replay tick asked for by the step control, and whether a replay
@@ -736,6 +742,15 @@ enum Coop {
 /// The corner lines' words: "Photo mode" and the world's speed (in co-op,
 /// whether the break holds, `coop`), then the controls that leave and take
 /// a screenshot, as the device in use names them.
+/// The corner lines as photo mode shows them first in a world of one,
+/// with `device` played (the catalogue's step `photo on`).
+pub(crate) fn first_lines(device: Device) -> ui::screens::photo::Lines {
+    ui::screens::photo::Lines {
+        words: line_words(Speed::default(), None, device),
+        alpha: 1.0,
+    }
+}
+
 fn line_words(speed: Speed, coop: Option<Coop>, device: Device) -> [Vec<u8>; 2] {
     let state = match coop {
         None => speed.said(),
@@ -928,7 +943,7 @@ pub(crate) fn photo_keys(
         None => Coop::Running,
     });
     let fade = ((on.idle - LINE_AFTER) / LINE_FADE).clamp(0.0, 1.0);
-    ui.photo = Some(Line {
+    ui.photo = Some(ui::screens::photo::Lines {
         words: line_words(on.speed, state, keys.device),
         alpha: if photo.shot == Shot::None {
             1.0 - fade

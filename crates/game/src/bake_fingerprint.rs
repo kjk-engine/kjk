@@ -22,7 +22,7 @@
 //!   in the area's order. Each one counts with its number among the area's
 //!   instances, its model's name, its place and its bearing as stored, and
 //!   its model's MDL and MDX.
-//! - `format` is `FORMAT`, a number that is raised by hand when the baker's
+//! - `format` is `FORMAT`, bumped via `bumps/*.toml` when the baker's
 //!   files change their meaning.
 //!
 //! A set stamped by this kjk also has the exact lines (`Exact`). They judge
@@ -59,28 +59,33 @@
 //! earlier. The game computes the fingerprint when an area loads under the
 //! bake and compares the two (`verdict`, and `fit` for the exact lines).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::Path;
 
 use asset_odyssey::model::{Matrix, ModelIr};
 use asset_odyssey::module::{AreaIr, Direction, Instance, Kind, RoomIr};
 use fmt_odyssey::ResType;
-use vfs::resolver::Resolver;
+use serde::{Deserialize, Serialize};
+use vfs::resolver::{Rank, Resolver};
 
 /// The file in a bake's set that holds its fingerprint.
 pub const FILE: &str = "fingerprint.txt";
 
-/// The meaning of the bake's files. Raise it by hand when the baker writes
-/// something the game must read differently, so that every older bake is
-/// turned away until it is baked again.
+/// The meaning of the bake's files, bumped via `bumps/*.toml` when the baker
+/// writes something the game must read differently, so that every older bake
+/// is turned away until it is baked again.
 ///
 /// Format 2 (23 November 2026): `placeables.txt`, `probes.txt` and
 /// `probes-sun.txt` hold their light without the fill from the stored
 /// lightmaps, and name the stored texel the game reads that fill from
 /// (`stored_fill`). They carry this number in a `format` line too, so that
 /// a set without `fingerprint.txt` is checked as well.
-pub const FORMAT: u32 = 2;
+/// Format 3 (29 November 2026): linear HDR `.klm` lightmaps, `.dir.png`
+/// dominant directional maps, and `probes-hybrid.bin` indirect probes.
+/// 3: linear HDR .klm lightmaps, .dir.png dominant directional maps, and
+/// probes-hybrid.bin indirect probes.
+pub const FORMAT: u32 = 3 + crate::pending::BAKE;
 
 /// The version of the exact lines (`Exact`), written in their `exact` line.
 /// A set whose exact lines are of another version is judged by `rooms` and
@@ -89,7 +94,7 @@ pub const EXACT: u32 = 1;
 
 /// The fingerprint of one area's files, or of the files a bake was made
 /// from. The digests are hexadecimal.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fingerprint {
     /// The area's name (its ARE), in lower case.
     pub area: String,
@@ -102,8 +107,8 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
-    /// Whether `other` has the same area, format, `rooms` and `placeables`,
-    /// whatever exact lines either has.
+    /// Whether `other` has the same area, format, `rooms` and
+    /// `placeables`, whatever exact lines either has.
     pub fn same_digests(&self, other: &Fingerprint) -> bool {
         (self.area == other.area)
             && (self.format == other.format)
@@ -114,11 +119,13 @@ impl Fingerprint {
 
 /// What a set records of each baked lightmap and each lit placeable, so
 /// that the game can judge them one by one (`fit`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Exact {
-    /// The lightmaps the set holds a PNG of, by name in lower case, each
-    /// with the digest of the room triangles that draw it.
+    /// The lightmaps the set holds a PNG or KLM of, by name in lower case, each
+    /// with the exact digest of the room triangles that draw it.
     pub lightmaps: BTreeMap<String, String>,
+    /// Quantized geometry-tolerant digests of the lightmaps (`lightmap-approx`).
+    pub lightmaps_approx: BTreeMap<String, String>,
     /// The lightmaps of the area's rooms that the bake knew and left alone,
     /// by name in lower case. The `stored.txt` lightmaps are among them.
     pub backdrops: BTreeSet<String>,
@@ -127,12 +134,14 @@ pub struct Exact {
     pub placed: Vec<Placed>,
     /// The digest of each lit placeable model, by name in lower case.
     pub models: BTreeMap<String, String>,
+    /// Quantized geometry-tolerant digests of each lit placeable model (`model-approx`).
+    pub models_approx: BTreeMap<String, String>,
 }
 
 /// A lit placeable as the area places it. The numbers are kept as their
 /// bits, with -0 written as 0, so that two places are the same only when
 /// every number is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placed {
     /// Its number among the area's instances, as `placeables.txt` names it.
     pub instance: usize,
@@ -143,7 +152,7 @@ pub struct Placed {
 }
 
 /// A placeable's direction as the area stores it, as bits (`Placed`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Facing {
     /// Radians about Z.
     Bearing(u32),
@@ -217,6 +226,13 @@ impl Digest {
     fn bits(&mut self, bits: &[u32]) {
         for bits in bits {
             self.0.update(&bits.to_le_bytes());
+        }
+    }
+
+    /// Quantized integers from `ints`, for tolerant geometry digests.
+    fn ints(&mut self, ints: &[i32]) {
+        for value in ints {
+            self.0.update(&value.to_le_bytes());
         }
     }
 
@@ -529,6 +545,130 @@ fn lightmap_digests(rooms: &[RoomIr], models: &RoomModels) -> LightmapDigests {
     (lightmaps, rooms_of)
 }
 
+const POS_QUANT: f32 = 1000.0;
+const UV_QUANT: f32 = 2048.0;
+const PLACE_POS_TOL: f32 = 0.005;
+const PLACE_ANGLE_TOL: f32 = 0.01;
+
+fn quant(v: f32, scale: f32) -> i32 {
+    if v.is_finite() {
+        (v * scale)
+            .clamp(i32::MIN as f32 / 2.0, i32::MAX as f32 / 2.0)
+            .round() as i32
+    } else {
+        0
+    }
+}
+
+fn turned_approx<T: Ord + Copy>(corners: [T; 3]) -> [T; 3] {
+    let first = (0..3).min_by_key(|&i| corners[i]).unwrap_or(0);
+    std::array::from_fn(|i| corners[(first + i) % 3])
+}
+
+type ApproxCorner = [i32; 5];
+
+fn approx_triangles_digest(mut triangles: Vec<[ApproxCorner; 3]>) -> String {
+    triangles.sort_unstable();
+    let mut digest = Digest::new("lightmap-approx");
+    digest.count(triangles.len() as u64);
+    for triangle in &triangles {
+        for corner in triangle {
+            digest.ints(corner);
+        }
+    }
+    digest.finish()
+}
+
+pub fn undrawn_approx_digest() -> String {
+    approx_triangles_digest(Vec::new())
+}
+
+fn lightmap_approx_digests(rooms: &[RoomIr], models: &RoomModels) -> BTreeMap<String, String> {
+    let mut found: BTreeMap<String, Vec<[ApproxCorner; 3]>> = BTreeMap::new();
+    for room in rooms {
+        let model = room.model.to_ascii_lowercase();
+        let Some(Some(ir)) = models.get(&model) else {
+            continue;
+        };
+        for mesh in &ir.meshes {
+            let Some(lightmap) = mesh.lightmap.as_deref() else {
+                continue;
+            };
+            if mesh.referenced || mesh.skin.is_some() || mesh.uv2.len() != mesh.positions.len() {
+                continue;
+            }
+            let Some(node) = ir.nodes.get(mesh.node) else {
+                continue;
+            };
+            let corner = |index: u32| -> Option<ApproxCorner> {
+                let index = index as usize;
+                let at = apply(&node.world, *mesh.positions.get(index)?);
+                let uv = mesh.uv2.get(index)?;
+                Some([
+                    quant(at[0] + room.position[0], POS_QUANT),
+                    quant(at[1] + room.position[1], POS_QUANT),
+                    quant(at[2] + room.position[2], POS_QUANT),
+                    quant(uv[0], UV_QUANT),
+                    quant(uv[1], UV_QUANT),
+                ])
+            };
+            let triangles = found.entry(lightmap.to_ascii_lowercase()).or_default();
+            triangles.extend(mesh.indices.as_chunks::<3>().0.iter().filter_map(|face| {
+                let tri = [corner(face[0])?, corner(face[1])?, corner(face[2])?];
+                if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] {
+                    return None;
+                }
+                Some(turned_approx(tri))
+            }));
+        }
+    }
+    found
+        .into_iter()
+        .map(|(name, triangles)| (name, approx_triangles_digest(triangles)))
+        .collect()
+}
+
+/// Quantized world-space triangle digest of a lit placeable model (`model-approx`),
+/// tolerant of vertex reordering, mesh splits, node hierarchy changes, and
+/// sub-millimetre re-save drift.
+pub fn model_approx_digest(ir: &ModelIr) -> String {
+    let lit = crate::placeable_light::lit_meshes(ir);
+    let mut triangles: Vec<[[i32; 3]; 3]> = Vec::new();
+    for (number, mesh) in ir.meshes.iter().enumerate() {
+        if !lit.get(number).copied().unwrap_or(false) {
+            continue;
+        }
+        let rest = ir
+            .nodes
+            .get(mesh.node)
+            .map_or([[0.0; 4]; 4], |node| node.world);
+        let corner = |index: u32| -> Option<[i32; 3]> {
+            let at = apply(&rest, *mesh.positions.get(index as usize)?);
+            Some([
+                quant(at[0], POS_QUANT),
+                quant(at[1], POS_QUANT),
+                quant(at[2], POS_QUANT),
+            ])
+        };
+        triangles.extend(mesh.indices.as_chunks::<3>().0.iter().filter_map(|face| {
+            let tri = [corner(face[0])?, corner(face[1])?, corner(face[2])?];
+            if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] {
+                return None;
+            }
+            Some(turned_approx(tri))
+        }));
+    }
+    triangles.sort_unstable();
+    let mut digest = Digest::new("placeable-model-approx");
+    digest.count(triangles.len() as u64);
+    for triangle in &triangles {
+        for corner in triangle {
+            digest.ints(corner);
+        }
+    }
+    digest.finish()
+}
+
 /// The digest of a lit placeable model. It covers each lit mesh's number
 /// among the model's meshes, its node's rest place, which holds the
 /// ancestors' scale, its vertices in order and its triangles' corners.
@@ -570,12 +710,14 @@ pub fn model_digest(ir: &ModelIr) -> String {
 
 /// The player's files as the exact lines judge them, beside their
 /// fingerprint.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Current {
     /// The fingerprint, with no exact lines.
     pub print: Fingerprint,
     /// The digest of each lightmap that a room mesh draws (`lightmap_digests`).
     pub lightmaps: BTreeMap<String, String>,
+    /// Quantized geometry-tolerant digest of each lightmap (`lightmap_approx_digests`).
+    pub lightmaps_approx: BTreeMap<String, String>,
     /// The room models that draw each lightmap of `lightmaps`.
     pub rooms_of: BTreeMap<String, BTreeSet<String>>,
     /// Every lightmap that a mesh of a room model names.
@@ -584,6 +726,8 @@ pub struct Current {
     pub placed: Vec<Placed>,
     /// The digest of each lit placeable model.
     pub models: BTreeMap<String, String>,
+    /// Quantized geometry-tolerant digest of each lit placeable model.
+    pub models_approx: BTreeMap<String, String>,
 }
 
 impl Current {
@@ -595,11 +739,156 @@ impl Current {
             .cloned()
             .unwrap_or_else(undrawn_digest)
     }
+
+    /// The geometry-tolerant digest of lightmap `name` in these files.
+    pub fn lightmap_approx(&self, name: &str) -> String {
+        self.lightmaps_approx
+            .get(name)
+            .cloned()
+            .unwrap_or_else(undrawn_approx_digest)
+    }
+}
+
+const FINGERPRINT_CACHE_KIND: &str = "cache/bake-fingerprint-v2";
+
+fn path_stamp<'a>(
+    cache: &mut HashMap<&'a Path, (bool, u64, u128)>,
+    path: &'a Path,
+) -> (bool, u64, u128) {
+    if let Some(&stamp) = cache.get(path) {
+        return stamp;
+    }
+    let stamp = match std::fs::metadata(path) {
+        Ok(meta) => {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos());
+            (true, meta.len(), mtime)
+        }
+        Err(_) => (false, 0, 0),
+    };
+    cache.insert(path, stamp);
+    stamp
+}
+
+fn cache_key(resolver: &Resolver, area: &AreaIr) -> store::Key {
+    let mut hasher = blake3::Hasher::new();
+    let feed_str = |h: &mut blake3::Hasher, s: &str| {
+        h.update(&(s.len() as u64).to_le_bytes());
+        h.update(s.as_bytes());
+    };
+    let feed_f32s = |h: &mut blake3::Hasher, nums: &[f32]| {
+        for n in nums {
+            h.update(&n.to_bits().to_le_bytes());
+        }
+    };
+    feed_str(&mut hasher, &format!("{:?}", resolver.game));
+    feed_str(&mut hasher, &area.resref.to_ascii_lowercase());
+    hasher.update(&FORMAT.to_le_bytes());
+    hasher.update(&EXACT.to_le_bytes());
+
+    hasher.update(&(area.rooms.len() as u64).to_le_bytes());
+    for room in &area.rooms {
+        feed_str(&mut hasher, &room.model.to_ascii_lowercase());
+        feed_f32s(&mut hasher, &room.position);
+    }
+
+    for (object, instance) in area.instances.iter().enumerate() {
+        if instance.kind != Kind::Placeable {
+            continue;
+        }
+        hasher.update(&(object as u64).to_le_bytes());
+        feed_str(
+            &mut hasher,
+            instance
+                .model
+                .as_deref()
+                .map(str::to_ascii_lowercase)
+                .as_deref()
+                .unwrap_or(""),
+        );
+        feed_f32s(&mut hasher, &instance.position);
+        match instance.direction {
+            Direction::Bearing(bearing) => {
+                hasher.update(&[0]);
+                feed_f32s(&mut hasher, &[bearing]);
+            }
+            Direction::Vector(vector) => {
+                hasher.update(&[1]);
+                feed_f32s(&mut hasher, &vector);
+            }
+        }
+    }
+
+    let mut stat_cache: HashMap<&Path, (bool, u64, u128)> = HashMap::new();
+    hasher.update(&(resolver.layers.len() as u64).to_le_bytes());
+    for layer in &resolver.layers {
+        feed_str(&mut hasher, &layer.name);
+        hasher.update(&[layer.rank as u8]);
+        let mut paths = BTreeSet::new();
+        for ((resname, restype), loc) in &layer.resources {
+            let relevant = matches!(
+                *restype,
+                ResType::MDL | ResType::MDX | ResType::TPC | ResType::TGA | ResType::TXI
+            );
+            if layer.rank == Rank::Directory {
+                if !relevant {
+                    continue;
+                }
+                feed_str(&mut hasher, resname);
+                hasher.update(&restype.0.to_le_bytes());
+            } else if !relevant {
+                continue;
+            }
+            paths.insert(loc.path.as_path());
+            if let Some(held) = loc.held.as_deref() {
+                hasher.update(&[1]);
+                hasher.update(&(held.len() as u64).to_le_bytes());
+                hasher.update(blake3::hash(held).as_bytes());
+            }
+        }
+        hasher.update(&(paths.len() as u64).to_le_bytes());
+        for path in paths {
+            let path_str = path.to_string_lossy();
+            feed_str(&mut hasher, path_str.as_ref());
+            let (exists, len, mtime) = path_stamp(&mut stat_cache, path);
+            hasher.update(&[u8::from(exists)]);
+            hasher.update(&len.to_le_bytes());
+            hasher.update(&mtime.to_le_bytes());
+        }
+    }
+
+    store::Key::of(FINGERPRINT_CACHE_KIND, &[hasher.finalize().as_bytes()])
 }
 
 /// Area `area` in the files that `resolver` reads: its fingerprint and the
-/// numbers the exact lines compare. Each model is read once.
+/// numbers the exact lines compare. Each model is read once (cached in store).
 pub fn current(resolver: &Resolver, area: &AreaIr) -> Current {
+    let store = store::Store::open();
+    let key = store.as_ref().map(|_| cache_key(resolver, area));
+    if let (Some(store), Some(key)) = (&store, &key)
+        && let Some(compressed) = store.get(FINGERPRINT_CACHE_KIND, key)
+        && let Ok(raw) = lz4_flex::decompress_size_prepended(&compressed)
+        && let Ok(cached) = serde_json::from_slice::<Current>(&raw)
+    {
+        return cached;
+    }
+
+    let computed = compute_current(resolver, area);
+
+    if let (Some(store), Some(key)) = (&store, &key)
+        && let Ok(raw) = serde_json::to_vec(&computed)
+    {
+        let compressed = lz4_flex::compress_prepend_size(&raw);
+        let _ = store.put(FINGERPRINT_CACHE_KIND, key, &compressed);
+    }
+
+    computed
+}
+
+fn compute_current(resolver: &Resolver, area: &AreaIr) -> Current {
     let models = room_models(resolver, area);
     let (lit, lit_models) = lit_placeables(resolver, area);
     let print = Fingerprint {
@@ -610,9 +899,11 @@ pub fn current(resolver: &Resolver, area: &AreaIr) -> Current {
         exact: None,
     };
     let (lightmaps, rooms_of) = lightmap_digests(&area.rooms, &models);
+    let lightmaps_approx = lightmap_approx_digests(&area.rooms, &models);
     Current {
         print,
         lightmaps,
+        lightmaps_approx,
         rooms_of,
         named: named_lightmaps(&models),
         placed: (lit.iter())
@@ -620,6 +911,9 @@ pub fn current(resolver: &Resolver, area: &AreaIr) -> Current {
             .collect(),
         models: (lit_models.iter())
             .map(|(name, ir)| (name.clone(), model_digest(ir)))
+            .collect(),
+        models_approx: (lit_models.iter())
+            .map(|(name, ir)| (name.clone(), model_approx_digest(ir)))
             .collect(),
     }
 }
@@ -634,7 +928,14 @@ pub fn set_lightmaps(set: &Path) -> BTreeSet<String> {
     };
     (entries.flatten())
         .filter_map(|entry| entry.file_name().to_str().map(str::to_ascii_lowercase))
-        .filter_map(|name| name.strip_suffix(".png").map(str::to_string))
+        .filter_map(|name| {
+            if name.ends_with(".dir.png") {
+                return None;
+            }
+            name.strip_suffix(".klm")
+                .or_else(|| name.strip_suffix(".png"))
+                .map(str::to_string)
+        })
         .filter(|name| !stored.contains(name))
         .collect()
 }
@@ -653,9 +954,13 @@ pub fn stamp(current: &Current, pngs: &BTreeSet<String>) -> (Fingerprint, Vec<St
         lightmaps: (pngs.iter())
             .map(|name| (name.clone(), current.lightmap(name)))
             .collect(),
+        lightmaps_approx: (pngs.iter())
+            .filter_map(|name| Some((name.clone(), current.lightmaps_approx.get(name)?.clone())))
+            .collect(),
         backdrops: current.named.difference(pngs).cloned().collect(),
         placed: current.placed.clone(),
         models: current.models.clone(),
+        models_approx: current.models_approx.clone(),
     };
     let print = Fingerprint {
         exact: Some(exact),
@@ -726,6 +1031,42 @@ impl Fit {
 /// files. A lit placeable of the player's files matches a baked one with
 /// the same model, place and direction, when its model's digest is also the
 /// baked one's. Each baked placeable matches at most one placeable.
+fn pos_within(a: [u32; 3], b: [u32; 3], tol: f32) -> bool {
+    let mut d2 = 0.0;
+    for i in 0..3 {
+        let diff = number(a[i]) - number(b[i]);
+        if !diff.is_finite() {
+            return false;
+        }
+        d2 += diff * diff;
+    }
+    d2 <= tol * tol
+}
+
+fn facing_dir(facing: Facing) -> Option<[f32; 2]> {
+    match facing {
+        Facing::Bearing(b) => {
+            let angle = number(b);
+            angle.is_finite().then(|| [angle.cos(), angle.sin()])
+        }
+        Facing::Vector([x, y]) => {
+            let (fx, fy) = (number(x), number(y));
+            let len = (fx * fx + fy * fy).sqrt();
+            (len.is_finite() && len > 1e-6).then(|| [fx / len, fy / len])
+        }
+    }
+}
+
+fn facing_within(a: Facing, b: Facing, tol: f32) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Some(va), Some(vb)) = (facing_dir(a), facing_dir(b)) else {
+        return false;
+    };
+    (va[0] * vb[0] + va[1] * vb[1]) >= tol.cos()
+}
+
 pub fn fit(stamp: &Fingerprint, current: &Current) -> Option<Result<Fit, String>> {
     let exact = stamp.exact.as_ref()?;
     if stamp.format != current.print.format {
@@ -736,7 +1077,12 @@ pub fn fit(stamp: &Fingerprint, current: &Current) -> Option<Result<Fit, String>
         ..Fit::default()
     };
     for (name, digest) in &exact.lightmaps {
-        if *digest == current.lightmap(name) {
+        let matched = *digest == current.lightmap(name)
+            || exact
+                .lightmaps_approx
+                .get(name)
+                .is_some_and(|approx| current.lightmaps_approx.get(name) == Some(approx));
+        if matched {
             fit.matching.insert(name.clone());
         } else {
             let rooms = current
@@ -747,17 +1093,39 @@ pub fn fit(stamp: &Fingerprint, current: &Current) -> Option<Result<Fit, String>
             fit.differing.insert(name.clone(), rooms);
         }
     }
-    let same_model = |model: &str| {
+    let exact_model = |model: &str| {
         exact.models.contains_key(model) && exact.models.get(model) == current.models.get(model)
     };
+    let approx_model = |model: &str| {
+        exact_model(model)
+            || (exact.models_approx.contains_key(model)
+                && exact.models_approx.get(model) == current.models_approx.get(model))
+    };
     let mut taken = vec![false; exact.placed.len()];
+    let mut unmatched: Vec<&Placed> = Vec::new();
     for now in &current.placed {
         let found = (exact.placed.iter().enumerate()).find(|(index, baked)| {
             !taken[*index]
                 && baked.model == now.model
                 && baked.position == now.position
                 && baked.facing == now.facing
-                && same_model(&now.model)
+                && exact_model(&now.model)
+        });
+        match found {
+            Some((index, baked)) => {
+                taken[index] = true;
+                fit.placeables.insert(now.instance, baked.instance);
+            }
+            None => unmatched.push(now),
+        }
+    }
+    for now in unmatched {
+        let found = (exact.placed.iter().enumerate()).find(|(index, baked)| {
+            !taken[*index]
+                && baked.model == now.model
+                && pos_within(baked.position, now.position, PLACE_POS_TOL)
+                && facing_within(baked.facing, now.facing, PLACE_ANGLE_TOL)
+                && approx_model(&now.model)
         });
         match found {
             Some((index, baked)) => {
@@ -796,6 +1164,9 @@ impl Exact {
         for (name, digest) in &self.lightmaps {
             let _ = writeln!(text, "lightmap {name} {digest}");
         }
+        for (name, digest) in &self.lightmaps_approx {
+            let _ = writeln!(text, "lightmap-approx {name} {digest}");
+        }
         for name in &self.backdrops {
             let _ = writeln!(text, "backdrop {name}");
         }
@@ -814,6 +1185,9 @@ impl Exact {
         for (name, digest) in &self.models {
             let _ = writeln!(text, "model {name} {digest}");
         }
+        for (name, digest) in &self.models_approx {
+            let _ = writeln!(text, "model-approx {name} {digest}");
+        }
         text
     }
 
@@ -823,6 +1197,11 @@ impl Exact {
         let read = match words {
             ["lightmap", name, digest] => {
                 self.lightmaps
+                    .insert(name.to_ascii_lowercase(), (*digest).to_string());
+                Ok(())
+            }
+            ["lightmap-approx", name, digest] => {
+                self.lightmaps_approx
                     .insert(name.to_ascii_lowercase(), (*digest).to_string());
                 Ok(())
             }
@@ -855,6 +1234,11 @@ impl Exact {
             }
             ["model", name, digest] => {
                 self.models
+                    .insert(name.to_ascii_lowercase(), (*digest).to_string());
+                Ok(())
+            }
+            ["model-approx", name, digest] => {
+                self.models_approx
                     .insert(name.to_ascii_lowercase(), (*digest).to_string());
                 Ok(())
             }

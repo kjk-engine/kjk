@@ -6,6 +6,7 @@ pub mod arena_line;
 pub mod arena_panel;
 pub mod bark;
 pub mod campaign;
+pub mod catalogue_list;
 pub mod chargen;
 pub mod companion_places;
 pub mod computer;
@@ -22,6 +23,7 @@ pub mod hud;
 pub mod join;
 pub mod journal;
 pub mod key_mapping;
+pub mod layout_test;
 pub mod loading;
 pub mod lobby;
 pub mod lost;
@@ -34,6 +36,7 @@ pub mod options_in_game;
 pub mod pages;
 pub mod party;
 pub mod pazaak;
+pub mod photo;
 pub mod report;
 pub mod resolution;
 pub mod save_load;
@@ -50,102 +53,239 @@ use crate::intent::Intent;
 use crate::screen::{Screen, ScreenId};
 use crate::vm::ViewModel;
 
+/// What the story stage gives a screen's view model besides the settings and
+/// the pad, as play would fill it, from what only the game knows. A
+/// screen's entry in `SCREENS` names it, and its module holds it.
+pub type StandIn = fn(&mut dyn crate::catalogue::Source, &mut ViewModel) -> Result<(), String>;
+
+/// A screen opened from the words after its name, if any.
+type OpensWorded = fn(Option<&str>, &ViewModel) -> Option<Box<dyn Screen>>;
+
+/// How a screen in `SCREENS` opens.
+#[derive(Clone, Copy)]
+enum Opens {
+    /// By its name alone.
+    Alone(fn(&ViewModel) -> Option<Box<dyn Screen>>),
+    /// As `name:WORDS`, given the words after the colon, or by its name
+    /// alone, given `None`.
+    Worded(OpensWorded),
+    /// As a page of the options (`options::page`), by its name alone.
+    Page,
+}
+
+/// A screen that `open` opens by name.
+pub struct Registered {
+    pub name: &'static str,
+    opens: Opens,
+    /// What the story stage gives its view model.
+    pub stand_in: Option<StandIn>,
+}
+
+impl Registered {
+    /// The same screen, given `stand_in` by the story stage.
+    const fn stands_in(self, stand_in: StandIn) -> Registered {
+        Registered {
+            stand_in: Some(stand_in),
+            ..self
+        }
+    }
+}
+
+/// A screen opened by its name alone.
+const fn screen(
+    name: &'static str,
+    opens: fn(&ViewModel) -> Option<Box<dyn Screen>>,
+) -> Registered {
+    Registered {
+        name,
+        opens: Opens::Alone(opens),
+        stand_in: None,
+    }
+}
+
+/// A screen opened as `name:WORDS` (`Opens::Worded`).
+const fn worded(name: &'static str, opens: OpensWorded) -> Registered {
+    Registered {
+        name,
+        opens: Opens::Worded(opens),
+        stand_in: None,
+    }
+}
+
+/// A page of the options (`Opens::Page`).
+const fn page(name: &'static str) -> Registered {
+    Registered {
+        name,
+        opens: Opens::Page,
+        stand_in: None,
+    }
+}
+
+fn boxed(screen: impl Screen + 'static) -> Option<Box<dyn Screen>> {
+    Some(Box::new(screen))
+}
+
+/// Every screen that opens by name, in one place. A new screen is a module
+/// above and one entry here.
+pub const SCREENS: &[Registered] = &[
+    worded("catalogue_list", |then, vm| {
+        boxed(catalogue_list::CatalogueList::new(then.unwrap_or(""), vm))
+    })
+    .stands_in(catalogue_list::stand_in),
+    worded("campaign", |then, _| boxed(campaign::Campaign::new(then?))),
+    worded("chargen", |then, _| boxed(chargen::Chargen::new(then?)?)).stands_in(chargen::stand_in),
+    worded("story_restore", |then, vm| {
+        boxed(message::Restore::new(then?, vm))
+    }),
+    worded("message_box", |then, _| {
+        boxed(message::Message::told(then?)?)
+    }),
+    worded("pages", |then, vm| {
+        boxed(message::Pages::new(then.unwrap_or("0"), vm)?)
+    }),
+    worded("upgrade", |then, _| boxed(upgrade::Upgrade::new(then?)?)).stands_in(upgrade::stand_in),
+    worded(container::HOW_MANY, |then, _| {
+        boxed(container::HowMany::new(then?)?)
+    }),
+    worded("store_confirm", |then, _| {
+        boxed(store::Confirm::new(then?)?)
+    }),
+    worded("return_confirm", |then, _| {
+        boxed(map::ReturnConfirm::new(then?)?)
+    }),
+    worded("quit_confirm", |then, _| {
+        boxed(options_in_game::Quit::new(then?)?)
+    }),
+    worded("save_overwrite", |then, _| {
+        boxed(save_load::Overwrite::new(then?))
+    }),
+    worded("save_name", |then, _| {
+        boxed(save_load::SaveName::new(then?))
+    }),
+    worded("inventory", |then, _| match then {
+        Some(item) => boxed(tab::Tab::new(pages::Inventory::at_datapad(
+            item.parse().ok()?,
+        ))),
+        None => boxed(tab::Tab::new(pages::Inventory::default())),
+    }),
+    worded("key_entry", |then, vm| {
+        boxed(key_mapping::KeyEntry::new(then?, vm))
+    }),
+    screen("options_keymap", |vm| {
+        boxed(key_mapping::KeyMapping::new(vm))
+    }),
+    screen("options_resolution", |vm| {
+        boxed(resolution::Resolution::new(vm))
+    })
+    .stands_in(resolution::stand_in),
+    screen("main_menu", |_| boxed(main_menu::MainMenu)),
+    screen("layout_test", |_| boxed(layout_test::LayoutTest::new())),
+    screen("join", |_| boxed(join::Join::new())),
+    screen("container", |_| boxed(container::Container::default())),
+    screen("computer", |_| boxed(computer::Computer)),
+    screen("debug_character", |_| {
+        boxed(debug_character::DebugCharacter::default())
+    }),
+    screen("options_in_game", |_| {
+        boxed(tab::Tab::new(options_in_game::OptionsInGame))
+    }),
+    screen("equip", |_| boxed(tab::Tab::new(pages::Equip::default()))),
+    screen("character", |_| {
+        boxed(tab::Tab::new(pages::Character::default()))
+    })
+    .stands_in(pages::character_stand_in),
+    screen("abilities", |_| {
+        boxed(tab::Tab::new(pages::Abilities::default()))
+    }),
+    screen("action_bar", |vm| {
+        boxed(tab::Tab::new(action_bar::ActionBar::new(vm)))
+    }),
+    screen("messages", |_| {
+        boxed(tab::Tab::new(pages::Messages::default()))
+    }),
+    screen("map", |_| boxed(tab::Tab::new(map::Map::default()))),
+    screen("journal", |_| {
+        boxed(tab::Tab::new(journal::Journal::default()))
+    }),
+    screen("store", |_| boxed(store::Store::default())),
+    screen("upgrade_select", |_| {
+        boxed(upgrade::UpgradeSelect::default())
+    }),
+    screen("workbench", |_| boxed(workbench::Workbench::new(false))).stands_in(workbench::stand_in),
+    screen("chemical", |_| boxed(workbench::Workbench::new(true)))
+        .stands_in(workbench::lab_stand_in),
+    screen("levelup", |vm| boxed(chargen::Chargen::level_up(vm)?)).stands_in(chargen::stand_in),
+    screen("death", |_| {
+        boxed(message::Message::new(crate::strings::FALLEN))
+    }),
+    screen("lost", |vm| boxed(lost::Lost::new(vm))).stands_in(lost::stand_in),
+    screen("party", |vm| boxed(party::Party::new(vm))).stands_in(party::stand_in),
+    screen("galaxymap", |vm| boxed(galaxy_map::GalaxyMap::new(vm)?)),
+    screen("credits", |_| boxed(credits::Credits::default())).stands_in(credits::stand_in),
+    screen("pazaak_wager", |_| boxed(pazaak::Wager::default())),
+    screen("pazaak_setup", |_| boxed(pazaak::Setup::default())),
+    screen("pazaak_game", |_| boxed(pazaak::Game::default())).stands_in(pazaak::stand_in),
+    screen("solo", |_| boxed(new_or_load::NewOrLoad::solo())),
+    screen("save", |_| boxed(save_load::SaveLoad::saving())),
+    screen("load", |_| boxed(save_load::SaveLoad::loading())),
+    screen("host", |_| boxed(new_or_load::NewOrLoad::host())),
+    screen("loading", |_| boxed(loading::Loading)).stands_in(loading::stand_in),
+    screen("lobby", |vm| boxed(lobby::Lobby::new(vm))).stands_in(lobby::stand_in),
+    screen("report", |_| boxed(report::Report::default())),
+    screen("message", |vm| {
+        boxed(message::Message::new(
+            vm.session.error.as_deref().unwrap_or(""),
+        ))
+    }),
+    page("options"),
+    page("options_gameplay"),
+    page("options_mouse"),
+    page("options_controller"),
+    page("options_graphics"),
+    page("options_graphics_advanced"),
+    page("options_interface"),
+    page("options_sabers"),
+    page("options_sound"),
+    page("options_camera"),
+    page("options_camera_guns"),
+    page(crate::feedback::PAGE),
+];
+
+/// The entry of `SCREENS` that opens the screen named `name`, if one does:
+/// the entry named as `name` is, or as its words before a colon.
+pub fn registered(name: &str) -> Option<&'static Registered> {
+    let base = name.split_once(':').map_or(name, |(base, _)| base);
+    SCREENS.iter().find(|screen| screen.name == base)
+}
+
 /// The screen named `name`, if there is one.
 pub fn open(name: &str, vm: &ViewModel) -> Option<Box<dyn Screen>> {
-    if let Some(page) = options::page(name, vm) {
-        return Some(page);
+    let then = name.split_once(':').map(|(_, then)| then);
+    match (registered(name)?.opens, then) {
+        (Opens::Alone(opens), None) => opens(vm),
+        (Opens::Alone(_) | Opens::Page, Some(_)) => None,
+        (Opens::Page, None) => options::page(name, vm),
+        (Opens::Worded(opens), then) => opens(then, vm),
     }
-    if let Some(then) = name.strip_prefix("campaign:") {
-        return Some(Box::new(campaign::Campaign::new(then)));
+}
+
+/// `vm` given what the story stage gives the screen `name`: its stand-ins
+/// (`Registered::stand_in`), and for a page of the in-game menu a game
+/// played alone, with a party of three, where the player may save and load.
+pub fn stand_in(
+    name: &str,
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut ViewModel,
+) -> Result<(), String> {
+    if let Some(stand_in) = registered(name).and_then(|screen| screen.stand_in) {
+        stand_in(source, vm)?;
     }
-    if let Some(then) = name.strip_prefix("chargen:") {
-        return Some(Box::new(chargen::Chargen::new(then)?));
+    if tabs::under_tabs(name) {
+        vm.here = Some(crate::vm::SaveView::default());
+        vm.load_in_play = true;
+        vm.party = vec![crate::vm::MemberView::default(); 3];
     }
-    if let Some(id) = name.strip_prefix("story_restore:") {
-        return Some(Box::new(message::Restore::new(id, vm)));
-    }
-    if let Some(strref) = name.strip_prefix("message_box:") {
-        return Some(Box::new(message::Message::told(strref)?));
-    }
-    if let Some(at) = (name == "pages")
-        .then_some("0")
-        .or(name.strip_prefix("pages:"))
-    {
-        return Some(Box::new(message::Pages::new(at, vm)?));
-    }
-    if let Some(item) = name.strip_prefix("upgrade:") {
-        return Some(Box::new(upgrade::Upgrade::new(item)?));
-    }
-    if let Some(said) = name
-        .strip_prefix(container::HOW_MANY)
-        .and_then(|rest| rest.strip_prefix(':'))
-    {
-        return Some(Box::new(container::HowMany::new(said)?));
-    }
-    if let Some(deal) = name.strip_prefix("store_confirm:") {
-        return Some(Box::new(store::Confirm::new(deal)?));
-    }
-    if let Some(query) = name.strip_prefix("return_confirm:") {
-        return Some(Box::new(map::ReturnConfirm::new(query)?));
-    }
-    if let Some(to) = name.strip_prefix("quit_confirm:") {
-        return Some(Box::new(options_in_game::Quit::new(to)?));
-    }
-    if let Some(asked) = name.strip_prefix("save_overwrite:") {
-        return Some(Box::new(save_load::Overwrite::new(asked)));
-    }
-    if let Some(asked) = name.strip_prefix("save_name:") {
-        return Some(Box::new(save_load::SaveName::new(asked)));
-    }
-    if let Some(item) = name.strip_prefix("inventory:") {
-        let page = pages::Inventory::at_datapad(item.parse().ok()?);
-        return Some(Box::new(tab::Tab::new(page)));
-    }
-    if let Some(action) = name.strip_prefix("key_entry:") {
-        return Some(Box::new(key_mapping::KeyEntry::new(action, vm)));
-    }
-    Some(match name {
-        "options_keymap" => Box::new(key_mapping::KeyMapping::new(vm)),
-        "options_resolution" => Box::new(resolution::Resolution::new(vm)),
-        "main_menu" => Box::new(main_menu::MainMenu),
-        "join" => Box::new(join::Join::new()),
-        "container" => Box::new(container::Container::default()),
-        "computer" => Box::new(computer::Computer),
-        "debug_character" => Box::new(debug_character::DebugCharacter::default()),
-        "options_in_game" => Box::new(tab::Tab::new(options_in_game::OptionsInGame)),
-        "equip" => Box::new(tab::Tab::new(pages::Equip::default())),
-        "inventory" => Box::new(tab::Tab::new(pages::Inventory::default())),
-        "character" => Box::new(tab::Tab::new(pages::Character::default())),
-        "abilities" => Box::new(tab::Tab::new(pages::Abilities::default())),
-        "action_bar" => Box::new(tab::Tab::new(action_bar::ActionBar::new(vm))),
-        "messages" => Box::new(tab::Tab::new(pages::Messages::default())),
-        "map" => Box::new(tab::Tab::new(map::Map::default())),
-        "journal" => Box::new(tab::Tab::new(journal::Journal::default())),
-        "store" => Box::new(store::Store::default()),
-        "upgrade_select" => Box::new(upgrade::UpgradeSelect::default()),
-        "workbench" => Box::new(workbench::Workbench::new(false)),
-        "chemical" => Box::new(workbench::Workbench::new(true)),
-        "levelup" => Box::new(chargen::Chargen::level_up(vm)?),
-        "death" => Box::new(message::Message::new(crate::strings::FALLEN)),
-        "lost" => Box::new(lost::Lost::new(vm)),
-        "party" => Box::new(party::Party::new(vm)),
-        "galaxymap" => Box::new(galaxy_map::GalaxyMap::new(vm)?),
-        "credits" => Box::new(credits::Credits::default()),
-        "pazaak_wager" => Box::new(pazaak::Wager::default()),
-        "pazaak_setup" => Box::new(pazaak::Setup::default()),
-        "pazaak_game" => Box::new(pazaak::Game::default()),
-        "solo" => Box::new(new_or_load::NewOrLoad::solo()),
-        "save" => Box::new(save_load::SaveLoad::saving()),
-        "load" => Box::new(save_load::SaveLoad::loading()),
-        "host" => Box::new(new_or_load::NewOrLoad::host()),
-        "loading" => Box::new(loading::Loading),
-        "lobby" => Box::new(lobby::Lobby::new(vm)),
-        "report" => Box::new(report::Report::default()),
-        "message" => Box::new(message::Message::new(
-            vm.session.error.as_deref().unwrap_or(""),
-        )),
-        _ => return None,
-    })
+    Ok(())
 }
 
 /// Any layout, shown as it is: nothing it holds does anything, Back

@@ -14,7 +14,8 @@
 //!   to the top bar, centred down to its bottom, and the replies show in
 //!   the bottom bar, numbered (reone's reading of the game).
 //! - A bar grows to what it holds (a long line, many replies) up to half
-//!   the window, so nothing is cut or scrolled.
+//!   the window; when replies exceed that height, the list scrolls to keep
+//!   the highlighted reply in view and accepts the wheel.
 //! - Its words are drawn at `SCALE` of the other screens' size (the
 //!   owner's call, 2026-10-04, after KOTOR 2 at 1280 × 1024: a line 1.9 %
 //!   of the window's height).
@@ -33,11 +34,11 @@
 //!   corner, and there over the HUD while the host walks (`Dialog::card`).
 
 use fmt_odyssey::gui::align;
-use fmt_odyssey::gui::{Control, Gui, Rect};
+use fmt_odyssey::gui::{Control, Gui, Kind, Rect};
 
 use crate::assets::GuiAssets;
 use crate::draw::{DrawList, Quad, Textures, fill, window_to_layout};
-use crate::paint::{ControlState, ListView, Painter, Palette, Row, row_height, wrap};
+use crate::paint::{ControlState, ListView, Look, Painter, Palette, Row, row_height, wrap};
 use crate::skin::Source;
 use crate::strings;
 use crate::vm::{DialogView, RequestsView};
@@ -91,12 +92,21 @@ pub struct Placed {
     pub gui: Gui,
     /// The top and bottom bars (left, top, width, height).
     pub bars: [[f32; 4]; 2],
-    /// Each reply's top and bottom, in order.
+    /// Each visible reply's top and bottom, in order (starting at `first`).
     pub rows: Vec<[f32; 2]>,
     /// The replies' left and right.
     pub across: [f32; 2],
-    /// The Leave row's top and bottom, under the replies, when shown.
+    /// The Leave row's top and bottom, under the visible replies, when shown.
     pub leave: Option<[f32; 2]>,
+    /// Index of the first visible reply row.
+    pub first: usize,
+    /// Number of rows (replies + optional Leave row) visible from `first`.
+    pub visible: usize,
+    /// Largest `first` scroll index (`0` when all rows fit).
+    pub max_scroll: usize,
+    heights: Vec<i32>,
+    room: i32,
+    padding: i32,
 }
 
 /// The host's request card (R5): its lines (each ask, then the keys or why
@@ -151,12 +161,14 @@ impl Dialog {
         // The replies, then the Leave row under them.
         let answering = !view.replies.is_empty();
         let leave = leave_row(view).filter(|_| answering);
-        let rows: Vec<i32> = view
-            .replies
-            .iter()
-            .chain(&leave)
-            .map(|reply| row_height(textures, self.source, &proto, true, reply) + list.padding)
-            .collect();
+        let measure = |textures: &mut dyn Textures, proto: &Control| -> Vec<i32> {
+            view.replies
+                .iter()
+                .chain(&leave)
+                .map(|reply| row_height(textures, self.source, proto, true, reply) + list.padding)
+                .collect()
+        };
+        let mut rows = measure(textures, &proto);
         let most = tall / 2;
         let top = larger(message.extent.height);
         let top = if answering {
@@ -196,17 +208,54 @@ impl Dialog {
         };
         proto.extent.left += dx;
         proto.extent.top += dy;
+        let padding = list.padding;
+        let room = list.extent.top + list.extent.height - proto.extent.top;
+        let needed = |rows: &[i32]| {
+            rows.iter()
+                .sum::<i32>()
+                .saturating_sub(if rows.is_empty() { 0 } else { padding })
+        };
+        let mut overflows = answering && needed(&rows) > room;
         if let Some(bar) = &mut list.scrollbar {
-            bar.extent.left += dx;
-            bar.extent.top += dy;
+            if overflows {
+                bar.extent.left = left + width - bar.extent.width;
+                bar.extent.top = floor + PAD;
+                bar.extent.height = (bottom - 2 * PAD).max(1);
+                proto.extent.width = (proto.extent.width - bar.extent.width - PAD).max(1);
+                rows = measure(textures, &proto);
+                overflows = needed(&rows) > room;
+            } else {
+                bar.extent.left += dx;
+                bar.extent.top += dy;
+            }
         }
-        let mut spans = Vec::with_capacity(rows.len());
+        let max_scroll = if !overflows || rows.is_empty() {
+            0
+        } else {
+            let mut used = 0;
+            let mut tail = rows.len();
+            while tail > 0 {
+                let next = used + rows[tail - 1];
+                if next - padding > room {
+                    break;
+                }
+                used = next;
+                tail -= 1;
+            }
+            tail.min(rows.len() - 1)
+        };
+        let first = view.scroll.min(max_scroll);
+        let visible = count_fit(&rows, first, room, padding);
+        let end = (first + visible).min(rows.len());
+        let mut spans = Vec::with_capacity(end - first);
         let mut at = proto.extent.top as f32;
-        for height in rows {
+        for &height in &rows[first..end] {
             spans.push([at, at + height as f32]);
             at += height as f32;
         }
-        let leave = leave.and_then(|_| spans.pop());
+        let leave = leave
+            .filter(|_| end == rows.len())
+            .and_then(|_| spans.pop());
         let across = [
             proto.extent.left as f32,
             (proto.extent.left + proto.extent.width) as f32,
@@ -232,6 +281,12 @@ impl Dialog {
             rows: spans,
             across,
             leave,
+            first,
+            visible,
+            max_scroll,
+            heights: rows,
+            room,
+            padding,
         })
     }
 
@@ -304,6 +359,23 @@ impl Dialog {
     }
 }
 
+/// How many rows fit whole in `room` starting from `start` (at least one
+/// when `start` is within `heights`), matching `paint::Painter::list`.
+fn count_fit(heights: &[i32], start: usize, room: i32, padding: i32) -> usize {
+    if start >= heights.len() {
+        return 0;
+    }
+    let mut used = 0;
+    heights[start..]
+        .iter()
+        .take_while(|&&h| {
+            used += h;
+            used - padding <= room
+        })
+        .count()
+        .max(1)
+}
+
 /// A layout's length made larger by `SCALE`.
 fn larger(side: i32) -> i32 {
     (side as f32 / SCALE).round() as i32
@@ -325,6 +397,7 @@ impl Card {
         out.size = self.frame;
         out.fill = true;
         out.quads.push(Quad::solid(self.rect, CARD_BACKING));
+        let outer = painter.own("REQUEST_CARD", Kind::Label, self.rect, out);
         painter.source = source;
         let [x, y, width, _] = self.rect;
         let pad = PAD as f32;
@@ -349,6 +422,7 @@ impl Card {
             );
             top += height;
         }
+        painter.close_own(outer);
     }
 }
 
@@ -356,6 +430,10 @@ impl Card {
 /// replies only on the player's turn, the highlighted one lit, the Leave
 /// row under them (faded while the conversation is locked).
 pub fn state(control: &Control, view: &DialogView, words: [f32; 3]) -> ControlState {
+    state_at(control, view, words, view.scroll)
+}
+
+fn state_at(control: &Control, view: &DialogView, words: [f32; 3], first: usize) -> ControlState {
     match control.tag.as_str() {
         MESSAGE => ControlState {
             text: Some(view.said.clone()),
@@ -371,16 +449,23 @@ pub fn state(control: &Control, view: &DialogView, words: [f32; 3]) -> ControlSt
                     .enumerate()
                     .map(|(nth, reply)| Row {
                         text: reply.clone(),
-                        dimmed: view.host_only.get(nth).copied().unwrap_or(false),
+                        look: Look {
+                            dimmed: view.host_only.get(nth).copied().unwrap_or(false),
+                            ..Look::default()
+                        },
                         ..Row::default()
                     })
                     .chain(leave_row(view).map(|text| Row {
                         text,
-                        dimmed: view.leave == Some(false),
+                        look: Look {
+                            dimmed: view.leave == Some(false),
+                            ..Look::default()
+                        },
                         ..Row::default()
                     }))
                     .collect(),
                 focused: Some(usize::from(view.focus)),
+                first,
                 fit: true,
                 pick: true,
                 ..ListView::default()
@@ -405,7 +490,11 @@ impl Placed {
             .extend(self.bars.map(|bar| Quad::solid(bar, [0.0, 0.0, 0.0, 1.0])));
         let words = painter.palette.base;
         painter.source = source;
-        painter.layout(&self.gui, &|control| state(control, view, words), out);
+        painter.layout(
+            &self.gui,
+            &|control| state_at(control, view, words, self.first),
+            out,
+        );
         let font = self
             .gui
             .find(REPLIES)
@@ -415,11 +504,38 @@ impl Placed {
             return;
         };
         for (nth, names) in marks {
-            if let Some([top, bottom]) = self.rows.get(usize::from(*nth)).copied() {
+            if let Some(local) = usize::from(*nth).checked_sub(self.first)
+                && let Some([top, bottom]) = self.rows.get(local).copied()
+            {
                 let rect = [self.across[1], top, MARKS as f32, bottom - top];
                 painter.text(&font, names, rect, RIGHT_TOP, MARKED, out);
             }
         }
+    }
+
+    /// Scroll offset (`first`) that brings `focus` into view.
+    pub fn scroll_to(&self, focus: usize) -> usize {
+        if self.max_scroll == 0 || self.heights.is_empty() {
+            return 0;
+        }
+        let focus = focus.min(self.heights.len() - 1);
+        if focus < self.first {
+            return focus.min(self.max_scroll);
+        }
+        if focus >= self.first + self.visible {
+            let mut used = self.heights[focus];
+            let mut start = focus;
+            while start > 0 {
+                let next = used + self.heights[start - 1];
+                if next - self.padding > self.room {
+                    break;
+                }
+                used = next;
+                start -= 1;
+            }
+            return start.min(self.max_scroll);
+        }
+        self.first
     }
 
     /// How far down the frame `point` (window pixels) is in a window of
@@ -434,11 +550,11 @@ impl Placed {
     /// The reply under `point` (window pixels) in a window of `window`.
     pub fn row_at(&self, window: (f32, f32), point: [f32; 2]) -> Option<u8> {
         let y = self.down_at(window, point)?;
-        let nth = self
+        let local = self
             .rows
             .iter()
             .position(|[top, bottom]| (*top..*bottom).contains(&y))?;
-        u8::try_from(nth).ok()
+        u8::try_from(self.first + local).ok()
     }
 
     /// Whether the Leave row is under `point` (window pixels).

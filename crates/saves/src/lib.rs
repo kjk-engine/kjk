@@ -210,6 +210,7 @@ pub fn list(root: &Path) -> Listing {
     listing
         .saves
         .sort_by(|a, b| b.1.saved.cmp(&a.1.saved).then_with(|| b.0.cmp(&a.0)));
+    flush_verdicts();
     listing
 }
 
@@ -235,32 +236,132 @@ pub fn read(root: &Path, id: &str) -> Result<(sim::Save, Meta), String> {
 }
 
 /// What a listing found of a save's world, kept while its file and hash
-/// stay as they were: a listing hashes each world once, not on every
-/// screen that lists them.
-type Verdicts = BTreeMap<(PathBuf, u64, std::time::SystemTime, Option<String>), bool>;
-static VERDICTS: std::sync::Mutex<Verdicts> = std::sync::Mutex::new(BTreeMap::new());
+/// stay as they were and persisted in `store`: a listing hashes each world
+/// once across boots and screens.
+type VerdictKey = (String, u64, u128, Option<String>);
+
+struct VerdictsState {
+    loaded: bool,
+    dirty: bool,
+    entries: BTreeMap<VerdictKey, bool>,
+}
+
+static VERDICTS: std::sync::Mutex<VerdictsState> = std::sync::Mutex::new(VerdictsState {
+    loaded: false,
+    dirty: false,
+    entries: BTreeMap::new(),
+});
+
+const VERDICTS_CACHE_KIND: &str = "cache/saves-verdicts-v1";
+const VERDICTS_CACHE_FILE: &str = "verdicts.tsv";
+
+fn load_verdicts_into(state: &mut VerdictsState) {
+    if state.loaded {
+        return;
+    }
+    state.loaded = true;
+    let Some(store) = store::Store::open() else {
+        return;
+    };
+    let path = store.named(VERDICTS_CACHE_KIND, VERDICTS_CACHE_FILE);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    for line in text.lines() {
+        let mut parts = line.splitn(5, '\t');
+        let (Some(folder), Some(len), Some(mtime), Some(hash), Some(status)) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        let (Ok(len), Ok(mtime)) = (len.parse::<u64>(), mtime.parse::<u128>()) else {
+            continue;
+        };
+        let verdict = match status {
+            "ok" => false,
+            "damaged" => true,
+            _ => continue,
+        };
+        let blake3 = (!hash.is_empty() && hash != "-").then(|| hash.to_string());
+        state
+            .entries
+            .insert((folder.to_string(), len, mtime, blake3), verdict);
+    }
+}
+
+fn flush_verdicts() {
+    let Ok(mut state) = VERDICTS.lock() else {
+        return;
+    };
+    if !state.dirty {
+        return;
+    }
+    let Some(store) = store::Store::open() else {
+        state.dirty = false;
+        return;
+    };
+    let mut text = String::new();
+    for ((folder, len, mtime, hash), &verdict) in &state.entries {
+        if folder.contains(['\t', '\n', '\r'])
+            || hash
+                .as_deref()
+                .is_some_and(|h| h.contains(['\t', '\n', '\r']))
+        {
+            continue;
+        }
+        let hash = hash.as_deref().unwrap_or("-");
+        let status = if verdict { "damaged" } else { "ok" };
+        let _ = std::fmt::Write::write_fmt(
+            &mut text,
+            format_args!("{folder}\t{len}\t{mtime}\t{hash}\t{status}\n"),
+        );
+    }
+    state.dirty = false;
+    drop(state);
+
+    let path = store.named(VERDICTS_CACHE_KIND, VERDICTS_CACHE_FILE);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let partial = path.with_extension("tsv.partial");
+    if std::fs::write(&partial, text).is_ok() {
+        let _ = std::fs::rename(&partial, &path);
+    }
+}
 
 /// Whether the world in `folder` is not what `meta`'s hash says.
 fn damaged(folder: &Path, meta: &Meta) -> bool {
     let file = std::fs::metadata(folder.join(WORLD));
     let Some(key) = file.as_ref().ok().and_then(|file| {
+        let mtime = file
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
         Some((
-            folder.to_path_buf(),
+            folder.to_string_lossy().into_owned(),
             file.len(),
-            file.modified().ok()?,
+            mtime,
             meta.blake3.clone(),
         ))
     }) else {
         return whole(folder, meta).is_err();
     };
-    let known = VERDICTS
-        .lock()
-        .ok()
-        .and_then(|verdicts| verdicts.get(&key).copied());
+    let known = VERDICTS.lock().ok().and_then(|mut state| {
+        load_verdicts_into(&mut state);
+        state.entries.get(&key).copied()
+    });
     known.unwrap_or_else(|| {
         let verdict = whole(folder, meta).is_err();
-        if let Ok(mut verdicts) = VERDICTS.lock() {
-            verdicts.insert(key, verdict);
+        if let Ok(mut state) = VERDICTS.lock() {
+            load_verdicts_into(&mut state);
+            state.entries.insert(key, verdict);
+            state.dirty = true;
         }
         verdict
     })

@@ -17,16 +17,101 @@ pub fn probes() -> Checks {
     vec![
         ("tapered capsule distances", tapered_distances()),
         ("made-up hilt shapes", made_up_hilts()),
+        ("snap-turn resets hilt swing", snap_turn_marks_swing_stale()),
         ("hilt shapes in the games", game_hilts()),
         ("body rigs in the games", game_bodies()),
         (
             "resting pose on the games' bodies",
             super::rest_probes::rest_poses(),
         ),
+        ("resting pose on the robes", super::rest_probes::robes()),
+        (
+            "resting pose survey across the games' bodies",
+            super::rest_probes::survey(),
+        ),
+        (
+            "resting pose under pause1 pelvis roll",
+            super::rest_probes::reported_pose(),
+        ),
     ]
     .into_iter()
     .chain(super::swing_probes::probes())
     .collect()
+}
+
+/// A single-frame dialogue or cutscene snap-turn marks the swing stale so the
+/// hilt resets to rest instead of twitching, while normal per-frame turns and
+/// antipodal quaternions do not.
+fn snap_turn_marks_swing_stale() -> Result<String, String> {
+    use super::hang::{Around, Pose};
+    use super::skin::Surface;
+    use super::swing::{Moment, Swing};
+
+    let shape = HiltStowShape {
+        kind: HiltKind::Single,
+        axis: Vec2::ZERO,
+        z_top: -0.14,
+        z_bot: 0.14,
+        length: 0.28,
+        radius: 0.02,
+        collar_radius: 0.02,
+        d_above: 0.028,
+        percussion: 0.168,
+        roll: 0.0,
+        fallback: false,
+    };
+    let capsule = Tapered {
+        ends: [Vec3::ZERO, Vec3::NEG_Z * 0.4],
+        radii: [0.05, 0.05],
+    };
+    let rig = HipRig {
+        pelvis: 0,
+        thighs: [1, 2],
+        shins: [3, 4],
+        turn: Quat::IDENTITY,
+        out: [1.0, -1.0],
+        belt: [Vec3::new(0.15, 0.0, 0.0), Vec3::new(-0.15, 0.0, 0.0)],
+        hips: capsule,
+        thigh: [capsule, capsule],
+        shin: [capsule, capsule],
+        rest_legs: [[capsule, capsule], [capsule, capsule]],
+        cloth: Surface::default(),
+        arms: Surface::default(),
+    };
+    let around = Around {
+        capsules: vec![capsule],
+        down: Vec3::NEG_Z,
+    };
+    let rest = Pose {
+        top: Vec3::new(0.15, 0.0, -0.02),
+        along: Vec3::NEG_Z,
+        out: Vec3::X,
+    };
+    let moment = |rot: Quat, ms: f64| Moment {
+        shape: &shape,
+        rig: &rig,
+        side: 0,
+        around: &around,
+        rest,
+        pelvis: (Vec3::ZERO, rot),
+        pelvis_ms: ms,
+        gravity: Vec3::NEG_Z,
+        ms,
+    };
+    let swing = Swing::new(&moment(Quat::IDENTITY, 1000.0), false);
+    let normal = swing.stale(&moment(
+        Quat::from_rotation_z(10.0_f32.to_radians()),
+        1016.0,
+    ));
+    let antipodal = swing.stale(&moment(-Quat::IDENTITY, 1016.0));
+    let snapped = swing.stale(&moment(
+        Quat::from_rotation_z(90.0_f32.to_radians()),
+        1016.0,
+    ));
+    check(
+        !normal && !antipodal && snapped,
+        format!("10deg stale={normal}, antipodal stale={antipodal}, 90deg stale={snapped}"),
+    )
 }
 
 /// The bodies the rigs are checked on: a slim one, heavy armour, K1's Jedi

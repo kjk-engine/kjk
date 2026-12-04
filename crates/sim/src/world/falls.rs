@@ -64,7 +64,7 @@ pub(super) fn falls(
     clock: Res<Clock>,
     inputs: Res<Inputs>,
     level: Res<Static>,
-    in_combat: Res<super::InCombat>,
+    (in_combat, rulebook): (Res<super::InCombat>, Res<super::RuleBookRes>),
     scripts: Res<super::scripts::Scripts>,
     mut notices: ResMut<Notices>,
     (mut lost, mut reviving): (ResMut<Lost>, ResMut<Reviving>),
@@ -77,6 +77,7 @@ pub(super) fn falls(
         &mut Fighting,
     )>,
 ) {
+    let book = &rulebook.0;
     reviving.0 = 0;
     let now = clock.time_ms;
     let mut rows: Vec<Row> = actors.iter_mut().collect();
@@ -90,13 +91,13 @@ pub(super) fn falls(
     for at in (0..rows.len()).filter(|at| !party.contains(at)) {
         let (.., player, fighting) = &mut rows[at];
         if fighting.0.downed() {
-            stand(&mut player.0, &mut fighting.0, anims, now);
+            stand_with_rules(&mut player.0, &mut fighting.0, anims, now, book);
         }
     }
     if let Some(arena) = level.0.arena_rules() {
         let seats = acting(&rows, super::lent(&scripts.state.party));
         arena_downs(&mut rows, &seats, &inputs.0, anims, now);
-        arena_falls(arena, &mut rows, &party, anims, now);
+        arena_falls(arena, &mut rows, &party, anims, now, book);
         return;
     }
     // The step after the last fell: the module's `Mod_OnPlrDeath`, raised
@@ -126,17 +127,18 @@ pub(super) fn falls(
         return;
     }
     let seats = acting(&rows, super::lent(&scripts.state.party));
-    chosen(&mut rows, &seats, &inputs.0, now, &mut notices.0);
-    revive(&mut rows, &seats, anims, now, &mut reviving.0);
+    chosen(&mut rows, &seats, &inputs.0, now, &mut notices.0, book);
+    revive(&mut rows, &seats, anims, now, &mut reviving.0, book);
     if !in_combat.0 {
+        let down_min_ms = book.downed.rising.down_min_ms;
         for &at in &party {
             let (.., player, fighting) = &mut rows[at];
             let due = fighting
                 .0
                 .fallen
-                .is_some_and(|fallen| now >= fallen.since_ms + DOWN_MIN_MS);
+                .is_some_and(|fallen| now >= fallen.since_ms + down_min_ms);
             if due {
-                stand(&mut player.0, &mut fighting.0, anims, now);
+                stand_with_rules(&mut player.0, &mut fighting.0, anims, now, book);
             }
         }
     }
@@ -195,6 +197,7 @@ fn arena_falls(
     party: &[usize],
     anims: &AnimTable,
     now: u64,
+    book: &rules::RuleBook,
 ) {
     let pit = arena.pit / collision::UNIT;
     for (at, (.., player, fighting)) in rows.iter_mut().enumerate() {
@@ -219,7 +222,7 @@ fn arena_falls(
             .and_then(|fallen| fallen.revive)
             .is_some_and(|revive| now >= revive.from_ms + u64::from(revive.needs_ms));
         if revived {
-            stand(&mut player.0, &mut fighting.0, anims, now);
+            stand_with_rules(&mut player.0, &mut fighting.0, anims, now, book);
             continue;
         }
         let due = fighting.0.fallen.is_some_and(|fallen| {
@@ -244,10 +247,16 @@ fn arena_falls(
     }
 }
 
-/// Up again (I30 P11): `RISE_HP`, the fall's pose given up for the get-up
-/// from the side it lies on (`death::getup`).
-pub(super) fn stand(player: &mut MotionState, fighter: &mut Fighter, anims: &AnimTable, now: u64) {
-    get_up(player, fighter, anims, RISE_HP, now);
+/// Up again (I30 P11): `rise_hp`, the fall's pose given up for the get-up
+/// from the side it lies on (`death::getup`), reading a live [`rules::RuleBook`].
+pub(super) fn stand_with_rules(
+    player: &mut MotionState,
+    fighter: &mut Fighter,
+    anims: &AnimTable,
+    now: u64,
+    book: &rules::RuleBook,
+) {
+    get_up(player, fighter, anims, book.downed.rising.rise_hp, now);
 }
 
 /// `stand` with `hp` hundredths: a droid's stim dart's revive too.
@@ -293,11 +302,11 @@ pub(super) fn holding(reviver: &Fighter) -> bool {
 
 /// How far across the floor (metres) `downed` lies ahead of `reviver`,
 /// when within reach (`containers::ahead`).
-fn ahead(reviver: &MotionState, downed: &MotionState) -> Option<f32> {
+fn ahead(reviver: &MotionState, downed: &MotionState, book: &rules::RuleBook) -> Option<f32> {
     let (forward, _, _) = math::angle_vectors(reviver.view);
     let me = scale(reviver.origin, collision::UNIT);
     let lies = scale(downed.origin, collision::UNIT);
-    containers::ahead(me, [forward[0], forward[1]], lies)
+    containers::ahead_with_rules(me, [forward[0], forward[1]], lies, book)
 }
 
 /// Each seat's acting body (`super::acting_body`: its avatar, the
@@ -321,7 +330,7 @@ fn acting(rows: &[Row], lent: Option<SimId>) -> Vec<(Seat, usize)> {
 /// The revive by the body at row `by` of the downed at row `at`, begun
 /// now unless one is under way: as long as the reviver's Treat Injury
 /// (Repair, for a droid) has it.
-fn begin(rows: &mut [Row], by: usize, at: usize, now: u64) {
+fn begin(rows: &mut [Row], by: usize, at: usize, now: u64, book: &rules::RuleBook) {
     let droid = sheet_of(rows[at].3, rows[at].2).race == races::DROID;
     let skill = if droid {
         skills::REPAIR
@@ -329,7 +338,7 @@ fn begin(rows: &mut [Row], by: usize, at: usize, now: u64) {
         skills::TREAT_INJURY
     };
     let rank = sheet_of(rows[by].3, rows[by].2).skill(skill).clamp(0, 255) as u8;
-    let needs_ms = revive_ms(rank);
+    let needs_ms = revive_ms_with_rules(rank, book);
     let reviver = rows[by].0.0;
     if let Some(fallen) = &mut rows[at].5.0.fallen
         && fallen.revive.is_none()
@@ -352,6 +361,7 @@ fn chosen(
     inputs: &TickInput,
     now: u64,
     notices: &mut Vec<(Seat, Notice)>,
+    book: &rules::RuleBook,
 ) {
     for (seat, action) in inputs.actions() {
         let Action::Revive(body) = action else {
@@ -372,7 +382,9 @@ fn chosen(
                     .is_some_and(|revive| revive.by != reviver);
                 if other {
                     Some(Notice::CannotRevive)
-                } else if !rows[by].5.0.alive() || ahead(&rows[by].4.0, &rows[at].4.0).is_none() {
+                } else if !rows[by].5.0.alive()
+                    || ahead(&rows[by].4.0, &rows[at].4.0, book).is_none()
+                {
                     Some(Notice::OutOfReach)
                 } else {
                     None
@@ -391,7 +403,7 @@ fn chosen(
                         fallen.revive = None;
                     }
                 }
-                begin(rows, by, at, now);
+                begin(rows, by, at, now, book);
             }
             (None, None) => {}
         }
@@ -405,6 +417,7 @@ fn revive(
     anims: &AnimTable,
     now: u64,
     reviving: &mut u64,
+    book: &rules::RuleBook,
 ) {
     let seat_of = |by: usize| {
         seats
@@ -428,7 +441,9 @@ fn revive(
                 .last_attacker
                 .is_some_and(|(_, when)| when > revive.from_ms);
             let seat = seat_of(by)?;
-            let on = !hurt && holding(&reviver.5.0) && ahead(&reviver.4.0, &rows[at].4.0).is_some();
+            let on = !hurt
+                && holding(&reviver.5.0)
+                && ahead(&reviver.4.0, &rows[at].4.0, book).is_some();
             on.then_some(seat)
         });
         let (.., player, fighting) = &mut rows[at];
@@ -441,7 +456,7 @@ fn revive(
             Some(seat) => {
                 *reviving |= party::bit(seat);
                 if now >= revive.from_ms + u64::from(revive.needs_ms) {
-                    stand(&mut player.0, &mut fighting.0, anims, now);
+                    stand_with_rules(&mut player.0, &mut fighting.0, anims, now, book);
                 }
             }
         }
@@ -454,20 +469,26 @@ fn revive(
         }
         let nearest = (0..rows.len())
             .filter(|&at| rows[at].5.0.downed())
-            .filter_map(|at| ahead(&rows[by].4.0, &rows[at].4.0).map(|far| (far, at)))
+            .filter_map(|at| ahead(&rows[by].4.0, &rows[at].4.0, book).map(|far| (far, at)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, at)) = nearest else { continue };
         // Its use is spent here, revive or wait: it opens nothing behind.
         *reviving |= bit;
-        begin(rows, by, at, now);
+        begin(rows, by, at, now, book);
     }
 }
 
 /// How long a reviver of rank `rank` holds use (ms).
 pub fn revive_ms(rank: u8) -> u32 {
-    REVIVE_MS
-        .saturating_sub(REVIVE_RANK_MS * u32::from(rank))
-        .max(REVIVE_MIN_MS)
+    revive_ms_with_rules(rank, &rules::DEFAULTS)
+}
+
+/// [`revive_ms`] reading a live [`rules::RuleBook`].
+pub fn revive_ms_with_rules(rank: u8, book: &rules::RuleBook) -> u32 {
+    let rev = &book.downed.revive;
+    rev.ms
+        .saturating_sub(rev.rank_ms * u32::from(rank))
+        .max(rev.least_ms)
 }
 
 #[cfg(feature = "probes")]

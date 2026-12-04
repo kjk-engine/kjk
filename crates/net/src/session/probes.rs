@@ -557,6 +557,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
         rebase_on: setup.rewinds.on,
         rebase_every_us: setup.rewinds.every_us,
         rebuild_beside: false,
+        ..ClientConfig::default()
     };
     let mut saves: Vec<Vec<u8>> = Vec::new();
     let mut installing_at: Option<NetTime> = None;
@@ -590,7 +591,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                             host_at,
                             setup.seed ^ 0x7e57,
                             now,
-                            client_config,
+                            client_config.clone(),
                         )
                         .ok();
                         player.ended = None;
@@ -825,7 +826,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                     host_at,
                     setup.seed.wrapping_mul(31).wrapping_add(index as u64 + 1),
                     now,
-                    client_config,
+                    client_config.clone(),
                 )
                 .ok();
             }
@@ -2204,6 +2205,9 @@ pub fn transport_fix_probes() -> crate::probes::Probes {
     probe_stepped_at_slack(&mut probes);
     probe_sends_on_stagger_and_adapt(&mut probes);
     probe_idle_nonzero_angles(&mut probes);
+    probe_rebuild_beside_install_resumes(&mut probes);
+    probe_hold_before_keyframe_resumes(&mut probes);
+    probe_in_process_unpaced_on_hosted_server(&mut probes);
     probes
 }
 
@@ -2800,6 +2804,521 @@ fn probe_idle_nonzero_angles(probes: &mut crate::probes::Probes) {
         format!(
             "idle_delta_snaps={idle_delta_snaps}, cmds_during_idle={cmds_during_idle}, wake={}->{}",
             snaps_after_idle, snaps_after_turn
+        ),
+    );
+}
+
+/// Regression probe for the v0.23.0 co-op module transition deadlock:
+/// when `rebuild_beside` is enabled on a client (both `Solo`'s local client
+/// and `net_join`), an install whose wire snapshot carries `Stash::DigestOnly`
+/// clears `session.play` and relies on the post-`Resume` reliable keyframe.
+/// If `poll_transmit` / `poll_event` never land a finished background rebuild,
+/// a host client that gates stepping on `next_tick().is_some() && running()`
+/// deadlocks forever (black screen, stuck tick).
+fn probe_rebuild_beside_install_resumes(probes: &mut crate::probes::Probes) {
+    let first = pinned::proving_ground_named(STASHED_GROUND);
+    let second = pinned::proving_ground();
+    let mut cfg = pinned::Setup::pinned().world;
+    cfg.seats = 2;
+    cfg.wanderers = 8;
+    let Ok(mut world) = SimWorld::new(cfg, first.clone()) else {
+        probes.check(
+            "rebuild_beside install resumes",
+            "world builds",
+            false,
+            "world err".into(),
+        );
+        return;
+    };
+    let rate = TickRate::default();
+    // Install `second` once so `world` has a populated stash entry, then
+    // start the session in `second` so the next transition carries
+    // `Stash::DigestOnly` on the wire (just like KOTOR area transitions).
+    let Ok(snap0) = world.install(second.clone(), None) else {
+        probes.check(
+            "rebuild_beside install resumes",
+            "initial install",
+            false,
+            "install err".into(),
+        );
+        return;
+    };
+    let mut server = Server::new(
+        ServerConfig {
+            seats: 2,
+            rate,
+            every: 2,
+            link: Config::loopback(),
+            load_wait_us: 5_000_000,
+            secret: [9; 32],
+            join_key: None,
+            credentials: credentials("host"),
+            stances: Vec::new(),
+            collision: 1,
+            quorum_percent: 100,
+        },
+        LevelRequest::Stage(second.id()),
+    );
+    let host_peer = Peer::Local(1);
+    let guest_peer = Peer::Local(2);
+    server.in_process(host_peer);
+    let mut now = NetTime(0);
+    server.stepped(now, &TickInput::default(), &snap0);
+
+    let beside_cfg = ClientConfig {
+        link: Config::loopback(),
+        rebuild_beside: true,
+        ..ClientConfig::default()
+    };
+    let Ok(mut host_client) =
+        Client::connect(credentials("host"), HOST, 21, now, beside_cfg.clone())
+    else {
+        probes.check(
+            "rebuild_beside install resumes",
+            "host client connects",
+            false,
+            "connect err".into(),
+        );
+        return;
+    };
+    host_client.in_process();
+    let Ok(mut guest_client) = Client::connect(credentials("guest"), HOST, 22, now, beside_cfg)
+    else {
+        probes.check(
+            "rebuild_beside install resumes",
+            "guest client connects",
+            false,
+            "connect err".into(),
+        );
+        return;
+    };
+
+    let pump_pair = |server: &mut Server,
+                     host_client: &mut Client,
+                     guest_client: &mut Client,
+                     now: &mut NetTime,
+                     provide: Option<&Level>,
+                     provide_guest: bool| {
+        for _ in 0..8 {
+            server.can_step(*now);
+            while let Some((to, bytes)) = server.poll_transmit(*now) {
+                if to == host_peer {
+                    host_client.receive(*now, HOST, &bytes);
+                } else if to == guest_peer {
+                    guest_client.receive(*now, HOST, &bytes);
+                }
+            }
+            while let Some((_, bytes)) = host_client.poll_transmit(*now) {
+                server.receive(*now, host_peer, &bytes);
+            }
+            while let Some((_, bytes)) = guest_client.poll_transmit(*now) {
+                server.receive(*now, guest_peer, &bytes);
+            }
+            if let Some(level) = provide {
+                while let Some(ev) = host_client.poll_event() {
+                    if matches!(ev, ClientEvent::NeedLevel(_)) {
+                        host_client.provide_level(*now, Ok(level.clone()));
+                    }
+                }
+                if host_client.awaits_level() {
+                    host_client.provide_level(*now, Ok(level.clone()));
+                }
+                if provide_guest {
+                    while let Some(ev) = guest_client.poll_event() {
+                        if matches!(ev, ClientEvent::NeedLevel(_)) {
+                            guest_client.provide_level(*now, Ok(level.clone()));
+                        }
+                    }
+                    if guest_client.awaits_level() {
+                        guest_client.provide_level(*now, Ok(level.clone()));
+                    }
+                }
+            }
+            while server.poll_event().is_some() {}
+            *now = now.plus(1_000);
+        }
+    };
+
+    // Join both clients, waiting for background rebuilds as frames would.
+    for _ in 0..100 {
+        pump_pair(
+            &mut server,
+            &mut host_client,
+            &mut guest_client,
+            &mut now,
+            Some(&second),
+            true,
+        );
+        if host_client.next_tick().is_some()
+            && host_client.running()
+            && guest_client.next_tick().is_some()
+            && guest_client.running()
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let joined_ok = host_client.next_tick().is_some()
+        && host_client.running()
+        && guest_client.next_tick().is_some()
+        && guest_client.running();
+
+    // Start module transition back to `first`: host loads immediately while
+    // guest lags behind, so `server.phase` stays `Waiting` until guest loads.
+    let req = InstallRequest {
+        game: "kjk".into(),
+        module: STASHED_GROUND.into(),
+        arrival: String::new(),
+        seats: 2,
+        players: 1,
+    };
+    server.installing(req);
+    pump_pair(
+        &mut server,
+        &mut host_client,
+        &mut guest_client,
+        &mut now,
+        None,
+        false,
+    );
+    let Ok(after) = world.install(first.clone(), None) else {
+        probes.check(
+            "rebuild_beside install resumes",
+            "second install",
+            false,
+            "install err".into(),
+        );
+        return;
+    };
+    let Some(announcement) = sim::Announcement::new(&first, None, &after) else {
+        probes.check(
+            "rebuild_beside install resumes",
+            "announcement",
+            false,
+            "announcement err".into(),
+        );
+        return;
+    };
+    server.installed(now, announcement, &after);
+    // Host loads first (without guest loading yet).
+    pump_pair(
+        &mut server,
+        &mut host_client,
+        &mut guest_client,
+        &mut now,
+        Some(&first),
+        false,
+    );
+    let host_waiting_for_guest = !host_client.running() && host_client.next_tick().is_none();
+
+    // Now guest finishes loading -> server resumes and sends keyframes.
+    // Pump ONLY poll_transmit/receive/poll_event (as `Solo::pump` does) — NO
+    // `hold()`, NO `frame_to()`, NO `settle()`, NO further server steps!
+    let mut resumed_ok = false;
+    for _ in 0..100 {
+        pump_pair(
+            &mut server,
+            &mut host_client,
+            &mut guest_client,
+            &mut now,
+            Some(&first),
+            true,
+        );
+        if host_client.next_tick().is_some()
+            && host_client.running()
+            && guest_client.next_tick().is_some()
+            && guest_client.running()
+        {
+            resumed_ok = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    probes.check(
+        "rebuild_beside install: host and guest resume without deadlock",
+        "both clients reach next_tick().is_some() && running() via poll_transmit/poll_event",
+        joined_ok && host_waiting_for_guest && resumed_ok,
+        format!(
+            "joined_ok={joined_ok}, host_waiting_for_guest={host_waiting_for_guest}, \
+             host=({:?}, running={}), guest=({:?}, running={})",
+            host_client.next_tick(),
+            host_client.running(),
+            guest_client.next_tick(),
+            guest_client.running()
+        ),
+    );
+}
+
+/// Regression probe: if `Server::hold()` fires after an install with
+/// `InstallDiffers` before the post-install keyframe is sent, `Message::Hold`
+/// carries the keyframe and clears `connection.due`; the client must start
+/// `session.play` from that held snapshot so `release()` resumes play.
+fn probe_hold_before_keyframe_resumes(probes: &mut crate::probes::Probes) {
+    let first = pinned::proving_ground_named(STASHED_GROUND);
+    let second = pinned::proving_ground();
+    let mut cfg = pinned::Setup::pinned().world;
+    cfg.seats = 1;
+    cfg.wanderers = 8;
+    let Ok(mut world) = SimWorld::new(cfg, first.clone()) else {
+        probes.check(
+            "hold before keyframe resumes",
+            "world builds",
+            false,
+            "world err".into(),
+        );
+        return;
+    };
+    let rate = TickRate::default();
+    let Ok(snap0) = world.install(second.clone(), None) else {
+        probes.check(
+            "hold before keyframe resumes",
+            "initial install",
+            false,
+            "install err".into(),
+        );
+        return;
+    };
+    let mut server = Server::new(
+        ServerConfig {
+            seats: 1,
+            rate,
+            every: 2,
+            link: Config::loopback(),
+            load_wait_us: 5_000_000,
+            secret: [10; 32],
+            join_key: None,
+            credentials: credentials("host"),
+            stances: Vec::new(),
+            collision: 1,
+            quorum_percent: 100,
+        },
+        LevelRequest::Stage(second.id()),
+    );
+    let peer = Peer::Local(1);
+    server.in_process(peer);
+    let mut now = NetTime(0);
+    server.stepped(now, &TickInput::default(), &snap0);
+    let Ok(mut client) = Client::connect(
+        credentials("host"),
+        HOST,
+        23,
+        now,
+        ClientConfig {
+            link: Config::loopback(),
+            rebuild_beside: false,
+            ..ClientConfig::default()
+        },
+    ) else {
+        probes.check(
+            "hold before keyframe resumes",
+            "client connects",
+            false,
+            "connect err".into(),
+        );
+        return;
+    };
+    client.in_process();
+    exchange(
+        (&mut server, &mut client, peer),
+        &mut now,
+        (&second, &second),
+        20,
+    );
+
+    // Install `first` (carries `Stash::DigestOnly` -> `InstallDiffers`, `play = None`).
+    server.installing(InstallRequest {
+        game: "kjk".into(),
+        module: STASHED_GROUND.into(),
+        arrival: String::new(),
+        seats: 1,
+        players: 1,
+    });
+    exchange(
+        (&mut server, &mut client, peer),
+        &mut now,
+        (&first, &first),
+        10,
+    );
+    let Ok(after) = world.install(first.clone(), None) else {
+        probes.check(
+            "hold before keyframe resumes",
+            "second install",
+            false,
+            "install err".into(),
+        );
+        return;
+    };
+    let Some(announcement) = sim::Announcement::new(&first, None, &after) else {
+        probes.check(
+            "hold before keyframe resumes",
+            "announcement",
+            false,
+            "announcement err".into(),
+        );
+        return;
+    };
+    server.installed(now, announcement, &after);
+    // Deliver Installed -> client commits -> sends Loaded(Check([0; 8])) ->
+    // server receives Loaded (InstallDiffers, due=true) and can_step resumes,
+    // THEN hold() fires BEFORE server.poll_transmit sends the keyframe!
+    while let Some((_, bytes)) = server.poll_transmit(now) {
+        client.receive(now, HOST, &bytes);
+    }
+    if client.awaits_level() {
+        client.provide_level(now, Ok(first.clone()));
+    }
+    while let Some((_, bytes)) = client.poll_transmit(now) {
+        server.receive(now, peer, &bytes);
+    }
+    server.can_step(now);
+    server.hold();
+    // Deliver Message::Resume + Message::Hold (with full keyframe).
+    exchange(
+        (&mut server, &mut client, peer),
+        &mut now,
+        (&first, &first),
+        10,
+    );
+    // Now release the hold and deliver Message::Resume.
+    server.release(now);
+    exchange(
+        (&mut server, &mut client, peer),
+        &mut now,
+        (&first, &first),
+        10,
+    );
+
+    let resumed = client.next_tick().is_some() && client.running();
+    probes.check(
+        "hold before post-install keyframe: release resumes play",
+        "client reaches next_tick().is_some() && running() after hold/release",
+        resumed,
+        format!(
+            "next_tick={:?}, running={}",
+            client.next_tick(),
+            client.running()
+        ),
+    );
+}
+
+/// On a hosted `Server` whose `ServerConfig::link` carries a network byte
+/// budget (`Config::default()`, 256 KiB/s), the host's own `in_process` peer
+/// must still get an unpaced `Config::loopback()` link so large initial or
+/// post-hold keyframes deliver immediately at a single timestamp without
+/// multi-frame pacing delays.
+fn probe_in_process_unpaced_on_hosted_server(probes: &mut crate::probes::Probes) {
+    let arena = Level::arena();
+    let mut cfg = pinned::Setup::pinned().world;
+    cfg.seats = 1;
+    cfg.wanderers = 900;
+    let Ok(mut world) = SimWorld::new(cfg, arena.clone()) else {
+        probes.check(
+            "in_process unpaced on hosted server",
+            "world builds",
+            false,
+            "world err".into(),
+        );
+        return;
+    };
+    let snap0 = world.snapshot();
+    let rate = TickRate::default();
+    let mut server = Server::new(
+        ServerConfig {
+            seats: 1,
+            rate,
+            every: 2,
+            link: Config::default(),
+            load_wait_us: 5_000_000,
+            secret: [11; 32],
+            join_key: None,
+            credentials: credentials("host"),
+            stances: Vec::new(),
+            collision: 1,
+            quorum_percent: 100,
+        },
+        LevelRequest::Stage(arena.id()),
+    );
+    let peer = Peer::Local(1);
+    server.in_process(peer);
+    let now = NetTime(0);
+    server.stepped(now, &TickInput::default(), &snap0);
+
+    let Ok(mut client) = Client::connect(
+        credentials("host"),
+        HOST,
+        24,
+        now,
+        ClientConfig {
+            link: Config::loopback(),
+            rebuild_beside: true,
+            ..ClientConfig::default()
+        },
+    ) else {
+        probes.check(
+            "in_process unpaced on hosted server",
+            "client connects",
+            false,
+            "connect err".into(),
+        );
+        return;
+    };
+    client.in_process();
+
+    // Pump at a single timestamp (`NetTime(0)`): a paced 256 KiB/s link only
+    // allows a ~5 KiB burst without time advancing, whereas a loopback link
+    // delivers the entire >20 KiB keyframe immediately (modulo background
+    // rebuild thread completion).
+    let mut loaded_event = false;
+    for _ in 0..64 {
+        let mut moved = false;
+        server.can_step(now);
+        while let Some((to, bytes)) = server.poll_transmit(now) {
+            if to == peer {
+                client.receive(now, HOST, &bytes);
+                moved = true;
+            }
+        }
+        while let Some((_, bytes)) = client.poll_transmit(now) {
+            server.receive(now, peer, &bytes);
+            moved = true;
+        }
+        while let Some(ev) = client.poll_event() {
+            match ev {
+                ClientEvent::NeedLevel(_) => {
+                    client.provide_level(now, Ok(arena.clone()));
+                    moved = true;
+                }
+                ClientEvent::Loaded { .. } => loaded_event = true,
+                _ => {}
+            }
+        }
+        if client.awaits_level() {
+            client.provide_level(now, Ok(arena.clone()));
+            moved = true;
+        }
+        if !moved {
+            if client.next_tick().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    let ok = loaded_event && client.next_tick().is_some() && client.running();
+    probes.check(
+        "in_process unpaced on hosted server",
+        "in_process peer receives full keyframe at NetTime(0) without pacing",
+        ok,
+        format!(
+            "loaded_event={loaded_event}, next_tick={:?}, running={}, bytes_sent={:?}",
+            client.next_tick(),
+            client.running(),
+            server
+                .stats()
+                .connections
+                .first()
+                .map(|c| c.link.bytes_sent)
         ),
     );
 }

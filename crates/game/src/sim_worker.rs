@@ -209,6 +209,13 @@ enum Mode {
     CheckedIn { generation: u64, in_flight: usize },
 }
 
+/// How long `Stepper::wait_landed` waits for ticks to land.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Wait {
+    Unbounded,
+    Until(Instant),
+}
+
 pub(crate) struct Stepper {
     jobs: Sender<StepCmd>,
     done: Mutex<Receiver<StepEvent>>,
@@ -675,11 +682,7 @@ impl Stepper {
             return out;
         };
         stepper.drain_ready(&mut out);
-        if out.ended {
-            stepper.drain_cut(&mut out);
-            stepper.issued_tick = None;
-        }
-        slot.append_talk(&out.stepped);
+        stepper.finish(slot, &mut out);
         out
     }
 
@@ -694,20 +697,79 @@ impl Stepper {
         if stepper.in_flight() == 0 {
             return out;
         }
-        let event = stepper
-            .done
-            .get_mut()
-            .expect("the step thread's channel")
-            .recv()
-            .expect("the sim's step thread answers");
-        Self::apply_event(&mut stepper.mode, event, &mut out);
+        if let Some(event) = stepper.next_event(Wait::Unbounded) {
+            Self::apply_event(&mut stepper.mode, event, &mut out);
+        }
         stepper.drain_ready(&mut out);
+        stepper.finish(slot, &mut out);
+        out
+    }
+
+    /// Takes the ticks in flight as they land, until none is left or `wait`
+    /// runs out.
+    pub(crate) fn wait_landed(
+        slot: &mut WorldSlot,
+        stepper: &mut Option<Stepper>,
+        wait: Wait,
+    ) -> Drained {
+        let mut out = Drained::empty();
+        let Some(stepper) = stepper
+            .as_mut()
+            .filter(|stepper| matches!(stepper.mode, Mode::CheckedIn { .. }))
+        else {
+            return out;
+        };
+        while stepper.in_flight() > 0 && !out.ended {
+            let Some(event) = stepper.next_event(wait) else {
+                break;
+            };
+            Self::apply_event(&mut stepper.mode, event, &mut out);
+        }
+        stepper.finish(slot, &mut out);
+        out
+    }
+
+    /// The step thread's next event, or `None` once `Wait::Until` has passed.
+    /// On macOS and Linux a timed block keeps the deadline to well under a
+    /// millisecond, and the thread uses no processor time while it waits.
+    /// On Windows the deadline is kept by yielding instead, because a timed
+    /// block there is only as precise as the system timer. That timer ticks
+    /// every 15.6 ms unless the process asks for 1 ms with `timeBeginPeriod`,
+    /// which the game would then hold for its whole life and pay for in
+    /// power. A frame waits only when its ticks are expected to land within
+    /// the deadline, so the yielding usually lasts only as long as they take.
+    fn next_event(&mut self, wait: Wait) -> Option<StepEvent> {
+        let rx = self.done.get_mut().expect("the step thread's channel");
+        let Wait::Until(deadline) = wait else {
+            return Some(rx.recv().expect("the sim's step thread answers"));
+        };
+        #[cfg(not(windows))]
+        {
+            use std::sync::mpsc::RecvTimeoutError;
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => panic!("the sim's step thread exited"),
+            }
+        }
+        #[cfg(windows)]
+        loop {
+            match rx.try_recv() {
+                Ok(event) => return Some(event),
+                Err(TryRecvError::Empty) if Instant::now() >= deadline => return None,
+                Err(TryRecvError::Empty) => std::thread::yield_now(),
+                Err(TryRecvError::Disconnected) => panic!("the sim's step thread exited"),
+            }
+        }
+    }
+
+    fn finish(&mut self, slot: &mut WorldSlot, out: &mut Drained) {
         if out.ended {
-            stepper.drain_cut(&mut out);
-            stepper.issued_tick = None;
+            self.drain_cut(out);
+            self.issued_tick = None;
         }
         slot.append_talk(&out.stepped);
-        out
     }
 
     pub(crate) fn home(slot: &mut WorldSlot, stepper: &mut Option<Stepper>) -> Drained {

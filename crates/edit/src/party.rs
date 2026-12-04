@@ -184,7 +184,7 @@ fn change(steps: &[Queued]) -> Option<PartyChange> {
             PartyChange::MadeAvailable { npc, template }
         }
         "AddPartyMember" => PartyChange::Joins { npc },
-        "RemovePartyMember" => PartyChange::Leaves { npc },
+        "RemovePartyMember" | calls::DISMISS => PartyChange::Leaves { npc },
         "RemoveAvailableNPC" => PartyChange::Forgotten { npc },
         _ => return None,
     })

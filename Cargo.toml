@@ -26,13 +26,15 @@ movie = { path = "crates/movie" }
 bink = { path = "crates/bink" }
 script_ncs = { path = "crates/script_ncs" }
 store = { path = "crates/store" }
+patcher = { path = "crates/patcher" }
+record = { path = "crates/record" }
 ui = { path = "crates/ui" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
 game = { path = "crates/game" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
-glam = "0.32.1"
+glam = "0.33.2"
 ragdoll = { path = "crates/ragdoll" }
 loose = { path = "crates/loose" }
 loose_wear = { path = "crates/loose_wear" }
@@ -69,7 +71,7 @@ egui_extras = { version = "0.37", default-features = false }
 save_editor = { path = "crates/save_editor", default-features = false }
 # The sim uses the ECS alone, never the Bevy app; `std` only, so it builds
 # without task pools, reflection and backtraces.
-bevy_ecs = { version = "0.19.1", default-features = false, features = ["std"] }
+bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 console = { path = "crates/console" }
 commands = { path = "crates/commands" }
 serde = { version = "1", features = ["derive"] }
@@ -80,14 +82,14 @@ tracing-chrome = "0.7"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 clap = { version = "4.6.7", features = ["derive"] }
-bevy = { version = "0.19.1", default-features = false, features = [
+bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_window",
     "bevy_winit",
     "bevy_render",
     "bevy_core_pipeline",
     "bevy_pbr",
     # The shadow maps' depth read through a filtering sampler: the
-    # soft shadows' search for their casters (`odyssey.wgsl`).
+    # soft shadows' search for their casters (`odyssey.wesl`).
     "experimental_pbr_pcss",
     # Temporal anti-aliasing and DLSS (`game::temporal`): the jitter, the
     # motion vectors' resolve; DLSS itself behind the game's `dlss` feature.
@@ -117,7 +119,7 @@ bevy = { version = "0.19.1", default-features = false, features = [
 ] }
 # Its MSAA writeback alone (`scene::ScenePlugin`), not the effects that
 # `bevy`'s `bevy_post_process` feature would add with it.
-bevy_post_process = { version = "0.19.1", default-features = false }
+bevy_post_process = { version = "0.20.1", default-features = false }
 
 # clippy.toml bans `unwrap_or_default()` so every fallback is named; this
 # lint would push the other way.
@@ -134,6 +136,12 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+
+# The screens' CPU pictures (`kjk gui story`, the probes) spend their time
+# in `ui`'s rasteriser: a story took 6.9 s at opt-level 0 and 1.8 s at 1, and
+# a rebuild after a change to `ui` takes no longer (2026-11-28, docs/BUILD.md).
+[profile.dev.package.ui]
+opt-level = 1
 
 # Our crates rebuild incrementally in release too (cargo never does so for
 # dependencies): a one-line change in `sim` took 137 s to a new `kjk`, the

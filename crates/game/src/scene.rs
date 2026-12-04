@@ -26,13 +26,17 @@ use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     BlendState, Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     TextureViewDimension,
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
-use bevy::render::view::NoIndirectDrawing;
+use bevy::render::view::{
+    NoIndirectDrawing, ResolveCompositingSpaces, ResolvedCompositingSpace, prepare_view_targets,
+};
+use bevy::render::{Render, RenderApp, RenderSystems};
 use console::{AnimationTime, CameraPose, CameraRequest, CaptureTarget, DumpFacts};
 
 use crate::material::{
@@ -231,16 +235,16 @@ impl Culling {
 }
 
 /// The tag a mesh of room `room` carries. It is the room's index plus 1,
-/// so a mesh with no tag (0) is in no room (`odyssey.wgsl` `mesh_room`).
+/// so a mesh with no tag (0) is in no room (`odyssey.wesl` `mesh_room`).
 fn room_tag(room: usize) -> bevy::mesh::MeshTag {
-    bevy::mesh::MeshTag(room as u32 + 1)
+    bevy::mesh::MeshTag::new(room as u32 + 1)
 }
 
 /// The `MeshTag` of a mesh of model `model`, a character's or a
 /// placeable's: the model with `shadows::OWNER_TAG` set. Its own capsules
-/// or box cast no shadow on it (`odyssey.wgsl`'s `near_casters`).
+/// or box cast no shadow on it (`odyssey.wesl`'s `near_casters`).
 fn owner_tag(model: usize) -> bevy::mesh::MeshTag {
-    bevy::mesh::MeshTag(crate::shadows::OWNER_TAG | model as u32)
+    bevy::mesh::MeshTag::new(crate::shadows::OWNER_TAG | model as u32)
 }
 
 pub(crate) fn span(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
@@ -259,6 +263,16 @@ fn model_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
             .iter()
             .map(move |p| node.transform_point3(Vec3::from_array(*p)))
     }))
+}
+
+/// The bounds of each room of `loaded` (game space).
+pub(crate) fn room_bounds(loaded: &crate::viewer::LoadedScene) -> Vec<Option<(Vec3, Vec3)>> {
+    (loaded.rooms.iter())
+        .map(|room| {
+            room.model
+                .and_then(|model| model_bounds(&loaded.models[model]))
+        })
+        .collect()
 }
 
 /// The model's corners in its own frame, before it is placed: the lowest
@@ -350,91 +364,110 @@ impl Plugin for ScenePlugin {
         // still hold the world as drawn, and resolving them over the frame
         // undid every pass between whenever it drew anything.
         app.add_plugins(bevy_post_process::msaa_writeback::MsaaWritebackPlugin);
-        app.add_plugins((
-            OdysseyMaterialPlugin,
-            crate::shell::ShellPlugin,
-            crate::scene_fx::EffectsPlugin,
-            crate::heat_haze::HeatHazePlugin,
-            crate::glow_shell::GlowShellPlugin,
-            crate::speed_blur::SpeedBlurPlugin,
-            crate::temporal::TemporalPlugin,
-            crate::rolloff::RollOffPlugin,
-            crate::own_fx::OwnFxPlugin,
-            crate::grass::GrassPlugin,
-            crate::dangly::DanglyPlugin,
-            crate::wind::WindPlugin,
-            crate::weather::WeatherPlugin,
-            crate::shadows::ShadowsPlugin,
-            crate::shadow_tiles::ShadowTilesPlugin,
-        ))
-        .add_plugins((
-            crate::light_probes::LightProbesPlugin,
-            crate::ray_structures::RayStructuresPlugin,
-            crate::effects_quality::EffectsQualityPlugin,
-            crate::ambient_occlusion::AmbientOcclusionPlugin,
-            crate::prepasses::PrepassesPlugin,
-            crate::linear_frame::LinearFramePlugin,
-            crate::fixed_bounds::FixedBoundsPlugin,
-            crate::loose_view::LooseViewPlugin,
-        ))
-        .add_systems(Startup, spawn_camera)
-        .add_systems(Update, crate::walk::step)
-        .add_systems(
-            Update,
-            // The warm-up reads the new meshes before their data goes
-            // to the render world.
-            (
-                forget_animated,
-                spawn_scene,
-                clear_to_fog,
-                crate::warmup::start,
+        app.add_plugins(ExtractComponentPlugin::<EncodedView>::default());
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(
+                Render,
+                keep_encoded_views
+                    .in_set(RenderSystems::CreateViews)
+                    .after(ResolveCompositingSpaces)
+                    .before(prepare_view_targets),
+            );
+        }
+        app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
+            .add_plugins((
+                OdysseyMaterialPlugin,
+                crate::shell::ShellPlugin,
+                crate::scene_fx::EffectsPlugin,
+                crate::heat_haze::HeatHazePlugin,
+                crate::glow_shell::GlowShellPlugin,
+                crate::speed_blur::SpeedBlurPlugin,
+                crate::temporal::TemporalPlugin,
+                crate::rolloff::RollOffPlugin,
+                crate::own_fx::OwnFxPlugin,
+                crate::grass::GrassPlugin,
+                crate::dangly::DanglyPlugin,
+                crate::wind::WindPlugin,
+                crate::weather::WeatherPlugin,
+                crate::shadows::ShadowsPlugin,
+                crate::shadow_tiles::ShadowTilesPlugin,
+            ))
+            .add_plugins((
+                crate::light_probes::LightProbesPlugin,
+                crate::ray_structures::RayStructuresPlugin,
+                crate::effects_quality::EffectsQualityPlugin,
+                crate::ambient_occlusion::AmbientOcclusionPlugin,
+                crate::prepasses::PrepassesPlugin,
+                crate::legacy_blend::LegacyBlendPlugin,
+                crate::ssr::SsrPlugin,
+                crate::volumetrics::VolumetricsPlugin,
+                crate::exposure::ExposurePlugin,
+                crate::rt_gi::RtGiPlugin,
+                crate::rt_direct::RtDirectPlugin,
+                crate::fixed_bounds::FixedBoundsPlugin,
+                crate::loose_view::LooseViewPlugin,
+            ))
+            .add_systems(Startup, spawn_camera)
+            .add_systems(Update, crate::walk::step)
+            .add_systems(
+                Update,
+                // The warm-up reads the new meshes before their data goes
+                // to the render world.
+                (
+                    forget_animated,
+                    update_water_sdf,
+                    spawn_scene,
+                    clear_to_fog,
+                    crate::warmup::start,
+                )
+                    .chain()
+                    .run_if(resource_exists_and_changed::<SceneContent>)
+                    .before(apply_camera_request),
             )
-                .chain()
-                .run_if(resource_exists_and_changed::<SceneContent>)
-                .before(apply_camera_request),
-        )
-        .init_resource::<Culling>()
-        .init_resource::<ControlledRoom>()
-        .init_resource::<ControlledAt>()
-        .init_resource::<SceneLights>()
-        .init_resource::<CarriedLights>()
-        .init_resource::<crate::blaster_view::ShotLights>()
-        .init_resource::<BladeLights>()
-        .init_resource::<AnimatedMaterials>()
-        .init_resource::<LiveBlades>()
-        .init_resource::<DrawnBlades>()
-        .init_resource::<RetiredBlades>()
-        .add_systems(
-            Update,
-            (
-                crate::loose_view::orbit,
-                apply_camera_request,
-                fly,
-                cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
-                find_controlled,
-                pick_lights
-                    .in_set(LightsPicked)
-                    .before(console::ConsoleQueue),
-                scroll_uvs,
-                cycle_flipbooks,
-                animate,
+            .init_resource::<Culling>()
+            .init_resource::<ControlledRoom>()
+            .init_resource::<ControlledAt>()
+            .init_resource::<SceneLights>()
+            .init_resource::<CarriedLights>()
+            .init_resource::<crate::blaster_view::ShotLights>()
+            .init_resource::<BladeLights>()
+            .init_resource::<AnimatedMaterials>()
+            .init_resource::<LiveBlades>()
+            .init_resource::<DrawnBlades>()
+            .init_resource::<RetiredBlades>()
+            .add_systems(
+                Update,
+                (
+                    crate::loose_view::orbit,
+                    apply_camera_request,
+                    fly,
+                    cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
+                    find_controlled,
+                    pick_lights
+                        .in_set(LightsPicked)
+                        .before(console::ConsoleQueue),
+                    scroll_uvs,
+                    cycle_flipbooks,
+                    animate,
+                )
+                    .chain(),
             )
-                .chain(),
-        )
-        .add_systems(
-            PostUpdate,
-            // Before the meshes' changes are sent on: drawn after it,
-            // a blade would show where its hilt was a frame earlier.
-            (retire_blades, draw_blades)
-                .chain()
-                .in_set(BladesDrawn)
-                .after(bevy::transform::TransformSystems::Propagate)
-                .before(bevy::asset::AssetEventSystems),
-        )
-        .add_systems(
-            Update,
-            (show_during, follow_paths).before(bevy::transform::TransformSystems::Propagate),
-        );
+            .add_systems(
+                PostUpdate,
+                // Before the meshes' changes are sent on: drawn after it,
+                // a blade would show where its hilt was a frame earlier, and
+                // material mode changes must touch materials before asset extraction.
+                (
+                    sync_lighting_mode_materials,
+                    (retire_blades, draw_blades).chain().in_set(BladesDrawn),
+                )
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::asset::AssetEventSystems),
+            )
+            .add_systems(
+                Update,
+                (show_during, follow_paths).before(bevy::transform::TransformSystems::Propagate),
+            );
     }
 
     fn finish(&self, app: &mut App) {
@@ -554,12 +587,246 @@ fn framing(scene: &LoadedScene) -> CameraPose {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CameraPipelineKey {
+    hdr: bool,
+    msaa: u32,
+    motion: bool,
+    ao_level: u8,
+    depth_full: bool,
+    normals: bool,
+    enhanced: bool,
+    bloom: bool,
+    legacy_blend: bool,
+    decode_before_bloom: bool,
+    classic_dlss_guard: bool,
+    ssr: u8,
+    volumetrics: bool,
+    exposure: bool,
+    rt_direct: bool,
+    rt_gi: bool,
+    fitted_in_shaders: bool,
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct SceneCameraFeatures<'w> {
+    temporal: Res<'w, crate::temporal::Temporal>,
+    display: Option<Res<'w, crate::display::Display>>,
+    lighting: Option<Res<'w, crate::rolloff::LightingMode>>,
+    visual: Option<Res<'w, crate::visual_settings::VisualSettings>>,
+    ao: Res<'w, crate::ambient_occlusion::AmbientOcclusion>,
+    ao_supported: Res<'w, crate::ambient_occlusion::Supported>,
+    forced: Res<'w, crate::prepasses::Forced>,
+    load_check: Res<'w, crate::prepasses::LoadCheck>,
+    ray_queries: Option<Res<'w, crate::ray_structures::RayQueries>>,
+    scene: Option<Res<'w, SceneContent>>,
+}
+
+struct DerivedCameraFlags {
+    msaa: Msaa,
+    hdr: bool,
+    dlss: bool,
+    enhanced: bool,
+    visual: crate::visual_settings::VisualSettings,
+    ao_level: Option<bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel>,
+    depth_needed: bool,
+    normals: bool,
+    motion: bool,
+    ssr_on: bool,
+    vol_on: bool,
+    exposure_on: bool,
+    rt_direct_on: bool,
+    rt_gi_on: bool,
+    legacy_blend: bool,
+    decode_before_bloom: bool,
+    classic_dlss_guard: bool,
+}
+
+impl SceneCameraFeatures<'_> {
+    fn derive(&self) -> DerivedCameraFlags {
+        let used = self.temporal.used;
+        let dlss = matches!(
+            used,
+            crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Dlss, _)
+        );
+        let enhanced = self.lighting.as_deref().is_some_and(|l| l.enhanced());
+        let hdr = dlss || enhanced;
+        let msaa = used.msaa();
+        let visual = crate::visual_settings::active(self.visual.as_deref());
+        let ao_level = crate::ambient_occlusion::active_level(
+            *self.ao,
+            self.visual.as_deref(),
+            self.lighting.as_deref().copied(),
+            &self.temporal,
+            self.ao_supported.0,
+            msaa,
+        );
+        let traced = self.ray_queries.as_deref().is_some_and(|q| q.traced);
+        let baked = self.scene.as_deref().is_some_and(|s| s.0.baked);
+        let wanted = enhanced && hdr;
+        let legacy_blend = wanted && msaa == Msaa::Off;
+        let decode_before_bloom = wanted && msaa != Msaa::Off;
+        let classic_dlss_guard = !enhanced && hdr && dlss;
+        let ssr_on = enhanced
+            && hdr
+            && msaa == Msaa::Off
+            && visual.ssr_quality != crate::visual_settings::SsrQuality::Off;
+        let vol_on = enhanced
+            && hdr
+            && msaa == Msaa::Off
+            && visual.volumetrics_quality != crate::visual_settings::VolumetricsQuality::Off
+            && visual.volumetrics_strength > 0.0;
+        let exposure_on = (crate::exposure::metered_exposure_requested()
+            || crate::exposure::reactive_mask_requested())
+            && hdr
+            && msaa == Msaa::Off
+            && (enhanced || dlss);
+        let lighting_mode = self
+            .lighting
+            .as_deref()
+            .copied()
+            .unwrap_or(crate::rolloff::LightingMode::Classic);
+        let rt_direct_wanted =
+            crate::rolloff::rt_direct_active_for(lighting_mode, baked, traced, visual.rt_direct);
+        let rt_direct_on = legacy_blend && rt_direct_wanted;
+        let rt_gi_on =
+            legacy_blend && traced && (visual.rt_gi || rt_direct_wanted || visual.rt_reflections);
+        let rt_needs = traced && (rt_direct_wanted || visual.rt_gi);
+        let motion = used.temporal() || (legacy_blend && rt_needs);
+        let normals = ao_level.is_some() || ssr_on || (legacy_blend && rt_needs);
+        let depth_needed = motion
+            || normals
+            || vol_on
+            || (legacy_blend
+                && (visual.contact_shadows || visual.modern_water || visual.soft_particles));
+        DerivedCameraFlags {
+            msaa,
+            hdr,
+            dlss,
+            enhanced,
+            visual,
+            ao_level,
+            depth_needed,
+            normals,
+            motion,
+            ssr_on,
+            vol_on,
+            exposure_on,
+            rt_direct_on,
+            rt_gi_on,
+            legacy_blend,
+            decode_before_bloom,
+            classic_dlss_guard,
+        }
+    }
+
+    /// Key of the camera configuration that affects render pipeline specialization.
+    pub(crate) fn pipeline_key(&self) -> CameraPipelineKey {
+        let d = self.derive();
+        let msaa_n = match d.msaa {
+            Msaa::Sample2 => 2,
+            Msaa::Sample4 => 4,
+            _ => 1,
+        };
+        let ao_level = match d.ao_level {
+            None => 0,
+            Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Low) => 1,
+            Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Medium) => 2,
+            Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::High)
+            | Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Ultra)
+            | Some(bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel::Custom { .. }) => 3,
+        };
+        let depth_full = d.depth_needed
+            || d.normals
+            || d.motion
+            || self.forced.0 == Some(crate::prepasses::DepthCoverage::Full)
+            || (self.forced.0.is_none() && self.load_check.full);
+        CameraPipelineKey {
+            hdr: d.hdr,
+            msaa: msaa_n,
+            motion: d.motion,
+            ao_level,
+            depth_full,
+            normals: d.normals,
+            enhanced: d.enhanced,
+            bloom: d.enhanced && d.hdr && d.visual.bloom_strength > 0.0,
+            legacy_blend: d.legacy_blend,
+            decode_before_bloom: d.decode_before_bloom,
+            classic_dlss_guard: d.classic_dlss_guard,
+            ssr: if d.ssr_on {
+                d.visual.ssr_quality.as_u32() as u8
+            } else {
+                0
+            },
+            volumetrics: d.vol_on,
+            exposure: d.exposure_on,
+            rt_direct: d.rt_direct_on,
+            rt_gi: d.rt_gi_on,
+            fitted_in_shaders: crate::fitted_lights::in_shaders(),
+        }
+    }
+}
+
+/// Attaches the active temporal, HDR, AO, prepass, and Phase 1–6 pass
+/// components to a newly spawned 3D scene camera so render frame 1 already
+/// compiles the real scene and pass pipelines without multi-frame convergence.
+pub(crate) fn attach_camera_features(camera: &mut EntityCommands, features: &SceneCameraFeatures) {
+    let lighting = features.lighting.as_deref();
+    let (msaa, hdr) = crate::temporal::apply_initial_to_camera(
+        camera,
+        &features.temporal,
+        features.display.as_deref(),
+        lighting,
+    );
+    let d = features.derive();
+    if let Some(level) = d.ao_level {
+        camera.insert(crate::ambient_occlusion::component(level));
+    }
+    crate::prepasses::apply_initial_to_camera(
+        camera,
+        &features.forced,
+        &features.load_check,
+        d.depth_needed,
+        d.normals,
+        d.motion,
+    );
+    crate::rolloff::apply_initial_to_camera(camera, lighting, &d.visual, hdr, msaa, d.dlss);
+    if d.ssr_on {
+        camera.insert(crate::ssr::SsrEnabled);
+    }
+    if d.vol_on {
+        camera.insert(crate::volumetrics::VolumetricsEnabled);
+    }
+    if d.exposure_on {
+        camera.insert(crate::exposure::MeteredExposureEnabled);
+    }
+    if d.rt_direct_on {
+        camera.insert(crate::rt_direct::RtDirectEnabled);
+    }
+    if d.rt_gi_on {
+        camera.insert(crate::rt_gi::RtGiEnabled);
+    }
+}
+
+/// Applies `attach_camera_features` to `entity` directly on `world`.
+pub(crate) fn attach_camera_features_world(world: &mut World, entity: Entity) {
+    let mut state = bevy::ecs::system::SystemState::<(Commands, SceneCameraFeatures)>::new(world);
+    {
+        if let Ok((mut commands, features)) = state.get_mut(world) {
+            let mut camera = commands.entity(entity);
+            attach_camera_features(&mut camera, &features);
+        }
+    }
+    state.apply(world);
+}
+
 fn spawn_camera(
     mut commands: Commands,
     mut images: ResMut<Assets<Image>>,
     headless: Res<Headless>,
     size: Res<FrameSize>,
     scene: Option<Res<SceneContent>>,
+    features: SceneCameraFeatures,
 ) {
     let target = if headless.0 {
         let (width, height) = (size.0, size.1);
@@ -584,6 +851,7 @@ fn spawn_camera(
     if let Some(target) = target {
         camera.insert(target);
     }
+    attach_camera_features(&mut camera, &features);
 }
 
 /// The menu's camera given way to `scene`'s, drawing into what it drew
@@ -598,10 +866,14 @@ pub(crate) fn replace_camera(world: &mut World, scene: &LoadedScene) {
     for (entity, _) in old {
         world.despawn(entity);
     }
-    let mut camera = world.spawn(scene_camera(scene));
-    if let Some(target) = target {
-        camera.insert(target);
-    }
+    let entity = {
+        let mut camera = world.spawn(scene_camera(scene));
+        if let Some(target) = target {
+            camera.insert(target);
+        }
+        camera.id()
+    };
+    attach_camera_features_world(world, entity);
 }
 
 /// A scene's camera, at its entry (or framing it all).
@@ -626,10 +898,15 @@ fn scene_camera(scene: &LoadedScene) -> impl Bundle {
 }
 
 /// What a scene's camera sees with, which every pipeline it draws with
-/// depends on (`warmup::prewarm` makes one the same).
+/// depends on (`warmup::prewarm` makes one the same). Heat haze, glow
+/// shells, refraction, speed blur, ring distortion and the modern water read
+/// the transmission texture, which Bevy binds only for a camera with
+/// `ScreenSpaceTransmission`.
 pub(crate) fn camera_view() -> impl Bundle {
     (
         Camera3d::default(),
+        bevy::pbr::ScreenSpaceTransmission::default(),
+        crate::heat_haze::KeepTransmission,
         encoded_view(),
         Projection::Perspective(PerspectiveProjection {
             fov: FOV_DEGREES.to_radians(),
@@ -661,7 +938,30 @@ pub(crate) fn encoded_view() -> impl Bundle {
         Tonemapping::None,
         DebandDither::Disabled,
         CompositingSpace::Srgb,
+        EncodedView,
     )
+}
+
+/// On a camera made by `encoded_view`.
+///
+/// Bevy 0.20 accepts `CompositingSpace::Srgb` only on a `Camera2d` and its
+/// stack. On a `Camera3d` it still gives the view its `Rgba8Unorm` texture,
+/// but it resolves the view's space to linear. Bevy would then clear the
+/// texture with linear values and copy it to the window without decoding it,
+/// so every encoded value would be encoded a second time.
+/// `keep_encoded_views` resolves these views to sRGB again after Bevy.
+#[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
+pub(crate) struct EncodedView;
+
+/// Puts back the sRGB space of every view made by `encoded_view`, after Bevy
+/// resolved it to linear. The clear and the final copy to the window read it.
+fn keep_encoded_views(mut views: Query<&mut ResolvedCompositingSpace, With<EncodedView>>) {
+    for mut space in &mut views {
+        if space.0 != Some(CompositingSpace::Srgb) {
+            space.0 = Some(CompositingSpace::Srgb);
+        }
+    }
 }
 
 /// A camera drawing over the world on its target, at `order` (the fade,
@@ -894,7 +1194,9 @@ fn upload(texture: &TextureIr) -> Image {
     if let Some(fitted) = fit_to_gpu(texture, None) {
         return upload(&fitted);
     }
-    if texture.encoding != Encoding::Rgba8 && !BLOCKS_ON_GPU.load(Ordering::Relaxed) {
+    if !matches!(texture.encoding, Encoding::Rgba8 | Encoding::Rgba16Float)
+        && !BLOCKS_ON_GPU.load(Ordering::Relaxed)
+    {
         return upload(&texture.decoded());
     }
     let cube = texture.faces.len() == 6;
@@ -906,6 +1208,7 @@ fn upload(texture: &TextureIr) -> Image {
     // Sampled as stored; the shader multiplies before converting.
     let format = match texture.encoding {
         Encoding::Rgba8 => TextureFormat::Rgba8Unorm,
+        Encoding::Rgba16Float => TextureFormat::Rgba16Float,
         Encoding::Bc1 | Encoding::Bc1Holes => TextureFormat::Bc1RgbaUnorm,
         Encoding::Bc3 => TextureFormat::Bc3RgbaUnorm,
     };
@@ -973,12 +1276,25 @@ type MaterialKey<'a> = (
 /// every model made into it later (placeables, creatures, effects). Held by
 /// id, not owned: a material goes when the meshes drawing it do, and its
 /// entry with it (`prune`).
+/// A `wateralpha >= 1.0` material that swaps between Classic's bump-ripple
+/// `Surface::Blend` water (matching `main`) and Enhanced's `OPAQUE_WATER`
+/// material when `LightingMode` changes.
+struct ModeWater {
+    id: AssetId<OdysseyMaterial>,
+    classic: OdysseyMaterial,
+    enhanced: OdysseyMaterial,
+    classic_flipbook: Option<(Vec<Handle<Image>>, f32)>,
+    enhanced_flipbook: Option<(Vec<Handle<Image>>, f32)>,
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct AnimatedMaterials {
     /// Diffuse UVs that scroll, with their direction.
     scrolling: Vec<(AssetId<OdysseyMaterial>, Vec2)>,
     /// Flip-books: each frame's image, and frames per second.
     flipbooks: Vec<(AssetId<OdysseyMaterial>, Vec<Handle<Image>>, f32)>,
+    /// `wateralpha >= 1.0` materials rebuilt/swapped on lighting mode change.
+    mode_water: Vec<ModeWater>,
 }
 
 impl AnimatedMaterials {
@@ -990,6 +1306,8 @@ impl AnimatedMaterials {
         let flipbooks = spawner.flipbooks.drain(..);
         self.flipbooks
             .extend(flipbooks.map(|(handle, frames, fps)| (handle.id(), frames, fps)));
+        let mode_water = spawner.mode_water.drain(..);
+        self.mode_water.extend(mode_water);
     }
 
     /// `copy` of material `from` (a model's own, its clips keying it:
@@ -1009,6 +1327,7 @@ impl AnimatedMaterials {
     fn prune(&mut self, materials: &Assets<OdysseyMaterial>) {
         self.scrolling.retain(|(id, _)| materials.contains(*id));
         self.flipbooks.retain(|(id, ..)| materials.contains(*id));
+        self.mode_water.retain(|entry| materials.contains(entry.id));
     }
 
     /// How many materials scroll and flip (`facts`).
@@ -1062,13 +1381,15 @@ pub(crate) struct BladeLights(pub Vec<GpuLight>);
 const BLADE_LIGHT_AT: [f32; 2] = [0.3, 0.8];
 const BLADE_LIGHT_RADIUS: f32 = 4.5;
 const BLADE_LIGHT_STRENGTH: f32 = 0.5;
-const BLADE_LIGHT_WHITE: f32 = 0.25;
+const BLADE_LIGHT_WHITE: f32 = 0.08;
 /// How many times as bright a blade's core is drawn under the options'
 /// Enhanced lighting (`rolloff`). The core then passes white, and bloom
 /// spreads a glow of the blade's colour around it. This is our chosen
 /// value. The glow sprites around the core and the trail are drawn as they
 /// are. The sprites overlap, so their sum already passes white there.
-const BLADE_CORE_GLOW: f32 = 2.5;
+const BLADE_CORE_GLOW: f32 = 2.6;
+/// Outer saber sheath gamma-space boost (`<= 1.5` stays in `legacy_blend` for saturated skirt + bloom).
+const BLADE_GLOW: f32 = 1.35;
 
 /// Extra reach added to every light's radius: a light is a candidate while
 /// the camera is within its radius plus this, so it eases in before the
@@ -1153,6 +1474,8 @@ pub(crate) struct Spawner<'t> {
     cache: BTreeMap<MaterialKey<'t>, Handle<OdysseyMaterial>>,
     pub flipbooks: Vec<(Handle<OdysseyMaterial>, Vec<Handle<Image>>, f32)>,
     pub scrolling: Vec<(Handle<OdysseyMaterial>, Vec2)>,
+    mode_water: Vec<ModeWater>,
+    enhanced: bool,
     pub tally: Tally,
     /// The room whose model is spawned now. Its meshes carry the room as
     /// their `MeshTag` (the room's index plus 1), which tells the shader
@@ -1269,6 +1592,8 @@ impl<'t> Spawner<'t> {
             cache: BTreeMap::new(),
             flipbooks: Vec::new(),
             scrolling: Vec::new(),
+            mode_water: Vec::new(),
+            enhanced: crate::rolloff::enhanced_in_shaders(),
             tally: Tally::default(),
             room: None,
             walled: false,
@@ -1369,7 +1694,7 @@ impl<'t> Spawner<'t> {
                 (Some(_), Some(divided)) => divided,
                 _ => part,
             };
-            if let Some((entity, mesh, material, skinned)) =
+            for (entity, mesh, material, skinned) in
                 self.mesh(commands, stores, (placed, part, is_room), &nodes, light)
             {
                 parts.push(crate::shadow_tiles::SpawnedPart {
@@ -1441,9 +1766,10 @@ impl<'t> Spawner<'t> {
         first
     }
 
-    /// One mesh of a model, hung from its node. Gives the mesh's entity,
-    /// its mesh, its material and whether it has a skin, when it is drawn
-    /// as one whole mesh.
+    /// One mesh of a model, hung from its node. Gives each spawned mesh's
+    /// entity, mesh asset id, material handle and whether it has a skin (usually
+    /// one mesh, or two when a mixed head+body skinned mesh is split for
+    /// first-person hiding).
     fn mesh(
         &mut self,
         commands: &mut Commands,
@@ -1451,7 +1777,7 @@ impl<'t> Spawner<'t> {
         (placed, part, is_room): (&Placed, &asset_odyssey::model::MeshIr, bool),
         nodes: &[Entity],
         light: Option<Vec<[f32; 3]>>,
-    ) -> Option<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
+    ) -> Vec<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
         let tally = &mut self.tally;
         let textures = &self.textures;
         let usage = mesh_usage(placed, part);
@@ -1477,16 +1803,18 @@ impl<'t> Spawner<'t> {
             (part.lightmap.is_some(), lightmap_loaded),
         ) {
             tally.hidden += 1;
-            return None;
+            return Vec::new();
         }
         let facts_of = |name: Option<&str>| self.irs.get(name?).map(|texture| &texture.facts);
         // The object's own env map (a creature's body and head,
         // `creature::EnvMap`) is drawn as one its diffuse's TXI names, where
         // that names none: KOTOR's executable draws a mesh env-mapped when
         // its texture or its object has one, the texture's alpha then the
-        // env map's mask.
+        // env map's mask. An all-transparent texture (`all_transparent`)
+        // keeps no fallback env map so invisible creature models stay hidden
+        // even in areas with a `DefaultEnvMap`.
         let own = (facts_of(part.texture.as_deref()))
-            .filter(|facts| facts.envmap.is_none())
+            .filter(|facts| facts.envmap.is_none() && !facts.all_transparent)
             .zip(
                 crate::viewer::WornEnvMap::name(placed.envmap.as_ref())
                     .filter(|name| self.irs.contains_key(*name)),
@@ -1500,12 +1828,13 @@ impl<'t> Spawner<'t> {
             .into_iter()
             .flatten()
             .collect();
-        let surface_at = |alpha: f32| {
+        let surface_at = |alpha: f32, enhanced: bool| {
             let surface = material::weapon_surface(
-                material::surface(
+                material::surface_for_lighting(
                     (part.transparency_hint, part.skin.is_some()),
                     alpha,
                     (diffuse, &facts),
+                    enhanced,
                 ),
                 &facts,
                 material::is_weapon_model(&placed.ir.name),
@@ -1517,24 +1846,34 @@ impl<'t> Spawner<'t> {
                 part.transparency_hint,
             )
         };
-        let surface = surface_at(part.alpha);
+        let surface = surface_at(part.alpha, self.enhanced);
         // Water draws its bump map where the diffuse would be
         // (`OdysseyMaterial::water`), when its env map is a cube that loaded.
-        let water = material::water(diffuse)
-            .filter(|_| {
-                let envmap = diffuse.and_then(|facts| facts.envmap.as_deref());
-                envmap
-                    .and_then(|name| self.irs.get(name))
-                    .is_some_and(|texture| texture.faces.len() == 6)
-            })
-            .map(|(alpha, bump)| {
-                let bump = textures.get_key_value(bump).map(|(name, _)| *name);
-                (alpha, bump)
-            });
+        let water_for = |enhanced: bool| {
+            material::water_for_lighting(diffuse, enhanced)
+                .filter(|_| {
+                    let envmap = diffuse.and_then(|facts| facts.envmap.as_deref());
+                    envmap
+                        .and_then(|name| self.irs.get(name))
+                        .is_some_and(|texture| texture.faces.len() == 6)
+                })
+                .map(|(alpha, bump)| {
+                    let bump = textures.get_key_value(bump).map(|(name, _)| *name);
+                    (alpha, bump)
+                })
+        };
+        let classic_water = water_for(false);
+        let enhanced_water = water_for(true);
+        let water = if self.enhanced {
+            enhanced_water
+        } else {
+            classic_water
+        };
+        let mode_swapped_water = classic_water.is_some() && enhanced_water.is_none();
         // A mesh blended by its own alpha alone is drawn with this surface
         // once a clip keys its alpha up to 1 (`OdysseyMaterial::whole_as`).
         let whole = (part.alpha < 1.0)
-            .then(|| surface_at(1.0))
+            .then(|| surface_at(1.0, self.enhanced))
             .filter(|whole| whole.is_opaque());
         // Its back faces are culled, as reone and xoreos draw every KOTOR
         // mesh; a decal's are drawn (a textured window or grate seen from
@@ -1607,7 +1946,12 @@ impl<'t> Spawner<'t> {
         // A mesh with baked light draws with a material of its own, which
         // reads the light from its vertex colours.
         let mut bits = lighting.bits();
-        bits[10] |= u32::from(light.is_some()) << 3;
+        bits[10] |= u32::from(light.is_some()) << 4;
+        let mut new_mode_water: Option<(
+            Handle<OdysseyMaterial>,
+            OdysseyMaterial,
+            OdysseyMaterial,
+        )> = None;
         let material = self
             .cache
             .entry((
@@ -1627,7 +1971,52 @@ impl<'t> Spawner<'t> {
                 let opaque = texture
                     .and_then(|name| self.irs.get(name))
                     .is_some_and(|texture| !texture.facts.alpha);
-                let made = |surface| {
+                let made_with = |surface: Surface, water_opt: Option<(f32, Option<&str>)>| {
+                    let linear_lightmap = lightmap
+                        .and_then(|name| self.irs.get(name))
+                        .is_some_and(|texture| texture.encoding == Encoding::Rgba16Float);
+                    let (bump_handle, bump_is_normal, bump_scale) = if water_opt.is_none() {
+                        let scale = diffuse.and_then(|facts| facts.bump_scale);
+                        if let Some((normal_handle, normal_ir)) = texture.and_then(|name| {
+                            let companion = format!("{}_n", name.to_ascii_lowercase());
+                            Some((
+                                textures.get(companion.as_str()).cloned()?,
+                                self.irs.get(companion.as_str()),
+                            ))
+                        }) {
+                            let bump_scale = scale
+                                .or_else(|| normal_ir.and_then(|ir| ir.facts.bump_scale))
+                                .unwrap_or(1.0);
+                            (Some(normal_handle), true, bump_scale)
+                        } else if let Some(bump_name) =
+                            diffuse.and_then(|facts| facts.bumpmap.as_deref())
+                        {
+                            let bump_handle = textures.get(bump_name).cloned();
+                            let bump_ir = self.irs.get(bump_name);
+                            let is_normal = bump_ir
+                                .is_some_and(asset_odyssey::texture::looks_like_tangent_normal_map);
+                            let bump_scale = scale
+                                .or_else(|| bump_ir.and_then(|ir| ir.facts.bump_scale))
+                                .unwrap_or(1.0);
+                            (bump_handle, is_normal, bump_scale)
+                        } else {
+                            (None, false, 1.0)
+                        }
+                    } else {
+                        (None, false, 1.0)
+                    };
+                    let rm_handle = if water_opt.is_none() {
+                        texture.and_then(|name| {
+                            let companion = format!("{}_rm", name.to_ascii_lowercase());
+                            textures.get(companion.as_str()).cloned()
+                        })
+                    } else {
+                        None
+                    };
+                    let dir_handle = lightmap.and_then(|name| {
+                        let companion = format!("{name}{}", crate::viewer::DIR_LIGHTMAP_SUFFIX);
+                        textures.get(companion.as_str()).cloned()
+                    });
                     OdysseyMaterial::new(
                         Vec4::ONE,
                         handle(texture),
@@ -1639,7 +2028,15 @@ impl<'t> Spawner<'t> {
                     )
                     .sphere_envmap(handle(envmap.filter(|_| sphere)))
                     .opaque_texture(opaque)
-                    .water_if(water.map(|(alpha, bump)| (handle(bump), alpha)))
+                    .linear_lightmap(linear_lightmap)
+                    .bump_map(bump_handle, bump_is_normal, bump_scale)
+                    .pbr_rm(rm_handle)
+                    .dir_lightmap(dir_handle)
+                    .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
+                    .opaque_water(
+                        water_opt.is_none() && material::is_opaque_water(texture, diffuse),
+                    )
+                    .shore_water(water_opt.is_none() && material::is_shore_water(texture, diffuse))
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
                     .culled(culled)
@@ -1651,13 +2048,55 @@ impl<'t> Spawner<'t> {
                         _ => 0.0,
                     })
                 };
-                let material = match whole {
-                    Some(whole) => made(surface).whole_as(&made(whole)),
-                    None => made(surface),
+                let build_variant = |enhanced: bool| {
+                    let surf = surface_at(part.alpha, enhanced);
+                    let w = if enhanced {
+                        enhanced_water
+                    } else {
+                        classic_water
+                    };
+                    let w_whole = (part.alpha < 1.0)
+                        .then(|| surface_at(1.0, enhanced))
+                        .filter(|whole| whole.is_opaque());
+                    match w_whole {
+                        Some(whole) => made_with(surf, w).whole_as(&made_with(whole, w)),
+                        None => made_with(surf, w),
+                    }
                 };
-                stores.materials.add(material)
+                if mode_swapped_water {
+                    let classic_mat = build_variant(false);
+                    let enhanced_mat = build_variant(true);
+                    let active = if self.enhanced {
+                        enhanced_mat.clone()
+                    } else {
+                        classic_mat.clone()
+                    };
+                    let mat_handle = stores.materials.add(active);
+                    new_mode_water = Some((mat_handle.clone(), classic_mat, enhanced_mat));
+                    mat_handle
+                } else {
+                    let material = match whole {
+                        Some(whole) => made_with(surface, water).whole_as(&made_with(whole, water)),
+                        None => made_with(surface, water),
+                    };
+                    stores.materials.add(material)
+                }
             })
             .clone();
+        if let Some((mat_handle, classic_mat, enhanced_mat)) = new_mode_water {
+            let classic_flipbook = classic_water
+                .and_then(|(_, bump)| bump)
+                .and_then(|name| self.frames.get(name))
+                .cloned();
+            let enhanced_flipbook = texture.and_then(|name| self.frames.get(name)).cloned();
+            self.mode_water.push(ModeWater {
+                id: mat_handle.id(),
+                classic: classic_mat,
+                enhanced: enhanced_mat,
+                classic_flipbook,
+                enhanced_flipbook,
+            });
+        }
         let shown = match water {
             Some((_, bump)) => bump,
             None => texture,
@@ -1708,113 +2147,34 @@ impl<'t> Spawner<'t> {
                 tally.drawn += 1;
                 tally.split[0] += 1;
                 tally.split[1] += pieces.len();
-                return None;
+                return Vec::new();
             }
         }
-        let mut mesh = odyssey_mesh(part, usage, lightmap.is_some(), None);
+        // A full-body disguise/creature whose torso and head/mask share one
+        // skinned mesh (e.g. K1 `n_tusken`, `n_darthrevan`, TSL `p_mandalorebb`)
+        // is split into a body sub-mesh and a head sub-mesh so first-person
+        // hiding can move only the head/mask triangles to `UNSEEN` while
+        // keeping the torso visible looking down and the full shadow intact.
+        let split_head = (!is_room && skinned.is_some())
+            .then(|| crate::first_person::split_mixed_head_mesh(&placed.ir, part))
+            .flatten();
+        let mut base_mesh = odyssey_mesh(part, usage, lightmap.is_some(), None);
         if let Some(light) = &light {
             let colours: Vec<[f32; 4]> = light.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]).collect();
-            mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
+            base_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
             tally.vertex_lit += 1;
         }
-        // Every vertex must be weighted whole, so each one skinned stays near its
-        // bones, and its bones' boxes must be made for its box to follow them.
-        let mut culled = false;
+        let mut whole_skin = false;
         if let Some(skin) = skinned {
-            mesh.insert_attribute(
+            base_mesh.insert_attribute(
                 Mesh::ATTRIBUTE_JOINT_INDEX,
                 VertexAttributeValues::Uint16x4(skin.vertex_joints.clone()),
             );
-            mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, skin.vertex_weights.clone());
-            let whole = skin
+            base_mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, skin.vertex_weights.clone());
+            whole_skin = skin
                 .vertex_weights
                 .iter()
                 .all(|w| (w.iter().sum::<f32>() - 1.0).abs() < WHOLE_WEIGHT);
-            if whole {
-                culled = mesh.generate_skinned_mesh_bounds().is_ok();
-            }
-        }
-        // A skinned danglymesh is left at rest, since the dangly shaders do not
-        // skin. The model reader never makes one (`fmt_odyssey::mdl::NODE_TYPES`).
-        let mut slotted = part
-            .dangly
-            .as_ref()
-            .filter(|_| skinned.is_none())
-            .and_then(|_| crate::dangly::slot(&mut mesh, stores.sway));
-        let mesh = stores.meshes.add(mesh);
-        if let Some(slotted) = &mut slotted {
-            stores.sway.hold(mesh.id(), slotted);
-        }
-        let spawned = (mesh.id(), material.clone());
-        let child = commands
-            .spawn((Mesh3d(mesh), MeshMaterial3d(material), Transform::IDENTITY))
-            .id();
-        if let Some(room) = self.room {
-            commands.entity(child).insert(room_tag(room));
-            // A solid room mesh stops a fight's light under Ultra. A mesh
-            // cut by a texture (a grate, a fence, leaves) is left out, as
-            // a ray cannot read the texture and would be stopped by the
-            // whole mesh. A mesh that a skin or its dangles move is left
-            // out, as its structure would not follow it.
-            if self.walled
-                && material::writes_depth(surface)
-                && surface != Surface::Cutout
-                && skinned.is_none()
-                && part.dangly.is_none()
-            {
-                commands
-                    .entity(child)
-                    .insert(crate::ray_structures::RayRoom(room));
-            }
-        } else if let Some(owner) = self.owner {
-            commands.entity(child).insert(owner_tag(owner));
-        } else if self.unowned {
-            commands.entity(child).insert(crate::light_probes::Unowned);
-        }
-        if let Some(dangly) = &part.dangly {
-            if let Some(slotted) = slotted {
-                commands
-                    .entity(child)
-                    .insert(crate::dangly::Dangly::new(dangly, slotted));
-            }
-            if skinned.is_none()
-                && let Some(bounds) = crate::fixed_bounds::dangly(part)
-            {
-                commands
-                    .entity(child)
-                    .insert((bounds, bevy::camera::visibility::NoAutoAabb));
-            }
-            tally.dangly += 1;
-        }
-        if let Some(skin) = skinned {
-            let binds: Vec<Mat4> = skin.inverse_binds.iter().map(to_mat4).collect();
-            commands.entity(child).insert(SkinnedMesh {
-                inverse_bindposes: stores
-                    .bindposes
-                    .add(SkinnedMeshInverseBindposes::from(binds)),
-                joints: skin.joints.iter().map(|&node| nodes[node]).collect(),
-            });
-            let node_world = to_mat4(&placed.ir.nodes[part.node].world);
-            match self.rest_box.filter(|_| culled) {
-                Some(rest) => {
-                    let fixed_box = crate::fixed_bounds::skinned(rest, node_world);
-                    commands.entity(child).insert((
-                        fixed_box,
-                        crate::fixed_bounds::FixedBox(fixed_box),
-                        bevy::camera::visibility::NoAutoAabb,
-                    ));
-                }
-                None if culled => {
-                    commands
-                        .entity(child)
-                        .insert(bevy::camera::visibility::DynamicSkinnedMeshBounds);
-                }
-                None => {
-                    commands
-                        .entity(child)
-                        .insert(bevy::camera::visibility::NoFrustumCulling);
-                }
-            }
             tally.skinned_meshes += 1;
             let unweighted = skin
                 .vertex_weights
@@ -1830,14 +2190,127 @@ impl<'t> Spawner<'t> {
                 ));
             }
         }
-        // A solid surface of a door or placeable: see-through or glowing
-        // ones cast no shadow.
-        if self.area.shadowed && !is_room && surface.is_opaque() {
-            self.solid = true;
+        let shared_binds = skinned.map(|skin| {
+            let binds: Vec<Mat4> = skin.inverse_binds.iter().map(to_mat4).collect();
+            stores
+                .bindposes
+                .add(SkinnedMeshInverseBindposes::from(binds))
+        });
+        let sub_meshes: Vec<(Mesh, bool)> = match split_head {
+            Some((body_indices, head_indices)) => {
+                let mut body_mesh = base_mesh.clone();
+                body_mesh.insert_indices(Indices::U32(body_indices));
+                let mut head_mesh = base_mesh;
+                head_mesh.insert_indices(Indices::U32(head_indices));
+                vec![(body_mesh, false), (head_mesh, true)]
+            }
+            None => vec![(base_mesh, false)],
+        };
+        let mut out = Vec::with_capacity(sub_meshes.len());
+        for (mut mesh, is_split_head) in sub_meshes {
+            let culled = if whole_skin {
+                mesh.generate_skinned_mesh_bounds().is_ok()
+            } else {
+                false
+            };
+            // A skinned danglymesh is left at rest, since the dangly shaders do not
+            // skin. The model reader never makes one (`fmt_odyssey::mdl::NODE_TYPES`).
+            let mut slotted = part
+                .dangly
+                .as_ref()
+                .filter(|_| skinned.is_none())
+                .and_then(|_| crate::dangly::slot(&mut mesh, stores.sway));
+            let mesh = stores.meshes.add(mesh);
+            if let Some(slotted) = &mut slotted {
+                stores.sway.hold(mesh.id(), slotted);
+            }
+            let spawned = (mesh.id(), material.clone());
+            let child = commands
+                .spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material.clone()),
+                    Transform::IDENTITY,
+                ))
+                .id();
+            if is_split_head {
+                commands
+                    .entity(child)
+                    .insert(crate::first_person::SplitHeadMesh);
+            }
+            if let Some(room) = self.room {
+                commands.entity(child).insert(room_tag(room));
+                // A solid room mesh stops a fight's light under Ultra. A mesh
+                // cut by a texture (a grate, a fence, leaves) is left out, as
+                // a ray cannot read the texture and would be stopped by the
+                // whole mesh. A mesh that a skin or its dangles move is left
+                // out, as its structure would not follow it.
+                if self.walled
+                    && material::writes_depth(surface)
+                    && surface != Surface::Cutout
+                    && skinned.is_none()
+                    && part.dangly.is_none()
+                {
+                    commands
+                        .entity(child)
+                        .insert(crate::ray_structures::RayRoom(room));
+                }
+            } else if let Some(owner) = self.owner {
+                commands.entity(child).insert(owner_tag(owner));
+            } else if self.unowned {
+                commands.entity(child).insert(crate::light_probes::Unowned);
+            }
+            if let Some(dangly) = &part.dangly {
+                if let Some(slotted) = slotted {
+                    commands
+                        .entity(child)
+                        .insert(crate::dangly::Dangly::new(dangly, slotted));
+                }
+                if skinned.is_none()
+                    && let Some(bounds) = crate::fixed_bounds::dangly(part)
+                {
+                    commands
+                        .entity(child)
+                        .insert((bounds, bevy::camera::visibility::NoAutoAabb));
+                }
+                tally.dangly += 1;
+            }
+            if let (Some(skin), Some(binds)) = (skinned, &shared_binds) {
+                commands.entity(child).insert(SkinnedMesh {
+                    inverse_bindposes: binds.clone(),
+                    joints: skin.joints.iter().map(|&node| nodes[node]).collect(),
+                });
+                let node_world = to_mat4(&placed.ir.nodes[part.node].world);
+                match self.rest_box.filter(|_| culled) {
+                    Some(rest) => {
+                        let fixed_box = crate::fixed_bounds::skinned(rest, node_world);
+                        commands.entity(child).insert((
+                            fixed_box,
+                            crate::fixed_bounds::FixedBox(fixed_box),
+                            bevy::camera::visibility::NoAutoAabb,
+                        ));
+                    }
+                    None if culled => {
+                        commands
+                            .entity(child)
+                            .insert(bevy::camera::visibility::DynamicSkinnedMeshBounds);
+                    }
+                    None => {
+                        commands
+                            .entity(child)
+                            .insert(bevy::camera::visibility::NoFrustumCulling);
+                    }
+                }
+            }
+            // A solid surface of a door or placeable: see-through or glowing
+            // ones cast no shadow.
+            if self.area.shadowed && !is_room && surface.is_opaque() {
+                self.solid = true;
+            }
+            commands.entity(nodes[part.node]).add_child(child);
+            out.push((child, spawned.0, spawned.1, skinned.is_some()));
         }
-        commands.entity(nodes[part.node]).add_child(child);
         tally.drawn += 1;
-        Some((child, spawned.0, spawned.1, skinned.is_some()))
+        out
     }
 
     /// The material one mesh of a blade a mod ships is drawn with
@@ -1934,7 +2407,7 @@ impl<'t> Spawner<'t> {
             );
             QuadList::new(made, coloured, assets)
         };
-        let glow = list(material(&spec.glow, true, 1.0), false);
+        let glow = list(material(&spec.glow, true, BLADE_GLOW), false);
         let core = list(material(&spec.core, true, BLADE_CORE_GLOW), false);
         let trail_quads = list(material(&spec.trail_texture, false, 1.0), true);
         let trail_core_name = crate::viewer_ja::second_stage(&spec.trail_texture);
@@ -1942,60 +2415,84 @@ impl<'t> Spawner<'t> {
             .textures
             .contains_key(trail_core_name.as_str())
             .then(|| list(material(&trail_core_name, false, 1.0), true));
+        let mut glow_parts = Vec::new();
+        let mut trail_parts = Vec::new();
+        for (mesh, material) in parts {
+            glow_parts.push((mesh, material));
+        }
         if !spec.trail_only && shipped.is_empty() {
-            parts.push(glow.drawn());
-            parts.push(core.drawn());
+            glow_parts.push(glow.drawn());
+            glow_parts.push(core.drawn());
         }
         let (origin, dir) = (Vec3::from_array(spec.origin), Vec3::from_array(spec.dir));
         if !spec.trail.is_empty() || spec.live {
-            parts.push(trail_quads.drawn());
+            trail_parts.push(trail_quads.drawn());
             if let Some(core) = &trail_core {
-                parts.push(core.drawn());
+                trail_parts.push(core.drawn());
             }
         }
-        commands
-            .spawn((
-                SceneEntity,
-                Transform::IDENTITY,
-                Visibility::default(),
-                Blade {
-                    spec: index,
-                    live: spec.live.then(Live::default),
-                    trail_only: spec.trail_only,
-                    hilt,
-                    origin,
-                    dir,
-                    length: spec.length,
-                    radius: spec.radius,
-                    glow,
-                    core,
-                    extend: spec
-                        .extend
-                        .iter()
-                        .map(|&(t, l)| (t, [l, 0.0, 0.0]))
-                        .collect(),
-                    period: spec.period,
-                    trail: spec.trail.clone(),
-                    trail_quads,
-                    trail_core,
-                    trail_color: own.unwrap_or(spec.trail_color),
-                    shown: spec.shown.clone(),
-                    glow_empty: true,
-                    trail_empty: true,
-                    shipped,
-                    reach: spec.reach,
-                },
-            ))
+        let mut glow_entities = Vec::with_capacity(glow_parts.len());
+        let mut trail_entities = Vec::with_capacity(trail_parts.len());
+        let parent = commands
+            .spawn((SceneEntity, Transform::IDENTITY, Visibility::default()))
             .with_children(|blade| {
-                for (mesh, material) in parts {
-                    blade.spawn((
-                        Mesh3d(mesh),
-                        MeshMaterial3d(material),
-                        Transform::IDENTITY,
-                        bevy::camera::visibility::NoFrustumCulling,
-                    ));
+                for (mesh, material) in glow_parts {
+                    let id = blade
+                        .spawn((
+                            Mesh3d(mesh),
+                            MeshMaterial3d(material),
+                            Transform::IDENTITY,
+                            Visibility::Hidden,
+                            bevy::camera::visibility::NoFrustumCulling,
+                            crate::legacy_blend::DynamicLegacyBounds::Empty,
+                        ))
+                        .id();
+                    glow_entities.push(id);
                 }
-            });
+                for (mesh, material) in trail_parts {
+                    let id = blade
+                        .spawn((
+                            Mesh3d(mesh),
+                            MeshMaterial3d(material),
+                            Transform::IDENTITY,
+                            Visibility::Hidden,
+                            bevy::camera::visibility::NoFrustumCulling,
+                            crate::legacy_blend::DynamicLegacyBounds::Empty,
+                        ))
+                        .id();
+                    trail_entities.push(id);
+                }
+            })
+            .id();
+        commands.entity(parent).insert(Blade {
+            spec: index,
+            live: spec.live.then(Live::default),
+            trail_only: spec.trail_only,
+            hilt,
+            origin,
+            dir,
+            length: spec.length,
+            radius: spec.radius,
+            glow,
+            core,
+            extend: spec
+                .extend
+                .iter()
+                .map(|&(t, l)| (t, [l, 0.0, 0.0]))
+                .collect(),
+            period: spec.period,
+            trail: spec.trail.clone(),
+            trail_quads,
+            trail_core,
+            trail_color: own.unwrap_or(spec.trail_color),
+            shown: spec.shown.clone(),
+            glow_empty: true,
+            trail_empty: true,
+            glow_entities,
+            trail_entities,
+            shipped,
+            reach: spec.reach,
+        });
     }
 }
 
@@ -2024,23 +2521,51 @@ fn retire_blades(
     retired.0.clear();
 }
 
+/// The current area's sRGB fog colour (black when the area has no fog),
+/// stored so `rolloff` can adjust `ClearColor` between gamma and linear
+/// space when `LightingMode` or `Msaa` changes.
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub(crate) struct AreaFogColor(pub [f32; 3]);
+
+/// Builds and uploads the shoreline/cliff signed-distance field (`WATER_SDF`)
+/// for the loaded scene so modern ocean water can render shoaling waves and foam.
+fn update_water_sdf(
+    scene: Option<Res<SceneContent>>,
+    mut images: ResMut<Assets<Image>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let Some(scene) = scene else { return };
+    let (sdf_img, params) = match &scene.0.water_sdf {
+        Some((img, params)) => (img.clone(), *params),
+        None => crate::water_sdf::build_area_water_sdf(&scene.0),
+    };
+    let _ = images.insert(&crate::water_sdf::WATER_SDF, sdf_img);
+    if let Some(mut buf) = buffers.get_mut(&crate::water_sdf::WATER_SDF_PARAMS) {
+        crate::shader_data::set(&mut buf, &params);
+    }
+}
+
 /// The world is cleared to its area's fog colour, black where it has none,
 /// as KOTOR sets its clear colour with the fog's: what no room draws (a
 /// room the VIS leaves out beyond an open door, a gap in a wall) shows as
 /// the far fog does.
 fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
-    let [red, green, blue] = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
-    commands.insert_resource(ClearColor(Color::srgb(red, green, blue)));
+    let rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
+    commands.insert_resource(AreaFogColor(rgb));
+    commands.insert_resource(ClearColor(Color::srgb(rgb[0], rgb[1], rgb[2])));
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_scene(
     mut commands: Commands,
     scene: Option<Res<SceneContent>>,
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
     old: Query<Entity, With<SceneEntity>>,
     (mut culling, mut queries): (ResMut<Culling>, ResMut<crate::room_queries::RoomQueries>),
     mut assets: ModelAssets,
     mut refractions: ResMut<Assets<crate::scene_fx::RefractionMaterial>>,
     mut facts: ResMut<DumpFacts>,
+    mut warmup_module: Option<ResMut<crate::warmup::WarmupModule>>,
 ) {
     let Some(scene) = scene else { return };
     let started = std::time::Instant::now();
@@ -2048,12 +2573,12 @@ pub(crate) fn spawn_scene(
         commands.entity(entity).despawn();
     }
     let loaded = &scene.0;
-    let bounds: Vec<Option<(Vec3, Vec3)>> = (loaded.rooms.iter())
-        .map(|room| {
-            room.model
-                .and_then(|model| model_bounds(&loaded.models[model]))
-        })
-        .collect();
+    if let Some(warmup_module) = warmup_module.as_deref_mut()
+        && !loaded.name.is_empty()
+    {
+        warmup_module.0 = Some(crate::warmup::module_of(&loaded.name));
+    }
+    let bounds = room_bounds(loaded);
     *culling = Culling {
         fight: crate::fight_rooms::FightRooms::new(&loaded.rooms, &bounds),
         bounds,
@@ -2069,6 +2594,7 @@ pub(crate) fn spawn_scene(
         images,
         &loaded.images,
     );
+    spawner.enhanced = lighting.is_some_and(|l| l.enhanced());
     spawner.stored = &loaded.stored_lightmaps;
     // Lights in Bevy world space: model offset and bearing, then the
     // light node's rest-pose position.
@@ -2199,54 +2725,34 @@ pub(crate) fn spawn_scene(
     // `KJK_FITTED_LIGHTS=on`: the area's own light fittings shine
     // (`fitted_lights`). They reach the rooms and every object, as a
     // fight's light does. A trial's switch.
-    if crate::fitted_lights::wanted_in(loaded.baked) {
-        let fitted = if loaded.lit {
-            crate::fitted_lights::lights(loaded)
+    if crate::fitted_lights::wanted_in_rt(loaded.baked) {
+        let prebuilt = if std::env::var_os("KJK_FITTED_DUMP").is_none()
+            && loaded.lit
+            && let Some(prebuilt) = loaded.fitted_lights.clone()
+        {
+            prebuilt
         } else {
-            Vec::new()
+            let fitted = if loaded.lit {
+                crate::fitted_lights::lights(loaded)
+            } else {
+                Vec::new()
+            };
+            info!("KJK_FITTED_LIGHTS: {} lights", fitted.len());
+            crate::fitted_lights::prebuild_from_lights(loaded, &culling.fight, &fitted)
         };
-        info!("KJK_FITTED_LIGHTS: {} lights", fitted.len());
-        let placed: Vec<crate::fitted_lights::GridLight> = (fitted.iter())
-            .map(|light| crate::fitted_lights::GridLight {
-                position_radius: (game_to_bevy() * light.at).extend(light.radius),
-                colour: light.colour,
-                way: (game_to_bevy() * light.way)
-                    .normalize_or_zero()
-                    .extend(light.half),
-                aim: (game_to_bevy() * light.aim)
-                    .normalize_or_zero()
-                    .extend(light.cone),
-                // It stays out of the rooms not linked with its own.
-                room: culling.fight.room_of(&loaded.rooms, light.at),
-            })
-            .collect();
-        // For each room, the rooms whose lights reach it: those that do
-        // not keep their lights from it.
-        let rooms = loaded.rooms.len().min(crate::material::VIS_ROOMS);
-        let linked: Vec<UVec4> = (0..rooms)
-            .map(|room| {
-                let mut bits = [0u32; 4];
-                for from in 0..rooms {
-                    let unseen = culling.fight.unseen(from).to_array();
-                    if unseen[room / 32] & (1 << (room % 32)) == 0 {
-                        bits[from / 32] |= 1 << (from % 32);
-                    }
-                }
-                UVec4::from_array(bits)
-            })
-            .collect();
-        crate::fitted_lights::fill_grid(
-            stores.buffers,
-            crate::fitted_lights::grid(&placed, &linked),
-        );
+        crate::fitted_lights::fill_grid(stores.buffers, prebuilt.grid);
         crate::fitted_lights::note_grid(true);
-    } else if crate::fitted_lights::note_grid(false)
-        && let Some(mut buffer) = stores.buffers.get_mut(&crate::fitted_lights::GRID)
-    {
-        // An area under Enhanced Lightmaps with no bake the game shows,
-        // after one with a bake: its rooms take no fitted light, as under
-        // Enhanced.
-        buffer.data = Some(crate::fitted_lights::no_grid());
+        commands.insert_resource(crate::volumetrics::FittedVolumeLights(prebuilt.placed));
+    } else {
+        commands.insert_resource(crate::volumetrics::FittedVolumeLights::default());
+        if crate::fitted_lights::note_grid(false)
+            && let Some(mut buffer) = stores.buffers.get_mut(&crate::fitted_lights::GRID)
+        {
+            // An area under Enhanced Lightmaps with no bake the game shows,
+            // after one with a bake: its rooms take no fitted light, as under
+            // Enhanced.
+            let _ = crate::shader_data::replace_bytes(&mut buffer, crate::fitted_lights::no_grid());
+        }
     }
     let root = commands
         .spawn((
@@ -2498,7 +3004,7 @@ pub(crate) fn spawn_scene(
         loaded
             .textures
             .values()
-            .filter(|texture| texture.encoding != Encoding::Rgba8)
+            .filter(|texture| !matches!(texture.encoding, Encoding::Rgba8 | Encoding::Rgba16Float))
             .count(),
         loaded.missing.len(),
         refused.len()
@@ -2656,7 +3162,7 @@ pub(crate) fn minimized_frame(
 /// indirect buffers cost the render app 4 to 9 ms a frame (more the more
 /// views: each overlay camera, each shadow map) for nothing a frame here
 /// draws less of; the frames are the same.
-fn lean_camera(add: On<Add, Camera>, mut commands: Commands) {
+fn lean_camera(add: On<Add<Camera>>, mut commands: Commands) {
     commands
         .entity(add.entity)
         .insert((ClusterConfig::None, NoIndirectDrawing));
@@ -2850,9 +3356,19 @@ fn pick_lights(
         })
         .collect();
     // A fight's lights first: they come and go in a moment, and a lit
-    // area's own would crowd them out.
+    // area's own would crowd them out. Suns come next so distant area suns
+    // are not evicted by nearby local lamps.
     let combat = |index: usize| all[index].kind.z == material::LIGHT_COMBAT;
-    near.sort_by(|a, b| (!combat(a.0)).cmp(&!combat(b.0)).then(a.1.total_cmp(&b.1)));
+    let sun = |index: usize| {
+        all[index].kind.x == 0 && all[index].position_radius.w >= crate::shadows::SUN_RADIUS
+    };
+    near.sort_by(|a, b| {
+        let rank = |index: usize, d2: f32| d2.sqrt() - all[index].position_radius.w;
+        (!combat(a.0))
+            .cmp(&!combat(b.0))
+            .then((!sun(a.0)).cmp(&!sun(b.0)))
+            .then(rank(a.0, a.1).total_cmp(&rank(b.0, b.1)))
+    });
     let active: Vec<usize> = near
         .iter()
         .take(MAX_LIGHTS)
@@ -2861,10 +3377,11 @@ fn pick_lights(
     if lights.active.as_ref() == Some(&active) && !moved {
         return;
     }
-    // The flash stays as the lightning left it, and the lighting as the
-    // options set it (`rolloff`).
+    // The flash stays as the lightning left it, and the lighting and visual scales
+    // stay as the options set them (`rolloff`).
     let flash = (area.0.flash_at, area.0.flash_colour);
     let enhanced = area.0.enhanced;
+    let visual_scales = area.0.visual_scales;
     // A fight's light keeps out of the rooms not linked with its own. Each
     // fight's light's room is looked up once, and both the list and the
     // facts use it.
@@ -2901,6 +3418,7 @@ fn pick_lights(
     }));
     (area.0.flash_at, area.0.flash_colour) = flash;
     area.0.enhanced = enhanced;
+    area.0.visual_scales = visual_scales;
     area.upload(&mut buffers);
     let round = |x: f32| (x * 100.0).round() / 100.0;
     let fights = fight_rooms.iter().map(|&(index, room)| {
@@ -3011,6 +3529,59 @@ fn scroll_uvs(
 /// A new scene's materials take their slots afresh (`material::Animated`).
 fn forget_animated(mut animated: ResMut<material::Animated>) {
     animated.forget();
+}
+
+/// Rebuilds `wateralpha >= 1.0` materials and re-specializes shader keys when
+/// `LightingMode` changes between Classic and Enhanced or `RayQueries::traced` toggles.
+fn sync_lighting_mode_materials(
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    queries: Option<Res<crate::ray_structures::RayQueries>>,
+    mut moving: ResMut<AnimatedMaterials>,
+    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut last_state: Local<Option<(bool, bool)>>,
+) {
+    let Some(lighting) = lighting else { return };
+    let enhanced = lighting.enhanced();
+    let traced = queries.as_deref().is_some_and(|q| q.traced);
+    let prev = *last_state;
+    if prev == Some((enhanced, traced)) {
+        return;
+    }
+    *last_state = Some((enhanced, traced));
+    crate::rolloff::set_enhanced_in_shaders(enhanced);
+    crate::ray_structures::set_traced_in_shaders(traced);
+    if prev.map(|p| p.0) != Some(enhanced) {
+        for entry in &moving.mode_water {
+            let wanted = if enhanced {
+                &entry.enhanced
+            } else {
+                &entry.classic
+            };
+            if let Some(mut mat) = materials.get_mut(entry.id) {
+                *mat = wanted.clone();
+            }
+        }
+        let updates: Vec<_> = moving
+            .mode_water
+            .iter()
+            .map(|entry| {
+                let fb = if enhanced {
+                    entry.enhanced_flipbook.clone()
+                } else {
+                    entry.classic_flipbook.clone()
+                };
+                (entry.id, fb)
+            })
+            .collect();
+        for (id, fb) in updates {
+            moving.flipbooks.retain(|(fid, ..)| *fid != id);
+            if let Some((frames, fps)) = fb {
+                moving.flipbooks.push((id, frames, fps));
+            }
+        }
+    }
+    // Touch materials so `OdysseyKey::{enhanced, traced}` re-specializes in-frame.
+    for (_, _) in materials.iter_mut() {}
 }
 
 /// Diffuse flip-books. Neither reference animates a diffuse flip-book;
@@ -3385,6 +3956,8 @@ struct Blade {
     /// rebuilt every frame).
     glow_empty: bool,
     trail_empty: bool,
+    glow_entities: Vec<Entity>,
+    trail_entities: Vec<Entity>,
     /// The blade its mod ships, drawn instead of the glow and core
     /// (`BladeSpec::meshes`); empty for JA's.
     shipped: Vec<Shipped>,
@@ -3421,6 +3994,7 @@ impl Shipped {
                     .to_array()
             })
             .collect();
+        let count = positions.len();
         let mut mesh = Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -3428,6 +4002,8 @@ impl Shipped {
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
         mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, self.uvs.clone());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; count]);
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
         mesh.insert_indices(Indices::U32(self.indices.clone()));
         mesh
     }
@@ -3535,17 +4111,29 @@ pub(crate) fn odyssey_mesh(
     fn pick<T: Copy>(values: &[T], vertices: &[u32]) -> Vec<T> {
         vertices.iter().map(|&v| values[v as usize]).collect()
     }
+    let v_count = vertices.len();
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pick(&part.positions, &vertices));
     if part.normals.len() == count {
         mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, pick(&part.normals, &vertices));
     }
-    if part.uv1.len() == count {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, pick(&part.uv1, &vertices));
-    }
-    if lightmapped {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, pick(&part.uv2, &vertices));
-    }
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        if part.uv1.len() == count {
+            pick(&part.uv1, &vertices)
+        } else {
+            vec![[0.0f32; 2]; v_count]
+        },
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_1,
+        if lightmapped {
+            pick(&part.uv2, &vertices)
+        } else {
+            vec![[0.0f32; 2]; v_count]
+        },
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; v_count]);
     mesh.insert_indices(Indices::U32(indices));
     mesh
 }
@@ -3659,7 +4247,8 @@ pub(crate) fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -
     let indices: Vec<u32> = (0..quads as u32)
         .flat_map(|q| [0, 1, 2, 0, 2, 3].map(|i| q * 4 + i))
         .collect();
-    let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+    let count = positions.len();
+    let normals = vec![[0.0, 0.0, 1.0]; count];
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -3667,6 +4256,8 @@ pub(crate) fn blade_mesh(mut positions: Vec<[f32; 3]>, mut uvs: Vec<[f32; 2]>) -
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; count]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
     mesh.insert_indices(Indices::U32(indices));
     mesh
 }
@@ -3768,7 +4359,8 @@ pub(crate) fn coloured_triangles(
     if indices.is_empty() {
         return coloured_quads(Vec::new(), Vec::new(), Vec::new());
     }
-    let normals = vec![[0.0, 0.0, 1.0]; positions.len()];
+    let count = positions.len();
+    let normals = vec![[0.0, 0.0, 1.0]; count];
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -3776,6 +4368,7 @@ pub(crate) fn coloured_triangles(
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
     mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, vec![[0.0f32; 2]; count]);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
     mesh.insert_indices(Indices::U32(indices));
     mesh
@@ -3808,6 +4401,10 @@ fn draw_blades(
     transforms: Query<&GlobalTransform>,
     cameras: Query<&GlobalTransform, With<FlyCamera>>,
     mut stores: crate::model_fx::SprayStores,
+    mut part_vis: Query<(
+        &mut Visibility,
+        &mut crate::legacy_blend::DynamicLegacyBounds,
+    )>,
     (mut lights, mut facts): (ResMut<BladeLights>, ResMut<DumpFacts>),
 ) {
     let Ok(camera) = cameras.single() else {
@@ -3898,6 +4495,25 @@ fn draw_blades(
             let empty = trail.is_none();
             if !(empty && blade.trail_empty) {
                 let trail = trail.unwrap_or(Quads::EMPTY);
+                let trail_bounds = if empty {
+                    crate::legacy_blend::DynamicLegacyBounds::Empty
+                } else {
+                    crate::legacy_blend::aabb_from_positions(&trail.positions).map_or(
+                        crate::legacy_blend::DynamicLegacyBounds::Unbounded,
+                        crate::legacy_blend::DynamicLegacyBounds::Box,
+                    )
+                };
+                let trail_vis = if empty {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                };
+                for &entity in &blade.trail_entities {
+                    if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                        vis.set_if_neq(trail_vis);
+                        bounds.set_if_neq(trail_bounds);
+                    }
+                }
                 blade.trail_quads.write(&trail, stores.assets());
                 if let Some(list) = &mut blade.trail_core {
                     list.write(&core.unwrap_or(Quads::EMPTY), stores.assets());
@@ -3917,6 +4533,12 @@ fn draw_blades(
                         *asset = blade_mesh(Vec::new(), Vec::new());
                     }
                 }
+                for &entity in &blade.glow_entities {
+                    if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                        vis.set_if_neq(Visibility::Hidden);
+                        bounds.set_if_neq(crate::legacy_blend::DynamicLegacyBounds::Empty);
+                    }
+                }
                 blade.glow_empty = true;
             }
             continue;
@@ -3924,6 +4546,19 @@ fn draw_blades(
         blade.glow_empty = false;
         let length = current * unit;
         let start = origin + dir * length;
+        let pad = Vec3::splat((blade.radius.max(6.0) * 1.5) * unit);
+        let blade_bounds = crate::legacy_blend::DynamicLegacyBounds::Box(
+            bevy::camera::primitives::Aabb::from_min_max(
+                origin.min(start) - pad,
+                origin.max(start) + pad,
+            ),
+        );
+        for &entity in &blade.glow_entities {
+            if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                vis.set_if_neq(Visibility::Inherited);
+                bounds.set_if_neq(blade_bounds);
+            }
+        }
         lit.extend(blade_lights(origin, dir * length, blade.trail_color));
         if dump {
             ends.push(serde_json::json!({ "hilt": rounded(origin), "tip": rounded(start) }));
@@ -4027,4 +4662,186 @@ fn blade_lights(origin: Vec3, blade: Vec3, colour: [f32; 3]) -> impl Iterator<It
         kind: material::fight_kind(false),
         ..Default::default()
     })
+}
+
+/// Spawns a synthetic `backgroundgeometry` (`background: true`) MDL through
+/// `ModelIr::from_model` and `Spawner::model` and verifies that room meshes
+/// write depth, stay opaque, keep shadow reception, and join `RayRoom`, and
+/// that non-room opaque meshes remain shadow casters.
+#[cfg(feature = "probes")]
+pub(crate) fn background_geometry_probe() -> Result<String, String> {
+    use std::collections::BTreeMap;
+
+    use asset_odyssey::model::ModelIr;
+    use asset_odyssey::texture::TextureIr;
+    use bevy::ecs::system::SystemState;
+    use fmt_odyssey::mdl::{Face, Mesh as MdlMesh, Model, Node};
+    use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
+    use fmt_odyssey::txi::Txi;
+
+    let mesh = MdlMesh {
+        bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        textures: ["dan_grass07".into(), "".into(), "".into(), "".into()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: true,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        uv2: Vec::new(),
+        faces: vec![Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [0xffff; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: Vec::new(),
+        skin: None,
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let model = Model {
+        name: "601danb".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: true,
+        supermodel: None,
+        bounding_box: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root: Node {
+            flags: 0x0021,
+            number: 0,
+            name: "hillgtop".into(),
+            position: [0.0; 3],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            controllers: Vec::new(),
+            light: None,
+            reference: None,
+            emitter: None,
+            mesh: Some(mesh),
+            children: Vec::new(),
+            animated: false,
+        },
+        animations: Vec::new(),
+    };
+    let ir = ModelIr::from_model(&model);
+    let mut textures = BTreeMap::new();
+    let tex = TextureIr::from_texture(
+        &Texture {
+            format: PixelFormat::Rgb8,
+            layers: vec![vec![Mip {
+                width: 4,
+                height: 4,
+                data: vec![128; 48],
+            }]],
+            cube: false,
+            txi: Txi::default(),
+            bottom_up: true,
+            missing_mips: 0,
+            declared_size: None,
+            mips_stored: true,
+            header_key: None,
+        },
+        None,
+    )
+    .ok_or_else(|| "failed to build test TextureIr".to_string())?;
+    textures.insert("dan_grass07".to_string(), tex);
+
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<OdysseyMaterial>>();
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    world.init_resource::<Assets<ShaderBuffer>>();
+    world.init_resource::<crate::dangly::SwaySlots>();
+
+    let parent = world.spawn_empty().id();
+    let area = AreaLight {
+        shadowed: true,
+        ..AreaLight::ambient([0.5; 3])
+    };
+    let mut room_placed = Placed::at(ir.clone(), [0.0; 3]);
+    room_placed.is_static = true;
+    let obj_placed = Placed::at(ir, [0.0; 3]);
+
+    let mut state: SystemState<(Commands, ModelAssets)> = SystemState::new(&mut world);
+    {
+        let (mut commands, mut assets) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        let (images, mut stores) = assets.split();
+        let mut spawner = Spawner::new(&textures, area, images);
+        spawner.room = Some(0);
+        spawner.walled = true;
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&room_placed, 0, true),
+            (parent, Transform::IDENTITY),
+        );
+    }
+    state.apply(&mut world);
+
+    let mut q = world.query::<(
+        Entity,
+        &MeshMaterial3d<OdysseyMaterial>,
+        Option<&crate::ray_structures::RayRoom>,
+    )>();
+    let spawned_meshes: Vec<_> = q
+        .iter(&world)
+        .map(|(e, mat, rr)| (e, mat.0.clone(), rr.map(|r| r.0)))
+        .collect();
+    if spawned_meshes.len() != 1 {
+        return Err(format!(
+            "expected 1 spawned room mesh, got {}",
+            spawned_meshes.len()
+        ));
+    }
+    let (_, handle, ray_room) = &spawned_meshes[0];
+    let mat = world
+        .resource::<Assets<OdysseyMaterial>>()
+        .get(handle)
+        .ok_or_else(|| "missing OdysseyMaterial asset".to_string())?;
+    let key = crate::material::OdysseyKey::from(mat);
+    let room_ok = matches!(mat.alpha_mode(), AlphaMode::Opaque)
+        && key.writes_depth()
+        && mat.has_shadowed_and_opaque_flags()
+        && *ray_room == Some(0);
+    let room_diag = format!(
+        "alpha_mode={:?} depth_write={} flags_ok={} ray_room={ray_room:?}",
+        mat.alpha_mode(),
+        key.writes_depth(),
+        mat.has_shadowed_and_opaque_flags(),
+    );
+
+    let obj_solid = {
+        let (mut commands, mut assets) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        let (images, mut stores) = assets.split();
+        let mut spawner = Spawner::new(&textures, area, images);
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&obj_placed, 1, false),
+            (parent, Transform::IDENTITY),
+        );
+        spawner.solid
+    };
+    state.apply(&mut world);
+
+    sim::probe::check(
+        room_ok && obj_solid,
+        format!("{room_diag} obj_solid={obj_solid}"),
+    )
 }

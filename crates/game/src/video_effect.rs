@@ -31,14 +31,14 @@ use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferInitDescriptor,
-    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
-    Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    TextureFormat, TextureSampleType,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, TextureFormat, TextureSampleType, TextureViewId,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use fmt_odyssey::twoda::TwoDa;
 
@@ -61,6 +61,10 @@ struct Row {
     /// row grades the frame.
     grade: Option<(f32, [f32; 3])>,
     noise: bool,
+    /// Force-view blur strength (0 none, up to 1.0 full Force Sight / clairvoyance).
+    blur: f32,
+    /// 1.0 weights blur toward screen edges (clairvoyance / fury), 0.0 uniform.
+    vignette_blur: f32,
 }
 
 impl Row {
@@ -73,6 +77,24 @@ impl Row {
                 .unwrap_or(0.0)
         };
         let on = |column: &str| table.int(row, column).is_some_and(|value| value != 0);
+        let clairvoyance = on("enableclairvoyance");
+        let clairvoyance_full = on("enableclairvoyancefull");
+        let forcesight = on("enableforcesight");
+        let fury = on("enablefury");
+        let blur = if clairvoyance_full || forcesight {
+            1.0
+        } else if clairvoyance {
+            0.85
+        } else if fury {
+            0.55
+        } else {
+            0.0
+        };
+        let vignette_blur = if !clairvoyance_full && !forcesight && (clairvoyance || fury) {
+            1.0
+        } else {
+            0.0
+        };
         Row {
             grade: on("enablesaturation").then(|| {
                 (
@@ -81,6 +103,8 @@ impl Row {
                 )
             }),
             noise: on("enablescannoise"),
+            blur,
+            vignette_blur,
         }
     }
 }
@@ -223,6 +247,45 @@ pub fn line_probes() -> sim::probe::Checks {
             check(shown == [Some(0), None, None, None], format!("{shown:?}")),
         ));
     }
+    let cell = |text: &str| text.as_bytes().to_vec();
+    let force_table = TwoDa {
+        columns: [
+            "enablesaturation",
+            "enablescannoise",
+            "enableclairvoyance",
+            "enableclairvoyancefull",
+            "enableforcesight",
+            "enablefury",
+        ]
+        .map(cell)
+        .into(),
+        row_labels: (0..4).map(|r| cell(&r.to_string())).collect(),
+        cells: vec![
+            ["0", "0", "1", "0", "0", "0"].map(cell).into(),
+            ["0", "0", "1", "1", "0", "0"].map(cell).into(),
+            ["0", "0", "0", "0", "1", "0"].map(cell).into(),
+            ["0", "0", "0", "0", "0", "1"].map(cell).into(),
+        ],
+        column_separator: b'\t',
+        row_separator: b'\t',
+    };
+    let rows = (0..4)
+        .map(|r| Row::read(&force_table, r))
+        .collect::<Vec<_>>();
+    checks.push((
+        "TSL Force views enable radial or full-screen blur",
+        check(
+            (rows[0].blur - 0.85).abs() < 1e-4
+                && (rows[0].vignette_blur - 1.0).abs() < 1e-4
+                && (rows[1].blur - 1.0).abs() < 1e-4
+                && rows[1].vignette_blur == 0.0
+                && (rows[2].blur - 1.0).abs() < 1e-4
+                && rows[2].vignette_blur == 0.0
+                && (rows[3].blur - 0.55).abs() < 1e-4
+                && (rows[3].vignette_blur - 1.0).abs() < 1e-4,
+            format!("{rows:?}"),
+        ),
+    ));
     checks
 }
 
@@ -246,6 +309,7 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
 /// modulation (xyz) and saturation (w), the noise's strength (x) and the
 /// frame's seed (y).
 #[derive(Component, ExtractComponent, Clone, Copy, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct VideoGrade {
     tint: Vec4,
     noise: Vec4,
@@ -255,7 +319,7 @@ pub struct VideoEffectPlugin;
 
 impl Plugin for VideoEffectPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "video_effect.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "video_effect.wesl", crate::shader_checks::wesl);
         app.add_plugins(ExtractComponentPlugin::<VideoGrade>::default())
             .add_systems(
                 Update,
@@ -360,18 +424,18 @@ fn grade(
         }
     };
     let wanted = row
-        .filter(|row| row.grade.is_some() || row.noise)
+        .filter(|row| row.grade.is_some() || row.noise || row.blur > 0.0)
         .map(|row| {
             let (saturation, [r, g, b]) = row.grade.unwrap_or((1.0, [1.0; 3]));
-            let noise = if row.noise {
+            let (noise_strength, noise_seed) = if row.noise {
                 *frame = (*frame + 1) % 4096;
-                Vec4::new(NOISE, *frame as f32, 0.0, 0.0)
+                (NOISE, *frame as f32)
             } else {
-                Vec4::ZERO
+                (0.0, 0.0)
             };
             VideoGrade {
                 tint: Vec4::new(r, g, b, saturation),
-                noise,
+                noise: Vec4::new(noise_strength, noise_seed, row.blur, row.vignette_blur),
             }
         });
     if facts.wanted() {
@@ -422,8 +486,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         ),
     );
     let sampler = device.create_sampler(&SamplerDescriptor {
-        mag_filter: FilterMode::Nearest,
-        min_filter: FilterMode::Nearest,
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
         ..SamplerDescriptor::default()
     });
     commands.insert_resource(Pipeline {
@@ -464,36 +528,74 @@ fn prepare(
     }
 }
 
+struct ViewVideoEffectCache {
+    settings_buf: Buffer,
+    bind_groups: Vec<(TextureViewId, BindGroup)>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn pass(
-    view: ViewQuery<(&ViewTarget, &VideoGrade, &PipelineId)>,
+    view: ViewQuery<(&ExtractedView, &ViewTarget, &VideoGrade, &PipelineId)>,
     pipeline: Res<Pipeline>,
+    compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewVideoEffectCache>>,
     mut ctx: RenderContext,
 ) {
-    let (target, grade, id) = view.into_inner();
-    let Some(render) = cache.get_render_pipeline(id.0) else {
+    let (extracted, target, grade, id) = view.into_inner();
+    let Some(render) = compiled.render(&cache, id.0) else {
         return;
     };
     let post = target.post_process_write();
-    let settings = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("video_effect"),
-        contents: &[grade.tint.to_array(), grade.noise.to_array()]
-            .concat()
-            .iter()
-            .flat_map(|value| value.to_le_bytes())
-            .collect::<Vec<u8>>(),
-        usage: BufferUsages::UNIFORM,
-    });
-    let bindings = device.create_bind_group(
-        "video_effect",
-        &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((
-            post.source,
-            &pipeline.sampler,
-            settings.as_entire_binding(),
-        )),
-    );
+    let mut param_bytes = [0u8; 32];
+    for (idx, value) in grade
+        .tint
+        .to_array()
+        .into_iter()
+        .chain(grade.noise.to_array())
+        .enumerate()
+    {
+        param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let entry = view_cache
+        .entry(extracted.retained_view_entity)
+        .or_insert_with(|| ViewVideoEffectCache {
+            settings_buf: device.create_buffer(&BufferDescriptor {
+                label: Some("video_effect"),
+                size: 32,
+                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            bind_groups: Vec::with_capacity(4),
+        });
+    queue.write_buffer(&entry.settings_buf, 0, &param_bytes);
+    let source_id = post.source.id();
+    let bindings = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == source_id) {
+        let last = entry.bind_groups.len() - 1;
+        if pos != last {
+            entry.bind_groups.swap(pos, last);
+        }
+        &entry.bind_groups[last].1
+    } else {
+        if entry.bind_groups.len() >= 4 {
+            entry.bind_groups.remove(0);
+        }
+        entry.bind_groups.push((
+            source_id,
+            device.create_bind_group(
+                "video_effect",
+                &cache.get_bind_group_layout(&pipeline.layout),
+                &BindGroupEntries::sequential((
+                    post.source,
+                    &pipeline.sampler,
+                    entry.settings_buf.as_entire_binding(),
+                )),
+            ),
+        ));
+        &entry.bind_groups[entry.bind_groups.len() - 1].1
+    };
     // The pass's time on the GPU, where a run measures it
     // (`console::gpu_times`).
     let diagnostics = ctx.diagnostic_recorder();
@@ -516,7 +618,7 @@ fn pass(
                 multiview_mask: None,
             });
         pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());

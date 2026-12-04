@@ -905,13 +905,78 @@ fn bolt_price_by_tier() -> Result<String, String> {
         ((20, 1, 0), 17),
         ((20, 3, 0), 11),
         ((20, 3, 3), 8),
-        ((20, 3, 20), 5),
+        ((20, 3, 8), 3),
+        ((20, 3, 20), 2),
         ((1, 3, 0), 1),
     ];
     let (right, said) = rule_rows(&rows, |(cost, tier, deflect)| {
         shots::bolt_price(cost, tier, deflect)
     });
     check(right, format!("advanced: {said}"))
+}
+
+/// A bolt hitting a lit blade while not blocking turns wildly without draining
+/// Stamina (`rules::duel::bolts::WILD` = `[0, 0]`).
+fn wild_deflection_is_free() -> Result<String, String> {
+    use crate::combat::missiles::Missile;
+    use crate::combat::sheet::{Delivery, SaberShape, Sheet, Weapon};
+    use crate::motion::MotionState;
+    use crate::rng::SimRng;
+    use crate::snapshot::SimId;
+
+    let saber = Weapon {
+        delivery: Delivery::Saber(SaberShape::Single),
+        ..Weapon::UNARMED
+    };
+    let ps = MotionState::standing([0.0, 0.0, 0.0], 0.0);
+    let bolt = Missile {
+        owner: SimId(1),
+        weapon: Weapon::UNARMED,
+        cadence_ms: 1000,
+        share: 1000,
+        base: [100.0, 0.0, 0.0],
+        from_ms: 0,
+        velocity: [-900.0, 0.0, 0.0],
+        half_size: 2.0,
+        blockable: true,
+        until_ms: 2000,
+        lob: None,
+        held: None,
+        scripted: false,
+        power: false,
+    };
+    let mut rng = SimRng::new(7, 0);
+    let mut results = Vec::new();
+    for &feat in &[feats::JEDI_DEFENSE[0], feats::JEDI_DEFENSE[2]] {
+        let mut sheet = Sheet::commoner();
+        sheet.level = 10;
+        sheet.weapons[0] = Some(saber);
+        sheet.feats = sheet.feats.with(feat);
+        let mut fighter = Fighter::of(&sheet);
+        fighter.saber.on = true;
+        fighter.saber.duel.points = 50;
+        let fate = crate::world::sabers::duel::bolt_block(
+            true,
+            &mut fighter,
+            &ps,
+            &sheet,
+            &bolt,
+            [10.0, 0.0, 0.0],
+            true,
+            (Some([100.0, 0.0, 0.0]), 0),
+            (100, 1),
+            &mut rng,
+        );
+        results.push((fate.is_some(), fighter.saber.duel.points));
+    }
+    let right = rules::duel::bolts::WILD == [0, 0] && results == [(true, 50), (true, 50)];
+    check(
+        right,
+        format!(
+            "advanced: wild={:?}, results={results:?}",
+            rules::duel::bolts::WILD
+        ),
+    )
 }
 
 /// A lightsaber in hand without the Jedi Defense feat deflects nothing, even
@@ -2653,6 +2718,7 @@ pub fn probes() -> Checks {
         ),
         ("arc_by_tier", arc_by_tier()),
         ("bolt_price_by_tier", bolt_price_by_tier()),
+        ("wild_deflection_is_free", wild_deflection_is_free()),
         ("no_feat_no_deflection", no_feat_no_deflection()),
         ("vibroblade_never_deflects", vibroblade_never_deflects()),
         ("bolt_from_behind_hits", bolt_from_behind_hits()),
@@ -2663,6 +2729,10 @@ pub fn probes() -> Checks {
         ("npc_kick_rolls", npc_kick_rolls()),
         ("guarding_npc_kicked", guarding_npc_kicked()),
         ("npc_kick_guards", npc_kick_guards()),
+        (
+            "npc_heavy_parry_drains_and_holds_refill",
+            super::duelling_probes::stamina::npc_heavy_parry_drains_and_holds_refill(),
+        ),
     ]
     .into_iter()
     .chain(kick_probes())

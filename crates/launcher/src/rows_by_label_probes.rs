@@ -145,6 +145,7 @@ fn with_override(resolver: &Resolver, files: Vec<(String, ResType, Vec<u8>)>) ->
         name: "override".into(),
         rank: Rank::Directory,
         resources,
+        hidden: Default::default(),
     })
 }
 

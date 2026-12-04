@@ -2,7 +2,7 @@
 //! `GRASS_*`): one mesh per room (`viewer::GrassPatch`), a quad per cluster
 //! standing upright on its point at the cluster's own turn (not facing the
 //! camera), two-sided, a quarter of the area's texture each, alpha tested at
-//! 0.4 and blended with depth writes on (`grass.wgsl`).
+//! 0.4 and blended with depth writes on (`grass.wesl`).
 //!
 //! Its light is the texture times the room's lightmap under the cluster,
 //! white where the room has no lightmap (the executable takes the room
@@ -25,7 +25,7 @@
 //! TAA or DLSS a swaying blade would move with the ground's motion behind
 //! it and smear. While the scene camera has a motion prepass, each patch
 //! has a motion twin (`GrassMotion`): the same mesh with an alpha-masked
-//! copy of its material, drawn only in the prepass (`grass.wgsl`), where it
+//! copy of its material, drawn only in the prepass (`grass.wesl`), where it
 //! writes the blades' motion, sway included, wherever the main pass's alpha
 //! test lets them show and they are in front of the opaque scene.
 //!
@@ -84,9 +84,15 @@ const LIGHTMAPPED: u32 = 2;
 /// The area is drawn under the bake of Enhanced Lightmaps
 /// (`LoadedScene::baked`). Its room lightmaps are stored at half their
 /// level, and the rooms' shader doubles them (`BAKED_GAIN` in
-/// `odyssey.wgsl`). The grass's shader doubles its lightmap too, so that
+/// `odyssey.wesl`). The grass's shader doubles its lightmap too, so that
 /// grass is as bright as the ground it grows on.
 const BAKED: u32 = 4;
+/// The grass's lightmap holds linear HDR radiance (`.klm`), not gamma 2.2
+/// half-gain stored values.
+const LINEAR_LIGHTMAP: u32 = 8;
+/// Unlightmapped patch lit per-tuft via `Mesh::ATTRIBUTE_COLOR` in linear HDR
+/// radiance from `AreaProbes` (or room ambient fallback).
+const VERTEX_LIT: u32 = 16;
 /// How far the bounds stand out round the tufts, in quad sizes, at the
 /// least: a top edge 1.2 quads tall.
 const REACH_QUADS: f32 = 1.2;
@@ -95,18 +101,18 @@ const REACH_QUADS: f32 = 1.2;
 /// prepass's sway then). One buffer for all of them, written once a frame
 /// (`blow`), so no material changes as the grass sways.
 pub const CLOCK: Handle<ShaderBuffer> = uuid_handle!("b7e2c1a4-3d59-4f86-9a0c-5e1d7f2b6c38");
-/// The texture's alpha test (`grass.wgsl`'s `ALPHA_TEST`).
+/// The texture's alpha test (`grass.wesl`'s `ALPHA_TEST`).
 const ALPHA_TEST: f32 = 0.4;
 
 pub struct GrassPlugin;
 
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "grass.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "grass.wesl", crate::shader_checks::wesl);
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&CLOCK, ShaderBuffer::from(Vec4::ZERO));
+            .insert(&CLOCK, crate::shader_data::buffer_of(&Vec4::ZERO));
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
             .add_systems(
                 Update,
@@ -171,16 +177,19 @@ pub struct GrassMaterial {
     pub motion: bool,
 }
 
-/// What the pipeline differs by: the twin's or the patch's.
+/// What the pipeline differs by: the twin's vs the patch's, and whether the
+/// patch carries per-tuft linear probe colors.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GrassKey {
     motion: bool,
+    vertex_lit: bool,
 }
 
 impl From<&GrassMaterial> for GrassKey {
     fn from(material: &GrassMaterial) -> GrassKey {
         GrassKey {
             motion: material.motion,
+            vertex_lit: (material.params.shape.w as u32 & VERTEX_LIT) != 0,
         }
     }
 }
@@ -249,13 +258,24 @@ impl Material for GrassMaterial {
             .vertex
             .shader_defs
             .contains(&"PREPASS_PIPELINE".into());
-        descriptor.vertex.buffers = vec![layout.0.get_layout(&[
+        let mut attrs = vec![
             Mesh::ATTRIBUTE_POSITION.at_shader_location(0),
             Mesh::ATTRIBUTE_UV_0.at_shader_location(1),
             Mesh::ATTRIBUTE_UV_1.at_shader_location(2),
             SWAY.at_shader_location(3),
             BASE.at_shader_location(4),
-        ])?];
+        ];
+        if key.bind_group_data.vertex_lit {
+            attrs.push(Mesh::ATTRIBUTE_COLOR.at_shader_location(5));
+            descriptor
+                .vertex
+                .shader_defs
+                .push("GRASS_VERTEX_LIT".into());
+            if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader_defs.push("GRASS_VERTEX_LIT".into());
+            }
+        }
+        descriptor.vertex.buffers = vec![layout.0.get_layout(&attrs)?];
         descriptor.primitive.cull_mode = None;
         let hidden = key.bind_group_data.motion && !prepass;
         if !prepass {
@@ -296,7 +316,7 @@ impl Material for GrassMaterial {
 /// u from 0.5 when odd, v from 0.5 from the third), its v rising up the
 /// quad as the game's do (the other way round stands the tufts on their
 /// heads: flowers at the ground).
-fn patch_mesh(tufts: &[Tuft], quad: f32) -> Mesh {
+fn patch_mesh(tufts: &[Tuft], colors: Option<&[[f32; 4]]>, quad: f32) -> Mesh {
     let mut positions = Vec::with_capacity(tufts.len() * 4);
     let mut uvs = Vec::with_capacity(tufts.len() * 4);
     let mut indices = Vec::with_capacity(tufts.len() * 6);
@@ -320,7 +340,7 @@ fn patch_mesh(tufts: &[Tuft], quad: f32) -> Mesh {
         let first = index as u32 * 4;
         indices.extend([0, 1, 2, 1, 3, 2].map(|corner| first + corner));
     }
-    Mesh::new(
+    let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
     )
@@ -347,7 +367,76 @@ fn patch_mesh(tufts: &[Tuft], quad: f32) -> Mesh {
             .flat_map(|tuft| [tuft.position; 4])
             .collect::<Vec<_>>(),
     )
-    .with_inserted_indices(Indices::U32(indices))
+    .with_inserted_indices(Indices::U32(indices));
+    if let Some(colors) = colors {
+        mesh = mesh.with_inserted_attribute(
+            Mesh::ATTRIBUTE_COLOR,
+            colors.iter().flat_map(|c| [*c; 4]).collect::<Vec<_>>(),
+        );
+    }
+    mesh
+}
+
+/// Linear HDR irradiance for a tuft in a room without a lightmap, sampled from
+/// `AreaProbes` (or room ambient fallback when no probe is near).
+fn unlightmapped_tuft_color(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> [f32; 4] {
+    let probe_pos = Vec3::from_array(at) + Vec3::Z * 0.6;
+    let sample = loaded.probes.rooms.get(room).and_then(|rp| {
+        rp.blend(probe_pos).or_else(|| {
+            let mut best: Option<(f32, usize)> = None;
+            for (idx, p) in rp.probes.iter().enumerate() {
+                if !p.lit {
+                    continue;
+                }
+                let across = p.at.truncate().distance(probe_pos.truncate());
+                let dz = (p.at.z - probe_pos.z).abs();
+                if across < 4.0 && dz < 2.5 {
+                    let d2 = across * across + dz * dz;
+                    if best.is_none_or(|(bd2, _)| d2 < bd2) {
+                        best = Some((d2, idx));
+                    }
+                }
+            }
+            best.map(|(_, idx)| {
+                let p = &rp.probes[idx];
+                crate::light_probes::ProbeSample {
+                    light: p.light,
+                    direct_scale: p.direct_scale,
+                    sun: p.sun,
+                    sun2: p.sun2,
+                    hybrid: rp.hybrid,
+                }
+            })
+        })
+    });
+    let irr = match sample {
+        Some(sample) if sample.hybrid => {
+            let indirect = sample.light[2] * 0.6
+                + (sample.light[0] + sample.light[1] + sample.light[4] + sample.light[5]) * 0.1;
+            let mut sun_direct = Vec3::ZERO;
+            if let Some(sun) = loaded.probes.sun {
+                sun_direct += sun.colour * (sample.sun * sun.way.y.max(0.0));
+            }
+            if let Some((way, col)) = loaded.probes.sun2 {
+                sun_direct += col * (sample.sun2 * way.y.max(0.0));
+            }
+            indirect + sun_direct
+        }
+        Some(sample) => {
+            let gain = if loaded.baked {
+                crate::stored_fill::GAIN
+            } else {
+                1.0
+            };
+            let lit = (sample.light[2] * gain).max(Vec3::ZERO);
+            Vec3::new(lit.x.powf(2.2), lit.y.powf(2.2), lit.z.powf(2.2))
+        }
+        None => {
+            let a = Vec3::from_array(loaded.ambient).max(Vec3::ZERO);
+            Vec3::new(a.x.powf(2.2), a.y.powf(2.2), a.z.powf(2.2))
+        }
+    };
+    [irr.x, irr.y, irr.z, 1.0]
 }
 
 /// The tufts' points grown on every side by a top edge's height, or by how
@@ -363,7 +452,13 @@ fn bounds(tufts: &[Tuft], quad: f32, wind: f32) -> Aabb {
 
 /// The area's parameters for a patch, its lightmap's flag set when it has
 /// one.
-fn params(grass: &SceneGrass, scene: &LoadedScene, lightmapped: bool) -> GrassParams {
+fn params(
+    grass: &SceneGrass,
+    scene: &LoadedScene,
+    lightmapped: bool,
+    linear_lightmap: bool,
+    vertex_lit: bool,
+) -> GrassParams {
     let colour = |rgb: Vec3| rgb.extend(1.0);
     let mut flags = 0;
     if scene.fog.is_some() {
@@ -374,6 +469,12 @@ fn params(grass: &SceneGrass, scene: &LoadedScene, lightmapped: bool) -> GrassPa
     }
     if scene.baked {
         flags |= BAKED;
+    }
+    if linear_lightmap {
+        flags |= LINEAR_LIGHTMAP;
+    }
+    if vertex_lit {
+        flags |= VERTEX_LIT;
     }
     let wind = Vec2::ONE.normalize() * grass.wind;
     GrassParams {
@@ -427,8 +528,28 @@ fn spawn(
                     .clone(),
             )
         });
+        let linear_lightmap = patch.lightmap.as_ref().is_some_and(|name| {
+            loaded
+                .textures
+                .get(name)
+                .is_some_and(|t| t.encoding == asset_odyssey::texture::Encoding::Rgba16Float)
+        });
+        let vertex_lit = lightmap.is_none() && loaded.lightmaps && !loaded.probes.rooms.is_empty();
+        let colors: Option<Vec<[f32; 4]>> = vertex_lit.then(|| {
+            patch
+                .tufts
+                .iter()
+                .map(|tuft| unlightmapped_tuft_color(loaded, patch.room, tuft.position))
+                .collect()
+        });
         let material = materials.add(GrassMaterial {
-            params: params(grass, loaded, lightmap.is_some()),
+            params: params(
+                grass,
+                loaded,
+                lightmap.is_some(),
+                linear_lightmap,
+                vertex_lit,
+            ),
             art: Some(art.clone()),
             lightmap,
             clock: CLOCK,
@@ -437,7 +558,7 @@ fn spawn(
         let entity = commands
             .spawn((
                 GrassOf(patch.room),
-                Mesh3d(meshes.add(patch_mesh(&patch.tufts, grass.quad_size))),
+                Mesh3d(meshes.add(patch_mesh(&patch.tufts, colors.as_deref(), grass.quad_size))),
                 MeshMaterial3d(material),
                 bounds(&patch.tufts, grass.quad_size, grass.wind),
                 Transform::IDENTITY,
@@ -558,17 +679,24 @@ fn blow(
     patches: Query<(), With<GrassOf>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     (time, held): (Res<Time>, Res<AnimationTime>),
-    mut written: Local<Vec2>,
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    cameras: Query<&Msaa, crate::lifecycle_view::SceneCamera>,
+    mut written: Local<Vec3>,
 ) {
     if patches.is_empty() {
         return;
     }
     let seconds = scene::animation_seconds(&time, &held);
-    let clock = Vec2::new(seconds, written.x);
+    let linear = if crate::rolloff::linear_main_active(lighting.as_deref(), &cameras) {
+        1.0
+    } else {
+        0.0
+    };
+    let clock = Vec3::new(seconds, written.x, linear);
     if clock != *written
         && let Some(mut buffer) = buffers.get_mut(&CLOCK)
     {
-        buffer.set_data(clock.extend(0.0).extend(0.0));
+        crate::shader_data::set(&mut buffer, &clock.extend(0.0));
         *written = clock;
     }
 }

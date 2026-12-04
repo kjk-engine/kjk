@@ -38,6 +38,7 @@ KJK_RAYS=on KJK_AA=taa KJK_SHADOW_DEBUG=6 kjk …  # the rooms' meshes show in c
 KJK_ROOM_QUERIES=off kjk …            # the rooms hidden behind walls are drawn too: no occlusion queries, only the VIS and the fog pick the rooms (`game::room_queries`)
 KJK_PROBES=off kjk …                  # Enhanced lighting without the light probes: characters take the area's flat ambient (`game::light_probes`)
 KJK_PROBES=only kjk …                 # characters, placeables and doors show their probe light alone, with no lamps and no texture
+KJK_PARTICLE_LIGHT=off kjk …          # smoke, dust and steam keep the area's flat ambient, as before they took the room's light from the probes (`game::particle_light`)
 KJK_LAMP_SHARE=1 kjk …                # all of each lamp's share is taken out of the probe light (0 to 1; half by default), for tuning
 KJK_AO=on kjk …                       # Ambient Occlusion on for the run, whatever the settings say (`off` turns it off); it still needs Enhanced lighting and TAA, DLSS or the upscaler (`game::ambient_occlusion`)
 KJK_AO=on KJK_AO_DEBUG=1 kjk …        # the surfaces that take ambient occlusion show it alone: white in the open, darker where something stands close
@@ -46,10 +47,11 @@ KJK_AO_LIGHTMAP=0.3 kjk …             # the share of the occlusion a lightmapp
 KJK_AO_CONTACT=0 kjk …                # the share of the contact darkening under bodies kept while ambient occlusion is on (0 to 1; all of it by default), for tuning
 KJK_ROOM_SHADOW=up kjk …              # the room's light that characters and placeables keep off the floor comes from straight above, as it did before step 7b, to compare pictures
 KJK_ROOM_SHADOW=lamps_out kjk …       # that light's direction is found after the listed lamps are taken out of the probe light, to compare pictures (by default it is found before)
-KJK_LINEAR=temporal kjk …             # the linear frame (LIGHTING-PLAN.md step 9), under Enhanced lighting with TAA, the upscaler or DLSS only: the frame decoded to linear light before the temporal pass, and encoded after (`game::linear_frame`)
 KJK_RESHADE_DEPTH=1 kjk …             # the cameras that draw over the world keep its depth in the window's depth texture, as they do when ReShade is loaded, for ReShade's depth effects (`0` turns it off even with ReShade; `game::reshade`)
 KJK_RESHADE_FAKE_OVERLAY=1 kjk …      # the run acts as if ReShade's overlay were open the whole time: the mouse is ignored and the cursor is free, to try this without ReShade
 KJK_HILT_SWAY=off kjk …               # a holstered lightsaber stays at its resting pose on the belt loop and does not swing, to compare the two (`game::hilt_stow`)
+KJK_HEAD_LOOK=off kjk …               # heads look at no one: no conversation look nor glance, to compare (`KJK_AUDIT_OFF=head_look` too; `game::head_look`)
+KJK_FOOT_PLANT=off kjk …              # a humanoid's feet are not planted on the floor under them, to compare (`collision` plants them on the sim's collision alone, not the rooms' drawn floor; `KJK_AUDIT_OFF=feet` also leaves them out; `game::foot_plant`)
 KJK_REPLAY_STAGE=arena@302nar kjk sim replay run.kjkr   # replays a recording made on an arena stage in the level that stage makes. The module alone does not make the stage's level
 KJK_REPLAY_HOSTILE=GandThug,TranThug kjk sim replay …   # with KJK_REPLAY_STAGE, the creatures that `--hostile` turned against the player when the recording was made, separated by commas
 KJK_REPLAY_TIMES=times.txt kjk sim replay run.kjkr      # also writes each tick's number and the microseconds since the tick before it, one tick a line. A tick after a checkpoint also counts the time to hash the checkpoint
@@ -65,6 +67,7 @@ KJK_LOOSE_RATE=120 kjk loose-replay tsl pmbim r.rec   # the same, with the solve
 cargo run --release -p loose_wear --bin loose-replay -- counts set.txt   # the same replay without the game, on every record of a set at once, with the count tables (`loose_wear`)
 cargo run --release -p loose_wear --bin loose-replay -- pictures tsl pmbim r.rec --at 8.2,8.5,8.8 --out p.png   # chosen frames of the replay from the side, drawn without the game, with --against's build in a second row
 cargo run --release -p loose_wear --bin loose-replay -- convert r.jsonl r.rec   # an older record of JSON lines turned into a binary record
+kjk gui catalogue --story main_menu/at-rest --at deck --headless --cmds 'wait views; screenshot; quit'   # a UI story on a virtual screen (UI-CATALOGUE.md, "The catalogue in the game")
 ```
 
 `KJK_HOME` names kjk's folder for its settings, saves and logs. When the

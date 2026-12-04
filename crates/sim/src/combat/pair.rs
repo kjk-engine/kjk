@@ -15,17 +15,12 @@
 //! - **Sniper Shot**, steadied and let go, fires both guns on the same
 //!   step.
 
-use crate::combat::specials::{self, BURST_GAP_MS, Shooting, Shot, Special, Trigger};
+use crate::combat::specials::{self, Shooting, Shot, Special, Trigger};
 use crate::combat::weapons;
 
-/// The share (thousandths) of a gun's refire the other gun of a pair waits
-/// after it fires, and of a burst's gap the left's Rapid Shot shot leaves
-/// after the first (`weapons.pistol.pair_gap`).
-const GAP: u32 = rules::weapons::pistol::PAIR_GAP;
-
 /// `ms` at the pair's gap share.
-fn gap(ms: u32) -> i32 {
-    (ms * GAP / 1000) as i32
+fn gap_with_rules(ms: u32, book: &rules::RuleBook) -> i32 {
+    (ms * book.weapons.pistol.pair_gap / 1000) as i32
 }
 
 /// Each hand's gun (right, left): its refire (ms, Rage's factor applied)
@@ -36,14 +31,35 @@ pub struct Hands {
     pub paces: [u32; 2],
 }
 
+/// A gun put away is raised. The right gun's timer waits `raise_ms` more
+/// than it still had to run. The left gun's timer (`Shooting::off_ms`)
+/// waits at least as long, so neither gun of a pair fires before the raise
+/// ends.
+pub fn raise(fighter: &mut crate::combat::Fighter, raise_ms: i32) {
+    fighter.weapon_wait_ms = fighter.weapon_wait_ms.max(0) + raise_ms;
+    fighter.shooting.off_ms = fighter.shooting.off_ms.max(fighter.weapon_wait_ms);
+}
+
 /// One step of a pair's trigger, without a special: `main_ms` is the right
 /// gun's timer (`Fighter::weapon_wait_ms`), the left's is `shooting.off_ms`. The
 /// hand that fires, if one does.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub fn pull(
     shooting: &mut Shooting,
     main_ms: &mut i32,
     trigger: Trigger,
     refires: [u32; 2],
+) -> Option<u8> {
+    pull_with_rules(shooting, main_ms, trigger, refires, &rules::DEFAULTS)
+}
+
+/// [`pull`] reading a live [`rules::RuleBook`].
+pub fn pull_with_rules(
+    shooting: &mut Shooting,
+    main_ms: &mut i32,
+    trigger: Trigger,
+    refires: [u32; 2],
+    book: &rules::RuleBook,
 ) -> Option<u8> {
     shooting.alt_held = trigger.alt;
     let mut timers = [*main_ms, shooting.off_ms];
@@ -57,7 +73,7 @@ pub fn pull(
         ready[hand].1.then(|| {
             timers[hand] += refires[hand] as i32;
             let other = 1 - hand;
-            timers[other] = timers[other].max(gap(refires[other]));
+            timers[other] = timers[other].max(gap_with_rules(refires[other], book));
             hand
         })
     } else {
@@ -87,6 +103,25 @@ pub fn pull_special(
     trigger: Trigger,
     hands: Hands,
 ) -> [Option<Shot>; 2] {
+    pull_special_with_rules(
+        shooting,
+        (main_ms, pool),
+        (special, cost),
+        trigger,
+        hands,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`pull_special`] reading a live [`rules::RuleBook`].
+pub fn pull_special_with_rules(
+    shooting: &mut Shooting,
+    (main_ms, pool): (&mut i32, &mut i32),
+    (special, cost): (Option<Special>, i32),
+    trigger: Trigger,
+    hands: Hands,
+    book: &rules::RuleBook,
+) -> [Option<Shot>; 2] {
     let press = trigger.alt && !shooting.alt_held;
     let affordable = *pool >= cost;
     let special_on = match special {
@@ -102,7 +137,7 @@ pub fn pull_special(
     if special_on {
         let bursting = shooting.burst > 0;
         weapons::count_down(&mut shooting.off_ms, trigger.msec);
-        let main = specials::pull(shooting, main_ms, pool, special, cost, trigger);
+        let main = specials::pull_with_rules(shooting, main_ms, pool, special, cost, trigger, book);
         shots[0] = main;
         match (special, main) {
             // A blast or a steadied shot goes off from both guns.
@@ -122,22 +157,24 @@ pub fn pull_special(
                 // The burst's shots with the left's one more, shared out in
                 // turn: the right keeps its half (the odd one), and an even
                 // count ends on the left.
-                let total = rapid.burst() + 1;
-                let lent = rapid.burst() - total.div_ceil(2);
+                let burst = rapid.burst_with_rules(book);
+                let total = burst + 1;
+                let lent = burst - total.div_ceil(2);
                 let ends_left = total % 2 == 0;
                 if begun {
                     shooting.burst -= lent;
                 }
+                let burst_gap = book.feats.specials.rapid_shot.gap_ms.min(hands.refires[0]);
                 // The right's last shot comes that many gaps sooner than its
                 // own burst's would: its wait after keeps the same whole.
                 if special_shot && shooting.burst == 0 {
-                    *main_ms += (u32::from(lent) * BURST_GAP_MS.min(hands.refires[0])) as i32;
+                    *main_ms += (u32::from(lent) * burst_gap) as i32;
                 }
                 // The left answers each of the right's shots, fired now or
                 // once the right is ready (raised, say).
                 if (begun || special_shot) && (shooting.burst > 0 || ends_left) {
                     shooting.off_burst = true;
-                    let after = gap(BURST_GAP_MS.min(hands.refires[0]));
+                    let after = gap_with_rules(burst_gap, book);
                     let first = if main.is_some() { 0 } else { (*main_ms).max(0) };
                     shooting.off_ms = first + after;
                 }
@@ -163,7 +200,7 @@ pub fn pull_special(
             alt: trigger.alt && (special.is_none() || !affordable),
             ..trigger
         };
-        if let Some(hand) = pull(shooting, main_ms, plain, hands.refires) {
+        if let Some(hand) = pull_with_rules(shooting, main_ms, plain, hands.refires, book) {
             shots[usize::from(hand)] = Some(Shot {
                 special: None,
                 cadence_ms: hands.paces[usize::from(hand)],

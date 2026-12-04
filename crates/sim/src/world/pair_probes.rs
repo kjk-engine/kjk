@@ -23,6 +23,9 @@
 //!   time for its damage, only each gun's refire;
 //! - a hostile creature with a pistol in each hand fires both, oftener
 //!   than with one (`ai.gunners.pair_spacing`);
+//! - a pair put away and drawn again fires nothing before the raise ends,
+//!   starts again from the right gun, and never finishes a Rapid Shot that
+//!   the holster cut short;
 //! - a pair's trigger state, mid-burst, comes back whole from a snapshot.
 
 use super::{Fighting, Id, PlayerSheet, SimWorld};
@@ -199,7 +202,7 @@ fn gaps(fired: &[Fired]) -> Vec<u64> {
 
 pub fn probes() -> Checks {
     type Case = fn() -> Result<String, String>;
-    let cases: [(&'static str, Case); 16] = [
+    let cases: [(&'static str, Case); 18] = [
         ("pair_hands_alternate", alternate),
         ("pair_hands_to_hit", to_hit),
         ("pair_two_weapon_ranks", ranks),
@@ -215,6 +218,8 @@ pub fn probes() -> Checks {
         ("pair_sniper_both", sniper),
         ("pair_no_feats_fire_plain", untrained),
         ("pair_creature_fires_both", creature),
+        ("pair_holster_draw_plain", holster_draw),
+        ("pair_holster_draw_burst", holster_burst),
         ("pair_state_round_trip", round_trip),
     ];
     cases.into_iter().map(|(name, run)| (name, run())).collect()
@@ -616,9 +621,12 @@ fn creature_fire(sheet: Sheet) -> Result<Vec<(u64, bool)>, String> {
     data.placements.push(Placement::Own(ObjectData {
         kind: ObjectKind::Creature,
         tag: "pair_gunner".into(),
+        // The gunner carries no items, so that raising a shield or throwing
+        // a grenade of its own choice never stops its fire.
         sheet: Some(Sheet {
             faction: HOSTILE_1,
             max_hp: 500,
+            items: Default::default(),
             ..sheet
         }),
         ..ObjectData::unknown(
@@ -706,4 +714,82 @@ fn round_trip() -> Result<String, String> {
     let got =
         Shooting::decode(&mut Reader::new("shooting", &out.0)).map_err(|e| format!("{e:?}"))?;
     check(got == sent, format!("sent {sent:?}, read {got:?}"))
+}
+
+fn holster(range: &mut Range) {
+    range.fighter(|fighter, _| fighter.sheath = crate::combat::Sheath::Holstering);
+}
+
+fn raise_ms() -> u64 {
+    rules::DEFAULTS.weapons_in_hand.change.raise_ms as u64
+}
+
+/// One right-gun shot, then the pair put away and drawn again by [Attack].
+/// A tap fires no bolt before the raise ends. Held through the raise, the
+/// first bolt is the right gun's and leaves after the raise.
+fn holster_draw() -> Result<String, String> {
+    let mut out = String::new();
+    let mut failed = false;
+    for held in [false, true] {
+        let mut range = Range::new(pair())?;
+        range.run(200, idle());
+        while range.fired.is_empty() {
+            range.run(MSEC, firing());
+        }
+        range.run(1000, idle());
+        holster(&mut range);
+        range.run(500, idle());
+        let before = range.fired.len();
+        let pressed = range.tick * u64::from(MSEC);
+        if held {
+            range.run(2000, firing());
+        } else {
+            range.run(MSEC, firing());
+            range.run(2000, idle());
+        }
+        let sides = range.sides(before);
+        let first = range.fired.get(before).map(|bolt| bolt.ms);
+        let early = first.is_some_and(|ms| ms < pressed + raise_ms());
+        failed |= early || sides.first() == Some(&true) || (held && sides.is_empty());
+        out += &format!(
+            "held {held}: drawn at {pressed} ms, raise {} ms, first bolt at {first:?}, sides {sides:?}; ",
+            raise_ms()
+        );
+    }
+    check(!failed, out)
+}
+
+/// A Rapid Shot cut short by the holster fires no more bolts. Drawn again
+/// with the Draw key it fires nothing, and drawn with [Attack] it is a new
+/// attack from the right gun.
+fn holster_burst() -> Result<String, String> {
+    let mut out = String::new();
+    let mut failed = false;
+    for key in [true, false] {
+        let mut range = Range::new(trained(&feats::RAPID_SHOT[..1]))?;
+        range.run(200, idle());
+        while range.fired.is_empty() {
+            range.run(MSEC, feat());
+        }
+        holster(&mut range);
+        range.run(2000, idle());
+        let away = range.fired.len();
+        if key {
+            range.fighter(|fighter, _| fighter.sheath = crate::combat::Sheath::Drawn);
+        }
+        let pressed = range.tick * u64::from(MSEC);
+        range.run(2000, if key { idle() } else { firing() });
+        let sides = range.sides(away);
+        let first = range.fired.get(away).map(|bolt| bolt.ms);
+        let bad = if key {
+            !sides.is_empty()
+        } else {
+            sides.first() != Some(&false) || first.is_some_and(|ms| ms < pressed + raise_ms())
+        };
+        failed |= bad || away != 1;
+        out += &format!(
+            "Draw key {key}: {away} bolt(s) before the holster ended, then {sides:?} from {first:?}, pressed at {pressed}; "
+        );
+    }
+    check(!failed, out)
 }

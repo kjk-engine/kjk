@@ -27,6 +27,8 @@ use fmt_odyssey::ncs::{Const, Ncs, Op};
 use script_ncs::probes::Asm;
 use script_ncs::vm::ObjectId;
 
+mod rebalance;
+
 use super::{Fighting, Id, PlayerSheet, SimWorld};
 use crate::combat::Sheet;
 use crate::combat::forms::{self, *};
@@ -893,7 +895,7 @@ fn regeneration() -> Result<String, String> {
         gained(pool(0), (false, 0, 0), 125),
     ];
     check(
-        got == [120, 12, 36, 72, 180, 150, 180, 180, 60, 120],
+        got == [720, 12, 36, 72, 780, 750, 780, 1080, 360, 720],
         format!("{got:?}"),
     )
 }
@@ -1363,8 +1365,9 @@ fn random_destinations() -> Result<String, String> {
     )
 }
 
-/// In TSL the party's Force users regenerate by its rule (a pool of 60 FP
-/// out of a fight: 2 FP in 3 s) and its other creatures not at all.
+/// In TSL the party's Force users regenerate by its rule (an unmodified
+/// pool of 60 FP out of a fight refills in `REFILL_MS`: 12 FP in 3 s) and
+/// its other creatures not at all.
 fn party_regenerates() -> Result<String, String> {
     let mut world = world(true)?;
     let first = idle(&mut world);
@@ -1378,8 +1381,8 @@ fn party_regenerates() -> Result<String, String> {
     let after = wait(&mut world, 3000);
     let fp = |who: SimId| fighter_of(&after, who).map_or(0, |fighter| fighter.fp);
     let pool = sheet_of(&after, me).map_or(0, |sheet| i32::from(sheet.force_points()));
-    // 60 / 90 a second for 3 s: 200 hundredths (a step's rounding aside).
-    let want = pool * 100 * 3 / 90;
+    let refill_s = (rules::force::pool::REFILL_MS / 1000) as i32;
+    let want = pool * 100 * 3 / refill_s;
     check(
         (fp(me) - 1000 - want).abs() <= 2 && fp(jedi) == 1000,
         format!(
@@ -1390,8 +1393,11 @@ fn party_regenerates() -> Result<String, String> {
     )
 }
 
+pub mod fixes;
+
 pub fn probes() -> Checks {
-    vec![
+    let mut checks = rebalance::probes();
+    checks.extend([
         ("form_numbers", form_numbers()),
         ("power_costs", costs()),
         ("room_ratings", rooms()),
@@ -1411,7 +1417,8 @@ pub fn probes() -> Checks {
         ("forfeit_on_power", forfeit_on_power()),
         ("talent_starts_a_round", talent_starts_a_round()),
         ("missed_feat_keeps_fighting", missed_feat_keeps_fighting()),
-    ]
+    ]);
+    checks
 }
 
 /// The player knowing only Choke (`KNOWN`, 10 FP) with `fp` (hundredths),

@@ -40,11 +40,6 @@ pub mod tap;
 use super::{Move, Style};
 use crate::math::{self, Vec3};
 use crate::wire::{DecodeError, Reader, Writer};
-use rules::duel::block;
-use rules::duel::difficulty;
-use rules::duel::disarm;
-use rules::duel::perfect;
-use rules::duel::speed;
 
 /// Which rules the blades play by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -169,11 +164,16 @@ const OLD_FLAGS: usize = FLAGS + 3;
 const OLD_BITS: [u16; FLAGS] = [1, 2, 3, 5, 6, 7, 8, 10];
 
 /// How many times a duel's encoding holds.
-const TIMES: usize = 13;
+const TIMES: usize = 11;
 
 /// Which time the older layout held that the one bar does not: the time the
 /// mishap count next fell, which stood right after the block points' refill.
 const OLD_DECAY_AFTER: usize = 3;
+
+/// Where the retired Force refill timers (`force_at`, `tick_at`) stood in
+/// snapshots before Force regeneration was decoupled from the duel bar: right
+/// after `aimed_at`.
+const OLD_FORCE_AFTER: usize = 5;
 
 /// What a duel's encoding writes for no late swing (`Duel::late_swing`).
 const NO_SWING: u16 = u16::MAX;
@@ -218,10 +218,6 @@ pub struct Duel {
     pub guard_until: u64,
     /// When the aimed block began.
     pub aimed_at: u64,
-    /// The Force does not refill before then (block held, a busy creature).
-    pub force_at: u64,
-    /// The next of the duel's own refill ticks (fatigue, crouching).
-    pub tick_at: u64,
     /// A creature does not meditate again before then.
     pub meditate_at: u64,
     /// When the hilt last wore.
@@ -279,8 +275,6 @@ impl Duel {
         refill_at: 0,
         guard_until: 0,
         aimed_at: 0,
-        force_at: 0,
-        tick_at: 0,
         meditate_at: 0,
         wear_at: 0,
         kick_guard_until: 0,
@@ -318,8 +312,6 @@ impl Duel {
             self.refill_at,
             self.guard_until,
             self.aimed_at,
-            self.force_at,
-            self.tick_at,
             self.meditate_at,
             self.wear_at,
             self.kick_guard_until,
@@ -370,11 +362,16 @@ impl Duel {
         // and no parry was kept. Both sprint fields are dropped, as the
         // sprint flag is.
         let parries = input.since(crate::since::snapshot::STANCE_PARRIES);
+        let no_force = input.since(crate::since::snapshot::FORCE_REBALANCE_FIXES);
         let mut times = [0u64; TIMES];
         let kept = if parries { TIMES } else { TIMES - 2 };
         for (nth, time) in times.iter_mut().enumerate().take(kept) {
             *time = input.u64()?;
             if !one_bar && nth == OLD_DECAY_AFTER {
+                input.u64()?;
+            }
+            if !no_force && nth == OLD_FORCE_AFTER {
+                input.u64()?;
                 input.u64()?;
             }
         }
@@ -389,8 +386,6 @@ impl Duel {
             refill_at,
             guard_until,
             aimed_at,
-            force_at,
-            tick_at,
             meditate_at,
             wear_at,
             kick_guard_until,
@@ -450,8 +445,6 @@ impl Duel {
             refill_at,
             guard_until,
             aimed_at,
-            force_at,
-            tick_at,
             meditate_at,
             wear_at,
             kick_guard_until,
@@ -560,7 +553,13 @@ pub fn heavy(style: Style) -> bool {
 /// How long the perfect window stays open at the duel's difficulty, before
 /// the blocker's own Reflex save is counted (`standing::window_ms`).
 pub fn window() -> u64 {
-    perfect::WINDOW_MS[difficulty::LEVEL.min(perfect::WINDOW_MS.len() - 1)]
+    window_with_rules(&rules::DEFAULTS)
+}
+
+/// [`window`] reading a live [`rules::RuleBook`].
+pub fn window_with_rules(book: &rules::RuleBook) -> u64 {
+    let w = &book.duel.perfect.window_ms;
+    w[book.duel.difficulty.level.min(w.len() - 1)]
 }
 
 /// Whether the disarm guard refuses a disarm at `now` (`docs/SABER-RULES.md`
@@ -568,7 +567,13 @@ pub fn window() -> u64 {
 /// one after it (within as long again) takes the saber, and a later one
 /// starts a guard anew. None at the hard difficulty.
 pub fn guarded(duel: &mut Duel, now: u64) -> bool {
-    let guard = disarm::GUARD_MS[difficulty::LEVEL.min(disarm::GUARD_MS.len() - 1)];
+    guarded_with_rules(duel, now, &rules::DEFAULTS)
+}
+
+/// [`guarded`] reading a live [`rules::RuleBook`].
+pub fn guarded_with_rules(duel: &mut Duel, now: u64, book: &rules::RuleBook) -> bool {
+    let g = &book.duel.disarm.guard_ms;
+    let guard = g[book.duel.difficulty.level.min(g.len() - 1)];
     if guard == 0 {
         return false;
     }
@@ -586,11 +591,16 @@ pub fn guarded(duel: &mut Duel, now: u64) -> bool {
 /// Whether `from` lies in front of one at `origin` facing `yaw`
 /// (`block::CONE`, the flat way's dot with the facing).
 pub fn in_front(origin: Vec3, yaw: f32, from: Vec3) -> bool {
+    in_front_with_rules(origin, yaw, from, &rules::DEFAULTS)
+}
+
+/// [`in_front`] reading a live [`rules::RuleBook`].
+pub fn in_front_with_rules(origin: Vec3, yaw: f32, from: Vec3, book: &rules::RuleBook) -> bool {
     let (forward, _, _) = math::angle_vectors([0.0, yaw, 0.0]);
     let mut way = math::sub(from, origin);
     way[2] = 0.0;
     math::normalize(&mut way);
-    math::dot(way, forward) > block::CONE
+    math::dot(way, forward) > book.duel.block.cone
 }
 
 /// Where a blow met at `point` (units) meets a blocker standing at
@@ -606,7 +616,27 @@ pub fn parry_met(
     point: Vec3,
     guards_behind: bool,
 ) -> crate::skeleton::Met {
+    parry_met_with_rules(
+        origin,
+        eye_height,
+        yaw,
+        point,
+        guards_behind,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`parry_met`] reading a live [`rules::RuleBook`].
+pub fn parry_met_with_rules(
+    origin: Vec3,
+    eye_height: f32,
+    yaw: f32,
+    point: Vec3,
+    guards_behind: bool,
+    book: &rules::RuleBook,
+) -> crate::skeleton::Met {
     use crate::skeleton::Met;
+    let p = &book.duel.perfect;
     let (forward, right, _) = math::angle_vectors([0.0, yaw, 0.0]);
     let flat = |from: Vec3| {
         let mut way = math::sub(point, from);
@@ -614,17 +644,17 @@ pub fn parry_met(
         math::normalize(&mut way);
         way
     };
-    if guards_behind && math::dot(flat(origin), forward) <= perfect::BEHIND {
+    if guards_behind && math::dot(flat(origin), forward) <= p.behind {
         return Met::Behind;
     }
     let eyes = [origin[0], origin[1], origin[2] + eye_height];
     let height = point[2] - eyes[2];
     let side = math::dot(flat(eyes), right);
-    let [upper, middle] = perfect::BANDS;
+    let [upper, middle] = p.bands;
     let edge = if height > upper {
-        perfect::SIDES[0]
+        p.sides[0]
     } else if height >= middle {
-        perfect::SIDES[1]
+        p.sides[1]
     } else {
         return if side >= 0.0 {
             Met::LowRight
@@ -657,10 +687,19 @@ pub fn parry_blades(style: Option<Style>) -> usize {
 /// after a `perfect` block, else of `perfect::PARRY_WAIT_MS` (a creature's
 /// good parry).
 pub fn parry_wait(perfect: bool, roll: impl FnOnce(i32, i32) -> i32) -> i32 {
+    parry_wait_with_rules(perfect, roll, &rules::DEFAULTS)
+}
+
+/// [`parry_wait`] reading a live [`rules::RuleBook`].
+pub fn parry_wait_with_rules(
+    perfect: bool,
+    roll: impl FnOnce(i32, i32) -> i32,
+    book: &rules::RuleBook,
+) -> i32 {
     let [shortest, longest] = if perfect {
-        perfect::BLOCK_WAIT_MS
+        book.duel.perfect.block_wait_ms
     } else {
-        perfect::PARRY_WAIT_MS
+        book.duel.perfect.parry_wait_ms
     };
     roll(shortest, longest)
 }
@@ -688,24 +727,39 @@ pub struct Hold {
 
 /// Whether the block button blocks (`docs/SABER-RULES.md` 2.2).
 pub fn can_hold(hold: &Hold) -> bool {
-    use rules::duel::meters;
-    hold.blade && hold.meter >= meters::LEAST && hold.on_ground && !hold.busy
+    can_hold_with_rules(hold, &rules::DEFAULTS)
+}
+
+/// [`can_hold`] reading a live [`rules::RuleBook`].
+pub fn can_hold_with_rules(hold: &Hold, book: &rules::RuleBook) -> bool {
+    hold.blade && hold.meter >= book.duel.meters.least && hold.on_ground && !hold.busy
 }
 
 /// Whether a block held while running blocks (`meters::RUN_LEAST`).
 pub fn runs_blocking(meter: i32) -> bool {
-    meter >= rules::duel::meters::RUN_LEAST
+    runs_blocking_with_rules(meter, &rules::DEFAULTS)
+}
+
+/// [`runs_blocking`] reading a live [`rules::RuleBook`].
+pub fn runs_blocking_with_rules(meter: i32, book: &rules::RuleBook) -> bool {
+    meter >= book.duel.meters.run_least
 }
 
 /// How fast `style` swings under the Advanced rules (`speed::STYLES`); a
 /// melee weapon that is not a lightsaber (`None`) swings at the medium speed.
 pub fn swing_speed(style: Option<Style>) -> f32 {
+    swing_speed_with_rules(style, &rules::DEFAULTS)
+}
+
+/// [`swing_speed`] reading a live [`rules::RuleBook`].
+pub fn swing_speed_with_rules(style: Option<Style>, book: &rules::RuleBook) -> f32 {
+    let s = &book.duel.speed.styles;
     match style {
-        Some(Style::Fast) => speed::STYLES[0],
-        Some(Style::Medium) | None => speed::STYLES[1],
-        Some(Style::Strong) => speed::STYLES[2],
-        Some(Style::Dual) => speed::STYLES[3],
-        Some(Style::Staff) => speed::STYLES[4],
+        Some(Style::Fast) => s[0],
+        Some(Style::Medium) | None => s[1],
+        Some(Style::Strong) => s[2],
+        Some(Style::Dual) => s[3],
+        Some(Style::Staff) => s[4],
     }
 }
 
@@ -716,17 +770,32 @@ pub fn swing_speed(style: Option<Style>) -> f32 {
 /// plays at the speed of why it plays (`pace`). A return, which always plays
 /// its full length, and a transition keep their own pace.
 pub fn play_speed(duel: &Duel, style: Option<Style>, next: Move, now: u64) -> f32 {
+    play_speed_with_rules(duel, style, next, now, &rules::DEFAULTS)
+}
+
+/// [`play_speed`] reading a live [`rules::RuleBook`].
+pub fn play_speed_with_rules(
+    duel: &Duel,
+    style: Option<Style>,
+    next: Move,
+    now: u64,
+    book: &rules::RuleBook,
+) -> f32 {
     let mut factor = 1.0;
     if next.attack() && duel.riposte_until > now {
-        factor /= perfect::RIPOSTE_TIME;
+        factor /= book.duel.perfect.riposte_time;
     }
     let reaction = next.bounce() || next.broken() || next.ret();
     if reaction && duel.pace != Pace::Own {
-        return factor * speed::BOUNCES[duel.pace as usize - 1];
+        return factor * book.duel.speed.bounces[duel.pace as usize - 1];
     }
     if !(next.attack() || next.start()) {
         return factor;
     }
-    let tired = if duel.tired() { speed::TIRED } else { 1.0 };
-    factor * swing_speed(style) * tired
+    let tired = if i32::from(duel.points) <= book.duel.meters.tired {
+        book.duel.speed.tired
+    } else {
+        1.0
+    };
+    factor * swing_speed_with_rules(style, book) * tired
 }

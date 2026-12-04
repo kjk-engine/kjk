@@ -9,9 +9,11 @@
 //!   gunners stand and fire, moving to another spot only when their target
 //!   goes out of sight (`combat::troop`); saber and
 //!   melee fighters route to it and swing within reach, a blade wielder
-//!   paced as JA's Jedi (`combat::pace`); Force users cast what their
-//!   scripts choose (`k_ai_master`'s talents), or on a stage without
-//!   scripts what fits (`choose_power`).
+//!   paced as JA's Jedi (`combat::pace`). A companion chooses its own
+//!   powers, grenades and feat lines (`combat::choose`), and an enemy on a
+//!   generic combat script chooses its own powers, items, grenades and
+//!   feats as well. On a stage without scripts, every creature chooses its
+//!   own powers, items and grenades.
 //! - **Chase** to where it last saw its target, for `CHASE_MS`.
 //! - **Follow** its leader (a companion of a seat) when nothing else calls,
 //!   and come back to it before straying `LEASH` away.
@@ -24,30 +26,29 @@
 
 use crate::combat::Fighter;
 use crate::combat::force::{self, Power};
+use crate::combat::grenades;
 use crate::combat::pace::Pace;
 use crate::combat::saber::Style;
 use crate::combat::sheet::{Sheet, feats};
-use crate::combat::specials::{self, Special};
+use crate::combat::specials::Special;
 use crate::combat::troop::Troop;
-use crate::combat::{grenades, items};
 use crate::input::{Seat, buttons};
 use crate::math::Vec3;
 use crate::script::{Menu, Talent};
+use crate::snapshot::SimId;
 use crate::walk::Walker;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
-use rules::minds::powers;
-use rules::minds::tasks;
 
 /// How long a mind chases the last place it saw its target (ms): as long
 /// as a fight lasts past its last blow (`COMBAT_MS`) [verify].
 pub const CHASE_MS: u64 = crate::combat::COMBAT_MS;
 /// How far a companion strays from its leader before it goes back (units),
 /// and how near it keeps when following.
-pub const LEASH: f32 = tasks::LEASH;
+pub const LEASH: f32 = rules::minds::tasks::LEASH;
 /// How near its leader (units) a companion that is going back comes before
 /// it fights again.
-pub const LEASH_BACK: f32 = tasks::LEASH_BACK;
-pub const FOLLOW_NEAR: f32 = tasks::FOLLOW_NEAR;
+pub const LEASH_BACK: f32 = rules::minds::tasks::LEASH_BACK;
+pub const FOLLOW_NEAR: f32 = rules::minds::tasks::FOLLOW_NEAR;
 
 /// Whether a companion `distance` units from its leader, whose task last
 /// step was `task`, goes back to its leader rather than fighting. One that
@@ -55,18 +56,24 @@ pub const FOLLOW_NEAR: f32 = tasks::FOLLOW_NEAR;
 /// until it is within `LEASH_BACK`. A companion standing at the edge of the
 /// leash so no longer turns between its foe and its leader on every step.
 pub fn leashed(task: Task, distance: f32) -> bool {
+    leashed_with_rules(task, distance, &rules::DEFAULTS)
+}
+
+/// [`leashed`] reading a live [`rules::RuleBook`].
+pub fn leashed_with_rules(task: Task, distance: f32, book: &rules::RuleBook) -> bool {
+    let tasks = &book.minds.tasks;
     let reach = if task == Task::Follow {
-        LEASH_BACK
+        tasks.leash_back
     } else {
-        LEASH
+        tasks.leash
     };
     distance > reach
 }
 /// A melee fighter routes (rather than walking straight) beyond this.
-pub const ROUTE_BEYOND: f32 = tasks::ROUTE_BEYOND;
+pub const ROUTE_BEYOND: f32 = rules::minds::tasks::ROUTE_BEYOND;
 /// A melee fighter closing in farther than this (units) bears off to a
 /// flank (`world::minds`).
-pub const FLANK_FROM: f32 = tasks::FLANK_FROM;
+pub const FLANK_FROM: f32 = rules::minds::tasks::FLANK_FROM;
 
 /// What a mind is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -79,6 +86,22 @@ pub enum Task {
 }
 
 const TASKS: [Task; 4] = [Task::Idle, Task::Engage, Task::Chase, Task::Follow];
+
+/// Smooth step-aside target for an idle bystander nudged out of a walker's way.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct YieldStep {
+    pub to: Vec3,
+    pub by: SimId,
+    pub until_ms: u64,
+}
+
+impl YieldStep {
+    pub(crate) const BLANK: YieldStep = YieldStep {
+        to: [0.0; 3],
+        by: SimId(0),
+        until_ms: 0,
+    };
+}
 
 /// A mind's state (see the module documentation).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -101,8 +124,15 @@ pub struct Mind {
     /// A script's move is under way for it (`script::actions::Goal`), as
     /// the authority's scripts left it: it walks at KOTOR's pace.
     pub moving: bool,
+    /// Its front queued action is `ActionRandomWalk`, so a stalled walk picks
+    /// a new wander destination rather than entering pass-through.
+    pub wandering: bool,
+    /// Its front queued move waits before locked doors (`ActionMoveToObject`).
+    pub waits_at_shut: bool,
     /// Where it is walking to, if anywhere.
     pub walker: Option<Walker>,
+    /// Active step-aside glide when a walker nudges this idle bystander aside.
+    pub yield_step: Option<YieldStep>,
     /// Where it last saw its target, and when (sim ms).
     pub last_seen: Option<(Vec3, u64)>,
     /// No new power before this (sim ms).
@@ -120,6 +150,17 @@ pub struct Mind {
     pub pace: Pace,
     /// A gunner's (`combat::troop`).
     pub troop: Troop,
+    /// The fight is intense for it until this time (sim ms,
+    /// `combat::choose::intense`). A look that finds the fight intense moves
+    /// it to `combat::choose::held_until`.
+    pub intense_until: u64,
+    /// When it last used each kind of use that its side waits for (sim ms,
+    /// indexed by `combat::choose::SideKind as usize`). Zero means never.
+    /// Its allies read it (`combat::choose::side_allows`).
+    pub used_at: [u64; 5],
+    /// When it last changed its feat line or saber style of its own choice
+    /// (sim ms, `combat::choose::feat_kept`). Zero means never.
+    pub feat_at: u64,
 }
 
 impl Mind {
@@ -132,25 +173,52 @@ impl Mind {
     }
 
     /// Walks to `goal`: a new walk if it had none or the goal moved more
-    /// than `moved` units (seen from above) from the one it had.
+    /// than `moved` units (seen from above) from the one it had. When a
+    /// walk is rebuilt because its moving target shifted, its bump and
+    /// blocker memory carries over while resetting the route-progress
+    /// baseline for the new goal without counting against `reroutes`.
     pub fn walk_to(&mut self, goal: Vec3, moved: f32) -> &mut Walker {
-        let stale = self.walker.is_none_or(|walker| {
+        self.yield_step = None;
+        let carry = self.walker.filter(|walker| {
             let d = [walker.goal[0] - goal[0], walker.goal[1] - goal[1]];
             d[0] * d[0] + d[1] * d[1] > moved * moved
         });
-        if stale {
-            self.walker = Some(Walker::new(goal));
+        if self.walker.is_none() || carry.is_some() {
+            let mut next = Walker::new(goal);
+            if let Some(prev) = carry.filter(|prev| !prev.stuck()) {
+                next.bumps = prev.bumps;
+                next.bumped = prev.bumped;
+                next.avoid = prev.avoid;
+                next.progress_ms = prev.progress_ms;
+                next.stage2_start_mm = if prev.stage == 2 { u32::MAX } else { 0 };
+                next.reroutes = prev.reroutes;
+                next.stage = prev.stage;
+                next.replanned_ms = prev.replanned_ms;
+                next.stage2_left_ms = prev.stage2_left_ms;
+            }
+            self.walker = Some(next);
         }
         self.walker.as_mut().expect("set above")
     }
 
     pub(crate) fn encode(&self, out: &mut Writer) {
+        self.encode_as(out, true);
+    }
+
+    /// Its bytes, with `intense_until`, `used_at`, `feat_at` and pace escape/
+    /// drift/special fields only when `with_choices`, as a build from before
+    /// them wrote it.
+    pub(crate) fn encode_as(&self, out: &mut Writer, with_choices: bool) {
         out.u8(self.task as u8);
         for seat in [self.leader, self.driver] {
             write_fixed(out, seat.as_ref(), &Seat(0), |seat, out| out.u8(seat.0));
         }
-        // Its flags in one byte: steered, queued, moving.
-        out.u8(u8::from(self.steered) | u8::from(self.queued) << 1 | u8::from(self.moving) << 2);
+        // Its flags in one byte: steered, queued, moving, wandering, waits_at_shut.
+        out.u8(u8::from(self.steered)
+            | u8::from(self.queued) << 1
+            | u8::from(self.moving) << 2
+            | u8::from(self.wandering) << 3
+            | u8::from(self.waits_at_shut) << 4);
         write_fixed(out, self.walker.as_ref(), &Walker::BLANK, Walker::encode);
         write_fixed(
             out,
@@ -168,8 +236,27 @@ impl Mind {
         out.u64(self.hold_until);
         out.u8(self.selected);
         out.u64(self.aware_at);
-        self.pace.encode(out);
+        self.pace.encode_as(out, with_choices);
         self.troop.encode(out);
+        write_fixed(
+            out,
+            self.yield_step.as_ref(),
+            &YieldStep::BLANK,
+            |ys, out| {
+                for value in ys.to {
+                    out.f32(value);
+                }
+                out.u32(ys.by.0);
+                out.u64(ys.until_ms);
+            },
+        );
+        if with_choices {
+            out.u64(self.intense_until);
+            for at in self.used_at {
+                out.u64(at);
+            }
+            out.u64(self.feat_at);
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Mind, DecodeError> {
@@ -184,10 +271,22 @@ impl Mind {
         let (leader, driver) = (seat(input, "leader flag")?, seat(input, "driver flag")?);
         let at = input.at();
         let flags = input.u8()?;
-        if flags > 7 {
+        let max_flags = if input.since(crate::since::snapshot::SCRIPTED_NAVIGATION_OVERHAUL) {
+            31
+        } else {
+            7
+        };
+        if flags > max_flags {
             return Err(input.invalid("mind flags", at));
         }
-        let (steered, queued, moving) = (flags & 1 != 0, flags & 2 != 0, flags & 4 != 0);
+        let (steered, queued, moving, wandering, waits_at_shut) = (
+            flags & 1 != 0,
+            flags & 2 != 0,
+            flags & 4 != 0,
+            flags & 8 != 0,
+            flags & 16 != 0,
+        );
+        let choices = input.since(crate::since::snapshot::AI_CHOICES);
         Ok(Mind {
             task,
             leader,
@@ -195,6 +294,8 @@ impl Mind {
             steered,
             queued,
             moving,
+            wandering,
+            waits_at_shut,
             walker: read_fixed(input, &Walker::BLANK, Walker::decode, "walker flag")?,
             last_seen: read_fixed(
                 input,
@@ -209,8 +310,100 @@ impl Mind {
             aware_at: input.u64()?,
             pace: Pace::decode(input)?,
             troop: Troop::decode(input)?,
+            yield_step: if input.since(crate::since::snapshot::SCRIPTED_NAVIGATION_OVERHAUL) {
+                read_fixed(
+                    input,
+                    &YieldStep::BLANK,
+                    |input| {
+                        Ok(YieldStep {
+                            to: [input.f32()?, input.f32()?, input.f32()?],
+                            by: SimId(input.u32()?),
+                            until_ms: input.u64()?,
+                        })
+                    },
+                    "yield step flag",
+                )?
+            } else {
+                None
+            },
+            // A snapshot from before AI choices reads a calm fight, in which
+            // nobody has used anything yet or changed its feat line.
+            intense_until: if choices { input.u64()? } else { 0 },
+            used_at: if choices {
+                [
+                    input.u64()?,
+                    input.u64()?,
+                    input.u64()?,
+                    input.u64()?,
+                    input.u64()?,
+                ]
+            } else {
+                [0; 5]
+            },
+            feat_at: if choices { input.u64()? } else { 0 },
         })
     }
+}
+
+/// The mind's encoding (`sim::combat::ai`), checked by the approved tests.
+#[cfg(feature = "probes")]
+pub fn probes() -> crate::probe::Checks {
+    vec![("intense_until_kept", intense_until_kept())]
+}
+
+/// A mind written now reads back with `intense_until`, `used_at`, `feat_at`
+/// and its pace choices fields kept. A mind written before `AI_CHOICES`
+/// reads them as zero / `None`, as a default mind has.
+#[cfg(feature = "probes")]
+fn intense_until_kept() -> Result<String, String> {
+    use crate::combat::pace::{ActiveEscape, Escape};
+    use crate::wire::Versions;
+    let mut mind = Mind {
+        cast_after: 3_000,
+        intense_until: 12_000,
+        used_at: [1_000, 0, 2_000, 0, 3_000],
+        feat_at: 4_000,
+        ..Mind::default()
+    };
+    mind.pace.escape = Some(ActiveEscape {
+        kind: Escape::Cartwheel,
+        side: 1,
+        since: 5_000,
+    });
+    mind.pace.escape_after = 6_000;
+    mind.pace.drift = [40.0, -2.5];
+    mind.pace.special_began = 7_000;
+    let mut out = Writer::default();
+    mind.encode(&mut out);
+    let mut current = Reader::new("mind", &out.0);
+    let again = Mind::decode(&mut current).map_err(|e| e.to_string())?;
+    current.finish().map_err(|e| e.to_string())?;
+    let mut wrong = Vec::new();
+    if again != mind {
+        wrong.push(format!("read back {again:?}"));
+    }
+    let mut old_out = Writer::default();
+    mind.encode_as(&mut old_out, false);
+    let versions = Versions {
+        snapshot: crate::since::snapshot::AI_CHOICES.1 - 1,
+        ..Versions::THIS_BUILD
+    };
+    let mut old_in = Reader::new("mind", &old_out.0).with_versions(versions);
+    let before = Mind::decode(&mut old_in).map_err(|e| e.to_string())?;
+    old_in.finish().map_err(|e| e.to_string())?;
+    let mut plain = Mind {
+        cast_after: 3_000,
+        ..Mind::default()
+    };
+    plain.pace = mind.pace;
+    plain.pace.escape = None;
+    plain.pace.escape_after = 0;
+    plain.pace.drift = [0.0; 2];
+    plain.pace.special_began = 0;
+    if before != plain {
+        wrong.push(format!("before AI_CHOICES {before:?}"));
+    }
+    crate::probe::check(wrong.is_empty(), format!("wrong: {wrong:?}"))
 }
 
 /// How long a creature that has just spotted a foe takes to act (ms), less
@@ -218,8 +411,15 @@ impl Mind {
 /// `minds.looking.reaction_ms`) [verify: KOTOR's AI starts on its
 /// perception event, with no delay of its own the references show].
 pub fn reaction_ms(awareness: u8) -> u64 {
-    use rules::minds::looking;
-    looking::REACTION_MS.saturating_sub(looking::REACTION_PER_RANK_MS * u64::from(awareness))
+    reaction_ms_with_rules(awareness, &rules::DEFAULTS)
+}
+
+/// [`reaction_ms`] reading a live [`rules::RuleBook`].
+pub fn reaction_ms_with_rules(awareness: u8, book: &rules::RuleBook) -> u64 {
+    let looking = &book.minds.looking;
+    looking
+        .reaction_ms
+        .saturating_sub(looking.reaction_per_rank_ms * u64::from(awareness))
 }
 
 /// A power a mind uses: pressed once with its row selected, or a channel's
@@ -229,14 +429,6 @@ pub enum Cast {
     Press(u16),
     Hold(u16, u64),
 }
-
-/// How near a mind casts (units): grip's reach; lightning's line and drain
-/// within drain's area's reach (well inside the line's); the level-3
-/// lightning's cone; the crowd-control rows' aimed reach for the aimed.
-const GRIP_REACH: f32 = force::ja::GRIP_RANGE;
-const CHANNEL_REACH: f32 = force::ja::DRAIN_RADIUS;
-const STORM_REACH: f32 = force::ja::LIGHTNING_RADIUS;
-const AIMED_REACH: f32 = force::ja::STUN_RANGE;
 
 /// What a mind reads of a power only its impact script casts
 /// (`force::scripted`): its row's talent facts, or `None` for any other row.
@@ -249,36 +441,58 @@ pub fn no_scripted(_: u16) -> Option<Talent> {
     None
 }
 
-/// How near its target a mind casts `row` (units): as `choose_power`
-/// does; a push or pull where its shove still tells (its strength × level
-/// over the shove's fall-off a unit); one cast on itself or its side
-/// anywhere; a scripted one from a foe's menu within its row's range
+/// How far a push or a pull at `level` still moves its target (units): its
+/// strength times `level` over the shove's fall-off per unit, capped at the
+/// power's own reach (`force::push_pull_reach`).
+pub fn pull_reach(level: u8) -> f32 {
+    pull_reach_with_rules(level, &rules::DEFAULTS)
+}
+
+/// [`pull_reach`] reading a live [`rules::RuleBook`].
+pub fn pull_reach_with_rules(level: u8, book: &rules::RuleBook) -> f32 {
+    let push = &book.force.push;
+    let shoves = push.strength * f32::from(level) / push.falloff;
+    shoves.min(force::push_pull_reach_with_rules(level, book))
+}
+
+/// How near its target a mind casts `row` (units). A mind casts grip
+/// within grip's reach. It casts lightning and drain within drain's area,
+/// and the level-3 lightning within its cone. It casts the crowd-control
+/// rows within their aimed reach. It casts a push or a pull where the
+/// shove still moves the target (`pull_reach`). It throws a lightsaber
+/// within its rank's throw range (`saber::throw::RANGE_PER_LEVEL`). It
+/// casts a power on itself or its side at any distance. It casts a
+/// scripted power from a foe's menu within the row's range
 /// (`force::scripted_reach`).
 pub fn power_reach(row: u16, scripted: Scripted) -> f32 {
+    power_reach_with_rules(row, scripted, &rules::DEFAULTS)
+}
+
+/// [`power_reach`] reading a live [`rules::RuleBook`].
+pub fn power_reach_with_rules(row: u16, scripted: Scripted, book: &rules::RuleBook) -> f32 {
+    if crate::combat::saber::throw::is_throw(row) {
+        let ranks: u8 = if row == crate::combat::spells::FORCE_POWER_LIGHT_SABER_THROW_ADVANCED {
+            2
+        } else {
+            1
+        };
+        return book.saber_throw.out.range_per_level * f32::from(ranks);
+    }
     if let Some(talent) = scripted(row) {
         return match talent.menu {
             Menu::Friendly => f32::MAX,
-            _ => force::scripted_reach(talent),
+            _ => force::scripted_reach_with_rules(talent, book),
         };
     }
     match force::of_row(row) {
-        Some((Power::Grip, _)) => GRIP_REACH,
-        Some((Power::Lightning, 3)) => STORM_REACH,
-        Some((Power::Lightning | Power::Drain, _)) => CHANNEL_REACH,
-        Some((Power::Push | Power::Pull, level)) => {
-            force::ja::PUSH_PULL_STRENGTH * f32::from(level) / force::ja::SHOVE_FALLOFF
-        }
+        Some((Power::Grip, _)) => book.force.grip.range,
+        Some((Power::Lightning, 3)) => book.force.lightning.radius,
+        Some((Power::Lightning | Power::Drain, _)) => book.force.drain.radius,
+        Some((Power::Push | Power::Pull, level)) => pull_reach_with_rules(level, book),
         Some((power, _)) if force::on_own_side(power) => f32::MAX,
-        _ => AIMED_REACH,
+        _ => book.force.crowd.reach,
     }
 }
-
-/// How long a mind holds grip, and lightning or drain (ms); a grip its
-/// script chose, for as long as K1's choke ticks (the grip lets go itself
-/// once the ticks are done, `powers::Cast::squeeze`).
-const GRIP_HOLD_MS: u64 = powers::GRIP_HOLD_MS;
-const SCRIPTED_GRIP_HOLD_MS: u64 = powers::SCRIPTED_GRIP_HOLD_MS;
-const CHANNEL_HOLD_MS: u64 = powers::CHANNEL_HOLD_MS;
 
 /// The power button with `row` selected; `None` for pull's value, which
 /// no row of the table is.
@@ -286,9 +500,14 @@ fn press(row: u16) -> Option<Cast> {
     Some(row).filter(|row| *row != force::PULL).map(Cast::Press)
 }
 
-/// A power its script chose (C14, `ActionUseTalentOnObject`), if it knows
-/// it and can pay `cost` of its row: grip, lightning and drain held as
-/// `choose_power` holds them, the rest pressed, a scripted one too.
+/// How a mind casts a power that its script picked (C14,
+/// `ActionUseTalentOnObject`) or that it chose itself (`combat::choose`).
+/// It casts the power only when it knows the power and has at least
+/// `cost` of the row in Force points. Force Pull (`force::PULL`) is known
+/// at the character's push rank and pays Force Push's cost. Throw
+/// Lightsaber also needs a drawn, lit lightsaber in hand with no throw in
+/// flight. It holds the button for grip, lightning and drain. It presses
+/// the button once for every other power, a scripted power too.
 pub fn power_cast(
     row: u16,
     sheet: &Sheet,
@@ -296,6 +515,34 @@ pub fn power_cast(
     cost: &dyn Fn(u16) -> Option<i32>,
     scripted: Scripted,
 ) -> Option<Cast> {
+    power_cast_with_rules(row, sheet, fighter, cost, scripted, &rules::DEFAULTS)
+}
+
+/// [`power_cast`] reading a live [`rules::RuleBook`].
+pub fn power_cast_with_rules(
+    row: u16,
+    sheet: &Sheet,
+    fighter: &Fighter,
+    cost: &dyn Fn(u16) -> Option<i32>,
+    scripted: Scripted,
+    book: &rules::RuleBook,
+) -> Option<Cast> {
+    if row == force::PULL {
+        let _ = force::best(&sheet.powers, Power::Pull)?;
+        let affords = cost(force::data_row(row)).is_some_and(|cost| fighter.fp >= cost);
+        return affords.then_some(Cast::Press(force::PULL));
+    }
+    if crate::combat::saber::throw::is_throw(row) {
+        let kit = crate::combat::saber::Kit::of_with_rules(sheet, book);
+        let known = kit.throw.filter(|known| known.row == row)?;
+        let ready = kit.blade(fighter.hand).is_some_and(|blade| blade.saber)
+            && fighter.saber.on
+            && fighter.saber.thrown.is_none()
+            && fighter.weapon_wait_ms < 1
+            && fighter.force.gripped_by.is_none();
+        let affords = fighter.fp >= known.cost && cost(row).is_some_and(|cost| fighter.fp >= cost);
+        return (ready && affords).then_some(Cast::Press(row));
+    }
     let affords = cost(row).is_some_and(|cost| fighter.fp >= cost);
     if !force::known_powers(sheet).has(row) || !affords {
         return None;
@@ -303,10 +550,14 @@ pub fn power_cast(
     if scripted(row).is_some() {
         return press(row);
     }
+    let powers = &book.minds.powers;
     match force::of_row(row)?.0 {
-        Power::Grip => Some(Cast::Hold(buttons::FORCE_GRIP, SCRIPTED_GRIP_HOLD_MS)),
-        Power::Lightning => Some(Cast::Hold(buttons::FORCE_LIGHTNING, CHANNEL_HOLD_MS)),
-        Power::Drain => Some(Cast::Hold(buttons::FORCE_DRAIN, CHANNEL_HOLD_MS)),
+        Power::Grip => Some(Cast::Hold(
+            buttons::FORCE_GRIP,
+            powers.scripted_grip_hold_ms,
+        )),
+        Power::Lightning => Some(Cast::Hold(buttons::FORCE_LIGHTNING, powers.channel_hold_ms)),
+        Power::Drain => Some(Cast::Hold(buttons::FORCE_DRAIN, powers.channel_hold_ms)),
         _ => press(row),
     }
 }
@@ -320,13 +571,24 @@ pub fn push_cast(
     cost: &dyn Fn(u16) -> Option<i32>,
     now: u64,
 ) -> Option<(Cast, f32)> {
+    push_cast_with_rules(sheet, fighter, cost, now, &rules::DEFAULTS)
+}
+
+/// [`push_cast`] reading a live [`rules::RuleBook`].
+pub fn push_cast_with_rules(
+    sheet: &Sheet,
+    fighter: &Fighter,
+    cost: &dyn Fn(u16) -> Option<i32>,
+    now: u64,
+    book: &rules::RuleBook,
+) -> Option<(Cast, f32)> {
     let (row, _) = force::best(&sheet.powers, Power::Push)?;
     if fighter.force.push_pull_ready > now {
         return None;
     }
     Some((
-        power_cast(row, sheet, fighter, cost, &no_scripted)?,
-        power_reach(row, &no_scripted),
+        power_cast_with_rules(row, sheet, fighter, cost, &no_scripted, book)?,
+        power_reach_with_rules(row, &no_scripted, book),
     ))
 }
 
@@ -347,6 +609,18 @@ pub fn feat_use(
     special: Option<Special>,
     duel: bool,
 ) -> Option<FeatUse> {
+    feat_use_with_rules(row, sheet, fighter, special, duel, &rules::DEFAULTS)
+}
+
+/// [`feat_use`] reading a live [`rules::RuleBook`].
+pub fn feat_use_with_rules(
+    row: u16,
+    sheet: &Sheet,
+    fighter: &Fighter,
+    special: Option<Special>,
+    duel: bool,
+    book: &rules::RuleBook,
+) -> Option<FeatUse> {
     let styles: [(&[u16], Style); 3] = [
         (&feats::POWER_ATTACK, Style::Strong),
         (&feats::CRITICAL_STRIKE, Style::Medium),
@@ -359,79 +633,55 @@ pub fn feat_use(
     if !ranged.iter().any(|rows| rows.contains(&row)) {
         return None;
     }
-    choose_special(special, specials::Bar::of(sheet, fighter, duel)).map(FeatUse::Cast)
+    let bar = crate::combat::specials::Bar::of_with_rules(sheet, fighter, duel, book);
+    choose_special_with_rules(special, bar, book).map(FeatUse::Cast)
 }
 
 /// A gunner's feat special (`combat::specials`) when its `bar` can pay:
 /// the weapon's other mode (`Command::other_mode`, the feat attack with a
 /// blaster) held for a full Power Blast charge or for the steadying of a
 /// Sniper Shot from the hip, or pressed once for a Rapid Shot's burst.
-pub fn choose_special(special: Option<Special>, bar: specials::Bar) -> Option<Cast> {
+pub fn choose_special(special: Option<Special>, bar: crate::combat::specials::Bar) -> Option<Cast> {
+    choose_special_with_rules(special, bar, &rules::DEFAULTS)
+}
+
+/// [`choose_special`] reading a live [`rules::RuleBook`].
+pub fn choose_special_with_rules(
+    special: Option<Special>,
+    bar: crate::combat::specials::Bar,
+    book: &rules::RuleBook,
+) -> Option<Cast> {
     let special = special.filter(|_| bar.affordable())?;
+    let past = book.minds.items.charge_past_ms;
     let ms = match special {
         // A tick past the last charge step.
         Special::PowerBlast(_) => {
-            specials::CHARGE_STEP_MS * specials::CHARGE_STEPS + rules::minds::items::CHARGE_PAST_MS
+            let pb = &book.feats.specials.power_blast;
+            pb.step_ms * pb.steps + past
         }
         Special::RapidShot(_) => 1,
-        Special::SniperShot(_) => {
-            rules::feats::specials::sniper_shot::STEADY_MS[0] + rules::minds::items::CHARGE_PAST_MS
-        }
+        Special::SniperShot(_) => book.feats.specials.sniper_shot.steady_ms[0] + past,
     };
     Some(Cast::Hold(buttons::ALT_ATTACK, ms))
 }
 
-/// A consumable a fighter in a fight uses now (`combat::items`), if it
-/// carries it: a heal when hurt (`minds.items.heal_below`), a cure while
-/// poisoned or weakened,
-/// else a stim it has none of running. Never a shield: KOTOR's AI
-/// (`k_ai_master`) raises one once a fight through its item's talent (a
-/// droid's worn one, anyone else's carried), and never a party member's.
-pub fn choose_item(sheet: &Sheet, fighter: &Fighter, now: u64) -> Option<Cast> {
-    use items::Use;
-    let pack = &fighter.pack;
-    // Below its share (hundredths of an HP against the maximum's).
-    let hurt = fighter.hp * 100 < i32::from(sheet.max_hp) * 100 * rules::minds::items::HEAL_BELOW;
-    let afflicted = pack.afflicted(now);
-    let droid = sheet.race == crate::combat::sheet::races::DROID;
-    let wanted = |u: Use| match u {
-        Use::Heal { droid: kit, .. } => hurt && kit == droid && pack.using.is_none(),
-        Use::Squad { .. } => hurt && pack.using.is_none(),
-        Use::Antidote => afflicted,
-        Use::Stim(_) => pack.stim.is_none(),
-        Use::Shield { .. } | Use::Grenade | Use::Activated => false,
-    };
-    let (_, carried) = pack.next(&sheet.items, wanted)?;
-    Some(Cast::Hold(carried.kind().button(), 1))
-}
-
-/// A grenade thrown at a target `distance` units away, now and then
-/// (`pick` in 0..1 below `minds.items.grenade_chance`): within its throwing
-/// band, if it carries one, the button held for a charge that grows with
-/// the distance.
-pub fn choose_grenade(sheet: &Sheet, fighter: &Fighter, distance: f32, pick: f32) -> Option<Cast> {
-    let near = rules::minds::items::GRENADE_NEAREST_M / collision::UNIT;
-    let far = rules::minds::items::GRENADE_FARTHEST_M / collision::UNIT;
-    fighter
-        .pack
-        .next(&sheet.items, |u| u == items::Use::Grenade)?;
-    if pick >= rules::minds::items::GRENADE_CHANCE || !(near..=far).contains(&distance) {
-        return None;
-    }
-    Some(throw(distance))
-}
-
 /// How far off its view a target may stand for a mind to begin a throw at
 /// it (degrees) [verify: the engine's own; KOTOR's thrower turns to face].
-pub const THROW_FACING: f32 = powers::THROW_FACING;
+pub const THROW_FACING: f32 = rules::minds::powers::THROW_FACING;
 
 /// A grenade thrown at a target `distance` units away: the button held for
 /// a charge that grows with the distance, full at the farthest a mind
 /// throws.
 pub fn throw(distance: f32) -> Cast {
-    let far = rules::minds::items::GRENADE_FARTHEST_M / collision::UNIT;
-    let charge = (distance / far * grenades::CHARGE_MS as f32) as u64;
-    Cast::Hold(buttons::GRENADE, charge.clamp(1, grenades::CHARGE_MS))
+    throw_with_rules(distance, &rules::DEFAULTS)
+}
+
+/// [`throw`] reading a live [`rules::RuleBook`].
+pub fn throw_with_rules(distance: f32, book: &rules::RuleBook) -> Cast {
+    let far = book.minds.items.grenade_farthest_m / collision::UNIT;
+    let charge_ms = book.grenades.throw.charge_ms;
+    let charge = (distance / far * charge_ms as f32) as u64;
+    Cast::Hold(buttons::GRENADE, charge.clamp(1, charge_ms))
 }
 
 /// A grenade thrown in a held scene at a target `distance` units away, however
@@ -439,141 +689,12 @@ pub fn throw(distance: f32) -> Cast {
 /// charge that lobs it there (`grenades::lob_strength`), looking up as it
 /// charges.
 pub fn scripted_throw(distance: f32) -> Cast {
-    let charge = grenades::lob_strength(distance) * grenades::CHARGE_MS as f32;
-    Cast::Hold(
-        buttons::GRENADE,
-        (charge as u64).clamp(1, grenades::CHARGE_MS),
-    )
+    scripted_throw_with_rules(distance, &rules::DEFAULTS)
 }
 
-/// What a mind knows of the foe it fights, for its powers.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Foe {
-    /// How far (units).
-    pub distance: f32,
-    pub stunned: bool,
-    /// A Force Scream cannot make it cover its ears now.
-    pub deaf: bool,
-    pub droid: bool,
-    /// Slow's chain on it.
-    pub slowed: bool,
-    /// The lowest level of the powers it could be dispelled of (speed,
-    /// protect, absorb, valor, energy resistance), if any run.
-    pub buff: Option<u8>,
-}
-
-/// What a Force user in a fight casts now, if anything, with `pick` (a
-/// number in 0..1 from its hash) to vary it (`minds.powers`): healing
-/// itself when hurt; a grip held within its reach; a lightning held within
-/// its reach (a line's here; level 3's cone) or a drain within drain's; a
-/// push when crowded; a crowd-control row on a foe not already
-/// stunned (within the aimed reach; droid stun on droids, the rest on the
-/// living; Force Scream only on one it can make cover its ears);
-/// now and then Slow's chain on a living foe not slowed, Supress or Breach
-/// on one with a power it can end, and a buff it lacks (speed, protect, absorb, valor,
-/// energy resistance, or rage above half health). Only what it knows, can
-/// pay (`cost` of the row) and whose wait is over, and only rows a command
-/// can select.
-pub fn choose_power(
-    sheet: &Sheet,
-    fighter: &Fighter,
-    foe: Foe,
-    cost: &dyn Fn(u16) -> Option<i32>,
-    pick: f32,
-    now: u64,
-) -> Option<Cast> {
-    let Foe {
-        distance,
-        stunned: target_stunned,
-        droid: target_droid,
-        ..
-    } = foe;
-    let force = &fighter.force;
-    let powers = force::known_powers(sheet);
-    let affords = |row: u16| cost(row).is_some_and(|cost| fighter.fp >= cost);
-    let known = |power: Power| force::best(&powers, power).filter(|(row, _)| affords(*row));
-    let hurt = fighter.hp * 100 < i32::from(sheet.max_hp) * 100 * powers::HEAL_BELOW;
-    if hurt && let Some(cast) = known(Power::Heal).and_then(|(row, _)| press(row)) {
-        return Some(cast);
-    }
-    if !target_droid
-        && distance <= GRIP_REACH
-        && force.grip_ready <= now
-        && known(Power::Grip).is_some()
-    {
-        return Some(Cast::Hold(buttons::FORCE_GRIP, GRIP_HOLD_MS));
-    }
-    let lightning = known(Power::Lightning).is_some_and(|(_, level)| {
-        distance
-            <= if level == 3 {
-                STORM_REACH
-            } else {
-                CHANNEL_REACH
-            }
-    });
-    if lightning && force.lightning_ready <= now && pick < powers::LIGHTNING_CHANCE {
-        return Some(Cast::Hold(buttons::FORCE_LIGHTNING, CHANNEL_HOLD_MS));
-    }
-    if distance <= CHANNEL_REACH && force.drain_ready <= now && known(Power::Drain).is_some() {
-        return Some(Cast::Hold(buttons::FORCE_DRAIN, CHANNEL_HOLD_MS));
-    }
-    if distance <= powers::PUSH_WITHIN
-        && force.push_pull_ready <= now
-        && let Some(cast) = known(Power::Push).and_then(|(row, _)| press(row))
-    {
-        return Some(cast);
-    }
-    if !target_stunned && distance <= AIMED_REACH {
-        let stun = (0..crate::combat::sheet::Powers::ROWS)
-            .filter(|row| powers.has(*row) && affords(*row))
-            .filter(|row| force::crowd::droids(*row) == target_droid)
-            .filter(|row| !(foe.deaf && force::crowd::scream(*row)))
-            .find(|row| force::of_row(*row).is_some_and(|(power, _)| power == Power::Stun));
-        if let Some(cast) = stun.and_then(press) {
-            return Some(cast);
-        }
-    }
-    let aimable = distance <= AIMED_REACH;
-    for (power, wanted) in [
-        (
-            Power::Slow,
-            aimable && !foe.slowed && !target_droid && pick < powers::SLOW_CHANCE,
-        ),
-        // Supress ends the first two tiers, Breach all of them.
-        (
-            Power::Dispel,
-            aimable
-                && pick < powers::DISPEL_CHANCE
-                && known(Power::Dispel)
-                    .is_some_and(|(_, level)| foe.buff.is_some_and(|buff| level >= 2 || buff <= 2)),
-        ),
-    ] {
-        if wanted && let Some(cast) = known(power).and_then(|(row, _)| press(row)) {
-            return Some(cast);
-        }
-    }
-    let effects = &fighter.effects;
-    let healthy = fighter.hp * 100 >= i32::from(sheet.max_hp) * 100 * powers::RAGE_ABOVE;
-    let buffs = [
-        (Power::Speed, force.speed_until <= now),
-        (Power::Protect, force.protect_until <= now),
-        (Power::Absorb, force.absorb_until <= now),
-        (Power::Valor, effects.valor(now) == 0),
-        (Power::Resist, effects.resisting(now) == 0),
-        (
-            Power::Rage,
-            force.rage_until <= now
-                && force.recover_until <= now
-                && !effects.has(crate::combat::effects::Modifies::Fury, now)
-                && healthy,
-        ),
-    ];
-    if pick < powers::BUFF_CHANCE {
-        for (power, lacking) in buffs {
-            if lacking && let Some(cast) = known(power).and_then(|(row, _)| press(row)) {
-                return Some(cast);
-            }
-        }
-    }
-    None
+/// [`scripted_throw`] reading a live [`rules::RuleBook`].
+pub fn scripted_throw_with_rules(distance: f32, book: &rules::RuleBook) -> Cast {
+    let charge_ms = book.grenades.throw.charge_ms;
+    let charge = grenades::lob_strength_with_rules(distance, book) * charge_ms as f32;
+    Cast::Hold(buttons::GRENADE, (charge as u64).clamp(1, charge_ms))
 }

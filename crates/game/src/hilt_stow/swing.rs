@@ -11,7 +11,7 @@
 
 use bevy::prelude::*;
 
-use super::hang::{Around, CONTACT_MARGIN, Pose, frame};
+use super::hang::{Around, CONTACT_MARGIN, LEVER_LEAST, Pose, frame};
 use super::{HiltKind, HiltStowShape, HipRig, Tapered, closest_between_tapered};
 
 /// The swing is stepped at most this many times a second, in steps of one
@@ -65,10 +65,6 @@ const SOFT_PUSH: f32 = 6.0;
 /// second, as `e` to the minus this).
 const FRICTION: f32 = 12.0;
 
-/// A push on the hilt turns it about the loop. A push nearer the loop
-/// than this (metres) turns it as one this far below the loop would.
-const LEVER_LEAST: f32 = 0.06;
-
 /// How far (metres) into its margin the hilt may lie against the body
 /// before it is pushed out. Its resting pose just touches the leg, and
 /// with no such give the hilt would tremble there.
@@ -95,6 +91,11 @@ const GAP_MOST: f32 = 0.25;
 /// A pelvis that moved farther than this (metres) in one frame was
 /// placed somewhere else: the hilt starts again at rest.
 const JUMP_MOST: f32 = 5.0;
+
+/// A pelvis that turned farther than this (degrees) in one frame was
+/// snapped to a new facing (a dialogue turn or a cutscene cut): the hilt
+/// starts again at rest instead of twitching from the snap.
+const TURN_MOST: f32 = 45.0;
 
 /// A hilt's swing on its loop, in the hip frame.
 #[derive(Clone, Debug, PartialEq)]
@@ -176,11 +177,12 @@ impl Swing {
     }
 
     /// Whether the swing must start again at rest for `at`: too long since
-    /// it was last stepped, time gone back, or the pelvis moved too far.
+    /// it was last stepped, time gone back, or the pelvis jumped or snapped.
     pub fn stale(&self, at: &Moment) -> bool {
         let seconds = ((at.ms - self.ms) / 1000.0) as f32;
         !(0.0..=GAP_MOST).contains(&seconds)
             || self.pelvis.0.distance(at.pelvis.0) > JUMP_MOST
+            || self.pelvis.1.angle_between(at.pelvis.1).to_degrees() > TURN_MOST
             || self.capsules.len() != at.around.capsules.len()
     }
 
@@ -191,13 +193,7 @@ impl Swing {
 
     /// The hilt along its own way, its loop's end where `rest` has it.
     fn posed(&self, rest: &Pose) -> Pose {
-        Pose {
-            top: rest.top,
-            along: self.along,
-            out: square_to(rest.out, self.along)
-                .try_normalize()
-                .unwrap_or(rest.out),
-        }
+        Pose::about(rest.top, self.along, rest.out)
     }
 
     /// Takes in the belt's place at `at` and averages its change of speed
@@ -304,28 +300,36 @@ impl Swing {
     fn push_out(&mut self, shape: &HiltStowShape, rest: &Pose, capsules: &[Tapered], h: f32) {
         let need = shape.radius + CONTACT_MARGIN - CONTACT_GIVE;
         for capsule in capsules {
-            let (from, to) = self.posed(rest).ends(shape);
-            let near = closest_between_tapered(from, to, capsule);
-            if near.distance >= need {
-                continue;
+            for part in 0..2 {
+                let pose = self.posed(rest);
+                let Some((from, to, side)) = pose.levers(shape)[part] else {
+                    continue;
+                };
+                let near = closest_between_tapered(from, to, capsule);
+                if near.distance >= need {
+                    continue;
+                }
+                let Some(way) = square_to(near.normal, self.along).try_normalize() else {
+                    continue;
+                };
+                // A contact below the loop turns `along` the way it is
+                // pushed. One above the loop pushes the upper end out, which
+                // turns `along` the other way.
+                let push = way * side;
+                let home = square_to(rest.along - self.along, self.along);
+                let off = self.along.angle_between(rest.along).to_degrees();
+                if off > TRAPPED_FROM && push.dot(home) < 0.0 {
+                    continue;
+                }
+                let lever = near.point.distance(pose.top);
+                self.along = (self.along + push * ((need - near.distance) / lever))
+                    .try_normalize()
+                    .unwrap_or(self.along);
+                let turning = square_to(self.turning, self.along);
+                let into = turning.dot(push);
+                let slide = turning - push * into;
+                self.turning = push * into.max(0.0) + slide * (-FRICTION * h).exp();
             }
-            let Some(way) = square_to(near.normal, self.along).try_normalize() else {
-                continue;
-            };
-            let home = square_to(rest.along - self.along, self.along);
-            let off = self.along.angle_between(rest.along).to_degrees();
-            if off > TRAPPED_FROM && way.dot(home) < 0.0 {
-                continue;
-            }
-            // How far below the loop the hilt touches.
-            let below = (near.t * shape.length - shape.d_above).max(LEVER_LEAST);
-            self.along = (self.along + way * ((need - near.distance) / below))
-                .try_normalize()
-                .unwrap_or(self.along);
-            let turning = square_to(self.turning, self.along);
-            let into = turning.dot(way);
-            let slide = turning - way * into;
-            self.turning = way * into.max(0.0) + slide * (-FRICTION * h).exp();
         }
     }
 }

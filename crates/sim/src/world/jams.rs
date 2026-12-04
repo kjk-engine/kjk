@@ -13,17 +13,6 @@ use collision::Body;
 
 use crate::motion::Jam;
 
-/// How long a character keeps running into another before it walks
-/// through it (sim milliseconds).
-const STUCK_MS: u32 = rules::walking::jam::STUCK_MS;
-
-/// The speed (m/s) under which a character trying to move that touches
-/// another is running into it.
-const CRAWL_MPS: f32 = rules::walking::jam::CRAWL_MPS;
-
-/// The gap (metres) between two characters' boxes once they have parted.
-const PARTED_M: f32 = rules::walking::jam::PARTED_M;
-
 /// Who walks through whom this step: each pair as (the body that ran into
 /// the other, the other), by their bodies' entities. A pair goes both
 /// ways: neither body meets the other.
@@ -62,10 +51,16 @@ impl Jams {
         )
     }
 
-    /// The characters body `own` (its box `mine`) walks through that it has
-    /// parted from, or that are gone (dead or out of the world) from the
-    /// living `bodies`, are solid to it again.
-    pub(super) fn release(&mut self, own: u32, jam: &mut Jam, mine: &Body, bodies: &[Body]) {
+    /// [`Self::release`] reading a live [`rules::RuleBook`].
+    pub(super) fn release_with_rules(
+        &mut self,
+        own: u32,
+        jam: &mut Jam,
+        mine: &Body,
+        bodies: &[Body],
+        book: &rules::RuleBook,
+    ) {
+        let parted_m = book.walking.jam.parted_m;
         for slot in &mut jam.passing {
             let other = *slot;
             if other == 0 {
@@ -74,7 +69,7 @@ impl Jams {
             let near = bodies
                 .iter()
                 .find(|body| body.entity == other)
-                .is_some_and(|body| !parted(mine, body));
+                .is_some_and(|body| !parted(mine, body, parted_m));
             if !near {
                 *slot = 0;
                 self.0.retain(|pair| *pair != (own, other));
@@ -86,9 +81,22 @@ impl Jams {
     }
 
     /// One step of `msec` in which body `own` ran into `by` (none: it
-    /// moved freely). Running into the same character for `STUCK_MS`
+    /// moved freely). Running into the same character for `stuck_ms`
     /// without a break, it walks through that one from the next move on.
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub(super) fn ran_into(&mut self, own: u32, jam: &mut Jam, by: Option<u32>, msec: u32) {
+        self.ran_into_with_rules(own, jam, by, msec, &rules::DEFAULTS);
+    }
+
+    /// [`Self::ran_into`] reading a live [`rules::RuleBook`].
+    pub(super) fn ran_into_with_rules(
+        &mut self,
+        own: u32,
+        jam: &mut Jam,
+        by: Option<u32>,
+        msec: u32,
+        book: &rules::RuleBook,
+    ) {
         let Some(by) = by else {
             (jam.by, jam.ms) = (0, 0);
             return;
@@ -99,7 +107,7 @@ impl Jams {
             msec
         };
         jam.by = by;
-        if jam.ms < STUCK_MS {
+        if jam.ms < book.walking.jam.stuck_ms {
             return;
         }
         (jam.by, jam.ms) = (0, 0);
@@ -118,17 +126,18 @@ impl Jams {
     }
 }
 
-/// Whether two boxes (metres) stand at least `PARTED_M` apart, across or
+/// Whether two boxes (metres) stand at least `parted_m` apart, across or
 /// up and down.
-fn parted(a: &Body, b: &Body) -> bool {
+fn parted(a: &Body, b: &Body, parted_m: f32) -> bool {
     (0..3)
-        .any(|axis| a.min[axis] - b.max[axis] >= PARTED_M || b.min[axis] - a.max[axis] >= PARTED_M)
+        .any(|axis| a.min[axis] - b.max[axis] >= parted_m || b.min[axis] - a.max[axis] >= parted_m)
 }
 
 /// The character a body ran into in a step of `msec`: one of the bodies
 /// it `touched` (entities) that `may` pass, while its command moved it
-/// (`trying`) by only `moved` (units) across, slower than `CRAWL_MPS`. The
+/// (`trying`) by only `moved` (units) across, slower than `crawl_mps`. The
 /// one it ran into last (`last`) before any other.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(super) fn blocked_by(
     trying: bool,
     moved: f32,
@@ -137,7 +146,20 @@ pub(super) fn blocked_by(
     last: u32,
     may: impl Fn(u32) -> bool,
 ) -> Option<u32> {
-    let crawl = CRAWL_MPS / collision::UNIT * msec as f32 / 1000.0;
+    blocked_by_with_rules(trying, moved, msec, touched, last, may, &rules::DEFAULTS)
+}
+
+/// [`blocked_by`] reading a live [`rules::RuleBook`].
+pub(super) fn blocked_by_with_rules(
+    trying: bool,
+    moved: f32,
+    msec: u32,
+    touched: &[u32],
+    last: u32,
+    may: impl Fn(u32) -> bool,
+    book: &rules::RuleBook,
+) -> Option<u32> {
+    let crawl = book.walking.jam.crawl_mps / collision::UNIT * msec as f32 / 1000.0;
     if !trying || moved >= crawl {
         return None;
     }

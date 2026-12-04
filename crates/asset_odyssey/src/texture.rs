@@ -27,6 +27,8 @@ pub struct TextureFacts {
     /// (xoreos and reone; DXT1 is uploaded as RGB by both, so its one-bit
     /// alpha is dropped), with some texel less than opaque.
     pub alpha: bool,
+    /// Every texel of the first level is completely transparent (`alpha == 0`).
+    pub all_transparent: bool,
     pub blending: Blending,
     pub decal: bool,
     /// Drawn from both sides though not a decal (a JA shader's `cull
@@ -43,6 +45,10 @@ pub struct TextureFacts {
     /// `bumpmaptexture`: its alpha is then a mask, not coverage (reone
     /// `MeshSceneNode::isTransparent`).
     pub bumpmap: Option<String>,
+    /// `bumpmapscaling`: optional scalar intensity for `bumpmaptexture`.
+    pub bump_scale: Option<f32>,
+    /// `isbumpmap 1`: true when this texture itself is declared as a bump map.
+    pub is_bumpmap: bool,
     /// A `blending` value that is not one of the three spellings xoreos
     /// matches exactly (it compares case-sensitively).
     pub odd_blending: Option<String>,
@@ -55,10 +61,10 @@ pub struct TextureFacts {
     /// Sampled clamped to its edges rather than repeated: a JA shader's
     /// `clampmap` or `clampAnimMap` (`GL_CLAMP`).
     pub clamp: bool,
-    /// `wateralpha` below 1: the texture is drawn as water. Both games'
-    /// executables then draw its env map alone, as its bump map turns it,
-    /// at full light and blended by this alpha (`material::Surface`'s
-    /// `water`). The diffuse texture itself is not drawn.
+    /// `wateralpha` in `(0, 1]`: below 1, both games' executables draw its env
+    /// map alone, as its bump map turns it, at full light and blended by this
+    /// alpha (`material::Surface`'s `water`); the diffuse texture is not drawn.
+    /// Equal to 1 (`== 1.0`), Phase 5 uses it to enhance opaque ocean water.
     pub water_alpha: Option<f32>,
 }
 
@@ -96,12 +102,16 @@ impl TextureFacts {
             Some(other) => (Blending::Default, Some(other.to_string())),
         };
         // A bool as xoreos reads it: "1", or true/yes/y/on in any case.
-        let decal = joined("decal").is_some_and(|value| {
-            value == "1"
-                || ["true", "yes", "y", "on"]
-                    .iter()
-                    .any(|word| value.eq_ignore_ascii_case(word))
-        });
+        let bool_flag = |keyword: &str| {
+            joined(keyword).is_some_and(|value| {
+                value == "1"
+                    || ["true", "yes", "y", "on"]
+                        .iter()
+                        .any(|word| value.eq_ignore_ascii_case(word))
+            })
+        };
+        let decal = bool_flag("decal");
+        let is_bumpmap = bool_flag("isbumpmap");
         let name = |keyword: &str| {
             joined(keyword)
                 .map(|value| value.trim().to_ascii_lowercase())
@@ -109,6 +119,7 @@ impl TextureFacts {
         };
         TextureFacts {
             alpha,
+            all_transparent: false,
             blending,
             decal,
             two_sided: false,
@@ -116,13 +127,19 @@ impl TextureFacts {
             sort_key: None,
             envmap: name("envmaptexture").or_else(|| name("bumpyshinytexture")),
             bumpmap: name("bumpmaptexture"),
+            bump_scale: txi
+                .number("bumpmapscaling")
+                .filter(|scale| scale.is_finite() && *scale >= 0.0),
+            is_bumpmap,
             odd_blending,
             cycle: txi
                 .cycle()
                 .and_then(|(x, y, fps)| Some((x.checked_mul(y)?, fps))),
             strip: None,
             clamp: false,
-            water_alpha: txi.number("wateralpha").filter(|alpha| *alpha < 1.0),
+            water_alpha: txi
+                .number("wateralpha")
+                .filter(|alpha| alpha.is_finite() && *alpha > 0.0 && *alpha <= 1.0),
         }
     }
 }
@@ -131,6 +148,8 @@ impl TextureFacts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
     Rgba8,
+    /// Linear HDR RGBA16Float (`.klm` baked lightmaps).
+    Rgba16Float,
     /// DXT1 blocks as stored (BC1), none using its transparent texel.
     Bc1,
     /// DXT1 blocks as stored, some using their transparent texel: the games
@@ -210,6 +229,7 @@ impl TextureIr {
         let encoding = encoding(texture);
         let txi = loose_txi.unwrap_or(&texture.txi);
         let mut facts = TextureFacts::from_txi(txi, alpha);
+        facts.all_transparent = texture.all_transparent();
         facts.sort_key = Some(sort_key(texture, facts.alpha_mean));
         let make_mips = !texture.mips_stored
             && encoding == Encoding::Rgba8
@@ -287,7 +307,7 @@ impl TextureIr {
     /// formats.
     pub fn decoded(&self) -> TextureIr {
         let dxt5 = match self.encoding {
-            Encoding::Rgba8 => return self.clone(),
+            Encoding::Rgba8 | Encoding::Rgba16Float => return self.clone(),
             Encoding::Bc1 | Encoding::Bc1Holes => false,
             Encoding::Bc3 => true,
         };
@@ -344,14 +364,21 @@ impl TextureIr {
             fitted.height = (fitted.height >> 1).max(1);
         }
         let whole_blocks = fitted.width.is_multiple_of(4) && fitted.height.is_multiple_of(4);
-        if fitted.encoding != Encoding::Rgba8 && (!fits(&fitted) || !whole_blocks) {
+        if !matches!(fitted.encoding, Encoding::Rgba8 | Encoding::Rgba16Float)
+            && (!fits(&fitted) || !whole_blocks)
+        {
             fitted = fitted.decoded();
         }
         while !fits(&fitted) {
             let (width, height) = (fitted.width as usize, fitted.height as usize);
+            let is_f16 = fitted.encoding == Encoding::Rgba16Float;
             fitted.each_chain(|chain| {
                 chain.truncate(1);
-                chain[0] = halved(&chain[0], width, height);
+                chain[0] = if is_f16 {
+                    crate::lightmap::halve_rgba16f(&chain[0], width, height)
+                } else {
+                    halved(&chain[0], width, height)
+                };
             });
             fitted.width = (fitted.width >> 1).max(1);
             fitted.height = (fitted.height >> 1).max(1);
@@ -366,6 +393,49 @@ impl TextureIr {
         self.faces.iter_mut().for_each(&mut change);
         self.frame_mips.iter_mut().for_each(&mut change);
     }
+}
+
+/// Returns true when a bump/normal texture looks like an RGB tangent-space
+/// normal map (predominantly blue Z+ normals around `(128, 128, 255)`) rather
+/// than a grayscale heightmap where `R == G == B`.
+pub fn looks_like_tangent_normal_map(ir: &TextureIr) -> bool {
+    if ir.cube || ir.mips.is_empty() || ir.encoding == Encoding::Rgba16Float {
+        return false;
+    }
+    let decoded;
+    let rgba: &[u8] = match ir.encoding {
+        Encoding::Rgba8 => &ir.mips[0],
+        Encoding::Bc1 | Encoding::Bc1Holes | Encoding::Bc3 => {
+            decoded = ir.decoded();
+            let Some(first) = decoded.mips.first() else {
+                return false;
+            };
+            first
+        }
+        Encoding::Rgba16Float => return false,
+    };
+    let texels = rgba.as_chunks::<4>().0;
+    if texels.is_empty() {
+        return false;
+    }
+    let step = (texels.len() / 256).max(1);
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut count = 0u64;
+    for px in texels.iter().step_by(step).take(256) {
+        sum_r += u64::from(px[0]);
+        sum_g += u64::from(px[1]);
+        sum_b += u64::from(px[2]);
+        count += 1;
+    }
+    if count == 0 {
+        return false;
+    }
+    let mean_r = sum_r as f32 / count as f32;
+    let mean_g = sum_g as f32 / count as f32;
+    let mean_b = sum_b as f32 / count as f32;
+    mean_b > 175.0 && (mean_b - mean_r.max(mean_g)) > 45.0
 }
 
 /// An RGBA8 level of `width` × `height` at half its size (one texel at

@@ -517,6 +517,8 @@ fn scenario() -> Result<Ran, String> {
                 snapshot: world.snapshot(),
                 script: world.script_state().clone(),
                 stances: world.stance_ids(),
+                power_labels: world.power_labels(),
+                feat_labels: world.feat_labels(),
             };
             loaded = Some(save.world(world.level(), 2, None)?.snapshot());
             let mut players = world.world.query::<(&super::super::Avatar, &mut Player)>();

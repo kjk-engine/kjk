@@ -4,6 +4,8 @@
 //! not, and a shape's edge (`Pixels::shape`) kept one pixel wide at any
 //! scale.
 
+use std::collections::BTreeMap;
+
 use crate::draw::{DrawList, Quad, TextureId, turn};
 
 /// An upright RGBA8 image, top row first.
@@ -117,6 +119,21 @@ pub fn texel(quad: &Quad, s: f32, t: f32) -> (f32, f32) {
     (u0 + (u1 - u0) * s, v0 + (v1 - v0) * t)
 }
 
+thread_local! {
+    /// How many threads `raster` draws on, when not one for each core
+    /// (`on_threads`).
+    static THREADS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// `run`, with `raster` drawing on `threads` threads in it, so that a check
+/// can compare a picture drawn on one thread with one drawn on many.
+pub fn on_threads<T>(threads: usize, run: impl FnOnce() -> T) -> T {
+    let before = THREADS.replace(Some(threads.max(1)));
+    let done = run();
+    THREADS.set(before);
+    done
+}
+
 /// `list` drawn into `width` × `height` RGBA8 (top row first) over
 /// `clear`, the layout placed as in a window that size
 /// (`DrawList::placed`); a quad whose texture
@@ -128,9 +145,44 @@ pub fn raster<'a>(
     height: u32,
     clear: [u8; 4],
 ) -> Vec<u8> {
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
     let mut out: Vec<f32> = clear
         .map(|c| f32::from(c) / 255.0)
         .repeat((width * height) as usize);
+    let found: BTreeMap<TextureId, &Pixels> = (list.quads.iter())
+        .map(|quad| quad.texture)
+        .filter(|texture| *texture != TextureId::WHITE)
+        .filter_map(|texture| Some((texture, textures(texture)?)))
+        .collect();
+    // Bands of rows, drawn at once; each draws every quad in order.
+    let threads = THREADS
+        .get()
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from));
+    let rows = (height as usize).div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        for (band, pixels) in out.chunks_mut(rows * width as usize * 4).enumerate() {
+            let found = &found;
+            let first = (band * rows) as u32;
+            let last = first + (pixels.len() / (width as usize * 4)) as u32;
+            scope.spawn(move || raster_rows(list, found, width, height, first..last, pixels));
+        }
+    });
+    out.iter()
+        .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+        .collect()
+}
+
+/// The rows `rows` of `raster`'s picture, into `out`, which holds them.
+fn raster_rows(
+    list: &DrawList,
+    textures: &BTreeMap<TextureId, &Pixels>,
+    width: u32,
+    height: u32,
+    rows: std::ops::Range<u32>,
+    out: &mut [f32],
+) {
     let (scale, [ox, oy]) = list.placed((width as f32, height as f32));
     let place = |[l, t, w, h]: [f32; 4]| [ox + l * scale, oy + t * scale, w * scale, h * scale];
     for quad in &list.quads {
@@ -148,12 +200,10 @@ pub fn raster<'a>(
             turned.iter().map(|at| at[axis]).reduce(pick).unwrap_or(0.0)
         };
         let left = most(f32::min, 0).max(0.0).floor() as u32;
-        let top = most(f32::min, 1).max(0.0).floor() as u32;
+        let top = (most(f32::min, 1).max(0.0).floor() as u32).max(rows.start);
         let right = most(f32::max, 0).min(width as f32).ceil().max(0.0) as u32;
-        let bottom = most(f32::max, 1).min(height as f32).ceil().max(0.0) as u32;
-        let texture = (quad.texture != TextureId::WHITE)
-            .then(|| textures(quad.texture))
-            .flatten();
+        let bottom = (most(f32::max, 1).min(height as f32).ceil().max(0.0) as u32).min(rows.end);
+        let texture = textures.get(&quad.texture).copied();
         // Screen pixels per texel, across the quad.
         let per_texel = texture.map_or(1.0, |pixels| {
             let span = (quad.uv[2] - quad.uv[0]).abs().max(1e-6) * pixels.width as f32;
@@ -189,7 +239,7 @@ pub fn raster<'a>(
                     src[..3].fill(grey);
                 }
                 let alpha = src[3];
-                let at = ((y * width + x) * 4) as usize;
+                let at = (((y - rows.start) * width + x) * 4) as usize;
                 let dst = &mut out[at..at + 4];
                 for k in 0..3 {
                     dst[k] = if quad.additive {
@@ -202,7 +252,4 @@ pub fn raster<'a>(
             }
         }
     }
-    out.iter()
-        .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
-        .collect()
 }

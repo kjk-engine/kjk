@@ -6,8 +6,8 @@
 //! first holds its place in the world now and in the frame before, which
 //! give the motion vectors. The second holds its normal. Every other vertex
 //! has `NO_SLOT` and is skinned by the shader. The main pass, the prepass
-//! and the shadow tiles read the same slots (`cloth.wgsl`,
-//! `shadow_tiles.wgsl`).
+//! and the shadow tiles read the same slots (`cloth.wesl`,
+//! `shadow_tiles.wesl`).
 //!
 //! The sheet steps with the body's other solvers in `solve`, in the space
 //! of the model's parent. This system runs after Bevy propagates the

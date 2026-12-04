@@ -266,7 +266,7 @@ fn throws(blasts: &mut Blasts, snapshot: &Snapshot) {
                 let field = ja::PUSH_PULL_FIELD[usize::from(level >= 3)];
                 (
                     field.to_radians().cos().max(ja::PUSH_PULL_FRONT),
-                    ja::PUSH_PULL_RANGE,
+                    ja::PUSH_PULL_RANGE[usize::from(level >= 3)],
                 )
             }
         };

@@ -48,14 +48,14 @@ DLSS, give the Windows and Linux lines of `release.yml`'s matrix
 `dist: --dlss`. The rest of this section describes such a package.
 
 `dist --dlss` packs Windows and Linux with DLSS: `kjk` built with
-`--no-default-features --features dlss` against NVIDIA's DLSS SDK v310.5.3
+`--no-default-features --features dlss` against NVIDIA's DLSS SDK v310.9.1
 (`DLSS_SDK`, `BUILD.md`, "DLSS"; CI checks out the files it needs through
 `.github/actions/dlss-sdk`), and beside it what NVIDIA's licence and its
 programming guide (sections 4.2 and 9.5) ask a program to ship:
 
 | file | from the SDK |
 |---|---|
-| `nvngx_dlss.dll` (Windows), `libnvidia-ngx-dlss.so.310.5.3` (Linux) | `lib/<platform>/rel/`, the signed release library; never `dev/`'s, nor the frame generation (`dlssg`) or ray reconstruction (`dlssd`) ones, which kjk does not use |
+| `nvngx_dlss.dll` (Windows), `libnvidia-ngx-dlss.so.310.9.1` (Linux) | `lib/<platform>/rel/`, the signed release library; never `dev/`'s, nor the frame generation (`dlssg`) or ray reconstruction (`dlssd`) ones, which kjk does not use |
 | `NVIDIA-RTX-SDK-LICENSE.txt` | `LICENSE.txt` |
 | `NVIDIA-DLSS-NOTICES.txt` | the guide's section 9.5 to 9.6 (notices, trademarks, copyright, the third-party code in the library), read out of `doc/DLSS_Programming_Guide_Release.pdf` by `pdftotext` (poppler-utils; xpdf on Windows) |
 
@@ -64,14 +64,17 @@ crates of the feature (`dlss_wgpu`, `ash`, ...). NVIDIA's library must keep
 its own signature: nothing re-signs or strips it (`dist` signs only the
 macOS app, which has no DLSS). The macOS package is as before.
 
-What a DLSS build changes for every player, card or not: Bevy makes the
-renderer through a Vulkan instance alone (so it can add NVIDIA's
-extensions), where wgpu would otherwise pick among Vulkan and DX12 (on
-Windows, Vulkan first when the driver has it). When no Vulkan instance
-can be made (no Vulkan driver), it falls back to wgpu's own choice, DX12
-on Windows; `WGPU_BACKEND` is then read as before. Without an RTX card, or
-a driver without DLSS, the DLSS choices are hidden and a saved one plays as
-TAA (`temporal::choose`).
+What a DLSS build changes for every player, card or not: enabling the `dlss`
+feature turns on Bevy's `raw_vulkan_init`, so Bevy makes the renderer through a
+Vulkan instance alone (to add NVIDIA's extensions) and ignores `WGPU_BACKEND`
+while a Vulkan driver loads. Non-DLSS builds do not enable `raw_vulkan_init`, so
+wgpu picks among Vulkan and DX12 and honours `WGPU_BACKEND` (including DX12
+fallback when Vulkan has no usable adapter). In a DLSS build, when no Vulkan
+instance can be made at all (no Vulkan driver), Bevy falls back to wgpu's own
+choice; if a Vulkan driver loads but exposes no usable adapter, a DLSS build
+stops with "GPU not found" rather than falling back to DX12. Without an RTX
+card, or a driver without DLSS, the DLSS choices are hidden and a saved one
+plays as TAA (`temporal::choose`).
 
 NVIDIA's licence, as it bears on kjk (the NVIDIA RTX SDKs licence and its
 supplement, v. 14 March 2024, in the SDK's `LICENSE.txt`): the SDK's

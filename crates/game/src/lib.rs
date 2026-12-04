@@ -19,6 +19,8 @@ macro_rules! outln {
     }};
 }
 
+pub(crate) use sim::pending;
+
 pub mod acting;
 mod aim_fx;
 mod aim_pose;
@@ -55,12 +57,16 @@ pub mod dangly;
 pub mod debug_terminal;
 pub mod dialogue_view;
 pub mod display;
+#[cfg(dlss)]
+mod dlss_pass;
 mod dotenv;
 pub mod draw_anim;
+pub mod drawn_floor;
 pub mod duel_view;
 pub mod effects_quality;
 mod emitter_view;
 mod executors;
+pub mod exposure;
 mod extract_gates;
 mod face;
 mod fade_view;
@@ -72,6 +78,9 @@ mod fixed_bounds;
 pub mod flight_writer;
 pub mod floaty_view;
 mod floor_arena;
+pub mod foot_plant;
+#[cfg(feature = "probes")]
+pub mod foot_plant_probes;
 mod force_fx;
 mod force_view;
 mod form_view;
@@ -86,6 +95,9 @@ mod grenade_view;
 mod ground_lean;
 pub mod grunts;
 mod gui_scene;
+mod head_look;
+#[cfg(feature = "probes")]
+pub mod head_look_probes;
 pub mod headgear;
 mod heat_haze;
 pub mod hilt_stow;
@@ -102,9 +114,13 @@ pub mod launch_times;
 pub mod leader_view;
 pub mod lifecycle;
 mod lifecycle_view;
+#[cfg(feature = "probes")]
+pub use lifecycle_view::scene_hold_probes;
+mod legacy_blend;
+#[cfg(feature = "probes")]
+pub use legacy_blend::probes as legacy_blend_probes;
 pub mod light_probes;
 pub mod lighting_bakes;
-pub mod linear_frame;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
@@ -145,22 +161,33 @@ mod power_fx;
 mod prepasses;
 #[cfg(feature = "probes")]
 mod probe_kit;
+pub mod profile;
 pub mod progress;
 mod quad_list;
 mod ragdolls;
 pub mod recoil;
 pub mod report;
 pub mod reticle_view;
+pub mod rt_direct;
+pub mod rt_gi;
 mod rulebook_text;
 pub mod splash;
+pub mod ssr;
+pub mod volumetrics;
+pub mod water_sdf;
+pub mod water_spectrum;
 pub use minigame_view::takes_view;
 #[cfg(feature = "probes")]
 pub use prepasses::load_check_probes;
 pub use ragdolls::doll_fits;
 #[cfg(feature = "probes")]
 pub use ui_view::hide_probes;
+pub mod catalogue_view;
+pub mod story_watch;
+
 #[cfg(feature = "probes")]
 pub mod held_probes;
+pub mod particle_light;
 mod particle_surfaces;
 pub mod ray_structures;
 mod remote_view;
@@ -188,6 +215,7 @@ pub use settings::{key_bindings, key_rows};
 pub use warmup::LATE_PIPELINE;
 mod severing;
 pub mod shader_checks;
+pub(crate) mod shader_data;
 pub mod shadow_tiles;
 pub mod shadows;
 pub mod sharpen;
@@ -213,12 +241,15 @@ mod stealth_view;
 mod steam_join;
 pub mod store_verbs;
 pub mod stored_fill;
+pub mod story_stage;
 mod swallow;
 pub mod target_view;
 pub mod temporal;
 pub mod terminal;
 pub mod transcript;
 mod transforms;
+#[cfg(feature = "probes")]
+pub mod transition_probes;
 mod ui_composite;
 mod ui_input;
 pub mod ui_material;
@@ -232,6 +263,7 @@ mod view_rng;
 pub mod viewer;
 pub mod viewer_ja;
 pub mod viewer_rig;
+pub mod visual_settings;
 pub mod walk;
 mod wardrobe;
 mod warmup;
@@ -306,6 +338,7 @@ fn net_play_options<'a>(
         replay: None,
         seat: 0,
         made: None,
+        profile: None,
     }
 }
 
@@ -353,6 +386,8 @@ pub struct HostSpec<'a> {
     /// is bound then. `None` for the command line's hosts, which open no
     /// lobby.
     pub lobby: Option<solo::OpenNet>,
+    /// Optional validated mod staging profile and runtime rulebook overlay.
+    pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
 }
 
 /// A socket bound to `address` that IPv4 players can reach too, with Steam
@@ -407,6 +442,11 @@ pub fn host_session(
         xp,
         globals,
     } = spec.party;
+    let active_rules = spec
+        .profile
+        .as_ref()
+        .map(|loaded| std::sync::Arc::clone(&loaded.rules))
+        .unwrap_or_else(|| std::sync::Arc::new(rules::RuleBook::defaults()));
     let play_options = play::Options {
         aim: spec.aim,
         sim_blades: spec.sim_blades,
@@ -418,6 +458,7 @@ pub fn host_session(
         xp,
         globals,
         made: spec.made.map(persona::Made::Desc),
+        profile: spec.profile.clone(),
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
     let mut loaded = play::load(discovery, &play_options)?;
@@ -432,7 +473,11 @@ pub fn host_session(
     let games: Vec<Game> = std::iter::once(Game::JediAcademy)
         .chain(module_game)
         .collect();
-    let credentials = solo::credentials("host", world_data(discovery, &games, spec.status)?);
+    let credentials = solo::credentials_with_rules(
+        "host",
+        world_data_with_profile(discovery, &games, spec.profile.as_deref(), spec.status)?,
+        &active_rules,
+    );
     if solo::dirty() {
         outln!(
             "a dirty build ({}): only the same dirty build can join",
@@ -510,14 +555,29 @@ pub fn world_data(
     games: &[Game],
     status: &dyn Fn(String),
 ) -> Result<Vec<net::handshake::GameFingerprint>, String> {
+    world_data_with_profile(discovery, games, None, status)
+}
+
+/// Like [`world_data`], opening matching installs with `profile` so active
+/// virtual mod overlays are included in the shared `"profile"` fingerprint group.
+pub fn world_data_with_profile(
+    discovery: &vfs::Discovery,
+    games: &[Game],
+    profile: Option<&profile::LoadedProfile>,
+    status: &dyn Fn(String),
+) -> Result<Vec<net::handshake::GameFingerprint>, String> {
     games
         .iter()
         .filter_map(|&game| discovery.get(game))
         .map(|install| {
             let started = std::time::Instant::now();
             let game = install.game;
-            let opened = installs::open(discovery, game)
-                .map_err(|error| format!("{}: {error}", install.data_root.display()))?;
+            let matching_profile = profile.filter(|loaded| loaded.profile.game == game);
+            let opened = match matching_profile {
+                Some(loaded) => installs::open_with_profile(discovery, game, loaded, None),
+                None => installs::open(discovery, game),
+            }
+            .map_err(|error| format!("{}: {error}", install.data_root.display()))?;
             // Told in tenths, so the loading screen shows it moving.
             let mut told = None;
             let mut progress = |done: u64, total: u64| {
@@ -584,6 +644,8 @@ pub struct JoinSpec<'a> {
     pub remember: bool,
     /// Where what takes a while is told (the loading screen's line).
     pub status: &'a (dyn Fn(String) + Sync),
+    /// Optional validated mod staging profile and runtime rulebook overlay.
+    pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
 }
 
 /// A joined session ready to run: the host answered, its stage loaded
@@ -592,6 +654,11 @@ pub fn join_session(
     discovery: &vfs::Discovery,
     spec: JoinSpec<'_>,
 ) -> Result<play::Loaded, String> {
+    let active_rules = spec
+        .profile
+        .as_ref()
+        .map(|loaded| std::sync::Arc::clone(&loaded.rules))
+        .unwrap_or_else(|| std::sync::Arc::new(rules::RuleBook::defaults()));
     // Every game this machine has: the host's check names the ones its
     // world needs.
     let games: Vec<Game> = discovery
@@ -599,7 +666,8 @@ pub fn join_session(
         .iter()
         .map(|install| install.game)
         .collect();
-    let mut data = world_data(discovery, &games, spec.status)?;
+    let mut data =
+        world_data_with_profile(discovery, &games, spec.profile.as_deref(), spec.status)?;
     // A guest with stance sets names them, for a host under MDA that plays
     // stance sets to compare with its own.
     if stance_sets::wanted() {
@@ -613,7 +681,7 @@ pub fn join_session(
             });
         }
     }
-    let credentials = solo::credentials(spec.name, data);
+    let credentials = solo::credentials_with_rules(spec.name, data, &active_rules);
     (spec.status)(format!("Connecting to {}", spec.host));
     if solo::dirty() {
         outln!(
@@ -624,7 +692,14 @@ pub fn join_session(
     let mut joining = net_join::peer(spec.host)
         .and_then(|address| {
             let key = spec.password.map(net::handshake::JoinKey::new);
-            net_join::connect(address, credentials, key, spec.conditions, spec.remember)
+            net_join::connect_with_rules(
+                address,
+                credentials,
+                key,
+                spec.conditions,
+                spec.remember,
+                active_rules,
+            )
         })
         .map_err(|error| format!("join: {error}"))?;
     let (stage, arrive, seats, players) = match &joining.request {
@@ -644,6 +719,7 @@ pub fn join_session(
         aim: None,
         trace: spec.trace,
         sim_blades: spec.sim_blades,
+        profile: spec.profile,
         ..net_play_options(
             &stage,
             arrive.as_deref(),

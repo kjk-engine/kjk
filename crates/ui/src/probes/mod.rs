@@ -15,19 +15,24 @@ mod formats;
 mod galaxy;
 mod hitmarker;
 mod hud;
+mod layout_files;
 mod lobby;
 mod map_page;
 mod menus;
 mod minimap;
+mod own_fields;
 mod paint;
 mod party;
 mod pazaak;
+mod portraits;
 mod reticle;
 mod sizing;
 mod stack;
 mod status_summary;
 mod text;
 mod transition;
+mod tree;
+mod virtual_screen;
 mod vm_screens;
 mod wheel;
 
@@ -58,9 +63,12 @@ fn near(a: f32, b: f32) -> bool {
 pub fn all() -> Vec<Check> {
     let mut checks = formats::layouts();
     checks.extend(formats::fonts());
+    checks.extend(layout_files::all());
+    checks.extend(own_fields::all());
     checks.extend(draw::rasters());
     checks.extend(paint::all());
     checks.extend(paint::toggle_pictures());
+    checks.extend(tree::all());
     checks.extend(stack::all());
     checks.extend(stack::mod_layouts());
     checks.extend(stack::menu_widths());
@@ -77,6 +85,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::save_cheats());
     checks.extend(chargen::all());
     checks.extend(clicks::all());
+    checks.extend(virtual_screen::all());
     checks.extend(vm_screens::all());
     checks.extend(hud::all());
     checks.extend(reticle::all());
@@ -93,6 +102,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(debug_character::all());
     checks.extend(galaxy::all());
     checks.extend(party::all());
+    checks.extend(portraits::all());
     checks.extend(lobby::all());
     checks.extend(pazaak::all());
     checks.extend(menus::in_game());
@@ -105,7 +115,9 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::key_names());
     checks.extend(menus::pad_menus());
     checks.extend(menus::pad_saves());
-    checks.push(check("pad_icons", crate::icons::probe()));
+    for (name, probe) in crate::icons::MADE.iter().filter_map(|family| family.probe) {
+        checks.push(check(name, probe()));
+    }
     checks.extend(menus::display_options());
     checks.extend(menus::interface_options());
     checks.extend(menus::saber_options());

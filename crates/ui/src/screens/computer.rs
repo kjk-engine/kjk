@@ -10,7 +10,7 @@ use fmt_odyssey::gui::Control;
 
 use crate::input::Key;
 use crate::intent::Intent;
-use crate::paint::{ControlState, ListView, Row};
+use crate::paint::{ControlState, ListView, Look, Row};
 use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::pages::description;
 use crate::screens::tab::text;
@@ -42,7 +42,10 @@ fn view(vm: &ViewModel) -> &ComputerView {
 fn replies(computer: &ComputerView) -> ControlState {
     let leave = computer.leave.map(|offered| Row {
         text: strings::leave(&computer.leave_key),
-        dimmed: !offered,
+        look: Look {
+            dimmed: !offered,
+            ..Look::default()
+        },
         ..Row::default()
     });
     ControlState {

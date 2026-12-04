@@ -4,8 +4,7 @@
 //! (`choice`; KOTOR's is not in its data).
 
 use super::{
-    Card, HAND, Kind, LIMIT, SIDE_DECK, decode_card, decode_cards, decode_slot, encode_cards,
-    encode_slot,
+    Card, HAND, Kind, SIDE_DECK, decode_card, decode_cards, decode_slot, encode_cards, encode_slot,
 };
 use crate::rng::SimRng;
 use crate::wire::{DecodeError, Reader, Writer};
@@ -44,13 +43,6 @@ pub const SETS_TO_WIN: u8 = rules::pazaak::sets::SETS_TO_WIN;
 pub const OPPONENT_MS: u64 = rules::pazaak::sets::OPPONENT_MS;
 pub const SET_MS: u64 = rules::pazaak::sets::SET_MS;
 pub const END_MS: u64 = rules::pazaak::sets::END_MS;
-/// The opponent stands from this total, and takes a tie from this one
-/// against a player standing.
-const STAND_AT: i16 = rules::pazaak::opponent::STAND_AT;
-const TIE_STAND_AT: i16 = rules::pazaak::opponent::TIE_STAND_AT;
-/// The main deck: `MAIN_COPIES` each of 1 to `MAIN_HIGHEST`.
-const MAIN_COPIES: u8 = rules::pazaak::deck::MAIN_COPIES;
-const MAIN_HIGHEST: u8 = rules::pazaak::deck::MAIN_HIGHEST;
 
 /// A card in play: its value as it counts now, and the side card it is
 /// (none for the main deck's).
@@ -87,13 +79,14 @@ impl Side {
         })
     }
 
-    /// Whether the rules stand it now: a total of `LIMIT`, or `TABLE` cards.
-    fn forced(&self) -> bool {
-        self.total() == i16::from(LIMIT) || self.table.len() >= TABLE
+    /// Whether the rules stand it now: a total of `limit`, or `table` cards.
+    fn forced(&self, book: &rules::RuleBook) -> bool {
+        let s = &book.pazaak.sets;
+        self.total() == i16::from(s.limit) || self.table.len() >= s.table
     }
 
-    fn may_play(&self) -> bool {
-        !self.played && !self.stood && self.table.len() < TABLE
+    fn may_play(&self, book: &rules::RuleBook) -> bool {
+        !self.played && !self.stood && self.table.len() < book.pazaak.sets.table
     }
 
     fn lay(&mut self, card: Card, minus: bool, two: bool) {
@@ -125,8 +118,8 @@ impl Side {
     }
 
     /// Each play its hand allows now, with the total it makes.
-    fn options(&self) -> Vec<(Play, i16)> {
-        if !self.may_play() {
+    fn options(&self, book: &rules::RuleBook) -> Vec<(Play, i16)> {
+        if !self.may_play(book) {
             return Vec::new();
         }
         let mut options = Vec::new();
@@ -315,6 +308,17 @@ impl Match {
 
     /// The player's move, if the match takes it now: none while paused.
     pub fn apply(&mut self, played: Move, now: u64, rng: &mut SimRng) {
+        self.apply_with_rules(played, now, rng, &rules::DEFAULTS);
+    }
+
+    /// [`Self::apply`] reading a live [`rules::RuleBook`].
+    pub fn apply_with_rules(
+        &mut self,
+        played: Move,
+        now: u64,
+        rng: &mut SimRng,
+        book: &rules::RuleBook,
+    ) {
         if self.paused.is_some() {
             return;
         }
@@ -330,17 +334,17 @@ impl Match {
                     let drawn = shuffled(&cards, rng);
                     self.sides[side].hand = std::array::from_fn(|at| drawn.get(at).copied());
                 }
-                self.begin_set(first, now, rng);
+                self.begin_set(first, now, rng, book);
             }
             (Phase::Play, Move::Play { slot, minus, two }) if self.turn == PLAYER as u8 => {
-                self.play(PLAYER, (slot, minus, two), now);
+                self.play(PLAYER, (slot, minus, two), now, book);
             }
             (Phase::Play, Move::EndTurn | Move::Stand) if self.turn == PLAYER as u8 => {
-                self.end_turn(PLAYER, played == Move::Stand, now);
+                self.end_turn(PLAYER, played == Move::Stand, now, book);
             }
             (Phase::Play | Phase::SetOver(_), Move::Forfeit) => {
                 self.phase = Phase::Over { won: false };
-                self.due_ms = now + END_MS;
+                self.due_ms = now + book.pazaak.sets.end_ms;
             }
             _ => {}
         }
@@ -349,17 +353,27 @@ impl Match {
     /// Time passing: the opponent's turn, the next set; once the match's
     /// end has shown, whether the player won it. Nothing while paused.
     pub fn advance(&mut self, now: u64, rng: &mut SimRng) -> Option<bool> {
+        self.advance_with_rules(now, rng, &rules::DEFAULTS)
+    }
+
+    /// [`Self::advance`] reading a live [`rules::RuleBook`].
+    pub fn advance_with_rules(
+        &mut self,
+        now: u64,
+        rng: &mut SimRng,
+        book: &rules::RuleBook,
+    ) -> Option<bool> {
         if self.paused.is_some() || now < self.due_ms {
             return None;
         }
         match self.phase {
             Phase::Play if self.turn == OPPONENT as u8 => {
-                let (play, stand) = self.choice(OPPONENT);
+                let (play, stand) = self.choice(OPPONENT, book);
                 if let Some(play) = play {
-                    self.play(OPPONENT, play, now);
+                    self.play(OPPONENT, play, now, book);
                 }
                 if self.phase == Phase::Play && self.turn == OPPONENT as u8 {
-                    self.end_turn(OPPONENT, stand, now);
+                    self.end_turn(OPPONENT, stand, now, book);
                 }
                 None
             }
@@ -369,7 +383,7 @@ impl Match {
                     Outcome::Opponent => PLAYER,
                     Outcome::Tie => usize::from(self.began),
                 };
-                self.begin_set(first, now, rng);
+                self.begin_set(first, now, rng, book);
                 None
             }
             Phase::Over { won } => Some(won),
@@ -392,9 +406,10 @@ impl Match {
             .all(|card| self.available.iter().any(|(offered, _)| offered == card))
     }
 
-    fn begin_set(&mut self, first: usize, now: u64, rng: &mut SimRng) {
-        let deck: Vec<u8> = (1..=MAIN_HIGHEST)
-            .flat_map(|value| std::iter::repeat_n(value, usize::from(MAIN_COPIES)))
+    fn begin_set(&mut self, first: usize, now: u64, rng: &mut SimRng, book: &rules::RuleBook) {
+        let d = &book.pazaak.deck;
+        let deck: Vec<u8> = (1..=d.main_highest)
+            .flat_map(|value| std::iter::repeat_n(value, usize::from(d.main_copies)))
             .collect();
         self.main = shuffled(&deck, rng);
         for side in &mut self.sides {
@@ -403,10 +418,10 @@ impl Match {
         }
         self.phase = Phase::Play;
         self.began = first as u8;
-        self.begin_turn(first, now);
+        self.begin_turn(first, now, book);
     }
 
-    fn begin_turn(&mut self, side: usize, now: u64) {
+    fn begin_turn(&mut self, side: usize, now: u64, book: &rules::RuleBook) {
         self.turn = side as u8;
         let drawn = self.main.pop();
         let me = &mut self.sides[side];
@@ -417,38 +432,44 @@ impl Match {
                 card: None,
             });
         }
-        self.due_ms = now + if side == OPPONENT { OPPONENT_MS } else { 0 };
-        if self.sides[side].forced() {
-            self.end_turn(side, true, now);
+        self.due_ms = now
+            + if side == OPPONENT {
+                book.pazaak.sets.opponent_ms
+            } else {
+                0
+            };
+        if self.sides[side].forced(book) {
+            self.end_turn(side, true, now, book);
         }
     }
 
-    fn play(&mut self, side: usize, (slot, minus, two): Play, now: u64) {
+    fn play(&mut self, side: usize, (slot, minus, two): Play, now: u64, book: &rules::RuleBook) {
         let me = &mut self.sides[side];
         let Some(card) = me.hand.get(usize::from(slot)).copied().flatten() else {
             return;
         };
-        if !me.may_play() {
+        if !me.may_play(book) {
             return;
         }
         me.lay(card, minus, two);
         me.hand[usize::from(slot)] = None;
         me.played = true;
-        if me.forced() {
-            self.end_turn(side, true, now);
+        if me.forced(book) {
+            self.end_turn(side, true, now, book);
         }
     }
 
-    fn end_turn(&mut self, side: usize, stand: bool, now: u64) {
+    fn end_turn(&mut self, side: usize, stand: bool, now: u64, book: &rules::RuleBook) {
         let other = 1 - side;
-        if self.sides[side].total() > i16::from(LIMIT) {
-            return self.finish_set(other, now);
+        let sets = &book.pazaak.sets;
+        if self.sides[side].total() > i16::from(sets.limit) {
+            return self.finish_set(other, now, book);
         }
         self.sides[side].stood |= stand;
         if !self.sides[other].stood {
-            self.begin_turn(other, now);
+            self.begin_turn(other, now, book);
         } else if !self.sides[side].stood {
-            self.begin_turn(side, now);
+            self.begin_turn(side, now, book);
         } else {
             let [player, opponent] = &self.sides;
             let winner = match player.total().cmp(&opponent.total()) {
@@ -461,57 +482,61 @@ impl Match {
                 },
             };
             match winner {
-                Some(winner) => self.finish_set(winner, now),
+                Some(winner) => self.finish_set(winner, now, book),
                 None => {
                     self.phase = Phase::SetOver(Outcome::Tie);
-                    self.due_ms = now + SET_MS;
+                    self.due_ms = now + sets.set_ms;
                 }
             }
         }
     }
 
-    fn finish_set(&mut self, winner: usize, now: u64) {
+    fn finish_set(&mut self, winner: usize, now: u64, book: &rules::RuleBook) {
+        let sets = &book.pazaak.sets;
         self.sides[winner].sets += 1;
-        if self.sides[winner].sets >= SETS_TO_WIN {
+        if self.sides[winner].sets >= sets.sets_to_win {
             self.phase = Phase::Over {
                 won: winner == PLAYER,
             };
-            self.due_ms = now + END_MS;
+            self.due_ms = now + sets.end_ms;
         } else {
             self.phase = Phase::SetOver(if winner == PLAYER {
                 Outcome::Player
             } else {
                 Outcome::Opponent
             });
-            self.due_ms = now + SET_MS;
+            self.due_ms = now + sets.set_ms;
         }
     }
 
     /// What `side` plays on its turn: the hand card, if one, and whether it
-    /// then stands. Rescue a bust with the play nearest `LIMIT`; against a
-    /// standing side, stand once past it (or tied from `TIE_STAND_AT`), else
+    /// then stands. Rescue a bust with the play nearest `limit`; against a
+    /// standing side, stand once past it (or tied from `tie_stand_at`), else
     /// play past it if a card can; otherwise play only to go past
-    /// `STAND_AT`, and stand from it.
-    fn choice(&self, side: usize) -> (Option<Play>, bool) {
+    /// `stand_at`, and stand from it.
+    fn choice(&self, side: usize, book: &rules::RuleBook) -> (Option<Play>, bool) {
         let (me, them) = (&self.sides[side], &self.sides[1 - side]);
         let (total, theirs) = (me.total(), them.total());
-        let options = me.options();
+        let options = me.options(book);
+        let limit = i16::from(book.pazaak.sets.limit);
+        let stand_at = book.pazaak.opponent.stand_at;
+        let tie_stand_at = book.pazaak.opponent.tie_stand_at;
         let best = |at_least: i16| {
             options
                 .iter()
                 .enumerate()
-                .filter(|(_, (_, made))| (at_least..=i16::from(LIMIT)).contains(made))
+                .filter(|(_, (_, made))| (at_least..=limit).contains(made))
                 .max_by_key(|(at, (_, made))| (*made, std::cmp::Reverse(*at)))
                 .map(|(_, option)| *option)
         };
-        if total > i16::from(LIMIT) {
+        if total > limit {
             return match best(i16::MIN) {
-                Some((play, made)) => (Some(play), made >= STAND_AT || them.stood && made > theirs),
+                Some((play, made)) => (Some(play), made >= stand_at || them.stood && made > theirs),
                 None => (None, false),
             };
         }
         if them.stood {
-            if total > theirs || total == theirs && total >= TIE_STAND_AT {
+            if total > theirs || total == theirs && total >= tie_stand_at {
                 return (None, true);
             }
             return match best(theirs + 1) {
@@ -519,27 +544,28 @@ impl Match {
                 None => (None, false),
             };
         }
-        match best(STAND_AT + 1).filter(|(_, made)| *made > total) {
+        match best(stand_at + 1).filter(|(_, made)| *made > total) {
             Some((play, _)) => (Some(play), true),
-            None => (None, total >= STAND_AT),
+            None => (None, total >= stand_at),
         }
     }
 
     /// What a good player does on its turn (`advice`), its four hand cards
     /// kept for the whole match: a bust rescued with the play nearest
-    /// `LIMIT`; against a standing side, stand once past it or level with
+    /// `limit`; against a standing side, stand once past it or level with
     /// it (a tie is played again), else beat it with a card if one can,
     /// else draw on (standing loses); otherwise play a card only to make
-    /// `LIMIT` and stand, and stand from `STAND_AT`. Of plays making
+    /// `limit` and stand, and stand from `stand_at`. Of plays making
     /// the same, a card of one sign goes before a ± one, which is kept for
     /// a bust. Against Pato Ado's decks (`pazaakdecks.2da` rows 1 and 3)
     /// with the default + cards and his store's, it wins 50% and 35% of
     /// matches where the opponent's own rule (`choice`) won 44% and 29%.
-    fn advised(&self, side: usize) -> (Option<Play>, bool) {
+    fn advised(&self, side: usize, book: &rules::RuleBook) -> (Option<Play>, bool) {
         let (me, them) = (&self.sides[side], &self.sides[1 - side]);
         let (total, theirs) = (me.total(), them.total());
-        let limit = i16::from(LIMIT);
-        let options = me.options();
+        let limit = i16::from(book.pazaak.sets.limit);
+        let stand_at = book.pazaak.opponent.stand_at;
+        let options = me.options(book);
         let spare = |slot: u8| me.hand[usize::from(slot)].is_some_and(|card| card.chosen());
         // The best play making a total in `range`: the highest, then one
         // not ±.
@@ -553,7 +579,7 @@ impl Match {
         if total > limit {
             return match best(i16::MIN..=limit) {
                 Some((play, made)) => {
-                    (Some(play), made >= STAND_AT || them.stood && made >= theirs)
+                    (Some(play), made >= stand_at || them.stood && made >= theirs)
                 }
                 None => (None, false),
             };
@@ -569,7 +595,7 @@ impl Match {
         }
         match best(limit..=limit).filter(|(_, made)| *made > total) {
             Some((play, _)) => (Some(play), true),
-            None => (None, total >= STAND_AT),
+            None => (None, total >= stand_at),
         }
     }
 
@@ -577,6 +603,11 @@ impl Match {
     /// player's move (the playthrough's, `kjk play --pazaak`). The most it
     /// may wager; a side deck of the cards offered by their `worth`.
     pub fn advice(&self) -> Option<Move> {
+        self.advice_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Self::advice`] reading a live [`rules::RuleBook`].
+    pub fn advice_with_rules(&self, book: &rules::RuleBook) -> Option<Move> {
         match self.phase {
             Phase::Wager if self.most > 0 => Some(Move::Wager(self.most)),
             Phase::Wager => Some(Move::Quit),
@@ -591,7 +622,7 @@ impl Match {
                 Some(Move::Deck(deck))
             }
             Phase::Play if self.turn == PLAYER as u8 => {
-                let (play, stand) = self.advised(PLAYER);
+                let (play, stand) = self.advised(PLAYER, book);
                 Some(match play {
                     Some((slot, minus, two)) => Move::Play { slot, minus, two },
                     None if stand => Move::Stand,

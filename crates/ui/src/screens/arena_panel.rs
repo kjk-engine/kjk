@@ -14,10 +14,6 @@ use fmt_odyssey::gui::{Border, align};
 const FONT: &str = "dialogfont16x16";
 /// The HUD's control the panel stands under (its minimap's frame).
 pub const UNDER: &str = "LBL_MAPBORDER";
-/// KOTOR 2's rounded rim (its option buttons'), and how wide its art is.
-const CORNER: &str = "uibit_brdr_16wc";
-const EDGE: &str = "uibit_brdr_16we";
-const RIM: i32 = 16;
 /// The panel's width, the room inside its rim, the key column's width, the
 /// gap under the minimap and between the title and the rows (layout pixels).
 const WIDTH: f32 = 250.0;
@@ -61,11 +57,8 @@ pub fn draw(
     let palette = painter.palette;
     let rgba = |[r, g, b]: [f32; 3], a: f32| [r, g, b, a];
     let border = Border {
-        corner: CORNER.into(),
-        edge: EDGE.into(),
-        dimension: RIM,
         color: Some(palette.base),
-        ..Border::default()
+        ..crate::tokens::border::RIM.border()
     };
     painter.border(&border, rect, rgba(palette.base, 1.0), &mut out);
     let inner = w - 2.0 * PAD;

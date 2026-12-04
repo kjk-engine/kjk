@@ -33,6 +33,7 @@ area you touch.
 | [`PLAYTESTS.md`](PLAYTESTS.md) | playing modules end to end headless (`kjk playthrough`): walkthrough first, nav checks, routes of tags, god mode, segments, reading BLOCKED, fixing as engine rules | before a playtest run of an area |
 | [`LIGHTING-PLAN.md`](LIGHTING-PLAN.md) | the plan for fight lights and shadows: decisions, steps 0 to 6, settings, risks, what step 0 measured | before touching lights, shadows, HDR or the upscaler |
 | [`PREPASSES.md`](PREPASSES.md) | the scene camera's depth, normal and motion prepasses: why the depth prepass exists, who reads which, how they are derived each frame from the features' needs, the GPU load check, `KJK_DEPTH_PREPASS` | before touching a prepass, anything that reads one, or the anti-aliasing |
+| [`DLSS5-OPTISCALER.md`](DLSS5-OPTISCALER.md) | the linear HDR buffers kjk hands an upscaler, the experimental exposure and reactive-mask hook (`KJK_DLSS_EXPOSURE`, `KJK_DLSS_REACTIVE_MASK`), setting up OptiScaler on Windows, extra Vulkan extensions (`KJK_VULKAN_EXTRA_EXTS`) | before testing DLSS, OptiScaler or a newer NVIDIA runtime |
 | [`RUN.md`](RUN.md) | `--cmds` scripts and their commands, `--headless`, the run folder (log, manifest, trace) | before a scripted or headless run |
 | [`EVENTS.md`](EVENTS.md) | objects' script events (spawn, heartbeat, triggers, doors, damage, death, user-defined) and action queues; `kjk script coverage` | touching what runs scripts or what `Action…` routines do |
 | [`PAZAAK.md`](PAZAAK.md) | the card game: its rules from the game's data, the match in the sim, `PlayPazaak`, the three screens, the opponent | touching pazaak |
@@ -52,6 +53,7 @@ area you touch.
 | [`EQUIVALENCE.md`](EQUIVALENCE.md) | equivalence traces of a sim package through its public API, floats as bits: `kjk trace`, `kjk trace-diff`, the scenario files and test worlds, coverage of a trace run | proving a rewrite of a package behaves bit for bit as the old one |
 | [`TESTS.md`](TESTS.md) | the approved tests (`crates/approved_tests`): what each checks, running them, re-pinning the sim hash and jolt ceilings | before changing what they measure, or when one fails |
 | [`UI.md`](UI.md) | the game's screens: layouts, fonts, the paint and the stack, view-models, the HUD, actions and notices over the network; `kjk gui`, the `ui` console verbs | touching a screen, the menu, the HUD or what the UI sends |
+| [`UI-GUIDELINES.md`](UI-GUIDELINES.md) | the principles that keep a screen feeling like KOTOR, the five sizes and three distances screens are checked at, and the numbered rules the lint and the reviews use | before changing how a screen looks or works |
 | [`VFS.md`](VFS.md) | finding installs, archive formats, KOTOR and JA precedence, `ls`/`extract`/`check`, the fingerprint | a resource resolves to the wrong file, a game is not found |
 
 Living maps outside `docs/`:

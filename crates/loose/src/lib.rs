@@ -30,9 +30,9 @@
 mod air;
 mod body;
 mod cloth;
-mod profile;
 #[cfg(feature = "probes")]
 pub mod probes;
+mod profile;
 mod solver;
 pub mod switches;
 mod trace;

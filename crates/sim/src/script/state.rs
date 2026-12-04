@@ -168,9 +168,17 @@ pub struct State {
     pub last: BTreeMap<(u32, u8), u32>,
     /// Objects `SetCommandable(FALSE)` made deaf to actions.
     pub uncommandable: BTreeSet<u32>,
-    /// Creatures `SetOrientOnClick(FALSE)` keeps from turning in their
-    /// conversations (TSL).
-    pub unoriented: BTreeSet<u32>,
+    /// Creatures a script called `SetOrientOnClick` on, and whether it
+    /// turned their turning in conversations on or off (`turns_on_click`).
+    pub orient_on_click: BTreeMap<u32, bool>,
+    /// Objects `SetLockOrientationInDialog(TRUE)` keeps from turning toward
+    /// the listener in conversations; persists across conversations until
+    /// `SetLockOrientationInDialog(FALSE)` removes them.
+    pub lock_turn: BTreeSet<u32>,
+    /// Objects `SetLockHeadFollowInDialog(TRUE)` keeps from tracking the
+    /// listener with their head; persists across conversations until
+    /// `SetLockHeadFollowInDialog(FALSE)` removes them.
+    pub lock_head: BTreeSet<u32>,
     /// Objects `SetForceAlwaysUpdate(TRUE)` flagged (TSL): a conversation
     /// finds one of them as a line's speaker however far it stands from the
     /// owner (`dialogue::Step::speaker_for`).
@@ -356,6 +364,10 @@ pub struct State {
     /// The in-game screen a seat shows now (`SUBSCREEN_ID_*`, 0 none), as
     /// `GetSubScreenID` reads it: KOTOR's client keeps it (not saved).
     pub subscreen: u8,
+    /// Whether `StartCreditSequence` or a credits-rolling ending movie has
+    /// started: `EndGame(FALSE)` ends the game to the main menu once credits
+    /// roll, while any other `EndGame` loses the game (`Snapshot::lost`).
+    pub credits_started: bool,
 }
 
 /// Where the loading screen's hints stand, as the games save them. Each
@@ -514,6 +526,11 @@ pub struct Watched {
     /// When the last hit it took landed (`Fighter::last_attacker`).
     pub hit_at: u64,
     pub damaged_at: Option<u64>,
+    /// Staged cutscene damage (in hundredths of a hit point) owed since the
+    /// last damaged event (`Source::Script { staged: true, .. }`), which fires
+    /// `Hook::Damaged` even while a conversation holds the world without
+    /// releasing live-combat damage held back in `hp`.
+    pub staged_damage: i32,
 }
 
 /// The galaxy map: the planets scripts made available (shown) and
@@ -556,6 +573,16 @@ pub struct Perceived {
 }
 
 impl State {
+    /// Whether `who` turns to face whom it talks with: as a script's last
+    /// `SetOrientOnClick` set it, else unless its file says
+    /// `NotReorienting`.
+    pub fn turns_on_click(&self, who: u32, not_reorienting: bool) -> bool {
+        self.orient_on_click
+            .get(&who)
+            .copied()
+            .unwrap_or(!not_reorienting)
+    }
+
     pub(super) fn defer(
         &mut self,
         due_ms: u64,
@@ -873,12 +900,26 @@ impl State {
             out.u8(*kind);
             out.u32(*by);
         }
-        out.u32(self.unoriented.len() as u32);
-        for object in &self.unoriented {
-            out.u32(*object);
+        for on in [false, true] {
+            let objects: Vec<u32> = (self.orient_on_click.iter())
+                .filter(|&(_, &set)| set == on)
+                .map(|(&object, _)| object)
+                .collect();
+            out.u32(objects.len() as u32);
+            for object in objects {
+                out.u32(object);
+            }
         }
         out.u32(self.always_update.len() as u32);
         for object in &self.always_update {
+            out.u32(*object);
+        }
+        out.u32(self.lock_turn.len() as u32);
+        for object in &self.lock_turn {
+            out.u32(*object);
+        }
+        out.u32(self.lock_head.len() as u32);
+        for object in &self.lock_head {
             out.u32(*object);
         }
         out.u32(self.uncommandable.len() as u32);
@@ -1133,6 +1174,7 @@ impl State {
         }
         out.u8(self.hints.gameplay);
         self.hints.story.iter().for_each(|row| out.u8(*row));
+        out.u8(u8::from(self.credits_started));
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1221,11 +1263,24 @@ impl State {
             state.last.insert(key, input.u32()?);
         }
         for _ in 0..input.u32()? {
-            state.unoriented.insert(input.u32()?);
+            state.orient_on_click.insert(input.u32()?, false);
+        }
+        if input.since(crate::since::save::FIX_1003_NOT_REORIENTING) {
+            for _ in 0..input.u32()? {
+                state.orient_on_click.insert(input.u32()?, true);
+            }
         }
         if input.since(crate::since::save::CLAUDE_TSL_ONDERON) {
             for _ in 0..input.u32()? {
                 state.always_update.insert(input.u32()?);
+            }
+        }
+        if input.since(crate::since::save::TSL_CUTSCENE_VALIDATION) {
+            for _ in 0..input.u32()? {
+                state.lock_turn.insert(input.u32()?);
+            }
+            for _ in 0..input.u32()? {
+                state.lock_head.insert(input.u32()?);
             }
         }
         for _ in 0..input.u32()? {
@@ -1474,6 +1529,9 @@ impl State {
                 *row = input.u8()?;
             }
         }
+        if input.since(crate::since::save::FIX_MANAAN_BUGS) {
+            state.credits_started = input.u8()? != 0;
+        }
         Ok(state)
     }
 }
@@ -1484,9 +1542,14 @@ impl Watch {
         for (id, watched) in &self.seen {
             out.u32(*id);
             out.u32(watched.hp as u32);
-            out.u8(u8::from(watched.alive) | u8::from(watched.dead) << 1);
+            out.u8(u8::from(watched.alive)
+                | u8::from(watched.dead) << 1
+                | u8::from(watched.staged_damage > 0) << 2);
             out.u64(watched.hit_at);
             out.u64(watched.damaged_at.unwrap_or(u64::MAX));
+            if watched.staged_damage > 0 {
+                out.u32(watched.staged_damage as u32);
+            }
         }
         for last in [&self.attacked, &self.spelled] {
             out.u32(last.len() as u32);
@@ -1517,6 +1580,11 @@ impl Watch {
                 dead: life & 2 != 0,
                 hit_at: input.u64()?,
                 damaged_at: Some(input.u64()?).filter(|at| *at != u64::MAX),
+                staged_damage: if life & 4 != 0 {
+                    input.u32()? as i32
+                } else {
+                    0
+                },
             };
             watch.seen.insert(id, watched);
         }
@@ -1619,6 +1687,7 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
         target,
         at,
         caught,
+        rolled: Vec::new(),
     }))
 }
 
@@ -1777,12 +1846,14 @@ fn encode_action(out: &mut Writer, action: &Action) {
             dialog,
             asker,
             cue,
+            after_talk,
         } => {
             out.u8(10);
             out.u32(with.0);
             out.string(dialog);
             out.u32(asker.map_or(u32::MAX, |id| id.0));
             encode_cue(out, *cue);
+            out.u32(after_talk.unwrap_or(u32::MAX));
         }
         Action::Hold { talk } => {
             out.u8(11);
@@ -1914,6 +1985,11 @@ fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
             dialog: input.string()?,
             asker: optional_id(input)?,
             cue: decode_cue(input)?,
+            after_talk: if input.since(crate::since::save::FIX_STORY_BUGS_2026_12_01) {
+                optional_talk(input)?
+            } else {
+                None
+            },
         },
         11 => Action::Hold {
             talk: optional_talk(input)?,

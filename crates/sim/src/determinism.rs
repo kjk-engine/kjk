@@ -318,6 +318,7 @@ pub fn proving_ground_named(name: &str) -> Level {
         map_note: None,
         trap: None,
         interruptable: true,
+        not_reorienting: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -645,6 +646,8 @@ pub fn run(setup: &Setup, ticks: u64) -> Report {
                 snapshot: snapshot.clone(),
                 script: a.world.script_state().clone(),
                 stances: a.world.stance_ids(),
+                power_labels: a.world.power_labels(),
+                feat_labels: a.world.feat_labels(),
             }
             .encode();
         }

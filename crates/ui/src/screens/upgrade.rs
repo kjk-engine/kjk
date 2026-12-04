@@ -552,7 +552,7 @@ impl Screen for Upgrade {
                 let mut state = rows(&entries, None);
                 if let Some(list) = state.list.as_mut() {
                     for (row, (_, fits, _)) in list.rows.iter_mut().zip(&listed) {
-                        row.dimmed = !fits;
+                        row.look.dimmed = !fits;
                     }
                 }
                 state
@@ -647,4 +647,42 @@ impl Screen for Upgrade {
             "BTN_BACK"
         })
     }
+}
+
+/// The items the upgrade bench opens on (`upgrade:7`, `upgrade:9`): the
+/// game's first blaster pistol (item 7) and the lightsaber the player starts
+/// with (item 9), each with no slots, so that the bench's 3D view has a
+/// model to show.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    use crate::vm::UpgradeKind;
+    let pistol = if source.game() == vfs::Game::Kotor2 {
+        "w_blaste_01"
+    } else {
+        "g_w_blstrpstl001"
+    };
+    vm.upgrades = [
+        (7, pistol, UpgradeKind::Ranged),
+        (9, "g_w_lghtsbr01", UpgradeKind::Lightsaber),
+    ]
+    .into_iter()
+    .filter_map(|(id, template, kind)| {
+        let look = source.item(template)?;
+        Some(crate::vm::UpgradeItem {
+            id,
+            item: crate::vm::Entry {
+                name: look.name.clone(),
+                icon: Some(look.icon.clone()),
+                description: look.description.clone(),
+                ..crate::vm::Entry::default()
+            },
+            template: template.into(),
+            kind,
+            ..crate::vm::UpgradeItem::default()
+        })
+    })
+    .collect();
+    Ok(())
 }

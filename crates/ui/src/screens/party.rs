@@ -474,3 +474,12 @@ impl Screen for Party {
         out.quads
     }
 }
+
+/// The party selection a script opens, with the game's companions.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.party_selection = Some(source.party(false));
+    Ok(())
+}

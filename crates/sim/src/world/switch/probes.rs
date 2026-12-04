@@ -546,6 +546,7 @@ pub fn probes() -> crate::probe::Checks {
     ));
     checks.push(("led_companion_faces_the_arrival", led_faces_arrival()));
     checks.push(("xp_gained_while_switched_stays_behind", xp_stays_behind()));
+    checks.push(("object_switch_keeps_own_xp", object_switch_keeps_own_xp()));
     checks.push(("items_follow_a_switch_in_its_script", items_follow_switch()));
     checks
 }
@@ -626,6 +627,90 @@ fn xp_stays_behind() -> Result<String, String> {
         during == 1750 && after == 1000,
         format!(
             "the party's XP while switched {during}, switched back {after} (1000 at the switch)"
+        ),
+    )
+}
+
+/// A creature added to the party table by `AddAvailableNPCByObject` without
+/// joining the party (`AddPartyMember`) keeps its own XP when switched to,
+/// rather than inheriting the party's XP pool (TSL's B-4D4 on Telos and
+/// Bao-Dur's Remote on Malachor V). While switched, it cannot level up off
+/// the Exile's XP; once removed and switched back, the Exile's XP returns.
+fn object_switch_keeps_own_xp() -> Result<String, String> {
+    use crate::inventory::PARTY;
+    use crate::levels::{Choices, Class, Classes, SKILLS};
+
+    let (base_level, number) = ground(Some("tsl"))?;
+    let class = Class {
+        hit_die: 8,
+        skill_points: 2,
+        bab: (0..20).collect(),
+        saves: vec![[1, 1, 1]; 20],
+        defence: vec![0; 20],
+        feat_picks: vec![0; 20],
+        power_picks: vec![0; 20],
+        skill_order: (0..SKILLS as u8).collect(),
+        ..Class::default()
+    };
+    let classes = Classes {
+        classes: vec![class],
+        levels: vec![0, 1000, 3000],
+        ..Classes::default()
+    };
+    let level = base_level.with_scripts(library().with_classes(classes));
+    let mut world = SimWorld::new(WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
+    let standing = world
+        .snapshot()
+        .entities
+        .iter()
+        .find(|entity| entity.kind == Kind::Object(ObjectKind::Creature, number))
+        .map(|entity| entity.id)
+        .ok_or("no standing companion")?;
+    let mut state = world.script_state().clone();
+    state.party.available.remove(&STANDING);
+    state.set_xp(PARTY, 15_000);
+    world.set_script_state(state);
+    run(&mut world, 1, 0);
+
+    queue(&mut world, "probe_droid");
+    run(&mut world, 1, 0);
+    let switched = run(&mut world, 1, 0);
+    let droid_id = switched
+        .body(Seat(0))
+        .map(|e| e.id)
+        .ok_or("no switched body")?;
+    let level_before = switched
+        .get(droid_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+    let during_xp = world.script_state().xp(PARTY);
+
+    // Attempt to level up the switched droid; must be refused (0 XP).
+    let mut input = TickInput::default();
+    input.insert(Seat(0), Command::default());
+    input.act(Seat(0), crate::action::Action::LevelUp(Choices::default()));
+    let tick = world.tick() + 1;
+    let after_try = crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+    let level_after = after_try
+        .get(droid_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+
+    queue(&mut world, "probe_let_go");
+    run(&mut world, 1, 0);
+    let back = run(&mut world, 1, 0);
+    let returned_xp = world.script_state().xp(PARTY);
+
+    check(
+        droid_id != standing
+            && during_xp == 0
+            && switched.progress.xp == 0
+            && level_before == level_after
+            && returned_xp == 15_000
+            && back.progress.xp == 15_000,
+        format!(
+            "while switched: state xp {during_xp}, progress xp {}, level {level_before}->{level_after}; back: state xp {returned_xp}, progress xp {}",
+            switched.progress.xp, back.progress.xp
         ),
     )
 }
@@ -1125,6 +1210,8 @@ fn saved(ran: &Ran) -> Result<String, String> {
         snapshot: world.snapshot(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     let loaded = crate::Save::decode(&save.encode()).map_err(|error| error.to_string())?;
     let mut again = loaded.world(&ran.level, 1, None)?;

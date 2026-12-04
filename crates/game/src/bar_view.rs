@@ -508,11 +508,26 @@ fn use_bar(
 }
 
 /// Whether a slot's press of `content` joins the power wheel's queue of
-/// uses while the character is busy or uses wait there: a Force power or a
-/// mine. Items stay with the item picker (`pick_view`), which reads their
-/// keys itself.
+/// uses while the character is busy or uses wait there: a non-channeled
+/// Force power or a mine. Channeled powers (`Power::Lightning`,
+/// `Power::Drain`, `Power::Grip`) keep feeding `FORCE_POWER` while their
+/// bar key is held so they start as soon as the hand clears and continue
+/// channeling seamlessly; items stay with the item picker (`pick_view`),
+/// which reads their keys itself.
 fn queues(content: Content) -> bool {
-    matches!(content, Content::Power(_) | Content::Mine)
+    match content {
+        Content::Power(row) => !matches!(
+            sim::combat::force::of_row(row),
+            Some((
+                sim::combat::force::Power::Lightning
+                    | sim::combat::force::Power::Drain
+                    | sim::combat::force::Power::Grip,
+                _,
+            ))
+        ),
+        Content::Mine => true,
+        _ => false,
+    }
 }
 
 /// The bar's rules, no window (`kjk sim probes`, group "action_bar").
@@ -527,7 +542,8 @@ pub mod probes {
     use sim::combat::saber::Style;
     use sim::combat::sheet::feats;
     use sim::combat::spells::{
-        FORCE_POWER_FORCE_PUSH as PUSH, FORCE_POWER_HEAL as HEAL,
+        FORCE_POWER_DEATH_FIELD as DEATH_FIELD, FORCE_POWER_FORCE_PUSH as PUSH,
+        FORCE_POWER_FORCE_STORM as STORM, FORCE_POWER_HEAL as HEAL, FORCE_POWER_KILL as KILL,
         FORCE_POWER_LIGHTNING as LIGHTNING, FORCE_POWER_SPEED_BURST as SPEED,
     };
     use sim::probe::{Checks, check};
@@ -545,6 +561,10 @@ pub mod probes {
             ("conversation keys", talk_keys()),
             ("wheel keys use no slot", wheel_keys()),
             ("held powers ignore the start cost", held_powers()),
+            (
+                "channeled powers bypass the queue",
+                channeled_powers_bypass_queue(),
+            ),
             ("Force Pull reads Force Push", pull_reads_push()),
             (
                 "power descriptions quote the rulebook",
@@ -1477,6 +1497,26 @@ pub mod probes {
         check(
             seen == [true, false, false, false, false, false],
             format!("Power Blast, Power Attack, Push, mines, stealth, medpacs: {seen:?}"),
+        )
+    }
+
+    fn channeled_powers_bypass_queue() -> Result<String, String> {
+        let bypass = [STORM, LIGHTNING, DEATH_FIELD, KILL]
+            .into_iter()
+            .map(|row| (row, queues(Content::Power(row))))
+            .collect::<Vec<_>>();
+        let queued = [
+            Content::Power(PUSH),
+            Content::Power(HEAL),
+            Content::Power(SPEED),
+            Content::Mine,
+        ]
+        .into_iter()
+        .map(queues)
+        .collect::<Vec<_>>();
+        check(
+            bypass.iter().all(|&(_, q)| !q) && queued.iter().all(|&q| q),
+            format!("channeled {bypass:?}, queued {queued:?}"),
         )
     }
 }

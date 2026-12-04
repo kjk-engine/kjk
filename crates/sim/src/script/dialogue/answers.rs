@@ -20,7 +20,8 @@ impl Step<'_> {
         let Some(dlg) = library.dialogue(&dialog) else {
             return;
         };
-        self.state.talk.conversations[at].locked |= story(library, dlg, reply);
+        self.state.talk.conversations[at].locked |=
+            story_with_rules(library, dlg, reply, self.book);
         self.line(Line::Picked {
             ms: now,
             id,
@@ -42,7 +43,7 @@ impl Step<'_> {
         self.node_fade(&node.fade);
         let assigned = self.out.assigned.len();
         for call in [&node.script, &node.script2] {
-            self.call(call, id, owner, pc);
+            self.call_action(call, id, owner, pc);
         }
         let next = node
             .links
@@ -54,10 +55,24 @@ impl Step<'_> {
             .map(|link| link.index);
         match next {
             // What the reply's scripts assigned is queued before the next
-            // line's script queues its own (`Step::run_assigned`).
+            // line's script queues its own (`Step::run_assigned`). If that
+            // paused the conversation (`ActionPauseConversation`, e.g. a
+            // fade-out script on a transition reply), hold showing the next
+            // entry until `ActionResumeConversation` runs (`pass::advance`).
             Some(entry) => {
                 self.run_assigned(assigned);
-                self.show(id, entry);
+                if let Some(at) = self.state.talk.index(id)
+                    && self.state.talk.conversations[at].on_hold()
+                {
+                    let c = &mut self.state.talk.conversations[at];
+                    c.replies.clear();
+                    c.marks.clear();
+                    c.shown_ms = 0;
+                    c.until_ms = u64::MAX;
+                    self.state.talk.pending_entry.insert(id, entry);
+                } else {
+                    self.show(id, entry);
+                }
             }
             None => self.end(id, false),
         }
@@ -83,14 +98,16 @@ impl Step<'_> {
             return;
         };
         let node = &dlg.replies[reply as usize];
+        let until_ms = now + chosen_ms_with_rules(library, node, self.book);
+        let locked = story_with_rules(library, dlg, reply, self.book);
         let c = &mut self.state.talk.conversations[at];
-        c.locked |= story(library, dlg, reply);
+        c.locked |= locked;
         c.marks.clear();
         c.chosen = Some(Chosen {
             nth: place,
             by,
             from_ms: now,
-            until_ms: now + chosen_ms(library, node),
+            until_ms,
         });
         let line = Line::Shown {
             ms: now,

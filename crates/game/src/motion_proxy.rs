@@ -131,15 +131,21 @@ type Source = (
 
 /// Gives each mesh that wants one a proxy, and takes it from one that no
 /// longer does (or from every mesh, when there is no motion prepass).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn stand_in(
     prepasses: Option<Res<Prepasses>>,
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
     mut proxies: ResMut<ProxyMaterials>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     sources: Query<Source, Without<MotionProxy>>,
     proxied: Query<Entity, With<Proxied>>,
     mut commands: Commands,
 ) {
+    let modern_water = lighting.is_some_and(|l| l.enhanced())
+        && visual
+            .as_deref()
+            .map_or_else(crate::material::modern_water_enabled, |v| v.modern_water);
     if !prepasses.is_some_and(|prepasses| prepasses.motion) {
         for entity in &proxied {
             commands.entity(entity).remove::<Proxied>();
@@ -166,7 +172,7 @@ fn stand_in(
         let wants = layers.is_none_or(|layers| layers.intersects(&scene))
             && materials
                 .get(&material.0)
-                .is_some_and(OdysseyMaterial::wants_proxy);
+                .is_some_and(|m| m.wants_proxy_with(modern_water));
         if !wants {
             if has_proxy {
                 commands.entity(entity).remove::<Proxied>();

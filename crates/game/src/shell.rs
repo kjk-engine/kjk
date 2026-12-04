@@ -1,4 +1,4 @@
-//! KOTOR's shell pass (see `shell.wgsl`; the ProgFX shells, read from the
+//! KOTOR's shell pass (see `shell.wesl`; the ProgFX shells, read from the
 //! K1 executable for behaviour: a character's skinned meshes drawn again,
 //! each vertex pushed out along its normal, in a texture of their own,
 //! blended as the texture says): here the duel mode's red warning shell
@@ -22,7 +22,7 @@ use sim::SimId;
 use crate::cast::BodyRoots;
 use crate::material::OdysseyMaterial;
 
-const SHADER: Handle<Shader> = uuid_handle!("8f3c2a71-5d64-4b0e-9e1f-7a2b6c4d9e05");
+pub(crate) const SHADER: Handle<Shader> = uuid_handle!("8f3c2a71-5d64-4b0e-9e1f-7a2b6c4d9e05");
 
 /// How far a shell stands off its model (metres: KOTOR's 0.02).
 pub const PUSH_M: f32 = 0.02;
@@ -90,7 +90,7 @@ pub struct ShellPlugin;
 
 impl Plugin for ShellPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "shell.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "shell.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<ShellMaterial>::default());
     }
 }

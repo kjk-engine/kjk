@@ -336,8 +336,8 @@ fn ending() -> Checks {
             "end_without_death_screen",
             Before::Nothing,
             Some(0),
-            false,
-            both(&[Screen::End]),
+            true,
+            Vec::new(),
         ),
         (
             "end_after_credits",

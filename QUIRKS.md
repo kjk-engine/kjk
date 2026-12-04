@@ -1963,6 +1963,32 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Evidence:   the probes `target_close_offered` (approved test `use_actions`)
   and `door_closed_by_choice` (`use_walk`).
 
+### Q-0330a — a door a player closed does not run its OnOpen script when a player reopens it
+
+- Reference:  K1 and TSL (the executables run a door's `OnOpen` on every
+  open, and no player can close a door, so no player opens one twice).
+- Behaviour:  since a player can close a door (Q-0330), a player who
+  closes a door and opens it again runs its `OnOpen` a second time. This
+  matters in Taris's Sith base. The script of `ptar_trapdoor2` starts a
+  dialog that locks `ptar_trapdoor` and brings a shield droid, and only
+  the droid's death unlocks the door again. When the trap springs a second
+  time, it can lock the other door with no droid left to unlock it
+  (https://github.com/kjk-engine/kjk/issues/635, "Stuck in Taris Sith
+  Base").
+- Expected:   the original never runs the script twice for one player. A
+  door remembers that a player closed it, and the memory is saved with the
+  door. When any player opens the door again, it opens without running its
+  `OnOpen`, and the memory ends. A companion who follows the party through
+  the door opens it in the same way. The memory also ends when a script or
+  a character outside the party opens the door, when a key opens it, and
+  when a blow breaks it open. Each of those runs `OnOpen` as before. A script locking
+  or unlocking the door does not end the memory. A door no player closed
+  behaves as before.
+- Status:     fixed (approved 2026-12-04 by David (Superd22), pending the
+  maintainer's confirmation)
+- Ours:       `sim::world::uses::use_object`, `ObjectState::player_closed`
+- Evidence:   the probe `door_reopened_quietly` (`use_walk`).
+
 ### Q-0335 — out of combat a failed skill use floats "Skill Too Low", even one that sets the mine off
 
 - Reference:  K1 (the executable's disarm, recover and open-lock actions
@@ -2011,17 +2037,19 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   --only reputation`): 80 one way, 20 the other, a change of 5 leaves 25
   and 20.
 
-### Q-0360 — the 29th cutscene clip of each run is the 39th
+### Q-0360 — the 29th cutscene camera clip of each run is the 39th
 
-- Reference:  K1 and TSL (both executables' tables of animation numbers to
-  clip names)
-- Behaviour:  1028, 1228, 1428 and 1628 name `cut039`, `cut039w`,
-  `cut039l` and `cut039wl`, the clips 1038, 1238, 1438 and 1638 name;
-  neither executable holds a `cut029` string. TSL's lines that ask for
-  1428 (`attonend`, `atrend2`) play `cut039l`.
-- Expected:   `cut029` and its endings.
-- Status:     reproduced.
-- Ours:       `fmt_odyssey::dlg::cut_clip`
+- Reference:  K1 and TSL (`CGuiInGame::GetCameraAnimationName` vs `CSWCAnimBase::GetAnimationName`)
+- Behaviour:  `CGuiInGame::GetCameraAnimationName` maps 1028, 1228, 1428 and
+  1628 to `cut039`, `cut039w`, `cut039l` and `cut039wl` (the same clips as
+  1038–1638), whereas creature/body animations go through
+  `CSWCAnimBase::GetAnimationName` (`cut%03d%s` -> `cut029` / `cut029l`, used
+  e.g. for TSL `304nar` `visenter.dlg` collapsing and `s_male01.mdl`).
+- Expected:   `cut039*` only for camera animations (`CameraAnimation`); `cut029*`
+  for creature `AnimList` animations.
+- Status:     fixed (`camera_cut_clip` keeps `29 => 39` for camera clips;
+  `cut_clip` returns `cut029*` for creature/stunt clips).
+- Ours:       `fmt_odyssey::dlg::cut_clip`, `fmt_odyssey::dlg::camera_cut_clip`
 
 ### Q-0361 — Multiplayer roots the fast kata and the spin attacks
 
@@ -2336,3 +2364,490 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `kjk playthrough tsl @now.kjkv` and a `fight 60` goal, has no fight with
   the door locked. With the door unlocked, the party leaves the apartment
   and kills all the ambushers.
+
+### Q-0722 — A forced move to a mark where an unpushable body stands finishes beside it
+
+- Reference:  KOTOR 1 & TSL (`CSWSCreature::WalkUpdateLocationDistance`,
+  `ActionForceMoveToObject`, `ActionForceMoveToLocation`)
+- Behaviour:  When a scripted move's destination is occupied by a body that
+  cannot be pushed aside (such as the player's character or an active party
+  member), a normal move (`ActionMoveTo*`) bumps up to six times and ends
+  short of the mark so the queue continues, whereas a forced move
+  (`ActionForceMoveTo*`) retries until `fTimeout` (30 seconds by default)
+  and then teleports onto the mark. In scenes where the player stands on an
+  NPC's staging waypoint, a forced move freezes or circles against the
+  player for up to 30 seconds before popping onto them.
+- Expected:   a character reaching an occupied non-trigger mark would stop
+  beside the occupant and let the scene continue without stalling for the
+  timeout, while still entering any `OnEnter` trigger polygon around an exit
+  mark.
+- Status:     fixed. When an unpushable body stands within passing room of a
+  goal that is not inside an unentered `OnEnter` trigger, and the walker
+  stops on contact within `walking.walker.arrive_beside_m` (1.2 m) of the
+  goal, both normal and forced moves finish at once as `ArrivedBeside`.
+  Trigger goals still require entering the trigger's outline first, then end
+  inside the trigger rather than walking into the occupant.
+- Ours:       `sim::walk::kotor_step`, `sim::script::State` (`ArrivedBeside`)
+- Evidence:   `cantina_4_two_walkers_one_mark`,
+  `cantina_5a_player_on_nontrigger_mark`, and
+  `cantina_6_forced_move_occupied_mark` in `kjk sim probes --only cantina`.
+
+### Q-0730 — Force Jump costs a share of the Jedi's whole pool
+
+- Reference:  JA (Jedi Academy's Force jump, whose pool is always 100
+  points)
+- Behaviour:  While a Force jump rises, Jedi Academy takes a number of its
+  Force points every 0.2 or 0.3 seconds, more the faster the jumper rises,
+  divided by the jump's rank. Every Jedi Academy pool holds 100 points, so
+  these numbers are a percentage of the pool. kjk charged them as a
+  percentage of the Jedi's maximum Force points, so one full jump took 28% to
+  40% of any pool. A Jedi with 200 Force points paid about 80 points for one
+  jump, four times what Force Wave costs.
+- Expected:   a jump would cost the same small number of Force points
+  whatever the size of the pool.
+- Status:     fixed (the Force rebalance design, 2026-11-29). Each payment
+  is a flat number of hundredths of a Force point, divided by 1 at rank 1,
+  2 at rank 2 and 5 at rank 3 (`[jump.cost_divisor]`). A rank 3 jump rises
+  twice as high as a rank 2 jump, so dividing by the rank alone would make
+  it cost more than a rank 2 jump. A full held jump costs 7 Force points at
+  rank 1, 4.9 at rank 2 and 3.4 at rank 3. A short hop that never rises past a normal jump's height is
+  still free.
+- Ours:       `sim::motion::force_jump`, `[jump.cost_points]` and
+  `[jump.cost_divisor]` in `data/rules/force.toml`
+- Evidence:   `kjk sim probes --only flat_jump_cost`
+
+### Q-0731 — Heal needs no free hand and shows no gesture
+
+- Reference:  kjk's own stand-in for KOTOR's Cure, Heal and Master Heal
+  (Jedi Academy's team heal)
+- Behaviour:  The heal powers went off the moment the key was pressed, with
+  no hand held out. A player could use Heal in the middle of a lightsaber
+  swing, and again on the next frame.
+- Expected:   KOTOR plays a cast for every Force power, Heal included.
+- Status:     fixed (the Force rebalance design, 2026-11-29). Cure, Heal and
+  Master Heal need a free hand, as every other KOTOR power does, and the
+  Jedi holds the hand out for the cast time (`[casting.hand_ms]`). No
+  delay is added after the cast.
+- Ours:       `sim::world::powers::Cast::heal`
+- Evidence:   `kjk sim probes --only heal_needs_a_hand`
+
+### Q-0732 — Force Pull costs the Jedi's best push power
+
+- Reference:  kjk's own Force Pull (JA's pull; KOTOR has no pull row)
+- Behaviour:  Force Pull has no `spells.2da` row. It is cast at the rank of
+  the best push power the Jedi knows, and it was charged that power's
+  cost. A Jedi who knew Force Wave paid 20 Force points for a pull.
+- Expected:   Force Pull uses Force Push's row for its icon and its text, so
+  it would cost what Force Push costs.
+- Status:     fixed (the Force rebalance design, 2026-11-29). Force Pull
+  costs what Force Push costs, 10 Force points in both games. It is still
+  thrown at the rank of the best push the Jedi knows.
+- Ours:       `sim::combat::force::selected`
+- Evidence:   `kjk sim probes --only pull_costs_push`
+
+### Q-0733 — Absorbing a power gives a share of the absorber's own pool
+
+- Reference:  JA (Force Absorb)
+- Behaviour:  A Jedi Academy character under Force Absorb regains 6 Force
+  points when it is pushed or pulled, twice that at the second rank, and 1
+  point for each strike of lightning or drain. Every Jedi Academy pool
+  holds 100 points. kjk gave those numbers as a percentage of the
+  absorbing Jedi's maximum Force points, so a Jedi with a large pool
+  gained far more than the power had cost its caster.
+- Expected:   the gain would depend on the power absorbed, not on the
+  absorber's pool.
+- Status:     fixed (the Force rebalance design, 2026-11-29). A character
+  under Force Resistance or Force Immunity gains half of the Force points
+  the caster paid for a throw, and half of what the caster pays for each
+  strike of a held lightning or drain power.
+- Ours:       `sim::world::powers::Cast::feed`, `[absorb.throw_gain]` and
+  `[absorb.tick_gain]` in `data/rules/force.toml`
+- Evidence:   `kjk sim probes --only absorb_gains_half_the_cost`
+
+### Q-0734 — A Force throw always throws its target
+
+- Reference:  JA (the throw), K1 and TSL (`k_sp1_generic`'s Force Push,
+  Force Whirlwind and Force Wave)
+- Behaviour:  kjk throws with Jedi Academy's delivery and lets KOTOR's
+  impact script decide the rest. The script rolls Force Resistance and a
+  Reflex save before it stuns and harms its target. The delivery rolled
+  nothing, so a target that resisted or saved was still thrown across the
+  room, and Force Wave knocked it down at close range.
+- Expected:   KOTOR's own rolls would decide whether the target is thrown.
+- Status:     fixed (the Force rebalance design, 2026-11-29). Before Force
+  Push, Force Whirlwind, Force Wave or Force Pull throws a target, the
+  target rolls against Force Resistance. A target that resists is not
+  thrown, not knocked down, and is left out of the impact script. Otherwise
+  the target rolls a Reflex save against the Jedi's power DC. A target that
+  saves is thrown at half the speed and is not knocked down. The impact
+  script's own `ResistForce`, `ReflexSave` and `GetReflexAdjustedDamage`
+  on that target answer with the same rolls, so no target rolls twice
+  against one throw. Without a script, Force Whirlwind's stun uses the same
+  rolls.
+- Ours:       `sim::world::powers::Cast::push_pull`, `sim::script::Cast::rolled`,
+  `ResistForce` and `ReflexSave` in `sim::script::engine`
+- Evidence:   `kjk sim probes --only throw_allows_a_save` and
+  `kjk sim probes --only script_shares_the_rolls`
+
+### Q-0735 — A second throw strikes a target that is still down
+
+- Reference:  kjk's delivery of KOTOR's throws
+- Behaviour:  KOTOR's Force Wave stuns its target for 6 seconds and deals
+  one and a half times the caster's level in damage. Force Push and Force
+  Wave can be used again after 1.1 seconds. Each new Force Wave on enemies
+  who were still stunned by the last one dealt its damage again.
+- Expected:   a throw would not strike a target that the last throw still
+  holds down.
+- Status:     fixed (the Force rebalance design, 2026-11-29). A target that
+  is knocked down, held by Force Whirlwind, or held by a state that the
+  script of Force Push, Force Whirlwind or Force Wave applied is not thrown
+  by another of these powers. It is left out of the impact script, so it
+  takes no damage. The Jedi still pays for the power. Force Repulsion has
+  no throw of its own in kjk, so it is not one of these powers.
+- Ours:       `sim::world::powers::Cast::thrown_down`
+- Evidence:   `kjk sim probes --only no_second_wave_while_knocked_down`,
+  `no_second_wave_while_whirled` and `no_second_wave_while_stunned`
+
+### Q-0740 — KOTOR 1's Force points regenerate at a flat rate in combat
+
+- Reference:  K1 (kjk's own regeneration, after Jedi Academy's 20-second
+  refill for a full pool)
+- Behaviour:  Before this change, a character's Force points in K1 refilled
+  from empty in 20 seconds whatever the size of the pool, in combat and out
+  of it. A level 20 Jedi with 200 Force points regained 10 points per
+  second in the middle of a fight.
+- Expected:   a Jedi would run short of Force points in a long fight, as in
+  KOTOR, where Force points barely return during combat.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-29, updated 2026-11-30). Out of combat, the pool refills in 15
+  seconds (Q-0760). In combat, a character with Force points regains 1 point
+  per second plus 0.5 points per second for each point of its Wisdom
+  modifier, and never less than 1 point per second. Effects that raise Force
+  point regeneration add their percentage to this rate. Enemies follow the
+  same rule. A character without the Force refills its Stamina in 15
+  seconds, in combat and out of it. Stages that run no game scripts keep the
+  15-second refill in combat too. TSL keeps its own regeneration in combat
+  and uses the 15-second base refill out of combat (Q-0760).
+- Ours:       `sim::combat::force::combat_rate`,
+  `sim::combat::force::regenerate_fighting`, the regeneration step in
+  `sim::world::powers`; `force.pool.combat_rate` and
+  `force.pool.wisdom_rate` in `data/rules/force.toml`
+- Evidence:   `kjk sim probes --only "force points"`: the checks
+  `padawan_in_combat`, `master_in_combat`, `low_wisdom_in_combat`,
+  `refills_out_of_combat` and `stamina_unchanged`.
+
+### Q-0741 — Force points stop regenerating for 1 second after a power
+
+- Reference:  Jedi Academy (its powers stop regeneration while they run)
+- Behaviour:  Before this change, Force points did not regenerate while
+  Force Speed, Force Armor, Force Immunity, Affect Mind, Fury or Force
+  Sight was running, nor during a Force Jump.
+- Expected:   a toggled power would leave regeneration running, as in TSL,
+  where toggled powers never stop it.
+- Status:     changed (the Force rebalance design of 2026-11-29, waiting for
+  the owner's approval). Toggled powers and a Force Jump no longer stop
+  regeneration. Instead, every Force power that costs Force points stops
+  regeneration for 1 second after it is paid for. A thrown lightsaber
+  counts as such a power. Lightning and a grip still stop regeneration
+  while they run, and a drain power still pauses it with each strike. A
+  power that is kept going by holding its key pays again every second, so
+  its 1-second pause lasts until 1 second after the key is let go.
+- Ours:       `ForceState::cast_pause_until` and `ForceState::pausing` in
+  `sim::combat::force`, `Cast::pay` in `sim::world::powers`;
+  `force.pool.cast_pause_ms` in `data/rules/force.toml`
+- Evidence:   `kjk sim probes --only "force points"`: the checks
+  `pause_after_power` and `toggles_regenerate`.
+
+### Q-0742 — A party member's alignment changes power costs in KOTOR 1
+
+- Reference:  K1 (`forceadjust.2da`, which K1 ships as TSL does)
+- Behaviour:  kjk read `forceadjust.2da` only in TSL. In K1 every power
+  cost the amount in its description, whatever the character's alignment.
+  Whether K1's own executable adjusts costs by the table is not mapped.
+- Expected:   a light side Jedi would pay more for a dark side power and
+  less for a light side power, and the reverse for a dark side Jedi, as in
+  TSL.
+- Status:     changed (the Force rebalance design of 2026-11-29, waiting for
+  the owner's approval). K1 now loads the table and each power's side from
+  `spells.2da`. A party member pays from 75% to 175% of the listed cost by
+  alignment. Each point of Charisma modifier lowers a cost above the listed
+  one by 5 percentage points, never below the listed cost. Characters
+  outside the party pay the listed cost. K1 has no room Force ratings.
+- Ours:       `fill` and `force_rules` in `session::sheets`,
+  `ForceRules::cost` in `sim::module`
+- Evidence:   `kjk sim probes --only "k1 force costs"` on a machine with
+  the K1 install.
+
+### Q-0743 — A Jedi's lightsaber specials are charged as if the pool were at most 40 points
+
+- Reference:  Jedi Academy (a special costs a percentage of the Force pool)
+- Behaviour:  Under Jedi Academy's rules a kata costs half of the
+  character's maximum Force points. A Jedi with 200 Force points paid 100
+  of them for one kata.
+- Expected:   a special would cost a Jedi about what it costs in Jedi
+  Academy, where pools are about 100 points.
+- Status:     changed (the Force rebalance design of 2026-11-29, waiting for
+  the owner's approval). For a character with Force points, a pool larger
+  than 40 points counts as 40 when the cost of a lightsaber special is
+  worked out. A kata then costs at most 20 Force points, a forward or back
+  special 10, and a side special 4. A character without the Force is
+  charged from the whole Stamina bar as before. Feat attacks already cost a
+  Force user nothing.
+- Ours:       `Kit::charged_pool` in `sim::combat::saber`;
+  `saber_moves.costs.force_pool_cap` in `data/rules/saber_moves.toml`
+- Evidence:   `kjk sim probes --only "force points"`: the check
+  `kata_cost`.
+
+### Q-0750 — A scripted lightning or drain power strikes on a balanced interval while held
+
+- Reference:  JA (a held lightning or drain power runs as long as its key is
+  held); KOTOR (each power is one cast with one cost)
+- Behaviour:  In Jedi Academy, a lightning or drain power of rank 2 or 3
+  keeps going while the key is held, and its cost is charged again for
+  every second it continues. kjk used to run the power's KOTOR impact
+  script again every second the key was held and to charge the cost every
+  second. PR #947 then cut every scripted use off after 0.5 seconds so
+  held rank 2–3 powers stopped channeling altogether.
+- Expected:   rank 2 and 3 lightning and drain powers stay continuously
+  channeled while their key is held (matching JA's channeling feel),
+  while pacing scripted damage and Force point drain to match KOTOR's
+  Force rebalance.
+- Status:     changed (restored continuous channeling with Force rebalance
+  pacing). Rank 1 (`Shock`, `Drain Force`) remains a 0.5 s single-strike
+  use. At ranks 2 and 3 (`Force Lightning`, `Force Storm`, `Drain Life`,
+  `Death Field`, `Improved Drain Force`, `Master Drain Force`), where
+  the power's script runs, holding the key keeps the channel going past
+  its first 0.5 s: it strikes immediately on start (retrying every
+  50 ms if no target is yet caught) and then once every
+  `force.channel.impact_every_ms` (2 seconds), paying its listed cost
+  once for the first 0.5 seconds and the same amount again over each
+  `impact_every_ms` it continues. Where no script runs, the power keeps
+  Jedi Academy's per-second held drain and 50 ms strikes.
+- Ours:       `sim::world::powers::Cast::run`, `sim::combat::force::channel_cost`
+- Evidence:   `kjk sim probes --only "tsl force"`, the
+  `lightning_and_drain_strike_once` check.
+
+### Q-0751 — A scripted grip is charged once
+
+- Reference:  JA (a grip is charged again for every second it is held);
+  KOTOR (Wound, Choke, Kill and Force Crush are one cast with one cost)
+- Behaviour:  kjk charged a grip whose KOTOR script runs once when the grip
+  took hold, and then again every second while the script's deferred damage
+  was still waiting. A Choke that lasts 6 seconds therefore cost about six
+  times its listed Force points.
+- Expected:   the grip would cost its listed Force points once, as in KOTOR.
+- Status:     fixed (the Force rebalance, 2026-11-29). Where the power's
+  script runs, the Jedi is charged the listed cost once, when the grip
+  takes hold, and nothing while the grip lasts. Where no script runs, the
+  grip keeps Jedi Academy's charge per second.
+- Ours:       `sim::world::powers::Cast::start`, `sim::combat::force::channel_cost`
+- Evidence:   `kjk sim probes --only "tsl force"`, the
+  `scripted_grip_charged_once` check.
+
+### Q-0752 — An extra attack adds half a weapon hit
+
+- Reference:  KOTOR (an extra attack per round is a whole extra attack)
+- Behaviour:  kjk has no rounds, so it turns extra attacks into damage. Each
+  extra attack per round used to add the full damage of a hit to every
+  weapon hit. Master Speed, with 2 extra attacks, tripled weapon damage.
+- Expected:   KOTOR's extra attack is one more attack roll per round, which
+  can miss.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-29). Each extra attack adds 50% of the hit's damage. Knight Speed
+  multiplies weapon damage by 1.5 and Master Speed by 2. The same rule
+  applies to the extra attacks of TSL's lightsaber forms and of scripts.
+- Ours:       `sim::combat::effects::extra_attack_damage`, called from
+  `sim::world::harm`
+- Evidence:   `kjk sim probes --only "tsl force"`, the
+  `speed_extra_attack_damage` check.
+
+### Q-0753 — A scripted Force Armor prevents no damage
+
+- Reference:  KOTOR (Force Aura, Force Shield and Force Armor add +2, +4 and
+  +6 to Defense and saving throws); JA (the protection powers stop 40%, 60%
+  and 80% of incoming damage and charge Force points for it)
+- Behaviour:  kjk used to apply Jedi Academy's damage prevention on top of
+  the bonuses that the power's KOTOR script applied.
+- Expected:   the power would do what its KOTOR description says.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-29). Where the power's script applied its own bonuses, a hit
+  deals its full damage and takes no Force points. Jedi Academy's damage
+  prevention applies only where no script runs.
+- Ours:       `sim::world::harm` (the `force::protect` call)
+- Evidence:   `kjk sim probes --only "tsl force"`, the `scripted_force_armor`
+  check.
+
+### Q-0754 — Force powers reach 15 meters, cones and grips 10 meters
+
+- Reference:  JA (Force Push 13 meters, Force Whirlwind and Force Wave 26
+  meters, lightning and drain 52 meters in a line, Force Storm 7.6 meters,
+  Death Field 13 meters, grips 6.5 meters); kjk's stuns, fears, droid
+  powers, Slow, Force Suppression and Force Breach reached 26 meters
+- Behaviour:  The ranges came from Jedi Academy's multiplayer maps and
+  differed by a factor of eight between powers.
+- Expected:   KOTOR's fights take place in rooms, and a power is used on an
+  enemy the Jedi can see.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-29). Force Push, Force Pull, Force Wave, lightning and drain in a
+  line, stuns, fears, droid powers, Slow, Force Suppression, Force Breach
+  and TSL's aimed powers with a personal range reach 15 meters. Force
+  Whirlwind, Force Storm, Death Field, Wound, Choke, Kill and Force Crush
+  reach 10 meters. Heal, Valor and Affect Mind keep their ranges. The
+  enemy AI casts a push no farther away than the push reaches.
+- Ours:       `data/rules/force.toml` (`push.aimed_reach`, `push.area_reach`,
+  `channel.line_range`, `crowd.reach`, `lightning.radius`, `drain.radius`,
+  `grip.range`), `sim::combat::force::push_pull_reach`,
+  `sim::combat::ai::power_reach`
+- Evidence:   `kjk sim probes --only "tsl force"`, the `power_ranges`
+  check.
+
+### Q-0760 — Out-of-combat Force points refill in 15 seconds in both games
+
+- Reference:  JA (an empty Force pool refills in 20 seconds); TSL
+  (`regeneration.2da` sets `fpregentime` to 90 seconds and `outofcombat` to
+  1.0, refilling an unmodified pool in 90 seconds)
+- Behaviour:  Between fights, waiting 20 seconds in KOTOR 1 or up to 90
+  seconds in KOTOR 2 for Force points to recover created dead time before
+  the next encounter.
+- Expected:   out-of-combat recovery between fights should be brisk without
+  making in-combat Force pools bottomless.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-30). `force.pool.refill_ms` is 15,000 ms. In KOTOR 1 an empty pool
+  refills in 15 seconds out of combat, 1 point at a time. In KOTOR 2 an
+  unmodified pool also refills in 15 seconds out of combat (`regenerate_tsl`
+  scales the out-of-combat base rate to `table.time / 15` when that exceeds
+  `table.out_of_combat`), while feats, forms, items and room Force ratings
+  still add on top and in-combat regeneration is unchanged.
+- Ours:       `data/rules/force.toml` (`pool.refill_ms`),
+  `sim::combat::force::regen_every`, `sim::combat::force::regenerate_tsl`
+- Evidence:   `kjk sim probes --only "force points"` (`refills_out_of_combat`)
+  and `kjk sim probes --only "tsl force"` (`party_regenerates`).
+
+### Q-0761 — Party combat state governs Force regeneration and Force Speed
+
+- Reference:  KOTOR (`party::in_combat`, hostile creatures fighting within
+  `PartyCombat`); JA (`combat_until`, an 8-second timer after dealing or
+  taking a blow)
+- Behaviour:  Party Force regeneration and `Force Speed`'s movement
+  multiplier checked each fighter's 8-second `combat_until` hit timer.
+  Running away from a boss for 8 seconds without exchanging blows switched on
+  out-of-combat Force regeneration and doubled `Master Speed` to 2.0x in the
+  middle of the fight, while killing the last enemy kept slow in-combat
+  regeneration running until the 8-second timer expired.
+- Expected:   a party member remains in combat for as long as a hostile foe
+  is fighting near the party, and leaves combat as soon as the last fighting
+  foe falls.
+- Status:     fixed (the Force rebalance, owner's decision of 2026-11-30).
+  In a module, party Force regeneration in `sim::world::powers` and party
+  combat movement in `sim::world::movement` use `Res<InCombat>`
+  (`party::in_combat`). Non-party creatures also stay on in-combat Force
+  regeneration while targeting, engaging or chasing a foe.
+- Ours:       `sim::world::powers::Cast::upkeep`,
+  `sim::world::movement::move_actors`
+- Evidence:   `kjk sim probes --only "force points"`, the
+  `party_combat_state_gates_refill` check.
+
+### Q-0762 — Cure, Heal and Master Heal cost twice their listed Force points
+
+- Reference:  KOTOR (`spells.2da` lists 15, 25 and 30 Force points in K1, or
+  15, 20 and 25 in TSL, before alignment and room adjustments)
+- Behaviour:  With alignment discounts, a high-Wisdom Jedi could cast `Heal`
+  or `Master Heal` for 12 to 17 Force points out of a 250 to 330 point bar,
+  making healing powers nearly free compared to medpacs and offensive powers.
+- Expected:   Force healing should be a meaningful spend from the Force pool
+  rather than something spammed throughout a boss fight.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-30). `ModuleData::power_cost` multiplies the base Force cost of
+  `Cure`, `Heal` and `Master Heal` by `force.heal.cost_times` (2.0) before
+  alignment and room adjustments apply.
+- Ours:       `data/rules/force.toml` (`heal.cost_times`),
+  `sim::module::ModuleData::power_cost`
+- Evidence:   `kjk sim probes --only "force points"`, the `heal_cost_doubled`
+  check.
+
+### Q-0763 — AI Jedi and Sith use Force Pull and guided Throw Lightsaber
+
+- Reference:  KOTOR (enemies can cast `Throw Lightsaber`, and KOTOR has no
+  separate `Force Pull`); JA (computer-controlled Jedi pull fleeing targets
+  and throw their sabers)
+- Behaviour:  `combat::ai` filtered out `force::PULL`, and `Cast::Press`
+  released `Throw Lightsaber` after one tick so a thrown saber turned back
+  after 0.5 seconds instead of flying to its target.
+- Expected:   melee bosses and Jedi pursue fleeing targets with `Force Pull`
+  and `Throw Lightsaber` when out of sword reach.
+- Status:     changed (the Force rebalance, owner's decision of
+  2026-11-30). Melee AI fighters who know a Force Push rank can choose
+  `Force Pull` against a standing target outside melee reach, and AI
+  fighters holding a lit lightsaber who know `Throw Lightsaber` or `Advanced
+  Throw Lightsaber` hold and aim the throw through its outbound flight.
+- Ours:       `sim::combat::ai::power_cast`, `sim::combat::choose::score`,
+  `sim::world::minds::choices::Chooser::powers`, `sim::world::minds`
+- Evidence:   `kjk sim probes --only "enemy choices"`, the `pulls_fleeing_foe`
+  and `throws_saber_at_range` checks.
+
+### Q-0764 — The Sandral and Matale quarrel can end after its "[Success]" line
+
+- Reference:  K1 (BioWare's data in `modules/danm14ad_s.rim`, conversation
+  `dan14_cutscene`). The executable plays that data as it is.
+- Behaviour:  in the quarrel between Nurik Sandral and Ahlan Matale, the
+  persuade reply "Children grow up and leave eventually." links first to
+  the entry "[Success] My little Rahasia..." with no condition. Its second
+  link goes to the entry "[Failure] Not with a Matale she won't!". Because
+  the first link has no condition, the player always sees "[Success]".
+  The silent reply after that entry has one link, to Rahasia's entry
+  "Father...". That link holds only when the script `k_con_perseasy` passes.
+  The script makes a new persuade roll each time it runs. When the roll
+  fails, no link holds and the conversation ends right after "[Success]".
+  The scene that ends the quest (`k_pman_scene09`, journal `dan_romance`)
+  then never plays, and the quest stays open. The roll can only fail when
+  the main character's Persuade rank, divided by their level plus 5, is
+  between 0.5 and 0.75. In that range it fails 25% of the time. The other
+  persuade replies of this file put the roll on the link to their success
+  entry and give the failure entry as the next link.
+- Expected:   the roll decides between the "[Success]" and the "[Failure]"
+  entries, as in the other persuade replies of the file. A failed roll then
+  shows "[Failure]" and the conversation goes on.
+- Status:     fixed (approved 2026-12-03 by David (Superd22), pending the
+  maintainer's confirmation). kjk moves the `k_con_perseasy` condition from
+  the silent reply's link onto the persuade reply's link to the "[Success]"
+  entry. The silent reply's link is then unconditional. The change is made
+  only on a conversation named `dan14_cutscene` whose persuade reply,
+  silent reply and three entries have the talk-table lines and links
+  described above. A mod that ships a different file under that name keeps
+  its own links. The K1 Community Patch does not fix this conversation.
+- Ours:       `sim::script::dialogue::fixes` (`persuade_on_success_link`),
+  applied by `Library::with_dialogues`
+- Evidence:   `kjk sim probes --only "persuade roll"`, GitHub issue
+  https://github.com/kjk-engine/kjk/issues/960. With the roll set to fail,
+  `dan14_cutscene` shows "[Failure]" and goes on. The same conversation
+  under another name ends after "[Success]". With the roll set to pass,
+  both show "[Success]" and then "Father...".
+
+### Q-0765 — Dendis Dobo plays his first-meeting lines after Samhan is jailed
+
+- Reference:  TSL (Obsidian's data in `modules/202tel_dlg.erf`, conversation
+  `dendis.dlg`). The retail executable plays that data as shipped.
+- Behaviour:  if the player arrests Samhan Dobo (`202TEL_Samhan_Gone = 1`)
+  before speaking to Dendis Dobo, Dendis first plays entry 11 and entry 12
+  (`c_local_set(30)`), which clear `LocalBoolean[30]` via `a_local_reset(30)`
+  but never call `a_talktrue` (`LocalBoolean[10]` stays `0`). On the next
+  visit, `StartingList[2]` (entry 10, the post-arrest greeting without Samhan)
+  checks `c_talkedto` (`Not = 0`) AND `c_glob_bool_set("202TEL_Samhan_Gone")`
+  with `Not2 = 1`, which inverts `202TEL_Samhan_Gone = 1` to false. The
+  conversation falls through to `StartingList[3]` (entry 6, the first-meeting
+  greeting warning about Samhan), which runs `a_talktrue` and advances to
+  entry 7 where Samhan speaks his interjection line from jail
+  (`wp_samhan_jail`).
+- Expected:   `StartingList[2]` should require `202TEL_Samhan_Gone = 1`
+  (`Not2 = 0`), and entry 11/12 should mark Dendis as spoken to via
+  `a_talktrue`. TSLRCM fixes `Not2` on `StartingList[2]` (and adds
+  `a_stockstore_01` to entries 10 and 11).
+- Status:     kept (owner's decision of 2026-12-04). kjk evaluates the
+  vanilla `dendis.dlg` conditions and scripts as authored.
+- Ours:       `sim::script::dialogue::lines`, `sim::script::dialogue::start`
+- Evidence:   GitHub issue https://github.com/kjk-engine/kjk/issues/1021.
+  The reporter's `202tel` save preserved `LocalNumber[31] = 10` (Samhan's
+  discount), `LocalBoolean[30] = 0`, `LocalBoolean[10] = 0`, and
+  `202TEL_Samhan_Gone = 1`; running `dendis.dlg` under vanilla data matches
+  the retail fallback to entry 6 and entry 7, while `KJK_WORKSHOP=on`
+  (TSLRCM) routes to entry 10.

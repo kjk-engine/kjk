@@ -116,6 +116,8 @@ pub fn kitchen_sink() -> (Level, Save) {
         snapshot: run.world.snapshot(),
         script: run.world.script_state().clone(),
         stances: run.world.stance_ids(),
+        power_labels: run.world.power_labels(),
+        feat_labels: run.world.feat_labels(),
     };
     fill(&mut save, &ground);
     (ground, save)
@@ -213,9 +215,13 @@ fn fill(save: &mut Save, ground: &Level) {
     script.heartless.insert(2);
     script.listening.insert(2);
     script.uncommandable.insert(2);
-    script.unoriented.insert(2);
+    script.orient_on_click.insert(2, false);
+    script.orient_on_click.insert(3, true);
+    script.lock_turn.insert(2);
+    script.lock_head.insert(2);
     script.always_update.insert(2);
     script.pazaak_won = true;
+    script.credits_started = true;
     script.last_detect_ms = 2_000;
     script.next = 9;
     script.next_effect = 3;
@@ -427,7 +433,9 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         locations: _,
         last: _,
         uncommandable: _,
-        unoriented: _,
+        orient_on_click: _,
+        lock_turn: _,
+        lock_head: _,
         always_update: _,
         occupants: _,
         spawned: _,
@@ -492,11 +500,14 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         button_mash: _,
         subscreen: _,
         hints: _,
+        credits_started: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
-        delayed, next, bench_up, actions, locations, last, uncommandable, unoriented,
-        always_update, occupants, spawned, perceived, rounds, effects, spell_events, applied,
+        delayed, next, bench_up, actions, locations, last, uncommandable,
+        orient_on_click,
+        lock_turn, lock_head, always_update, occupants, spawned, perceived, rounds, effects,
+        spell_events, applied,
         removed, bashes, next_effect, listening, patterns, items, next_item,
         gold, purses, party, talk, heartless, trades, journal, xp, careers,
         unspent, levelling, strikes, swung, known, kept, galaxy, corpses, goals, intents,
@@ -504,7 +515,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         perception, stealth_xp, stealth_loss, pazaak, pazaak_won, components,
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
-        cost_multipliers, button_mash, subscreen, hints,
+        cost_multipliers, button_mash, subscreen, hints, credits_started,
     );
     out
 }

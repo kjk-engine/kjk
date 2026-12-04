@@ -1,7 +1,7 @@
 //! The scene's acceleration structures (`docs/LIGHTING-PLAN.md`, steps 6c
 //! and 6d). A shader traces rays against them with a ray query. Under
 //! Shadows at Ultra, each light's shadow is one ray toward the light
-//! (`odyssey.wgsl`'s `ray_visibility`). The debug view `KJK_SHADOW_DEBUG=5`
+//! (`odyssey.wesl`'s `ray_visibility`). The debug view `KJK_SHADOW_DEBUG=5`
 //! also traces rays against them (`ray_debug`).
 //!
 //! The structures can be built on a card that offers ray queries
@@ -176,11 +176,26 @@ pub fn asked() -> Option<bool> {
 /// functions read it, as they cannot read a resource.
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 
+/// Whether ray-traced acceleration structures are actively traced this frame
+/// (`RayQueries::traced`). Material specialization reads it alongside `available()`.
+static TRACED_IN_SHADERS: AtomicBool = AtomicBool::new(false);
+
 /// Whether the structures can be built this run (`RayQueries::available`).
 /// The Odyssey material's layout then has the top-level structure, and a
 /// build can read Bevy's buffers.
 pub fn available() -> bool {
     AVAILABLE.load(Ordering::Relaxed)
+}
+
+/// Whether ray-traced structures are actively traced (`RayQueries::traced`).
+pub fn traced_in_shaders() -> bool {
+    TRACED_IN_SHADERS.load(Ordering::Relaxed)
+}
+
+/// Records whether ray-traced structures are actively traced for material
+/// key specialization.
+pub fn set_traced_in_shaders(traced: bool) {
+    TRACED_IN_SHADERS.store(traced, Ordering::Relaxed);
 }
 
 /// Whether the card offers ray queries, whether the structures can be
@@ -206,6 +221,10 @@ pub struct RayQueries {
     /// Shadows is at Ultra or `KJK_RAYS=on` asks for it, and the
     /// anti-aliasing is TAA or DLSS.
     pub traced: bool,
+    /// The scene cameras are currently held on the warm-up layer while
+    /// pipelines compile (`lifecycle_view::SceneHold`). Structures are kept
+    /// empty without rebuilding BLAS/TLAS until the hold lifts.
+    pub held: bool,
 }
 
 /// On a door's model root. Its meshes get structures as a placeable's do.
@@ -341,6 +360,7 @@ impl Plugin for RayStructuresPlugin {
             offered,
             available: offered && !metal && asked() != Some(false),
             traced: false,
+            held: false,
         };
         AVAILABLE.store(queries.available, Ordering::Relaxed);
         info!(
@@ -382,7 +402,7 @@ impl Plugin for RayStructuresPlugin {
                 .resource_mut::<Assets<bevy::render::storage::ShaderBuffer>>()
                 .get_mut(&crate::dangly::SWAY)
         {
-            list.buffer_description.usage |= BufferUsages::BLAS_INPUT;
+            list.buffer_usage |= BufferUsages::BLAS_INPUT;
         }
         if queries.available {
             app.init_resource::<RayProps>()
@@ -414,16 +434,22 @@ fn choose(
     let ultra = *settings == crate::shadows::ShadowSettings::Ultra || asked() == Some(true);
     let blended = temporal.is_some_and(|temporal| temporal.used.temporal());
     let traced = queries.available && ultra && blended;
+    TRACED_IN_SHADERS.store(traced, Ordering::Relaxed);
     if queries.traced != traced {
         info!(traced, "ray-traced shadows");
         queries.traced = traced;
     }
 }
 
-/// Copies whether the structures are traced this frame into the render
-/// world.
-fn extract_traced(main: Extract<Res<RayQueries>>, mut queries: ResMut<RayQueries>) {
+/// Copies whether the structures are traced and whether the scene is held for
+/// pipeline warm-up into the render world.
+fn extract_traced(
+    main: Extract<Res<RayQueries>>,
+    hold: Extract<Option<Res<crate::lifecycle_view::SceneHold>>>,
+    mut queries: ResMut<RayQueries>,
+) {
     queries.traced = main.traced;
+    queries.held = hold.as_deref().is_some_and(|hold| hold.0);
 }
 
 /// A mesh with no skin's structure, in the mesh's own frame. `size` is
@@ -529,7 +555,7 @@ pub struct RayStructures {
     tlas: Tlas,
     /// The number of each geometry of the placeables' and the doors' merged
     /// structures, as the mesh's own instance would carry it. The shader reads it at a hit on a
-    /// merged structure (`odyssey.wgsl`'s `ray_number`).
+    /// merged structure (`odyssey.wesl`'s `ray_number`).
     numbers: Buffer,
     posed: Vec<Posed>,
     swayed: Vec<Posed>,
@@ -779,7 +805,7 @@ const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
 
 /// The geometry flags of a mesh. A mesh cut by a texture is not opaque, so
 /// a later part can reject a hit on it. Under Ultra every hit comes as a
-/// candidate, and such a mesh casts whole (`odyssey.wgsl`'s
+/// candidate, and such a mesh casts whole (`odyssey.wesl`'s
 /// `ray_visibility`).
 fn geometry_flags(opaque: bool) -> AccelerationStructureGeometryFlags {
     if opaque {
@@ -1154,7 +1180,7 @@ pub(crate) fn build(
         return;
     };
     let structures = &mut *structures;
-    if !queries.traced {
+    if !queries.traced || queries.held {
         forget(structures, &mut ctx);
         return;
     }
@@ -1692,6 +1718,7 @@ fn facts(queries: Res<RayQueries>, mut facts: ResMut<console::DumpFacts>) {
             "offered": queries.offered,
             "available": queries.available,
             "traced": queries.traced,
+            "held": queries.held,
             "instances": load(&INSTANCES_USED),
             "dependencies": load(&DEPENDENCIES),
             "character_structures": load(&CHARACTER_STRUCTURES),

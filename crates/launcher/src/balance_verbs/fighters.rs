@@ -24,14 +24,14 @@ use sim::levels::{Career, Plan};
 
 /// Who fights: a creature template, or a player character.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Spec {
+pub(crate) enum Spec {
     Template(String),
     Character(Build),
 }
 
 /// A player character's build.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Build {
+pub(crate) struct Build {
     /// The class its levels are in (`classes.2da` row) and the total level.
     pub class: u8,
     pub level: u8,
@@ -211,7 +211,7 @@ fn style_feats(style: Style) -> &'static [u16] {
 
 /// `build`'s sheet (see the module documentation): `scores` its first
 /// class's recommended scores, `library` the game's classes and items.
-pub(super) fn sheet(
+pub(crate) fn sheet(
     build: &Build,
     library: &sim::script::Library,
     scores: [u8; 6],
@@ -279,7 +279,7 @@ pub(super) fn sheet(
 
 /// The recommended scores (strength to charisma) `classes.2da` gives
 /// `class`, as quick creation reads them.
-pub(super) fn scores(table: &fmt_odyssey::twoda::TwoDa, class: u8) -> [u8; 6] {
+pub(crate) fn scores(table: &fmt_odyssey::twoda::TwoDa, class: u8) -> [u8; 6] {
     ["str", "dex", "con", "int", "wis", "cha"].map(|column| {
         table
             .column(column)
@@ -290,6 +290,6 @@ pub(super) fn scores(table: &fmt_odyssey::twoda::TwoDa, class: u8) -> [u8; 6] {
 }
 
 /// The class whose scores a build starts with.
-pub(super) fn first_class(build: &Build) -> u8 {
+pub(crate) fn first_class(build: &Build) -> u8 {
     build.before.map_or(build.class, |(base, _)| base)
 }

@@ -1163,6 +1163,16 @@ pub fn ground_tilt(source: &dyn Source, appearance: u32, tables: &mut Tables) ->
         .unwrap_or(0.0)
 }
 
+/// How far (degrees) a body of `appearance.2da` row `appearance` turns its
+/// head up or down as it looks at someone (`head_arc_v`); none where blank.
+/// Read by the views alone (`game::head_look`); the sim turns no head.
+pub fn head_arc_v(source: &dyn Source, appearance: u32, tables: &mut Tables) -> Option<f32> {
+    tables
+        .get(source, "appearance")
+        .and_then(|appearances| appearances.float(appearance as usize, "head_arc_v"))
+        .filter(|arc| arc.is_finite() && *arc >= 0.0)
+}
+
 /// A weapon's model (`item::model_name`).
 pub fn weapon_model(source: &dyn Source, base_item: i64, variation: i64) -> Option<String> {
     let base_items = Tables::default().get(source, "baseitems")?;
@@ -1204,7 +1214,7 @@ pub fn floor_model(source: &dyn Source, template: &str) -> Option<(String, i64)>
     let model = weapon_model_in(
         &base_items,
         base,
-        uti.root.int("ModelVariation").unwrap_or(0),
+        uti.root.int("ModelVariation").unwrap_or(1).max(1),
     )?;
     let turn = usize::try_from(base)
         .ok()
@@ -1229,7 +1239,7 @@ fn item_model_in(source: &dyn Source, base_items: &TwoDa, template: &str) -> Opt
     weapon_model_in(
         base_items,
         uti.root.int("BaseItem")?,
-        uti.root.int("ModelVariation").unwrap_or(0),
+        uti.root.int("ModelVariation").unwrap_or(1).max(1),
     )
 }
 

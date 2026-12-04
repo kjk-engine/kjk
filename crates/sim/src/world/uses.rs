@@ -19,21 +19,28 @@ use crate::snapshot::SimId;
 /// How far (metres, across the floor) a player reaches with `verb`: a
 /// conversation's range, a door's reach, a container's otherwise.
 pub fn reach(kind: ObjectKind, verb: Verb) -> f32 {
+    reach_with_rules(kind, verb, &rules::DEFAULTS)
+}
+
+/// [`reach`] reading a live [`rules::RuleBook`].
+pub fn reach_with_rules(kind: ObjectKind, verb: Verb, book: &rules::RuleBook) -> f32 {
     match (kind, verb) {
-        (_, Verb::Talk) => crate::script::CONVERSATION_RANGE,
-        (ObjectKind::Door, _) => crate::script::DOOR_REACH,
-        _ => super::containers::REACH,
+        (_, Verb::Talk) => book.scripts.talk.conversation_range,
+        (ObjectKind::Door, _) => book.scripts.moves.door_reach,
+        _ => book.items.containers.reach,
     }
 }
 
 /// How high above where an object stands the line to it ends (metres): a
 /// door's or a container's middle.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub const MIDDLE_M: f32 = rules::interaction::using::MIDDLE_M;
 
 /// How far above a placeable's action point its line of sight ends.
 pub const ACTION_SIGHT_M: f32 = rules::interaction::using::ACTION_SIGHT_M;
 
 /// How far above or below a player (metres) what it uses may stand.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub const HEIGHT_REACH_M: f32 = rules::interaction::using::HEIGHT_REACH_M;
 
 /// What a Use is aimed at: its object, where it stands (metres) and the
@@ -44,6 +51,7 @@ pub(super) struct Target {
     pub at: [f32; 3],
     pub middle: [f32; 3],
     pub point: Option<[f32; 3]>,
+    pub action_sight: Option<[f32; 3]>,
 }
 
 impl Target {
@@ -59,21 +67,38 @@ impl Target {
     /// from (`may_use`). A placeable with a drawn shape that stands out
     /// toward the user is reached where the line from the user to its
     /// middle first meets that shape, if that is nearer (`body_point`).
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn aimed(
-        mut self,
+        self,
         level: &super::Level,
         kind: ObjectKind,
         facts: &ObjectData,
         from: [f32; 3],
     ) -> Target {
+        self.aimed_with_rules(level, kind, facts, from, &rules::DEFAULTS)
+    }
+
+    /// [`Self::aimed`] reading a live [`rules::RuleBook`].
+    pub fn aimed_with_rules(
+        mut self,
+        level: &super::Level,
+        kind: ObjectKind,
+        facts: &ObjectData,
+        from: [f32; 3],
+        book: &rules::RuleBook,
+    ) -> Target {
         match kind {
             ObjectKind::Placeable => {
-                let body = body_point(level, self.index, self.at, from);
+                let body = body_point_with_rules(level, self.index, self.at, from, book);
                 if let Some(point) = facts.nearest_use_point(from) {
                     if math::flat_distance(point, from) < math::flat_distance(self.at, from) {
                         self.at = point;
                     }
-                    self.middle = [point[0], point[1], point[2] + ACTION_SIGHT_M];
+                    self.action_sight = Some([
+                        point[0],
+                        point[1],
+                        point[2] + book.interaction.using.action_sight_m,
+                    ]);
                 }
                 if let Some(point) = body
                     && math::flat_distance(point, from) < math::flat_distance(self.at, from)
@@ -81,7 +106,9 @@ impl Target {
                     self.at = point;
                 }
             }
-            ObjectKind::Door => self.point = crate::target::action_point(level, facts, from),
+            ObjectKind::Door => {
+                self.point = crate::target::action_point_with_rules(level, facts, from, book)
+            }
             _ => {}
         }
         self
@@ -90,20 +117,26 @@ impl Target {
     /// A creature at its body's origin (metres), aimed at its eyes (over
     /// a counter it stands behind); anything else where it was placed,
     /// aimed at its middle.
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn new(index: u32, creature: Option<[f32; 3]>, placed: [f32; 3]) -> Target {
-        match creature {
-            Some(at) => Target {
-                index,
-                at,
-                middle: [at[0], at[1], at[2] + MIDDLE_M],
-                point: None,
-            },
-            None => Target {
-                index,
-                at: placed,
-                middle: [placed[0], placed[1], placed[2] + MIDDLE_M],
-                point: None,
-            },
+        Self::new_with_rules(index, creature, placed, &rules::DEFAULTS)
+    }
+
+    /// [`Self::new`] reading a live [`rules::RuleBook`].
+    pub fn new_with_rules(
+        index: u32,
+        creature: Option<[f32; 3]>,
+        placed: [f32; 3],
+        book: &rules::RuleBook,
+    ) -> Target {
+        let middle_m = book.interaction.using.middle_m;
+        let at = creature.unwrap_or(placed);
+        Target {
+            index,
+            at,
+            middle: [at[0], at[1], at[2] + middle_m],
+            point: None,
+            action_sight: None,
         }
     }
 }
@@ -123,7 +156,18 @@ pub fn body_point(
     at: [f32; 3],
     from: [f32; 3],
 ) -> Option<[f32; 3]> {
-    let middle = [at[0], at[1], at[2] + MIDDLE_M];
+    body_point_with_rules(level, index, at, from, &rules::DEFAULTS)
+}
+
+/// [`body_point`] reading a live [`rules::RuleBook`].
+pub fn body_point_with_rules(
+    level: &super::Level,
+    index: u32,
+    at: [f32; 3],
+    from: [f32; 3],
+    book: &rules::RuleBook,
+) -> Option<[f32; 3]> {
+    let middle = [at[0], at[1], at[2] + book.interaction.using.middle_m];
     let trace = level.with(None, |world| {
         world.trace(
             [from[0], from[1], middle[2]],
@@ -141,8 +185,9 @@ pub fn body_point(
 
 /// Whether `object` takes `verb`: a door opens, and closes where it may
 /// (`closable`), a container opens, a useable placeable is used, a living
-/// creature is talked to. Nothing else, and nothing without facts.
-pub(super) fn applies(object: &Object, verb: Verb, alive: bool) -> bool {
+/// creature that is not stunned is talked to. Nothing else, and nothing
+/// without facts.
+pub(super) fn applies(object: &Object, verb: Verb, talkable: bool) -> bool {
     let Some(facts) = object.facts.as_deref() else {
         return false;
     };
@@ -151,7 +196,7 @@ pub(super) fn applies(object: &Object, verb: Verb, alive: bool) -> bool {
         (ObjectKind::Door, Verb::Close) => closable(facts, &object.state),
         (ObjectKind::Placeable, Verb::Open) => facts.container,
         (ObjectKind::Placeable, Verb::Use) => facts.useable && !facts.container,
-        (ObjectKind::Creature, Verb::Talk) => alive,
+        (ObjectKind::Creature, Verb::Talk) => talkable,
         _ => false,
     }
 }
@@ -181,6 +226,7 @@ pub fn closable(facts: &ObjectData, state: &crate::snapshot::ObjectState) -> boo
 /// range on the ground's plane (reone's `navigateTo`, a flat distance)
 /// [verify in the exe]: Dantooine's Administrator across a desk taller than
 /// the player's eye, Dxun's Kumus on his ridge 6 m above the path.
+#[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(super) fn may_use(
     level: &super::Level,
     states: Option<&[u8]>,
@@ -189,28 +235,44 @@ pub(super) fn may_use(
     kind: ObjectKind,
     verb: Verb,
 ) -> bool {
+    may_use_with_rules(level, states, player, target, kind, verb, &rules::DEFAULTS)
+}
+
+/// [`may_use`] reading a live [`rules::RuleBook`].
+pub(super) fn may_use_with_rules(
+    level: &super::Level,
+    states: Option<&[u8]>,
+    player: &MotionState,
+    target: &Target,
+    kind: ObjectKind,
+    verb: Verb,
+    book: &rules::RuleBook,
+) -> bool {
     let me = math::scale(player.origin, UNIT);
     let (dx, dy, dz) = (
         target.at[0] - me[0],
         target.at[1] - me[1],
         target.at[2] - me[2],
     );
-    let reach = reach(kind, verb);
-    let at_point = target
-        .point
-        .is_some_and(|point| math::flat_distance(me, point) <= crate::target::door_point_reach());
+    let reach = reach_with_rules(kind, verb, book);
+    let at_point = target.point.is_some_and(|point| {
+        math::flat_distance(me, point) <= crate::target::door_point_reach_with_rules(book)
+    });
     if dx * dx + dy * dy > reach * reach && !at_point {
         return false;
     }
     if kind == ObjectKind::Creature && verb == Verb::Talk {
         return true;
     }
-    if dz.abs() > HEIGHT_REACH_M {
+    if dz.abs() > book.interaction.using.height_reach_m {
         return false;
     }
     let mut eye = me;
     eye[2] += player.eye_height * UNIT;
-    crate::target::in_sight_near(level, states, eye, target.middle, target.index)
+    crate::target::in_sight_near_with_rules(level, states, eye, target.middle, target.index, book)
+        || target.action_sight.is_some_and(|sight| {
+            crate::target::in_sight_near_with_rules(level, states, eye, sight, target.index, book)
+        })
 }
 
 /// What the step's uses tell the scripts.
@@ -294,8 +356,12 @@ pub(super) fn use_object(
             if let Some(link) = facts.exit().filter(|_| !locked) {
                 Outcome::Leave(link.clone())
             } else if object.state.state == 0 && object.state.opens(facts.opens) {
-                object.state.state = facts.opening(Some(from));
-                events.opened.0.push((id, Some(who), true));
+                let opening = if object.state.reopen_by_player(facts.opening(Some(from))) {
+                    scripts::Opening::Reopened
+                } else {
+                    scripts::Opening::Opened
+                };
+                events.opened.0.push((id, Some(who), opening));
                 Outcome::Done
             } else if object.state.state == 0 && facts.opens != Opens::Never {
                 // A locked door used may speak its `Conversation` once its
@@ -317,7 +383,7 @@ pub(super) fn use_object(
         // A door broken open stays open (`world::objects`).
         (ObjectKind::Door, Verb::Close) => {
             if object.state.state != 0 && !object.state.broken(&facts) {
-                object.state.state = 0;
+                object.state.close_by_player();
                 events.closed.0.push((id, who));
             }
             Outcome::Done
@@ -354,6 +420,6 @@ pub(super) fn use_object(
 pub(crate) mod probes;
 #[cfg(feature = "probes")]
 pub use probes::{
-    Choosing, Walked, probes, script_probes, security_walk_probes, walk_and_choose_from,
-    walk_probes,
+    Choosing, Walked, action_point_sight_probes, paralyzed_talker_probes, probes, script_probes,
+    security_walk_probes, walk_and_choose_from, walk_probes,
 };

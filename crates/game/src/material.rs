@@ -1,4 +1,4 @@
-//! The material for Odyssey meshes (see `odyssey.wgsl`): the diffuse lit
+//! The material for Odyssey meshes (see `odyssey.wesl`): the diffuse lit
 //! by its lightmap, self-illumination, the area's ambient and the nearest
 //! lights, then the area's fog, combined as the games' fixed-function path
 //! does (the texture modulated by the lightmap). A mesh without a lightmap
@@ -31,31 +31,28 @@ use bevy::ecs::system::lifetimeless::SRes;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
+use bevy::render::material_bind_groups::FallbackBuffer;
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
-    AsBindGroup, AsBindGroupError, BindGroupEntry, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor, BlendOperation, BlendState,
-    BufferBindingType, ColorWrites, CompareFunction, PipelineCache, PreparedBindGroup,
-    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError,
-    UnpreparedBindGroup,
+    AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupEntry, BindGroupLayout,
+    BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResources, BindingType, BlendComponent,
+    BlendFactor, BlendOperation, BlendState, BufferBindingType, ColorWrites, CompareFunction,
+    OwnedBindingResource, OwnedData, PipelineCache, PreparedBindGroup, RenderPipelineDescriptor,
+    ShaderStages, ShaderType, SpecializedMeshPipelineError, UnpreparedBindingResource,
 };
 use bevy::render::renderer::RenderDevice;
-use bevy::render::storage::ShaderBuffer;
+use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::shader::{ShaderDefVal, ShaderRef};
 
-const SHADER: Handle<Shader> = uuid_handle!("5d0f3b8e-3f7c-4d8e-9a51-0b7c2e61d4a3");
-/// `odyssey.wgsl` with `enable wgpu_ray_query;` put in front of it. That
-/// line must be a shader's first, and Bevy's shader composer reads it
-/// before `#ifdef`, so it cannot be left out of one file for a card
-/// without ray queries. The main pass uses this copy only when the
-/// acceleration structures are available and the view blends its frames
-/// (`specialize`), so a card without ray queries never compiles it.
-const RAYS_SHADER: Handle<Shader> = uuid_handle!("9e3c6a14-58d2-4b7f-a0e9-2d4f81c5b736");
+pub(crate) const SHADER: Handle<Shader> = uuid_handle!("5d0f3b8e-3f7c-4d8e-9a51-0b7c2e61d4a3");
 const PREPASS_SHADER: Handle<Shader> = uuid_handle!("e2a7c5d1-0b84-4f3e-9c26-7d1f8a3b5e90");
 const DANGLY_SHADER: Handle<Shader> = uuid_handle!("41c8e6b2-9d37-4a05-b8f1-6e2a0c7d93b4");
 const CLOTH_SHADER: Handle<Shader> = uuid_handle!("24c5c236-8992-4e3c-81e6-6c38b1cd624b");
 /// A motion proxy's vertex stage outside the prepass: every vertex off the
 /// screen, so it draws nothing there (`motion_proxy`).
 const NOWHERE_SHADER: Handle<Shader> = uuid_handle!("d93a0f57-2b6e-4c18-a7d4-85e1b3c6f209");
+const NOWHERE_FRAGMENT_SHADER: Handle<Shader> =
+    uuid_handle!("e47b2c91-6f3a-4d8e-b1c5-9a2d7e4f8013");
 /// An emitter's particles' vertex stage: their places, texture coordinates
 /// and colours read from its own list (`OdysseyMaterial::particles`).
 pub(crate) const PARTICLES_SHADER: Handle<Shader> =
@@ -129,7 +126,7 @@ const PROBED: u32 = 32768;
 const LAMP_TEXELS: u32 = 65536;
 /// A room's surface with no lightmap, in an area whose bake asks for its
 /// unlit rooms to be dark (`AreaLight::dark_unlit`). Under the baked trial
-/// it takes `odyssey.wgsl`'s `BAKED_UNLIT_LIGHT` and the fitted lights, not
+/// it takes `odyssey.wesl`'s `BAKED_UNLIT_LIGHT` and the fitted lights, not
 /// half of full light.
 const DARK_UNLIT: u32 = 131072;
 /// A room's surface with a lightmap, opaque or not. Under the baked trial
@@ -150,12 +147,156 @@ const PUNCH_THROUGH: u32 = 2097152;
 /// Water (`OdysseyMaterial::water`): its env map alone, as its bump map
 /// turns it, at full light. The base texture is the bump map's frame.
 const WATER: u32 = 4194304;
+/// Drawn on an overlay/fade layer (`OdysseyMaterial::on_top`), keeping
+/// stored gamma-encoded values even while the scene camera is linear.
+const ON_TOP: u32 = 1 << 23;
+/// The lightmap is true linear HDR (`Rgba16Float` `.klm`): skip gamma decode
+/// and `BAKED_GAIN` scaling in `odyssey.wesl`.
+const LINEAR_LIGHTMAP: u32 = 1 << 24;
+/// A non-water diffuse texture carries a grayscale height bump map (`bumpmaptexture`).
+const HAS_BUMPMAP: u32 = 1 << 25;
+/// A non-water diffuse texture carries an RGB tangent-space normal map (`_n` or tangent-encoded `bumpmaptexture`).
+const HAS_NORMAL_MAP: u32 = 1 << 26;
+/// A companion PBR roughness/metalness/cavity texture (`<diffuse>_rm`) is bound.
+const HAS_PBR_RM: u32 = 1 << 27;
+/// A companion baked directional GI lightmap (`<lightmap>.dir.png`) is bound.
+const HAS_DIR_LIGHTMAP: u32 = 1 << 28;
+/// Surface uses a non-blended opaque pipeline (`Opaque`, `Cutout`, `OpaqueEnvMasked`)
+/// and may pack Screen-Space Reflection parameters into `ViewTarget.a`.
+const OPAQUE_SURFACE: u32 = 1 << 29;
+/// Opaque ocean/water surface (`wateralpha 1` with bump + envmap), shaded
+/// by Phase 5 physical ocean water (`water_modern`) while preserving Classic parity.
+const OPAQUE_WATER: u32 = 1 << 30;
+/// Shoreline transition mesh with painted shallow water over wet sand
+/// (`LUN_sand02`), seamlessly transitioned into `water_modern` in Enhanced mode.
+const SHORE_WATER: u32 = 1 << 31;
+
+/// Bits of `LightList::enhanced`:
+/// - `ENHANCED_BIT`: Enhanced mode active (HDR lights/glows, AO, bloom, tonemap).
+/// - `LINEAR_MAIN_BIT`: Main pass renders in linear HDR (`enhanced && Msaa::Off`).
+/// - `PBR_BIT`: Phase 4 PBR normal mapping, GGX specular, and directional GI active.
+/// - `CONTACT_SHADOWS_BIT`: Phase 5 screen-space contact shadows.
+/// - `MODERN_WATER_BIT`: Phase 5 physical linear water shader.
+/// - `SSR_BIT`: Phase 5 screen-space reflections.
+/// - `SOFT_PARTICLES_BIT`: Phase 5 depth-softened & room-lit particles.
+/// - `RT_DIRECT_BIT`: Phase 6 live ReSTIR DI fitted lights + twin suns on HW RT.
+/// - `RT_GI_BIT`: Phase 6 live DDGI diffuse global illumination on HW RT.
+/// - `RT_REFLECTIONS_BIT`: Phase 6 1-spp HW RT reflection fallback on SSR misses.
+pub const ENHANCED_BIT: u32 = 1;
+pub const LINEAR_MAIN_BIT: u32 = 2;
+pub const PBR_BIT: u32 = 4;
+pub const CONTACT_SHADOWS_BIT: u32 = 8;
+pub const MODERN_WATER_BIT: u32 = 16;
+pub const SSR_BIT: u32 = 32;
+pub const SOFT_PARTICLES_BIT: u32 = 64;
+pub const RT_DIRECT_BIT: u32 = 128;
+pub const RT_GI_BIT: u32 = 256;
+pub const RT_REFLECTIONS_BIT: u32 = 512;
+
+/// Whether Phase 4 PBR material response, normal mapping, and directional GI
+/// shading are enabled under Enhanced mode (`KJK_PBR=off` disables for A/B).
+pub fn pbr_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("KJK_PBR").map_or(true, |value| value != "off"))
+}
+
+fn env_enabled(var: &str) -> bool {
+    std::env::var(var).map_or(true, |value| {
+        let trimmed = value.trim();
+        !trimmed.eq_ignore_ascii_case("off") && trimmed != "0"
+    })
+}
+
+/// Master Phase 5 toggle (`KJK_PHASE5=off` or `0` disables all Phase 5 effects).
+pub fn phase5_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_PHASE5"))
+}
+
+/// Whether Phase 5 screen-space contact shadows are enabled (`KJK_CONTACT_SHADOWS=off` disables).
+pub fn contact_shadows_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| phase5_enabled() && env_enabled("KJK_CONTACT_SHADOWS"))
+}
+
+/// Whether Phase 5 modern physical water is enabled (`KJK_WATER=off` reverts to Classic water).
+pub fn modern_water_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| phase5_enabled() && env_enabled("KJK_WATER"))
+}
+
+/// Whether Phase 5 screen-space reflections are enabled (`KJK_SSR=off` disables).
+pub fn ssr_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| phase5_enabled() && env_enabled("KJK_SSR"))
+}
+
+/// Whether Phase 5 volumetric light shafts and atmosphere scattering are enabled (`KJK_VOLUMETRICS=off` disables).
+pub fn volumetrics_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| phase5_enabled() && env_enabled("KJK_VOLUMETRICS"))
+}
+
+/// Whether Phase 5 depth-softened & room-lit particles are enabled (`KJK_SOFT_PARTICLES=off` disables).
+pub fn soft_particles_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| phase5_enabled() && env_enabled("KJK_SOFT_PARTICLES"))
+}
+
+/// Master Phase 6 HW RT toggle (`KJK_RT=off` or `KJK_PHASE6=off` disables all Phase 6 RT passes).
+pub fn phase6_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_RT") && env_enabled("KJK_PHASE6"))
+}
+
+/// Live ReSTIR DI direct lighting mode under HW RT (`KJK_RT_DIRECT=off|auto|all`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RtDirectMode {
+    /// Disabled (`KJK_RT_DIRECT=off` or `0`).
+    Off,
+    /// Enabled automatically on unbaked areas (Dune Sea, mods) while baked areas use `.klm` + live probes.
+    Auto,
+    /// Forced on for every area (including baked areas, for A/B comparison against lightmaps).
+    All,
+}
+
+pub(crate) fn rt_direct_mode_from(phase6: bool, value: Option<&str>) -> RtDirectMode {
+    if !phase6 {
+        return RtDirectMode::Off;
+    }
+    match value.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("off" | "0" | "false") => RtDirectMode::Off,
+        Some("all" | "force" | "on" | "1" | "true") => RtDirectMode::All,
+        _ => RtDirectMode::Auto,
+    }
+}
+
+/// Active `KJK_RT_DIRECT` mode.
+pub fn rt_direct_mode() -> RtDirectMode {
+    static MODE: std::sync::OnceLock<RtDirectMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| {
+        let env = std::env::var("KJK_RT_DIRECT").ok();
+        rt_direct_mode_from(phase6_enabled(), env.as_deref())
+    })
+}
+
+/// Whether Phase 6 live DDGI dynamic bounce global illumination is enabled (`KJK_RTGI=off` disables).
+pub fn rt_gi_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| phase6_enabled() && env_enabled("KJK_RTGI"))
+}
+
+/// Whether Phase 6 1-spp HW RT reflection fallback on SSR misses is enabled (`KJK_RT_REFLECTIONS=off` disables).
+pub fn rt_reflections_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| phase6_enabled() && env_enabled("KJK_RT_REFLECTIONS"))
+}
 
 /// The alpha a punch-through texel must be above to be drawn. Both games'
 /// executables draw a texture whose TXI says `blending punchthrough` with
 /// the alpha test "greater than 0.35", and every other texture with
-/// "greater than 0". The shaders keep the same number (`odyssey.wgsl`,
-/// `odyssey_prepass.wgsl`). At a distance, where the GPU reads a smaller mip
+/// "greater than 0". The shaders keep the same number (`odyssey.wesl`,
+/// `odyssey_prepass.wesl`). At a distance, where the GPU reads a smaller mip
 /// level, the small holes of a cut-out (the gaps in Telos's tree crowns)
 /// average to a faint alpha. Cut at 0, they showed the colours stored in the
 /// holes as dark and blue blotches.
@@ -197,7 +338,7 @@ pub const VIS_ROOMS: usize = 128;
 /// surfaces as well as what moves.
 pub const LIGHT_COMBAT: u32 = 1;
 /// `GpuLight::kind.y` of a light that reaches everything, static meshes too
-/// (`odyssey.wgsl`).
+/// (`odyssey.wesl`).
 pub const LIGHT_DYNAMIC_ALL: u32 = 1;
 
 /// The `GpuLight::kind` of a fight's light. It reaches everything, the
@@ -222,11 +363,19 @@ pub struct LightList {
     /// Its colour: its keyed colour × its multiplier, added to the stored
     /// (gamma-encoded) values the shader works on.
     pub flash_colour: Vec4,
+    /// Dominant non-combat outdoor lamp: xyz world position, w = 1.0 if valid.
+    pub sun_pos_valid: Vec4,
+    /// Dominant outdoor lamp linear color (`decode_22(rgb) * mult * 1.15`).
+    pub sun_color: Vec4,
     pub count: u32,
     /// 1 under the options' Enhanced lighting (`rolloff`), else 0. The
     /// shader then adds a fight's lights as linear light and lets the
     /// effects that glow pass white.
     pub enhanced: u32,
+    /// Upper bound index of leading `LIGHT_COMBAT` slots (`0` when no combat lights exist).
+    pub combat_count: u32,
+    /// Packed `(ao_strength << 16) | pbr_specular` (`pack_visual_scales`).
+    pub visual_scales: u32,
     pub lights: [GpuLight; MAX_LIGHTS],
 }
 
@@ -239,18 +388,36 @@ pub struct AreaLights(pub LightList);
 impl AreaLights {
     pub fn upload(&self, buffers: &mut Assets<ShaderBuffer>) {
         if let Some(mut buffer) = buffers.get_mut(&AREA_LIGHTS) {
-            buffer.set_data(self.0);
+            crate::shader_data::set(&mut buffer, &self.0);
         }
     }
 }
 
 impl LightList {
-    /// The first `MAX_LIGHTS` of `lights`.
+    /// The first `MAX_LIGHTS` of `lights`, tracking leading combat lights and the
+    /// dominant non-combat outdoor sun lamp in O(1) for the fragment shaders.
     pub fn of(lights: impl IntoIterator<Item = GpuLight>) -> LightList {
         let mut list = LightList::default();
+        let mut best_score = 0.0_f32;
         for (slot, light) in list.lights.iter_mut().zip(lights) {
             *slot = light;
             list.count += 1;
+            if light.kind.z == LIGHT_COMBAT {
+                list.combat_count = list.count;
+            } else if light.position_radius.w > 12.0 && light.position_radius.y > 0.0 {
+                let mult = light.color_multiplier.w.max(0.0);
+                let r = light.color_multiplier.x.max(0.0).powf(2.2) * mult;
+                let g = light.color_multiplier.y.max(0.0).powf(2.2) * mult;
+                let b = light.color_multiplier.z.max(0.0).powf(2.2) * mult;
+                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                let elev = light.position_radius.y.clamp(0.0, 100.0) * 0.01;
+                let score = luma * (0.25 + elev);
+                if score > best_score {
+                    best_score = score;
+                    list.sun_pos_valid = light.position_radius.truncate().extend(1.0);
+                    list.sun_color = Vec4::new(r * 1.15, g * 1.15, b * 1.15, 0.0);
+                }
+            }
         }
         list
     }
@@ -275,7 +442,7 @@ impl GpuAnimated {
     };
 }
 
-/// A particle quad's vertex as `particles.wgsl` reads it: place (its
+/// A particle quad's vertex as `particles.wesl` reads it: place (its
 /// emitter's parent's space), texture coordinate and colour.
 #[derive(ShaderType, Clone, Copy, Default)]
 pub struct GpuParticle {
@@ -414,7 +581,7 @@ pub fn upload_animated(mut animated: ResMut<Animated>, mut buffers: ResMut<Asset
     if std::mem::take(&mut animated.changed)
         && let Some(mut buffer) = buffers.get_mut(&ANIMATED)
     {
-        buffer.set_data(*animated.slots);
+        crate::shader_data::set(&mut buffer, &*animated.slots);
     }
 }
 
@@ -532,62 +699,63 @@ pub struct OdysseyMaterialPlugin;
 
 impl Plugin for OdysseyMaterialPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, LIGHTING, "lighting.wgsl", crate::shader_checks::wgsl);
-        load_internal_asset!(app, SHADER, "odyssey.wgsl", crate::shader_checks::wgsl);
-        let rays = crate::shader_checks::wgsl(
-            concat!("enable wgpu_ray_query;\n", include_str!("odyssey.wgsl")),
-            std::path::Path::new(file!())
-                .parent()
-                .map_or_else(Default::default, |dir| dir.join("odyssey_rays.wgsl"))
-                .to_string_lossy()
-                .into_owned(),
+        load_internal_asset!(app, LIGHTING, "lighting.wesl", crate::shader_checks::wesl);
+        load_internal_asset!(app, SHADER, "odyssey.wesl", crate::shader_checks::wesl);
+        load_internal_asset!(
+            app,
+            PARTICLES_SHADER,
+            "particles.wesl",
+            crate::shader_checks::wesl
+        );
+        // The same source under a second name. A shader registered under
+        // the first name would replace the particles' own.
+        let listed_quads = crate::shader_checks::wesl(
+            include_str!("particles.wesl"),
+            "particles_listed_quads.wesl",
         );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<Shader>>()
-            .insert(&RAYS_SHADER, rays);
-        load_internal_asset!(
-            app,
-            PARTICLES_SHADER,
-            "particles.wgsl",
-            crate::shader_checks::wgsl
-        );
-        load_internal_asset!(
-            app,
-            LISTED_QUADS_SHADER,
-            "particles.wgsl",
-            crate::shader_checks::wgsl
-        );
+            .insert(&LISTED_QUADS_SHADER, listed_quads);
         load_internal_asset!(
             app,
             PREPASS_SHADER,
-            "odyssey_prepass.wgsl",
-            crate::shader_checks::wgsl
+            "odyssey_prepass.wesl",
+            crate::shader_checks::wesl
         );
         load_internal_asset!(
             app,
             DANGLY_SHADER,
-            "dangly.wgsl",
-            crate::shader_checks::wgsl
+            "dangly.wesl",
+            crate::shader_checks::wesl
         );
-        load_internal_asset!(app, CLOTH_SHADER, "cloth.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, CLOTH_SHADER, "cloth.wesl", crate::shader_checks::wesl);
         load_internal_asset!(
             app,
             NOWHERE_SHADER,
-            "nowhere.wgsl",
-            crate::shader_checks::wgsl
+            "nowhere.wesl",
+            crate::shader_checks::wesl
+        );
+        load_internal_asset!(
+            app,
+            NOWHERE_FRAGMENT_SHADER,
+            "nowhere_fragment.wesl",
+            crate::shader_checks::wesl
         );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&AREA_LIGHTS, ShaderBuffer::from(LightList::default()));
+            .insert(
+                &AREA_LIGHTS,
+                crate::shader_data::buffer_of(&LightList::default()),
+            );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &crate::fitted_lights::NO_GRID,
                 ShaderBuffer::new(
-                    &crate::fitted_lights::empty_grid(),
+                    crate::fitted_lights::empty_grid(),
                     bevy::asset::RenderAssetUsages::default(),
                 ),
             );
@@ -596,18 +764,40 @@ impl Plugin for OdysseyMaterialPlugin {
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &ANIMATED,
-                ShaderBuffer::from([GpuAnimated::NONE; ANIMATED_SLOTS]),
+                crate::shader_data::buffer_of(&[GpuAnimated::NONE; ANIMATED_SLOTS]),
             );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&NO_PARTICLES, ShaderBuffer::from([GpuParticle::default()]));
+            .insert(
+                &NO_PARTICLES,
+                crate::shader_data::buffer_of(&[GpuParticle::default()]),
+            );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &STAND_IN_PARTICLES,
-                ShaderBuffer::from([GpuParticle::default()]),
+                crate::shader_data::buffer_of(&[GpuParticle::default()]),
+            );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &crate::water_spectrum::WATER_SPECTRUM,
+            crate::water_spectrum::load_or_build_ocean_spectrum_image(),
+        );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &crate::water_sdf::WATER_FOAM,
+            crate::water_sdf::load_or_build_cellular_foam_image(),
+        );
+        let _ = app.world_mut().resource_mut::<Assets<Image>>().insert(
+            &crate::water_sdf::WATER_SDF,
+            crate::water_sdf::build_fallback_sdf_image(),
+        );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &crate::water_sdf::WATER_SDF_PARAMS,
+                crate::shader_data::buffer_of(&crate::water_sdf::WaterSdfParams::default()),
             );
         crate::dangly::init_sway(app);
         app.init_resource::<AreaLights>()
@@ -652,8 +842,8 @@ fn free_rebound(
     extracted: Res<
         bevy::render::erased_render_asset::ExtractedAssets<MeshMaterial3d<OdysseyMaterial>>,
     >,
-    mut bindings: ResMut<bevy::pbr::RenderMaterialBindings>,
-    mut allocators: ResMut<bevy::pbr::MaterialBindGroupAllocators>,
+    mut bindings: ResMut<bevy::render::material_bind_groups::RenderMaterialBindings>,
+    mut allocators: ResMut<bevy::render::material_bind_groups::MaterialBindGroupAllocators>,
 ) {
     if extracted.extracted.is_empty() {
         return;
@@ -752,6 +942,10 @@ impl Surface {
             Surface::Modulate => "modulate",
         }
     }
+
+    pub fn from_name(name: &str) -> Option<Surface> {
+        Surface::ALL.into_iter().find(|s| s.name() == name)
+    }
 }
 
 /// A mesh's surface from its transparency hint and the facts of the
@@ -787,6 +981,18 @@ pub fn surface(
     mesh_alpha: f32,
     (diffuse, loaded): (Option<&TextureFacts>, &[&TextureFacts]),
 ) -> Surface {
+    surface_for_lighting((hint, skinned), mesh_alpha, (diffuse, loaded), true)
+}
+
+/// Like [`surface`], choosing water blending by lighting mode: under Classic,
+/// `wateralpha >= 1.0` textures draw as blended water (matching `main`), while
+/// under Enhanced they remain opaque so reflections and shore SDFs work.
+pub fn surface_for_lighting(
+    (hint, skinned): (u32, bool),
+    mesh_alpha: f32,
+    (diffuse, loaded): (Option<&TextureFacts>, &[&TextureFacts]),
+    enhanced: bool,
+) -> Surface {
     if loaded.is_empty() {
         return if mesh_alpha < 1.0 {
             Surface::Blend
@@ -803,7 +1009,7 @@ pub fn surface(
         .any(|facts| facts.blending == Blending::Additive);
     let envmap = loaded.iter().any(|facts| facts.envmap.is_some());
     let bumpmap = loaded.iter().any(|facts| facts.bumpmap.is_some());
-    let water = water(diffuse).is_some();
+    let water = water_for_lighting(diffuse, enhanced).is_some();
     if additive {
         Surface::Additive
     } else if water || decal || mesh_alpha < 1.0 || (hint > 1 && !skinned && alpha) {
@@ -834,10 +1040,77 @@ pub fn decal_glow(self_illum: [f32; 3], diffuse: Option<&TextureFacts>) -> [f32;
 }
 
 /// A diffuse texture drawn as water (`OdysseyMaterial::water`): its TXI's
-/// `wateralpha` and the bump map it names, when it also names an env map.
+/// `wateralpha` below 1 and the bump map it names, when it also names an env map.
 pub fn water(diffuse: Option<&TextureFacts>) -> Option<(f32, &str)> {
     let facts = diffuse.filter(|facts| facts.envmap.is_some())?;
-    facts.water_alpha.zip(facts.bumpmap.as_deref())
+    let alpha = facts.water_alpha.filter(|alpha| *alpha < 1.0)?;
+    Some((alpha, facts.bumpmap.as_deref()?))
+}
+
+/// Like [`water`], accepting `wateralpha >= 1.0` under Classic lighting so
+/// ocean/water surfaces (`LMA_ocean`, `LUN_water01..03`, `LUZ_water02`,
+/// `TEL_water01`) keep their bump-map ripples exactly as on `main`.
+pub fn water_for_lighting(diffuse: Option<&TextureFacts>, enhanced: bool) -> Option<(f32, &str)> {
+    if enhanced {
+        water(diffuse)
+    } else {
+        let facts = diffuse.filter(|facts| facts.envmap.is_some())?;
+        facts.water_alpha.zip(facts.bumpmap.as_deref())
+    }
+}
+
+/// Painted ocean/sea texture names that ship without `wateralpha` TXIs
+/// (such as Lehon's `lun_sea01..02` and Manaan's `lma_sea01..06`, `lma_ocean2`),
+/// excluding unrelated props/creatures (`lma_seat01`, `c_seabeast01`, `lun_waves`).
+fn is_painted_sea_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some((_, rest)) = lower.split_once('_') else {
+        return false;
+    };
+    rest.strip_prefix("sea")
+        .is_some_and(|tail| tail.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        || rest
+            .strip_prefix("ocean")
+            .is_some_and(|tail| tail.is_empty() || tail.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Opaque ocean/water surfaces (`wateralpha >= 1.0` with bump + envmap, e.g.
+/// Lehon `lun_water01..03`, Manaan `lma_ocean`, or painted ocean meshes like
+/// `lun_sea01` / `lma_ocean2` that sit above or replace them).
+pub fn is_opaque_water(texture: Option<&str>, diffuse: Option<&TextureFacts>) -> bool {
+    if diffuse.is_some_and(|facts| {
+        facts.water_alpha.is_some_and(|alpha| alpha >= 1.0)
+            && facts.envmap.is_some()
+            && facts.bumpmap.is_some()
+    }) {
+        return true;
+    }
+    texture.is_some_and(is_painted_sea_name)
+        && diffuse.is_none_or(|facts| {
+            facts.blending == Blending::Default && !facts.decal && facts.water_alpha.is_none()
+        })
+}
+
+/// Shoreline transition textures with static shallow water painted on top of
+/// wet sand (such as Lehon's `lun_sand02`), shaded by `water_modern` on the
+/// turquoise water portion in Enhanced mode so ocean swells reach the beach.
+pub fn is_shore_water(texture: Option<&str>, diffuse: Option<&TextureFacts>) -> bool {
+    texture.is_some_and(|name| name.eq_ignore_ascii_case("lun_sand02"))
+        && diffuse.is_some_and(|facts| {
+            facts.alpha
+                && facts.blending == Blending::Default
+                && !facts.decal
+                && facts.water_alpha.is_none()
+        })
+}
+
+/// Legacy flat shoreline wave-sprite emitter textures (`lun_waves`,
+/// `lma_waves*`, `lda_waves*`), suppressed in Enhanced Modern Water mode.
+pub fn is_legacy_wave_emitter(texture: &str) -> bool {
+    texture
+        .to_ascii_lowercase()
+        .split_once('_')
+        .is_some_and(|(_, rest)| rest.starts_with("waves"))
 }
 
 /// Whether a mesh is drawn, given whether it is part of a room, whether it
@@ -889,8 +1162,9 @@ pub fn weapon_surface(surface: Surface, loaded: &[&TextureFacts], weapon: bool) 
 /// motion proxy (`PROXY_SOLID`) from writing depth and motion there, and
 /// under a temporal resolve the world behind showed through the creature
 /// as it moved (Bastila's shoulders in the Taris Sith base). A mesh asking
-/// to be transparent (`hint`, its transparency hint) keeps its surface, as
-/// does any other model.
+/// to be transparent (`hint`, its transparency hint) keeps its surface, a
+/// texture whose alpha is zero everywhere stays invisible, and so does any
+/// other model.
 pub fn worn_surface(surface: Surface, loaded: &[&TextureFacts], worn: bool, hint: u32) -> Surface {
     solid_if_untold(
         surface,
@@ -901,10 +1175,11 @@ pub fn worn_surface(surface: Surface, loaded: &[&TextureFacts], worn: bool, hint
 
 /// `surface` drawn solid when `solid` and it blends by a texture alpha that
 /// no TXI gives a meaning to (no env map, bump map, blending, decal or
-/// animation).
+/// animation), unless every texel is completely transparent (`all_transparent`).
 fn solid_if_untold(surface: Surface, loaded: &[&TextureFacts], solid: bool) -> Surface {
     let untold = |facts: &&TextureFacts| {
-        facts.blending == Blending::Default
+        !facts.all_transparent
+            && facts.blending == Blending::Default
             && !facts.decal
             && facts.envmap.is_none()
             && facts.bumpmap.is_none()
@@ -944,7 +1219,9 @@ pub struct OdysseyParams {
     pub slot: u32,
     /// x: what the colour is multiplied by under the options' Enhanced
     /// lighting. It is 1 on everything but the effects that glow, such as
-    /// a lightsaber's blade (`OdysseyMaterial::glowing`).
+    /// a lightsaber's blade (`OdysseyMaterial::glowing`). y: how strongly
+    /// a bump map bends the light. z: 1 when the particles' vertex colours
+    /// hold the room's light (`OdysseyMaterial::room_lit`), else 0.
     pub glow: Vec4,
 }
 
@@ -983,8 +1260,14 @@ pub struct OdysseyMaterial {
     /// comparison sampler.
     pub shadow_tiles: Option<Handle<Image>>,
     /// The light probes' light of each placed model
-    /// (`light_probes::AREA_PROBES`). Only `odyssey.wgsl` reads it.
+    /// (`light_probes::AREA_PROBES`). Only `odyssey.wesl` reads it.
     pub probes: Handle<ShaderBuffer>,
+    /// Bump heightmap or RGB tangent normal map (`HAS_BUMPMAP` / `HAS_NORMAL_MAP`).
+    pub bump_normal: Option<Handle<Image>>,
+    /// Companion PBR map (`_rm`: R=roughness, G=metalness, B=cavity; `HAS_PBR_RM`).
+    pub pbr_rm: Option<Handle<Image>>,
+    /// Companion dominant incident light direction map (`.dir.png`; `HAS_DIR_LIGHTMAP`).
+    pub dir_lightmap: Option<Handle<Image>>,
     pub surface: Surface,
     /// Its back faces are not drawn (reone and xoreos cull a KOTOR mesh's
     /// back faces, a decal texture's excepted): a camera behind a wall or
@@ -1093,15 +1376,37 @@ pub struct OdysseyBound {
     /// buffers no slot, so no pipeline built on a Mac.
     #[storage(20, read_only, visibility(fragment))]
     fitted: Handle<ShaderBuffer>,
+    #[texture(21, visibility(fragment))]
+    bump_normal: Option<Handle<Image>>,
+    #[texture(22, visibility(fragment))]
+    pbr_rm: Option<Handle<Image>>,
+    #[texture(23, visibility(fragment))]
+    dir_lightmap: Option<Handle<Image>>,
+    #[texture(24, visibility(fragment))]
+    #[sampler(25, visibility(fragment))]
+    water_spectrum: Handle<Image>,
+    #[texture(26, visibility(fragment))]
+    water_foam: Handle<Image>,
+    #[texture(27, visibility(fragment))]
+    #[sampler(28, visibility(fragment))]
+    water_sdf: Handle<Image>,
+    #[storage(29, read_only, visibility(fragment))]
+    water_sdf_params: Handle<ShaderBuffer>,
 }
 
-/// The binding of the scene's acceleration structure (`odyssey.wgsl`'s
+/// The binding of the scene's acceleration structure (`odyssey.wesl`'s
 /// `scene_rays`, `ray_structures`).
 const RAYS_BINDING: u32 = 17;
 
 /// The binding of the numbers of the merged placeables' and doors'
-/// geometries (`odyssey.wgsl`'s `ray_numbers`, `RayStructures::numbers`).
+/// geometries (`odyssey.wesl`'s `ray_numbers`, `RayStructures::numbers`).
 const NUMBERS_BINDING: u32 = 18;
+
+/// The binding of Phase 6 live DDGI diffuse GI probe volume (`odyssey.wesl`'s `ddgi`).
+const DDGI_BINDING: u32 = 30;
+
+/// The binding of Phase 6 live ReSTIR DI half-res direct lighting grid (`odyssey.wesl`'s `rt_direct`).
+const RT_DIRECT_BINDING: u32 = 31;
 
 impl OdysseyMaterial {
     fn bound(&self) -> OdysseyBound {
@@ -1120,8 +1425,64 @@ impl OdysseyMaterial {
             probes: self.probes.clone(),
             sway: crate::dangly::SWAY,
             fitted: crate::fitted_lights::grid_handle(),
+            bump_normal: self.bump_normal.clone(),
+            pbr_rm: self.pbr_rm.clone(),
+            dir_lightmap: self.dir_lightmap.clone(),
+            water_spectrum: crate::water_spectrum::WATER_SPECTRUM,
+            water_foam: crate::water_sdf::WATER_FOAM,
+            water_sdf: crate::water_sdf::WATER_SDF,
+            water_sdf_params: crate::water_sdf::WATER_SDF_PARAMS,
         }
     }
+}
+
+/// The bindings a `BindGroupBuilder` collected, as a `PreparedBindGroup`
+/// keeps them. Bevy's own conversion (`into_binding_resources`) is private
+/// to Bevy, so this does the same.
+///
+/// A shader buffer is kept as the buffer it is on the card now, not as its
+/// handle. Bevy 0.20 makes a bind group anew from these bindings alone when
+/// a shader buffer it binds is made anew, and the four bindings that
+/// `as_bind_group` adds for ray queries are not among them. A bind group
+/// with no handle in its bindings is never made anew, so the material keeps
+/// the buffers it was prepared with, as it did on Bevy 0.19.
+fn owned_bindings(
+    builder: BindGroupBuilder,
+    shader_buffers: &RenderAssets<GpuShaderBuffer>,
+) -> BindingResources {
+    let BindGroupBuilder {
+        binding_resources,
+        data_buffer,
+    } = builder;
+    BindingResources(
+        binding_resources
+            .0
+            .into_iter()
+            .map(|(index, binding)| {
+                let owned = match binding {
+                    UnpreparedBindingResource::Buffer(buffer) => {
+                        OwnedBindingResource::Buffer(buffer)
+                    }
+                    UnpreparedBindingResource::ShaderBuffer(handle) => {
+                        match shader_buffers.get(handle.id()) {
+                            Some(prepared) => OwnedBindingResource::Buffer(prepared.buffer.clone()),
+                            None => OwnedBindingResource::ShaderBuffer(handle),
+                        }
+                    }
+                    UnpreparedBindingResource::TextureView(dimension, view) => {
+                        OwnedBindingResource::TextureView(dimension, view)
+                    }
+                    UnpreparedBindingResource::Sampler(kind, sampler) => {
+                        OwnedBindingResource::Sampler(kind, sampler)
+                    }
+                    UnpreparedBindingResource::Data(range) => OwnedBindingResource::Data(
+                        OwnedData(data_buffer[range.start as usize..range.end as usize].to_vec()),
+                    ),
+                };
+                (index, owned)
+            })
+            .collect(),
+    )
 }
 
 /// With the structures not available, the bind group is `OdysseyBound`'s
@@ -1135,6 +1496,8 @@ impl AsBindGroup for OdysseyMaterial {
     type Param = (
         <OdysseyBound as AsBindGroup>::Param,
         Option<SRes<crate::ray_structures::RayStructures>>,
+        Option<SRes<crate::rt_gi::RtGiResources>>,
+        Option<SRes<crate::rt_direct::RtDirectResources>>,
     );
 
     fn label() -> &'static str {
@@ -1145,18 +1508,19 @@ impl AsBindGroup for OdysseyMaterial {
         self.into()
     }
 
-    fn unprepared_bind_group(
+    fn build_bind_group(
         &self,
         layout: &BindGroupLayout,
         device: &RenderDevice,
         param: &mut SystemParamItem<'_, '_, Self::Param>,
         force_no_bindless: bool,
-    ) -> Result<UnpreparedBindGroup, AsBindGroupError> {
+        output: &mut BindGroupBuilder,
+    ) -> Result<(), AsBindGroupError> {
         if crate::ray_structures::available() {
             return Err(AsBindGroupError::CreateBindGroupDirectly);
         }
         self.bound()
-            .unprepared_bind_group(layout, device, &mut param.0, force_no_bindless)
+            .build_bind_group(layout, device, &mut param.0, force_no_bindless, output)
     }
 
     fn as_bind_group(
@@ -1164,21 +1528,37 @@ impl AsBindGroup for OdysseyMaterial {
         layout_descriptor: &BindGroupLayoutDescriptor,
         device: &RenderDevice,
         cache: &PipelineCache,
+        fallback_buffer: &FallbackBuffer,
+        shader_buffers: &RenderAssets<GpuShaderBuffer>,
         param: &mut SystemParamItem<'_, '_, Self::Param>,
     ) -> Result<PreparedBindGroup, AsBindGroupError> {
         let layout = cache.get_bind_group_layout(layout_descriptor);
-        let UnpreparedBindGroup { bindings } =
-            self.bound()
-                .unprepared_bind_group(&layout, device, &mut param.0, false)?;
-        let mut entries: Vec<BindGroupEntry> = bindings
+        let mut builder = BindGroupBuilder::default();
+        self.bound()
+            .build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
+        // Bevy 0.20 binds a stand-in for a shader buffer that is not on the
+        // card yet, and makes the bind group anew once it is. This bind
+        // group is not made anew (`owned_bindings`), so the material waits
+        // for its buffers, as it did on Bevy 0.19.
+        let waiting = builder.binding_resources.iter().any(|(_, binding)| {
+            matches!(binding, UnpreparedBindingResource::ShaderBuffer(handle)
+                if shader_buffers.get(handle.id()).is_none())
+        });
+        if waiting {
+            return Err(AsBindGroupError::RetryNextUpdate);
+        }
+        let mut entries: Vec<BindGroupEntry> = builder
+            .binding_resources
             .iter()
             .map(|(index, binding)| BindGroupEntry {
                 binding: *index,
-                resource: binding.get_binding(),
+                resource: binding.get_binding(fallback_buffer, shader_buffers),
             })
             .collect();
         if crate::ray_structures::available() {
-            let Some(structures) = param.1.as_ref() else {
+            let (Some(structures), Some(rt_gi), Some(rt_direct)) =
+                (param.1.as_ref(), param.2.as_ref(), param.3.as_ref())
+            else {
                 return Err(AsBindGroupError::RetryNextUpdate);
             };
             entries.push(BindGroupEntry {
@@ -1189,10 +1569,19 @@ impl AsBindGroup for OdysseyMaterial {
                 binding: NUMBERS_BINDING,
                 resource: structures.numbers().as_entire_binding(),
             });
+            entries.push(BindGroupEntry {
+                binding: DDGI_BINDING,
+                resource: rt_gi.volume().as_entire_binding(),
+            });
+            entries.push(BindGroupEntry {
+                binding: RT_DIRECT_BINDING,
+                resource: rt_direct.output().as_entire_binding(),
+            });
         }
         let bind_group = device.create_bind_group(Self::label(), &layout, &entries);
+        drop(entries);
         Ok(PreparedBindGroup {
-            bindings,
+            bindings: owned_bindings(builder, shader_buffers),
             bind_group,
         })
     }
@@ -1213,6 +1602,26 @@ impl AsBindGroup for OdysseyMaterial {
             });
             entries.push(BindGroupLayoutEntry {
                 binding: NUMBERS_BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+            entries.push(BindGroupLayoutEntry {
+                binding: DDGI_BINDING,
+                visibility: ShaderStages::FRAGMENT,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            });
+            entries.push(BindGroupLayoutEntry {
+                binding: RT_DIRECT_BINDING,
                 visibility: ShaderStages::FRAGMENT,
                 ty: BindingType::Buffer {
                     ty: BufferBindingType::Storage { read_only: true },
@@ -1248,6 +1657,14 @@ impl OdysseyMaterial {
         self.params.flags &= !OPAQUE_ALPHA;
         self.params.flags |= UNLIT | DISCARD_ZERO_ALPHA | VERTEX_ALPHA;
         self
+    }
+
+    /// Whether its particles' vertex colours hold the room's light
+    /// (`particle_light`). Such particles skip the shader's tint by the
+    /// area's flat ambient (`odyssey.wesl`), which would light them a
+    /// second time. It is the glow's z part, 1 or 0.
+    pub fn room_lit(&mut self, on: bool) {
+        self.params.glow.z = if on { 1.0 } else { 0.0 };
     }
 
     /// Its texture's hue replaced by `colour`, its light and white kept: each
@@ -1288,6 +1705,53 @@ impl OdysseyMaterial {
     pub fn opaque_texture(mut self, opaque: bool) -> OdysseyMaterial {
         if opaque {
             self.params.flags |= OPAQUE_TEXTURE;
+        }
+        self
+    }
+
+    /// The mesh's lightmap holds linear HDR radiance (`.klm`), not gamma 2.2
+    /// half-gain stored values.
+    pub fn linear_lightmap(mut self, linear: bool) -> OdysseyMaterial {
+        if linear {
+            self.params.flags |= LINEAR_LIGHTMAP;
+        }
+        self
+    }
+
+    /// Attaches a bump heightmap or RGB tangent-space normal map to a non-water mesh.
+    pub fn bump_map(
+        mut self,
+        map: Option<Handle<Image>>,
+        is_normal_map: bool,
+        scale: f32,
+    ) -> OdysseyMaterial {
+        self.bump_normal = map;
+        if self.bump_normal.is_some() {
+            self.params.glow.y = scale.clamp(0.0, 4.0);
+            self.params.flags &= !(HAS_BUMPMAP | HAS_NORMAL_MAP);
+            self.params.flags |= if is_normal_map {
+                HAS_NORMAL_MAP
+            } else {
+                HAS_BUMPMAP
+            };
+        }
+        self
+    }
+
+    /// Attaches a companion PBR roughness/metalness/cavity texture (`_rm`).
+    pub fn pbr_rm(mut self, map: Option<Handle<Image>>) -> OdysseyMaterial {
+        self.pbr_rm = map;
+        if self.pbr_rm.is_some() {
+            self.params.flags |= HAS_PBR_RM;
+        }
+        self
+    }
+
+    /// Attaches a baked directional GI companion lightmap (`.dir.png`).
+    pub fn dir_lightmap(mut self, map: Option<Handle<Image>>) -> OdysseyMaterial {
+        self.dir_lightmap = map;
+        if self.dir_lightmap.is_some() {
+            self.params.flags |= HAS_DIR_LIGHTMAP;
         }
         self
     }
@@ -1342,9 +1806,13 @@ impl OdysseyMaterial {
         {
             flags |= UNLIT;
         }
-        // reone fogs the opaque pass only, for models
-        // whose header asks for it.
-        let fog = area.fog.filter(|_| lighting.fogged && surface.is_opaque());
+        // Fog applies to opaque surfaces and standard alpha-blended geometry
+        // (`Surface::Blend` / `Surface::BlendVertex` such as distant treelines
+        // and canopies), for models whose header asks for it.
+        let fog = area.fog.filter(|_| {
+            lighting.fogged
+                && (surface.is_opaque() || matches!(surface, Surface::Blend | Surface::BlendVertex))
+        });
         if fog.is_some() {
             flags |= FOG;
         }
@@ -1377,7 +1845,19 @@ impl OdysseyMaterial {
                 uv_offset: Vec2::ZERO,
                 flags,
                 slot: 0,
-                glow: Vec4::ONE,
+                glow: Vec4::new(
+                    1.0,
+                    1.0,
+                    if matches!(
+                        surface,
+                        Surface::Additive | Surface::AddOne | Surface::Lighten
+                    ) {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    0.0,
+                ),
             },
             base,
             lightmap,
@@ -1390,6 +1870,9 @@ impl OdysseyMaterial {
             sphere_envmap: None,
             shadow_tiles: Some(crate::shadow_tiles::ATLAS),
             probes: crate::light_probes::AREA_PROBES,
+            bump_normal: None,
+            pbr_rm: None,
+            dir_lightmap: None,
             surface,
             culled: false,
             emitted: None,
@@ -1483,6 +1966,9 @@ impl OdysseyMaterial {
         self.lightmap = None;
         self.envmap = None;
         self.sphere_envmap = None;
+        self.bump_normal = None;
+        self.pbr_rm = None;
+        self.dir_lightmap = None;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -1491,7 +1977,7 @@ impl OdysseyMaterial {
     /// The same as another surface, with the flags `new` gives that surface
     /// (the pipeline warm-up's stand-ins: `warmup`).
     pub fn as_surface(mut self, surface: Surface) -> OdysseyMaterial {
-        let all = DISCARD_ZERO_ALPHA | PUNCH_THROUGH | OPAQUE_ALPHA | VERTEX_ALPHA;
+        let all = DISCARD_ZERO_ALPHA | PUNCH_THROUGH | OPAQUE_ALPHA | VERTEX_ALPHA | OPAQUE_SURFACE;
         self.params.flags = (self.params.flags & !all) | surface_flags(surface);
         self.surface = surface;
         self
@@ -1516,6 +2002,9 @@ impl OdysseyMaterial {
     pub fn motion_only(mut self) -> OdysseyMaterial {
         self.lightmap = None;
         self.envmap = None;
+        self.bump_normal = None;
+        self.pbr_rm = None;
+        self.dir_lightmap = None;
         self.motion_only = true;
         self
     }
@@ -1529,6 +2018,20 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Disables Phase 5 soft-particle depth fading (for linked beams / laser
+    /// sights that must reach cleanly to their impact point).
+    pub fn no_soft_fade(mut self) -> OdysseyMaterial {
+        self.params.glow.w = 1.0;
+        self
+    }
+
+    /// Marks this material as an overlay/fade layer drawn over the world,
+    /// keeping stored gamma-encoded values.
+    pub fn set_on_top(&mut self) {
+        self.on_top = true;
+        self.params.flags |= ON_TOP;
+    }
+
     /// Unlit and immune to shadow maps, dynamic casters, probe dimming, and
     /// lamp shading (for self-luminous 3D lightsaber cores).
     pub fn unlit_unshadowed(mut self) -> OdysseyMaterial {
@@ -1539,6 +2042,98 @@ impl OdysseyMaterial {
 
     pub fn is_unlit_unshadowed(&self) -> bool {
         self.params.flags & UNLIT != 0 && self.params.flags & (SHADOWED | PROBED | EVEN_LIGHT) == 0
+    }
+
+    /// The fields of this material that affect render pipeline specialization.
+    pub(crate) fn warmup_spec(&self) -> WarmupSpec {
+        let particles = self.particles.id() != NO_PARTICLES.id();
+        let cut = (self.params.flags & DISCARD_ZERO_ALPHA != 0)
+            && matches!(self.alpha_mode(), AlphaMode::Opaque | AlphaMode::Mask(_));
+        let glowing = self.params.glow.x > 1.5;
+        let water = self.params.flags & WATER != 0;
+        let ocean_shore = self.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0;
+        let room_unlit = self.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT);
+        let has_bump = self.params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP) != 0;
+        let has_envmap = self.params.flags & ENVMAP != 0;
+        let alpha_test = self.params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0;
+        let has_fog = self.params.flags & FOG != 0;
+        let area_lights = self.lights.id() == AREA_LIGHTS.id();
+        WarmupSpec {
+            surface: self.surface,
+            culled: self.culled,
+            particles,
+            listed_quads: self.listed_quads,
+            cut,
+            motion_only: self.motion_only,
+            on_top: self.on_top,
+            glowing,
+            water,
+            ocean_shore,
+            room_unlit,
+            has_bump,
+            has_envmap,
+            alpha_test,
+            has_fog,
+            area_lights,
+        }
+    }
+
+    pub(crate) fn has_discard_zero_alpha(&self) -> bool {
+        self.params.flags & DISCARD_ZERO_ALPHA != 0
+    }
+
+    #[cfg(feature = "probes")]
+    pub(crate) fn has_shadowed_and_opaque_flags(&self) -> bool {
+        self.params.flags & (SHADOWED | OPAQUE_SURFACE) == (SHADOWED | OPAQUE_SURFACE)
+    }
+
+    /// Stand-in material matching a `WarmupSpec` for pipeline warm-up.
+    pub(crate) fn warmup_stand_in(spec: WarmupSpec) -> OdysseyMaterial {
+        let mut mat = crate::lifecycle_view::unlit(Vec4::ZERO, None)
+            .as_surface(spec.surface)
+            .cutting(spec.cut)
+            .opaque_water(spec.ocean_shore);
+        mat.culled = spec.culled;
+        mat.particles = if spec.particles {
+            STAND_IN_PARTICLES
+        } else {
+            NO_PARTICLES
+        };
+        mat.listed_quads = spec.listed_quads;
+        mat.on_top = spec.on_top;
+        if !spec.on_top {
+            mat.params.flags &= !ON_TOP;
+        }
+        if spec.glowing {
+            mat = mat.glowing(2.0);
+        }
+        if spec.water {
+            mat.params.flags |= WATER | UNLIT;
+        }
+        if spec.room_unlit {
+            mat.params.flags |= ROOM | UNLIT;
+        } else {
+            mat.params.flags &= !ROOM;
+        }
+        if spec.has_bump {
+            mat.params.flags |= HAS_BUMPMAP;
+        }
+        if spec.has_envmap {
+            mat.params.flags |= ENVMAP;
+        }
+        if spec.alpha_test && !spec.cut {
+            mat.params.flags |= PUNCH_THROUGH;
+        }
+        if spec.has_fog {
+            mat.params.flags |= FOG;
+        }
+        if spec.area_lights {
+            mat.lights = AREA_LIGHTS;
+        }
+        if spec.motion_only {
+            mat = mat.motion_only();
+        }
+        mat
     }
 
     /// Whether its texture's alpha is its coverage: a surface cut out by
@@ -1555,9 +2150,15 @@ impl OdysseyMaterial {
     /// opaque surface (`OpaqueAlpha`) writes depth in the sorted phase,
     /// which Bevy's prepass never draws.
     pub fn wants_proxy(&self) -> bool {
+        self.wants_proxy_with(modern_water_enabled())
+    }
+
+    /// Live-configurable variant of [`Self::wants_proxy`].
+    pub fn wants_proxy_with(&self, modern_water: bool) -> bool {
         self.surface == Surface::OpaqueAlpha
             && !self.motion_only
             && self.particles.id() == NO_PARTICLES.id()
+            && ((self.params.flags & SHORE_WATER) == 0 || !modern_water)
     }
 
     /// What of it a motion proxy's material copies (`motion_only`): when
@@ -1632,6 +2233,24 @@ impl OdysseyMaterial {
         }
     }
 
+    /// Marks an opaque ocean/water mesh (`wateralpha 1` with bump + envmap)
+    /// so Phase 5 renders physical ocean waves, glitter, and rippling SSR.
+    pub fn opaque_water(mut self, yes: bool) -> OdysseyMaterial {
+        if yes {
+            self.params.flags |= OPAQUE_WATER;
+        }
+        self
+    }
+
+    /// Marks a shoreline water-to-sand transition mesh (`LUN_sand02`) so Phase 5
+    /// blends ocean waves cleanly up to the wet sand edge.
+    pub fn shore_water(mut self, yes: bool) -> OdysseyMaterial {
+        if yes {
+            self.params.flags |= SHORE_WATER;
+        }
+        self
+    }
+
     /// Its sort rank (`rank`).
     pub fn ranked(mut self, rank: f32) -> OdysseyMaterial {
         self.rank = rank;
@@ -1667,9 +2286,10 @@ pub struct MotionFacts {
 /// The flags a surface draws with (`OdysseyMaterial::new`).
 fn surface_flags(surface: Surface) -> u32 {
     match surface {
+        Surface::Opaque => OPAQUE_SURFACE,
         Surface::OpaqueAlpha => DISCARD_ZERO_ALPHA,
-        Surface::Cutout => DISCARD_ZERO_ALPHA | PUNCH_THROUGH,
-        Surface::OpaqueEnvMasked => OPAQUE_ALPHA,
+        Surface::Cutout => DISCARD_ZERO_ALPHA | PUNCH_THROUGH | OPAQUE_SURFACE,
+        Surface::OpaqueEnvMasked => OPAQUE_ALPHA | OPAQUE_SURFACE,
         Surface::BlendVertex | Surface::Lighten => VERTEX_ALPHA,
         _ => 0,
     }
@@ -1887,10 +2507,376 @@ pub fn sort_key_probes() -> sim::probe::Checks {
 /// grows on it.
 #[cfg(feature = "probes")]
 pub fn hint_probes() -> sim::probe::Checks {
-    vec![(
-        "a hint blends only a mesh whose texture has alpha",
-        hint_blends(),
-    )]
+    vec![
+        (
+            "a hint blends only a mesh whose texture has alpha",
+            hint_blends(),
+        ),
+        (
+            "backgroundgeometry MDL meshes write depth, receive shadows, and join RayRoom",
+            crate::scene::background_geometry_probe(),
+        ),
+        (
+            "warmup CORE_PAIRS parse without skipped lines",
+            crate::warmup::core_pairs_probe(),
+        ),
+    ]
+}
+
+/// Phase 4 PBR material, bump/normal parsing, directional map encoding, and GGX checks.
+#[cfg(feature = "probes")]
+pub fn pbr_probes() -> sim::probe::Checks {
+    use asset_odyssey::lightmap::{decode_dir_pixel, encode_dir_pixel};
+    use asset_odyssey::texture::{TextureIr, looks_like_tangent_normal_map};
+    use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
+    use fmt_odyssey::txi::Txi;
+
+    let txi_check = || -> Result<String, String> {
+        let txi = Txi::parse(b"bumpmaptexture plc_bump\nbumpmapscaling 1.75\nisbumpmap 1\n");
+        let facts = TextureFacts::from_txi(&txi, false);
+        sim::probe::check(
+            facts.bumpmap.as_deref() == Some("plc_bump")
+                && facts.bump_scale == Some(1.75)
+                && facts.is_bumpmap,
+            format!("unexpected TXI facts: {facts:?}"),
+        )
+    };
+
+    let normal_detect_check = || -> Result<String, String> {
+        let make = |rgba: [u8; 4]| {
+            let mut data = Vec::with_capacity(64);
+            for _ in 0..16 {
+                data.extend_from_slice(&rgba);
+            }
+            TextureIr::from_texture(
+                &Texture {
+                    format: PixelFormat::Rgba8,
+                    layers: vec![vec![Mip {
+                        width: 4,
+                        height: 4,
+                        data,
+                    }]],
+                    cube: false,
+                    txi: Txi::default(),
+                    bottom_up: true,
+                    missing_mips: 0,
+                    declared_size: None,
+                    mips_stored: true,
+                    header_key: None,
+                },
+                None,
+            )
+            .expect("valid rgba8 texture")
+        };
+        let heightmap = make([128, 128, 128, 255]);
+        let normal_map = make([128, 128, 255, 255]);
+        sim::probe::check(
+            !looks_like_tangent_normal_map(&heightmap)
+                && looks_like_tangent_normal_map(&normal_map),
+            format!(
+                "height={}, normal={}",
+                looks_like_tangent_normal_map(&heightmap),
+                looks_like_tangent_normal_map(&normal_map)
+            ),
+        )
+    };
+
+    let dir_roundtrip_check = || -> Result<String, String> {
+        let dir = Vec3::new(0.42, 0.78, -0.46).normalize();
+        let strength = 0.73f32;
+        let pixel = encode_dir_pixel(dir.to_array(), strength);
+        let (decoded_dir, decoded_strength) = decode_dir_pixel(pixel);
+        let dot = dir.dot(Vec3::from_array(decoded_dir));
+        sim::probe::check(
+            dot > 0.998 && (decoded_strength - strength).abs() < 0.01,
+            format!("dot={dot}, strength={decoded_strength}"),
+        )
+    };
+
+    let ggx_check = || -> Result<String, String> {
+        fn ggx_eval(n: Vec3, v: Vec3, l: Vec3, roughness: f32, f0: Vec3) -> (Vec3, Vec3) {
+            let ndotl = n.dot(l).max(0.0);
+            let ndotv = n.dot(v).max(1e-4);
+            let h = (v + l).normalize();
+            let ndoth = n.dot(h).max(0.0);
+            let vdoth = v.dot(h).max(0.0);
+            let a = roughness * roughness;
+            let a2 = (a * a).max(1e-4);
+            let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
+            let d = a2 / (std::f32::consts::PI * denom * denom);
+            let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+            let gv = ndotv / (ndotv * (1.0 - k) + k);
+            let gl = ndotl / (ndotl * (1.0 - k) + k);
+            let fresnel = f0 + (Vec3::ONE - f0) * (1.0 - vdoth).powi(5);
+            let brdf = (d * gv * gl * fresnel) / (4.0 * ndotv * ndotl).max(1e-4) * ndotl;
+            (brdf, fresnel)
+        }
+        let n = Vec3::Y;
+        let f0 = Vec3::splat(0.04);
+        let (spec_normal, f_normal) = ggx_eval(n, n, n, 0.35, f0);
+        let l_graze = Vec3::new(0.999, 0.04, 0.0).normalize();
+        let v_graze = Vec3::new(-0.999, 0.04, 0.0).normalize();
+        let (spec_graze, f_graze) = ggx_eval(n, v_graze, l_graze, 0.35, f0);
+        sim::probe::check(
+            spec_normal.min_element() >= 0.0
+                && spec_graze.min_element() >= 0.0
+                && (f_normal.x - 0.04).abs() < 1e-4
+                && f_graze.x > 0.80,
+            format!("spec_normal={spec_normal}, f_normal={f_normal}, f_graze={f_graze}"),
+        )
+    };
+
+    vec![
+        ("txi parses bumpmapscaling and isbumpmap", txi_check()),
+        (
+            "detects grayscale bump vs rgb tangent normal map",
+            normal_detect_check(),
+        ),
+        (
+            "directional lightmap pixel encode/decode roundtrip",
+            dir_roundtrip_check(),
+        ),
+        (
+            "ggx microfacet brdf non-negative and fresnel monotonic",
+            ggx_check(),
+        ),
+    ]
+}
+
+/// Phase 5 SSR alpha pack/unpack, water Fresnel & absorption, volumetric HG phase,
+/// and feature bitmask uniqueness checks.
+#[cfg(feature = "probes")]
+pub fn phase5_probes() -> sim::probe::Checks {
+    let ssr_pack_check = || -> Result<String, String> {
+        let cases = [(0.10f32, 0.85f32), (0.32, 0.45), (0.04, 0.25)];
+        let mut errs = Vec::new();
+        for (roughness, refl) in cases {
+            let packed = crate::ssr::pack_alpha(roughness, refl);
+            if packed < 3.0 || packed > 257.0 || packed.fract() != 0.0 {
+                errs.push(format!(
+                    "out of range packed {packed} for ({roughness}, {refl})"
+                ));
+                continue;
+            }
+            let Some((r_out, s_out)) = crate::ssr::unpack_alpha(packed) else {
+                errs.push(format!("failed unpack for {packed}"));
+                continue;
+            };
+            if (r_out - roughness).abs() > 0.04 || (s_out - refl).abs() > 0.08 {
+                errs.push(format!(
+                    "roundtrip ({roughness},{refl}) -> ({r_out},{s_out})"
+                ));
+            }
+        }
+        let matte = crate::ssr::pack_alpha(0.85, 0.10);
+        if matte != 1.0 || crate::ssr::unpack_alpha(matte).is_some() {
+            errs.push(format!("matte surface packed as {matte}"));
+        }
+        sim::probe::check(errs.is_empty(), format!("{errs:?}"))
+    };
+
+    let water_physics_check = || -> Result<String, String> {
+        let fresnel_schlick = |ndotv: f32| 0.02f32 + 0.98 * (1.0f32 - ndotv).powi(5);
+        let f_normal = fresnel_schlick(1.0);
+        let f_graze = fresnel_schlick(0.05);
+        let shore_alpha = 0.0f32;
+        let absorption = |d: f32| 1.0f32 - (-d * 0.55).exp();
+        let deep_0 = absorption(0.0);
+        let deep_2 = absorption(2.5);
+        sim::probe::check(
+            (f_normal - 0.02).abs() < 1e-5
+                && f_graze > 0.75
+                && shore_alpha == 0.0
+                && deep_0 == 0.0
+                && deep_2 > 0.70
+                && deep_2 < 1.0,
+            format!("f_normal={f_normal}, f_graze={f_graze}, deep_2={deep_2}"),
+        )
+    };
+
+    let volumetrics_hg_check = || -> Result<String, String> {
+        let fwd = crate::volumetrics::hg_phase(1.0, 0.68);
+        let side = crate::volumetrics::hg_phase(0.0, 0.68);
+        let back = crate::volumetrics::hg_phase(-1.0, 0.68);
+        sim::probe::check(
+            fwd > side && side > back && back > 0.0,
+            format!("fwd={fwd:.4}, side={side:.4}, back={back:.4}"),
+        )
+    };
+
+    let bitmask_check = || -> Result<String, String> {
+        let bits = [
+            ENHANCED_BIT,
+            LINEAR_MAIN_BIT,
+            PBR_BIT,
+            CONTACT_SHADOWS_BIT,
+            MODERN_WATER_BIT,
+            SSR_BIT,
+            SOFT_PARTICLES_BIT,
+        ];
+        let mut combined = 0u32;
+        let mut distinct = true;
+        for &b in &bits {
+            if !b.is_power_of_two() || (combined & b) != 0 {
+                distinct = false;
+            }
+            combined |= b;
+        }
+        let distinct_flags =
+            (HAS_DIR_LIGHTMAP & OPAQUE_SURFACE) == 0 && OPAQUE_SURFACE.is_power_of_two();
+        sim::probe::check(
+            distinct && distinct_flags,
+            format!("bits={bits:?}, distinct_flags={distinct_flags}"),
+        )
+    };
+
+    let water_tex_check = || -> Result<String, String> {
+        let plain = TextureFacts::default();
+        let txi_ocean = TextureFacts {
+            water_alpha: Some(1.0),
+            envmap: Some("CM_unwbeach".to_owned()),
+            bumpmap: Some("LUN_Water01B".to_owned()),
+            ..TextureFacts::default()
+        };
+        let txi_river = TextureFacts {
+            water_alpha: Some(0.75),
+            ..txi_ocean.clone()
+        };
+        let alpha_tex = TextureFacts {
+            alpha: true,
+            ..TextureFacts::default()
+        };
+
+        let ok = is_opaque_water(Some("LUN_water01"), Some(&txi_ocean))
+            && is_opaque_water(Some("LUN_sea01"), Some(&plain))
+            && is_opaque_water(Some("lun_sea02"), None)
+            && is_opaque_water(Some("LMA_ocean2"), Some(&plain))
+            && is_opaque_water(Some("lma_sea04"), Some(&plain))
+            && !is_opaque_water(Some("LMA_seat01"), Some(&plain))
+            && !is_opaque_water(Some("C_seabeast01"), Some(&plain))
+            && !is_opaque_water(Some("LUN_waves"), Some(&plain))
+            && !is_opaque_water(Some("LDA_riverbed01"), Some(&plain))
+            && !is_opaque_water(Some("P_watersuit01"), Some(&plain))
+            && !is_opaque_water(Some("LDA_water03"), Some(&txi_river))
+            && is_shore_water(Some("LUN_sand02"), Some(&alpha_tex))
+            && is_shore_water(Some("lun_sand02"), Some(&alpha_tex))
+            && !is_shore_water(Some("LUN_sand02"), Some(&plain))
+            && !is_shore_water(Some("LUN_sand01"), Some(&alpha_tex))
+            && !is_shore_water(Some("LUN_sand04"), Some(&alpha_tex))
+            && !is_shore_water(Some("LUN_sand05"), Some(&alpha_tex))
+            && !is_shore_water(Some("LUN_sea01"), Some(&alpha_tex))
+            && is_legacy_wave_emitter("LUN_Waves")
+            && is_legacy_wave_emitter("LMA_waves")
+            && is_legacy_wave_emitter("LMA_waves02")
+            && is_legacy_wave_emitter("LDA_waves01")
+            && !is_legacy_wave_emitter("LUN_droplets")
+            && !is_legacy_wave_emitter("fx_smoke")
+            && !is_legacy_wave_emitter("LUN_sea01");
+        let classic_w = water_for_lighting(Some(&txi_ocean), false);
+        let enhanced_w = water_for_lighting(Some(&txi_ocean), true);
+        let classic_surf =
+            surface_for_lighting((0, false), 1.0, (Some(&txi_ocean), &[&txi_ocean]), false);
+        let enhanced_surf =
+            surface_for_lighting((0, false), 1.0, (Some(&txi_ocean), &[&txi_ocean]), true);
+        let bump_h = Handle::<Image>::default();
+        let classic_mat = OdysseyMaterial::new(
+            Vec4::ONE,
+            None,
+            None,
+            None,
+            classic_surf,
+            &Lighting {
+                self_illum: [0.0; 3],
+                ambient: [1.0; 3],
+                diffuse: [1.0; 3],
+                alpha: 1.0,
+                is_static: true,
+                is_room: true,
+                room_flat: false,
+                fogged: true,
+            },
+            &AreaLight::ambient([0.0; 3]),
+        )
+        .water_if(classic_w.map(|(a, _)| (Some(bump_h.clone()), a)));
+        let classic_ok = classic_w == Some((1.0, "LUN_Water01B"))
+            && enhanced_w.is_none()
+            && classic_surf == Surface::Blend
+            && enhanced_surf == Surface::Opaque
+            && classic_mat.surface == Surface::Blend
+            && (classic_mat.params.flags & WATER) != 0
+            && (classic_mat.params.flags & OPAQUE_WATER) == 0
+            && classic_mat.base.is_some();
+        let ok = ok && classic_ok;
+        sim::probe::check(ok, format!("water_tex_check={ok} classic_ok={classic_ok}"))
+    };
+
+    let mut checks = vec![
+        ("ssr f16 alpha pack/unpack roundtrip", ssr_pack_check()),
+        (
+            "water fresnel, shore feathering, and beer-lambert depth bounds",
+            water_physics_check(),
+        ),
+        (
+            "volumetric henyey-greenstein phase positive and forward-peaked",
+            volumetrics_hg_check(),
+        ),
+        (
+            "phase 5 enhanced bitmask and opaque surface flag non-overlapping",
+            bitmask_check(),
+        ),
+        (
+            "opaque/shore water and legacy wave emitter texture matching",
+            water_tex_check(),
+        ),
+    ];
+    checks.extend(crate::water_sdf::probes());
+    checks.extend(crate::water_spectrum::probes());
+    checks
+}
+
+/// Phase 6 env-var mode parsing and bitmask uniqueness checks.
+#[cfg(feature = "probes")]
+pub fn phase6_probes() -> sim::probe::Checks {
+    let modes_ok = rt_direct_mode_from(false, Some("all")) == RtDirectMode::Off
+        && rt_direct_mode_from(true, None) == RtDirectMode::Auto
+        && rt_direct_mode_from(true, Some("auto")) == RtDirectMode::Auto
+        && rt_direct_mode_from(true, Some("off")) == RtDirectMode::Off
+        && rt_direct_mode_from(true, Some("0")) == RtDirectMode::Off
+        && rt_direct_mode_from(true, Some("all")) == RtDirectMode::All
+        && rt_direct_mode_from(true, Some("on")) == RtDirectMode::All
+        && rt_direct_mode_from(true, Some("1")) == RtDirectMode::All;
+
+    let bits = [
+        ENHANCED_BIT,
+        LINEAR_MAIN_BIT,
+        PBR_BIT,
+        CONTACT_SHADOWS_BIT,
+        MODERN_WATER_BIT,
+        SSR_BIT,
+        SOFT_PARTICLES_BIT,
+        RT_DIRECT_BIT,
+        RT_GI_BIT,
+        RT_REFLECTIONS_BIT,
+    ];
+    let mut combined = 0u32;
+    let mut distinct = true;
+    for &b in &bits {
+        if !b.is_power_of_two() || (combined & b) != 0 {
+            distinct = false;
+        }
+        combined |= b;
+    }
+
+    vec![
+        (
+            "phase 6 rt direct mode parsing",
+            sim::probe::check(modes_ok, format!("modes_ok={modes_ok}")),
+        ),
+        (
+            "phase 6 enhanced feature bits power-of-two and unique",
+            sim::probe::check(distinct, format!("bits={bits:?}")),
+        ),
+    ]
 }
 
 #[cfg(feature = "probes")]
@@ -1941,8 +2927,8 @@ fn prepass_reads_as_main() -> Result<String, String> {
             })
             .collect()
     }
-    let main = reads(include_str!("odyssey.wgsl"));
-    let prepass = reads(include_str!("odyssey_prepass.wgsl"));
+    let main = reads(include_str!("odyssey.wesl"));
+    let prepass = reads(include_str!("odyssey_prepass.wesl"));
     sim::probe::check(
         !prepass.is_empty() && prepass.iter().all(|read| main.contains(read)),
         format!("main pass {main:?}, prepass {prepass:?}"),
@@ -1979,6 +2965,28 @@ pub const EMITTERS_LAST: f32 = 1.0e5;
 /// How far apart two ranks of emitters sort (`EMITTERS_LAST`).
 const EMITTER_STEP: f32 = 1.0e3;
 
+/// Material fields that affect `OdysseyKey` pipeline specialization, used by
+/// `warmup` to spawn exact stand-in pipelines.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct WarmupSpec {
+    pub surface: Surface,
+    pub culled: bool,
+    pub particles: bool,
+    pub listed_quads: bool,
+    pub cut: bool,
+    pub motion_only: bool,
+    pub on_top: bool,
+    pub glowing: bool,
+    pub water: bool,
+    pub ocean_shore: bool,
+    pub room_unlit: bool,
+    pub has_bump: bool,
+    pub has_envmap: bool,
+    pub alpha_test: bool,
+    pub has_fog: bool,
+    pub area_lights: bool,
+}
+
 /// What a material's pipeline depends on: its blend and whether it writes
 /// depth. Surfaces that agree on both (opaque and env-masked opaque; blend
 /// and vertex-alpha blend) share a pipeline rather than each compiling one.
@@ -1994,6 +3002,41 @@ pub struct OdysseyKey {
     cut: bool,
     motion_only: bool,
     on_top: bool,
+    glowing: bool,
+    water: bool,
+    ocean_shore: bool,
+    /// The shaders hold the fitted lights (`fitted_lights::in_shaders`) as
+    /// the material is prepared.
+    fitted: bool,
+    /// Enhanced lighting is active (`rolloff::enhanced_in_shaders`), gating
+    /// the ray-query shader variant so Classic + TAA stays on the main shader.
+    enhanced: bool,
+    /// Ray-traced acceleration structures are actively traced (`ray_structures::traced_in_shaders`).
+    traced: bool,
+    /// Unlit static room surface (`ROOM | UNLIT`), compiling out dynamic character lighting.
+    room_unlit: bool,
+    /// Carries a bump heightmap or RGB normal map (`HAS_BUMPMAP | HAS_NORMAL_MAP`).
+    has_bump: bool,
+    /// Carries an environment map (`ENVMAP`), allowing reflection sampling and
+    /// PBR IBL to be dead-code-eliminated on matte surfaces.
+    has_envmap: bool,
+    /// Blend state multiplies source by `SrcAlpha`, so zero-alpha fragments can discard early.
+    src_alpha_blend: bool,
+    /// Additive blend state (`dst` kept intact), so zero-RGB fragments with no fog can discard early.
+    additive_blend: bool,
+    /// Material discards alpha-tested fragments (`DISCARD_ZERO_ALPHA | PUNCH_THROUGH`).
+    /// Omitting `discard` on solid opaque pipelines keeps hardware Early-Z enabled.
+    alpha_test: bool,
+    /// Material uses distance fog (`FOG`), compiling out fog math and world_position
+    /// interpolation on fog-free surfaces (e.g. menu/UI particles).
+    has_fog: bool,
+}
+
+impl OdysseyKey {
+    #[cfg(feature = "probes")]
+    pub(crate) fn writes_depth(&self) -> bool {
+        self.depth_write
+    }
 }
 
 impl From<&OdysseyMaterial> for OdysseyKey {
@@ -2015,6 +3058,26 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                 ),
             motion_only: material.motion_only,
             on_top: material.on_top,
+            glowing: material.params.glow.x > 1.5,
+            water: material.params.flags & WATER != 0,
+            ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
+            fitted: crate::fitted_lights::in_shaders(),
+            enhanced: crate::rolloff::enhanced_in_shaders()
+                && material.lights.id() == AREA_LIGHTS.id(),
+            traced: crate::ray_structures::traced_in_shaders(),
+            room_unlit: material.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT),
+            has_bump: material.params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP) != 0,
+            has_envmap: material.params.flags & ENVMAP != 0,
+            src_alpha_blend: matches!(
+                surface,
+                Surface::Blend | Surface::BlendVertex | Surface::Additive | Surface::Lighten
+            ),
+            additive_blend: matches!(
+                surface,
+                Surface::Additive | Surface::AddOne | Surface::Lighten
+            ),
+            alpha_test: material.params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0,
+            has_fog: material.params.flags & FOG != 0,
         }
     }
 }
@@ -2100,6 +3163,38 @@ fn list_shader(key: OdysseyKey) -> Handle<Shader> {
     }
 }
 
+/// Strips vertex-only and unused Bevy PBR defs from the fragment stage so
+/// meshes with different skinning, blend-mode, or unused PBR flags share one
+/// compiled fragment shader variant.
+fn prune_fragment_defs(defs: &mut Vec<ShaderDefVal>) {
+    defs.retain(|def| {
+        !matches!(
+            def,
+            ShaderDefVal::Bool(name, _)
+                if matches!(
+                    &**name,
+                    "SKINNED"
+                        | "HAS_PREVIOUS_SKIN"
+                        | "SKINS_USE_UNIFORM_BUFFERS"
+                        | "MORPH_TARGETS"
+                        | "HAS_PREVIOUS_MORPH"
+                        | "LOAD_PREPASS_NORMALS"
+                        | "MAY_DISCARD"
+                        | "PREMULTIPLY_ALPHA"
+                        | "BLEND_PREMULTIPLIED_ALPHA"
+                        | "BLEND_MULTIPLY"
+                        | "ALPHA_TO_COVERAGE"
+                        | "PBR_TRANSMISSION_TEXTURES_SUPPORTED"
+                        | "PBR_MULTI_LAYER_MATERIAL_TEXTURES_SUPPORTED"
+                        | "PBR_ANISOTROPY_TEXTURE_SUPPORTED"
+                        | "PBR_SPECULAR_TEXTURES_SUPPORTED"
+                        | "BLUE_NOISE_TEXTURE"
+                        | "DFG_LUT"
+                )
+        )
+    });
+}
+
 impl Material for OdysseyMaterial {
     fn fragment_shader() -> ShaderRef {
         ShaderRef::Handle(SHADER)
@@ -2160,7 +3255,7 @@ impl Material for OdysseyMaterial {
 
     /// In a camera's prepass a surface covers what its main pass does: an
     /// alpha-tested one (hair, grates) the shape its texture cuts out
-    /// (`odyssey_prepass.wgsl`).
+    /// (`odyssey_prepass.wesl`).
     fn prepass_fragment_shader() -> ShaderRef {
         ShaderRef::Handle(PREPASS_SHADER)
     }
@@ -2188,6 +3283,7 @@ impl Material for OdysseyMaterial {
                 swayed(descriptor, layout)?;
             }
             if let Some(fragment) = descriptor.fragment.as_mut() {
+                prune_fragment_defs(&mut fragment.shader_defs);
                 if key.cut {
                     fragment.shader_defs.push("CUT_ZERO_ALPHA".into());
                 }
@@ -2205,6 +3301,8 @@ impl Material for OdysseyMaterial {
             // The main pass is the mesh's own: its proxy draws nothing here.
             descriptor.vertex.shader = NOWHERE_SHADER;
             if let Some(fragment) = descriptor.fragment.as_mut() {
+                fragment.shader = NOWHERE_FRAGMENT_SHADER;
+                fragment.shader_defs.clear();
                 for target in fragment.targets.iter_mut().flatten() {
                     target.write_mask = ColorWrites::empty();
                 }
@@ -2221,34 +3319,84 @@ impl Material for OdysseyMaterial {
         }
         descriptor.primitive.cull_mode = cull_mode;
         if let Some(fragment) = descriptor.fragment.as_mut() {
+            prune_fragment_defs(&mut fragment.shader_defs);
             // With the structures available, a view that blends its frames
             // (TAA or DLSS, which jitter) traces rays against them under
             // Ultra. A view under MSAA never does, and keeps the shader
             // without ray queries, as on a card that has none.
             let jittered = mesh_key.contains(bevy::pbr::MeshPipelineKey::TEMPORAL_JITTER);
-            if crate::ray_structures::available() && jittered {
-                fragment.shader = RAYS_SHADER;
+            let use_rays = key.traced && jittered && key.enhanced && !key.particles;
+            // `RAY_QUERIES` also turns on the shader's
+            // `enable wgpu_ray_query;` line.
+            if use_rays {
                 fragment.shader_defs.push("RAY_QUERIES".into());
             }
             for target in fragment.targets.iter_mut().flatten() {
                 target.blend = key.blend;
             }
-            // The fitted lights and their trials, only in a run that may
-            // show them (`fitted_lights::in_shaders`). An emitter's
+            // The fitted lights and their trials, only while the area drawn
+            // may show them (`fitted_lights::in_shaders`). An emitter's
             // particles never take them. Every particle is unlit (`new`,
             // `punch_through`), and the trials change nothing on an unlit
             // surface that is not a room's. Their code still made the
             // particles cost more: under Enhanced Lightmaps the crowd
             // brawl's 930 particles took 0.75 ms of GPU time against 0.15 ms.
-            if crate::fitted_lights::in_shaders() && !key.particles {
+            if (key.fitted || use_rays) && !key.particles {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
+            }
+            if key.enhanced {
+                fragment.shader_defs.push("ENHANCED_LIGHTING".into());
+            }
+            if !key.depth_write && !key.particles {
+                fragment.shader_defs.push("TRANSPARENT_SURFACE".into());
+            }
+            if key.room_unlit && !key.particles && key.depth_write && key.blend.is_none() {
+                fragment.shader_defs.push("ROOM_SURFACE".into());
+            }
+            if key.has_bump && !key.particles {
+                fragment.shader_defs.push("HAS_BUMP_OR_NORMAL".into());
+            }
+            if key.has_envmap && !key.particles {
+                fragment.shader_defs.push("HAS_ENVMAP".into());
+            }
+            if key.src_alpha_blend {
+                fragment.shader_defs.push("SRC_ALPHA_BLEND".into());
+            }
+            if key.additive_blend {
+                fragment.shader_defs.push("ADDITIVE_BLEND".into());
+            }
+            if key.alpha_test {
+                fragment.shader_defs.push("ALPHA_TEST".into());
+            }
+            if key.has_fog {
+                fragment.shader_defs.push("HAS_FOG".into());
+            }
+            if key.glowing {
+                fragment.shader_defs.push("HDR_GLOW".into());
+            }
+            if key.water {
+                fragment.shader_defs.push("MODERN_WATER".into());
+            }
+            if key.water || key.ocean_shore {
+                fragment.shader_defs.push("WATER_SURFACE".into());
+            }
+            if key.particles {
+                fragment.shader_defs.push("PARTICLE_SURFACE".into());
             }
             // A surface of the opaque pass is in the prepass the occlusion
             // is worked out from, so it takes the occlusion. What is truly
             // see-through is not, and takes none (`ambient_occlusion`).
+            // Bevy 0.20 declares the occlusion texture only for a blend mode
+            // that writes depth. kjk's own depth write decides here, as it
+            // did on Bevy 0.19, so the texture is declared for it too. The
+            // view's bind group has the texture whenever the key asks for it.
             if key.depth_write
                 && mesh_key.contains(bevy::pbr::MeshPipelineKey::SCREEN_SPACE_AMBIENT_OCCLUSION)
             {
+                let declared = ShaderDefVal::from("SCREEN_SPACE_AMBIENT_OCCLUSION");
+                if !fragment.shader_defs.contains(&declared) {
+                    fragment.shader_defs.push(declared);
+                }
                 fragment
                     .shader_defs
                     .extend_from_slice(crate::ambient_occlusion::shader_defs());

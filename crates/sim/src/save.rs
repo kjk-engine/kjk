@@ -4,12 +4,19 @@
 //!
 //! Not a KOTOR save: original save games are out of scope (`ROADMAP.md`).
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::combat::Fighter;
+use crate::combat::sheet::{Rows, Sheet, Weapon};
 use crate::install::{InstallError, Restamp};
+use crate::inventory::{ItemFacts, Limit, Property};
 use crate::reconcile::{Held, Party, reconcile};
-use crate::snapshot::{Kind, Snapshot};
+use crate::script::actions::{Action, Queued, Use};
+use crate::script::effects::Applied;
+use crate::script::{Delayed, last};
+use crate::snapshot::{EntityState, Kind, Snapshot};
 use crate::wire::{DecodeError, Prerelease, Reader, Stored, Versions, Writer};
 use crate::world::{Level, LevelId, SimWorld};
 
@@ -242,7 +249,35 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// waiting script, as no script waited with any.
 /// 98: keep `Effect::ForceJump` active and pending script effects in saves. Old
 /// saves: old saves have no pending ForceJump effects.
-pub const VERSION: u32 = 98 + crate::pending::SAVE;
+/// 99: a kept companion sheet carries its Jedi Weapon Master class level
+/// (`Sheet::weapon_master_level`). Old saves: old saves read
+/// `weapon_master_level = 0` and recompute it when the sheet is next built.
+/// 100: a queued conversation carries the conversation that started it
+/// (`Action::Converse::after_talk`, `dialogue::Start::after_talk`). Old saves:
+/// old saves read `after_talk = None`: no queued conversation waits on an
+/// ending conversation.
+/// 101: a companion kept outside the party keeps the marks of the feat lines
+/// the player picked (`Picks::player`). Old saves: old saves read no player
+/// feat marks: no line of a companion kept outside the party counts as the
+/// player's pick until the player picks again.
+/// 102: dialog orientation and head-follow locks persist in `script::State`
+/// (`lock_turn`, `lock_head`) across conversations instead of living only on
+/// active conversations. Old saves: old saves read empty `lock_turn` and
+/// `lock_head` sets.
+/// 103: the script state keeps the creatures a script turned back to facing
+/// (`State::orient_on_click`). Old saves: old saves read no creature turned
+/// back on, so each creature's file decides.
+/// 104: State keeps whether credits or an ending movie rolled
+/// (`State::credits_started`); Talk keeps pending reply-paused entries
+/// (`Talk::pending_entry`) and conversations that hit a missing action script
+/// (`Talk::missed_script`). Old saves: old saves read `credits_started =
+/// false`, no pending paused entries, and no missed dialogue scripts.
+/// 105: a save records `spells.2da` and `feat.2da` row labels
+/// (`Save::power_labels`, `Save::feat_labels`) so powers and feats remap by
+/// label across mod load-order changes. Old saves: old saves read empty
+/// `power_labels` and `feat_labels`, leaving their saved row numbers
+/// untouched..
+pub const VERSION: u32 = 105 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -276,6 +311,426 @@ pub struct Save {
     /// rules. A load fits the snapshot's set numbers to the sets its level
     /// has (`fit`).
     pub stances: Vec<(String, [u8; 32])>,
+    /// `spells.2da` `(row, lowercase label)` pairs active when saved.
+    pub power_labels: Vec<(u16, String)>,
+    /// `feat.2da` `(row, lowercase label)` pairs active when saved.
+    pub feat_labels: Vec<(u16, String)>,
+}
+
+fn normalize_label(label: &str) -> Option<Cow<'_, str>> {
+    let trimmed = label.trim();
+    if trimmed.is_empty() || trimmed == "****" {
+        return None;
+    }
+    if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        Some(Cow::Owned(trimmed.to_ascii_lowercase()))
+    } else {
+        Some(Cow::Borrowed(trimmed))
+    }
+}
+
+/// Lookup table mapping old 2DA row numbers to the loaded level's numbers
+/// via normalized lowercase `label` strings.
+struct RowRemap {
+    old_to_new: BTreeMap<u16, u16>,
+    removed_labels: BTreeMap<u16, String>,
+    gone: BTreeSet<String>,
+}
+
+impl RowRemap {
+    fn build(was: &[(u16, String)], now: &[(u16, String)]) -> Option<Self> {
+        if was.is_empty() || now.is_empty() || was == now {
+            return None;
+        }
+        let mut old_by_row: BTreeMap<u16, Cow<'_, str>> = BTreeMap::new();
+        for (row, label) in was {
+            if let Some(clean) = normalize_label(label) {
+                old_by_row.entry(*row).or_insert(clean);
+            }
+        }
+        let mut new_by_row: BTreeMap<u16, Cow<'_, str>> = BTreeMap::new();
+        for (row, label) in now {
+            if let Some(clean) = normalize_label(label) {
+                new_by_row.entry(*row).or_insert(clean);
+            }
+        }
+        if old_by_row.is_empty() || new_by_row.is_empty() || old_by_row == new_by_row {
+            return None;
+        }
+
+        // Pin rows whose label stayed at the exact same row index first so
+        // unchanged duplicate-label rows never shift onto each other.
+        let mut old_to_new = BTreeMap::new();
+        let mut used_new = BTreeSet::new();
+        let mut unpinned_old: BTreeMap<Cow<'_, str>, Vec<u16>> = BTreeMap::new();
+        for (&row, label) in &old_by_row {
+            if new_by_row
+                .get(&row)
+                .is_some_and(|now_label| now_label == label)
+            {
+                old_to_new.insert(row, row);
+                used_new.insert(row);
+            } else {
+                unpinned_old.entry(label.clone()).or_default().push(row);
+            }
+        }
+
+        let mut avail_new: BTreeMap<Cow<'_, str>, Vec<u16>> = BTreeMap::new();
+        for (&row, label) in &new_by_row {
+            if !used_new.contains(&row) {
+                avail_new.entry(label.clone()).or_default().push(row);
+            }
+        }
+
+        // Pair remaining unpinned rows with the same label 1-to-1 in ascending
+        // row order; any excess old copies have no remaining slot and are removed.
+        let mut removed_labels = BTreeMap::new();
+        for (label, old_rows) in unpinned_old {
+            let new_rows = avail_new.get(&label).map(Vec::as_slice).unwrap_or(&[]);
+            for (idx, &old_row) in old_rows.iter().enumerate() {
+                if let Some(&new_row) = new_rows.get(idx) {
+                    old_to_new.insert(old_row, new_row);
+                } else {
+                    removed_labels.insert(old_row, label.clone().into_owned());
+                }
+            }
+        }
+
+        if removed_labels.is_empty() && old_to_new.iter().all(|(old, new)| old == new) {
+            return None;
+        }
+        Some(Self {
+            old_to_new,
+            removed_labels,
+            gone: BTreeSet::new(),
+        })
+    }
+
+    fn map_row(&mut self, old: u16, record_gone: bool) -> Option<u16> {
+        if let Some(&new_row) = self.old_to_new.get(&old) {
+            return Some(new_row);
+        }
+        if let Some(label) = self.removed_labels.get(&old) {
+            if record_gone {
+                self.gone.insert(label.clone());
+            }
+            return None;
+        }
+        Some(old)
+    }
+
+    fn remap_slot(&mut self, row: &mut u16, record_gone: bool) -> bool {
+        match self.map_row(*row, record_gone) {
+            Some(new_row) => {
+                *row = new_row;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn map_bitset<const WORDS: usize>(
+        &mut self,
+        rows: Rows<WORDS>,
+        record_gone: bool,
+    ) -> Rows<WORDS> {
+        rows.remap(|row| self.map_row(row, record_gone))
+    }
+
+    fn finish(self) -> Vec<String> {
+        self.gone.into_iter().collect()
+    }
+}
+
+fn remap_weapon_feats(weapon: &mut Weapon, feats: &mut RowRemap) {
+    weapon.proficiency = weapon.proficiency.and_then(|row| feats.map_row(row, false));
+    weapon.focus = weapon.focus.and_then(|row| feats.map_row(row, false));
+    weapon.specialization = weapon
+        .specialization
+        .and_then(|row| feats.map_row(row, false));
+}
+
+fn remap_sheet(sheet: &mut Sheet, powers: Option<&mut RowRemap>, feats: Option<&mut RowRemap>) {
+    if let Some(p) = powers {
+        sheet.powers = p.map_bitset(sheet.powers, true);
+        if sheet.form != 0 && !p.remap_slot(&mut sheet.form, true) {
+            sheet.form = 0;
+        }
+        for slot in &mut sheet.items {
+            if let Some(carried) = slot.as_mut()
+                && !p.remap_slot(&mut carried.row, true)
+            {
+                *slot = None;
+            }
+        }
+        sheet.picks.remap_powers(&mut |row| p.map_row(row, true));
+        sheet
+            .bar
+            .remap_powers(&mut |row, warn| p.map_row(row, warn));
+    }
+    if let Some(f) = feats {
+        sheet.feats = f.map_bitset(sheet.feats, true);
+        sheet.gear.feats = f.map_bitset(sheet.gear.feats, true);
+        for weapon in sheet.weapons.iter_mut().flatten() {
+            remap_weapon_feats(weapon, f);
+        }
+    }
+}
+
+fn remap_fighter(fighter: &mut Fighter, powers: &mut RowRemap) -> bool {
+    let before = (
+        fighter.last_command.force,
+        fighter.effects.lasting,
+        fighter.pack,
+    );
+    if fighter.last_command.force != 0 && !powers.remap_slot(&mut fighter.last_command.force, true)
+    {
+        fighter.last_command.force = 0;
+    }
+    for slot in &mut fighter.effects.lasting {
+        if let Some(lasting) = slot.as_mut()
+            && lasting.spell != u16::MAX
+            && !powers.remap_slot(&mut lasting.spell, true)
+        {
+            *slot = None;
+        }
+    }
+    if let Some(shield) = fighter.pack.shield.as_mut()
+        && shield.row != u16::MAX
+        && !powers.remap_slot(&mut shield.row, true)
+    {
+        fighter.pack.shield = None;
+    }
+    if let Some(stim) = fighter.pack.stim.as_mut()
+        && !powers.remap_slot(&mut stim.row, true)
+    {
+        fighter.pack.stim = None;
+        fighter.pack.vitality = 0;
+    }
+    if let Some((row, _)) = fighter.pack.using.as_mut()
+        && !powers.remap_slot(row, true)
+    {
+        fighter.pack.using = None;
+        fighter.pack.ordered = false;
+    }
+    if let Some(row) = fighter.pack.queued.as_mut()
+        && !powers.remap_slot(row, true)
+    {
+        fighter.pack.queued = None;
+    }
+    if fighter.pack.last.1 != 0 && !powers.remap_slot(&mut fighter.pack.last.0, false) {
+        fighter.pack.last = (0, 0);
+    }
+    (
+        fighter.last_command.force,
+        fighter.effects.lasting,
+        fighter.pack,
+    ) != before
+}
+
+fn remap_entity(
+    entity: &mut EntityState,
+    mut powers: Option<&mut RowRemap>,
+    feats: Option<&mut RowRemap>,
+) -> bool {
+    let mut changed = false;
+    if let Some(sheet) = entity.sheet.as_mut() {
+        let before = *sheet;
+        remap_sheet(sheet, powers.as_deref_mut(), feats);
+        changed |= *sheet != before;
+    }
+    if let (Some(fighter), Some(p)) = (entity.fighter.as_mut(), powers) {
+        changed |= remap_fighter(fighter, p);
+    }
+    changed
+}
+
+fn remap_properties(props: &mut Vec<Property>, feats: &mut RowRemap, record_gone: bool) {
+    props.retain_mut(|prop| match prop {
+        Property::Feat(row) | Property::Limit(Limit::Feat(row)) => {
+            feats.remap_slot(row, record_gone)
+        }
+        _ => true,
+    });
+}
+
+fn remap_item_facts(
+    facts: &mut ItemFacts,
+    powers: Option<&mut RowRemap>,
+    feats: Option<&mut RowRemap>,
+) {
+    if let Some(p) = powers
+        && let Some(spell) = facts.spell.as_mut()
+        && !p.remap_slot(&mut spell.row, true)
+    {
+        facts.spell = None;
+    }
+    if let Some(f) = feats {
+        remap_properties(&mut facts.properties, f, true);
+        for upgrade in &mut facts.upgrades {
+            remap_properties(&mut upgrade.properties, f, true);
+        }
+        facts.limits.retain_mut(|limit| match limit {
+            Limit::Feat(row) => f.remap_slot(row, true),
+            _ => true,
+        });
+        facts.needs.retain_mut(|row| f.remap_slot(row, true));
+        facts.gear.feats = f.map_bitset(facts.gear.feats, false);
+        if let Some(weapon) = facts.weapon.as_mut() {
+            remap_weapon_feats(weapon, f);
+        }
+        if let Some(bare) = facts.bare.as_mut() {
+            remap_weapon_feats(bare, f);
+        }
+    }
+}
+
+fn remap_use(
+    talent: &mut Use,
+    powers: Option<&mut RowRemap>,
+    feats: Option<&mut RowRemap>,
+) -> bool {
+    match talent {
+        Use::Power(row) => powers.is_none_or(|p| p.remap_slot(row, true)),
+        Use::Feat(row) => feats.is_none_or(|f| f.remap_slot(row, true)),
+    }
+}
+
+fn remap_delayed(delayed: &mut Vec<Delayed>, powers: &mut RowRemap) {
+    delayed.retain_mut(|entry| {
+        let Some(cast) = entry.spell.as_mut() else {
+            return true;
+        };
+        powers.remap_slot(&mut cast.row, true)
+    });
+}
+
+fn remap_queues(
+    actions: &mut BTreeMap<u32, Vec<Queued>>,
+    mut powers: Option<&mut RowRemap>,
+    mut feats: Option<&mut RowRemap>,
+) {
+    actions.retain(|_, queue| {
+        queue.retain_mut(|queued| match &mut queued.action {
+            Action::Cast { row, .. } => powers
+                .as_deref_mut()
+                .is_none_or(|p| p.remap_slot(row, true)),
+            Action::Talent { talent, .. } => {
+                remap_use(talent, powers.as_deref_mut(), feats.as_deref_mut())
+            }
+            _ => true,
+        });
+        !queue.is_empty()
+    });
+}
+
+/// Remaps saved Force power and feat row numbers across mod additions,
+/// removals, or load-order shifts using the `spells.2da` and `feat.2da`
+/// label tables stored with the save.
+fn fit_powers_and_feats(
+    snapshot: &mut Snapshot,
+    script: &mut ScriptVmState,
+    was_powers: &[(u16, String)],
+    was_feats: &[(u16, String)],
+    level: &Level,
+) -> (Vec<String>, Vec<String>) {
+    let (now_powers, now_feats) = level.scripts().map_or((&[][..], &[][..]), |lib| {
+        (lib.power_labels(), lib.feat_labels())
+    });
+    let mut power_map = RowRemap::build(was_powers, now_powers);
+    let mut feat_map = RowRemap::build(was_feats, now_feats);
+    if power_map.is_none() && feat_map.is_none() {
+        return (Vec::new(), Vec::new());
+    }
+
+    snapshot.remap_entities(|entity| remap_entity(entity, power_map.as_mut(), feat_map.as_mut()));
+    if !snapshot.goods.known.is_empty() {
+        let goods = Arc::make_mut(&mut snapshot.goods);
+        for facts in goods.known.values_mut() {
+            remap_item_facts(facts, power_map.as_mut(), feat_map.as_mut());
+        }
+    }
+    for slot in script.party.available.values_mut() {
+        if let Some(kept) = slot.kept.as_mut() {
+            remap_sheet(&mut kept.sheet, power_map.as_mut(), feat_map.as_mut());
+        }
+    }
+    for facts in script.known.values_mut() {
+        remap_item_facts(facts, power_map.as_mut(), feat_map.as_mut());
+    }
+    if let Some(p) = power_map.as_mut() {
+        script.applied.retain_mut(|applied| {
+            matches!(applied.spell, u16::MAX | Applied::BLOW)
+                || p.remap_slot(&mut applied.spell, true)
+        });
+        remap_delayed(&mut script.delayed, p);
+        for (_, spell, _) in &mut script.spell_events {
+            if let Ok(row) = u16::try_from(*spell) {
+                *spell = p.map_row(row, false).map_or(-1, i32::from);
+            }
+        }
+        script.last.retain(|&(_, kind), value| {
+            if kind != last::SPELL {
+                return true;
+            }
+            let Ok(row) = u16::try_from(*value) else {
+                return true;
+            };
+            match p.map_row(row, false) {
+                Some(new_row) => {
+                    *value = u32::from(new_row);
+                    true
+                }
+                None => false,
+            }
+        });
+    }
+    remap_queues(&mut script.actions, power_map.as_mut(), feat_map.as_mut());
+    for left in script.left.values_mut() {
+        if let Some(p) = power_map.as_mut() {
+            remap_delayed(&mut left.delayed, p);
+        }
+        remap_queues(&mut left.actions, power_map.as_mut(), feat_map.as_mut());
+    }
+    for intent in script.intents.values_mut() {
+        if let Some(talent) = intent.talent.as_mut()
+            && !remap_use(talent, power_map.as_mut(), feat_map.as_mut())
+        {
+            intent.talent = None;
+        }
+    }
+    for (_, choices) in &mut script.levelling {
+        if let Some(p) = power_map.as_mut() {
+            choices.powers.retain_mut(|row| p.remap_slot(row, true));
+        }
+        if let Some(f) = feat_map.as_mut() {
+            choices.feats.retain_mut(|row| f.remap_slot(row, true));
+        }
+    }
+
+    (
+        power_map.map_or_else(Vec::new, RowRemap::finish),
+        feat_map.map_or_else(Vec::new, RowRemap::finish),
+    )
+}
+
+fn write_row_labels(out: &mut Writer, labels: &[(u16, String)]) {
+    out.u32(labels.len() as u32);
+    for (row, label) in labels {
+        out.u16(*row);
+        out.string(label);
+    }
+}
+
+fn read_row_labels(input: &mut Reader) -> Result<Vec<(u16, String)>, DecodeError> {
+    let count = input.u32()? as usize;
+    let mut labels = Vec::with_capacity(count.min(4096));
+    for _ in 0..count {
+        let row = input.u16()?;
+        let label = input.string()?;
+        labels.push((row, label));
+    }
+    Ok(labels)
 }
 
 /// Fits `snapshot`, made with the sets `was`, to `level`'s sets
@@ -338,6 +793,8 @@ fn fitted_world(
     level: Level,
     script: ScriptVmState,
     gone: Vec<String>,
+    powers_gone: Vec<String>,
+    feats_gone: Vec<String>,
 ) -> Result<SimWorld, InstallError> {
     let mut script = script;
     if let Some(module) = level.module() {
@@ -349,17 +806,33 @@ fn fitted_world(
     }
     world.set_script_state(script);
     world.stances_gone_with(gone);
+    world.powers_gone_with(powers_gone);
+    world.feats_gone_with(feats_gone);
     Ok(world)
 }
 
 impl Save {
-    /// Fits the save's snapshot to `level`'s sets and takes the level's list
-    /// (`fit_snapshot`). A save made and loaded under JA's rules is left as
-    /// it is. `world` fits its own copy, so a load needs no call to this.
-    /// Returns the names of the sets that are gone.
+    /// Fits the save's snapshot to `level`'s sets, powers, and feats and updates
+    /// its stored label tables (`fit_snapshot`, `fit_powers_and_feats`).
+    /// Returns the names of the stance sets that are gone.
     pub fn fit(&mut self, level: &Level) -> Vec<String> {
         let (now, gone) = fit_snapshot(&mut self.snapshot, &self.stances, level);
         self.stances = now;
+        let _ = fit_powers_and_feats(
+            &mut self.snapshot,
+            &mut self.script,
+            &self.power_labels,
+            &self.feat_labels,
+            level,
+        );
+        let power_labels = level.power_labels();
+        if !power_labels.is_empty() {
+            self.power_labels = power_labels;
+        }
+        let feat_labels = level.feat_labels();
+        if !feat_labels.is_empty() {
+            self.feat_labels = feat_labels;
+        }
         gone
     }
 
@@ -408,6 +881,14 @@ impl Save {
         let restamp = self.restamp(level)?;
         let mut snapshot = self.snapshot.clone();
         let (_, stances_gone) = fit_snapshot(&mut snapshot, &self.stances, level);
+        let mut script = self.script.clone();
+        let (powers_gone, feats_gone) = fit_powers_and_feats(
+            &mut snapshot,
+            &mut script,
+            &self.power_labels,
+            &self.feat_labels,
+            level,
+        );
         // The companions' kept templates the level lacks, as an install adds
         // them (`install::with_party_templates`).
         let level = crate::install::with_party_templates(level.clone(), &self.script.party);
@@ -470,7 +951,6 @@ impl Save {
                 missile.held = missile.held.map(|held| held.restamped(snapshot.tick));
             }
         }
-        let mut script = self.script.clone();
         let dropped = match (level.scripts(), level.place()) {
             (Some(library), Some(place)) => {
                 crate::reconcile::drop_stale_code(library, &mut script, &place.module)
@@ -514,8 +994,15 @@ impl Save {
                 }
             }
         }
-        let mut world = fitted_world(&snapshot, level, script, stances_gone)
-            .map_err(|error| error.to_string())?;
+        let mut world = fitted_world(
+            &snapshot,
+            level,
+            script,
+            stances_gone,
+            powers_gone,
+            feats_gone,
+        )
+        .map_err(|error| error.to_string())?;
         if let Some(report) = reconciled {
             world.reconciled_with(report);
         }
@@ -540,31 +1027,28 @@ impl Save {
     }
 
     /// Queues the routines that make `wanted` the party (by party number) as
-    /// this save loads, for the co-op lobby's choices: the members not
-    /// wanted leave (`RemovePartyMember`), then each wanted companion
-    /// outside the party is made beside the first player and joins
-    /// (`SpawnAvailableNPC`, `AddPartyMember`). These are the routines the
-    /// games' own scripts call, so the story sees an ordinary party change.
+    /// this save loads, for the co-op lobby's choices: the members not wanted
+    /// leave and their creatures are dismissed (`calls::dismiss`, as the party
+    /// selection screen does), then each wanted companion outside the party is
+    /// made beside the first player and joins (`SpawnAvailableNPC`,
+    /// `AddPartyMember`).
     pub fn queue_party(&mut self, wanted: &[u8]) -> Result<(), String> {
         use crate::script::calls::{self, Call, int};
         let members = self.script.party.members.clone();
-        let leave = (members.iter())
-            .filter(|npc| !wanted.contains(npc))
-            .map(|npc| vec![int(i32::from(*npc)), Call::Routine("RemovePartyMember", 1)]);
-        let join = (wanted.iter())
-            .filter(|npc| !members.contains(npc))
-            .map(|npc| {
-                let npc = i32::from(*npc);
-                vec![
-                    Call::Routine("GetFirstPC", 0),
-                    Call::Routine("GetLocation", 1),
-                    int(npc),
-                    Call::Routine("SpawnAvailableNPC", 2),
-                    int(npc),
-                    Call::Routine("AddPartyMember", 2),
-                ]
-            });
-        for step in leave.chain(join).collect::<Vec<_>>() {
+        for npc in members.iter().filter(|npc| !wanted.contains(npc)) {
+            let name = calls::dismiss(*npc)?;
+            (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
+        }
+        for npc in wanted.iter().filter(|npc| !members.contains(npc)) {
+            let npc = i32::from(*npc);
+            let step = vec![
+                Call::Routine("GetFirstPC", 0),
+                Call::Routine("GetLocation", 1),
+                int(npc),
+                Call::Routine("SpawnAvailableNPC", 2),
+                int(npc),
+                Call::Routine("AddPartyMember", 2),
+            ];
             let name = calls::queued(&[step])?;
             (self.script.pending).push(crate::script::Pending::new(&name, crate::script::MODULE));
         }
@@ -589,7 +1073,15 @@ impl Save {
     pub fn world_as_saved(&self, level: Level) -> Result<SimWorld, InstallError> {
         let mut snapshot = self.snapshot.clone();
         let (_, gone) = fit_snapshot(&mut snapshot, &self.stances, &level);
-        fitted_world(&snapshot, level, self.script.clone(), gone)
+        let mut script = self.script.clone();
+        let (powers_gone, feats_gone) = fit_powers_and_feats(
+            &mut snapshot,
+            &mut script,
+            &self.power_labels,
+            &self.feat_labels,
+            &level,
+        );
+        fitted_world(&snapshot, level, script, gone, powers_gone, feats_gone)
     }
 
     /// The seats a session asking for `seats` holds going on from this
@@ -617,6 +1109,8 @@ impl Save {
         out.u32(crate::pack::VERSION);
         self.level.write(&mut out);
         crate::world::stances::write_ids(&mut out, &self.stances);
+        write_row_labels(&mut out, &self.power_labels);
+        write_row_labels(&mut out, &self.feat_labels);
         // A save holds no droid (`crate::remote`).
         let snapshot = if self.snapshot.remotes.is_empty() {
             self.snapshot.encode()
@@ -671,6 +1165,12 @@ impl Save {
         } else {
             Vec::new()
         };
+        let (power_labels, feat_labels) = if input.since(crate::since::save::SAVE_POWER_FEAT_LABELS)
+        {
+            (read_row_labels(&mut input)?, read_row_labels(&mut input)?)
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let mut versions = input.versions();
         versions.pack = pack;
         let snapshot = Snapshot::decode_stored(input.section()?, &mut versions)?;
@@ -693,6 +1193,8 @@ impl Save {
             snapshot,
             script,
             stances,
+            power_labels,
+            feat_labels,
         };
         crate::migrate::save(&mut save, versions)?;
         let found = StoredVersions {

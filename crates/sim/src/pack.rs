@@ -53,7 +53,10 @@ const MAGIC: &[u8; 4] = b"KJKT";
 /// saves: a kept companion's template in an old save reads 256 feat rows and
 /// 320 power rows, the rows past those empty; the import step writes the
 /// store's packs again.
-pub const VERSION: u32 = 25 + crate::pending::PACK;
+/// 26: a creature template carries its `NotReorienting`
+/// (`ObjectData::not_reorienting`). Old saves: old packs read `not_reorienting
+/// = false`; the import step writes the store's packs again.
+pub const VERSION: u32 = 26 + crate::pending::PACK;
 
 /// The oldest version read in a save's companions' templates: v0.1.0's
 /// (`crate::since::pack`, `bumps/README.md`).
@@ -325,6 +328,7 @@ fn encode_creature(facts: &ObjectData, out: &mut Writer) {
         None => out.u8(0),
     }
     out.u8(u8::from(facts.interruptable));
+    out.u8(u8::from(facts.not_reorienting));
 }
 
 fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
@@ -433,6 +437,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         },
         map_note: None,
         interruptable: true,
+        not_reorienting: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -441,6 +446,8 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         facts.hit_points = Some((input.u32()? as i32, input.u32()? as i32));
     }
     facts.interruptable = input.u8()? != 0;
+    facts.not_reorienting =
+        input.since(crate::since::pack::FIX_1003_NOT_REORIENTING) && input.u8()? != 0;
     Ok(facts)
 }
 

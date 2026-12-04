@@ -13,6 +13,8 @@ use asset_odyssey::font::Font;
 use fmt_odyssey::CodePage;
 use fmt_odyssey::ResType;
 use fmt_odyssey::gui::Gui;
+
+use crate::layout_files;
 use fmt_odyssey::texture::{Texture, texture_txi};
 use fmt_odyssey::tlk::Tlk;
 use fmt_odyssey::twoda::TwoDa;
@@ -125,7 +127,7 @@ pub struct ItemLook {
 /// A line of an item's stats, and the `upgrade.2da` row it comes with:
 /// none, always in force; else only with that upgrade fitted (KOTOR's
 /// lightsabers and upgradable gear list every crystal's and part's).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stat {
     pub upgrade: Option<u8>,
     pub line: Vec<u8>,
@@ -135,7 +137,7 @@ pub struct Stat {
 /// line for each thing it requires. A line that comes from a property with
 /// an `upgrade.2da` row counts only while that upgrade is fitted, as a
 /// stat does.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Requirements {
     pub heading: Vec<u8>,
     pub lines: Vec<Stat>,
@@ -195,7 +197,7 @@ fn requirement_name(name: Vec<u8>) -> Vec<u8> {
 /// roll that threatens a critical hit, "-20", and the multiplier
 /// ("19-20,x2"). The damage that Massive Criticals adds to a critical hit
 /// follows as "+min-max".
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Critical {
     pub heading: Vec<u8>,
     /// The base item's `critthreat`: how many of the highest rolls threaten.
@@ -205,7 +207,7 @@ pub struct Critical {
 
 /// A Keen property (`massive` none) or a Massive Criticals property (the
 /// least and most damage it adds), and the `upgrade.2da` row it comes with.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Edge {
     pub upgrade: Option<u8>,
     pub massive: Option<(i64, i64)>,
@@ -275,6 +277,18 @@ struct Skin {
     code_page: CodePage,
 }
 
+/// One font sheet of an install (`GuiAssets::font_sheets`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontSheet {
+    pub file: String,
+    /// A glyph's height on the sheet, in its pixels.
+    pub height: f32,
+    /// How many glyphs have a size.
+    pub glyphs: usize,
+    /// Why it draws nothing, if it draws nothing.
+    pub draws: Result<(), String>,
+}
+
 pub struct GuiAssets {
     pub game: Game,
     skin: Option<Skin>,
@@ -291,6 +305,9 @@ pub struct GuiAssets {
     /// The module whose own archives hold each item template the shared
     /// data lacks (`Resolver::module_owners`), listed at the first ask.
     item_owners: Option<BTreeMap<String, String>>,
+    /// The module whose own archives hold each creature template the shared
+    /// data lacks (`Resolver::module_owners`), listed at the first ask.
+    creature_owners: Option<BTreeMap<String, String>>,
     /// Templates' names looked up so far, by resref and type.
     template_names: BTreeMap<(String, ResType), Option<Vec<u8>>>,
     /// Placeable templates looked up so far: whether their appearance's
@@ -315,11 +332,20 @@ pub struct GuiAssets {
     /// Fonts at the sizing's text size when it is not 1, by the size's
     /// bits. The unscaled ones are `fonts`.
     scaled_fonts: BTreeMap<(FontKey, u32), Option<LoadedFont>>,
+    /// What `font_fault` found, by the source, the font and the sheets'
+    /// letter.
+    font_faults: std::sync::Mutex<BTreeMap<FontFaultKey, Option<String>>>,
     /// How large text and borders are drawn now (`Textures::set_sizing`).
     sizing: Sizing,
+    /// Whether kjk's overrides of KOTOR's layouts are applied
+    /// (`layout_files`).
+    overrides: bool,
 }
 
 type LoadedFont = (TextureId, Arc<Font>);
+/// A font as `font_fault` checks it: where from, its name and the sheets'
+/// letter.
+type FontFaultKey = (Source, String, Option<char>);
 
 /// A font as asked for: where it is read, the game that side's art comes
 /// from, whether it is recoloured, its name as written (lower case,
@@ -387,6 +413,7 @@ impl GuiAssets {
             items: BTreeMap::new(),
             item_words: None,
             item_owners: None,
+            creature_owners: None,
             template_names: BTreeMap::new(),
             searched: BTreeMap::new(),
             portraits: BTreeMap::new(),
@@ -401,7 +428,9 @@ impl GuiAssets {
             names: BTreeMap::new(),
             fonts: BTreeMap::new(),
             scaled_fonts: BTreeMap::new(),
+            font_faults: Default::default(),
             sizing: Sizing::default(),
+            overrides: false,
         }
     }
 
@@ -434,6 +463,7 @@ impl GuiAssets {
         self.module = None;
         self.items.clear();
         self.item_owners = None;
+        self.creature_owners = None;
         self.template_names.clear();
         self.searched.clear();
         self.portraits.clear();
@@ -530,6 +560,111 @@ impl GuiAssets {
         Some((id, Arc::new(font)))
     }
 
+    /// Why the font `name`, as a layout writes it, draws nothing when read
+    /// from `source` at the sheets the sizing reads (`font_file`), or `None`
+    /// when it draws.
+    pub fn font_fault(&self, source: Source, name: &str) -> Option<String> {
+        let key = (source, name.to_ascii_lowercase(), self.sizing.suffix);
+        let mut known =
+            (self.font_faults.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(fault) = known.get(&key) {
+            return fault.clone();
+        }
+        let fault = self.find_font_fault(source, name);
+        known.insert(key, fault.clone());
+        fault
+    }
+
+    fn find_font_fault(&self, source: Source, name: &str) -> Option<String> {
+        let name = font_alias(&name.to_ascii_lowercase()).to_string();
+        // A font the campaign lacks is read from the layout's own install,
+        // as `own_font` reads it.
+        let (side, own) = (self.font_side(source), self.side(source));
+        let sheet_of = |side: Source| {
+            let resolver = self.resolver_of(side);
+            let exists = |file: &str| {
+                resolver
+                    .find_any(file, &[ResType::TPC, ResType::TGA])
+                    .is_some()
+            };
+            let file = font_file(&name, self.sizing.suffix, exists);
+            let sheet = self.font_sheet(side, &file);
+            (file, sheet)
+        };
+        let (mut file, mut sheet) = sheet_of(side);
+        if sheet.draws.is_err() && own != side {
+            (file, sheet) = sheet_of(own);
+        }
+        match sheet.draws {
+            Ok(()) => None,
+            Err(why) if file == name => Some(format!("font {name}: {why}")),
+            Err(why) => Some(format!("font {name} (its sheet {file}): {why}")),
+        }
+    }
+
+    /// The font sheet `file` of `source`: its size, and whether it draws.
+    pub fn font_sheet(&self, source: Source, file: &str) -> FontSheet {
+        let mut sheet = FontSheet {
+            file: file.to_string(),
+            height: 0.0,
+            glyphs: 0,
+            draws: Ok(()),
+        };
+        let Some((texture, txi, _)) = self.read(source, file) else {
+            sheet.draws = Err("no such texture".into());
+            return sheet;
+        };
+        let (width, height) = (texture.width() as u32, texture.height() as u32);
+        let font = match Font::from_txi(file, &txi, width, height) {
+            Ok(font) => font,
+            Err(error) => {
+                sheet.draws = Err(format!("its glyph table is not read ({error:?})"));
+                return sheet;
+            }
+        };
+        sheet.height = font.height;
+        sheet.glyphs = (font.glyphs.iter())
+            .filter(|glyph| glyph.width > 0.0 && glyph.height > 0.0)
+            .count();
+        let inked = texture
+            .rgba(0, 0)
+            .is_some_and(|rgba| rgba.as_chunks::<4>().0.iter().any(|texel| texel[3] > 8));
+        sheet.draws = if sheet.glyphs == 0 {
+            Err("its glyphs have no size".into())
+        } else if !inked {
+            Err("its sheet is clear, so every glyph is invisible".into())
+        } else {
+            Ok(())
+        };
+        sheet
+    }
+
+    /// Every font sheet of `source`'s install: the textures with a glyph
+    /// table whose names are a font's (`dialogfont`, `fnt_`, `font` in the
+    /// name).
+    pub fn font_sheets(&self, source: Source) -> Vec<FontSheet> {
+        let side = self.font_side(source);
+        let resolver = self.resolver_of(side);
+        let mut files: Vec<String> = [ResType::TPC, ResType::TGA]
+            .into_iter()
+            .flat_map(|restype| resolver.names(restype))
+            .map(|name| name.to_ascii_lowercase())
+            .filter(|name| name.starts_with("fnt_") || name.contains("font"))
+            .collect();
+        files.sort();
+        files.dedup();
+        files
+            .iter()
+            .map(|file| self.font_sheet(side, file))
+            .filter(|sheet| {
+                !sheet
+                    .draws
+                    .as_ref()
+                    .is_err_and(|why| why.contains("glyph table"))
+            })
+            .collect()
+    }
+
     /// The game the screens' layouts and art come from.
     fn skin_game(&self) -> Game {
         self.skin.as_ref().map_or(self.game, |skin| skin.game)
@@ -555,11 +690,94 @@ impl GuiAssets {
     /// for one of the campaign's own world (`skin::own`), which a KOTOR 2
     /// campaign names as KOTOR 2 does (`skin::moved`).
     pub fn screen_layout(&self, name: &str) -> Result<(Gui, Source), String> {
+        if let Some(path) = layout_files::standalone_path(name) {
+            return Ok((self.standalone_layout(name, &path)?, Source::Skin));
+        }
         if skin::own(name) {
-            let gui = GuiAssets::layout(self, &self.own_layout_name(name))?;
+            let mut gui = GuiAssets::layout(self, &self.own_layout_name(name))?;
+            self.override_layout(name, &mut gui)?;
             return Ok((gui, Source::Campaign));
         }
-        Ok((self.skin_layout(name)?, Source::Skin))
+        let mut gui = self.skin_layout(name)?;
+        self.override_layout(name, &mut gui)?;
+        Ok((gui, Source::Skin))
+    }
+
+    /// Whether kjk's overrides of KOTOR's layouts are applied from now on.
+    /// Whether that changed anything.
+    pub fn set_overrides(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.overrides, on) != on
+    }
+
+    /// Whether kjk's overrides of KOTOR's layouts are applied.
+    pub fn overrides(&self) -> bool {
+        self.overrides
+    }
+
+    /// `gui`, KOTOR's layout `name`, with kjk's override of it applied, if
+    /// overrides are on and `data/ui/layouts` has one.
+    fn override_layout(&self, name: &str, gui: &mut Gui) -> Result<(), String> {
+        let path = layout_files::override_path(name);
+        if !self.overrides || !path.is_file() {
+            return Ok(());
+        }
+        let tokens = layout_files::Tokens::read()?;
+        let file = layout_files::read(&path, &tokens)?;
+        let label = format!("{name}.toml");
+        layout_files::apply_override(gui, name, &label, &file, &tokens, &mut |part| {
+            self.skin_layout(part)
+        })?;
+        let layout_files::File::Override { controls, .. } = &file else {
+            return Ok(());
+        };
+        let written: Vec<&str> = controls.iter().map(|spec| spec.tag.as_str()).collect();
+        self.check_fonts(&label, gui, &tokens, Some(&written))
+    }
+
+    /// Every font that the design tokens and `gui`'s controls name draws
+    /// something, or the first that draws nothing, as an error naming the
+    /// layout file `label`. Only the controls tagged in `written` are
+    /// checked, where it is given: those an override writes.
+    fn check_fonts(
+        &self,
+        label: &str,
+        gui: &Gui,
+        tokens: &layout_files::Tokens,
+        written: Option<&[&str]>,
+    ) -> Result<(), String> {
+        let source = Source::Skin;
+        for (token, font) in tokens.fonts() {
+            if let Some(why) = self.font_fault(source, font) {
+                return Err(format!("tokens.json: {token}: {why}"));
+            }
+        }
+        let checked = |control: &&fmt_odyssey::gui::Control| {
+            written.is_none_or(|tags| {
+                tags.iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(&control.tag))
+            })
+        };
+        for control in gui.walk().filter(checked) {
+            let Some(text) = control.text.as_ref().filter(|text| !text.font.is_empty()) else {
+                continue;
+            };
+            if let Some(why) = self.font_fault(source, &text.font) {
+                return Err(format!("{label}: control {}: {why}", control.tag));
+            }
+        }
+        Ok(())
+    }
+
+    /// The layout of the standalone file `path`, built from KOTOR 2's parts.
+    fn standalone_layout(&self, name: &str, path: &std::path::Path) -> Result<Gui, String> {
+        let tokens = layout_files::Tokens::read()?;
+        let file = layout_files::read(path, &tokens)?;
+        let label = format!("{}.toml", name.trim_start_matches(layout_files::PREFIX));
+        let gui = layout_files::standalone_gui(&label, &file, &tokens, &mut |part| {
+            self.skin_layout(part)
+        })?;
+        self.check_fonts(&label, &gui, &tokens, None)?;
+        Ok(gui)
     }
 
     /// The name the campaign's own layout for `name` has: `name` where the
@@ -786,6 +1004,11 @@ impl GuiAssets {
         searched
     }
 
+    /// The campaign's talk table, when it reads.
+    pub fn talk(&self) -> Option<&Tlk> {
+        self.tlk.as_deref()
+    }
+
     /// The campaign's files (its module's own first, once one is set).
     pub fn resolver(&self) -> &Resolver {
         &self.resolver
@@ -804,7 +1027,7 @@ impl GuiAssets {
             Some(known) => *known,
             None => {
                 let row = self
-                    .gff(template, ResType::UTC)
+                    .utc(template)
                     .and_then(|utc| usize::try_from(utc.root.int("PortraitId")?).ok());
                 self.portraits.insert(template.to_string(), row);
                 row
@@ -814,22 +1037,38 @@ impl GuiAssets {
     }
 
     /// `portraits.2da` row `row`'s portrait at dark step `step`
-    /// (`creature::portrait_at`).
+    /// (`creature::portrait_at`). If the dark step's texture is missing
+    /// from the install while the base portrait exists, falls back to the
+    /// base portrait.
     pub fn portrait(&mut self, row: usize, step: u8) -> Option<String> {
         let portraits = self.table("portraits")?;
-        asset_odyssey::creature::portrait_at(&portraits, row, step)
+        let chosen = asset_odyssey::creature::portrait_at(&portraits, row, step)?;
+        if step > 0
+            && self
+                .resolver
+                .find_any(&chosen, &[ResType::TPC, ResType::TGA])
+                .is_none()
+            && let Some(base) = asset_odyssey::creature::portrait_at(&portraits, row, 0)
+            && self
+                .resolver
+                .find_any(&base, &[ResType::TPC, ResType::TGA])
+                .is_some()
+        {
+            return Some(base);
+        }
+        Some(chosen)
     }
 
     /// The `appearance.2da` row of creature template `template`.
-    pub fn appearance_of(&self, template: &str) -> Option<u16> {
-        let utc = self.gff(template, ResType::UTC)?;
+    pub fn appearance_of(&mut self, template: &str) -> Option<u16> {
+        let utc = self.utc(template)?;
         u16::try_from(utc.root.int("Appearance_Type")?).ok()
     }
 
     /// The armour creature template `template` starts with on its body
     /// (`creature::template_armour`).
-    pub fn armour_of(&self, template: &str) -> Option<String> {
-        asset_odyssey::creature::template_armour(&self.gff(template, ResType::UTC)?)
+    pub fn armour_of(&mut self, template: &str) -> Option<String> {
+        asset_odyssey::creature::template_armour(&self.utc(template)?)
     }
 
     /// A GFF resource, read and parsed.
@@ -849,8 +1088,12 @@ impl GuiAssets {
         }
     }
 
-    fn read_name(&self, resref: &str, kind: ResType) -> Option<Vec<u8>> {
-        let gff = self.gff(resref, kind)?;
+    fn read_name(&mut self, resref: &str, kind: ResType) -> Option<Vec<u8>> {
+        let gff = if kind == ResType::UTC {
+            self.utc(resref)?
+        } else {
+            self.gff(resref, kind)?
+        };
         if let Some(mut first) = self.localized(gff.root.get("FirstName")) {
             if let Some(last) = self
                 .localized(gff.root.get("LastName"))
@@ -862,6 +1105,29 @@ impl GuiAssets {
             return Some(first);
         }
         self.localized(gff.root.get("LocName").or(gff.root.get("Name")))
+    }
+
+    /// Creature template `template`'s UTC: the module entered's or the shared
+    /// data's, else the one of the module whose own archives hold its resref.
+    /// KOTOR keeps a companion whole in its party table, so one made from a
+    /// module's own template (dark side Bastila's `p_bastilla00N` from the
+    /// Temple Summit, on the Star Forge) keeps its portrait, appearance,
+    /// armour and name in every other module.
+    fn utc(&mut self, template: &str) -> Option<fmt_odyssey::gff::Gff> {
+        if let Some(utc) = self.gff(template, ResType::UTC) {
+            return Some(utc);
+        }
+        let (base, index) = (&self.base, &self.index);
+        let owners = self
+            .creature_owners
+            .get_or_insert_with(|| base.module_owners(index, ResType::UTC));
+        let module = owners.get(&template.to_ascii_lowercase())?;
+        let bytes = self
+            .base
+            .with_module(index, module)
+            .ok()?
+            .read(template, ResType::UTC)?;
+        fmt_odyssey::gff::Gff::parse(&bytes).ok()
     }
 
     /// Item template `template`'s UTI: a module's own template's from that
@@ -1369,10 +1635,8 @@ impl GuiAssets {
     /// `name` read from `source`; a font's sheet is a shape (`Pixels`).
     fn decode(&self, source: Source, name: &str, font: bool) -> Option<(Loaded, Txi)> {
         // A pad's buttons and the headgear eye are drawn here, not read
-        // (`icons`).
-        let drawn = crate::icons::pad_icon(name)
-            .or_else(|| crate::icons::eye_icon(name))
-            .or_else(|| crate::icons::key_icon(name));
+        // (`icons::MADE`).
+        let drawn = crate::icons::made(name, self.recoloured(Source::Skin));
         if let Some((width, height, rgba)) = drawn {
             return Some((
                 Loaded {
@@ -1468,6 +1732,11 @@ pub trait Assets: Textures {
     fn layout(&mut self, name: &str) -> Result<(Gui, Source), String>;
     /// The layout `name` as `source` has it (one drawn under a screen's).
     fn layout_in(&mut self, name: &str, source: Source) -> Result<Gui, String>;
+    /// Whether kjk's overrides of KOTOR's layouts apply from now on
+    /// (`layout_files`). Whether that changed anything.
+    fn set_overrides(&mut self, _on: bool) -> bool {
+        false
+    }
     /// Whether the layout `name` read from `source` (`layout`) is a mod's
     /// (`Resolved::is_mod`), which the stack stretches plainly as KOTOR 2
     /// does, its pictures not kept in shape (`screen::stretch`).
@@ -1496,10 +1765,16 @@ impl Assets for GuiAssets {
     }
 
     fn layout_in(&mut self, name: &str, source: Source) -> Result<Gui, String> {
-        match source {
-            Source::Skin => self.skin_layout(name),
-            Source::Campaign => GuiAssets::layout(self, name),
-        }
+        let mut gui = match source {
+            Source::Skin => self.skin_layout(name)?,
+            Source::Campaign => GuiAssets::layout(self, name)?,
+        };
+        self.override_layout(name, &mut gui)?;
+        Ok(gui)
+    }
+
+    fn set_overrides(&mut self, on: bool) -> bool {
+        GuiAssets::set_overrides(self, on)
     }
 }
 

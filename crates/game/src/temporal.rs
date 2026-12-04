@@ -40,7 +40,7 @@
 //! `KJK_AA` overrides the setting for a run (`taa`, `taa_performance`,
 //! `dlss_quality`, …);
 //! `KJK_MOTION_DEBUG=1` draws the motion vectors over the scene instead
-//! (`motion_debug.wgsl`: grey still, red right, green down, 16 pixels a
+//! (`motion_debug.wesl`: grey still, red right, green down, 16 pixels a
 //! frame at the extremes; magenta where the camera has no prepass).
 
 use bevy::anti_alias::taa::TemporalAntiAliasing;
@@ -182,9 +182,13 @@ pub const CHOICES: [(Antialias, &str); 13] = [
 impl Antialias {
     /// The choice a setting names: 4 samples when it names none.
     pub fn named(name: &str) -> Antialias {
+        let trimmed = name.trim();
+        if trimmed.eq_ignore_ascii_case("off") {
+            return Antialias::Msaa(1);
+        }
         CHOICES
             .iter()
-            .find(|(_, value)| *value == name.trim())
+            .find(|(_, value)| *value == trimmed)
             .map_or(Antialias::Msaa(4), |(choice, _)| *choice)
     }
 
@@ -212,7 +216,7 @@ impl Antialias {
     }
 
     /// The samples a pixel of the world's target takes.
-    fn msaa(self) -> Msaa {
+    pub(crate) fn msaa(self) -> Msaa {
         match self {
             Antialias::Msaa(1) | Antialias::Taa | Antialias::Upscale(..) => Msaa::Off,
             Antialias::Msaa(2) => Msaa::Sample2,
@@ -284,8 +288,8 @@ impl Plugin for TemporalPlugin {
         load_internal_asset!(
             app,
             DEBUG_SHADER,
-            "motion_debug.wgsl",
-            crate::shader_checks::wgsl
+            "motion_debug.wesl",
+            crate::shader_checks::wesl
         );
         app.add_plugins((
             MaterialPlugin::<MotionDebugMaterial>::default(),
@@ -294,6 +298,7 @@ impl Plugin for TemporalPlugin {
         ))
         .init_resource::<Temporal>()
         .init_resource::<TemporalCut>()
+        .add_systems(PreStartup, choose)
         .add_systems(
             Last,
             (
@@ -301,6 +306,7 @@ impl Plugin for TemporalPlugin {
                 apply
                     .in_set(Applied)
                     .in_set(crate::prepasses::DeclarePrepassNeeds),
+                ApplyDeferred.in_set(Applied),
                 cut,
             )
                 .chain(),
@@ -359,11 +365,15 @@ fn forget_background_motion(
 
 /// Sets the frame a DLSS camera draws to its mode's share of the window
 /// (`Scale::share`), which is the frame NVIDIA recommends for the
-/// mode. Bevy's DLSS draws the smallest frame NVIDIA's upscaler accepts
-/// for the mode instead. That is half the window's side for Quality,
-/// Balanced and Performance alike, so the three modes drew the same frame.
-/// Bevy keeps the size on the camera's render side, and reads it from there
-/// for the jitter, the passes and the upscale, so it is set there.
+/// mode. The DLSS pass (`dlss_pass`) first sets the frame NVIDIA's runtime
+/// reports for the mode. NVIDIA rounds that frame its own way, so it may
+/// not match kjk's own upscaler's frame to the pixel. kjk sets the size
+/// itself, so both upscalers draw the same frame at the same setting.
+/// Before `dlss_wgpu` 6.0.1, the DLSS pass set the smallest frame the
+/// runtime accepts instead. That was half the window's side for Quality,
+/// Balanced and Performance alike. The size is kept on the camera's render
+/// side, and the passes and the upscale read it from there, so it is set
+/// there.
 #[cfg(dlss)]
 fn drawn_size(
     mut views: Query<(
@@ -633,13 +643,67 @@ fn apply(
     }
 }
 
+/// Attaches initial temporal, MSAA, HDR, and sharpening components to a newly
+/// spawned 3D scene camera so render frame 1 already uses its final pipeline key.
+/// Returns `(msaa, hdr)`.
+pub(crate) fn apply_initial_to_camera(
+    camera: &mut EntityCommands,
+    temporal: &Temporal,
+    display: Option<&Display>,
+    lighting: Option<&crate::rolloff::LightingMode>,
+) -> (Msaa, bool) {
+    let used = temporal.used;
+    let dlss = matches!(used, Antialias::Upscale(Upscaler::Dlss, _));
+    let hdr = dlss || lighting.is_some_and(|lighting| lighting.enhanced());
+    let msaa = used.msaa();
+    let usages = if dlss {
+        CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)
+    } else {
+        CameraMainTextureUsages::default()
+    };
+    camera.insert((msaa, usages, DerivedPrepasses));
+    if hdr {
+        camera.insert(Hdr);
+    }
+    if used == Antialias::Taa {
+        camera.insert((TemporalAntiAliasing::default(), MipBias::default()));
+    }
+    if let Antialias::Upscale(Upscaler::Dlss, scale) = used {
+        insert_dlss(camera, scale);
+        camera.insert(scale.mip_bias());
+    }
+    if let Antialias::Upscale(Upscaler::Taa, scale) = used {
+        camera.insert((
+            Upscale {
+                scale: scale.share(),
+                reset: true,
+            },
+            TemporalJitter::default(),
+            scale.mip_bias(),
+        ));
+    }
+    if let Some(sharpen) = crate::sharpen::wanted(used, display.unwrap_or(&Display::default())) {
+        camera.insert(sharpen);
+    }
+    if used.temporal() {
+        camera.insert(LastPose {
+            at: Vec3::ZERO,
+            step: 0.0,
+            facing: Quat::IDENTITY,
+            fov: 0.0,
+            drew: false,
+        });
+    }
+    (msaa, hdr)
+}
+
 /// A scene camera DLSS draws for, at its size.
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 struct DlssOn(Scale);
 
 #[cfg(dlss)]
 fn insert_dlss(camera: &mut EntityCommands, scale: Scale) {
-    use bevy::anti_alias::dlss::{Dlss, DlssPerfQualityMode};
+    use bevy::anti_alias::dlss::{Dlss, DlssPerfQualityMode, DlssSuperResolutionFeature};
     let perf_quality_mode = match scale {
         Scale::Full => DlssPerfQualityMode::Dlaa,
         Scale::Quality => DlssPerfQualityMode::Quality,
@@ -648,7 +712,7 @@ fn insert_dlss(camera: &mut EntityCommands, scale: Scale) {
         Scale::UltraPerformance => DlssPerfQualityMode::UltraPerformance,
     };
     camera.insert((
-        Dlss {
+        Dlss::<DlssSuperResolutionFeature> {
             perf_quality_mode,
             ..default()
         },

@@ -39,20 +39,28 @@ use crate::snapshot::{SimId, look};
 /// How far (metres, level) a player stands from a container's middle and
 /// still reaches into it.
 pub const REACH: f32 = rules::items::containers::REACH;
-/// How far from straight ahead (its cosine) an object may be and still be
-/// in front.
-const FACING: f32 = rules::items::containers::FACING;
 
 /// How far across the floor (metres) `at` is from `me`, when it is within
 /// reach and in front along `forward` (across the floor, any length): what
 /// a use that hits nothing opens, and what Security tries
 /// (`launcher::lock_view`).
 pub fn ahead(me: [f32; 3], forward: [f32; 2], at: [f32; 3]) -> Option<f32> {
+    ahead_with_rules(me, forward, at, &rules::DEFAULTS)
+}
+
+/// [`ahead`] reading a live [`rules::RuleBook`].
+pub fn ahead_with_rules(
+    me: [f32; 3],
+    forward: [f32; 2],
+    at: [f32; 3],
+    book: &rules::RuleBook,
+) -> Option<f32> {
     let (dx, dy) = (at[0] - me[0], at[1] - me[1]);
     let distance = crate::math::flat_distance(at, me);
     let length = (forward[0] * forward[0] + forward[1] * forward[1]).sqrt();
     let facing = (dx * forward[0] + dy * forward[1]) / (distance * length).max(f32::EPSILON);
-    (distance <= REACH && facing >= FACING).then_some(distance)
+    let c = &book.items.containers;
+    (distance <= c.reach && facing >= c.facing).then_some(distance)
 }
 
 /// What happened to containers this step, for their scripts: the
@@ -89,7 +97,9 @@ pub(super) fn hold(
 ) {
     if state.tenants == 0 {
         state.state = look::OPEN;
-        opened.0.push((id, Some(who), true));
+        opened
+            .0
+            .push((id, Some(who), super::scripts::Opening::Opened));
     }
     state.tenants |= bit(seat);
 }
@@ -124,13 +134,13 @@ pub fn let_go(snapshot: &mut crate::Snapshot, level: &super::Level) {
 
 /// Whether `reacher` is up and reaches `container` (its action points
 /// counting, `ObjectData::use_distance`).
-fn within(reacher: &Reacher, container: &ObjectData) -> bool {
-    reacher.alive && container.use_distance(reacher.at) <= REACH
+fn within(reacher: &Reacher, container: &ObjectData, book: &rules::RuleBook) -> bool {
+    reacher.alive && container.use_distance(reacher.at) <= book.items.containers.reach
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn containers(
-    clock: Res<Clock>,
+    (clock, rulebook): (Res<Clock>, Res<super::RuleBookRes>),
     inputs: Res<Inputs>,
     level: Res<Static>,
     mut notices: ResMut<Notices>,
@@ -141,6 +151,7 @@ pub(super) fn containers(
     scripts: Res<super::scripts::Scripts>,
     mut objects: Query<(&Id, &mut Object), Without<Avatar>>,
 ) {
+    let book = &rulebook.0;
     events.events.clear();
     events.taken.clear();
     events.put.clear();
@@ -196,7 +207,7 @@ pub(super) fn containers(
             .map(Seat)
             .filter(|seat| held & bit(*seat) != 0)
         {
-            let near = reacher(seat).is_some_and(|reacher| within(reacher, facts));
+            let near = reacher(seat).is_some_and(|reacher| within(reacher, facts, book));
             if !near {
                 object.state.tenants &= !bit(seat);
                 if object.state.tenants == 0 {
@@ -233,7 +244,7 @@ pub(super) fn containers(
         };
         let (id, object, facts) = &mut boxes[at];
         let bit = bit(seat);
-        let Some(who) = reacher(seat).filter(|reacher| within(reacher, facts)) else {
+        let Some(who) = reacher(seat).filter(|reacher| within(reacher, facts, book)) else {
             refuse(&mut notices, Notice::OutOfReach);
             continue;
         };
@@ -241,7 +252,9 @@ pub(super) fn containers(
         if let Action::Open(_) = action {
             if object.state.locked(facts.opens) {
                 // Its key, or it stays shut (`world::locks`).
-                opened.0.push((id.0, Some(who), false));
+                opened
+                    .0
+                    .push((id.0, Some(who), super::scripts::Opening::Failed));
             } else {
                 hold(id.0, &mut object.state, seat, who, &mut opened);
             }

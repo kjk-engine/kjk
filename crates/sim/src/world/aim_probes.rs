@@ -580,8 +580,8 @@ fn aim_players_only() -> Result<String, String> {
     creature.sheath = Sheath::Drawn;
     let mut player = creature;
     for _ in 0..300 / MSEC {
-        super::firing::raise_to_aim(&mut creature, &sheet, true, 0, MSEC);
-        super::firing::raise_to_aim(&mut player, &sheet, false, 0, MSEC);
+        super::firing::raise_to_aim(&mut creature, &sheet, true, 0, MSEC, &rules::DEFAULTS);
+        super::firing::raise_to_aim(&mut player, &sheet, false, 0, MSEC, &rules::DEFAULTS);
     }
     let ps = MotionState::standing([0.0; 3], 0.0);
     let command = super::command_for(&TickInput::default(), None, &ps, &creature, 0);
@@ -1506,9 +1506,12 @@ fn mind_snipes() -> Result<String, String> {
     data.placements.push(Placement::Own(ObjectData {
         kind: ObjectKind::Creature,
         tag: "sniper".into(),
+        // The sniper carries no items, so that a stim or a shield of its
+        // own choice never delays its Sniper Shot.
         sheet: Some(Sheet {
             faction: HOSTILE_1,
             max_hp: 500,
+            items: Default::default(),
             ..sheet
         }),
         ..ObjectData::unknown(

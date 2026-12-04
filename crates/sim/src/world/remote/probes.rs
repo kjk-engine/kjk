@@ -171,6 +171,8 @@ fn not_saved() -> Result<String, String> {
         snapshot: flying.clone(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     let decoded = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
     let mut loaded = save.world(&level, 2, None)?;
@@ -229,6 +231,8 @@ fn seeded(seeds: &[(u8, u8)], party: &[u8]) -> Result<Seeded, String> {
         snapshot: alone.snapshot(),
         script: alone.script_state().clone(),
         stances: alone.stance_ids(),
+        power_labels: alone.power_labels(),
+        feat_labels: alone.feat_labels(),
     };
     save.script.party.members.retain(|npc| party.contains(npc));
     let seats: Vec<(Seat, u8)> = seeds.iter().map(|&(seat, npc)| (Seat(seat), npc)).collect();
@@ -245,17 +249,25 @@ fn seeded(seeds: &[(u8, u8)], party: &[u8]) -> Result<Seeded, String> {
 
 /// A game saved alone with its two companions and only `start` in the party,
 /// loaded with the co-op lobby's party `wanted` queued (`Save::queue_party`):
-/// the party as the loaded world has it after a few steps, by party number.
-fn queued(start: &[u8], wanted: &[u8]) -> Result<Vec<u8>, String> {
-    let (mut alone, level, _) = party_world(Guests::Avatars, 1)?;
+/// the party as the loaded world has it after a few steps, and whether any
+/// companion dropped from `start` had its creature dismissed and its state
+/// kept.
+fn queued(start: &[u8], wanted: &[u8]) -> Result<(crate::SimWorld, Vec<u8>, [SimId; 2]), String> {
+    let (mut alone, level, ids) = party_world(Guests::Avatars, 1)?;
     let mut save = crate::Save {
         hz: crate::TICK_HZ,
         level: level.id(),
         snapshot: alone.snapshot(),
         script: alone.script_state().clone(),
         stances: alone.stance_ids(),
+        power_labels: alone.power_labels(),
+        feat_labels: alone.feat_labels(),
     };
-    save.script.party.members.retain(|npc| start.contains(npc));
+    for npc in 0..2u8 {
+        if !start.contains(&npc) {
+            save.script.party.leave(npc);
+        }
+    }
     save.queue_party(wanted)?;
     let mut world = save.world(&level, 3, None)?;
     settle(&mut world);
@@ -264,31 +276,93 @@ fn queued(start: &[u8], wanted: &[u8]) -> Result<Vec<u8>, String> {
     }
     let mut members = world.script_state().party.members.clone();
     members.sort_unstable();
-    Ok(members)
+    Ok((world, members, ids))
 }
 
 /// The party the co-op lobby queues is the party in the loaded world: no
-/// chosen companion left out, and no other kept in.
+/// chosen companion left out, no other kept in, dropped creatures dismissed
+/// without stranding duplicates on re-join.
 fn lobby_party() -> Checks {
     let cases: [(&'static str, &'static [u8], &'static [u8]); 3] = [
         ("lobby_party_joins_into_an_empty_party", &[], &[0, 1]),
         ("lobby_party_swaps_a_member", &[0], &[1]),
         ("lobby_party_drops_a_member", &[0, 1], &[1]),
     ];
-    cases
+    let mut checks: Checks = cases
         .into_iter()
         .map(|(name, start, wanted)| {
-            let result = queued(start, wanted).and_then(|members| {
+            let result = queued(start, wanted).and_then(|(mut world, members, ids)| {
+                let snapshot = world.snapshot();
+                let available = &world.script_state().party.available;
+                let dismissed_ok = start
+                    .iter()
+                    .filter(|npc| !wanted.contains(npc))
+                    .all(|npc| {
+                        let old_gone = snapshot.get(ids[usize::from(*npc)]).is_none();
+                        let slot = available.get(npc);
+                        old_gone
+                            && slot.is_some_and(|slot| slot.object.is_none() && slot.kept.is_some())
+                    });
                 check(
-                    members == wanted,
+                    members == wanted && dismissed_ok,
                     format!(
-                        "started with {start:?}, wanted {wanted:?}: the world's party {members:?}"
+                        "started with {start:?}, wanted {wanted:?}: the world's party {members:?}, dismissed_ok {dismissed_ok}"
                     ),
                 )
             });
             (name, result)
         })
-        .collect()
+        .collect();
+    checks.push((
+        "lobby_party_dismisses_dropped_creature_without_duplicating",
+        lobby_no_duplicate(),
+    ));
+    checks
+}
+
+/// Dropping companion 0 in the lobby dismisses its creature (`ids[0]`), and
+/// bringing companion 0 back on a subsequent lobby load creates a single
+/// creature rather than leaving the old one stranded beside it.
+fn lobby_no_duplicate() -> Result<String, String> {
+    let (_, level, ids) = party_world(Guests::Avatars, 1)?;
+    let (mut world, _, _) = queued(&[0, 1], &[1])?;
+    let mut save = crate::Save {
+        hz: crate::TICK_HZ,
+        level: level.id(),
+        snapshot: world.snapshot(),
+        script: world.script_state().clone(),
+        stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
+    };
+    save.queue_party(&[0, 1])?;
+    let mut reloaded = save.world(&level, 3, None)?;
+    settle(&mut reloaded);
+    for _ in 0..10 {
+        run(&mut reloaded, &[(0, 0)]);
+    }
+    let snapshot = reloaded.snapshot();
+    let party = &reloaded.script_state().party;
+    let body = party.available.get(&0).and_then(|slot| slot.object);
+    let old_gone = snapshot.get(ids[0]).is_none();
+    let creatures = snapshot
+        .entities
+        .iter()
+        .filter(|entity| {
+            matches!(
+                entity.kind,
+                crate::snapshot::Kind::Object(crate::module::ObjectKind::Creature, _)
+            )
+        })
+        .count();
+    let one_creature = body.is_some_and(|id| snapshot.get(SimId(id)).is_some()) && creatures == 2;
+    check(
+        old_gone && one_creature && party.has(0),
+        format!(
+            "old_gone={old_gone}, creatures={creatures}, body={body:?}, members={:?}",
+            party.members
+        ),
+    )
 }
 
 /// The co-op lobby's choices, each case a name, the seeds, the party, and

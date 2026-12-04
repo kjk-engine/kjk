@@ -474,7 +474,8 @@ the games' own compiled scripts; nothing of them is in the repo.
   the out-of-combat or in-combat base, the Constitution and Treat Injury
   (a droid's Repair) bonuses, more with the Regenerate feat);
   `SetOrientOnClick` false keeps a creature from turning to whoever talks
-  to it; `IsMeditating` is false (only the meditative stance, which no
+  to it, and true lets it turn again, even one whose creature file says
+  `NotReorienting`; `IsMeditating` is false (only the meditative stance, which no
   action here takes, sets it).
 - TSL's `ActionSwitchWeapons` (the party AI's `GN_CheckRangedPreferred`
   in `k_inc_generic`, compiled into 63 scripts: in Ranged Support it

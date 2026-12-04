@@ -176,7 +176,8 @@ fn names(text: &str, name: &str) -> bool {
 }
 
 /// Whether `text` names `constant` (`rules::a::b::NAME`) as `unread_rules`
-/// asks.
+/// asks, either via compile-time `rules::...` constants or via runtime
+/// `RuleBook` field reads (`rules.a.b.name` or section borrows `.a.b` + `.name`).
 fn reads(text: &str, constant: &str) -> bool {
     if names(text, constant) {
         return true;
@@ -185,7 +186,24 @@ fn reads(text: &str, constant: &str) -> bool {
         return false;
     };
     let last = module.rsplit("::").next().unwrap_or(module);
-    text.contains(&format!("use {module};")) && names(text, &format!("{last}::{name}"))
+    if text.contains(&format!("use {module};")) && names(text, &format!("{last}::{name}")) {
+        return true;
+    }
+    if let Some(rel) = module.strip_prefix("rules::") {
+        let section_chain = rel.replace("::", ".");
+        let field = name.to_ascii_lowercase();
+        let field_chain = format!(".{section_chain}.{field}");
+        let raw_chain = format!(".{section_chain}.r#{field}");
+        if names(text, &field_chain) || names(text, &raw_chain) {
+            return true;
+        }
+        if text.contains(&format!(".{section_chain}"))
+            && (names(text, &format!(".{field}")) || names(text, &format!(".r#{field}")))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Everything wrong with the book against the code at `root`: rules no

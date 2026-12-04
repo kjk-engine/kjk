@@ -29,63 +29,75 @@ pub struct Fire {
     pub muzzle: [f32; 3],
 }
 
-/// The primary fire of each blaster (rulebook I23 table 1.2; the book's
-/// `rules::weapons`).
+/// The primary fire of each blaster (rulebook I23 table 1.2; `book.weapons`).
 pub fn primary(blaster: Blaster) -> Fire {
-    use rules::weapons::bolt;
+    primary_with_rules(blaster, &rules::DEFAULTS)
+}
+
+/// [`primary`] reading a live [`rules::RuleBook`].
+pub fn primary_with_rules(blaster: Blaster, book: &rules::RuleBook) -> Fire {
+    let b = &book.weapons.bolt;
     let bolt = |refire_ms, speed| Fire {
         refire_ms,
         speed: Some(speed),
-        spread: bolt::SPREAD,
-        shards: bolt::SHARDS,
-        half_size: bolt::HALF_SIZE,
-        blockable: bolt::BLOCKABLE,
-        muzzle: bolt::MUZZLE,
+        spread: b.spread,
+        shards: b.shards,
+        half_size: b.half_size,
+        blockable: b.blockable,
+        muzzle: b.muzzle,
     };
-    use rules::weapons::bowcaster;
-    use rules::weapons::disruptor;
-    use rules::weapons::ion;
-    use rules::weapons::pistol;
-    use rules::weapons::repeater;
-    use rules::weapons::rifle;
-    use rules::weapons::sonic;
     match blaster {
         // Bryar pistol.
-        Blaster::Pistol => bolt(pistol::REFIRE_MS, pistol::SPEED),
+        Blaster::Pistol => bolt(book.weapons.pistol.refire_ms, book.weapons.pistol.speed),
         // E-11.
-        Blaster::Rifle => bolt(rifle::REFIRE_MS, rifle::SPEED),
+        Blaster::Rifle => bolt(book.weapons.rifle.refire_ms, book.weapons.rifle.speed),
         // The repeater's primary sprays.
-        Blaster::Repeater => Fire {
-            spread: repeater::SPREAD,
-            muzzle: repeater::MUZZLE,
-            ..bolt(repeater::REFIRE_MS, repeater::SPEED)
-        },
+        Blaster::Repeater => {
+            let w = &book.weapons.repeater;
+            Fire {
+                spread: w.spread,
+                muzzle: w.muzzle,
+                ..bolt(w.refire_ms, w.speed)
+            }
+        }
         // The bowcaster's tap: one wide bolt.
-        Blaster::Bowcaster => Fire {
-            half_size: bowcaster::HALF_SIZE,
-            muzzle: bowcaster::MUZZLE,
-            ..bolt(bowcaster::REFIRE_MS, bowcaster::SPEED)
-        },
+        Blaster::Bowcaster => {
+            let w = &book.weapons.bowcaster;
+            Fire {
+                half_size: w.half_size,
+                muzzle: w.muzzle,
+                ..bolt(w.refire_ms, w.speed)
+            }
+        }
         // The disruptor's primary: a hitscan from the eye.
-        Blaster::Disruptor => Fire {
-            speed: None,
-            muzzle: disruptor::MUZZLE,
-            blockable: disruptor::BLOCKABLE,
-            ..bolt(disruptor::REFIRE_MS, 0.0)
-        },
+        Blaster::Disruptor => {
+            let w = &book.weapons.disruptor;
+            Fire {
+                speed: None,
+                muzzle: w.muzzle,
+                blockable: w.blockable,
+                ..bolt(w.refire_ms, 0.0)
+            }
+        }
         // DEMP2: a wide bolt, not blockable (it passes through blades).
-        Blaster::Ion => Fire {
-            half_size: ion::HALF_SIZE,
-            blockable: ion::BLOCKABLE,
-            ..bolt(ion::REFIRE_MS, ion::SPEED)
-        },
+        Blaster::Ion => {
+            let w = &book.weapons.ion;
+            Fire {
+                half_size: w.half_size,
+                blockable: w.blockable,
+                ..bolt(w.refire_ms, w.speed)
+            }
+        }
         // Flechette: shards, the first exact, the rest spread.
-        Blaster::Sonic => Fire {
-            shards: sonic::SHARDS,
-            half_size: sonic::HALF_SIZE,
-            spread: sonic::SPREAD,
-            ..bolt(sonic::REFIRE_MS, sonic::SPEED)
-        },
+        Blaster::Sonic => {
+            let w = &book.weapons.sonic;
+            Fire {
+                shards: w.shards,
+                half_size: w.half_size,
+                spread: w.spread,
+                ..bolt(w.refire_ms, w.speed)
+            }
+        }
     }
 }
 
@@ -93,9 +105,14 @@ pub fn primary(blaster: Blaster) -> Fire {
 /// fires it (C2): its refire, a repeating blaster's at
 /// `rules::weapons::repeater::DAMAGE` of it.
 pub fn pace_ms(blaster: Blaster) -> u32 {
-    let refire_ms = primary(blaster).refire_ms;
+    pace_ms_with_rules(blaster, &rules::DEFAULTS)
+}
+
+/// [`pace_ms`] reading a live [`rules::RuleBook`].
+pub fn pace_ms_with_rules(blaster: Blaster, book: &rules::RuleBook) -> u32 {
+    let refire_ms = primary_with_rules(blaster, book).refire_ms;
     match blaster {
-        Blaster::Repeater => refire_ms * rules::weapons::repeater::DAMAGE / 1000,
+        Blaster::Repeater => refire_ms * book.weapons.repeater.damage / 1000,
         _ => refire_ms,
     }
 }

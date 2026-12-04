@@ -21,11 +21,11 @@ use collision::{Bodies, Extents, UNIT};
 
 use super::{
     Avatar, BODY, Clock, Fighting, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet, SHOT,
-    Static, Streams, Targets, command_for, door_states, faction_of, sheet_of,
+    Static, Streams, Targets, command_for, faction_of, sheet_of,
 };
 use crate::combat::damage::{Relation, Source};
 use crate::combat::effects::Modifies;
-use crate::combat::force::{self, Channel, Gesture, Power, crowd, ja};
+use crate::combat::force::{self, Channel, Gesture, Power, crowd};
 use crate::combat::sheet::{flags, type_rows};
 use crate::combat::{Fighter, Sheet, effects, items, mind};
 use crate::input::{Seat, buttons};
@@ -51,6 +51,19 @@ fn held_button(power: Power) -> u16 {
         Power::Drain => buttons::FORCE_DRAIN,
         _ => 0,
     }
+}
+
+/// Creatures and hostile placeables caught by a beam or cone power.
+struct BeamTargets {
+    creatures: Vec<(usize, Vec3)>,
+    placeables: Vec<(SimId, Vec3)>,
+}
+
+/// Creatures and hostile placeables caught by a crowd-control power.
+struct CrowdTargets {
+    creatures: Vec<usize>,
+    aimed_placeable: Option<(SimId, Vec3)>,
+    placeables: Vec<(SimId, Vec3)>,
 }
 
 /// A character as the powers see it, unchanging through the step.
@@ -108,7 +121,18 @@ impl Person {
     }
 }
 
-/// What the casters look through: the level, the doors, everyone.
+/// A placeable a party member may target with an offensive power (JA units),
+/// kept in id order (`SimId`) for deterministic splash/area lists.
+#[derive(Clone, Copy)]
+struct HostilePlaceable {
+    id: SimId,
+    pos: Vec3,
+    min: Vec3,
+    max: Vec3,
+}
+
+/// What the casters look through: the level, the doors, everyone, and any
+/// placeables the party currently regards as hostile.
 struct Scene<'a> {
     level: &'a crate::Level,
     /// How the factions stand (none without a module).
@@ -119,6 +143,7 @@ struct Scene<'a> {
     /// The bodies each player saw, when it saw the world behind the
     /// authority (I25, C18): its aimed powers find their target there.
     views: Vec<Option<Targets>>,
+    hostile_placeables: Vec<HostilePlaceable>,
 }
 
 impl Scene<'_> {
@@ -193,32 +218,112 @@ impl Scene<'_> {
         field: Option<f32>,
         front: f32,
     ) -> Vec<usize> {
-        let me = &self.people[caster];
-        let forward = me.forward();
         (0..self.people.len())
             .filter(|&at| at != caster && self.people[at].alive)
             .filter(|&at| {
                 let them = &self.people[at];
-                if let Some(field) = field {
-                    let (pitch, yaw) = mind::aim(me.eye(), them.ps.origin);
-                    if mind::turn(me.ps.view[1], yaw).abs() > field
-                        || mind::turn(me.ps.view[0], pitch).abs() > field
-                    {
-                        return false;
-                    }
-                }
-                let centre = them.centre();
-                let mut toward = math::sub(centre, from);
-                math::normalize(&mut toward);
-                if math::dot(toward, forward) < front {
-                    return false;
-                }
                 let (min, max) = them.bounds();
-                let nearest: Vec3 =
-                    std::array::from_fn(|axis| from[axis].clamp(min[axis], max[axis]));
-                math::length(math::sub(nearest, from)) < range
-                    && (self.clear(me.ps.origin, centre) || self.clear(me.eye(), centre))
+                self.box_in_area(
+                    caster,
+                    from,
+                    range,
+                    field,
+                    front,
+                    them.ps.origin,
+                    them.centre(),
+                    min,
+                    max,
+                )
             })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn box_in_area(
+        &self,
+        caster: usize,
+        from: Vec3,
+        range: f32,
+        field: Option<f32>,
+        front: f32,
+        aim_at: Vec3,
+        centre: Vec3,
+        min: Vec3,
+        max: Vec3,
+    ) -> bool {
+        let me = &self.people[caster];
+        if let Some(field) = field {
+            let (pitch, yaw) = mind::aim(me.eye(), aim_at);
+            if mind::turn(me.ps.view[1], yaw).abs() > field
+                || mind::turn(me.ps.view[0], pitch).abs() > field
+            {
+                return false;
+            }
+        }
+        let mut toward = math::sub(centre, from);
+        math::normalize(&mut toward);
+        if math::dot(toward, me.forward()) < front {
+            return false;
+        }
+        let nearest: Vec3 = std::array::from_fn(|axis| from[axis].clamp(min[axis], max[axis]));
+        math::length(math::sub(nearest, from)) < range
+            && (self.clear(me.ps.origin, centre) || self.clear(me.eye(), centre))
+    }
+
+    fn ray_aabb(from: Vec3, forward: Vec3, range: f32, min: Vec3, max: Vec3) -> Option<Vec3> {
+        let (mut enter, mut leave) = (0.0_f32, range);
+        for axis in 0..3 {
+            let (origin, dir) = (from[axis], forward[axis]);
+            if dir.abs() < f32::EPSILON {
+                if origin < min[axis] || origin > max[axis] {
+                    return None;
+                }
+                continue;
+            }
+            let (a, b) = ((min[axis] - origin) / dir, (max[axis] - origin) / dir);
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+        }
+        (enter <= leave).then(|| math::mad(from, enter.max(0.0), forward))
+    }
+
+    /// Nearest hostile placeable aimed at by `caster` from `from` within `range`
+    /// (JA units), returning `(id, centre_units, hit_distance_units)`.
+    fn aimed_placeable(&self, caster: usize, from: Vec3, range: f32) -> Option<(SimId, Vec3, f32)> {
+        if !self.people[caster].party {
+            return None;
+        }
+        let forward = self.people[caster].forward();
+        self.hostile_placeables
+            .iter()
+            .filter_map(|hp| {
+                let hit = Self::ray_aabb(from, forward, range, hp.min, hp.max)?;
+                (self.clear(from, hit) || self.clear(from, hp.pos))
+                    .then(|| (hp.id, hp.pos, math::length(math::sub(hit, from))))
+            })
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+    }
+
+    /// Hostile placeables reached in an area/cone from `from` (JA units).
+    fn placeables_around(
+        &self,
+        caster: usize,
+        from: Vec3,
+        range: f32,
+        field: Option<f32>,
+        front: f32,
+    ) -> Vec<(SimId, Vec3)> {
+        if !self.people[caster].party {
+            return Vec::new();
+        }
+        self.hostile_placeables
+            .iter()
+            .filter(|hp| {
+                self.box_in_area(
+                    caster, from, range, field, front, hp.pos, hp.pos, hp.min, hp.max,
+                )
+            })
+            .map(|hp| (hp.id, hp.pos))
             .collect()
     }
 }
@@ -229,14 +334,14 @@ fn points(count: i32, max: u16) -> i32 {
 }
 
 /// How long a toggled power runs at `level`.
-fn toggle_length(power: Power, level: u8) -> u64 {
+fn toggle_length(power: Power, level: u8, book: &rules::RuleBook) -> u64 {
     let index = usize::from(level.clamp(1, 3) - 1);
     match power {
-        Power::Speed => ja::SPEED_MS[index],
-        Power::MindTrick => ja::TRICK_MS[index],
-        Power::Rage => ja::RAGE_MS[index],
-        Power::Sight => ja::SIGHT_MS[index],
-        _ => ja::GUARD_MS,
+        Power::Speed => book.force.speed.length_ms[index],
+        Power::MindTrick => book.force.mind_trick.length_ms[index],
+        Power::Rage => book.force.rage.length_ms[index],
+        Power::Sight => book.force.sight.length_ms[index],
+        _ => book.force.protect.length_ms,
     }
 }
 
@@ -253,13 +358,15 @@ pub(super) fn force(
     mut ordered: ResMut<super::scripts::Ordered>,
     mut let_go: ResMut<super::scripts::LetGo>,
     scripts: Res<super::scripts::Scripts>,
-    (history, rules, held, talking): (
+    (history, rules, held, talking, in_combat, book): (
         Res<super::history::History>,
         Res<super::Rules>,
         Res<super::scene::Held>,
         Res<super::Talking>,
+        Res<super::InCombat>,
+        Res<super::RuleBookRes>,
     ),
-    objects: Query<&Object>,
+    objects: Query<(&Id, &Object)>,
     mut actors: Query<(
         &Id,
         Option<&Avatar>,
@@ -294,13 +401,16 @@ pub(super) fn force(
         .map(|((id, avatar, object, sheet, player, fighting), seat)| {
             // What runs on it changes its sheet (saves, defence, abilities).
             let base = sheet_of(*sheet, *object);
-            let sheet = effects::sheet_now(base, &fighting.0, clock.time_ms);
+            let sheet = effects::sheet_now_with_rules(base, &fighting.0, clock.time_ms, &book.0);
             let added = |now: u16, own: u16| (i32::from(now) - i32::from(own)) as i16;
             Person {
-                pool: sheet.pool(),
+                pool: sheet.pool_with_rules(&book.0),
                 added: (
                     added(sheet.max_hp, base.max_hp),
-                    added(sheet.pool(), base.pool()),
+                    added(
+                        sheet.pool_with_rules(&book.0),
+                        base.pool_with_rules(&book.0),
+                    ),
                 ),
                 id: id.0,
                 seat: seat.as_ref().map(|a| a.0),
@@ -317,7 +427,33 @@ pub(super) fn force(
         .collect();
     let mut bodies: Vec<MotionState> = people.iter().map(|person| person.ps).collect();
     let mut fighters: Vec<Fighter> = actors.iter().map(|row| row.5.0).collect();
-    let states = door_states(&level.0, &objects);
+    let states = level.0.states(
+        objects
+            .iter()
+            .map(|(_, object)| (object.index, &object.state)),
+    );
+    let regard = super::objects::Regard::of(&level.0, &scripts.state);
+    let (half, height) = super::objects::PLACEABLE_BODY;
+    let (half, height) = (half / UNIT, height / UNIT);
+    let mut hostile_placeables: Vec<HostilePlaceable> = objects
+        .iter()
+        .filter(|(id, object)| {
+            object
+                .facts
+                .as_deref()
+                .is_some_and(|facts| regard.attacks(id.0, facts, &object.state))
+        })
+        .filter_map(|(id, object)| {
+            let [x, y, z] = scale(object.facts.as_deref()?.position, 1.0 / UNIT);
+            Some(HostilePlaceable {
+                id: id.0,
+                pos: [x, y, z + height * 0.5],
+                min: [x - half, y - half, z],
+                max: [x + half, y + half, z + height],
+            })
+        })
+        .collect();
+    hostile_placeables.sort_by_key(|hp| hp.id);
     let scene = Scene {
         level: &level.0,
         standing: (level.0.module.as_ref())
@@ -337,10 +473,12 @@ pub(super) fn force(
                 let seat = person
                     .seat
                     .filter(|_| clock.reason != StepReason::Predict)?;
-                let view = history.view_tick(clock.tick, inputs.0.view_lag(seat), clock.msec)?;
+                let view =
+                    history.view_tick(clock.tick, inputs.0.view_lag(seat), clock.msec, &book.0)?;
                 Some(history.targets_at(view, level.0.friendly_fire()))
             })
             .collect(),
+        hostile_placeables,
     };
     let mut cast = Cast {
         scene: &scene,
@@ -374,6 +512,8 @@ pub(super) fn force(
         tick: clock.tick,
         msec: clock.msec,
         authority: clock.reason != StepReason::Predict,
+        in_combat: in_combat.0,
+        book: &book.0,
     };
     // The dead let go first, so no victim of theirs stays held a step.
     for at in 0..people.len() {
@@ -403,15 +543,14 @@ pub(super) fn force(
 }
 
 /// TSL's feat that adds to its healing (`feat.2da` 196,
-/// `REGENERATE_VITALITY_POINTS`), and how much.
+/// `REGENERATE_VITALITY_POINTS`).
 const REGENERATE_FEAT: u16 = crate::combat::sheet::feats::REGENERATE_VITALITY_POINTS;
-const REGENERATE_FEAT_RATE: f32 = rules::force::tsl_regeneration::HEALING_FEAT_RATE;
 
 /// TSL's natural healing of a living party member short of its maximum
 /// (`CSWSCreature`'s regeneration in its executable): a rate of the
 /// table's base out of combat or in it, plus its Constitution modifier and
 /// its rank in Treat Injury (Repair for a droid) times their bonuses, plus
-/// `REGENERATE_FEAT_RATE` with `REGENERATE_FEAT`, doubled for each
+/// `healing_feat_rate` with `REGENERATE_FEAT`, doubled for each
 /// vitality regeneration modifier running on it whatever its percentage
 /// (QUIRKS.md Q-0242: Battle Meditation's 50 % doubles); that many hit
 /// points every `time_per_hp` seconds. The original
@@ -423,6 +562,7 @@ fn regenerate(
     sheet: &Sheet,
     table: crate::script::Regeneration,
     (now, msec): (u64, u32),
+    book: &rules::RuleBook,
 ) {
     use crate::combat::sheet::{Ability, races, skills};
     let max = i32::from(sheet.max_hp) * 100;
@@ -447,7 +587,7 @@ fn regenerate(
         + sheet.modifier(Ability::Constitution) as f32 * table.con_bonus
         + f32::from(sheet.skills[skill]) * table.skill_bonus;
     if sheet.feats.has(REGENERATE_FEAT) {
-        rate += REGENERATE_FEAT_RATE;
+        rate += book.force.tsl_regeneration.healing_feat_rate;
     }
     for _ in 0..fighter.effects.healing_doubled(now) {
         rate += rate;
@@ -468,13 +608,14 @@ fn regenerate_k1(
     sheet: &Sheet,
     rates: crate::script::HealthRegeneration,
     (now, msec): (u64, u32),
+    book: &rules::RuleBook,
 ) {
     let max = i32::from(sheet.max_hp) * 100;
     if !fighter.alive() || fighter.hp <= 0 || fighter.hp >= max {
         return;
     }
     let feat = sheet.feats.has(REGENERATE_FEAT);
-    let every = rates.every_ms(sheet.max_hp, fighter.combat_until > now, feat);
+    let every = rates.every_ms_with_rules(sheet.max_hp, fighter.combat_until > now, feat, book);
     let points = now / every - now.saturating_sub(u64::from(msec)) / every;
     let gained = i32::try_from(points)
         .unwrap_or(i32::MAX)
@@ -515,6 +656,15 @@ struct Cast<'a, 'b> {
     tick: u64,
     msec: u32,
     authority: bool,
+    in_combat: bool,
+    book: &'a rules::RuleBook,
+}
+
+/// What an aimed power strikes first: a creature by index or a hostile
+/// placeable by id and centre (JA units).
+enum AimTarget {
+    Creature(usize),
+    Placeable(SimId, Vec3),
 }
 
 impl Cast<'_, '_> {
@@ -545,8 +695,15 @@ impl Cast<'_, '_> {
 
     /// Pays `cost` from `at`'s pool if it holds what it takes from it (TSL's
     /// Force Body: a share, and as much from its health; `effects::pay`).
+    /// A power that cost something stops `at`'s regeneration for
+    /// `force::CAST_PAUSE_MS`.
     fn pay(&mut self, at: usize, cost: i32) -> bool {
-        effects::pay(&mut self.fighters[at], cost, self.now)
+        let fighter = &mut self.fighters[at];
+        let paid = effects::pay_with_rules(fighter, cost, self.now, self.book);
+        if paid && cost > 0 {
+            fighter.force.cast_pause_until = self.now + self.book.force.pool.cast_pause_ms;
+        }
+        paid
     }
 
     /// Whether the power `at` uses now (`row`) has an impact script that
@@ -577,36 +734,72 @@ impl Cast<'_, '_> {
             }
     }
 
+    /// `at`'s cast of the power it uses now, at `target` (id and position in
+    /// JA units) catching `caught` (ids), for its impact script (authority
+    /// only).
+    fn cast_at_ids(&mut self, at: usize, target: Option<(SimId, Vec3)>, caught: &[SimId]) {
+        if !self.authority {
+            return;
+        }
+        let where_at = target.map_or(self.person(at).ps.origin, |(_, pos)| pos);
+        self.casts.push(crate::script::Cast {
+            caster: script_ncs::vm::ObjectId(self.person(at).id.0),
+            row: self.row,
+            target: target.map_or(script_ncs::vm::ObjectId::INVALID, |(id, _)| {
+                script_ncs::vm::ObjectId(id.0)
+            }),
+            at: scale(where_at, collision::UNIT),
+            caught: caught
+                .iter()
+                .map(|id| script_ncs::vm::ObjectId(id.0))
+                .collect(),
+            rolled: Vec::new(),
+        });
+    }
+
     /// `at`'s cast of the power it uses now, at `target` (the one aimed
     /// at, if any) catching `caught`, for its impact script (authority
     /// only).
     fn cast_at(&mut self, at: usize, target: Option<usize>, caught: &[usize]) {
-        if !self.authority {
-            return;
+        let target = target.map(|them| (self.person(them).id, self.person(them).ps.origin));
+        let caught: Vec<SimId> = caught.iter().map(|&them| self.person(them).id).collect();
+        self.cast_at_ids(at, target, &caught);
+    }
+
+    /// That `at`'s power (`row`) reached `target` (authority only); a scripted
+    /// power's impact script signals this itself.
+    fn reached_id(&mut self, at: usize, target: SimId, harmful: bool) {
+        if self.authority && self.person(at).id != target && !self.scripted() {
+            self.spells.push(super::scripts::SpellAt {
+                caster: self.person(at).id,
+                target,
+                row: self.row,
+                harmful,
+            });
         }
-        let id = |them: usize| script_ncs::vm::ObjectId(self.person(them).id.0);
-        let where_at = target.map_or(self.person(at).ps.origin, |them| {
-            self.person(them).ps.origin
-        });
-        self.casts.push(crate::script::Cast {
-            caster: id(at),
-            row: self.row,
-            target: target.map_or(script_ncs::vm::ObjectId::INVALID, id),
-            at: scale(where_at, collision::UNIT),
-            caught: caught.iter().map(|&them| id(them)).collect(),
-        });
     }
 
     /// That `at`'s power (`row`) reached `them` (authority only); a
     /// scripted power's impact script signals this itself.
     fn reached(&mut self, at: usize, them: usize, harmful: bool) {
-        if self.authority && at != them && !self.scripted() {
-            self.spells.push(super::scripts::SpellAt {
-                caster: self.person(at).id,
-                target: self.person(them).id,
-                row: self.row,
-                harmful,
-            });
+        self.reached_id(at, self.person(them).id, harmful);
+    }
+
+    /// Nearest creature or hostile placeable along `at`'s aim from `eye`
+    /// within `reach` (JA units).
+    fn aimed_creature_or_placeable(&self, at: usize, eye: Vec3, reach: f32) -> Option<AimTarget> {
+        let creature = self
+            .scene
+            .aimed(at, eye, reach)
+            .map(|(them, hit)| (them, math::length(math::sub(hit, eye))));
+        let placeable = self.scene.aimed_placeable(at, eye, reach);
+        match (creature, placeable) {
+            (Some((_, cd)), Some((oid, pos, pd))) if pd < cd => {
+                Some(AimTarget::Placeable(oid, pos))
+            }
+            (Some((them, _)), _) => Some(AimTarget::Creature(them)),
+            (None, Some((oid, pos, _))) => Some(AimTarget::Placeable(oid, pos)),
+            (None, None) => None,
         }
     }
 
@@ -678,6 +871,13 @@ impl Cast<'_, '_> {
                 };
                 self.row = row;
                 if holding(power) && self.start(at, power, row, level) {
+                    if let Some(channel) = self.fighters[at]
+                        .force
+                        .channel
+                        .filter(|channel| channel.power != Power::Grip)
+                    {
+                        self.run(at, channel, true);
+                    }
                     break;
                 }
             }
@@ -704,11 +904,12 @@ impl Cast<'_, '_> {
         }
         let fighter = &self.fighters[at];
         let payable = |cost: i32| {
-            effects::can_pay(
+            effects::can_pay_with_rules(
                 &fighter.effects.lasting,
                 (fighter.fp, fighter.hp),
                 cost,
                 self.now,
+                self.book,
             )
         };
         if rows.any(|row| self.cost(at, row).is_some_and(payable)) {
@@ -723,7 +924,8 @@ impl Cast<'_, '_> {
 
     /// Starts a held power if it can: known, its wait over, a free hand,
     /// the cost in the pool (C12: paid now for its first `ja::CHANNEL_MS`); a
-    /// grip also needs someone to latch onto.
+    /// grip also needs someone to latch onto. A scripted grip is paid only
+    /// here, when it takes hold (QUIRKS.md Q-0751).
     fn start(&mut self, at: usize, power: Power, row: u16, level: u8) -> bool {
         if !force::known_powers(&self.person(at).sheet).has(row) || self.barred(at, row) {
             return false;
@@ -737,21 +939,40 @@ impl Cast<'_, '_> {
             return false;
         };
         let fighter = &self.fighters[at];
-        let payable = effects::can_pay(
+        let payable = effects::can_pay_with_rules(
             &fighter.effects.lasting,
             (fighter.fp, fighter.hp),
             cost,
             self.now,
+            self.book,
         );
         if ready > self.now || !self.free_hand(at, false) || !payable {
             return false;
         }
         let mut target = None;
-        let mut until = self.now + ja::CHANNEL_MS;
+        let mut until = self.now + self.book.force.channel.run_ms;
         if power == Power::Grip {
+            let grip = &self.book.force.grip;
             let eye = self.person(at).eye();
-            let Some((victim, _)) = self.scene.aimed(at, eye, ja::GRIP_RANGE) else {
-                return false;
+            let victim = match self.aimed_creature_or_placeable(at, eye, grip.range) {
+                Some(AimTarget::Placeable(oid, pos)) => {
+                    if !self.pay(at, cost) {
+                        return false;
+                    }
+                    let hand_ms = self.book.force.casting.hand_ms;
+                    let force = &mut self.fighters[at].force;
+                    force.hand = Some((Gesture::Push, self.now + hand_ms));
+                    force.grip_ready = self.now + grip.cooldown_ms;
+                    force.tricked = 0;
+                    if self.scripted() {
+                        self.cast_at_ids(at, Some((oid, pos)), &[oid]);
+                    } else {
+                        self.reached_id(at, oid, true);
+                    }
+                    return true;
+                }
+                Some(AimTarget::Creature(victim)) => victim,
+                None => return false,
             };
             let them = &self.fighters[victim];
             // Wound, Choke, Kill and Crush take only the living: a droid has
@@ -773,7 +994,7 @@ impl Cast<'_, '_> {
                 self.cast_at(at, Some(victim), &[victim]);
                 u64::MAX
             } else {
-                self.now + ja::GRIP_HOLD_MS[usize::from(level - 1)]
+                self.now + grip.hold_ms[usize::from(level - 1)]
             };
         }
         self.pay(at, cost);
@@ -793,37 +1014,66 @@ impl Cast<'_, '_> {
     /// A channel's step: held on (every channel ends on release, JA's; a
     /// level-1 lightning or drain runs at most `ja::CHANNEL_MS`, above that
     /// on while held), paid for (C12), its ticks, or its end. A caster
-    /// knocked down lets go.
+    /// knocked down lets go. When a lightning or drain power's script runs,
+    /// it strikes at once and then every `force.channel.impact_every_ms`
+    /// while kept going, paying its cost over each `impact_every_ms` past
+    /// its first `ja::CHANNEL_MS` (QUIRKS.md Q-0750).
     fn run(&mut self, at: usize, mut channel: Channel, held: bool) {
         let row = force::row_at(
             &force::known_powers(&self.person(at).sheet),
             channel.power,
             channel.level,
         );
+        let channel_rule = &self.book.force.channel;
         let cost = row.and_then(|row| self.cost(at, row)).unwrap_or(0);
+        let scripted = self.scripted();
         if channel.power != Power::Grip && channel.level > 1 && held {
-            channel.until = self.now + ja::CHANNEL_MS;
+            channel.until = self.now + channel_rule.run_ms;
         }
-        let owed = force::channel_cost(cost, channel.from, self.now, self.msec);
+        let owed = force::channel_cost_with_rules(
+            channel.power,
+            cost,
+            channel.from,
+            self.now,
+            self.msec,
+            scripted,
+            self.book,
+        );
         let mut going = self.now < channel.until
             && held
             && !self.fighters[at].saber.floored()
             && self.pay(at, owed);
         if going && channel.power == Power::Grip {
             going = self.squeeze(at, &mut channel);
+        } else if going && scripted {
+            if channel.power == Power::Drain {
+                let rested = self.now + self.book.force.drain.caster_wait_ms;
+                let own = &mut self.fighters[at].force;
+                own.regen_at = own.regen_at.max(rested);
+            }
+            if channel.next_tick <= self.now {
+                let struck = match channel.power {
+                    Power::Lightning => self.lightning(at, channel.level, true),
+                    _ => self.drain(at, channel.level, true),
+                };
+                let step_ms = if struck {
+                    channel_rule.impact_every_ms
+                } else {
+                    channel_rule.tick_ms
+                };
+                channel.next_tick = self.now + step_ms;
+            }
         } else if going {
             while going && channel.next_tick <= self.now {
-                // A scripted impact every `ja::IMPACT_EVERY_MS` held (C12's
-                // cost's pace), the first at the start.
-                let impact = channel
-                    .next_tick
-                    .saturating_sub(channel.from)
-                    .is_multiple_of(ja::IMPACT_EVERY_MS);
                 match channel.power {
-                    Power::Lightning => self.lightning(at, channel.level, impact),
-                    _ => self.drain(at, channel.level, impact),
+                    Power::Lightning => {
+                        self.lightning(at, channel.level, false);
+                    }
+                    _ => {
+                        self.drain(at, channel.level, false);
+                    }
                 }
-                channel.next_tick += ja::TICK_MS;
+                channel.next_tick += channel_rule.tick_ms;
             }
         }
         if going {
@@ -865,11 +1115,12 @@ impl Cast<'_, '_> {
             let theirs = &mut self.fighters[victim].force;
             theirs.stunned_until = theirs.stunned_until.min(self.now);
         }
-        let delay = ja::DELAY_MS[usize::from(channel.level > 1)];
+        let delay = self.book.force.channel.delay_ms[usize::from(channel.level > 1)];
+        let grip_cooldown = self.book.force.grip.cooldown_ms;
         let force = &mut self.fighters[at].force;
         force.channel = None;
         match channel.power {
-            Power::Grip => force.grip_ready = self.now + ja::GRIP_COOLDOWN_MS,
+            Power::Grip => force.grip_ready = self.now + grip_cooldown,
             Power::Lightning => force.lightning_ready = self.now + delay,
             _ => force.drain_ready = self.now + delay,
         }
@@ -890,20 +1141,28 @@ impl Cast<'_, '_> {
         if self.lets_go(at, victim, channel.level) {
             return false;
         }
+        let grip = &self.book.force.grip;
         let scripted = self.scripted();
         // A scripted grip holds through its first run, then for as long as
         // its impact's deferred code still waits.
-        if scripted && self.now >= channel.from + ja::CHANNEL_MS && !self.ticking(at, victim) {
+        if scripted
+            && self.now >= channel.from + self.book.force.channel.run_ms
+            && !self.ticking(at, victim)
+        {
             return false;
         }
+        let squeeze_ms = grip.squeeze_every_ms;
+        let crush_at = channel.from + grip.crush_ms;
+        let lift_every_ms = grip.lift_every_ms;
+        let lift = grip.lift;
+        let grip_points = grip.points;
         // Every squeeze due by now; a scripted grip's script deals its own.
         while channel.next_tick <= self.now {
             if !scripted {
-                self.hit(at, victim, (ja::GRIP_POINTS, 0, None), None);
+                self.hit(at, victim, (grip_points, 0, None), None);
             }
-            channel.next_tick += ja::GRIP_SQUEEZE_MS;
+            channel.next_tick += squeeze_ms;
         }
-        let crush_at = channel.from + ja::GRIP_CRUSH_MS;
         if !scripted
             && channel.level > 1
             && crush_at <= self.now
@@ -912,9 +1171,9 @@ impl Cast<'_, '_> {
             self.crush(at, victim, channel.level);
         }
         let held_for = self.now.saturating_sub(channel.from);
-        if held_for % ja::GRIP_LIFT_EVERY_MS < u64::from(self.msec) {
+        if held_for % lift_every_ms < u64::from(self.msec) {
             match channel.level {
-                2 => self.bodies[victim].velocity[2] = ja::GRIP_LIFT,
+                2 => self.bodies[victim].velocity[2] = lift,
                 3 => self.carry(at, victim),
                 _ => {}
             }
@@ -927,6 +1186,7 @@ impl Cast<'_, '_> {
     /// level, out of reach, out of the front (below level 3), or out of
     /// sight.
     fn lets_go(&self, at: usize, victim: usize, level: u8) -> bool {
+        let grip = &self.book.force.grip;
         let me = self.person(at);
         let them = self.person(victim);
         let fighter = &self.fighters[victim];
@@ -940,18 +1200,19 @@ impl Cast<'_, '_> {
         math::normalize(&mut toward);
         !fighter.alive()
             || effective == 0
-            || distance > ja::GRIP_RANGE
-            || (effective < 3 && math::dot(facing, toward) <= ja::GRIP_FRONT_DOT)
+            || distance > grip.range
+            || (effective < 3 && math::dot(facing, toward) <= grip.front_dot)
             || !self.scene.clear(me.ps.origin, them.ps.origin)
     }
 
     /// The crush of a grip of `level` (2 or 3): its points, the victim's
     /// hand to its throat, and any grip of the victim's own let go.
     fn crush(&mut self, at: usize, victim: usize, level: u8) {
-        let points = ja::GRIP_CRUSH[usize::from(level - 1)];
+        let points = self.book.force.grip.crush[usize::from(level - 1)];
+        let crush_hand_ms = self.book.force.grip.crush_hand_ms;
         self.hit(at, victim, (points, 0, None), None);
         let theirs = &mut self.fighters[victim].force;
-        theirs.hand = Some((Gesture::Choke, self.now + ja::GRIP_CRUSH_HAND_MS));
+        theirs.hand = Some((Gesture::Choke, self.now + crush_hand_ms));
         if let Some(own) = theirs.channel.filter(|own| own.power == Power::Grip) {
             self.end(victim, own);
         }
@@ -960,16 +1221,18 @@ impl Cast<'_, '_> {
     /// A level-3 grip carries its victim's body toward a point ahead of
     /// and above the caster, faster the further it has to go.
     fn carry(&mut self, at: usize, victim: usize) {
+        let grip = &self.book.force.grip;
         let me = self.person(at);
-        let ahead = math::mad(me.ps.origin, ja::GRIP_CARRY_AHEAD, me.forward());
-        let point = math::add(ahead, [0.0, 0.0, ja::GRIP_CARRY_UP]);
+        let ahead = math::mad(me.ps.origin, grip.carry_ahead, me.forward());
+        let point = math::add(ahead, [0.0, 0.0, grip.carry_up]);
         let body = &mut self.bodies[victim];
         let mut way = math::sub(point, body.origin);
         let away = math::normalize(&mut way);
-        let speed = ja::GRIP_CARRY_WITHIN
+        let speed = grip
+            .carry_within
             .iter()
             .position(|&band| away < band)
-            .map_or(ja::GRIP_CARRY_BEYOND, |band| ja::GRIP_CARRY_SPEEDS[band]);
+            .map_or(grip.carry_beyond, |band| grip.carry_speeds[band]);
         body.velocity = scale(way, speed);
     }
 
@@ -977,15 +1240,16 @@ impl Cast<'_, '_> {
     /// from the eye, where the caster aims (JA's from the origin, QUIRKS.md
     /// Q-0032, fixed); none KOTOR spares (`spared`).
     fn caught(&self, at: usize, level: u8, radius: f32) -> Vec<(usize, Vec3)> {
+        let ch = &self.book.force.channel;
         let eye = self.person(at).eye();
         let caught: Vec<(usize, Vec3)> = if level < 3 {
             self.scene
-                .aimed(at, eye, ja::LINE_RANGE)
+                .aimed(at, eye, ch.line_range)
                 .into_iter()
                 .collect()
         } else {
             self.scene
-                .around_from(at, eye, radius, None, ja::CONE_DOT)
+                .around_from(at, eye, radius, None, ch.cone_dot)
                 .into_iter()
                 .filter(|&them| self.scene.harms(at, them))
                 .map(|them| (them, self.person(them).centre()))
@@ -1000,27 +1264,33 @@ impl Cast<'_, '_> {
     /// A lightning tick (I23 4.6.5): `ja::LIGHTNING_POINTS` and up to
     /// `ja::LIGHTNING_EXTRA` more JA points to each caught, pushing along
     /// the view; absorb takes off the roll or all of it and feeds the
-    /// absorber's pool.
-    fn lightning(&mut self, at: usize, level: u8, impact: bool) {
+    /// absorber's pool. Returns whether a scripted impact cast ran.
+    fn lightning(&mut self, at: usize, level: u8, impact: bool) -> bool {
         let forward = self.person(at).forward();
-        let caught = self.caught(at, level, ja::LIGHTNING_RADIUS);
+        let l = &self.book.force.lightning;
+        let l_points = l.points;
+        let l_extra = l.extra;
+        let tick_gain = self.book.force.absorb.tick_gain;
+        let targets = self.beam_targets(at, level, l.radius);
         if self.scripted() {
-            // Its impact script's damage, every `ja::IMPACT_EVERY_MS` (`impact`).
-            if impact && !caught.is_empty() {
-                let them: Vec<usize> = caught.iter().map(|(them, _)| *them).collect();
-                self.cast_at(at, Some(them[0]), &them);
+            // Its impact script's damage, once per `impact_every_ms` (`impact`).
+            let (target, all) =
+                self.combine_beam_targets(at, &targets.creatures, &targets.placeables);
+            if impact && !all.is_empty() {
+                self.cast_at_ids(at, target, &all);
+                return true;
             }
-            return;
+            return false;
         }
-        for (them, point) in caught {
+        for (them, point) in targets.creatures {
             let absorb = self.fighters[them].force.absorbing(self.now);
             let (points, extra) = match (absorb, level.saturating_sub(absorb)) {
-                (0, _) => (ja::LIGHTNING_POINTS, ja::LIGHTNING_EXTRA),
+                (0, _) => (l_points, l_extra),
                 (_, 0) => (0, 0),
-                _ => (ja::LIGHTNING_POINTS, 0),
+                _ => (l_points, 0),
             };
             if absorb > 0 {
-                self.feed(them, ja::ABSORB_TICK);
+                self.feed(them, self.tick_cost(at), tick_gain);
             }
             if points > 0 {
                 // KOTOR's lightning is electrical: energy shields take it.
@@ -1032,6 +1302,63 @@ impl Cast<'_, '_> {
                 );
             }
         }
+        for (oid, _) in targets.placeables {
+            self.reached_id(at, oid, true);
+        }
+        false
+    }
+
+    /// Creatures and hostile placeables caught by a line (`level < 3`, preferring
+    /// whichever is closer along aim) or level-3 cone power.
+    fn beam_targets(&self, at: usize, level: u8, radius: f32) -> BeamTargets {
+        let ch = &self.book.force.channel;
+        let eye = self.person(at).eye();
+        if level < 3 {
+            if let Some(AimTarget::Placeable(oid, pos)) =
+                self.aimed_creature_or_placeable(at, eye, ch.line_range)
+            {
+                return BeamTargets {
+                    creatures: Vec::new(),
+                    placeables: vec![(oid, pos)],
+                };
+            }
+            return BeamTargets {
+                creatures: self.caught(at, level, radius),
+                placeables: Vec::new(),
+            };
+        }
+        BeamTargets {
+            creatures: self.caught(at, level, radius),
+            placeables: self
+                .scene
+                .placeables_around(at, eye, radius, None, ch.cone_dot),
+        }
+    }
+
+    /// Combines caught creature indices and hostile placeables into `(primary, all_ids)`
+    /// for scripted beam/cone powers (`lightning`, `drain`).
+    fn combine_beam_targets(
+        &self,
+        at: usize,
+        creatures: &[(usize, Vec3)],
+        placeables: &[(SimId, Vec3)],
+    ) -> (Option<(SimId, Vec3)>, Vec<SimId>) {
+        let primary = placeables
+            .first()
+            .copied()
+            .filter(|_| creatures.is_empty())
+            .or_else(|| {
+                creatures
+                    .first()
+                    .map(|&(them, _)| (self.person(them).id, self.person(them).ps.origin))
+            });
+        let all: Vec<SimId> = creatures
+            .iter()
+            .map(|&(them, _)| self.person(them).id)
+            .chain(placeables.iter().map(|&(oid, _)| oid))
+            .collect();
+        let _ = at;
+        (primary, all)
     }
 
     /// A drain tick (I23 4.6.6): the caster's own regeneration waits; each
@@ -1039,25 +1366,33 @@ impl Cast<'_, '_> {
     /// by level and the caster heals as many of its health, both on the
     /// authority. Absorb feeds the drained, and what gets through is the
     /// levels it does not cover, taken as the points themselves (as the
-    /// game plays it).
-    fn drain(&mut self, at: usize, level: u8, impact: bool) {
-        let rested = self.now + ja::DRAIN_CASTER_WAIT_MS;
+    /// game plays it). Returns whether a scripted impact cast ran.
+    fn drain(&mut self, at: usize, level: u8, impact: bool) -> bool {
+        let d = &self.book.force.drain;
+        let drain_radius = d.radius;
+        let drain_points = d.points;
+        let victim_wait_ms = d.victim_wait_ms;
+        let tick_gain = self.book.force.absorb.tick_gain;
+        let rested = self.now + d.caster_wait_ms;
         let own = &mut self.fighters[at].force;
         own.regen_at = own.regen_at.max(rested);
-        let caught = self.caught(at, level, ja::DRAIN_RADIUS);
+        let targets = self.beam_targets(at, level, drain_radius);
         if self.scripted() {
-            // Its impact script's work, every `ja::IMPACT_EVERY_MS` (`impact`).
-            let harmed: Vec<usize> = caught
+            // Its impact script's work, once per `impact_every_ms` (`impact`).
+            let harmed: Vec<(usize, Vec3)> = targets
+                .creatures
                 .iter()
-                .map(|&(them, _)| them)
-                .filter(|&them| self.scene.harms(at, them))
+                .copied()
+                .filter(|&(them, _)| self.scene.harms(at, them))
                 .collect();
-            if impact && let Some(&first) = harmed.first() {
-                self.cast_at(at, Some(first), &harmed);
+            let (target, all) = self.combine_beam_targets(at, &harmed, &targets.placeables);
+            if impact && !all.is_empty() {
+                self.cast_at_ids(at, target, &all);
+                return true;
             }
-            return;
+            return false;
         }
-        for (them, _) in caught {
+        for (them, _) in targets.creatures {
             let pool = self.person(them).sheet.max_fp;
             if pool == 0 || self.fighters[them].fp <= 0 || !self.scene.harms(at, them) {
                 continue;
@@ -1065,37 +1400,63 @@ impl Cast<'_, '_> {
             self.reached(at, them, true);
             let absorb = self.fighters[them].force.absorbing(self.now);
             let amount = if absorb > 0 {
-                self.feed(them, ja::ABSORB_TICK);
+                self.feed(them, self.tick_cost(at), tick_gain);
                 i32::from(level.saturating_sub(absorb))
             } else {
-                ja::DRAIN[usize::from(level.clamp(1, 3) - 1)]
+                drain_points[usize::from(level.clamp(1, 3) - 1)]
             };
             if amount == 0 || !self.authority {
                 continue;
             }
             let victim = &mut self.fighters[them];
             victim.fp -= points(amount, pool).min(victim.fp);
-            victim.force.regen_at = victim
-                .force
-                .regen_at
-                .max(self.now + ja::DRAIN_VICTIM_WAIT_MS);
+            victim.force.regen_at = victim.force.regen_at.max(self.now + victim_wait_ms);
             let max_hp = self.person(at).sheet.max_hp;
             let caster = &mut self.fighters[at];
             caster.hp = (caster.hp + points(amount, max_hp)).min(i32::from(max_hp) * 100);
         }
+        for (oid, _) in targets.placeables {
+            self.reached_id(at, oid, true);
+        }
+        false
     }
 
-    /// An absorber gains `count` JA points of its pool (authority only: it
-    /// changes another's pool): a throw's `ja::ABSORB_THROW` per absorb
-    /// level, a lightning or drain tick's `ja::ABSORB_TICK` (JA's cost ÷ 3,
-    /// at least 1).
-    fn feed(&mut self, at: usize, count: i32) {
+    /// An absorber gains `percent` of `cost`, the hundredths of a Force
+    /// point the caster of the power it absorbed paid for it, up to its own
+    /// maximum (authority only: it changes another's pool). A throw passes
+    /// its whole cost and `ja::ABSORB_THROW`; a lightning or drain tick
+    /// passes what the caster pays for one tick's time held and
+    /// `ja::ABSORB_TICK` (`tick_cost`). The gain no longer depends on the
+    /// absorber's own pool (QUIRKS.md Q-0733).
+    fn feed(&mut self, at: usize, cost: i32, percent: i32) {
         if !self.authority {
             return;
         }
         let max_fp = self.person(at).sheet.force_points();
         let fighter = &mut self.fighters[at];
-        fighter.fp = (fighter.fp + points(count, max_fp)).min(i32::from(max_fp) * 100);
+        fighter.fp = (fighter.fp + cost * percent / 100).min(i32::from(max_fp) * 100);
+    }
+
+    /// What `at` pays (hundredths of a Force point) for one `ja::TICK_MS`
+    /// tick of the channel it runs now (`row`). The cast pays the whole cost
+    /// for the first `ja::CHANNEL_MS`, so a tick then is that share of it.
+    /// Held on past that, the channel costs the whole cost a second
+    /// (`force::channel_cost`).
+    fn tick_cost(&self, at: usize) -> i32 {
+        let ch = &self.book.force.channel;
+        let cost = i64::from(self.cost(at, self.row).unwrap_or(0));
+        let from = self.fighters[at]
+            .force
+            .channel
+            .map_or(0, |channel| channel.from);
+        let paid_for = if self.now < from + ch.run_ms {
+            ch.run_ms.max(1)
+        } else {
+            1000
+        };
+        let share =
+            cost * i64::try_from(ch.tick_ms).unwrap_or(0) / i64::try_from(paid_for).unwrap_or(1);
+        i32::try_from(share).unwrap_or(0)
     }
 
     /// The power button pressed with `power` selected.
@@ -1112,9 +1473,11 @@ impl Cast<'_, '_> {
             Power::MindTrick
                 if matches!(row, FORCE_POWER_DROID_TRICK | FORCE_POWER_DROID_CONFUSION) =>
             {
+                let stun_range = self.book.force.crowd.reach;
+                let hand_ms = self.book.force.casting.hand_ms;
+                let stun_ms = self.book.force.crowd.hold_ms;
                 if self.free_hand(at, false)
-                    && let Some((them, _)) =
-                        self.scene.aimed(at, self.person(at).eye(), ja::STUN_RANGE)
+                    && let Some((them, _)) = self.scene.aimed(at, self.person(at).eye(), stun_range)
                     && !self.scene.side(at, them)
                     && !self.spared(at, them)
                     && self.fighters[them].alive()
@@ -1122,14 +1485,14 @@ impl Cast<'_, '_> {
                     && self.pay(at, cost)
                 {
                     let force = &mut self.fighters[at].force;
-                    force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+                    force.hand = Some((Gesture::Push, self.now + hand_ms));
                     force.tricked = 0;
                     if self.authority {
                         if self.scripted() {
                             self.cast_at(at, Some(them), &[them]);
                         } else {
                             self.reached(at, them, true);
-                            self.fighters[them].force.confused_until = self.now + ja::STUN_MS;
+                            self.fighters[them].force.confused_until = self.now + stun_ms;
                         }
                     }
                 }
@@ -1142,16 +1505,17 @@ impl Cast<'_, '_> {
                 if self.scripted()
                     && matches!(row, FORCE_POWER_MIND_TRICK | FORCE_POWER_CONFUSION) =>
             {
-                if let Some(them) = self.aim_effect(at, cost, ja::STUN_RANGE)
+                let stun_range = self.book.force.crowd.reach;
+                if let Some(them) = self.aim_effect(at, cost, stun_range)
                     && self.authority
                 {
                     self.cast_at(at, Some(them), &[them]);
                 }
             }
             Power::Rage if self.scripted() => {
+                let hand_ms = self.book.force.casting.hand_ms;
                 if self.free_hand(at, false) && self.pay(at, cost) {
-                    self.fighters[at].force.hand =
-                        Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+                    self.fighters[at].force.hand = Some((Gesture::Push, self.now + hand_ms));
                     self.cast_at(at, Some(at), &[at]);
                 }
             }
@@ -1193,7 +1557,9 @@ impl Cast<'_, '_> {
         // time); another rank replaces it, as K1's scripts replace a weaker
         // speed or shield with the one cast.
         if until > self.now && level == running_level {
-            if self.now + toggle_length(power, running_level) >= until + ja::TOGGLE_MIN_MS {
+            if self.now + toggle_length(power, running_level, self.book)
+                >= until + self.book.force.casting.toggle_min_ms
+            {
                 self.set_toggle(at, power, 0, 0);
             }
             return;
@@ -1206,14 +1572,15 @@ impl Cast<'_, '_> {
         let max_hp = self.person(at).sheet.max_hp;
         if power == Power::Rage
             && (force.recover_until > self.now
-                || self.fighters[at].hp < points(ja::RAGE_LEAST, max_hp))
+                || self.fighters[at].hp < points(self.book.force.rage.least, max_hp))
         {
             return;
         }
         if !self.pay(at, cost) {
             return;
         }
-        self.set_toggle(at, power, self.now + toggle_length(power, level), level);
+        let len = toggle_length(power, level, self.book);
+        self.set_toggle(at, power, self.now + len, level);
         // Its script adds KOTOR's side (defence, saves, resistance; the
         // native stand-ins give way to it, `effects::sheet_now`). Mind
         // trick's KOTOR rows aim at another (Affect Mind), not JA's shape.
@@ -1236,8 +1603,8 @@ impl Cast<'_, '_> {
         }
         match power {
             Power::Rage => {
-                self.fighters[at].force.rage_paid_at =
-                    self.now + ja::RAGE_HP_EVERY_MS[usize::from(level.clamp(1, 3) - 1)];
+                let every = self.book.force.rage.hp_every_ms[usize::from(level.clamp(1, 3) - 1)];
+                self.fighters[at].force.rage_paid_at = self.now + every;
             }
             Power::MindTrick => self.trick(at, level),
             _ => {}
@@ -1279,17 +1646,19 @@ impl Cast<'_, '_> {
     /// that is no Force user loses its enemy for `ja::CONFUSE_MS` by level
     /// (authority only).
     fn trick(&mut self, at: usize, level: u8) {
-        self.fighters[at].force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+        let trick = &self.book.force.mind_trick;
+        self.fighters[at].force.hand =
+            Some((Gesture::Push, self.now + self.book.force.casting.hand_ms));
         let caught: Vec<usize> = if level < 2 {
             let eye = self.person(at).eye();
             self.scene
-                .aimed(at, eye, ja::TRICK_AIMED)
+                .aimed(at, eye, trick.aimed_reach)
                 .map(|(them, _)| them)
                 .into_iter()
                 .collect()
         } else {
             self.scene
-                .around(at, ja::TRICK_AREA, Some(ja::TRICK_FIELD), -1.0)
+                .around(at, trick.area_reach, Some(trick.area_field), -1.0)
         };
         for them in caught {
             if self.scene.side(at, them) || self.spared(at, them) {
@@ -1301,7 +1670,7 @@ impl Cast<'_, '_> {
                 None if self.authority && self.person(them).sheet.max_fp == 0 => {
                     let theirs = &mut self.fighters[them];
                     theirs.force.confused_until =
-                        self.now + ja::CONFUSE_MS[usize::from(level.clamp(1, 3) - 1)];
+                        self.now + trick.confuse_ms[usize::from(level.clamp(1, 3) - 1)];
                     theirs.target = None;
                 }
                 None => {}
@@ -1310,10 +1679,14 @@ impl Cast<'_, '_> {
     }
 
     /// Push or pull (I23 4.6.2, 4.6.3) at `level`, costing `cost`: the
-    /// caster's hand and wait, then everyone caught in turn, each
-    /// countering what it can, the push breaking a grip on the caster,
-    /// knocking down, whirling (push 2) and shoving; a scripted push hands
-    /// whom it shoved to its impact script.
+    /// caster's hand and wait, then everyone caught in turn but those still
+    /// down from a throw (`thrown_down`). Each one's absorb gains from the
+    /// cost, it rolls KOTOR's Force Resistance (resisting, it is left
+    /// alone) and Reflex save (saving, it is thrown at
+    /// `ja::SAVED_STRENGTH` and stays up), counters what it can, and the
+    /// push breaks a grip on the caster, knocks down, whirls (push 2) and
+    /// shoves. A scripted push hands whom it shoved, and their rolls, to its
+    /// impact script.
     fn push_pull(&mut self, at: usize, power: Power, level: u8, cost: i32) {
         if self.fighters[at].force.push_pull_ready > self.now
             || !self.free_hand(at, true)
@@ -1321,11 +1694,12 @@ impl Cast<'_, '_> {
         {
             return;
         }
+        let push = &self.book.force.push;
         let pull = power == Power::Pull;
         let (gesture, hand, wait) = if pull {
-            (Gesture::Pull, ja::PULL_HAND_MS, ja::PULL_COOLDOWN_MS)
+            (Gesture::Pull, push.pull_hand_ms, push.pull_cooldown_ms)
         } else {
-            (Gesture::Push, ja::PUSH_HAND_MS, ja::PUSH_COOLDOWN_MS)
+            (Gesture::Push, push.push_hand_ms, push.push_cooldown_ms)
         };
         let force = &mut self.fighters[at].force;
         force.hand = Some((gesture, self.now + hand));
@@ -1334,57 +1708,110 @@ impl Cast<'_, '_> {
         let caught: Vec<usize> = if level < 2 {
             let eye = self.person(at).eye();
             self.scene
-                .aimed(at, eye, ja::PUSH_PULL_AIMED)
+                .aimed(at, eye, push.aimed_reach)
                 .map(|(them, _)| them)
                 .into_iter()
                 .collect()
         } else {
-            let field = ja::PUSH_PULL_FIELD[usize::from(level >= 3)];
-            self.scene
-                .around(at, ja::PUSH_PULL_RANGE, Some(field), ja::PUSH_PULL_FRONT)
+            let field = push.field[usize::from(level >= 3)];
+            self.scene.around(
+                at,
+                force::push_pull_reach_with_rules(level, self.book),
+                Some(field),
+                push.front_dot,
+            )
         };
         let scripted = !pull && self.scripted();
+        let dc = self.power_dc(at);
         let mut shoved = Vec::new();
         for them in caught {
             if self.scene.side(at, them)
                 || self.spared(at, them)
                 || !self.fighters[them].alive()
-                || self.fighters[them].saber.floored()
+                // One still down or held by a throw is not thrown again,
+                // and its script never sees it (QUIRKS.md Q-0735).
+                || self.thrown_down(them)
                 // A grapple finisher holds its pair where it put them
                 // (`world::grapples`).
                 || self.fighters[them].grapple.is_some()
             {
                 continue;
             }
-            shoved.push(them);
             self.reached(at, them, true);
             let absorb = self.fighters[them].force.absorbing(self.now);
             if absorb > 0 {
-                self.feed(them, ja::ABSORB_THROW * i32::from(absorb));
+                self.feed(them, cost, self.book.force.absorb.throw_gain);
             }
+            // KOTOR's checks before the throw (QUIRKS.md Q-0734), rolled on
+            // the authority alone: one that resists the Force is left
+            // alone, one that makes its Reflex save is thrown at
+            // `ja::SAVED_STRENGTH` and stays on its feet.
+            let resisted = self.authority && self.resists(at, them);
+            if resisted {
+                continue;
+            }
+            let saved = self.authority && self.saves(them, 1, dc);
+            shoved.push((them, saved));
             let effective = level.saturating_sub(absorb);
             if effective == 0 {
                 continue;
             }
             let share = self.countered(them, power, effective, gesture, hand);
             self.break_grip(at, them, effective);
-            self.knock(at, them, power, effective);
-            if !pull && level == 2 && share > 0.0 && !scripted {
-                self.whirlwind(at, them);
+            if !saved {
+                self.knock(at, them, power, effective);
+                if !pull && level == 2 && share > 0.0 && !scripted {
+                    self.whirlwind(at, them, dc);
+                }
             }
-            let strength = (ja::PUSH_PULL_STRENGTH * f32::from(effective)) * share;
+            let push = &self.book.force.push;
+            let saving = if saved { push.saved_strength } else { 1.0 };
+            let strength = (push.strength * f32::from(effective)) * share * saving;
             if strength > 0.0 {
                 self.shove(at, them, strength, pull);
             }
         }
         if scripted && !shoved.is_empty() {
+            let caught: Vec<usize> = shoved.iter().map(|&(them, _)| them).collect();
             let target = if level < 3 {
-                self.throw_target(at, &shoved)
+                self.throw_target(at, &caught, level)
             } else {
                 None
             };
-            self.cast_at(at, target, &shoved);
+            self.cast_at(at, target, &caught);
+            // The impact script's own `ResistForce` and `ReflexSave` on these
+            // answer as the throw's rolls did: no target rolls twice.
+            if let Some(cast) = self.casts.last_mut().filter(|_| self.authority) {
+                let id = |them: usize| script_ncs::vm::ObjectId(self.scene.people[them].id.0);
+                cast.rolled = shoved
+                    .iter()
+                    .map(|&(them, saved)| (id(them), saved))
+                    .collect();
+            }
         }
+    }
+
+    /// Whether `them` is still down or held by a throw: knocked down (by a
+    /// throw's own knockdown or its script's), held by Force Whirlwind's
+    /// delivery, or held by a state that the script of Force Push, Force
+    /// Whirlwind or Force Wave applied (`Lasting::spell`).
+    fn thrown_down(&self, them: usize) -> bool {
+        use crate::combat::spells::{
+            FORCE_POWER_FORCE_PUSH, FORCE_POWER_FORCE_WAVE, FORCE_POWER_FORCE_WHIRLWIND,
+        };
+        const THROWS: [u16; 3] = [
+            FORCE_POWER_FORCE_PUSH,
+            FORCE_POWER_FORCE_WHIRLWIND,
+            FORCE_POWER_FORCE_WAVE,
+        ];
+        let fighter = &self.fighters[them];
+        let now = self.now;
+        fighter.saber.floored()
+            || (fighter.force.stunned_until > now && fighter.force.hold == Hold::Whirlwind)
+            || fighter
+                .effects
+                .running(now)
+                .any(|l| l.modifies == Modifies::State && THROWS.contains(&l.spell))
     }
 
     /// A gripped caster's throw at its gripper of no higher a grip level
@@ -1402,21 +1829,22 @@ impl Cast<'_, '_> {
             return;
         };
         self.end(them, grip);
-        self.fighters[them].force.grip_ready = self.now + ja::GRIP_BROKEN_MS;
+        self.fighters[them].force.grip_ready = self.now + self.book.force.grip.broken_ms;
     }
 
     /// A full-strength throw (`effective` 3) knocks down one that is not
     /// level 3 against it, within `ja::KNOCKDOWN_REACH` for each level it
     /// is short of 2, and it gets up the quick way.
     fn knock(&mut self, at: usize, them: usize, power: Power, effective: u8) {
+        let push = &self.book.force.push;
         let own = self.push_pull_level(them, power);
-        let reach = ja::KNOCKDOWN_REACH * f32::from(2u8.saturating_sub(own));
+        let reach = push.knockdown_reach * f32::from(2u8.saturating_sub(own));
         let caster = self.person(at).ps.origin;
         let distance = math::length(math::sub(self.bodies[them].origin, caster));
         let saber = &mut self.fighters[them].saber;
         if effective == 3 && own < 3 && distance <= reach && !saber.floored() {
             saber.quicker = true;
-            saber.knock_down(self.now, ja::KNOCKDOWN_MS);
+            saber.knock_down(self.now, push.knockdown_ms);
         }
     }
 
@@ -1424,6 +1852,7 @@ impl Cast<'_, '_> {
     /// `strength`, less with distance, at least `ja::SHOVE_MIN`; one
     /// standing still vertically is lifted at least `ja::SHOVE_LIFT`.
     fn shove(&mut self, at: usize, them: usize, strength: f32, pull: bool) {
+        let push = &self.book.force.push;
         let caster = self.person(at).ps.origin;
         let body = &mut self.bodies[them];
         let mut direction = math::sub(body.origin, caster);
@@ -1431,24 +1860,24 @@ impl Cast<'_, '_> {
         if pull {
             direction = scale(direction, -1.0);
         }
-        let speed = (strength - ja::SHOVE_FALLOFF * distance).max(ja::SHOVE_MIN);
+        let speed = (strength - push.falloff * distance).max(push.least_shove);
         let up = direction[2] * speed;
         let rise = if body.velocity[2] == 0.0 {
-            up.max(ja::SHOVE_LIFT)
+            up.max(push.least_lift)
         } else {
             up
         };
         body.velocity = [direction[0] * speed, direction[1] * speed, rise];
     }
 
-    /// A scripted push's target below level 3: the one aimed at within
-    /// `ja::PUSH_PULL_RANGE` if it was shoved, else the shoved one nearest the
-    /// caster (the first of equals).
-    fn throw_target(&self, at: usize, shoved: &[usize]) -> Option<usize> {
+    /// A scripted push's target below level 3: the one aimed at within the
+    /// level's reach (`force::push_pull_reach`) if it was shoved, else the
+    /// shoved one nearest the caster (the first of equals).
+    fn throw_target(&self, at: usize, shoved: &[usize], level: u8) -> Option<usize> {
         let eye = self.person(at).eye();
         let caster = self.person(at).ps.origin;
         self.scene
-            .aimed(at, eye, ja::PUSH_PULL_RANGE)
+            .aimed(at, eye, force::push_pull_reach_with_rules(level, self.book))
             .map(|(them, _)| them)
             .filter(|them| shoved.contains(them))
             .or_else(|| {
@@ -1498,16 +1927,22 @@ impl Cast<'_, '_> {
         if level >= effective {
             0.0
         } else {
-            ja::COUNTERED[usize::from((effective - level).min(2))]
+            self.book.force.push.countered[usize::from((effective - level).min(2))]
         }
     }
 
     /// KOTOR's Cure and Heal as JA's team heal (a stand-in):
     /// everyone on the caster's side within `ja::HEAL_RANGE` by level who is
     /// hurt, the caster too, gains `ja::HEAL` JA points by how many are
-    /// healed; paid only if someone is hurt.
+    /// healed; paid only if someone is hurt. The caster needs a free hand
+    /// and holds it out for `ja::TRICK_HAND_MS`, as for every other KOTOR
+    /// power (QUIRKS.md Q-0731).
     fn heal(&mut self, at: usize, level: u8, cost: i32) {
-        let reach = ja::HEAL_RANGE[usize::from(level.clamp(1, 3) - 1)];
+        if !self.free_hand(at, false) {
+            return;
+        }
+        let heal = &self.book.force.heal;
+        let reach = heal.reach[usize::from(level.clamp(1, 3) - 1)];
         let origin = self.person(at).ps.origin;
         let hurt: Vec<usize> = (0..self.fighters.len())
             .filter(|&them| self.scene.side(at, them) && self.fighters[them].alive())
@@ -1516,7 +1951,12 @@ impl Cast<'_, '_> {
             })
             .filter(|&them| math::length(math::sub(self.person(them).ps.origin, origin)) <= reach)
             .collect();
-        if hurt.is_empty() || !self.pay(at, cost) || !self.authority {
+        if hurt.is_empty() || !self.pay(at, cost) {
+            return;
+        }
+        self.fighters[at].force.hand =
+            Some((Gesture::Push, self.now + self.book.force.casting.hand_ms));
+        if !self.authority {
             return;
         }
         if self.scripted() {
@@ -1524,7 +1964,7 @@ impl Cast<'_, '_> {
             self.cast_at(at, Some(at), &hurt);
             return;
         }
-        let each = ja::HEAL[hurt.len().min(3) - 1];
+        let each = heal.points[hurt.len().min(3) - 1];
         for them in hurt {
             self.reached(at, them, false);
             let max_hp = self.person(them).sheet.max_hp;
@@ -1549,20 +1989,27 @@ impl Cast<'_, '_> {
             return;
         }
         let droid = |cast: &Self, them: usize| cast.person(them).sheet.flags & flags::DROID != 0;
-        let caught = self.crowd_caught(at, row);
-        if crowd::droids(row) && caught.first().is_none_or(|&them| !droid(self, them)) {
+        let targets = self.crowd_targets(at, row);
+        let valid_droid_target = targets
+            .creatures
+            .first()
+            .is_some_and(|&them| droid(self, them))
+            || targets.aimed_placeable.is_some()
+            || (crowd::area(row) && !targets.placeables.is_empty());
+        if crowd::droids(row) && !valid_droid_target {
             return;
         }
         if !self.pay(at, cost) {
             return;
         }
         let force = &mut self.fighters[at].force;
-        force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+        force.hand = Some((Gesture::Push, self.now + self.book.force.casting.hand_ms));
         force.tricked = 0;
         if !self.authority {
             return;
         }
-        let alive: Vec<usize> = caught
+        let alive: Vec<usize> = targets
+            .creatures
             .into_iter()
             .filter(|&them| {
                 !self.scene.side(at, them) && !self.spared(at, them) && self.fighters[them].alive()
@@ -1572,10 +2019,21 @@ impl Cast<'_, '_> {
         if self.scripted() {
             // Its impact script decides each one (droids or the living,
             // saves, holds).
-            let aimed = (!crowd::area(row))
-                .then(|| alive.first().copied())
-                .flatten();
-            self.cast_at(at, aimed, &alive);
+            let aimed = if crowd::area(row) {
+                None
+            } else {
+                targets.aimed_placeable.or_else(|| {
+                    alive
+                        .first()
+                        .map(|&them| (self.person(them).id, self.person(them).ps.origin))
+                })
+            };
+            let ids: Vec<SimId> = alive
+                .iter()
+                .map(|&them| self.person(them).id)
+                .chain(targets.placeables.iter().map(|&(oid, _)| oid))
+                .collect();
+            self.cast_at_ids(at, aimed, &ids);
             return;
         }
         let dc = self.power_dc(at);
@@ -1600,15 +2058,83 @@ impl Cast<'_, '_> {
             }
             let theirs = &mut self.fighters[them].force;
             if scream {
-                theirs.cover_ears(self.now);
+                theirs.cover_ears_with_rules(self.now, self.book);
                 continue;
             }
-            theirs.hold(self.now, ja::STUN_MS, force::HoldKind::Own);
+            theirs.hold_with_rules(
+                self.now,
+                self.book.force.crowd.hold_ms,
+                force::HoldKind::Own,
+                self.book,
+            );
             theirs.hold = if crowd::fear(row) {
                 Hold::Fear
             } else {
                 Hold::Stun
             };
+        }
+        for (oid, _) in targets.placeables {
+            self.reached_id(at, oid, true);
+        }
+    }
+
+    /// Whom crowd control row `row` from `at` catches: creatures (using
+    /// `crowd_caught` when a creature or area is aimed at, or splash around
+    /// a targeted hostile placeable), the aimed hostile placeable if any, and
+    /// all caught hostile placeables.
+    fn crowd_targets(&self, at: usize, row: u16) -> CrowdTargets {
+        let crowd_rules = &self.book.force.crowd;
+        if crowd::area(row) {
+            let placeables = self.scene.placeables_around(
+                at,
+                self.person(at).ps.origin,
+                crowd_rules.reach,
+                Some(crowd_rules.area_field),
+                self.book.force.push.front_dot,
+            );
+            return CrowdTargets {
+                creatures: self.crowd_caught(at, row),
+                aimed_placeable: None,
+                placeables,
+            };
+        }
+        let eye = self.person(at).eye();
+        let splash = crowd::splash_with_rules(row, self.book);
+        if let Some(AimTarget::Placeable(oid, pos)) =
+            self.aimed_creature_or_placeable(at, eye, crowd_rules.reach)
+        {
+            let (creatures, mut placeables) = match splash {
+                Some(metres) => (
+                    self.scene.around_from(at, pos, metres / UNIT, None, -1.0),
+                    self.scene
+                        .placeables_around(at, pos, metres / UNIT, None, -1.0),
+                ),
+                None => (Vec::new(), Vec::new()),
+            };
+            if !placeables.iter().any(|&(id, _)| id == oid) {
+                placeables.insert(0, (oid, pos));
+            }
+            return CrowdTargets {
+                creatures,
+                aimed_placeable: Some((oid, pos)),
+                placeables,
+            };
+        }
+        let creatures = self.crowd_caught(at, row);
+        let placeables = match (creatures.first(), splash) {
+            (Some(&them), Some(metres)) => self.scene.placeables_around(
+                at,
+                self.person(them).ps.origin,
+                metres / UNIT,
+                None,
+                -1.0,
+            ),
+            _ => Vec::new(),
+        };
+        CrowdTargets {
+            creatures,
+            aimed_placeable: None,
+            placeables,
         }
     }
 
@@ -1617,20 +2143,21 @@ impl Cast<'_, '_> {
     /// for the area rows everyone within it, `ja::STUN_FIELD` of the view
     /// and in front.
     fn crowd_caught(&self, at: usize, row: u16) -> Vec<usize> {
+        let crowd_rules = &self.book.force.crowd;
         if crowd::area(row) {
             self.scene.around(
                 at,
-                ja::STUN_RANGE,
-                Some(ja::STUN_FIELD),
-                ja::PUSH_PULL_FRONT,
+                crowd_rules.reach,
+                Some(crowd_rules.area_field),
+                self.book.force.push.front_dot,
             )
         } else {
             let eye = self.person(at).eye();
             let aimed = self
                 .scene
-                .aimed(at, eye, ja::STUN_RANGE)
+                .aimed(at, eye, crowd_rules.reach)
                 .map(|(them, _)| them);
-            match (aimed, crowd::splash(row)) {
+            match (aimed, crowd::splash_with_rules(row, self.book)) {
                 // The one aimed at first, then everyone round it.
                 (Some(them), Some(metres)) => std::iter::once(them)
                     .chain(
@@ -1652,9 +2179,11 @@ impl Cast<'_, '_> {
         if !self.free_hand(at, false) || !self.pay(at, cost) {
             return;
         }
-        self.fighters[at].force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+        self.fighters[at].force.hand =
+            Some((Gesture::Push, self.now + self.book.force.casting.hand_ms));
         let party = power == Power::Valor || level >= 2;
         let origin = self.person(at).ps.origin;
+        let party_reach = self.book.force_effects.valor.party_reach_m / UNIT;
         let blessed: Vec<usize> = (0..self.fighters.len())
             .filter(|&them| {
                 them == at
@@ -1662,7 +2191,7 @@ impl Cast<'_, '_> {
                         && self.scene.side(at, them)
                         && self.fighters[them].alive()
                         && math::length(math::sub(self.person(them).ps.origin, origin))
-                            <= effects::PARTY_REACH)
+                            <= party_reach)
             })
             .collect();
         if self.scripted() {
@@ -1670,16 +2199,18 @@ impl Cast<'_, '_> {
             self.cast_at(at, Some(at), &blessed);
             return;
         }
+        let valor_ms = self.book.force_effects.valor.length_ms;
+        let resist_ms = self.book.force_effects.energy_resistance.length_ms;
         for them in blessed {
             self.reached(at, them, false);
             let theirs = &mut self.fighters[them].effects;
             match power {
                 // A stronger one running stays.
                 Power::Valor if theirs.valor(self.now) <= level => {
-                    theirs.valor = (level, self.now + effects::VALOR_MS)
+                    theirs.valor = (level, self.now + valor_ms)
                 }
                 Power::Resist if theirs.resisting(self.now) <= level => {
-                    theirs.resist = (level, self.now + effects::RESIST_MS)
+                    theirs.resist = (level, self.now + resist_ms)
                 }
                 _ => {}
             }
@@ -1709,10 +2240,17 @@ impl Cast<'_, '_> {
                 self.cast_at(at, Some(at), &[]);
             }
             crate::script::Menu::Hostile => {
-                let reach = force::scripted_reach(library.spell(self.row));
-                if let Some(aimed) = self.aim_effect(at, cost, reach) {
-                    self.cast_clips(at, library.spell(self.row));
-                    self.cast_at(at, Some(aimed), &[]);
+                let reach = force::scripted_reach_with_rules(library.spell(self.row), self.book);
+                match self.aim_effect_target(at, cost, reach) {
+                    Some(AimTarget::Creature(aimed)) => {
+                        self.cast_clips(at, library.spell(self.row));
+                        self.cast_at(at, Some(aimed), &[]);
+                    }
+                    Some(AimTarget::Placeable(oid, pos)) => {
+                        self.cast_clips(at, library.spell(self.row));
+                        self.cast_at_ids(at, Some((oid, pos)), &[oid]);
+                    }
+                    None => {}
                 }
             }
             crate::script::Menu::None => {}
@@ -1728,7 +2266,7 @@ impl Cast<'_, '_> {
     fn cast_clips(&mut self, at: usize, talent: crate::script::Talent) {
         let now = self.now;
         let ms = match u64::from(talent.cast_ms) {
-            0 => ja::TRICK_HAND_MS,
+            0 => self.book.force.casting.hand_ms,
             ms => ms,
         };
         let conjured = now + u64::from(talent.conjure_ms);
@@ -1751,30 +2289,47 @@ impl Cast<'_, '_> {
             (first == once && looped != 0 && first_ms < ms).then_some((looped, conjured, now + ms));
     }
 
-    /// The one a KOTOR effect power aims at within `reach` (units), if it is
-    /// not on the caster's side and lives; the hand (`ja::TRICK_HAND_MS`),
-    /// the cost paid either way.
-    fn aim_effect(&mut self, at: usize, cost: i32, reach: f32) -> Option<usize> {
+    /// The creature or hostile placeable a KOTOR effect power aims at within
+    /// `reach` (units); the hand (`ja::TRICK_HAND_MS`), the cost paid either way.
+    fn aim_effect_target(&mut self, at: usize, cost: i32, reach: f32) -> Option<AimTarget> {
         if !self.free_hand(at, false) || !self.pay(at, cost) {
             return None;
         }
         let force = &mut self.fighters[at].force;
-        force.hand = Some((Gesture::Push, self.now + ja::TRICK_HAND_MS));
+        force.hand = Some((Gesture::Push, self.now + self.book.force.casting.hand_ms));
         force.tricked = 0;
         let eye = self.person(at).eye();
-        let (them, _) = self.scene.aimed(at, eye, reach)?;
-        let reached =
-            !self.scene.side(at, them) && !self.spared(at, them) && self.fighters[them].alive();
-        if reached {
-            self.reached(at, them, true);
+        match self.aimed_creature_or_placeable(at, eye, reach)? {
+            AimTarget::Creature(them) => {
+                let reached = !self.scene.side(at, them)
+                    && !self.spared(at, them)
+                    && self.fighters[them].alive();
+                if reached {
+                    self.reached(at, them, true);
+                }
+                reached.then_some(AimTarget::Creature(them))
+            }
+            AimTarget::Placeable(oid, pos) => {
+                self.reached_id(at, oid, true);
+                Some(AimTarget::Placeable(oid, pos))
+            }
         }
-        reached.then_some(them)
+    }
+
+    /// The one a KOTOR effect power aims at within `reach` (units), if it is
+    /// a creature not on the caster's side and alive; the hand
+    /// (`ja::TRICK_HAND_MS`), the cost paid either way.
+    fn aim_effect(&mut self, at: usize, cost: i32, reach: f32) -> Option<usize> {
+        match self.aim_effect_target(at, cost, reach) {
+            Some(AimTarget::Creature(them)) => Some(them),
+            _ => None,
+        }
     }
 
     /// The caster's DC for its powers, KOTOR's engine rule (`GetSpellSaveDC`;
     /// `k_sp1_generic` asks it: `force::save_dc`).
     fn power_dc(&self, at: usize) -> i32 {
-        force::save_dc(&self.person(at).sheet)
+        force::save_dc_with_rules(&self.person(at).sheet, self.book)
     }
 
     /// KOTOR's Force Resistance (`ResistForce`, before any save): one under
@@ -1789,11 +2344,12 @@ impl Cast<'_, '_> {
             .effects
             .sum(Modifies::ForceResistance, self.now)
             .max(i32::from(self.person(them).sheet.gear.force_resist));
-        let resistance = force::resistance(self.person(them).sheet.level, tier, granted);
+        let resistance =
+            force::resistance_with_rules(self.person(them).sheet.level, tier, granted, self.book);
         if resistance <= 0 {
             return false;
         }
-        let d20 = i32::try_from(self.rng.below(rules::interaction::checks::DIE)).unwrap_or(0) + 1;
+        let d20 = i32::try_from(self.rng.below(self.book.interaction.checks.die)).unwrap_or(0) + 1;
         d20 + i32::from(self.person(at).sheet.level) < resistance
     }
 
@@ -1801,7 +2357,7 @@ impl Cast<'_, '_> {
     /// (`combat::check`; authority only: a roll).
     fn saves(&mut self, them: usize, index: usize, dc: i32) -> bool {
         let total = self.person(them).sheet.save(index);
-        let d20 = i32::try_from(self.rng.below(rules::interaction::checks::DIE)).unwrap_or(0) + 1;
+        let d20 = i32::try_from(self.rng.below(self.book.interaction.checks.die)).unwrap_or(0) + 1;
         crate::combat::check(d20, total, dc)
     }
 
@@ -1810,8 +2366,14 @@ impl Cast<'_, '_> {
     /// also by a Will save, Affliction by a Fortitude save at
     /// `effects::AFFLICTION_DC`, Plague by none (authority only).
     fn slow(&mut self, at: usize, level: u8, cost: i32) {
-        let Some(them) = self.aim_effect(at, cost, ja::STUN_RANGE) else {
-            return;
+        let target = self.aim_effect_target(at, cost, self.book.force.crowd.reach);
+        let them = match target {
+            Some(AimTarget::Placeable(oid, pos)) if self.scripted() => {
+                self.cast_at_ids(at, Some((oid, pos)), &[oid]);
+                return;
+            }
+            Some(AimTarget::Creature(them)) => them,
+            _ => return,
         };
         if self.scripted() {
             self.cast_at(at, Some(them), &[them]);
@@ -1820,6 +2382,7 @@ impl Cast<'_, '_> {
         if !self.authority || self.person(them).sheet.flags & flags::DROID != 0 {
             return;
         }
+        let slow_rules = &self.book.force_effects.slow;
         let spared = self.resists(at, them)
             || match level {
                 1 => {
@@ -1829,17 +2392,18 @@ impl Cast<'_, '_> {
                 // Affliction and Plague are poisons: Knight Valor and up and
                 // the improved resistance keep them off.
                 _ if self.fighters[them].effects.poison_immune(self.now) => true,
-                2 => self.saves(them, 0, effects::AFFLICTION_DC),
+                2 => self.saves(them, 0, slow_rules.affliction_dc),
                 _ => false,
             };
         if spared {
             return;
         }
         let length = match level {
-            1 => effects::SLOW_MS,
+            1 => slow_rules.length_ms,
             _ => {
                 let sapping = usize::from(level.min(3) - 2);
-                u64::from(effects::SAP_MOST[sapping]) * u64::from(effects::SAP_EVERY_MS[sapping])
+                u64::from(slow_rules.sap_most[sapping])
+                    * u64::from(slow_rules.sap_every_ms[sapping])
             }
         };
         let theirs = &mut self.fighters[them].effects;
@@ -1853,22 +2417,32 @@ impl Cast<'_, '_> {
     fn dispel(&mut self, at: usize, level: u8, cost: i32) {
         // The cost and the hand are predicted; another's powers end on the
         // authority (I22 section 10).
-        if let Some(them) = self.aim_effect(at, cost, ja::STUN_RANGE)
-            && self.authority
-        {
-            if self.scripted() {
-                self.cast_at(at, Some(them), &[them]);
-            } else {
-                effects::dispel(&mut self.fighters[them], level >= 2, self.now);
+        match self.aim_effect_target(at, cost, self.book.force.crowd.reach) {
+            Some(AimTarget::Creature(them)) if self.authority => {
+                if self.scripted() {
+                    self.cast_at(at, Some(them), &[them]);
+                } else {
+                    effects::dispel_with_rules(
+                        &mut self.fighters[them],
+                        level >= 2,
+                        self.now,
+                        self.book,
+                    );
+                }
             }
+            Some(AimTarget::Placeable(oid, pos)) if self.authority && self.scripted() => {
+                self.cast_at_ids(at, Some((oid, pos)), &[oid]);
+            }
+            _ => {}
         }
     }
 
-    /// Whirlwind (push's second level) on one it caught: resisting the
-    /// Force (`resists`) or a Reflex save against the caster's DC spares
-    /// it, else held (C11) and the caster's level ÷ `ja::WHIRLWIND_DIVISOR`
-    /// in damage, at least `ja::WHIRLWIND_LEAST` (authority only).
-    fn whirlwind(&mut self, at: usize, them: usize) {
+    /// Whirlwind (push's second level) on one it caught that neither
+    /// resisted the Force nor made its Reflex save against the caster's DC
+    /// `dc` (`push_pull` rolled both, once for the throw and this): held
+    /// (C11) and the caster's level ÷ `ja::WHIRLWIND_DIVISOR` in damage, at
+    /// least `ja::WHIRLWIND_LEAST` (authority only).
+    fn whirlwind(&mut self, at: usize, them: usize, dc: i32) {
         // Only a hostile that is no plot creature (C17: neutrals and plot
         // creatures take nothing from the party's powers).
         let plot = self.person(them).sheet.flags & flags::PLOT != 0;
@@ -1879,16 +2453,18 @@ impl Cast<'_, '_> {
         {
             return;
         }
-        let dc = self.power_dc(at);
-        if self.resists(at, them) || self.saves(them, 1, dc) {
-            return;
-        }
         let kind = force::HoldKind::Combat(Some(force::HoldSave { index: 1, dc }));
-        if self.fighters[them].force.hold(self.now, ja::STUN_MS, kind) {
+        if self.fighters[them].force.hold_with_rules(
+            self.now,
+            self.book.force.crowd.hold_ms,
+            kind,
+            self.book,
+        ) {
             self.fighters[them].force.hold = Hold::Whirlwind;
         }
-        let damage = (u16::from(self.person(at).sheet.level) / ja::WHIRLWIND_DIVISOR)
-            .max(ja::WHIRLWIND_LEAST);
+        let whirlwind = &self.book.force.push.whirlwind;
+        let damage = (u16::from(self.person(at).sheet.level) / whirlwind.level_divisor)
+            .max(whirlwind.least_damage);
         self.hits.push(Hit {
             attacker: self.person(at).id,
             target: self.person(them).id,
@@ -1912,25 +2488,26 @@ impl Cast<'_, '_> {
         let now = self.now;
         let max_hp = self.person(at).sheet.max_hp;
         let authority = self.authority;
+        let rage = &self.book.force.rage;
         let fighter = &mut self.fighters[at];
         let force = &mut fighter.force;
         if force.rage_level > 0 && force.rage_until <= now {
-            force.recover_until = force.rage_until + ja::RECOVER_MS;
+            force.recover_until = force.rage_until + rage.recover_ms;
             force.rage_level = 0;
             return;
         }
         if force.rage_until <= now {
             return;
         }
-        let every = ja::RAGE_HP_EVERY_MS[usize::from(force.rage_level.clamp(1, 3) - 1)];
+        let every = rage.hp_every_ms[usize::from(force.rage_level.clamp(1, 3) - 1)];
         while force.rage_paid_at <= now {
             force.rage_paid_at += every;
             if !authority {
                 continue;
             }
-            let cost = points(ja::RAGE_HP, max_hp);
-            if fighter.hp - cost < ja::RAGE_FLOOR_HP * 100 {
-                fighter.hp = ja::RAGE_FLOOR_HP * 100;
+            let cost = points(rage.hp, max_hp);
+            if fighter.hp - cost < rage.floor_hp * 100 {
+                fighter.hp = rage.floor_hp * 100;
                 force.rage_until = now;
                 break;
             }
@@ -1953,8 +2530,8 @@ impl Cast<'_, '_> {
             // The dead fall and lie as anyone does (a lifted body would
             // float on).
             let body = &mut self.bodies[at];
-            body.gravity = motion::GRAVITY;
-            body.run_speed = motion::BASE_SPEED;
+            body.gravity = self.book.movement.air.gravity;
+            body.run_speed = self.book.movement.ground.base_speed;
             return;
         }
         let me = self.person(at).id;
@@ -2016,11 +2593,16 @@ impl Cast<'_, '_> {
         // Items run out: a shield or a stim ends (a use lands in the
         // firing step, `items::press`); Affliction and Plague sap.
         items::settle(fighter, now);
-        fighter.effects.sap(now);
+        fighter.effects.sap_with_rules(now, self.book);
         effects::follow_maxima(fighter, added);
-        effects::worn(fighter, &sheet, pool, (now, self.tick));
+        effects::worn_with_rules(fighter, &sheet, pool, (now, self.tick), self.book);
         if self.authority {
-            effects::regenerate(fighter, (sheet.max_hp, pool), (now, self.msec));
+            effects::regenerate_with_rules(
+                fighter,
+                (sheet.max_hp, pool),
+                (now, self.msec),
+                self.book,
+            );
         }
         if self.person(at).party
             && let Some(regeneration) = self.regeneration
@@ -2030,12 +2612,19 @@ impl Cast<'_, '_> {
                 &sheet,
                 regeneration,
                 (now, self.msec),
+                self.book,
             );
         }
         if self.person(at).party
             && let Some(rates) = self.health_regeneration
         {
-            regenerate_k1(&mut self.fighters[at], &sheet, rates, (now, self.msec));
+            regenerate_k1(
+                &mut self.fighters[at],
+                &sheet,
+                rates,
+                (now, self.msec),
+                self.book,
+            );
         }
         let party = self.person(at).party;
         let module = self.scene.level.module.as_ref();
@@ -2047,39 +2636,58 @@ impl Cast<'_, '_> {
         let over = fighter.effects.sum(Modifies::ForcePoints, now).max(0);
         let duel = self.person(at).rules.duel();
         let fighter = &mut self.fighters[at];
-        let state = &fighter.saber.duel;
-        let duel_held = duel
-            && (state.block_held
-                || state.force_at > now
-                || crate::combat::saber::duel::unblockable(fighter.saber.current_move));
+        let has_outsiders = self.scene.people.iter().any(|person| !person.party);
+        let fighting = if party && module.is_some() && has_outsiders {
+            self.in_combat
+        } else {
+            self.in_combat
+                || fighter.target.is_some()
+                || matches!(
+                    fighter.mind.task,
+                    crate::combat::ai::Task::Engage | crate::combat::ai::Task::Chase
+                )
+                || fighter.combat_until > now
+        };
         match self.fp_regeneration.filter(|_| sheet.max_fp > 0) {
             // TSL's: its party's Force users alone regenerate, by its rule
             // (its other creatures never do).
-            // Under a duel mode a held block, a busy creature or an
-            // unblockable swing holds the Force (`duel::meter::refill`).
-            Some(_) if duel_held => {}
             Some(table) => {
                 if party {
-                    let fighting = fighter.combat_until > now;
                     let percent = fighter.effects.sum(Modifies::FpRegen, now);
                     let rating = module.map_or(0, |module| {
                         module.force.rating(scale(origin, collision::UNIT))
                     });
                     let (force, fp) = (&mut fighter.force, &mut fighter.fp);
                     let step = (fighting, percent, rating, over);
-                    force::regenerate_tsl(force, fp, &sheet, table, step, self.msec);
+                    force::regenerate_tsl_with_rules(
+                        force, fp, &sheet, table, step, self.msec, self.book,
+                    );
                 }
             }
             None => {
-                // Nor while a saber special plays (rulebook I24 2.12); under
-                // a duel mode a flying saber does not hold it, a held block
-                // and a busy creature do.
+                // Under JA's rules, a saber special or flying saber holds JA's
+                // shared Force pool; under Advanced combat, Stamina is its own
+                // bar and saber moves or blocks never pause Force regeneration.
                 let paused = fighter.force.pausing(now)
-                    || fighter.saber.in_special()
-                    || (fighter.saber.flying() && !duel)
-                    || duel_held;
-                let held = (&sheet.feats, pool);
-                force::regenerate(&mut fighter.force, &mut fighter.fp, held, paused, now);
+                    || (!duel && (fighter.saber.in_special() || fighter.saber.flying()));
+                // In a KOTOR 1 fight a character with Force points regains
+                // a flat rate a second (`force::combat_rate`). Stamina, and
+                // stages that run no scripts, keep the out-of-combat refill.
+                let (force, fp) = (&mut fighter.force, &mut fighter.fp);
+                if sheet.max_fp > 0 && self.library.is_some() && fighting {
+                    let percent = fighter.effects.sum(Modifies::FpRegen, now);
+                    let rate = force::combat_rate_with_rules(&sheet, percent, self.book);
+                    force::regenerate_fighting(force, fp, (pool, rate), paused, self.msec);
+                } else {
+                    force::regenerate_with_rules(
+                        force,
+                        fp,
+                        (&sheet.feats, pool),
+                        paused,
+                        now,
+                        self.book,
+                    );
+                }
             }
         }
         // Temporary Force points past the pool go when their effect ends;
@@ -2094,35 +2702,41 @@ impl Cast<'_, '_> {
         let two_hands = two_handed_lightning(&sheet) || fighter.weapon_away(now);
         let slowed = fighter.effects.slowed_down(now);
         let speeding = force.speed_until > now;
-        let mut speed = if speeding { ja::SPEED_SCALE } else { 1.0 };
+        let mut speed = if speeding {
+            self.book.force.speed.scale
+        } else {
+            1.0
+        };
         if slowed {
-            speed *= effects::SLOWED_SPEED;
+            speed *= self.book.force_effects.slow.movement;
         }
         // Scripts' speed effects: percent more or less. The speed powers'
         // own (K1's +99 %) are JA's speed's while it runs: it moves the
         // caster (C10). KOTOR's pace puts them back
         // (`effects::kotor_multiplier`).
-        speed *= fighter.effects.speed_factor(now, !speeding);
+        speed *= fighter
+            .effects
+            .speed_factor_with_rules(now, !speeding, self.book);
         if force.raging(now) > 0 {
-            speed *= ja::RAGE_SPEED;
+            speed *= self.book.force.rage.speed;
         } else if force.recover_until > now {
-            speed *= ja::RECOVER_SPEED;
+            speed *= self.book.force.rage.recover_speed;
         }
         if force
             .channel
             .is_some_and(|channel| channel.power == Power::Grip)
         {
-            speed *= ja::GRIPPING_SCALE;
+            speed *= self.book.force.grip.gripping_scale;
         }
         if gripper.is_some() {
-            speed *= ja::GRIPPED_SCALE[usize::from(speeding)];
+            speed *= self.book.force.grip.gripped_scale[usize::from(speeding)];
         }
         let body = &mut self.bodies[at];
-        body.run_speed = motion::BASE_SPEED * speed;
+        body.run_speed = self.book.movement.ground.base_speed * speed;
         body.gravity = if gripper.is_some_and(|grip| grip.level > 1) {
             0.0
         } else {
-            motion::GRAVITY
+            self.book.movement.air.gravity
         };
         // A grip's victim clutches its throat while held (JA's choke, the
         // whole body once it is off the ground), as KOTOR's choked do.
@@ -2130,7 +2744,7 @@ impl Cast<'_, '_> {
         // One covering its ears against a Force Scream raises its hands to
         // them (JA's sonic pain), then holds them there, with its whole body.
         let anims = &self.scene.level.anims;
-        let ears = force.covering_ears(now).map(|since| {
+        let ears = force.covering_ears_with_rules(now, self.book).map(|since| {
             let raise = anims.get(Anim::BOTH_SONICPAIN_START).length_ms();
             let raising = now < since + u64::try_from(raise).unwrap_or(0);
             let anim = if raising {

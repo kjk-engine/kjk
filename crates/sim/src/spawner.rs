@@ -33,7 +33,6 @@ use crate::module::{ModuleData, ObjectData, inside_outline};
 use crate::rng::SimRng;
 use crate::script::{State, View};
 use crate::wire::{DecodeError, Reader, Writer};
-use rules::encounters::making;
 
 /// The game whose executable's own rules (`ModuleData::game`): TSL picks
 /// and places as its executable does, every other game as K1's.
@@ -434,6 +433,25 @@ pub fn k1_list(
     number_spawned: i32,
     rng: &mut SimRng,
 ) -> Vec<usize> {
+    k1_list_with_rules(
+        facts,
+        fractional,
+        pool,
+        number_spawned,
+        rng,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`k1_list`] reading a live [`rules::RuleBook`].
+pub fn k1_list_with_rules(
+    facts: &Encounter,
+    fractional: &[f32],
+    pool: f32,
+    number_spawned: i32,
+    rng: &mut SimRng,
+    book: &rules::RuleBook,
+) -> Vec<usize> {
     let creatures = &facts.creatures;
     let worth: Vec<f32> = creatures.iter().map(|c| points(c.cr, fractional)).collect();
     let Some(&cheapest) = worth.last() else {
@@ -447,14 +465,14 @@ pub fn k1_list(
         fractional,
     };
     let mut used = vec![false; creatures.len()];
-    let mut out = k1_initial(creatures, &worth, &budget, &mut used, rng);
+    let mut out = k1_initial(creatures, &worth, &budget, &mut used, rng, book);
     if (out.len() as i32) < budget.least && pool > cheapest {
         for at in (0..out.len()).rev() {
             if out.len() as i32 >= budget.least {
                 break;
             }
             k1_split(
-                creatures, &worth, cheapest, &budget, &mut used, &mut out, at,
+                creatures, &worth, cheapest, &budget, &mut used, &mut out, at, book,
             );
         }
     }
@@ -478,10 +496,11 @@ fn k1_initial(
     budget: &Budget,
     used: &mut [bool],
     rng: &mut SimRng,
+    book: &rules::RuleBook,
 ) -> Vec<usize> {
     let mut out = Vec::new();
     let mut remaining = budget.pool;
-    let tolerance = remaining / rules::encounters::starting::TOLERANCE;
+    let tolerance = remaining / book.encounters.starting.tolerance;
     let mut picked = vec![false; creatures.len()];
     let mut i = 0;
     while i < creatures.len() {
@@ -549,6 +568,7 @@ fn k1_initial(
 /// creatures worth less (by more than `encounters.starting.split_margin`), in order, each again and
 /// again while it fits and the list is under the most (a single once),
 /// stopping at the first creature once the list is past the least.
+#[allow(clippy::too_many_arguments)]
 fn k1_split(
     creatures: &[Creature],
     worth: &[f32],
@@ -557,6 +577,7 @@ fn k1_split(
     used: &mut [bool],
     out: &mut Vec<usize>,
     at: usize,
+    book: &rules::RuleBook,
 ) {
     let Some(&split) = out.get(at) else { return };
     let whole = points(creatures[split].cr, budget.fractional);
@@ -564,7 +585,7 @@ fn k1_split(
         return;
     }
     out.remove(at);
-    let under = whole + -rules::encounters::starting::SPLIT_MARGIN;
+    let under = whole + -book.encounters.starting.split_margin;
     let mut left = whole;
     for (j, creature) in creatures.iter().enumerate() {
         if out.len() as i32 > budget.least {
@@ -721,7 +742,18 @@ pub fn area_points(
     facts: &ObjectData,
     last_entered: Option<u32>,
 ) -> f32 {
-    const REACH_M: f32 = rules::encounters::starting::REACH_M;
+    area_points_with_rules(view, state, facts, last_entered, &rules::DEFAULTS)
+}
+
+/// [`area_points`] reading a live [`rules::RuleBook`].
+pub fn area_points_with_rules(
+    view: &View,
+    state: &State,
+    facts: &ObjectData,
+    last_entered: Option<u32>,
+    book: &rules::RuleBook,
+) -> f32 {
+    let reach_m = book.encounters.starting.reach_m;
     let Some(origin) = last_entered.and_then(|id| view.thing(ObjectId(id))) else {
         return 0.0;
     };
@@ -733,7 +765,7 @@ pub fn area_points(
             let c = thing.character?;
             let [x, y, _] = thing.position;
             let near =
-                x >= x0 - REACH_M && x <= x0 + REACH_M && y >= y0 - REACH_M && y <= y0 + REACH_M;
+                x >= x0 - reach_m && x <= x0 + reach_m && y >= y0 - reach_m && y <= y0 + reach_m;
             let alive = thing.hp.is_some_and(|(hp, _)| hp > 0);
             (near && alive && hostile(view, state, facts.faction, c.faction)).then(|| {
                 let level = if c.party { c.level } else { c.level >> 1 };
@@ -748,12 +780,13 @@ pub fn area_points(
 /// encounter not yet started that a qualifying creature stands in builds
 /// its spawn list and starts. K1 first adds the budget of those near the
 /// last to enter to its pool, and builds only with a pool.
-pub(crate) fn spawn_if_appropriate(
+pub(crate) fn spawn_if_appropriate_with_rules(
     view: &View,
     state: &mut State,
     rng: &mut SimRng,
     id: ObjectId,
     enterer: Option<ObjectId>,
+    book: &rules::RuleBook,
 ) {
     let Some((facts, encounter)) = of(view, id) else {
         return;
@@ -774,7 +807,7 @@ pub(crate) fn spawn_if_appropriate(
     let near = if tsl {
         0.0
     } else {
-        area_points(view, state, facts, last_entered)
+        area_points_with_rules(view, state, facts, last_entered, book)
     };
     let spawn = spawn_of(state, id, encounter);
     let picks = if tsl {
@@ -787,12 +820,13 @@ pub(crate) fn spawn_if_appropriate(
         if spawn.pool <= 0.0 {
             return;
         }
-        let picks = k1_list(
+        let picks = k1_list_with_rules(
             encounter,
             &tables.fractional,
             spawn.pool,
             spawn.number_spawned,
             rng,
+            book,
         );
         let cheapest = encounter
             .creatures
@@ -818,13 +852,20 @@ pub(crate) fn spawn_if_appropriate(
 
 /// `SetEncounterActive`: active or not; made active, it spawns at once if
 /// a qualifying creature already stands in it (it is not un-started).
-pub(crate) fn set_active(view: &View, state: &mut State, rng: &mut SimRng, id: ObjectId, on: bool) {
+pub(crate) fn set_active_with_rules(
+    view: &View,
+    state: &mut State,
+    rng: &mut SimRng,
+    id: ObjectId,
+    on: bool,
+    book: &rules::RuleBook,
+) {
     let Some((_, encounter)) = of(view, id) else {
         return;
     };
     spawn_of(state, id, encounter).active = on;
     if on {
-        spawn_if_appropriate(view, state, rng, id, None);
+        spawn_if_appropriate_with_rules(view, state, rng, id, None, book);
     }
 }
 
@@ -871,16 +912,10 @@ pub struct Ground<'a> {
 /// How far around a spawn point the safe place is looked for (metres; the
 /// executables'), how far the rings around the encounter's own place go and
 /// how far from it a place may be (`encounters.making`).
-pub const SAFE_REACH_M: f32 = making::SAFE_REACH_M;
-const RING_REACH_M: f32 = making::RING_REACH_M;
-const ORIGIN_REACH_M: f32 = making::ORIGIN_REACH_M;
+pub const SAFE_REACH_M: f32 = rules::encounters::making::SAFE_REACH_M;
 /// The least ring step: a guard on a body of no width (no appearance has
 /// a personal space this small).
 const LEAST_STEP_M: f32 = 0.1;
-/// How high over the floor sight between two places is traced (metres)
-/// [verify: the executables' `ClearLineOfSight` from the places as they
-/// are].
-const SIGHT_RISE_M: f32 = making::SIGHT_RISE_M;
 
 impl Ground<'_> {
     /// Whether a body `radius` wide may stand at `at` (`TestSafeLocationPoint`):
@@ -909,21 +944,47 @@ impl Ground<'_> {
     /// `ComputeSafeLocation(point, SAFE_REACH_M)`: the point itself if safe, else the
     /// first safe place of the rings round it.
     pub fn safe_location(&self, point: [f32; 3], radius: f32) -> Option<[f32; 3]> {
-        self.safe(point, radius)
-            .or_else(|| ring(point, radius, SAFE_REACH_M, |at| self.safe(at, radius)))
+        self.safe_location_with_rules(point, radius, &rules::DEFAULTS)
+    }
+
+    /// [`Self::safe_location`] reading a live [`rules::RuleBook`].
+    pub fn safe_location_with_rules(
+        &self,
+        point: [f32; 3],
+        radius: f32,
+        book: &rules::RuleBook,
+    ) -> Option<[f32; 3]> {
+        let m = &book.encounters.making;
+        self.safe(point, radius).or_else(|| {
+            ring(point, radius, m.safe_reach_m, m.first_ring_m, |at| {
+                self.safe(at, radius)
+            })
+        })
     }
 
     /// `ComputeNonVisibleLocation(origin)`: the origin if safe, else the
-    /// first safe place of the rings round it within `ORIGIN_REACH_M` of it with sight
+    /// first safe place of the rings round it within `origin_reach_m` of it with sight
     /// clear from it. Its test of whom the players see never finds a player
     /// (QUIRKS.md Q-0263), so the first such place wins.
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     pub fn out_of_sight(&self, origin: [f32; 3], radius: f32) -> Option<[f32; 3]> {
-        let lift = |p: [f32; 3]| [p[0], p[1], p[2] + SIGHT_RISE_M];
+        self.out_of_sight_with_rules(origin, radius, &rules::DEFAULTS)
+    }
+
+    /// [`Self::out_of_sight`] reading a live [`rules::RuleBook`].
+    pub fn out_of_sight_with_rules(
+        &self,
+        origin: [f32; 3],
+        radius: f32,
+        book: &rules::RuleBook,
+    ) -> Option<[f32; 3]> {
+        let m = &book.encounters.making;
+        let lift = |p: [f32; 3]| [p[0], p[1], p[2] + m.sight_rise_m];
         self.safe(origin, radius).or_else(|| {
-            ring(origin, radius, RING_REACH_M, |at| {
+            ring(origin, radius, m.ring_reach_m, m.first_ring_m, |at| {
                 let place = self.safe(at, radius)?;
                 let d = crate::math::length(crate::math::sub(place, origin));
-                (d <= ORIGIN_REACH_M && (self.sees)(lift(origin), lift(place))).then_some(place)
+                (d <= m.origin_reach_m && (self.sees)(lift(origin), lift(place))).then_some(place)
             })
         })
     }
@@ -937,11 +998,12 @@ fn ring<T>(
     center: [f32; 3],
     step: f32,
     reach: f32,
+    first_ring_m: f32,
     mut test: impl FnMut([f32; 3]) -> Option<T>,
 ) -> Option<T> {
     let step = step.max(LEAST_STEP_M);
     let [cx, cy, cz] = center;
-    let mut r = making::FIRST_RING_M;
+    let mut r = first_ring_m;
     while reach > r {
         let (x_lo, x_hi) = (cx - r, cx + r);
         let (y_lo, y_hi) = (cy - r, cy + r);

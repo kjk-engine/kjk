@@ -8,7 +8,7 @@
 
 use collision::Contents;
 
-use super::{Hit, Move, STEP_HEIGHT, WALKABLE_NORMAL_Z, events};
+use super::{Hit, Move, events};
 use crate::math::{Vec3, add, cross, dot, mad, normalize, scale, sub};
 
 /// A velocity slid along a plane is pushed this much past it (or held this
@@ -20,12 +20,6 @@ const CLEAR: f32 = 0.1;
 /// The most planes one sweep turns along, and the most traces it makes.
 const PLANE_LIMIT: usize = 5;
 const TRACE_LIMIT: usize = 4;
-
-/// How far (units) a refused step looks on for the floor beyond a low
-/// step's bevel (`Move::stride`), and how high a step it may be (a raised
-/// floor's, not a ledge's or a console's base).
-const STRIDE: f32 = rules::movement::fine::STRIDE;
-const STRIDE_RISE: f32 = rules::movement::fine::STRIDE_RISE;
 
 /// A placeable's drawn shape that is not walkable. Met from the ground, it
 /// is an upright wall however gently it rises, as KOTOR's walker never
@@ -64,7 +58,7 @@ impl Move<'_, '_> {
             into / PUSH_OFF
         };
         let mut out: Vec3 = std::array::from_fn(|i| v[i] - normal[i] * push);
-        if self.ps.ground.is_some() && normal[2] < WALKABLE_NORMAL_Z {
+        if self.ps.ground.is_some() && normal[2] < self.rules.movement.ground.walkable_normal_z {
             out[2] = v[2];
         }
         out
@@ -220,17 +214,19 @@ impl Move<'_, '_> {
             return;
         }
 
-        let below = [start[0], start[1], start[2] - STEP_HEIGHT];
+        let step_height = self.rules.movement.body.step_height;
+        let walkable = self.rules.movement.ground.walkable_normal_z;
+        let below = [start[0], start[1], start[2] - step_height];
         if self.ps.velocity[2] > 0.0 {
             let floor = self.trace(start, below, self.mins, self.maxs);
-            if floor.fraction == 1.0 || floor.normal[2] < WALKABLE_NORMAL_Z {
+            if floor.fraction == 1.0 || floor.normal[2] < walkable {
                 // Rising with no floor under the start: a blocked jump.
                 return;
             }
         }
 
         let plain = (self.ps.origin, self.ps.velocity);
-        let above = [start[0], start[1], start[2] + STEP_HEIGHT];
+        let above = [start[0], start[1], start[2] + step_height];
         let lift = self.trace(start, above, self.mins, self.maxs);
         if lift.all_solid {
             return;
@@ -274,10 +270,11 @@ impl Move<'_, '_> {
         {
             return false;
         }
-        if hit.normal[2] < WALKABLE_NORMAL_Z {
+        let walkable = self.rules.movement.ground.walkable_normal_z;
+        if hit.normal[2] < walkable {
             let mut climb = sub(hit.end, plain_origin);
             normalize(&mut climb);
-            if climb[2] > 1.0 - WALKABLE_NORMAL_Z {
+            if climb[2] > 1.0 - walkable {
                 return false;
             }
         }
@@ -301,7 +298,9 @@ impl Move<'_, '_> {
             return;
         }
         normalize(&mut way);
-        let ahead = mad(top, STRIDE, way);
+        let fine = &self.rules.movement.fine;
+        let walkable_normal_z = self.rules.movement.ground.walkable_normal_z;
+        let ahead = mad(top, fine.stride, way);
         let across = self.trace(top, ahead, self.mins, self.maxs);
         if across.all_solid || across.fraction < 1.0 {
             return;
@@ -315,11 +314,11 @@ impl Move<'_, '_> {
         let walkable = down.fraction < 1.0
             && !down.all_solid
             && down.ground == super::Ground::World
-            && down.normal[2] >= WALKABLE_NORMAL_Z
+            && down.normal[2] >= walkable_normal_z
             && !down.contents.intersects(Contents::NONWALK)
             && !self.middle_on_nonwalk(down.end)
             && down.end[2] > start[2] + 1.0
-            && down.end[2] <= start[2] + STRIDE_RISE;
+            && down.end[2] <= start[2] + fine.stride_rise;
         if walkable {
             self.ps.origin = down.end;
             self.ps.velocity = self.along_plane(velocity, down.normal);
@@ -374,7 +373,7 @@ impl Move<'_, '_> {
     fn middle_ground(&self, at: Vec3) -> Option<Contents> {
         let soles = [at[0], at[1], at[2] + self.mins[2] + 1.0];
         let mut below = soles;
-        below[2] -= STEP_HEIGHT;
+        below[2] -= self.rules.movement.body.step_height;
         let hit = self.trace(soles, below, [0.0; 3], [0.0; 3]);
         (hit.fraction < 1.0).then_some(hit.contents)
     }

@@ -7,7 +7,7 @@
 use script_ncs::vm::{ObjectId, Value};
 
 use super::actions::Action;
-use super::engine::{ANIMATION_MS, Bound, Engine, declared, float, int, object, text, vector};
+use super::engine::{Bound, Engine, declared, float, int, object, text, vector};
 use super::state::{global, set_global};
 use super::{Change, State, key};
 use crate::module::{Global, ModuleData};
@@ -41,20 +41,25 @@ pub const RETURN_TO_SHIP: &str = "k_sup_gohawk";
 /// patch `k_hen_heartbt01` rely on it firing for the player too.
 pub const PC_HEARTBEAT: &str = "k_hen_heartbt01";
 
+/// The script TSL's executable runs when the host player character has enough
+/// XP to reach another level (`CSWSCreatureStats::SetExperience` and
+/// `CSWGuiStatusSummary::HandleLevelUpDLG`), once `000_Level_Dlg_Fired` is 0
+/// and no conversation holds the world. K1 has none.
+pub const LEVEL_UP_DLG: &str = "k_level_dlg";
+
+/// The global tracking whether `LEVEL_UP_DLG` has already fired.
+const LEVEL_DLG_FIRED: &str = "000_Level_Dlg_Fired";
+
 /// The scripts the engine runs of its own accord, which a module's library
 /// gathers whoever names them.
-pub const ENGINE_SCRIPTS: [&str; 5] = [
+pub const ENGINE_SCRIPTS: [&str; 6] = [
     SCREEN_OPENED,
     SUMMARY_CLOSED,
     SCREEN_CHANGED,
     RETURN_TO_SHIP,
     PC_HEARTBEAT,
+    LEVEL_UP_DLG,
 ];
-
-/// A combat round and a turn, in seconds, as both games' executables count
-/// them (`TimeConversions`, not `nwscript.nss`'s; a turn in rounds).
-const ROUND_S: f32 = rules::dialogue::clock::ROUND_S;
-const ROUNDS_A_TURN: f32 = rules::dialogue::clock::ROUNDS_A_TURN;
 
 /// `difficultyopt.2da`'s Normal row, what play here matches until a
 /// difficulty option exists (`GetGameDifficulty`).
@@ -65,7 +70,7 @@ const GAME_COMPLETE: &str = "GBL_GAME_COMPLETE";
 /// The one animation `PlayOverlayAnimation` plays (its executable acts on
 /// no other), `ANIMATION_FIREFORGET_DIVE_ROLL`: the overlay id it maps to is
 /// `animations.2da`'s `diveroll`.
-const OVERLAY: u16 = 123;
+pub(crate) const OVERLAY: u16 = 123;
 
 /// The local boolean `DisplayDatapad` sets on the item shown.
 const DATAPAD_READ: i32 = 94;
@@ -85,19 +90,20 @@ const INPUT_CLASSES: i32 = 5;
 /// `HoursToSeconds`, `TurnsToSeconds`): an hour lasts the IFO's minutes of
 /// sixty seconds (`rules::scripts::clock::MINUTES_PER_HOUR` where it does
 /// not say, as the clock reads it).
-fn seconds(which: Bound, n: i32, minutes_per_hour: u8) -> f32 {
+fn seconds(which: Bound, n: i32, minutes_per_hour: u8, book: &rules::RuleBook) -> f32 {
     let n = n as f32;
+    let clock = &book.dialogue.clock;
     match which {
         Bound::HoursToSeconds => {
             let minutes = if minutes_per_hour == 0 {
-                rules::scripts::clock::MINUTES_PER_HOUR
+                book.scripts.clock.minutes_per_hour
             } else {
                 minutes_per_hour
             };
             n * 60.0 * f32::from(minutes)
         }
-        Bound::TurnsToSeconds => n * ROUND_S * ROUNDS_A_TURN,
-        _ => n * ROUND_S,
+        Bound::TurnsToSeconds => n * clock.round_s * clock.rounds_a_turn,
+        _ => n * clock.round_s,
     }
 }
 
@@ -170,6 +176,34 @@ impl State {
     }
 }
 
+/// Whether `k_level_dlg` is ready to run on the host player's own character
+/// (`CSWSCreatureStats::SetExperience` and `CSWGuiStatusSummary::HandleLevelUpDLG`).
+pub(crate) fn level_up_dlg_due(
+    library: &super::Library,
+    state: &State,
+    view: &super::View,
+) -> bool {
+    if library.program(LEVEL_UP_DLG).is_none()
+        || !declared(view.module, LEVEL_DLG_FIRED, Global::Number)
+        || global(&state.numbers, LEVEL_DLG_FIRED).is_some_and(|&n| n != 0)
+        || state.talk.holds_world(&view.seat_bodies())
+        || state.party.switched.is_some()
+    {
+        return false;
+    }
+    let Some(level) = view
+        .party
+        .first()
+        .and_then(|pc| view.thing(*pc))
+        .and_then(|thing| thing.character)
+        .map(|character| character.worn.level)
+    else {
+        return false;
+    };
+    let xp = state.xp(crate::inventory::PARTY);
+    library.classes().may_level(level, xp)
+}
+
 impl super::Step<'_> {
     /// KOTOR's status summary, as its client shows it: the step's statuses
     /// owe one, which shows once no conversation holds the world (the
@@ -188,6 +222,22 @@ impl super::Step<'_> {
             self.state.pending.push(closed);
             self.run_pending();
         }
+        self.level_up_dlg();
+    }
+
+    /// TSL's `k_level_dlg` hook (`CSWSCreatureStats::SetExperience` and
+    /// `CSWGuiStatusSummary::HandleLevelUpDLG`): fires once when the host
+    /// player's own character (not a switched-in companion) can level up,
+    /// `000_Level_Dlg_Fired` is 0, and no conversation holds the world.
+    pub(super) fn level_up_dlg(&mut self) {
+        if self.out.new_module.is_some() || !level_up_dlg_due(self.library, self.state, self.view) {
+            return;
+        }
+        set_global(&mut self.state.numbers, LEVEL_DLG_FIRED, 1);
+        self.state
+            .pending
+            .push(super::Pending::new(LEVEL_UP_DLG, super::MODULE));
+        self.run_pending();
     }
 }
 
@@ -202,9 +252,12 @@ impl Engine<'_> {
         use Bound::*;
         let view = self.view;
         match bound {
-            RoundsToSeconds | HoursToSeconds | TurnsToSeconds => {
-                Value::Float(seconds(bound, int(args, 0), view.module.minutes_per_hour))
-            }
+            RoundsToSeconds | HoursToSeconds | TurnsToSeconds => Value::Float(seconds(
+                bound,
+                int(args, 0),
+                view.module.minutes_per_hour,
+                self.book,
+            )),
             // Degrees to a unit vector across the floor.
             AngleToVector => {
                 let (sin, cos) = crate::math::sin_cos_deg(float(args, 0));
@@ -345,7 +398,7 @@ impl Engine<'_> {
                 if int(args, 1) == i32::from(OVERLAY) && self.character(who).is_some() {
                     let clip = (view.appearance(who))
                         .and_then(|row| self.library.clip_ms(row, OVERLAY))
-                        .unwrap_or(ANIMATION_MS);
+                        .unwrap_or(self.book.scripts.animations.unknown_ms);
                     self.out.changes.push(Change::Animate {
                         who,
                         play: (OVERLAY, clip),
@@ -394,7 +447,11 @@ impl Engine<'_> {
         self.state.movie_runs = run;
         for (movie, skippable) in movies.iter().filter(|(movie, _)| !movie.is_empty()) {
             self.trace(&format!("  plays the queued movie {movie}"));
-            self.tell_all(Notice::Show(Screen::queued_movie(movie, *skippable, run)));
+            let screen = Screen::queued_movie(movie, *skippable, run);
+            if screen.rolls_credits() {
+                self.state.credits_started = true;
+            }
+            self.tell_all(Notice::Show(screen));
         }
         Value::Int(0)
     }

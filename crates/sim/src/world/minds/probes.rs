@@ -52,7 +52,7 @@ pub fn probes() -> crate::probe::Checks {
                 right,
                 ..mind::looking(&ps, 0.0, step.yaw)
             };
-            let kept = on_the_mesh(&level, &ps, command);
+            let kept = on_the_mesh(&level, &ps, command, &rules::DEFAULTS);
             let moved = kept.forward != 0 || kept.right != 0;
             let detail = format!(
                 "at x {:.1} m facing {}°, forward {forward} right {right}: kept forward {} right {}",
@@ -66,7 +66,17 @@ pub fn probes() -> crate::probe::Checks {
             (step.name, result)
         })
         .chain(stops())
-        .chain([("leash_holds_on_its_edge", leash_holds_on_its_edge())])
+        .chain([
+            ("leash_holds_on_its_edge", leash_holds_on_its_edge()),
+            (
+                "gunner_reposition_when_doorframe_blocks_muzzle",
+                gunner_reposition_when_doorframe_blocks_muzzle(),
+            ),
+            (
+                "gunner_spot_fallback_when_target_near_doorway",
+                gunner_spot_fallback_when_target_near_doorway(),
+            ),
+        ])
         .collect()
 }
 
@@ -179,4 +189,682 @@ impl Step {
             moves,
         }
     }
+}
+
+/// Checks Dxun Mandalorian battle ring behavior:
+/// 1. `GetFirstPC` / `GetNextPC` walks party companions so ring scripts
+///    find and bench them before solo duels begin.
+/// 2. A fighting mind inside a non-trap, non-exit `OnExit` trigger holding
+///    both it and its target does not voluntarily walk or retreat out.
+/// 3. External knockback velocity still pushes a fighter across the
+///    trigger boundary and fires `OnExit`.
+pub fn battle_ring_probes() -> crate::probe::Checks {
+    use crate::action::{Action, Verb};
+    use crate::combat::Sheet;
+    use crate::combat::sheet::factions;
+    use crate::module::{ObjectData, ObjectKind, Placement};
+    use crate::notice::Notice;
+    use crate::{Seat, StepReason, TickInput, WorldConfig};
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+
+    let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
+    let floor_at = |[x, y]: [f32; 2]| crate::determinism::ground_point(x, y, 0.0);
+
+    let next_pc = (|| -> Result<String, String> {
+        let catalog = r#"
+// 0
+void SendMessageToPC(object oPlayer, string szMessage);
+// 1
+object GetFirstPC();
+// 2
+object GetNextPC();
+// 3
+string GetTag(object oObject);
+// 4
+int GetIsObjectValid(object oObject);
+// 5
+string IntToString(int nInteger);
+// 6
+object GetPartyMemberByIndex(int nIndex);
+"#;
+        let mut asm = Asm::default();
+        // IntToString(GetIsObjectValid(GetFirstPC()))
+        asm.op(Op::Action {
+            routine: 1,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 4,
+            args: 1,
+        })
+        .op(Op::Action {
+            routine: 5,
+            args: 1,
+        })
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Action {
+            routine: 6,
+            args: 1,
+        })
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        });
+        // GetTag(GetNextPC()) x 2
+        for _ in 0..2 {
+            asm.op(Op::Action {
+                routine: 2,
+                args: 0,
+            })
+            .op(Op::Action {
+                routine: 3,
+                args: 1,
+            })
+            .op(Op::Const(Const::Int(0)))
+            .op(Op::Action {
+                routine: 6,
+                args: 1,
+            })
+            .op(Op::Action {
+                routine: 0,
+                args: 2,
+            });
+        }
+        // IntToString(GetIsObjectValid(GetNextPC())) -> "0"
+        asm.op(Op::Action {
+            routine: 2,
+            args: 0,
+        })
+        .op(Op::Action {
+            routine: 4,
+            args: 1,
+        })
+        .op(Op::Action {
+            routine: 5,
+            args: 1,
+        })
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Action {
+            routine: 6,
+            args: 1,
+        })
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        })
+        .op(Op::Retn);
+
+        let library = crate::probe::library(catalog, [("probe_pcs", asm.build())]);
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("no module")?).clone();
+        let comp_a = data.placements.len() as u32;
+        data.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Creature,
+            tag: "comp_a".into(),
+            ..ObjectData::unknown("comp_a", floor_at([-2.0, -1.0]), 0.0)
+        }));
+        let comp_b = data.placements.len() as u32;
+        data.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Creature,
+            tag: "comp_b".into(),
+            ..ObjectData::unknown("comp_b", floor_at([-2.0, 1.0]), 0.0)
+        }));
+        let panel_index = data.placements.len() as u32;
+        data.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Placeable,
+            tag: "pc_panel".into(),
+            useable: true,
+            scripts: vec![("OnUsed".into(), "probe_pcs".into())],
+            ..ObjectData::unknown("pc_panel", floor_at([-2.2, 0.0]), 0.0)
+        }));
+        let level = ground.with_module(data).with_scripts(library);
+        let mut world = crate::world::SimWorld::new(
+            WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: floor_at([-3.2, 0.0]),
+                yaw: crate::determinism::TURN_DEGREES,
+                sheet: Sheet::commoner(),
+                guests: crate::Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|e| e.to_string())?;
+        let snap = world.snapshot();
+        let mut state = world.script_state().clone();
+        for (npc, (index, tag)) in [(0u8, (comp_a, "comp_a")), (1, (comp_b, "comp_b"))] {
+            let id = snap
+                .entities
+                .iter()
+                .find(|e| e.kind == crate::Kind::Object(ObjectKind::Creature, index))
+                .map(|e| e.id.0)
+                .ok_or_else(|| format!("missing {tag}"))?;
+            state.party.available.insert(
+                npc,
+                crate::script::party::Npc {
+                    template: tag.into(),
+                    object: None,
+                    kept: None,
+                    template_data: None,
+                },
+            );
+            if !state.party.join(npc, id) {
+                return Err(format!("could not join {tag}"));
+            }
+        }
+        world.set_script_state(state);
+        let mut input = TickInput::default();
+        input.act(
+            Seat(0),
+            Action::Use {
+                object: panel_index,
+                verb: Verb::Use,
+            },
+        );
+        crate::step(&mut world, 1, &input, 8, StepReason::Authority);
+        let said: Vec<String> = world
+            .take_notices()
+            .into_iter()
+            .filter_map(|(_, n)| match n {
+                Notice::Said(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        check(
+            said == ["1", "comp_a", "comp_b", "0"],
+            format!("walked PCs: {said:?}"),
+        )
+    })();
+
+    let ring_world = || -> Result<(crate::world::SimWorld, u32, ObjectData), String> {
+        let catalog = r#"
+// 0
+void SendMessageToPC(object oPlayer, string szMessage);
+// 1
+object GetFirstPC();
+// 2
+void ActionAttack(object oAttackee, int bPassive=FALSE);
+"#;
+        let mut exit_asm = Asm::default();
+        exit_asm
+            .op(Op::Const(Const::String(b"exited".to_vec())))
+            .op(Op::Action {
+                routine: 1,
+                args: 0,
+            })
+            .op(Op::Action {
+                routine: 0,
+                args: 2,
+            })
+            .op(Op::Retn);
+
+        let mut attack_asm = Asm::default();
+        attack_asm
+            .op(Op::Const(Const::Int(0)))
+            .op(Op::Action {
+                routine: 1,
+                args: 0,
+            })
+            .op(Op::Action {
+                routine: 2,
+                args: 2,
+            })
+            .op(Op::Retn);
+
+        let library = crate::probe::library(
+            catalog,
+            [
+                ("probe_exit", exit_asm.build()),
+                ("probe_attack", attack_asm.build()),
+            ],
+        );
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("no module")?).clone();
+        let center = floor_at([-4.0, 0.0]);
+        let rel = |x: f32, y: f32| {
+            let p = floor_at([x, y]);
+            [p[0] - center[0], p[1] - center[1], 0.0]
+        };
+        let ring = ObjectData {
+            kind: ObjectKind::Trigger,
+            tag: "tr_circle".into(),
+            geometry: vec![
+                rel(-5.5, -1.5),
+                rel(-2.5, -1.5),
+                rel(-2.5, 1.5),
+                rel(-5.5, 1.5),
+            ],
+            scripts: vec![("ScriptOnExit".into(), "probe_exit".into())],
+            ..ObjectData::unknown("tr_circle", center, 0.0)
+        };
+        data.placements.push(Placement::Own(ring.clone()));
+        let duelist_index = data.placements.len() as u32;
+        data.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Creature,
+            tag: "duelist".into(),
+            sheet: Some(Sheet {
+                faction: factions::HOSTILE_1,
+                ..Sheet::dev_jedi()
+            }),
+            scripts: vec![
+                ("ScriptSpawn".into(), "probe_attack".into()),
+                ("ScriptEndRound".into(), "probe_attack".into()),
+            ],
+            ..ObjectData::unknown("duelist", floor_at([-2.9, 0.0]), 0.0)
+        }));
+        let level = ground.with_module(data).with_scripts(library);
+        let world = crate::world::SimWorld::new(
+            WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: floor_at([-4.2, 0.0]),
+                yaw: crate::determinism::TURN_DEGREES,
+                sheet: Sheet::dev_jedi(),
+                guests: crate::Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|e| e.to_string())?;
+        Ok((world, duelist_index, ring))
+    };
+
+    let stays_inside = (|| -> Result<String, String> {
+        let (mut world, duelist_index, ring) = ring_world()?;
+        let empty = TickInput::default();
+        let mut exited = false;
+        let mut last = None;
+        for step in 1..=160u64 {
+            let snap = crate::step(&mut world, step, &empty, 25, StepReason::Authority);
+            exited |= world
+                .take_notices()
+                .iter()
+                .any(|(_, n)| *n == Notice::Said("exited".into()));
+            last = Some(snap);
+        }
+        let pos = last
+            .and_then(|snap| {
+                snap.entities
+                    .iter()
+                    .find(|e| e.kind == crate::Kind::Object(ObjectKind::Creature, duelist_index))
+                    .map(|e| e.position)
+            })
+            .ok_or("duelist missing")?;
+        let nav = world.level().nav().map(|nav| &**nav);
+        let inside = ring.contains(pos, nav);
+        check(
+            !exited && inside,
+            format!("exited={exited}, inside={inside}, pos={pos:?}"),
+        )
+    })();
+
+    let knockback_exits = (|| -> Result<String, String> {
+        let (mut world, duelist_index, _ring) = ring_world()?;
+        let empty = TickInput::default();
+        crate::step(&mut world, 1, &empty, 25, StepReason::Authority);
+        let _ = world.take_notices();
+        // Push the duelist across the east edge (-2.5) with external knockback velocity.
+        let p0 = floor_at([0.0, 0.0]);
+        let p1 = floor_at([1.0, 0.0]);
+        let mut dir = [p1[0] - p0[0], p1[1] - p0[1], 0.0];
+        crate::math::normalize(&mut dir);
+        {
+            let mut q = world
+                .world
+                .query::<(&super::super::Object, &mut super::super::Player)>();
+            for (obj, mut player) in q.iter_mut(&mut world.world) {
+                if obj.index == duelist_index {
+                    player.0.velocity[0] = dir[0] * 600.0;
+                    player.0.velocity[1] = dir[1] * 600.0;
+                }
+            }
+        }
+        let mut exited = false;
+        for step in 2..=40u64 {
+            crate::step(&mut world, step, &empty, 25, StepReason::Authority);
+            exited |= world
+                .take_notices()
+                .iter()
+                .any(|(_, n)| *n == Notice::Said("exited".into()));
+        }
+        check(exited, format!("exited={exited}"))
+    })();
+
+    vec![
+        ("next_pc_walks_party_companions", next_pc),
+        ("fighter_stays_inside_exit_trigger", stays_inside),
+        ("knockback_still_pushes_out_of_ring", knockback_exits),
+    ]
+}
+
+/// Two rooms (`y in 0..4` north, `y in -12..0` south, `x in -4..4`) joined by
+/// a doorway (`x in 0..3`) with solid jambs at `y in -0.4..0.0`. Matches the
+/// Endar Spire `end_door05` geometry where a right-handed gun muzzle clips the
+/// west jamb when the shooter stands just inside the opening at `x = 0.05`.
+fn doorway_level() -> crate::world::Level {
+    use collision::{Contents, LevelBuilder, Tag};
+
+    let cell = 0.5f32;
+    let mut triangles = Vec::new();
+    let nx = (8.0 / cell) as usize;
+    let ny = (16.0 / cell) as usize;
+    for i in 0..nx {
+        for j in 0..ny {
+            let cx = -4.0 + i as f32 * cell;
+            let cy = -12.0 + j as f32 * cell;
+            let a = [cx, cy, 0.0];
+            let b = [cx + cell, cy, 0.0];
+            let c = [cx + cell, cy + cell, 0.0];
+            let d = [cx, cy + cell, 0.0];
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+    }
+    let mut builder = LevelBuilder::new();
+    let solid = Tag::level(Contents::SOLID, 1);
+    for &tri in &triangles {
+        builder.triangle(tri, solid);
+    }
+    builder.aabb([-4.0, -0.4, 0.0], [0.0, 0.0, 3.0], solid);
+    builder.aabb([3.0, -0.4, 0.0], [4.0, 0.0, 3.0], solid);
+    let world_level = std::sync::Arc::new(builder.build());
+    let mut nav = collision::nav::NavMesh::build(&triangles, crate::walk::CLEARANCE * UNIT);
+    nav.mark(&world_level);
+    crate::world::Level::new(
+        "doorway_muzzle",
+        world_level,
+        std::sync::Arc::new(crate::motion::AnimTable::stand_in()),
+    )
+    .with_nav(nav)
+}
+
+fn seen_gun_target(id: u32, pos_m: [f32; 2], faction: u8) -> super::Seen {
+    let origin = [pos_m[0] / UNIT, pos_m[1] / UNIT, -SOLE_Z];
+    super::Seen {
+        id: crate::snapshot::SimId(id),
+        ps: MotionState::standing(origin, 90.0),
+        faction,
+        alive: true,
+        downed: false,
+        health: 1.0,
+        boss: false,
+        stunned: false,
+        floored: false,
+        hit_by: None,
+        deaf: false,
+        buff: None,
+        pack: Default::default(),
+        beast: false,
+        droid: false,
+        slowed: false,
+        shielded: false,
+        seat: None,
+        party: false,
+        target: None,
+        stealth: None,
+        still: true,
+        size: 3,
+        bulk: None,
+        space: 0.35,
+        sheet: crate::combat::Sheet::commoner(),
+        arms: crate::combat::pace::Arms::Other,
+        damage: 0,
+        swinging: false,
+        special: false,
+        reeling: false,
+        swing_bounced: false,
+        blocking: false,
+        tired: false,
+        charging_at: None,
+        shot_at: 0,
+        used_at: [0; 5],
+        hurt: false,
+    }
+}
+
+/// A gunner standing just inside a doorway opening (`x = 0.05 m, y = 0.40 m`)
+/// can see the target chest from its eye, yet its right-hand repeater muzzle
+/// sits behind the west jamb so every shot hits the wall. `shot_clear` detects
+/// the blocked muzzle, `shoot` holds fire and picks a clear spot, and in a
+/// full `SimWorld` NPC-vs-NPC `ActionAttack` fight (`duel = true`), the gunner
+/// repositions (`still: scene`) and damages the target.
+fn gunner_reposition_when_doorframe_blocks_muzzle() -> Result<String, String> {
+    use crate::combat::Sheet;
+    use crate::combat::sheet::{Blaster, Weapon, damage_types, factions, feats};
+    use crate::module::{ObjectData, ObjectKind, Placement, Repute};
+    use crate::{StepReason, TickInput, WorldConfig};
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+
+    let level = doorway_level();
+    let book = &rules::DEFAULTS;
+    let ps = MotionState::standing([0.05 / UNIT, 0.40 / UNIT, -SOLE_Z], -90.0);
+    let target_entry = seen_gun_target(2, [0.50, -9.50], factions::HOSTILE_1);
+    let eye = mind::eye(&ps);
+    let chest = target_entry.chest();
+
+    let eye_sees = level.sees(None, eye, chest);
+    let muzzle_clear = super::shot_clear(
+        &level,
+        None,
+        (ps.origin, ps.eye_height),
+        chest,
+        (Blaster::Repeater, false),
+        book,
+    );
+    if !eye_sees || muzzle_clear {
+        return Err(format!(
+            "expected eye_sees=true and muzzle_clear=false at doorway, got eye_sees={eye_sees}, muzzle_clear={muzzle_clear}"
+        ));
+    }
+
+    let mut gunner_mind = crate::combat::ai::Mind::default();
+    let gun = super::Gun {
+        reach: f32::MAX,
+        blaster: Blaster::Repeater,
+        pair: false,
+        ally: false,
+        still: false,
+    };
+    let visible = |from, to| level.sees(None, from, to);
+    let doors = |_: u32| crate::snapshot::ObjectState::default();
+    // Pick a think tick for SimId(1): (now + 53) % think_ms < 8.
+    let think_ms = book.ai.tempo.think_ms;
+    let now = think_ms - (53 % think_ms);
+    let cmd = super::shoot(
+        &mut gunner_mind,
+        crate::snapshot::SimId(1),
+        &ps,
+        &target_entry,
+        gun,
+        (now, 8),
+        (&level, None, &doors),
+        (&visible, &[]),
+        book,
+    );
+    let attacked_blocked = cmd.buttons & crate::input::buttons::ATTACK != 0;
+    let Some(spot) = gunner_mind.troop.spot else {
+        return Err("shoot did not choose a repositioning spot when muzzle was blocked".into());
+    };
+    let spot_clear = super::shot_clear(
+        &level,
+        None,
+        (spot, ps.eye_height),
+        chest,
+        (Blaster::Repeater, false),
+        book,
+    );
+    if gunner_mind.troop.sees || attacked_blocked || !spot_clear {
+        return Err(format!(
+            "unit shoot check failed: sees={}, attacked={attacked_blocked}, spot_clear={spot_clear}",
+            gunner_mind.troop.sees
+        ));
+    }
+
+    // Full SimWorld NPC-vs-NPC ActionAttack fight exercising `duel = true` and `still: scene`.
+    let catalog = r#"
+// 0
+object GetObjectByTag(string sTag, int nNth=0);
+// 1
+void ActionAttack(object oAttackee, int bPassive=FALSE);
+"#;
+    let mut attack_asm = Asm::default();
+    attack_asm
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::String(b"target".to_vec())))
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        })
+        .op(Op::Action {
+            routine: 1,
+            args: 2,
+        })
+        .op(Op::Retn);
+    let library = crate::probe::library(catalog, [("probe_attack", attack_asm.build())]);
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("no module")?).clone();
+    data.placements.clear();
+    data.repute = Repute::at_war([factions::FRIENDLY_1, factions::HOSTILE_1]);
+
+    let repeater = Weapon::plain(
+        23,
+        1,
+        10,
+        (1, 2),
+        damage_types::ENERGY,
+        [
+            feats::PROFICIENCY_HEAVY_WEAPONS,
+            feats::WEAPON_FOCUS_HEAVY_WEAPONS,
+            feats::WEAPON_SPEC_HEAVY_WEAPONS,
+        ],
+    );
+    let gunner_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Creature,
+        tag: "gunner".into(),
+        sheet: Some(Sheet {
+            bab: 12,
+            faction: factions::FRIENDLY_1,
+            feats: crate::combat::sheet::Rows::default().with(feats::PROFICIENCY_HEAVY_WEAPONS),
+            weapons: [Some(repeater), None],
+            ..Sheet::commoner()
+        }),
+        scripts: vec![
+            ("ScriptSpawn".into(), "probe_attack".into()),
+            ("ScriptEndRound".into(), "probe_attack".into()),
+        ],
+        ..ObjectData::unknown("gunner", [0.05, 0.40, 0.0], -90.0)
+    }));
+    let target_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Creature,
+        tag: "target".into(),
+        sheet: Some(Sheet {
+            max_hp: 100,
+            defence: 10,
+            faction: factions::HOSTILE_1,
+            ..Sheet::commoner()
+        }),
+        ..ObjectData::unknown("target", [0.50, -9.50, 0.0], 90.0)
+    }));
+    let world_level = level.with_module(data).with_scripts(library);
+    let mut world = crate::world::SimWorld::new(
+        WorldConfig {
+            seed: 1,
+            seats: 1,
+            wanderers: 0,
+            spawn: [-3.0, 3.0, 0.0],
+            yaw: 0.0,
+            sheet: Sheet::commoner(),
+            guests: crate::Guests::Avatars,
+        },
+        world_level,
+    )
+    .map_err(|e| e.to_string())?;
+    let empty = TickInput::default();
+    let mut snap = world.snapshot();
+    for step in 1..=600u64 {
+        snap = crate::step(&mut world, step, &empty, 25, StepReason::Authority);
+    }
+    let gunner_pos = snap
+        .entities
+        .iter()
+        .find(|e| e.kind == crate::Kind::Object(ObjectKind::Creature, gunner_index))
+        .map(|e| e.position)
+        .ok_or("gunner missing")?;
+    let target_hp = snap
+        .entities
+        .iter()
+        .find(|e| e.kind == crate::Kind::Object(ObjectKind::Creature, target_index))
+        .and_then(|e| e.fighter.as_ref().map(|f| f.hp))
+        .ok_or("target missing")?;
+    let (dx, dy) = (gunner_pos[0] - 0.05, gunner_pos[1] - 0.40);
+    let moved = (dx * dx + dy * dy).sqrt() > 0.20;
+    if !moved || target_hp >= 100 * 100 {
+        return Err(format!(
+            "gunner did not clear doorframe and damage target: gunner_pos={gunner_pos:?}, target_hp={target_hp}"
+        ));
+    }
+    Ok(format!(
+        "gunner moved to ({:.2}, {:.2}), target hp {:.2}",
+        gunner_pos[0],
+        gunner_pos[1],
+        target_hp as f32 / 100.0
+    ))
+}
+
+/// When the target stands closer than `ai.gunners.spots.avoid`, `spot_for`
+/// still returns an unobstructed, routable spot via the close sidestep
+/// fallback instead of returning `None`.
+fn gunner_spot_fallback_when_target_near_doorway() -> Result<String, String> {
+    use crate::combat::sheet::{Blaster, factions};
+
+    let level = doorway_level();
+    let book = &rules::DEFAULTS;
+    let ps = MotionState::standing([0.05 / UNIT, 0.40 / UNIT, -SOLE_Z], -90.0);
+    let target_entry = seen_gun_target(2, [0.50, -3.40], factions::HOSTILE_1);
+    let chest = target_entry.chest();
+    let visible = |from, to| level.sees(None, from, to);
+    let clear = |at: crate::math::Vec3| {
+        super::shot_clear(
+            &level,
+            None,
+            (at, ps.eye_height),
+            chest,
+            (Blaster::Repeater, false),
+            book,
+        )
+    };
+    let doors = |_: u32| crate::snapshot::ObjectState::default();
+    let Some(spot) = super::spot_for(
+        &level,
+        &ps,
+        &target_entry,
+        super::SpotChecks {
+            visible: &visible,
+            clear: &clear,
+            others: &[],
+        },
+        &doors,
+        book,
+    ) else {
+        return Err("spot_for returned None when target was closer than avoid".into());
+    };
+    let has_clear = clear(spot);
+    let has_route =
+        crate::walk::route_ways_with_rules(&level, ps.origin, spot, &doors, book).is_some();
+    if !has_clear || !has_route {
+        return Err(format!(
+            "fallback spot invalid: clear={has_clear}, route={has_route}, spot={spot:?}"
+        ));
+    }
+    Ok(format!(
+        "fallback spot ({:.2}, {:.2}) clear and routable",
+        spot[0] * UNIT,
+        spot[1] * UNIT
+    ))
 }

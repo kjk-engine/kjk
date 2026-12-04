@@ -25,11 +25,12 @@ pub(super) fn hurt(
     mut battering: ResMut<objects::Battering>,
     mut notices: ResMut<crate::notice::Notices>,
     mut module: ResMut<Module>,
-    (scene_held, talking, saber_rules, damage_taken, mut progressed): (
+    (scene_held, talking, saber_rules, damage_taken, rulebook, mut progressed): (
         Res<scene::Held>,
         Res<Talking>,
         Res<super::Rules>,
         Res<super::DamageTaken>,
+        Res<super::RuleBookRes>,
         ResMut<super::Progressed>,
     ),
     mut states_ended: ResMut<scripts::StatesEnded>,
@@ -44,6 +45,7 @@ pub(super) fn hurt(
         &mut Fighting,
     )>,
 ) {
+    let rulebook = &rulebook.0;
     let mut hits = std::mem::take(&mut hits.0);
     let mut heals = std::mem::take(&mut heals.0);
     // A test's aids (`--god`, `--mighty`) are the player's, whatever body
@@ -118,9 +120,14 @@ pub(super) fn hurt(
             if fighting.0.pack.poison.is_some() {
                 return None;
             }
-            let sheet = effects::sheet_now(sheet_of(*sheet, *object), &fighting.0, now);
+            let sheet = effects::sheet_now_with_rules(
+                sheet_of(*sheet, *object),
+                &fighting.0,
+                now,
+                rulebook,
+            );
             let saved = course.dc > 0 && {
-                let d20 = i32::try_from(streams.authority.below(rules::interaction::checks::DIE))
+                let d20 = i32::try_from(streams.authority.below(rulebook.interaction.checks.die))
                     .unwrap_or(0)
                     + 1;
                 crate::combat::check(d20, sheet.save(0), i32::from(course.dc))
@@ -142,10 +149,17 @@ pub(super) fn hurt(
         if let (Some(at), Some(until)) = (at, until) {
             for leaf in &leaves {
                 if let ScriptEffect::Hold(hold) = leaf {
-                    let kind = hold_kind(&actors, &scripts.state, &level, (at, by), (*hold, until))
-                        .map_or(HoldKind::Story, |fallback| {
-                            HoldKind::Combat(Some(applied.save.unwrap_or(fallback)))
-                        });
+                    let kind = hold_kind(
+                        &actors,
+                        &scripts.state,
+                        &level,
+                        (at, by),
+                        (*hold, until),
+                        rulebook,
+                    )
+                    .map_or(HoldKind::Story, |fallback| {
+                        HoldKind::Combat(Some(applied.save.unwrap_or(fallback)))
+                    });
                     let (.., object, sheet, _, fighting) = &mut actors[at];
                     let feats = sheet_of(*sheet, *object).feats;
                     let fighter = &mut fighting.0;
@@ -159,16 +173,21 @@ pub(super) fn hurt(
                     let took = fighter.alive()
                         && !immune
                         && if *hold == Hold::Ears {
-                            fighter.force.cover_ears(now)
+                            fighter.force.cover_ears_with_rules(now, rulebook)
                         } else {
-                            fighter.force.hold(now, until.saturating_sub(now), kind)
+                            fighter.force.hold_with_rules(
+                                now,
+                                until.saturating_sub(now),
+                                kind,
+                                rulebook,
+                            )
                         };
                     if took {
                         fighter.force.hold = *hold;
                     } else if kind != HoldKind::Story
                         && *hold != Hold::Ears
                         && fighter.alive()
-                        && fighter.force.weary(now)
+                        && fighter.force.weary_with_rules(now, rulebook)
                     {
                         float(&mut progressed, &level, target, FEEDBACK_IMMUNE, now);
                     }
@@ -216,8 +235,10 @@ pub(super) fn hurt(
                     if let Some(at) = at {
                         let (.., object, sheet, _, fighting) = &mut actors[at];
                         let worn = sheet_of(*sheet, *object);
-                        let most =
-                            i32::from(effects::sheet_now(worn, &fighting.0, now).pool()) * 100;
+                        let most = i32::from(
+                            effects::sheet_now_with_rules(worn, &fighting.0, now, rulebook)
+                                .pool_with_rules(rulebook),
+                        ) * 100;
                         fighting.0.fp = (fighting.0.fp + delta).clamp(0, most);
                     }
                 }
@@ -432,14 +453,14 @@ pub(super) fn hurt(
                         if fighting.0.alive() {
                             fighting.0.blasted_ms = now;
                         }
-                        pushed(&mut player.0, &mut fighting.0, centre, now);
+                        pushed(&mut player.0, &mut fighting.0, centre, now, rulebook);
                     }
                 }
                 // `EffectForceJump`: lifts and launches the target along a
                 // ballistic arc so it lands just in front of `target` (or the
                 // caster). Runs even when knocked down (Force Pull links both).
                 ScriptEffect::ForceJump { target: dest, .. } => {
-                    use rules::force_effects::force_jump;
+                    let force_jump = &rulebook.force_effects.force_jump;
                     let dest_origin = find(&actors, SimId(dest.0))
                         .or_else(|| find(&actors, by))
                         .map(|them| actors[them].4.0.origin);
@@ -449,14 +470,15 @@ pub(super) fn hurt(
                             let mut delta = math::sub(dest_origin, player.0.origin);
                             delta[2] = 0.0;
                             let distance = math::normalize(&mut delta);
-                            let stop = force_jump::STOP_M / collision::UNIT;
+                            let stop = force_jump.stop_m / collision::UNIT;
                             if distance > stop {
                                 let span = distance - stop;
-                                let speed = force_jump::SPEED_MPS / collision::UNIT;
-                                let t = (span / speed).clamp(force_jump::MIN_S, force_jump::MAX_S);
+                                let speed = force_jump.speed_mps / collision::UNIT;
+                                let t = (span / speed).clamp(force_jump.min_s, force_jump.max_s);
                                 let dz = dest_origin[2] - player.0.origin[2];
-                                let min_lift = force_jump::MIN_LIFT_MPS / collision::UNIT;
-                                let vz = (dz / t + 0.5 * crate::motion::GRAVITY * t).max(min_lift);
+                                let min_lift = force_jump.min_lift_mps / collision::UNIT;
+                                let vz = (dz / t + 0.5 * rulebook.movement.air.gravity * t)
+                                    .max(min_lift);
                                 player.0.velocity =
                                     [delta[0] * (span / t), delta[1] * (span / t), vz];
                                 player.0.ground = None;
@@ -475,7 +497,7 @@ pub(super) fn hurt(
                             .immune_effect(effects::state::KNOCKDOWN, now);
                         if fighter.alive() && !immune && !fighter.saber.floored() {
                             let held = until.map_or(0, |until| until.saturating_sub(now));
-                            let ms = held.saturating_add(rules::force_effects::knockdown::EXTRA_MS);
+                            let ms = held.saturating_add(rulebook.force_effects.knockdown.extra_ms);
                             fighter.knock_down(now, ms);
                         }
                     }
@@ -494,7 +516,7 @@ pub(super) fn hurt(
                             let hp = if percent > 0 {
                                 (max_hp * i32::from(percent) / 100).clamp(1, max_hp) * 100
                             } else {
-                                falls::RISE_HP
+                                rulebook.downed.rising.rise_hp
                             };
                             falls::get_up(&mut player.0, &mut fighting.0, &level.0.anims, hp, now);
                         }
@@ -534,7 +556,7 @@ pub(super) fn hurt(
                 find(&actors, SimId(*other)).is_some_and(|them| {
                     let apart = math::sub(actors[them].4.0.origin, player.0.origin);
                     let squared = math::dot(apart, apart) * collision::UNIT * collision::UNIT;
-                    squared <= effects::state::FRAGILE_REACH_SQUARED
+                    squared <= rulebook.force_effects.states.fragile_reach_squared
                         && !actors[them].5.0.covert.stealth
                         && crate::module::relation(repute, side(at), side(them))
                             == Relation::Hostile
@@ -551,15 +573,20 @@ pub(super) fn hurt(
     let lent = super::lent(&scripts.state.party);
     for (id, avatar, object, sheet, _, fighting) in actors.iter_mut() {
         let fighter = &mut fighting.0;
-        if !fighter.alive() || fighter.force.due(now).is_none() {
+        if !fighter.alive() || fighter.force.due_with_rules(now, rulebook).is_none() {
             continue;
         }
-        let sheet = effects::sheet_now(sheet_of(*sheet, *object), fighter, now);
+        let sheet =
+            effects::sheet_now_with_rules(sheet_of(*sheet, *object), fighter, now, rulebook);
         let end = fighter.force.stunned_until;
         let d20 = || {
-            i32::try_from(streams.authority.below(rules::interaction::checks::DIE)).unwrap_or(0) + 1
+            i32::try_from(streams.authority.below(rulebook.interaction.checks.die)).unwrap_or(0) + 1
         };
-        let Some(rolled) = fighter.force.roll_free(now, d20, |index| sheet.save(index)) else {
+        let Some(rolled) =
+            fighter
+                .force
+                .roll_free_with_rules(now, d20, |index| sheet.save(index), rulebook)
+        else {
             continue;
         };
         if let Some(seat) = super::keyed_by(avatar.map(|avatar| avatar.0), id.0, lent) {
@@ -584,7 +611,9 @@ pub(super) fn hurt(
         if let Some(at) = find(&actors, target) {
             let (.., object, sheet, _, fighting) = &mut actors[at];
             let worn = sheet_of(*sheet, *object);
-            let max = i32::from(effects::sheet_now(worn, &fighting.0, clock.time_ms).max_hp) * 100;
+            let max = i32::from(
+                effects::sheet_now_with_rules(worn, &fighting.0, clock.time_ms, rulebook).max_hp,
+            ) * 100;
             let hp = fighting.0.hp;
             if fighting.0.alive() {
                 fighting.0.hp = (hp + centi).min(max).max(hp);
@@ -640,8 +669,12 @@ pub(super) fn hurt(
         .map(|(id, avatar, object, sheet, _, fighting)| {
             // What runs on it (items, the Force's KOTOR effects) changes
             // what the pipeline reads.
-            let mut sheet =
-                effects::sheet_now(sheet_of(*sheet, *object), &fighting.0, clock.time_ms);
+            let mut sheet = effects::sheet_now_with_rules(
+                sheet_of(*sheet, *object),
+                &fighting.0,
+                clock.time_ms,
+                rulebook,
+            );
             if let (Some(avatar), Some(_)) = (avatar, object) {
                 sheet.flags |= aids(avatar.0);
             }
@@ -703,11 +736,11 @@ pub(super) fn hurt(
                 .zip(level.0.scripts())
                 .and_then(|(facts, library)| library.experience().balance(facts.multiplier_set))
         {
-            *weapon = set.weapon(*weapon, scripts.state.pc_level());
+            *weapon = set.weapon_with_rules(*weapon, scripts.state.pc_level(), rulebook);
             // A beast's attack deals the beasts' own damage a round
             // (`strikes::cadence`), scaled or not.
             if !strike {
-                *cadence_ms = crate::combat::balance::cadence(*cadence_ms);
+                *cadence_ms = crate::combat::balance::cadence_with_rules(*cadence_ms, rulebook);
             }
         }
         // A weapon's hit within its attacker's opener out of stealth
@@ -741,22 +774,28 @@ pub(super) fn hurt(
         let target_saber = matches!(delivery(at), Delivery::Saber(_));
         let attacker_origin = attacker.map(|by| actors[by].4.0.origin);
         // Speed's extra attacks a round scale a weapon hit's budget (C2),
-        // as TSL's Juyo's does (`forms::extra_attacks`).
+        // as TSL's Juyo's do (`forms::extra_attacks`), each by half
+        // (`effects::extra_attack_damage`).
         let extra = attacker.map_or(0, |by| {
             let theirs = &actors[by].5.0;
-            effects::extra_attacks(&theirs.force, &theirs.effects, clock.time_ms)
-                + crate::combat::forms::extra_attacks(&who[by].0)
+            effects::extra_attacks_with_rules(
+                &theirs.force,
+                &theirs.effects,
+                clock.time_ms,
+                rulebook,
+            ) + crate::combat::forms::extra_attacks_with_rules(&who[by].0, rulebook)
         });
         let attacker_shield_breaker = attacker.is_some_and(|by| actors[by].5.0.shield_breaker);
         // A tough droid keeps its footing a while after it recovers from a
         // flinch (`death::footing_ms`).
-        let footing_ms = death::footing_ms(
+        let footing_ms = death::footing_ms_with_rules(
             target_sheet.flags & flags::DROID != 0,
             actors[at]
                 .2
                 .and_then(|object| object.facts.as_ref())
                 .map_or(0, |facts| facts.multiplier_set),
             actors[at].5.0.pain_until,
+            rulebook,
         );
         // A creature its appearance gives no movement (`moverate` NOMOVE:
         // a turret) is pushed by no blow: KOTOR moves it not at all.
@@ -789,9 +828,13 @@ pub(super) fn hurt(
                             == Relation::Party
                 });
                 let apart = math::length(math::sub(from, actors[at].4.0.origin));
-                let close =
-                    crate::combat::passive::close_combat(feats, &weapon, apart * collision::UNIT);
-                let dual = crate::combat::passive::dual_strike(feats);
+                let close = crate::combat::passive::close_combat_with_rules(
+                    feats,
+                    &weapon,
+                    apart * collision::UNIT,
+                    rulebook,
+                );
+                let dual = crate::combat::passive::dual_strike_with_rules(feats, rulebook);
                 close + if teamed { dual } else { 0 }
             }
             _ => 0,
@@ -827,7 +870,7 @@ pub(super) fn hurt(
                                 || fighting.0.mind.aware_at > clock.time_ms),
                     distance: math::length(math::sub(from, player.0.origin)),
                 };
-                specials::sneak_dice(&who[by].0, &target_sheet, exposure)
+                specials::sneak_dice_with_rules(&who[by].0, &target_sheet, exposure, rulebook)
             }
             _ => 0,
         };
@@ -841,11 +884,12 @@ pub(super) fn hurt(
         let half = motion::HALF_WIDTH;
         let [x, y, z] = ps.origin;
         let location = hit.point.map_or(Location::None, |point| {
-            location::locate(
+            location::locate_with_rules(
                 point,
                 [x - half, y - half, z + motion::SOLE_Z],
                 [x + half, y + half, z + ps.maxs_z],
                 ps.view[1],
+                rulebook,
             )
         });
         let blow = Blow {
@@ -863,7 +907,8 @@ pub(super) fn hurt(
         // TSL's Form defends against its own target or another
         // (`forms::defence`).
         let targeted = fighting.0.target == Some(hit.attacker);
-        let mut defending = crate::combat::forms::defending(&target_sheet, targeted);
+        let mut defending =
+            crate::combat::forms::defending_with_rules(&target_sheet, targeted, rulebook);
         if unseen {
             let dex = target_sheet.dex_defence().max(0);
             defending.defence = defending.defence.saturating_sub(dex.min(127) as i8);
@@ -875,13 +920,14 @@ pub(super) fn hurt(
                 defending.gear.immune |= 1 << kind;
             }
         }
-        let assessed = damage::assess(
+        let assessed = damage::assess_with_rules(
             &blow,
             attacker.map(|by| &who[by].0),
             &defending,
             level.0.friendly_fire,
             level.0.game(),
             &mut streams.authority,
+            rulebook,
         );
         let surprised = fighting.0.target.is_none();
         // A hit makes anyone aware at once.
@@ -901,9 +947,15 @@ pub(super) fn hurt(
                 stronger: who[by].0.modifier(crate::combat::sheet::Ability::Strength)
                     - target_sheet.modifier(crate::combat::sheet::Ability::Strength),
                 critical: assessed.outcome == crate::combat::Outcome::Critical,
-                chance: damage::chance(&who[by].0, &weapon, &defending, level.0.game()),
+                chance: damage::chance_with_rules(
+                    &who[by].0,
+                    &weapon,
+                    &defending,
+                    level.0.game(),
+                    rulebook,
+                ),
             };
-            if super::sabers::strike_block(
+            if super::sabers::strike_block_with_rules(
                 (rules, played),
                 &mut fighting.0,
                 ps,
@@ -911,6 +963,7 @@ pub(super) fn hurt(
                 blow,
                 clock.time_ms,
                 &mut streams.authority,
+                rulebook,
             ) {
                 assessed.outcome = crate::combat::Outcome::Parried;
                 assessed.damage = 0;
@@ -923,14 +976,18 @@ pub(super) fn hurt(
             // The options' damage multipliers come first. A blow the story
             // stages keeps its number, so a scene plays out as written.
             if !matches!(hit.source, Source::Script { staged: true, .. }) {
-                assessed.damage = damage_taken.0.scaled(assessed.damage, target_party);
+                assessed.damage =
+                    damage_taken
+                        .0
+                        .scaled_with_rules(assessed.damage, target_party, rulebook);
             }
             // After the pipeline, in order: speed's extra attacks scale a
             // weapon hit's budget (C2); an energy shield takes what it covers,
             // until spent; a battle stim's vitality goes before hit points;
             // protect turns its share of the rest (paid from FP); rage last.
             if extra > 0 && matches!(hit.source, Source::Weapon { .. }) {
-                assessed.damage = assessed.damage.saturating_mul(1 + extra);
+                assessed.damage =
+                    effects::extra_attack_damage_with_rules(assessed.damage, extra, rulebook);
             }
             if let Source::Weapon { weapon, .. } = hit.source {
                 if !weapon.delivery.ranged()
@@ -951,20 +1008,33 @@ pub(super) fn hurt(
                     clock.time_ms,
                 );
             }
-            assessed.damage -= items::absorb(
+            assessed.damage -= items::absorb_with_rules(
                 &mut fighting.0.pack,
                 assessed.damage_type.map(usize::from),
                 assessed.damage,
+                rulebook,
             );
             assessed.damage -= fighting.0.pack.soak(assessed.damage);
             let guard = fighting.0.force;
-            if guard.protect_until > clock.time_ms && fighting.0.fp > 0 && assessed.damage > 0 {
-                let (prevented, paid) = force::protect(
+            // JA's damage prevention stands in for Force Aura, Force Shield
+            // and Force Armor only where the power's script did not apply
+            // KOTOR's own bonuses (QUIRKS.md Q-0753).
+            let scripted_guard = fighting
+                .0
+                .effects
+                .scripted(force::Power::Protect, clock.time_ms);
+            if guard.protect_until > clock.time_ms
+                && !scripted_guard
+                && fighting.0.fp > 0
+                && assessed.damage > 0
+            {
+                let (prevented, paid) = force::protect_with_rules(
                     guard.protect_level,
                     assessed.damage,
                     target_sheet.max_hp,
                     fighting.0.fp,
                     target_sheet.force_points(),
+                    rulebook,
                 );
                 assessed.damage -= prevented;
                 fighting.0.fp -= paid;
@@ -991,28 +1061,31 @@ pub(super) fn hurt(
             {
                 // A hit worth less than a round (a chained punch) rolls that
                 // share of each chance: its cadence's thousandths of a round.
+                let round_ms = rulebook.combat.timing.round_ms;
                 let share = match weapon.delivery {
                     crate::combat::Delivery::Unarmed | crate::combat::Delivery::Baton => {
-                        (u64::from(cadence_ms) * 1000 / crate::combat::damage::ROUND_MS).min(1000)
+                        (u64::from(cadence_ms) * 1000 / round_ms).min(1000)
                     }
                     _ => 1000,
                 } as u32;
-                let mut struck = gear::on_hits(
+                let mut struck = gear::on_hits_with_rules(
                     &weapon,
                     &target_sheet,
                     &fighting.0,
                     (clock.time_ms, share),
                     &mut streams.authority,
+                    rulebook,
                 );
                 if let Some(by) = attacker {
-                    let feat_share = gear::round_share(cadence_ms, part);
-                    struck.extend(gear::feat_on_hits(
+                    let feat_share = gear::round_share_with_rules(cadence_ms, part, rulebook);
+                    struck.extend(gear::feat_on_hits_with_rules(
                         &who[by].0,
                         &weapon,
                         &target_sheet,
                         &fighting.0,
                         (clock.time_ms, feat_share),
                         &mut streams.authority,
+                        rulebook,
                     ));
                 }
                 struck
@@ -1040,12 +1113,21 @@ pub(super) fn hurt(
         // this, no later blow took any hit points, so the script never ran
         // again and the fight never ended.
         let held = assessed.damage.saturating_sub(resolved.damage);
-        if held > 0
-            && !death
-            && target_sheet.flags & crate::combat::sheet::flags::MIN_ONE_HP != 0
-            && let Some(watched) = scripts.state.watch.seen.get_mut(&hit.target.0)
-        {
-            watched.hp = watched.hp.max(fighting.0.hp.saturating_add(held));
+        let min_one_held =
+            held > 0 && !death && target_sheet.flags & crate::combat::sheet::flags::MIN_ONE_HP != 0;
+        if let Some(watched) = scripts.state.watch.seen.get_mut(&hit.target.0) {
+            if min_one_held {
+                watched.hp = watched.hp.max(fighting.0.hp.saturating_add(held));
+            }
+            if matches!(hit.source, Source::Script { staged: true, .. }) {
+                let staged_part =
+                    resolved
+                        .damage
+                        .saturating_add(if min_one_held { held } else { 0 });
+                if staged_part > 0 {
+                    watched.staged_damage = watched.staged_damage.saturating_add(staged_part);
+                }
+            }
         }
         if assessed.outcome == crate::combat::Outcome::Critical
             && fighting.0.alive()
@@ -1060,12 +1142,13 @@ pub(super) fn hurt(
             ) = (attacker, hit.source)
             && by != at
         {
-            let loss = gear::assassin_protocol_loss(
+            let loss = gear::assassin_protocol_loss_with_rules(
                 &who[by].0,
                 &target_sheet,
                 fighting.0.hp,
-                gear::round_share(cadence_ms, part),
+                gear::round_share_with_rules(cadence_ms, part, rulebook),
                 &mut streams.authority,
+                rulebook,
             );
             if loss > 0 {
                 fighting.0.hp = fighting.0.hp.saturating_sub(loss);
@@ -1085,6 +1168,7 @@ pub(super) fn hurt(
                     hit.attacker,
                     clock.time_ms,
                     &level.0,
+                    rulebook,
                 );
                 if weary {
                     float(
@@ -1102,7 +1186,7 @@ pub(super) fn hurt(
         // harm and stays out of combat. Its end-of-round script never runs
         // (Zhar's sets the Jedi trials to their end on Dantooine, #341).
         if resolved.attacked {
-            fighting.0.combat_until = clock.time_ms + COMBAT_MS;
+            fighting.0.combat_until = clock.time_ms + rulebook.combat.timing.combat_ms;
         }
         // The damage's types and what it took (`GetDamageDealtByType`):
         // both executables' `OnApplyDamage` keep, for each damage type, the
@@ -1126,18 +1210,19 @@ pub(super) fn hurt(
         }
         // A blast's secondary effect, unless a save spared it.
         if let Source::Blast { row } = hit.source
-            && let Some(effect) = grenades::effect(row)
+            && let Some(effect) = grenades::effect_with_rules(row, rulebook)
             && resolved.outcome != crate::combat::Outcome::Refused
             && !resolved.died
             && !resolved.downed
             && !(saved && effect.save_spares)
         {
-            let weary = grenades::afflict(
+            let weary = grenades::afflict_with_rules(
                 &mut fighting.0,
                 effect.secondary,
                 effect.dc,
                 hit.attacker,
                 clock.time_ms,
+                rulebook,
             );
             if weary {
                 float(
@@ -1207,7 +1292,7 @@ pub(super) fn hurt(
             // blow flinches, and a scene plays by JA's.
             let cut = match hit.source {
                 Source::Weapon { share, .. } if saber_rules.0.duel() && !scene => {
-                    share >= rules::combat::flinch::BLADE_SHARE
+                    share >= rulebook.combat.flinch.blade_share
                 }
                 _ => true,
             };
@@ -1215,11 +1300,11 @@ pub(super) fn hurt(
             // KOTOR attack, as its damage is (`rules::combat::flinch`).
             let share = match hit.source {
                 Source::Weapon { cadence_ms, .. } if !attacker_blade => {
-                    crate::combat::damage::pace(cadence_ms).min(1000)
+                    crate::combat::damage::pace_with_rules(cadence_ms, rulebook).min(1000)
                 }
                 _ => 1000,
             };
-            let chance = death::pain_chance(
+            let chance = death::pain_chance_with_rules(
                 resolved.damage,
                 fighting.0.hp,
                 target_sheet.max_hp,
@@ -1227,6 +1312,7 @@ pub(super) fn hurt(
                 attacker_blade && cut,
                 target_sheet.flags & flags::DROID != 0,
                 share,
+                rulebook,
             );
             // Spins, specials, knockdowns, rolls and flips go on.
             if i64::from(streams.authority.below(1000)) < chance && !motion::shrugs_off_pain(ps) {
@@ -1264,7 +1350,7 @@ pub(super) fn hurt(
                 .0
                 .effects
                 .shields(clock.time_ms)
-                .map(|shield| shield_blow(shield, hit, &mut streams.authority))
+                .map(|shield| shield_blow_with_rules(shield, hit, &mut streams.authority, rulebook))
                 .collect();
             hits.extend(back);
         }
@@ -1293,7 +1379,7 @@ pub(super) fn hurt(
                 let effects = &mut theirs.effects;
                 effects.fury = effects
                     .fury
-                    .map(|kills| (kills + 1).min(effects::FURY_MOST));
+                    .map(|kills| (kills + 1).min(rulebook.force_effects.fury.most));
             }
         }
     }
@@ -1437,6 +1523,7 @@ fn hold_kind(
     level: &Static,
     (at, by): (usize, SimId),
     (hold, until): (Hold, u64),
+    rulebook: &rules::RuleBook,
 ) -> Option<HoldSave> {
     let caster = actors.binary_search_by_key(&by, |(own, ..)| own.0).ok()?;
     if hold == Hold::Choke || until == u64::MAX {
@@ -1458,7 +1545,7 @@ fn hold_kind(
     };
     Some(HoldSave {
         index,
-        dc: crate::combat::force::save_dc(&sheet_of(*sheet, *object)),
+        dc: crate::combat::force::save_dc_with_rules(&sheet_of(*sheet, *object), rulebook),
     })
 }
 
@@ -1554,18 +1641,29 @@ pub(super) fn reduced(
 /// A damage shield's blow back at the one whose blow `hit` landed: its
 /// points and its bonus (`rules::force_effects::damage_shield`), of its
 /// damage type's row (the highest flag set; none past the rows).
+#[cfg(feature = "probes")]
 pub(super) fn shield_blow(
     shield: &effects::Lasting,
     hit: Hit,
     rng: &mut crate::rng::SimRng,
 ) -> Hit {
-    use rules::force_effects::damage_shield::{BONUS_DICE, FLAT_BELOW};
+    shield_blow_with_rules(shield, hit, rng, &rules::DEFAULTS)
+}
+
+/// [`shield_blow`] reading a live [`rules::RuleBook`].
+pub(super) fn shield_blow_with_rules(
+    shield: &effects::Lasting,
+    hit: Hit,
+    rng: &mut crate::rng::SimRng,
+    book: &rules::RuleBook,
+) -> Hit {
+    let ds = &book.force_effects.damage_shield;
     let bonus = match shield.of {
         0 => 0,
-        flat if flat < FLAT_BELOW => i32::from(flat),
+        flat if flat < ds.flat_below => i32::from(flat),
         dice => {
-            let pair = usize::from(dice - FLAT_BELOW) * 2;
-            match BONUS_DICE.get(pair..pair + 2) {
+            let pair = usize::from(dice - ds.flat_below) * 2;
+            match ds.bonus_dice.get(pair..pair + 2) {
                 Some(&[count, sides]) => (0..count)
                     .map(|_| rng.below(u32::from(sides)) as i32 + 1)
                     .sum(),

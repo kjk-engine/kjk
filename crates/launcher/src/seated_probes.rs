@@ -217,6 +217,28 @@ fn party_stands(game: &str, module: &str, spots: &[(&str, f32, f32)]) -> Result<
     }
 }
 
+/// The party's arrival at Unknown World's shore (`unk41_sw41ada`): a
+/// companion stands within 3 m of the arrival, on ground a route leads back
+/// from.
+fn party_on_unknown_world_shore() -> Result<String, String> {
+    if crate::scenes::installer(&crate::discover(), "k1").is_err() {
+        return Ok("no k1 install: not checked".into());
+    }
+    let world = crate::scenes::installed(&crate::discover(), "k1", "unk_m41ad", None, &[], &[])?;
+    let level = world.level().clone();
+    let arrival = [163.67, 132.02, 35.45];
+    let at = sim::probe_party_place(&level, arrival).ok_or("no place for a companion")?;
+    let units = collision::UNIT;
+    let origin = sim::origin_at(arrival);
+    let apart = flat([at[0] * units, at[1] * units, 0.0], arrival);
+    let routed = sim::walk::leads(&level, at, origin, &|_| sim::ObjectState::default());
+    if apart <= 3.0 && routed {
+        Ok(format!("a companion stands {apart:.2} m from the arrival, with a route back"))
+    } else {
+        Err(format!("a companion stands {apart:.2} m from the arrival, route back {routed}"))
+    }
+}
+
 fn party_at_atton_and_the_guards() -> Result<String, String> {
     party_stands(
         "tsl",
@@ -324,6 +346,10 @@ pub fn probes() -> Checks {
         (
             "the party's arrival stands at two Nar Shaddaa spots",
             party_at_nar_shaddaa_spots(),
+        ),
+        (
+            "the party's arrival on Unknown World's shore has a route back",
+            party_on_unknown_world_shore(),
         ),
     ];
     if let Ok(list) = std::env::var("KJK_SEATED_LIST") {

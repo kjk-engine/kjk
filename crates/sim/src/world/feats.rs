@@ -30,7 +30,7 @@ use crate::combat::passive::{self, Game};
 use crate::combat::sheet::{
     Ability, Delivery, Rows, Sheet, Weapon, damage_types, factions, feats, flags, skills, type_rows,
 };
-use crate::combat::{Location, ai, force, grenades, spells};
+use crate::combat::{Location, force, grenades, spells};
 use crate::input::{Seat, buttons};
 use crate::inventory::{Catalog, ItemFacts, PARTY, slots};
 use crate::levels::{Career, Choices, Class, Classes, Needs, Refusal, SKILLS, Unpickable};
@@ -441,6 +441,16 @@ fn rules() -> Checks {
             sheet.defence() - with(&[], hands).defence(),
         )
     };
+    let duel_tsl = |hands: [Option<Weapon>; 2]| {
+        let mut sheet = with(&[feats::DUELING[2]], hands);
+        sheet.flags |= crate::combat::sheet::flags::TSL;
+        let mut bare = with(&[], hands);
+        bare.flags |= crate::combat::sheet::flags::TSL;
+        (
+            passive::hand_attack(&sheet, 0),
+            sheet.defence() - bare.defence(),
+        )
+    };
     let bonus = |sheet: &Sheet, weapon: &Weapon| damage::attack_bonus(sheet, weapon, Game::K1);
     let plain = with(&[], [Some(blade), None]);
     let trained = with(&[feats::PROFICIENCY_MELEE], [Some(blade), None]);
@@ -488,12 +498,16 @@ fn rules() -> Checks {
             check(
                 duel([Some(pistol), None]) == (3, 3)
                     && duel([Some(rifle), None]) == (0, 0)
-                    && duel([Some(sword), Some(blade)]).1 == 0,
+                    && duel([Some(sword), Some(blade)]).1 == 0
+                    && duel([None, None]) == (0, 0)
+                    && duel_tsl([None, None]) == (3, 3),
                 format!(
-                    "Master Dueling: a pistol {:?}, a rifle {:?}, two blades {:?}",
+                    "Master Dueling: a pistol {:?}, a rifle {:?}, two blades {:?}, unarmed K1 {:?}, unarmed TSL {:?}",
                     duel([Some(pistol), None]),
                     duel([Some(rifle), None]),
-                    duel([Some(sword), Some(blade)])
+                    duel([Some(sword), Some(blade)]),
+                    duel([None, None]),
+                    duel_tsl([None, None]),
                 ),
             ),
         ),
@@ -1760,6 +1774,8 @@ fn companion_feat_columns() -> (&'static str, Result<String, String>) {
                     snapshot: snap,
                     script,
                     stances: world.stance_ids(),
+                    power_labels: world.power_labels(),
+                    feat_labels: world.feat_labels(),
                 };
                 if let Ok(mut loaded) = save.world(&level, 1, None) {
                     let loaded_snap = loaded.snapshot();
@@ -2322,16 +2338,10 @@ fn companion_abilities() -> (&'static str, Result<String, String>) {
     });
 
     let healthy = Fighter::fresh(h11.max_hp, h11.max_fp);
-    let foe = ai::Foe {
-        distance: 2.0,
-        stunned: false,
-        deaf: false,
-        droid: false,
-        slowed: false,
-        buff: None,
-    };
-    let ai_picks = ai::choose_power(&h11, &healthy, foe, &|_| Some(0), 0.0, 1000)
-        == Some(ai::Cast::Press(spells::WOOKIEE_RAGE_II));
+    let ai_picks = super::minds::probe_choice(&h11, &healthy, 1000)
+        == Some(crate::combat::choose::Choice::Power(
+            spells::WOOKIEE_RAGE_II,
+        ));
     let mut furious = healthy;
     furious.effects.lasting[0] = Some(Lasting {
         modifies: Modifies::Fury,
@@ -2344,7 +2354,7 @@ fn companion_abilities() -> (&'static str, Result<String, String>) {
         at: 0,
         third: 0,
     });
-    let ai_skips_active = ai::choose_power(&h11, &furious, foe, &|_| Some(0), 0.0, 1000).is_none();
+    let ai_skips_active = super::minds::probe_choice(&h11, &furious, 1000).is_none();
 
     let g10 = soldier(&[feats::DROID_TRICK]);
     let g15 = soldier(&[feats::DROID_TRICK, feats::SCRAMBLE_DROID]);

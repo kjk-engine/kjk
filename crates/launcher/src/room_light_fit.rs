@@ -243,6 +243,7 @@ pub(crate) fn read_rgb(resolver: &Resolver, name: &str, side: usize) -> Option<R
     let data = &texture.mips[level];
     let rgba = match texture.encoding {
         Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
+        Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
         Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false)?,
         Encoding::Bc3 => dxt::decode(data, width, height, true)?,
     };
@@ -1864,7 +1865,7 @@ const MERGE_STOREY: f32 = 10.0;
 const MERGE_RADIUS: f32 = 8.0;
 
 /// The share of a lamp's light the game gives at `distance`
-/// (`odyssey.wgsl`): it falls with the distance and fades out over the last
+/// (`odyssey.wesl`): it falls with the distance and fades out over the last
 /// tenth of the radius.
 fn game_falloff(distance: f32, radius: f32) -> f32 {
     if distance >= radius {

@@ -20,7 +20,6 @@ use crate::math::{Vec3, atan2_deg};
 use crate::motion::anim::{is_flip, is_knockdown, is_leap, is_roll, is_special_move, is_spin};
 use crate::motion::{Anim, MotionState};
 use crate::skeleton::{Angles, BoltMatrix, LOOK_BONES, Look};
-use rules::sabers::look;
 
 const PITCH: usize = 0;
 const YAW: usize = 1;
@@ -101,12 +100,12 @@ fn direction_angles(v: Vec3) -> Angles {
 /// How far the legs turn from the view toward the way the body travels:
 /// the short way round, no more than the lean, and the other way when the
 /// keys run backward on a diagonal.
-fn travel_turn(head_yaw: f32, velocity: Vec3, keys: u8) -> f32 {
+fn travel_turn(head_yaw: f32, velocity: Vec3, keys: u8, book: &rules::RuleBook) -> f32 {
     let t = (head_yaw - flat_yaw(-velocity[0], -velocity[1])).rem_euclid(360.0);
     let from = if t < 180.0 { t } else { t - 360.0 };
     let off = from.abs();
     let behind = off < 90.0;
-    let mut lean = (if behind { off } else { 180.0 - off }).min(look::LEAN);
+    let mut lean = (if behind { off } else { 180.0 - off }).min(book.sabers.look.lean);
     if behind && matches!(keys, 3..=5) {
         lean = -lean;
     }
@@ -158,6 +157,17 @@ pub fn facing(
     doing: Doing,
     motion: impl FnOnce() -> Option<BoltMatrix>,
 ) -> Facing {
+    facing_with_rules(ps, doing, motion, &rules::DEFAULTS)
+}
+
+/// [`facing`] reading a live [`rules::RuleBook`].
+pub fn facing_with_rules(
+    ps: &MotionState,
+    doing: Doing,
+    motion: impl FnOnce() -> Option<BoltMatrix>,
+    book: &rules::RuleBook,
+) -> Facing {
+    let look = &book.sabers.look;
     let view = ps.view;
     let [legs, torso] = doing.anims;
     if doing.locked || lock_break(legs) || lock_break(torso) {
@@ -172,13 +182,13 @@ pub fn facing(
     let moving = !still && ps.ground.is_some() && (ps.velocity[0] != 0.0 || ps.velocity[1] != 0.0);
     let keys = if doing.alive { ps.push_dir } else { 0 };
     let legs_yaw = if moving {
-        circle(head_yaw + travel_turn(head_yaw, ps.velocity, keys))
+        circle(head_yaw + travel_turn(head_yaw, ps.velocity, keys, book))
     } else {
         head_yaw
     };
 
     let mut spine: Angles = [
-        view[PITCH] * look::SPINE_PITCH,
+        view[PITCH] * look.spine_pitch,
         half_circle(view[YAW] - legs_yaw),
         0.0,
     ];
@@ -199,18 +209,18 @@ pub fn facing(
     }
 
     let shared = |[first, rest]: [f32; 2], of: Angles| [of[0] * first, of[1] * rest, of[2] * rest];
-    let lower = shared(look::LOWER_LUMBAR, spine);
-    let upper = shared(look::UPPER_LUMBAR, spine);
-    let mut thoracic = spine.map(|angle| angle * look::THORACIC);
+    let lower = shared(look.lower_lumbar, spine);
+    let upper = shared(look.upper_lumbar, spine);
+    let mut thoracic = spine.map(|angle| angle * look.thoracic);
 
     let mut head: Angles = [0.0; 3];
     for (axis, angle) in head.iter_mut().enumerate() {
         let level = if axis == PITCH { 0.0 } else { view[axis] };
         let back = difference(half_circle(level), half_circle(view[axis]));
-        *angle = back.clamp(look::HEAD_REACH[2 * axis], look::HEAD_REACH[2 * axis + 1]);
+        *angle = back.clamp(look.head_reach[2 * axis], look.head_reach[2 * axis + 1]);
     }
 
-    let own = shared(look::THORACIC_HEAD, head);
+    let own = shared(look.thoracic_head, head);
     for (angle, own) in thoracic.iter_mut().zip(own) {
         *angle = if *angle != 0.0 {
             (*angle + own) * 0.5
@@ -225,8 +235,8 @@ pub fn facing(
             lower,
             upper,
             thoracic,
-            shared(look::CERVICAL, head),
-            shared(look::CRANIUM, head),
+            shared(look.cervical, head),
+            shared(look.cranium, head),
         ],
     }
 }

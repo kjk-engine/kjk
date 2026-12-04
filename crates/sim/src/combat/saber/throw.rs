@@ -121,13 +121,13 @@ pub const GRAVITY: f32 = down::GRAVITY;
 /// `normal`, as JA's half bounce works (`math::bounce`). The result is
 /// `None` when the saber comes to rest on that surface.
 pub fn bounce(velocity: Vec3, normal: Vec3) -> Option<Vec3> {
-    math::bounce(
-        velocity,
-        normal,
-        down::BOUNCE,
-        down::REST_SPEED,
-        down::FLOOR,
-    )
+    bounce_with_rules(velocity, normal, &rules::DEFAULTS)
+}
+
+/// [`bounce`] reading a live [`rules::RuleBook`].
+pub fn bounce_with_rules(velocity: Vec3, normal: Vec3, book: &rules::RuleBook) -> Option<Vec3> {
+    let down = &book.saber_throw.down;
+    math::bounce(velocity, normal, down.bounce, down.rest_speed, down.floor)
 }
 
 /// The clear space a throw needs ahead (units).
@@ -179,10 +179,15 @@ impl Thrown {
 
     /// The range it hits within.
     pub fn reach(&self) -> f32 {
+        self.reach_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Thrown::reach`] reading a live [`rules::RuleBook`].
+    pub fn reach_with_rules(&self, book: &rules::RuleBook) -> f32 {
         if self.flight == Flight::Back {
-            HIT_BACK
+            book.saber_throw.hits.hit_back
         } else {
-            HIT_OUT
+            book.saber_throw.hits.hit_out
         }
     }
 
@@ -190,14 +195,21 @@ impl Thrown {
     /// (units/s): faster at level 3, slowed by the nearest band it is within.
     /// A distance within no band (or NaN) is not slowed.
     pub fn home_speed(level: u8, distance: f32) -> f32 {
+        Self::home_speed_with_rules(level, distance, &rules::DEFAULTS)
+    }
+
+    /// [`Thrown::home_speed`] reading a live [`rules::RuleBook`].
+    pub fn home_speed_with_rules(level: u8, distance: f32, book: &rules::RuleBook) -> f32 {
+        let back = &book.saber_throw.back;
         let base = if level >= 3 {
-            back::HOME_SPEED[1]
+            back.home_speed[1]
         } else {
-            back::HOME_SPEED[0]
+            back.home_speed[0]
         };
-        let slowdown = back::SLOWER_WITHIN
+        let slowdown = back
+            .slower_within
             .iter()
-            .zip(back::SLOWER)
+            .zip(back.slower)
             .find(|&(&within, _)| distance < within)
             .map_or(0.0, |(_, slower)| slower);
         base - slowdown
@@ -287,9 +299,19 @@ pub fn level<const N: usize>(powers: &crate::combat::sheet::Rows<N>) -> Option<(
 /// out of the air: always by a better defence, on a `roll_1_10` within
 /// `KNOCK_ODDS` by an equal one, never by a lesser.
 pub fn blocked_down(defence: u8, level: u8, roll_1_10: i32) -> bool {
+    blocked_down_with_rules(defence, level, roll_1_10, &rules::DEFAULTS)
+}
+
+/// [`blocked_down`] reading a live [`rules::RuleBook`].
+pub fn blocked_down_with_rules(
+    defence: u8,
+    level: u8,
+    roll_1_10: i32,
+    book: &rules::RuleBook,
+) -> bool {
     match defence.cmp(&level) {
         std::cmp::Ordering::Greater => true,
-        std::cmp::Ordering::Equal => roll_1_10 <= hits::KNOCK_ODDS,
+        std::cmp::Ordering::Equal => roll_1_10 <= book.saber_throw.hits.knock_odds,
         std::cmp::Ordering::Less => false,
     }
 }

@@ -209,6 +209,8 @@ pub fn equip(discovery: &Discovery, game: &str, module: &str, container: &str) -
             snapshot: snapshot.clone(),
             script: state.clone(),
             stances: probe.world.stance_ids(),
+            power_labels: probe.world.power_labels(),
+            feat_labels: probe.world.feat_labels(),
         };
         let loaded = sim::Save::decode(&save.encode()).map_err(|e| e.to_string())?;
         report.check(

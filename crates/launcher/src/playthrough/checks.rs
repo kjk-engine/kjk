@@ -1461,6 +1461,7 @@ pub fn quiet_probes() -> sim::probe::Checks {
                         dialog: String::new(),
                         asker: None,
                         cue: None,
+                        after_talk: None,
                     },
                     started_ms: None,
                 },
@@ -1498,6 +1499,7 @@ fn nearer_probes() -> sim::probe::Checks {
                 dialog: String::new(),
                 asker: None,
                 cue: None,
+                after_talk: None,
             },
             started_ms: None,
         };

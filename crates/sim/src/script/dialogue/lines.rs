@@ -61,7 +61,7 @@ impl Step<'_> {
             return Some(owner);
         }
         let origin = home.position;
-        let reach = rules::dialogue::speakers::REACH_M;
+        let reach = self.book.dialogue.speakers.reach_m;
         let mut bar = reach * reach;
         let mut found = None;
         for tagged in crate::script::tagged(self.view, self.out, tag) {
@@ -171,11 +171,12 @@ impl Step<'_> {
                 gestures.iter().filter_map(played).max()
             })
             .flatten();
-        let timed = line_ms(
+        let timed = line_ms_with_rules(
             library,
             node,
             (voice.as_ref().map(|(_, ms)| *ms), voiced),
             (dlg.animated_cut, clip.is_some()),
+            self.book,
         );
         let length = timed
             .max(clip.unwrap_or(0))
@@ -195,6 +196,7 @@ impl Step<'_> {
             c.locked |= story_line(library, dlg, entry);
             c.angle = c.entry_angle(entry, node);
         }
+        let prev_pair = self.state.talk.conversations[at].pair;
         let listener = self.listener_for(node, speaker, &self.state.talk.conversations[at], player);
         self.says(at, speaker, listener);
         self.line(Line::Entry {
@@ -207,6 +209,22 @@ impl Step<'_> {
         });
         self.progress(node);
         self.node_fade(&node.fade);
+        if !dlg.animated_cut && !dlg.staged() {
+            let mut seen = [ObjectId::INVALID; 4];
+            let mut count = 0;
+            for who in [prev_pair.0, prev_pair.1, speaker, listener] {
+                if who == ObjectId::INVALID || seen[..count].contains(&who) {
+                    continue;
+                }
+                seen[count] = who;
+                count += 1;
+                if !gestures.iter().any(|&(g, _)| g == who) {
+                    self.out
+                        .changes
+                        .push(crate::script::Change::ResetDialogPose { who });
+                }
+            }
+        }
         for (who, animation) in before {
             if !gestures.contains(&(who, animation)) {
                 self.out
@@ -235,7 +253,7 @@ impl Step<'_> {
             self.out.changes.push(change);
         }
         for call in [&node.script, &node.script2] {
-            self.call(call, id, owner, pc);
+            self.call_action(call, id, owner, pc);
         }
     }
 
@@ -378,17 +396,22 @@ impl Step<'_> {
                 entry,
             });
             self.out.statuses.push(crate::snapshot::StatusKind::Journal);
-            let xp = crate::script::xp::mentor(
+            let xp = crate::script::xp::mentor_with_rules(
                 self.view,
                 self.state,
                 self.library.quest_xp(&node.quest, entry),
+                self.book,
             );
             self.out.story_xp(self.state, xp);
             crate::script::xp::tell_pc_level(self.library, self.view, self.state);
         }
         if let Some(xp) = self.library.experience().plot(node.plot_index) {
-            let share =
-                crate::script::xp::mentor(self.view, self.state, (xp as f32 * node.plot_xp) as i32);
+            let share = crate::script::xp::mentor_with_rules(
+                self.view,
+                self.state,
+                (xp as f32 * node.plot_xp) as i32,
+                self.book,
+            );
             self.out.story_xp(self.state, share);
             crate::script::xp::tell_pc_level(self.library, self.view, self.state);
         }
@@ -452,7 +475,8 @@ impl Step<'_> {
 
     /// How `who`, a body, turns to `to` at a line's start (S2), if it
     /// turns: not on the lock-orientation list (`lock_turn`), nor kept from
-    /// turning (TSL's `SetOrientOnClick`, `State::unoriented`); with a head
+    /// turning (`SetOrientOnClick`, `State::orient_on_click`, or the creature
+    /// file's `NotReorienting` until a script turns it on); with a head
     /// arc (its template's `Body::head_arc_h`, a player's by its persona's
     /// appearance, `Library::head_arc`) its head may follow, only by
     /// θ − (arc + 1°) where the angle θ to `to` is past the arc, not at all
@@ -469,7 +493,13 @@ impl Step<'_> {
         if who == to
             || !body
             || c.lock_turn.contains(&who)
-            || self.state.unoriented.contains(&who.0)
+            || self.state.lock_turn.contains(&who.0)
+            || !self.state.turns_on_click(
+                who.0,
+                self.view
+                    .facts(who)
+                    .is_some_and(|facts| facts.not_reorienting),
+            )
         {
             return None;
         }
@@ -481,15 +511,16 @@ impl Step<'_> {
                 .map_or(0.0, |persona| self.library.head_arc(persona.appearance)),
         }
         .max(0.0);
-        let yaw = if arc == 0.0 || c.lock_head.contains(&who) {
-            aim
-        } else {
-            let off = (aim - from.yaw + 180.0).rem_euclid(360.0) - 180.0;
-            if off.abs() <= arc {
-                return None;
-            }
-            from.yaw + off - off.signum() * (arc + rules::dialogue::cameras::HEAD_MARGIN)
-        };
+        let yaw =
+            if arc == 0.0 || c.lock_head.contains(&who) || self.state.lock_head.contains(&who.0) {
+                aim
+            } else {
+                let off = (aim - from.yaw + 180.0).rem_euclid(360.0) - 180.0;
+                if off.abs() <= arc {
+                    return None;
+                }
+                from.yaw + off - off.signum() * (arc + self.book.dialogue.cameras.head_margin)
+            };
         Some(crate::script::Change::Face { who, yaw })
     }
 }

@@ -14,8 +14,8 @@
 //!   tags `K_COMPUTER_SPIKE`, `K_REPAIR_PART`, `GetNumStackedItems`);
 //!   `dialogue_view` keeps only the voice;
 //! - each new line starts the screen's rows over;
-//! - a camera feed (a line filmed by a placed camera, while it plays; one
-//!   with no text until the next line) steps the screen aside;
+//! - a camera feed (a line filmed by a placed camera while it plays,
+//!   including while paused by a script) steps the screen aside;
 //! - while a camera feed shows, the feed's look is over the view
 //!   (`ui::screens::feed`), and a click or Enter skips its line;
 //! - it closes when the conversation ends, the screens over it staying;
@@ -161,17 +161,17 @@ fn view(
 
 /// Whether a computer's line is on its camera feed: a line filmed by a
 /// placed camera (its own `CameraAngle` is 6, its `CameraID` names the
-/// camera) shows the camera's view while it plays (both games' live feed
-/// screen, `computercamera`, whose Enter cancels the feed back to the
-/// computer), one with no text until the next line. Peragus' shift
+/// camera) shows the camera's view while it plays (`until_ms != u64::MAX`,
+/// including while paused by a script; both games' live feed screen,
+/// `computercamera`, whose Enter cancels the feed back to the computer).
+/// Once the line has finished playing and offers player replies
+/// (`until_ms == u64::MAX`), the computer screen returns so those replies
+/// can be chosen even if the entry itself is silent. Peragus' shift
 /// console's camera lines carry their room's name and a 20 s delay. A
 /// `CameraID` on a line of another angle films nothing: the cinematic
-/// view does not use it either (`play_view::line_shot`). Some mods'
-/// computers give every line `CameraID` -1, and their silent lines that
-/// offer replies show those replies on the computer's screen.
+/// view does not use it either (`play_view::line_shot`).
 fn feeds(entry: &fmt_odyssey::dlg::Node, until_ms: u64) -> bool {
-    entry.camera_angle == u32::from(crate::play_view::ANGLE_PLACED)
-        && (entry.is_silent() || until_ms != u64::MAX)
+    entry.camera_angle == u32::from(crate::play_view::ANGLE_PLACED) && until_ms != u64::MAX
 }
 
 /// Whether this player's computer conversation is on a camera feed
@@ -307,10 +307,11 @@ fn answer(
 
 /// The probes (`kjk sim probes --only "computer camera feeds"`): which of a
 /// computer conversation's lines step its screen aside for a camera feed.
-/// The DLG is written here as a GFF and read back. A silent line or a
-/// timed line filmed by a placed camera (angle 6) is a feed. A silent line
-/// with `CameraID` -1 and no angle of its own, or with a camera id but
-/// angle 0, is not, so its replies show on the screen.
+/// The DLG is written here as a GFF and read back. A placed-camera line
+/// (angle 6) feeds while it plays (`until_ms != u64::MAX`, timed or
+/// paused by a script). Once it finishes and waits for player replies
+/// (`until_ms == u64::MAX`), or on any other camera angle, the computer
+/// screen shows instead.
 #[cfg(feature = "probes")]
 pub fn feed_probes() -> sim::probe::Checks {
     use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue, LocString};
@@ -346,10 +347,16 @@ pub fn feed_probes() -> sim::probe::Checks {
             true,
         ),
         (
-            "silent_placed_camera_untimed_feeds",
+            "silent_placed_camera_paused_feeds",
+            entry("", 6, 26, NONE),
+            3_000,
+            true,
+        ),
+        (
+            "silent_placed_camera_waiting_shows_screen",
             entry("", 6, 16, NONE),
             u64::MAX,
-            true,
+            false,
         ),
         (
             "timed_line_on_placed_camera_feeds",

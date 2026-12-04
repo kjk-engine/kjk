@@ -12,7 +12,7 @@ use fmt_odyssey::gui::{Control, Gui};
 
 use crate::draw::{Quad, TextureId, Textures};
 use crate::intent::{GameAction, Intent};
-use crate::paint::{ControlState, Painter, rect_of};
+use crate::paint::{ControlState, Look, Painter, rect_of};
 use crate::screen::{Screen, ScreenId};
 use crate::screens::message::Message;
 use crate::screens::tab::{Page, disabled, enabled, hidden, image, text};
@@ -238,7 +238,10 @@ impl Page for Map {
             {
                 Some((label, map)) => ControlState {
                     strref: Some(label),
-                    greyed: map.return_refused != 0,
+                    look: Look {
+                        greyed: map.return_refused != 0,
+                        ..Look::default()
+                    },
                     ..ControlState::default()
                 },
                 None => disabled(),

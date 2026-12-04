@@ -2058,11 +2058,11 @@ pub(super) fn options() -> Vec<Check> {
     })]
 }
 
-/// The sound sliders, the advanced graphics page's stepped anti-aliasing
-/// and its Cancel, and the screen resolution's list. A row of that list is
-/// chosen by a click or by activating it, never by the pointer passing over
-/// it on its way to OK.
+/// The sound sliders, the unified graphics page's stepped anti-aliasing,
+/// shadows, ambient occlusion, anisotropy, gamma, frame rate limit, sharpening,
+/// section skipping, contextual greying, and the screen resolution's list.
 pub(super) fn display_options() -> Vec<Check> {
+    use crate::screens::options::{CLOTH_KEY, FRAME_LIMIT, SHARPENING};
     use crate::vm::DisplayChoice;
     let mut assets = Fake::new();
     assets.layouts.insert(
@@ -2077,34 +2077,7 @@ pub(super) fn display_options() -> Vec<Check> {
             ],
         ),
     );
-    assets.layouts.insert(
-        "optgraphicsadv",
-        root(
-            640,
-            480,
-            vec![
-                linked("BTN_ANTIALIAS", 0, 100, -1, -1),
-                linked("BTN_ANTIALIASLEFT", 1, 140, -1, -1),
-                check_box("CB_VSYNC", 2, 180),
-                linked("BTN_CANCEL", 3, 400, -1, -1),
-                linked("BTN_ANISOTROPY", 4, 220, -1, -1),
-                linked("BTN_TEXQUAL", 5, 260, -1, -1),
-                linked("BTN_TEXQUALLEFT", 6, 300, -1, -1),
-            ],
-        ),
-    );
-    assets.layouts.insert(
-        "optgraphics",
-        root(
-            640,
-            480,
-            vec![
-                linked("BTN_RESOLUTION", 0, 100, -1, -1),
-                check_box("CB_SHADOWS", 1, 140),
-                linked("BTN_BACK", 2, 400, -1, -1),
-            ],
-        ),
-    );
+    assets.layouts.insert("optfeedback", option_list_layout());
     assets.layouts.insert("optresolution", {
         let mut list = button("LB_RESOLUTIONS", [20, 60, 400, 300], b"");
         list.kind = Kind::ListBox;
@@ -2131,6 +2104,7 @@ pub(super) fn display_options() -> Vec<Check> {
             setting("sound.music", "1.00"),
             setting("display.msaa", "4"),
             setting("display.vsync", "true"),
+            setting("display.lighting", "enhanced"),
         ]
         .into_iter()
         .collect(),
@@ -2154,62 +2128,74 @@ pub(super) fn display_options() -> Vec<Check> {
         .to_vec(),
         ..ViewModel::default()
     };
+    let row_text = |page: &Stack, view: &ViewModel, row: usize| {
+        option_rows(page, view)
+            .get(row)
+            .map(|r| String::from_utf8_lossy(&r.text).into_owned())
+    };
+    let on_row = |view: &ViewModel, row: usize, key: Key| {
+        let mut local = Fake::new();
+        local.layouts.insert("optfeedback", option_list_layout());
+        let mut page = opened("options_graphics", &mut local, view);
+        while page.list_at("LB_OPTIONS").map(|(_, r)| r) != Some(row) {
+            let before = page.list_at("LB_OPTIONS").map(|(_, r)| r);
+            page.step(&mut local, view, &keys(&[Key::Down]));
+            if page.list_at("LB_OPTIONS").map(|(_, r)| r) == before {
+                break;
+            }
+        }
+        settings_of(&page.step(&mut local, view, &keys(&[key])).intents)
+    };
     let mut sound = opened("options_sound", &mut assets, &vm);
     let quieter = sound.step(&mut assets, &vm, &keys(&[Key::Left])).intents;
-    let mut advanced = opened("options_graphics_advanced", &mut assets, &vm);
-    let shown = advanced
-        .text_of("BTN_ANTIALIAS", &vm)
+
+    // Unified graphics page: row 13 is Anti-Aliasing.
+    let graphics = opened("options_graphics", &mut assets, &vm);
+    let title = graphics
+        .text_of("LBL_TITLE", &vm)
         .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let on = press(&mut advanced, &mut assets, &vm, "BTN_ANTIALIAS");
-    let back = press(&mut advanced, &mut assets, &vm, "BTN_ANTIALIASLEFT");
+    let initial_at = graphics.list_at("LB_OPTIONS");
+    let shown = row_text(&graphics, &vm, 13);
+    let on = on_row(&vm, 13, Key::Activate);
+    let back = on_row(&vm, 13, Key::Left);
     let temporal = ViewModel {
-        settings: [setting("display.msaa", "taa")].into_iter().collect(),
-        ..vm.clone()
-    };
-    let to_upscaled = press(&mut advanced, &mut assets, &temporal, "BTN_ANTIALIAS");
-    let upscaled = ViewModel {
-        settings: [setting("display.msaa", "taa_quality")]
-            .into_iter()
-            .collect(),
-        ..vm.clone()
-    };
-    let upscaled_shown = advanced
-        .text_of("BTN_ANTIALIAS", &upscaled)
-        .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let smallest = ViewModel {
-        settings: [setting("display.msaa", "taa_ultra_performance")]
-            .into_iter()
-            .collect(),
-        ..vm.clone()
-    };
-    let past_dlss = press(&mut advanced, &mut assets, &smallest, "BTN_ANTIALIAS");
-    let moved = ViewModel {
         settings: [
-            setting("display.msaa", "1"),
-            setting("display.vsync", "false"),
+            setting("display.msaa", "taa"),
+            setting("display.lighting", "enhanced"),
         ]
         .into_iter()
         .collect(),
         ..vm.clone()
     };
-    // Ambient Occlusion shows Off by default and steps on to On.
-    let occlusion_shown = advanced
-        .text_of("BTN_ANISOTROPY", &vm)
-        .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let occlusion_on = press(&mut advanced, &mut assets, &vm, "BTN_ANISOTROPY");
-    // Anisotropic Filtering, in the Texture Quality row, shows 16x and its
-    // left arrow steps down to 8x.
+    let to_upscaled = on_row(&temporal, 13, Key::Activate);
+    let upscaled = ViewModel {
+        settings: [setting("display.msaa", "taa_quality")]
+            .into_iter()
+            .collect(),
+        ..temporal.clone()
+    };
+    let upscaled_shown = row_text(&graphics, &upscaled, 13);
+    let smallest = ViewModel {
+        settings: [setting("display.msaa", "taa_ultra_performance")]
+            .into_iter()
+            .collect(),
+        ..temporal.clone()
+    };
+    let past_dlss = on_row(&smallest, 13, Key::Activate);
+
+    // Ambient Occlusion (row 20) under Enhanced + TAA: Off -> Low -> Medium -> High.
+    let occlusion_shown = row_text(&graphics, &temporal, 20);
+    let occlusion_low = on_row(&temporal, 20, Key::Activate);
+
+    // Anisotropic Filtering (row 35): 16x -> 8x.
     let sharpest = ViewModel {
         settings: [setting("display.anisotropy", "16")].into_iter().collect(),
         ..vm.clone()
     };
-    let anisotropy_shown = advanced
-        .text_of("BTN_TEXQUAL", &sharpest)
-        .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let anisotropy_down = press(&mut advanced, &mut assets, &sharpest, "BTN_TEXQUALLEFT");
-    let cancelled = press(&mut advanced, &mut assets, &moved, "BTN_CANCEL");
-    let cancel_closed = advanced.top().is_none();
-    // Shadows at High steps on to Ultra only on a card that traces rays.
+    let anisotropy_shown = row_text(&graphics, &sharpest, 35);
+    let anisotropy_down = on_row(&sharpest, 35, Key::Left);
+
+    // Shadows (row 18): High steps to Ultra only when ultra_shadows is true.
     let high = ViewModel {
         settings: [setting("display.shadows", "high")].into_iter().collect(),
         ..vm.clone()
@@ -2218,23 +2204,150 @@ pub(super) fn display_options() -> Vec<Check> {
         ultra_shadows: true,
         ..high.clone()
     };
-    let mut graphics = opened("options_graphics", &mut assets, &high);
-    let no_ultra = press(&mut graphics, &mut assets, &high, "CB_SHADOWS");
-    let mut graphics = opened("options_graphics", &mut assets, &traces);
-    let to_ultra = press(&mut graphics, &mut assets, &traces, "CB_SHADOWS");
+    let no_ultra = on_row(&high, 18, Key::Activate);
+    let to_ultra = on_row(&traces, 18, Key::Activate);
+
+    // Gamma (row 5): 0.50 -> 100%, steps in 5% (0.05).
+    let gamma_shown = row_text(&graphics, &vm, 5);
+    let gamma_steps = [on_row(&vm, 5, Key::Left), on_row(&vm, 5, Key::Right)];
+
+    // Frame Limit (row 4) and Sharpening (row 14).
+    let limits_shown = ["75", " 60 ", "fast"].map(|value| {
+        let view = ViewModel {
+            settings: [setting(FRAME_LIMIT, value)].into_iter().collect(),
+            ..vm.clone()
+        };
+        row_text(&graphics, &view, 4)
+    });
+    let frame_arrows = [
+        on_row(&vm, 4, Key::Left),
+        on_row(
+            &ViewModel {
+                settings: [setting(FRAME_LIMIT, "75")].into_iter().collect(),
+                ..vm.clone()
+            },
+            4,
+            Key::Left,
+        ),
+        on_row(
+            &ViewModel {
+                settings: [setting(FRAME_LIMIT, "75")].into_iter().collect(),
+                ..vm.clone()
+            },
+            4,
+            Key::Right,
+        ),
+    ];
+    let sharpen_under_msaa = option_rows(&graphics, &vm)
+        .get(14)
+        .is_some_and(|r| r.look.greyed)
+        && on_row(&vm, 14, Key::Right).is_empty();
+    let sharpen_under_taa = !option_rows(&graphics, &temporal)
+        .get(14)
+        .is_some_and(|r| r.look.greyed)
+        && on_row(
+            &ViewModel {
+                settings: [setting("display.msaa", "taa"), setting(SHARPENING, "0.35")]
+                    .into_iter()
+                    .collect(),
+                ..vm.clone()
+            },
+            14,
+            Key::Right,
+        ) == vec![setting(SHARPENING, "0.4")];
+    let cloth_shown = row_text(&graphics, &vm, 36);
+    let cloth_to_high = on_row(&vm, 36, Key::Right);
+
+    // Section navigation + pointer hover/click on section row 0 must skip sections.
+    let mut nav = opened("options_graphics", &mut assets, &vm);
+    let mut visited = vec![nav.list_at("LB_OPTIONS").map(|(_, r)| r)];
+    for _ in 0..8 {
+        nav.step(&mut assets, &vm, &keys(&[Key::Down]));
+        visited.push(nav.list_at("LB_OPTIONS").map(|(_, r)| r));
+    }
+    nav.step(&mut assets, &vm, &keys(&[Key::Up]));
+    let up_from_7 = nav.list_at("LB_OPTIONS").map(|(_, r)| r);
+    // Hover and click on section row 0 (y=115 inside LB_OPTIONS [70..370, 100..300]).
+    let mut sec_click = opened("options_graphics", &mut assets, &vm);
+    let hover_section = UiInput {
+        pointer: Some([150.0, 115.0]),
+        moved: true,
+        window: (800.0, 600.0),
+        ..keys(&[])
+    };
+    sec_click.step(&mut assets, &vm, &hover_section);
+    let after_hover = sec_click.list_at("LB_OPTIONS").map(|(_, r)| r);
+    let click_intents = sec_click
+        .step(
+            &mut assets,
+            &vm,
+            &UiInput {
+                click: true,
+                ..hover_section
+            },
+        )
+        .intents;
+    let stayed_on_graphics = sec_click.top().map(|s| s.0) == Some("options_graphics");
+
+    // Contextual greying: Classic lighting greys Tonemapper (row 9), PBR (16), Water (27), etc.
+    let classic = ViewModel {
+        settings: [
+            setting("display.lighting", "classic"),
+            setting("display.msaa", "taa"),
+        ]
+        .into_iter()
+        .collect(),
+        ultra_shadows: true,
+        ..vm.clone()
+    };
+    let classic_rows = option_rows(&graphics, &classic);
+    let classic_greyed = [
+        9, 16, 17, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32,
+    ]
+    .into_iter()
+    .all(|idx| classic_rows[idx].look.greyed)
+        && on_row(&classic, 9, Key::Activate).is_empty()
+        && on_row(&classic, 16, Key::Activate).is_empty();
+    // Under Enhanced lighting with Shadows at Ultra on a card that traces
+    // rays, each anti-aliasing choice greys the rows whose passes it stops:
+    // Ambient Occlusion (20), RT Direct Lighting (22), RT Global
+    // Illumination (23), Screen-Space Reflections (28) and Volumetrics (30).
+    let requirement_rows = [20, 22, 23, 28, 30];
+    let greyed_under = |antialias: &str| {
+        let view = ViewModel {
+            settings: [
+                setting("display.lighting", "enhanced"),
+                setting("display.shadows", "ultra"),
+                setting("display.msaa", antialias),
+            ]
+            .into_iter()
+            .collect(),
+            ultra_shadows: true,
+            ..vm.clone()
+        };
+        let rows = option_rows(&graphics, &view);
+        requirement_rows.map(|idx| rows[idx].look.greyed)
+    };
+    let requirements_greyed = [
+        ("4", [true; 5]),
+        ("1", [true, true, true, false, false]),
+        ("taa", [false; 5]),
+    ]
+    .map(|(antialias, wanted)| greyed_under(antialias) == wanted);
+
+    // Default reset on unified graphics page.
+    let mut reset_page = opened("options_graphics", &mut assets, &vm);
+    let reset = press(&mut reset_page, &mut assets, &vm, "BTN_DEFAULT");
+
     let mut resolution = opened("options_resolution", &mut assets, &vm);
     let current = resolution
         .state_of("LB_RESOLUTIONS", &vm)
         .and_then(|state| state.list)
         .and_then(|list| list.selected);
-    // The list opens on the window in use (row 1), as KOTOR 2's list keeps
-    // its selection: one row down is the last.
     resolution.step(&mut assets, &vm, &keys(&[Key::Down]));
     resolution.step(&mut assets, &vm, &keys(&[Key::Activate]));
     let applied = press(&mut resolution, &mut assets, &vm, "BTN_OK");
     let ok_closed = resolution.top().is_none();
-    // The pointer over the first row, then a click there, on a page opened
-    // anew: the row chosen after each.
     let mut pointing = opened("options_resolution", &mut assets, &vm);
     let over_first = UiInput {
         pointer: Some([200.0, 75.0]),
@@ -2259,109 +2372,185 @@ pub(super) fn display_options() -> Vec<Check> {
         },
     );
     let clicked = chosen(&pointing);
-    vec![check("display_options", {
-        expect(
-            &format!("the music down from full: {quieter:?}"),
-            quieter == vec![Intent::Setting("sound.music".into(), "0.95".into())],
-        )
-        .and_then(|()| {
+    vec![
+        check("display_options", {
             expect(
-                &format!("anti-aliasing shows its choice: {shown:?}"),
-                shown.as_deref() == Some("Anti-Aliasing: 4x"),
+                &format!("the music down from full: {quieter:?}"),
+                quieter == vec![Intent::Setting("sound.music".into(), "0.95".into())],
             )
-        })
-        .and_then(|()| {
+            .and_then(|()| {
+                expect(
+                    &format!("graphics title is Graphics: {title:?}"),
+                    title.as_deref() == Some(crate::strings::GRAPHICS),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("anti-aliasing shows its choice: {shown:?}"),
+                    shown.as_deref() == Some("Anti-Aliasing: 4x"),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("4x steps on to TAA, back to 2x: {on:?} {back:?}"),
+                    on == vec![setting("display.msaa", "taa")]
+                        && back == vec![setting("display.msaa", "2")],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "TAA steps on to TAA Quality, which shows so: {to_upscaled:?} {upscaled_shown:?}"
+                    ),
+                    to_upscaled == vec![setting("display.msaa", "taa_quality")]
+                        && upscaled_shown.as_deref() == Some("Anti-Aliasing: TAA Quality"),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "TAA Ultra Performance steps past unoffered DLSS to Off: {past_dlss:?}"
+                    ),
+                    past_dlss == vec![setting("display.msaa", "1")],
+                )
+            })
+            .and_then(|()| {
+                let shadows = |value: &str| vec![setting("display.shadows", value)];
+                expect(
+                    &format!(
+                        "High steps on to Ultra only where offered: {no_ultra:?} {to_ultra:?}"
+                    ),
+                    no_ultra == shadows("off") && to_ultra == shadows("ultra"),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "Ambient Occlusion shows Off and steps to Low: {occlusion_shown:?} {occlusion_low:?}"
+                    ),
+                    occlusion_shown.as_deref() == Some("Ambient Occlusion: Off")
+                        && occlusion_low == vec![setting("display.ambient_occlusion", "low")],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "Anisotropic Filtering shows 16x and steps down to 8x: {anisotropy_shown:?} {anisotropy_down:?}"
+                    ),
+                    anisotropy_shown.as_deref() == Some("Anisotropic Filtering: 16x")
+                        && anisotropy_down == vec![setting("display.anisotropy", "8")],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("the window in use is chosen: {current:?}"),
+                    current == Some(1),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("a row chosen, OK shows it and closes: {applied:?}"),
+                    applied
+                        == vec![
+                            Intent::Setting("display.size".into(), String::new()),
+                            Intent::Setting("display.mode".into(), "borderless".into()),
+                        ]
+                        && ok_closed,
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "the pointer passing over a row leaves the choice, a click chooses it: {passed_over:?} {clicked:?}"
+                    ),
+                    passed_over == Some(1) && clicked == Some(0),
+                )
+            })
+            .map(|()| {
+                "volumes, unified graphics, anti-aliasing, shadows, AO, anisotropy, resolution"
+                    .into()
+            })
+        }),
+        check("graphics_sections_and_greying", {
             expect(
-                &format!("4x steps on to TAA, back to 2x: {on:?} {back:?}"),
-                on == vec![Intent::Setting("display.msaa".into(), "taa".into())]
-                    && back == vec![Intent::Setting("display.msaa".into(), "2".into())],
+                &format!("opens on first non-section row 1: {initial_at:?}"),
+                initial_at == Some((0, 1)),
             )
-        })
-        .and_then(|()| {
-            expect(
-                &format!(
-                    "TAA steps on to TAA at Quality, which shows so: {to_upscaled:?} {upscaled_shown:?}"
-                ),
-                to_upscaled == vec![Intent::Setting("display.msaa".into(), "taa_quality".into())]
-                    && upscaled_shown.as_deref() == Some("TAA: Quality"),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!(
-                    "TAA at Ultra Performance steps on past DLSS, not offered, to off: {past_dlss:?}"
-                ),
-                past_dlss == vec![Intent::Setting("display.msaa".into(), "1".into())],
-            )
-        })
-        .and_then(|()| {
-            let shadows = |value: &str| vec![Intent::Setting("display.shadows".into(), value.into())];
-            expect(
-                &format!("High steps on to Ultra only where it is offered: {no_ultra:?} {to_ultra:?}"),
-                no_ultra == shadows("off") && to_ultra == shadows("ultra"),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!(
-                    "Ambient Occlusion shows Off and steps on to On: {occlusion_shown:?} {occlusion_on:?}"
-                ),
-                occlusion_shown.as_deref() == Some("Ambient Occlusion: Off")
-                    && occlusion_on
-                        == vec![Intent::Setting(
-                            "display.ambient_occlusion".into(),
-                            "on".into(),
-                        )],
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!(
-                    "Anisotropic Filtering shows 16x and steps down to 8x: {anisotropy_shown:?} {anisotropy_down:?}"
-                ),
-                anisotropy_shown.as_deref() == Some("Anisotropic Filtering: 16x")
-                    && anisotropy_down
-                        == vec![Intent::Setting("display.anisotropy".into(), "8".into())],
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("Cancel puts the page back and closes: {cancelled:?}"),
-                cancelled
-                    == vec![
-                        Intent::Setting("display.msaa".into(), "4".into()),
-                        Intent::Setting("display.vsync".into(), "true".into()),
-                    ]
-                    && cancel_closed,
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("the window in use is chosen: {current:?}"),
-                current == Some(1),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("a row chosen, OK shows it and closes: {applied:?}"),
-                applied
-                    == vec![
-                        Intent::Setting("display.size".into(), String::new()),
-                        Intent::Setting("display.mode".into(), "borderless".into()),
-                    ]
-                    && ok_closed,
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!(
-                    "the pointer passing over a row leaves the choice, a click chooses it: {passed_over:?} {clicked:?}"
-                ),
-                passed_over == Some(1) && clicked == Some(0),
-            )
-        })
-        .map(|()| "volumes, anti-aliasing, shadows, ambient occlusion, cancel, resolution".into())
-    })]
+            .and_then(|()| {
+                expect(
+                    &format!("Down skips section row 6, Up skips back: {visited:?} {up_from_7:?}"),
+                    visited == [1, 2, 3, 4, 5, 7, 8, 9, 10].map(Some)
+                        && up_from_7 == Some(9),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "hover/click on section header skips it: {after_hover:?} {click_intents:?} {stayed_on_graphics}"
+                    ),
+                    after_hover == Some(1) && click_intents.is_empty() && stayed_on_graphics,
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Gamma shows 100% and steps in 5%: {gamma_shown:?} {gamma_steps:?}"),
+                    gamma_shown.as_deref() == Some("Gamma: 100%")
+                        && gamma_steps
+                            == [
+                                vec![setting("display.gamma", "0.45")],
+                                vec![setting("display.gamma", "0.55")],
+                            ],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Frame limit shown & stepped: {limits_shown:?} {frame_arrows:?}"),
+                    limits_shown
+                        == [
+                            Some("Frame rate limit: 75 FPS".into()),
+                            Some("Frame rate limit: 60 FPS".into()),
+                            Some("Frame rate limit: Off".into()),
+                        ]
+                        && frame_arrows
+                            == [
+                                vec![setting(FRAME_LIMIT, "240")],
+                                vec![setting(FRAME_LIMIT, "60")],
+                                vec![setting(FRAME_LIMIT, "90")],
+                            ],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "Sharpening greyed under MSAA, active under TAA: {sharpen_under_msaa} {sharpen_under_taa}"
+                    ),
+                    sharpen_under_msaa && sharpen_under_taa,
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "Classic greys Enhanced rows, and each anti-aliasing greys the passes it stops: {classic_greyed} {requirements_greyed:?}"
+                    ),
+                    classic_greyed && requirements_greyed.iter().all(|ok| *ok),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Cloth Physics defaults to Medium and steps to High: {cloth_shown:?} {cloth_to_high:?}"),
+                    cloth_shown.as_deref() == Some("Cloth Physics: Medium")
+                        && cloth_to_high == vec![setting(CLOTH_KEY, "high")],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Default resets options_graphics: {reset:?}"),
+                    reset == [Intent::Setting("reset".into(), "options_graphics".into())],
+                )
+            })
+            .map(|()| "sections skipped, gamma, frame limit, sharpening, contextual greying, reset".into())
+        }),
+    ]
 }
 
 /// The Feedback page's layout as the probes make it (`optfeedback`): the
@@ -2423,41 +2612,17 @@ fn settings_of(intents: &[Intent]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// kjk's Interface page: the graphics page opens it from its framed button
-/// in the unused force speed box's place. It is a list on the Feedback
-/// page's layout under its own title. Its ten rows are the menu width,
-/// the image aspect ratio, the text size, the text scale, the notifications
-/// in the corner, the target block at the top centre, the frame rate limit,
-/// the sharpening, Cloth Physics and "Join nearby conversations", which is
-/// ticked while unset. Cloth Physics is set to Medium, as the game's
-/// defaults set it. A stepped row shows its name and its value and has no
-/// check box.
-/// Activating each row sets its setting. Left and Right step the cursor's
-/// stepped row back and on, and wrap. The frame rate limit's row shows a
-/// rate the list does not have, written in the settings file by hand, as
-/// the game reads it, and steps from it to the nearest listed rate. The
-/// description box tells the cursor's row. With nothing set, every option is KOTOR 2's way: the menus
-/// fill the screen, pictures stretch, the text is KOTOR 2's size, the
-/// notifications are centred, the target block floats and the frame rate
-/// has no limit.
+/// kjk's Interface page: the Display section of the unified graphics page opens
+/// it from its `Interface` row. It is a list on the Feedback page's layout
+/// under its own title, containing ONLY the six UI/HUD settings (`Menu width`,
+/// `Maintain image aspect ratio`, `Text size`, `Text scale`, `Notifications in
+/// the corner`, `Target block at the top centre`).
 pub(super) fn interface_options() -> Vec<Check> {
     use crate::draw::{
         CORNER_NOTICES, IMAGE_ASPECT, MenuWidth, SmallFonts, TARGET_TOP, TextScale, image_aspect,
         kjk_option,
     };
-    use crate::screens::options::{CLOTH_KEY, FRAME_LIMIT, JOIN_TALKS, SHARPENING};
     let mut assets = Fake::new();
-    assets.layouts.insert(
-        "optgraphics",
-        root(
-            640,
-            480,
-            vec![
-                check_box("CB_FORCESPEED", 0, 100),
-                linked("BTN_ADVANCED", 1, 140, -1, -1),
-            ],
-        ),
-    );
     assets.layouts.insert("optfeedback", option_list_layout());
     let vm = settings_vm(&[
         (MenuWidth::SETTING, "16x9"),
@@ -2465,50 +2630,11 @@ pub(super) fn interface_options() -> Vec<Check> {
         (SmallFonts::SETTING, "auto"),
         (CORNER_NOTICES, "false"),
         (TARGET_TOP, "true"),
-        (SHARPENING, "0.35"),
-        (CLOTH_KEY, "medium"),
     ]);
     let mut graphics = opened("options_graphics", &mut assets, &vm);
-    press(&mut graphics, &mut assets, &vm, "CB_FORCESPEED");
+    graphics.step(&mut assets, &vm, &keys(&[Key::Down]));
+    graphics.step(&mut assets, &vm, &keys(&[Key::Activate]));
     let reached = graphics.top().map(|screen| screen.0);
-    // A pre-Aspyr or modded optgraphics layout has no CB_FORCESPEED; the
-    // graphics page adds the Interface button below CB_GRASS and threads
-    // focus between CB_GRASS and BTN_RESOLUTION, while the controller page
-    // on the same layout does not add it.
-    let mut pre_aspyr_assets = Fake::new();
-    pre_aspyr_assets.layouts.insert(
-        "optgraphics",
-        root(
-            800,
-            600,
-            vec![
-                Control {
-                    kind: Kind::CheckBox,
-                    ..linked("CB_SHADOWS", 6, 196, 8, 7)
-                },
-                Control {
-                    kind: Kind::CheckBox,
-                    ..linked("CB_GRASS", 7, 240, 6, 5)
-                },
-                linked("BTN_RESOLUTION", 5, 435, 7, 8),
-                linked("BTN_ADVANCED", 8, 470, 5, 6),
-                super::vm_screens::label("LB_DESC", 134),
-            ],
-        ),
-    );
-    let mut pre_aspyr = opened("options_graphics", &mut pre_aspyr_assets, &vm);
-    let pre_aspyr_label = pre_aspyr.text_of("CB_FORCESPEED", &vm);
-    pre_aspyr.step(&mut pre_aspyr_assets, &vm, &keys(&[Key::Down]));
-    pre_aspyr.step(&mut pre_aspyr_assets, &vm, &keys(&[Key::Down]));
-    let pre_aspyr_help = pre_aspyr
-        .state_of("LB_DESC", &vm)
-        .and_then(|state| state.text);
-    pre_aspyr.step(&mut pre_aspyr_assets, &vm, &keys(&[Key::Down]));
-    pre_aspyr.step(&mut pre_aspyr_assets, &vm, &keys(&[Key::Up]));
-    pre_aspyr.step(&mut pre_aspyr_assets, &vm, &keys(&[Key::Activate]));
-    let pre_aspyr_reached = pre_aspyr.top().map(|screen| screen.0);
-    let controller = opened("options_controller", &mut pre_aspyr_assets, &vm);
-    let controller_has_forcespeed = controller.state_of("CB_FORCESPEED", &vm).is_some();
     let mut page = opened("options_interface", &mut assets, &vm);
     let title = page
         .text_of("LBL_TITLE", &vm)
@@ -2519,7 +2645,7 @@ pub(super) fn interface_options() -> Vec<Check> {
             (
                 String::from_utf8_lossy(&row.text).into_owned(),
                 row.checked,
-                row.unmarked,
+                row.look.unmarked,
             )
         })
         .collect();
@@ -2530,10 +2656,6 @@ pub(super) fn interface_options() -> Vec<Check> {
         ("Text scale: 100%", false, true),
         ("Notifications in the corner", false, false),
         ("Target block at the top centre", true, false),
-        ("Frame rate limit: Off", false, true),
-        ("Sharpening: Medium", false, true),
-        ("Cloth Physics: Medium", false, true),
-        ("Join nearby conversations", true, false),
     ]
     .map(|(words, checked, unmarked)| (words.to_string(), checked, unmarked));
     // Each row activated once over the settings above, from the first row
@@ -2545,10 +2667,6 @@ pub(super) fn interface_options() -> Vec<Check> {
         (TextScale::SETTING, "110"),
         (CORNER_NOTICES, "true"),
         (TARGET_TOP, "false"),
-        (FRAME_LIMIT, "30"),
-        (SHARPENING, "0.6"),
-        (CLOTH_KEY, "high"),
-        (JOIN_TALKS, "false"),
     ]
     .map(|(key, value)| (key.to_string(), value.to_string()));
     let mut activated = Vec::new();
@@ -2563,8 +2681,6 @@ pub(super) fn interface_options() -> Vec<Check> {
         let raised = page.step(&mut assets, &vm, &keys(&[Key::Activate])).intents;
         activated.extend(settings_of(&raised));
     }
-    // What Left or Right sets on the row `row` of a page just opened, with
-    // the setting `setting` at `value`.
     let arrow = |setting: &str, value: Option<&str>, row: usize, key: Key| {
         let vm = settings_vm(&value.map_or(vec![], |value| vec![(setting, value)]));
         let mut assets = Fake::new();
@@ -2577,44 +2693,16 @@ pub(super) fn interface_options() -> Vec<Check> {
             .pop()
             .map(|(_, value)| value)
     };
-    // Left and Right on the target block's row, a check box, set nothing.
     let on_check = [
         arrow(TARGET_TOP, None, 5, Key::Left),
         arrow(TARGET_TOP, None, 5, Key::Right),
     ];
-    // Left and Right on the text scale's row, in the middle and at each end
-    // of its values, then on the frame rate limit's row, unset and at 240.
-    // Then the frame rate limit at rates the list does not have, written in
-    // the settings file by hand: 75, " 60 " and 300. Then the sharpening's
-    // row from Medium down to Low and Off, and from High on to Off.
     let arrows = [
         arrow(TextScale::SETTING, None, 3, Key::Left),
         arrow(TextScale::SETTING, None, 3, Key::Right),
         arrow(TextScale::SETTING, Some("150"), 3, Key::Right),
         arrow(TextScale::SETTING, Some("80"), 3, Key::Left),
-        arrow(FRAME_LIMIT, None, 6, Key::Left),
-        arrow(FRAME_LIMIT, Some("240"), 6, Key::Right),
-        arrow(FRAME_LIMIT, Some("75"), 6, Key::Left),
-        arrow(FRAME_LIMIT, Some("75"), 6, Key::Right),
-        arrow(FRAME_LIMIT, Some(" 60 "), 6, Key::Right),
-        arrow(FRAME_LIMIT, Some("300"), 6, Key::Left),
-        arrow(FRAME_LIMIT, Some("300"), 6, Key::Right),
-        arrow(SHARPENING, Some("0.35"), 7, Key::Left),
-        arrow(SHARPENING, Some("0.2"), 7, Key::Left),
-        arrow(SHARPENING, Some("0"), 7, Key::Right),
-        arrow(SHARPENING, Some("0.6"), 7, Key::Right),
     ];
-    // The frame rate limit's row with the setting at each of these, as the
-    // game reads them.
-    let limits_shown = ["75", " 60 ", "fast"].map(|value| {
-        let vm = settings_vm(&[(FRAME_LIMIT, value)]);
-        let mut assets = Fake::new();
-        assets.layouts.insert("optfeedback", option_list_layout());
-        let page = opened("options_interface", &mut assets, &vm);
-        option_rows(&page, &vm)
-            .get(6)
-            .map(|row| String::from_utf8_lossy(&row.text).into_owned())
-    });
     let reset = press(&mut page, &mut assets, &vm, "BTN_DEFAULT");
     let unset = std::collections::BTreeMap::new();
     let kotor2 = (
@@ -2631,39 +2719,13 @@ pub(super) fn interface_options() -> Vec<Check> {
         )
         .and_then(|()| {
             expect(
-                &format!("pre-Aspyr optgraphics adds Interface button: {pre_aspyr_label:?}"),
-                pre_aspyr_label == Some(crate::strings::bytes(crate::strings::INTERFACE)),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                "pre-Aspyr optgraphics shows Interface help on focus",
-                pre_aspyr_help == Some(crate::strings::bytes(crate::strings::INTERFACE_HELP)),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!(
-                    "pre-Aspyr optgraphics navigates Down/Up to Interface and opens it: {pre_aspyr_reached:?}"
-                ),
-                pre_aspyr_reached == Some("options_interface"),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                "options_controller does not synthesize CB_FORCESPEED",
-                !controller_has_forcespeed,
-            )
-        })
-        .and_then(|()| {
-            expect(
                 &format!("the page's title is its own: {title:?}"),
                 title.as_deref() == Some(crate::strings::INTERFACE),
             )
         })
         .and_then(|()| {
             expect(
-                &format!("the ten rows, their boxes ticked or left out: {shown:?}"),
+                &format!("the six UI/HUD rows, their boxes ticked or left out: {shown:?}"),
                 shown == rows,
             )
         })
@@ -2693,25 +2755,8 @@ pub(super) fn interface_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("Left and Right step the text scale, the frame rate limit and the sharpening, and wrap: {arrows:?}"),
-                arrows
-                    == [
-                        "90", "110", "80", "150", "240", "0", "60", "90", "90", "240", "0", "0.2",
-                        "0", "0.2", "0",
-                    ]
-                    .map(|value| Some(value.to_string())),
-            )
-        })
-        .and_then(|()| {
-            expect(
-                &format!("the frame rate limit's row shows the rate the game reads: {limits_shown:?}"),
-                limits_shown
-                    == [
-                        "Frame rate limit: 75 FPS",
-                        "Frame rate limit: 60 FPS",
-                        "Frame rate limit: Off",
-                    ]
-                    .map(|text| Some(text.to_string())),
+                &format!("Left and Right step the text scale and wrap: {arrows:?}"),
+                arrows == ["90", "110", "80", "150"].map(|value| Some(value.to_string())),
             )
         })
         .and_then(|()| {
@@ -2721,7 +2766,8 @@ pub(super) fn interface_options() -> Vec<Check> {
             )
         })
         .map(|()| {
-            "title, ten rows, KOTOR 2 when unset, activate, help, Left and Right, default".into()
+            "title, six UI/HUD rows, KOTOR 2 when unset, activate, help, Left and Right, default"
+                .into()
         })
     })]
 }
@@ -2744,7 +2790,7 @@ pub(super) fn interface_options() -> Vec<Check> {
 /// blocks are switched off, so the page has no row for them.
 pub(super) fn saber_options() -> Vec<Check> {
     use crate::screens::options::SABER_RULES_KEY as RULES;
-    use crate::screens::options::{DAMAGE_ENEMIES, DAMAGE_PARTY};
+    use crate::screens::options::{DAMAGE_ENEMIES, DAMAGE_PARTY, JOIN_TALKS};
     use crate::strings;
     const HILT: &str = "saber.hilt.single";
     const STAFF: &str = "saber.hilt.double";
@@ -2762,13 +2808,13 @@ pub(super) fn saber_options() -> Vec<Check> {
                 (
                     String::from_utf8_lossy(&row.text).into_owned(),
                     row.checked,
-                    row.unmarked,
-                    row.greyed,
+                    row.look.unmarked,
+                    row.look.greyed,
                 )
             })
             .collect()
     };
-    let rows = |rows: [(&str, bool, bool, bool); 9]| {
+    let rows = |rows: [(&str, bool, bool, bool); 10]| {
         rows.map(|(words, checked, unmarked, greyed)| {
             (words.to_string(), checked, unmarked, greyed)
         })
@@ -2821,13 +2867,14 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Movie Duels stances", true, false, false),
         ("Damage taken by party: 100%", false, true, false),
         ("Damage taken by enemies: 100%", false, true, false),
+        ("Join nearby conversations", true, false, false),
     ]);
     // Only the damage rows have minus and plus arrows.
     let arrows: Vec<bool> = option_rows(&page, &with)
         .iter()
         .map(|row| row.arrows)
         .collect();
-    let activated: Vec<_> = (0..9)
+    let activated: Vec<_> = (0..10)
         .flat_map(|row| on_row(&with, row, Key::Activate))
         .collect();
     let wanted = set(&[
@@ -2840,6 +2887,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("game.stance_sets", "false"),
         (DAMAGE_PARTY, "150"),
         (DAMAGE_ENEMIES, "150"),
+        (JOIN_TALKS, "false"),
     ]);
     let back = [
         on_row(&with, 0, Key::Left),
@@ -2862,6 +2910,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Movie Duels stances", false, false, true),
         ("Damage taken by party: 100%", false, true, false),
         ("Damage taken by enemies: 100%", false, true, false),
+        ("Join nearby conversations", true, false, false),
     ]);
     let both_offered = [on_row(&bare, 0, Key::Activate), on_row(&bare, 0, Key::Left)].concat();
     let still = on_row(&bare, 6, Key::Activate);
@@ -2942,7 +2991,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("only the two damage rows have arrows: {arrows:?}"),
-                arrows == [[false; 7].as_slice(), &[true; 2]].concat(),
+                arrows == [[false; 7].as_slice(), &[true; 2], &[false]].concat(),
             )
         })
         .and_then(|()| {
@@ -3049,7 +3098,7 @@ pub(super) fn option_list_rows() -> Vec<Check> {
                     .as_ref()
                     .map(|value| String::from_utf8_lossy(value).into_owned()),
                 row.checked,
-                row.unmarked,
+                row.look.unmarked,
             )
         })
         .collect();
@@ -3121,7 +3170,7 @@ pub(super) fn feedback_options() -> Vec<Check> {
     let rows = option_rows(&page, &vm);
     let shown: Vec<_> = rows
         .iter()
-        .map(|row| (row.told, row.checked, row.greyed))
+        .map(|row| (row.told, row.checked, row.look.greyed))
         .collect();
     let kotor2: Vec<_> = CHOICES
         .iter()
@@ -3601,7 +3650,12 @@ pub(super) fn equip_lists_as_kotor() -> Vec<Check> {
             .map_or(Vec::new(), |list| {
                 list.rows
                     .iter()
-                    .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.refused))
+                    .map(|row| {
+                        (
+                            String::from_utf8_lossy(&row.text).into_owned(),
+                            row.look.refused,
+                        )
+                    })
                     .collect()
             })
     };
@@ -3625,7 +3679,12 @@ pub(super) fn equip_lists_as_kotor() -> Vec<Check> {
         .state_of("LB_DESC", &vm)
         .and_then(|state| state.list)
         .and_then(|list| list.rows.first().cloned())
-        .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.refused));
+        .map(|row| {
+            (
+                String::from_utf8_lossy(&row.text).into_owned(),
+                row.look.refused,
+            )
+        });
     vec![check("equip_lists_as_kotor", {
         expect(&format!("rows {rows:?}"), rows == wanted)
             .and_then(|()| {
@@ -3677,12 +3736,12 @@ pub(super) fn equip_tells_off_hand() -> Vec<Check> {
         let red = stack
             .state_of("LB_ITEMS", &vm)
             .and_then(|state| state.list)
-            .is_some_and(|list| list.rows.iter().any(|row| row.refused));
+            .is_some_and(|list| list.rows.iter().any(|row| row.look.refused));
         let told = stack
             .state_of("LB_DESC", &vm)
             .and_then(|state| state.list)
             .and_then(|list| list.rows.first().cloned())
-            .filter(|row| row.refused)
+            .filter(|row| row.look.refused)
             .map(|row| String::from_utf8_lossy(&row.text).into_owned());
         (red, told)
     };
@@ -3796,7 +3855,7 @@ pub(super) fn character_stance() -> Vec<Check> {
     let shown = |stack: &Stack, vm: &ViewModel| {
         stack.state_of(STANCE, vm).map(|state| {
             let words = String::from_utf8_lossy(&state.text.unwrap_or(Vec::new())).into_owned();
-            (words, state.greyed, state.hidden)
+            (words, state.look.greyed, state.hidden)
         })
     };
     // The session's rules, whether the level has sets, the saved pick and
@@ -3902,8 +3961,11 @@ pub(super) fn equip_locks_slots() -> Vec<Check> {
         me.locked = 1 << 5;
     }
     let mut stack = opened("equip", &mut assets, &vm);
-    let red = ["BTN_INV_WEAP_L", "BTN_INV_WEAP_L2", "BTN_INV_WEAP_R"]
-        .map(|tag| stack.state_of(tag, &vm).is_some_and(|state| state.refused));
+    let red = ["BTN_INV_WEAP_L", "BTN_INV_WEAP_L2", "BTN_INV_WEAP_R"].map(|tag| {
+        stack
+            .state_of(tag, &vm)
+            .is_some_and(|state| state.look.refused)
+    });
     let raised = press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_L");
     let told = stack.top().map(|screen| screen.0);
     vec![check("equip_locks_slots", {
@@ -4934,7 +4996,7 @@ fn bar_setup_layout() -> Check {
         let grid_top = stack.extent_of("LBL_GROUP0").map(|rect| rect.top);
         let above = counts[0] == 0 || slots_bottom.zip(grid_top).is_some_and(|(bottom, top)| bottom < top);
         // Grey means hidden from the wheel, and nothing else, on this page.
-        let dimmed = |tag: &str| shown(tag).is_some_and(|state| state.dimmed);
+        let dimmed = |tag: &str| shown(tag).is_some_and(|state| state.look.dimmed);
         let heal_dimmed = counts[0] == 0
             || (dimmed("LBL_PICK0_3") == (counts[0] == 4)
                 && !dimmed("LBL_PICK0_0")

@@ -1,6 +1,6 @@
 //! A character's meshes drawn again over themselves, as the game's
 //! executable does for two of its `ProgFX` (read off the Mac build), each
-//! shell sharing its mesh and skin (`glow_shell.wgsl`):
+//! shell sharing its mesh and skin (`glow_shell.wesl`):
 //!
 //! - A glow (1401 to 1426: the energy shields, the Force powers' flashes,
 //!   carbonite, stealth): each vertex pushed `PUSH_M` out along its normal,
@@ -13,7 +13,7 @@
 //!   scene there displaced by its ring texture, so the character is a
 //!   ripple in what is behind it. Here the meshes are hidden and their
 //!   shells, beside them, show the scene behind (Bevy's view transmission
-//!   texture) displaced by the same rings (`ring_distort.wgsl`).
+//!   texture) displaced by the same rings (`ring_distort.wesl`).
 //! - A hologram (KOTOR 2's creatures whose template sets `Hologram`): as
 //!   TSL's executable draws one, each mesh is drawn in its place by its
 //!   hologram programs, not lit. The fragment program takes the luminance
@@ -41,7 +41,7 @@ use bevy::shader::ShaderRef;
 use crate::material::{self, OdysseyMaterial, Surface};
 use crate::scene;
 
-const SHADER: Handle<Shader> = uuid_handle!("8b2f4c61-0d7e-4a39-b5c8-1e6f3a9d7b24");
+pub(crate) const SHADER: Handle<Shader> = uuid_handle!("8b2f4c61-0d7e-4a39-b5c8-1e6f3a9d7b24");
 
 /// How far a glow's shell stands out of its mesh (metres): the game's
 /// vertex program's `program.env[12].x`.
@@ -51,7 +51,7 @@ pub struct GlowShellPlugin;
 
 impl Plugin for GlowShellPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "glow_shell.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "glow_shell.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<GlowMaterial>::default());
     }
 }
@@ -118,6 +118,17 @@ impl GlowMaterial {
                 shell(hologram, Surface::Blend, true),
             ])
             .collect()
+    }
+
+    /// Index into `GlowMaterial::stand_ins()` for pipeline warm-up.
+    pub(crate) fn warmup_index(&self) -> Option<usize> {
+        if self.distorts() {
+            Some(Surface::ALL.len())
+        } else if self.hologram() {
+            Some(Surface::ALL.len() + if self.depth_only { 2 } else { 1 })
+        } else {
+            Surface::ALL.iter().position(|&s| s == self.surface)
+        }
     }
 
     /// A mark's stage (`body_marks`): `texture` by the mark's own UVs,

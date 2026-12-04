@@ -10,7 +10,7 @@ use asset_odyssey::module::RoomIr;
 
 use super::{
     Current, EXACT, FORMAT, Facing, Fingerprint, Placed, RoomModels, Verdict, bits, fit,
-    lightmap_digests, parse, stamp, text, verdict,
+    lightmap_approx_digests, lightmap_digests, model_approx_digest, parse, stamp, text, verdict,
 };
 use crate::probe_kit::{Checks, check};
 
@@ -19,6 +19,10 @@ pub fn probes() -> Checks {
     vec![
         ("the_text_reads_back", the_text_reads_back()),
         ("a_verdict_follows_the_parts", a_verdict_follows_the_parts()),
+        (
+            "tolerant_matching_resaved_mdl_and_placeable",
+            tolerant_matching_resaved_mdl_and_placeable(),
+        ),
     ]
 }
 
@@ -60,15 +64,24 @@ fn the_text_reads_back() -> Result<String, String> {
         "0123456789abcdef0123456789abcdef",
         "fedcba9876543210fedcba9876543210",
     );
-    let read = parse(&text(&print));
+    let written = text(&print);
+    let read = parse(&written);
     check(
         read.as_ref() == Some(&print),
         format!("{print:?} read back as {read:?}"),
-    )
+    )?;
+    let old = read_as_v0_21(&written);
+    let want = Some((
+        print.area.clone(),
+        print.format,
+        print.rooms.clone(),
+        print.placeables.clone(),
+    ));
+    check(old == want, format!("v0.21 reader saw {old:?}"))
 }
 
 /// The same fingerprint gives the whole bake. Other placeables give its
-/// lightmaps alone. Other rooms, or another format, refuse it.
+/// lightmaps alone. Other rooms or another format refuse it.
 fn a_verdict_follows_the_parts() -> Result<String, String> {
     let stamp = plain("a", "r", "p");
     let same = verdict(&stamp, &stamp);
@@ -92,13 +105,22 @@ fn a_verdict_follows_the_parts() -> Result<String, String> {
         format!("other rooms give {rebuilt:?}"),
     )?;
     let older = Fingerprint {
+        format: FORMAT.saturating_sub(1),
+        ..stamp.clone()
+    };
+    let older_refused = verdict(&older, &stamp);
+    check(
+        matches!(older_refused, Verdict::Refused(_)),
+        format!("older format gives {older_refused:?}"),
+    )?;
+    let newer = Fingerprint {
         format: FORMAT + 1,
         ..stamp.clone()
     };
-    let older = verdict(&stamp, &older);
+    let newer_refused = verdict(&newer, &stamp);
     check(
-        matches!(older, Verdict::Refused(_)),
-        format!("another format gives {older:?}"),
+        matches!(newer_refused, Verdict::Refused(_)),
+        format!("another format gives {newer_refused:?}"),
     )
 }
 
@@ -376,15 +398,18 @@ fn current_of(
 ) -> Current {
     let models = models_of(models);
     let (lightmaps, rooms_of) = lightmap_digests(rooms, &models);
+    let lightmaps_approx = lightmap_approx_digests(rooms, &models);
     Current {
         print: plain("101per", "rooms", "placeables"),
         lightmaps,
+        lightmaps_approx,
         rooms_of,
         named: super::named_lightmaps(&models),
         placed,
         models: (placeable_models.iter())
             .map(|(name, digest)| ((*name).to_string(), (*digest).to_string()))
             .collect(),
+        models_approx: BTreeMap::new(),
     }
 }
 
@@ -491,6 +516,13 @@ fn each_lightmap_falls_back_by_itself() -> Result<String, String> {
         wrong.push(format!(
             "an area with no matching lightmap is baked: {judged_none:?}"
         ));
+    }
+    let older_v2 = Fingerprint {
+        format: FORMAT.saturating_sub(1),
+        ..stamped.clone()
+    };
+    if !matches!(fit(&older_v2, &baked), Some(Err(_))) {
+        wrong.push("an older format is not refused".into());
     }
     let older = Fingerprint {
         format: FORMAT + 1,
@@ -621,9 +653,11 @@ fn the_exact_lines_read_back_in_both_readers() -> Result<String, String> {
             ("lm0".into(), "a".repeat(32)),
             ("lm1".into(), "b".repeat(32)),
         ]),
+        lightmaps_approx: BTreeMap::new(),
         backdrops: ["sky".to_string()].into(),
         placed,
         models: BTreeMap::from([("crate01".into(), "c".repeat(32))]),
+        models_approx: BTreeMap::new(),
     };
     let print = Fingerprint {
         exact: Some(exact),
@@ -652,5 +686,110 @@ fn the_exact_lines_read_back_in_both_readers() -> Result<String, String> {
     check(
         skipped == [Some(false), Some(false)],
         format!("another version and a broken line read as having exact lines: {skipped:?}"),
+    )
+}
+
+/// Re-saved room & placeable MDLs with sub-millimetre / sub-UV float drift
+/// or reordered/merged meshes keep their bake match via `*-approx` digests
+/// and small GIT tolerance (`5 mm`, `0.01 rad`), while larger changes fail.
+fn tolerant_matching_resaved_mdl_and_placeable() -> Result<String, String> {
+    let crate_ir = |drift: f32, reversed: bool| -> ModelIr {
+        let mut corners = [
+            ([0.0 + drift, 0.0, 0.0], [0.0, 0.0]),
+            ([1.0, 0.0, 0.0], [0.0, 0.0]),
+            ([1.0, 1.0, 0.0], [0.0, 0.0]),
+            ([0.0, 1.0, 0.0], [0.0, 0.0]),
+        ];
+        if reversed {
+            corners.reverse();
+            model(
+                "crate01",
+                vec![node([0.0; 3])],
+                vec![mesh(0, &corners, &[3, 2, 1, 3, 1, 0], None, "crate")],
+            )
+        } else {
+            model(
+                "crate01",
+                vec![node([0.0; 3])],
+                vec![mesh(0, &corners, &[0, 1, 2, 0, 2, 3], None, "crate")],
+            )
+        }
+    };
+    let baked_crate = crate_ir(0.0, false);
+    let resaved_crate = crate_ir(0.0002, true);
+    let shifted_crate = crate_ir(0.05, false);
+
+    let mut baked = current_of(
+        &[room("room01", [10.0, 20.0, 0.0])],
+        vec![("room01", room_model(vec![square_mesh(SQUARE)]))],
+        vec![crate_at(0, "crate01", 1.0, 0.5)],
+        &[("crate01", &super::model_digest(&baked_crate))],
+    );
+    baked
+        .models_approx
+        .insert("crate01".into(), model_approx_digest(&baked_crate));
+    let (stamped, _) = stamp(&baked, &BTreeSet::from(["lm0".to_string()]));
+    let reparsed = parse(&text(&stamped)).ok_or("reparse failed")?;
+
+    let drifted_square =
+        SQUARE.map(|(p, uv)| ([p[0] + 0.0002, p[1], p[2]], [uv[0] + 0.0001, uv[1]]));
+    let mut resaved = current_of(
+        &[room("room01", [10.0, 20.0, 0.0])],
+        vec![("room01", room_model(vec![square_mesh(drifted_square)]))],
+        vec![crate_at(4, "crate01", 1.002, 0.503)],
+        &[("crate01", &super::model_digest(&resaved_crate))],
+    );
+    resaved
+        .models_approx
+        .insert("crate01".into(), model_approx_digest(&resaved_crate));
+    let matched = fit(&reparsed, &resaved).ok_or("no exact")??;
+    check(
+        matched.matching == BTreeSet::from(["lm0".to_string()])
+            && matched.placeables.get(&4) == Some(&0)
+            && !matched.placeables_differ,
+        format!("expected drifted MDL to match cleanly: {matched:?}"),
+    )?;
+
+    // Legacy fingerprint without *-approx lines must still parse & match exact.
+    let mut legacy = reparsed.clone();
+    if let Some(exact) = legacy.exact.as_mut() {
+        exact.lightmaps_approx.clear();
+        exact.models_approx.clear();
+    }
+    let legacy_matched = fit(&legacy, &baked).ok_or("no exact")??;
+    check(
+        legacy_matched.matching.contains("lm0") && legacy_matched.placeables.get(&0) == Some(&0),
+        format!("legacy match failed: {legacy_matched:?}"),
+    )?;
+
+    // Large wall shift (10 cm) and shifted/rotated crate must fail.
+    let moved_square = SQUARE.map(|(p, uv)| ([p[0] + 0.1, p[1], p[2]], uv));
+    let mut broken = current_of(
+        &[room("room01", [10.0, 20.0, 0.0])],
+        vec![("room01", room_model(vec![square_mesh(moved_square)]))],
+        vec![crate_at(4, "crate01", 1.2, 1.5)],
+        &[("crate01", &super::model_digest(&shifted_crate))],
+    );
+    broken
+        .models_approx
+        .insert("crate01".into(), model_approx_digest(&shifted_crate));
+    let refused = fit(&reparsed, &broken).ok_or("no exact")??;
+    check(
+        refused.matching.is_empty() && refused.placeables.is_empty() && refused.placeables_differ,
+        format!("expected moved geometry/placeable to fail: {refused:?}"),
+    )?;
+
+    // Directional companion maps (`*.dir.png`) must never enter `set_lightmaps`.
+    let temp_dir = std::env::temp_dir().join(format!("kjk-dir-probe-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+    std::fs::write(temp_dir.join("room_lm0.klm"), b"klm").map_err(|e| e.to_string())?;
+    std::fs::write(temp_dir.join("room_lm0.dir.png"), b"dir").map_err(|e| e.to_string())?;
+    std::fs::write(temp_dir.join("room_lm1.png"), b"png").map_err(|e| e.to_string())?;
+    let maps = super::set_lightmaps(&temp_dir);
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    check(
+        maps == BTreeSet::from(["room_lm0".to_string(), "room_lm1".to_string()]),
+        format!("unexpected set_lightmaps: {maps:?}"),
     )
 }

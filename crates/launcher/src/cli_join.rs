@@ -51,6 +51,9 @@ pub(crate) struct JoinArgs {
     /// Headless bot duration in seconds (used with `--headless`)
     #[arg(long)]
     seconds: Option<u64>,
+    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
+    #[arg(long)]
+    profile: Option<std::path::PathBuf>,
 }
 
 fn parse_lobby_script(text: &str) -> Result<kjk_game::lobby_guest::Script, String> {
@@ -88,6 +91,10 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
             seconds: args.seconds.unwrap_or(60),
         });
     }
+    let profile = match crate::cli_profile::load_flag(args.profile.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
     // Only a player's game keeps its seat's token for the next start.
     let player = kjk_game::crash::PlayerRun::of(args.headless, args.cmds.as_deref().unwrap_or(""));
     let spec = JoinSpec {
@@ -102,6 +109,7 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
         remember: player.0,
         // The log has it; stdout says only the end (`hashed … files`).
         status: &|_| {},
+        profile,
     };
     // The host's module is known once it answers: the screen shows none.
     launch(

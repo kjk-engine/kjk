@@ -35,6 +35,7 @@ use asset_odyssey::texture::{FrameStrip, TextureIr};
 
 use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
 use crate::model_fx::{SprayAssets, SprayStores};
+use crate::particle_light::{ParticleLight, SpriteLight};
 use crate::quad_list::{QuadList, Quads};
 use crate::scene::SceneEntity;
 use crate::viewer::{Effect, EffectBlend, Effects};
@@ -46,7 +47,7 @@ pub struct EffectsPlugin;
 
 impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "refraction.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "refraction.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<RefractionMaterial>::default())
             .add_systems(Startup, keep_transmission)
             .add_systems(
@@ -142,12 +143,12 @@ pub(crate) struct Look {
 }
 
 pub(crate) struct ShaderMeshes {
-    shaders: BTreeMap<String, (QuadList, Look)>,
+    shaders: BTreeMap<String, (Entity, QuadList, Look)>,
     empty: std::collections::BTreeSet<String>,
 }
 
 impl ShaderMeshes {
-    fn new(shaders: BTreeMap<String, (QuadList, Look)>) -> ShaderMeshes {
+    fn new(shaders: BTreeMap<String, (Entity, QuadList, Look)>) -> ShaderMeshes {
         ShaderMeshes {
             empty: shaders.keys().cloned().collect(),
             shaders,
@@ -170,13 +171,17 @@ impl ShaderMeshes {
             let made = material(blend, texture, [1.0; 3]);
             let list = QuadList::new(made, true, (&mut *meshes, &mut *buffers, &mut *materials));
             let (mesh, material) = list.drawn();
-            commands.spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                NoFrustumCulling,
-            ));
-            shaders.insert(name.clone(), (list, Look { blend, strip }));
+            let entity = commands
+                .spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    NoFrustumCulling,
+                    crate::legacy_blend::DynamicLegacyBounds::Empty,
+                ))
+                .id();
+            shaders.insert(name.clone(), (entity, list, Look { blend, strip }));
         }
         ShaderMeshes::new(shaders)
     }
@@ -188,16 +193,58 @@ impl ShaderMeshes {
 
     /// The look of a shader (lower-case), if it has a mesh.
     pub(crate) fn look(&self, shader: &str) -> Option<Look> {
-        self.shaders.get(shader).map(|&(_, look)| look)
+        self.shaders.get(shader).map(|&(_, _, look)| look)
     }
 
-    pub(crate) fn fill(&mut self, mut batches: BTreeMap<String, Batch>, assets: SprayAssets) {
+    /// Each shader's mesh made of its batch. An alpha-blended batch that
+    /// does not glow takes the room's light (`SpriteLight::light_quads`),
+    /// and its material says whether it did (`OdysseyMaterial::room_lit`).
+    /// Added and modulating batches are drawn as they are.
+    pub(crate) fn fill(
+        &mut self,
+        mut batches: BTreeMap<String, Batch>,
+        light: &mut SpriteLight<impl Fn(Vec3) -> Option<Vec3>>,
+        assets: SprayAssets,
+        vis: &mut Query<(
+            &mut Visibility,
+            &mut crate::legacy_blend::DynamicLegacyBounds,
+        )>,
+    ) {
         let (meshes, buffers, materials) = assets;
-        for (name, (list, _)) in &mut self.shaders {
-            let batch = batches.remove(name).unwrap_or_else(Batch::default);
+        for (name, (entity, list, look)) in &mut self.shaders {
+            let mut batch = batches.remove(name).unwrap_or_else(Batch::default);
             let empty = batch.is_empty();
             if empty && self.empty.contains(name) {
                 continue;
+            }
+            let bounds = if empty {
+                crate::legacy_blend::DynamicLegacyBounds::Empty
+            } else {
+                crate::legacy_blend::aabb_from_positions(&batch.positions).map_or(
+                    crate::legacy_blend::DynamicLegacyBounds::Unbounded,
+                    crate::legacy_blend::DynamicLegacyBounds::Box,
+                )
+            };
+            let next_vis = if empty {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            if let Ok((mut visibility, mut dyn_bounds)) = vis.get_mut(*entity) {
+                visibility.set_if_neq(next_vis);
+                dyn_bounds.set_if_neq(bounds);
+            }
+            let material = list.drawn().1;
+            if let Some(made) = materials.get(&material)
+                && sprite_takes_light(look.blend, made.params.glow.x)
+            {
+                let ambient = made.params.world_ambient.truncate();
+                let lit = light.light_quads(&batch.positions, &mut batch.colours, ambient);
+                if (made.params.glow.z > 0.5) != lit
+                    && let Some(mut made) = materials.get_mut(&material)
+                {
+                    made.room_lit(lit);
+                }
             }
             let quads = Quads {
                 positions: batch.positions,
@@ -278,15 +325,19 @@ pub fn spawn(
         let made = material(blend, textures.get(name.as_str()).cloned(), ambient);
         let list = QuadList::new(made, true, (&mut *meshes, &mut *buffers, &mut *materials));
         let (mesh, material) = list.drawn();
-        commands.spawn((
-            Mesh3d(mesh),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            NoFrustumCulling,
-            SceneEntity,
-        ));
+        let entity = commands
+            .spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(material),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                NoFrustumCulling,
+                crate::legacy_blend::DynamicLegacyBounds::Empty,
+                SceneEntity,
+            ))
+            .id();
         let strip = irs.get(name).and_then(|texture| texture.facts.strip);
-        shaders.insert(name.clone(), (list, Look { blend, strip }));
+        shaders.insert(name.clone(), (entity, list, Look { blend, strip }));
     }
     let refraction = effects.refraction_model.as_ref().map(|_| {
         let mesh = meshes.add(quads(Vec::new(), Vec::new(), Vec::new()));
@@ -568,6 +619,11 @@ fn draw_effects(
     drawn: Option<ResMut<EffectMeshes>>,
     cameras: Query<(&GlobalTransform, &Projection, &Camera), crate::lifecycle_view::SceneCamera>,
     mut stores: SprayStores,
+    room_light: ParticleLight,
+    mut shader_vis: Query<(
+        &mut Visibility,
+        &mut crate::legacy_blend::DynamicLegacyBounds,
+    )>,
 ) {
     let Some(mut drawn) = drawn else { return };
     let Ok((camera, projection, camera_info)) = cameras.single() else {
@@ -653,7 +709,12 @@ fn draw_effects(
             _ => {}
         }
     }
-    drawn.shaders.fill(batches, stores.assets());
+    drawn.shaders.fill(
+        batches,
+        &mut room_light.sprites(),
+        stores.assets(),
+        &mut shader_vis,
+    );
     let (meshes, ..) = stores.assets();
     let empty = refraction_indices.is_empty();
     if let Some(mesh) = &drawn.refraction
@@ -664,6 +725,16 @@ fn draw_effects(
         }
         drawn.refraction_empty = empty;
     }
+}
+
+/// Whether an effect shader's sprites take the room's light under Enhanced
+/// lighting (`particle_light`): alpha-blended ones that do not glow
+/// (`glow`, the material's `glow.x`, at most 1). Smoke puffs, dust and
+/// scorch marks on walls are alpha-blended. Added sprites (sparks, energy)
+/// shine by their own light. A modulating sprite (a saber's burn mark)
+/// multiplies the lit wall behind it already.
+pub(crate) fn sprite_takes_light(blend: EffectBlend, glow: f32) -> bool {
+    blend == EffectBlend::Alpha && glow <= 1.0
 }
 
 /// A shader's vertex colour from the effect's colour bytes: additive art

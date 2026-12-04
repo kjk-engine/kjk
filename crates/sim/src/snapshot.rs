@@ -431,7 +431,41 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// fighter (`Fighter::hidden`) and a door's or placeable's on its object state
 /// (`ObjectState::hidden`). Old saves: old snapshots read hidden = false for
 /// all creatures and objects.
-pub const VERSION: u32 = 124 + crate::pending::SNAPSHOT;
+/// 125: a sheet carries its Jedi Weapon Master class level
+/// (`Sheet::weapon_master_level`), progress carries live companion party
+/// numbers (`Progress::companions`), a fighter tracks armed Shield Breaker
+/// (`Fighter::shield_breaker`), and the action bar holds Shield Breaker
+/// (`FeatLine::ShieldBreaker`). Old saves: old saves read `weapon_master_level
+/// = 0`, an empty companion map, and `shield_breaker = false` without Shield
+/// Breaker on the action bar.
+/// 126: a walker keeps its avoided blockers, route-remaining progress, reroute
+/// count, pass-through stage, and lookahead next corner (`Walker`), and a mind
+/// keeps its wandering and door-wait flags and smooth bystander yield step
+/// (`Mind`). Old saves: old saves read empty avoided blockers, fresh
+/// route-progress baselines, stage 0, and no lookahead corner on walkers, and
+/// clear wandering/door-wait flags and no active bystander yield step on minds.
+/// 127: a mind keeps intense fight timing, side waits, feat change timing, and
+/// escape/drift/special state (`Mind::intense_until`, `Mind::used_at`,
+/// `Mind::feat_at`, `Pace::escape`, `Pace::escape_after`, `Pace::drift`,
+/// `Pace::special_began`), and `Picks::player` marks lines the player picked.
+/// Old saves: old saves read `intense_until = 0`, `used_at` all zero, `feat_at
+/// = 0`, no player feat marks, no escape under way, `escape_after = 0`, zero
+/// drift, and `special_began = 0`.
+/// 128: a saber's duel state drops the retired Force refill timers
+/// (`Duel::force_at`, `Duel::tick_at`). Old saves: old saves read and drop
+/// `force_at` and `tick_at`.
+/// 129: a character's Force keeps until when its regeneration stops after a
+/// power it paid for (`ForceState::cast_pause_until`). Old saves: old saves
+/// read `cast_pause_until = 0`: no character in an old save is in the pause
+/// after a power.
+/// 130: a door keeps whether a player closed it (`ObjectState::player_closed`).
+/// Old saves: old saves read `player_closed = false`: no door in an old save
+/// was closed by a player.
+/// 131: a placed object keeps a script-assigned faction override
+/// (`ObjectState::faction`). Old saves: old saves read `faction = None`: the
+/// object uses its template faction (and any script faction override is
+/// restored from script state on load).
+pub const VERSION: u32 = 131 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -535,6 +569,15 @@ pub struct ObjectState {
     pub trap: u8,
     /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
     pub hidden: bool,
+    /// A door a player closed (`world::uses`). When a player or a companion
+    /// in the party opens it again, its `OnOpen` does not run. Anything else
+    /// that opens it clears this: a script, a character outside the party, a
+    /// key or a blow.
+    pub player_closed: bool,
+    /// A door's or placeable's faction a script set
+    /// (`ChangeToStandardFaction`), so views on snapshots see it without
+    /// reading script state; `None` keeps its template's `faction`.
+    pub faction: Option<u8>,
 }
 
 /// `ObjectState::trap`'s bits.
@@ -570,7 +613,29 @@ impl ObjectState {
         damage: 0,
         trap: 0,
         hidden: false,
+        player_closed: false,
+        faction: None,
     };
+
+    /// A door opened to `state` by anything but a player's use. The door
+    /// forgets that a player closed it.
+    pub fn open_by_other(&mut self, state: u8) {
+        self.state = state;
+        self.player_closed = false;
+    }
+
+    /// A door a player closes.
+    pub(crate) fn close_by_player(&mut self) {
+        self.state = 0;
+        self.player_closed = true;
+    }
+
+    /// A door a player opens: whether it opens quietly, which it does when
+    /// a player closed it last.
+    pub(crate) fn reopen_by_player(&mut self, state: u8) -> bool {
+        self.state = state;
+        std::mem::take(&mut self.player_closed)
+    }
 
     /// Whether the door or placeable is locked: as it was last locked or
     /// unlocked, else as placed.
@@ -1742,6 +1807,30 @@ impl Snapshot {
         gone
     }
 
+    /// Remaps every [`EntityState`] stored in this snapshot
+    /// (live entities, departing entities, and stashed visited modules).
+    /// The callback returns whether the entity was modified.
+    pub(crate) fn remap_entities(&mut self, mut remap: impl FnMut(&mut EntityState) -> bool) {
+        for entity in &mut self.entities {
+            remap(entity);
+        }
+        for going in &mut self.departing {
+            remap(&mut going.entity);
+        }
+        if let Stash::Full(left) = &self.stash {
+            let mut stashed = left.modules.to_vec();
+            let mut changed = false;
+            for entry in &mut stashed {
+                for entity in &mut entry.entities {
+                    changed |= remap(entity);
+                }
+            }
+            if changed {
+                self.stash = Stash::new(stashed);
+            }
+        }
+    }
+
     pub fn get(&self, id: SimId) -> Option<&EntityState> {
         self.entities
             .binary_search_by_key(&id, |entity| entity.id)
@@ -1915,6 +2004,40 @@ impl Snapshot {
         shooter.fighter.as_ref().and_then(|fighter| fighter.target) == Some(target.id)
             || (from.party && to.party)
             || crate::module::relation(standing, from, to) == Relation::Hostile
+    }
+
+    /// The mines in this snapshot that a player's shot stops on
+    /// (`traps::shootable`), as floor-snapped `shot_box` bodies without
+    /// `BODY` set so a view's predicted bolt or aim line stops on them as on
+    /// the level rather than foretelling a creature hit.
+    pub fn shootable_mines(
+        &self,
+        (level, instances): (&crate::Level, &crate::Instances),
+    ) -> Vec<collision::Body> {
+        use crate::module::ObjectKind;
+        use crate::script::{Holder, Hook};
+        let table = level.module().map_or(&[][..], |module| &module.traps[..]);
+        self.entities
+            .iter()
+            .filter(|entity| matches!(entity.kind, Kind::Object(ObjectKind::Trigger, _)))
+            .filter_map(|entity| {
+                let state = entity.object?;
+                let facts = instances.of_entity(entity)?;
+                let found = facts.trap.as_ref()?;
+                let own =
+                    Hook::TrapTriggered.in_scripts(Holder::Object(facts.kind), &facts.scripts);
+                let row = table.get(usize::from(found.row));
+                crate::traps::shootable(state.trap, false, own, row).then_some(())?;
+                let middle = crate::traps::floor_middle(level, &facts.geometry, entity.position);
+                let (min, max) = crate::traps::shot_box(middle);
+                Some(collision::Body {
+                    entity: entity.id.0,
+                    min,
+                    max,
+                    contents: collision::Contents::BODY,
+                })
+            })
+            .collect()
     }
 
     /// Why the map page's return to the Ebon Hawk is refused now, as K1's
@@ -3596,6 +3719,14 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
             out.u16(object.damage);
             out.u8(object.trap);
             out.u8(u8::from(object.hidden));
+            out.u8(u8::from(object.player_closed));
+            match object.faction {
+                Some(faction) => {
+                    out.u8(1);
+                    out.u8(faction);
+                }
+                None => out.u8(0),
+            }
         }
         None => out.u8(0),
     }
@@ -3643,7 +3774,8 @@ pub(crate) fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
 /// `encode_sheet` as `versions` of the stored formats wrote it.
 pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
     sheet.encode_as(out, versions);
-    sheet.picks.encode(out);
+    let player = versions.snapshot >= crate::since::snapshot::AI_CHOICES.1;
+    sheet.picks.encode_as(out, player);
     if versions.snapshot >= crate::since::snapshot::FEAT_ACTION_BAR.1 {
         sheet.bar.encode_as(out, versions);
     }
@@ -3662,6 +3794,7 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
             input,
             items,
             input.since(crate::since::snapshot::FIX_FORCE_CYCLE),
+            input.since(crate::since::snapshot::AI_CHOICES),
         )?;
     }
     if input.since(crate::since::snapshot::FEAT_ACTION_BAR) {
@@ -3764,6 +3897,21 @@ fn decode_entity(
                 input.u8()? != 0
             } else {
                 false
+            },
+            player_closed: if input.since(crate::since::snapshot::DOOR_REOPEN_QUIET) {
+                input.u8()? != 0
+            } else {
+                false
+            },
+            faction: if input.since(crate::since::snapshot::CUTSCENE_FIXES) {
+                let at = input.at();
+                match input.u8()? {
+                    0 => None,
+                    1 => Some(input.u8()?),
+                    _ => return Err(input.invalid("object faction flag", at)),
+                }
+            } else {
+                None
             },
         }),
         _ => return Err(input.invalid("object flag", at)),

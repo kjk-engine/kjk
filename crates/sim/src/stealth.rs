@@ -11,35 +11,49 @@ pub use crate::world::covert::probes::{
     unlit_sabers, wind_up_openers,
 };
 #[cfg(feature = "probes")]
-pub use probes::probes;
+pub use probes::{probes, untrained_probes};
 
 use crate::combat::Sheet;
 use crate::combat::sheet::Ability;
 use crate::rng::SimRng;
 use crate::script::Library;
 use crate::wire::{DecodeError, Reader, Writer};
-use rules::stealth::listen;
-use rules::stealth::rolls;
-use rules::stealth::spot;
 
 pub const ROLL_EVERY_MS: u64 = rules::stealth::rolls::EVERY_MS;
 pub const OPENER_MS: u64 = rules::stealth::mode::OPENER_MS;
 
-/// How fast across the floor (units a second) a body may move and still
-/// stand still, and must move to run: between them it walks.
-const STILL_SPEED: f32 = rules::stealth::pace::STILL_SPEED;
-const RUN_SPEED: f32 = rules::stealth::pace::RUN_SPEED;
-
 /// Whether a body moving at `velocity` (units a second) stands still, and
 /// whether it runs.
 pub fn pace(velocity: [f32; 3]) -> (bool, bool) {
+    pace_with_rules(velocity, &rules::DEFAULTS)
+}
+
+/// [`pace`] reading a live [`rules::RuleBook`].
+pub fn pace_with_rules(velocity: [f32; 3], book: &rules::RuleBook) -> (bool, bool) {
+    let pace = &book.stealth.pace;
     let speed = (velocity[0] * velocity[0] + velocity[1] * velocity[1]).sqrt();
-    (speed < STILL_SPEED, speed > RUN_SPEED)
+    (speed < pace.still_speed, speed > pace.run_speed)
 }
 
 /// The skills only those with ranks of their own may use (`skills.2da`
 /// `untrained` 0: Demolitions, Stealth, Security, in both games).
 const NEEDS_RANKS: [bool; 8] = [false, true, true, false, false, false, true, false];
+/// The skills a droid may use (`skills.2da` `droidcanuse` 1: Computer Use,
+/// Demolitions, Awareness, Repair, Security).
+const DROID_CAN_USE: [bool; 8] = [true, true, false, true, false, true, true, false];
+
+/// Whether `worn` has `skill` for `GetHasSkill`: any skill that needs no
+/// training (unless it is a droid barred from `skill` by `DROID_CAN_USE`)
+/// or a skill in which `worn` has at least one rank.
+pub fn has_skill(worn: &Sheet, skill: usize) -> bool {
+    if skill >= NEEDS_RANKS.len() {
+        return false;
+    }
+    if worn.race == crate::combat::sheet::races::DROID && !DROID_CAN_USE[skill] {
+        return false;
+    }
+    !NEEDS_RANKS[skill] || worn.skills[skill] > 0
+}
 /// Each skill's key ability where no library says (K1's `keyability`).
 const KEY: [Ability; 8] = [
     Ability::Intelligence,
@@ -72,7 +86,6 @@ pub fn total(library: Option<&Library>, worn: &Sheet, now: &Sheet, skill: usize)
 /// and has no Stealth ranks of its own counts `CAMOUFLAGE_RANK` ranks, as
 /// TSL's executable reads a skill's rank. K1's executable has no such rule.
 const FORCE_CAMOUFLAGE: u16 = 156;
-const CAMOUFLAGE_RANK: u8 = rules::force::routines::CAMOUFLAGE_STEALTH;
 
 /// A skill's rank as both games' `GetSkillRank` reads it
 /// (`CSWSCreatureStats::GetSkillRank` without its base-only flag), which is
@@ -83,14 +96,27 @@ const CAMOUFLAGE_RANK: u8 = rules::force::routines::CAMOUFLAGE_STEALTH;
 /// character's own sheet, without effects or items, and `now` is the sheet
 /// as they leave it. `tsl` adds TSL's Force Camouflage rule.
 pub fn rank(library: Option<&Library>, worn: &Sheet, now: &Sheet, skill: usize, tsl: bool) -> i32 {
+    rank_with_rules(library, worn, now, skill, tsl, &rules::DEFAULTS)
+}
+
+/// [`rank`] reading a live [`rules::RuleBook`].
+pub fn rank_with_rules(
+    library: Option<&Library>,
+    worn: &Sheet,
+    now: &Sheet,
+    skill: usize,
+    tsl: bool,
+    book: &rules::RuleBook,
+) -> i32 {
     let camouflaged = tsl
         && skill == crate::combat::sheet::skills::STEALTH
         && worn.skills.get(skill) == Some(&0)
         && worn.powers.has(FORCE_CAMOUFLAGE);
     if camouflaged {
+        let camouflage_rank = book.force.routines.camouflage_stealth;
         let (mut worn, mut now) = (*worn, *now);
-        worn.skills[skill] = CAMOUFLAGE_RANK;
-        now.skills[skill] = now.skills[skill].saturating_add(CAMOUFLAGE_RANK);
+        worn.skills[skill] = camouflage_rank;
+        now.skills[skill] = now.skills[skill].saturating_add(camouflage_rank);
         return i32::from(total(library, &worn, &now, skill).unwrap_or(0));
     }
     i32::from(total(library, worn, now, skill).unwrap_or(0))
@@ -122,15 +148,26 @@ impl Rolls {
     };
 
     pub fn due(&self, now: u64) -> bool {
-        self.drawn_at == 0 || now >= self.drawn_at + ROLL_EVERY_MS
+        self.due_with_rules(now, &rules::DEFAULTS)
+    }
+
+    /// [`Rolls::due`] reading a live [`rules::RuleBook`].
+    pub fn due_with_rules(&self, now: u64, book: &rules::RuleBook) -> bool {
+        self.drawn_at == 0 || now >= self.drawn_at + book.stealth.rolls.every_ms
     }
 
     pub fn draw(rng: &mut SimRng, now: u64) -> Rolls {
+        Self::draw_with_rules(rng, now, &rules::DEFAULTS)
+    }
+
+    /// [`Rolls::draw`] reading a live [`rules::RuleBook`].
+    pub fn draw_with_rules(rng: &mut SimRng, now: u64, book: &rules::RuleBook) -> Rolls {
+        let rolls = &book.stealth.rolls;
         Rolls {
-            hide: rolls::SNEAK_BASE + 1 + rng.below(rolls::SNEAK_DIE) as u8,
-            hush: rolls::SNEAK_BASE + 1 + rng.below(rolls::SNEAK_DIE) as u8,
-            spot: 1 + rng.below(rolls::WATCH_DIE) as u8,
-            listen: 1 + rng.below(rolls::WATCH_DIE) as u8,
+            hide: rolls.sneak_base + 1 + rng.below(rolls.sneak_die) as u8,
+            hush: rolls.sneak_base + 1 + rng.below(rolls.sneak_die) as u8,
+            spot: 1 + rng.below(rolls.watch_die) as u8,
+            listen: 1 + rng.below(rolls.watch_die) as u8,
             drawn_at: now.max(1),
         }
     }
@@ -188,43 +225,54 @@ pub struct Sneaker {
 /// distance); an observer with True Seeing always sees. `toward` is the sneaker less the
 /// observer across the floor (metres).
 pub fn spot_score(watcher: &Watcher, sneaker: &Sneaker, toward: [f32; 2]) -> i32 {
+    spot_score_with_rules(watcher, sneaker, toward, &rules::DEFAULTS)
+}
+
+/// [`spot_score`] reading a live [`rules::RuleBook`].
+pub fn spot_score_with_rules(
+    watcher: &Watcher,
+    sneaker: &Sneaker,
+    toward: [f32; 2],
+    book: &rules::RuleBook,
+) -> i32 {
     if watcher.true_seeing {
         return i32::MAX;
     }
+    let spot = &book.stealth.spot;
     let distance = (toward[0] * toward[0] + toward[1] * toward[1]).sqrt();
     let mut score = i32::from(watcher.awareness) + i32::from(watcher.rolls.spot)
         - i32::from(sneaker.stealth)
         - i32::from(sneaker.rolls.hide);
     if watcher.running {
-        score -= spot::RUNNING;
+        score -= spot.running;
     }
     let behind = distance > 1e-4
         && (watcher.facing[0] * toward[0] + watcher.facing[1] * toward[1]) / distance
-            <= spot::BEHIND_COS;
+            <= spot.behind_cos;
     if watcher.npc && sneaker.player && behind {
-        score -= spot::BEHIND;
+        score -= spot.behind;
     }
     if watcher.in_combat {
-        score -= spot::IN_COMBAT;
+        score -= spot.in_combat;
     }
     if sneaker.still {
-        score -= spot::STILL_SNEAKER;
+        score -= spot.still_sneaker;
     }
     if watcher.still {
-        score += spot::STILL_WATCHER;
+        score += spot.still_watcher;
     }
-    let thirds = (distance / spot::METRES_A_POINT) as i32;
-    if thirds > spot::FREE_POINTS {
-        score -= thirds - spot::FREE_POINTS;
+    let thirds = (distance / spot.metres_a_point) as i32;
+    if thirds > spot.free_points {
+        score -= thirds - spot.free_points;
     }
     score
 }
 
 /// What a creature's size (`sizecategory` 1 to 5) adds to being heard.
-fn size_heard(size: u8) -> i32 {
+fn size_heard(size: u8, book: &rules::RuleBook) -> i32 {
     usize::from(size)
         .checked_sub(1)
-        .and_then(|at| listen::SIZE.get(at))
+        .and_then(|at| book.stealth.listen.size.get(at))
         .copied()
         .unwrap_or(0)
 }
@@ -241,14 +289,34 @@ pub fn listen_score(
     mod_listen: i8,
     wall_m: f32,
 ) -> i32 {
+    listen_score_with_rules(
+        watcher,
+        sneaker,
+        distance_m,
+        mod_listen,
+        wall_m,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`listen_score`] reading a live [`rules::RuleBook`].
+pub fn listen_score_with_rules(
+    watcher: &Watcher,
+    sneaker: &Sneaker,
+    distance_m: f32,
+    mod_listen: i8,
+    wall_m: f32,
+    book: &rules::RuleBook,
+) -> i32 {
     if sneaker.silent {
         return i32::MIN;
     }
+    let listen = &book.stealth.listen;
     i32::from(watcher.awareness) + i32::from(watcher.rolls.listen)
         - i32::from(sneaker.stealth)
         - i32::from(sneaker.rolls.hush)
-        - (distance_m / listen::METRES_A_POINT) as i32
-        + size_heard(sneaker.size)
+        - (distance_m / listen.metres_a_point) as i32
+        + size_heard(sneaker.size, book)
         + i32::from(mod_listen)
-        - (wall_m * listen::WALL_A_METRE) as i32
+        - (wall_m * listen.wall_a_metre) as i32
 }
