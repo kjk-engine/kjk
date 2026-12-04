@@ -385,10 +385,7 @@ fn break_open(
 ) -> bool {
     state.lock = lock::UNLOCKED;
     match facts.kind {
-        ObjectKind::Door if state.state == 0 => {
-            state.state = facts.opening(from);
-            state.player_closed = false;
-        }
+        ObjectKind::Door if state.state == 0 => state.open_as(facts.opening(from)),
         ObjectKind::Placeable if facts.container && !death => state.state = look::OPEN,
         ObjectKind::Placeable => state.state = look::DEAD,
         _ => {}

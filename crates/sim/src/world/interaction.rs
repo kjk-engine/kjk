@@ -64,6 +64,7 @@ pub(super) fn interact(
     ),
 ) {
     opened.0.clear();
+    opened.1.clear();
     used.0.clear();
     closed.0.clear();
     clicked.0.clear();
@@ -143,8 +144,7 @@ pub(super) fn interact(
             // Blocked by it, as KOTOR's walker is: its `OnBlocked` hears.
             blocked.0.push((by, door));
             if let Some(state) = opening {
-                object.state.state = state;
-                object.state.player_closed = false;
+                object.state.open_as(state);
                 opened.0.push((door, Some(by), true));
             }
         }

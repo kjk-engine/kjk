@@ -458,9 +458,6 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// power it paid for (`ForceState::cast_pause_until`). Old saves: old saves
 /// read `cast_pause_until = 0`: no character in an old save is in the pause
 /// after a power.
-/// Pending: a door keeps whether a player closed it
-/// (`ObjectState::player_closed`). Old saves: old saves read `player_closed =
-/// false`: no door in an old save was closed by a player.
 pub const VERSION: u32 = 129 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
@@ -565,8 +562,9 @@ pub struct ObjectState {
     pub trap: u8,
     /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
     pub hidden: bool,
-    /// A door a player closed (`world::uses`): that player opening it again
-    /// does not run its `OnOpen`. Whoever else opens it clears this.
+    /// A door a player closed (`world::uses`): any player opening it again
+    /// does not run its `OnOpen`. Whatever else opens it (a script, another
+    /// character, a key, a blow) clears this.
     pub player_closed: bool,
 }
 
@@ -605,6 +603,13 @@ impl ObjectState {
         hidden: false,
         player_closed: false,
     };
+
+    /// An open door's state, set by anything but a player's reopening: it
+    /// forgets that a player closed it.
+    pub fn open_as(&mut self, state: u8) {
+        self.state = state;
+        self.player_closed = false;
+    }
 
     /// Whether the door or placeable is locked: as it was last locked or
     /// unlocked, else as placed.

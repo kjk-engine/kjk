@@ -88,8 +88,10 @@ pub const DAMAGED_EVERY_MS: u64 = rules::world::timings::DAMAGED_EVERY_MS;
 
 /// Doors the step opened or failed to open (`interact`): the door, who
 /// (a player; none for a creature running into it), whether it opened.
+/// The second list holds the doors a player reopened after closing them:
+/// they opened, but their `OnOpen` does not run.
 #[derive(Resource, Default)]
-pub(crate) struct Opened(pub Vec<(SimId, Option<SimId>, bool)>);
+pub(crate) struct Opened(pub Vec<(SimId, Option<SimId>, bool)>, pub Vec<SimId>);
 
 /// Creatures whose walk ran into a shut door this step (`interact`): who,
 /// the door. Their `OnBlocked` (`GetBlockingDoor`).
@@ -1463,10 +1465,13 @@ pub(super) fn scripts(
     for (door, by, ok) in &opened.0 {
         let door = ObjectId(door.0);
         let hook = if *ok { Hook::Open } else { Hook::FailToOpen };
+        let quiet = opened.1.iter().any(|reopened| reopened.0 == door.0);
         match by {
             Some(by) => {
                 state.last.insert((door.0, script::last::OPENED), by.0);
-                raise_by(&view, state, door, hook, None, ObjectId(by.0));
+                if !quiet {
+                    raise_by(&view, state, door, hook, None, ObjectId(by.0));
+                }
             }
             None => raise(&view, state, door, hook, None),
         }

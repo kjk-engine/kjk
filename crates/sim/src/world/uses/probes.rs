@@ -2962,10 +2962,9 @@ fn door_scenario() -> Result<([f32; 2], bool, bool), String> {
     ))
 }
 
-/// How many times the gate's `OnOpen` ran while the player opened it,
-/// closed it and opened it again (QUIRKS.md Q-0330):
-/// the runs heard after the first open, and after the reopen. Each open is
-/// given a hundred steps for the script to be heard.
+/// The player opens the gate, closes it and opens it again (QUIRKS.md
+/// Q-0330a). How many times its `OnOpen` was heard after the first open, and
+/// after the reopen.
 fn reopen_scenario() -> Result<(usize, usize), String> {
     use crate::module::Placement;
     use crate::notice::Notice;
@@ -3066,7 +3065,7 @@ pub fn walk_probes() -> Vec<(&'static str, Result<String, String>)> {
             reopen_scenario().and_then(|(first, again)| {
                 check(
                     first == 1 && again == 0,
-                    format!("OnOpen ran {first} time on the first open and {again} on the reopen"),
+                    format!("OnOpen ran {first} times on the first open and {again} on the reopen"),
                 )
             }),
         )])

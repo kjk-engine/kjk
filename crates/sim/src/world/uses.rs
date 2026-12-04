@@ -357,9 +357,10 @@ pub(super) fn use_object(
                 Outcome::Leave(link.clone())
             } else if object.state.state == 0 && object.state.opens(facts.opens) {
                 object.state.state = facts.opening(Some(from));
-                if !std::mem::take(&mut object.state.player_closed) {
-                    events.opened.0.push((id, Some(who), true));
+                if std::mem::take(&mut object.state.player_closed) {
+                    events.opened.1.push(id);
                 }
+                events.opened.0.push((id, Some(who), true));
                 Outcome::Done
             } else if object.state.state == 0 && facts.opens != Opens::Never {
                 // A locked door used may speak its `Conversation` once its
