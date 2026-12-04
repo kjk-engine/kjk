@@ -2,9 +2,10 @@
 //! multisampling (1, 2 or 4 samples), Bevy's temporal anti-aliasing, or an
 //! upscaler (`Upscaler`). The upscaler is NVIDIA's DLSS (the `dlss`
 //! feature: Vulkan on Windows and Linux, an RTX card), or kjk's own
-//! temporal upscaler (`upscale`), which works on every card. DLSS draws at
-//! the window's size (DLAA) or at a smaller size. kjk's own upscaler draws
-//! at a smaller size only. Both offer the same four smaller sizes (`Scale`).
+//! temporal upscaler (`upscale`), which works on every card, or AMD's FSR 3.1
+//! (`fsr_pass`, the `fsr` feature). DLSS and FSR draw at the window's size
+//! (DLAA, FSR Native) or at a smaller size. kjk's own upscaler draws at a
+//! smaller size only. All three offer the same four smaller sizes (`Scale`).
 //!
 //! A temporal choice jitters the scene camera's projection each frame and
 //! resolves the frames together through the motion vectors of the depth
@@ -26,7 +27,7 @@
 //! camera's alone, so the overlays draw crisp at the window's size after
 //! the resolve (and after DLSS's upscale).
 //!
-//! The texture is a float one (`Hdr`) under DLSS, which asks for it, and
+//! The texture is a float one (`Hdr`) under DLSS and FSR, which ask for it, and
 //! under the options' Enhanced lighting (`rolloff`), under every choice of
 //! anti-aliasing. Otherwise it is an 8-bit one.
 //!
@@ -62,6 +63,7 @@ use bevy::render::render_resource::{
 use bevy::shader::ShaderRef;
 
 use crate::display::Display;
+use crate::fsr_pass::Fsr;
 use crate::lifecycle_view::OverlayCamera;
 use crate::prepasses::{DerivedPrepasses, Need, PrepassNeeds};
 use crate::sharpen::Sharpen;
@@ -112,7 +114,7 @@ impl Scale {
     /// The mip bias NVIDIA asks of a frame drawn at that share, so its
     /// textures are as sharp as the frame shown: log2 of the share, less 1.
     /// The 1 is the bias Bevy's TAA gives a frame at the window's size.
-    fn mip_bias(self) -> MipBias {
+    pub(crate) fn mip_bias(self) -> MipBias {
         MipBias(self.share().log2() - 1.0)
     }
 }
@@ -124,6 +126,9 @@ pub enum Upscaler {
     Dlss,
     /// kjk's own temporal resolve (`upscale`), on every card.
     Taa,
+    /// AMD's FSR 3.1 upscaler (`fsr_pass`), in a build with the `fsr`
+    /// feature.
+    Fsr,
 }
 
 /// How the scene is anti-aliased.
@@ -139,7 +144,7 @@ pub enum Antialias {
 
 /// Each choice and its setting's value, in the options' order. kjk's own
 /// upscaler is not offered at the window's size, since that is TAA.
-pub const CHOICES: [(Antialias, &str); 13] = [
+pub const CHOICES: [(Antialias, &str); 18] = [
     (Antialias::Msaa(1), "1"),
     (Antialias::Msaa(2), "2"),
     (Antialias::Msaa(4), "4"),
@@ -176,6 +181,23 @@ pub const CHOICES: [(Antialias, &str); 13] = [
     (
         Antialias::Upscale(Upscaler::Dlss, Scale::UltraPerformance),
         "dlss_ultra_performance",
+    ),
+    (Antialias::Upscale(Upscaler::Fsr, Scale::Full), "fsr_native"),
+    (
+        Antialias::Upscale(Upscaler::Fsr, Scale::Quality),
+        "fsr_quality",
+    ),
+    (
+        Antialias::Upscale(Upscaler::Fsr, Scale::Balanced),
+        "fsr_balanced",
+    ),
+    (
+        Antialias::Upscale(Upscaler::Fsr, Scale::Performance),
+        "fsr_performance",
+    ),
+    (
+        Antialias::Upscale(Upscaler::Fsr, Scale::UltraPerformance),
+        "fsr_ultra_performance",
     ),
 ];
 
@@ -231,10 +253,15 @@ pub fn chosen(display: &Display) -> Antialias {
 }
 
 /// The choices this machine offers: DLSS's where its card and build have it.
+/// FSR's are not offered yet. A run can still ask for them with `KJK_AA`.
 pub fn offered(dlss: bool) -> Vec<String> {
     CHOICES
         .iter()
-        .filter(|(choice, _)| dlss || !matches!(choice, Antialias::Upscale(Upscaler::Dlss, _)))
+        .filter(|(choice, _)| match choice {
+            Antialias::Upscale(Upscaler::Dlss, _) => dlss,
+            Antialias::Upscale(Upscaler::Fsr, _) => false,
+            _ => true,
+        })
         .map(|(_, value)| value.to_string())
         .collect()
 }
@@ -430,9 +457,14 @@ fn choose(world: &mut World) {
             .unwrap_or_else(Display::default),
     );
     let dlss = dlss_supported(world);
+    let fsr = cfg!(feature = "fsr");
     let used = match asked {
         Antialias::Upscale(Upscaler::Dlss, Scale::Full) if !dlss => Antialias::Taa,
         Antialias::Upscale(Upscaler::Dlss, scale) if !dlss => {
+            Antialias::Upscale(Upscaler::Taa, scale)
+        }
+        Antialias::Upscale(Upscaler::Fsr, Scale::Full) if !fsr => Antialias::Taa,
+        Antialias::Upscale(Upscaler::Fsr, scale) if !fsr => {
             Antialias::Upscale(Upscaler::Taa, scale)
         }
         other => other,
@@ -441,7 +473,7 @@ fn choose(world: &mut World) {
     let mut temporal = world.resource_mut::<Temporal>();
     if *temporal != now {
         if asked != used {
-            warn!(target: "display", ?asked, ?used, "DLSS is not available here, so TAA draws instead");
+            warn!(target: "display", ?asked, ?used, "the upscaler asked for is not available here, so TAA draws instead");
         }
         info!(target: "display", ?used, "anti-aliasing");
         *temporal = now;
@@ -487,6 +519,7 @@ fn apply(
         &mut CameraMainTextureUsages,
         Has<TemporalJitter>,
         Option<&Upscale>,
+        Option<&Fsr>,
         Option<&Sharpen>,
     )>,
     mut commands: Commands,
@@ -500,13 +533,15 @@ fn apply(
         Antialias::Upscale(Upscaler::Taa, _) => Some("kjk's upscaler"),
         Antialias::Upscale(Upscaler::Dlss, Scale::Full) => Some("DLAA"),
         Antialias::Upscale(Upscaler::Dlss, _) => Some("DLSS"),
+        Antialias::Upscale(Upscaler::Fsr, _) => Some("FSR"),
     };
     if let Some(reader) = reader {
         needs.declare(reader, Need::TEMPORAL);
     }
     let dlss = matches!(used, Antialias::Upscale(Upscaler::Dlss, _));
+    let fsr = matches!(used, Antialias::Upscale(Upscaler::Fsr, _));
     // A run without the options (a viewer) has Classic lighting.
-    let hdr = dlss || lighting.is_some_and(|lighting| lighting.enhanced());
+    let hdr = dlss || fsr || lighting.is_some_and(|lighting| lighting.enhanced());
     // Leaving DLSS takes two frames. Bevy clears its DLSS state from a
     // camera's render side (NVIDIA's feature and the smaller rectangle the
     // scene is drawn in) only while the camera is still HDR. If HDR went in
@@ -516,7 +551,7 @@ fn apply(
     // new choice.
     if !dlss {
         let mut leaving = false;
-        for (entity, .., dlss_on, _, _, _, _) in &cameras {
+        for (entity, .., dlss_on, _, _, _, _, _) in &cameras {
             if dlss_on.is_some() {
                 remove_dlss(&mut commands.entity(entity));
                 leaving = true;
@@ -532,8 +567,8 @@ fn apply(
     // Without the storage usage, the HUD's camera gets an empty texture of
     // its own, and its frame replaces the world with black. So every
     // camera on the world's target asks for the same usages as the scene
-    // camera while DLSS is on.
-    let usages = if dlss {
+    // camera while DLSS is on. FSR writes its frame there in the same way.
+    let usages = if dlss || fsr {
         CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)
     } else {
         CameraMainTextureUsages::default()
@@ -550,6 +585,7 @@ fn apply(
         mut main_usages,
         has_jitter,
         upscale,
+        fsr_on,
         sharpened,
     ) in &mut cameras
     {
@@ -617,6 +653,25 @@ fn apply(
             }
             (None, None) => {}
         }
+        // FSR: its size, jitter and bias, all anew when the size changes.
+        let fsr_scale = match used {
+            Antialias::Upscale(Upscaler::Fsr, scale) => Some(scale),
+            _ => None,
+        };
+        match (fsr_scale, fsr_on) {
+            (Some(scale), Some(fsr)) if fsr.scale == scale => {}
+            (Some(scale), _) => {
+                camera.insert((
+                    Fsr { scale, reset: true },
+                    TemporalJitter::default(),
+                    scale.mip_bias(),
+                ));
+            }
+            (None, Some(_)) => {
+                camera.remove::<Fsr>();
+            }
+            (None, None) => {}
+        }
         match (sharpen, sharpened) {
             (Some(sharpen), Some(had)) if *had == sharpen => {}
             (Some(sharpen), _) => {
@@ -654,9 +709,10 @@ pub(crate) fn apply_initial_to_camera(
 ) -> (Msaa, bool) {
     let used = temporal.used;
     let dlss = matches!(used, Antialias::Upscale(Upscaler::Dlss, _));
-    let hdr = dlss || lighting.is_some_and(|lighting| lighting.enhanced());
+    let fsr = matches!(used, Antialias::Upscale(Upscaler::Fsr, _));
+    let hdr = dlss || fsr || lighting.is_some_and(|lighting| lighting.enhanced());
     let msaa = used.msaa();
-    let usages = if dlss {
+    let usages = if dlss || fsr {
         CameraMainTextureUsages::default().with(TextureUsages::STORAGE_BINDING)
     } else {
         CameraMainTextureUsages::default()
@@ -678,6 +734,13 @@ pub(crate) fn apply_initial_to_camera(
                 scale: scale.share(),
                 reset: true,
             },
+            TemporalJitter::default(),
+            scale.mip_bias(),
+        ));
+    }
+    if let Antialias::Upscale(Upscaler::Fsr, scale) = used {
+        camera.insert((
+            Fsr { scale, reset: true },
             TemporalJitter::default(),
             scale.mip_bias(),
         ));
@@ -750,6 +813,7 @@ fn cut(
             &mut LastPose,
             Option<&mut TemporalAntiAliasing>,
             Option<&mut Upscale>,
+            Option<&mut Fsr>,
             Has<DlssOn>,
         ),
         Without<OverlayCamera>,
@@ -757,7 +821,7 @@ fn cut(
     #[cfg(dlss)] mut dlss: Query<&mut bevy::anti_alias::dlss::Dlss>,
 ) {
     let told = std::mem::take(&mut asked.0);
-    for (camera, transform, projection, mut last, taa, upscale, has_dlss) in &mut cameras {
+    for (camera, transform, projection, mut last, taa, upscale, fsr, has_dlss) in &mut cameras {
         let at = transform.translation();
         let facing = transform.rotation();
         let fov = match projection {
@@ -785,6 +849,9 @@ fn cut(
         }
         if let Some(mut upscale) = upscale {
             upscale.reset = true;
+        }
+        if let Some(mut fsr) = fsr {
+            fsr.reset = true;
         }
         #[cfg(dlss)]
         if has_dlss {
