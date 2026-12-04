@@ -64,7 +64,6 @@ pub(super) fn interact(
     ),
 ) {
     opened.0.clear();
-    opened.1.clear();
     used.0.clear();
     closed.0.clear();
     clicked.0.clear();
@@ -145,7 +144,7 @@ pub(super) fn interact(
             blocked.0.push((by, door));
             if let Some(state) = opening {
                 object.state.open_as(state);
-                opened.0.push((door, Some(by), true));
+                opened.0.push((door, Some(by), scripts::Opening::Opened));
             }
         }
     }
@@ -264,7 +263,9 @@ pub(super) fn interact(
                 );
                 match outcome {
                     uses::Outcome::Leave(link) => asks.push(ask(id, &link, seat, None)),
-                    uses::Outcome::Locked => opened.0.push((id.0, Some(who.0), false)),
+                    uses::Outcome::Locked => {
+                        opened.0.push((id.0, Some(who.0), scripts::Opening::Failed))
+                    }
                     uses::Outcome::Done => {}
                 }
             }
@@ -351,7 +352,9 @@ pub(super) fn interact(
             );
             match outcome {
                 uses::Outcome::Leave(link) => asks.push(ask(id, &link, seat, None)),
-                uses::Outcome::Locked => opened.0.push((id.0, Some(who.0), false)),
+                uses::Outcome::Locked => {
+                    opened.0.push((id.0, Some(who.0), scripts::Opening::Failed))
+                }
                 uses::Outcome::Done => {}
             }
         }

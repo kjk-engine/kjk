@@ -389,13 +389,13 @@ pub(crate) fn opened_and_used(
     catalog: &Catalog,
     state: &mut State,
     out: &mut Out,
-    opened: &[(crate::SimId, Option<crate::SimId>, bool)],
+    opened: &[(crate::SimId, Option<crate::SimId>, super::scripts::Opening)],
     used: &[(crate::SimId, crate::SimId)],
     book: &rules::RuleBook,
 ) {
     let doors = opened
         .iter()
-        .filter(|(_, _, ok)| *ok)
+        .filter(|(_, _, opening)| opening.opened())
         .filter_map(|(door, by, _)| Some((*door, (*by)?)));
     let users = used.iter().copied();
     let mut sprung = Vec::new();

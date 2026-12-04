@@ -611,6 +611,19 @@ impl ObjectState {
         self.player_closed = false;
     }
 
+    /// A door a player closes.
+    pub(crate) fn close_by_player(&mut self) {
+        self.state = 0;
+        self.player_closed = true;
+    }
+
+    /// A door a player opens: whether it opens quietly, which it does when
+    /// a player closed it last.
+    pub(crate) fn reopen_by_player(&mut self, state: u8) -> bool {
+        self.state = state;
+        std::mem::take(&mut self.player_closed)
+    }
+
     /// Whether the door or placeable is locked: as it was last locked or
     /// unlocked, else as placed.
     pub fn locked(&self, placed: crate::module::Opens) -> bool {
