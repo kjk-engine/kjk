@@ -1182,7 +1182,7 @@ pub(super) fn think(
                             blaster,
                             pair: me.pistol_pair(),
                             ally: in_party,
-                            still: scene || duel,
+                            still: scene,
                         };
                         let others: Vec<Vec3> = seen
                             .iter()
@@ -1196,7 +1196,7 @@ pub(super) fn think(
                             &entry,
                             gun,
                             (now, clock.msec),
-                            (&level.0, opening),
+                            (&level.0, states.as_deref(), opening),
                             (&visible, &others),
                             rulebook,
                         )
@@ -2771,25 +2771,82 @@ struct Gun {
     /// A pistol in each hand (`combat::pair`).
     pair: bool,
     ally: bool,
-    /// In a scene, or a fight between creatures nobody plays: it holds its
-    /// ground.
+    /// In a scene: it holds its ground.
     still: bool,
+}
+
+/// Whether a gunner standing at `(origin, eye_height)` aiming at `chest`
+/// has both line of sight from its eye and a clear bolt path from its
+/// muzzle(s) (`firing::hand_muzzle`, with `spec.half_size`) to the
+/// target's body.
+fn shot_clear(
+    level: &crate::Level,
+    states: Option<&[u8]>,
+    (origin, eye_height): (Vec3, f32),
+    chest: Vec3,
+    (blaster, pair): (crate::combat::sheet::Blaster, bool),
+    book: &rules::RuleBook,
+) -> bool {
+    let eye = [origin[0], origin[1], origin[2] + eye_height];
+    if !level.sees(states, eye, chest) {
+        return false;
+    }
+    let spec = crate::combat::weapons::primary_with_rules(blaster, book);
+    if spec.speed.is_none() {
+        // Hitscan blasters (disruptors) fire from the eye.
+        return true;
+    }
+    let (pitch, yaw) = mind::aim(eye, chest);
+    let (forward, right, up) = math::angle_vectors([pitch, yaw, 0.0]);
+    let [f, r_base, u] = spec.muzzle;
+    let dist = math::length(math::sub(chest, eye));
+    let travel = (dist - f - crate::motion::HALF_WIDTH).max(0.0);
+    let half = spec.half_size * UNIT;
+    let extents = collision::Extents {
+        mins: [-half; 3],
+        maxs: [half; 3],
+    };
+    let hands: &[u8] = if pair { &[0, 1] } else { &[0] };
+    for &hand in hands {
+        let r = if hand == 1 { -r_base } else { r_base };
+        let muzzle = math::add(
+            math::add(math::mad(eye, f, forward), math::scale(right, r)),
+            math::scale(up, u),
+        )
+        .map(f32::round_ties_even);
+        if !level.sees(states, eye, muzzle) {
+            return false;
+        }
+        let end = math::mad(muzzle, travel, forward);
+        let trace = level.with(states, |world| {
+            world.trace(
+                math::scale(muzzle, UNIT),
+                math::scale(end, UNIT),
+                &extents,
+                collision::Contents::SOLID,
+            )
+        });
+        if !super::level::unobstructed(&trace) {
+            return false;
+        }
+    }
+    true
 }
 
 /// A gunner's command against `target`, paced as JA's troopers are
 /// (`combat::troop`): beyond its weapon's reach it routes in (KOTOR's
 /// `maxattackrange`, I22 section 7); within it, it stands, faces its
-/// target's chest squarely and fires on its spacing while it sees it. On
-/// its think ticks it settles its aim and, every few seconds
-/// (`ai.gunners.sight_check_ms`), checks it still sees its target; when it
-/// does not it runs for a spot that sees it (`spot_for`), firing on the way
-/// once it sees it, and stands there, holding its fire a moment as it
-/// settles. JA's troopers also move off a near enemy; KOTOR's gunner holds
-/// its ground against a blade
+/// target's chest squarely and fires on its spacing while it has a clear
+/// shot from eye and muzzle (`shot_clear`). On its think ticks it settles
+/// its aim and, every few seconds (`ai.gunners.sight_check_ms`), checks it
+/// still has a clear shot; when it does not it runs for a spot that does
+/// (`spot_for`), firing on the way once its shot is clear, and stands
+/// there, holding its fire a moment as it settles. JA's troopers also move
+/// off a near enemy; KOTOR's gunner holds its ground against a blade
 /// instead (one that backed off, Calo Nord at the krayt's cave, could never
 /// be caught; the Rakatan guard droid in Dantooine's ruins kept a party in
-/// its fight three minutes so), and so does this one. In a scene, or a
-/// fight between creatures nobody plays, it holds its ground.
+/// its fight three minutes so), and so does this one. In a scene, it holds
+/// its ground.
 #[allow(clippy::too_many_arguments)]
 fn shoot(
     mind: &mut Mind,
@@ -2798,7 +2855,7 @@ fn shoot(
     target: &Seen,
     gun: Gun,
     (now, msec): (u64, u32),
-    (level, doors): (&crate::Level, &dyn crate::walk::Ways),
+    (level, states, doors): (&crate::Level, Option<&[u8]>, &dyn crate::walk::Ways),
     (visible, others): (&dyn Fn(Vec3, Vec3) -> bool, &[Vec3]),
     book: &rules::RuleBook,
 ) -> Command {
@@ -2811,7 +2868,14 @@ fn shoot(
     let troop = &mut mind.troop;
     if thinking {
         troop.rate_with_rules(target.id.0, gun.ally, &mut dice, book);
-        troop.sees = visible(eye, chest);
+        troop.sees = shot_clear(
+            level,
+            states,
+            (ps.origin, ps.eye_height),
+            chest,
+            (gun.blaster, gun.pair),
+            book,
+        );
         let aim = &book.ai.gunners.aim;
         let change = if troop.sees { aim.settle } else { aim.lose };
         troop.adjust_aim_with_rules(change, now, &mut dice, book);
@@ -2822,7 +2886,28 @@ fn shoot(
             && Troop::due(&mut troop.sight_check_at, now, (least, most), &mut dice)
             && !troop.sees
         {
-            troop.spot = spot_for(level, ps, target, (visible, others), doors, book);
+            let clear = |at: Vec3| {
+                shot_clear(
+                    level,
+                    states,
+                    (at, ps.eye_height),
+                    chest,
+                    (gun.blaster, gun.pair),
+                    book,
+                )
+            };
+            troop.spot = spot_for(
+                level,
+                ps,
+                target,
+                SpotChecks {
+                    visible,
+                    clear: &clear,
+                    others,
+                },
+                doors,
+                book,
+            );
         }
     }
     let spot_reached = gunners.spots.reached * crate::walk::REACHED;
@@ -2884,41 +2969,77 @@ fn shoot(
     command
 }
 
+/// Visibility, muzzle clearance, and ally occupancy checks for [`spot_for`].
+struct SpotChecks<'a> {
+    visible: &'a dyn Fn(Vec3, Vec3) -> bool,
+    clear: &'a dyn Fn(Vec3) -> bool,
+    others: &'a [Vec3],
+}
+
 /// Where a gunner at `ps` makes for to fight `target` from
 /// (JA's NPCs pick a combat point; KOTOR's areas have no combat points, so spots
 /// round it stand in for them): the nearest where a body stands on the
 /// navigation mesh, no nearer `target` than `troop::AVOID`, not taken by
-/// another (`others`, a body's width and a half), from whose eye `target`
-/// is seen and which a way leads to; one `target` cannot see the middle of
-/// first (cover), else any.
+/// another (`others`, a body's width and a half), with a clear shot (`clear`)
+/// and which a way leads to; one `target` cannot see the middle of first
+/// (cover), else any. If no spot passes the avoidance check (e.g. a narrow
+/// doorway or close-quarters fight), falls back to a close sidestep or any
+/// unobstructed spot not taken by another.
 fn spot_for(
     level: &crate::Level,
     ps: &MotionState,
     target: &Seen,
-    (visible, others): (&dyn Fn(Vec3, Vec3) -> bool, &[Vec3]),
+    checks: SpotChecks<'_>,
     doors: &dyn crate::walk::Ways,
     book: &rules::RuleBook,
 ) -> Option<Vec3> {
+    let SpotChecks {
+        visible,
+        clear,
+        others,
+    } = checks;
     let from = ps.origin;
-    let spots: Vec<Vec3> = ring_spots(level, from, f32::MAX, book)
-        .into_iter()
+    let ring = ring_spots(level, from, f32::MAX, book);
+    let taken = book.ai.gunners.spots.taken * 2.0 * crate::motion::HALF_WIDTH;
+    let open = |at: &Vec3| {
+        others
+            .iter()
+            .all(|other| math::flat_distance(*other, *at) > taken)
+    };
+    let spots: Vec<Vec3> = ring
+        .iter()
+        .copied()
         .filter(|at| math::flat_distance(*at, target.ps.origin) >= book.ai.gunners.spots.avoid)
-        .filter(|at| {
-            let taken = book.ai.gunners.spots.taken * 2.0 * crate::motion::HALF_WIDTH;
-            others
-                .iter()
-                .all(|other| math::flat_distance(*other, *at) > taken)
-        })
+        .filter(open)
         .collect();
-    let clear = |at: &Vec3| visible([at[0], at[1], at[2] + ps.eye_height], target.chest());
     let covered = |at: &Vec3| !visible(mind::eye(&target.ps), *at);
     let routed =
         |at: &Vec3| crate::walk::route_ways_with_rules(level, from, *at, doors, book).is_some();
     spots
         .iter()
-        .find(|at| clear(at) && covered(at) && routed(at))
-        .or_else(|| spots.iter().find(|at| clear(at) && routed(at)))
+        .find(|at| clear(**at) && covered(at) && routed(at))
+        .or_else(|| spots.iter().find(|at| clear(**at) && routed(at)))
         .copied()
+        .or_else(|| {
+            let sidestep = book.ai.gunners.spots.rings[0] * 0.5;
+            ring_at(level, from, sidestep, book)
+                .into_iter()
+                .chain(ring)
+                .filter(open)
+                .find(|at| clear(*at) && routed(at))
+        })
+}
+
+/// Standable spots on a 16-direction circle of radius `far` (units) round `from`.
+fn ring_at(level: &crate::Level, from: Vec3, far: f32, book: &rules::RuleBook) -> Vec<Vec3> {
+    (0..16)
+        .map(|k| {
+            let (sin, cos) = math::sin_cos_deg(22.5 * k as f32);
+            [from[0] + cos * far, from[1] + sin * far, from[2]]
+        })
+        .map(|at| crate::walk::on_floor_with_rules(level, at, book))
+        .filter(|at| crate::walk::stands_with_rules(level, *at, book))
+        .collect()
 }
 
 /// The spots a body at `from` may make for, on the rings round it that are no
@@ -2932,14 +3053,7 @@ fn ring_spots(level: &crate::Level, from: Vec3, within: f32, book: &rules::RuleB
         .iter()
         .copied()
         .filter(|&far| far <= within)
-        .flat_map(|far| {
-            (0..16).map(move |k| {
-                let (sin, cos) = math::sin_cos_deg(22.5 * k as f32);
-                [from[0] + cos * far, from[1] + sin * far, from[2]]
-            })
-        })
-        .map(|at| crate::walk::on_floor_with_rules(level, at, book))
-        .filter(|at| crate::walk::stands_with_rules(level, *at, book))
+        .flat_map(|far| ring_at(level, from, far, book))
         .collect()
 }
 

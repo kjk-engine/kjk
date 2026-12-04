@@ -319,8 +319,8 @@ impl Emitter {
 /// What a model's clips key beyond places and turns.
 #[derive(Debug, Clone, Default)]
 pub struct ModelFx {
-    /// By clip (lowercase), by node name (lowercase).
-    pub surfaces: BTreeMap<String, BTreeMap<String, Surface>>,
+    /// By clip (lowercase), then by node index in the drawn model.
+    pub surfaces: BTreeMap<String, BTreeMap<usize, Surface>>,
     pub emitters: Vec<Emitter>,
     /// What its clips key on its light nodes (colour, radius,
     /// multiplier), by clip (lowercase), by node name (lowercase).
@@ -431,7 +431,7 @@ impl ModelFx {
             .filter(|node| node.light.is_some())
             .map(|node| node.name.to_ascii_lowercase())
             .collect();
-        fx.add_clips(model);
+        fx.add_clips(model, model);
         fx
     }
 
@@ -439,7 +439,18 @@ impl ModelFx {
     /// key on this model's nodes, for those not read yet: a model's own
     /// clip wins over its supermodel's of the same name, as the lookup by
     /// name finds it first.
-    pub fn add_clips(&mut self, model: &mdl::Model) {
+    pub fn add_clips(&mut self, model: &mdl::Model, drawn: &mdl::Model) {
+        // ModelIr uses the same depth-first order. A clip can name two
+        // nodes alike (the Star Forge captive's two heads); within its
+        // own model the node number tells them apart. Supermodel numbers
+        // belong to another file, so its tracks still bind by name.
+        let mut indices = BTreeMap::new();
+        for (index, node) in drawn.nodes().into_iter().enumerate() {
+            indices
+                .entry(node.name.to_ascii_lowercase())
+                .or_insert_with(Vec::new)
+                .push((node.number, index));
+        }
         let fx = self;
         for clip in &model.animations {
             let name = clip.name.to_ascii_lowercase();
@@ -501,10 +512,18 @@ impl ModelFx {
                     || !surface.illum.is_empty()
                     || !surface.scale.is_empty()
                 {
+                    let Some(candidates) = indices.get(&node_name) else {
+                        continue;
+                    };
+                    let index = candidates
+                        .iter()
+                        .find(|(number, _)| std::ptr::eq(model, drawn) && *number == node.number)
+                        .unwrap_or(&candidates[0])
+                        .1;
                     fx.surfaces
                         .entry(name.clone())
                         .or_default()
-                        .insert(node_name, surface);
+                        .insert(index, surface);
                 }
             }
         }
@@ -1439,15 +1458,11 @@ impl Lit {
     }
 
     /// What `clip` keys on its node `at` seconds in, over what it shows.
-    pub fn key(&mut self, (fx, ir): (&ModelFx, &ModelIr), clip: &str, at: f32) {
-        let name = &ir.nodes[self.node].name;
-        let keyed = fx.surfaces.get(clip).and_then(|surfaces| {
-            if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
-                surfaces.get(&name.to_ascii_lowercase())
-            } else {
-                surfaces.get(name)
-            }
-        });
+    pub fn key(&mut self, fx: &ModelFx, clip: &str, at: f32) {
+        let keyed = fx
+            .surfaces
+            .get(clip)
+            .and_then(|surfaces| surfaces.get(&self.node));
         if let Some(keys) = keyed {
             self.alpha = sample_alpha(&keys.alpha, at).unwrap_or(self.alpha);
             self.illum = sample_illum(&keys.illum, at).unwrap_or(self.illum);
@@ -1545,10 +1560,8 @@ pub(crate) fn own_materials(
         let drawn = surfaces
             .iter()
             .filter(|(_, surface)| !surface.alpha.is_empty() || !surface.illum.is_empty());
-        for (node, surface) in drawn {
-            if let Some(index) = ir.node_index(node) {
-                *keyed.entry(index).or_insert(false) |= !surface.alpha.is_empty();
-            }
+        for (&index, surface) in drawn {
+            *keyed.entry(index).or_insert(false) |= !surface.alpha.is_empty();
         }
     }
     let mut lit = Vec::new();
@@ -1761,8 +1774,9 @@ pub(crate) fn sprays(
                 .spawn((
                     Mesh3d(mesh.clone()),
                     Transform::IDENTITY,
-                    Visibility::default(),
+                    Visibility::Hidden,
                     NoFrustumCulling,
+                    crate::legacy_blend::DynamicLegacyBounds::Unbounded,
                 ))
                 .id();
             if e.distorts() {
@@ -1981,6 +1995,11 @@ impl Spray {
                 self.particles.hold(emitter, weather, dt);
             }
         }
+    }
+
+    /// Whether the spray's last built mesh holds no visible geometry.
+    pub fn is_empty(&self) -> bool {
+        self.empty
     }
 
     /// What its glowing particles light about them (`Particles::glow`).

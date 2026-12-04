@@ -254,18 +254,25 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // The view's mip bias, as on the scene's surfaces (`odyssey.wgsl`); the
     // lightmap takes none.
     let texel = textureSampleBias(art_texture, art_sampler, in.uv, view.mip_bias);
-    let mapped = textureSample(lightmap_texture, lightmap_sampler, in.uv_b).rgb;
     if texel.a <= ALPHA_TEST {
         discard;
     }
     let flags = u32(grass.shape.w);
-    let is_linear_lightmap = (flags & LIGHTMAPPED) != 0u && (flags & LINEAR_LIGHTMAP) != 0u;
+    let has_lightmap = (flags & LIGHTMAPPED) != 0u;
+    var mapped = vec3<f32>(1.0);
+    if has_lightmap {
+        mapped = textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0).rgb;
+    }
+    let is_linear_lightmap = has_lightmap && (flags & LINEAR_LIGHTMAP) != 0u;
     let linear_main = clock.z > 0.5;
     // A lightning flash adds its light, as on the scene's surfaces.
-    let lit = flash(in.world_position, grass.flash_at, grass.flash_colour.rgb);
+    var lit = vec3<f32>(0.0);
+    if grass.flash_at.w > 0.0 {
+        lit = flash(in.world_position, grass.flash_at, grass.flash_colour.rgb);
+    }
     var colour: vec3<f32>;
 #ifdef GRASS_VERTEX_LIT
-    let is_vertex_lit = (flags & VERTEX_LIT) != 0u && (flags & LIGHTMAPPED) == 0u;
+    let is_vertex_lit = (flags & VERTEX_LIT) != 0u && !has_lightmap;
     let base_lm = select(max(mapped, vec3<f32>(0.0)), max(in.color, vec3<f32>(0.0)), is_vertex_lit);
     let use_linear = is_linear_lightmap || is_vertex_lit;
 #else
@@ -275,7 +282,10 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if use_linear {
         // `.klm` lightmaps and `VERTEX_LIT` probe colors hold true linear HDR
         // radiance with no half-gain multiplier or gamma 2.2 encoding.
-        let lightmap = base_lm + decode_22(lit);
+        var lightmap = base_lm;
+        if grass.flash_at.w > 0.0 {
+            lightmap = lightmap + decode_22(lit);
+        }
         let linear_colour = decode_22(texel.rgb) * lightmap;
         if linear_main {
             colour = linear_colour;
@@ -284,14 +294,17 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         }
     } else {
         let gain = select(1.0, BAKED_GAIN, (flags & BAKED) != 0u);
-        let lightmap = select(vec3<f32>(1.0), mapped * gain, (flags & LIGHTMAPPED) != 0u);
+        let lightmap = select(vec3<f32>(1.0), mapped * gain, has_lightmap);
         colour = texel.rgb * min(lightmap + lit, vec3<f32>(1.0));
         if linear_main {
             colour = decode_22(colour);
         }
     }
     if (flags & FOGGED) != 0u {
-        let fog_col = select(grass.fog_color.rgb, decode_22(grass.fog_color.rgb), linear_main);
+        var fog_col = grass.fog_color.rgb;
+        if linear_main {
+            fog_col = decode_22(fog_col);
+        }
         colour = fog(colour, in.world_position, grass.fog_range, fog_col);
     }
     return vec4<f32>(colour, texel.a * in.fade);

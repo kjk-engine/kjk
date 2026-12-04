@@ -254,6 +254,10 @@ fn draw(
     places: Query<&GlobalTransform>,
     cameras: Query<(&GlobalTransform, &Projection, &Camera), SceneCamera>,
     mut stores: SprayStores,
+    mut shader_vis: Query<(
+        &mut Visibility,
+        &mut crate::legacy_blend::DynamicLegacyBounds,
+    )>,
     (mut lights, mut facts): (ResMut<ForceLights>, ResMut<DumpFacts>),
 ) {
     let Some(mut drawn) = drawn else { return };
@@ -375,6 +379,7 @@ fn draw(
         batches,
         &mut crate::particle_light::SpriteLight::unlit(),
         stores.assets(),
+        &mut shader_vis,
     );
     if facts.wanted() {
         facts.0.insert(

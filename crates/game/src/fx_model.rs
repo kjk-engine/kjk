@@ -473,11 +473,8 @@ pub fn animate(
             .into_iter()
             .flatten()
         {
-            if let (Some(k), Some(scale)) = (
-                ir.node_index(node),
-                model_fx::sample_alpha(&surface.scale, playing.at),
-            ) {
-                keys[k].scale = Some(scale);
+            if let Some(scale) = model_fx::sample_alpha(&surface.scale, playing.at) {
+                keys[*node].scale = Some(scale);
             }
         }
         let age = ((now_ms - playing.since) / 1000.0) as f32;
@@ -659,10 +656,9 @@ impl Drawing<'_, '_> {
                 ),
             );
         }
-        let model = (&*spawned.model.fx, &spawned.model.placed.ir);
         for lit in spawned.lit.iter_mut().flatten() {
             for playing in ended.iter().chain(&playing) {
-                lit.key(model, playing.name, playing.at);
+                lit.key(&spawned.model.fx, playing.name, playing.at);
             }
             lit.show(&mut self.materials, self.animated.as_deref_mut());
         }
@@ -720,7 +716,7 @@ impl Drawing<'_, '_> {
                 );
             }
             spawned.glowing.extend(step.glow.take());
-            let drawn = if step.runs {
+            let drawn = if step.runs && !spray.is_empty() {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden

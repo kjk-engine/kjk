@@ -2008,15 +2008,20 @@ impl OdysseyMaterial {
         self.params.flags & UNLIT != 0 && self.params.flags & (SHADOWED | PROBED | EVEN_LIGHT) == 0
     }
 
-    /// The fields of this material that affect render pipeline specialization:
-    /// `(surface, culled, particles, listed_quads, cut, motion_only, on_top, glowing, water, ocean_shore)`.
+    /// The fields of this material that affect render pipeline specialization.
     pub(crate) fn warmup_spec(&self) -> WarmupSpec {
         let particles = self.particles.id() != NO_PARTICLES.id();
         let cut = (self.params.flags & DISCARD_ZERO_ALPHA != 0)
             && matches!(self.alpha_mode(), AlphaMode::Opaque | AlphaMode::Mask(_));
-        let glowing = self.params.glow.x > 1.0;
+        let glowing = self.params.glow.x > 1.5;
         let water = self.params.flags & WATER != 0;
         let ocean_shore = self.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0;
+        let room_unlit = self.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT);
+        let has_bump = self.params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP) != 0;
+        let has_envmap = self.params.flags & ENVMAP != 0;
+        let alpha_test = self.params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0;
+        let has_fog = self.params.flags & FOG != 0;
+        let area_lights = self.lights.id() == AREA_LIGHTS.id();
         WarmupSpec {
             surface: self.surface,
             culled: self.culled,
@@ -2028,6 +2033,12 @@ impl OdysseyMaterial {
             glowing,
             water,
             ocean_shore,
+            room_unlit,
+            has_bump,
+            has_envmap,
+            alpha_test,
+            has_fog,
+            area_lights,
         }
     }
 
@@ -2062,6 +2073,26 @@ impl OdysseyMaterial {
         }
         if spec.water {
             mat.params.flags |= WATER | UNLIT;
+        }
+        if spec.room_unlit {
+            mat.params.flags |= ROOM | UNLIT;
+        } else {
+            mat.params.flags &= !ROOM;
+        }
+        if spec.has_bump {
+            mat.params.flags |= HAS_BUMPMAP;
+        }
+        if spec.has_envmap {
+            mat.params.flags |= ENVMAP;
+        }
+        if spec.alpha_test && !spec.cut {
+            mat.params.flags |= PUNCH_THROUGH;
+        }
+        if spec.has_fog {
+            mat.params.flags |= FOG;
+        }
+        if spec.area_lights {
+            mat.lights = AREA_LIGHTS;
         }
         if spec.motion_only {
             mat = mat.motion_only();
@@ -2912,6 +2943,12 @@ pub(crate) struct WarmupSpec {
     pub glowing: bool,
     pub water: bool,
     pub ocean_shore: bool,
+    pub room_unlit: bool,
+    pub has_bump: bool,
+    pub has_envmap: bool,
+    pub alpha_test: bool,
+    pub has_fog: bool,
+    pub area_lights: bool,
 }
 
 /// What a material's pipeline depends on: its blend and whether it writes
@@ -2940,6 +2977,23 @@ pub struct OdysseyKey {
     enhanced: bool,
     /// Ray-traced acceleration structures are actively traced (`ray_structures::traced_in_shaders`).
     traced: bool,
+    /// Unlit static room surface (`ROOM | UNLIT`), compiling out dynamic character lighting.
+    room_unlit: bool,
+    /// Carries a bump heightmap or RGB normal map (`HAS_BUMPMAP | HAS_NORMAL_MAP`).
+    has_bump: bool,
+    /// Carries an environment map (`ENVMAP`), allowing reflection sampling and
+    /// PBR IBL to be dead-code-eliminated on matte surfaces.
+    has_envmap: bool,
+    /// Blend state multiplies source by `SrcAlpha`, so zero-alpha fragments can discard early.
+    src_alpha_blend: bool,
+    /// Additive blend state (`dst` kept intact), so zero-RGB fragments with no fog can discard early.
+    additive_blend: bool,
+    /// Material discards alpha-tested fragments (`DISCARD_ZERO_ALPHA | PUNCH_THROUGH`).
+    /// Omitting `discard` on solid opaque pipelines keeps hardware Early-Z enabled.
+    alpha_test: bool,
+    /// Material uses distance fog (`FOG`), compiling out fog math and world_position
+    /// interpolation on fog-free surfaces (e.g. menu/UI particles).
+    has_fog: bool,
 }
 
 impl OdysseyKey {
@@ -2972,8 +3026,22 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: crate::fitted_lights::in_shaders(),
-            enhanced: crate::rolloff::enhanced_in_shaders(),
+            enhanced: crate::rolloff::enhanced_in_shaders()
+                && material.lights.id() == AREA_LIGHTS.id(),
             traced: crate::ray_structures::traced_in_shaders(),
+            room_unlit: material.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT),
+            has_bump: material.params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP) != 0,
+            has_envmap: material.params.flags & ENVMAP != 0,
+            src_alpha_blend: matches!(
+                surface,
+                Surface::Blend | Surface::BlendVertex | Surface::Additive | Surface::Lighten
+            ),
+            additive_blend: matches!(
+                surface,
+                Surface::Additive | Surface::AddOne | Surface::Lighten
+            ),
+            alpha_test: material.params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0,
+            has_fog: material.params.flags & FOG != 0,
         }
     }
 }
@@ -3236,6 +3304,33 @@ impl Material for OdysseyMaterial {
             // brawl's 930 particles took 0.75 ms of GPU time against 0.15 ms.
             if (key.fitted || use_rays) && !key.particles {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
+            }
+            if key.enhanced {
+                fragment.shader_defs.push("ENHANCED_LIGHTING".into());
+            }
+            if !key.depth_write && !key.particles {
+                fragment.shader_defs.push("TRANSPARENT_SURFACE".into());
+            }
+            if key.room_unlit && !key.particles && key.depth_write && key.blend.is_none() {
+                fragment.shader_defs.push("ROOM_SURFACE".into());
+            }
+            if key.has_bump && !key.particles {
+                fragment.shader_defs.push("HAS_BUMP_OR_NORMAL".into());
+            }
+            if key.has_envmap && !key.particles {
+                fragment.shader_defs.push("HAS_ENVMAP".into());
+            }
+            if key.src_alpha_blend {
+                fragment.shader_defs.push("SRC_ALPHA_BLEND".into());
+            }
+            if key.additive_blend {
+                fragment.shader_defs.push("ADDITIVE_BLEND".into());
+            }
+            if key.alpha_test {
+                fragment.shader_defs.push("ALPHA_TEST".into());
+            }
+            if key.has_fog {
+                fragment.shader_defs.push("HAS_FOG".into());
             }
             if key.glowing {
                 fragment.shader_defs.push("HDR_GLOW".into());
