@@ -46,13 +46,15 @@
 //! substeps to keep out of it. A body that walks or stands moves a few
 //! millimetres, and the collisions hold with a half or a quarter of the
 //! substeps. Such a substep makes two or four passes over the edges and the
-//! bends, so the cloth stays as stiff as it is at the full rate.
+//! bends, so the cloth stays as stiff as it is at the full rate. The cloth
+//! keeps out of itself at most `SELF_RATE` times a second, which is on
+//! every second substep at the full rate.
 //!
 //! The cloth keeps out of itself with each free particle against the
 //! sheet's triangles near it, on the side the particle was on when the
 //! substep started. A push out of a capsule, or a fast fold, can still take
 //! a particle through the cloth, and that side then keeps it on the wrong
-//! side. So at the start of each frame, every crossing of the sheet through
+//! side. So `TANGLE_RATE` times a second, every crossing of the sheet through
 //! itself is found (`Cloth::find_tangles`). Its particles stop keeping each
 //! other out, so the crossing can come undone. Where the garment keeps its
 //! edges apart (`Values::edge_separation`), the edges also keep `Fabric::fold`
@@ -1509,6 +1511,11 @@ pub struct Cloth {
     capsules: Vec<Capsule>,
     capsules_now: Vec<Capsule>,
     capsules_was: Vec<Capsule>,
+    /// The substeps taken so far. The cloth keeps out of itself on every
+    /// one, or on every few of them (`SELF_RATE`).
+    ticks: u32,
+    /// The seconds since the tangles were last looked for (`TANGLE_RATE`).
+    tangles_due: f32,
     /// The widest radius of each body part's shape (`Shape::extent`), or
     /// zero for a part without one.
     shape_most: Vec<f32>,
@@ -1599,6 +1606,8 @@ impl Cloth {
             capsules: Vec::new(),
             capsules_now: Vec::new(),
             capsules_was: Vec::new(),
+            ticks: 0,
+            tangles_due: f32::INFINITY,
             shape_most: (pattern.body.parts.iter())
                 .map(|part| part.shape.as_ref().map_or(0.0, |shape| shape.extent()[1]))
                 .collect(),
@@ -1777,7 +1786,11 @@ impl Cloth {
             .before
             .take()
             .expect("a step after the first has the frame before");
-        self.find_tangles();
+        self.tangles_due += seconds;
+        if self.tangles_due * TANGLE_RATE > 0.999 {
+            self.tangles_due = 0.0;
+            self.find_tangles();
+        }
         for k in 0..substeps {
             let share = |k: u32| match span {
                 Some(due) => (k as f32 * h / due).min(1.0),
@@ -1876,6 +1889,7 @@ impl Cloth {
 
     fn start_over(&mut self, anchor: Frame, capsules: &[Capsule]) {
         self.pace = (FULL, 0.0);
+        self.tangles_due = f32::INFINITY;
         self.pinned_ways.fill([None; 2]);
         self.drawn_ways.fill([None; 2]);
         self.waist_slide = f32::INFINITY;
@@ -2028,7 +2042,11 @@ impl Cloth {
         self.unpushed_at.clear();
         self.unpushed_at
             .extend((self.pattern.unpushed.iter()).map(|&k| self.positions[k as usize]));
-        self.separate();
+        self.ticks = self.ticks.wrapping_add(1);
+        let every = (self.settings.rate / self.passes as f32 / SELF_RATE).round() as u32;
+        if self.ticks.is_multiple_of(every.max(1)) {
+            self.separate();
+        }
         self.respond_contacts(delta, felt);
         for (&k, &at) in self.pattern.unpushed.iter().zip(&self.unpushed_at) {
             self.positions[k as usize] = at;
@@ -3168,15 +3186,31 @@ pub enum Limb {
 const FULL: f32 = 240.0;
 
 /// A body with a limb faster than this (metres a second) takes `FULL`
-/// substeps a second.
-const FAST: f32 = 8.0;
+/// substeps a second. The counts of the Jedi robe's replays hold up to 16,
+/// and at 24 a thigh passes through the robe in 44 frames. The KOTOR 1
+/// robe's thighs pass through it a fifth more often from 14 on.
+const FAST: f32 = 12.0;
 
 /// A body with no limb faster than this (metres a second) takes a quarter
-/// of `FULL`.
-const SLOW: f32 = 3.0;
+/// of `FULL`. The counts of the replays hold up to 8, and at 10 a thigh
+/// passes through the Jedi robe in 43 frames.
+const SLOW: f32 = 6.0;
 
 /// How long a body has to be slower before its rate falls (seconds).
 const CALM: f32 = 0.25;
+
+/// How many times a second the sheet's crossings through itself are looked
+/// for (`Cloth::find_tangles`). Looked for in every frame, they took a
+/// sixth of the cloth's time. The counts of the replays hold at 30 and at
+/// 15 a second. At 7.5 a thigh passes through the Jedi robe in 42 frames.
+const TANGLE_RATE: f32 = 30.0;
+
+/// The most times a second that the cloth keeps out of itself
+/// (`Cloth::separate`), a quarter of the cloth's time at `FULL` substeps a
+/// second. At 120 the counts of the replays hold. At 60 the Jedi robe
+/// crosses itself a fifth more often, and its legs are left bare in a third
+/// more frames.
+const SELF_RATE: f32 = 120.0;
 
 /// How many times a particle goes over the capsules it meets in a substep,
 /// as the strand solver's `CONTACT_PASSES`.
