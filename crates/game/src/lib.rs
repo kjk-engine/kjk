@@ -191,6 +191,7 @@ pub mod story_watch;
 pub mod held_probes;
 pub mod particle_light;
 mod particle_surfaces;
+mod pass_times;
 pub mod ray_structures;
 mod remote_view;
 pub mod render_facts;
