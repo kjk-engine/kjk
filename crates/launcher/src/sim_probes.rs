@@ -31,6 +31,7 @@ const GROUPS: &[Group] = &[
     ("destroyed placeables", kjk_game::going_view::probes),
     ("conversation music", kjk_game::ambience::talk_music_probes),
     ("menu music", kjk_game::ambience::menu_music_probes),
+    ("sound transmission", kjk_game::ambience::transmission_probes),
     ("sound groups", asset_odyssey::sound::group_probes),
     ("pad", kjk_game::pad::probes),
     ("camera sizes", kjk_game::display::probes),

@@ -519,6 +519,8 @@ struct Turn {
     plays: Option<u8>,
     /// When a script's fading stop began (`ObjectState::fade`).
     fading: Option<f64>,
+    /// Last sample time and transmission of a held positional loop.
+    transmission: Option<(f64, f32)>,
 }
 
 /// A conversation's own music (its DLG's `AmbientTrack`), as TSL's
@@ -882,6 +884,7 @@ fn play(
     (mut heard, mut heard_at): (ResMut<Heard>, ResMut<HeardAt>),
     mut facts: ResMut<console::DumpFacts>,
     ui: Option<Res<crate::ui_view::Ui>>,
+    cameras: Query<&GlobalTransform, crate::lifecycle_view::SceneCamera>,
 ) {
     let ambience = &mut *ambience;
     ambience.worker.get_or_insert_with(Worker::start);
@@ -1043,14 +1046,39 @@ fn play(
             .minigame
             .as_ref()
             .map(|course| course.run_of(seat.0));
-        objects(
-            ambience,
-            (&instances, swap.level.module().map(|module| &**module)),
-            (current, run),
-            now,
-            anywhere,
-            (&mut loops, &mut cues),
-        );
+        let eye = cameras
+            .iter()
+            .next()
+            .map(|camera| crate::scene_fx::eye_of(camera).eye);
+        let states = swap.level.states_in(current);
+        let walls = swap.level.sight_states(states.as_deref(), None);
+        let dumping = facts.wanted();
+        let mut muffled = Vec::new();
+        swap.level.with_unremembered(walls.as_deref(), |world| {
+            objects(
+                ambience,
+                (&instances, swap.level.module().map(|module| &**module)),
+                (current, run),
+                now,
+                anywhere,
+                |name, at, far| {
+                    if eye.is_some_and(|eye| sound_blocked(world, eye, at, far)) {
+                        if dumping {
+                            muffled.push(name.to_owned());
+                        }
+                        MUFFLED
+                    } else {
+                        1.0
+                    }
+                },
+                (&mut loops, &mut cues),
+            )
+        });
+        if dumping {
+            facts
+                .0
+                .insert("muffled_ambience".into(), serde_json::json!(muffled));
+        }
         footsteps(
             ambience,
             (&swap.level, &instances),
@@ -1411,6 +1439,7 @@ fn objects(
     (current, run): (&Snapshot, Option<&sim::minigame::Course>),
     now: f64,
     anywhere: bool,
+    mut transmission: impl FnMut(&str, Vec3, f32) -> f32,
     (loops, cues): (&mut Loops, &mut Cues),
 ) {
     let made = made_placeables(ambience, (instances, module), current);
@@ -1488,6 +1517,7 @@ fn objects(
                     turn,
                     rng,
                     &ambience.clips,
+                    &mut transmission,
                     loops,
                     cues,
                 ) {
@@ -1537,6 +1567,93 @@ fn placeable_sound(moves: &Moves, from: u8, to: u8) -> &Option<String> {
     }
 }
 
+/// The proposed gain through a wall or closed door (about -12 dB).
+const MUFFLED: f32 = 0.25;
+
+fn sound_blocked(world: &dyn collision::CollisionWorld, eye: Vec3, at: Vec3, far: f32) -> bool {
+    if eye.distance_squared(at) >= far * far {
+        return false;
+    }
+    // Sound objects can be placed inside the machinery that emits them.
+    // Tracing outward lets the ray leave its source brush while still
+    // finding a separate wall or door on the way to the listener.
+    let hit = world.trace(
+        (at * UNIT).to_array(),
+        (eye * UNIT).to_array(),
+        &Extents::POINT,
+        Contents::SOLID,
+    );
+    hit.fraction < 1.0 && !hit.all_solid
+}
+
+impl Turn {
+    fn loop_transmission(&mut self, now: f64, target: f32) -> f32 {
+        let (then, previous) = self.transmission.unwrap_or((now, target));
+        // A full change takes 300 ms, including reversals at a doorway.
+        let step = ((now - then).max(0.0) / 300.0) as f32 * (1.0 - MUFFLED);
+        let gain = previous + (target - previous).clamp(-step, step);
+        self.transmission = Some((now, gain));
+        gain
+    }
+}
+
+/// Traces through static geometry and a door in both presentation states.
+#[cfg(feature = "probes")]
+pub fn transmission_probes() -> sim::probe::Checks {
+    use collision::{LevelBuilder, Tag};
+    use sim::probe::check;
+
+    let mut builder = LevelBuilder::new();
+    let wall = Tag::level(Contents::SOLID, 0);
+    builder.aabb([0.0, -1.0, -1.0], [0.25, 1.0, 1.0], wall);
+    builder.aabb(
+        [0.0, 2.0, -1.0],
+        [0.25, 4.0, 1.0],
+        Tag {
+            entity: Some(0),
+            states: 1,
+            ..wall
+        },
+    );
+    builder.aabb([1.0, 2.0, -1.0], [1.5, 4.0, 1.0], wall);
+    let level = builder.build();
+    let path = |y: f32, end: f32, state: u8| {
+        sound_blocked(
+            &level.with_states(&[state]),
+            Vec3::new(-2.0, y, 0.0) / UNIT,
+            Vec3::new(end, y, 0.0) / UNIT,
+            10.0 / UNIT,
+        )
+    };
+    let barriers = [
+        path(0.0, 2.0, 1),
+        path(3.0, 1.25, 0),
+        path(3.0, 1.25, 1),
+        path(0.0, 0.0, 1),
+        path(0.0, 0.2, 1),
+    ];
+    let mut turn = Turn::default();
+    let gain = [
+        turn.loop_transmission(0.0, 1.0),
+        turn.loop_transmission(100.0, MUFFLED),
+        turn.loop_transmission(150.0, 1.0),
+        turn.loop_transmission(450.0, MUFFLED),
+    ];
+    vec![
+        (
+            "only intervening walls and closed doors block a source on or inside geometry",
+            check(
+                barriers == [true, true, false, false, false],
+                format!("{barriers:?}"),
+            ),
+        ),
+        (
+            "a held loop glides and can reverse mid-fade",
+            check(gain == [1.0, 0.75, 0.875, MUFFLED], format!("{gain:?}")),
+        ),
+    ]
+}
+
 /// A sound object's sounds this frame: a looping one held, the others cued
 /// in turn; whether one was cued. Each plays at its volume in the group the
 /// executables give it: a looping sound is streamed in the positional or
@@ -1552,6 +1669,7 @@ fn emit(
     turn: &mut Turn,
     rng: &mut Rng,
     clips: &BTreeMap<String, f64>,
+    transmission: &mut impl FnMut(&str, Vec3, f32) -> f32,
     loops: &mut Loops,
     cues: &mut Cues,
 ) -> bool {
@@ -1573,14 +1691,21 @@ fn emit(
         (false, true) => Group::PositionalShot,
         (false, false) => Group::GlobalShot,
     };
-    let gain = |volume: u8| placed_gain(tables, group, volume, emitter.looping);
+    let mut direct = |file: &str, position: Vec3| {
+        if emitter.positional {
+            transmission(file, position, emitter.far.max(emitter.near) / UNIT)
+        } else {
+            1.0
+        }
+    };
     // One looping sound loops seamlessly; several play in turn.
     if emitter.looping && emitter.sounds.len() == 1 {
         let file = &emitter.sounds[0];
         if clips.contains_key(file) {
             loops.0.push(Hold {
                 falloff,
-                gain: gain(volume),
+                gain: placed_gain(tables, group, volume, true)
+                    * turn.loop_transmission(now, direct(file, at)),
                 rate: fixed.unwrap_or(1.0).max(0.1),
                 ..Hold::at(named(file), at)
             });
@@ -1626,10 +1751,13 @@ fn emit(
     };
     cues.0.push(Cue {
         falloff,
-        gain: gain(
+        gain: placed_gain(
+            tables,
+            group,
             varied(f32::from(volume), f32::from(emitter.volume_variation), rng).clamp(0.0, 127.0)
                 as u8,
-        ),
+            emitter.looping,
+        ) * direct(file, at),
         rate: fixed
             .unwrap_or_else(|| f64::from(varied(1.0, emitter.pitch_variation, rng).max(0.1))),
         ..Cue::at(named(file), at, now as f32)
