@@ -18,10 +18,14 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use fmt_odyssey::ResType;
+use kjk_game::installs::Install;
+use kjk_game::profile::LoadedProfile;
 use rules::rows::Table;
 use sim::probe::{Checks, check};
+use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
@@ -31,6 +35,10 @@ use crate::scenes::Stage;
 /// The variables naming the patched game folders.
 pub const MODDED_KOTOR1: &str = "KJK_MODDED_KOTOR1";
 pub const MODDED_KOTOR2: &str = "KJK_MODDED_KOTOR2";
+/// The variables naming `PATH`-separated TSLPatcher mod directories (optionally
+/// suffixed with `|Namespace`) layered virtually over clean base installs.
+pub const VIRTUAL_MODS_KOTOR1: &str = "KJK_VIRTUAL_MODS_KOTOR1";
+pub const VIRTUAL_MODS_KOTOR2: &str = "KJK_VIRTUAL_MODS_KOTOR2";
 
 /// The label each mod's powers start with in KOTOR 2.
 const HIGH_LEVEL: &str = "ST_FORCE_";
@@ -41,7 +49,9 @@ const KOTOR2_STAGE: (&str, &str) = ("202tel", "guard");
 
 /// The usual installs with `game`'s replaced by the folder `var` names.
 fn modded(var: &str, game: Game) -> Option<Result<Discovery, String>> {
-    let path = std::env::var(var).ok().filter(|path| !path.trim().is_empty())?;
+    let path = std::env::var(var)
+        .ok()
+        .filter(|path| !path.trim().is_empty())?;
     let mut discovery = kjk_game::discover();
     discovery.installs.retain(|install| install.game != game);
     Some(vfs::install_at(game, &PathBuf::from(path.trim())).map(|install| {
@@ -50,46 +60,240 @@ fn modded(var: &str, game: Game) -> Option<Result<Discovery, String>> {
     }))
 }
 
-/// The game data `discovery` opens for `game`, as play opens it.
-fn opened(discovery: &Discovery, game: Game) -> Result<Resolver, String> {
-    let install = kjk_game::installs::open(discovery, game)?;
-    Ok(install.base()?.clone())
+/// Opens `game` from `discovery` as an unprofiled `Modded` bundle.
+fn open_prepatched(discovery: Discovery, game: Game) -> Result<Modded, String> {
+    let install = kjk_game::installs::open(&discovery, game)?;
+    let resolver = install.base()?.clone();
+    Ok(Modded {
+        discovery,
+        install,
+        resolver,
+        profile: None,
+    })
+}
+
+/// Parses one `path` or `path|namespace` segment from `KJK_VIRTUAL_MODS_*`.
+fn parse_virtual_mod_entry(entry: PathBuf) -> (PathBuf, Option<String>) {
+    if entry.is_dir() {
+        return (entry, None);
+    }
+    let text = entry.to_string_lossy();
+    if let Some((path_part, ns)) = text.rsplit_once('|') {
+        let trimmed = ns.trim();
+        if !trimmed.is_empty() {
+            return (PathBuf::from(path_part), Some(trimmed.to_string()));
+        }
+    }
+    (entry, None)
+}
+
+/// Stages clean base `discovery` for `game` with an ordered chain of
+/// `LayerKind::TslPatch` mods from `var` (`PATH`-separated).
+fn open_virtual(var: &str, game: Game) -> Option<Result<Modded, String>> {
+    let raw = std::env::var_os(var).filter(|v| !v.is_empty())?;
+    let entries: Vec<(PathBuf, Option<String>)> = std::env::split_paths(&raw)
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(parse_virtual_mod_entry)
+        .collect();
+    if entries.is_empty() {
+        return None;
+    }
+    let run = || -> Result<Modded, String> {
+        let discovery = kjk_game::discover();
+        let mut layers = vec![
+            ProfileLayer {
+                name: "base".into(),
+                kind: LayerKind::Install,
+                path: None,
+                namespace: None,
+                enabled: true,
+            },
+            ProfileLayer {
+                name: "override".into(),
+                kind: LayerKind::Override,
+                path: None,
+                namespace: None,
+                enabled: true,
+            },
+            ProfileLayer {
+                name: "workshop".into(),
+                kind: LayerKind::Workshop,
+                path: None,
+                namespace: None,
+                enabled: true,
+            },
+        ];
+        for (idx, (path, namespace)) in entries.into_iter().enumerate() {
+            layers.push(ProfileLayer {
+                name: format!("tsl-patch-{idx}"),
+                kind: LayerKind::TslPatch,
+                path: Some(path),
+                namespace,
+                enabled: true,
+            });
+        }
+        let profile = Profile {
+            schema_version: Profile::SCHEMA_VERSION,
+            name: format!("virtual-probe-{}", game.key()),
+            game,
+            layers,
+            rules_override: None,
+        };
+        let loaded = Arc::new(LoadedProfile::from_profile(profile, None)?);
+        let install = kjk_game::installs::open_with_profile(&discovery, game, &loaded, None)?;
+        let resolver = install.base()?.clone();
+        Ok(Modded {
+            discovery,
+            install,
+            resolver,
+            profile: Some(loaded),
+        })
+    };
+    Some(run())
+}
+
+fn run_suite(
+    var: &str,
+    game: Game,
+    data: Option<Result<Modded, String>>,
+    is_virtual: bool,
+    cases: &[(&'static str, &'static str, Mod, Case)],
+    checks: &mut Checks,
+) -> Option<Modded> {
+    let case_label = |(plain, virt): (&'static str, &'static str)| if is_virtual { virt } else { plain };
+    let Some(res) = data else {
+        eprintln!(
+            "real mods: {var} names no folder/mods, so its {} checks are skipped",
+            cases.len()
+        );
+        return None;
+    };
+    match res {
+        Err(why) => {
+            checks.push((case_label((cases[0].0, cases[0].1)), Err(format!("{var}: {why}"))));
+            None
+        }
+        Ok(modded) => {
+            let present = installed(&modded, game);
+            for &(plain, virt_name, of, case) in cases {
+                let name = case_label((plain, virt_name));
+                if !present.contains(&of) {
+                    eprintln!(
+                        "real mods: {} is not installed in {var}, so \"{name}\" is skipped",
+                        of.name()
+                    );
+                    continue;
+                }
+                checks.push((name, case(&modded)));
+            }
+            Some(modded)
+        }
+    }
 }
 
 pub fn probes() -> Checks {
     let mut checks = Checks::new();
-    for (var, game, cases) in [
-        (MODDED_KOTOR2, Game::Kotor2, &KOTOR2_CASES[..]),
-        (MODDED_KOTOR1, Game::Kotor1, &KOTOR1_CASES[..]),
-    ] {
-        match modded(var, game) {
-            None => eprintln!("real mods: {var} names no game folder, so its {} checks are skipped", cases.len()),
-            Some(Err(why)) => checks.push((cases[0].0, Err(format!("{var}: {why}")))),
-            Some(Ok(discovery)) => {
-                let data = opened(&discovery, game).map(|resolver| Modded { discovery, resolver });
-                let present = data.as_ref().map_or_else(|_| vec![Mod::Any], |data| installed(data, game));
-                for (name, of, case) in cases {
-                    if !present.contains(of) {
-                        eprintln!("real mods: {} is not installed in {var}'s folder, so \"{name}\" is skipped", of.name());
-                        continue;
-                    }
-                    let result = match &data {
-                        Ok(data) => case(data),
-                        Err(why) => Err(why.clone()),
-                    };
-                    checks.push((name, result));
-                }
-            }
+    let mut prepatched_results: [Option<Modded>; 2] = [None, None];
+    for (slot, (var, game, cases)) in [
+        (MODDED_KOTOR2, Game::Kotor2, KOTOR2_CASES),
+        (MODDED_KOTOR1, Game::Kotor1, KOTOR1_CASES),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let opened = modded(var, game).map(|r| r.and_then(|d| open_prepatched(d, game)));
+        prepatched_results[slot] = run_suite(var, game, opened, false, cases, &mut checks);
+    }
+
+    let virtual_suites = [
+        (
+            0usize,
+            VIRTUAL_MODS_KOTOR2,
+            Game::Kotor2,
+            KOTOR2_CASES,
+            "virtual vs holopatcher semantic parity (kotor2)",
+        ),
+        (
+            1usize,
+            VIRTUAL_MODS_KOTOR1,
+            Game::Kotor1,
+            KOTOR1_CASES,
+            "virtual vs holopatcher semantic parity (kotor1)",
+        ),
+    ];
+    for (slot, var, game, cases, parity_name) in virtual_suites {
+        let virt = run_suite(var, game, open_virtual(var, game), true, cases, &mut checks);
+        if let (Some(v), Some(p)) = (virt.as_ref(), prepatched_results[slot].as_ref()) {
+            checks.push((parity_name, compare_virtual_with_prepatched(v, p)));
         }
     }
     checks
 }
 
-/// A patched game folder: the installs with it, and its data as play
-/// opens it.
+fn compare_virtual_with_prepatched(virt: &Modded, prepatched: &Modded) -> Result<String, String> {
+    let overlays = virt.install.materialized_overlays();
+    if overlays.is_empty() {
+        return Err("virtual install has no materialized overlay directory".to_string());
+    }
+    let prepatched_root = virt_data_root(prepatched)?;
+    let mut overlay_files: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for (_, overlay_dir) in overlays {
+        let overlay_idx = vfs::DirIndex::build(overlay_dir)
+            .map_err(|err| format!("indexing overlay {}: {err}", overlay_dir.display()))?;
+        for (rel, act_path) in overlay_idx.iter() {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            if vfs::system_file(name) {
+                continue;
+            }
+            overlay_files.insert(rel.to_string(), act_path.to_path_buf());
+        }
+    }
+    let prepatched_idx = vfs::DirIndex::build(&prepatched_root)
+        .map_err(|err| format!("indexing prepatched {}: {err}", prepatched_root.display()))?;
+
+    let mut files_checked = 0usize;
+    let mut differences = Vec::new();
+    for (rel, act_path) in &overlay_files {
+        files_checked += 1;
+        let Some(exp_path) = prepatched_idx.get(rel) else {
+            differences.push(format!("{rel}: missing in prepatched install"));
+            continue;
+        };
+        let act_bytes = std::fs::read(act_path)
+            .map_err(|err| format!("reading {}: {err}", act_path.display()))?;
+        let exp_bytes = std::fs::read(exp_path)
+            .map_err(|err| format!("reading {}: {err}", exp_path.display()))?;
+        let restype = rel
+            .rsplit_once('.')
+            .and_then(|(_, ext)| ResType::from_extension(ext));
+        if let Some(detail) = patcher::parity::compare_payload(restype, &act_bytes, &exp_bytes) {
+            differences.push(format!("{rel}: {detail}"));
+        }
+    }
+    check(
+        differences.is_empty(),
+        format!(
+            "{files_checked} overlay resource(s) compared, {} diff(s): {differences:?}",
+            differences.len()
+        ),
+    )
+}
+
+fn virt_data_root(modded: &Modded) -> Result<PathBuf, String> {
+    modded
+        .discovery
+        .get(modded.install.game)
+        .map(|found| found.data_root.clone())
+        .ok_or_else(|| format!("missing discovery root for {}", modded.install.game.key()))
+}
+
+/// A patched game folder (on-disk or virtually staged): its installs, open
+/// `Install` handle, base resolver, and optional staging profile.
 pub(crate) struct Modded {
     discovery: Discovery,
+    install: Arc<Install>,
     resolver: Resolver,
+    profile: Option<Arc<LoadedProfile>>,
 }
 
 type Case = fn(&Modded) -> Result<String, String>;
@@ -135,8 +339,7 @@ fn installed(data: &Modded, game: Game) -> Vec<Mod> {
     }
     if has(TRIUMVIRATE) {
         mods.push(Mod::Triumvirate);
-        let nihilus = kjk_game::installs::open(&data.discovery, game)
-            .is_ok_and(|install| install.index.get("modules/852nih.mod").is_some());
+        let nihilus = data.resolver.has_module(&data.install.index, "852nih");
         if nihilus {
             mods.push(Mod::Nihilus);
         }
@@ -147,7 +350,13 @@ fn installed(data: &Modded, game: Game) -> Vec<Mod> {
     mods
 }
 
-const KOTOR2_CASES: [(&str, Mod, Case); 9] = [
+macro_rules! probe_cases {
+    ($(($name:literal, $mod_kind:expr, $case_fn:expr)),* $(,)?) => {
+        &[$(($name, concat!("virtual: ", $name), $mod_kind, $case_fn)),*]
+    };
+}
+
+const KOTOR2_CASES: &[(&str, &str, Mod, Case)] = probe_cases![
     ("kotor2 mods' rows, names and icons", Mod::Any, kotor2_rows),
     ("kotor2 mods' powers at level-up", Mod::Any, kotor2_level_up),
     ("high-level force powers cast", Mod::HighLevel, high_level_casts),
@@ -159,7 +368,7 @@ const KOTOR2_CASES: [(&str, Mod, Case); 9] = [
     ("triumvirate casts", Mod::Triumvirate, triumvirate_casts),
 ];
 
-const KOTOR1_CASES: [(&str, Mod, Case); 5] = [
+const KOTOR1_CASES: &[(&str, &str, Mod, Case)] = probe_cases![
     ("kotor1 mods' rows by label", Mod::Any, kotor1_rows),
     ("kotor1 mods' powers at level-up", Mod::Any, kotor1_level_up),
     ("powers shown twice", Mod::Any, shown_twice),
@@ -268,7 +477,13 @@ fn kotor2_level_up(data: &Modded) -> Result<String, String> {
 /// at.
 fn kotor2_stage(data: &Modded) -> Result<(Stage, usize), String> {
     let (module, tag) = KOTOR2_STAGE;
-    let stage = Stage::new(&data.discovery, "tsl", module, &[tag.to_string()])?;
+    let stage = Stage::new_with_profile(
+        &data.discovery,
+        "tsl",
+        module,
+        &[tag.to_string()],
+        data.profile.as_deref(),
+    )?;
     let target = crate::scenes::tagged(&stage.level, &stage.start, tag)
         .into_iter()
         .next()
@@ -400,8 +615,10 @@ fn triumvirate_pieces(data: &Modded) -> Result<String, String> {
 /// opens from the option's `852NIH.mod` in place of the game's `.rim`
 /// files, with the option's conversation.
 fn nihilus_hunger(data: &Modded) -> Result<String, String> {
-    let install = kjk_game::installs::open(&data.discovery, Game::Kotor2)?;
-    let module = data.resolver.with_module(&install.index, "852nih").map_err(|e| e.to_string())?;
+    let module = data
+        .resolver
+        .with_module(&data.install.index, "852nih")
+        .map_err(|e| e.to_string())?;
     let dialogue = module.find("852nih", ResType::from_extension("dlg").ok_or("no dlg type")?);
     let from = dialogue.map(|found| found.layer.name.clone());
     let from_mod = from.as_ref().is_some_and(|layer| layer.to_ascii_lowercase().ends_with("852nih.mod"));
@@ -532,12 +749,14 @@ fn shown_twice(data: &Modded) -> Result<String, String> {
 /// puts in the Unknown World's module (`unk_m44ac.mod`) are read from that
 /// `.mod`.
 fn bastila_templates(data: &Modded) -> Result<String, String> {
-    let install = kjk_game::installs::open(&data.discovery, Game::Kotor1)?;
     let row = rows_labelled(&data.resolver, "FORCE_POWER_BATTLE_MEDITATION_PC")?
         .first()
         .map(|(row, _)| *row)
         .ok_or("no Battle Meditation row")?;
-    let module = data.resolver.with_module(&install.index, "unk_m44ac").map_err(|e| e.to_string())?;
+    let module = data
+        .resolver
+        .with_module(&data.install.index, "unk_m44ac")
+        .map_err(|e| e.to_string())?;
     let mut lines = Vec::new();
     let mut good = row == sim::combat::spells::FORCE_POWER_BATTLE_MEDITATION_PC;
     let templates = std::iter::once(("p_bastilla".to_string(), &data.resolver))
@@ -706,7 +925,13 @@ fn triumvirate_casts(data: &Modded) -> Result<String, String> {
     }
     let (module, hostile) = TRIUMVIRATE_STAGE;
     let hostile: Vec<String> = hostile.iter().map(|tag| tag.to_string()).collect();
-    let stage = Stage::new(&data.discovery, "tsl", module, &hostile)?;
+    let stage = Stage::new_with_profile(
+        &data.discovery,
+        "tsl",
+        module,
+        &hostile,
+        data.profile.as_deref(),
+    )?;
     let target = crate::scenes::tagged(&stage.level, &stage.start, &hostile[0])
         .into_iter()
         .next()

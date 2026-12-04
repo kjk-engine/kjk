@@ -10,10 +10,10 @@
 //! The player comes in as a level-20 Jedi who knows every K1 Force power
 //! (`sheet`), carries every item K1 has (`gear`), and is back on
 //! its feet at the start `RESPAWN_MS` after going down. Keys
-//! (`ArenaPlugin`): F2 calls in the chosen foe ahead of the player, F3
-//! chooses the next in `ROSTER`, F4 turns god mode on or off, F6 takes
-//! every foe away; a panel under the minimap says so
-//! (`ui::screens::arena_panel`).
+//! (`ArenaPlugin`): F3 calls in the chosen foe ahead of the player, F4
+//! chooses the next in `ROSTER`, F6 turns god mode on or off, F7 takes
+//! every foe away, and F10 toggles the Edit Character page; a panel under
+//! the minimap says so (`ui::screens::arena_panel`).
 //!
 //! The sandbox has the Debug Mode terminal too: KOTOR 1's Rakatan computer
 //! beside the arrival (`terminal`), which opens a page that changes a
@@ -230,7 +230,7 @@ pub fn on_floor(
         .with_arena(rules()))
 }
 
-/// The foes F2 calls in, by name and K1 template, in F3's order.
+/// The foes F3 calls in, by name and K1 template, in F4's order.
 pub const ROSTER: [(&str, &str); 11] = [
     ("Sith Trooper", "g_sithtroop01"),
     ("Sith Trooper (elite)", "g_sithtroop05"),
@@ -402,7 +402,7 @@ pub fn gear(library: &sim::script::Library) -> Vec<(String, u16)> {
 /// The arena's keys and its panel.
 pub struct ArenaPlugin;
 
-/// The foe F2 calls in (`ROSTER`'s index).
+/// The foe F3 calls in (`ROSTER`'s index).
 #[derive(Resource, Default)]
 struct Chosen {
     foe: usize,
@@ -410,7 +410,11 @@ struct Chosen {
 
 impl Plugin for ArenaPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Chosen>().add_systems(Update, keys);
+        app.init_resource::<Chosen>().add_systems(
+            Update,
+            keys.before(crate::debug_terminal::Show)
+                .before(crate::ui_view::Stepped),
+        );
     }
 }
 
@@ -422,19 +426,24 @@ type Shown<'w> = (
     Option<Res<'w, crate::sim_host::OwnSeat>>,
 );
 
-/// F2 to F6 (see the module documentation), only on the arena's level;
-/// the line says whether the player's body is in god mode now.
+/// F3, F4, F6, F7 and F10 (see the module documentation), only on the
+/// arena's level; the line says whether the player's body is in god mode
+/// now. Leaves the panel cleared when not on an arena level.
 fn keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     (swap, presented, own): Shown,
     mut chosen: ResMut<Chosen>,
     mut outgoing: Option<ResMut<crate::loot::Outgoing>>,
-    (mut ui, map): (
+    (mut ui, photo): (
         Option<ResMut<crate::ui_view::Ui>>,
-        Option<Res<crate::settings::KeyMap>>,
+        Option<Res<crate::photo_mode::PhotoMode>>,
     ),
 ) {
     let Some(swap) = swap.filter(|swap| swap.level.arena_rules().is_some()) else {
+        if let Some(ui) = ui.as_mut() {
+            ui.vm.arena = None;
+            ui.vm.arena_panel = None;
+        }
         return;
     };
     let me = presented
@@ -448,23 +457,42 @@ fn keys(
             crate::cast::body_sheet(presented.0.current(), own.0, &swap.level)
                 .is_some_and(|(_, sheet)| sheet.flags & sim::combat::sheet::flags::IMMORTAL != 0)
         });
-    if let Some(keys) = keys {
-        let mut order = |order: ArenaOrder| {
-            if let Some(outgoing) = outgoing.as_mut() {
-                outgoing.0.push(Action::Arena(order));
+    let photo_on = photo.is_some_and(|photo| photo.is_on());
+    let console_on = ui.as_ref().is_some_and(|ui| ui.vm.console.is_some());
+    let screen_open = ui.as_ref().is_some_and(|ui| ui.stack.is_open());
+    let editing = ui
+        .as_ref()
+        .is_some_and(|ui| ui.stack.has(crate::debug_terminal::SCREEN));
+    if let Some(keys) = keys.filter(|_| !photo_on && !console_on) {
+        if !screen_open {
+            let mut order = |order: ArenaOrder| {
+                if let Some(outgoing) = outgoing.as_mut() {
+                    outgoing.0.push(Action::Arena(order));
+                }
+            };
+            if keys.just_pressed(KeyCode::F3) {
+                order(ArenaOrder::Spawn(ROSTER[chosen.foe].1.to_string()));
             }
-        };
-        if keys.just_pressed(KeyCode::F2) {
-            order(ArenaOrder::Spawn(ROSTER[chosen.foe].1.to_string()));
-        }
-        if keys.just_pressed(KeyCode::F3) {
-            chosen.foe = (chosen.foe + 1) % ROSTER.len();
-        }
-        if keys.just_pressed(KeyCode::F4) {
-            order(ArenaOrder::God);
-        }
-        if keys.just_pressed(KeyCode::F6) {
-            order(ArenaOrder::Clear);
+            if keys.just_pressed(KeyCode::F4) {
+                chosen.foe = (chosen.foe + 1) % ROSTER.len();
+            }
+            if keys.just_pressed(KeyCode::F6) {
+                order(ArenaOrder::God);
+            }
+            if keys.just_pressed(KeyCode::F7) {
+                order(ArenaOrder::Clear);
+            }
+            if keys.just_pressed(KeyCode::F10)
+                && let Some(ui) = ui.as_mut()
+            {
+                let ui = &mut **ui;
+                ui.stack.open(crate::debug_terminal::SCREEN, &ui.vm);
+            }
+        } else if editing
+            && keys.just_pressed(KeyCode::F10)
+            && let Some(ui) = ui.as_mut()
+        {
+            ui.stack.close(crate::debug_terminal::SCREEN);
         }
     }
     // The floors stage says the floor underfoot instead.
@@ -477,41 +505,222 @@ fn keys(
     };
     if swap.level.name() == crate::floor_arena::NAME {
         ui.vm.arena = Some(crate::floor_arena::line(at.unwrap_or([0.0; 3])).into_bytes());
+        ui.vm.arena_panel = None;
     } else {
-        // The terminal's row names the key that uses it, on a map that has one.
-        let map = map
-            .as_deref()
-            .unwrap_or(crate::settings::KeyMap::defaults());
-        let terminal = (swap.level.arena_rules())
-            .is_some_and(|rules| rules.terminal.is_some())
-            .then(|| map.shown(crate::settings::Action::Use));
-        ui.vm.arena_panel = Some(panel(ROSTER[chosen.foe].0, god, terminal));
+        ui.vm.arena = None;
+        ui.vm.arena_panel = Some(panel(ROSTER[chosen.foe].0, god));
     }
 }
 
 /// The panel's title and rows (`ui::screens::arena_panel`): `foe` the one
-/// F2 calls in, `god` whether the player's body is in god mode, and the
-/// key that uses the Debug Mode terminal on a map that has one.
-fn panel(foe: &str, god: bool, terminal: Option<Vec<u8>>) -> ui::vm::ArenaPanelView {
+/// F3 calls in, and `god` whether the player's body is in god mode.
+fn panel(foe: &str, god: bool) -> ui::vm::ArenaPanelView {
     let row = |key: &[u8], words: &str, state: &str, on: bool| ui::vm::ArenaRow {
         key: key.into(),
         words: words.into(),
         state: state.into(),
         on,
     };
-    let terminal = terminal.map(|key| row(&key, ui::strings::terminal::PANEL, "", false));
     ui::vm::ArenaPanelView {
         title: b"COMBAT DEBUG".to_vec(),
-        rows: [
-            row(b"F2", "Spawn", foe, true),
-            row(b"F3", "Next foe", "", false),
-            row(b"F4", "God mode", if god { "ON" } else { "off" }, god),
-            row(b"F6", "Clear foes", "", false),
+        rows: vec![
+            row(b"F3", "Spawn", foe, true),
+            row(b"F4", "Next foe", "", false),
+            row(b"F6", "God mode", if god { "ON" } else { "off" }, god),
+            row(b"F7", "Clear foes", "", false),
             row(b"[ ]", "Pick power", "", false),
             row(b"F", "Cast power", "", false),
-        ]
-        .into_iter()
-        .chain(terminal)
-        .collect(),
+            row(b"F10", ui::strings::terminal::PANEL, "", false),
+        ],
     }
+}
+
+/// The arena panel and hotkeys' probes (`kjk sim probes --only "arena panel"`).
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    use sim::probe::check;
+
+    fn arena_app(level: sim::Level) -> App {
+        let mut app = App::new();
+        app.add_plugins(ArenaPlugin)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<crate::loot::Outgoing>()
+            .init_resource::<crate::photo_mode::PhotoMode>()
+            .insert_resource(crate::ui_view::Ui::new(
+                ui::screen::Stack::new(ui::screens::open),
+                None,
+                ui::vm::ViewModel::default(),
+                true,
+            ))
+            .insert_resource(crate::sim_host::SceneSwap {
+                generation: 1,
+                body: None,
+                level,
+                scene: true,
+            });
+        app
+    }
+
+    fn press(app: &mut App, key: KeyCode) {
+        {
+            let mut input = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            input.reset_all();
+            input.press(key);
+        }
+        app.update();
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+    }
+
+    fn take_outgoing(app: &mut App) -> Vec<Action> {
+        std::mem::take(&mut app.world_mut().resource_mut::<crate::loot::Outgoing>().0)
+    }
+
+    let no_f2_conflict = || -> Result<String, String> {
+        let mut app = arena_app(sim::Level::arena().with_arena(rules()));
+        press(&mut app, KeyCode::F2);
+        let f2 = take_outgoing(&mut app);
+        press(&mut app, KeyCode::F3);
+        let f3_first = take_outgoing(&mut app);
+        press(&mut app, KeyCode::F4);
+        press(&mut app, KeyCode::F3);
+        let f3_second = take_outgoing(&mut app);
+        press(&mut app, KeyCode::F6);
+        let f6 = take_outgoing(&mut app);
+        press(&mut app, KeyCode::F7);
+        let f7 = take_outgoing(&mut app);
+
+        // Ignored when console, photo mode, or a screen is active.
+        app.world_mut()
+            .resource_mut::<crate::ui_view::Ui>()
+            .vm
+            .console = Some(Default::default());
+        press(&mut app, KeyCode::F3);
+        let while_console = take_outgoing(&mut app);
+        app.world_mut()
+            .resource_mut::<crate::ui_view::Ui>()
+            .vm
+            .console = None;
+
+        app.world_mut()
+            .resource_mut::<crate::photo_mode::PhotoMode>()
+            .set_probe_on(true);
+        press(&mut app, KeyCode::F3);
+        let while_photo = take_outgoing(&mut app);
+        app.world_mut()
+            .resource_mut::<crate::photo_mode::PhotoMode>()
+            .set_probe_on(false);
+
+        {
+            let mut ui = app.world_mut().resource_mut::<crate::ui_view::Ui>();
+            let ui = &mut *ui;
+            ui.stack.open(crate::debug_terminal::SCREEN, &ui.vm);
+        }
+        press(&mut app, KeyCode::F3);
+        let while_screen = take_outgoing(&mut app);
+
+        let want = f2.is_empty()
+            && f3_first == [Action::Arena(ArenaOrder::Spawn(ROSTER[0].1.to_string()))]
+            && f3_second == [Action::Arena(ArenaOrder::Spawn(ROSTER[1].1.to_string()))]
+            && f6 == [Action::Arena(ArenaOrder::God)]
+            && f7 == [Action::Arena(ArenaOrder::Clear)]
+            && while_console.is_empty()
+            && while_photo.is_empty()
+            && while_screen.is_empty();
+        check(
+            want,
+            format!(
+                "f2={f2:?}, f3_1={f3_first:?}, f3_2={f3_second:?}, f6={f6:?}, f7={f7:?}, \
+                 console={while_console:?}, photo={while_photo:?}, screen={while_screen:?}"
+            ),
+        )
+    };
+
+    let edit_character_key = || -> Result<String, String> {
+        let mut app = arena_app(sim::Level::arena().with_arena(rules()));
+        app.update();
+        let panel = app
+            .world()
+            .resource::<crate::ui_view::Ui>()
+            .vm
+            .arena_panel
+            .clone()
+            .ok_or("no arena_panel")?;
+        let has_f10 = panel
+            .rows
+            .iter()
+            .any(|row| row.key == b"F10" && row.words == ui::strings::terminal::PANEL.as_bytes());
+        let has_e = panel.rows.iter().any(|row| row.key == b"E");
+        press(&mut app, KeyCode::F10);
+        let opened = app
+            .world()
+            .resource::<crate::ui_view::Ui>()
+            .stack
+            .has(crate::debug_terminal::SCREEN);
+        press(&mut app, KeyCode::F10);
+        let closed = !app
+            .world()
+            .resource::<crate::ui_view::Ui>()
+            .stack
+            .has(crate::debug_terminal::SCREEN);
+        check(
+            has_f10 && !has_e && opened && closed,
+            format!("has_f10={has_f10}, has_e={has_e}, opened={opened}, closed={closed}"),
+        )
+    };
+
+    let clears_off_arena = || -> Result<String, String> {
+        let mut app = arena_app(sim::Level::arena().with_arena(rules()));
+        app.update();
+        let arena_on = {
+            let ui = app.world().resource::<crate::ui_view::Ui>();
+            ui.vm.arena_panel.is_some() && ui.vm.arena.is_none()
+        };
+
+        app.world_mut()
+            .resource_mut::<crate::sim_host::SceneSwap>()
+            .level = sim::Level::arena();
+        app.update();
+        let after_load = {
+            let ui = app.world().resource::<crate::ui_view::Ui>();
+            ui.vm.arena_panel.is_none() && ui.vm.arena.is_none()
+        };
+
+        app.world_mut()
+            .resource_mut::<crate::sim_host::SceneSwap>()
+            .level = sim::Level::new(
+            crate::floor_arena::NAME,
+            Arc::new(collision::BoxWorld::floor(1.0, 0.0, 1.0)),
+            Arc::new(sim::motion::AnimTable::stand_in()),
+        )
+        .with_arena(rules());
+        app.update();
+        let floors_on = {
+            let ui = app.world().resource::<crate::ui_view::Ui>();
+            ui.vm.arena.is_some() && ui.vm.arena_panel.is_none()
+        };
+
+        app.world_mut()
+            .resource_mut::<crate::sim_host::SceneSwap>()
+            .level = sim::Level::arena();
+        app.update();
+        let after_floors = {
+            let ui = app.world().resource::<crate::ui_view::Ui>();
+            ui.vm.arena_panel.is_none() && ui.vm.arena.is_none()
+        };
+
+        check(
+            arena_on && after_load && floors_on && after_floors,
+            format!(
+                "arena_on={arena_on}, after_load={after_load}, floors_on={floors_on}, after_floors={after_floors}"
+            ),
+        )
+    };
+
+    vec![
+        ("arena_keys_no_f2_conflict", no_f2_conflict()),
+        ("arena_edit_character_key", edit_character_key()),
+        ("arena_panel_clears_off_arena", clears_off_arena()),
+    ]
 }

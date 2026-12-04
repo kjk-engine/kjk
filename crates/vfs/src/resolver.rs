@@ -47,7 +47,7 @@
 //! layers below resolve it, with its cells changed, so every reader of a
 //! 2DA reads the game's tables as the rulebook has them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -63,7 +63,7 @@ use crate::archive::Archive;
 use crate::chitin::Chitin;
 use crate::lent::{LENT, LENT_FILES, Lent};
 use crate::rows::ROWS;
-use crate::{DirIndex, Game};
+use crate::{DirIndex, FileCopy, Game};
 use rules::rows::RowMaps;
 
 const GLOBAL_RIMS: &[&str] = &[
@@ -307,6 +307,8 @@ pub struct Layer {
     pub name: String,
     pub rank: Rank,
     pub resources: BTreeMap<ResKey, Location>,
+    /// Resource keys tombstoned by this layer, hiding any copies in lower layers.
+    pub hidden: BTreeSet<ResKey>,
 }
 
 /// The kinds of source a lookup searches, lowest first: a higher rank
@@ -381,6 +383,18 @@ pub struct Resolver {
     /// The rows-by-label maps its tables are served by (`rows`); the
     /// identity without a mod's rows.
     pub rows: Arc<RowMaps>,
+    /// Virtual overlay directories (staged `ModFolder`s and materialized
+    /// `TslPatch` outputs) kept so [`Self::with_module`] can resolve virtual
+    /// `.mod` / `.rim` / lip archives too.
+    pub overlay_dirs: Vec<(String, Arc<DirIndex>)>,
+}
+
+struct ModuleSources<'a> {
+    module: String,
+    rims: Vec<FileCopy<'a>>,
+    mods: Vec<FileCopy<'a>>,
+    overlay_mods: Vec<(String, &'a Path)>,
+    overlay_rims: Vec<(String, &'a Path)>,
 }
 
 /// `dialog.tlk`: where it is, and once read, its strings (`None` when it
@@ -739,7 +753,7 @@ impl Resolver {
                 game.key()
             )));
         }
-        let mod_folders: Vec<(&str, &Path)> = mount.mod_folders().collect();
+        let mod_folders: Vec<(&str, &Path)> = mount.overlay_dirs().collect();
         Self::base_with_options(
             game,
             index,
@@ -761,21 +775,41 @@ impl Resolver {
         if game == Game::JediAcademy {
             return Err(ResolveError::NotOdyssey(game));
         }
+        let mut overlay_indices = Vec::with_capacity(mod_folders.len());
+        let mut virtual_talk: Option<PathBuf> = None;
+        for &(mod_name, mod_path) in mod_folders {
+            let mod_index = DirIndex::build(mod_path).map_err(|err| {
+                ResolveError::Profile(format!(
+                    "failed indexing virtual mod folder {mod_name:?} ({}): {err}",
+                    mod_path.display()
+                ))
+            })?;
+            if let Some(tlk_path) = mod_index.get("dialog.tlk") {
+                virtual_talk = Some(tlk_path.to_path_buf());
+            }
+            overlay_indices.push((mod_name.to_string(), Arc::new(mod_index)));
+        }
+
+        let talk_path = virtual_talk.or_else(|| {
+            index
+                .copies("dialog.tlk")
+                .last()
+                .map(|copy| copy.path.to_path_buf())
+        });
+
         let mut resolver = Resolver {
             game,
             layers: Vec::new(),
             streams: Vec::new(),
             problems: Vec::new(),
             talk: TalkTable {
-                path: index
-                    .copies("dialog.tlk")
-                    .last()
-                    .map(|copy| copy.path.to_path_buf()),
+                path: talk_path,
                 read: Arc::default(),
                 lent: None,
             },
             lent: None,
             rows: Arc::default(),
+            overlay_dirs: overlay_indices.clone(),
         };
 
         let chitin =
@@ -801,6 +835,7 @@ impl Resolver {
             name: "chitin.key".into(),
             rank: Rank::Key,
             resources,
+            hidden: BTreeSet::new(),
         });
 
         for rim in GLOBAL_RIMS {
@@ -824,6 +859,11 @@ impl Resolver {
                         .workshop()
                         .iter()
                         .map(|item| (format!("{}/", item.label()), &item.files)),
+                )
+                .chain(
+                    overlay_indices
+                        .iter()
+                        .map(|(mod_name, ov)| (format!("mod/{mod_name}/"), ov.as_ref())),
                 )
                 .filter_map(|(label, files)| resolver.folder(files, &label, folder, Depth::All));
             // Per file, the last item's copy, the game folder's lowest; a
@@ -850,7 +890,13 @@ impl Resolver {
             Rank::Erf2,
         );
         for lips in GLOBAL_LIPS {
-            resolver.archive(index, &format!("lips/{lips}"), Rank::Erf2);
+            let rel = format!("lips/{lips}");
+            resolver.archive(index, &rel, Rank::Erf2);
+            for (mod_name, ov) in &overlay_indices {
+                if let Some(path) = ov.get(&rel) {
+                    resolver.open_archive(format!("mod/{mod_name}/{rel}"), path, Rank::Erf2);
+                }
+            }
         }
         resolver.archive(index, "patch.erf", Rank::Erf1);
         // TSL reads `override/`'s subfolders one level down; K1 its top
@@ -871,18 +917,12 @@ impl Resolver {
                 }
             }
         }
-        for &(mod_name, mod_path) in mod_folders {
-            let mod_index = DirIndex::build(mod_path).map_err(|err| {
-                ResolveError::Profile(format!(
-                    "failed indexing virtual mod folder {mod_name:?} ({}): {err}",
-                    mod_path.display()
-                ))
-            })?;
+        for (mod_name, mod_index) in &overlay_indices {
             let label = format!("mod/{mod_name}/");
-            if let Some(layer) = resolver.folder(&mod_index, &label, "override", depth) {
+            if let Some(layer) = resolver.folder(mod_index, &label, "override", depth) {
                 resolver.push(layer);
             }
-            if let Some(layer) = resolver.mod_root_folder(&mod_index, &label) {
+            if let Some(layer) = resolver.mod_root_folder(mod_index, &label) {
                 resolver.push(layer);
             }
         }
@@ -900,20 +940,66 @@ impl Resolver {
         Ok(resolver)
     }
 
+    fn module_sources<'a>(
+        &'a self,
+        index: &'a DirIndex,
+        module: &str,
+    ) -> Result<ModuleSources<'a>, ResolveError> {
+        let module = module.to_ascii_lowercase();
+        let rim_rel = format!("modules/{module}.rim");
+        let mod_rel = format!("modules/{module}.mod");
+        let rims = index.copies(&rim_rel);
+        let mods = index.copies(&mod_rel);
+        let overlay_mods: Vec<(String, &Path)> = self
+            .overlay_dirs
+            .iter()
+            .filter_map(|(name, ov)| {
+                ov.get(&mod_rel)
+                    .map(|p| (format!("mod/{name}/{mod_rel}"), p))
+            })
+            .collect();
+        let overlay_rims: Vec<(String, &Path)> = self
+            .overlay_dirs
+            .iter()
+            .filter_map(|(name, ov)| {
+                ov.get(&rim_rel)
+                    .map(|p| (format!("mod/{name}/{rim_rel}"), p))
+            })
+            .collect();
+        if rims.is_empty() && mods.is_empty() && overlay_rims.is_empty() && overlay_mods.is_empty()
+        {
+            return Err(ResolveError::NoSuchModule(module));
+        }
+        Ok(ModuleSources {
+            module,
+            rims,
+            mods,
+            overlay_mods,
+            overlay_rims,
+        })
+    }
+
+    /// Returns whether `module` exists in the base install or any active virtual overlay.
+    pub fn has_module(&self, index: &DirIndex, module: &str) -> bool {
+        self.module_sources(index, module).is_ok()
+    }
+
     /// This resolver with `module`'s archives ranked among its layers (below
     /// `override/` and `patch.erf`); its own layers are shared, not read
     /// again. Meant for a `base`: on another module's resolver, both
     /// modules' archives are in the stack.
     pub fn with_module(&self, index: &DirIndex, module: &str) -> Result<Resolver, ResolveError> {
-        let module = module.to_ascii_lowercase();
-        let rims = index.copies(&format!("modules/{module}.rim"));
-        let mods = index.copies(&format!("modules/{module}.mod"));
-        if rims.is_empty() && mods.is_empty() {
-            return Err(ResolveError::NoSuchModule(module));
-        }
+        let ModuleSources {
+            module,
+            rims,
+            mods,
+            overlay_mods,
+            overlay_rims,
+        } = self.module_sources(index, module)?;
         let mut resolver = self.clone();
         // The game folder's lips, then each item's, its module's and its
-        // `localization.mod` (`CSWSModule::AddModuleResources`).
+        // `localization.mod` (`CSWSModule::AddModuleResources`), followed by
+        // any virtual overlays.
         let loc = format!("lips/{module}_loc.mod");
         resolver.archive(index, &loc, Rank::Erf2);
         for item in index.workshop() {
@@ -924,25 +1010,52 @@ impl Resolver {
                 }
             }
         }
+        for (mod_name, ov) in &self.overlay_dirs {
+            for lips in [loc.as_str(), "lips/localization.mod"] {
+                if let Some(path) = ov.get(lips) {
+                    resolver.open_archive(format!("mod/{mod_name}/{lips}"), path, Rank::Erf2);
+                }
+            }
+        }
         // A `.mod` is the whole module: the games then read none of its
         // RIMs or its `_dlg.erf` (`CExoResMan::AsyncLoad`).
-        if !mods.is_empty() {
+        if !mods.is_empty() || !overlay_mods.is_empty() {
             for copy in mods {
                 resolver.open_archive(copy.name, copy.path, Rank::Erf2);
             }
+            for (name, path) in overlay_mods {
+                resolver.open_archive(name, path, Rank::Erf2);
+            }
         } else {
-            for copy in index.copies(&format!("modules/{module}_dlg.erf")) {
+            let dlg_rel = format!("modules/{module}_dlg.erf");
+            for copy in index.copies(&dlg_rel) {
                 resolver.open_archive(copy.name, copy.path, Rank::Erf2);
             }
-            // `AsyncLoad` searches the items from the first, then the game
-            // folder.
-            let s_rims = index.copies(&format!("modules/{module}_s.rim"));
-            let s_rim = s_rims.iter().find(|copy| copy.item.is_some());
-            if let Some(copy) = s_rim.or(s_rims.first()) {
-                resolver.open_archive(copy.name.clone(), copy.path, Rank::Rim);
+            for (mod_name, ov) in &self.overlay_dirs {
+                if let Some(path) = ov.get(&dlg_rel) {
+                    resolver.open_archive(format!("mod/{mod_name}/{dlg_rel}"), path, Rank::Erf2);
+                }
             }
-            // `CServerExoAppInternal::LoadModule` searches from the last item.
-            if let Some(copy) = rims.into_iter().last() {
+            // `AsyncLoad` searches the items from the first, then the game
+            // folder (virtual overlays sit above them if they ship `_s.rim`).
+            let s_rel = format!("modules/{module}_s.rim");
+            if let Some((name, path)) = self.overlay_dirs.iter().rev().find_map(|(mod_name, ov)| {
+                ov.get(&s_rel)
+                    .map(|p| (format!("mod/{mod_name}/{s_rel}"), p))
+            }) {
+                resolver.open_archive(name, path, Rank::Rim);
+            } else {
+                let s_rims = index.copies(&s_rel);
+                let s_rim = s_rims.iter().find(|copy| copy.item.is_some());
+                if let Some(copy) = s_rim.or(s_rims.first()) {
+                    resolver.open_archive(copy.name.clone(), copy.path, Rank::Rim);
+                }
+            }
+            // `CServerExoAppInternal::LoadModule` searches from the last item;
+            // virtual overlay RIMs override base/workshop RIMs.
+            if let Some((name, path)) = overlay_rims.into_iter().last() {
+                resolver.open_archive(name, path, Rank::Rim);
+            } else if let Some(copy) = rims.into_iter().last() {
                 resolver.open_archive(copy.name, copy.path, Rank::Rim);
             }
         }
@@ -1090,6 +1203,7 @@ impl Resolver {
                 name: RULEBOOK.into(),
                 rank: Rank::Rulebook,
                 resources,
+                hidden: BTreeSet::new(),
             });
         }
     }
@@ -1143,6 +1257,7 @@ impl Resolver {
                     name: relative,
                     rank,
                     resources,
+                    hidden: BTreeSet::new(),
                 });
             }
             Err(error) => self.problem(&relative, error),
@@ -1215,6 +1330,7 @@ impl Resolver {
             name: format!("{label}{relative}"),
             rank: Rank::Directory,
             resources,
+            hidden: BTreeSet::new(),
         })
     }
 
@@ -1223,7 +1339,7 @@ impl Resolver {
     fn mod_root_folder(&mut self, index: &DirIndex, label: &str) -> Option<Layer> {
         let mut resources = BTreeMap::new();
         for (rel, path) in index.iter() {
-            if rel.contains('/') {
+            if rel.contains('/') || rel == "dialog.tlk" {
                 continue;
             }
             if !resource_file(rel) {
@@ -1254,6 +1370,7 @@ impl Resolver {
             name: label.trim_end_matches('/').to_string(),
             rank: Rank::Directory,
             resources,
+            hidden: BTreeSet::new(),
         })
     }
 
@@ -1385,16 +1502,24 @@ impl Resolver {
 
     fn find_exact(&self, resref: &str, restype: ResType) -> Option<Resolved<'_>> {
         let key = (resref.to_string(), restype);
-        let mut holders = self
-            .layers
-            .iter()
-            .rev()
-            .filter_map(|layer| Some((&**layer, layer.resources.get(&key)?)));
-        let (layer, location) = holders.next()?;
+        let mut winner: Option<(&Layer, &Location)> = None;
+        let mut shadowed = Vec::new();
+        for layer in self.layers.iter().rev() {
+            if let Some(location) = layer.resources.get(&key) {
+                if winner.is_none() {
+                    winner = Some((&**layer, location));
+                } else {
+                    shadowed.push((&**layer, location));
+                }
+            } else if layer.hidden.contains(&key) {
+                break;
+            }
+        }
+        let (layer, location) = winner?;
         Some(Resolved {
             layer,
             location,
-            shadowed: holders.collect(),
+            shadowed,
         })
     }
 
@@ -1545,8 +1670,12 @@ impl Resolver {
     /// Every name in every layer, resolved.
     pub fn all(&self) -> BTreeMap<&ResKey, Resolved<'_>> {
         let mut all = BTreeMap::new();
+        let mut hidden = BTreeSet::new();
         for layer in self.layers.iter().rev().map(|layer| &**layer) {
             for (key, location) in &layer.resources {
+                if hidden.contains(key) {
+                    continue;
+                }
                 all.entry(key)
                     .and_modify(|resolved: &mut Resolved| resolved.shadowed.push((layer, location)))
                     .or_insert(Resolved {
@@ -1554,6 +1683,11 @@ impl Resolver {
                         location,
                         shadowed: Vec::new(),
                     });
+            }
+            for key in &layer.hidden {
+                if !layer.resources.contains_key(key) {
+                    hidden.insert(key);
+                }
             }
         }
         all

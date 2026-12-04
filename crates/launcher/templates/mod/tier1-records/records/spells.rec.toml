@@ -1,0 +1,13 @@
+[[records]]
+record = "{{GAME}}:2da/spells/kjk_sample_force_spark"
+
+[records.fields]
+name = "90001"
+forcepoints = "15"
+
+[[records]]
+record = "{{GAME}}:2da/feat/kjk_sample_adept"
+
+[records.fields]
+name = "90002"
+spellid = { ref_row = "spells:kjk_sample_force_spark" }

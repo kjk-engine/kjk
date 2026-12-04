@@ -941,6 +941,7 @@ impl Lent {
             name: LENT.into(),
             rank: Rank::Lent,
             resources,
+            hidden: BTreeSet::new(),
         }
     }
 }
@@ -1019,6 +1020,7 @@ fn files(
         name: LENT_FILES.into(),
         rank: Rank::LentFiles,
         resources: lending.resources,
+        hidden: BTreeSet::new(),
     }
 }
 

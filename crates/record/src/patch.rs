@@ -1,0 +1,526 @@
+//! Valid TOML `*.rec.toml` record-patch parser.
+//!
+//! Supported operations are strictly valid TOML:
+//! - `deleted = true` (record tombstone)
+//! - Scalar / array / nested table field overrides
+//! - `{ ref_row = "<table>:<label>" }` (post-merge 2DA row-index reference)
+//! - `{ add = [...], remove = [...] }` (list additions/removals)
+//! - `{ clear = true }` (blank 2DA cell / remove GFF field)
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+use toml_edit::{Array, DocumentMut, Item, Table, TableLike, Value};
+
+use crate::id::RecordId;
+
+/// Parsed record-level value, including nested `{ ref_row = "<table>:<label>" }`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldValue {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    RefRow { table: String, label: String },
+    Array(Vec<FieldValue>),
+    Table(BTreeMap<String, FieldValue>),
+}
+
+/// Supported TOML field mutation operation in `[fields]` / `[records.fields]`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FieldOp {
+    Set(FieldValue),
+    ListMut {
+        add: Vec<FieldValue>,
+        remove: Vec<FieldValue>,
+    },
+    Clear,
+}
+
+/// One parsed record patch targeting a single [`RecordId`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecordPatch {
+    pub record: RecordId,
+    pub deleted: bool,
+    pub fields: BTreeMap<String, FieldOp>,
+    pub source_file: String,
+}
+
+/// Parses one `*.rec.toml` document (single top-level record or `[[records]]` array).
+pub fn parse_record_toml(toml_src: &str, source_file: &str) -> Result<Vec<RecordPatch>, String> {
+    let doc: DocumentMut = toml_src
+        .parse()
+        .map_err(|err| format!("{source_file}: invalid TOML syntax: {err}"))?;
+
+    let has_single = doc.get("record").is_some();
+    let has_array = doc.get("records").is_some();
+    if has_single && has_array {
+        return Err(format!(
+            "{source_file}: cannot mix top-level `record` with `[[records]]`"
+        ));
+    }
+
+    if let Some(records_item) = doc.get("records") {
+        for (key, _) in doc.iter() {
+            if key != "records" {
+                return Err(format!(
+                    "{source_file}: unexpected top-level key `{key}` alongside `[[records]]`"
+                ));
+            }
+        }
+        let arr = records_item.as_array_of_tables().ok_or_else(|| {
+            format!("{source_file}: `records` must be an array of tables (`[[records]]`)")
+        })?;
+        if arr.is_empty() {
+            return Err(format!("{source_file}: `[[records]]` cannot be empty"));
+        }
+        let mut out = Vec::with_capacity(arr.len());
+        for (idx, tbl) in arr.iter().enumerate() {
+            out.push(parse_entry_table(
+                tbl,
+                &format!("{source_file} [[records]][{idx}]"),
+                source_file,
+            )?);
+        }
+        return Ok(out);
+    }
+
+    if has_single {
+        for (key, _) in doc.iter() {
+            if !matches!(key, "record" | "deleted" | "fields") {
+                return Err(format!(
+                    "{source_file}: unknown top-level key `{key}` (expected `record`, `deleted`, or `fields`)"
+                ));
+            }
+        }
+        return Ok(vec![parse_entry_table(
+            doc.as_table(),
+            source_file,
+            source_file,
+        )?]);
+    }
+
+    Err(format!(
+        "{source_file}: missing `record = \"...\"` or `[[records]]` entries"
+    ))
+}
+
+/// Reads and parses a `*.rec.toml` file from disk.
+pub fn parse_record_file(path: &Path, display_name: &str) -> Result<Vec<RecordPatch>, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+    parse_record_toml(&text, display_name)
+}
+
+fn parse_entry_table(tbl: &Table, context: &str, source_file: &str) -> Result<RecordPatch, String> {
+    for (key, _) in tbl.iter() {
+        if !matches!(key, "record" | "deleted" | "fields") {
+            return Err(format!(
+                "{context}: unknown key `{key}` (expected `record`, `deleted`, or `fields`)"
+            ));
+        }
+    }
+
+    let raw_id = tbl
+        .get("record")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("{context}: missing string `record`"))?;
+    let record = RecordId::parse(raw_id).map_err(|err| format!("{context}: {err}"))?;
+
+    let deleted = match tbl.get("deleted") {
+        None => false,
+        Some(item) => item
+            .as_bool()
+            .ok_or_else(|| format!("{context}: `deleted` must be a boolean"))?,
+    };
+
+    let mut fields = BTreeMap::new();
+    if let Some(fields_item) = tbl.get("fields") {
+        let sub = fields_item
+            .as_table_like()
+            .ok_or_else(|| format!("{context}: `fields` must be a TOML table"))?;
+        let mut seen_lower = BTreeSet::new();
+        for (key, item) in sub.iter() {
+            let lower = key.to_ascii_lowercase();
+            if !seen_lower.insert(lower) {
+                return Err(format!(
+                    "{context}: duplicate case-insensitive field key {key:?}"
+                ));
+            }
+            fields.insert(
+                key.to_string(),
+                parse_field_op_item(item, &format!("{context}.fields.{key}"))?,
+            );
+        }
+    }
+
+    if deleted && !fields.is_empty() {
+        return Err(format!(
+            "{context}: tombstone (`deleted = true`) cannot also specify `[fields]`"
+        ));
+    }
+    if !deleted && fields.is_empty() {
+        return Err(format!(
+            "{context}: patch must set at least one field or `deleted = true`"
+        ));
+    }
+
+    let patch = RecordPatch {
+        record,
+        deleted,
+        fields,
+        source_file: source_file.to_string(),
+    };
+    if matches!(
+        patch.record,
+        RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. }
+    ) {
+        validate_gff_patch_labels(&patch, context)?;
+    }
+
+    Ok(patch)
+}
+
+fn parse_field_op_item(item: &Item, context: &str) -> Result<FieldOp, String> {
+    match item {
+        Item::Value(val) => parse_field_op_value(val, context),
+        Item::Table(tbl) => parse_field_op_table(tbl, context),
+        Item::ArrayOfTables(aot) => {
+            let mut arr = Vec::with_capacity(aot.len());
+            for (idx, tbl) in aot.iter().enumerate() {
+                arr.push(FieldValue::Table(parse_table_like_map(
+                    tbl,
+                    &format!("{context}[{idx}]"),
+                )?));
+            }
+            Ok(FieldOp::Set(FieldValue::Array(arr)))
+        }
+        Item::None => Err(format!("{context}: empty TOML item")),
+    }
+}
+
+fn parse_field_op_value(val: &Value, context: &str) -> Result<FieldOp, String> {
+    match val {
+        Value::InlineTable(tbl) => parse_field_op_table(tbl, context),
+        other => Ok(FieldOp::Set(parse_value(other, context)?)),
+    }
+}
+
+fn parse_field_op_table(tbl: &dyn TableLike, context: &str) -> Result<FieldOp, String> {
+    if let Some(op) = try_parse_special_op(tbl, context)? {
+        return Ok(op);
+    }
+    Ok(FieldOp::Set(FieldValue::Table(parse_table_like_map(
+        tbl, context,
+    )?)))
+}
+
+fn try_parse_ref_row_table(
+    tbl: &dyn TableLike,
+    context: &str,
+) -> Result<Option<FieldValue>, String> {
+    let Some(item) = tbl.get("ref_row") else {
+        return Ok(None);
+    };
+    if tbl.len() != 1 {
+        return Err(format!(
+            "{context}: `ref_row` inline table cannot contain other keys"
+        ));
+    }
+    let raw = item
+        .as_str()
+        .ok_or_else(|| format!("{context}: `ref_row` must be a string \"<table>:<label>\""))?;
+    let (table, label) = parse_ref_row(raw, context)?;
+    Ok(Some(FieldValue::RefRow { table, label }))
+}
+
+fn try_parse_special_op(tbl: &dyn TableLike, context: &str) -> Result<Option<FieldOp>, String> {
+    if let Some(ref_val) = try_parse_ref_row_table(tbl, context)? {
+        return Ok(Some(FieldOp::Set(ref_val)));
+    }
+
+    if let Some(clear_item) = tbl.get("clear") {
+        if tbl.len() != 1 {
+            return Err(format!(
+                "{context}: `clear` inline table cannot contain other keys"
+            ));
+        }
+        let b = clear_item
+            .as_bool()
+            .ok_or_else(|| format!("{context}: `clear` must be boolean `true`"))?;
+        if !b {
+            return Err(format!("{context}: `clear = false` is invalid"));
+        }
+        return Ok(Some(FieldOp::Clear));
+    }
+
+    if tbl.contains_key("add") || tbl.contains_key("remove") {
+        for (k, _) in tbl.iter() {
+            if !matches!(k, "add" | "remove") {
+                return Err(format!(
+                    "{context}: list operation (`add`/`remove`) cannot contain key `{k}`"
+                ));
+            }
+        }
+        let add = match tbl.get("add") {
+            Some(item) => parse_array_item(item, &format!("{context}.add"))?,
+            None => Vec::new(),
+        };
+        let remove = match tbl.get("remove") {
+            Some(item) => parse_array_item(item, &format!("{context}.remove"))?,
+            None => Vec::new(),
+        };
+        return Ok(Some(FieldOp::ListMut { add, remove }));
+    }
+
+    Ok(None)
+}
+
+fn parse_array_item(item: &Item, context: &str) -> Result<Vec<FieldValue>, String> {
+    match item {
+        Item::Value(v) => {
+            let arr = v
+                .as_array()
+                .ok_or_else(|| format!("{context}: expected TOML array"))?;
+            parse_array(arr, context)
+        }
+        Item::ArrayOfTables(aot) => {
+            let mut out = Vec::with_capacity(aot.len());
+            for (idx, tbl) in aot.iter().enumerate() {
+                out.push(FieldValue::Table(parse_table_like_map(
+                    tbl,
+                    &format!("{context}[{idx}]"),
+                )?));
+            }
+            Ok(out)
+        }
+        _ => Err(format!("{context}: expected TOML array")),
+    }
+}
+
+fn parse_array(arr: &Array, context: &str) -> Result<Vec<FieldValue>, String> {
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, elem) in arr.iter().enumerate() {
+        out.push(parse_value(elem, &format!("{context}[{idx}]"))?);
+    }
+    Ok(out)
+}
+
+fn parse_item_value(item: &Item, context: &str) -> Result<FieldValue, String> {
+    match item {
+        Item::Value(v) => parse_value(v, context),
+        Item::Table(tbl) => {
+            if let Some(ref_val) = try_parse_ref_row_table(tbl, context)? {
+                return Ok(ref_val);
+            }
+            Ok(FieldValue::Table(parse_table_like_map(tbl, context)?))
+        }
+        Item::ArrayOfTables(aot) => {
+            let mut out = Vec::with_capacity(aot.len());
+            for (idx, tbl) in aot.iter().enumerate() {
+                out.push(FieldValue::Table(parse_table_like_map(
+                    tbl,
+                    &format!("{context}[{idx}]"),
+                )?));
+            }
+            Ok(FieldValue::Array(out))
+        }
+        Item::None => Err(format!("{context}: empty TOML item")),
+    }
+}
+
+fn parse_table_like_map(
+    tbl: &dyn TableLike,
+    context: &str,
+) -> Result<BTreeMap<String, FieldValue>, String> {
+    if tbl.contains_key("add") || tbl.contains_key("remove") || tbl.contains_key("clear") {
+        return Err(format!(
+            "{context}: special operation (`add`/`remove`/`clear`) is only valid at field level"
+        ));
+    }
+    let mut map = BTreeMap::new();
+    for (k, item) in tbl.iter() {
+        map.insert(
+            k.to_string(),
+            parse_item_value(item, &format!("{context}.{k}"))?,
+        );
+    }
+    Ok(map)
+}
+
+fn parse_value(val: &Value, context: &str) -> Result<FieldValue, String> {
+    match val {
+        Value::Boolean(b) => Ok(FieldValue::Bool(*b.value())),
+        Value::Integer(i) => Ok(FieldValue::Int(*i.value())),
+        Value::Float(f) => Ok(FieldValue::Float(*f.value())),
+        Value::String(s) => Ok(FieldValue::Str(s.value().clone())),
+        Value::Array(arr) => Ok(FieldValue::Array(parse_array(arr, context)?)),
+        Value::InlineTable(tbl) => {
+            if let Some(ref_val) = try_parse_ref_row_table(tbl, context)? {
+                return Ok(ref_val);
+            }
+            Ok(FieldValue::Table(parse_table_like_map(tbl, context)?))
+        }
+        Value::Datetime(_) => Err(format!(
+            "{context}: TOML datetime is not a valid record value"
+        )),
+    }
+}
+
+fn parse_ref_row(raw: &str, context: &str) -> Result<(String, String), String> {
+    let trimmed = raw.trim();
+    let (table_raw, label_raw) = trimmed.split_once(':').ok_or_else(|| {
+        format!("{context}: invalid `ref_row` {raw:?}; expected \"<table>:<label>\"")
+    })?;
+    let table = table_raw.trim().to_ascii_lowercase();
+    let label = label_raw.trim().to_ascii_lowercase();
+    if table.is_empty() || label.is_empty() || table.contains('/') || label.contains('/') {
+        return Err(format!(
+            "{context}: invalid `ref_row` {raw:?}; expected \"<table>:<label>\""
+        ));
+    }
+    Ok((table, label))
+}
+
+/// Validates a single GFF field label against Odyssey's 16-byte ASCII label limit.
+pub(crate) fn validate_gff_label(label: &str, context: &str) -> Result<(), String> {
+    if label.is_empty() {
+        return Err(format!("{context}: empty GFF field label"));
+    }
+    if !label.is_ascii() || label.as_bytes().contains(&0) {
+        return Err(format!(
+            "{context}: GFF field label {label:?} must be ASCII without NUL bytes"
+        ));
+    }
+    if label.len() > 16 {
+        return Err(format!(
+            "{context}: GFF field label {label:?} exceeds 16-byte GFF limit ({} bytes)",
+            label.len()
+        ));
+    }
+    Ok(())
+}
+
+fn validate_gff_value_labels(
+    val: &FieldValue,
+    context: &str,
+    require_table_items: bool,
+) -> Result<(), String> {
+    match val {
+        FieldValue::Table(map) => {
+            for (k, v) in map {
+                if k != "__struct_id" {
+                    validate_gff_label(k, &format!("{context}.{k}"))?;
+                }
+                validate_gff_value_labels(v, &format!("{context}.{k}"), false)?;
+            }
+        }
+        FieldValue::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                if require_table_items && !matches!(item, FieldValue::Table(_)) {
+                    return Err(format!("{context}[{idx}]: list elements must be tables"));
+                }
+                validate_gff_value_labels(item, &format!("{context}[{idx}]"), false)?;
+            }
+        }
+        FieldValue::Bool(_)
+        | FieldValue::Int(_)
+        | FieldValue::Float(_)
+        | FieldValue::Str(_)
+        | FieldValue::RefRow { .. } => {}
+    }
+    Ok(())
+}
+
+fn validate_gff_patch_labels(patch: &RecordPatch, context: &str) -> Result<(), String> {
+    for (field_path, op) in &patch.fields {
+        for seg in field_path.split('.') {
+            if seg != "__struct_id" {
+                validate_gff_label(seg, &format!("{context}.fields.{field_path}"))?;
+            }
+        }
+        let field_ctx = format!("{context}.fields.{field_path}");
+        match op {
+            FieldOp::Clear => {}
+            FieldOp::Set(val) => validate_gff_value_labels(val, &field_ctx, false)?,
+            FieldOp::ListMut { add, remove } => {
+                for (idx, item) in add.iter().enumerate() {
+                    validate_gff_value_labels(item, &format!("{field_ctx}.add[{idx}]"), true)?;
+                }
+                for (idx, item) in remove.iter().enumerate() {
+                    validate_gff_value_labels(item, &format!("{field_ctx}.remove[{idx}]"), false)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Validates a parsed [`RecordPatch`] offline (without requiring an install):
+/// rejects 2DA `ListMut`/non-scalar operations and GFF labels exceeding 16 bytes.
+pub fn validate_patch_offline(patch: &RecordPatch) -> Result<(), String> {
+    let context = format!("{} ({})", patch.source_file, patch.record);
+    if patch.deleted {
+        if !patch.fields.is_empty() {
+            return Err(format!(
+                "{context}: tombstone (`deleted = true`) cannot also specify `[fields]`"
+            ));
+        }
+        return Ok(());
+    }
+    if patch.fields.is_empty() {
+        return Err(format!(
+            "{context}: patch must set at least one field or `deleted = true`"
+        ));
+    }
+    match &patch.record {
+        RecordId::TwoDa { .. } => {
+            for (col_name, op) in &patch.fields {
+                if col_name.trim().is_empty() {
+                    return Err(format!("{context}: empty 2DA column name"));
+                }
+                match op {
+                    FieldOp::Clear => {}
+                    FieldOp::ListMut { .. } => {
+                        return Err(format!(
+                            "{context}: column `{col_name}`: list operations (`add`/`remove`) are not valid for 2DA cells"
+                        ));
+                    }
+                    FieldOp::Set(val) => {
+                        if matches!(val, FieldValue::Array(_) | FieldValue::Table(_)) {
+                            return Err(format!(
+                                "{context}: column `{col_name}` requires scalar 2DA cell value"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } => {
+            validate_gff_patch_labels(patch, &patch.source_file)?;
+            for (field_path, op) in &patch.fields {
+                if let FieldOp::ListMut { add, .. } = op {
+                    for (idx, item) in add.iter().enumerate() {
+                        if !matches!(item, FieldValue::Table(_)) {
+                            return Err(format!(
+                                "{context}: `{field_path}.add[{idx}]` list elements must be tables"
+                            ));
+                        }
+                    }
+                }
+                if let FieldOp::Set(FieldValue::Array(items)) = op {
+                    for (idx, item) in items.iter().enumerate() {
+                        if !matches!(item, FieldValue::Table(_)) {
+                            return Err(format!(
+                                "{context}: `{field_path}[{idx}]` list elements must be tables"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}

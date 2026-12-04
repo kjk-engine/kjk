@@ -839,15 +839,16 @@ fn held_node_straightened() {
 /// 309). A creature with no `appearance.2da` row keeps nothing. Dark side
 /// Bastila's template ships only in the Temple Summit. Placed on the Star
 /// Forge from her kept appearance and worn items, she is drawn with the
-/// same models as the Temple Summit draws her with. Needs `--features
-/// rig`; the second check needs a K1 install, else it is skipped.
+/// same models as the Temple Summit draws her with, and keeps her
+/// portrait from the Temple Summit (`kept_companion_portrait`). Needs
+/// `--features rig`; the K1 checks need a K1 install, else they are skipped.
 /// (proposed 2026-11-11)
 #[test]
 fn kept_companion_drawn() {
     #[cfg(not(feature = "rig"))]
     println!("kept_companion_drawn skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("kept companion drawn", &kjk::probes::kept_companion(), 2);
+    probed("kept companion drawn", &kjk::probes::kept_companion(), 3);
 }
 
 /// A character's look follows its alignment as both executables dress one
@@ -6105,6 +6106,8 @@ fn save(root: &std::path::Path, world: &mut sim::SimWorld, slot: Option<&str>) -
         script: world.script_state().clone(),
         snapshot,
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     saves::write(root, slot, &save, &meta).expect("the save is written")
 }
@@ -15710,6 +15713,7 @@ fn synthetic_layered_resolver(
             name,
             rank,
             resources: map,
+            hidden: Default::default(),
         })
     };
     Resolver {
@@ -15722,6 +15726,7 @@ fn synthetic_layered_resolver(
         talk,
         lent: None,
         rows: Arc::default(),
+        overlay_dirs: Vec::new(),
     }
 }
 

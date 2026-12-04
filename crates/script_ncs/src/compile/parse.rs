@@ -112,7 +112,7 @@ pub struct Function {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Item {
-    Include(String),
+    Include(u32, String),
     Define(String, String),
     Struct(String, Vec<(Ty, String)>),
     /// Globals of one type; `const` ones are values, not cells.
@@ -138,6 +138,7 @@ pub enum Item {
 pub(super) const MOST_NESTED_STATEMENTS: usize = 128;
 pub(super) const MOST_NESTED_EXPRESSIONS: usize = 32;
 pub(super) const MOST_OPERATORS: usize = 128;
+pub(super) const MOST_POSTFIX: usize = 256;
 
 struct Parser<'t> {
     tokens: &'t [Token],
@@ -235,8 +236,9 @@ impl Parser<'_> {
             match self.peek().clone() {
                 Tok::End => return Ok(items),
                 Tok::Include(name) => {
+                    let line = self.line();
                     self.at += 1;
-                    items.push(Item::Include(name));
+                    items.push(Item::Include(line, name));
                 }
                 Tok::Define(name, value) => {
                     self.at += 1;
@@ -503,13 +505,25 @@ impl Parser<'_> {
         self.assignment()
     }
 
+    fn nested_expression<T>(&mut self, body: impl FnOnce(&mut Self) -> Parsed<T>) -> Parsed<T> {
+        if self.expressions >= MOST_NESTED_EXPRESSIONS {
+            return self.error(format!(
+                "an expression is nested more than {MOST_NESTED_EXPRESSIONS} deep"
+            ));
+        }
+        self.expressions += 1;
+        let out = body(self);
+        self.expressions -= 1;
+        out
+    }
+
     fn assignment(&mut self) -> Parsed<Expr> {
         let target = self.choose()?;
         for mark in [
             "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=",
         ] {
             if self.eat(mark) {
-                let value = self.assignment()?;
+                let value = self.nested_expression(|p| p.assignment())?;
                 return Ok(Expr::Assign(mark, Box::new(target), Box::new(value)));
             }
         }
@@ -519,9 +533,12 @@ impl Parser<'_> {
     fn choose(&mut self) -> Parsed<Expr> {
         let condition = self.binary(0)?;
         if self.eat("?") {
-            let then = self.assignment()?;
-            self.expect(":")?;
-            let otherwise = self.assignment()?;
+            let (then, otherwise) = self.nested_expression(|p| {
+                let then = p.assignment()?;
+                p.expect(":")?;
+                let otherwise = p.assignment()?;
+                Ok((then, otherwise))
+            })?;
             return Ok(Expr::Choose(
                 Box::new(condition),
                 Box::new(then),
@@ -573,20 +590,19 @@ impl Parser<'_> {
     /// An operand. Every expression inside another passes here: one in
     /// brackets, one after a sign, an argument of a call.
     fn unary(&mut self) -> Parsed<Expr> {
-        if self.expressions >= MOST_NESTED_EXPRESSIONS {
-            return self.error(format!(
-                "an expression is nested more than {MOST_NESTED_EXPRESSIONS} deep"
-            ));
-        }
-        self.expressions += 1;
-        let operand = self.operand();
-        self.expressions -= 1;
-        operand
+        self.nested_expression(|p| p.operand())
     }
 
     fn operand(&mut self) -> Parsed<Expr> {
         for mark in ["!", "~", "-", "+"] {
             if self.eat(mark) {
+                if mark == "-"
+                    && let Tok::Int(value) = *self.peek()
+                    && value == i64::from(i32::MAX) + 1
+                {
+                    self.at += 1;
+                    return Ok(Expr::Int(i32::MIN));
+                }
                 let operand = self.unary()?;
                 // BioWare's compiler folds no sign into a number: `-6` is
                 // 6 pushed and negated.
@@ -607,11 +623,24 @@ impl Parser<'_> {
 
     fn postfix(&mut self) -> Parsed<Expr> {
         let mut expr = self.primary()?;
+        let mut chain = 0usize;
         loop {
             if self.eat(".") {
+                chain += 1;
+                if chain > MOST_POSTFIX {
+                    return self.error(format!(
+                        "an expression has more than {MOST_POSTFIX} postfix operations in a row"
+                    ));
+                }
                 let field = self.name()?;
                 expr = Expr::Field(Box::new(expr), field);
             } else if self.is("++") || self.is("--") {
+                chain += 1;
+                if chain > MOST_POSTFIX {
+                    return self.error(format!(
+                        "an expression has more than {MOST_POSTFIX} postfix operations in a row"
+                    ));
+                }
                 let mark = if self.eat("++") {
                     "++"
                 } else {
@@ -627,7 +656,13 @@ impl Parser<'_> {
 
     fn primary(&mut self) -> Parsed<Expr> {
         match self.next() {
-            Tok::Int(value) => Ok(Expr::Int(value)),
+            Tok::Int(value) => match i32::try_from(value) {
+                Ok(value) => Ok(Expr::Int(value)),
+                Err(_) => {
+                    self.at -= 1;
+                    self.error(format!("{value} does not fit in an int"))
+                }
+            },
             Tok::Float(value) => Ok(Expr::Float(value)),
             Tok::Str(value) => Ok(Expr::Str(value)),
             Tok::Mark("(") => {
@@ -643,13 +678,25 @@ impl Parser<'_> {
                     }
                     let negative = self.eat("-");
                     *value = match self.next() {
-                        Tok::Float(v) => v,
-                        Tok::Int(v) => v as f32,
+                        Tok::Float(v) => {
+                            if negative {
+                                -v
+                            } else {
+                                v
+                            }
+                        }
+                        Tok::Int(v) => {
+                            let v = if negative { -v } else { v };
+                            match i32::try_from(v) {
+                                Ok(v) => v as f32,
+                                Err(_) => {
+                                    self.at -= 1;
+                                    return self.error(format!("{v} does not fit in an int"));
+                                }
+                            }
+                        }
                         other => return self.error(format!("{other} cannot stand in a vector")),
                     };
-                    if negative {
-                        *value = -*value;
-                    }
                 }
                 self.expect("]")?;
                 Ok(Expr::Vector(values))

@@ -1148,6 +1148,18 @@ pub(crate) fn from_save(
             "the stance set {gone} is gone or has other frames on this machine, so no fighter plays it"
         );
     }
+    for gone in world.powers_gone() {
+        bevy::log::warn!(
+            target: "save-migrate",
+            "Force power {gone:?} is absent from the current mods and was cleared from saved sheets/bars"
+        );
+    }
+    for gone in world.feats_gone() {
+        bevy::log::warn!(
+            target: "save-migrate",
+            "feat {gone:?} is absent from the current mods and was cleared from saved sheets/items"
+        );
+    }
     if let Some(report) = world.reconciled() {
         bevy::log::warn!(target: "save-migrate", "{report}");
         for snap in &report.snaps {
@@ -1163,6 +1175,8 @@ pub(crate) fn from_save(
         snapshot: world.snapshot(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     bevy::log::info!(
         target: "saves",

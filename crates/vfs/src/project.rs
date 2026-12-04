@@ -118,5 +118,6 @@ pub(crate) fn layer(game: Game) -> Option<Layer> {
         name: LAYER.into(),
         rank: Rank::Directory,
         resources,
+        hidden: Default::default(),
     })
 }

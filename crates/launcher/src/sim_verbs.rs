@@ -451,6 +451,8 @@ pub fn save(setup: &Setup, ticks: u64, then: u64, file: &Path) -> ExitCode {
         snapshot: run.last.clone(),
         script: ScriptVmState::default(),
         stances: run.world.stance_ids(),
+        power_labels: run.world.power_labels(),
+        feat_labels: run.world.feat_labels(),
     };
     let bytes = save.encode();
     if let Err(error) = std::fs::write(file, &bytes) {

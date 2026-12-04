@@ -7,7 +7,7 @@ use super::Error;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Name(String),
-    Int(i32),
+    Int(i64),
     Float(f32),
     /// The string's bytes, its escapes read.
     Str(Vec<u8>),
@@ -56,6 +56,7 @@ const MORE_MARKS: [&str; 3] = [".", ":", "?"];
 
 /// The words of `source` (in the games' code page, a byte a character).
 pub fn lex(source: &[u8], file: &str) -> Result<Vec<Token>, Error> {
+    let source = source.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(source);
     let mut out = Vec::new();
     let mut at = 0usize;
     let mut line = 1u32;
@@ -146,6 +147,7 @@ pub fn lex(source: &[u8], file: &str) -> Result<Vec<Token>, Error> {
                         let named = (escaped == b'x')
                             .then(|| source.get(at..at + 2))
                             .flatten()
+                            .filter(|digits| digits.iter().all(u8::is_ascii_hexdigit))
                             .and_then(|digits| std::str::from_utf8(digits).ok())
                             .and_then(|digits| u8::from_str_radix(digits, 16).ok());
                         if let Some(byte) = named {
@@ -182,7 +184,7 @@ pub fn lex(source: &[u8], file: &str) -> Result<Vec<Token>, Error> {
                 let value = u32::from_str_radix(&digits, 16)
                     .map_err(|_| error(line, format!("0x{digits} is no number")))?;
                 out.push(Token {
-                    tok: Tok::Int(value as i32),
+                    tok: Tok::Int(i64::from(value as i32)),
                     line,
                 });
                 continue;
@@ -205,12 +207,13 @@ pub fn lex(source: &[u8], file: &str) -> Result<Vec<Token>, Error> {
                         .map_err(|_| error(line, format!("{digits} is no number")))?,
                 )
             } else {
-                Tok::Int(
-                    digits
-                        .parse::<i64>()
-                        .map(|value| value as i32)
-                        .map_err(|_| error(line, format!("{digits} is no number")))?,
-                )
+                let value = digits
+                    .parse::<i64>()
+                    .map_err(|_| error(line, format!("{digits} is no number")))?;
+                if value > i64::from(i32::MAX) + 1 {
+                    return Err(error(line, format!("{digits} is too large for an int")));
+                }
+                Tok::Int(value)
             };
             out.push(Token { tok, line });
             continue;

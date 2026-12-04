@@ -321,4 +321,34 @@ impl SimWorld {
     pub(crate) fn stances_gone_with(&mut self, names: Vec<String>) {
         self.world.resource_mut::<Module>().stances_gone = names;
     }
+
+    /// `spells.2da` `(row, lowercase label)` pairs held by this world's level.
+    pub fn power_labels(&self) -> Vec<(u16, String)> {
+        self.level().power_labels()
+    }
+
+    /// `feat.2da` `(row, lowercase label)` pairs held by this world's level.
+    pub fn feat_labels(&self) -> Vec<(u16, String)> {
+        self.level().feat_labels()
+    }
+
+    /// The lowercase labels of Force powers from the loaded save that are
+    /// absent from this level's `spells.2da`.
+    pub fn powers_gone(&self) -> &[String] {
+        &self.world.resource::<Module>().powers_gone
+    }
+
+    /// The lowercase labels of feats from the loaded save that are absent from
+    /// this level's `feat.2da`.
+    pub fn feats_gone(&self) -> &[String] {
+        &self.world.resource::<Module>().feats_gone
+    }
+
+    pub(crate) fn powers_gone_with(&mut self, names: Vec<String>) {
+        self.world.resource_mut::<Module>().powers_gone = names;
+    }
+
+    pub(crate) fn feats_gone_with(&mut self, names: Vec<String>) {
+        self.world.resource_mut::<Module>().feats_gone = names;
+    }
 }

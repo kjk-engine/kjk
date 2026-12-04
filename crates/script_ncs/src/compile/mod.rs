@@ -59,13 +59,13 @@ fn load(
     let tokens = lexer::lex(source, name)?;
     for item in parse::parse(&tokens, name)? {
         match item {
-            parse::Item::Include(include) => {
+            parse::Item::Include(line, include) => {
                 if include == "nwscript" || !seen.insert(include.clone()) {
                     continue;
                 }
                 let bytes = read(&include).ok_or_else(|| Error {
                     file: name.to_string(),
-                    line: 0,
+                    line,
                     what: format!("the include {include} is not found"),
                 })?;
                 load(&include, &bytes, read, seen, out)?;

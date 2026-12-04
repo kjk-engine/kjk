@@ -1003,6 +1003,7 @@ impl EditorState {
             name: "editor".into(),
             rank: Rank::Directory,
             resources,
+            hidden: Default::default(),
         })
     }
 

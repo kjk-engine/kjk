@@ -305,6 +305,9 @@ pub struct GuiAssets {
     /// The module whose own archives hold each item template the shared
     /// data lacks (`Resolver::module_owners`), listed at the first ask.
     item_owners: Option<BTreeMap<String, String>>,
+    /// The module whose own archives hold each creature template the shared
+    /// data lacks (`Resolver::module_owners`), listed at the first ask.
+    creature_owners: Option<BTreeMap<String, String>>,
     /// Templates' names looked up so far, by resref and type.
     template_names: BTreeMap<(String, ResType), Option<Vec<u8>>>,
     /// Placeable templates looked up so far: whether their appearance's
@@ -410,6 +413,7 @@ impl GuiAssets {
             items: BTreeMap::new(),
             item_words: None,
             item_owners: None,
+            creature_owners: None,
             template_names: BTreeMap::new(),
             searched: BTreeMap::new(),
             portraits: BTreeMap::new(),
@@ -459,6 +463,7 @@ impl GuiAssets {
         self.module = None;
         self.items.clear();
         self.item_owners = None;
+        self.creature_owners = None;
         self.template_names.clear();
         self.searched.clear();
         self.portraits.clear();
@@ -1039,7 +1044,7 @@ impl GuiAssets {
             Some(known) => *known,
             None => {
                 let row = self
-                    .gff(template, ResType::UTC)
+                    .utc(template)
                     .and_then(|utc| usize::try_from(utc.root.int("PortraitId")?).ok());
                 self.portraits.insert(template.to_string(), row);
                 row
@@ -1049,22 +1054,38 @@ impl GuiAssets {
     }
 
     /// `portraits.2da` row `row`'s portrait at dark step `step`
-    /// (`creature::portrait_at`).
+    /// (`creature::portrait_at`). If the dark step's texture is missing
+    /// from the install while the base portrait exists, falls back to the
+    /// base portrait.
     pub fn portrait(&mut self, row: usize, step: u8) -> Option<String> {
         let portraits = self.table("portraits")?;
-        asset_odyssey::creature::portrait_at(&portraits, row, step)
+        let chosen = asset_odyssey::creature::portrait_at(&portraits, row, step)?;
+        if step > 0
+            && self
+                .resolver
+                .find_any(&chosen, &[ResType::TPC, ResType::TGA])
+                .is_none()
+            && let Some(base) = asset_odyssey::creature::portrait_at(&portraits, row, 0)
+            && self
+                .resolver
+                .find_any(&base, &[ResType::TPC, ResType::TGA])
+                .is_some()
+        {
+            return Some(base);
+        }
+        Some(chosen)
     }
 
     /// The `appearance.2da` row of creature template `template`.
-    pub fn appearance_of(&self, template: &str) -> Option<u16> {
-        let utc = self.gff(template, ResType::UTC)?;
+    pub fn appearance_of(&mut self, template: &str) -> Option<u16> {
+        let utc = self.utc(template)?;
         u16::try_from(utc.root.int("Appearance_Type")?).ok()
     }
 
     /// The armour creature template `template` starts with on its body
     /// (`creature::template_armour`).
-    pub fn armour_of(&self, template: &str) -> Option<String> {
-        asset_odyssey::creature::template_armour(&self.gff(template, ResType::UTC)?)
+    pub fn armour_of(&mut self, template: &str) -> Option<String> {
+        asset_odyssey::creature::template_armour(&self.utc(template)?)
     }
 
     /// A GFF resource, read and parsed.
@@ -1084,8 +1105,12 @@ impl GuiAssets {
         }
     }
 
-    fn read_name(&self, resref: &str, kind: ResType) -> Option<Vec<u8>> {
-        let gff = self.gff(resref, kind)?;
+    fn read_name(&mut self, resref: &str, kind: ResType) -> Option<Vec<u8>> {
+        let gff = if kind == ResType::UTC {
+            self.utc(resref)?
+        } else {
+            self.gff(resref, kind)?
+        };
         if let Some(mut first) = self.localized(gff.root.get("FirstName")) {
             if let Some(last) = self
                 .localized(gff.root.get("LastName"))
@@ -1097,6 +1122,29 @@ impl GuiAssets {
             return Some(first);
         }
         self.localized(gff.root.get("LocName").or(gff.root.get("Name")))
+    }
+
+    /// Creature template `template`'s UTC: the module entered's or the shared
+    /// data's, else the one of the module whose own archives hold its resref.
+    /// KOTOR keeps a companion whole in its party table, so one made from a
+    /// module's own template (dark side Bastila's `p_bastilla00N` from the
+    /// Temple Summit, on the Star Forge) keeps its portrait, appearance,
+    /// armour and name in every other module.
+    fn utc(&mut self, template: &str) -> Option<fmt_odyssey::gff::Gff> {
+        if let Some(utc) = self.gff(template, ResType::UTC) {
+            return Some(utc);
+        }
+        let (base, index) = (&self.base, &self.index);
+        let owners = self
+            .creature_owners
+            .get_or_insert_with(|| base.module_owners(index, ResType::UTC));
+        let module = owners.get(&template.to_ascii_lowercase())?;
+        let bytes = self
+            .base
+            .with_module(index, module)
+            .ok()?
+            .read(template, ResType::UTC)?;
+        fmt_odyssey::gff::Gff::parse(&bytes).ok()
     }
 
     /// Item template `template`'s UTI: a module's own template's from that

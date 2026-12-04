@@ -359,7 +359,7 @@ impl Printer {
 
     fn item(&mut self, item: &Item) {
         match item {
-            Item::Include(_) | Item::Define(..) => {}
+            Item::Include(..) | Item::Define(..) => {}
             Item::Struct(name, fields) => {
                 let _ = writeln!(self.body, "struct {name} {{");
                 for (ty, field) in fields {

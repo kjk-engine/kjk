@@ -256,19 +256,25 @@ impl Writer<'_, '_> {
 
     /// A place a value can be put: a variable, or a field of one. Its home,
     /// the field's place within it and the field's type.
-    fn place(&self, expr: &Expr) -> Done<(Home, i32, Ty)> {
-        match expr {
-            Expr::Name(name) => match self.find(name) {
-                Some(var) => Ok((var.home, 0, var.ty)),
-                None => self.error(format!("{name} is not a variable")),
-            },
-            Expr::Field(base, field) => {
-                let (home, at, ty) = self.place(base)?;
-                let (offset, field_ty) = self.field(&ty, field)?;
-                Ok((home, at + offset, field_ty))
-            }
-            _ => self.error("only a variable or its field takes a value"),
+    fn place(&self, mut expr: &Expr) -> Done<(Home, i32, Ty)> {
+        let mut fields = Vec::new();
+        while let Expr::Field(base, field) = expr {
+            fields.push(field.as_str());
+            expr = base;
         }
+        let Expr::Name(name) = expr else {
+            return self.error("only a variable or its field takes a value");
+        };
+        let Some(var) = self.find(name) else {
+            return self.error(format!("{name} is not a variable"));
+        };
+        let (home, mut at, mut ty) = (var.home, 0, var.ty);
+        for field in fields.into_iter().rev() {
+            let (offset, field_ty) = self.field(&ty, field)?;
+            at += offset;
+            ty = field_ty;
+        }
+        Ok((home, at, ty))
     }
 
     /// A field's place within a value of `ty`, and its type.
@@ -859,6 +865,7 @@ impl Writer<'_, '_> {
                 let mut cases = Vec::new();
                 let mut default = None;
                 for part in parts {
+                    self.line = part.line;
                     match &part.item {
                         SwitchPart::Case(case) => {
                             let label = self.label("case");
@@ -881,7 +888,12 @@ impl Writer<'_, '_> {
                             self.jump(Op::Jnz, &label);
                             cases.push(label);
                         }
-                        SwitchPart::Default => default = Some(self.label("default")),
+                        SwitchPart::Default => {
+                            if default.is_some() {
+                                return self.error("a switch has more than one default");
+                            }
+                            default = Some(self.label("default"));
+                        }
                         SwitchPart::Stmt(_) => {}
                     }
                 }
@@ -903,6 +915,11 @@ impl Writer<'_, '_> {
                         SwitchPart::Default => {
                             let label = default.clone().expect("named above");
                             self.mark(&label);
+                        }
+                        SwitchPart::Stmt(Stmt::Declare(..)) => {
+                            return self.error(
+                                "a variable declaration in a switch must be in a `{ ... }` block",
+                            );
                         }
                         SwitchPart::Stmt(statement) => self.stmt(statement)?,
                     }
@@ -994,6 +1011,10 @@ impl Writer<'_, '_> {
 
     /// A statement in a scope of its own when it is a block.
     fn scoped(&mut self, statement: &Located<Stmt>) -> Done<()> {
+        if matches!(statement.item, Stmt::Declare(..)) {
+            self.line = statement.line;
+            return self.error("a variable declaration here must be in a `{ ... }` block");
+        }
         self.statement(statement)
     }
 }
@@ -1047,7 +1068,10 @@ fn define_value(text: &str) -> Option<Expr> {
     let negative = matches!(tokens.first()?.tok, Tok::Mark("-"));
     let at = usize::from(negative);
     let value = match &tokens.get(at)?.tok {
-        Tok::Int(v) => Expr::Int(if negative { v.wrapping_neg() } else { *v }),
+        Tok::Int(v) => {
+            let value = if negative { v.wrapping_neg() } else { *v };
+            Expr::Int(i32::try_from(value).ok()?)
+        }
         Tok::Float(v) => Expr::Float(if negative { -v } else { *v }),
         Tok::Str(v) if !negative => Expr::Str(v.clone()),
         _ => return None,
@@ -1084,7 +1108,7 @@ pub(super) fn program(
             what,
         };
         match item {
-            Item::Include(_) => {}
+            Item::Include(..) => {}
             Item::Define(name, value) => match define_value(value) {
                 Some(value) => {
                     scope.constants.insert(name.clone(), value);
@@ -1096,6 +1120,9 @@ pub(super) fn program(
                 }
             },
             Item::Struct(name, fields) => {
+                if scope.structs.contains_key(name) {
+                    return Err(wrong(format!("struct '{name}' declared twice")));
+                }
                 // A field that is a struct is one declared before this one.
                 // So no struct holds itself, in a field or in a field's
                 // field. The size of one that did was worked out without
@@ -1200,6 +1227,13 @@ pub(super) fn program(
             what: "the script has no main or StartingConditional".into(),
         })?;
     for (global, ty, _) in &globals {
+        if scope.globals.contains_key(global) {
+            return Err(Error {
+                file: name.to_string(),
+                line: 0,
+                what: format!("global '{global}' declared twice"),
+            });
+        }
         let start = scope.globals_size;
         scope.globals_size += size(ty, &scope.structs);
         scope.globals.insert(
