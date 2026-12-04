@@ -3416,12 +3416,8 @@ fn head_point(
         }
     };
     let hook = view.cast.camera_node(id).and_then(drawn).map(|hook| {
-        let drop = view
-            .cast
-            .standing_head(id)
-            .and_then(|(head, root, rest)| Some(drawn(root)?.z + rest - drawn(head)?.z))
-            .unwrap_or(0.0);
-        hook - Vec3::Z * drop.max(0.0)
+        let head_drop = view.cast.head_drop(id, drawn).unwrap_or(0.0);
+        hook - Vec3::Z * head_drop.max(0.0)
     });
     let height = view.cast.model_height(id).unwrap_or(cast::HEAD_M);
     Some(
