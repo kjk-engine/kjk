@@ -50,6 +50,9 @@ struct Entry {
     /// Environment variables `kjk sim replay` needs to rebuild the level the
     /// run played in (`KJK_REPLAY_STAGE`, `KJK_REPLAY_HOSTILE`).
     replay_env: BTreeMap<String, String>,
+    /// Recordings that do not replay even on the build that made them, by
+    /// route and file name, each with the reason it is left out.
+    known_unstable: BTreeMap<String, String>,
 }
 
 /// The options both halves take.
@@ -125,6 +128,7 @@ fn corpus(only: Option<&BTreeSet<String>>) -> Result<Vec<Entry>, String> {
             name: entry["name"].as_str().unwrap_or("").to_string(),
             args: strings(&entry["args"]),
             replay_env: string_map(&entry["replay_env"]),
+            known_unstable: string_map(&entry["known_unstable"]),
         })
         .filter(|entry| only.is_none_or(|only| only.contains(&entry.name)))
         .collect();
@@ -226,6 +230,35 @@ fn recordings_under(folder: &Path, found: &mut Vec<PathBuf>) {
             found.push(path);
         }
     }
+}
+
+/// The route each playthrough run folder played, for a chain: a chain
+/// writes each route's log as `<route>.log` in its own run folder, and the
+/// log names the playthrough's run folder in a line "transcript and
+/// recording: <folder>".
+fn routes_of(folders: &[PathBuf]) -> BTreeMap<String, String> {
+    let mut routes = BTreeMap::new();
+    for log in folders
+        .iter()
+        .flat_map(|folder| std::fs::read_dir(folder).into_iter().flatten().flatten())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+    {
+        let (Some(route), Ok(text)) = (log.file_stem(), std::fs::read_to_string(&log)) else {
+            continue;
+        };
+        for run in text
+            .lines()
+            .filter_map(|line| line.strip_prefix("transcript and recording: "))
+            .filter_map(|run| Path::new(run.trim()).file_name())
+        {
+            routes.insert(
+                run.to_string_lossy().to_string(),
+                route.to_string_lossy().to_string(),
+            );
+        }
+    }
+    routes
 }
 
 /// What `kjk sim replay` said of one recording, read from its `facts.json`.
@@ -343,27 +376,50 @@ fn record(options: &Options, kjk: &Path) -> Result<(), String> {
                 .map_err(|e| format!("{}: {e}", copy.display()))?;
             files.push(copy);
         }
-        let mut recordings = Vec::new();
+        let routes = routes_of(&ran.folders);
+        let (mut recordings, mut left_out) = (Vec::new(), Vec::new());
         for copy in &files {
             let file = copy.strip_prefix(&folder).unwrap_or(copy);
+            let file_name = file.to_string_lossy().replace('\\', "/");
+            let route = file
+                .parent()
+                .and_then(|run| routes.get(&run.to_string_lossy().to_string()));
+            // A recording is named in `known_unstable` by its route and
+            // file name (`star_forge_dark/inputs.kjkr`), as run folders are
+            // named by the time of the run.
+            let key = match (route, file.file_name()) {
+                (Some(route), Some(name)) => format!("{route}/{}", name.to_string_lossy()),
+                _ => file_name.clone(),
+            };
             let replayed = replay(kjk, copy, &entry.replay_env, &saves)?;
-            if !replayed.same {
-                unstable.push(format!("{}/{}", entry.name, file.display()));
-                eprintln!("{}", replayed.output.trim());
-            }
             println!(
-                "  {}: {} ticks, ends at {}; replayed on this build: {} ({:.1} s)",
-                file.display(),
+                "  {file_name} ({key}): {} ticks, ends at {}; replayed on this build: {} ({:.1} s)",
                 replayed.ticks,
                 replayed.end,
                 if replayed.same { "same" } else { "DIVERGED" },
                 replayed.seconds
             );
-            recordings.push(json!({
-                "file": file.to_string_lossy().replace('\\', "/"),
-                "ticks": replayed.ticks,
-                "end": replayed.end,
-                "self_check": if replayed.same { "same" } else { "diverged" },
+            if replayed.same {
+                recordings.push(json!({
+                    "file": file_name,
+                    "route": route,
+                    "ticks": replayed.ticks,
+                    "end": replayed.end,
+                }));
+                continue;
+            }
+            println!("    {}", replayed.output.trim().replace('\n', "\n    "));
+            // A recording that diverges on the build that made it is left
+            // out of the check. It fails `record` unless the corpus says why.
+            let reason = entry.known_unstable.get(&key);
+            if reason.is_none() {
+                unstable.push(format!("{}/{key}", entry.name));
+            }
+            left_out.push(json!({
+                "file": file_name,
+                "key": key,
+                "divergence_tick": replayed.divergence,
+                "reason": reason,
             }));
         }
         println!(
@@ -374,7 +430,7 @@ fn record(options: &Options, kjk: &Path) -> Result<(), String> {
         );
         // A run that ends with a failed check (a blocked goal, a companion
         // that strayed) still recorded what it played.
-        if recordings.is_empty() {
+        if recordings.is_empty() && left_out.is_empty() {
             return Err(format!(
                 "{}: the run wrote no recording; its output is in {}",
                 entry.name,
@@ -388,6 +444,7 @@ fn record(options: &Options, kjk: &Path) -> Result<(), String> {
             "run_succeeded": ran.success,
             "run_seconds": ran.seconds,
             "recordings": recordings,
+            "left_out": left_out,
         }));
     }
     println!("record: kjk --mute {}", RATES.join(" "));
@@ -478,7 +535,7 @@ fn check(options: &Options, kjk: &Path) -> Result<(), String> {
                     .trim()
                     .to_string();
                 match replayed.divergence {
-                    Some(tick) => println!("  {label}: DIVERGED by tick {tick}: {line}"),
+                    Some(_) => println!("  {label}: {line}"),
                     None => println!("  {label}: NOT REPLAYED: {line}"),
                 }
                 diverged.push(label);

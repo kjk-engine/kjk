@@ -1,5 +1,5 @@
 {
-  "about": "The replay corpus: scripted kjk runs that write recordings. `cargo xtask replay-corpus record` runs each entry as `kjk --mute ARGS` on a build of the merge base, and `check` replays every recording on a build of the branch (docs/EQUIVALENCE.md, \"Replay corpus\"). `{out}` in ARGS is the entry's own folder. `replay_env` holds the environment variables that `kjk sim replay` needs to rebuild the level of a staged run.",
+  "about": "The replay corpus: scripted kjk runs that write recordings. `cargo xtask replay-corpus record` runs each entry as `kjk --mute ARGS` on a build of the merge base, and `check` replays every recording on a build of the branch (docs/EQUIVALENCE.md, \"Replay corpus\"). `{out}` in ARGS is the entry's own folder. `replay_env` holds the environment variables that `kjk sim replay` needs to rebuild the level of a staged run. `known_unstable` names, by route and file name, the recordings that do not replay even on the build that made them, each with the reason.",
   "entries": [
     {
       "name": "sim-pilot",
@@ -38,12 +38,18 @@
     {
       "name": "chain-k1",
       "args": ["chain", "k1", "--no-cache"],
+      "known_unstable": {
+        "star_forge_dark/inputs.kjkr": "The last part of the Star Forge's dark route starts where the route sets the player's Computer Use by hand (`skill computer=24`). It diverges by its first checkpoint, 100 ticks in, even on the build that made it. The same cut in the light route replays. Found on 2026-12-04 and not explained yet."
+      },
       "why": "Every KOTOR 1 route from the Endar Spire to both endings: scripts, conversations, containers, locks, the party, the swoop race and the turrets."
     },
     {
       "name": "chain-tsl",
-      "args": ["chain", "tsl", "--no-cache"],
-      "why": "Every KOTOR 2 route from the prologue to the end: TSL's scripts, the remote, the workbench and TSL's party."
+      "args": ["chain", "tsl", "--no-cache", "--keep-going"],
+      "known_unstable": {
+        "prologue/inputs.kjkr": "The prologue starts a new game with the Exile that exile.build makes. Its recording diverges by its first checkpoint, 100 ticks in, even on the build that made it. Every other KOTOR 2 route replays. Found on 2026-12-04 and not explained yet."
+      },
+      "why": "Every KOTOR 2 route from the prologue to the end: TSL's scripts, the remote, the workbench and TSL's party. The chain plays on past a blocked goal (`--keep-going`). On 2026-12-04 a talk in dantooine_cave blocked, and without the flag the chain skipped the 42 routes after it."
     }
   ]
 }

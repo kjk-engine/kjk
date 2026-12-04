@@ -211,7 +211,11 @@ It copies every `*.kjkr` file in the run folders that the run made into
 writes the earlier parts as `inputs-<tick>.kjkr` beside `inputs.kjkr`, and
 `record` keeps all of them. It then replays each recording once on the
 same build. A recording that does not replay to its own end on the build
-that made it is not deterministic, and `record` fails. A run that exits
+that made it is not deterministic. `record` leaves it out of the
+manifest's recordings and fails, unless the entry's `known_unstable` map
+names it with a reason. That map names a recording by its route and file
+name (`star_forge_dark/inputs.kjkr`), because a chain names each route's
+run folder by the time of the run. A run that exits
 with a failure (a blocked route, a failed check) still counts when it
 wrote recordings. Last, `record` runs `kjk --mute sim rates --hz 125
 --entities 40,160` and writes `<dir>/manifest.json`. The manifest holds
