@@ -891,8 +891,7 @@ impl Particles {
         let here = space.w_axis.truncate();
         let moving = match self.was.replace(here) {
             Some(was) if dt > 0.0 => (here - was) / dt,
-            Some(_) => self.moving,
-            None => Vec3::ZERO,
+            _ => self.moving,
         };
         self.moving = moving;
         let life = values.or(emit::LIFE_EXP, 1.0);
@@ -1807,7 +1806,10 @@ pub(crate) fn sprays(
                     (None, Blend::PunchThrough) => made.punch_through(),
                     _ => made,
                 };
-                if e.facing == Facing::Linked || e.update == Update::Lightning {
+                if e.blend == Blend::Lighten
+                    || e.facing == Facing::Linked
+                    || e.update == Update::Lightning
+                {
                     made = made.no_soft_fade();
                 }
                 let buffer = quads.map(|quads| {
@@ -1896,6 +1898,14 @@ impl Spray {
     /// Its particles' colours multiplied `by` this (`Particles::tint`).
     pub fn tint(&mut self, by: Vec3) {
         self.particles.tint = by;
+    }
+
+    /// Seeds initial emitter velocity (game space, m/s) for a newly spawned
+    /// `Motion_Blur` streak before its second frame establishes `was`.
+    pub fn seed_moving(&mut self, velocity: Vec3) {
+        if self.particles.was.is_none() {
+            self.particles.moving = velocity;
+        }
     }
 
     /// Its particles lit by the room's light at its emitter, `dt` seconds

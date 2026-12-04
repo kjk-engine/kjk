@@ -50,6 +50,16 @@ const CLEAR_HALVINGS: usize = 6;
 /// on the frame a lifting thigh first meets the hilt.
 const SMOOTH_TURN: f32 = 2.0;
 
+/// A turn about the loop moves the hilt too little to matter nearer the
+/// loop than this (metres). The hilt is tested against the body, and
+/// pushed by it, only beyond this distance from the loop.
+pub const LEVER_LEAST: f32 = 0.06;
+
+/// When no turn clears the body, turns whose clearance is within this
+/// (metres) of the best count as equally good, and the one nearest the
+/// lean is taken.
+const NEAR_BEST: f32 = 0.0005;
+
 /// The smallest radius (metres) a capsule is narrowed to.
 const NARROWEST: f32 = 0.01;
 
@@ -171,6 +181,14 @@ impl Pose {
         }
     }
 
+    /// The hilt along `along`, turned about its loop's point `top`.
+    pub fn about(top: Vec3, along: Vec3, outward: Vec3) -> Pose {
+        let out = (outward - along * outward.dot(along))
+            .try_normalize()
+            .unwrap_or(outward);
+        Pose { top, along, out }
+    }
+
     /// The hilt's axis from its upper end to its lower end.
     pub fn ends(&self, shape: &HiltStowShape) -> (Vec3, Vec3) {
         (
@@ -179,13 +197,31 @@ impl Pose {
         )
     }
 
+    /// The parts of the hilt's axis a turn about the loop moves: from
+    /// `LEVER_LEAST` below the loop to the lower end, and from the upper
+    /// end to `LEVER_LEAST` above the loop when the hilt reaches that far
+    /// up (a double-bladed hilt's does). Each part comes with the sign of
+    /// its side: 1 below the loop and -1 above it.
+    pub fn levers(&self, shape: &HiltStowShape) -> [Option<(Vec3, Vec3, f32)>; 2] {
+        let at = |below: f32| self.top + self.along * below;
+        [
+            (shape.below() > LEVER_LEAST).then(|| (at(LEVER_LEAST), at(shape.below()), 1.0)),
+            (shape.d_above > LEVER_LEAST).then(|| (at(-shape.d_above), at(-LEVER_LEAST), -1.0)),
+        ]
+    }
+
     /// How far the hilt's surface is from the nearest of `capsules`, less
-    /// `CONTACT_MARGIN` (metres): below 0 when it touches one.
+    /// `CONTACT_MARGIN` (metres), measured on the parts a turn moves
+    /// (`levers`): below 0 when one of them touches a capsule.
     pub fn clearance(&self, shape: &HiltStowShape, capsules: &[Tapered]) -> f32 {
-        let (from, to) = self.ends(shape);
-        capsules
-            .iter()
-            .map(|capsule| closest_between_tapered(from, to, capsule).distance)
+        self.levers(shape)
+            .into_iter()
+            .flatten()
+            .flat_map(|(from, to, _)| {
+                capsules
+                    .iter()
+                    .map(move |capsule| closest_between_tapered(from, to, capsule).distance)
+            })
             .fold(f32::INFINITY, f32::min)
             - shape.radius
             - CONTACT_MARGIN
@@ -220,10 +256,9 @@ pub fn rest_pose(shape: &HiltStowShape, rig: &HipRig, side: usize, around: &Arou
     // The belt loop and the lean at rest are fitted to the body's skin.
     let fit = super::fit::of(rig, shape, side);
     let (toward, lean, outward) = leaning(rig, side, down, fit.lean);
-    let belt = fit.belt;
     let at = |degrees: f32| {
         let (sin, cos) = degrees.to_radians().sin_cos();
-        Pose::hung(shape, belt, down, down * cos + toward * sin, outward)
+        Pose::about(fit.top, down * cos + toward * sin, outward)
     };
     let clear = |degrees: f32| at(degrees).clearance(shape, &around.capsules);
     let steps = (CLEAR_MOST / CLEAR_STEP) as usize;
@@ -276,13 +311,23 @@ pub fn rest_pose(shape: &HiltStowShape, rig: &HipRig, side: usize, around: &Arou
                     .map_or(lean, |before| past[before].0);
                 edge((touching.max(lean), free))
             }
-            _ => (0..=steps)
-                .map(turn)
-                .filter(|&degrees| degrees <= lean)
-                .map(|degrees| (degrees, clear(degrees)))
-                .chain(past.iter().copied())
-                .max_by(|a, b| a.1.total_cmp(&b.1))
-                .map_or(lean, |(degrees, _)| degrees),
+            _ => {
+                let tried: Vec<(f32, f32)> = (0..=steps)
+                    .map(turn)
+                    .filter(|&degrees| degrees <= lean)
+                    .map(|degrees| (degrees, clear(degrees)))
+                    .chain(past.iter().copied())
+                    .collect();
+                let best = tried
+                    .iter()
+                    .map(|&(_, gap)| gap)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                tried
+                    .iter()
+                    .filter(|&&(_, gap)| gap >= best - NEAR_BEST)
+                    .min_by(|a, b| (a.0 - lean).abs().total_cmp(&(b.0 - lean).abs()))
+                    .map_or(lean, |&(degrees, _)| degrees)
+            }
         }
     };
     at(smooth_max(lean, needed, SMOOTH_TURN))

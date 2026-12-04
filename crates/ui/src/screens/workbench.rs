@@ -17,7 +17,7 @@
 use fmt_odyssey::gui::Control;
 
 use crate::intent::{GameAction, Intent};
-use crate::paint::{ControlState, ListView, Row};
+use crate::paint::{ControlState, ListView, Look, Row};
 use crate::screen::{Screen, ScreenId};
 use crate::screens::filter::{self, Filter};
 use crate::screens::pages::description;
@@ -135,7 +135,10 @@ impl Workbench {
             .map(|recipe| Row {
                 text: recipe.entry.name.clone(),
                 icon: recipe.entry.icon.clone(),
-                dimmed: !recipe.open,
+                look: Look {
+                    dimmed: !recipe.open,
+                    ..Look::default()
+                },
                 ..Row::default()
             })
             .collect();
@@ -304,4 +307,22 @@ impl Screen for Workbench {
     fn first_focus(&self) -> Option<&str> {
         Some(if self.breaking { CARRIED } else { RECIPES })
     }
+}
+
+/// The workbench a script opens and what it can make.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.workbench = Some(source.workbench(false));
+    Ok(())
+}
+
+/// The lab station and what it can make.
+pub fn lab_stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.workbench = Some(source.workbench(true));
+    Ok(())
 }

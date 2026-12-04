@@ -49,7 +49,7 @@ const SHADER: Handle<Shader> = uuid_handle!("8c3f1d90-4a2b-4e78-9d12-6f0e3a5b8c7
 const SHADER_RT: Handle<Shader> = uuid_handle!("8c3f1d91-4a2b-4e78-9d12-6f0e3a5b8c75");
 const MAX_LIGHTS: usize = 32;
 const MAX_DIST: f32 = 36.0;
-const LOCAL_DENSITY: f32 = 0.014;
+const LOCAL_DENSITY: f32 = 0.0065;
 const SUN_DENSITY: f32 = 0.009;
 const UNIFORM_BYTES: usize = 1648;
 

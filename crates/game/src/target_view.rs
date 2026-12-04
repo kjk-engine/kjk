@@ -1116,7 +1116,7 @@ fn target(
             "crosshair".into(),
             serde_json::json!({
                 "looks": looking.is_some(),
-                "dot": crate::ui_view::dot_shown(&ui.vm),
+                "dot": ui::hud_layer::dot_shown(&ui.vm),
                 "blaster": ui.vm.reticle.is_some(),
                 "hands": format!("{hands:?}"),
             }),

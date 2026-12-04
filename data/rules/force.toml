@@ -49,8 +49,9 @@ this way. Each drain strike pauses it instead, as described under Drain
 Life. Out of combat, the next point returns one full regeneration interval
 after a pause ends. A power that the character keeps going by keeping its
 key pressed costs its Force points once for the first
-{force.channel.run_ms:s}. After that, it costs the same amount again for
-every second it continues. A character without the Force has a Stamina bar
+{force.channel.run_ms:s}. After that, it costs the same amount again over
+every {force.channel.impact_every_ms:s} when the power's script runs, or
+every second when it does not. A character without the Force has a Stamina bar
 instead of Force points. Stamina always refills in
 {force.pool.refill_ms:s}, in combat and out of it.
 """
@@ -146,21 +147,21 @@ applies = ["kind:force"]
 title = "Lightning and Drain"
 summary = """
 One use of a lightning or drain power lasts {force.channel.run_ms:s}. At
-ranks 1 and 2, the power strikes the first target in the Jedi's line of
-sight, up to {force.channel.line_range:m} away. At rank 3, it strikes
-everyone in a cone in front of the Jedi. When the power's script runs, one
-use strikes once, runs the script once and costs the listed Force points
-once. A Jedi who keeps the key pressed uses the power again as soon as its
-delay is over.
+ranks 2 and 3, the Jedi can keep the power going by keeping its key
+pressed. At ranks 1 and 2, the power strikes the first target in the
+Jedi's line of sight, up to {force.channel.line_range:m} away. At rank 3,
+it strikes everyone in a cone in front of the Jedi.
 """
 detail = """
 Shock, Force Lightning, Force Storm, Drain Life, Death Field and Drain
 Force run the power's own script when it is available, and the script sets
-the damage. When the script does not run, the power strikes once every
-{force.channel.tick_ms:s} while it is active. At ranks 2 and 3, the Jedi
-can then keep the power going by keeping its key pressed. It costs its
-Force points once for the first {force.channel.run_ms:s}, and the same
-amount again for every second it continues.
+the damage. When the power's script runs, it strikes at once and then
+once every {force.channel.impact_every_ms:s} for as long as the key stays
+pressed; it costs its Force points once for the first
+{force.channel.run_ms:s}, and the same amount again over every
+{force.channel.impact_every_ms:s} it continues. When the script does not
+run, the power strikes once every {force.channel.tick_ms:s} while it is
+active, and costs its Force points again for every second it continues.
 """
 applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORCE_POWER_FORCE_STORM", "spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DEATH_FIELD", "spell:FORCE_POWER_DRAIN_FORCE", "spell:FORCE_POWER_IMPROVED_DRAIN_FORCE", "spell:FORCE_POWER_MASTER_DRAIN_FORCE"]
 
@@ -182,10 +183,10 @@ unit = "ms"
 range = [50, 5000]
 summary = """
 One use of a lightning or drain power lasts {force.channel.run_ms:s}, and
-the Jedi pays its Force points when it starts. When the power's script
-does not run, the Jedi can keep the power going by keeping the key
-pressed. The Jedi then pays the same amount again for each second the
-power continues.
+the Jedi pays its Force points when it starts. At ranks 2 and 3, the Jedi
+can keep the power going by keeping the key pressed, paying the same
+amount again over each {force.channel.impact_every_ms:s} when the power's
+script runs or each second when it does not.
 """
 detail = """
 This time also applies to grip powers. If a target resists Choke, the grip
@@ -194,6 +195,17 @@ ends after this time.
 source = "JA"
 see = "sim::combat::force::channel_cost"
 applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORCE_POWER_FORCE_STORM", "spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DEATH_FIELD", "spell:FORCE_POWER_WOUND", "spell:FORCE_POWER_CHOKE", "spell:FORCE_POWER_KILL", "spell:FORCE_POWER_FORCE_CRUSH", "spell:FORCE_POWER_DRAIN_FORCE", "spell:FORCE_POWER_IMPROVED_DRAIN_FORCE", "spell:FORCE_POWER_MASTER_DRAIN_FORCE"]
+
+[channel.impact_every_ms]
+name = "Scripted Strike Interval"
+type = "u64"
+value = 2000
+unit = "ms"
+range = [50, 5000]
+summary = "When the power's script runs, a held lightning or drain power strikes immediately and then once every {force.channel.impact_every_ms:s} while kept going."
+source = "ours (Force rebalance pacing with continuous JA channeling)"
+see = "sim::world::powers::Cast::run"
+applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORCE_POWER_FORCE_STORM", "spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DEATH_FIELD", "spell:FORCE_POWER_DRAIN_FORCE", "spell:FORCE_POWER_IMPROVED_DRAIN_FORCE", "spell:FORCE_POWER_MASTER_DRAIN_FORCE"]
 
 [channel.delay_ms]
 name = "Lightning and Drain Delay"

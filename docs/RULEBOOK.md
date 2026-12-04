@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `944df8f76f57f61f`.
+Edition `f9a233302006e842`.
 
 ## Contents
 
@@ -5414,8 +5414,9 @@ this way. Each drain strike pauses it instead, as described under Drain
 Life. Out of combat, the next point returns one full regeneration interval
 after a pause ends. A power that the character keeps going by keeping its
 key pressed costs its Force points once for the first
-0.5 seconds. After that, it costs the same amount again for
-every second it continues. A character without the Force has a Stamina bar
+0.5 seconds. After that, it costs the same amount again over
+every 2 seconds when the power's script runs, or
+every second when it does not. A character without the Force has a Stamina bar
 instead of Force points. Stamina always refills in
 15 seconds, in combat and out of it.
 
@@ -5473,20 +5474,20 @@ a weapon.
 ### <a id="force-channel"></a>Lightning and Drain
 
 One use of a lightning or drain power lasts 0.5 seconds. At
-ranks 1 and 2, the power strikes the first target in the Jedi's line of
-sight, up to 15 meters away. At rank 3, it strikes
-everyone in a cone in front of the Jedi. When the power's script runs, one
-use strikes once, runs the script once and costs the listed Force points
-once. A Jedi who keeps the key pressed uses the power again as soon as its
-delay is over.
+ranks 2 and 3, the Jedi can keep the power going by keeping its key
+pressed. At ranks 1 and 2, the power strikes the first target in the
+Jedi's line of sight, up to 15 meters away. At rank 3,
+it strikes everyone in a cone in front of the Jedi.
 
 Shock, Force Lightning, Force Storm, Drain Life, Death Field and Drain
 Force run the power's own script when it is available, and the script sets
-the damage. When the script does not run, the power strikes once every
-0.05 seconds while it is active. At ranks 2 and 3, the Jedi
-can then keep the power going by keeping its key pressed. It costs its
-Force points once for the first 0.5 seconds, and the same
-amount again for every second it continues.
+the damage. When the power's script runs, it strikes at once and then
+once every 2 seconds for as long as the key stays
+pressed; it costs its Force points once for the first
+0.5 seconds, and the same amount again over every
+2 seconds it continues. When the script does not
+run, the power strikes once every 0.05 seconds while it is
+active, and costs its Force points again for every second it continues.
 
 <a id="force-channel-tick-ms"></a>**Strike Interval** = **0.05 seconds** (`50 ms`) · `force.channel.tick_ms`
 
@@ -5497,15 +5498,21 @@ When the power's script does not run, the power hits every 0.05 seconds while it
 <a id="force-channel-run-ms"></a>**Lightning and Drain Duration** = **0.5 seconds** (`500 ms`) · `force.channel.run_ms`
 
 One use of a lightning or drain power lasts 0.5 seconds, and
-the Jedi pays its Force points when it starts. When the power's script
-does not run, the Jedi can keep the power going by keeping the key
-pressed. The Jedi then pays the same amount again for each second the
-power continues.
+the Jedi pays its Force points when it starts. At ranks 2 and 3, the Jedi
+can keep the power going by keeping the key pressed, paying the same
+amount again over each 2 seconds when the power's
+script runs or each second when it does not.
 
 This time also applies to grip powers. If a target resists Choke, the grip
 ends after this time.
 
 <sub>Source: JA. Code: `sim::combat::force::channel_cost`.</sub>
+
+<a id="force-channel-impact-every-ms"></a>**Scripted Strike Interval** = **2 seconds** (`2000 ms`) · `force.channel.impact_every_ms`
+
+When the power's script runs, a held lightning or drain power strikes immediately and then once every 2 seconds while kept going.
+
+<sub>Source: ours (Force rebalance pacing with continuous JA channeling). Code: `sim::world::powers::Cast::run`.</sub>
 
 <a id="force-channel-delay-ms"></a>**Lightning and Drain Delay** = **3 seconds / 1.5 seconds** (`3000 / 1500 ms`) · `force.channel.delay_ms`
 

@@ -697,6 +697,13 @@ impl Cast<'_, '_> {
                 };
                 self.row = row;
                 if holding(power) && self.start(at, power, row, level) {
+                    if let Some(channel) = self.fighters[at]
+                        .force
+                        .channel
+                        .filter(|channel| channel.power != Power::Grip)
+                    {
+                        self.run(at, channel, true);
+                    }
                     break;
                 }
             }
@@ -816,10 +823,10 @@ impl Cast<'_, '_> {
     /// A channel's step: held on (every channel ends on release, JA's; a
     /// level-1 lightning or drain runs at most `ja::CHANNEL_MS`, above that
     /// on while held), paid for (C12), its ticks, or its end. A caster
-    /// knocked down lets go. A lightning or drain whose script runs is one
-    /// use of `ja::CHANNEL_MS` at any level, paid once when it starts and
-    /// striking once (QUIRKS.md Q-0750); a key still held starts the next
-    /// use once its delay is over (`start`).
+    /// knocked down lets go. When a lightning or drain power's script runs,
+    /// it strikes at once and then every `force.channel.impact_every_ms`
+    /// while kept going, paying its cost over each `impact_every_ms` past
+    /// its first `ja::CHANNEL_MS` (QUIRKS.md Q-0750).
     fn run(&mut self, at: usize, mut channel: Channel, held: bool) {
         let row = force::row_at(
             &force::known_powers(&self.person(at).sheet),
@@ -829,10 +836,11 @@ impl Cast<'_, '_> {
         let channel_rule = &self.book.force.channel;
         let cost = row.and_then(|row| self.cost(at, row)).unwrap_or(0);
         let scripted = self.scripted();
-        if channel.power != Power::Grip && channel.level > 1 && held && !scripted {
+        if channel.power != Power::Grip && channel.level > 1 && held {
             channel.until = self.now + channel_rule.run_ms;
         }
         let owed = force::channel_cost_with_rules(
+            channel.power,
             cost,
             channel.from,
             self.now,
@@ -846,14 +854,33 @@ impl Cast<'_, '_> {
             && self.pay(at, owed);
         if going && channel.power == Power::Grip {
             going = self.squeeze(at, &mut channel);
+        } else if going && scripted {
+            if channel.power == Power::Drain {
+                let rested = self.now + self.book.force.drain.caster_wait_ms;
+                let own = &mut self.fighters[at].force;
+                own.regen_at = own.regen_at.max(rested);
+            }
+            if channel.next_tick <= self.now {
+                let struck = match channel.power {
+                    Power::Lightning => self.lightning(at, channel.level, true),
+                    _ => self.drain(at, channel.level, true),
+                };
+                let step_ms = if struck {
+                    channel_rule.impact_every_ms
+                } else {
+                    channel_rule.tick_ms
+                };
+                channel.next_tick = self.now + step_ms;
+            }
         } else if going {
             while going && channel.next_tick <= self.now {
-                // A scripted power's impact runs once a use, on its first
-                // tick.
-                let impact = channel.next_tick == channel.from;
                 match channel.power {
-                    Power::Lightning => self.lightning(at, channel.level, impact),
-                    _ => self.drain(at, channel.level, impact),
+                    Power::Lightning => {
+                        self.lightning(at, channel.level, false);
+                    }
+                    _ => {
+                        self.drain(at, channel.level, false);
+                    }
                 }
                 channel.next_tick += channel_rule.tick_ms;
             }
@@ -1046,8 +1073,8 @@ impl Cast<'_, '_> {
     /// A lightning tick (I23 4.6.5): `ja::LIGHTNING_POINTS` and up to
     /// `ja::LIGHTNING_EXTRA` more JA points to each caught, pushing along
     /// the view; absorb takes off the roll or all of it and feeds the
-    /// absorber's pool.
-    fn lightning(&mut self, at: usize, level: u8, impact: bool) {
+    /// absorber's pool. Returns whether a scripted impact cast ran.
+    fn lightning(&mut self, at: usize, level: u8, impact: bool) -> bool {
         let forward = self.person(at).forward();
         let l = &self.book.force.lightning;
         let l_points = l.points;
@@ -1055,12 +1082,13 @@ impl Cast<'_, '_> {
         let tick_gain = self.book.force.absorb.tick_gain;
         let caught = self.caught(at, level, l.radius);
         if self.scripted() {
-            // Its impact script's damage, once a use (`impact`).
+            // Its impact script's damage, once per `impact_every_ms` (`impact`).
             if impact && !caught.is_empty() {
                 let them: Vec<usize> = caught.iter().map(|(them, _)| *them).collect();
                 self.cast_at(at, Some(them[0]), &them);
+                return true;
             }
-            return;
+            return false;
         }
         for (them, point) in caught {
             let absorb = self.fighters[them].force.absorbing(self.now);
@@ -1082,6 +1110,7 @@ impl Cast<'_, '_> {
                 );
             }
         }
+        false
     }
 
     /// A drain tick (I23 4.6.6): the caster's own regeneration waits; each
@@ -1089,8 +1118,8 @@ impl Cast<'_, '_> {
     /// by level and the caster heals as many of its health, both on the
     /// authority. Absorb feeds the drained, and what gets through is the
     /// levels it does not cover, taken as the points themselves (as the
-    /// game plays it).
-    fn drain(&mut self, at: usize, level: u8, impact: bool) {
+    /// game plays it). Returns whether a scripted impact cast ran.
+    fn drain(&mut self, at: usize, level: u8, impact: bool) -> bool {
         let d = &self.book.force.drain;
         let drain_radius = d.radius;
         let drain_points = d.points;
@@ -1101,7 +1130,7 @@ impl Cast<'_, '_> {
         own.regen_at = own.regen_at.max(rested);
         let caught = self.caught(at, level, drain_radius);
         if self.scripted() {
-            // Its impact script's work, once a use (`impact`).
+            // Its impact script's work, once per `impact_every_ms` (`impact`).
             let harmed: Vec<usize> = caught
                 .iter()
                 .map(|&(them, _)| them)
@@ -1109,8 +1138,9 @@ impl Cast<'_, '_> {
                 .collect();
             if impact && let Some(&first) = harmed.first() {
                 self.cast_at(at, Some(first), &harmed);
+                return true;
             }
-            return;
+            return false;
         }
         for (them, _) in caught {
             let pool = self.person(them).sheet.max_fp;
@@ -1135,6 +1165,7 @@ impl Cast<'_, '_> {
             let caster = &mut self.fighters[at];
             caster.hp = (caster.hp + points(amount, max_hp)).min(i32::from(max_hp) * 100);
         }
+        false
     }
 
     /// An absorber gains `percent` of `cost`, the hundredths of a Force

@@ -14,7 +14,7 @@
 //! converts to linear light right before bloom and tonemapping.
 //!
 //! Bevy's bloom runs in linear HDR, followed by `RollOffPass` (AgX default,
-//! selectable via `KJK_TONEMAP=agx|agx_punchy|aces|rolloff`) encoding into
+//! selectable via `KJK_TONEMAP=agx|agx_punchy|aces|rolloff|off`) encoding into
 //! sRGB `[0, 1]`, followed by `sharpen`, `video_effect`, and `ui_composite`.
 
 use std::collections::HashMap;
@@ -124,16 +124,38 @@ pub(crate) fn tonemap_mode_from(value: Option<&str>) -> u32 {
 }
 
 /// The glow around what is brighter than white in linear HDR.
-fn bloom(intensity: f32) -> Bloom {
-    Bloom {
-        intensity,
-        low_frequency_boost: 0.45,
-        composite_mode: BloomCompositeMode::Additive,
-        prefilter: BloomPrefilter {
-            threshold: 1.08,
-            threshold_softness: 0.06,
-        },
-        ..Bloom::OLD_SCHOOL
+///
+/// Un-tonemapped / roll-off modes (`Off`, `RollOff`) pass linear values
+/// straight through `encode_22` (`pow(x, 1/2.2)`), which strongly amplifies tiny
+/// low-frequency bloom tails near 0. Use a tighter threshold and lower
+/// low-frequency spread there to match v0.23's crisp gamma-space bloom.
+fn bloom(intensity: f32, tonemap: crate::visual_settings::TonemapMode) -> Bloom {
+    let classic_curve = matches!(
+        tonemap,
+        crate::visual_settings::TonemapMode::RollOff | crate::visual_settings::TonemapMode::Off
+    );
+    if classic_curve {
+        Bloom {
+            intensity: intensity * 0.72,
+            low_frequency_boost: 0.15,
+            composite_mode: BloomCompositeMode::Additive,
+            prefilter: BloomPrefilter {
+                threshold: 1.15,
+                threshold_softness: 0.01,
+            },
+            ..Bloom::OLD_SCHOOL
+        }
+    } else {
+        Bloom {
+            intensity,
+            low_frequency_boost: 0.32,
+            composite_mode: BloomCompositeMode::Additive,
+            prefilter: BloomPrefilter {
+                threshold: 1.08,
+                threshold_softness: 0.05,
+            },
+            ..Bloom::OLD_SCHOOL
+        }
     }
 }
 
@@ -153,7 +175,7 @@ pub(crate) fn apply_initial_to_camera(
     if wanted {
         camera.insert(RollOff);
         if visual.bloom_strength > 0.0 {
-            camera.insert(bloom(visual.bloom_strength));
+            camera.insert(bloom(visual.bloom_strength, visual.tonemap));
         }
     }
     if wanted_legacy {
@@ -239,8 +261,9 @@ type MarkedCamera = (
 );
 
 /// Whether Phase 6 live ReSTIR DI fitted-light + twin-sun shading is active
-/// for the current area (`baked`), RT trace state (`traced`), and `mode`.
+/// for the active `lighting`, area (`baked`), RT trace state (`traced`), and `mode`.
 pub(crate) fn rt_direct_active_for(
+    lighting: LightingMode,
     baked: bool,
     traced: bool,
     mode: crate::material::RtDirectMode,
@@ -250,7 +273,9 @@ pub(crate) fn rt_direct_active_for(
     }
     match mode {
         crate::material::RtDirectMode::Off => false,
-        crate::material::RtDirectMode::Auto => !baked,
+        // Only synthesize live direct lighting for unbaked areas when Enhanced Lightmaps
+        // (`LightingMode::Baked`) is selected; plain `Enhanced` keeps BioWare's lightmaps.
+        crate::material::RtDirectMode::Auto => lighting == LightingMode::Baked && !baked,
         crate::material::RtDirectMode::All => true,
     }
 }
@@ -269,8 +294,8 @@ fn mark(
     let visual = crate::visual_settings::active(visual.as_deref());
     let traced = queries.is_some_and(|q| q.traced);
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
-    let rt_needs =
-        traced && (rt_direct_active_for(baked, traced, visual.rt_direct) || visual.rt_gi);
+    let rt_needs = traced
+        && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
     let bloom_wanted = visual.bloom_strength > 0.0;
     let dlss = temporal.is_some_and(|t| {
         matches!(
@@ -316,14 +341,21 @@ fn mark(
             commands.entity(camera).try_remove::<RollOff>();
         }
         if wanted && bloom_wanted {
+            let target = bloom(visual.bloom_strength, visual.tonemap);
             if let Some(mut existing) = existing_bloom {
-                if (existing.intensity - visual.bloom_strength).abs() > 1e-5 {
-                    existing.intensity = visual.bloom_strength;
+                if (existing.intensity - target.intensity).abs() > 1e-5
+                    || (existing.low_frequency_boost - target.low_frequency_boost).abs() > 1e-5
+                    || (existing.prefilter.threshold - target.prefilter.threshold).abs() > 1e-5
+                    || (existing.prefilter.threshold_softness - target.prefilter.threshold_softness)
+                        .abs()
+                        > 1e-5
+                {
+                    existing.intensity = target.intensity;
+                    existing.low_frequency_boost = target.low_frequency_boost;
+                    existing.prefilter = target.prefilter;
                 }
             } else {
-                commands
-                    .entity(camera)
-                    .try_insert(bloom(visual.bloom_strength));
+                commands.entity(camera).try_insert(target);
             }
         } else if existing_bloom.is_some() {
             commands.entity(camera).try_remove::<Bloom>();
@@ -407,7 +439,7 @@ fn tell_shader(
         };
         let traced = linear_on && queries.is_some_and(|q| q.traced);
         let baked = scene.as_ref().is_some_and(|s| s.0.baked);
-        let rt_direct = if rt_direct_active_for(baked, traced, visual.rt_direct) {
+        let rt_direct = if rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) {
             RT_DIRECT_BIT
         } else {
             0
@@ -893,9 +925,6 @@ fn pass(
 pub fn probes() -> sim::probe::Checks {
     use sim::probe::check;
 
-    const MIN_EV: f32 = -12.47393;
-    const MAX_EV: f32 = 4.026069;
-
     const AGX_INSET_COLS: [[f32; 3]; 3] = [
         [0.842_479_05, 0.042_328_242, 0.042_375_654],
         [0.078_433_6, 0.878_468_63, 0.078_433_6],
@@ -925,13 +954,6 @@ pub fn probes() -> sim::probe::Checks {
         }
     }
 
-    fn agx_contrast(x: f32) -> f32 {
-        let x2 = x * x;
-        let x4 = x2 * x2;
-        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x
-            - 0.00232
-    }
-
     fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
         let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
@@ -942,27 +964,29 @@ pub fn probes() -> sim::probe::Checks {
     }
 
     fn agx_ref(rgb: [f32; 3], punchy: bool) -> [f32; 3] {
-        let mut v = mul_mat3_cols(AGX_INSET_COLS, rgb);
-        for c in &mut v {
-            let ev = ((*c).max(1e-10).log2() - MIN_EV) / (MAX_EV - MIN_EV);
-            *c = agx_contrast(ev.clamp(0.0, 1.0));
-        }
-        if punchy {
-            let luma = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
-            let punch_t = smoothstep(0.08, 0.34, luma);
-            for c in &mut v {
-                let sat = luma + (c.max(0.0).powf(1.35) - luma) * 1.4;
-                *c = *c + (sat - *c) * punch_t;
-            }
-        }
-        let mapped = mul_mat3_cols(AGX_OUTSET_COLS, v).map(|c| c.clamp(0.0, 1.0));
         let lin = rgb.map(|c| c.max(0.0));
-        let luma_in = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
-        let blend = smoothstep(0.002, 0.09, luma_in);
-        [0, 1, 2].map(|i| {
-            let toe = encode_22(lin[i]) * 0.92;
-            (toe + (mapped[i] - toe) * blend).clamp(0.0, 1.0)
-        })
+        let peak = lin[0].max(lin[1].max(lin[2]));
+        let inset_w = 0.10 + 0.68 * smoothstep(1.5, 6.5, peak);
+        let inset_v = mul_mat3_cols(AGX_INSET_COLS, lin);
+        let v = [0, 1, 2].map(|i| lin[i] + (inset_v[i] - lin[i]) * inset_w);
+        let mut mapped =
+            v.map(|x| ((x * (2.38 * x + 0.095)) / (x * (2.34 * x + 0.63) + 0.155)).clamp(0.0, 1.0));
+        let outset_w = inset_w * (1.0 - 0.55 * smoothstep(1.6, 6.5, peak));
+        let outset_v = mul_mat3_cols(AGX_OUTSET_COLS, mapped);
+        mapped =
+            [0, 1, 2].map(|i| (mapped[i] + (outset_v[i] - mapped[i]) * outset_w).clamp(0.0, 1.0));
+        let mut out = mapped.map(encode_22);
+        let luma = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2];
+        let contrast_k = if punchy { 0.46 } else { 0.28 } * smoothstep(0.08, 0.26, luma);
+        for c in &mut out {
+            let hermite = *c * *c * (3.0 - 2.0 * *c);
+            *c = (*c + (hermite - *c) * contrast_k).clamp(0.0, 1.0);
+        }
+        let luma2 = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2];
+        let sat_boost = if punchy { 1.18 } else { 1.07 };
+        let sat_mask = smoothstep(0.06, 0.24, luma2) * (1.0 - 0.60 * smoothstep(0.84, 0.99, luma2));
+        let sat = 1.0 + (sat_boost - 1.0) * sat_mask;
+        out.map(|c| (luma2 + (c - luma2) * sat).clamp(0.0, 1.0))
     }
 
     fn aces_ref(rgb: [f32; 3]) -> [f32; 3] {
@@ -983,7 +1007,28 @@ pub fn probes() -> sim::probe::Checks {
         && tonemap_mode_from(Some("punchy")) == 1
         && tonemap_mode_from(Some("aces")) == 2
         && tonemap_mode_from(Some("rolloff")) == 3
+        && tonemap_mode_from(Some("off")) == 4
+        && tonemap_mode_from(Some("original")) == 4
+        && tonemap_mode_from(Some("none")) == 4
         && tonemap_mode_from(Some("unknown")) == 0;
+
+    fn roll_off_ref(v: f32) -> f32 {
+        let knee = 0.9_f32;
+        let room = 1.0 - knee;
+        let over = (v - knee).max(0.0);
+        v.min(knee) + room * (1.0 - (-over / room).exp())
+    }
+    let off_identity_ok = [0.0_f32, 0.25, 0.5, 0.75, 1.0].into_iter().all(|srgb| {
+        let lin = srgb.powf(2.2);
+        (encode_22(lin).clamp(0.0, 1.0) - srgb).abs() < 1e-5
+    });
+    let rolloff_ok = [0.0_f32, 0.45, 0.9].into_iter().all(|srgb| {
+        let lin = srgb.powf(2.2);
+        (roll_off_ref(encode_22(lin)) - srgb).abs() < 1e-5
+    }) && {
+        let hi = roll_off_ref(encode_22(4.0));
+        hi > 0.9 && hi < 1.0
+    };
 
     let roundtrip_ok = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         .into_iter()
@@ -1020,6 +1065,53 @@ pub fn probes() -> sim::probe::Checks {
             && aces_ref([lin; 3])[0] >= floor
     });
 
+    let highlight_ok = agx_ref([1.0; 3], false)[0] >= 0.88
+        && agx_ref([1.0; 3], true)[0] >= 0.88
+        && agx_ref([4.0; 3], false)[0] > agx_ref([1.0; 3], false)[0];
+
+    let hsv_sat = |c: [f32; 3]| {
+        let mx = c[0].max(c[1].max(c[2]));
+        let mn = c[0].min(c[1].min(c[2]));
+        if mx > 1e-4 { (mx - mn) / mx } else { 0.0 }
+    };
+    let purple_std = agx_ref([0.80, 0.06, 1.20], false);
+    let purple_pnch = agx_ref([0.80, 0.06, 1.20], true);
+    let core_std = agx_ref([3.50, 1.20, 5.00], false);
+    let saber_sat_ok =
+        hsv_sat(purple_std) >= 0.65 && hsv_sat(purple_pnch) >= 0.65 && hsv_sat(core_std) < 0.12;
+
+    let rt_direct_ok = rt_direct_active_for(
+        LightingMode::Baked,
+        false,
+        true,
+        crate::material::RtDirectMode::Auto,
+    ) && !rt_direct_active_for(
+        LightingMode::Baked,
+        true,
+        true,
+        crate::material::RtDirectMode::Auto,
+    ) && !rt_direct_active_for(
+        LightingMode::Enhanced,
+        false,
+        true,
+        crate::material::RtDirectMode::Auto,
+    ) && !rt_direct_active_for(
+        LightingMode::Classic,
+        false,
+        true,
+        crate::material::RtDirectMode::Auto,
+    ) && rt_direct_active_for(
+        LightingMode::Enhanced,
+        false,
+        true,
+        crate::material::RtDirectMode::All,
+    ) && !rt_direct_active_for(
+        LightingMode::Baked,
+        false,
+        false,
+        crate::material::RtDirectMode::All,
+    );
+
     vec![
         (
             "tonemap_mode_parses_env_names",
@@ -1035,6 +1127,25 @@ pub fn probes() -> sim::probe::Checks {
                 agx_ok && aces_ok && dark_toe_ok,
                 format!("agx_ok={agx_ok} aces_ok={aces_ok} dark_toe_ok={dark_toe_ok}"),
             ),
+        ),
+        (
+            "agx_preserves_crisp_highlight_headroom",
+            check(highlight_ok, format!("highlight_ok={highlight_ok}")),
+        ),
+        (
+            "agx_preserves_vivid_saber_saturation",
+            check(saber_sat_ok, format!("saber_sat_ok={saber_sat_ok}")),
+        ),
+        (
+            "original_and_rolloff_curves_match_classic_range",
+            check(
+                off_identity_ok && rolloff_ok,
+                format!("off_identity_ok={off_identity_ok} rolloff_ok={rolloff_ok}"),
+            ),
+        ),
+        (
+            "rt_direct_auto_requires_baked_lighting_mode",
+            check(rt_direct_ok, format!("rt_direct_ok={rt_direct_ok}")),
         ),
     ]
 }

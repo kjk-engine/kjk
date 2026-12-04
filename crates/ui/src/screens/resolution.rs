@@ -94,3 +94,12 @@ impl Screen for Resolution {
         Some("LB_RESOLUTIONS")
     }
 }
+
+/// The window sizes a display offers, as the game reads them.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.displays = source.displays();
+    Ok(())
+}

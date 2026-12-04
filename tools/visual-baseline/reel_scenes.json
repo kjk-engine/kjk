@@ -1,0 +1,254 @@
+{
+  "scenes": [
+    {
+      "id": "manaan_water_reflections",
+      "title": "Manaan Water & Reflections",
+      "game": "k1",
+      "module": "manm26aa",
+      "seconds": 5.0,
+      "easing": "smoothstep",
+      "start": [
+        7.5,
+        -1.5,
+        61.3,
+        -125.0,
+        -14.0,
+        75.0
+      ],
+      "end": [
+        1.5,
+        -1.5,
+        61.3,
+        -95.0,
+        -13.0,
+        75.0
+      ],
+      "why": "Bright outdoor ocean courtyard sweeping across water to verify water waves, Fresnel, and reflections"
+    },
+    {
+      "id": "manaan_sun_pillar_reveal",
+      "title": "Manaan Sun Pillar Reveal",
+      "game": "k1",
+      "module": "manm26ab",
+      "seconds": 5.0,
+      "easing": "smoothstep",
+      "start": [
+        -11.4,
+        -0.1,
+        59.2,
+        -75.0,
+        7.0,
+        75.0
+      ],
+      "end": [
+        -8.6,
+        -0.1,
+        59.2,
+        -75.0,
+        1.5,
+        75.0
+      ],
+      "why": "Sideways dolly pan where Manaan sun emerges behind a colonnade pillar with floor and wall shadows"
+    },
+    {
+      "id": "tatooine_twin_suns",
+      "title": "Tatooine Anchorhead Twin Suns",
+      "game": "k1",
+      "module": "tat_m17aa",
+      "seconds": 5.0,
+      "easing": "smoothstep",
+      "start": [
+        94.5,
+        144.0,
+        6.2,
+        -52.0,
+        -6.0,
+        75.0
+      ],
+      "end": [
+        102.5,
+        134.5,
+        6.8,
+        -32.0,
+        1.0,
+        75.0
+      ],
+      "why": "Bright desert street sweeping across sunlit sand, towers, and sharp twin-sun shadows"
+    },
+    {
+      "id": "taris_cantina_lights",
+      "title": "Taris Upper Cantina Lights",
+      "game": "k1",
+      "module": "tar_m02af",
+      "seconds": 5.0,
+      "easing": "smoothstep",
+      "start": [
+        89.5,
+        141.8,
+        1.85,
+        -130.0,
+        -4.0,
+        75.0
+      ],
+      "end": [
+        84.0,
+        136.5,
+        1.95,
+        -150.0,
+        -2.0,
+        75.0
+      ],
+      "why": "Dark moody cantina interior with doorway bloom, backlit walls, and local console lights"
+    },
+    {
+      "id": "ebon_hawk_hold",
+      "title": "Ebon Hawk Corridor",
+      "game": "k1",
+      "module": "ebo_m12aa",
+      "seconds": 5.0,
+      "easing": "smoothstep",
+      "start": [
+        52.76,
+        77.1,
+        3.45,
+        90.0,
+        -6.0,
+        75.0
+      ],
+      "end": [
+        52.76,
+        79.3,
+        3.5,
+        95.0,
+        -7.0,
+        75.0
+      ],
+      "why": "Dim ship interior gliding toward glowing cockpit consoles and metallic floor reflections"
+    },
+    {
+      "id": "peragus_dark_tunnels",
+      "title": "Peragus Medical Bay",
+      "game": "tsl",
+      "module": "101per",
+      "seconds": 5.0,
+      "easing": "smoothstep",
+      "start": [
+        -0.5,
+        21.2,
+        10.8,
+        -128.0,
+        -6.0,
+        75.0
+      ],
+      "end": [
+        -4.2,
+        16.5,
+        10.8,
+        -110.0,
+        -3.0,
+        75.0
+      ],
+      "why": "Dark K2 industrial medical room with glowing kolto tanks, local panels, and metal grate floor"
+    },
+    {
+      "id": "nar_shaddaa_walkway",
+      "title": "Nar Shaddaa Walkway",
+      "game": "tsl",
+      "module": "301nar",
+      "seconds": 5.0,
+      "easing": "smoothstep",
+      "start": [
+        -106.0,
+        26.34,
+        11.4,
+        0.0,
+        -5.0,
+        75.0
+      ],
+      "end": [
+        -97.0,
+        26.34,
+        11.4,
+        8.0,
+        -3.0,
+        75.0
+      ],
+      "why": "Dark sci-fi exterior bridge with local light poles, distant neon, and metal floor reflections"
+    },
+    {
+      "id": "dantooine_khoonda_sun",
+      "title": "Dantooine Khoonda Plains",
+      "game": "tsl",
+      "module": "601dan",
+      "seconds": 5.0,
+      "easing": "smoothstep",
+      "start": [
+        321.5,
+        196.0,
+        10.2,
+        -98.0,
+        -4.0,
+        75.0
+      ],
+      "end": [
+        328.5,
+        189.0,
+        10.4,
+        -75.0,
+        2.0,
+        75.0
+      ],
+      "why": "Bright K2 outdoor plains sweeping across sunlit Khoonda structure, crisp shadows, and dusk sky"
+    },
+    {
+      "id": "dxun_waterfall_water",
+      "title": "Dxun Jungle Waterfall",
+      "game": "tsl",
+      "module": "401dxn",
+      "seconds": 5.0,
+      "easing": "smoothstep",
+      "start": [
+        -108.5,
+        -137.8,
+        46.3,
+        34.0,
+        -3.0,
+        75.0
+      ],
+      "end": [
+        -102.5,
+        -133.5,
+        45.9,
+        38.0,
+        -11.0,
+        75.0
+      ],
+      "why": "K2 outdoor waterfall, translucent mist/foliage, dark jungle light pools, and stream reflections"
+    },
+    {
+      "id": "malachor_dark_temple",
+      "title": "Malachor V Trayus Academy",
+      "game": "tsl",
+      "module": "903mal",
+      "seconds": 5.0,
+      "easing": "smoothstep",
+      "start": [
+        0.0,
+        1.5,
+        4.9,
+        90.0,
+        -5.0,
+        75.0
+      ],
+      "end": [
+        0.0,
+        7.2,
+        4.9,
+        86.0,
+        -4.0,
+        75.0
+      ],
+      "why": "Very dark Sith temple interior gliding past crimson light sconces and floor emblem glow"
+    }
+  ]
+}

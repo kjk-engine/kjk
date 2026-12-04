@@ -54,6 +54,14 @@ the 12-core Mac: a one-line change in `sim` to a new `kjk` took 137 s,
 1%) and its hash is unchanged. CI sets `CARGO_INCREMENTAL=0`: it builds
 once.
 
+The `ui` crate builds at `opt-level` 1 in the dev profile
+(`[profile.dev.package.ui]` in `Cargo.toml`). The screens' pictures drawn
+on the CPU (`kjk gui story`, the probes, the catalogue's control trees)
+spend most of their time in its rasteriser. Measured 2026-11-28 on a busy
+Mac, one story of the modern character designer took 6.9 s at `opt-level`
+0 and 1.8 s at 1, and its pictures were the same to the byte. A rebuild
+after a change to `ui` took 9 s, no longer than before.
+
 Splitting the game out of `launcher` (2026-10-16, same Mac, warm target,
 `cargo build --release -p launcher`, a constant added to the file): a
 change to a verb (`chain.rs`) went from 18 s to 3.5 s, `cargo clippy -p

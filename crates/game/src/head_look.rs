@@ -905,6 +905,37 @@ pub(crate) fn crouches(state: &MotionState) -> bool {
 }
 
 impl Head {
+    /// Restores the transforms this `Head` wrote on the previous frame when no
+    /// pose has overwritten them since. Called before `cast::at_rest` and clip
+    /// posing so `Animator::pose_over` blends from the posed node rather than
+    /// from the head-look turn, and again inside `Head::turn` for standalone
+    /// callers.
+    pub(crate) fn undo<T: Transforms>(&mut self, bone: &HeadBone, transforms: &mut T) {
+        if let Some((written, from)) = self.turned.take()
+            && transforms
+                .read(bone.node)
+                .is_some_and(|t| t.rotation == written)
+        {
+            edit(transforms, bone.node, |t| t.rotation = from);
+        }
+        let neck = (bone.above.len().checked_sub(1)).map(|at| bone.above[at]);
+        if let (Some((written, from)), Some(neck)) = (self.welded.take(), neck)
+            && transforms.read(neck).is_some_and(|t| *t == written)
+        {
+            edit(transforms, neck, |t| *t = from);
+        }
+        if let (Some((written, from)), Some(at)) = (self.necked.take(), bone.neck)
+            && transforms
+                .read(bone.above[at])
+                .is_some_and(|t| t.rotation == written)
+        {
+            edit(transforms, bone.above[at], |t| t.rotation = from);
+        }
+        for set in std::mem::take(&mut self.set) {
+            edit(transforms, set.node, |t| set.undo(t));
+        }
+    }
+
     /// At `ms`, eases toward what `gaze` looks at (none: ahead along
     /// `ahead`, the way the body faces in the model's space) at the gaze's
     /// speed (`turned_toward`), about the model's up and up or down within
@@ -954,21 +985,8 @@ impl Head {
             .ms
             .map_or(0.0, |was| ((ms - was) / 1000.0).clamp(0.0, 0.25)) as f32;
         self.ms = Some(ms);
-        // The neck as the look left it, where no pose wrote it since; the
-        // weld's from the frame before is put back first, below.
+        self.undo(bone, transforms);
         let neck = (bone.above.len().checked_sub(1)).map(|at| (at, bone.above[at]));
-        if let (Some((written, from)), Some((_, neck))) = (self.welded.take(), neck)
-            && transforms.read(neck).is_some_and(|t| *t == written)
-        {
-            edit(transforms, neck, |t| *t = from);
-        }
-        if let (Some((written, from)), Some(at)) = (self.necked.take(), bone.neck)
-            && transforms
-                .read(bone.above[at])
-                .is_some_and(|t| t.rotation == written)
-        {
-            edit(transforms, bone.above[at], |t| t.rotation = from);
-        }
         let (yaw, pitch) = gaze
             .and_then(|gaze| {
                 let (head, _) = bone.facing(transforms)?;
@@ -993,11 +1011,6 @@ impl Head {
             let share = hold.share * (1.0 - self.let_go);
             (share > 0.0).then_some((hold, (share, self.crouch)))
         });
-        // What the straightening set that no pose wrote since stands as it
-        // stood before it, so it is straightened from there.
-        for set in std::mem::take(&mut self.set) {
-            edit(transforms, set.node, |t| set.undo(t));
-        }
         let tilt = tilt.filter(|&(_, angle)| angle.abs() > 1e-4);
         let sight = sight.filter(|&(_, share, _)| share > 1e-4);
         // A raised gun holds the head model's own looking about near rest,
@@ -1022,14 +1035,9 @@ impl Head {
             return;
         }
         let entity = bone.node;
-        let Some(now) = transforms.read(entity).map(|t| t.rotation) else {
+        let Some(from) = transforms.read(entity).map(|t| t.rotation) else {
             return;
         };
-        let from = match self.turned {
-            Some((written, from)) if written == now => from,
-            _ => now,
-        };
-        edit(transforms, entity, |t| t.rotation = from);
         if let Some((hold, shares)) = level {
             self.set = bone.level(hold, shares, transforms);
         }

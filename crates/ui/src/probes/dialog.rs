@@ -175,7 +175,7 @@ pub(super) fn all() -> Vec<Check> {
             placed.leave,
             list.rows
                 .iter()
-                .map(|row| (row.text.clone(), row.dimmed))
+                .map(|row| (row.text.clone(), row.look.dimmed))
                 .collect::<Vec<_>>(),
         ))
     };
@@ -206,7 +206,11 @@ pub(super) fn all() -> Vec<Check> {
         let list = screen
             .state(&button("LB_REPLIES", [0, 0, 1, 1], b""), &vm)
             .list
-            .map(|list| list.rows.last().map(|row| (row.text.clone(), row.dimmed)));
+            .map(|list| {
+                list.rows
+                    .last()
+                    .map(|row| (row.text.clone(), row.look.dimmed))
+            });
         let mut out = Vec::new();
         screen.row("LB_REPLIES", 2, &vm, &mut out);
         (list.flatten(), out == [Intent::Leave])

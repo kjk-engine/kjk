@@ -27,7 +27,7 @@ use crate::draw::{
 use crate::feedback::{self, Choice};
 use crate::input::Key;
 use crate::intent::{GuiSound, Intent};
-use crate::paint::{ControlState, ListView, Row};
+use crate::paint::{ControlState, ListView, Look, Row};
 use crate::screen::{ListMode, Screen, ScreenId};
 use crate::screens::key_mapping;
 use crate::skin::Source;
@@ -530,6 +530,7 @@ const TONEMAPS: &[(&str, &str)] = &[
     ("agx_punchy", strings::TONEMAP_AGX_PUNCHY),
     ("aces", strings::TONEMAP_ACES),
     ("rolloff", strings::TONEMAP_ROLLOFF),
+    ("off", strings::TONEMAP_OFF),
 ];
 
 const BLOOMS: &[(&str, &str)] = &[
@@ -2063,12 +2064,18 @@ fn list_rows(vm: &ViewModel, lines: &[Line]) -> ListView {
     let row = |line: &Line| match line.kind {
         LineKind::Section(title) => Row {
             section: true,
-            unmarked: true,
+            look: Look {
+                unmarked: true,
+                ..Look::default()
+            },
             text: strings::bytes(title),
             ..Row::default()
         },
         LineKind::Check { .. } if line.kind.needs_movie_duels(vm) => Row {
-            greyed: true,
+            look: Look {
+                greyed: true,
+                ..Look::default()
+            },
             ..named(line.name, None)
         },
         LineKind::Check { key, default, live } => Row {
@@ -2077,17 +2084,26 @@ fn list_rows(vm: &ViewModel, lines: &[Line]) -> ListView {
             } else {
                 default
             },
-            greyed: row_greyed(vm, line),
+            look: Look {
+                greyed: row_greyed(vm, line),
+                ..Look::default()
+            },
             ..named(line.name, None)
         },
         LineKind::Step(key, values, arrows) => Row {
-            unmarked: true,
+            look: Look {
+                unmarked: true,
+                greyed: row_greyed(vm, line),
+                ..Look::default()
+            },
             arrows: arrows == Arrows::Shown,
-            greyed: row_greyed(vm, line),
             ..named(line.name, Some(values.shown(vm, key)))
         },
         LineKind::Open(_) => Row {
-            unmarked: true,
+            look: Look {
+                unmarked: true,
+                ..Look::default()
+            },
             ..named(line.name, None)
         },
     };

@@ -25,6 +25,7 @@ pub enum TonemapMode {
     AgXPunchy,
     Aces,
     RollOff,
+    Off,
 }
 
 impl TonemapMode {
@@ -33,6 +34,7 @@ impl TonemapMode {
             "agx_punchy" | "punchy" | "1" => Self::AgXPunchy,
             "aces" | "2" => Self::Aces,
             "rolloff" | "3" => Self::RollOff,
+            "off" | "original" | "none" | "4" => Self::Off,
             _ => Self::AgX,
         }
     }
@@ -43,6 +45,7 @@ impl TonemapMode {
             Self::AgXPunchy => "agx_punchy",
             Self::Aces => "aces",
             Self::RollOff => "rolloff",
+            Self::Off => "off",
         }
     }
 
@@ -52,6 +55,7 @@ impl TonemapMode {
             Self::AgXPunchy => 1,
             Self::Aces => 2,
             Self::RollOff => 3,
+            Self::Off => 4,
         }
     }
 }

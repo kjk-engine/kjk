@@ -574,3 +574,37 @@ impl Screen for Game {
         starts.then(|| self.last.clone().unwrap_or_else(|| "BTN_XTEXT".into()))
     }
 }
+
+/// The table `pazaak_game` opens on: the player's turn, four ± cards in the
+/// player's hand and one in the opponent's. The steps `pazaak turn N` and
+/// `pazaak played N` change whose turn it is and take a hand card away.
+pub fn stand_in(
+    _: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    use crate::vm::{PazaakCard, PazaakSide, PazaakStage, PazaakView};
+    let card = PazaakCard {
+        face: "+1".into(),
+        art: "lbl_cardrarem".into(),
+        signed: Some(["+1", "-1", "+2", "-2"].map(String::from)),
+        minus_art: "lbl_cardraref".into(),
+        sized: false,
+    };
+    vm.pazaak = Some(PazaakView {
+        stage: PazaakStage::Game,
+        most: 50,
+        sides: [
+            PazaakSide {
+                hand: std::array::from_fn(|_| Some(card.clone())),
+                ..PazaakSide::default()
+            },
+            PazaakSide {
+                hand: [Some(card.clone()), None, None, None],
+                ..PazaakSide::default()
+            },
+        ],
+        turn: Some(0),
+        ..PazaakView::default()
+    });
+    Ok(())
+}

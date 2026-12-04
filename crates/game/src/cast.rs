@@ -5868,6 +5868,9 @@ fn place<T: Transforms>(
             if !pose {
                 return None;
             }
+            if let Some(bone) = &body.head {
+                figure.head.undo(bone, transforms);
+            }
             at_rest((&body.nodes, &rig.rest, &rig.held), transforms);
             let face = body.face.as_ref();
             if let Some(face) = face {
@@ -6316,6 +6319,9 @@ fn place<T: Transforms>(
                     .with_rotation(leans * Quat::from_rotation_z(faces.to_radians() - quarter));
             });
             if pose {
+                if let Some(bone) = &body.head {
+                    figure.head.undo(bone, transforms);
+                }
                 at_rest((&body.nodes, &clips.rest, &clips.held), transforms);
                 let playing = body.playing.as_mut();
                 let face = body.face.as_ref();

@@ -1502,16 +1502,24 @@ pub fn regenerate_fighting(
 }
 
 /// A channel's cost this step (C12, hundredths of an FP): nothing for its
-/// first run (`ja::CHANNEL_MS`: the cast paid it), then `cost` per second
-/// held. A channel whose power's script runs (`scripted`) costs nothing
-/// past its start: a scripted lightning or drain strikes once a use, and a
-/// scripted grip is paid once, when it takes hold.
-pub fn channel_cost(cost: i32, from: u64, now: u64, msec: u32, scripted: bool) -> i32 {
-    channel_cost_with_rules(cost, from, now, msec, scripted, &rules::DEFAULTS)
+/// first run (`ja::CHANNEL_MS`: the cast paid it), then `cost` per
+/// `force.channel.impact_every_ms` when the power's script runs or `cost`
+/// per second when it does not. A scripted grip is paid once when it takes
+/// hold and costs nothing past its start (QUIRKS.md Q-0751).
+pub fn channel_cost(
+    power: Power,
+    cost: i32,
+    from: u64,
+    now: u64,
+    msec: u32,
+    scripted: bool,
+) -> i32 {
+    channel_cost_with_rules(power, cost, from, now, msec, scripted, &rules::DEFAULTS)
 }
 
 /// [`channel_cost`] reading a live [`rules::RuleBook`].
 pub fn channel_cost_with_rules(
+    power: Power,
     cost: i32,
     from: u64,
     now: u64,
@@ -1519,11 +1527,22 @@ pub fn channel_cost_with_rules(
     scripted: bool,
     book: &rules::RuleBook,
 ) -> i32 {
-    if scripted || now < from + book.force.channel.run_ms {
-        0
-    } else {
-        (cost * i32::try_from(msec).unwrap_or(0) / 1000).max(1)
+    let start = from + book.force.channel.run_ms;
+    if cost <= 0 || now < start || (scripted && power == Power::Grip) {
+        return 0;
     }
+    let period_ms = if scripted {
+        book.force.channel.impact_every_ms
+    } else {
+        1000
+    };
+    let period = i64::try_from(period_ms).unwrap_or(1000).max(1);
+    let cost = i64::from(cost);
+    let elapsed = now.saturating_sub(start);
+    let next_elapsed = elapsed.saturating_add(u64::from(msec));
+    let prev_paid = cost.saturating_mul(i64::try_from(elapsed).unwrap_or(0)) / period;
+    let next_paid = cost.saturating_mul(i64::try_from(next_elapsed).unwrap_or(0)) / period;
+    i32::try_from((next_paid - prev_paid).max(0)).unwrap_or(0)
 }
 
 /// Protect at `level` against a hit of `damage` hundredths of health on one
@@ -1585,6 +1604,7 @@ pub mod ja {
     pub const DELAY_MS: [u64; 2] = channel::DELAY_MS;
     pub const LINE_RANGE: f32 = channel::LINE_RANGE;
     pub const CONE_DOT: f32 = channel::CONE_DOT;
+    pub const IMPACT_EVERY_MS: u64 = channel::IMPACT_EVERY_MS;
     pub const LIGHTNING_RADIUS: f32 = lightning::RADIUS;
     pub const LIGHTNING_POINTS: i32 = lightning::POINTS;
     pub const LIGHTNING_EXTRA: u8 = lightning::EXTRA;

@@ -1019,6 +1019,22 @@ pub struct Settings {
 /// KOTOR 2 has none, and it starts off. KOTOR 2's feedback options and
 /// their defaults are listed by the Feedback page (`ui::feedback::defaults`). A settings file that
 /// already holds a value for one keeps it.
+/// Which version's graphics defaults a settings file was saved under. A
+/// file without it was saved by v0.24.0 or an older version
+/// (`retire_v0_24_0_effects`).
+const GRAPHICS_REVISION: &str = "display.revision";
+
+/// The defaults v0.24.0 saved for the effects that v0.24.1 turned down.
+/// v0.24.0 wrote every setting whenever one changed, so a player who never
+/// chose these has them in their file.
+const V0_24_0_EFFECTS: [(&str, &str); 5] = [
+    ("display.ssr", "full"),
+    ("display.volumetrics", "high"),
+    ("display.rt_direct", "auto"),
+    ("display.rt_gi", "true"),
+    ("display.rt_reflections", "true"),
+];
+
 const DEFAULTS: [(&str, &str); 72] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
@@ -1040,6 +1056,7 @@ const DEFAULTS: [(&str, &str); 72] = [
     ("display.msaa", "4"),
     (ui::screens::options::SHARPENING, "0.35"),
     ("display.preset", "custom"),
+    (GRAPHICS_REVISION, "1"),
     ("display.shadows", "high"),
     ("display.lighting", "classic"),
     ("display.tonemap", "agx"),
@@ -1075,7 +1092,6 @@ const DEFAULTS: [(&str, &str); 72] = [
     (ui::draw::RETICLE_BLASTER_ADS, "true"),
     (ui::draw::RETICLE_FORCE, "false"),
     (ui::draw::RETICLE_GRENADE, "true"),
-    (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
     (ui::draw::INTERACT_RETICLE, "true"),
     (ui::draw::ENEMY_RETICLE, "false"),
     (AUTOSAVE, "true"),
@@ -1433,10 +1449,9 @@ pub(crate) fn file() -> Option<PathBuf> {
 
 /// Graphics keys managed by `display.preset`; changing any of them manually
 /// flips `display.preset` to `"custom"`.
-const BUNDLED_GRAPHICS_KEYS: [&str; 18] = [
+const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
     "display.msaa",
     "display.lighting",
-    "display.tonemap",
     "display.bloom",
     "display.pbr",
     "display.shadows",
@@ -1502,9 +1517,11 @@ impl Settings {
                         | block_on_alt(&mut read);
                     changed |= one_shadow_setting(&mut read)
                         | retire_duel_stances(&mut read)
-                        | migrate_ambient_occlusion(&mut read);
+                        | migrate_ambient_occlusion(&mut read)
+                        | retire_v0_24_0_effects(&mut read);
                     changed |= camera_tune::retire_same(&mut read);
                     settings.values.extend(read);
+                    changed |= settings.refresh_preset();
                 }
                 // The file is kept aside for the player, and the defaults
                 // are saved in its place below (they have no host id).
@@ -1567,6 +1584,30 @@ impl Settings {
         }
     }
 
+    /// Sets a saved Classic, Low, Medium or High preset's settings as this
+    /// version bundles them. v0.24.1 lowered Medium's and High's reflections
+    /// and volumetrics, and a file saved under v0.24.0 still held the old
+    /// values under the preset's name. The lighting and the anti-aliasing
+    /// stay as saved. Ultra is left alone: its bundle depends on the graphics
+    /// card, which is not known yet when the file loads. Whether a setting
+    /// changed.
+    fn refresh_preset(&mut self) -> bool {
+        let Some(preset) = self.value("display.preset").map(str::to_owned) else {
+            return false;
+        };
+        if !matches!(preset.as_str(), "classic" | "low" | "medium" | "high") {
+            return false;
+        }
+        let saved = self.values.clone();
+        self.apply_graphics_preset(&preset);
+        for key in ["display.lighting", "display.msaa"] {
+            if let Some(value) = saved.get(key) {
+                self.values.insert(key.into(), value.clone());
+            }
+        }
+        self.values != saved
+    }
+
     /// Applies a curated graphics preset (`classic`, `low`, `medium`, `high`,
     /// `ultra`); `"custom"` changes nothing else.
     ///
@@ -1588,10 +1629,9 @@ impl Settings {
         } else {
             "enhanced"
         };
-        let bundle: [(&str, &str); 17] = match preset {
+        let bundle: [(&str, &str); 16] = match preset {
             "classic" => [
                 ("display.lighting", "classic"),
-                ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "true"),
                 ("display.shadows", "high"),
@@ -1610,7 +1650,6 @@ impl Settings {
             ],
             "low" => [
                 ("display.lighting", enhanced_lighting),
-                ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "false"),
                 ("display.shadows", "low"),
@@ -1629,7 +1668,6 @@ impl Settings {
             ],
             "medium" => [
                 ("display.lighting", enhanced_lighting),
-                ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "true"),
                 ("display.shadows", "high"),
@@ -1648,7 +1686,6 @@ impl Settings {
             ],
             "high" => [
                 ("display.lighting", enhanced_lighting),
-                ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "true"),
                 ("display.shadows", "high"),
@@ -1667,7 +1704,6 @@ impl Settings {
             ],
             "ultra" => [
                 ("display.lighting", enhanced_lighting),
-                ("display.tonemap", "agx"),
                 ("display.bloom", "1.00"),
                 ("display.pbr", "true"),
                 ("display.shadows", ultra_shadows),
@@ -2324,6 +2360,31 @@ fn one_shadow_setting(read: &mut BTreeMap<String, String>) -> bool {
     true
 }
 
+/// Drops v0.24.0's defaults for reflections, volumetrics and the three
+/// ray-traced settings from a file saved before `GRAPHICS_REVISION`
+/// existed, so this version's lower defaults stand. It drops them only
+/// when the preset is Custom and all five still hold v0.24.0's defaults,
+/// which is how a file looks when the player chose none of them. True for
+/// every such file, so that it is saved with the revision and is not
+/// looked at again.
+fn retire_v0_24_0_effects(read: &mut BTreeMap<String, String>) -> bool {
+    if read.contains_key(GRAPHICS_REVISION) {
+        return false;
+    }
+    let custom = read
+        .get("display.preset")
+        .is_none_or(|preset| preset == "custom");
+    let untouched = V0_24_0_EFFECTS
+        .iter()
+        .all(|(key, value)| read.get(*key).map(String::as_str) == Some(*value));
+    if custom && untouched {
+        for (key, _) in V0_24_0_EFFECTS {
+            read.remove(key);
+        }
+    }
+    true
+}
+
 /// Migrates legacy binary `display.ambient_occlusion = "on"` to `"high"`.
 fn migrate_ambient_occlusion(read: &mut BTreeMap<String, String>) -> bool {
     if read
@@ -2737,7 +2798,51 @@ pub fn file_probes() -> sim::probe::Checks {
     let mut checks = probes::file_checks();
     checks.push(("graphics presets and reset", graphics_preset_probe()));
     checks.push(("lighting choice follows the areas", lighting_choice_probe()));
+    checks.push(("v0.24.0's saved effects", stale_effects_probe()));
     checks
+}
+
+/// What a file saved under v0.24.0 holds once this version has read it:
+/// the file's preset and the keys it changes from v0.24.0's defaults, then
+/// the reflections and the ray-traced light expected afterwards.
+#[cfg(feature = "probes")]
+fn stale_effects_probe() -> Result<String, String> {
+    /// A file's preset, its changes, and the reflections and ray-traced
+    /// light expected.
+    type Case = (
+        &'static str,
+        &'static [(&'static str, &'static str)],
+        &'static str,
+        &'static str,
+    );
+    let cases: [Case; 5] = [
+        ("custom", &[], "off", "false"),
+        ("custom", &[("display.ssr", "half")], "half", "true"),
+        ("custom", &[(GRAPHICS_REVISION, "1")], "full", "true"),
+        ("medium", &[("display.ssr", "half")], "off", "false"),
+        ("ultra", &[], "full", "true"),
+    ];
+    for (preset, changes, ssr, rt_gi) in cases {
+        let mut read: BTreeMap<String, String> = V0_24_0_EFFECTS
+            .iter()
+            .chain([("display.preset", preset), ("display.lighting", "baked")].iter())
+            .chain(changes)
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        retire_v0_24_0_effects(&mut read);
+        let mut settings = Settings::defaults();
+        settings.values.extend(read);
+        settings.refresh_preset();
+        let got = (
+            settings.value("display.ssr"),
+            settings.value("display.rt_gi"),
+            settings.value("display.lighting"),
+        );
+        if got != (Some(ssr), Some(rt_gi), Some("baked")) {
+            return Err(format!("{preset} with {changes:?}: {got:?}"));
+        }
+    }
+    Ok(format!("{} files", cases.len()))
 }
 
 #[cfg(feature = "probes")]
@@ -2802,12 +2907,20 @@ fn graphics_preset_probe() -> Result<String, String> {
         && s.value("display.ssr") == Some("half")
         && s.value(AMBIENT_OCCLUSION) == Some("high");
 
+    // Choosing a tonemapper keeps the preset name and survives preset changes.
+    s.apply("display.preset", "high");
+    s.apply("display.tonemap", "off");
+    let tonemap_no_flip = s.value("display.preset") == Some("high");
+    s.apply("display.preset", "ultra");
+    let tonemap_kept = tonemap_no_flip && s.value("display.tonemap") == Some("off");
+
     // Resetting options_graphics restores defaults without touching display.mode/size.
     s.apply("display.mode", "borderless");
     s.apply("display.size", "1920x1080");
     s.apply("reset", "options_graphics");
     let reset_ok = s.value("display.preset") == Some("custom")
         && s.value("display.lighting") == Some("classic")
+        && s.value("display.tonemap") == Some("agx")
         && s.value("display.mode") == Some("borderless")
         && s.value("display.size") == Some("1920x1080");
 
@@ -2818,9 +2931,10 @@ fn graphics_preset_probe() -> Result<String, String> {
             && custom_flip_ok
             && baked_kept
             && custom_noop
+            && tonemap_kept
             && reset_ok,
         format!(
-            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} reset={reset_ok}"
+            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} tonemap_kept={tonemap_kept} reset={reset_ok}"
         ),
     )
 }

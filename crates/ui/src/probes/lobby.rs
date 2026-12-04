@@ -217,7 +217,7 @@ fn words_shown() -> Vec<Check> {
 fn presses() -> Check {
     let host = sample(0);
     let guest = sample(2);
-    let greyed = |vm: &ViewModel, tag| state(&mut Lobby::default(), vm, None, tag).greyed;
+    let greyed = |vm: &ViewModel, tag| state(&mut Lobby::default(), vm, None, tag).look.greyed;
     let cases: [(&str, &ViewModel, &str, Vec<Intent>); 17] = [
         (
             "host saber",
