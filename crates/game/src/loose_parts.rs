@@ -178,6 +178,12 @@ const TIER_MARGIN: f32 = 1.0;
 /// vertices through the robe are a pixel or two.
 const REDUCED_RATE: f32 = 120.0;
 
+/// The fewest bodies that are solved in parallel. One body's step takes
+/// some tenths of a millisecond, which is far longer than waking a thread,
+/// so two bodies already gain. The cast poses a character in much less, and
+/// starts later (`cast::PARALLEL_FROM`).
+const PARALLEL_FROM: usize = 2;
+
 /// At Medium, a body counts as in view while a sphere this large (metres)
 /// around its middle touches the camera's view. A body just past the
 /// frame's edge is then still moved, so that one that comes into view is
@@ -703,8 +709,8 @@ pub(crate) fn area_wind(wind: &Wind, at: Vec3) -> Vec3 {
 
 /// Steps the solver of every body the cast posed this frame that its tier
 /// moves (`tier`), and turns its loose bones by the body's weight. Bodies
-/// are solved in parallel on the compute pool from `cast::PARALLEL_FROM`
-/// of them. A body back on its clips is forgotten, and a body on its clips
+/// are solved in parallel on the compute pool from `PARALLEL_FROM` of
+/// them. A body back on its clips is forgotten, and a body on its clips
 /// gets no solver until its tier moves it. Its first step then starts
 /// from its target pose.
 pub(crate) fn solve(
@@ -786,7 +792,7 @@ pub(crate) fn solve(
         })
         .collect();
     let world = (&transforms, &solving.histories, (&*wind, &*blasts));
-    match ComputeTaskPool::try_get().filter(|_| jobs.len() >= crate::cast::PARALLEL_FROM) {
+    match ComputeTaskPool::try_get().filter(|_| jobs.len() >= PARALLEL_FROM) {
         Some(pool) => {
             let size = jobs.len().div_ceil(pool.thread_num() * 4).max(1);
             pool.scope(|scope| {
