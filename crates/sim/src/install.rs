@@ -607,7 +607,12 @@ pub(crate) fn assemble(
     let states_by_index: std::collections::HashMap<u32, ObjectState> = objects(&entities)
         .map(|(index, state)| (index, *state))
         .collect();
-    let object_state = |index: u32| states_by_index.get(&index).copied().unwrap_or_default();
+    let object_state = |index: u32| {
+        states_by_index
+            .get(&index)
+            .copied()
+            .unwrap_or(ObjectState::default())
+    };
     let mut stood: Vec<([f32; 3], f32)> = origins
         .iter()
         .map(|origin| (*origin, crate::world::strikes::humanoid_space(0.0)))
