@@ -2413,44 +2413,44 @@ impl Cloth {
                 continue;
             }
             let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
-            if self.fabric.aero > 0.0 {
-                if let Some(face) = self.normals[index].try_normalize() {
-                    // A particle's speed is against the world for the share of
-                    // the anchor's movement it feels (`Fabric::inertia`), so the
-                    // air moves only by the rest of that movement.
-                    let mut air = if still_air && same_frame {
+            if self.fabric.aero > 0.0
+                && let Some(face) = self.normals[index].try_normalize()
+            {
+                // A particle's speed is against the world for the share of
+                // the anchor's movement it feels (`Fabric::inertia`), so the
+                // air moves only by the rest of that movement.
+                let mut air = if still_air && same_frame {
+                    Vec3::ZERO
+                } else {
+                    let wind = if still_air {
                         Vec3::ZERO
                     } else {
-                        let wind = if still_air {
-                            Vec3::ZERO
-                        } else {
-                            to_anchor * self.air.at(anchor_to.point(start))
-                        };
-                        if same_frame {
-                            wind
-                        } else {
-                            let felt_move = (felt.point(start) - start) * inertia;
-                            (delta.point(start) - start - felt_move) / h + wind
-                        }
+                        to_anchor * self.air.at(anchor_to.point(start))
                     };
-                    if let Some((wake_amp, flow, side, up_perp, clock)) = wake {
-                        let s = start.dot(flow);
-                        let u = start.dot(side);
-                        let wave_v = 0.65 * (5.2 * s - 11.5 * clock + 1.6 * u).sin()
-                            + 0.35 * (9.0 * s - 19.5 * clock - 3.2 * u + 1.3).sin();
-                        let wave_s = 0.60 * (4.5 * s - 9.5 * clock - 2.4 * u + 2.1).sin()
-                            + 0.40 * (8.2 * s - 17.0 * clock + 3.8 * u + 0.5).sin();
-                        air += up_perp * (wave_v * wake_amp) + side * (wave_s * wake_amp * 0.75);
+                    if same_frame {
+                        wind
+                    } else {
+                        let felt_move = (felt.point(start) - start) * inertia;
+                        (delta.point(start) - start - felt_move) / h + wind
                     }
-                    let lift = self.pattern.lifts[index];
-                    velocity = aerodynamic(
-                        velocity,
-                        air,
-                        face,
-                        (self.fabric.aero, self.fabric.along, lift),
-                        h,
-                    );
+                };
+                if let Some((wake_amp, flow, side, up_perp, clock)) = wake {
+                    let s = start.dot(flow);
+                    let u = start.dot(side);
+                    let wave_v = 0.65 * (5.2 * s - 11.5 * clock + 1.6 * u).sin()
+                        + 0.35 * (9.0 * s - 19.5 * clock - 3.2 * u + 1.3).sin();
+                    let wave_s = 0.60 * (4.5 * s - 9.5 * clock - 2.4 * u + 2.1).sin()
+                        + 0.40 * (8.2 * s - 17.0 * clock + 3.8 * u + 0.5).sin();
+                    air += up_perp * (wave_v * wake_amp) + side * (wave_s * wake_amp * 0.75);
                 }
+                let lift = self.pattern.lifts[index];
+                velocity = aerodynamic(
+                    velocity,
+                    air,
+                    face,
+                    (self.fabric.aero, self.fabric.along, lift),
+                    h,
+                );
             }
             self.previous[index] = start;
             self.positions[index] = start + velocity * h;

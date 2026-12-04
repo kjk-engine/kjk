@@ -371,7 +371,9 @@ impl Model {
 fn tune_spec() -> &'static str {
     static SPEC: OnceLock<String> = OnceLock::new();
     SPEC.get_or_init(|| {
-        let spec = std::env::var("KJK_CLOTH_TUNE").unwrap_or_default();
+        let Ok(spec) = std::env::var("KJK_CLOTH_TUNE") else {
+            return String::new();
+        };
         let (_, unknown) = Fabric::with(&spec);
         if !unknown.is_empty() {
             warn!("KJK_CLOTH_TUNE does not understand {unknown:?}");
