@@ -25,6 +25,7 @@ fn is_mod(rank: Rank, folder: &str, name: &str, size: u64) -> bool {
         name: folder.into(),
         rank,
         resources: [((resref.to_ascii_lowercase(), restype), location.clone())].into(),
+        hidden: Default::default(),
     };
     Resolved {
         layer: &layer,

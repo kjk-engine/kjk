@@ -2226,6 +2226,8 @@ pub(crate) fn current_save(world: &mut World) -> Option<Vec<u8>> {
         script: authority.world.script_state().clone(),
         snapshot,
         stances: authority.world.stance_ids(),
+        power_labels: authority.world.power_labels(),
+        feat_labels: authority.world.feat_labels(),
     };
     Some(save.encode())
 }
@@ -2294,6 +2296,8 @@ fn store(
         script: authority.world.script_state().clone(),
         snapshot,
         stances: authority.world.stance_ids(),
+        power_labels: authority.world.power_labels(),
+        feat_labels: authority.world.feat_labels(),
     };
     let world = save.encode();
     let story = saves::Story::of(&save, authority.world.level());
@@ -4057,6 +4061,8 @@ fn write_session(
         snapshot: (*authority.last).clone(),
         script: authority.world.script_state().clone(),
         stances: authority.world.stance_ids(),
+        power_labels: authority.world.power_labels(),
+        feat_labels: authority.world.feat_labels(),
     };
     for (name, bytes) in [("inputs.kjkr", recording), ("end.kjkv", save.encode())] {
         let path = folder.0.join(name);

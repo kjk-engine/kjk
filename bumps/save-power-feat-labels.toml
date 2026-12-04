@@ -1,0 +1,5 @@
+[formats]
+save = "a save records `spells.2da` and `feat.2da` row labels (`Save::power_labels`, `Save::feat_labels`) so powers and feats remap by label across mod load-order changes."
+
+[migrations]
+save = "old saves read empty `power_labels` and `feat_labels`, leaving their saved row numbers untouched."

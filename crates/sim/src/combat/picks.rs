@@ -213,6 +213,15 @@ impl Picks {
         self.items[shelf as usize]
     }
 
+    /// Remaps `spells.2da` item-use rows chosen for item keys.
+    pub(crate) fn remap_powers(&mut self, map: &mut impl FnMut(u16) -> Option<u16>) {
+        for slot in &mut self.items {
+            if let Some(row) = *slot {
+                *slot = map(row);
+            }
+        }
+    }
+
     /// The kind of `row` picked for its key; which key, if a key takes it:
     /// the key of the kind of `row` among `carried`, else the key of a row
     /// the engine names.

@@ -424,6 +424,7 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
                 talk: vfs::resolver::TalkTable::default(),
                 lent: None,
                 rows: Default::default(),
+                overlay_dirs: Vec::new(),
             };
             own.layers.retain(|layer| !layer.resources.is_empty());
             add(&own, &format!("{module}/"));

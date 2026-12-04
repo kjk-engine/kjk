@@ -513,6 +513,8 @@ fn hosted_save() -> Result<String, String> {
         snapshot: alone.snapshot(),
         script: alone.script_state().clone(),
         stances: alone.stance_ids(),
+        power_labels: alone.power_labels(),
+        feat_labels: alone.feat_labels(),
     };
     let mut hosted = save.world(&level, 3, None)?;
     let host = save
