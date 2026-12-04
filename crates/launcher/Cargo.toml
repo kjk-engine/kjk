@@ -79,6 +79,8 @@ probes = ["game/probes", "commands/probes", "dep:original_hook", "dep:sha2"]
 steam = ["game/steam"]
 # DLSS as an anti-aliasing choice (`game/dlss`); needs NVIDIA's SDK to build.
 dlss = ["game/dlss"]
+# FSR 3.1 as an anti-aliasing choice (`game/fsr`).
+fsr = ["game/fsr"]
 
 [lints]
 workspace = true
