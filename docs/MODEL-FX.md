@@ -189,8 +189,9 @@ lightning and how to see them).
   floats the body in its stasis field (19 emitters: `blueupstream`, the
   `OmenEmitter`s' bolts, sparks, `Energy_stream`, the `Bfuel` ribbons on
   their turning dummies); Malak's drain (`k_psta_cutdrainN`, a 201) plays
-  `on2off` (the field flares, `SuperNova` bursts) and the pod stands empty
-  (`off`).
+  `on2off` (the field flares, `SuperNova` bursts), then `off` shows the
+  drained body. Two meshes are named `head03`. The clip keys their alpha
+  separately by MDL node number so the visible torso keeps its own head.
 - Diffuses that move (UVs that scroll, `proceduretype cycle` flip-books)
   move on every model: the scene's, and each placeable and creature made
   in play (`scene::AnimatedMaterials`), and on the copies of their

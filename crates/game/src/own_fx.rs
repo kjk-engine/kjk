@@ -564,7 +564,7 @@ fn pose(
         }
         for lit in mover.lit.iter_mut().flatten() {
             for ((_, at, _), name) in mover.moments.iter().zip(&mover.names) {
-                lit.key((&own.fx, ir), name, *at);
+                lit.key(&own.fx, name, *at);
             }
             lit.show(&mut materials, animated.as_deref_mut());
         }
