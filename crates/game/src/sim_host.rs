@@ -85,6 +85,14 @@ const LANDING_WAIT: Duration = Duration::from_millis(2);
 /// `Pacing` keeps, against what the mean held before.
 const TICK_US_WEIGHT: f64 = 0.2;
 
+/// How much each behind frame's landed ticks move the running mean of ticks
+/// landed per frame that `Pacing` keeps, against what the mean held before.
+const LANDED_WEIGHT: f64 = 0.2;
+
+/// The behind frames in a row after which the step thread counts as
+/// saturated (`Pacing::saturated`).
+const SATURATED_AFTER: u32 = 3;
+
 /// Degrees of view per unit of mouse motion (JA's `m_yaw` 0.022 at
 /// `sensitivity` 5).
 pub(crate) const MOUSE_DEGREES: f32 = 0.11;
@@ -150,11 +158,24 @@ pub enum Landing {
     Always,
 }
 
-/// The running mean of the step thread's time per tick, which decides
-/// whether a frame waits for the ticks it has just queued.
-#[derive(Default)]
+/// How the step thread keeps up with the frames: the frames in a row that
+/// began with ticks still in flight (behind frames), the mean ticks landed
+/// per behind frame, and the mean step time per tick. It decides how many
+/// ticks a frame may queue and whether it waits for them.
 struct Pacing {
+    behind_frames: u32,
+    landed_per_frame_ema: f64,
     tick_us_ema: f64,
+}
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Self {
+            behind_frames: 0,
+            landed_per_frame_ema: 1.0,
+            tick_us_ema: 0.0,
+        }
+    }
 }
 
 impl Pacing {
@@ -162,16 +183,53 @@ impl Pacing {
         self.tick_us_ema += (step_us as f64 - self.tick_us_ema) * TICK_US_WEIGHT;
     }
 
+    /// A frame began, with `landed` ticks landed since the last one. It is
+    /// a behind frame when ticks were still in flight (`behind`).
+    fn framed(&mut self, behind: bool, landed: usize) {
+        if !behind {
+            self.behind_frames = 0;
+            return;
+        }
+        self.behind_frames = self.behind_frames.saturating_add(1);
+        if self.behind_frames == 1 {
+            self.landed_per_frame_ema = (landed as f64).max(1.0);
+        } else {
+            self.landed_per_frame_ema +=
+                (landed as f64 - self.landed_per_frame_ema) * LANDED_WEIGHT;
+        }
+    }
+
+    /// Whether the step thread has been behind for `SATURATED_AFTER` frames
+    /// in a row.
+    fn saturated(&self) -> bool {
+        self.behind_frames >= SATURATED_AFTER
+    }
+
+    /// The most ticks that may be in flight: while saturated, one more than
+    /// the frames land on average (at least 2), else `sim::MAX_CATCH_UP`.
+    fn queue_cap(&self) -> u32 {
+        if self.saturated() {
+            (self.landed_per_frame_ema.ceil() as u32 + 1).clamp(2, sim::MAX_CATCH_UP)
+        } else {
+            sim::MAX_CATCH_UP
+        }
+    }
+
+    /// A new world: no frame is behind. The step time per tick is kept.
+    fn reset(&mut self) {
+        self.behind_frames = 0;
+        self.landed_per_frame_ema = 1.0;
+    }
+
     /// How long a frame that has just queued `queued` ticks waits for them.
-    /// With `Landing::Timed`, it does not wait when the step thread is
-    /// `behind` (ticks queued by an earlier frame had not all landed when
-    /// this frame began), nor when the mean time per tick says they would
-    /// not all land within `LANDING_WAIT`.
-    fn wait_for(&self, landing: Landing, queued: usize, behind: bool) -> Option<Wait> {
+    /// With `Landing::Timed`, it does not wait when this frame is behind,
+    /// nor when the mean time per tick says the ticks would not all land
+    /// within `LANDING_WAIT`.
+    fn wait_for(&self, landing: Landing, queued: usize) -> Option<Wait> {
         match landing {
             Landing::Timed => {
                 let expected_us = queued as f64 * self.tick_us_ema;
-                (!behind && expected_us <= LANDING_WAIT.as_micros() as f64)
+                (self.behind_frames == 0 && expected_us <= LANDING_WAIT.as_micros() as f64)
                     .then(|| Wait::Until(Instant::now() + LANDING_WAIT))
             }
             Landing::Always => Some(Wait::Unbounded),
@@ -859,8 +917,6 @@ struct Authority {
     stepped_beside: u64,
     reset_checked: bool,
     step_policy: StepPolicy,
-    saturated_frames: u32,
-    landed_per_frame_ema: f64,
     pacing: Pacing,
     metrics: StepMetrics,
     lifecycle: Option<Lifecycle>,
@@ -1297,8 +1353,6 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             stepped_beside: 0,
             reset_checked: false,
             step_policy,
-            saturated_frames: 0,
-            landed_per_frame_ema: 1.0,
             pacing: Pacing::default(),
             metrics: StepMetrics::default(),
             lifecycle,
@@ -1912,11 +1966,7 @@ impl Authority {
         if self.in_flight() == 0 {
             return;
         }
-        let Some(wait) = self.pacing.wait_for(
-            self.step_policy.landing,
-            queued_now,
-            self.saturated_frames > 0,
-        ) else {
+        let Some(wait) = self.pacing.wait_for(self.step_policy.landing, queued_now) else {
             return;
         };
         let _span = bevy::log::info_span!("sim.wait").entered();
@@ -2898,18 +2948,9 @@ fn advance(
     let mut stepped = initial_ingest.stepped;
     let mut frame_step_us = initial_ingest.step_us;
     let mut held_up = initial_ingest.held_up;
-    if authority.is_checked_in() && authority.in_flight() > 0 {
-        authority.saturated_frames = authority.saturated_frames.saturating_add(1);
-        if authority.saturated_frames == 1 {
-            authority.landed_per_frame_ema = (initial_ingest.stepped as f64).max(1.0);
-        } else {
-            authority.landed_per_frame_ema +=
-                (initial_ingest.stepped as f64 - authority.landed_per_frame_ema) * 0.2;
-        }
-    } else {
-        authority.saturated_frames = 0;
-    }
-    let saturated = authority.saturated_frames >= 3;
+    let behind = authority.is_checked_in() && authority.in_flight() > 0;
+    authority.pacing.framed(behind, initial_ingest.stepped);
+    let saturated = authority.pacing.saturated();
     if (request.pending.is_some() || reload.0.is_some()) && !authority.world.home() {
         authority.come_home(
             &mut presented,
@@ -3115,8 +3156,7 @@ fn advance(
                 authority.reset_checked = true;
                 authority_snapshot.0 = after.clone();
                 authority.view_clock.reset(after.clone());
-                authority.saturated_frames = 0;
-                authority.landed_per_frame_ema = 1.0;
+                authority.pacing.reset();
                 presented.0 = Presented::shared(after.clone());
                 presented.1 = vec![after.clone()];
                 authority.reset_clock(after.tick);
@@ -3337,11 +3377,7 @@ fn advance(
         }
         Vec::new()
     } else if matches!(step_mode, StepMode::Queued) {
-        let queue_cap = if saturated {
-            (authority.landed_per_frame_ema.ceil() as u32 + 1).clamp(2, sim::MAX_CATCH_UP)
-        } else {
-            sim::MAX_CATCH_UP
-        };
+        let queue_cap = authority.pacing.queue_cap();
         let room = queue_cap.saturating_sub(authority.in_flight() as u32);
         // Under saturation, drop unsteppable catch-up time instead of banking
         // multi-frame debt in `residual_ns` (which keeps `in_flight` stuffed
@@ -3709,8 +3745,8 @@ fn advance(
         stepped += caught.stepped;
         frame_step_us += caught.step_us;
         any_landed |= caught.stepped > 0;
-        // A tick that landed during the wait started a transition or a
-        // break, which the frame's earlier checks did not see.
+        // Whether a tick that landed during the wait started a transition
+        // or a break, which the frame's earlier checks did not see.
         held_while_waiting =
             caught.held_up && (authority.job.is_some() || (live && authority.on_break()));
     }
