@@ -107,6 +107,7 @@ pub(crate) struct PassTimes(Mutex<Inner>);
 pub(crate) struct Pairs {
     pub set: wgpu::QuerySet,
     pub first: u32,
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
     pub count: u32,
 }
 
@@ -249,6 +250,7 @@ impl PassTimes {
 
     /// Gives back the pairs a pass did not use: `used` of the last pairs
     /// asked for by `name` were written.
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
     pub(crate) fn used(&self, name: &'static str, used: u32) {
         let Ok(mut inner) = self.0.lock() else {
             return;
