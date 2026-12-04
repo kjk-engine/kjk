@@ -801,6 +801,7 @@ fn paint(
 /// `ui setup pad BUTTON` (South, East, DPadUp or DPadDown). A key goes to
 /// the focused text field as Bevy sends it there in a window, and to the
 /// keyboard's state. A key or button is let go one frame later.
+#[allow(clippy::too_many_arguments)]
 fn scripted_input(
     headless: Res<crate::scene::Headless>,
     requests: Option<ResMut<console::UiRequests>>,

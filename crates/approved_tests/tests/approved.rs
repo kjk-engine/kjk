@@ -10241,11 +10241,12 @@ const PREPASS_READERS: [(&str, &str); 8] = [
     ),
 ];
 
-const PREPASS_READS: [&str; 5] = [
+const PREPASS_READS: [&str; 6] = [
     "depth_prepass_texture",
     "normal_prepass_texture",
     "motion_vector_prepass_texture",
     "prepass_utils::",
+    "prepass::utils::",
     "ViewPrepassTextures",
 ];
 
