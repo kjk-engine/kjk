@@ -1,9 +1,9 @@
 //! Persistent background worker for authority world stepping (`sim_host`).
 
 use std::ops::{Deref, DerefMut};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sim::notice::Notice;
 use sim::{Level, Seat, SimWorld, Snapshot, StepReason, TickInput, step};
@@ -702,6 +702,37 @@ impl Stepper {
             .expect("the sim's step thread answers");
         Self::apply_event(&mut stepper.mode, event, &mut out);
         stepper.drain_ready(&mut out);
+        if out.ended {
+            stepper.drain_cut(&mut out);
+            stepper.issued_tick = None;
+        }
+        slot.append_talk(&out.stepped);
+        out
+    }
+
+    /// Takes the ticks that land within `within`, returning once none is in flight.
+    pub(crate) fn wait_landed(
+        slot: &mut WorldSlot,
+        stepper: &mut Option<Stepper>,
+        within: Duration,
+    ) -> Drained {
+        let mut out = Drained::empty();
+        let Some(stepper) = stepper
+            .as_mut()
+            .filter(|stepper| matches!(stepper.mode, Mode::CheckedIn { .. }))
+        else {
+            return out;
+        };
+        let deadline = Instant::now() + within;
+        while stepper.in_flight() > 0 && !out.ended {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let rx = stepper.done.get_mut().expect("the step thread's channel");
+            match rx.recv_timeout(left) {
+                Ok(event) => Self::apply_event(&mut stepper.mode, event, &mut out),
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => panic!("the sim's step thread exited"),
+            }
+        }
         if out.ended {
             stepper.drain_cut(&mut out);
             stepper.issued_tick = None;

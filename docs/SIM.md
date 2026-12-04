@@ -210,7 +210,11 @@ ticks before it draws. `KJK_STEP_ASYNC=off` turns this off for the run.
 Every frame then takes the world back before it draws, as described
 above. `KJK_STEP_BATCH=off` turns it off as well.
 
-The main thread keeps the `SimWorld` checked into `game::sim_worker` instead of waiting in `Authority::settle`. It queues up to `MAX_CATCH_UP` (8) ticks, drains completed ticks without blocking, and interpolates between neighbouring landed ticks along a monotonic `ViewClock`. That presentation clock trails issued simulation time by one smoothed frame plus one tick without extrapolating past the newest landed tick.
+The main thread keeps the `SimWorld` checked into `game::sim_worker` instead of waiting in `Authority::settle`. It queues up to `MAX_CATCH_UP` (8) ticks, drains completed ticks without blocking, and interpolates between neighbouring landed ticks along a monotonic `ViewClock`. The clock never extrapolates past the newest landed tick.
+
+When the step thread had nothing left to step as the frame began, the frame waits up to 2 ms for the ticks it has just queued. It waits only when the recent ticks' step time says they can land within those 2 ms, so a slow step thread is never waited for. Once every queued tick has landed, the frame draws the newest tick interpolated with the clock's fraction of a tick, exactly as a frame without the step thread draws it. The picture then trails the newest input by one tick (8 ms at 125 Hz), as with `KJK_STEP_ASYNC=off` (issue 946).
+
+When the ticks have not all landed after 2 ms, or the frame did not wait, the clock trails issued simulation time by the recent frame cadence plus 1.5 ticks. The cadence is the second longest of the last 16 frame times. An uneven but steady cadence, such as VSync or ProMotion mixing 16.7, 25 and 33.3 ms frames, is covered by it. A single hitch is not: one frame of 70 ms does not make the picture trail by 70 ms for the next two seconds, as the earlier peak frame time did. The picture holds on the hitch itself, because nothing newer has landed, and then catches up at up to 20% faster than real time.
 
 The frame rate rises most where the step thread cannot keep up with the
 clock. All of these runs were headless at 1280x720 on the `low` preset,

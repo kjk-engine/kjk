@@ -77,6 +77,10 @@ const KEPT_IN_A_JUMP: usize = 256;
 /// Ticks between the hashes a live session's recording keeps.
 const RECORD_EVERY: u64 = 100;
 
+/// The longest a frame waits for the ticks it just queued, so that it draws
+/// them as a frame without the step thread would (issue 946).
+const LANDING_WAIT: Duration = Duration::from_millis(2);
+
 /// Degrees of view per unit of mouse motion (JA's `m_yaw` 0.022 at
 /// `sensitivity` 5).
 pub(crate) const MOUSE_DEGREES: f32 = 0.11;
@@ -807,6 +811,7 @@ struct Authority {
     step_policy: StepPolicy,
     saturated_frames: u32,
     landed_per_frame_ema: f64,
+    tick_us_ema: f64,
     metrics: StepMetrics,
     lifecycle: Option<Lifecycle>,
     job: Option<Job>,
@@ -1244,6 +1249,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             step_policy,
             saturated_frames: 0,
             landed_per_frame_ema: 1.0,
+            tick_us_ema: 0.0,
             metrics: StepMetrics::default(),
             lifecycle,
             job: None,
@@ -1809,6 +1815,7 @@ impl Authority {
         }
         for stepped in stepped {
             self.metrics.step_busy_us_total += stepped.step_us;
+            self.tick_us_ema += (stepped.step_us as f64 - self.tick_us_ema) * 0.2;
             if let Source::Live {
                 recorder: Some(recorder),
             } = &mut self.source
@@ -1846,6 +1853,24 @@ impl Authority {
 
     fn poll_stepped(&mut self) {
         let drained = Stepper::poll(&mut self.world, &mut self.stepper);
+        self.finish_drained(drained);
+    }
+
+    /// Waits up to `LANDING_WAIT` for the ticks this frame queued, when the
+    /// step thread was idle as the frame began and its recent ticks say they
+    /// can land in time. A frame never waits behind an earlier frame's ticks.
+    fn wait_landed(&mut self, queued_now: usize) {
+        let expected_us = queued_now as f64 * self.tick_us_ema;
+        if self.saturated_frames > 0
+            || self.in_flight() == 0
+            || expected_us > LANDING_WAIT.as_micros() as f64
+        {
+            return;
+        }
+        let _span = bevy::log::info_span!("sim.wait").entered();
+        let started = Instant::now();
+        let drained = Stepper::wait_landed(&mut self.world, &mut self.stepper, LANDING_WAIT);
+        self.metrics.record_wait(started.elapsed());
         self.finish_drained(drained);
     }
 
@@ -3612,6 +3637,20 @@ fn advance(
             break;
         }
     }
+    if queued && due_len > 0 && authority.job.is_none() {
+        authority.wait_landed(due_len);
+        let caught = ingest_landed(
+            authority,
+            &mut presented,
+            &mut authority_snapshot,
+            &mut world_tick,
+            &mut ui,
+            &mut loading,
+            &mut states,
+        );
+        stepped += caught.stepped;
+        frame_step_us += caught.step_us;
+    }
     // Where the play is, for a crash's report.
     let last = &authority.last;
     crate::crash::note(|crumbs| {
@@ -3689,6 +3728,7 @@ fn advance(
         saturated,
         paused: paused_view,
         snap_to_sync: held_ms.is_some() || authority.job.is_some(),
+        caught_up: authority.in_flight() == 0,
         current_view_ms: view_ms(&presented.0),
     });
     if frame_view.held {

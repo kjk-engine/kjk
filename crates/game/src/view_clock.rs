@@ -6,8 +6,7 @@ use sim::{Presented, Snapshot, TickRate};
 pub(crate) const VIEW_HISTORY_MAX: usize = 32;
 const VIEW_FRAME_MIN_MS: f64 = 4.0;
 const VIEW_FRAME_MAX_MS: f64 = 64.0;
-const VIEW_EMA_ALPHA: f64 = 0.1;
-const VIEW_PEAK_DECAY_MS: f64 = 2000.0;
+const VIEW_CADENCE_FRAMES: usize = 16;
 const VIEW_JITTER_TICKS: f64 = 1.5;
 const VIEW_RATE_ALPHA: f64 = 0.25;
 const VIEW_RATE_MIN: f64 = 0.1;
@@ -63,6 +62,7 @@ pub(crate) struct FrameIn<'a> {
     pub saturated: bool,
     pub paused: bool,
     pub snap_to_sync: bool,
+    pub caught_up: bool,
     pub current_view_ms: f64,
 }
 
@@ -71,16 +71,21 @@ pub(crate) struct PresentedFrame {
     pub held: bool,
 }
 
-/// Monotonic presentation clock for `KJK_STEP_ASYNC`: trails issued sim time
-/// by the recent upper frame-time envelope plus jitter margin (or follows the
-/// measured landing rate when saturated) so views advance in lockstep with real
-/// frame deltas without extrapolating past landed ticks.
+/// Monotonic presentation clock for `KJK_STEP_ASYNC`. A frame whose issued
+/// ticks all landed (`FrameIn::caught_up`) is drawn one tick behind issued
+/// time, as sync mode draws it. Otherwise the clock trails issued time by the
+/// recent frame cadence plus a jitter margin (or follows the measured landing
+/// rate behind the newest landed tick when saturated), so views advance in
+/// lockstep with real frame deltas without extrapolating past landed ticks.
+///
+/// The cadence is the second longest of the last `VIEW_CADENCE_FRAMES` frame
+/// times: a steady uneven cadence (VSync, ProMotion) is covered, while a single
+/// hitch is ignored and stops counting 16 frames later.
 pub(crate) struct ViewClock {
     history: VecDeque<Arc<Snapshot>>,
     mode: ViewMode,
     render_ms: f64,
-    frame_ema_ms: f64,
-    frame_peak_ms: f64,
+    recent_frames: VecDeque<f64>,
     landing_rate: f64,
     last_newest_ms: f64,
 }
@@ -92,8 +97,7 @@ impl ViewClock {
             history: VecDeque::from([initial]),
             mode: ViewMode::Sync,
             render_ms: start_ms,
-            frame_ema_ms: 16.0,
-            frame_peak_ms: 16.0,
+            recent_frames: VecDeque::with_capacity(VIEW_CADENCE_FRAMES),
             landing_rate: 1.0,
             last_newest_ms: start_ms,
         }
@@ -105,8 +109,7 @@ impl ViewClock {
         self.history.push_back(initial);
         self.mode = ViewMode::Sync;
         self.render_ms = start_ms;
-        self.frame_ema_ms = 16.0;
-        self.frame_peak_ms = 16.0;
+        self.recent_frames.clear();
         self.landing_rate = 1.0;
         self.last_newest_ms = start_ms;
     }
@@ -127,14 +130,39 @@ impl ViewClock {
 
     fn seed(&mut self, current_view_ms: f64, dt_ms: f64, newest_ms: f64) {
         self.render_ms = self.render_ms.max(current_view_ms);
-        if dt_ms > 0.0 {
-            let clamped = dt_ms.clamp(VIEW_FRAME_MIN_MS, VIEW_FRAME_MAX_MS);
-            self.frame_ema_ms = clamped;
-            self.frame_peak_ms = clamped;
-        }
+        self.recent_frames.clear();
+        self.note_frame(dt_ms);
         self.landing_rate = 1.0;
         self.last_newest_ms = newest_ms;
         self.mode = ViewMode::Async;
+    }
+
+    fn note_frame(&mut self, dt_ms: f64) {
+        if dt_ms <= 0.0 {
+            return;
+        }
+        if self.recent_frames.len() == VIEW_CADENCE_FRAMES {
+            self.recent_frames.pop_front();
+        }
+        self.recent_frames
+            .push_back(dt_ms.clamp(VIEW_FRAME_MIN_MS, VIEW_FRAME_MAX_MS));
+    }
+
+    fn cadence_ms(&self) -> f64 {
+        let (mut longest, mut second) = (0.0f64, 0.0f64);
+        for &frame_ms in &self.recent_frames {
+            if frame_ms > longest {
+                second = longest;
+                longest = frame_ms;
+            } else if frame_ms > second {
+                second = frame_ms;
+            }
+        }
+        if self.recent_frames.len() < 2 {
+            longest
+        } else {
+            second
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -146,18 +174,10 @@ impl ViewClock {
         issued_ms: f64,
         newest_ms: f64,
         saturated: bool,
+        caught_up: bool,
         paused: bool,
     ) -> bool {
-        if dt_ms > 0.0 {
-            let clamped = dt_ms.clamp(VIEW_FRAME_MIN_MS, VIEW_FRAME_MAX_MS);
-            self.frame_ema_ms += (clamped - self.frame_ema_ms) * VIEW_EMA_ALPHA;
-            if clamped >= self.frame_peak_ms {
-                self.frame_peak_ms = clamped;
-            } else {
-                let decay = (dt_ms / VIEW_PEAK_DECAY_MS).clamp(0.0, 0.25);
-                self.frame_peak_ms += (clamped - self.frame_peak_ms) * decay;
-            }
-        }
+        self.note_frame(dt_ms);
         if paused || dt_ms <= 0.0 || scale <= 0.0 {
             self.last_newest_ms = newest_ms;
             return false;
@@ -171,6 +191,10 @@ impl ViewClock {
             self.landing_rate += (1.0 - self.landing_rate) * VIEW_RATE_ALPHA;
         }
         self.last_newest_ms = newest_ms;
+        if caught_up && !saturated {
+            self.render_ms = self.render_ms.max((issued_ms - tick_ms).min(newest_ms));
+            return false;
+        }
 
         let step_ms = requested_dt_ms * self.landing_rate;
         let target_lag_ms = if saturated {
@@ -180,7 +204,7 @@ impl ViewClock {
             // extra frame of lag.
             1.5 * tick_ms
         } else {
-            self.frame_peak_ms + VIEW_JITTER_TICKS * tick_ms
+            self.cadence_ms() + VIEW_JITTER_TICKS * tick_ms
         };
         let target_ref_ms = if saturated { newest_ms } else { issued_ms };
         let ideal_ms = target_ref_ms - target_lag_ms;
@@ -234,6 +258,7 @@ impl ViewClock {
                 issued_ms,
                 newest_ms,
                 frame.saturated,
+                frame.caught_up,
                 frame.paused,
             );
             return PresentedFrame {
@@ -345,7 +370,7 @@ pub fn probes() -> sim::probe::Checks {
         }
         let issued_ms = (frame as f64) * 2.5;
         let newest_ms = snaps[landed_idx].time_ms as f64;
-        burst_clock.advance_async(4.0, 1.0, 8.0, issued_ms, newest_ms, false, false);
+        burst_clock.advance_async(4.0, 1.0, 8.0, issued_ms, newest_ms, false, false, false);
         let p = ViewClock::bracket(&burst_clock.history, burst_clock.render_ms).expect("bracketed");
         let ms = view_ms(&p);
         if ms + 1e-6 < prev_ms || ms > newest_ms + 1e-6 {
@@ -371,6 +396,7 @@ pub fn probes() -> sim::probe::Checks {
             8.0,
             (frame as f64) * 12.0,
             newest_ms,
+            false,
             false,
             false,
         );
@@ -403,13 +429,13 @@ pub fn probes() -> sim::probe::Checks {
 
     let mut pause_clock = ViewClock::new(snaps[2].clone());
     pause_clock.seed(16.0, 8.0, 56.0);
-    let paused_held = pause_clock.advance_async(16.0, 1.0, 8.0, 64.0, 56.0, false, true);
+    let paused_held = pause_clock.advance_async(16.0, 1.0, 8.0, 64.0, 56.0, false, false, true);
     let mut full_clock = ViewClock::new(snaps[2].clone());
     full_clock.seed(16.0, 8.0, 56.0);
-    full_clock.advance_async(8.0, 1.0, 8.0, 64.0, 56.0, false, false);
+    full_clock.advance_async(8.0, 1.0, 8.0, 64.0, 56.0, false, false, false);
     let mut slow_clock = ViewClock::new(snaps[2].clone());
     slow_clock.seed(16.0, 8.0, 56.0);
-    slow_clock.advance_async(8.0, 0.25, 8.0, 64.0, 56.0, false, false);
+    slow_clock.advance_async(8.0, 0.25, 8.0, 64.0, 56.0, false, false, false);
     let scale_pass = !paused_held
         && (pause_clock.render_ms - 16.0).abs() < 1e-9
         && slow_clock.render_ms > 16.0
@@ -467,6 +493,7 @@ pub fn probes() -> sim::probe::Checks {
             saturated: frame >= 3,
             paused: false,
             snap_to_sync: false,
+            caught_up: false,
             current_view_ms: sat_prev,
         });
         let p = out.presented.expect("sat presented");
@@ -528,6 +555,7 @@ pub fn probes() -> sim::probe::Checks {
             saturated: frame >= 3,
             paused: false,
             snap_to_sync: false,
+            caught_up: false,
             current_view_ms: low_fps_prev,
         });
         let p = out.presented.expect("low_fps presented");
@@ -557,6 +585,7 @@ pub fn probes() -> sim::probe::Checks {
         saturated: false,
         paused: false,
         snap_to_sync: false,
+        caught_up: false,
         current_view_ms: 0.0,
     });
     trans_clock.push(snaps[1].clone());
@@ -572,6 +601,7 @@ pub fn probes() -> sim::probe::Checks {
         saturated: false,
         paused: false,
         snap_to_sync: false,
+        caught_up: false,
         current_view_ms: 0.0,
     });
     let catchup_out = trans_clock.present(&FrameIn {
@@ -584,6 +614,7 @@ pub fn probes() -> sim::probe::Checks {
         saturated: false,
         paused: false,
         snap_to_sync: false,
+        caught_up: false,
         current_view_ms: 0.0,
     });
     let snap_out = trans_clock.present(&FrameIn {
@@ -596,6 +627,7 @@ pub fn probes() -> sim::probe::Checks {
         saturated: false,
         paused: false,
         snap_to_sync: true,
+        caught_up: false,
         current_view_ms: 0.0,
     });
     let transitions_pass = sync_out.presented.is_none()
@@ -646,6 +678,7 @@ pub fn probes() -> sim::probe::Checks {
                 saturated: false,
                 paused: false,
                 snap_to_sync: false,
+                caught_up: false,
                 current_view_ms: prev_view,
             });
             let p = out.presented.expect("cadence presented");
@@ -677,6 +710,98 @@ pub fn probes() -> sim::probe::Checks {
     let heavy_dts: Vec<f64> = [33.33, 41.67].into_iter().cycle().take(60).collect();
     let (heavy_held, heavy_min, heavy_max, heavy_mono) = run_cadence(&heavy_dts, 12);
     let heavy_pass = heavy_mono && heavy_held == 0 && heavy_min >= 0.96 && heavy_max <= 1.04;
+
+    // Fast frames with three hitches over 50 ms. `waits` says which frames'
+    // ticks land within the host's wait: every frame, all but the hitches, or
+    // none (ticks land a frame late). How far the picture trails the newest
+    // landed tick is how far it trails the newest input beyond the frame still
+    // in flight. Returns (held, worst trail, worst trail from 15 frames after
+    // each hitch, monotonic).
+    let run_hitches = |waits: &dyn Fn(bool) -> bool| -> (usize, f64, f64, bool) {
+        let rate = TickRate::default();
+        let tick_ms = 1000.0 / f64::from(rate.hz());
+        let hitches = [(40usize, 55.0f64), (70, 70.0), (100, 60.0)];
+        let mut w = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("hitches");
+        let initial = Arc::new(w.snapshot());
+        let mut clock = ViewClock::new(initial.clone());
+        let mut acc = sim::Accumulator::new(rate, 0);
+        let mut landed = initial;
+        let mut late: Vec<(u64, u32)> = Vec::new();
+        let mut prev_view = 0.0f64;
+        let (mut held, mut worst, mut worst_settled, mut mono) = (0usize, 0.0f64, 0.0f64, true);
+        let mut land =
+            |ticks: Vec<(u64, u32)>, clock: &mut ViewClock, landed: &mut Arc<Snapshot>| {
+                for (tick, msec) in ticks {
+                    let s = Arc::new(step(
+                        &mut w,
+                        tick,
+                        &TickInput::default(),
+                        msec,
+                        StepReason::Authority,
+                    ));
+                    clock.push(s.clone());
+                    *landed = s;
+                }
+            };
+        for idx in 0..130usize {
+            let hitch = hitches.iter().find(|(at, _)| *at == idx);
+            let dt_ms = hitch.map_or(16.67, |(_, ms)| *ms);
+            land(std::mem::take(&mut late), &mut clock, &mut landed);
+            let issued = acc.advance_budget(
+                std::time::Duration::from_secs_f64(dt_ms / 1000.0),
+                sim::MAX_CATCH_UP,
+                1,
+            );
+            let caught_up = waits(hitch.is_some());
+            if caught_up {
+                land(issued, &mut clock, &mut landed);
+            } else {
+                late = issued;
+            }
+            let in_flight_ms = in_flight_ms(rate, &landed, acc.tick(), acc.alpha(), false);
+            let out = clock.present(&FrameIn {
+                dt_ms,
+                scale: 1.0,
+                tick_ms,
+                in_flight_ms,
+                newest_landed: &landed,
+                queued: true,
+                saturated: false,
+                paused: false,
+                snap_to_sync: false,
+                caught_up,
+                current_view_ms: prev_view,
+            });
+            let vm = view_ms(&out.presented.expect("hitches presented"));
+            if vm + 1e-6 < prev_view || vm > landed.time_ms as f64 + 1e-6 {
+                mono = false;
+            }
+            if idx >= 20 {
+                held += usize::from(out.held);
+                let over = landed.time_ms as f64 - vm;
+                worst = worst.max(over);
+                if hitches.iter().all(|(at, _)| idx < *at || idx >= at + 15) {
+                    worst_settled = worst_settled.max(over);
+                }
+            }
+            prev_view = vm;
+        }
+        (held, worst, worst_settled, mono)
+    };
+    let (all_held, all_worst, _, all_mono) = run_hitches(&|_| true);
+    let (miss_held, miss_worst, _, miss_mono) = run_hitches(&|hitch| !hitch);
+    let (none_held, _, none_settled, none_mono) = run_hitches(&|_| false);
+    let hitch_tick_ms = 1000.0 / f64::from(TickRate::default().hz());
+    let hitch_margin_ms = VIEW_JITTER_TICKS * hitch_tick_ms + 1e-6;
+    let hitch_pass = all_mono
+        && miss_mono
+        && none_mono
+        && all_held == 0
+        && miss_held <= 3
+        && none_held <= 3
+        && all_worst <= hitch_margin_ms
+        && miss_worst <= hitch_margin_ms
+        && none_settled <= 2.0 * hitch_tick_ms;
 
     // Campaign history with tactical breaks > VIEW_SNAP_BEHIND_MS (20 paused ticks = 160 ms skew
     // between `rate.time_ms(tick)` and `snapshot.time_ms`).
@@ -739,6 +864,7 @@ pub fn probes() -> sim::probe::Checks {
             saturated: false,
             paused: false,
             snap_to_sync: false,
+            caught_up: false,
             current_view_ms: camp_prev,
         });
         let p = out.presented.expect("camp presented");
@@ -876,6 +1002,15 @@ pub fn probes() -> sim::probe::Checks {
                 heavy_pass,
                 format!(
                     "mono {heavy_mono}, held_after {heavy_held}, ratio [{heavy_min:.3}, {heavy_max:.3}]"
+                ),
+            ),
+        ),
+        (
+            "hitches_do_not_hold_the_picture_back",
+            sim::probe::check(
+                hitch_pass,
+                format!(
+                    "waited: held {all_held}, worst {all_worst:.2}ms; hitch waits missed: held {miss_held}, worst {miss_worst:.2}ms; no waits: held {none_held}, worst 15 frames after a hitch {none_settled:.2}ms (mono {all_mono} {miss_mono} {none_mono})"
                 ),
             ),
         ),
