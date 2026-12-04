@@ -19,7 +19,7 @@ cargo xtask dist --dlss          # Windows and Linux: with DLSS (below)
 ```
 
 `dist` builds `kjk` with the `dist` profile (`Cargo.toml`: release with
-thin LTO, no incremental state, no symbols) and
+fat LTO, no incremental state, no symbols) and
 `--no-default-features`:
 no verbs that check and measure, no probes and no Steam, the game alone
 with co-op by address. A release ships MIT code and the crates' own

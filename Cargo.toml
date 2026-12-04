@@ -146,13 +146,18 @@ incremental = true
 
 # What players get (docs/RELEASE.md): `cargo build --profile dist -p
 # launcher --no-default-features`. Built once, so no incremental state;
-# thin LTO across parallel codegen units (default 16) at opt-level 3 with
-# symbols stripped: preserves whole-program cross-crate optimization while
-# parallelising across all cores and staying within GitHub's 7 GB macOS
-# runner RAM (fat LTO in 1 CGU ran single-threaded and thrashed swap on
-# macOS, taking 63+ min there and 32+ min on Windows).
+# fat LTO at opt-level 3 with symbols stripped. Leaving `codegen-units`
+# at Cargo's default (16) parallelises per-crate compilation across all
+# cores while fat LTO still merges every crate into a single LLVM module
+# at link time.
 [profile.dist]
 inherits = "release"
 incremental = false
-lto = "thin"
+lto = "fat"
 strip = true
+
+# The save editor (`kjk-save-editor`): an egui form app that does not need
+# single-threaded fat LTO; thin LTO cuts its build from 15-19 min to ~2-5 min.
+[profile.dist-editor]
+inherits = "dist"
+lto = "thin"

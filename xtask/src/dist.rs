@@ -179,11 +179,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let base_flags = existing_rustflags();
         let remaps = remaps(&root);
         // One cargo run each in the shared target folder: the editor's crates
-        // and features never touch kjk's build, while every shared dependency
-        // and workspace crate (sim, ui, store, saves, ...) is compiled once
-        // and reused. With thin LTO using all cores, building sequentially
-        // avoids duplicating ~135 crates, halves peak RAM (critical on 7 GB
-        // macOS CI runners), and keeps the CI cache small.
+        // and features never touch kjk's build. Built sequentially so kjk's
+        // fat LTO gets all of the machine's RAM (critical on 7 GB macOS CI
+        // runners) instead of fighting a concurrent editor LTO, and without a
+        // duplicate `target/editor` folder bloating the CI cache.
         for (program, features) in programs {
             // kjk laid out by where a profile says its time goes (`cargo
             // xtask pgo`); a function changed since the profile was made is
@@ -197,7 +196,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
                 .current_dir(&root)
                 .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"))
-                .args(["build", "--profile", "dist", "-p", program.package])
+                .args(["build", "--profile", program.profile, "-p", program.package])
                 .args(features)
                 .status()
                 .map_err(|error| format!("cargo build: {error}"))?;
@@ -207,7 +206,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let built = |program: &Program| {
-        let built = target_dir(&root).join("dist").join(program.file());
+        let built = target_dir(&root).join(program.profile).join(program.file());
         if built.is_file() {
             Ok(built)
         } else {
@@ -325,6 +324,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
 struct Program {
     /// Its binary's name, without `.exe`.
     binary: &'static str,
+    /// Its Cargo profile (`dist` for kjk, `dist-editor` for the save editor).
+    profile: &'static str,
     /// Its package, and its crate's manifest (which `cargo about` reads).
     package: &'static str,
     manifest: &'static str,
@@ -349,6 +350,7 @@ impl Program {
 
 const KJK: Program = Program {
     binary: "kjk",
+    profile: "dist",
     package: "launcher",
     manifest: "crates/launcher/Cargo.toml",
     licences: "THIRD-PARTY-LICENSES.html",
@@ -360,6 +362,7 @@ const KJK: Program = Program {
 
 const EDITOR: Program = Program {
     binary: "kjk-save-editor",
+    profile: "dist-editor",
     package: "save_editor",
     manifest: "crates/save_editor/Cargo.toml",
     licences: "THIRD-PARTY-LICENSES-save-editor.html",
