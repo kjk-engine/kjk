@@ -614,13 +614,7 @@ impl Move<'_, '_> {
                 TORSO_RAISEWEAP1,
                 play_flags::OVER_ANY,
             );
-            let timer = arms.fighter.weapon_wait_ms.max(0);
-            arms.fighter.weapon_wait_ms = timer + self.rules.weapons_in_hand.change.raise_ms;
-            arms.fighter.shooting.off_ms = arms
-                .fighter
-                .shooting
-                .off_ms
-                .max(arms.fighter.weapon_wait_ms);
+            crate::combat::pair::raise(arms.fighter, self.rules.weapons_in_hand.change.raise_ms);
             // The gun was down, so a Sniper Shot that was steadying is
             // dropped.
             arms.fighter.shooting.lower();
