@@ -212,13 +212,20 @@ impl Air {
         self.gusts.advance(self.wind, seconds);
     }
 
+    #[inline]
+    pub(crate) fn is_still(&self) -> bool {
+        self.wind == Vec3::ZERO && self.puffs.is_empty()
+    }
+
     /// The wind without the puffs and the gusts, for a point that meets no
     /// air drag.
+    #[inline]
     pub(crate) fn wind(&self) -> Vec3 {
         self.wind
     }
 
     /// The air's speed at `point` (metres a second, world space, +Z up).
+    #[inline]
     pub(crate) fn at(&self, point: Vec3) -> Vec3 {
         let steady = self.wind + self.puffs.iter().map(|puff| puff.at(point)).sum::<Vec3>();
         let speed = steady.length();

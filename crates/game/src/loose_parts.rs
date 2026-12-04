@@ -794,6 +794,9 @@ pub(crate) fn solve(
     let world = (&transforms, &solving.histories, (&*wind, &*blasts));
     match ComputeTaskPool::try_get().filter(|_| jobs.len() >= PARALLEL_FROM) {
         Some(pool) => {
+            jobs.sort_unstable_by_key(|(_, state)| {
+                (state.tier, std::cmp::Reverse(state.wearing.points()))
+            });
             let size = jobs.len().div_ceil(pool.thread_num() * 4).max(1);
             pool.scope(|scope| {
                 for chunk in jobs.chunks_mut(size) {

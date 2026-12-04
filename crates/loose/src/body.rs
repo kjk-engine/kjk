@@ -65,6 +65,8 @@ pub(crate) struct Shape {
     /// The radius at the middle of each cell, row by row from the part's
     /// first end.
     radii: [[f32; ANGLES]; HEIGHTS],
+    /// Maximum of `radii` cells, for broad-phase capsule culling.
+    max_radius: f32,
 }
 
 impl Shape {
@@ -75,14 +77,22 @@ impl Shape {
         })
     }
 
+    #[inline]
+    pub(crate) fn max_radius(&self) -> f32 {
+        self.max_radius
+    }
+
     /// The radius at `off`, the offset from the part's first end in its
     /// node frame, for a part whose axis is `axis` in that frame. Between
     /// the cells' middles it runs straight from one to the next.
+    #[inline]
     fn radius(&self, off: Vec3, axis: Vec3) -> f32 {
         let share = (off.dot(axis) / axis.length_squared().max(1e-12)).clamp(0.0, 1.0);
         let angle = off.dot(self.across[1]).atan2(off.dot(self.across[0]));
         let row = (share * HEIGHTS as f32 - 0.5).clamp(0.0, (HEIGHTS - 1) as f32);
-        let column = (angle / std::f32::consts::TAU).rem_euclid(1.0) * ANGLES as f32 - 0.5;
+        let turn = angle / std::f32::consts::TAU;
+        let turn = if turn < 0.0 { turn + 1.0 } else { turn };
+        let column = turn * ANGLES as f32 - 0.5;
         let (r0, c0) = (row.floor() as usize, column.floor());
         let (rt, ct) = (row - r0 as f32, column - c0);
         let r1 = (r0 + 1).min(HEIGHTS - 1);
@@ -113,6 +123,7 @@ impl Contact {
     /// `target`. The original skin lays a KOTOR 1 robe closer to the shins
     /// than their armour as the legs move. Held to the fit there, the robe
     /// fought its skinned place and never kept still.
+    #[inline]
     pub(crate) fn now(&self, capsule: &Capsule, target: Vec3) -> f32 {
         if self.radius <= self.bare {
             return self.radius;
@@ -262,6 +273,7 @@ impl Body {
 
     /// Whether part `part` is a shin or a foot: a leg part that hangs from
     /// another leg part.
+    #[inline]
     pub(crate) fn lower_leg(&self, part: usize) -> bool {
         let leg = |part: usize| self.parts.get(part).is_some_and(|p| p.leg);
         leg(part) && self.parts[part].parent.is_some_and(leg)
@@ -390,6 +402,7 @@ impl Body {
         let mut shape = Shape {
             across: [across, up.cross(across)],
             radii: [[f32::NAN; ANGLES]; HEIGHTS],
+            max_radius: 0.0,
         };
         for &p in points {
             let off = p - a;
@@ -471,15 +484,31 @@ impl Body {
                 *cell = part.radius + (*cell - part.radius) * taper;
             }
         }
+        shape.max_radius = shape.radii.iter().flatten().copied().fold(0.0f32, f32::max);
         part.shape = Some(shape);
     }
 
     /// The radius of the limb as it is drawn (`Part::shape`) at `at`, for
     /// part `part` posed as `capsule`, or `None` when the part has no shape.
+    #[inline]
     pub(crate) fn drawn_at(&self, part: usize, capsule: &Capsule, at: Vec3) -> Option<f32> {
         let part = self.parts.get(part)?;
         let shape = part.shape.as_ref()?;
         let off = capsule.turn.inverse() * (at - capsule.ends[0]);
+        Some(shape.radius(off, part.ends[1] - part.ends[0]))
+    }
+
+    #[inline]
+    pub(crate) fn drawn_at_inv(
+        &self,
+        part: usize,
+        turn_inv: Quat,
+        end0: Vec3,
+        at: Vec3,
+    ) -> Option<f32> {
+        let part = self.parts.get(part)?;
+        let shape = part.shape.as_ref()?;
+        let off = turn_inv * (at - end0);
         Some(shape.radius(off, part.ends[1] - part.ends[0]))
     }
 
@@ -494,6 +523,7 @@ impl Body {
     /// lay below the round fit, at the back of Revan's thighs, a fast thigh
     /// went through the robe more often. On a shin, the round fit's floor
     /// made the KOTOR 1 robe restless. Other parts keep `Contact::now`.
+    #[inline]
     pub(crate) fn keep(
         &self,
         contact: &Contact,
@@ -507,9 +537,47 @@ impl Body {
         let [a, b] = posed.ends;
         let skinned = target.distance(closest_on_segment(target, a, b)) - INSIDE_MARGIN;
         let shaped = (drawn + thick).min(skinned).max(contact.bare);
-        match self.lower_leg(capsule) {
-            true => shaped,
-            false => shaped.max(contact.now(posed, target)),
+        if self.lower_leg(capsule) {
+            shaped
+        } else {
+            let now_r = if contact.radius <= contact.bare {
+                contact.radius
+            } else {
+                contact.radius.min(skinned).max(contact.bare)
+            };
+            shaped.max(now_r)
+        }
+    }
+
+    #[inline]
+    pub(crate) fn keep_shaped(
+        &self,
+        capsule: usize,
+        (radius, bare, lower_leg): (f32, f32, bool),
+        (posed, turn_inv): (&Capsule, Quat),
+        (at, target): (Vec3, Vec3),
+        thick: f32,
+    ) -> f32 {
+        let Some(drawn) = self.drawn_at_inv(capsule, turn_inv, posed.ends[0], at) else {
+            let contact = Contact {
+                capsule,
+                radius,
+                bare,
+            };
+            return contact.now(posed, target);
+        };
+        let [a, b] = posed.ends;
+        let skinned = target.distance(closest_on_segment(target, a, b)) - INSIDE_MARGIN;
+        let shaped = (drawn + thick).min(skinned).max(bare);
+        if lower_leg {
+            shaped
+        } else {
+            let now_r = if radius <= bare {
+                radius
+            } else {
+                radius.min(skinned).max(bare)
+            };
+            shaped.max(now_r)
         }
     }
 
@@ -601,6 +669,7 @@ impl Body {
                 for cell in shape.radii.iter_mut().flatten() {
                     *cell += offset;
                 }
+                shape.max_radius += offset;
             }
         }
         found
@@ -743,6 +812,7 @@ pub(crate) fn contacts(points: &[Resting], body: &Body, rest: &[Capsule]) -> Col
 
 /// The closest points of the segments `p` and `q`: the share of the way
 /// along `p` of its closest point, then the two points.
+#[inline]
 pub(crate) fn closest_between((p0, p1): (Vec3, Vec3), (q0, q1): (Vec3, Vec3)) -> (f32, Vec3, Vec3) {
     const TINY: f32 = 1e-12;
     let (dp, dq, r) = (p1 - p0, q1 - q0, p0 - q0);
@@ -789,6 +859,7 @@ pub(crate) struct Touched {
 impl Touched {
     /// A point now at `at` that capsule `index`, posed as `capsule`, pushed
     /// out.
+    #[inline]
     pub(crate) fn capsule(index: usize, capsule: &Capsule, at: Vec3) -> Option<Touched> {
         let [a, b] = capsule.ends;
         let normal = (at - closest_on_segment(at, a, b)).try_normalize()?;
@@ -799,6 +870,7 @@ impl Touched {
         })
     }
 
+    #[inline]
     pub(crate) fn floor(up: Vec3) -> Touched {
         Touched {
             capsule: None,
@@ -820,6 +892,7 @@ impl Touched {
     /// Measured in the anchor's space instead, a capsule that the body
     /// carries upward keeps a point on it from leaving it, and a robe
     /// cannot lift as the body slows at the top of a jump.
+    #[inline]
     pub(crate) fn surface_moved(
         &self,
         (was, now): (&[Capsule], &[Capsule]),
@@ -838,6 +911,7 @@ impl Touched {
     }
 }
 
+#[inline]
 pub(crate) fn axis_share(p: Vec3, capsule: &Capsule) -> f32 {
     let [a, b] = capsule.ends;
     let ab = b - a;
@@ -854,6 +928,7 @@ pub(crate) fn axis_share(p: Vec3, capsule: &Capsule) -> f32 {
 /// the substeps (Macklin and others, "Unified Particle Physics for
 /// Real-Time Applications", 2014). A moving leg therefore carries the
 /// cloth that rests on it instead of braking it.
+#[inline]
 pub(crate) fn respond(
     (previous, now): (Vec3, Vec3),
     (normal, depth, surface): (Vec3, f32, Vec3),

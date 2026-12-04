@@ -542,6 +542,7 @@ pub(crate) fn segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f32 {
 }
 
 /// The point of the segment from `a` to `b` that is closest to `p`.
+#[inline]
 pub fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);

@@ -1448,6 +1448,7 @@ const AERO_LIFT: f32 = 0.5;
 /// that part's speed. The decay is exact for a rate held through the
 /// substep, so it never passes the air's speed. The lift pushes across the airflow, in the plane of the flow
 /// and the face's normal, and it is held to half the speed against the air.
+#[inline]
 pub(crate) fn aerodynamic(
     velocity: Vec3,
     air: Vec3,
@@ -1456,15 +1457,19 @@ pub(crate) fn aerodynamic(
     h: f32,
 ) -> Vec3 {
     let against = air - velocity;
-    let on_face = face * against.dot(face);
+    if against == Vec3::ZERO {
+        return velocity;
+    }
+    let dot_face = against.dot(face);
+    let on_face = face * dot_face;
     let along = against - on_face;
+    let along_len = along.length();
     let mut out = velocity
         + on_face * (1.0 - (-aero * on_face.length() * h).exp())
-        + along * (1.0 - (-aero * along_share * along.length() * h).exp());
+        + along * (1.0 - (-aero * along_share * along_len * h).exp());
     let speed = against.length();
     if let Some(across) = against.cross(face).cross(against).try_normalize() {
-        let lift =
-            across * (aero * AERO_LIFT * lift_share * against.dot(face) * along.length() * h);
+        let lift = across * (aero * AERO_LIFT * lift_share * dot_face * along_len * h);
         out += lift.clamp_length_max(0.5 * speed);
     }
     out
@@ -1641,6 +1646,7 @@ fn touch(
 
 /// `at` moved out of `capsule` to `radius` from its axis. It goes straight
 /// out, or toward `target` when it sits on the axis.
+#[inline]
 pub(crate) fn pushed_out(at: Vec3, target: Vec3, capsule: &Capsule, radius: f32) -> Vec3 {
     let [a, b] = capsule.ends;
     let closest = closest_on_segment(at, a, b);
@@ -1675,6 +1681,7 @@ const LEAST_LEVEL: f32 = 0.05;
 /// shins and feet. A thigh or a bar that comes down over a chain near its
 /// root must push it down and away from the axis, not lift it over the
 /// capsule.
+#[inline]
 pub(crate) fn out_along(at: Vec3, capsule: &Capsule, radius: f32, way: Vec3) -> Option<Vec3> {
     let [a, b] = capsule.ends;
     let ab = b - a;
@@ -1713,6 +1720,7 @@ fn leaves(from: Vec3, way: Vec3, radius: f32) -> Option<f32> {
 
 /// `at` put back on `target`'s side of a trunk capsule when it is deep in
 /// the capsule on the far side. A fast move took it through the body.
+#[inline]
 pub(crate) fn backstop(at: Vec3, target: Vec3, capsule: &Capsule, radius: f32) -> Vec3 {
     let [a, b] = capsule.ends;
     let closest = closest_on_segment(at, a, b);

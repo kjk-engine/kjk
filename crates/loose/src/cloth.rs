@@ -65,13 +65,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::{Mat3, Mat4, Quat, Vec3, Vec3A};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec3A, Vec4};
 use ragdoll::closest_on_segment;
 
 use crate::air::{Air, Gusts, Puff};
 use crate::body::{
-    Body, Capsule, Collision, Contact, FIT_MOST, INSIDE_MARGIN, Resting, SMALLEST, Touched,
-    axis_share, closest_between, contacts, respond,
+    Body, Capsule, Collision, Contact, INSIDE_MARGIN, Resting, SMALLEST, Touched, axis_share,
+    closest_between, contacts, respond,
 };
 use crate::profile::{self, Class, Garment, Override, PartRow, Role, Values, Worn};
 use crate::solver::{
@@ -314,9 +314,6 @@ pub struct Pattern {
     skins: Vec<[(u32, f32); 4]>,
     /// The inverse mass: 0 for a pinned particle, 1 for a free one.
     weights: Vec<f32>,
-    /// Each free particle's path along the mesh from the pinned band
-    /// (metres).
-    paths: Vec<f32>,
     /// Each particle's share of its weight on the legs that hangs from
     /// the anchor (`Sheet::hangs`), or 1 where the sheet gives none.
     hangs: Vec<f32>,
@@ -326,6 +323,7 @@ pub struct Pattern {
     /// How far each pinned particle keeps from the thighs.
     pinned_thighs: Vec<Thighs>,
     edges: Vec<Pair>,
+    active_edges: Vec<ActiveEdge>,
     /// The edges and the folds as `constrain` solves them, four at a time.
     edge_fours: fours::Edges,
     fold_fours: fours::Folds,
@@ -335,12 +333,6 @@ pub struct Pattern {
     /// The lines of the body that the triangles keep off
     /// (`Cloth::keep_off_lines`).
     lines: Vec<Line>,
-    /// The lines that each triangle keeps off, and how far from each. A
-    /// contact's `capsule` is the line's index in `lines`. A triangle of a
-    /// legs skirt with a corner that the legs carry keeps off no leg line.
-    /// The original skin already puts the leg's line through such a
-    /// triangle, and pushing it off folded the robe through itself.
-    faces: Vec<Vec<Contact>>,
     drawn: Vec<Drawn>,
     /// Each sheet's first entry in `drawn`, and its drawn vertices in
     /// order.
@@ -375,15 +367,98 @@ pub struct Pattern {
     /// Whether each edge keeps apart from the cloth's other edges: an end
     /// of it is of a garment with `Values::edge_separation`.
     edges_apart: Vec<bool>,
-    /// The edges that keep off the arms and the hands
-    /// (`Cloth::keep_edges_off_arms`): both ends are of a garment with
-    /// `Values::drawn_limbs`, and one is free.
-    arm_edges: Vec<u32>,
     /// Whether each triangle keeps off the body's lines only on its own
     /// side: all its corners are of a garment with `Values::one_sided_body`.
     faces_one_sided: Vec<bool>,
+    /// Free particles (`weights[k] > 0.0`), in rising order.
+    free_particles: Vec<u32>,
+    /// Mean edge length of `triangles` at rest, for `Grid::fill`.
+    mean_edge: f32,
+    /// Whether each edge has at least one free endpoint (`weights[a] + weights[b] > 0.0`).
+    edge_free: Vec<bool>,
+    /// Edges incident to each particle (CSR).
+    vertex_edge_starts: Vec<u32>,
+    vertex_edges: Vec<u32>,
+    /// Number of body capsules.
+    cap_count: usize,
+    /// Flattened particle capsule contacts + sides (CSR).
+    particle_contact_starts: Vec<u32>,
+    particle_contacts: Vec<ParticleContact>,
+    /// Direct `[particle * cap_count + capsule]` slot into the particle's contact slice, or `u8::MAX`.
+    particle_capsule_slot: Vec<u8>,
+    /// Maximum squared collision radius per capsule across all particles (for SIMD broad-phase).
+    capsule_max_radius_sq: Vec<f32>,
+    /// Number of body lines (`lines.len()`).
+    line_count: usize,
+    /// Flattened face line contacts (CSR).
+    face_contact_starts: Vec<u32>,
+    face_contacts: Vec<FaceContact>,
+    /// Direct `[triangle * line_count + line]` slot into the triangle's face contact slice, or `u8::MAX`.
+    face_line_slot: Vec<u8>,
+    /// Bitmask of lines present in `face_line_slot` for each triangle (when `line_count <= 64`).
+    face_line_mask: Vec<u64>,
+    /// Maximum bound per line across all triangles (for SIMD broad-phase).
+    line_max_bound: Vec<f32>,
+    /// Precomputed edge-against-arm pairs for `keep_edges_off_arms`.
+    arm_edge_contacts: Vec<ArmEdgeContact>,
+    /// Free particles with at least one thigh `side` contact (for `constrain` untangle).
+    thigh_side_particles: Vec<u32>,
+    /// Free particles with `hang < 1.0` and their precomputed `reach` (for `limit`).
+    hang_limited: Vec<(u32, f32)>,
     /// Each sheet's mesh name, for the print.
     sheet_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ParticleContact {
+    capsule: u16,
+    flags: u16,
+    radius: f32,
+    bare: f32,
+    max_radius_sq: f32,
+    side: Vec3,
+}
+
+impl ParticleContact {
+    #[inline]
+    fn has_side(self) -> bool {
+        (self.flags & 1) != 0
+    }
+    #[inline]
+    fn lower_leg(self) -> bool {
+        (self.flags & 2) != 0
+    }
+    #[inline]
+    fn has_shape(self) -> bool {
+        (self.flags & 4) != 0
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FaceContact {
+    line: u16,
+    shaped: bool,
+    radius: f32,
+    bare: f32,
+    max_bound: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveEdge {
+    a: u32,
+    b: u32,
+    rest: f32,
+    wa: f32,
+    wb: f32,
+    inv_w_sum: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ArmEdgeContact {
+    a: u32,
+    b: u32,
+    capsule: u16,
+    radius: f32,
 }
 
 /// One bone of a sheet's skin: its node and its inverse bind. A bone can
@@ -828,7 +903,7 @@ impl Pattern {
         let edges_apart = (edges.iter())
             .map(|edge| ends(edge).iter().any(|&k| values(k).edge_separation))
             .collect();
-        let arm_edges = (edges.iter().enumerate())
+        let arm_edges: Vec<u32> = (edges.iter().enumerate())
             .filter(|(_, edge)| {
                 let [a, b] = ends(edge);
                 values(a).drawn_limbs && values(b).drawn_limbs && weights[a] + weights[b] != 0.0
@@ -854,7 +929,7 @@ impl Pattern {
         let axes: Vec<Vec3> = (posed.iter())
             .map(|capsule| to_anchor * (capsule.ends[1] - capsule.ends[0]).normalize_or_zero())
             .collect();
-        let sides = (collision.contacts.iter().zip(&rest_at))
+        let sides: Vec<Vec<Option<Vec3>>> = (collision.contacts.iter().zip(&rest_at))
             .map(|(contacts, &at)| {
                 (contacts.iter())
                     .map(|contact| {
@@ -918,7 +993,7 @@ impl Pattern {
             })
             .collect();
         let lines = lines_of(body);
-        let faces = (triangles.iter())
+        let faces: Vec<Vec<Contact>> = (triangles.iter())
             .map(|corners| {
                 let at = corners.map(|k| rest_at[k as usize]);
                 let on_legs = corners.iter().any(|&k| hangs[k as usize] < 1.0);
@@ -935,7 +1010,7 @@ impl Pattern {
                     })
                     .filter_map(|(index, line)| {
                         let [p, q] = line.at(&posed)?;
-                        let (shares, on_line, _) = nearest_to_segment([p, q], at);
+                        let (shares, on_line) = nearest_to_segment([p, q], at);
                         let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
                         let share = (on_line - p).dot(q - p) / (q - p).length_squared().max(1e-12);
                         let [near, far] = line.radii;
@@ -1006,6 +1081,164 @@ impl Pattern {
                 clip_skin: vertex.clip_skin,
             });
         }
+        let free_particles: Vec<u32> = (0..particles as u32)
+            .filter(|&k| weights[k as usize] > 0.0)
+            .collect();
+        let mean_edge = {
+            let mut sum = 0.0f32;
+            for corners in &triangles {
+                let [a, b, c] = corners.map(|k| rest_at[k as usize]);
+                sum += a.distance(b) + b.distance(c) + c.distance(a);
+            }
+            sum / (3 * triangles.len()).max(1) as f32
+        };
+        let mut edge_counts = vec![0u32; particles + 1];
+        for edge in &edges {
+            edge_counts[edge.a as usize + 1] += 1;
+            edge_counts[edge.b as usize + 1] += 1;
+        }
+        for i in 0..particles {
+            edge_counts[i + 1] += edge_counts[i];
+        }
+        let mut vertex_edges = vec![0u32; edge_counts[particles] as usize];
+        let mut edge_cursor = edge_counts.clone();
+        for (e, edge) in edges.iter().enumerate() {
+            for k in [edge.a as usize, edge.b as usize] {
+                let pos = &mut edge_cursor[k];
+                vertex_edges[*pos as usize] = e as u32;
+                *pos += 1;
+            }
+        }
+        let edge_free: Vec<bool> = edges
+            .iter()
+            .map(|edge| weights[edge.a as usize] > 0.0 || weights[edge.b as usize] > 0.0)
+            .collect();
+        let cap_count = body.parts.len();
+        let mut particle_contact_starts = Vec::with_capacity(particles + 1);
+        particle_contact_starts.push(0);
+        let mut particle_contacts = Vec::new();
+        let mut particle_capsule_slot = vec![u8::MAX; particles * cap_count];
+        let mut capsule_max_radius_sq = vec![0.0f32; cap_count];
+        for p in 0..particles {
+            for (slot, (c, side)) in collision.contacts[p].iter().zip(&sides[p]).enumerate() {
+                let cap = c.capsule;
+                let part = &body.parts[cap];
+                let lower_leg = body.lower_leg(cap);
+                let has_shape = part.shape.is_some();
+                let max_r = match &part.shape {
+                    Some(shape) => (shape.max_radius() + fabric.thickness).max(c.radius),
+                    None => c.radius,
+                };
+                let max_radius_sq = (max_r + 1e-4) * (max_r + 1e-4);
+                capsule_max_radius_sq[cap] = capsule_max_radius_sq[cap].max(max_radius_sq);
+                let flags = u16::from(side.is_some())
+                    | (u16::from(lower_leg) << 1)
+                    | (u16::from(has_shape) << 2);
+                particle_contacts.push(ParticleContact {
+                    capsule: cap as u16,
+                    flags,
+                    radius: c.radius,
+                    bare: c.bare,
+                    max_radius_sq,
+                    side: side.unwrap_or(Vec3::ZERO),
+                });
+                if cap < cap_count && slot < u8::MAX as usize {
+                    particle_capsule_slot[p * cap_count + cap] = slot as u8;
+                }
+            }
+            particle_contact_starts.push(particle_contacts.len() as u32);
+        }
+        let line_count = lines.len();
+        let mut face_contact_starts = Vec::with_capacity(triangles.len() + 1);
+        face_contact_starts.push(0);
+        let mut face_contacts = Vec::new();
+        let mut face_line_slot = vec![u8::MAX; triangles.len() * line_count];
+        let mut face_line_mask = Vec::with_capacity(triangles.len());
+        let mut line_max_bound = vec![0.0f32; line_count];
+        for (t, contacts) in faces.iter().enumerate() {
+            let mut mask = 0u64;
+            for (slot, c) in contacts.iter().enumerate() {
+                let line = &lines[c.capsule];
+                let shaped = line.ends == [(line.capsule, 0), (line.capsule, 1)]
+                    && body.parts[line.capsule].shape.is_some();
+                let max_bound = match &body.parts[line.capsule].shape {
+                    Some(shape) if shaped => (shape.max_radius() + fabric.thickness)
+                        .max(c.radius)
+                        .max(c.bare),
+                    _ => c.radius,
+                };
+                line_max_bound[c.capsule] = line_max_bound[c.capsule].max(max_bound);
+                face_contacts.push(FaceContact {
+                    line: c.capsule as u16,
+                    shaped,
+                    radius: c.radius,
+                    bare: c.bare,
+                    max_bound,
+                });
+                if c.capsule < line_count && slot < u8::MAX as usize {
+                    face_line_slot[t * line_count + c.capsule] = slot as u8;
+                    if c.capsule < 64 {
+                        mask |= 1u64 << c.capsule;
+                    }
+                }
+            }
+            face_line_mask.push(mask);
+            face_contact_starts.push(face_contacts.len() as u32);
+        }
+        let mut arm_edge_contacts = Vec::new();
+        for &edge_idx in &arm_edges {
+            let edge = edges[edge_idx as usize];
+            let (a, b) = (edge.a as usize, edge.b as usize);
+            for contact in &collision.contacts[a] {
+                let part = &body.parts[contact.capsule];
+                if part.trunk || part.head || part.leg {
+                    continue;
+                }
+                if let Some(other) = collision.contacts[b]
+                    .iter()
+                    .find(|c| c.capsule == contact.capsule)
+                {
+                    arm_edge_contacts.push(ArmEdgeContact {
+                        a: edge.a,
+                        b: edge.b,
+                        capsule: contact.capsule as u16,
+                        radius: contact.radius.min(other.radius),
+                    });
+                }
+            }
+        }
+        let thigh_side_particles: Vec<u32> = (0..particles as u32)
+            .filter(|&k| {
+                let p = k as usize;
+                weights[p] > 0.0
+                    && particle_contacts[particle_contact_starts[p] as usize
+                        ..particle_contact_starts[p + 1] as usize]
+                        .iter()
+                        .any(|pc| pc.has_side())
+            })
+            .collect();
+        let hang_limited: Vec<(u32, f32)> = (0..particles as u32)
+            .filter_map(|k| {
+                let p = k as usize;
+                (weights[p] > 0.0 && hangs[p] < 1.0)
+                    .then(|| (k, along[p] * hangs[p] / (1.0 - hangs[p])))
+            })
+            .collect();
+        let active_edges: Vec<ActiveEdge> = edges
+            .iter()
+            .filter_map(|&edge| {
+                let (wa, wb) = (weights[edge.a as usize], weights[edge.b as usize]);
+                let w_sum = wa + wb;
+                (w_sum > 0.0).then_some(ActiveEdge {
+                    a: edge.a,
+                    b: edge.b,
+                    rest: edge.rest,
+                    wa,
+                    wb,
+                    inv_w_sum: 1.0 / w_sum,
+                })
+            })
+            .collect();
         let edge_fours = fours::Edges::new(&edges, &weights);
         let fold_fours = fours::Folds::new(&bends, &weights);
         Ok(Pattern {
@@ -1020,16 +1253,15 @@ impl Pattern {
             skins,
             weights,
             stranded,
-            paths: along,
             hangs,
             pinned_thighs,
+            edges,
+            active_edges,
             edge_fours,
             fold_fours,
-            edges,
             tethers,
             triangles,
             lines,
-            faces,
             drawn,
             drawn_of,
             garments,
@@ -1042,8 +1274,26 @@ impl Pattern {
             one_sided,
             unpushed,
             edges_apart,
-            arm_edges,
             faces_one_sided,
+            free_particles,
+            mean_edge,
+            edge_free,
+            vertex_edge_starts: edge_counts,
+            vertex_edges,
+            cap_count,
+            particle_contact_starts,
+            particle_contacts,
+            particle_capsule_slot,
+            capsule_max_radius_sq,
+            line_count,
+            face_contact_starts,
+            face_contacts,
+            face_line_slot,
+            face_line_mask,
+            line_max_bound,
+            arm_edge_contacts,
+            thigh_side_particles,
+            hang_limited,
             sheet_names: sheets.iter().map(|sheet| sheet.name.clone()).collect(),
         })
     }
@@ -1457,7 +1707,12 @@ fn on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
 /// The shares of the corners `a`, `b` and `c` in the point of the triangle
 /// nearest to `p` (Ericson, "Real-Time Collision Detection", 5.1.5).
 fn closest_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> [f32; 3] {
-    let (ab, ac, ap) = (b - a, c - a, p - a);
+    closest_on_triangle_edges(p, a, b, c, b - a, c - a)
+}
+
+#[inline(always)]
+fn closest_on_triangle_edges(p: Vec3, a: Vec3, b: Vec3, c: Vec3, ab: Vec3, ac: Vec3) -> [f32; 3] {
+    let ap = p - a;
     let (d1, d2) = (ab.dot(ap), ac.dot(ap));
     if d1 <= 0.0 && d2 <= 0.0 {
         return [1.0, 0.0, 0.0];
@@ -1517,26 +1772,17 @@ pub struct Cloth {
     capsules: Vec<Capsule>,
     capsules_now: Vec<Capsule>,
     capsules_was: Vec<Capsule>,
-    /// The substeps taken so far. The cloth keeps out of itself on every
-    /// one, or on every few of them (`SELF_RATE`).
-    ticks: u32,
-    /// The seconds since the tangles were last looked for (`TANGLE_RATE`).
-    tangles_due: f32,
-    /// The widest radius of each body part's shape (`Shape::extent`), or
-    /// zero for a part without one.
-    shape_most: Vec<f32>,
-    /// The most that any triangle keeps from each line of the body,
-    /// without the fit and the cloth's thickness (`keep_off_lines`).
-    line_most: Vec<f32>,
+    capsules_tmp: Vec<Capsule>,
     h_was: f32,
     /// With fixed substeps (`schedule`), the time from the last substep's
     /// end to the last frame's end. `before` then holds the body at the
     /// last substep's end, and the next frame's substeps start there.
     carried: f32,
     uncollided: Vec<Vec3>,
-    /// The contacts of one particle in a substep, with the radius it keeps
-    /// now (`Contact::now`), kept to save allocating them.
-    contacts_now: Vec<Contact>,
+    /// Posed capsule SIMD blocks and scalar segment data, synced with `capsules_now`.
+    posed_caps: PosedCapsules,
+    /// Posed body line SIMD AABB blocks and scalar data for `keep_off_lines`.
+    posed_lines: PosedLines,
     /// Each particle's place right after the body's collision, before the
     /// self-collision moves it, for the depth of the body's push.
     collided: Vec<Vec3>,
@@ -1550,22 +1796,27 @@ pub struct Cloth {
     /// Where each particle of `Pattern::unpushed` was before the cloth
     /// kept off itself, kept to save allocating them.
     unpushed_at: Vec<Vec3>,
-    grid: Grid,
+    grid: Box<FlatGrid>,
     /// The sheet's edges, each as a triangle with its second end twice.
     segments: Vec<[u32; 3]>,
     edge_sweep: Sweep,
     /// Where each particle was when the edges' pairs were last found.
     edge_pairs_at: Vec<Vec3>,
-    /// The triangles that `find_tangles` tests against one edge, a bit
-    /// each.
-    tangle_marks: Vec<u64>,
-    /// Each edge's box grown by `separate_edges`'s reach, at its start.
-    edge_reach: Vec<(Vec3A, Vec3A)>,
+    /// 3-level 8-wide Morton BVH scratch for `find_tangles`.
+    tangle_bvh: Bvh8,
+    tangle_lows: Vec<Vec3>,
+    tangle_highs: Vec<Vec3>,
+    tangle_hits: Vec<u32>,
+    /// Whether `find_tangles` found any tangled particles this frame.
+    has_tangles: bool,
+    /// Each edge's live and start-of-substep AABBs `[min_z, max_z, min_x, max_x, min_y, max_y]`.
+    edge_boxes: Vec<[f32; 6]>,
+    start_boxes: Vec<[f32; 6]>,
     /// The edges after each edge that `separate_edges` tests against it,
     /// as they were last found. Edge `i`'s run of
     /// `edge_pairs` starts at `edge_pair_starts[i]`.
     edge_pair_starts: Vec<u32>,
-    edge_pairs: Vec<u32>,
+    edge_pairs: Vec<u16>,
     /// Whether each particle is part of a crossing of the sheet through
     /// itself, found at the start of the frame (`find_tangles`).
     tangled: Vec<bool>,
@@ -1576,6 +1827,12 @@ pub struct Cloth {
     /// frame, and how many times `Settings::max_step` a particle may move
     /// in one.
     passes: u32,
+    /// The substeps taken so far. The cloth keeps out of itself on every
+    /// one, or on every few of them (`SELF_RATE`).
+    ticks: u32,
+    /// The seconds since the tangles were last looked for (`TANGLE_RATE`).
+    tangles_due: f32,
+    steady: bool,
     frames: Vec<Frame>,
     bone_matrices: Vec<Mat4>,
     before: Option<Before>,
@@ -1596,7 +1853,9 @@ pub struct Cloth {
     /// Scratch for the drawn normals: the skinned surface's and the
     /// cloth's.
     surface: Vec<Vec3>,
+    particle_turns: Vec<Quat>,
     drawn: Vec<(Vec3, Vec3)>,
+    nudge_scale: f32,
 }
 
 impl Cloth {
@@ -1614,47 +1873,46 @@ impl Cloth {
             capsules: Vec::new(),
             capsules_now: Vec::new(),
             capsules_was: Vec::new(),
-            ticks: 0,
-            tangles_due: f32::INFINITY,
-            shape_most: (pattern.body.parts.iter())
-                .map(|part| part.shape.as_ref().map_or(0.0, |shape| shape.extent()[1]))
-                .collect(),
-            line_most: {
-                let mut most = vec![0.0f32; pattern.lines.len()];
-                for contact in pattern.faces.iter().flatten() {
-                    most[contact.capsule] =
-                        most[contact.capsule].max(contact.radius.max(contact.bare));
-                }
-                most
-            },
+            capsules_tmp: Vec::new(),
             h_was: 1.0 / settings.rate,
             carried: 0.0,
             uncollided: vec![Vec3::ZERO; count],
-            contacts_now: Vec::new(),
+            posed_caps: PosedCapsules::default(),
+            posed_lines: PosedLines::default(),
             collided: vec![Vec3::ZERO; count],
             turns: Vec::with_capacity(pattern.axes.len()),
             touched: vec![None; count],
             normals: vec![Vec3::ZERO; count],
             unpushed_at: Vec::with_capacity(pattern.unpushed.len()),
-            grid: Grid::default(),
+            grid: Box::default(),
             segments: (pattern.edges.iter())
                 .map(|edge| [edge.a, edge.b, edge.b])
                 .collect(),
             edge_sweep: Sweep::default(),
             edge_pairs_at: Vec::new(),
-            tangle_marks: Vec::new(),
-            edge_reach: Vec::new(),
+            tangle_bvh: Bvh8::default(),
+            tangle_lows: Vec::new(),
+            tangle_highs: Vec::new(),
+            tangle_hits: Vec::new(),
+            has_tangles: false,
+            edge_boxes: vec![[0.0; 6]; pattern.edges.len()],
+            start_boxes: vec![[0.0; 6]; pattern.edges.len()],
             edge_pair_starts: Vec::new(),
             edge_pairs: Vec::new(),
             tangled: vec![false; count],
             pace: (FULL, 0.0),
             passes: 1,
+            ticks: 0,
+            tangles_due: f32::INFINITY,
+            steady: crate::switches::on("steady"),
             frames: Vec::new(),
             bone_matrices: Vec::with_capacity(pattern.bones.len()),
             before: None,
             anchor_world: Frame::IDENTITY,
             surface: vec![Vec3::ZERO; count],
+            particle_turns: vec![Quat::IDENTITY; count],
             drawn: Vec::with_capacity(pattern.drawn.len()),
+            nudge_scale: 1.0 + 1e-6 * crate::switches::value_or("nudge", 0.0),
             pinned_ways: vec![[None; 2]; count],
             pinned_offsets: vec![Vec3::ZERO; count],
             drawn_ways: vec![[None; 2]; pattern.drawn.len()],
@@ -1832,16 +2090,18 @@ impl Cloth {
                     let k = k as usize;
                     self.positions[k] = self.targets[k] + self.pinned_offsets[k];
                 }
-                let targets = std::mem::replace(&mut self.targets_now, self.targets.clone());
-                let substep_capsules = std::mem::replace(&mut self.capsules_now, capsules.to_vec());
+                std::mem::swap(&mut self.targets_now, &mut self.targets);
+                self.capsules_tmp.clear();
+                self.capsules_tmp.extend_from_slice(capsules);
+                std::mem::swap(&mut self.capsules_now, &mut self.capsules_tmp);
                 self.turn_capsules();
                 let floor = floor.map(|height| {
                     let up = anchor.rotation.inverse() * Vec3::Z;
                     (up, height - anchor.translation.z)
                 });
                 self.collide(floor, true);
-                self.targets_now = targets;
-                self.capsules_now = substep_capsules;
+                std::mem::swap(&mut self.targets_now, &mut self.targets);
+                std::mem::swap(&mut self.capsules_now, &mut self.capsules_tmp);
                 self.remember_part(anchor, capsules, (substeps as f32 * h / due).min(1.0))
             }
             None => self.remember(anchor, capsules),
@@ -1867,7 +2127,7 @@ impl Cloth {
         let Some(before) = &self.before else {
             return self.settings.rate;
         };
-        if crate::switches::on("steady") {
+        if self.steady {
             return self.settings.rate;
         }
         let limb = (capsules.iter().zip(&before.capsules))
@@ -1993,12 +2253,12 @@ impl Cloth {
         // The switch `nudge` changes gravity by millionths, which no one can
         // see. A replay is chaotic, so its counts under a few nudges show how
         // much a change that does nothing moves them.
-        let gravity = anchor_to.rotation.inverse()
-            * self.settings.gravity
-            * (1.0 + 1e-6 * crate::switches::value_or("nudge", 0.0));
+        let gravity = anchor_to.rotation.inverse() * self.settings.gravity * self.nudge_scale;
         self.air.tick(h);
         let to_anchor = anchor_to.rotation.inverse();
         let keep = (-self.fabric.damping * h).exp();
+        let still_air = self.air.is_still();
+        let same_frame = inertia == 1.0 && felt == delta;
         let weights = &self.pattern.weights;
         for (index, &w) in weights.iter().enumerate() {
             let start = self.positions[index];
@@ -2017,98 +2277,150 @@ impl Cloth {
             }
             let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
             if self.fabric.aero > 0.0 {
-                // A particle's speed is against the world for the share of
-                // the anchor's movement it feels (`Fabric::inertia`), so the
-                // air moves only by the rest of that movement.
-                let felt_move = (felt.point(start) - start) * inertia;
-                let wind = to_anchor * self.air.at(anchor_to.point(start));
-                let air = (delta.point(start) - start - felt_move) / h + wind;
-                let lift = self.pattern.lifts[index];
-                velocity = match self.normals[index].try_normalize() {
-                    Some(face) => aerodynamic(
+                if let Some(face) = self.normals[index].try_normalize() {
+                    // A particle's speed is against the world for the share of
+                    // the anchor's movement it feels (`Fabric::inertia`), so the
+                    // air moves only by the rest of that movement.
+                    let air = if still_air && same_frame {
+                        Vec3::ZERO
+                    } else {
+                        let wind = if still_air {
+                            Vec3::ZERO
+                        } else {
+                            to_anchor * self.air.at(anchor_to.point(start))
+                        };
+                        if same_frame {
+                            wind
+                        } else {
+                            let felt_move = (felt.point(start) - start) * inertia;
+                            (delta.point(start) - start - felt_move) / h + wind
+                        }
+                    };
+                    let lift = self.pattern.lifts[index];
+                    velocity = aerodynamic(
                         velocity,
                         air,
                         face,
                         (self.fabric.aero, self.fabric.along, lift),
                         h,
-                    ),
-                    None => velocity,
-                };
+                    );
+                }
             }
             self.previous[index] = start;
             self.positions[index] = start + velocity * h;
         }
-        for _ in 0..self.passes {
-            self.constrain(h);
-        }
+        self.constrain_all(h);
         self.limit();
         // The body pushes the cloth before the cloth keeps off itself, so
         // the body cannot push one layer through another and leave it there.
         self.collide(floor, false);
         // A garment without its own collision (`Values::self_collision`)
         // keeps off the body but not off the rest of the cloth.
-        self.unpushed_at.clear();
-        self.unpushed_at
-            .extend((self.pattern.unpushed.iter()).map(|&k| self.positions[k as usize]));
         self.ticks = self.ticks.wrapping_add(1);
         let every = (self.settings.rate / self.passes as f32 / SELF_RATE).round() as u32;
         if self.ticks.is_multiple_of(every.max(1)) {
+            self.unpushed_at.clear();
+            self.unpushed_at
+                .extend((self.pattern.unpushed.iter()).map(|&k| self.positions[k as usize]));
             self.separate();
-        }
-        self.respond_contacts(delta, felt);
-        for (&k, &at) in self.pattern.unpushed.iter().zip(&self.unpushed_at) {
-            self.positions[k as usize] = at;
+            self.respond_contacts(delta, felt);
+            for (&k, &at) in self.pattern.unpushed.iter().zip(&self.unpushed_at) {
+                self.positions[k as usize] = at;
+            }
+        } else {
+            self.respond_contacts(delta, felt);
         }
         self.h_was = h;
+    }
+
+    /// Passes over the edges and the bends, then the edges' damping.
+    fn constrain_all(&mut self, h: f32) {
+        let passes = self.passes;
+        if passes == 0 {
+            return;
+        }
+        let scale = 1.0 / (h * h);
+        let stretch_alpha = self.fabric.stretch * scale;
+        let bend_alpha = self.fabric.bend * scale;
+        let untangle = self.fabric.untangle * scale;
+        let damped = 1.0 - (-self.fabric.edge_damping * h).exp();
+        self.places.load(&self.positions);
+        if damped > 0.0 || self.pattern.fold_fours.any_damping() {
+            self.places_before.load(&self.previous);
+        }
+        for _ in 0..passes {
+            self.constrain_pass(h, stretch_alpha, bend_alpha, untangle, damped);
+        }
+        self.places.store(&mut self.positions);
     }
 
     /// One pass over the edges and the bends, then the edges' damping. The
     /// edges and the bends are solved four at a time (`fours`), which moves
     /// the particles exactly as solving them one by one does.
-    fn constrain(&mut self, h: f32) {
-        let scale = 1.0 / (h * h);
+    fn constrain_pass(
+        &mut self,
+        h: f32,
+        stretch_alpha: f32,
+        bend_alpha: f32,
+        untangle: f32,
+        damped: f32,
+    ) {
+        self.pattern
+            .edge_fours
+            .keep_distance(&mut self.places, stretch_alpha);
+        self.pattern
+            .fold_fours
+            .keep_fold((&mut self.places, &self.places_before), bend_alpha, h);
         let weights = &self.pattern.weights;
-        self.places.load(&self.positions);
-        self.places_before.load(&self.previous);
-        (self.pattern.edge_fours).keep_distance(&mut self.places, self.fabric.stretch * scale);
-        (self.pattern.fold_fours).keep_fold(
-            (&mut self.places, &self.places_before),
-            self.fabric.bend * scale,
-            h,
-        );
-        let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
-        for (index, &w) in weights.iter().enumerate() {
-            if w == 0.0 {
-                continue;
-            }
+        let cap_count = self.pattern.cap_count;
+        let use_fast = cap_count <= 64 && self.capsules_now.len() == cap_count;
+        for &index_u32 in &self.pattern.thigh_side_particles {
+            let index = index_u32 as usize;
+            let w = weights[index];
             let at = self.places.at(index);
-            let across = (contacts[index].iter())
-                .zip(&self.pattern.sides[index])
-                .any(|(contact, side)| {
-                    self.capsules_now
-                        .get(contact.capsule)
-                        .is_some_and(|capsule| {
-                            turned(*side, self.turns.get(contact.capsule))
-                                .is_some_and(|side| on_far_half(at, side, capsule))
-                        })
-                });
+            let c_start = self.pattern.particle_contact_starts[index] as usize;
+            let c_end = self.pattern.particle_contact_starts[index + 1] as usize;
+            let p_contacts = &self.pattern.particle_contacts[c_start..c_end];
+            let across = p_contacts.iter().filter(|pc| pc.has_side()).any(|pc| {
+                let c = pc.capsule as usize;
+                self.capsules_now.get(c).is_some_and(|capsule| {
+                    let sc = &self.posed_caps.scalar[c];
+                    let share = (at - sc.a).dot(sc.ab) * sc.inv_len_sq;
+                    share > -1e-4
+                        && share < 1.0001
+                        && turned(Some(pc.side), self.turns.get(c))
+                            .is_some_and(|side| on_far_half(at, side, capsule))
+                })
+            });
             if across {
-                let goal = clear_of(
-                    self.targets_now[index],
-                    at,
-                    (&contacts[index], &self.pattern.sides[index]),
-                    (&self.capsules_now, &self.turns),
-                );
+                let goal = if use_fast {
+                    let slot_row = &self.pattern.particle_capsule_slot
+                        [index * cap_count..(index + 1) * cap_count];
+                    clear_of_fast(
+                        self.targets_now[index],
+                        at,
+                        p_contacts,
+                        slot_row,
+                        (&self.capsules_now, &self.posed_caps, &self.turns),
+                    )
+                } else {
+                    clear_of(
+                        self.targets_now[index],
+                        at,
+                        (&contacts[index], &self.pattern.sides[index]),
+                        (&self.capsules_now, &self.turns),
+                    )
+                };
                 self.places
                     .set(index, at - (at - goal) * (w / (w + untangle)));
             }
         }
-        let damped = 1.0 - (-self.fabric.edge_damping * h).exp();
         if damped > 0.0 {
-            (self.pattern.edge_fours).damp(&mut self.places, &self.places_before, damped);
+            self.pattern
+                .edge_fours
+                .damp(&mut self.places, &self.places_before, damped);
         }
-        self.places.store(&mut self.positions);
     }
 
     /// The most a particle moves in one substep, then the hard limits:
@@ -2118,61 +2430,83 @@ impl Cloth {
     /// from the anchor (`Pattern::hangs`). One that hangs wholly is free,
     /// and one that does not hang stays on its leg.
     fn limit(&mut self) {
-        let weights = &self.pattern.weights;
-        for (index, &w) in weights.iter().enumerate() {
-            if w == 0.0 {
-                continue;
-            }
-            let start = self.previous[index];
-            let moved = self.positions[index] - start;
-            let most = self.settings.max_step * self.passes as f32;
-            self.positions[index] = start + moved.clamp_length_max(most);
+        let Cloth {
+            pattern,
+            fabric,
+            settings,
+            positions,
+            previous,
+            targets_now,
+            capsules_now,
+            posed_caps,
+            turns,
+            passes,
+            ..
+        } = self;
+        let weights = &pattern.weights;
+        let max_step = settings.max_step * (*passes as f32);
+        for &index_u32 in &pattern.free_particles {
+            let index = index_u32 as usize;
+            let start = previous[index];
+            positions[index] = start + (positions[index] - start).clamp_length_max(max_step);
         }
-        let most = 1.0 + self.fabric.most_stretch;
-        for &edge in &self.pattern.edges {
-            let longest = Pair {
-                rest: edge.rest * most,
-                ..edge
-            };
-            if self.positions[edge.a as usize].distance(self.positions[edge.b as usize])
-                > longest.rest
-            {
-                keep_distance(&mut self.positions, weights, longest, 0.0);
+        let most = 1.0 + fabric.most_stretch;
+        for &edge in &pattern.active_edges {
+            let (a, b) = (edge.a as usize, edge.b as usize);
+            let between = positions[b] - positions[a];
+            let limit = edge.rest * most;
+            if between.length_squared() > limit * limit {
+                let length = between.length();
+                if length > limit && length >= 1e-9 {
+                    let way = between / length;
+                    let lambda = -(length - limit) * edge.inv_w_sum;
+                    positions[a] -= way * (lambda * edge.wa);
+                    positions[b] += way * (lambda * edge.wb);
+                }
             }
         }
-        for &tether in &self.pattern.tethers {
-            if self.positions[tether.a as usize].distance(self.positions[tether.b as usize])
-                > tether.rest
-            {
-                keep_distance(&mut self.positions, weights, tether, 0.0);
+        for &tether in &pattern.tethers {
+            let (a, b) = (tether.a as usize, tether.b as usize);
+            let between = positions[b] - positions[a];
+            let limit = tether.rest;
+            if between.length_squared() > limit * limit {
+                let length = between.length();
+                if length > limit {
+                    keep_distance_len(positions, weights, (a, b), between, length, limit, 0.0);
+                }
             }
         }
         // A legs skirt's skinned places can lie inside a thigh, where the
         // collision does not let the particle go. The reach is measured from
         // the skinned place moved out of the particle's capsules, so the two
         // do not fight.
-        for (index, &w) in weights.iter().enumerate() {
-            if w == 0.0 {
-                continue;
-            }
-            let hang = self.pattern.hangs[index];
-            let target = match hang < 1.0 {
-                true => clear_of(
-                    self.targets_now[index],
-                    self.positions[index],
-                    (
-                        &self.pattern.collision.contacts[index],
-                        &self.pattern.sides[index],
-                    ),
-                    (&self.capsules_now, &self.turns),
-                ),
-                false => self.targets_now[index],
+        let cap_count = pattern.cap_count;
+        let use_fast = cap_count <= 64 && capsules_now.len() == cap_count;
+        for &(index_u32, reach) in &pattern.hang_limited {
+            let index = index_u32 as usize;
+            let target = if use_fast {
+                let c_start = pattern.particle_contact_starts[index] as usize;
+                let c_end = pattern.particle_contact_starts[index + 1] as usize;
+                let p_contacts = &pattern.particle_contacts[c_start..c_end];
+                let slot_row =
+                    &pattern.particle_capsule_slot[index * cap_count..(index + 1) * cap_count];
+                clear_of_fast(
+                    targets_now[index],
+                    positions[index],
+                    p_contacts,
+                    slot_row,
+                    (capsules_now, posed_caps, turns),
+                )
+            } else {
+                clear_of(
+                    targets_now[index],
+                    positions[index],
+                    (&pattern.collision.contacts[index], &pattern.sides[index]),
+                    (capsules_now, turns),
+                )
             };
-            let off = self.positions[index] - target;
-            if hang < 1.0 {
-                let reach = self.pattern.paths[index] * hang / (1.0 - hang);
-                self.positions[index] = target + off.clamp_length_max(reach);
-            }
+            let off = positions[index] - target;
+            positions[index] = target + off.clamp_length_max(reach);
         }
     }
 
@@ -2188,6 +2522,8 @@ impl Cloth {
                     (axis.dot(rest) > MOST_TURNED).then(|| Quat::from_rotation_arc(rest, axis))
                 }),
             );
+        self.posed_caps
+            .fill(&self.capsules_now, &self.pattern.capsule_max_radius_sq);
     }
 
     /// Each free particle kept `Fabric::fold` from the sheet's triangles
@@ -2201,28 +2537,77 @@ impl Cloth {
             previous,
             grid,
             tangled,
+            has_tangles,
             ..
         } = self;
         let (triangles, weights) = (&pattern.triangles, &pattern.weights);
-        grid.fill(triangles, positions, fabric.fold);
-        for index in 0..weights.len() {
+        let cell_size = (pattern.mean_edge + 2.0 * fabric.fold).max(1e-3);
+        grid.fill(triangles, positions, fabric.fold, cell_size);
+        let FlatGrid {
+            inv_size,
+            starts,
+            counts,
+            flat,
+            ..
+        } = &**grid;
+        let inv_size = *inv_size;
+        let flat = flat.as_slice();
+        let triangles = triangles.as_slice();
+        let any_tangled = *has_tangles;
+        let fold_sq_eps = fabric.fold * fabric.fold * 1.001;
+        for &index_u32 in &pattern.free_particles {
+            let index = index_u32 as usize;
             let w = weights[index];
-            if w == 0.0 {
+            let p0 = positions[index];
+            let cell = (Vec3A::from(p0) * inv_size).floor().as_ivec3().to_array();
+            let bucket = hash(cell) as usize;
+            let s = starts[bucket] as usize;
+            let e = counts[bucket] as usize;
+            if s == e {
                 continue;
             }
-            for t in grid.near(positions[index]) {
-                let corners = triangles[t];
-                if corners.contains(&(index as u32))
-                    || (tangled[index] && corners.iter().any(|&k| tangled[k as usize]))
+            let p_tangled = any_tangled && tangled[index];
+            for ft in &flat[s..e] {
+                if !((p0.z >= ft.z_lo)
+                    & (p0.z <= ft.z_hi)
+                    & (p0.x >= ft.x_lo)
+                    & (p0.x <= ft.x_hi)
+                    & (p0.y >= ft.y_lo)
+                    & (p0.y <= ft.y_hi))
                 {
                     continue;
                 }
-                let [a, b, c] = corners.map(|k| k as usize);
+                let t = ft.tri as usize;
+                let corners = triangles[t];
+                if corners[0] == index_u32
+                    || corners[1] == index_u32
+                    || corners[2] == index_u32
+                    || (p_tangled
+                        && (tangled[corners[0] as usize]
+                            || tangled[corners[1] as usize]
+                            || tangled[corners[2] as usize]))
+                {
+                    continue;
+                }
+                let [a, b, c] = [
+                    corners[0] as usize,
+                    corners[1] as usize,
+                    corners[2] as usize,
+                ];
                 let (pa, pb, pc) = (positions[a], positions[b], positions[c]);
-                let Some(normal) = (pb - pa).cross(pc - pa).try_normalize() else {
+                let cross = (pb - pa).cross(pc - pa);
+                let cross_len_sq = cross.length_squared();
+                if cross_len_sq == 0.0 {
+                    continue;
+                }
+                let p = positions[index];
+                let h_scaled = (p - pa).dot(cross);
+                if h_scaled * h_scaled > fold_sq_eps * cross_len_sq {
+                    continue;
+                }
+                let Some(normal) = cross.try_normalize() else {
                     continue;
                 };
-                let p = positions[index];
                 let height = (p - pa).dot(normal);
                 if height.abs() > fabric.fold {
                     continue;
@@ -2286,13 +2671,16 @@ impl Cloth {
             segments,
             edge_sweep,
             edge_pairs_at,
-            edge_reach,
+            edge_boxes,
+            start_boxes,
             edge_pair_starts,
             edge_pairs,
             tangled,
+            has_tangles,
             targets_now,
             ..
         } = self;
+        let any_tangled = *has_tangles;
         let weights = &pattern.weights;
         let kept = &pattern.edges_apart[..];
         if !kept.contains(&true) {
@@ -2304,68 +2692,94 @@ impl Cloth {
             starts: edge_pair_starts,
             pairs: edge_pairs,
         };
-        let half = (pattern.edges.iter())
-            .map(|edge| positions[edge.a as usize].distance(positions[edge.b as usize]))
-            .fold(0.0, f32::max)
-            / 2.0;
-        // Two edges meet when the middle of the first lies in the box of
-        // the second as it was at the start, grown by `reach`. The pairs
-        // only have to hold the edges that can come within the fold. They
-        // are found again when a particle has moved farther than
-        // `EDGE_SLACK` since they were last found, which a robe at rest
-        // never does.
-        let reach = Vec3::splat(half + fabric.fold);
-        edge_reach.clear();
-        edge_reach.extend(segments.iter().map(|&[p, q, _]| {
-            let (p, q) = (positions[p as usize], positions[q as usize]);
-            (Vec3A::from(p.min(q) - reach), Vec3A::from(p.max(q) + reach))
-        }));
-        if pairing.moved(positions, None) {
-            pairing.find((segments, kept), positions, fabric.fold);
+        let mut max_len_sq = 0.0f32;
+        for (e, edge) in pattern.edges.iter().enumerate() {
+            let (pa, pb) = (positions[edge.a as usize], positions[edge.b as usize]);
+            let min_v = pa.min(pb);
+            let max_v = pa.max(pb);
+            edge_boxes[e] = [min_v.z, max_v.z, min_v.x, max_v.x, min_v.y, max_v.y];
+            max_len_sq = max_len_sq.max(pa.distance_squared(pb));
         }
+        start_boxes.copy_from_slice(edge_boxes);
+        if pairing.moved(positions, None) {
+            pairing.find((segments, kept, &pattern.edge_free), positions, fabric.fold);
+        }
+        let fold_sq = fabric.fold * fabric.fold;
+        let fold_sq_eps = fold_sq * 1.001;
+        let fold_grow = fold_sq_eps.sqrt() + 1e-4;
+        let mut reach: Option<f32> = None;
         for (i, edge) in pattern.edges.iter().enumerate() {
+            if pairing.starts[i] == pairing.starts[i + 1] {
+                continue;
+            }
             let (a, b) = (edge.a as usize, edge.b as usize);
-            let middle = Vec3A::from((positions[a] + positions[b]) / 2.0);
+            let middle = (positions[a] + positions[b]) / 2.0;
+            let mut ib = edge_boxes[i];
+            let mut i_lo_z = ib[0] - fold_grow;
+            let mut i_hi_z = ib[1] + fold_grow;
+            let mut i_lo_x = ib[2] - fold_grow;
+            let mut i_hi_x = ib[3] + fold_grow;
+            let mut i_lo_y = ib[4] - fold_grow;
+            let mut i_hi_y = ib[5] + fold_grow;
             let mut after = i;
             'gather: loop {
                 let (first, last) = (pairing.starts[i] as usize, pairing.starts[i + 1] as usize);
-                for index in first..last {
-                    let j = pairing.pairs[index] as usize;
-                    if j <= after {
+                let slice = &pairing.pairs[first..last];
+                let start_idx = if after == i {
+                    0
+                } else {
+                    slice.partition_point(|&x| (x as usize) <= after)
+                };
+                for &j_u16 in &slice[start_idx..] {
+                    let j = j_u16 as usize;
+                    let jb = edge_boxes[j];
+                    if !((jb[0] <= i_hi_z)
+                        & (jb[1] >= i_lo_z)
+                        & (jb[2] <= i_hi_x)
+                        & (jb[3] >= i_lo_x)
+                        & (jb[4] <= i_hi_y)
+                        & (jb[5] >= i_lo_y))
+                    {
                         continue;
                     }
-                    let (low, high) = edge_reach[j];
-                    if !(middle.cmpge(low) & middle.cmple(high)).all() {
+                    let [c, d, _] = [
+                        segments[j][0] as usize,
+                        segments[j][1] as usize,
+                        segments[j][2] as usize,
+                    ];
+                    if any_tangled && (tangled[a] || tangled[b]) && (tangled[c] || tangled[d]) {
                         continue;
                     }
-                    let [c, d, _] = segments[j].map(|k| k as usize);
-                    if a == c || a == d || b == c || b == d {
+                    let r = *reach.get_or_insert_with(|| max_len_sq.sqrt() / 2.0 + fabric.fold);
+                    let sb = start_boxes[j];
+                    if middle.z < sb[0] - r
+                        || middle.z > sb[1] + r
+                        || middle.x < sb[2] - r
+                        || middle.x > sb[3] + r
+                        || middle.y < sb[4] - r
+                        || middle.y > sb[5] + r
+                    {
                         continue;
                     }
-                    let (pa, pb, pc, pd) = (positions[a], positions[b], positions[c], positions[d]);
-                    let gap =
-                        ((pa.min(pb) - pc.max(pd)).max(pc.min(pd) - pa.max(pb))).max(Vec3::ZERO);
-                    if gap.length_squared() > fabric.fold * fabric.fold * 1.001 {
+                    let gx = (ib[2] - jb[3]).max(jb[2] - ib[3]).max(0.0);
+                    let gy = (ib[4] - jb[5]).max(jb[4] - ib[5]).max(0.0);
+                    let gz = (ib[0] - jb[1]).max(jb[0] - ib[1]).max(0.0);
+                    if gx * gx + gy * gy + gz * gz > fold_sq_eps {
                         continue;
                     }
-                    if (tangled[a] || tangled[b]) && (tangled[c] || tangled[d]) {
-                        continue;
-                    }
+                    let (pa, pb) = (positions[a], positions[b]);
+                    let (pc, pd) = (positions[c], positions[d]);
                     let ends = [a, b, c, d];
                     let w = ends.map(|k| weights[k]);
-                    if w.iter().all(|&w| w == 0.0) {
-                        continue;
-                    }
-                    let (s, on_ab, on_cd) =
-                        closest_between((positions[a], positions[b]), (positions[c], positions[d]));
+                    let (s, on_ab, on_cd) = closest_between((pa, pb), (pc, pd));
                     let apart = on_ab - on_cd;
-                    if apart.length_squared() > fabric.fold * fabric.fold {
+                    if apart.length_squared() > fold_sq {
                         continue;
                     }
-                    let cd = positions[d] - positions[c];
+                    let cd = pd - pc;
                     let t = match cd.length_squared() {
                         0.0 => 0.0,
-                        long => ((on_cd - positions[c]).dot(cd) / long).clamp(0.0, 1.0),
+                        long => ((on_cd - pc).dot(cd) / long).clamp(0.0, 1.0),
                     };
                     let was = previous[a].lerp(previous[b], s) - previous[c].lerp(previous[d], t);
                     let Some(way) = was.try_normalize().or_else(|| apart.try_normalize()) else {
@@ -2391,8 +2805,28 @@ impl Cloth {
                         let share = (w[k] * shares[k] / sum).clamp(-1.0, 1.0);
                         positions[ends[k]] += way * (-gap * share);
                     }
+                    for &moved in &ends {
+                        let es = pattern.vertex_edge_starts[moved] as usize;
+                        let ee = pattern.vertex_edge_starts[moved + 1] as usize;
+                        for &e_u32 in &pattern.vertex_edges[es..ee] {
+                            let e = e_u32 as usize;
+                            let edge_e = pattern.edges[e];
+                            let pa_e = positions[edge_e.a as usize];
+                            let pb_e = positions[edge_e.b as usize];
+                            let min_v = pa_e.min(pb_e);
+                            let max_v = pa_e.max(pb_e);
+                            edge_boxes[e] = [min_v.z, max_v.z, min_v.x, max_v.x, min_v.y, max_v.y];
+                        }
+                    }
+                    ib = edge_boxes[i];
+                    i_lo_z = ib[0] - fold_grow;
+                    i_hi_z = ib[1] + fold_grow;
+                    i_lo_x = ib[2] - fold_grow;
+                    i_hi_x = ib[3] + fold_grow;
+                    i_lo_y = ib[4] - fold_grow;
+                    i_hi_y = ib[5] + fold_grow;
                     if pairing.moved(positions, Some(&ends)) {
-                        pairing.find((segments, kept), positions, fabric.fold);
+                        pairing.find((segments, kept, &pattern.edge_free), positions, fabric.fold);
                         after = j;
                         continue 'gather;
                     }
@@ -2419,132 +2853,383 @@ impl Cloth {
             self.keep_edges_off_arms();
             self.keep_off_lines();
         }
-        let pattern = Arc::clone(&self.pattern);
+        let Cloth {
+            pattern,
+            fabric,
+            positions,
+            targets_now,
+            capsules_now,
+            posed_caps,
+            turns,
+            touched,
+            normals,
+            collided,
+            ..
+        } = self;
         let collision = &pattern.collision;
-        let mut now = std::mem::take(&mut self.contacts_now);
+        let cap_count = pattern.cap_count;
+        let thick = fabric.thickness;
         let particles = match held_only {
             true => &pattern.held,
             false => &pattern.pushed,
         };
-        for &index in particles {
-            let index = index as usize;
-            let target = self.targets_now[index];
-            let mut at = self.positions[index];
+        let mut kept_r = [f32::NAN; 64];
+        for &index_u32 in particles {
+            let index = index_u32 as usize;
+            let target = targets_now[index];
+            let mut at = positions[index];
             if let Some((up, height)) = floor {
-                let margin = self.fabric.thickness.max(FLOOR_MARGIN);
-                let drop = self.pattern.floor_drops[index];
+                let margin = thick.max(FLOOR_MARGIN);
+                let drop = pattern.floor_drops[index];
                 let height = height.min(target.dot(up) - margin).max(height - drop);
                 let above = at.dot(up) - height;
                 if above < margin {
                     at += up * (margin - above);
-                    self.touched[index] = Some(Touched::floor(up));
+                    touched[index] = Some(Touched::floor(up));
                 }
             }
             if let Some(contact) = collision.backstops[index]
-                && !self.pattern.one_sided[index]
-                && let Some(capsule) = self.capsules_now.get(contact.capsule)
+                && !pattern.one_sided[index]
+                && let Some(capsule) = capsules_now.get(contact.capsule)
             {
-                let was = at;
-                at = backstop(at, target, capsule, contact.now(capsule, target));
-                if at != was {
-                    self.touched[index] = Touched::capsule(contact.capsule, capsule, at);
-                }
-            }
-            let outward = self.normals[index].normalize_or_zero();
-            // A contact's radius is worked out only once the particle comes
-            // within the most that it can be (`reach`). Until then the
-            // capsule cannot push the particle, and most of a particle's
-            // capsules are that far from it in any one substep.
-            let thick = self.fabric.thickness;
-            let entry = at;
-            now.clear();
-            now.extend(collision.contacts[index].iter().map(|contact| Contact {
-                radius: f32::NAN,
-                ..*contact
-            }));
-            let rest = &collision.contacts[index];
-            let capsules = &self.capsules_now;
-            let shape_most = &self.shape_most;
-            let kept = |now: &mut [Contact], k: usize, at: Vec3| -> Option<f32> {
-                let contact = &rest[k];
-                let posed = capsules.get(contact.capsule)?;
-                if !now[k].radius.is_nan() {
-                    return Some(now[k].radius);
-                }
-                let reach =
-                    (contact.radius.max(contact.bare)).max(shape_most[contact.capsule] + thick);
-                let [a, b] = posed.ends;
-                if at.distance_squared(closest_on_segment(at, a, b)) >= reach * reach {
-                    return None;
-                }
-                let radius =
-                    (pattern.body).keep(contact, (contact.capsule, posed), (entry, target), thick);
-                now[k].radius = radius;
-                Some(radius)
-            };
-            // Whether the last pass tried every contact where the particle
-            // ends, so that each one's radius is already known or not needed.
-            let mut settled = false;
-            for _ in 0..CONTACT_PASSES {
-                let start = at;
-                let sides = &self.pattern.sides[index];
-                for (k, side) in (0..rest.len()).zip(sides) {
-                    let contact = rest[k];
-                    let Some(capsule) = self.capsules_now.get(contact.capsule) else {
-                        continue;
-                    };
-                    if self.pattern.one_sided[index] && !on_own_side(at, target, capsule.ends) {
-                        continue;
-                    }
-                    let Some(radius) = kept(&mut now, k, at) else {
-                        continue;
-                    };
+                let sc = &posed_caps.scalar[contact.capsule];
+                let half_bound = contact.radius * 0.5 + 1e-4;
+                if dist_sq_cap(at, sc) < half_bound * half_bound {
                     let was = at;
-                    let along = (self.pattern.body.lower_leg(contact.capsule))
-                        .then(|| out_along(at, capsule, radius, outward))
-                        .flatten()
-                        .unwrap_or(at);
-                    at = pushed_out(along, target, capsule, radius);
-                    if at != was
-                        && let Some(side) = turned(*side, self.turns.get(contact.capsule))
-                        && on_far_half(at, side, capsule)
-                    {
-                        at = out_toward(at, side, capsule, radius);
-                    }
+                    at = backstop(at, target, capsule, contact.now(capsule, target));
                     if at != was {
-                        self.touched[index] = Touched::capsule(contact.capsule, capsule, at);
+                        touched[index] = Touched::capsule(contact.capsule, capsule, at);
                     }
                 }
-                if at == start {
-                    settled = !self.pattern.one_sided[index];
-                    break;
-                }
             }
-            if !settled {
-                for k in 0..rest.len() {
-                    kept(&mut now, k, at);
-                }
+            let c_start = pattern.particle_contact_starts[index] as usize;
+            let c_end = pattern.particle_contact_starts[index + 1] as usize;
+            let p_contacts = &pattern.particle_contacts[c_start..c_end];
+            if p_contacts.is_empty() {
+                positions[index] = at;
+                continue;
             }
-            if let Some(way) = between(at, target, &now, &self.capsules_now) {
-                for (k, contact) in rest.iter().enumerate() {
-                    let capsule = contact.capsule;
-                    if let Some(posed) = self.capsules_now.get(capsule)
-                        && let Some(radius) = kept(&mut now, k, at)
-                        && let Some(out) = out_along(at, posed, radius, way)
-                    {
-                        at = out;
-                        self.touched[index] = Some(Touched {
-                            capsule: Some(capsule),
-                            normal: way,
-                            along: axis_share(at, posed),
+            if cap_count <= 64 && capsules_now.len() == cap_count {
+                let mask0 = posed_caps.near_mask(at);
+                if mask0 == 0 {
+                    positions[index] = at;
+                    continue;
+                }
+                let at_initial = at;
+                let mut outward: Option<Vec3> = None;
+                let one_sided = pattern.one_sided[index];
+                let slot_row =
+                    &pattern.particle_capsule_slot[index * cap_count..(index + 1) * cap_count];
+                // Clear only the entries we might touch.
+                let mut used_mask = 0u64;
+                let start0 = at;
+                let mut pass0_moved = false;
+                let mut mask = mask0;
+                while mask != 0 {
+                    let c = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    let slot = slot_row[c];
+                    if slot == u8::MAX {
+                        continue;
+                    }
+                    let pc = p_contacts[slot as usize];
+                    let sc = &posed_caps.scalar[c];
+                    if dist_sq_cap(at, sc) >= pc.max_radius_sq {
+                        continue;
+                    }
+                    let capsule = &capsules_now[c];
+                    if one_sided && !on_own_side(at, target, capsule.ends) {
+                        continue;
+                    }
+                    if (used_mask & (1u64 << c)) == 0 {
+                        kept_r[c] = if pc.has_shape() {
+                            pattern.body.keep_shaped(
+                                c,
+                                (pc.radius, pc.bare, pc.lower_leg()),
+                                (capsule, sc.turn_inv),
+                                (at_initial, target),
+                                thick,
+                            )
+                        } else {
+                            Contact {
+                                capsule: c,
+                                radius: pc.radius,
+                                bare: pc.bare,
+                            }
+                            .now(capsule, target)
+                        };
+                        used_mask |= 1u64 << c;
+                    }
+                    let r = kept_r[c];
+                    let was = at;
+                    let along = if pc.lower_leg() {
+                        let out_n =
+                            *outward.get_or_insert_with(|| normals[index].normalize_or_zero());
+                        out_along(at, capsule, r, out_n).unwrap_or(at)
+                    } else {
+                        at
+                    };
+                    at = pushed_out(along, target, capsule, r);
+                    if at != was {
+                        if pc.has_side()
+                            && let Some(side) = turned(Some(pc.side), turns.get(c))
+                            && on_far_half(at, side, capsule)
+                        {
+                            at = out_toward(at, side, capsule, r);
+                        }
+                        touched[index] = Touched::capsule(c, capsule, at);
+                        pass0_moved = true;
+                        mask = if c < 63 {
+                            posed_caps.near_mask(at) & (!0u64 << (c + 1))
+                        } else {
+                            0
+                        };
+                    }
+                }
+                let mut pass1_moved = false;
+                if at != start0 {
+                    let mut mask = posed_caps.near_mask(at);
+                    while mask != 0 {
+                        let c = mask.trailing_zeros() as usize;
+                        mask &= mask - 1;
+                        let slot = slot_row[c];
+                        if slot == u8::MAX {
+                            continue;
+                        }
+                        let pc = p_contacts[slot as usize];
+                        let sc = &posed_caps.scalar[c];
+                        if dist_sq_cap(at, sc) >= pc.max_radius_sq {
+                            continue;
+                        }
+                        let capsule = &capsules_now[c];
+                        if one_sided && !on_own_side(at, target, capsule.ends) {
+                            continue;
+                        }
+                        if (used_mask & (1u64 << c)) == 0 {
+                            kept_r[c] = if pc.has_shape() {
+                                pattern.body.keep_shaped(
+                                    c,
+                                    (pc.radius, pc.bare, pc.lower_leg()),
+                                    (capsule, sc.turn_inv),
+                                    (at_initial, target),
+                                    thick,
+                                )
+                            } else {
+                                Contact {
+                                    capsule: c,
+                                    radius: pc.radius,
+                                    bare: pc.bare,
+                                }
+                                .now(capsule, target)
+                            };
+                            used_mask |= 1u64 << c;
+                        }
+                        let r = kept_r[c];
+                        let was = at;
+                        let along = if pc.lower_leg() {
+                            let out_n =
+                                *outward.get_or_insert_with(|| normals[index].normalize_or_zero());
+                            out_along(at, capsule, r, out_n).unwrap_or(at)
+                        } else {
+                            at
+                        };
+                        at = pushed_out(along, target, capsule, r);
+                        if at != was {
+                            if pc.has_side()
+                                && let Some(side) = turned(Some(pc.side), turns.get(c))
+                                && on_far_half(at, side, capsule)
+                            {
+                                at = out_toward(at, side, capsule, r);
+                            }
+                            touched[index] = Touched::capsule(c, capsule, at);
+                            pass1_moved = true;
+                            mask = if c < 63 {
+                                posed_caps.near_mask(at) & (!0u64 << (c + 1))
+                            } else {
+                                0
+                            };
+                        }
+                    }
+                }
+                if one_sided || pass1_moved {
+                    let final_mask = if pass0_moved || pass1_moved {
+                        posed_caps.near_mask(at)
+                    } else {
+                        mask0
+                    };
+                    if final_mask.count_ones() >= 2 {
+                        let mut m = final_mask;
+                        let mut hits = [None::<Vec3>; 2];
+                        let mut count = 0usize;
+                        while m != 0 {
+                            let c = m.trailing_zeros() as usize;
+                            m &= m - 1;
+                            let slot = slot_row[c];
+                            if slot == u8::MAX {
+                                continue;
+                            }
+                            let pc = p_contacts[slot as usize];
+                            let sc = &posed_caps.scalar[c];
+                            if dist_sq_cap(at, sc) >= pc.max_radius_sq {
+                                continue;
+                            }
+                            let capsule = &capsules_now[c];
+                            if (used_mask & (1u64 << c)) == 0 {
+                                kept_r[c] = if pc.has_shape() {
+                                    pattern.body.keep_shaped(
+                                        c,
+                                        (pc.radius, pc.bare, pc.lower_leg()),
+                                        (capsule, sc.turn_inv),
+                                        (at_initial, target),
+                                        thick,
+                                    )
+                                } else {
+                                    Contact {
+                                        capsule: c,
+                                        radius: pc.radius,
+                                        bare: pc.bare,
+                                    }
+                                    .now(capsule, target)
+                                };
+                                used_mask |= 1u64 << c;
+                            }
+                            let r = kept_r[c];
+                            let on_axis = closest_on_segment(at, capsule.ends[0], capsule.ends[1]);
+                            if at.distance(on_axis) < r {
+                                hits[count] = Some(on_axis);
+                                count += 1;
+                                if count == 2 {
+                                    break;
+                                }
+                            }
+                        }
+                        if let [Some(one), Some(other)] = hits {
+                            let apart = if one.distance(other) > MEETING {
+                                (one - other).normalize_or_zero()
+                            } else {
+                                Vec3::ZERO
+                            };
+                            let middle = (one + other) / 2.0;
+                            let across = |p: Vec3| {
+                                let off = p - middle;
+                                (off - apart * off.dot(apart)).try_normalize()
+                            };
+                            if let Some(way) = across(at).or_else(|| across(target)) {
+                                for pc in p_contacts {
+                                    let c = pc.capsule as usize;
+                                    let sc = &posed_caps.scalar[c];
+                                    if dist_sq_cap(at, sc) >= pc.max_radius_sq {
+                                        continue;
+                                    }
+                                    let posed = &capsules_now[c];
+                                    if (used_mask & (1u64 << c)) == 0 {
+                                        kept_r[c] = if pc.has_shape() {
+                                            pattern.body.keep_shaped(
+                                                c,
+                                                (pc.radius, pc.bare, pc.lower_leg()),
+                                                (posed, sc.turn_inv),
+                                                (at_initial, target),
+                                                thick,
+                                            )
+                                        } else {
+                                            Contact {
+                                                capsule: c,
+                                                radius: pc.radius,
+                                                bare: pc.bare,
+                                            }
+                                            .now(posed, target)
+                                        };
+                                        used_mask |= 1u64 << c;
+                                    }
+                                    if let Some(out) = out_along(at, posed, kept_r[c], way) {
+                                        at = out;
+                                        touched[index] = Some(Touched {
+                                            capsule: Some(c),
+                                            normal: way,
+                                            along: axis_share(at, posed),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Fallback for rigs with > 64 body parts.
+                let outward = normals[index].normalize_or_zero();
+                let mut local_contacts: Vec<Contact> = p_contacts
+                    .iter()
+                    .map(|pc| {
+                        let c = pc.capsule as usize;
+                        let r = capsules_now.get(c).map_or(pc.radius, |posed| {
+                            pattern.body.keep(
+                                &Contact {
+                                    capsule: c,
+                                    radius: pc.radius,
+                                    bare: pc.bare,
+                                },
+                                (c, posed),
+                                (at, target),
+                                thick,
+                            )
                         });
+                        Contact {
+                            capsule: c,
+                            radius: r,
+                            bare: pc.bare,
+                        }
+                    })
+                    .collect();
+                for _ in 0..CONTACT_PASSES {
+                    let start = at;
+                    for (contact, pc) in local_contacts.iter().zip(p_contacts) {
+                        let Some(capsule) = capsules_now.get(contact.capsule) else {
+                            continue;
+                        };
+                        if pattern.one_sided[index] && !on_own_side(at, target, capsule.ends) {
+                            continue;
+                        }
+                        let was = at;
+                        let along = pc
+                            .lower_leg()
+                            .then(|| out_along(at, capsule, contact.radius, outward))
+                            .flatten()
+                            .unwrap_or(at);
+                        at = pushed_out(along, target, capsule, contact.radius);
+                        if at != was
+                            && pc.has_side()
+                            && let Some(side) = turned(Some(pc.side), turns.get(contact.capsule))
+                            && on_far_half(at, side, capsule)
+                        {
+                            at = out_toward(at, side, capsule, contact.radius);
+                        }
+                        if at != was {
+                            touched[index] = Touched::capsule(contact.capsule, capsule, at);
+                        }
+                    }
+                    if at == start {
+                        break;
                     }
                 }
+                if let Some(way) = between(at, target, &local_contacts, capsules_now) {
+                    for contact in &local_contacts {
+                        if let Some(posed) = capsules_now.get(contact.capsule)
+                            && let Some(out) = out_along(at, posed, contact.radius, way)
+                        {
+                            at = out;
+                            touched[index] = Some(Touched {
+                                capsule: Some(contact.capsule),
+                                normal: way,
+                                along: axis_share(at, posed),
+                            });
+                        }
+                    }
+                }
+                local_contacts.clear();
             }
-            self.positions[index] = at;
+            positions[index] = at;
         }
-        self.contacts_now = now;
-        self.collided.clone_from(&self.positions);
+        collided.clone_from(positions);
     }
 
     /// Each edge between two cape particles kept off the arms and the
@@ -2554,66 +3239,64 @@ impl Cloth {
     /// then hung on it. An edge keeps off an arm only on the side where its
     /// skinned place lies, as its particles do.
     fn keep_edges_off_arms(&mut self) {
-        let pattern = Arc::clone(&self.pattern);
-        let parts = &pattern.body.parts;
-        let contacts = &pattern.collision.contacts;
-        for &edge in &pattern.arm_edges {
-            let edge = pattern.edges[edge as usize];
-            let (a, b) = (edge.a as usize, edge.b as usize);
+        let Cloth {
+            pattern,
+            positions,
+            targets_now,
+            capsules_now,
+            posed_caps,
+            settings,
+            touched,
+            ..
+        } = self;
+        for aec in &pattern.arm_edge_contacts {
+            let c = aec.capsule as usize;
+            let Some(arm) = capsules_now.get(c) else {
+                continue;
+            };
+            let (a, b) = (aec.a as usize, aec.b as usize);
+            let (pa, pb) = (positions[a], positions[b]);
+            let radius = aec.radius;
+            let grow = Vec3::splat(radius);
+            let sc = &posed_caps.scalar[c];
+            if sc.low.cmpgt(pa.max(pb) + grow).any() || sc.high.cmplt(pa.min(pb) - grow).any() {
+                continue;
+            }
+            let [p, q] = arm.ends;
+            let (share, on_edge, on_line) = closest_between((pa, pb), (p, q));
+            let away = on_edge - on_line;
+            let dist_sq = away.length_squared();
+            if dist_sq >= radius * radius || dist_sq < 1e-12 {
+                continue;
+            }
+            let distance = dist_sq.sqrt();
+            if distance >= radius || distance < 1e-6 {
+                continue;
+            }
+            let (_, goal_edge, goal_line) =
+                closest_between((targets_now[a], targets_now[b]), (p, q));
+            if (goal_edge - goal_line).dot(away) < 0.0 {
+                continue;
+            }
+            let way = away / distance;
+            let depth = (radius - distance).min(settings.max_step);
             let (wa, wb) = (pattern.weights[a], pattern.weights[b]);
-            for contact in &contacts[a] {
-                let part = &parts[contact.capsule];
-                if part.trunk || part.head || part.leg {
+            let (wa, wb) = (wa * (1.0 - share), wb * share);
+            let sum = wa * (1.0 - share) + wb * share;
+            if sum < 1e-9 {
+                continue;
+            }
+            let along = axis_share(on_line, arm);
+            for (k, w) in [(a, wa), (b, wb)] {
+                if w == 0.0 {
                     continue;
                 }
-                let Some(other) = contacts[b]
-                    .iter()
-                    .position(|c| c.capsule == contact.capsule)
-                else {
-                    continue;
-                };
-                let radius = contact.radius.min(contacts[b][other].radius);
-                let Some(arm) = self.capsules_now.get(contact.capsule) else {
-                    continue;
-                };
-                let [p, q] = arm.ends;
-                let (pa, pb) = (self.positions[a], self.positions[b]);
-                let grow = Vec3::splat(radius);
-                if p.min(q).cmpgt(pa.max(pb) + grow).any()
-                    || p.max(q).cmplt(pa.min(pb) - grow).any()
-                {
-                    continue;
-                }
-                let (share, on_edge, on_line) = closest_between((pa, pb), (p, q));
-                let away = on_edge - on_line;
-                let distance = away.length();
-                if distance >= radius || distance < 1e-6 {
-                    continue;
-                }
-                let (_, goal_edge, goal_line) =
-                    closest_between((self.targets_now[a], self.targets_now[b]), (p, q));
-                if (goal_edge - goal_line).dot(away) < 0.0 {
-                    continue;
-                }
-                let way = away / distance;
-                let depth = (radius - distance).min(self.settings.max_step);
-                let (wa, wb) = (wa * (1.0 - share), wb * share);
-                let sum = wa * (1.0 - share) + wb * share;
-                if sum < 1e-9 {
-                    continue;
-                }
-                let along = axis_share(on_line, arm);
-                for (k, w) in [(a, wa), (b, wb)] {
-                    if w == 0.0 {
-                        continue;
-                    }
-                    self.positions[k] += way * (depth * (w / sum).min(1.0));
-                    self.touched[k] = Some(Touched {
-                        capsule: Some(contact.capsule),
-                        normal: way,
-                        along,
-                    });
-                }
+                positions[k] += way * (depth * (w / sum).min(1.0));
+                touched[k] = Some(Touched {
+                    capsule: Some(c),
+                    normal: way,
+                    along,
+                });
             }
         }
     }
@@ -2637,209 +3320,309 @@ impl Cloth {
             previous,
             capsules_now,
             capsules_was,
+            posed_caps,
+            posed_lines,
             touched,
             targets_now,
             fabric,
-            line_most,
-            shape_most,
             ..
         } = self;
+        posed_lines.fill(
+            &pattern.lines,
+            capsules_now,
+            capsules_was,
+            &pattern.line_max_bound,
+        );
         let weights = &pattern.weights;
-        let faces = pattern.faces.iter().zip(&pattern.faces_one_sided);
-        // Nine in ten of a triangle's lines are far from it. They are told
-        // apart first by the box around the line and the box around the
-        // triangle, grown by the most the line can keep the triangle off.
-        let line_boxes: Vec<Option<(Vec3A, Vec3A)>> = (pattern.lines.iter())
-            .map(|line| {
-                let [p, q] = line.at(capsules_now)?;
-                Some((Vec3A::from(p.min(q)), Vec3A::from(p.max(q))))
-            })
-            .collect();
-        let boxed = |positions: &[Vec3], k: [usize; 3]| {
-            let at = k.map(|k| positions[k]);
-            (
-                Vec3A::from(at[0].min(at[1]).min(at[2])),
-                Vec3A::from(at[0].max(at[1]).max(at[2])),
-            )
-        };
-        // Each line's box grown by the most that any triangle keeps from
-        // it. A triangle's lines are first told apart against these boxes
-        // without a branch, sixty-four lines at a time, because the
-        // processor cannot guess which one in ten is near.
-        let thick = fabric.thickness;
-        let line_grown: Vec<(Vec3A, Vec3A)> = (line_boxes.iter().zip(line_most.iter()))
-            .map(|(line, &most)| match line {
-                Some((low, high)) => {
-                    let grow = Vec3A::splat(most + FIT_MOST + thick);
-                    (*low - grow, *high + grow)
-                }
-                None => (Vec3A::MAX, Vec3A::MIN),
-            })
-            .collect();
-        let near = |around: (Vec3A, Vec3A), contacts: &[Contact], from: usize| -> u64 {
-            let mut near = 0;
-            for (c, contact) in contacts.iter().enumerate().skip(from) {
-                let (low, high) = line_grown[contact.capsule];
-                let apart = low.cmpgt(around.1).bitmask() | high.cmplt(around.0).bitmask();
-                near |= u64::from(apart == 0) << c;
+        let line_count = pattern.line_count;
+        let use_mask = line_count <= 64 && pattern.lines.len() == line_count;
+        for (t, (corners, &loose)) in pattern
+            .triangles
+            .iter()
+            .zip(&pattern.faces_one_sided)
+            .enumerate()
+        {
+            let line_mask = if use_mask {
+                pattern.face_line_mask[t]
+            } else {
+                u64::MAX
+            };
+            if line_mask == 0 {
+                continue;
             }
-            near
-        };
-        for (corners, (contacts, &loose)) in pattern.triangles.iter().zip(faces) {
-            let k = corners.map(|k| k as usize);
-            let mut around = boxed(positions, k);
-            for contacts in contacts.chunks(64) {
-                let mut left = near(around, contacts, 0);
-                while left != 0 {
-                    let c = left.trailing_zeros() as usize;
-                    left &= left - 1;
-                    let contact = &contacts[c];
-                    let Some((line_low, line_high)) = line_boxes[contact.capsule] else {
-                        continue;
-                    };
-                    let most = Vec3A::splat(
-                        contact.radius.max(contact.bare) + FIT_MOST + fabric.thickness,
-                    );
-                    if line_low.cmpgt(around.1 + most).any()
-                        || line_high.cmplt(around.0 - most).any()
-                    {
+            let k = [
+                corners[0] as usize,
+                corners[1] as usize,
+                corners[2] as usize,
+            ];
+            let mut at = [positions[k[0]], positions[k[1]], positions[k[2]]];
+            let mut tri_low = at[0].min(at[1]).min(at[2]);
+            let mut tri_high = at[0].max(at[1]).max(at[2]);
+            let mut hit_mask = if use_mask {
+                posed_lines.hit_mask(tri_low, tri_high) & line_mask
+            } else {
+                u64::MAX
+            };
+            if hit_mask == 0 {
+                continue;
+            }
+            let c_start = pattern.face_contact_starts[t] as usize;
+            let c_end = pattern.face_contact_starts[t + 1] as usize;
+            let tri_fcs = &pattern.face_contacts[c_start..c_end];
+            let slot_row = if use_mask {
+                &pattern.face_line_slot[t * line_count..(t + 1) * line_count]
+            } else {
+                &[][..]
+            };
+            let mut goal_cache: Option<Vec3> = None;
+            let mut start_cache: Option<([Vec3; 3], Vec3, f32)> = None;
+            let mut raw_normal_cache: Option<(Vec3, f32)> = None;
+            let mut normal_cache: Option<Option<Vec3>> = None;
+            let mut center_cache: Option<Vec3> = None;
+            let mut wide_sq_cache: Option<f32> = None;
+            let mut m = if use_mask { hit_mask } else { 0 };
+            let mut fall_i = 0usize;
+            loop {
+                let (fc, line_idx) = if use_mask {
+                    if m == 0 {
+                        break;
+                    }
+                    let line_idx = m.trailing_zeros() as usize;
+                    m &= m - 1;
+                    let slot = slot_row[line_idx];
+                    if slot == u8::MAX {
                         continue;
                     }
-                    let line = &pattern.lines[contact.capsule];
-                    let Some([p, q]) = line.at(capsules_now) else {
-                        continue;
+                    (tri_fcs[slot as usize], line_idx)
+                } else {
+                    let Some(&fc) = tri_fcs.get(fall_i) else {
+                        break;
                     };
-                    let goal = k.map(|k| targets_now[k]);
-                    let goal = (goal[0] + goal[1] + goal[2]) / 3.0;
-                    let shaped = (line.ends == [(line.capsule, 0), (line.capsule, 1)])
-                        .then(|| capsules_now.get(line.capsule))
-                        .flatten()
-                        .filter(|_| pattern.body.parts[line.capsule].shape.is_some());
+                    fall_i += 1;
+                    (fc, fc.line as usize)
+                };
+                let pl = &posed_lines.lines[line_idx];
+                if !pl.valid || !pl.was_valid {
+                    continue;
+                }
+                let grow_max = Vec3::splat(fc.max_bound);
+                if pl.low.cmpgt(tri_high + grow_max).any()
+                    || pl.high.cmplt(tri_low - grow_max).any()
+                {
+                    continue;
+                }
+                let goal = *goal_cache.get_or_insert_with(|| {
+                    (targets_now[k[0]] + targets_now[k[1]] + targets_now[k[2]]) / 3.0
+                });
+                let tri_center = *center_cache.get_or_insert_with(|| (at[0] + at[1] + at[2]) / 3.0);
+                if loose && !on_own_side(tri_center, goal, [pl.p, pl.q]) {
+                    continue;
+                }
+                let bound = if fc.shaped {
+                    fc.max_bound
+                } else {
                     let line_now = Capsule {
-                        ends: [p, q],
+                        ends: [pl.p, pl.q],
                         radius: 0.0,
                         turn: Quat::IDENTITY,
                     };
-                    let bound = match shaped {
-                        Some(_) => contact.radius.max(contact.bare) + FIT_MOST + fabric.thickness,
-                        None => contact.now(&line_now, goal),
-                    };
-                    let at = k.map(|k| positions[k]);
-                    if loose {
-                        let middle = (at[0] + at[1] + at[2]) / 3.0;
-                        let goal = k.map(|k| targets_now[k]);
-                        if !on_own_side(middle, (goal[0] + goal[1] + goal[2]) / 3.0, [p, q]) {
+                    let b = Contact {
+                        capsule: fc.line as usize,
+                        radius: fc.radius,
+                        bare: fc.bare,
+                    }
+                    .now(&line_now, goal);
+                    if b < fc.max_bound {
+                        let grow = Vec3::splat(b);
+                        if pl.low.cmpgt(tri_high + grow).any()
+                            || pl.high.cmplt(tri_low - grow).any()
+                        {
                             continue;
                         }
                     }
-                    let grow = Vec3::splat(bound);
-                    let low = at[0].min(at[1]).min(at[2]) - grow;
-                    let high = at[0].max(at[1]).max(at[2]) + grow;
-                    if p.min(q).cmpgt(high).any() || p.max(q).cmplt(low).any() {
+                    b
+                };
+                let cp = tri_center - pl.p;
+                let t_c = (cp.dot(pl.pq) * pl.inv_len_sq).clamp(0.0, 1.0);
+                let c_off = cp - pl.pq * t_c;
+                let d_seg_sq = c_off.length_squared();
+                let b_eps = bound + 1e-4;
+                let outside_bound = if d_seg_sq > 1e-12 {
+                    let seg_max = pl.p.dot(c_off).max(pl.q.dot(c_off));
+                    let tri_min = at[0].dot(c_off).min(at[1].dot(c_off)).min(at[2].dot(c_off));
+                    let sep = tri_min - seg_max;
+                    sep > 0.0 && sep * sep > b_eps * b_eps * d_seg_sq
+                } else {
+                    false
+                };
+                let (raw_normal, area) = *raw_normal_cache.get_or_insert_with(|| {
+                    let rn = (at[1] - at[0]).cross(at[2] - at[0]);
+                    (rn, rn.length_squared())
+                });
+                let beside_end = |end: Vec3, wide_sq: f32| {
+                    let off = end - tri_center;
+                    off.length_squared() * area - off.dot(raw_normal) * off.dot(raw_normal)
+                        > wide_sq * area * BESIDE
+                };
+                if outside_bound {
+                    let wide_sq = *wide_sq_cache.get_or_insert_with(|| {
+                        at[0]
+                            .distance_squared(tri_center)
+                            .max(at[1].distance_squared(tri_center))
+                            .max(at[2].distance_squared(tri_center))
+                    });
+                    if beside_end(pl.p, wide_sq) && beside_end(pl.q, wide_sq) {
                         continue;
                     }
-                    // A triangle wholly farther from the line than it keeps
-                    // is pushed only when an end of the line faces its
-                    // inside from the wrong side. Most triangles near a
-                    // line are neither that near nor faced by an end, and
-                    // the nearest points need not be found for them.
-                    let middle = (at[0] + at[1] + at[2]) / 3.0;
-                    let wide = (at[0].distance_squared(middle))
-                        .max(at[1].distance_squared(middle))
-                        .max(at[2].distance_squared(middle));
-                    let most = match shaped {
-                        Some(_) => (contact.radius.max(contact.bare))
-                            .max(shape_most[line.capsule] + fabric.thickness),
-                        None => bound,
-                    };
-                    let clear = most + wide.sqrt() + CLEAR;
-                    if middle.distance_squared(closest_on_segment(middle, p, q)) > clear * clear {
-                        let flat = (at[1] - at[0]).cross(at[2] - at[0]);
-                        let area = flat.length_squared();
-                        let beside = |end: Vec3| {
-                            let off = end - middle;
-                            off.length_squared() * area - off.dot(flat) * off.dot(flat)
-                                > wide * area * BESIDE
-                        };
-                        if beside(p) && beside(q) {
+                }
+                let Some(normal) = *normal_cache.get_or_insert_with(|| raw_normal.try_normalize())
+                else {
+                    continue;
+                };
+                let (start, start_normal, sn_eps) = *start_cache.get_or_insert_with(|| {
+                    let s = [previous[k[0]], previous[k[1]], previous[k[2]]];
+                    let sn = (s[1] - s[0]).cross(s[2] - s[0]);
+                    let eps = 1e-6 * (sn.x.abs() + sn.y.abs() + sn.z.abs());
+                    (s, sn, eps)
+                });
+                let dp0 = (start[0] - pl.was_p).dot(start_normal);
+                let dq0 = (start[0] - pl.was_q).dot(start_normal);
+                let known_start_side: Option<f32> = if dp0 > sn_eps && dq0 > sn_eps {
+                    Some(1.0)
+                } else if dp0 < -sn_eps && dq0 < -sn_eps {
+                    Some(-1.0)
+                } else {
+                    None
+                };
+                if let Some(s_sign) = known_start_side {
+                    let side = s_sign * normal.dot(start_normal);
+                    let way_now = if side < 0.0 { -normal } else { normal };
+                    let d_p = (at[0] - pl.p).dot(way_now);
+                    let d_q = (at[0] - pl.q).dot(way_now);
+                    if d_p > bound + 1e-5 && d_q > bound + 1e-5 {
+                        continue;
+                    }
+                    if d_p > 1e-5 && d_q > 1e-5 {
+                        if outside_bound {
+                            continue;
+                        }
+                    } else if d_p < 0.0 && d_q < 0.0 {
+                        let wide_sq = *wide_sq_cache.get_or_insert_with(|| {
+                            at[0]
+                                .distance_squared(tri_center)
+                                .max(at[1].distance_squared(tri_center))
+                                .max(at[2].distance_squared(tri_center))
+                        });
+                        if beside_end(pl.p, wide_sq) && beside_end(pl.q, wide_sq) {
                             continue;
                         }
                     }
-                    let (shares, on_line, crossed) = nearest_to_segment([p, q], at);
-                    let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
-                    let away = on - on_line;
-                    // A triangle that is nearest to the line at an edge or a
-                    // corner, and farther than the line keeps it, is not pushed
-                    // whichever side it started on. The side is not worked out
-                    // for it, nor the radius when it is farther than the most
-                    // the line can keep it.
-                    let facing = shares.iter().all(|&share| share > FACING);
-                    let apart = !crossed && !facing;
-                    if apart && away.length_squared() >= most * most {
+                }
+                let (shares, on_line, did_cross) =
+                    nearest_to_segment_ex([pl.p, pl.q], pl.pq, pl.len_sq, at, raw_normal, normal);
+                let on = at[0] * shares[0] + at[1] * shares[1] + at[2] * shares[2];
+                let away = on - on_line;
+                let all_facing = shares[0] > FACING && shares[1] > FACING && shares[2] > FACING;
+                let mut d_sq = 0.0f32;
+                if !did_cross && !all_facing {
+                    d_sq = away.length_squared();
+                    if d_sq >= bound * bound || d_sq < 1e-12 {
                         continue;
                     }
-                    let Some(was) = line.at(capsules_was) else {
-                        continue;
-                    };
-                    let start = k.map(|k| previous[k]);
-                    if crosses(was[0], was[1], start[0], start[1], start[2]) {
-                        continue;
-                    }
-                    let Some(normal) = (at[1] - at[0]).cross(at[2] - at[0]).try_normalize() else {
-                        continue;
-                    };
-                    let radius = match shaped {
-                        Some(posed) => {
-                            let thick = fabric.thickness;
-                            pattern
-                                .body
-                                .keep(contact, (line.capsule, posed), (on, goal), thick)
-                        }
-                        None => bound,
-                    };
-                    if apart && radius - away.length() <= 0.0 {
+                }
+                let radius = if fc.shaped && pl.capsule < capsules_now.len() {
+                    let posed = &capsules_now[pl.capsule];
+                    let r = pattern.body.keep_shaped(
+                        pl.capsule,
+                        (fc.radius, fc.bare, pattern.body.lower_leg(pl.capsule)),
+                        (posed, posed_caps.scalar[pl.capsule].turn_inv),
+                        (on, goal),
+                        fabric.thickness,
+                    );
+                    if !did_cross && !all_facing && d_sq >= r * r {
                         continue;
                     }
-                    let (start_shares, start_line, _) = nearest_to_segment(was, start);
+                    r
+                } else {
+                    bound
+                };
+                let sum = weights[k[0]] * shares[0] * shares[0]
+                    + weights[k[1]] * shares[1] * shares[1]
+                    + weights[k[2]] * shares[2] * shares[2];
+                if sum < 1e-9 {
+                    continue;
+                }
+                let (way, was_crossed) = if let Some(s_sign) = known_start_side {
+                    let way = if s_sign * normal.dot(start_normal) < 0.0 {
+                        -normal
+                    } else {
+                        normal
+                    };
+                    (way, false)
+                } else {
+                    let pq = pl.was_q - pl.was_p;
+                    let (start_shares, start_line, start_crossed) = nearest_to_segment_ex(
+                        [pl.was_p, pl.was_q],
+                        pq,
+                        pq.length_squared(),
+                        start,
+                        start_normal,
+                        start_normal.normalize_or_zero(),
+                    );
                     let start_on = start[0] * start_shares[0]
                         + start[1] * start_shares[1]
                         + start[2] * start_shares[2];
-                    let start_normal = (start[1] - start[0]).cross(start[2] - start[0]);
                     let side = (start_on - start_line).dot(start_normal) * normal.dot(start_normal);
                     let way = if side < 0.0 { -normal } else { normal };
-                    let (way, depth) = if crossed {
-                        (way, (p - on).dot(way).max((q - on).dot(way)) + radius)
-                    } else if facing {
-                        (way, radius - away.dot(way))
-                    } else {
-                        let distance = away.length();
-                        if away.dot(way) <= 0.0 || distance < 1e-6 {
-                            continue;
-                        }
-                        (away / distance, radius - distance)
-                    };
-                    let depth = depth.min(settings.max_step);
-                    let sum: f32 = (0..3).map(|i| weights[k[i]] * shares[i] * shares[i]).sum();
-                    if depth <= 0.0 || sum < 1e-9 {
+                    (way, start_crossed)
+                };
+                let (way, depth) = if did_cross {
+                    (way, (pl.p - on).dot(way).max((pl.q - on).dot(way)) + radius)
+                } else if all_facing {
+                    (way, radius - away.dot(way))
+                } else {
+                    let distance = d_sq.sqrt();
+                    if away.dot(way) <= 0.0 || distance < 1e-6 {
                         continue;
                     }
-                    let along = capsules_now
-                        .get(line.capsule)
-                        .map_or(0.0, |posed| axis_share(on_line, posed));
-                    for i in 0..3 {
-                        let w = weights[k[i]] * shares[i];
-                        if w == 0.0 {
-                            continue;
-                        }
-                        positions[k[i]] += way * (depth * (w / sum).min(1.0));
-                        around = boxed(positions, k);
-                        touched[k[i]] = Some(Touched {
-                            capsule: Some(line.capsule),
-                            normal: way,
-                            along,
-                        });
+                    (away / distance, radius - distance)
+                };
+                let depth = depth.min(settings.max_step);
+                if depth <= 0.0 {
+                    continue;
+                }
+                if was_crossed {
+                    continue;
+                }
+                let along = capsules_now
+                    .get(pl.capsule)
+                    .map_or(0.0, |posed| axis_share(on_line, posed));
+                for i in 0..3 {
+                    let w = weights[k[i]] * shares[i];
+                    if w == 0.0 {
+                        continue;
                     }
-                    left = near(around, contacts, c + 1);
+                    positions[k[i]] += way * (depth * (w / sum).min(1.0));
+                    touched[k[i]] = Some(Touched {
+                        capsule: Some(pl.capsule),
+                        normal: way,
+                        along,
+                    });
+                }
+                at = [positions[k[0]], positions[k[1]], positions[k[2]]];
+                tri_low = at[0].min(at[1]).min(at[2]);
+                tri_high = at[0].max(at[1]).max(at[2]);
+                raw_normal_cache = None;
+                normal_cache = None;
+                center_cache = None;
+                wide_sq_cache = None;
+                if use_mask {
+                    hit_mask = posed_lines.hit_mask(tri_low, tri_high) & line_mask;
+                    m = if line_idx < 63 {
+                        hit_mask & (!0u64 << (line_idx + 1))
+                    } else {
+                        0
+                    };
                 }
             }
         }
@@ -2882,16 +3665,27 @@ impl Cloth {
         let pattern = &self.pattern;
         normals_of(&pattern.triangles, &self.targets, &mut self.surface);
         normals_of(&pattern.triangles, &self.positions, &mut self.normals);
+        for ((turn, &was), &now) in self
+            .particle_turns
+            .iter_mut()
+            .zip(&self.surface)
+            .zip(&self.normals)
+        {
+            *turn = match (was.try_normalize(), now.try_normalize()) {
+                (Some(was), Some(now)) => Quat::from_rotation_arc(was, now),
+                _ => Quat::IDENTITY,
+            };
+        }
         self.drawn.clear();
         let anchor = self.anchor_world;
         for (index, drawn) in pattern.drawn.iter().enumerate() {
             let normal = skinned(&self.bone_matrices, &drawn.skin, |m| {
                 m.transform_vector3(drawn.normal)
             });
-            let (at, was, now) = match drawn.drawing {
+            let (at, turn) = match drawn.drawing {
                 Drawing::Particle(p) => {
                     let p = p as usize;
-                    (self.positions[p], self.surface[p], self.normals[p])
+                    (self.positions[p], self.particle_turns[p])
                 }
                 Drawing::Follower(follower) => {
                     let corners = pattern.triangles[follower.triangle as usize];
@@ -2902,7 +3696,12 @@ impl Cloth {
                         follower_frame(corners, follower.shares, &self.positions, &self.normals);
                     let was =
                         follower_normal(corners, follower.shares, &self.targets, &self.surface);
-                    (on + frame * follower.offset, was, frame.z_axis)
+                    let now = frame.z_axis;
+                    let turn = match (was.try_normalize(), now.try_normalize()) {
+                        (Some(was), Some(now)) => Quat::from_rotation_arc(was, now),
+                        _ => Quat::IDENTITY,
+                    };
+                    (on + frame * follower.offset, turn)
                 }
                 Drawing::Skinned(thighs, nearest) => {
                     let at = skinned(&self.bone_matrices, &drawn.skin, |m| {
@@ -2930,12 +3729,8 @@ impl Cloth {
                         (ways, &mut self.drawn_offsets[index]),
                         self.waist_slide,
                     );
-                    (at, Vec3::Z, Vec3::Z)
+                    (at, Quat::IDENTITY)
                 }
-            };
-            let turn = match (was.try_normalize(), now.try_normalize()) {
-                (Some(was), Some(now)) => Quat::from_rotation_arc(was, now),
-                _ => Quat::IDENTITY,
             };
             let normal = (turn * normal).normalize_or_zero();
             self.drawn
@@ -3064,50 +3859,75 @@ impl Cloth {
 
     /// Marks each particle of an edge that passes through a triangle of the
     /// sheet, and each corner of that triangle, as tangled.
+    #[inline(never)]
     fn find_tangles(&mut self) {
         let Cloth {
             pattern,
             positions,
-            grid,
-            tangle_marks,
+            tangle_bvh,
+            tangle_lows,
+            tangle_highs,
+            tangle_hits,
             tangled,
+            has_tangles,
             ..
         } = self;
         tangled.fill(false);
-        let half = (pattern.edges.iter())
-            .map(|edge| positions[edge.a as usize].distance(positions[edge.b as usize]))
-            .fold(0.0, f32::max)
-            / 2.0;
-        // An edge that crosses a triangle overlaps its box, so the grid
-        // holds the triangles' own boxes. A crossing also has the edge's
-        // middle within `half` of the triangle's box, which is kept as the
-        // rule it always was.
-        grid.fill(&pattern.triangles, positions, TANGLE_MARGIN);
-        tangle_marks.clear();
-        tangle_marks.resize(pattern.triangles.len().div_ceil(64), 0);
+        *has_tangles = false;
+        let tri_count = pattern.triangles.len();
+        let edge_count = pattern.edges.len();
+        if tri_count == 0 || edge_count == 0 {
+            return;
+        }
+        let triangles = &pattern.triangles[..tri_count];
+        let edges = &pattern.edges[..edge_count];
         let margin = Vec3::splat(TANGLE_MARGIN);
-        for edge in &pattern.edges {
-            let (p, q) = (positions[edge.a as usize], positions[edge.b as usize]);
-            let middle = (p + q) / 2.0;
-            grid.mark_overlapping((p.min(q) - margin, p.max(q) + margin), tangle_marks);
-            while let Some(t) = take_mark(tangle_marks, 0) {
-                let corners = pattern.triangles[t];
-                if corners.contains(&edge.a) || corners.contains(&edge.b) {
-                    continue;
-                }
-                let [a, b, c] = corners.map(|k| positions[k as usize]);
-                let low = a.min(b).min(c) - Vec3::splat(half);
-                let high = a.max(b).max(c) + Vec3::splat(half);
-                if !(middle.cmpge(low).all() && middle.cmple(high).all()) {
-                    continue;
-                }
-                if crosses(p, q, a, b, c) {
-                    for k in corners.into_iter().chain([edge.a, edge.b]) {
-                        tangled[k as usize] = true;
-                    }
-                }
+        tangle_lows.clear();
+        tangle_highs.clear();
+        tangle_lows.reserve(tri_count);
+        tangle_highs.reserve(tri_count);
+        for corners in triangles {
+            let va = positions[corners[0] as usize];
+            let vb = positions[corners[1] as usize];
+            let vc = positions[corners[2] as usize];
+            tangle_lows.push(va.min(vb).min(vc) - margin);
+            tangle_highs.push(va.max(vb).max(vc) + margin);
+        }
+        tangle_bvh.build(tangle_lows, tangle_highs, None);
+        let mut max_len_sq = 0.0f32;
+        for edge in edges {
+            let p = positions[edge.a as usize];
+            let q = positions[edge.b as usize];
+            max_len_sq = max_len_sq.max(p.distance_squared(q));
+        }
+        let half_vec = Vec3::splat(max_len_sq.sqrt() * 0.5);
+        let items = tangle_bvh.items.as_slice();
+        if tangle_hits.capacity() < tri_count {
+            tangle_hits.reserve(tri_count);
+        }
+        let mut any_tangled = false;
+        for edge in edges {
+            let (ea, eb) = (edge.a, edge.b);
+            let (p, q_pt) = (positions[ea as usize], positions[eb as usize]);
+            let el = p.min(q_pt) - margin;
+            let eh = p.max(q_pt) + margin;
+            let middle = (p + q_pt) * 0.5;
+            let mut edge_tangled = tangled[ea as usize] && tangled[eb as usize];
+            tangle_bvh.query_ranks(el, eh, 0, tangle_hits);
+            for &rank in tangle_hits.iter() {
+                let t = items[rank as usize] as usize;
+                check_tangle_tri(
+                    t,
+                    (ea, eb),
+                    (p, q_pt, middle, half_vec),
+                    (triangles, positions),
+                    tangled,
+                    &mut edge_tangled,
+                    &mut any_tangled,
+                );
             }
         }
+        *has_tangles = any_tangled;
     }
 
     /// The particle that draws each vertex of sheet `sheet`, in the order of
@@ -3230,6 +4050,11 @@ const TANGLE_RATE: f32 = 30.0;
 /// more frames.
 const SELF_RATE: f32 = 120.0;
 
+/// An end of a line lies beside a triangle, and does not face its inside,
+/// when it is farther from the triangle's middle across the triangle's face
+/// than the farthest corner is, by this share of the distance squared.
+const BESIDE: f32 = 1.01;
+
 /// How many times a particle goes over the capsules it meets in a substep,
 /// as the strand solver's `CONTACT_PASSES`.
 const CONTACT_PASSES: usize = 2;
@@ -3259,12 +4084,7 @@ fn skinned(matrices: &[Mat4], skin: &[(u32, f32); 4], place: impl Fn(&Mat4) -> V
 /// line has no steady way, and the way is straight out from where they meet.
 /// `None` when the point is inside fewer than two.
 fn between(at: Vec3, target: Vec3, contacts: &[Contact], posed: &[Capsule]) -> Option<Vec3> {
-    // A contact whose radius was never worked out (`Cloth::collide`) is one
-    // that the point is outside of.
     let mut inside = contacts.iter().filter_map(|contact| {
-        if contact.radius.is_nan() {
-            return None;
-        }
         let capsule = posed.get(contact.capsule)?;
         let on_axis = closest_on_segment(at, capsule.ends[0], capsule.ends[1]);
         (at.distance(on_axis) < contact.radius).then_some((contact.capsule, on_axis))
@@ -3429,6 +4249,59 @@ fn clear_of(
     at
 }
 
+/// Fast SIMD-filtered variant of `clear_of` for `cap_count <= 64`.
+fn clear_of_fast(
+    target: Vec3,
+    toward: Vec3,
+    p_contacts: &[ParticleContact],
+    slot_row: &[u8],
+    (posed, posed_caps, turns): (&[Capsule], &PosedCapsules, &[Option<Quat>]),
+) -> Vec3 {
+    let mut at = target;
+    let mut mask = posed_caps.near_mask(at);
+    while mask != 0 {
+        let c = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        let slot = slot_row[c];
+        if slot == u8::MAX {
+            continue;
+        }
+        let pc = p_contacts[slot as usize];
+        let sc = &posed_caps.scalar[c];
+        if dist_sq_cap(at, sc) >= pc.max_radius_sq {
+            continue;
+        }
+        let capsule = &posed[c];
+        let [a, b] = capsule.ends;
+        let on_axis = closest_on_segment(at, a, b);
+        let radius = Contact {
+            capsule: c,
+            radius: pc.radius,
+            bare: pc.bare,
+        }
+        .now(capsule, target);
+        if at.distance(on_axis) >= radius {
+            continue;
+        }
+        let side = pc.has_side().then_some(pc.side);
+        let way = turned(side, turns.get(c))
+            .or_else(|| (toward - closest_on_segment(toward, a, b)).try_normalize())
+            .or_else(|| (at - on_axis).try_normalize());
+        if let Some(way) = way {
+            let next = out_toward(at, way, capsule, radius);
+            if next != at {
+                at = next;
+                mask = if c < 63 {
+                    posed_caps.near_mask(at) & (!0u64 << (c + 1))
+                } else {
+                    0
+                };
+            }
+        }
+    }
+    at
+}
+
 /// A thigh's side at rest, `side`, turned as the thigh has turned.
 fn turned(side: Option<Vec3>, turn: Option<&Option<Quat>>) -> Option<Vec3> {
     Some(turn.copied().flatten()? * side?)
@@ -3497,26 +4370,64 @@ fn lines_of(body: &Body) -> Vec<Line> {
     lines
 }
 
-/// How much farther than it keeps a triangle must lie from a line to be
-/// left alone without its nearest points being found (metres), against
-/// rounding.
-const CLEAR: f32 = 1e-3;
-
-/// An end of a line lies beside a triangle, and does not face its inside,
-/// when it is farther from the triangle's middle across the triangle's face
-/// than the farthest corner is, by this share of the distance squared.
-const BESIDE: f32 = 1.01;
-
 /// A triangle's corner shares are each above this where a line faces the
 /// triangle's inside, rather than an edge or a corner.
 const FACING: f32 = 1e-4;
 
 /// The shares of the corners `at` in the point of the triangle nearest to
-/// the segment `p`..`q`, the segment's point nearest to it, and whether the
-/// segment passes through the triangle (`crosses`).
-fn nearest_to_segment([p, q]: [Vec3; 2], at: [Vec3; 3]) -> ([f32; 3], Vec3, bool) {
+/// the segment `p`..`q`, and the segment's point nearest to it.
+fn nearest_to_segment([p, q]: [Vec3; 2], at: [Vec3; 3]) -> ([f32; 3], Vec3) {
+    let normal = (at[1] - at[0]).cross(at[2] - at[0]);
+    let unit_normal = normal.normalize_or_zero();
+    let pq = q - p;
+    let (shares, on_line, _) =
+        nearest_to_segment_ex([p, q], pq, pq.length_squared(), at, normal, unit_normal);
+    (shares, on_line)
+}
+
+#[inline]
+fn closest_between_pq((p0, p1): (Vec3, Vec3), (q0, dq, e): (Vec3, Vec3, f32)) -> (f32, Vec3, Vec3) {
+    const TINY: f32 = 1e-12;
+    let (dp, r) = (p1 - p0, p0 - q0);
+    let (a, f) = (dp.length_squared(), dq.dot(r));
+    let (s, t) = if a <= TINY && e <= TINY {
+        (0.0, 0.0)
+    } else if a <= TINY {
+        (0.0, (f / e).clamp(0.0, 1.0))
+    } else {
+        let c = dp.dot(r);
+        if e <= TINY {
+            ((-c / a).clamp(0.0, 1.0), 0.0)
+        } else {
+            let b = dp.dot(dq);
+            let denominator = a * e - b * b;
+            let s = if denominator > TINY {
+                ((b * f - c * e) / denominator).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let t = (b * s + f) / e;
+            if t < 0.0 {
+                ((-c / a).clamp(0.0, 1.0), 0.0)
+            } else if t > 1.0 {
+                (((b - c) / a).clamp(0.0, 1.0), 1.0)
+            } else {
+                (s, t)
+            }
+        }
+    };
+    (s, p0 + dp * s, q0 + dq * t)
+}
+
+fn nearest_to_segment_ex(
+    [p, q]: [Vec3; 2],
+    pq: Vec3,
+    e: f32,
+    at: [Vec3; 3],
+    normal: Vec3,
+    unit_normal: Vec3,
+) -> ([f32; 3], Vec3, bool) {
     let [a, b, c] = at;
-    let normal = (b - a).cross(c - a);
     let (dp, dq) = ((p - a).dot(normal), (q - a).dot(normal));
     if dp * dq <= 0.0 && dp != dq {
         let x = p + (q - p) * (dp / (dp - dq));
@@ -3524,17 +4435,30 @@ fn nearest_to_segment([p, q]: [Vec3; 2], at: [Vec3; 3]) -> ([f32; 3], Vec3, bool
             return (shares, x, true);
         }
     }
-    let mut best = (f32::MAX, [1.0, 0.0, 0.0], p);
-    for end in [p, q] {
-        let shares = closest_on_triangle(end, a, b, c);
-        let on = a * shares[0] + b * shares[1] + c * shares[2];
-        let distance = end.distance_squared(on);
-        if distance < best.0 {
-            best = (distance, shares, end);
+    let has_unit = unit_normal != Vec3::ZERO;
+    let (hp, hq) = if has_unit {
+        ((p - a).dot(unit_normal), (q - a).dot(unit_normal))
+    } else {
+        (0.0, 0.0)
+    };
+    let p_first = !has_unit || hp.abs() <= hq.abs();
+    let (first_end, second_end, h_second) = if p_first { (p, q, hq) } else { (q, p, hp) };
+    let ab = b - a;
+    let ac = c - a;
+    let shares1 = closest_on_triangle_edges(first_end, a, b, c, ab, ac);
+    let on1 = a * shares1[0] + b * shares1[1] + c * shares1[2];
+    let dist1 = first_end.distance_squared(on1);
+    let mut best = (dist1, shares1, first_end);
+    if !has_unit || h_second * h_second < best.0 * 1.0001 + 1e-12 {
+        let shares2 = closest_on_triangle_edges(second_end, a, b, c, ab, ac);
+        let on2 = a * shares2[0] + b * shares2[1] + c * shares2[2];
+        let dist2 = second_end.distance_squared(on2);
+        if dist2 < best.0 || (!p_first && dist2 == best.0) {
+            best = (dist2, shares2, second_end);
         }
     }
     for (i, j) in [(0, 1), (1, 2), (2, 0)] {
-        let (share, on_edge, on_line) = closest_between((at[i], at[j]), (p, q));
+        let (share, on_edge, on_line) = closest_between_pq((at[i], at[j]), (p, pq, e));
         let distance = on_edge.distance_squared(on_line);
         if distance < best.0 {
             let mut shares = [0.0; 3];
@@ -3544,6 +4468,241 @@ fn nearest_to_segment([p, q]: [Vec3; 2], at: [Vec3; 3]) -> ([f32; 3], Vec3, bool
         }
     }
     (best.1, best.2, false)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CapsuleBlock4 {
+    ax: Vec4,
+    ay: Vec4,
+    az: Vec4,
+    abx: Vec4,
+    aby: Vec4,
+    abz: Vec4,
+    inv_len_sq: Vec4,
+    max_r_sq: Vec4,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PosedCap {
+    a: Vec3,
+    ab: Vec3,
+    inv_len_sq: f32,
+    turn_inv: Quat,
+    low: Vec3,
+    high: Vec3,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PosedCapsules {
+    blocks: Vec<CapsuleBlock4>,
+    scalar: Vec<PosedCap>,
+}
+
+impl PosedCapsules {
+    fn fill(&mut self, capsules: &[Capsule], max_radius_sq: &[f32]) {
+        self.scalar.clear();
+        self.scalar.extend(capsules.iter().map(|c| {
+            let [a, b] = c.ends;
+            let ab = b - a;
+            PosedCap {
+                a,
+                ab,
+                inv_len_sq: 1.0 / ab.length_squared().max(1e-12),
+                turn_inv: c.turn.inverse(),
+                low: a.min(b),
+                high: a.max(b),
+            }
+        }));
+        self.blocks.clear();
+        let n = self.scalar.len();
+        for base in (0..n).step_by(4) {
+            let mut ax = [0.0f32; 4];
+            let mut ay = [0.0f32; 4];
+            let mut az = [0.0f32; 4];
+            let mut abx = [0.0f32; 4];
+            let mut aby = [0.0f32; 4];
+            let mut abz = [0.0f32; 4];
+            let mut inv_len_sq = [1.0f32; 4];
+            let mut max_r_sq = [-1.0f32; 4];
+            for lane in 0..4 {
+                let idx = base + lane;
+                if idx < n {
+                    let s = &self.scalar[idx];
+                    ax[lane] = s.a.x;
+                    ay[lane] = s.a.y;
+                    az[lane] = s.a.z;
+                    abx[lane] = s.ab.x;
+                    aby[lane] = s.ab.y;
+                    abz[lane] = s.ab.z;
+                    inv_len_sq[lane] = s.inv_len_sq;
+                    max_r_sq[lane] = max_radius_sq.get(idx).copied().unwrap_or(0.0);
+                }
+            }
+            self.blocks.push(CapsuleBlock4 {
+                ax: Vec4::from_array(ax),
+                ay: Vec4::from_array(ay),
+                az: Vec4::from_array(az),
+                abx: Vec4::from_array(abx),
+                aby: Vec4::from_array(aby),
+                abz: Vec4::from_array(abz),
+                inv_len_sq: Vec4::from_array(inv_len_sq),
+                max_r_sq: Vec4::from_array(max_r_sq),
+            });
+        }
+    }
+
+    #[inline]
+    fn near_mask(&self, at: Vec3) -> u64 {
+        let px_s = Vec4::splat(at.x);
+        let py_s = Vec4::splat(at.y);
+        let pz_s = Vec4::splat(at.z);
+        let mut mask = 0u64;
+        for (bi, blk) in self.blocks.iter().enumerate() {
+            let px = px_s - blk.ax;
+            let py = py_s - blk.ay;
+            let pz = pz_s - blk.az;
+            let dot = px * blk.abx + py * blk.aby + pz * blk.abz;
+            let t = (dot * blk.inv_len_sq).clamp(Vec4::ZERO, Vec4::ONE);
+            let dx = px - blk.abx * t;
+            let dy = py - blk.aby * t;
+            let dz = pz - blk.abz * t;
+            let d_sq = dx * dx + dy * dy + dz * dz;
+            mask |= u64::from(d_sq.cmplt(blk.max_r_sq).bitmask()) << (bi * 4);
+        }
+        mask
+    }
+}
+
+#[inline]
+fn dist_sq_cap(p: Vec3, sc: &PosedCap) -> f32 {
+    let ap = p - sc.a;
+    let t = (ap.dot(sc.ab) * sc.inv_len_sq).clamp(0.0, 1.0);
+    (ap - sc.ab * t).length_squared()
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PosedLine {
+    p: Vec3,
+    q: Vec3,
+    pq: Vec3,
+    len_sq: f32,
+    inv_len_sq: f32,
+    was_p: Vec3,
+    was_q: Vec3,
+    low: Vec3,
+    high: Vec3,
+    valid: bool,
+    was_valid: bool,
+    capsule: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LineBlock4 {
+    min_x: Vec4,
+    min_y: Vec4,
+    min_z: Vec4,
+    max_x: Vec4,
+    max_y: Vec4,
+    max_z: Vec4,
+}
+
+#[derive(Debug, Clone, Default)]
+struct PosedLines {
+    lines: Vec<PosedLine>,
+    blocks: Vec<LineBlock4>,
+}
+
+impl PosedLines {
+    fn fill(
+        &mut self,
+        lines: &[Line],
+        capsules_now: &[Capsule],
+        capsules_was: &[Capsule],
+        line_max_bound: &[f32],
+    ) {
+        self.lines.clear();
+        for line in lines {
+            let now = line.at(capsules_now);
+            let was = line.at(capsules_was);
+            let (p, q, valid) = match now {
+                Some([p, q]) => (p, q, true),
+                None => (Vec3::ZERO, Vec3::ZERO, false),
+            };
+            let (was_p, was_q, was_valid) = match was {
+                Some([p, q]) => (p, q, true),
+                None => (Vec3::ZERO, Vec3::ZERO, false),
+            };
+            let pq = q - p;
+            let len_sq = pq.length_squared();
+            let inv_len_sq = 1.0 / len_sq.max(1e-12);
+            self.lines.push(PosedLine {
+                p,
+                q,
+                pq,
+                len_sq,
+                inv_len_sq,
+                was_p,
+                was_q,
+                low: p.min(q),
+                high: p.max(q),
+                valid,
+                was_valid,
+                capsule: line.capsule,
+            });
+        }
+        self.blocks.clear();
+        let n = self.lines.len();
+        for base in (0..n).step_by(4) {
+            let mut min_x = [f32::INFINITY; 4];
+            let mut min_y = [f32::INFINITY; 4];
+            let mut min_z = [f32::INFINITY; 4];
+            let mut max_x = [f32::NEG_INFINITY; 4];
+            let mut max_y = [f32::NEG_INFINITY; 4];
+            let mut max_z = [f32::NEG_INFINITY; 4];
+            for lane in 0..4 {
+                let idx = base + lane;
+                if idx < n && self.lines[idx].valid {
+                    let pl = &self.lines[idx];
+                    let b = line_max_bound.get(idx).copied().unwrap_or(0.0) + 1e-4;
+                    min_x[lane] = pl.low.x - b;
+                    min_y[lane] = pl.low.y - b;
+                    min_z[lane] = pl.low.z - b;
+                    max_x[lane] = pl.high.x + b;
+                    max_y[lane] = pl.high.y + b;
+                    max_z[lane] = pl.high.z + b;
+                }
+            }
+            self.blocks.push(LineBlock4 {
+                min_x: Vec4::from_array(min_x),
+                min_y: Vec4::from_array(min_y),
+                min_z: Vec4::from_array(min_z),
+                max_x: Vec4::from_array(max_x),
+                max_y: Vec4::from_array(max_y),
+                max_z: Vec4::from_array(max_z),
+            });
+        }
+    }
+
+    #[inline]
+    fn hit_mask(&self, tri_low: Vec3, tri_high: Vec3) -> u64 {
+        let lx = Vec4::splat(tri_low.x);
+        let ly = Vec4::splat(tri_low.y);
+        let lz = Vec4::splat(tri_low.z);
+        let hx = Vec4::splat(tri_high.x);
+        let hy = Vec4::splat(tri_high.y);
+        let hz = Vec4::splat(tri_high.z);
+        let mut mask = 0u64;
+        for (bi, blk) in self.blocks.iter().enumerate() {
+            let hit = hx.cmpge(blk.min_x)
+                & lx.cmple(blk.max_x)
+                & hy.cmpge(blk.min_y)
+                & ly.cmple(blk.max_y)
+                & hz.cmpge(blk.min_z)
+                & lz.cmple(blk.max_z);
+            mask |= u64::from(hit.bitmask()) << (bi * 4);
+        }
+        mask
+    }
 }
 
 /// Whether the segment `p`..`q` passes through the triangle `a`, `b`, `c`.
@@ -3563,18 +4722,22 @@ fn on_own_side(at: Vec3, target: Vec3, [a, b]: [Vec3; 2]) -> bool {
     out.dot(goal) >= 0.0
 }
 
-/// The XPBD distance constraint between two particles, with the compliance
-/// over the substep's time squared.
-fn keep_distance(positions: &mut [Vec3], weights: &[f32], pair: Pair, alpha: f32) {
-    let (a, b) = (pair.a as usize, pair.b as usize);
+#[inline]
+fn keep_distance_len(
+    positions: &mut [Vec3],
+    weights: &[f32],
+    (a, b): (usize, usize),
+    between: Vec3,
+    length: f32,
+    rest: f32,
+    alpha: f32,
+) {
     let (wa, wb) = (weights[a], weights[b]);
-    let between = positions[b] - positions[a];
-    let length = between.length();
     if wa + wb == 0.0 || length < 1e-9 {
         return;
     }
     let way = between / length;
-    let lambda = -(length - pair.rest) / (wa + wb + alpha);
+    let lambda = -(length - rest) / (wa + wb + alpha);
     positions[a] -= way * (lambda * wa);
     positions[b] += way * (lambda * wb);
 }
@@ -3616,29 +4779,465 @@ fn normals_of(triangles: &[[u32; 3]], positions: &[Vec3], normals: &mut [Vec3]) 
     }
 }
 
-/// The triangles of the sheet sorted into the cells of a grid, by the box
-/// around each triangle. The grid is a hash of the cells, so it needs no
-/// bounds.
-#[derive(Debug, Clone, Default)]
-struct Grid {
-    size: f32,
-    starts: Vec<u32>,
-    next: Vec<u32>,
-    entries: Vec<u32>,
-    cells: Vec<(u32, u32)>,
-    /// The last triangle put in each bucket while the grid is filled.
-    last: Vec<u32>,
-    /// Each triangle's box, grown by the margin.
-    boxes: Vec<(Vec3A, Vec3A)>,
-    /// The number of buckets, a power of two: about four for each triangle,
-    /// and `BUCKETS` at most. Every bucket is cleared at each fill, so a
-    /// small sheet takes few.
-    buckets: usize,
+/// Flat contiguous triangle entry inside `FlatGrid`.
+#[derive(Debug, Clone, Copy, Default)]
+#[repr(C, align(32))]
+struct FlatTri {
+    tri: u32,
+    _pad: u32,
+    z_lo: f32,
+    z_hi: f32,
+    x_lo: f32,
+    x_hi: f32,
+    y_lo: f32,
+    y_hi: f32,
+}
+
+/// The triangles of the sheet sorted into contiguous flat buckets of a spatial hash grid.
+#[derive(Debug, Clone)]
+struct FlatGrid {
+    inv_size: f32,
+    starts: [u32; BUCKETS],
+    counts: [u32; BUCKETS],
+    last_tri: [u16; BUCKETS],
+    used_heads: Vec<u16>,
+    cell_pairs: Vec<(u16, u16)>,
+    tri_boxes: Vec<[f32; 6]>,
+    flat: Vec<FlatTri>,
+}
+
+impl Default for FlatGrid {
+    fn default() -> FlatGrid {
+        FlatGrid {
+            inv_size: 0.0,
+            starts: [0; BUCKETS],
+            counts: [0; BUCKETS],
+            last_tri: [GRID_NONE; BUCKETS],
+            used_heads: Vec::new(),
+            cell_pairs: Vec::new(),
+            tri_boxes: Vec::new(),
+            flat: Vec::new(),
+        }
+    }
 }
 
 /// How far a particle moves in `Cloth::separate_edges` before its grid is
 /// filled again.
-const EDGE_SLACK: f32 = 0.025;
+const EDGE_SLACK: f32 = 0.020;
+
+#[inline]
+fn spread_bits_10(mut v: u32) -> u32 {
+    v &= 0x3FF;
+    v = (v | (v << 16)) & 0x0300_00FF;
+    v = (v | (v << 8)) & 0x0300_F00F;
+    v = (v | (v << 4)) & 0x030C_30C3;
+    v = (v | (v << 2)) & 0x0924_9249;
+    v
+}
+
+#[inline]
+fn morton3d_10(s: Vec3, min_s: Vec3, scale: Vec3) -> u32 {
+    let x = ((s.x - min_s.x) * scale.x).clamp(0.0, 1023.0) as u32;
+    let y = ((s.y - min_s.y) * scale.y).clamp(0.0, 1023.0) as u32;
+    let z = ((s.z - min_s.z) * scale.z).clamp(0.0, 1023.0) as u32;
+    (spread_bits_10(x) << 2) | (spread_bits_10(y) << 1) | spread_bits_10(z)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Block8 {
+    min_x: [Vec4; 2],
+    max_x: [Vec4; 2],
+    min_y: [Vec4; 2],
+    max_y: [Vec4; 2],
+    min_z: [Vec4; 2],
+    max_z: [Vec4; 2],
+}
+
+impl Block8 {
+    #[inline]
+    fn from_arrays(
+        min_x: [f32; 8],
+        max_x: [f32; 8],
+        min_y: [f32; 8],
+        max_y: [f32; 8],
+        min_z: [f32; 8],
+        max_z: [f32; 8],
+    ) -> Block8 {
+        Block8 {
+            min_x: [
+                Vec4::from_slice(&min_x[0..4]),
+                Vec4::from_slice(&min_x[4..8]),
+            ],
+            max_x: [
+                Vec4::from_slice(&max_x[0..4]),
+                Vec4::from_slice(&max_x[4..8]),
+            ],
+            min_y: [
+                Vec4::from_slice(&min_y[0..4]),
+                Vec4::from_slice(&min_y[4..8]),
+            ],
+            max_y: [
+                Vec4::from_slice(&max_y[0..4]),
+                Vec4::from_slice(&max_y[4..8]),
+            ],
+            min_z: [
+                Vec4::from_slice(&min_z[0..4]),
+                Vec4::from_slice(&min_z[4..8]),
+            ],
+            max_z: [
+                Vec4::from_slice(&max_z[0..4]),
+                Vec4::from_slice(&max_z[4..8]),
+            ],
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[inline(always)]
+    fn overlap_mask(&self, lx: Vec4, hx: Vec4, ly: Vec4, hy: Vec4, lz: Vec4, hz: Vec4) -> u8 {
+        use std::arch::aarch64::{
+            vaddv_u8, vand_u8, vandq_u32, vcgeq_f32, vcleq_f32, vld1_u8, vld1q_f32, vmovn_u16,
+            vreinterpretq_u16_u32, vuzp1q_u16,
+        };
+        const MASK_BITS: [u8; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+        // SAFETY: `as_ref().as_ptr()` and `MASK_BITS` point to valid aligned/fixed-size arrays.
+        unsafe {
+            let vlx = vld1q_f32(lx.as_ref().as_ptr());
+            let vhx = vld1q_f32(hx.as_ref().as_ptr());
+            let vly = vld1q_f32(ly.as_ref().as_ptr());
+            let vhy = vld1q_f32(hy.as_ref().as_ptr());
+            let vlz = vld1q_f32(lz.as_ref().as_ptr());
+            let vhz = vld1q_f32(hz.as_ref().as_ptr());
+            let h0 = vandq_u32(
+                vandq_u32(
+                    vandq_u32(
+                        vcleq_f32(vld1q_f32(self.min_x[0].as_ref().as_ptr()), vhx),
+                        vcgeq_f32(vld1q_f32(self.max_x[0].as_ref().as_ptr()), vlx),
+                    ),
+                    vandq_u32(
+                        vcleq_f32(vld1q_f32(self.min_y[0].as_ref().as_ptr()), vhy),
+                        vcgeq_f32(vld1q_f32(self.max_y[0].as_ref().as_ptr()), vly),
+                    ),
+                ),
+                vandq_u32(
+                    vcleq_f32(vld1q_f32(self.min_z[0].as_ref().as_ptr()), vhz),
+                    vcgeq_f32(vld1q_f32(self.max_z[0].as_ref().as_ptr()), vlz),
+                ),
+            );
+            let h1 = vandq_u32(
+                vandq_u32(
+                    vandq_u32(
+                        vcleq_f32(vld1q_f32(self.min_x[1].as_ref().as_ptr()), vhx),
+                        vcgeq_f32(vld1q_f32(self.max_x[1].as_ref().as_ptr()), vlx),
+                    ),
+                    vandq_u32(
+                        vcleq_f32(vld1q_f32(self.min_y[1].as_ref().as_ptr()), vhy),
+                        vcgeq_f32(vld1q_f32(self.max_y[1].as_ref().as_ptr()), vly),
+                    ),
+                ),
+                vandq_u32(
+                    vcleq_f32(vld1q_f32(self.min_z[1].as_ref().as_ptr()), vhz),
+                    vcgeq_f32(vld1q_f32(self.max_z[1].as_ref().as_ptr()), vlz),
+                ),
+            );
+            let p16 = vuzp1q_u16(vreinterpretq_u16_u32(h0), vreinterpretq_u16_u32(h1));
+            let p8 = vmovn_u16(p16);
+            vaddv_u8(vand_u8(p8, vld1_u8(MASK_BITS.as_ptr())))
+        }
+    }
+
+    #[cfg(not(target_arch = "aarch64"))]
+    #[inline(always)]
+    fn overlap_mask(&self, lx: Vec4, hx: Vec4, ly: Vec4, hy: Vec4, lz: Vec4, hz: Vec4) -> u8 {
+        let hit0 = self.min_x[0].cmple(hx)
+            & self.max_x[0].cmpge(lx)
+            & self.min_y[0].cmple(hy)
+            & self.max_y[0].cmpge(ly)
+            & self.min_z[0].cmple(hz)
+            & self.max_z[0].cmpge(lz);
+        let hit1 = self.min_x[1].cmple(hx)
+            & self.max_x[1].cmpge(lx)
+            & self.min_y[1].cmple(hy)
+            & self.max_y[1].cmpge(ly)
+            & self.min_z[1].cmple(hz)
+            & self.max_z[1].cmpge(lz);
+        (hit0.bitmask() | (hit1.bitmask() << 4)) as u8
+    }
+
+    #[inline(always)]
+    fn bounds(&self) -> (f32, f32, f32, f32, f32, f32) {
+        (
+            self.min_x[0].min(self.min_x[1]).min_element(),
+            self.max_x[0].max(self.max_x[1]).max_element(),
+            self.min_y[0].min(self.min_y[1]).min_element(),
+            self.max_y[0].max(self.max_y[1]).max_element(),
+            self.min_z[0].min(self.min_z[1]).min_element(),
+            self.max_z[0].max(self.max_z[1]).max_element(),
+        )
+    }
+}
+
+fn pack_parent_blocks_vecs(lows: &[Vec3], highs: &[Vec3], out: &mut Vec<Block8>) {
+    out.clear();
+    let n = lows.len();
+    out.reserve(n.div_ceil(8));
+    for base in (0..n).step_by(8) {
+        let mut min_x = [f32::INFINITY; 8];
+        let mut max_x = [f32::NEG_INFINITY; 8];
+        let mut min_y = [f32::INFINITY; 8];
+        let mut max_y = [f32::NEG_INFINITY; 8];
+        let mut min_z = [f32::INFINITY; 8];
+        let mut max_z = [f32::NEG_INFINITY; 8];
+        let take = (n - base).min(8);
+        for lane in 0..take {
+            let lo = lows[base + lane];
+            let hi = highs[base + lane];
+            min_x[lane] = lo.x;
+            max_x[lane] = hi.x;
+            min_y[lane] = lo.y;
+            max_y[lane] = hi.y;
+            min_z[lane] = lo.z;
+            max_z[lane] = hi.z;
+        }
+        out.push(Block8::from_arrays(
+            min_x, max_x, min_y, max_y, min_z, max_z,
+        ));
+    }
+}
+
+fn pack_parent_blocks(children: &[Block8], out: &mut Vec<Block8>) {
+    out.clear();
+    let n = children.len();
+    out.reserve(n.div_ceil(8));
+    for base in (0..n).step_by(8) {
+        let mut min_x = [f32::INFINITY; 8];
+        let mut max_x = [f32::NEG_INFINITY; 8];
+        let mut min_y = [f32::INFINITY; 8];
+        let mut max_y = [f32::NEG_INFINITY; 8];
+        let mut min_z = [f32::INFINITY; 8];
+        let mut max_z = [f32::NEG_INFINITY; 8];
+        let take = (n - base).min(8);
+        for lane in 0..take {
+            let (lx, hx, ly, hy, lz, hz) = children[base + lane].bounds();
+            min_x[lane] = lx;
+            max_x[lane] = hx;
+            min_y[lane] = ly;
+            max_y[lane] = hy;
+            min_z[lane] = lz;
+            max_z[lane] = hz;
+        }
+        out.push(Block8::from_arrays(
+            min_x, max_x, min_y, max_y, min_z, max_z,
+        ));
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Bvh8 {
+    count: usize,
+    keys: Vec<u64>,
+    items: Vec<u32>,
+    leaf_lows: Vec<Vec3>,
+    leaf_highs: Vec<Vec3>,
+    leaves: Vec<Block8>,
+    nodes: Vec<Block8>,
+    roots: Vec<Block8>,
+}
+
+impl Bvh8 {
+    fn build_leaves_inner(&mut self, lows: &[Vec3], highs: &[Vec3], subset: Option<&[u32]>) {
+        let count = subset.map_or(lows.len(), |s| s.len());
+        self.count = count;
+        if count == 0 {
+            self.keys.clear();
+            self.items.clear();
+            self.leaf_lows.clear();
+            self.leaf_highs.clear();
+            self.leaves.clear();
+            return;
+        }
+        let mut min_s = Vec3::splat(f32::INFINITY);
+        let mut max_s = Vec3::splat(f32::NEG_INFINITY);
+        match subset {
+            Some(indices) => {
+                for &idx_u32 in indices {
+                    let i = idx_u32 as usize;
+                    let s = lows[i] + highs[i];
+                    min_s = min_s.min(s);
+                    max_s = max_s.max(s);
+                }
+            }
+            None => {
+                for i in 0..count {
+                    let s = lows[i] + highs[i];
+                    min_s = min_s.min(s);
+                    max_s = max_s.max(s);
+                }
+            }
+        }
+        let scale = Vec3::splat(1023.0) / (max_s - min_s).max(Vec3::splat(1e-6));
+        self.keys.clear();
+        self.keys.reserve(count);
+        match subset {
+            Some(indices) => {
+                for &idx_u32 in indices {
+                    let i = idx_u32 as usize;
+                    let m = morton3d_10(lows[i] + highs[i], min_s, scale);
+                    self.keys.push((u64::from(m) << 32) | u64::from(idx_u32));
+                }
+            }
+            None => {
+                for i in 0..count {
+                    let m = morton3d_10(lows[i] + highs[i], min_s, scale);
+                    self.keys.push((u64::from(m) << 32) | (i as u64));
+                }
+            }
+        }
+        self.keys.sort_unstable();
+        self.items.clear();
+        self.items
+            .extend(self.keys.iter().map(|&k| (k & 0xFFFF_FFFF) as u32));
+        let n_leaves = count.div_ceil(8);
+        self.leaves.clear();
+        self.leaf_lows.clear();
+        self.leaf_highs.clear();
+        self.leaves.reserve(n_leaves);
+        self.leaf_lows.reserve(n_leaves);
+        self.leaf_highs.reserve(n_leaves);
+        for base in (0..count).step_by(8) {
+            let mut min_x = [f32::INFINITY; 8];
+            let mut max_x = [f32::NEG_INFINITY; 8];
+            let mut min_y = [f32::INFINITY; 8];
+            let mut max_y = [f32::NEG_INFINITY; 8];
+            let mut min_z = [f32::INFINITY; 8];
+            let mut max_z = [f32::NEG_INFINITY; 8];
+            let mut bl = Vec3::splat(f32::INFINITY);
+            let mut bh = Vec3::splat(f32::NEG_INFINITY);
+            let take = (count - base).min(8);
+            for lane in 0..take {
+                let idx = self.items[base + lane] as usize;
+                let lo = lows[idx];
+                let hi = highs[idx];
+                bl = bl.min(lo);
+                bh = bh.max(hi);
+                min_x[lane] = lo.x;
+                max_x[lane] = hi.x;
+                min_y[lane] = lo.y;
+                max_y[lane] = hi.y;
+                min_z[lane] = lo.z;
+                max_z[lane] = hi.z;
+            }
+            self.leaf_lows.push(bl);
+            self.leaf_highs.push(bh);
+            self.leaves.push(Block8::from_arrays(
+                min_x, max_x, min_y, max_y, min_z, max_z,
+            ));
+        }
+    }
+
+    fn build(&mut self, lows: &[Vec3], highs: &[Vec3], subset: Option<&[u32]>) {
+        self.build_leaves_inner(lows, highs, subset);
+        if self.count == 0 {
+            self.nodes.clear();
+            self.roots.clear();
+            return;
+        }
+        pack_parent_blocks_vecs(&self.leaf_lows, &self.leaf_highs, &mut self.nodes);
+        pack_parent_blocks(&self.nodes, &mut self.roots);
+    }
+
+    fn build_leaves_only(&mut self, lows: &[Vec3], highs: &[Vec3], subset: &[u32]) {
+        self.build_leaves_inner(lows, highs, Some(subset));
+    }
+
+    #[inline(never)]
+    fn query_ranks(&self, low: Vec3, high: Vec3, min_rank: usize, out: &mut Vec<u32>) {
+        out.clear();
+        if min_rank >= self.count {
+            return;
+        }
+        let lx = Vec4::splat(low.x);
+        let hx = Vec4::splat(high.x);
+        let ly = Vec4::splat(low.y);
+        let hy = Vec4::splat(high.y);
+        let lz = Vec4::splat(low.z);
+        let hz = Vec4::splat(high.z);
+        let min_r = min_rank >> 9;
+        let min_n = min_rank >> 6;
+        let min_l = min_rank >> 3;
+        let r_mask0 = !0u8 << ((min_rank >> 6) & 7);
+        let n_mask0 = !0u8 << ((min_rank >> 3) & 7);
+        let l_mask0 = !0u8 << (min_rank & 7);
+        for (ri, root) in self.roots[min_r..].iter().enumerate() {
+            let r = min_r + ri;
+            let mut rm = root.overlap_mask(lx, hx, ly, hy, lz, hz);
+            if r == min_r {
+                rm &= r_mask0;
+            }
+            while rm != 0 {
+                let bn = rm.trailing_zeros() as usize;
+                rm &= rm - 1;
+                let n = (r << 3) + bn;
+                let mut nm = self.nodes[n].overlap_mask(lx, hx, ly, hy, lz, hz);
+                if n == min_n {
+                    nm &= n_mask0;
+                }
+                while nm != 0 {
+                    let bl = nm.trailing_zeros() as usize;
+                    nm &= nm - 1;
+                    let l = (n << 3) + bl;
+                    let mut lm = self.leaves[l].overlap_mask(lx, hx, ly, hy, lz, hz);
+                    if l == min_l {
+                        lm &= l_mask0;
+                    }
+                    while lm != 0 {
+                        let bi = lm.trailing_zeros() as usize;
+                        lm &= lm - 1;
+                        out.push(((l << 3) + bi) as u32);
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn query_leaves(&self, low: Vec3, high: Vec3, min_leaf: usize, out: &mut Vec<u32>) {
+        out.clear();
+        if min_leaf >= self.leaves.len() {
+            return;
+        }
+        let lx = Vec4::splat(low.x);
+        let hx = Vec4::splat(high.x);
+        let ly = Vec4::splat(low.y);
+        let hy = Vec4::splat(high.y);
+        let lz = Vec4::splat(low.z);
+        let hz = Vec4::splat(high.z);
+        let min_r = min_leaf >> 6;
+        let min_n = min_leaf >> 3;
+        let r_mask0 = !0u8 << ((min_leaf >> 3) & 7);
+        let n_mask0 = !0u8 << (min_leaf & 7);
+        for (ri, root) in self.roots[min_r..].iter().enumerate() {
+            let r = min_r + ri;
+            let mut rm = root.overlap_mask(lx, hx, ly, hy, lz, hz);
+            if r == min_r {
+                rm &= r_mask0;
+            }
+            while rm != 0 {
+                let bn = rm.trailing_zeros() as usize;
+                rm &= rm - 1;
+                let n = (r << 3) + bn;
+                let mut nm = self.nodes[n].overlap_mask(lx, hx, ly, hy, lz, hz);
+                if n == min_n {
+                    nm &= n_mask0;
+                }
+                while nm != 0 {
+                    let bl = nm.trailing_zeros() as usize;
+                    nm &= nm - 1;
+                    out.push(((n << 3) + bl) as u32);
+                }
+            }
+        }
+    }
+}
 
 /// The pairs of edges that `Cloth::separate_edges` tests, kept between
 /// substeps.
@@ -3647,7 +5246,7 @@ struct Pairing<'a> {
     /// Where each particle was when the pairs were found.
     at: &'a mut Vec<Vec3>,
     starts: &'a mut Vec<u32>,
-    pairs: &'a mut Vec<u32>,
+    pairs: &'a mut Vec<u16>,
 }
 
 impl Pairing<'_> {
@@ -3666,110 +5265,308 @@ impl Pairing<'_> {
     /// Each edge of `segments` paired with every later edge whose box,
     /// grown by `fold` and twice `EDGE_SLACK`, overlaps its own, where one
     /// of the two keeps apart from the others (`apart`,
-    /// `Pattern::edges_apart`) and the two share no end. The boxes are swept
-    /// in the order of their low ends along the axis where the fewest of
-    /// them overlap, and each box is tested against those still open there,
-    /// four at a time (`fours::Open`).
-    fn find(&mut self, (segments, apart): (&[[u32; 3]], &[bool]), positions: &[Vec3], fold: f32) {
+    /// `Pattern::edges_apart`), at least one endpoint is free (`free`),
+    /// and the two edges share no endpoint. Uses dual-leaf `Bvh8` overlap
+    /// culling for both `A × A` and `B × A`.
+    #[inline(never)]
+    fn find(
+        &mut self,
+        (segments, apart, free): (&[[u32; 3]], &[bool], &[bool]),
+        positions: &[Vec3],
+        fold: f32,
+    ) {
         self.at.clear();
         self.at.extend_from_slice(positions);
-        let grown = Vec3::splat(fold / 2.0 + EDGE_SLACK);
+        let n = segments.len();
+        if n == 0 {
+            self.starts.clear();
+            self.starts.push(0);
+            self.pairs.clear();
+            return;
+        }
+        assert!(n <= u16::MAX as usize);
+        let grown = Vec3::splat(fold * 0.5 + EDGE_SLACK);
         let Sweep {
-            boxes,
-            order,
-            open,
-            found,
-            axis,
-            by_high,
+            raw_low,
+            raw_high,
+            a_indices,
+            b_indices,
+            bvh_a,
+            bvh_b,
+            a_edge,
+            a_v0,
+            a_v1,
+            a_free,
+            a_low,
+            a_high,
+            b_edge,
+            b_v0,
+            b_v1,
+            b_free,
+            b_low,
+            b_high,
+            query_hits,
+            raw_pairs,
             counts,
         } = self.sweep;
-        boxes.clear();
-        boxes.extend(segments.iter().map(|&[p, q, _]| {
-            let (p, q) = (self.at[p as usize], self.at[q as usize]);
-            (p.min(q) - grown, p.max(q) + grown)
-        }));
-        let (mut least, mut most, mut widths) = (Vec3::MAX, Vec3::MIN, Vec3::ZERO);
-        for &(low, high) in boxes.iter() {
-            least = least.min(low);
-            most = most.max(high);
-            widths += high - low;
-        }
-        let crowded = widths / (most - least).max(Vec3::splat(1e-6));
-        let along = (0..3).fold(
-            0,
-            |best, k| if crowded[k] < crowded[best] { k } else { best },
-        );
-        if order.len() != segments.len() || *axis != along {
-            *axis = along;
-            order.clear();
-            order.extend(0..segments.len() as u32);
-            order.sort_unstable_by(|&a, &b| {
-                boxes[a as usize].0[along].total_cmp(&boxes[b as usize].0[along])
-            });
-        }
-        // The order of the last sweep is nearly right, so an insertion sort
-        // takes about one pass.
-        for k in 1..order.len() {
-            let mut at = k;
-            while at > 0
-                && boxes[order[at - 1] as usize].0[along] > boxes[order[at] as usize].0[along]
-            {
-                order.swap(at - 1, at);
-                at -= 1;
+        raw_low.clear();
+        raw_high.clear();
+        raw_low.reserve(n);
+        raw_high.reserve(n);
+        a_indices.clear();
+        b_indices.clear();
+        for (e, &[p, q, _]) in segments.iter().enumerate() {
+            let (vp, vq) = (self.at[p as usize], self.at[q as usize]);
+            raw_low.push(vp.min(vq) - grown);
+            raw_high.push(vp.max(vq) + grown);
+            if apart[e] {
+                a_indices.push(e as u32);
+            } else {
+                b_indices.push(e as u32);
             }
         }
-        open.clear();
-        found.clear();
-        let mut count = 0;
-        for &k in order.iter() {
-            let (low, high) = boxes[k as usize];
-            let [p, q, _] = segments[k as usize];
-            found.resize(count + open.len() + 4, (0, 0));
-            let new = fours::OpenBox {
-                edge: k,
-                keeps: apart[k as usize],
-                low,
-                high,
-                ends: [p, q],
-            };
-            count = open.meet(along, new, found, count);
+        let na = a_indices.len();
+        if na == 0 {
+            self.starts.clear();
+            self.starts.resize(n + 1, 0);
+            self.pairs.clear();
+            return;
         }
-        found.truncate(count);
-        // The pairs sorted by their lower edge, then by their higher one,
-        // in two counting passes: by the higher edge, then by the lower one
-        // with each edge's pairs kept in order.
-        let slots = segments.len() + 1;
+        bvh_a.build(raw_low, raw_high, Some(a_indices));
+        a_edge.clear();
+        a_v0.clear();
+        a_v1.clear();
+        a_free.clear();
+        a_low.clear();
+        a_high.clear();
+        a_edge.reserve(na);
+        a_v0.reserve(na);
+        a_v1.reserve(na);
+        a_free.reserve(na);
+        a_low.reserve(na);
+        a_high.reserve(na);
+        for &e_u32 in &bvh_a.items {
+            let e = e_u32 as usize;
+            a_edge.push(e_u32 as u16);
+            a_v0.push(segments[e][0]);
+            a_v1.push(segments[e][1]);
+            a_free.push(u8::from(free[e]));
+            a_low.push(raw_low[e]);
+            a_high.push(raw_high[e]);
+        }
+        raw_pairs.clear();
+        if raw_pairs.capacity() < n * 8 {
+            raw_pairs.reserve(n * 8);
+        }
+        let n_leaves_a = bvh_a.leaves.len();
+        if query_hits.capacity() < n_leaves_a {
+            query_hits.reserve(n_leaves_a);
+        }
+        // Pass 1: A x A
+        for la in 0..n_leaves_a {
+            let blk_a = bvh_a.leaves[la];
+            let base_a = la << 3;
+            let take_a = (na - base_a).min(8);
+            // Intra-leaf pairs
+            for i in 0..take_a.saturating_sub(1) {
+                let p = base_a + i;
+                let lo_p = a_low[p];
+                let hi_p = a_high[p];
+                let mut m = blk_a.overlap_mask(
+                    Vec4::splat(lo_p.x),
+                    Vec4::splat(hi_p.x),
+                    Vec4::splat(lo_p.y),
+                    Vec4::splat(hi_p.y),
+                    Vec4::splat(lo_p.z),
+                    Vec4::splat(hi_p.z),
+                ) & (!0u8 << (i + 1));
+                if m != 0 {
+                    let p_edge = a_edge[p];
+                    let (ia, ib) = (a_v0[p], a_v1[p]);
+                    let p_free = a_free[p];
+                    while m != 0 {
+                        let j = m.trailing_zeros() as usize;
+                        m &= m - 1;
+                        let q = base_a + j;
+                        if (p_free | a_free[q]) != 0 {
+                            let (ja, jb) = (a_v0[q], a_v1[q]);
+                            if ia != ja && ia != jb && ib != ja && ib != jb {
+                                let q_edge = a_edge[q];
+                                raw_pairs.push((p_edge.min(q_edge), p_edge.max(q_edge)));
+                            }
+                        }
+                    }
+                }
+            }
+            // Inter-leaf pairs (lb > la)
+            if la + 1 < n_leaves_a {
+                bvh_a.query_leaves(
+                    bvh_a.leaf_lows[la],
+                    bvh_a.leaf_highs[la],
+                    la + 1,
+                    query_hits,
+                );
+                for &lb_u32 in query_hits.iter() {
+                    let lb = lb_u32 as usize;
+                    let ll = bvh_a.leaf_lows[lb];
+                    let lh = bvh_a.leaf_highs[lb];
+                    let mut active_a = blk_a.overlap_mask(
+                        Vec4::splat(ll.x),
+                        Vec4::splat(lh.x),
+                        Vec4::splat(ll.y),
+                        Vec4::splat(lh.y),
+                        Vec4::splat(ll.z),
+                        Vec4::splat(lh.z),
+                    );
+                    let blk_b = bvh_a.leaves[lb];
+                    let base_b = lb << 3;
+                    while active_a != 0 {
+                        let i = active_a.trailing_zeros() as usize;
+                        active_a &= active_a - 1;
+                        let p = base_a + i;
+                        let lo_p = a_low[p];
+                        let hi_p = a_high[p];
+                        let mut m = blk_b.overlap_mask(
+                            Vec4::splat(lo_p.x),
+                            Vec4::splat(hi_p.x),
+                            Vec4::splat(lo_p.y),
+                            Vec4::splat(hi_p.y),
+                            Vec4::splat(lo_p.z),
+                            Vec4::splat(hi_p.z),
+                        );
+                        if m != 0 {
+                            let p_edge = a_edge[p];
+                            let (ia, ib) = (a_v0[p], a_v1[p]);
+                            let p_free = a_free[p];
+                            while m != 0 {
+                                let j = m.trailing_zeros() as usize;
+                                m &= m - 1;
+                                let q = base_b + j;
+                                if (p_free | a_free[q]) != 0 {
+                                    let (ja, jb) = (a_v0[q], a_v1[q]);
+                                    if ia != ja && ia != jb && ib != ja && ib != jb {
+                                        let q_edge = a_edge[q];
+                                        raw_pairs.push((p_edge.min(q_edge), p_edge.max(q_edge)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Pass 2: B x A (dual-leaf traversal)
+        if !b_indices.is_empty() {
+            let nb = b_indices.len();
+            bvh_b.build_leaves_only(raw_low, raw_high, b_indices);
+            b_edge.clear();
+            b_v0.clear();
+            b_v1.clear();
+            b_free.clear();
+            b_low.clear();
+            b_high.clear();
+            b_edge.reserve(nb);
+            b_v0.reserve(nb);
+            b_v1.reserve(nb);
+            b_free.reserve(nb);
+            b_low.reserve(nb);
+            b_high.reserve(nb);
+            for &e_u32 in &bvh_b.items {
+                let e = e_u32 as usize;
+                b_edge.push(e_u32 as u16);
+                b_v0.push(segments[e][0]);
+                b_v1.push(segments[e][1]);
+                b_free.push(u8::from(free[e]));
+                b_low.push(raw_low[e]);
+                b_high.push(raw_high[e]);
+            }
+            for lb in 0..bvh_b.leaves.len() {
+                bvh_a.query_leaves(bvh_b.leaf_lows[lb], bvh_b.leaf_highs[lb], 0, query_hits);
+                if query_hits.is_empty() {
+                    continue;
+                }
+                let blk_b = bvh_b.leaves[lb];
+                let base_b = lb << 3;
+                for &la_u32 in query_hits.iter() {
+                    let la = la_u32 as usize;
+                    let ll = bvh_a.leaf_lows[la];
+                    let lh = bvh_a.leaf_highs[la];
+                    let mut active_b = blk_b.overlap_mask(
+                        Vec4::splat(ll.x),
+                        Vec4::splat(lh.x),
+                        Vec4::splat(ll.y),
+                        Vec4::splat(lh.y),
+                        Vec4::splat(ll.z),
+                        Vec4::splat(lh.z),
+                    );
+                    let blk_a = bvh_a.leaves[la];
+                    let base_a = la << 3;
+                    while active_b != 0 {
+                        let i = active_b.trailing_zeros() as usize;
+                        active_b &= active_b - 1;
+                        let p = base_b + i;
+                        let lo_p = b_low[p];
+                        let hi_p = b_high[p];
+                        let mut m = blk_a.overlap_mask(
+                            Vec4::splat(lo_p.x),
+                            Vec4::splat(hi_p.x),
+                            Vec4::splat(lo_p.y),
+                            Vec4::splat(hi_p.y),
+                            Vec4::splat(lo_p.z),
+                            Vec4::splat(hi_p.z),
+                        );
+                        if m != 0 {
+                            let b_e = b_edge[p];
+                            let (ia, ib) = (b_v0[p], b_v1[p]);
+                            let p_free = b_free[p];
+                            while m != 0 {
+                                let j = m.trailing_zeros() as usize;
+                                m &= m - 1;
+                                let q = base_a + j;
+                                if (p_free | a_free[q]) != 0 {
+                                    let (ja, jb) = (a_v0[q], a_v1[q]);
+                                    if ia != ja && ia != jb && ib != ja && ib != jb {
+                                        let q_edge = a_edge[q];
+                                        raw_pairs.push((b_e.min(q_edge), b_e.max(q_edge)));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let raw = raw_pairs.as_slice();
         counts.clear();
-        counts.resize(slots, 0);
-        for &(_, high) in found.iter() {
-            counts[high as usize + 1] += 1;
-        }
-        for k in 1..slots {
-            counts[k] += counts[k - 1];
-        }
-        by_high.clear();
-        by_high.resize(found.len(), (0, 0));
-        for &pair in found.iter() {
-            let slot = &mut counts[pair.1 as usize];
-            by_high[*slot as usize] = pair;
-            *slot += 1;
+        counts.resize(n, 0);
+        let clo = &mut counts[..n];
+        for &(lo, _) in raw {
+            clo[lo as usize] += 1;
         }
         self.starts.clear();
-        self.starts.resize(slots, 0);
-        for &(low, _) in by_high.iter() {
-            self.starts[low as usize + 1] += 1;
+        self.starts.reserve(n + 1);
+        let mut acc = 0u32;
+        for c in clo.iter_mut() {
+            self.starts.push(acc);
+            let len = *c;
+            *c = acc;
+            acc += len;
         }
-        for k in 1..slots {
-            self.starts[k] += self.starts[k - 1];
+        self.starts.push(acc);
+        self.pairs.resize(acc as usize, 0);
+        let pairs_out = &mut self.pairs[..acc as usize];
+        for &(lo, hi) in raw {
+            let dst = &mut clo[lo as usize];
+            pairs_out[*dst as usize] = hi;
+            *dst += 1;
         }
-        counts.clear();
-        counts.extend_from_slice(self.starts);
-        self.pairs.clear();
-        self.pairs.resize(by_high.len(), 0);
-        for &(low, high) in by_high.iter() {
-            let slot = &mut counts[low as usize];
-            self.pairs[*slot as usize] = high;
-            *slot += 1;
+        let starts = &self.starts[..=n];
+        for i in 0..n {
+            let s = starts[i] as usize;
+            let e = starts[i + 1] as usize;
+            if e - s > 1 {
+                pairs_out[s..e].sort_unstable();
+            }
         }
     }
 }
@@ -3777,152 +5574,167 @@ impl Pairing<'_> {
 /// The scratch of `Pairing::find`.
 #[derive(Debug, Clone, Default)]
 struct Sweep {
-    /// Each edge's grown box.
-    boxes: Vec<(Vec3, Vec3)>,
-    /// The edges in the order of their boxes' low ends along `axis`.
-    order: Vec<u32>,
-    /// The edges whose boxes are open at the sweep's place.
-    open: fours::Open,
-    /// The pairs found, the lower edge first.
-    found: Vec<(u32, u32)>,
-    /// The axis the boxes were last swept along.
-    axis: usize,
-    /// The pairs sorted by their higher edge.
-    by_high: Vec<(u32, u32)>,
-    /// How many pairs lie before each edge's, while they are sorted.
+    raw_low: Vec<Vec3>,
+    raw_high: Vec<Vec3>,
+    a_indices: Vec<u32>,
+    b_indices: Vec<u32>,
+    bvh_a: Bvh8,
+    bvh_b: Bvh8,
+    a_edge: Vec<u16>,
+    a_v0: Vec<u32>,
+    a_v1: Vec<u32>,
+    a_free: Vec<u8>,
+    a_low: Vec<Vec3>,
+    a_high: Vec<Vec3>,
+    b_edge: Vec<u16>,
+    b_v0: Vec<u32>,
+    b_v1: Vec<u32>,
+    b_free: Vec<u8>,
+    b_low: Vec<Vec3>,
+    b_high: Vec<Vec3>,
+    query_hits: Vec<u32>,
+    raw_pairs: Vec<(u16, u16)>,
     counts: Vec<u32>,
 }
 
-/// The first marked entry from `from` on, cleared.
-fn take_mark(marks: &mut [u64], from: usize) -> Option<usize> {
-    let mut word = from / 64;
-    let mut bits = marks.get(word)? & (!0u64 << (from % 64));
-    loop {
-        if bits != 0 {
-            let j = word * 64 + bits.trailing_zeros() as usize;
-            marks[word] &= !(1 << (j % 64));
-            return Some(j);
-        }
-        word += 1;
-        bits = *marks.get(word)?;
+#[inline(always)]
+fn check_tangle_tri(
+    t: usize,
+    (edge_a, edge_b): (u32, u32),
+    (p, q_pt, middle, half_vec): (Vec3, Vec3, Vec3, Vec3),
+    (triangles, positions): (&[[u32; 3]], &[Vec3]),
+    tangled: &mut [bool],
+    edge_tangled: &mut bool,
+    any_tangled: &mut bool,
+) {
+    let corners = triangles[t];
+    if corners[0] == edge_a
+        || corners[1] == edge_a
+        || corners[2] == edge_a
+        || corners[0] == edge_b
+        || corners[1] == edge_b
+        || corners[2] == edge_b
+    {
+        return;
+    }
+    if *edge_tangled
+        && tangled[corners[0] as usize]
+        && tangled[corners[1] as usize]
+        && tangled[corners[2] as usize]
+    {
+        return;
+    }
+    let a = positions[corners[0] as usize];
+    let b = positions[corners[1] as usize];
+    let c = positions[corners[2] as usize];
+    let normal = (b - a).cross(c - a);
+    let (dp, dq) = ((p - a).dot(normal), (q_pt - a).dot(normal));
+    if dp * dq > 0.0 || dp == dq {
+        return;
+    }
+    let low = a.min(b).min(c) - half_vec;
+    let high = a.max(b).max(c) + half_vec;
+    if !(middle.cmpge(low).all() && middle.cmple(high).all()) {
+        return;
+    }
+    if inside(p + (q_pt - p) * (dp / (dp - dq)), a, b, c).is_some() {
+        tangled[corners[0] as usize] = true;
+        tangled[corners[1] as usize] = true;
+        tangled[corners[2] as usize] = true;
+        tangled[edge_a as usize] = true;
+        tangled[edge_b as usize] = true;
+        *edge_tangled = true;
+        *any_tangled = true;
     }
 }
 
 /// How much `Cloth::find_tangles` grows each box, against rounding.
 const TANGLE_MARGIN: f32 = 1e-3;
 
-/// The most buckets a grid takes.
-const BUCKETS: usize = 1 << 12;
+/// The grid's number of buckets (must be a power of two).
+const BUCKETS: usize = 4096;
+const GRID_NONE: u16 = u16::MAX;
 
-impl Grid {
+impl FlatGrid {
     /// The triangles at `positions`, each in every cell its box touches,
-    /// grown by `margin`. A cell is as wide as the mean edge, so that a
-    /// bucket holds few triangles.
-    fn fill(&mut self, triangles: &[[u32; 3]], positions: &[Vec3], margin: f32) {
-        let mut sum = 0.0;
-        self.boxes.clear();
-        for corners in triangles {
-            let [a, b, c] = corners.map(|k| positions[k as usize]);
-            sum += a.distance(b) + b.distance(c) + c.distance(a);
-            self.boxes.push((
-                Vec3A::from(a.min(b).min(c) - Vec3::splat(margin)),
-                Vec3A::from(a.max(b).max(c) + Vec3::splat(margin)),
-            ));
+    /// grown by `margin`, sorted into contiguous flat buckets. Ascending
+    /// triangle iteration preserves ascending triangle order per bucket.
+    #[inline(never)]
+    fn fill(&mut self, triangles: &[[u32; 3]], positions: &[Vec3], margin: f32, size: f32) {
+        assert!(triangles.len() < u16::MAX as usize);
+        self.inv_size = 1.0 / size;
+        for &b in &self.used_heads {
+            let bu = b as usize;
+            self.starts[bu] = 0;
+            self.counts[bu] = 0;
+            self.last_tri[bu] = GRID_NONE;
         }
-        let mean = sum / (3 * triangles.len()).max(1) as f32;
-        self.size = (mean + 2.0 * margin).max(1e-3);
-        // The triangles are taken in order, so each bucket's come out in
-        // order with one counting pass and no sort. Two cells of a triangle
-        // can share a bucket, and `last` keeps the second one out.
-        self.cells.clear();
-        self.last.clear();
-        self.buckets = (4 * triangles.len()).next_power_of_two().clamp(64, BUCKETS);
-        let buckets = self.buckets;
-        self.last.resize(buckets, u32::MAX);
-        self.starts.clear();
-        self.starts.resize(buckets + 1, 0);
-        for (index, &(low, high)) in self.boxes.iter().enumerate() {
-            let (low, high) = (self.cell(low.into()), self.cell(high.into()));
-            for x in low[0]..=high[0] {
-                for y in low[1]..=high[1] {
-                    for z in low[2]..=high[2] {
-                        let bucket = hash([x, y, z], buckets);
-                        if self.last[bucket as usize] != index as u32 {
-                            self.last[bucket as usize] = index as u32;
-                            self.cells.push((bucket, index as u32));
-                            self.starts[bucket as usize + 1] += 1;
+        self.used_heads.clear();
+        self.cell_pairs.clear();
+        let min_cap = triangles.len() * 6;
+        if self.cell_pairs.capacity() < min_cap {
+            self.cell_pairs.reserve(min_cap);
+        }
+        self.tri_boxes.resize(triangles.len(), [0.0; 6]);
+        let margin_v = Vec3A::splat(margin);
+        let inv_v = Vec3A::splat(self.inv_size);
+        for (t, corners) in triangles.iter().enumerate() {
+            let va = Vec3A::from(positions[corners[0] as usize]);
+            let vb = Vec3A::from(positions[corners[1] as usize]);
+            let vc = Vec3A::from(positions[corners[2] as usize]);
+            let low = va.min(vb).min(vc) - margin_v;
+            let high = va.max(vb).max(vc) + margin_v;
+            self.tri_boxes[t] = [low.z, high.z, low.x, high.x, low.y, high.y];
+            let c_low = (low * inv_v).floor().as_ivec3().to_array();
+            let c_high = (high * inv_v).floor().as_ivec3().to_array();
+            let t_u16 = t as u16;
+            for x in c_low[0]..=c_high[0] {
+                for y in c_low[1]..=c_high[1] {
+                    for z in c_low[2]..=c_high[2] {
+                        let bucket = hash([x, y, z]) as usize;
+                        if self.last_tri[bucket] == t_u16 {
+                            continue;
                         }
+                        self.last_tri[bucket] = t_u16;
+                        if self.counts[bucket] == 0 {
+                            self.used_heads.push(bucket as u16);
+                        }
+                        self.counts[bucket] += 1;
+                        self.cell_pairs.push((bucket as u16, t_u16));
                     }
                 }
             }
         }
-        for bucket in 0..buckets {
-            self.starts[bucket + 1] += self.starts[bucket];
+        let mut acc = 0u32;
+        for &b in &self.used_heads {
+            let bu = b as usize;
+            self.starts[bu] = acc;
+            let c = self.counts[bu];
+            self.counts[bu] = acc;
+            acc += c;
         }
-        self.entries.clear();
-        self.entries.resize(self.cells.len(), 0);
-        self.next.clear();
-        self.next.extend_from_slice(&self.starts);
-        for &(bucket, triangle) in &self.cells {
-            let at = &mut self.next[bucket as usize];
-            self.entries[*at as usize] = triangle;
-            *at += 1;
+        self.flat.resize(acc as usize, FlatTri::default());
+        for &(b, t) in &self.cell_pairs {
+            let dst = &mut self.counts[b as usize];
+            let tb = self.tri_boxes[t as usize];
+            self.flat[*dst as usize] = FlatTri {
+                tri: u32::from(t),
+                _pad: 0,
+                z_lo: tb[0],
+                z_hi: tb[1],
+                x_lo: tb[2],
+                x_hi: tb[3],
+                y_lo: tb[4],
+                y_hi: tb[5],
+            };
+            *dst += 1;
         }
-    }
-
-    /// Marks in `marks` every entry whose grown box overlaps the box from
-    /// `low` to `high`.
-    fn mark_overlapping(&self, (low, high): (Vec3, Vec3), marks: &mut [u64]) {
-        if self.starts.is_empty() {
-            return;
-        }
-        let (from, to) = (self.cell(low), self.cell(high));
-        let (low, high) = (Vec3A::from(low), Vec3A::from(high));
-        for x in from[0]..=to[0] {
-            for y in from[1]..=to[1] {
-                for z in from[2]..=to[2] {
-                    let bucket = hash([x, y, z], self.buckets) as usize;
-                    let (first, last) = (
-                        self.starts[bucket] as usize,
-                        self.starts[bucket + 1] as usize,
-                    );
-                    // About one entry in three overlaps, so the mark is
-                    // written without a branch.
-                    for &k in &self.entries[first..last] {
-                        let (l, h) = self.boxes[k as usize];
-                        let overlaps = (high.cmpge(l) & low.cmple(h)).all();
-                        marks[k as usize / 64] |= u64::from(overlaps) << (k % 64);
-                    }
-                }
-            }
-        }
-    }
-
-    fn cell(&self, p: Vec3) -> [i32; 3] {
-        (p / self.size).floor().as_ivec3().to_array()
-    }
-
-    /// The triangles whose grown box holds `p`.
-    fn near(&self, p: Vec3) -> impl Iterator<Item = usize> + '_ {
-        let bucket = hash(self.cell(p), self.buckets) as usize;
-        let p = Vec3A::from(p);
-        let (low, high) = (
-            self.starts[bucket] as usize,
-            self.starts[bucket + 1] as usize,
-        );
-        self.entries[low..high]
-            .iter()
-            .map(|&t| t as usize)
-            .filter(move |&t| {
-                let (low, high) = self.boxes[t];
-                (p.cmpge(low) & p.cmple(high)).all()
-            })
     }
 }
 
-fn hash([x, y, z]: [i32; 3], buckets: usize) -> u32 {
+fn hash([x, y, z]: [i32; 3]) -> u32 {
     let h = (x as u32).wrapping_mul(73_856_093)
         ^ (y as u32).wrapping_mul(19_349_663)
         ^ (z as u32).wrapping_mul(83_492_791);
-    h & (buckets as u32 - 1)
+    h & (BUCKETS as u32 - 1)
 }

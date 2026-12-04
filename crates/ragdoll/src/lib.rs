@@ -44,6 +44,7 @@ impl Frame {
         translation: Vec3::ZERO,
     };
 
+    #[inline]
     pub fn new(translation: Vec3, rotation: Quat) -> Frame {
         Frame {
             rotation,
@@ -52,6 +53,7 @@ impl Frame {
     }
 
     /// `self` then `local` (`local` given in `self`'s space).
+    #[inline]
     pub fn then(self, local: Frame) -> Frame {
         Frame {
             rotation: (self.rotation * local.rotation).normalize(),
@@ -59,6 +61,7 @@ impl Frame {
         }
     }
 
+    #[inline]
     pub fn inverse(self) -> Frame {
         let rotation = self.rotation.inverse();
         Frame {
@@ -67,6 +70,7 @@ impl Frame {
         }
     }
 
+    #[inline]
     pub fn point(self, p: Vec3) -> Vec3 {
         self.translation + self.rotation * p
     }
