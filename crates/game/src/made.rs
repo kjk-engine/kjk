@@ -1246,6 +1246,15 @@ fn track_disguises(
             Kind::Avatar(_) | Kind::Object(ObjectKind::Creature, _)
         )
     }) {
+        // Departing creatures (`DestroyObject(..., bNoFade = FALSE)`) have
+        // already left `snapshot.goods`, so skip re-evaluating `guise` and
+        // keep any already-loaded guise until they finish fading out.
+        if snapshot.get(entity.id).is_none() {
+            if made.worn.contains_key(&entity.id) {
+                made.wearing.push(entity.id);
+            }
+            continue;
+        }
         let Some(worn) = guise(snapshot, (objects, level), entity, hidden, &drawn) else {
             continue;
         };

@@ -4216,12 +4216,34 @@ fn stage_stunts(
                 .or_insert_with(|| model.animation(&name).cloned().map(Arc::new))
                 .clone()
         };
+        let stunt_name = stunt.to_ascii_lowercase();
+        let own_index = if stunt_name.is_empty() {
+            id.and_then(|id| view.cast.drawn_body(id)?.kotor.map(|(index, _)| index))
+                .or_else(|| {
+                    objects
+                        .placements()
+                        .find(|(_, o)| o.tag.eq_ignore_ascii_case(tag))
+                        .and_then(|(number, _)| scene.instance_models.get(&number).copied())
+                })
+        } else {
+            None
+        };
+        let resolved: Option<(String, &ModelIr)> = if stunt_name.is_empty() {
+            own_index
+                .and_then(|index| scene.models.get(index))
+                .map(|placed| (placed.ir.name.to_ascii_lowercase(), &placed.ir))
+        } else {
+            scene
+                .cutscene_models
+                .get(&stunt_name)
+                .map(|model| (stunt_name, model.as_ref()))
+        };
         let Some(StuntMark {
             clip,
             at_clip,
             place,
             turn,
-        }) = stunt_mark(&scene.cutscene_models, line, (tag, stunt), clip_of, seconds)
+        }) = resolved.and_then(|(key, model)| stunt_mark(&key, model, line, tag, clip_of, seconds))
         else {
             continue;
         };
@@ -4299,14 +4321,15 @@ struct StuntMark {
     turn: Quat,
 }
 
-/// The mark of participant `tag`'s stunt (`stunt`, a model of `models`) for
-/// `line`, `seconds` after it showed: its line's clip (its `AnimList` entry,
-/// else the camera's, by `clip_of`: the stunt's name, the clip's, its
-/// model), held at its end, played at scale 1 as reone plays stunts.
+/// The mark of participant `tag`'s stunt (`stunt`, `model`) for `line`,
+/// `seconds` after it showed: its line's clip (its `AnimList` entry, else the
+/// camera's, by `clip_of`: the stunt's name, the clip's, its model), held at
+/// its end, played at scale 1 as reone plays stunts.
 fn stunt_mark(
-    models: &BTreeMap<String, Arc<ModelIr>>,
+    stunt: &str,
+    model: &ModelIr,
     line: &fmt_odyssey::dlg::Node,
-    (tag, stunt): (&str, &str),
+    tag: &str,
     clip_of: impl FnOnce(String, String, &ModelIr) -> Option<Arc<AnimationIr>>,
     seconds: f32,
 ) -> Option<StuntMark> {
@@ -4314,10 +4337,8 @@ fn stunt_mark(
         let clip = fmt_odyssey::dlg::cut_clip(*animation)?;
         fmt_odyssey::dlg::same_participant(who, tag).then_some(clip.0)
     });
-    let stunt = stunt.to_ascii_lowercase();
-    let model = models.get(&stunt)?;
     let name = own.or_else(|| sim::script::camera_clip_name(line.camera_animation))?;
-    let clip = clip_of(stunt, name, model)?;
+    let clip = clip_of(stunt.to_string(), name, model)?;
     let dummy = model.node_index(hooks::CUTSCENE_DUMMY)?;
     let at_clip = seconds.min(clip.length);
     let (_, turn, place) =
@@ -4332,13 +4353,15 @@ fn stunt_mark(
 
 /// Where the view draws the participants of `talk`'s staged line at `ms`
 /// (`stage_stunts`): each one the scene names, by its stunt model of
-/// `models`, on its mark (game space, metres; its soles). None where the
-/// line is not staged.
+/// `models` (or `own` when the stunt entry leaves its model empty, meaning the
+/// participant's own model), on its mark (game space, metres; its soles).
+/// None where the line is not staged.
 pub fn staged_places(
     level: &sim::Level,
     snapshot: &Snapshot,
     talk: &sim::script::dialogue::Conversation,
     models: &BTreeMap<String, Arc<ModelIr>>,
+    mut own: impl FnMut(SimId) -> Option<Arc<ModelIr>>,
     ms: f64,
 ) -> Vec<(SimId, Vec3)> {
     let Some(dlg) = level
@@ -4365,7 +4388,15 @@ pub fn staged_places(
                 (SimId(talk.owner.0), SimId(talk.pc.0)),
                 |tag| cast::tagged(snapshot, &objects, tag),
             )?;
-            let mark = stunt_mark(models, line, (tag, stunt), clip_of, seconds)?;
+            let stunt_name = stunt.to_ascii_lowercase();
+            let owned;
+            let model = if stunt_name.is_empty() {
+                owned = own(id)?;
+                owned.as_ref()
+            } else {
+                models.get(&stunt_name)?.as_ref()
+            };
+            let mark = stunt_mark(&stunt_name, model, line, tag, clip_of, seconds)?;
             Some((id, mark.place))
         })
         .collect()

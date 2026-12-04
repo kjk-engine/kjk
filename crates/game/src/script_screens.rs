@@ -360,6 +360,15 @@ type InPlay<'w> = (
     Option<Res<'w, crate::sim_host::SceneSwap>>,
 );
 
+#[derive(Default)]
+struct OpenState {
+    party_was_open: bool,
+    in_game_was: bool,
+    page_was: u8,
+    bench_was_open: bool,
+    credits_rolled: bool,
+}
+
 fn open(
     (mut commands, mut shown): (Commands, ResMut<Shown>),
     made: Res<Made>,
@@ -371,14 +380,11 @@ fn open(
         ResMut<UiIntents>,
     ),
     (mut bench, settings, presented, swap): InPlay,
-    (prompts, mut party_was_open, mut in_game_was, mut page_was, mut bench_was_open): (
-        crate::pad::Prompts,
-        Local<bool>,
-        Local<bool>,
-        Local<u8>,
-        Local<bool>,
-    ),
+    (prompts, mut state): (crate::pad::Prompts, Local<OpenState>),
 ) {
+    if own.is_none() {
+        state.credits_rolled = false;
+    }
     let ui = &mut *ui;
     // A page's tokens: the scripts' and the player's as a line's
     // (`dialogue_view::said`), and the controls' as this player binds them.
@@ -411,6 +417,9 @@ fn open(
     for screen in std::mem::take(&mut shown.0) {
         match screen {
             Screen::Movie { .. } => {
+                if screen.rolls_credits() {
+                    state.credits_rolled = true;
+                }
                 movies.0.extend(crate::movie_view::Queued::of(&screen));
                 continue;
             }
@@ -445,15 +454,22 @@ fn open(
                 continue;
             }
             Screen::Credits => {
+                state.credits_rolled = true;
                 if let Some(assets) = ui.assets.as_mut() {
                     ui.vm.credits = credits(assets);
                 }
             }
             // Credits rolling, or waiting to, take the player there.
             Screen::End => {
-                // Won: the main menu stands the game's end there next.
-                commands.queue(crate::menu_figure::note_won);
+                let won = state.credits_rolled
+                    || waiting.contains(&Screen::Credits)
+                    || ui.stack.has("credits");
+                if won {
+                    // Won: the main menu stands the game's end there next.
+                    commands.queue(crate::menu_figure::note_won);
+                }
                 if !waiting.contains(&Screen::Credits) && !ui.stack.has("credits") {
+                    state.credits_rolled = false;
                     info!(target: "ui", "the game is over");
                     intents.0.push(ui::intent::Intent::Session(
                         ui::intent::SessionIntent::ToMenu,
@@ -549,16 +565,16 @@ fn open(
     // host lets what that script deferred after showing it run, as both
     // games' pause under it ends.
     let bench_open = BENCHES.iter().any(|open| ui.stack.has(open)) || ui.stack.has("upgrade");
-    if *bench_was_open && !bench_open {
+    if state.bench_was_open && !bench_open {
         intents.0.push(ui::intent::Intent::Game(
             ui::intent::GameAction::ScreenClosed,
         ));
     }
-    *bench_was_open = bench_open;
+    state.bench_was_open = bench_open;
     // The party screen a player opened in play asks the host for the
     // table; closed, the table told is let go.
     let party_open = ui.stack.has("party");
-    if party_open && !*party_was_open && !party_shown {
+    if party_open && !state.party_was_open && !party_shown {
         intents
             .0
             .push(ui::intent::Intent::Game(ui::intent::GameAction::ShowParty));
@@ -566,30 +582,30 @@ fn open(
     if !party_open {
         ui.vm.party_selection = None;
     }
-    *party_was_open = party_open;
+    state.party_was_open = party_open;
     // An in-game screen opening runs the game's screen script on the host,
     // as KOTOR runs it each time its in-game screens come up.
     let in_game = IN_GAME.iter().any(|screen| ui.stack.has(screen));
-    if in_game && !*in_game_was {
+    if in_game && !state.in_game_was {
         intents.0.push(ui::intent::Intent::Game(
             ui::intent::GameAction::ScreenOpened,
         ));
     }
-    *in_game_was = in_game;
+    state.in_game_was = in_game;
     // The page shown, as it shows, turns or closes: the host runs the
     // game's screen-change script on it (`GetSubScreenID`).
     let page = PAGES
         .iter()
         .find(|(screen, _)| ui.stack.has(screen))
         .map_or(0, |(_, page)| *page);
-    if page != *page_was {
+    if page != state.page_was {
         intents
             .0
             .push(ui::intent::Intent::Game(ui::intent::GameAction::SubScreen(
                 page,
             )));
     }
-    *page_was = page;
+    state.page_was = page;
 }
 
 /// The in-game GUI's pages by their `SUBSCREEN_ID_*` (both games'

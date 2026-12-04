@@ -721,7 +721,7 @@ impl Move<'_, '_> {
         if self.ps.torso.timer <= 0 {
             self.torso_follows_legs();
         }
-        let wants = self.either_held();
+        let wants = self.either_held() || self.power_throw(arms);
         if putting_away && wants {
             arms.fighter.weapon_wait_ms = 0;
             self.ps.torso.timer = 0;

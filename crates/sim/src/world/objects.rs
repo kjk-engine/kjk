@@ -163,7 +163,7 @@ impl<'a> Regard<'a> {
 
     /// Whether the party attacks `id` (`attackable`), its faction as the
     /// scripts leave it.
-    fn attacks(&self, id: SimId, facts: &ObjectData, state: &ObjectState) -> bool {
+    pub(super) fn attacks(&self, id: SimId, facts: &ObjectData, state: &ObjectState) -> bool {
         let faction = self.factions.get(&id.0).copied().unwrap_or(facts.faction);
         attackable(facts, state, faction, self.standing)
     }
@@ -226,7 +226,7 @@ pub(super) fn bashable<'a>(
 /// A door's and a placeable's half width and height (metres): what a fist
 /// or a blast meets of it, `sim::target`'s pick volumes.
 const DOOR_BODY: (f32, f32) = (crate::target::DOOR_RADIUS, crate::target::DOOR_HEIGHT);
-const PLACEABLE_BODY: (f32, f32) = (
+pub(super) const PLACEABLE_BODY: (f32, f32) = (
     crate::target::PLACEABLE_RADIUS,
     crate::target::PLACEABLE_HEIGHT,
 );
