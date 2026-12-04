@@ -1978,9 +1978,10 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Expected:   the original never runs the script twice for one player. A
   door remembers that a player closed it, and the memory is saved with the
   door. When any player opens the door again, it opens without running its
-  `OnOpen`, and the memory ends. The memory also ends when a script or
-  another character opens the door, when a key opens it, and when a blow
-  breaks it open. Each of those runs `OnOpen` as before. A script locking
+  `OnOpen`, and the memory ends. A companion who follows the party through
+  the door opens it in the same way. The memory also ends when a script or
+  a character outside the party opens the door, when a key opens it, and
+  when a blow breaks it open. Each of those runs `OnOpen` as before. A script locking
   or unlocking the door does not end the memory. A door no player closed
   behaves as before.
 - Status:     fixed (approved 2026-12-04 by David (Superd22), pending the

@@ -142,9 +142,16 @@ pub(super) fn interact(
             }
             // Blocked by it, as KOTOR's walker is: its `OnBlocked` hears.
             blocked.0.push((by, door));
+            // A party member following through a door a player closed opens
+            // it quietly, as a player does (`ObjectState::player_closed`).
             if let Some(state) = opening {
-                object.state.open_by_other(state);
-                opened.0.push((door, Some(by), scripts::Opening::Opened));
+                let opening = if party_body(by) && object.state.reopen_by_player(state) {
+                    scripts::Opening::Reopened
+                } else {
+                    object.state.open_by_other(state);
+                    scripts::Opening::Opened
+                };
+                opened.0.push((door, Some(by), opening));
             }
         }
     }

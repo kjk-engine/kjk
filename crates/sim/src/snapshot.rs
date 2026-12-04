@@ -562,9 +562,10 @@ pub struct ObjectState {
     pub trap: u8,
     /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
     pub hidden: bool,
-    /// A door a player closed (`world::uses`): any player opening it again
-    /// does not run its `OnOpen`. Whatever else opens it (a script, another
-    /// character, a key, a blow) clears this.
+    /// A door a player closed (`world::uses`). When a player or a companion
+    /// in the party opens it again, its `OnOpen` does not run. Anything else
+    /// that opens it clears this: a script, a character outside the party, a
+    /// key or a blow.
     pub player_closed: bool,
 }
 
