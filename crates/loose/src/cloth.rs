@@ -65,7 +65,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::{Mat4, Quat, Vec3, Vec3A};
+use glam::{Mat3, Mat4, Quat, Vec3, Vec3A};
 use ragdoll::closest_on_segment;
 
 use crate::air::{Air, Gusts, Puff};
@@ -1413,49 +1413,45 @@ fn follower(
     let follower = Follower {
         triangle: triangle as u32,
         shares,
-        offset: frame.inverse() * (p - on),
+        offset: frame.transpose() * (p - on),
     };
     (follower, p.distance(on))
 }
 
 /// The frame of the sheet at `shares` of the corners `corners`, whose
-/// places are in `at` and whose normals (`normals_of`) are in `normals`. It
-/// lies along the triangle's first edge, and its normal is the corners'
+/// places are in `at` and whose normals (`normals_of`) are in `normals`: its
+/// axes along the sheet, across it and out of it. It lies along the
+/// triangle's first edge, and its normal is `follower_normal`.
+fn follower_frame(corners: [u32; 3], shares: [f32; 3], at: &[Vec3], normals: &[Vec3]) -> Mat3 {
+    let [a, b, _] = corners.map(|k| at[k as usize]);
+    let normal = follower_normal(corners, shares, at, normals);
+    let along = (b - a).normalize_or(Vec3::X);
+    let along = (along - normal * along.dot(normal))
+        .try_normalize()
+        .unwrap_or_else(|| normal.any_orthonormal_vector());
+    Mat3::from_cols(along, normal.cross(along), normal)
+}
+
+/// The sheet's normal at `shares` of the corners `corners`: the corners'
 /// normals blended, so that the robe's inner side bends with the outer side
-/// at a fold.
-fn follower_frame(corners: [u32; 3], shares: [f32; 3], at: &[Vec3], normals: &[Vec3]) -> Quat {
-    let [a, b, c] = corners.map(|k| at[k as usize]);
-    let frame = frame_of(a, b, c);
-    let normal = (corners.iter().zip(shares))
+/// at a fold, or the triangle's own normal where they cancel out.
+fn follower_normal(corners: [u32; 3], shares: [f32; 3], at: &[Vec3], normals: &[Vec3]) -> Vec3 {
+    (corners.iter().zip(shares))
         .map(|(&k, share)| normals[k as usize].normalize_or_zero() * share)
         .sum::<Vec3>()
-        .try_normalize();
-    match normal {
-        Some(normal) => {
-            let along = frame * Vec3::X;
-            let along = (along - normal * along.dot(normal))
-                .try_normalize()
-                .unwrap_or_else(|| normal.any_orthonormal_vector());
-            Quat::from_mat3(&glam::Mat3::from_cols(along, normal.cross(along), normal))
-        }
-        None => frame,
-    }
+        .try_normalize()
+        .unwrap_or_else(|| {
+            let [a, b, c] = corners.map(|k| at[k as usize]);
+            let along = (b - a).normalize_or(Vec3::X);
+            (b - a)
+                .cross(c - a)
+                .normalize_or(along.any_orthonormal_vector())
+        })
 }
 
 fn on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     let shares = closest_on_triangle(p, a, b, c);
     a * shares[0] + b * shares[1] + c * shares[2]
-}
-
-/// A triangle's own frame: along its first edge, across it in its plane,
-/// and its normal.
-fn frame_of(a: Vec3, b: Vec3, c: Vec3) -> Quat {
-    let along = (b - a).normalize_or(Vec3::X);
-    let normal = (b - a)
-        .cross(c - a)
-        .normalize_or(along.any_orthonormal_vector());
-    let across = normal.cross(along);
-    Quat::from_mat3(&glam::Mat3::from_cols(along, across, normal))
 }
 
 /// The shares of the corners `a`, `b` and `c` in the point of the triangle
@@ -2899,17 +2895,14 @@ impl Cloth {
                 }
                 Drawing::Follower(follower) => {
                     let corners = pattern.triangles[follower.triangle as usize];
-                    let place = |at: &[Vec3], normals: &[Vec3]| {
-                        let [a, b, c] = corners.map(|k| at[k as usize]);
-                        let on = a * follower.shares[0]
-                            + b * follower.shares[1]
-                            + c * follower.shares[2];
-                        let frame = follower_frame(corners, follower.shares, at, normals);
-                        (on + frame * follower.offset, frame * Vec3::Z)
-                    };
-                    let (at, now) = place(&self.positions, &self.normals);
-                    let (_, was) = place(&self.targets, &self.surface);
-                    (at, was, now)
+                    let [a, b, c] = corners.map(|k| self.positions[k as usize]);
+                    let on =
+                        a * follower.shares[0] + b * follower.shares[1] + c * follower.shares[2];
+                    let frame =
+                        follower_frame(corners, follower.shares, &self.positions, &self.normals);
+                    let was =
+                        follower_normal(corners, follower.shares, &self.targets, &self.surface);
+                    (on + frame * follower.offset, was, frame.z_axis)
                 }
                 Drawing::Skinned(thighs, nearest) => {
                     let at = skinned(&self.bone_matrices, &drawn.skin, |m| {
