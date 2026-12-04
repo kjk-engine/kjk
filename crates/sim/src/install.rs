@@ -1179,6 +1179,16 @@ enum Fit {
     WholeBodyOverSteps,
 }
 
+impl Fit {
+    fn whole_body(self) -> bool {
+        self != Fit::Column
+    }
+
+    fn over_steps(self) -> bool {
+        self == Fit::WholeBodyOverSteps
+    }
+}
+
 /// A script's jump, a GIT creature's or a script-made one's place, with
 /// the walk back.
 pub(crate) const JUMP: Reach = Reach {
@@ -1363,7 +1373,7 @@ pub(crate) fn jump_place_reachable(
         maxs: [half_width, half_width, motion::SOLE_Z * UNIT],
     };
     let body_extents = motion::body_box(motion::STAND_HEIGHT);
-    let whole_body = reach.fit != Fit::Column;
+    let whole_body = reach.fit.whole_body();
     let ring_extents = Extents {
         mins: [
             body_extents.mins[0],
@@ -1372,7 +1382,7 @@ pub(crate) fn jump_place_reachable(
         ],
         maxs: body_extents.maxs,
     };
-    let whole_extents = if reach.fit == Fit::WholeBodyOverSteps {
+    let whole_extents = if reach.fit.over_steps() {
         ring_extents
     } else {
         body_extents

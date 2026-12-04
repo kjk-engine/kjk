@@ -1926,6 +1926,12 @@ impl Authority {
         self.finish_drained(drained);
     }
 
+    /// Whether a player has called a break and no resume is waiting to
+    /// step past it (`Solo::resume_waiting`).
+    fn on_break(&self) -> bool {
+        self.last.paused_by.is_some() && !self.solo.resume_waiting()
+    }
+
     fn wait_for_room(&mut self) {
         if self.in_flight() == 0 {
             return;
@@ -3190,8 +3196,7 @@ fn advance(
     // pause is a player's own). A replay steps its recorded ticks.
     let movie_up = input.movie_up();
     let live = matches!(authority.source, Source::Live { .. });
-    let mut on_break =
-        live && authority.last.paused_by.is_some() && !authority.solo.resume_waiting();
+    let mut on_break = live && authority.on_break();
     let summary_up = live && input.summary_up() && !authority.solo.hosting();
     let menu_up = live
         && !authority.solo.hosting()
@@ -3241,7 +3246,7 @@ fn advance(
             &mut frame_step_us,
             &mut held_up,
         );
-        on_break = live && authority.last.paused_by.is_some() && !authority.solo.resume_waiting();
+        on_break = live && authority.on_break();
         waiting = movie_up || on_break || summary_up || menu_up || unseen || photo_up;
     }
     let installing = authority.job.is_some();
@@ -3706,11 +3711,8 @@ fn advance(
         any_landed |= caught.stepped > 0;
         // A tick that landed during the wait started a transition or a
         // break, which the frame's earlier checks did not see.
-        held_while_waiting = caught.held_up
-            && (authority.job.is_some()
-                || (live
-                    && authority.last.paused_by.is_some()
-                    && !authority.solo.resume_waiting()));
+        held_while_waiting =
+            caught.held_up && (authority.job.is_some() || (live && authority.on_break()));
     }
     // Where the play is, for a crash's report.
     let last = &authority.last;
