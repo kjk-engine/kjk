@@ -236,7 +236,7 @@ impl Step<'_> {
             self.out.changes.push(change);
         }
         for call in [&node.script, &node.script2] {
-            self.call(call, id, owner, pc);
+            self.call_action(call, id, owner, pc);
         }
     }
 

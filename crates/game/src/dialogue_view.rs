@@ -840,7 +840,7 @@ fn show(
     let talk = shown(snapshot, own.0, watching.0);
     let leaves = talk.and_then(|talk| snapshot.may_leave(own.0, talk));
     let objects = sim::Instances::in_snapshot(&swap.level, snapshot);
-    let entry_said = talk.map(|talk| {
+    let entry_said = talk.filter(|talk| talk.shown_ms != 0).map(|talk| {
         let fill = Fill::to(snapshot, talk.pc);
         let (raw, _) = words(&screen, talk, &swap, fill);
         screen
@@ -990,6 +990,11 @@ fn show(
         }
     }
     let key = (talk.id, talk.entry, talk.shown_ms, talk.auto);
+    if talk.shown_ms == 0 {
+        screen.showing = Some(key);
+        facts.0.remove("dialogue");
+        return;
+    }
     if screen.showing == Some(key) {
         if let Some(fact) = facts.0.get_mut("dialogue") {
             fact["answering"] = serde_json::json!(answering(talk));
