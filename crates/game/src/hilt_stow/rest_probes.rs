@@ -166,6 +166,81 @@ pub(super) fn rest_poses() -> Result<String, String> {
     )
 }
 
+/// The Jedi robes of both games, and TSL's armours with a skirt behind.
+/// TSL's robes and skirts hang from bones of their own.
+const ROBES: [(vfs::Game, &str); 10] = [
+    (vfs::Game::Kotor1, "pfbim"),
+    (vfs::Game::Kotor1, "pmbim"),
+    (vfs::Game::Kotor1, "pfbjm"),
+    (vfs::Game::Kotor1, "pmbjm"),
+    (vfs::Game::Kotor2, "pfbim"),
+    (vfs::Game::Kotor2, "pmbim"),
+    (vfs::Game::Kotor2, "pfbmm"),
+    (vfs::Game::Kotor2, "pmbmm"),
+    (vfs::Game::Kotor2, "pfbnm"),
+    (vfs::Game::Kotor2, "pmbnm"),
+];
+
+/// On a robe, K1's single hilt leans out by at most this many degrees, and
+/// stands at most this far (degrees) off straight down with the legs in
+/// the rest pose. Its belt loop lies at most this far (metres) from the
+/// body's middle. Measured over the robe, TSL's female Jedi robe `pfbnm`
+/// leaned 12 degrees out and stood at 17.5, and the male one's loop lay
+/// 24 cm out.
+const ROBE_LEAN_OUT_MOST: f32 = 9.0;
+const ROBE_STANDS_MOST: f32 = 16.0;
+const ROBE_LOOP_MOST: f32 = 0.19;
+
+/// K1's single hilt on each side of each body of `ROBES`: it hangs from
+/// the belt under the robe, as on a body without one.
+pub(super) fn robes() -> Result<String, String> {
+    let Some(k1) = crate::k1_resolver() else {
+        return Ok(not_installed(vfs::Game::Kotor1));
+    };
+    let shape = shape_of(&k1, "w_lghtsbr_001")?;
+    let discovery = crate::discover();
+    let (mut lines, mut wrong) = (Vec::new(), Vec::new());
+    for (game, body) in ROBES {
+        let Ok(resolver) =
+            crate::installs::open(&discovery, game).and_then(|install| install.resolver(None))
+        else {
+            lines.push(format!("{body}: {}", not_installed(game)));
+            continue;
+        };
+        let ir = viewer::model(&resolver, body)?.ok_or(format!("{body}: no model"))?;
+        let rig = HipRig::of(&ir).ok_or(format!("{body}: no rig"))?;
+        let rest = crate::cast::rest_of(&ir);
+        let local = |node: usize| {
+            let (_, translation, rotation) = rest[node];
+            Transform::from_translation(translation).with_rotation(rotation)
+        };
+        for side in 0..2 {
+            let fit = super::fit::of(&rig, &shape, side);
+            let legs = (local(rig.thighs[side]), local(rig.shins[side]));
+            let around = Around::of(&rig, &shape, side, legs, Vec3::NEG_Z);
+            let pose = rest_pose(&shape, &rig, side, &around);
+            let stands = pose.along.angle_between(Vec3::NEG_Z).to_degrees();
+            let to_loop = fit.belt.x.abs();
+            let label = format!("{game:?} {body} side {side}");
+            lines.push(format!(
+                "{label}: loop {:.1} cm out, leaning {:.0}° out, standing at {stands:.1}°",
+                to_loop * 100.0,
+                fit.lean.1
+            ));
+            if fit.lean.1 > ROBE_LEAN_OUT_MOST
+                || stands > ROBE_STANDS_MOST
+                || to_loop > ROBE_LOOP_MOST
+            {
+                wrong.push(label);
+            }
+        }
+    }
+    check(
+        wrong.is_empty(),
+        format!("wrong: {wrong:?}; {}", lines.join("; ")),
+    )
+}
+
 /// The deepest (metres) any point of `pose`'s whole length lies inside
 /// `around`'s capsules.
 fn whole_length_sink(shape: &HiltStowShape, pose: &Pose, around: &Around) -> f32 {

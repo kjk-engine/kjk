@@ -51,12 +51,12 @@ const BELT_FORWARD: (f32, f32) = (0.015, -0.010);
 /// limb's greater depth from front to back does not widen it.
 const OUTER_SIDE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
-/// The nodes of a robe's or an armour's skirt have this in their names
-/// (TSL's `rrobe1_g`, `lrobe1_g`, `mrobe1_g`, hung from the torso).
+/// The bones of a TSL robe's or an armour's skirt have this in their names
+/// (`rrobe1_g`, `lrobe1_g`, `mrobe1_g`, `frobe1_g`, hung from the torso).
 const ROBE: &str = "robe";
 
 /// A vertex the pelvis moves and that lies more than this far (metres)
-/// below the hip joints belongs to a robe's skirt, and counts toward the
+/// below the hip joints belongs to a K1 robe's skirt, and counts toward the
 /// thigh's capsule on its side.
 const SKIRT_BELOW_HIPS: f32 = 0.05;
 
@@ -93,7 +93,7 @@ pub struct HipRig {
     pub hips: Tapered,
     /// Each thigh's capsule, from the hip joint to the knee, in its thigh
     /// node's space. It is fitted to the outer side of the thigh and to a
-    /// robe's skirt over it.
+    /// K1 robe's skirt over it.
     pub thigh: [Tapered; 2],
     /// Each shin's capsule, from the knee to the ankle, in its shin node's
     /// space.
@@ -130,8 +130,10 @@ impl HipRig {
 
     /// The rig of body model `ir`, or `None` for a body without a pelvis,
     /// thighs and shins, each thigh hung from the pelvis and each shin from
-    /// its thigh.
+    /// its thigh. It is measured on the body under its robe
+    /// (`without_robe`).
     pub fn of(ir: &ModelIr) -> Option<HipRig> {
+        let ir = &without_robe(ir);
         let pelvis = ir.node_index(hooks::PELVIS)?;
         let thighs = THIGHS.map(|name| ir.node_index(name));
         let shins = SHINS.map(|name| ir.node_index(name));
@@ -253,14 +255,11 @@ impl HipRig {
             }
         };
         let thigh = std::array::from_fn(|side| {
-            // The thigh, and a robe's or armour's skirt on this side: the
-            // skirt's own nodes (`ROBE`), and the part of the pelvis's skin
-            // below the hip joints (`SKIRT_BELOW_HIPS`). Only the vertices
-            // on this side's outer side count (`OUTER_SIDE`).
+            // The thigh, and the part of the pelvis's skin below the hip
+            // joints (`SKIRT_BELOW_HIPS`). Only the vertices on this side's
+            // outer side count (`OUTER_SIDE`).
             let moves = |node: usize, p: Vec3| {
-                let skirt = ir.nodes[node].name.to_ascii_lowercase().contains(ROBE);
                 (under(node, thighs[side]) && !under(node, shins[side]))
-                    || skirt
                     || (node == pelvis && p.z < hip_z - SKIRT_BELOW_HIPS)
             };
             let mut thigh = limb(side, (hips_at[side], knees[side]), thighs[side], &moves);
@@ -319,6 +318,34 @@ impl HipRig {
         };
         self.belt[side] + Vec3::Y * forward
     }
+}
+
+/// Body model `ir` without its robe: every mesh of which a vertex is
+/// moved mostly by a robe bone (`ROBE`), its upper edge on the torso
+/// included. TSL's Jedi robes hang such a coat over the body, open in
+/// front, and some of its armours a skirt behind. The hilt hangs from the
+/// belt under them.
+fn without_robe(ir: &ModelIr) -> std::borrow::Cow<'_, ModelIr> {
+    let robe = |mesh: &asset_odyssey::model::MeshIr| {
+        mesh.skin.as_ref().is_some_and(|skin| {
+            skin.vertex_joints
+                .iter()
+                .zip(&skin.vertex_weights)
+                .any(|(joints, weights)| {
+                    let top = (0..4).max_by(|&a, &b| weights[a].total_cmp(&weights[b]));
+                    top.and_then(|slot| skin.joints.get(usize::from(joints[slot])))
+                        .is_some_and(|&joint| {
+                            ir.nodes[joint].name.to_ascii_lowercase().contains(ROBE)
+                        })
+                })
+        })
+    };
+    if !ir.meshes.iter().any(robe) {
+        return std::borrow::Cow::Borrowed(ir);
+    }
+    let mut body = ir.clone();
+    body.meshes.retain(|mesh| !robe(mesh));
+    std::borrow::Cow::Owned(body)
 }
 
 /// The radius that leaves `OUTER_SHARE` of `gaps` within it, clamped to
