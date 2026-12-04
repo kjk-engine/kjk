@@ -458,7 +458,7 @@ impl Step<'_> {
 
     /// How `who`, a body, turns to `to` at a line's start (S2), if it
     /// turns: not on the lock-orientation list (`lock_turn`), nor kept from
-    /// turning (`SetOrientOnClick`, `State::unoriented`, or the creature
+    /// turning (`SetOrientOnClick`, `State::orient_on_click`, or the creature
     /// file's `NotReorienting` until a script turns it on); with a head
     /// arc (its template's `Body::head_arc_h`, a player's by its persona's
     /// appearance, `Library::head_arc`) its head may follow, only by
@@ -477,12 +477,12 @@ impl Step<'_> {
             || !body
             || c.lock_turn.contains(&who)
             || self.state.lock_turn.contains(&who.0)
-            || self.state.unoriented.contains(&who.0)
-            || (!self.state.oriented.contains(&who.0)
-                && self
-                    .view
+            || !self.state.turns_on_click(
+                who.0,
+                self.view
                     .facts(who)
-                    .is_some_and(|facts| facts.not_reorienting))
+                    .is_some_and(|facts| facts.not_reorienting),
+            )
         {
             return None;
         }

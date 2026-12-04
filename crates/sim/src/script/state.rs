@@ -168,12 +168,9 @@ pub struct State {
     pub last: BTreeMap<(u32, u8), u32>,
     /// Objects `SetCommandable(FALSE)` made deaf to actions.
     pub uncommandable: BTreeSet<u32>,
-    /// Creatures `SetOrientOnClick(FALSE)` keeps from turning in their
-    /// conversations (TSL).
-    pub unoriented: BTreeSet<u32>,
-    /// Creatures `SetOrientOnClick(TRUE)` turned back on although their
-    /// file says `NotReorienting` (`ObjectData::not_reorienting`).
-    pub oriented: BTreeSet<u32>,
+    /// Creatures a script called `SetOrientOnClick` on, and whether it
+    /// turned their turning in conversations on or off (`turns_on_click`).
+    pub orient_on_click: BTreeMap<u32, bool>,
     /// Objects `SetLockOrientationInDialog(TRUE)` keeps from turning toward
     /// the listener in conversations; persists across conversations until
     /// `SetLockOrientationInDialog(FALSE)` removes them.
@@ -572,6 +569,16 @@ pub struct Perceived {
 }
 
 impl State {
+    /// Whether `who` turns to face whom it talks with: as a script's last
+    /// `SetOrientOnClick` set it, else unless its file says
+    /// `NotReorienting`.
+    pub fn turns_on_click(&self, who: u32, not_reorienting: bool) -> bool {
+        self.orient_on_click
+            .get(&who)
+            .copied()
+            .unwrap_or(!not_reorienting)
+    }
+
     pub(super) fn defer(
         &mut self,
         due_ms: u64,
@@ -889,13 +896,15 @@ impl State {
             out.u8(*kind);
             out.u32(*by);
         }
-        out.u32(self.unoriented.len() as u32);
-        for object in &self.unoriented {
-            out.u32(*object);
-        }
-        out.u32(self.oriented.len() as u32);
-        for object in &self.oriented {
-            out.u32(*object);
+        for on in [false, true] {
+            let objects: Vec<u32> = (self.orient_on_click.iter())
+                .filter(|&(_, &set)| set == on)
+                .map(|(&object, _)| object)
+                .collect();
+            out.u32(objects.len() as u32);
+            for object in objects {
+                out.u32(object);
+            }
         }
         out.u32(self.always_update.len() as u32);
         for object in &self.always_update {
@@ -1249,11 +1258,11 @@ impl State {
             state.last.insert(key, input.u32()?);
         }
         for _ in 0..input.u32()? {
-            state.unoriented.insert(input.u32()?);
+            state.orient_on_click.insert(input.u32()?, false);
         }
         if input.since(crate::since::save::FIX_1003_NOT_REORIENTING) {
             for _ in 0..input.u32()? {
-                state.oriented.insert(input.u32()?);
+                state.orient_on_click.insert(input.u32()?, true);
             }
         }
         if input.since(crate::since::save::CLAUDE_TSL_ONDERON) {

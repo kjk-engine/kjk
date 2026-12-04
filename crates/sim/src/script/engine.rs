@@ -4762,13 +4762,7 @@ impl Engine<'_> {
             // with (`Step::turn`), or does again.
             SetOrientOnClick => {
                 let who = object(args, 0);
-                if int(args, 1) != 0 {
-                    self.state.unoriented.remove(&who.0);
-                    self.state.oriented.insert(who.0);
-                } else {
-                    self.state.unoriented.insert(who.0);
-                    self.state.oriented.remove(&who.0);
-                }
+                self.state.orient_on_click.insert(who.0, int(args, 1) != 0);
                 Value::Int(0)
             }
             // TSL's: the object updated wherever it stands, and so found by a
