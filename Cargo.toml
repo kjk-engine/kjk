@@ -37,6 +37,7 @@ ragdoll = { path = "crates/ragdoll" }
 loose = { path = "crates/loose" }
 loose_wear = { path = "crates/loose_wear" }
 rapier3d = "0.36"
+wide = "1.7"
 # The view's mixer: a device through cpal, or captured offline; JA's sounds
 # are WAV (PCM) and MP3, movies' MP3 or FLAC. `cpal-realtime` (on in kira's
 # defaults) asks every platform to run the thread that fills the device at

@@ -12,6 +12,7 @@ description = "Robes, capes and other loose parts moved by an XPBD solver on poi
 [dependencies]
 glam.workspace = true
 ragdoll.workspace = true
+wide.workspace = true
 
 [features]
 # The probes: the approved test `loose_parts` runs them.

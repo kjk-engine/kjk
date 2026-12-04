@@ -80,6 +80,8 @@ use crate::solver::{
 };
 use crate::{Frame, Settings, Skeleton};
 
+mod fours;
+
 /// One skinned mesh of a body, in its own space at rest.
 #[derive(Debug, Clone, Default)]
 pub struct Sheet {
@@ -324,7 +326,9 @@ pub struct Pattern {
     /// How far each pinned particle keeps from the thighs.
     pinned_thighs: Vec<Thighs>,
     edges: Vec<Pair>,
-    bends: Vec<Hinge>,
+    /// The edges and the folds as `constrain` solves them, four at a time.
+    edge_fours: fours::Edges,
+    fold_fours: fours::Folds,
     tethers: Vec<Pair>,
     /// The outer side's triangles with a free corner, in particles.
     triangles: Vec<[u32; 3]>,
@@ -1002,6 +1006,8 @@ impl Pattern {
                 clip_skin: vertex.clip_skin,
             });
         }
+        let edge_fours = fours::Edges::new(&edges, &weights);
+        let fold_fours = fours::Folds::new(&bends, &weights);
         Ok(Pattern {
             anchor: skeleton.anchor,
             parents: skeleton.parents.clone(),
@@ -1017,8 +1023,9 @@ impl Pattern {
             paths: along,
             hangs,
             pinned_thighs,
+            edge_fours,
+            fold_fours,
             edges,
-            bends,
             tethers,
             triangles,
             lines,
@@ -1506,6 +1513,9 @@ pub struct Cloth {
     settings: Settings,
     positions: Vec<Vec3>,
     previous: Vec<Vec3>,
+    /// `positions` and `previous` as `constrain` reads and writes them.
+    places: fours::Places,
+    places_before: fours::Places,
     targets: Vec<Vec3>,
     targets_now: Vec<Vec3>,
     capsules: Vec<Capsule>,
@@ -1601,6 +1611,8 @@ impl Cloth {
             settings,
             positions: vec![Vec3::ZERO; count],
             previous: vec![Vec3::ZERO; count],
+            places: fours::Places::default(),
+            places_before: fours::Places::default(),
             targets: vec![Vec3::ZERO; count],
             targets_now: vec![Vec3::ZERO; count],
             capsules: Vec::new(),
@@ -2054,40 +2066,27 @@ impl Cloth {
         self.h_was = h;
     }
 
-    /// One pass over the edges and the bends, then the edges' damping.
+    /// One pass over the edges and the bends, then the edges' damping. The
+    /// edges and the bends are solved four at a time (`fours`), which moves
+    /// the particles exactly as solving them one by one does.
     fn constrain(&mut self, h: f32) {
         let scale = 1.0 / (h * h);
         let weights = &self.pattern.weights;
-        for &edge in &self.pattern.edges {
-            keep_distance(
-                &mut self.positions,
-                weights,
-                edge,
-                self.fabric.stretch * scale,
-            );
-        }
-        for &hinge in &self.pattern.bends {
-            keep_fold(
-                (&mut self.positions, &self.previous),
-                weights,
-                hinge,
-                (
-                    self.fabric.bend * scale,
-                    if hinge.damping > 0.0 {
-                        hinge.damping * h
-                    } else {
-                        0.0
-                    },
-                ),
-            );
-        }
+        self.places.load(&self.positions);
+        self.places_before.load(&self.previous);
+        (self.pattern.edge_fours).keep_distance(&mut self.places, self.fabric.stretch * scale);
+        (self.pattern.fold_fours).keep_fold(
+            (&mut self.places, &self.places_before),
+            self.fabric.bend * scale,
+            h,
+        );
         let untangle = self.fabric.untangle * scale;
         let contacts = &self.pattern.collision.contacts;
         for (index, &w) in weights.iter().enumerate() {
             if w == 0.0 {
                 continue;
             }
-            let at = self.positions[index];
+            let at = self.places.at(index);
             let across = (contacts[index].iter())
                 .zip(&self.pattern.sides[index])
                 .any(|(contact, side)| {
@@ -2105,27 +2104,15 @@ impl Cloth {
                     (&contacts[index], &self.pattern.sides[index]),
                     (&self.capsules_now, &self.turns),
                 );
-                self.positions[index] -= (at - goal) * (w / (w + untangle));
+                self.places
+                    .set(index, at - (at - goal) * (w / (w + untangle)));
             }
         }
         let damped = 1.0 - (-self.fabric.edge_damping * h).exp();
         if damped > 0.0 {
-            for edge in &self.pattern.edges {
-                let (a, b) = (edge.a as usize, edge.b as usize);
-                let (wa, wb) = (weights[a], weights[b]);
-                let Some(way) = (self.positions[b] - self.positions[a]).try_normalize() else {
-                    continue;
-                };
-                if wa + wb == 0.0 {
-                    continue;
-                }
-                let moved_a = self.positions[a] - self.previous[a];
-                let moved_b = self.positions[b] - self.previous[b];
-                let apart = (moved_b - moved_a).dot(way) * damped / (wa + wb);
-                self.positions[a] += way * (apart * wa);
-                self.positions[b] -= way * (apart * wb);
-            }
+            (self.pattern.edge_fours).damp(&mut self.places, &self.places_before, damped);
         }
+        self.places.store(&mut self.positions);
     }
 
     /// The most a particle moves in one substep, then the hard limits:
@@ -3606,56 +3593,6 @@ fn fold_of([a, b, c, d]: [Vec3; 4]) -> f32 {
     let (one, other) = (edge.cross(c - a), (d - a).cross(edge));
     let along = edge.normalize_or_zero();
     one.cross(other).dot(along).atan2(one.dot(other))
-}
-
-/// The XPBD constraint that keeps a hinge's fold at its rest angle, with
-/// `alpha` the compliance over the substep's time squared. A fold past a
-/// half turn is measured the short way round.
-fn keep_fold(
-    (positions, previous): (&mut [Vec3], &[Vec3]),
-    weights: &[f32],
-    hinge: Hinge,
-    (alpha, damping): (f32, f32),
-) {
-    let corners = hinge.corners.map(|k| k as usize);
-    let w = corners.map(|k| weights[k]);
-    if w.iter().sum::<f32>() == 0.0 {
-        return;
-    }
-    let [a, b, c, d] = corners.map(|k| positions[k]);
-    let edge = b - a;
-    let length = edge.length();
-    let (one, other) = (edge.cross(c - a), (d - a).cross(edge));
-    let (one_squared, other_squared) = (one.length_squared(), other.length_squared());
-    let thin = (THIN * length * length).powi(2);
-    if length < 1e-9 || one_squared < thin || other_squared < thin {
-        return;
-    }
-    let along = edge / length;
-    let angle = one.cross(other).dot(along).atan2(one.dot(other));
-    let mut error = angle - hinge.rest;
-    if error > std::f32::consts::PI {
-        error -= std::f32::consts::TAU;
-    } else if error < -std::f32::consts::PI {
-        error += std::f32::consts::TAU;
-    }
-    let (one, other) = (one / one_squared, other / other_squared);
-    let gradients = [
-        -(one * (c - b).dot(along) + other * (d - b).dot(along)),
-        one * (c - a).dot(along) + other * (d - a).dot(along),
-        -one * length,
-        -other * length,
-    ];
-    let sum: f32 = (0..4).map(|k| w[k] * gradients[k].length_squared()).sum();
-    let alpha = alpha / hinge.shape;
-    let gamma = alpha * damping;
-    let moved: f32 = (0..4)
-        .map(|k| gradients[k].dot(positions[corners[k]] - previous[corners[k]]))
-        .sum();
-    let lambda = -(error + gamma * moved) / ((1.0 + gamma) * sum + alpha);
-    for k in 0..4 {
-        positions[corners[k]] += gradients[k] * (lambda * w[k]);
-    }
 }
 
 /// The shares of `a`, `b` and `c` in `p`, when `p` lies on the triangle.
