@@ -191,12 +191,20 @@ impl ViewClock {
             self.landing_rate += (1.0 - self.landing_rate) * VIEW_RATE_ALPHA;
         }
         self.last_newest_ms = newest_ms;
-        if caught_up && !saturated {
-            self.render_ms = self.render_ms.max((issued_ms - tick_ms).min(newest_ms));
-            return false;
-        }
 
         let step_ms = requested_dt_ms * self.landing_rate;
+        if caught_up && !saturated {
+            // Behind after a missed wait: catch up no faster than the fallback
+            // does, so the miss is not followed by a lurch.
+            let target_ms = (issued_ms - tick_ms).min(newest_ms);
+            let next_ms = if target_ms - (self.render_ms + step_ms) > VIEW_SNAP_BEHIND_MS {
+                target_ms
+            } else {
+                target_ms.min(self.render_ms + step_ms * (1.0 + VIEW_SLEW_FAST))
+            };
+            self.render_ms = self.render_ms.max(next_ms);
+            return false;
+        }
         let target_lag_ms = if saturated {
             // Under saturation `target_ref_ms` is already `newest_ms` (behind
             // `issued_ms` by the in-flight queue), so we only need a small
@@ -711,24 +719,37 @@ pub fn probes() -> sim::probe::Checks {
     let (heavy_held, heavy_min, heavy_max, heavy_mono) = run_cadence(&heavy_dts, 12);
     let heavy_pass = heavy_mono && heavy_held == 0 && heavy_min >= 0.96 && heavy_max <= 1.04;
 
-    // Fast frames with three hitches over 50 ms. `waits` says which frames'
-    // ticks land within the host's wait: every frame, all but the hitches, or
-    // none (ticks land a frame late). How far the picture trails the newest
-    // landed tick is how far it trails the newest input beyond the frame still
-    // in flight. Returns (held, worst trail, worst trail from 15 frames after
-    // each hitch, monotonic).
-    let run_hitches = |waits: &dyn Fn(bool) -> bool| -> (usize, f64, f64, bool) {
+    // `waits(idx, hitch)` says whether a frame's ticks land within the host's
+    // wait (`caught_up`); otherwise they land as the next frame begins. The
+    // trail is how far the picture is behind the newest landed tick, which is
+    // how far it is behind the newest input beyond the frame still in flight.
+    // It is checked from 15 frames after each hitch and each missed wait.
+    struct WaitRun {
+        held: usize,
+        missed: usize,
+        worst_trail_ms: f64,
+        pace: (f64, f64),
+        mono: bool,
+    }
+    let run_waits = |frame_dts: &[f64], waits: &dyn Fn(usize, bool) -> bool| -> WaitRun {
         let rate = TickRate::default();
         let tick_ms = 1000.0 / f64::from(rate.hz());
-        let hitches = [(40usize, 55.0f64), (70, 70.0), (100, 60.0)];
-        let mut w = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("hitches");
+        let mut w = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("waits");
         let initial = Arc::new(w.snapshot());
         let mut clock = ViewClock::new(initial.clone());
         let mut acc = sim::Accumulator::new(rate, 0);
         let mut landed = initial;
         let mut late: Vec<(u64, u32)> = Vec::new();
         let mut prev_view = 0.0f64;
-        let (mut held, mut worst, mut worst_settled, mut mono) = (0usize, 0.0f64, 0.0f64, true);
+        let mut last_miss: Option<usize> = None;
+        let mut prev_caught_up = true;
+        let mut run = WaitRun {
+            held: 0,
+            missed: 0,
+            worst_trail_ms: 0.0,
+            pace: (f64::INFINITY, 0.0),
+            mono: true,
+        };
         let mut land =
             |ticks: Vec<(u64, u32)>, clock: &mut ViewClock, landed: &mut Arc<Snapshot>| {
                 for (tick, msec) in ticks {
@@ -743,16 +764,19 @@ pub fn probes() -> sim::probe::Checks {
                     *landed = s;
                 }
             };
-        for idx in 0..130usize {
-            let hitch = hitches.iter().find(|(at, _)| *at == idx);
-            let dt_ms = hitch.map_or(16.67, |(_, ms)| *ms);
+        for (idx, &dt_ms) in frame_dts.iter().enumerate() {
             land(std::mem::take(&mut late), &mut clock, &mut landed);
             let issued = acc.advance_budget(
                 std::time::Duration::from_secs_f64(dt_ms / 1000.0),
                 sim::MAX_CATCH_UP,
                 1,
             );
-            let caught_up = waits(hitch.is_some());
+            let hitch = dt_ms > 50.0;
+            let caught_up = waits(idx, hitch);
+            if hitch || (!caught_up && prev_caught_up) {
+                last_miss = Some(idx);
+            }
+            prev_caught_up = caught_up;
             if caught_up {
                 land(issued, &mut clock, &mut landed);
             } else {
@@ -772,36 +796,58 @@ pub fn probes() -> sim::probe::Checks {
                 caught_up,
                 current_view_ms: prev_view,
             });
-            let vm = view_ms(&out.presented.expect("hitches presented"));
+            let vm = view_ms(&out.presented.expect("waits presented"));
             if vm + 1e-6 < prev_view || vm > landed.time_ms as f64 + 1e-6 {
-                mono = false;
+                run.mono = false;
             }
             if idx >= 20 {
-                held += usize::from(out.held);
-                let over = landed.time_ms as f64 - vm;
-                worst = worst.max(over);
-                if hitches.iter().all(|(at, _)| idx < *at || idx >= at + 15) {
-                    worst_settled = worst_settled.max(over);
+                run.held += usize::from(out.held);
+                run.missed += usize::from(!caught_up);
+                let pace = (vm - prev_view) / dt_ms;
+                run.pace = (run.pace.0.min(pace), run.pace.1.max(pace));
+                if last_miss.is_none_or(|at| idx >= at + 15) {
+                    run.worst_trail_ms = run.worst_trail_ms.max(landed.time_ms as f64 - vm);
                 }
             }
             prev_view = vm;
         }
-        (held, worst, worst_settled, mono)
+        run
     };
-    let (all_held, all_worst, _, all_mono) = run_hitches(&|_| true);
-    let (miss_held, miss_worst, _, miss_mono) = run_hitches(&|hitch| !hitch);
-    let (none_held, _, none_settled, none_mono) = run_hitches(&|_| false);
-    let hitch_tick_ms = 1000.0 / f64::from(TickRate::default().hz());
-    let hitch_margin_ms = VIEW_JITTER_TICKS * hitch_tick_ms + 1e-6;
-    let hitch_pass = all_mono
-        && miss_mono
-        && none_mono
-        && all_held == 0
-        && miss_held <= 3
-        && none_held <= 3
-        && all_worst <= hitch_margin_ms
-        && miss_worst <= hitch_margin_ms
-        && none_settled <= 2.0 * hitch_tick_ms;
+    let wait_tick_ms = 1000.0 / f64::from(TickRate::default().hz());
+    let hitch_dts: Vec<f64> = (0..130)
+        .map(|idx| match idx {
+            40 => 55.0,
+            70 => 60.0,
+            100 => 58.0,
+            _ => 16.67,
+        })
+        .collect();
+    // Three hitches over 50 ms among 16.7 ms frames, each frame's ticks landing
+    // within the wait; then with the hitches' waits and every twentieth
+    // frame's wait missed; then with no frame waiting. A hitch that leaves the
+    // picture more than `VIEW_SNAP_BEHIND_MS` behind snaps it forward instead.
+    let waited = run_waits(&hitch_dts, &|_, _| true);
+    let missed = run_waits(&hitch_dts, &|idx, hitch| !hitch && idx % 20 != 10);
+    let unwaited = run_waits(&hitch_dts, &|_, _| false);
+    let hitch_pass = waited.mono
+        && missed.mono
+        && unwaited.mono
+        && waited.held == 0
+        && waited.worst_trail_ms <= VIEW_JITTER_TICKS * wait_tick_ms + 1e-6
+        && waited.pace.1 <= 1.0 + VIEW_SLEW_FAST + 1e-6
+        && missed.held <= missed.missed
+        && missed.worst_trail_ms <= VIEW_JITTER_TICKS * wait_tick_ms + 1e-6
+        && missed.pace.1 <= 1.0 + VIEW_SLEW_FAST + 1e-6
+        && unwaited.held <= 3
+        && unwaited.worst_trail_ms <= 2.0 * wait_tick_ms;
+    // The pacing of `promotion_and_vsync_jitter_smooth_pace` and
+    // `sub_30fps_heavy_frames_do_not_starve` with every frame's ticks landing
+    // within the wait.
+    let caught_promo = run_waits(&promotion_dts, &|_, _| true);
+    let caught_heavy = run_waits(&heavy_dts, &|_, _| true);
+    let caught_pace_pass = [&caught_promo, &caught_heavy]
+        .iter()
+        .all(|run| run.mono && run.held == 0 && run.pace.0 >= 0.96 && run.pace.1 <= 1.04);
 
     // Campaign history with tactical breaks > VIEW_SNAP_BEHIND_MS (20 paused ticks = 160 ms skew
     // between `rate.time_ms(tick)` and `snapshot.time_ms`).
@@ -1010,7 +1056,34 @@ pub fn probes() -> sim::probe::Checks {
             sim::probe::check(
                 hitch_pass,
                 format!(
-                    "waited: held {all_held}, worst {all_worst:.2}ms; hitch waits missed: held {miss_held}, worst {miss_worst:.2}ms; no waits: held {none_held}, worst 15 frames after a hitch {none_settled:.2}ms (mono {all_mono} {miss_mono} {none_mono})"
+                    "waited: held {}, trail {:.2}ms, pace max {:.3}; missed {}: held {}, trail {:.2}ms, pace max {:.3}; unwaited: held {}, trail {:.2}ms (mono {} {} {})",
+                    waited.held,
+                    waited.worst_trail_ms,
+                    waited.pace.1,
+                    missed.missed,
+                    missed.held,
+                    missed.worst_trail_ms,
+                    missed.pace.1,
+                    unwaited.held,
+                    unwaited.worst_trail_ms,
+                    waited.mono,
+                    missed.mono,
+                    unwaited.mono
+                ),
+            ),
+        ),
+        (
+            "caught_up_frames_pace_like_sync",
+            sim::probe::check(
+                caught_pace_pass,
+                format!(
+                    "promotion: held {}, ratio [{:.3}, {:.3}]; heavy: held {}, ratio [{:.3}, {:.3}]",
+                    caught_promo.held,
+                    caught_promo.pace.0,
+                    caught_promo.pace.1,
+                    caught_heavy.held,
+                    caught_heavy.pace.0,
+                    caught_heavy.pace.1
                 ),
             ),
         ),

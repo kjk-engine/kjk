@@ -3637,6 +3637,8 @@ fn advance(
             break;
         }
     }
+    let queue_depth = authority.in_flight();
+    let mut any_landed = any_landed_initial;
     if queued && due_len > 0 && authority.job.is_none() {
         authority.wait_landed(due_len);
         let caught = ingest_landed(
@@ -3650,6 +3652,7 @@ fn advance(
         );
         stepped += caught.stepped;
         frame_step_us += caught.step_us;
+        any_landed |= caught.stepped > 0;
     }
     // Where the play is, for a crash's report.
     let last = &authority.last;
@@ -3668,7 +3671,6 @@ fn advance(
             crumbs.conversation = talk.map(|talk| (talk.dialog.clone(), talk.entry));
         }
     });
-    let queue_depth = authority.in_flight();
     let tick_ms = 1000.0 / f64::from(rate.hz());
     let dt_ms = time.delta_secs_f64() * 1000.0;
     let issued_tick = authority
@@ -3741,7 +3743,7 @@ fn advance(
     authority.before = (authority.clock.tick(), authority.clock.alpha());
 
     authority.metrics.max_queue_depth = authority.metrics.max_queue_depth.max(queue_depth);
-    if queued && (queue_depth > 0 || due_len > 0) && !any_landed_initial {
+    if queued && (queue_depth > 0 || due_len > 0) && !any_landed {
         authority.metrics.frames_without_new_tick_while_due += 1;
     }
     let shown_ms = view_ms(&presented.0);
