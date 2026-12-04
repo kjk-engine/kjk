@@ -1,14 +1,15 @@
 //! Where a body's belt is and how wide its hips, thighs and shins are, for
 //! hanging a hilt clear of them (`HipRig`).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use asset_odyssey::hooks;
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{MeshIr, ModelIr};
 use bevy::prelude::*;
 
-use super::skin::{BodySkin, Surface};
+use super::skin::{BodySkin, Surface, top_joint};
 use super::{HiltKind, Tapered, percentile};
 
 /// The right and the left thigh's node.
@@ -51,12 +52,17 @@ const BELT_FORWARD: (f32, f32) = (0.015, -0.010);
 /// limb's greater depth from front to back does not widen it.
 const OUTER_SIDE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
-/// The nodes of a robe's or an armour's skirt have this in their names
-/// (TSL's `rrobe1_g`, `lrobe1_g`, `mrobe1_g`, hung from the torso).
+/// The bones of a TSL robe's or an armour's skirt have this in their names
+/// (`rrobe1_g`, `lrobe1_g`, `mrobe1_g`, `frobe1_g`, hung from the torso).
 const ROBE: &str = "robe";
 
+/// A skinned mesh belongs to a robe when robe bones move at least this
+/// share of its vertices. A loincloth over the thighs, of which they move
+/// a tenth, stays part of the body.
+const ROBE_SHARE: f32 = 0.25;
+
 /// A vertex the pelvis moves and that lies more than this far (metres)
-/// below the hip joints belongs to a robe's skirt, and counts toward the
+/// below the hip joints belongs to a K1 robe's skirt, and counts toward the
 /// thigh's capsule on its side.
 const SKIRT_BELOW_HIPS: f32 = 0.05;
 
@@ -93,7 +99,7 @@ pub struct HipRig {
     pub hips: Tapered,
     /// Each thigh's capsule, from the hip joint to the knee, in its thigh
     /// node's space. It is fitted to the outer side of the thigh and to a
-    /// robe's skirt over it.
+    /// K1 robe's skirt over it.
     pub thigh: [Tapered; 2],
     /// Each shin's capsule, from the knee to the ankle, in its shin node's
     /// space.
@@ -130,8 +136,10 @@ impl HipRig {
 
     /// The rig of body model `ir`, or `None` for a body without a pelvis,
     /// thighs and shins, each thigh hung from the pelvis and each shin from
-    /// its thigh.
+    /// its thigh. It is measured on the body under its robe
+    /// (`without_robe`).
     pub fn of(ir: &ModelIr) -> Option<HipRig> {
+        let ir = &without_robe(ir);
         let pelvis = ir.node_index(hooks::PELVIS)?;
         let thighs = THIGHS.map(|name| ir.node_index(name));
         let shins = SHINS.map(|name| ir.node_index(name));
@@ -253,14 +261,11 @@ impl HipRig {
             }
         };
         let thigh = std::array::from_fn(|side| {
-            // The thigh, and a robe's or armour's skirt on this side: the
-            // skirt's own nodes (`ROBE`), and the part of the pelvis's skin
-            // below the hip joints (`SKIRT_BELOW_HIPS`). Only the vertices
-            // on this side's outer side count (`OUTER_SIDE`).
+            // The thigh, and the part of the pelvis's skin below the hip
+            // joints (`SKIRT_BELOW_HIPS`). Only the vertices on this side's
+            // outer side count (`OUTER_SIDE`).
             let moves = |node: usize, p: Vec3| {
-                let skirt = ir.nodes[node].name.to_ascii_lowercase().contains(ROBE);
                 (under(node, thighs[side]) && !under(node, shins[side]))
-                    || skirt
                     || (node == pelvis && p.z < hip_z - SKIRT_BELOW_HIPS)
             };
             let mut thigh = limb(side, (hips_at[side], knees[side]), thighs[side], &moves);
@@ -319,6 +324,44 @@ impl HipRig {
         };
         self.belt[side] + Vec3::Y * forward
     }
+}
+
+/// Body model `ir` without its robe: every mesh on or under a robe bone
+/// (`ROBE`), and every skinned mesh of which robe bones move at least
+/// `ROBE_SHARE` of the vertices, its upper edge on the torso included.
+/// TSL's Jedi robes hang such a coat over the body, open in front, and its
+/// armours `pfbmm` and `pmbmm` a skirt behind. The hilt hangs from the belt
+/// under them. A body that would be left with no skinned mesh, as a mod
+/// that merges body and coat into one mesh would be, keeps them all.
+fn without_robe(ir: &ModelIr) -> Cow<'_, ModelIr> {
+    let robe_bone = |node: usize| ir.nodes[node].name.to_ascii_lowercase().contains(ROBE);
+    let hangs_from_robe = |mesh: &MeshIr| match &mesh.skin {
+        Some(skin) => {
+            let moved = (0..skin.vertex_joints.len())
+                .filter(|&vertex| top_joint(skin, vertex).is_some_and(robe_bone))
+                .count();
+            moved > 0 && moved as f32 >= ROBE_SHARE * skin.vertex_joints.len() as f32
+        }
+        None => {
+            let mut at = Some(mesh.node);
+            while let Some(node) = at {
+                if robe_bone(node) {
+                    return true;
+                }
+                at = ir.nodes[node].parent;
+            }
+            false
+        }
+    };
+    if !ir.meshes.iter().any(hangs_from_robe) {
+        return Cow::Borrowed(ir);
+    }
+    let mut body = ir.clone();
+    body.meshes.retain(|mesh| !hangs_from_robe(mesh));
+    if !body.meshes.iter().any(|mesh| mesh.skin.is_some()) {
+        return Cow::Borrowed(ir);
+    }
+    Cow::Owned(body)
 }
 
 /// The radius that leaves `OUTER_SHARE` of `gaps` within it, clamped to

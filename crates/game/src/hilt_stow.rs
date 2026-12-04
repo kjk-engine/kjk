@@ -14,7 +14,9 @@
 //!   pose: where each side's belt loop is, and the capsules of its hips,
 //!   thighs and shins. They are fitted to the outer 98% of the vertices,
 //!   not to the 65% a ragdoll's capsules hold, so that a hilt resting on
-//!   them stays outside the skin and outside a robe's skirt.
+//!   them stays outside the skin and outside a K1 robe's skirt. A TSL
+//!   robe's coat or skirt, which has bones of its own, is left out: the
+//!   hilt hangs under it.
 //! - **The resting pose** (`hang::rest_pose`) is worked out each frame from
 //!   the posed body: the hilt leans back and out as its kind does, and
 //!   turns further out as little as keeps it clear of the hips and legs.

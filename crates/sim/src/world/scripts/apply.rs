@@ -688,10 +688,15 @@ pub(in crate::world) fn apply(
                     .find(|(id, _)| id.0.0 == by.0 && by != door)
                     .map(|(_, player)| scale(player.0.origin, collision::UNIT));
                 let facts = area.instances.get(object.index);
-                object.state.state = match facts {
+                let state = match facts {
                     Some(facts) if open => facts.opening(from),
                     _ => u8::from(open),
                 };
+                if open {
+                    object.state.open_by_other(state);
+                } else {
+                    object.state.state = state;
+                }
                 if !open {
                     shut.0 = true;
                 }

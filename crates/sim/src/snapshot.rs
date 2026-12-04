@@ -562,6 +562,11 @@ pub struct ObjectState {
     pub trap: u8,
     /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
     pub hidden: bool,
+    /// A door a player closed (`world::uses`). When a player or a companion
+    /// in the party opens it again, its `OnOpen` does not run. Anything else
+    /// that opens it clears this: a script, a character outside the party, a
+    /// key or a blow.
+    pub player_closed: bool,
 }
 
 /// `ObjectState::trap`'s bits.
@@ -597,7 +602,28 @@ impl ObjectState {
         damage: 0,
         trap: 0,
         hidden: false,
+        player_closed: false,
     };
+
+    /// A door opened to `state` by anything but a player's use. The door
+    /// forgets that a player closed it.
+    pub fn open_by_other(&mut self, state: u8) {
+        self.state = state;
+        self.player_closed = false;
+    }
+
+    /// A door a player closes.
+    pub(crate) fn close_by_player(&mut self) {
+        self.state = 0;
+        self.player_closed = true;
+    }
+
+    /// A door a player opens: whether it opens quietly, which it does when
+    /// a player closed it last.
+    pub(crate) fn reopen_by_player(&mut self, state: u8) -> bool {
+        self.state = state;
+        std::mem::take(&mut self.player_closed)
+    }
 
     /// Whether the door or placeable is locked: as it was last locked or
     /// unlocked, else as placed.
@@ -3657,6 +3683,7 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
             out.u16(object.damage);
             out.u8(object.trap);
             out.u8(u8::from(object.hidden));
+            out.u8(u8::from(object.player_closed));
         }
         None => out.u8(0),
     }
@@ -3824,6 +3851,11 @@ fn decode_entity(
                 }
             },
             hidden: if input.since(crate::since::snapshot::MOD_COMPAT_2026_11_28) {
+                input.u8()? != 0
+            } else {
+                false
+            },
+            player_closed: if input.since(crate::since::snapshot::DOOR_REOPEN_QUIET) {
                 input.u8()? != 0
             } else {
                 false

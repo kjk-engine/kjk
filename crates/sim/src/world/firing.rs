@@ -353,8 +353,7 @@ pub(super) fn fire(
         };
         // A gun put away fires not: the press raises it first (`move_body`).
         if fighter.weapon_away(clock.time_ms) {
-            fighter.shooting.clear_bloom();
-            fighter.shooting.lower();
+            fighter.shooting.interrupt();
             continue;
         }
         // A pistol in each hand: each gun its own (`combat::pair`).

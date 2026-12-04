@@ -975,7 +975,8 @@ impl Library {
         }
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.digest);
-        for (name, dlg) in dialogues {
+        for (name, mut dlg) in dialogues {
+            dialogue::fixes::apply(&name, &mut dlg);
             let mut out = crate::wire::Writer::default();
             crate::pack::encode_dlg(&dlg, &mut out);
             hasher.update(name.as_bytes());

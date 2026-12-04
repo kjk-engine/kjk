@@ -399,7 +399,9 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         ),
         (
             "stale_verb",
-            check(said_ever("opened") == 2, format!("{notices:?}")),
+            // The gate's later reopening, after the player closed it, is
+            // quiet (`QUIRKS.md` Q-0330a).
+            check(said_ever("opened") == 1, format!("{notices:?}")),
         ),
         (
             "click_open_door",
@@ -2467,9 +2469,19 @@ fn walk_world_over(
     sheet: crate::combat::Sheet,
     strips: &[[f32; 2]],
 ) -> Result<(super::super::Level, super::super::SimWorld), String> {
+    walk_world_over_with(data, sheet, strips, library())
+}
+
+/// `walk_world_over` with the scripts of `scripts`.
+fn walk_world_over_with(
+    data: crate::module::ModuleData,
+    sheet: crate::combat::Sheet,
+    strips: &[[f32; 2]],
+    scripts: crate::script::Library,
+) -> Result<(super::super::Level, super::super::SimWorld), String> {
     let level = crate::determinism::proving_ground()
         .with_module(data)
-        .with_scripts(library())
+        .with_scripts(scripts)
         .with_nav(floor_nav(strips));
     let kept = level.clone();
     let world = super::super::SimWorld::new(
@@ -2962,6 +2974,118 @@ fn door_scenario() -> Result<([f32; 2], bool, bool), String> {
     ))
 }
 
+/// What the gate's `OnOpen` told the player through the player's closes
+/// and opens (QUIRKS.md Q-0330a).
+struct Reopened {
+    /// The opener's tag each run of `OnOpen` told, in order.
+    told: Vec<String>,
+    /// How many runs had been told after the player's first open, after the
+    /// player's reopen, after the gate's heartbeat opened it, and after the
+    /// player's last reopen.
+    after: [usize; 4],
+    /// Whether the gate still remembered a player's close once its heartbeat
+    /// had opened it.
+    remembered: bool,
+}
+
+fn reopen_scenario() -> Result<Reopened, String> {
+    use crate::module::Placement;
+    use crate::notice::Notice;
+    use crate::target::Choice::{Close, Open};
+    use crate::{StepReason, TickInput};
+
+    const SETTLE_STEPS: usize = 100;
+    const HEARTBEAT_STEPS: usize = 2000;
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let Some(Placement::Own(gate)) = data.placements.first_mut() else {
+        return Err("the ground's first object is not its door".into());
+    };
+    gate.use_points = GATE_POINTS.to_vec();
+    gate.scripts = vec![
+        ("OnOpen".into(), "probe_opened_by".into()),
+        ("OnHeartbeat".into(), "probe_opens_itself".into()),
+    ];
+    let (kept, mut world) = walk_world_over_with(
+        data,
+        crate::combat::Sheet::dev_soldier(),
+        &[[-7.5, 7.5]],
+        npc_library(),
+    )?;
+    let gate_of = |snapshot: &crate::Snapshot| {
+        snapshot
+            .entities
+            .iter()
+            .find(|entity| matches!(entity.kind, crate::Kind::Object(_, GATE)))
+            .and_then(|entity| entity.object)
+            .unwrap_or_default()
+    };
+    let hear = |told: &mut Vec<String>, notices: &[(Seat, Notice)]| {
+        for (_, notice) in notices {
+            if let Notice::Said(tag) = notice {
+                told.push(tag.clone());
+            }
+        }
+    };
+    let mut told = Vec::new();
+    let by_player = |world: &mut super::super::SimWorld,
+                     told: &mut Vec<String>,
+                     choice,
+                     stand,
+                     until_open: bool|
+     -> Result<usize, String> {
+        let how = Choosing {
+            stand,
+            run_in: 0,
+            object: GATE,
+            kind: ObjectKind::Door,
+            choice,
+            cancel_at: None,
+        };
+        let mut settled = 0;
+        walk_and_choose(&kept, world, &how, |_, last, notices| {
+            hear(told, notices);
+            if (gate_of(last).state != 0) == until_open {
+                settled += 1;
+            }
+            settled >= SETTLE_STEPS
+        })?;
+        Ok(told.len())
+    };
+    let opened = by_player(&mut world, &mut told, Open, Some(ALONG_WALL), true)?;
+    by_player(&mut world, &mut told, Close, None, false)?;
+    let reopened = by_player(&mut world, &mut told, Open, None, true)?;
+    by_player(&mut world, &mut told, Close, None, false)?;
+    let mut tick = world.tick();
+    let mut idle = |world: &mut super::super::SimWorld, told: &mut Vec<String>| {
+        tick += 1;
+        let step = crate::step(world, tick, &TickInput::default(), 8, StepReason::Authority);
+        hear(told, &world.take_notices());
+        gate_of(&step)
+    };
+    let mut after_script = crate::ObjectState::default();
+    for _ in 0..HEARTBEAT_STEPS {
+        if after_script.state != 0 {
+            break;
+        }
+        after_script = idle(&mut world, &mut told);
+    }
+    if after_script.state == 0 {
+        return Err("the gate's heartbeat never opened it".into());
+    }
+    for _ in 0..SETTLE_STEPS {
+        idle(&mut world, &mut told);
+    }
+    let scripted = told.len();
+    by_player(&mut world, &mut told, Close, None, false)?;
+    let reopened_again = by_player(&mut world, &mut told, Open, None, true)?;
+    Ok(Reopened {
+        told,
+        after: [opened, reopened, scripted, reopened_again],
+        remembered: after_script.player_closed,
+    })
+}
+
 /// The walk's checks: from the entry the player walks to a panel out of
 /// reach, steered by `target::Walk` in place of its keys, and uses it on
 /// arriving (its `OnUsed` tells it); its own forward key on the way
@@ -2998,6 +3122,26 @@ pub fn walk_probes() -> Vec<(&'static str, Result<String, String>)> {
         }
         Err(why) => vec![("door_scenario", Err(why))],
     };
+    let door = door
+        .into_iter()
+        .chain([(
+            "door_reopened_quietly",
+            reopen_scenario().and_then(|ran| {
+                let by_gate = |at: usize| ran.told.get(at).is_some_and(|tag| tag == "gate");
+                check(
+                    ran.after == [1, 1, 2, 2]
+                        && ran.told.len() == 2
+                        && !by_gate(0)
+                        && by_gate(1)
+                        && !ran.remembered,
+                    format!(
+                        "OnOpen told {:?} in all. The runs told by each step were {:?}. The gate still remembered a player's close after its heartbeat opened it: {}.",
+                        ran.told, ran.after, ran.remembered
+                    ),
+                )
+            }),
+        )])
+        .collect::<Vec<_>>();
     let ((used, walked), (cancel_used, cancelled)) =
         match (walk_scenario(None), walk_scenario(Some(20))) {
             (Ok(walked), Ok(cancelled)) => (walked, cancelled),

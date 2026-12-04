@@ -471,7 +471,7 @@ fn hilt_stow() {
     #[cfg(not(feature = "rig"))]
     println!("hilt_stow skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("hilt stow", &kjk_game::hilt_stow::probes(), 12);
+    probed("hilt stow", &kjk_game::hilt_stow::probes(), 18);
 }
 
 /// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).
@@ -720,8 +720,10 @@ fn sim_worker_queue() {
 /// Verifies monotonic render time under slow/burst ticks, no extrapolation with
 /// `view_held_frames`, safe equal-`time_ms` handling across paused ticks,
 /// slow-motion/pause invariance, queue-mode leave/re-enter continuity,
-/// saturated slow-sim pacing, `ViewMode` state transitions, upper-envelope pacing,
-/// rate-independent `in_flight_ms`, and host-level `sim_host::advance` latency when
+/// saturated slow-sim pacing, `ViewMode` state transitions, frame-cadence pacing,
+/// hitches that do not hold the picture back, caught-up pacing, frames that
+/// alternate between waiting and not waiting, rate-independent
+/// `in_flight_ms`, and host-level `sim_host::advance` latency when
 /// `Snapshot::time_ms` diverges from `rate.time_ms(tick)`.
 /// Needs `--features rig`; no installs (proposed 2026-11-28, awaiting approval).
 #[test]
@@ -729,7 +731,7 @@ fn view_clock() {
     #[cfg(not(feature = "rig"))]
     println!("view_clock skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 14);
+    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 17);
 }
 
 /// The headgear a conversation hides (`kjk_game::headgear::probes`): a DLG
@@ -4255,6 +4257,20 @@ fn dialogue_state() {
     passed("dialogue state", &sim::script::dialogue_probes::kept(), 4);
 }
 
+/// K1's Sandral and Matale quarrel (`sim::persuade_roll_probes`, also
+/// `kjk sim probes --only "persuade roll"`, `QUIRKS.md` Q-0764), on the
+/// proving ground with a conversation shaped as `dan14_cutscene` is. With
+/// the persuade roll set to fail, `dan14_cutscene` shows "[Failure]" and
+/// goes on. The same conversation under another name ends after
+/// "[Success]". With the roll set to pass, both show "[Success]" and then
+/// Rahasia's line. A `dan14_cutscene` whose persuade reply has another
+/// talk-table line is left as it is. Proposed 2026-12-04, awaiting
+/// approval. The sim alone.
+#[test]
+fn persuade_roll() {
+    probed("persuade roll", &sim::persuade_roll_probes::probes(), 5);
+}
+
 /// A save against a module whose placements changed: where each old number
 /// stands in the new list, the roster's encoding, and saves loaded and
 /// modules left entered again on the proving ground after a placement was
@@ -4688,7 +4704,10 @@ fn destroy_fades() {
 /// Using an object (`docs/UI.md`): a seat's
 /// `Action::Use` round-trips on the wire; on the proving ground the host
 /// opens and closes the door within reach and not from afar, drops a
-/// stale verb, opens a container, fails a locked one (its script and the
+/// stale verb, runs the door's `OnOpen` once since the player's later
+/// reopening of the door they closed is quiet (`QUIRKS.md` Q-0330a;
+/// amended 2026-12-04 for issue 635, awaiting approval), opens a
+/// container, fails a locked one (its script and the
 /// "locked" line), uses a placeable, talks to a creature at conversation
 /// range, and one behind a wall within it (KOTOR's conversation needs
 /// no sight: Dantooine's Administrator across her desk), one on a ledge
@@ -4831,7 +4850,7 @@ fn use_scripts() {
 /// within a talk's reach, and not past it (issue 204). The sim alone.
 #[test]
 fn use_walk() {
-    probed("walk", &sim::uses::walk_probes(), 9);
+    probed("walk", &sim::uses::walk_probes(), 10);
 }
 
 /// Security in one press (owner's playtest, 2026-10-25: "Security
@@ -4963,7 +4982,7 @@ fn holster_weapon() {
 /// (approved 2026-10-25)
 #[test]
 fn dual_pistols() {
-    probed("dual pistols", &sim::pair_probes::probes(), 12);
+    probed("dual pistols", &sim::pair_probes::probes(), 18);
 }
 
 /// Hold to aim (`sim::aim_probes`). A player's shots go where the middle of
@@ -6207,10 +6226,15 @@ fn dialogue_coop() {
 /// (`load_fades_in`), both issue 645, await approval. The check that a
 /// looping animation played until stopped outlives a `ClearAllActions` on
 /// its body (`loop_outlives_a_clear`, the broken droid 3CFD on Peragus)
-/// awaits approval.
+/// awaits approval. The checks that a creature whose file says
+/// `NotReorienting` does not turn at a line's start until a script calls
+/// `SetOrientOnClick` with TRUE on it, and that `SetOrientOnClick` with
+/// FALSE stops any creature from turning (`not_reorienting_no_turn`,
+/// `orient_on_click_over_file`, `orient_off_without_file`, issue 1003, the
+/// Exile's body on the Ebon Hawk's medbay bed), await approval.
 #[test]
 fn scene_mode() {
-    probed("scene", &sim::scene_probes::all(), 82);
+    probed("scene", &sim::scene_probes::all(), 164);
 }
 
 /// The party's calls (I31): `sim::party::probes`, among them in combat,

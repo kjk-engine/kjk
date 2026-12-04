@@ -356,8 +356,12 @@ pub(super) fn use_object(
             if let Some(link) = facts.exit().filter(|_| !locked) {
                 Outcome::Leave(link.clone())
             } else if object.state.state == 0 && object.state.opens(facts.opens) {
-                object.state.state = facts.opening(Some(from));
-                events.opened.0.push((id, Some(who), true));
+                let opening = if object.state.reopen_by_player(facts.opening(Some(from))) {
+                    scripts::Opening::Reopened
+                } else {
+                    scripts::Opening::Opened
+                };
+                events.opened.0.push((id, Some(who), opening));
                 Outcome::Done
             } else if object.state.state == 0 && facts.opens != Opens::Never {
                 // A locked door used may speak its `Conversation` once its
@@ -379,7 +383,7 @@ pub(super) fn use_object(
         // A door broken open stays open (`world::objects`).
         (ObjectKind::Door, Verb::Close) => {
             if object.state.state != 0 && !object.state.broken(&facts) {
-                object.state.state = 0;
+                object.state.close_by_player();
                 events.closed.0.push((id, who));
             }
             Outcome::Done
