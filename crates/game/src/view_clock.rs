@@ -164,7 +164,7 @@ impl ViewClock {
             recent_frames: VecDeque::with_capacity(VIEW_CADENCE_FRAMES),
             landing_rate: 1.0,
             last_newest_ms: start_ms,
-            caught_up_ms: VIEW_SETTLE_MS,
+            caught_up_ms: 0.0,
         }
     }
 
@@ -192,7 +192,7 @@ impl ViewClock {
         self.note_frame(dt_ms);
         self.landing_rate = 1.0;
         self.last_newest_ms = newest_ms;
-        self.caught_up_ms = VIEW_SETTLE_MS;
+        self.caught_up_ms = 0.0;
         self.mode = ViewMode::Async;
     }
 
