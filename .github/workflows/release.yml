@@ -122,8 +122,11 @@ jobs:
 
       # The dependencies as built last time (about 9 minutes of a Windows
       # build). Main and hand runs save them; a tag's run only reads.
+      # `shared-key` versions the cache when `[profile.dist]` changes (since
+      # rust-cache does not hash the root Cargo.toml).
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: dist-thin
           save-if: ${{ github.ref_type != 'tag' }}
 
       # The cache brings back what is left of the folder of the package
