@@ -646,7 +646,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         return;
     }
     let walking = (input.autopilot.as_deref()).is_some_and(|pilot| pilot.command.is_some());
-    orbit.turned = mouse() + actions.turn;
+    orbit.turned = mouse() + actions.turn + actions.look;
     orbit.running = false;
     if orbit.may_stand {
         orbit.loose = true;

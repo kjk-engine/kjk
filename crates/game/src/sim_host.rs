@@ -1362,6 +1362,8 @@ impl PlayerInput<'_, '_> {
                 .map_or(0.0, |fighter| fighter.shooting.aim_share());
             crate::pad::aimed_turn(pad, raised)
         };
+        let direct = actions.map_or(Vec2::ZERO, |actions| actions.look);
+        let stick = pad + direct;
         // The orbit held, or the player standing with Always Face Forward
         // off, turns the camera, not the player (`camera_tune`). As the
         // player moves, it turns to face where the camera looks (`hand`).
@@ -1376,9 +1378,10 @@ impl PlayerInput<'_, '_> {
             !headless && !self.movie_up() && !orbiting && !wheeling && self.photo().is_none();
         // A headless run's commands turn the view (`ui look`) through the
         // stick's turn.
-        let scripted = headless && pad != Vec2::ZERO && !standing;
+        let scripted = headless && stick != Vec2::ZERO && !standing;
         // The mouse while it holds the cursor, the stick while it turns.
-        let turn = (turning && (grabbed || pad != Vec2::ZERO) || scripted).then_some(mouse + pad);
+        let turn =
+            (turning && (grabbed || stick != Vec2::ZERO) || scripted).then_some(mouse + stick);
         Read {
             turn: match (turn, hand != Vec2::ZERO) {
                 (Some(turn), _) => Some(turn + hand),

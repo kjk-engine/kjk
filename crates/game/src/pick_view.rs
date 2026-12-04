@@ -367,7 +367,7 @@ impl Picking {
         self.was_by_script = self.held_by_script;
         self.slots_were = self.slots_by_script;
         self.fight_were = self.fight_by_script;
-        actions.turn += std::mem::take(&mut self.look_by_script);
+        actions.look += std::mem::take(&mut self.look_by_script);
         std::mem::take(&mut self.wheel_by_script)
     }
 

@@ -780,6 +780,9 @@ pub struct Actions {
     /// Degrees the right stick turns the view this frame (x to the right,
     /// y down, as `Look::turn` takes them).
     pub turn: Vec2,
+    /// Exact degrees from scripted `ui look` and stepped-target turns
+    /// (`LookTurn`) that must not be scaled by `aimed_turn`.
+    pub look: Vec2,
     /// Steps the item key held takes through its kinds this frame
     /// (`PICK_STEPS`, `pick_view`).
     pub pick_step: i8,
