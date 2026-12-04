@@ -44,6 +44,11 @@ pub const SCREEN: &str = "debug_character";
 /// held to another value).
 const PENDING_FRAMES: u8 = 30;
 
+/// Ordering set for `show`, so keys that open `SCREEN` run before it on
+/// the same frame.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Show;
+
 pub struct DebugTerminalPlugin;
 
 impl Plugin for DebugTerminalPlugin {
@@ -51,7 +56,7 @@ impl Plugin for DebugTerminalPlugin {
         app.init_resource::<Menu>().add_systems(
             Update,
             (
-                show.before(crate::ui_view::Stepped),
+                show.in_set(Show).before(crate::ui_view::Stepped),
                 pick.after(crate::ui_view::Stepped)
                     .run_if(crate::photo_mode::off),
             ),
