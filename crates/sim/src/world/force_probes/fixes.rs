@@ -24,16 +24,17 @@ use crate::combat::effects::{self, Lasting, Modifies};
 use crate::combat::force::{Gesture, PULL, ja};
 use crate::combat::sheet::{Rows, factions, feats, flags};
 use crate::combat::spells::{
-    FORCE_POWER_CURE, FORCE_POWER_FORCE_PUSH, FORCE_POWER_FORCE_WAVE, FORCE_POWER_FORCE_WHIRLWIND,
-    FORCE_POWER_SHOCK,
+    FORCE_POWER_CURE, FORCE_POWER_DRAIN_LIFE, FORCE_POWER_DROID_DESTROY, FORCE_POWER_FORCE_BREACH,
+    FORCE_POWER_FORCE_PUSH, FORCE_POWER_FORCE_WAVE, FORCE_POWER_FORCE_WHIRLWIND, FORCE_POWER_KILL,
+    FORCE_POWER_LIGHT_SABER_THROW, FORCE_POWER_LIGHTNING, FORCE_POWER_SHOCK,
 };
 use crate::combat::{Fighter, Sheet};
 use crate::input::{Command, Seat, TickInput, buttons};
-use crate::module::{ObjectData, ObjectKind, Placement, Repute};
+use crate::module::{ObjectData, ObjectKind, Placement, Repute, Toughness};
 use crate::probe::{Checks, check};
 use crate::script::effects::Hold;
 use crate::script::{Talent, Talents};
-use crate::snapshot::{Kind, SimId};
+use crate::snapshot::{Kind, SimId, Snapshot};
 use crate::{StepReason, WorldConfig};
 
 const MSEC: u32 = 8;
@@ -95,6 +96,12 @@ int ResistForce(object oSource, object oTarget);
 void SetCustomToken(int nCustomTokenNumber, string sTokenValue);
 // 9
 string IntToString(int nInteger);
+// 10
+int GetLastSpell();
+// 11
+void ChangeToStandardFaction(object oCreatureToChange, int nStandardFaction);
+// 12
+object GetObjectByTag(string sTag, int nNth = 0);
 "#;
 
 /// The custom tokens Force Wave's probe impact sets: what its own
@@ -670,7 +677,321 @@ pub fn probes() -> Checks {
         ("throw_allows_a_save", throw_allows_a_save()),
         ("first_wave_hurts", first_wave_hurts()),
         ("script_shares_the_rolls", script_shares_the_rolls()),
+        (
+            "hostile_placeable_takes_powers_and_throw",
+            hostile_placeable_takes_powers_and_throw(),
+        ),
+        ("object_faction_round_trips", object_faction_round_trips()),
     ];
     checks.extend(downs.map(|(name, down)| (name, no_second_throw(down))));
     checks
+}
+
+/// Proving ground with a hostile-appearance `Plot` placeable (`tag = "husk"`)
+/// directly ahead of the Jedi at `FOE_AT`, and a calm placeable (`tag = "calm"`)
+/// off to the side, plus `OnSpellCastAt` and faction-switch probe scripts.
+fn husk_ground(powers: &[u16], extra_cost: i32) -> Result<Ground, String> {
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+    let all_rows = [
+        FORCE_POWER_KILL,
+        FORCE_POWER_DROID_DESTROY,
+        FORCE_POWER_DRAIN_LIFE,
+        FORCE_POWER_FORCE_BREACH,
+        FORCE_POWER_LIGHTNING,
+        FORCE_POWER_LIGHT_SABER_THROW,
+    ];
+    let size = usize::from(*all_rows.iter().max().unwrap_or(&0)) + 1;
+    data.force_costs = vec![0; size];
+    for row in all_rows {
+        data.force_costs[usize::from(row)] = u16::try_from(extra_cost).unwrap_or(10);
+    }
+    let placeable = |tag: &str, at: (f32, f32), hook: &str| ObjectData {
+        toughness: Toughness {
+            plot: true,
+            hostile: true,
+            ..Toughness::default()
+        },
+        faction: factions::NEUTRAL,
+        scripts: vec![("OnSpellCastAt".into(), hook.into())],
+        ..ObjectData::bare(
+            ObjectKind::Placeable,
+            tag,
+            crate::determinism::ground_point(at.0, at.1, 0.0),
+        )
+    };
+    const HUSK_AT: (f32, f32) = (-3.5, 0.0);
+    data.placements.push(Placement::Own(placeable(
+        "husk",
+        HUSK_AT,
+        "probe_cast_husk",
+    )));
+    data.placements.push(Placement::Own(placeable(
+        "calm",
+        (-4.5, 2.5),
+        "probe_cast_calm",
+    )));
+    let catalog = Catalog::parse(CATALOG).map_err(|e| format!("{e:?}"))?;
+    let cast_token = |n: i32| {
+        script(
+            &catalog,
+            &[call(
+                "SetCustomToken",
+                [
+                    Expr::Int(n),
+                    call("IntToString", [call("GetLastSpell", [])]),
+                ],
+            )],
+        )
+    };
+    let set_husk_faction = |faction: u8| {
+        script(
+            &catalog,
+            &[call(
+                "ChangeToStandardFaction",
+                [
+                    call(
+                        "GetObjectByTag",
+                        [Expr::String("husk".into()), Expr::Int(0)],
+                    ),
+                    Expr::Int(i32::from(faction)),
+                ],
+            )],
+        )
+    };
+    let talents = Talents {
+        spells: vec![Talent::default(); size],
+        ..Talents::default()
+    };
+    let library = crate::probe::library_with(
+        CATALOG,
+        [
+            ("probe_cast_husk", cast_token(10)?),
+            ("probe_cast_calm", cast_token(11)?),
+            ("probe_husk_hostile", set_husk_faction(factions::HOSTILE_1)?),
+            ("probe_husk_neutral", set_husk_faction(factions::NEUTRAL)?),
+        ],
+        talents,
+    );
+    let level = ground.with_module(data).with_scripts(library);
+    let mut world = SimWorld::new(
+        WorldConfig {
+            sheet: jedi(200, powers),
+            ..WorldConfig::one_seat()
+        },
+        level,
+    )
+    .map_err(|e| e.to_string())?;
+    let start = world.snapshot();
+    let jedi_id = start.body(Seat(0)).ok_or("no player")?.id;
+    let mut bodies = world.world.query::<(&Id, &mut Player)>();
+    for (id, mut body) in bodies.iter_mut(&mut world.world) {
+        if id.0 == jedi_id {
+            let at = origin(JEDI_AT);
+            body.0.origin[0] = at[0];
+            body.0.origin[1] = at[1];
+            body.0.view = [0.0, 0.0, 0.0];
+        }
+    }
+    let mut ground = Ground {
+        world,
+        jedi: jedi_id,
+        foe: None,
+    };
+    ground.step(Command::default());
+    Ok(ground)
+}
+
+fn run_script(ground: &mut Ground, name: &str) {
+    let mut state = ground.world.script_state().clone();
+    state.pending.push(crate::script::Pending::new(
+        name,
+        script_ncs::vm::ObjectId(ground.jedi.0),
+    ));
+    ground.world.set_script_state(state);
+    ground.step(Command::default());
+}
+
+fn aim_angles(ground: &mut Ground, target: (f32, f32)) -> Result<[i16; 3], String> {
+    let body = ground.body(ground.jedi)?;
+    let eyes = crate::math::scale(
+        crate::math::add(body.origin, [0.0, 0.0, body.eye_height]),
+        collision::UNIT,
+    );
+    let [x, y, z] = crate::determinism::ground_point(target.0, target.1, 0.0);
+    let middle = z + crate::target::PLACEABLE_HEIGHT * 0.65 - eyes[2];
+    let (dx, dy) = (x - eyes[0], y - eyes[1]);
+    let yaw = crate::math::atan2_deg(dy, dx);
+    let pitch = -crate::math::atan2_deg(middle, (dx * dx + dy * dy).sqrt());
+    let wanted = [pitch, yaw, 0.0].map(crate::math::degrees_to_short);
+    Ok(std::array::from_fn(|axis| {
+        wanted[axis].wrapping_sub(body.view_offset[axis])
+    }))
+}
+
+/// Hostile `Plot` placeables (K1's Star Forge stasis tanks) receive offensive
+/// Force powers (Kill, Destroy Droid, Drain Life, Force Breach, Lightning) and
+/// Lightsaber Throw via `OnSpellCastAt`, while neutral placeables are skipped
+/// and once turned neutral they stop reacting.
+fn hostile_placeable_takes_powers_and_throw() -> Result<String, String> {
+    let powers = [
+        FORCE_POWER_KILL,
+        FORCE_POWER_DROID_DESTROY,
+        FORCE_POWER_DRAIN_LIFE,
+        FORCE_POWER_FORCE_BREACH,
+        FORCE_POWER_LIGHTNING,
+        FORCE_POWER_LIGHT_SABER_THROW,
+    ];
+    let mut ground = husk_ground(&powers, 5)?;
+    run_script(&mut ground, "probe_husk_hostile");
+    let jedi = ground.jedi;
+    let husk_angles = aim_angles(&mut ground, (-3.5, 0.0))?;
+    let calm_angles = aim_angles(&mut ground, (-4.5, 2.5))?;
+    let mut seen = Vec::new();
+    // Aim toward `husk` first (`powers::force` runs before `move_actors` sets `view`).
+    let aim_husk = Command {
+        angles: husk_angles,
+        ..Command::default()
+    };
+    ground.step(aim_husk);
+    for row in powers {
+        // Space casts past `damaged_every_ms` (6 s) so `OnSpellCastAt` runs for each.
+        ground.hold(aim_husk, 6100);
+        ground.alter(jedi, |fighter| {
+            fighter.fp = 20000;
+            fighter.force.grip_ready = 0;
+            fighter.force.lightning_ready = 0;
+            fighter.force.drain_ready = 0;
+            fighter.force.hand = None;
+            fighter.force.channel = None;
+            fighter.saber.on = true;
+            fighter.saber.thrown = None;
+        });
+        let cast_cmd = Command {
+            angles: husk_angles,
+            force: row,
+            buttons: buttons::FORCE_POWER,
+            ..Command::default()
+        };
+        if row == FORCE_POWER_LIGHT_SABER_THROW {
+            ground.hold(cast_cmd, 500);
+        } else {
+            ground.step(cast_cmd);
+            ground.step(aim_husk);
+        }
+        let got = ground
+            .world
+            .snapshot()
+            .talk
+            .tokens
+            .get(&10)
+            .map_or_else(String::new, Clone::clone);
+        seen.push((row, got));
+    }
+    // Aim at the calm neutral placeable: Destroy Droid must ignore it.
+    let aim_calm = Command {
+        angles: calm_angles,
+        ..Command::default()
+    };
+    ground.hold(aim_calm, 6100);
+    ground.alter(jedi, |fighter| {
+        fighter.force.hand = None;
+        fighter.force.channel = None;
+    });
+    let calm_cmd = Command {
+        angles: calm_angles,
+        force: FORCE_POWER_DROID_DESTROY,
+        buttons: buttons::FORCE_POWER,
+        ..Command::default()
+    };
+    ground.step(calm_cmd);
+    ground.step(aim_calm);
+    let calm_token = ground.world.snapshot().talk.tokens.get(&11).cloned();
+    // Look back at the husk, turn it neutral, and verify powers no longer reach it.
+    ground.hold(aim_husk, 6100);
+    run_script(&mut ground, "probe_husk_neutral");
+    ground.alter(jedi, |fighter| {
+        fighter.force.grip_ready = 0;
+        fighter.force.hand = None;
+        fighter.force.channel = None;
+    });
+    let neutral_cmd = Command {
+        angles: husk_angles,
+        force: FORCE_POWER_DROID_DESTROY,
+        buttons: buttons::FORCE_POWER,
+        ..Command::default()
+    };
+    ground.step(neutral_cmd);
+    ground.step(aim_husk);
+    let after_neutral = ground
+        .world
+        .snapshot()
+        .talk
+        .tokens
+        .get(&10)
+        .map_or_else(String::new, Clone::clone);
+    let all_hit = seen.iter().all(|(row, got)| *got == row.to_string());
+    // Note token 10 still holds the last pre-neutral value (49), not 13 from Destroy Droid.
+    check(
+        all_hit
+            && calm_token.is_none()
+            && after_neutral == FORCE_POWER_LIGHT_SABER_THROW.to_string(),
+        format!("spells {seen:?}, calm {calm_token:?}, after neutral {after_neutral:?}"),
+    )
+}
+
+/// Script-changed `ObjectState::faction` survives snapshot encode/decode and
+/// drives `target::hostile_placeable` and `target::choices`.
+fn object_faction_round_trips() -> Result<String, String> {
+    let mut ground = husk_ground(&[], 5)?;
+    run_script(&mut ground, "probe_husk_hostile");
+    let snap = ground.world.snapshot();
+    let bytes = snap.encode();
+    let decoded = Snapshot::decode(&bytes).map_err(|e| format!("decode: {e:?}"))?;
+    let level = ground.world.level();
+    let module = level.module().ok_or("no module")?;
+    let standing = Some(decoded.standings(module));
+    let mut husk_state = None;
+    let mut calm_state = None;
+    for placement in &module.placements {
+        if let Placement::Own(data) = placement {
+            let entity = decoded.entities.iter().find(|e| {
+                matches!(e.kind, Kind::Object(ObjectKind::Placeable, _))
+                    && (e.position[0] - data.position[0]).abs() < 0.01
+                    && (e.position[1] - data.position[1]).abs() < 0.01
+            });
+            if data.tag == "husk" {
+                husk_state = entity.and_then(|e| {
+                    let st = e.object?;
+                    Some((
+                        st.faction,
+                        crate::target::hostile_placeable(data, &st, standing),
+                        crate::target::choices(
+                            ObjectKind::Placeable,
+                            data,
+                            st,
+                            true,
+                            false,
+                            None,
+                            None,
+                        ),
+                    ))
+                });
+            } else if data.tag == "calm" {
+                calm_state = entity.and_then(|e| {
+                    let st = e.object?;
+                    Some((
+                        st.faction,
+                        crate::target::hostile_placeable(data, &st, standing),
+                    ))
+                });
+            }
+        }
+    }
+    check(
+        husk_state == Some((Some(factions::HOSTILE_1), true, Vec::new()))
+            && calm_state == Some((None, false)),
+        format!("husk {husk_state:?}, calm {calm_state:?}"),
+    )
 }

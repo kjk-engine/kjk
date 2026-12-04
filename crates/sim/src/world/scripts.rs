@@ -1828,7 +1828,8 @@ pub(super) fn scripts(
         || state.summary_owed
         || !talk.released.is_empty()
         || !talk.barks.is_empty()
-        || !state.levelling.is_empty();
+        || !state.levelling.is_empty()
+        || script::presentation::level_up_dlg_due(library, state, &view);
     if busy {
         move_meter.swap_into(&mut scripts.report);
         script::run_due_with_rules(
@@ -2415,11 +2416,25 @@ impl SimWorld {
 
     /// The scripts' state from a save.
     pub fn set_script_state(&mut self, state: State) {
-        let mut scripts = self.world.resource_mut::<Scripts>();
-        scripts.state = state;
-        // The goods are gathered from it again on the next step.
-        scripts.members.clear();
-        scripts.gathered = None;
+        let factions = state.factions.clone();
+        {
+            let mut scripts = self.world.resource_mut::<Scripts>();
+            scripts.state = state;
+            // The goods are gathered from it again on the next step.
+            scripts.members.clear();
+            scripts.gathered = None;
+        }
+        // Pre-bump saves only kept script-changed object factions in script state.
+        if !factions.is_empty() {
+            let mut objects = self.world.query::<(&super::Id, &mut super::Object)>();
+            for (id, mut object) in objects.iter_mut(&mut self.world) {
+                if object.state.faction.is_none()
+                    && let Some(&faction) = factions.get(&id.0.0)
+                {
+                    object.state.faction = Some(faction);
+                }
+            }
+        }
     }
 
     /// Where scripted moves route objects now (units), by id.

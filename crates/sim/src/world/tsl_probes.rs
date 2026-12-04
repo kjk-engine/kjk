@@ -783,6 +783,18 @@ pub fn probes() -> Checks {
         "summary_closed_runs_align_movie",
         summary_closed_runs_align_movie(),
     ));
+    checks.push((
+        "level_up_dlg_runs_once_outside_dialogue",
+        level_up_dlg_runs_once_outside_dialogue(),
+    ));
+    checks.push((
+        "level_up_dlg_defers_while_talking",
+        level_up_dlg_defers_while_talking(),
+    ));
+    checks.push((
+        "level_up_dlg_skips_switched_companion",
+        level_up_dlg_skips_switched_companion(),
+    ));
     checks.push(("cannot_equip_lines", cannot_equip_lines()));
     checks.push(("influence_starts", influence_starts()));
     checks.push(("alignment_follows_influence", follows()));
@@ -1816,5 +1828,210 @@ fn cannot_equip_lines() -> Result<String, String> {
     check(
         named && unmet && shield,
         format!("named {named}, before met none {unmet}, a shield none {shield}"),
+    )
+}
+
+fn level_up_dlg_world() -> Result<(SimWorld, crate::script::dialogue::Start), String> {
+    use fmt_odyssey::gff::{GffField, GffStruct, GffValue, LocString};
+    let mut level_dlg = Asm::default();
+    token(&mut level_dlg, 71, &[int(1)]);
+    level_dlg.op(Op::Retn);
+    let lib = crate::probe::library(
+        CATALOG,
+        [(crate::script::presentation::LEVEL_UP_DLG, level_dlg.build())],
+    )
+    .with_creatures(
+        [(
+            ATTON_TEMPLATE.to_string(),
+            Arc::new(crate::module::ObjectData::creature(
+                "atton",
+                ATTON_TEMPLATE,
+                [0.0; 3],
+                Sheet::dev_soldier(),
+            )),
+        )]
+        .into_iter()
+        .collect(),
+    )
+    .with_dialogues(
+        [(
+            "hold_dlg".to_string(),
+            fmt_odyssey::dlg::Dlg::read(&GffStruct {
+                id: 0,
+                fields: vec![
+                    GffField {
+                        label: b"StartingList".to_vec(),
+                        value: GffValue::List(vec![GffStruct {
+                            id: 0,
+                            fields: vec![GffField {
+                                label: b"Index".to_vec(),
+                                value: GffValue::Dword(0),
+                            }],
+                        }]),
+                    },
+                    GffField {
+                        label: b"EntryList".to_vec(),
+                        value: GffValue::List(vec![GffStruct {
+                            id: 0,
+                            fields: vec![
+                                GffField {
+                                    label: b"Text".to_vec(),
+                                    value: GffValue::LocString(LocString {
+                                        strref: u32::MAX,
+                                        strings: vec![(0, b"Wait.".to_vec())],
+                                    }),
+                                },
+                                GffField {
+                                    label: b"RepliesList".to_vec(),
+                                    value: GffValue::List(vec![GffStruct {
+                                        id: 0,
+                                        fields: vec![GffField {
+                                            label: b"Index".to_vec(),
+                                            value: GffValue::Dword(0),
+                                        }],
+                                    }]),
+                                },
+                            ],
+                        }]),
+                    },
+                    GffField {
+                        label: b"ReplyList".to_vec(),
+                        value: GffValue::List(vec![GffStruct {
+                            id: 0,
+                            fields: vec![GffField {
+                                label: b"Text".to_vec(),
+                                value: GffValue::LocString(LocString {
+                                    strref: u32::MAX,
+                                    strings: vec![(0, b"Done.".to_vec())],
+                                }),
+                            }],
+                        }]),
+                    },
+                ],
+            }),
+        )]
+        .into_iter()
+        .collect(),
+        std::collections::BTreeMap::new(),
+    )
+    .with_classes(crate::levels::Classes {
+        levels: vec![1000; 20],
+        ..crate::levels::Classes::default()
+    });
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("no module")?).clone();
+    data.placements.push(crate::module::Placement::Own(
+        crate::module::ObjectData::creature(
+            "atton",
+            ATTON_TEMPLATE,
+            crate::determinism::ground_point(1.0, 0.0, 0.0),
+            Sheet::dev_soldier(),
+        ),
+    ));
+    data.globals.insert(
+        "000_Level_Dlg_Fired".to_ascii_lowercase(),
+        crate::module::Global::Number,
+    );
+    let level = ground.with_module(data).with_scripts(lib);
+    let mut world =
+        SimWorld::new(crate::WorldConfig::one_seat(), level).map_err(|error| error.to_string())?;
+    let snap = step(&mut world);
+    let pc = ObjectId(player(&snap).ok_or("no player")?.0);
+    let start = crate::script::dialogue::Start {
+        owner: pc,
+        pc,
+        asker: pc,
+        dialog: "hold_dlg".into(),
+        bark: false,
+        cue: None,
+        after_talk: None,
+    };
+    Ok((world, start))
+}
+
+fn level_up_dlg_runs_once_outside_dialogue() -> Result<String, String> {
+    let (mut world, _) = level_up_dlg_world()?;
+    let before = tokens(&step(&mut world), 71..=71);
+    let mut state = world.script_state().clone();
+    state.xp.insert(crate::inventory::PARTY, 1000);
+    world.set_script_state(state);
+    let after = tokens(&step(&mut world), 71..=71);
+    let fired = crate::script::global(&world.script_state().numbers, "000_Level_Dlg_Fired")
+        .copied()
+        .unwrap_or(0);
+    check(
+        before == ["(unset)"] && after == ["1"] && fired == 1,
+        format!("before {before:?}, after {after:?}, global {fired}"),
+    )
+}
+
+fn level_up_dlg_defers_while_talking() -> Result<String, String> {
+    let (mut world, start) = level_up_dlg_world()?;
+    let mut state = world.script_state().clone();
+    state.talk.asked.push(start);
+    world.set_script_state(state);
+    step(&mut world);
+    let mut state = world.script_state().clone();
+    state.xp.insert(crate::inventory::PARTY, 1000);
+    world.set_script_state(state);
+    let mut during_snap = step(&mut world);
+    let during = tokens(&during_snap, 71..=71);
+    for _ in 0..400 {
+        if during_snap
+            .talk
+            .conversations
+            .first()
+            .is_some_and(|c| !c.replies.is_empty())
+        {
+            break;
+        }
+        during_snap = step(&mut world);
+    }
+    let mut input = TickInput::default();
+    let cmd = crate::input::Command {
+        reply: crate::script::dialogue::answer(0, crate::script::dialogue::Pick::Reply(0)),
+        ..crate::input::Command::default()
+    };
+    input.insert(Seat(0), cmd);
+    let tick = world.tick() + 1;
+    let mut after_snap = crate::step(&mut world, tick, &input, MSEC, StepReason::Authority);
+    if !after_snap.talk.conversations.is_empty() {
+        after_snap = step(&mut world);
+    }
+    let after = tokens(&after_snap, 71..=71);
+    check(
+        during == ["(unset)"] && after == ["1"],
+        format!("during talk {during:?}, after talk {after:?}"),
+    )
+}
+
+fn level_up_dlg_skips_switched_companion() -> Result<String, String> {
+    let (mut world, _) = level_up_dlg_world()?;
+    let atton = step(&mut world)
+        .entities
+        .iter()
+        .find(|e| matches!(e.kind, Kind::Object(crate::module::ObjectKind::Creature, _)))
+        .map(|e| e.id.0)
+        .ok_or("no atton creature")?;
+    let mut state = world.script_state().clone();
+    state.party.available.insert(
+        ATTON as u8,
+        crate::script::party::Npc {
+            template: ATTON_TEMPLATE.into(),
+            object: Some(atton),
+            kept: None,
+            template_data: None,
+        },
+    );
+    state.party.switched = Some(ATTON as u8);
+    state.xp.insert(crate::inventory::PARTY, 1000);
+    world.set_script_state(state);
+    let during = tokens(&step(&mut world), 71..=71);
+    let fired = crate::script::global(&world.script_state().numbers, "000_Level_Dlg_Fired")
+        .copied()
+        .unwrap_or(0);
+    check(
+        during == ["(unset)"] && fired == 0,
+        format!("switched companion: token {during:?}, global {fired}"),
     )
 }

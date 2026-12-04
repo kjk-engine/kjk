@@ -52,21 +52,22 @@ impl Step<'_> {
                         .zip(start.cue)
                         .is_some_and(|(a, b)| a.trigger == b.trigger)
             };
-            let already_playing = self
+            let already_playing = self.state.talk.conversations.iter().any(|c| {
+                same_call(c.owner, &c.dialog, None)
+                    || (Some(c.id) == start.after_talk
+                        && c.dialog.eq_ignore_ascii_case(&start.dialog))
+            }) || self
                 .state
                 .talk
-                .conversations
+                .asked
                 .iter()
-                .any(|c| Some(c.id) != start.after_talk && same_call(c.owner, &c.dialog, None))
-                || self
-                    .state
-                    .talk
-                    .asked
-                    .iter()
-                    .any(|a| same_call(a.owner, &a.dialog, a.cue));
-            let waiting_on_parent = start
-                .after_talk
-                .is_some_and(|id| self.state.talk.conversations.iter().any(|c| c.id == id));
+                .any(|a| same_call(a.owner, &a.dialog, a.cue));
+            let waiting_on_parent = start.after_talk.is_some_and(|id| {
+                self.state.talk.conversations.iter().any(|c| {
+                    c.id == id
+                        && !(c.until_ms == u64::MAX && !c.replies.is_empty() && c.chosen.is_none())
+                })
+            });
             if (self.view.guest_call(start.cue) || waiting_on_parent) && !already_playing {
                 self.state.talk.asked.push(start);
                 return;

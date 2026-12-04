@@ -475,6 +475,13 @@ pub(in crate::world) fn apply(
                     fighting.0.acting = None;
                 }
             }
+            Change::ResetDialogPose { who } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && !fighting.0.debilitated(clock.time_ms)
+                {
+                    fighting.0.acting = None;
+                }
+            }
             // A creature keeps the flag on its fighter, a door or a
             // placeable on its object state.
             Change::Render { who, enabled } => {
@@ -755,6 +762,10 @@ pub(in crate::world) fn apply(
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     fighting.0.faction = Some(faction);
+                } else if let Some((_, mut object)) =
+                    objects.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    object.state.faction = Some(faction);
                 }
             }
             Change::Hand { who, ms } => {

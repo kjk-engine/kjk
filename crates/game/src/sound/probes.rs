@@ -45,6 +45,10 @@ pub fn pause_probes() -> Checks {
             "interface sounds play over a pause that ends for a frame",
             both(true),
         ),
+        (
+            "non_positional_sound_object_everywhere",
+            crate::ambience::non_positional_everywhere_probe(),
+        ),
     ]
 }
 

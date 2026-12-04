@@ -7979,10 +7979,10 @@ fn minigame_swoop() {
 /// and on no planet where the script asks for -1 (leaving Yavin); the
 /// guest's travel and the host's to a planet not selectable run nothing,
 /// the host's runs the travel script, which hears the planet;
-/// `EndGame(TRUE)` and K1's argument-less `EndGame()` lose the game,
-/// `EndGame(FALSE)` shows both the end, after the credits when
-/// `StartCreditSequence` started them or TSL's ending movie rolled them;
-/// the sim alone.
+/// `EndGame(TRUE)`, K1's argument-less `EndGame()`, and `EndGame(FALSE)`
+/// without credits or an ending movie lose the game; `EndGame(FALSE)`
+/// after `StartCreditSequence` or a credits-rolling ending movie shows the
+/// end; the sim alone.
 #[test]
 fn galaxy_and_end() {
     probed("galaxy and end", &sim::galaxy::probes(), 9);

@@ -606,7 +606,9 @@ impl Move<'_, '_> {
         // weapon its player drew stays `Sheath::Drawn`. With a gun,
         // [Feat attack] is an attack too.
         let feat = gun && self.cmd.holds & holds::FEAT != 0;
-        let attack = feat || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0;
+        let attack = feat
+            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
+            || self.power_throw(arms);
         if gun && (arms.drew || (attack && arms.fighter.weapon_away(now))) {
             self.animator.play(
                 self.ps,
@@ -850,6 +852,15 @@ impl Move<'_, '_> {
         arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(drop);
     }
 
+    /// Whether the command asks to throw the lightsaber in hand via the
+    /// Force power button (`throw::by_power`).
+    pub(super) fn power_throw(&self, arms: &Arms) -> bool {
+        arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
+            && arms.kit.throw.is_some_and(|known| {
+                crate::combat::saber::throw::by_power(&self.cmd) && self.cmd.force == known.row
+            })
+    }
+
     /// Whether the blade in hand goes away, a sword or vibroblade to its
     /// sheath, a lightsaber out: KOTOR holds a weapon out only in a fight
     /// and puts it away 8 s after the last blow (`COMBAT_MS`) unless it
@@ -863,7 +874,8 @@ impl Move<'_, '_> {
     fn sheathes(&self, arms: &Arms) -> bool {
         let fighter = &*arms.fighter;
         let swinging = !matches!(fighter.saber.current_move, READY | NONE)
-            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0;
+            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
+            || self.power_throw(arms);
         fighter.saber.on
             && fighter.saber.change == Change::None
             && fighter.saber.thrown.is_none()

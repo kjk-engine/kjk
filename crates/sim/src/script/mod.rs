@@ -2807,6 +2807,9 @@ pub enum Change {
     /// `who` stops `animation` if it plays it until stopped (`u32::MAX`): a
     /// conversation's looping gesture whose entry has gone.
     StopAnimating { who: ObjectId, animation: u16 },
+    /// `who` drops any non-debilitated looping pose when entering or leaving a
+    /// normal conversation (`ResetDialogPose`), matching `SetDialogAnimations`.
+    ResetDialogPose { who: ObjectId },
     /// `who` struck by a scene's shot that landed without its bolt, its
     /// answer row `row` (`effects::blows::struck`).
     Struck { who: ObjectId, row: u16 },
@@ -5072,6 +5075,7 @@ pub fn run_due_with_rules(
     step.levels();
     step.state.dress_changed(library.items(), view, step.out);
     step.summary_closed();
+    step.level_up_dlg();
     // A module a script started: the party leaves it as this step ends,
     // so its leaving's events run now, in the module they belong to.
     if step.out.new_module.is_some() {

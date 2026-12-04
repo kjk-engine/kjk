@@ -990,7 +990,10 @@ impl Particles {
                 }
             }
             Update::Single => {
-                if !self.born_single || (self.list.is_empty() && emitter.looping) {
+                if values.or(emit::BIRTHRATE, 1.0).trunc() as i32 == 0 {
+                    self.list.clear();
+                    self.born_single = false;
+                } else if births && self.list.is_empty() && (!self.born_single || emitter.looping) {
                     self.born_single = true;
                     self.born(emitter, values, space, moving);
                 }
