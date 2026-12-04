@@ -273,12 +273,15 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                     (DOOR_RADIUS, DOOR_HEIGHT)
                 }
                 ObjectKind::Placeable
-                    if facts.useable
-                        || hostile_placeable(
+                    if facts.useable || {
+                        let fallback = crate::snapshot::ObjectState::default();
+                        let state = entity.object.as_ref().unwrap_or(&fallback);
+                        hostile_placeable(
                             facts,
-                            &entity.object.unwrap_or_default(),
+                            state,
                             level.module().map(|module| snapshot.standings(module)),
-                        ) =>
+                        )
+                    } =>
                 {
                     (PLACEABLE_RADIUS, PLACEABLE_HEIGHT)
                 }

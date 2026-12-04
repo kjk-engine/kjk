@@ -886,8 +886,7 @@ fn hostile_placeable_takes_powers_and_throw() -> Result<String, String> {
             .talk
             .tokens
             .get(&10)
-            .cloned()
-            .unwrap_or_default();
+            .map_or_else(String::new, Clone::clone);
         seen.push((row, got));
     }
     // Aim at the calm neutral placeable: Destroy Droid must ignore it.
@@ -931,8 +930,7 @@ fn hostile_placeable_takes_powers_and_throw() -> Result<String, String> {
         .talk
         .tokens
         .get(&10)
-        .cloned()
-        .unwrap_or_default();
+        .map_or_else(String::new, Clone::clone);
     let all_hit = seen.iter().all(|(row, got)| *got == row.to_string());
     // Note token 10 still holds the last pre-neutral value (49), not 13 from Destroy Droid.
     check(

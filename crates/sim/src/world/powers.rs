@@ -53,6 +53,19 @@ fn held_button(power: Power) -> u16 {
     }
 }
 
+/// Creatures and hostile placeables caught by a beam or cone power.
+struct BeamTargets {
+    creatures: Vec<(usize, Vec3)>,
+    placeables: Vec<(SimId, Vec3)>,
+}
+
+/// Creatures and hostile placeables caught by a crowd-control power.
+struct CrowdTargets {
+    creatures: Vec<usize>,
+    aimed_placeable: Option<(SimId, Vec3)>,
+    placeables: Vec<(SimId, Vec3)>,
+}
+
 /// A character as the powers see it, unchanging through the step.
 struct Person {
     id: SimId,
@@ -1258,17 +1271,18 @@ impl Cast<'_, '_> {
         let l_points = l.points;
         let l_extra = l.extra;
         let tick_gain = self.book.force.absorb.tick_gain;
-        let (caught, placeables) = self.beam_targets(at, level, l.radius);
+        let targets = self.beam_targets(at, level, l.radius);
         if self.scripted() {
             // Its impact script's damage, once per `impact_every_ms` (`impact`).
-            let (target, all) = self.combine_beam_targets(at, &caught, &placeables);
+            let (target, all) =
+                self.combine_beam_targets(at, &targets.creatures, &targets.placeables);
             if impact && !all.is_empty() {
                 self.cast_at_ids(at, target, &all);
                 return true;
             }
             return false;
         }
-        for (them, point) in caught {
+        for (them, point) in targets.creatures {
             let absorb = self.fighters[them].force.absorbing(self.now);
             let (points, extra) = match (absorb, level.saturating_sub(absorb)) {
                 (0, _) => (l_points, l_extra),
@@ -1288,7 +1302,7 @@ impl Cast<'_, '_> {
                 );
             }
         }
-        for (oid, _) in placeables {
+        for (oid, _) in targets.placeables {
             self.reached_id(at, oid, true);
         }
         false
@@ -1296,27 +1310,29 @@ impl Cast<'_, '_> {
 
     /// Creatures and hostile placeables caught by a line (`level < 3`, preferring
     /// whichever is closer along aim) or level-3 cone power.
-    fn beam_targets(
-        &self,
-        at: usize,
-        level: u8,
-        radius: f32,
-    ) -> (Vec<(usize, Vec3)>, Vec<(SimId, Vec3)>) {
+    fn beam_targets(&self, at: usize, level: u8, radius: f32) -> BeamTargets {
         let ch = &self.book.force.channel;
         let eye = self.person(at).eye();
         if level < 3 {
             if let Some(AimTarget::Placeable(oid, pos)) =
                 self.aimed_creature_or_placeable(at, eye, ch.line_range)
             {
-                return (Vec::new(), vec![(oid, pos)]);
+                return BeamTargets {
+                    creatures: Vec::new(),
+                    placeables: vec![(oid, pos)],
+                };
             }
-            return (self.caught(at, level, radius), Vec::new());
+            return BeamTargets {
+                creatures: self.caught(at, level, radius),
+                placeables: Vec::new(),
+            };
         }
-        (
-            self.caught(at, level, radius),
-            self.scene
+        BeamTargets {
+            creatures: self.caught(at, level, radius),
+            placeables: self
+                .scene
                 .placeables_around(at, eye, radius, None, ch.cone_dot),
-        )
+        }
     }
 
     /// Combines caught creature indices and hostile placeables into `(primary, all_ids)`
@@ -1360,22 +1376,23 @@ impl Cast<'_, '_> {
         let rested = self.now + d.caster_wait_ms;
         let own = &mut self.fighters[at].force;
         own.regen_at = own.regen_at.max(rested);
-        let (caught, placeables) = self.beam_targets(at, level, drain_radius);
+        let targets = self.beam_targets(at, level, drain_radius);
         if self.scripted() {
             // Its impact script's work, once per `impact_every_ms` (`impact`).
-            let harmed: Vec<(usize, Vec3)> = caught
+            let harmed: Vec<(usize, Vec3)> = targets
+                .creatures
                 .iter()
                 .copied()
                 .filter(|&(them, _)| self.scene.harms(at, them))
                 .collect();
-            let (target, all) = self.combine_beam_targets(at, &harmed, &placeables);
+            let (target, all) = self.combine_beam_targets(at, &harmed, &targets.placeables);
             if impact && !all.is_empty() {
                 self.cast_at_ids(at, target, &all);
                 return true;
             }
             return false;
         }
-        for (them, _) in caught {
+        for (them, _) in targets.creatures {
             let pool = self.person(them).sheet.max_fp;
             if pool == 0 || self.fighters[them].fp <= 0 || !self.scene.harms(at, them) {
                 continue;
@@ -1398,7 +1415,7 @@ impl Cast<'_, '_> {
             let caster = &mut self.fighters[at];
             caster.hp = (caster.hp + points(amount, max_hp)).min(i32::from(max_hp) * 100);
         }
-        for (oid, _) in placeables {
+        for (oid, _) in targets.placeables {
             self.reached_id(at, oid, true);
         }
         false
@@ -1972,10 +1989,13 @@ impl Cast<'_, '_> {
             return;
         }
         let droid = |cast: &Self, them: usize| cast.person(them).sheet.flags & flags::DROID != 0;
-        let (caught, aimed_placeable, placeables) = self.crowd_targets(at, row);
-        let valid_droid_target = caught.first().is_some_and(|&them| droid(self, them))
-            || aimed_placeable.is_some()
-            || (crowd::area(row) && !placeables.is_empty());
+        let targets = self.crowd_targets(at, row);
+        let valid_droid_target = targets
+            .creatures
+            .first()
+            .is_some_and(|&them| droid(self, them))
+            || targets.aimed_placeable.is_some()
+            || (crowd::area(row) && !targets.placeables.is_empty());
         if crowd::droids(row) && !valid_droid_target {
             return;
         }
@@ -1988,7 +2008,8 @@ impl Cast<'_, '_> {
         if !self.authority {
             return;
         }
-        let alive: Vec<usize> = caught
+        let alive: Vec<usize> = targets
+            .creatures
             .into_iter()
             .filter(|&them| {
                 !self.scene.side(at, them) && !self.spared(at, them) && self.fighters[them].alive()
@@ -2001,7 +2022,7 @@ impl Cast<'_, '_> {
             let aimed = if crowd::area(row) {
                 None
             } else {
-                aimed_placeable.or_else(|| {
+                targets.aimed_placeable.or_else(|| {
                     alive
                         .first()
                         .map(|&them| (self.person(them).id, self.person(them).ps.origin))
@@ -2010,7 +2031,7 @@ impl Cast<'_, '_> {
             let ids: Vec<SimId> = alive
                 .iter()
                 .map(|&them| self.person(them).id)
-                .chain(placeables.iter().map(|&(oid, _)| oid))
+                .chain(targets.placeables.iter().map(|&(oid, _)| oid))
                 .collect();
             self.cast_at_ids(at, aimed, &ids);
             return;
@@ -2052,7 +2073,7 @@ impl Cast<'_, '_> {
                 Hold::Stun
             };
         }
-        for (oid, _) in placeables {
+        for (oid, _) in targets.placeables {
             self.reached_id(at, oid, true);
         }
     }
@@ -2061,11 +2082,7 @@ impl Cast<'_, '_> {
     /// `crowd_caught` when a creature or area is aimed at, or splash around
     /// a targeted hostile placeable), the aimed hostile placeable if any, and
     /// all caught hostile placeables.
-    fn crowd_targets(
-        &self,
-        at: usize,
-        row: u16,
-    ) -> (Vec<usize>, Option<(SimId, Vec3)>, Vec<(SimId, Vec3)>) {
+    fn crowd_targets(&self, at: usize, row: u16) -> CrowdTargets {
         let crowd_rules = &self.book.force.crowd;
         if crowd::area(row) {
             let placeables = self.scene.placeables_around(
@@ -2075,7 +2092,11 @@ impl Cast<'_, '_> {
                 Some(crowd_rules.area_field),
                 self.book.force.push.front_dot,
             );
-            return (self.crowd_caught(at, row), None, placeables);
+            return CrowdTargets {
+                creatures: self.crowd_caught(at, row),
+                aimed_placeable: None,
+                placeables,
+            };
         }
         let eye = self.person(at).eye();
         let splash = crowd::splash_with_rules(row, self.book);
@@ -2093,10 +2114,14 @@ impl Cast<'_, '_> {
             if !placeables.iter().any(|&(id, _)| id == oid) {
                 placeables.insert(0, (oid, pos));
             }
-            return (creatures, Some((oid, pos)), placeables);
+            return CrowdTargets {
+                creatures,
+                aimed_placeable: Some((oid, pos)),
+                placeables,
+            };
         }
-        let caught = self.crowd_caught(at, row);
-        let placeables = match (caught.first(), splash) {
+        let creatures = self.crowd_caught(at, row);
+        let placeables = match (creatures.first(), splash) {
             (Some(&them), Some(metres)) => self.scene.placeables_around(
                 at,
                 self.person(them).ps.origin,
@@ -2106,7 +2131,11 @@ impl Cast<'_, '_> {
             ),
             _ => Vec::new(),
         };
-        (caught, None, placeables)
+        CrowdTargets {
+            creatures,
+            aimed_placeable: None,
+            placeables,
+        }
     }
 
     /// Whom crowd control row `row` from `at` catches: the one aimed at
