@@ -553,6 +553,7 @@ fn write_words(bytes: &mut [u8], at: &mut usize, words: [u32; 4]) {
 
 fn pack_uniform(
     state: &VolumetricState,
+    cam_pos: Vec3,
     bounds: UVec4,
     frame_count: u32,
     strength: f32,
@@ -592,15 +593,23 @@ fn pack_uniform(
         [frame_count, state.light_count, debug_mode(), quality],
     );
     for light in &state.lights {
+        let to_c = light.pos_radius.truncate() - cam_pos;
+        let radius = light.pos_radius.w.max(0.1);
+        let c2_minus_r2 = to_c.length_squared() - radius * radius;
         write_words(
             &mut bytes,
             &mut at,
-            light.pos_radius.to_array().map(f32::to_bits),
+            to_c.extend(radius).to_array().map(f32::to_bits),
         );
         write_words(
             &mut bytes,
             &mut at,
-            light.color_strength.to_array().map(f32::to_bits),
+            light
+                .color_strength
+                .truncate()
+                .extend(c2_minus_r2)
+                .to_array()
+                .map(f32::to_bits),
         );
         write_words(
             &mut bytes,
@@ -677,7 +686,22 @@ fn pass(
     };
     let vp_w = bounds.z.saturating_sub(bounds.x).max(1);
     let vp_h = bounds.w.saturating_sub(bounds.y).max(1);
-    let half_size = UVec2::new(vp_w.div_ceil(2).max(1), vp_h.div_ceil(2).max(1));
+    // Volumetric fog is smooth atmospheric scattering bilaterally upsampled with
+    // full-resolution depth; cap the march buffer at 960px on the long edge
+    // (1080p's native half-res) so 4K/ultrawide avoids redundant march pixels
+    // while keeping silhouettes razor-sharp at native resolution.
+    let raw_half_w = vp_w.div_ceil(2).max(1);
+    let raw_half_h = vp_h.div_ceil(2).max(1);
+    let long_edge = raw_half_w.max(raw_half_h);
+    let half_size = if long_edge > 960 {
+        let scale = 960.0 / long_edge as f32;
+        UVec2::new(
+            ((raw_half_w as f32 * scale).round() as u32).max(1),
+            ((raw_half_h as f32 * scale).round() as u32).max(1),
+        )
+    } else {
+        UVec2::new(raw_half_w, raw_half_h)
+    };
 
     let entry = view_cache
         .entry(extracted.retained_view_entity)
@@ -707,8 +731,10 @@ fn pass(
     }
 
     let visual = crate::visual_settings::active(visual.as_deref());
+    let cam_pos = extracted.world_from_view.translation();
     let uniform_bytes = pack_uniform(
         &state,
+        cam_pos,
         bounds,
         frame.0,
         visual.volumetrics_strength,

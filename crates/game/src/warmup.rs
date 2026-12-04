@@ -321,7 +321,7 @@ fn canonical_surface(surface: Surface) -> Surface {
 fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
     let b = |v: bool| u8::from(v);
     format!(
-        "odyssey {} {} {} {} {} {} {} {} {} {} {shape}",
+        "odyssey {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {shape}",
         canonical_surface(spec.surface).name(),
         b(spec.culled),
         b(spec.particles),
@@ -332,6 +332,12 @@ fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
         b(spec.glowing),
         b(spec.water),
         b(spec.ocean_shore),
+        b(spec.room_unlit),
+        b(spec.has_bump),
+        b(spec.has_envmap),
+        b(spec.alpha_test),
+        b(spec.has_fog),
+        b(spec.area_lights),
     )
 }
 
@@ -409,6 +415,12 @@ fn spawn_pair_stand_ins(
                 glowing,
                 water,
                 ocean_shore,
+                room_unlit,
+                has_bump,
+                has_envmap,
+                alpha_test,
+                has_fog,
+                area_lights,
                 topo,
                 skinned,
                 attrs,
@@ -424,6 +436,12 @@ fn spawn_pair_stand_ins(
                     Some(glowing),
                     Some(water),
                     Some(ocean_shore),
+                    Some(room_unlit),
+                    Some(has_bump),
+                    Some(has_envmap),
+                    Some(alpha_test),
+                    Some(has_fog),
+                    Some(area_lights),
                     Some(sample),
                 ) = (
                     Surface::from_name(surface),
@@ -436,6 +454,12 @@ fn spawn_pair_stand_ins(
                     parse_bool_flag(glowing),
                     parse_bool_flag(water),
                     parse_bool_flag(ocean_shore),
+                    parse_bool_flag(room_unlit),
+                    parse_bool_flag(has_bump),
+                    parse_bool_flag(has_envmap),
+                    parse_bool_flag(alpha_test),
+                    parse_bool_flag(has_fog),
+                    parse_bool_flag(area_lights),
                     get_shape(topo, skinned, attrs),
                 )
                 else {
@@ -452,6 +476,12 @@ fn spawn_pair_stand_ins(
                     glowing,
                     water,
                     ocean_shore,
+                    room_unlit,
+                    has_bump,
+                    has_envmap,
+                    alpha_test,
+                    has_fog,
+                    area_lights,
                 };
                 let handle = odyssey_cache
                     .entry(spec)
@@ -1082,25 +1112,25 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v6", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v8", &[normalized.as_bytes()])
 }
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
 const CORE_PAIRS: [&str; 13] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 0 0 1 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 0 1 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 0 0 1 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).
@@ -1513,13 +1543,13 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
             .ok_or_else(|| format!("missing material asset for {line}"))?;
         let shape = line
             .split_whitespace()
-            .skip(11)
+            .skip(17)
             .collect::<Vec<_>>()
             .join(" ");
         let round_trip = format_odyssey_pair(mat.warmup_spec(), &shape);
         let mut round_trip_words: Vec<_> = round_trip.split_whitespace().collect();
         let mut line_words: Vec<_> = line.split_whitespace().collect();
-        if round_trip_words.len() != 14 || line_words.len() != 14 {
+        if round_trip_words.len() != 20 || line_words.len() != 20 {
             return Err(format!("token count mismatch: {round_trip:?} vs {line:?}"));
         }
         // `WarmupSpec::cut` only applies to `Opaque | Mask(_)` (`warmup_spec`).

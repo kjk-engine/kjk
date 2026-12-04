@@ -638,7 +638,14 @@ fn draw(
     ),
     places: Query<&GlobalTransform>,
     cameras: Query<&GlobalTransform, SceneCamera>,
-    (mut stores, room_light): (SprayStores, crate::particle_light::ParticleLight),
+    (mut stores, room_light, mut shader_vis): (
+        SprayStores,
+        crate::particle_light::ParticleLight,
+        Query<(
+            &mut Visibility,
+            &mut crate::legacy_blend::DynamicLegacyBounds,
+        )>,
+    ),
     mut facts: ResMut<DumpFacts>,
     (kotor, visuals, mut blasters): (
         Option<Res<WeaponSounds>>,
@@ -1032,9 +1039,12 @@ fn draw(
     drawn
         .saber_marks
         .draw(now, &drawn.shaders, &mut batches, to_bevy);
-    drawn
-        .shaders
-        .fill(batches, &mut room_light.sprites(), stores.assets());
+    drawn.shaders.fill(
+        batches,
+        &mut room_light.sprites(),
+        stores.assets(),
+        &mut shader_vis,
+    );
     let flying: BTreeSet<SimId> = current.entities.iter().map(|e| e.id).collect();
     drawn.handovers.retain(|id, _| flying.contains(id));
     drawn.hidden.retain(|id| flying.contains(id));

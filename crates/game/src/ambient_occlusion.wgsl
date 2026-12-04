@@ -170,17 +170,14 @@ fn in_texture(uv: vec2<f32>, texels: vec2<f32>) -> vec2<f32> {
     return kept * size / texels;
 }
 
-fn calculate_neighboring_depth_differences(pixel_coordinates: vec2<i32>) -> f32 {
-    // Changed from Bevy: the texture's own size.
-    let uv = vec2<f32>(pixel_coordinates) / vec2<f32>(textureDimensions(preprocessed_depth, 0));
-    let depths_upper_left = textureGather(0, preprocessed_depth, point_clamp_sampler, uv);
-    let depths_bottom_right = textureGather(0, preprocessed_depth, point_clamp_sampler, uv, vec2<i32>(1i, 1i));
-    let depth_center = depths_upper_left.y;
-    let depth_left = depths_upper_left.x;
-    let depth_top = depths_upper_left.z;
-    let depth_bottom = depths_bottom_right.x;
-    let depth_right = depths_bottom_right.z;
-
+fn store_depth_edges(
+    pixel_coordinates: vec2<i32>,
+    depth_center: f32,
+    depth_left: f32,
+    depth_right: f32,
+    depth_top: f32,
+    depth_bottom: f32,
+) {
     var edge_info = vec4<f32>(depth_left, depth_right, depth_top, depth_bottom) - depth_center;
     let slope_left_right = (edge_info.y - edge_info.x) * 0.5;
     let slope_top_bottom = (edge_info.w - edge_info.z) * 0.5;
@@ -192,13 +189,43 @@ fn calculate_neighboring_depth_differences(pixel_coordinates: vec2<i32>) -> f32 
 
     let edge_info_packed = vec4<u32>(pack4x8unorm(edge_info), 0u, 0u, 0u);
     textureStore(depth_differences, pixel_coordinates, edge_info_packed);
+}
 
+fn calculate_neighboring_depth_differences(pixel_coordinates: vec2<i32>) -> f32 {
+    // Changed from Bevy: the texture's own size.
+    let uv = vec2<f32>(pixel_coordinates) / vec2<f32>(textureDimensions(preprocessed_depth, 0));
+    let depths_upper_left = textureGather(0, preprocessed_depth, point_clamp_sampler, uv);
+    let depths_bottom_right = textureGather(0, preprocessed_depth, point_clamp_sampler, uv, vec2<i32>(1i, 1i));
+    let depth_center = depths_upper_left.y;
+    store_depth_edges(
+        pixel_coordinates,
+        depth_center,
+        depths_upper_left.x,
+        depths_bottom_right.z,
+        depths_upper_left.z,
+        depths_bottom_right.x,
+    );
     return depth_center;
 }
 
-fn load_normal_view_space(uv: vec2<f32>) -> vec3<f32> {
-    let at = in_texture(uv, vec2<f32>(textureDimensions(normals, 0)));
-    var world_normal = textureSampleLevel(normals, point_clamp_sampler, at, 0.0).xyz;
+fn calculate_pair_depth_differences(left_px: vec2<i32>, right_px: vec2<i32>, has_right: bool) -> vec2<f32> {
+    let inv_dims = vec2<f32>(1.0) / vec2<f32>(textureDimensions(preprocessed_depth, 0));
+    let uv = vec2<f32>(left_px) * inv_dims;
+    let ul0 = textureGather(0, preprocessed_depth, point_clamp_sampler, uv);
+    let br0 = textureGather(0, preprocessed_depth, point_clamp_sampler, uv, vec2<i32>(1i, 1i));
+    let left_depth = ul0.y;
+    let right_depth = br0.z;
+    store_depth_edges(left_px, left_depth, ul0.x, right_depth, ul0.z, br0.x);
+    if has_right {
+        let ur1 = textureGather(0, preprocessed_depth, point_clamp_sampler, uv, vec2<i32>(2i, 0i));
+        store_depth_edges(right_px, right_depth, left_depth, ur1.y, ur1.w, br0.y);
+    }
+    return vec2<f32>(left_depth, right_depth);
+}
+
+fn load_normal_view_space_px(pixel_coordinates: vec2<i32>) -> vec3<f32> {
+    let max_px = vec2<i32>(textureDimensions(normals, 0)) - vec2<i32>(1);
+    var world_normal = textureLoad(normals, clamp(pixel_coordinates, vec2<i32>(0), max_px), 0).xyz;
     world_normal = (world_normal * 2.0) - 1.0;
     let view_from_world = mat3x3<f32>(
         view.view_from_world[0].xyz,
@@ -257,11 +284,18 @@ fn processSample(
     samples_per_slice: f32,
     bitmask: ptr<function, u32>,
 ) {
-    let delta_position_back_face = delta_position - view_vec * thickness;
+    // Since `view_vec` is unit length:
+    //   dot(delta - t*V, V) = dot(delta, V) - t
+    //   |delta - t*V|^2     = |delta|^2 + t * (t - 2 * dot(delta, V))
+    let dv = dot(delta_position, view_vec);
+    let d2 = dot(delta_position, delta_position);
+    let cos_front = dv * inverseSqrt(max(d2, 1e-12));
+    let d2_back = d2 + thickness * (thickness - 2.0 * dv);
+    let cos_back = (dv - thickness) * inverseSqrt(max(d2_back, 1e-12));
 
     var front_back_horizon = vec2(
-        fast_acos(dot(normalize(delta_position), view_vec)),
-        fast_acos(dot(normalize(delta_position_back_face), view_vec)),
+        fast_acos(clamp(cos_front, -1.0, 1.0)),
+        fast_acos(clamp(cos_back, -1.0, 1.0)),
     );
 
     front_back_horizon = saturate(fma(vec2(sampling_direction), -front_back_horizon * (1.0 / PI), n));
@@ -273,23 +307,58 @@ fn processSample(
 @compute
 @workgroup_size(8, 8, 1)
 fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
-    let pixel_coordinates = vec2<i32>(global_id.xy);
-    if outside(pixel_coordinates) {
+    let drawn_size = drawn();
+    let drawn_i = vec2<i32>(drawn_size);
+#ifdef TEMPORAL_JITTER
+    // Checkerboard XeGTAO: each thread computes full-res depth edge weights for
+    // both pixels of its horizontal pair and runs horizon integration on the
+    // alternating active pixel, storing `-1.0` on the inactive pixel for
+    // edge-aware reconstruction in `spatial_denoise` + temporal TAA accumulation.
+    let left_px = vec2<i32>(i32(global_id.x) * 2i, i32(global_id.y));
+    if left_px.x >= drawn_i.x || left_px.y >= drawn_i.y {
         return;
     }
+    let right_px = vec2<i32>(left_px.x + 1i, left_px.y);
+    let has_right = right_px.x < drawn_i.x;
+    let pair_depths = calculate_pair_depth_differences(left_px, right_px, has_right);
+    let parity = i32((u32(left_px.y) + globals.frame_count) & 1u);
+    var pixel_coordinates = left_px;
+    var pixel_depth = pair_depths.x;
+    if parity != 0i && has_right {
+        pixel_coordinates = right_px;
+        pixel_depth = pair_depths.y;
+        textureStore(ambient_occlusion, left_px, vec4<f32>(-1.0, 0.0, 0.0, 0.0));
+    } else if has_right {
+        textureStore(ambient_occlusion, right_px, vec4<f32>(-1.0, 0.0, 0.0, 0.0));
+    }
+#else
+    let pixel_coordinates = vec2<i32>(global_id.xy);
+    if pixel_coordinates.x >= drawn_i.x || pixel_coordinates.y >= drawn_i.y {
+        return;
+    }
+    var pixel_depth = calculate_neighboring_depth_differences(pixel_coordinates);
+#endif
     let slice_count = f32(#SLICE_COUNT);
     let samples_per_slice_side = f32(#SAMPLES_PER_SLICE_SIDE);
     let effect_radius = 0.5 * 1.457;
 
-    // Changed from Bevy: the drawn frame's size.
-    let uv = (vec2<f32>(pixel_coordinates) + 0.5) / drawn();
-
-    var pixel_depth = calculate_neighboring_depth_differences(pixel_coordinates);
     if pixel_depth <= 1e-6 {
         textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(1.0, 0.0, 0.0, 0.0));
         return;
     }
     pixel_depth += 0.00001;
+
+    let inv_drawn_size = vec2<f32>(1.0) / drawn_size;
+    let uv = (vec2<f32>(pixel_coordinates) + 0.5) * inv_drawn_size;
+
+    let proj = view.clip_from_view;
+    let is_persp = proj[3][3] < 0.5;
+    let inv_proj00 = 1.0 / proj[0][0];
+    let inv_proj11 = 1.0 / proj[1][1];
+    let proj20 = proj[2][0];
+    let proj21 = proj[2][1];
+    let proj22 = proj[2][2];
+    let proj32 = proj[3][2];
 
     let pixel_position = reconstruct_view_space_position(pixel_depth, uv);
     let cam_z = -pixel_position.z;
@@ -297,11 +366,21 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
         textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(1.0, 0.0, 0.0, 0.0));
         return;
     }
-    let pixel_normal = load_normal_view_space(uv);
+    let pixel_normal = load_normal_view_space_px(pixel_coordinates);
     let view_vec = normalize(-pixel_position);
 
     let noise = load_noise(pixel_coordinates);
-    let sample_scale = (-0.5 * effect_radius * view.clip_from_view[0][0]) / pixel_position.z;
+    let sample_scale = (-0.5 * effect_radius * proj[0][0]) / pixel_position.z;
+
+    let min_uv = 0.5 * inv_drawn_size;
+    let max_uv = vec2<f32>(1.0) - min_uv;
+    let uv_to_depth = drawn_size / vec2<f32>(textureDimensions(preprocessed_depth, 0));
+    let inv_samples_per_slice_side = 1.0 / samples_per_slice_side;
+    let two_samples = samples_per_slice_side * 2.0;
+    let c0 = vec2<f32>(
+        (uv.x * 2.0 - 1.0 + proj20) * inv_proj00,
+        (1.0 - 2.0 * uv.y + proj21) * inv_proj11,
+    );
 
     var visibility = 0.0;
     var occluded_sample_count = 0u;
@@ -323,29 +402,51 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
         var bitmask = 0u;
 
         let sample_mul = vec2<f32>(omega.x, -omega.y) * sample_scale;
+        let sp_mul = sample_mul * drawn_size;
+        let base_mip_log = 0.5 * log2(max(dot(sp_mul, sp_mul), 1e-12)) - 3.3;
+        let cs_step = vec2<f32>(
+            sample_mul.x * 2.0 * inv_proj00,
+            -sample_mul.y * 2.0 * inv_proj11,
+        );
         for (var sample_t = 0.0; sample_t < samples_per_slice_side; sample_t += 1.0) {
             var sample_noise = (slice_t + sample_t * samples_per_slice_side) * 0.6180339887498948482;
             sample_noise = fract(noise.y + sample_noise);
 
-            var s = (sample_t + sample_noise) / samples_per_slice_side;
+            var s = (sample_t + sample_noise) * inv_samples_per_slice_side;
             s *= s;
             let sample = s * sample_mul;
+            let sample_mip_level = clamp(round(log2(max(s, 1e-6)) + base_mip_log), 0.0, 5.0);
 
-            let sample_mip_level = clamp(log2(length(sample * drawn())) - 3.3, 0.0, 5.0);
-            let sample_position_1 = load_and_reconstruct_view_space_position(uv + sample, sample_mip_level);
-            let sample_position_2 = load_and_reconstruct_view_space_position(uv - sample, sample_mip_level);
+            let uv1 = uv + sample;
+            let d1 = textureSampleLevel(preprocessed_depth, point_clamp_sampler, clamp(uv1, min_uv, max_uv) * uv_to_depth, sample_mip_level).r;
+            var sample_position_1: vec3<f32>;
+            if is_persp {
+                let c1 = c0 + s * cs_step;
+                let nz1 = proj32 / max(d1 + proj22, 1e-7);
+                sample_position_1 = vec3<f32>(c1.x * nz1, c1.y * nz1, -nz1);
+            } else {
+                sample_position_1 = reconstruct_view_space_position(d1, uv1);
+            }
 
-            let sample_difference_1 = sample_position_1 - pixel_position;
-            let sample_difference_2 = sample_position_2 - pixel_position;
+            let uv2 = uv - sample;
+            let d2 = textureSampleLevel(preprocessed_depth, point_clamp_sampler, clamp(uv2, min_uv, max_uv) * uv_to_depth, sample_mip_level).r;
+            var sample_position_2: vec3<f32>;
+            if is_persp {
+                let c2 = c0 - s * cs_step;
+                let nz2 = proj32 / max(d2 + proj22, 1e-7);
+                sample_position_2 = vec3<f32>(c2.x * nz2, c2.y * nz2, -nz2);
+            } else {
+                sample_position_2 = reconstruct_view_space_position(d2, uv2);
+            }
 
-            processSample(sample_difference_1, view_vec, -1.0, n, samples_per_slice_side * 2.0, &bitmask);
-            processSample(sample_difference_2, view_vec, 1.0, n, samples_per_slice_side * 2.0, &bitmask);
+            processSample(sample_position_1 - pixel_position, view_vec, -1.0, n, two_samples, &bitmask);
+            processSample(sample_position_2 - pixel_position, view_vec, 1.0, n, two_samples, &bitmask);
         }
 
         occluded_sample_count += countOneBits(bitmask);
     }
 
-    visibility = 1.0 - f32(occluded_sample_count) / (slice_count * 2.0 * samples_per_slice_side);
+    visibility = 1.0 - f32(occluded_sample_count) / (slice_count * two_samples);
 
     visibility = clamp(visibility, 0.03, 1.0);
     visibility = mix(visibility, 1.0, smoothstep(48.0, 65.0, cam_z));
@@ -365,50 +466,37 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
 @group(0) @binding(2) var ambient_occlusion: texture_storage_2d<r32float, write>;
 #endif
 
-@compute
-@workgroup_size(8, 8, 1)
-fn spatial_denoise(@builtin(global_invocation_id) global_id: vec3<u32>) {
-    let pixel_coordinates = vec2<i32>(global_id.xy);
-    if outside(pixel_coordinates) {
-        return;
-    }
-    // Changed from Bevy: the texture's own size.
-    let uv = vec2<f32>(pixel_coordinates) / vec2<f32>(textureDimensions(ambient_occlusion_noisy, 0));
+fn denoise_pixel(
+    center_edges_raw: vec4<f32>,
+    left_edges: vec4<f32>,
+    right_edges: vec4<f32>,
+    top_edges: vec4<f32>,
+    bottom_edges: vec4<f32>,
+    center_visibility: f32,
+    left_visibility: f32,
+    right_visibility: f32,
+    top_visibility: f32,
+    bottom_visibility: f32,
+    top_left_visibility: f32,
+    top_right_visibility: f32,
+    bottom_left_visibility: f32,
+    bottom_right_visibility: f32,
+) -> f32 {
+    let center_edges = center_edges_raw * vec4<f32>(left_edges.y, right_edges.x, top_edges.w, bottom_edges.z);
 
-    let edges0 = textureGather(0, depth_differences, point_clamp_sampler, uv);
-    let edges1 = textureGather(0, depth_differences, point_clamp_sampler, uv, vec2<i32>(2i, 0i));
-    let edges2 = textureGather(0, depth_differences, point_clamp_sampler, uv, vec2<i32>(1i, 2i));
-    let visibility0 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv);
-    let visibility1 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv, vec2<i32>(2i, 0i));
-    let visibility2 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv, vec2<i32>(0i, 2i));
-    let visibility3 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv, vec2<i32>(2i, 2i));
-
-    let left_edges = unpack4x8unorm(edges0.x);
-    let right_edges = unpack4x8unorm(edges1.x);
-    let top_edges = unpack4x8unorm(edges0.z);
-    let bottom_edges = unpack4x8unorm(edges2.w);
-    var center_edges = unpack4x8unorm(edges0.y);
-    center_edges *= vec4<f32>(left_edges.y, right_edges.x, top_edges.w, bottom_edges.z);
-
-    let center_weight = 1.2;
-    let left_weight = center_edges.x;
-    let right_weight = center_edges.y;
-    let top_weight = center_edges.z;
-    let bottom_weight = center_edges.w;
-    let top_left_weight = 0.425 * (top_weight * top_edges.x + left_weight * left_edges.z);
-    let top_right_weight = 0.425 * (top_weight * top_edges.y + right_weight * right_edges.z);
-    let bottom_left_weight = 0.425 * (bottom_weight * bottom_edges.x + left_weight * left_edges.w);
-    let bottom_right_weight = 0.425 * (bottom_weight * bottom_edges.y + right_weight * right_edges.w);
-
-    let center_visibility = visibility0.y;
-    let left_visibility = visibility0.x;
-    let right_visibility = visibility1.x;
-    let top_visibility = visibility0.z;
-    let bottom_visibility = visibility2.z;
-    let top_left_visibility = visibility0.w;
-    let top_right_visibility = visibility1.w;
-    let bottom_left_visibility = visibility2.w;
-    let bottom_right_visibility = visibility3.w;
+    // Gate each tap on `>= 0.0` so inactive checkerboard pixels (`-1.0`) take
+    // zero weight: active pixels blend center + 4 diagonals, while inactive
+    // pixels reconstruct from all 4 freshly computed cardinal neighbors using
+    // full-resolution depth edge weights.
+    let center_weight = select(0.0, 1.2, center_visibility >= 0.0);
+    let left_weight = select(0.0, center_edges.x, left_visibility >= 0.0);
+    let right_weight = select(0.0, center_edges.y, right_visibility >= 0.0);
+    let top_weight = select(0.0, center_edges.z, top_visibility >= 0.0);
+    let bottom_weight = select(0.0, center_edges.w, bottom_visibility >= 0.0);
+    let top_left_weight = select(0.0, 0.425 * (center_edges.z * top_edges.x + center_edges.x * left_edges.z), top_left_visibility >= 0.0);
+    let top_right_weight = select(0.0, 0.425 * (center_edges.z * top_edges.y + center_edges.y * right_edges.z), top_right_visibility >= 0.0);
+    let bottom_left_weight = select(0.0, 0.425 * (center_edges.w * bottom_edges.x + center_edges.x * left_edges.w), bottom_left_visibility >= 0.0);
+    let bottom_right_weight = select(0.0, 0.425 * (center_edges.w * bottom_edges.y + center_edges.y * right_edges.w), bottom_right_visibility >= 0.0);
 
     var sum = center_visibility * center_weight;
     sum += left_visibility * left_weight;
@@ -430,8 +518,100 @@ fn spatial_denoise(@builtin(global_invocation_id) global_id: vec3<u32>) {
     sum_weight += bottom_left_weight;
     sum_weight += bottom_right_weight;
 
-    let denoised_visibility = sum / sum_weight;
+    if sum_weight > 1e-5 {
+        return sum / sum_weight;
+    }
+    var fb_sum = 0.0;
+    var fb_cnt = 0.0;
+    if left_visibility >= 0.0 {
+        fb_sum += left_visibility;
+        fb_cnt += 1.0;
+    }
+    if right_visibility >= 0.0 {
+        fb_sum += right_visibility;
+        fb_cnt += 1.0;
+    }
+    if top_visibility >= 0.0 {
+        fb_sum += top_visibility;
+        fb_cnt += 1.0;
+    }
+    if bottom_visibility >= 0.0 {
+        fb_sum += bottom_visibility;
+        fb_cnt += 1.0;
+    }
+    if fb_cnt > 0.0 {
+        return fb_sum / fb_cnt;
+    }
+    return 1.0;
+}
 
-    textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(denoised_visibility, 0.0, 0.0, 0.0));
+@compute
+@workgroup_size(8, 8, 1)
+fn spatial_denoise(@builtin(global_invocation_id) global_id: vec3<u32>) {
+    // Process a horizontal pair of pixels per thread so all 7 textureGather
+    // calls cover both `(2x, y)` and `(2x+1, y)` with zero extra fetches.
+    let left_px = vec2<i32>(i32(global_id.x) * 2i, i32(global_id.y));
+    if outside(left_px) {
+        return;
+    }
+    let right_px = vec2<i32>(left_px.x + 1i, left_px.y);
+    let has_right = !outside(right_px);
+
+    let uv = vec2<f32>(left_px) / vec2<f32>(textureDimensions(ambient_occlusion_noisy, 0));
+
+    let edges0 = textureGather(0, depth_differences, point_clamp_sampler, uv);
+    let edges1 = textureGather(0, depth_differences, point_clamp_sampler, uv, vec2<i32>(2i, 0i));
+    let edges2 = textureGather(0, depth_differences, point_clamp_sampler, uv, vec2<i32>(1i, 2i));
+    let visibility0 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv);
+    let visibility1 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv, vec2<i32>(2i, 0i));
+    let visibility2 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv, vec2<i32>(0i, 2i));
+    let visibility3 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv, vec2<i32>(2i, 2i));
+
+    let e_l = unpack4x8unorm(edges0.x);
+    let e_c0 = unpack4x8unorm(edges0.y);
+    let e_c1 = unpack4x8unorm(edges1.x);
+    let e_t0 = unpack4x8unorm(edges0.z);
+    let e_b0 = unpack4x8unorm(edges2.w);
+
+    let left_vis = denoise_pixel(
+        e_c0,
+        e_l,
+        e_c1,
+        e_t0,
+        e_b0,
+        visibility0.y,
+        visibility0.x,
+        visibility1.x,
+        visibility0.z,
+        visibility2.z,
+        visibility0.w,
+        visibility1.w,
+        visibility2.w,
+        visibility3.w,
+    );
+    textureStore(ambient_occlusion, left_px, vec4<f32>(left_vis, 0.0, 0.0, 0.0));
+
+    if has_right {
+        let e_r = unpack4x8unorm(edges1.y);
+        let e_t1 = unpack4x8unorm(edges1.w);
+        let e_b1 = unpack4x8unorm(edges2.z);
+        let right_vis = denoise_pixel(
+            e_c1,
+            e_c0,
+            e_r,
+            e_t1,
+            e_b1,
+            visibility1.x,
+            visibility0.y,
+            visibility1.y,
+            visibility1.w,
+            visibility3.w,
+            visibility0.z,
+            visibility1.z,
+            visibility2.z,
+            visibility3.z,
+        );
+        textureStore(ambient_occlusion, right_px, vec4<f32>(right_vis, 0.0, 0.0, 0.0));
+    }
 }
 #endif

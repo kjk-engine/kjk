@@ -1774,8 +1774,9 @@ pub(crate) fn sprays(
                 .spawn((
                     Mesh3d(mesh.clone()),
                     Transform::IDENTITY,
-                    Visibility::default(),
+                    Visibility::Hidden,
                     NoFrustumCulling,
+                    crate::legacy_blend::DynamicLegacyBounds::Unbounded,
                 ))
                 .id();
             if e.distorts() {
@@ -1994,6 +1995,11 @@ impl Spray {
                 self.particles.hold(emitter, weather, dt);
             }
         }
+    }
+
+    /// Whether the spray's last built mesh holds no visible geometry.
+    pub fn is_empty(&self) -> bool {
+        self.empty
     }
 
     /// What its glowing particles light about them (`Particles::glow`).

@@ -2377,60 +2377,84 @@ impl<'t> Spawner<'t> {
             .textures
             .contains_key(trail_core_name.as_str())
             .then(|| list(material(&trail_core_name, false, 1.0), true));
+        let mut glow_parts = Vec::new();
+        let mut trail_parts = Vec::new();
+        for (mesh, material) in parts {
+            glow_parts.push((mesh, material));
+        }
         if !spec.trail_only && shipped.is_empty() {
-            parts.push(glow.drawn());
-            parts.push(core.drawn());
+            glow_parts.push(glow.drawn());
+            glow_parts.push(core.drawn());
         }
         let (origin, dir) = (Vec3::from_array(spec.origin), Vec3::from_array(spec.dir));
         if !spec.trail.is_empty() || spec.live {
-            parts.push(trail_quads.drawn());
+            trail_parts.push(trail_quads.drawn());
             if let Some(core) = &trail_core {
-                parts.push(core.drawn());
+                trail_parts.push(core.drawn());
             }
         }
-        commands
-            .spawn((
-                SceneEntity,
-                Transform::IDENTITY,
-                Visibility::default(),
-                Blade {
-                    spec: index,
-                    live: spec.live.then(Live::default),
-                    trail_only: spec.trail_only,
-                    hilt,
-                    origin,
-                    dir,
-                    length: spec.length,
-                    radius: spec.radius,
-                    glow,
-                    core,
-                    extend: spec
-                        .extend
-                        .iter()
-                        .map(|&(t, l)| (t, [l, 0.0, 0.0]))
-                        .collect(),
-                    period: spec.period,
-                    trail: spec.trail.clone(),
-                    trail_quads,
-                    trail_core,
-                    trail_color: own.unwrap_or(spec.trail_color),
-                    shown: spec.shown.clone(),
-                    glow_empty: true,
-                    trail_empty: true,
-                    shipped,
-                    reach: spec.reach,
-                },
-            ))
+        let mut glow_entities = Vec::with_capacity(glow_parts.len());
+        let mut trail_entities = Vec::with_capacity(trail_parts.len());
+        let parent = commands
+            .spawn((SceneEntity, Transform::IDENTITY, Visibility::default()))
             .with_children(|blade| {
-                for (mesh, material) in parts {
-                    blade.spawn((
-                        Mesh3d(mesh),
-                        MeshMaterial3d(material),
-                        Transform::IDENTITY,
-                        bevy::camera::visibility::NoFrustumCulling,
-                    ));
+                for (mesh, material) in glow_parts {
+                    let id = blade
+                        .spawn((
+                            Mesh3d(mesh),
+                            MeshMaterial3d(material),
+                            Transform::IDENTITY,
+                            Visibility::Hidden,
+                            bevy::camera::visibility::NoFrustumCulling,
+                            crate::legacy_blend::DynamicLegacyBounds::Empty,
+                        ))
+                        .id();
+                    glow_entities.push(id);
                 }
-            });
+                for (mesh, material) in trail_parts {
+                    let id = blade
+                        .spawn((
+                            Mesh3d(mesh),
+                            MeshMaterial3d(material),
+                            Transform::IDENTITY,
+                            Visibility::Hidden,
+                            bevy::camera::visibility::NoFrustumCulling,
+                            crate::legacy_blend::DynamicLegacyBounds::Empty,
+                        ))
+                        .id();
+                    trail_entities.push(id);
+                }
+            })
+            .id();
+        commands.entity(parent).insert(Blade {
+            spec: index,
+            live: spec.live.then(Live::default),
+            trail_only: spec.trail_only,
+            hilt,
+            origin,
+            dir,
+            length: spec.length,
+            radius: spec.radius,
+            glow,
+            core,
+            extend: spec
+                .extend
+                .iter()
+                .map(|&(t, l)| (t, [l, 0.0, 0.0]))
+                .collect(),
+            period: spec.period,
+            trail: spec.trail.clone(),
+            trail_quads,
+            trail_core,
+            trail_color: own.unwrap_or(spec.trail_color),
+            shown: spec.shown.clone(),
+            glow_empty: true,
+            trail_empty: true,
+            glow_entities,
+            trail_entities,
+            shipped,
+            reach: spec.reach,
+        });
     }
 }
 
@@ -3893,6 +3917,8 @@ struct Blade {
     /// rebuilt every frame).
     glow_empty: bool,
     trail_empty: bool,
+    glow_entities: Vec<Entity>,
+    trail_entities: Vec<Entity>,
     /// The blade its mod ships, drawn instead of the glow and core
     /// (`BladeSpec::meshes`); empty for JA's.
     shipped: Vec<Shipped>,
@@ -4336,6 +4362,10 @@ fn draw_blades(
     transforms: Query<&GlobalTransform>,
     cameras: Query<&GlobalTransform, With<FlyCamera>>,
     mut stores: crate::model_fx::SprayStores,
+    mut part_vis: Query<(
+        &mut Visibility,
+        &mut crate::legacy_blend::DynamicLegacyBounds,
+    )>,
     (mut lights, mut facts): (ResMut<BladeLights>, ResMut<DumpFacts>),
 ) {
     let Ok(camera) = cameras.single() else {
@@ -4426,6 +4456,25 @@ fn draw_blades(
             let empty = trail.is_none();
             if !(empty && blade.trail_empty) {
                 let trail = trail.unwrap_or(Quads::EMPTY);
+                let trail_bounds = if empty {
+                    crate::legacy_blend::DynamicLegacyBounds::Empty
+                } else {
+                    crate::legacy_blend::aabb_from_positions(&trail.positions).map_or(
+                        crate::legacy_blend::DynamicLegacyBounds::Unbounded,
+                        crate::legacy_blend::DynamicLegacyBounds::Box,
+                    )
+                };
+                let trail_vis = if empty {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                };
+                for &entity in &blade.trail_entities {
+                    if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                        vis.set_if_neq(trail_vis);
+                        bounds.set_if_neq(trail_bounds);
+                    }
+                }
                 blade.trail_quads.write(&trail, stores.assets());
                 if let Some(list) = &mut blade.trail_core {
                     list.write(&core.unwrap_or(Quads::EMPTY), stores.assets());
@@ -4445,6 +4494,12 @@ fn draw_blades(
                         *asset = blade_mesh(Vec::new(), Vec::new());
                     }
                 }
+                for &entity in &blade.glow_entities {
+                    if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                        vis.set_if_neq(Visibility::Hidden);
+                        bounds.set_if_neq(crate::legacy_blend::DynamicLegacyBounds::Empty);
+                    }
+                }
                 blade.glow_empty = true;
             }
             continue;
@@ -4452,6 +4507,19 @@ fn draw_blades(
         blade.glow_empty = false;
         let length = current * unit;
         let start = origin + dir * length;
+        let pad = Vec3::splat((blade.radius.max(6.0) * 1.5) * unit);
+        let blade_bounds = crate::legacy_blend::DynamicLegacyBounds::Box(
+            bevy::camera::primitives::Aabb::from_min_max(
+                origin.min(start) - pad,
+                origin.max(start) + pad,
+            ),
+        );
+        for &entity in &blade.glow_entities {
+            if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                vis.set_if_neq(Visibility::Inherited);
+                bounds.set_if_neq(blade_bounds);
+            }
+        }
         lit.extend(blade_lights(origin, dir * length, blade.trail_color));
         if dump {
             ends.push(serde_json::json!({ "hilt": rounded(origin), "tip": rounded(start) }));

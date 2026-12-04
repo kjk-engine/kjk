@@ -82,7 +82,8 @@ fn world_from_screen(frame_uv: vec2<f32>, depth_val: f32) -> vec3<f32> {
 fn hg_phase(cos_theta: f32, g: f32) -> f32 {
     let g2 = g * g;
     let denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4);
-    return (1.0 - g2) / (4.0 * PI * denom * sqrt(denom));
+    let inv_d = inverseSqrt(denom);
+    return ((1.0 - g2) * (1.0 / (4.0 * PI))) * inv_d * inv_d * inv_d;
 }
 
 #ifdef VOL_RT_OCCLUSION
@@ -190,19 +191,17 @@ fn screen_sun_vis_clip(
 
 @fragment
 fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let half_u = vec2<u32>(in.position.xy);
+    let vp_origin = vec2<f32>(vol.bounds.xy);
+    let vp_size = max(vec2<f32>(vol.bounds.zw - vol.bounds.xy), vec2<f32>(1.0));
+    let frame_uv = clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0));
     let full_px = clamp(
-        vol.bounds.xy + half_u * 2u,
+        vec2<u32>(vp_origin + frame_uv * vp_size),
         vol.bounds.xy,
         max(vol.bounds.zw, vol.bounds.xy + vec2<u32>(1u)) - vec2<u32>(1u),
     );
     let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
     let depth_i = clamp(vec2<i32>(full_px), vec2<i32>(0), depth_size_i - vec2<i32>(1));
     let d = textureLoad(depth_tex, depth_i, 0i);
-
-    let vp_origin = vec2<f32>(vol.bounds.xy);
-    let vp_size = max(vec2<f32>(vol.bounds.zw - vol.bounds.xy), vec2<f32>(1.0));
-    let frame_uv = (vec2<f32>(full_px) + vec2<f32>(0.5) - vp_origin) / vp_size;
 
     let raw_dist = select(min(view_distance(d), 256.0), 256.0, d <= 1e-6);
 #ifdef VOL_RT_OCCLUSION
@@ -283,52 +282,67 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
 
         // 2. Local light cones with analytical ray-sphere chord bounds.
+        // CPU precomputes `pos_radius.xyz = light_pos - cam_pos` and
+        // `color_strength.w = dot(to_c, to_c) - r^2` so missed lights reject
+        // with one dot product and one FMA before reading color/cone fields.
         let light_count = min(vol.counts.y, VOL_LIGHTS);
         for (var l = 0u; l < min(light_count, VOL_LIGHTS); l++) {
-            let light = vol.lights[min(l, VOL_LIGHTS - 1u)];
-            let to_c = light.pos_radius.xyz - view.world_position;
+            let pr = vol.lights[min(l, VOL_LIGHTS - 1u)].pos_radius;
+            let to_c = pr.xyz;
+            let radius = pr.w;
             let proj = dot(to_c, ray_dir);
-            let radius = max(light.pos_radius.w, 0.1);
-            let r2 = radius * radius;
-            let perp_sq = dot(to_c, to_c) - proj * proj;
-            if perp_sq >= r2 {
+            if proj + radius <= 0.5 || proj - radius >= scene_dist {
                 continue;
             }
-            let half_chord = sqrt(max(r2 - perp_sq, 0.0));
+            let c2_minus_r2 = vol.lights[min(l, VOL_LIGHTS - 1u)].color_strength.w;
+            let disc = proj * proj - c2_minus_r2;
+            if disc <= 0.0 {
+                continue;
+            }
+            let half_chord = sqrt(disc);
             let t_start = max(0.0, proj - half_chord);
             let t_end = min(scene_dist, proj + half_chord);
-            if t_end <= t_start {
+            if t_end <= max(t_start, 0.5) {
                 continue;
             }
             let chord_len = t_end - t_start;
             let local_steps: u32 = select(4u, 3u, vol.counts.w == 1u);
             let step_len = chord_len / f32(local_steps);
+            let local_step_scale = step_len * vol.settings.y;
+            let r2 = radius * radius;
+            let perp_sq = max(r2 - disc, 0.0);
             let inv_r2 = 1.0 / r2;
-            let core_scale = 1.0 / max(radius * radius * 0.1764, 0.0225);
+            let core_scale = 1.0 / max(r2 * 0.1764, 0.0225);
+            let color = vol.lights[min(l, VOL_LIGHTS - 1u)].color_strength.rgb;
+            let aim_cone = vol.lights[min(l, VOL_LIGHTS - 1u)].aim_cone;
+            let has_cone = aim_cone.w > 0.0;
+            let aim_dot_c = select(0.0, dot(aim_cone.xyz, -to_c), has_cone);
+            let aim_dot_ray = select(0.0, dot(aim_cone.xyz, ray_dir), has_cone);
+            let cone_lo = aim_cone.w - 0.35;
+            let cone_hi = aim_cone.w + 0.12;
+            let fade_lo = vol.settings.w * 0.6;
+            let fade_hi = vol.settings.w;
 
+            var acc_w = 0.0;
             for (var s = 0u; s < local_steps; s++) {
                 let march_t = t_start + (f32(s) + 0.2 + 0.8 * jitter) * step_len;
-                let p = view.world_position + ray_dir * march_t;
-                let to_light = light.pos_radius.xyz - p;
-                let dist_sq = dot(to_light, to_light);
-                if dist_sq >= r2 {
-                    continue;
-                }
+                let dt = proj - march_t;
+                let dist_sq = perp_sq + dt * dt;
                 let inv_d = inverseSqrt(max(dist_sq, 1e-8));
-                let l_dir = to_light * inv_d;
                 let edge2 = dist_sq * inv_r2;
                 let win = saturate(1.0 - edge2 * edge2);
                 let atten = (win * win) / (1.0 + dist_sq * core_scale);
                 var cone = 1.0;
-                if light.aim_cone.w > 0.0 {
-                    let out_cos = dot(light.aim_cone.xyz, -l_dir);
-                    cone = smoothstep(light.aim_cone.w - 0.35, light.aim_cone.w + 0.12, out_cos);
+                if has_cone {
+                    let out_cos = (aim_dot_c + aim_dot_ray * march_t) * inv_d;
+                    cone = smoothstep(cone_lo, cone_hi, out_cos);
                 }
                 let near_fade = smoothstep(0.5, 2.2, march_t);
-                let dist_fade = 1.0 - smoothstep(vol.settings.w * 0.6, vol.settings.w, march_t);
-                let phase = min(hg_phase(dot(ray_dir, l_dir), 0.62), 0.85);
-                scatter = scatter + light.color_strength.rgb * (atten * cone * phase * step_len * vol.settings.y * near_fade * dist_fade);
+                let dist_fade = 1.0 - smoothstep(fade_lo, fade_hi, march_t);
+                let phase = min(hg_phase(dt * inv_d, 0.62), 0.85);
+                acc_w += atten * cone * phase * near_fade * dist_fade;
             }
+            scatter = scatter + color * (acc_w * local_step_scale);
         }
     }
 
@@ -342,46 +356,85 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 fn composite_upsample(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let pixel_u = vec2<u32>(in.position.xy);
     if any(pixel_u < vol.bounds.xy) || any(pixel_u >= vol.bounds.zw) {
+        if vol.counts.z == 0u {
+            discard;
+        }
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
+
+    let vp_origin = vec2<f32>(vol.bounds.xy);
+    let vp_size = max(vec2<f32>(vol.bounds.zw - vol.bounds.xy), vec2<f32>(1.0));
+    let half_dims = vec2<f32>(textureDimensions(half_tex));
+    let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
+    let h_coord = max(((in.position.xy - vp_origin) / vp_size) * half_dims - vec2<f32>(0.5), vec2<f32>(0.0));
+    let h0 = vec2<i32>(floor(h_coord));
+    let f = h_coord - vec2<f32>(h0);
+
+    let c00 = clamp(h0, vec2<i32>(0), half_max);
+    let c10 = clamp(h0 + vec2<i32>(1, 0), vec2<i32>(0), half_max);
+    let c01 = clamp(h0 + vec2<i32>(0, 1), vec2<i32>(0), half_max);
+    let c11 = clamp(h0 + vec2<i32>(1, 1), vec2<i32>(0), half_max);
+
+    let s00 = textureLoad(half_tex, c00, 0i);
+    let s10 = textureLoad(half_tex, c10, 0i);
+    let s01 = textureLoad(half_tex, c01, 0i);
+    let s11 = textureLoad(half_tex, c11, 0i);
+
+    // Fast skip when all 4 neighbors have negligible in-scattered light:
+    // avoids full-res depth fetch, bilateral math, and additive HDR blend RMW.
+    let sum_rgb = s00.rgb + s10.rgb + s01.rgb + s11.rgb;
+    if max(sum_rgb.r, max(sum_rgb.g, sum_rgb.b)) <= 1e-5 {
+        if vol.counts.z == 0u {
+            discard;
+        }
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+
+    // Smooth-region fast path: when all 4 half-res neighbors agree within 0.0015
+    // linear (~0.4/255), every convex bilateral combination yields the same color,
+    // so skip the full-res depth fetch and 4x exp2 bilateral weights.
+    let min_c = min(min(s00.rgb, s10.rgb), min(s01.rgb, s11.rgb));
+    let max_c = max(max(s00.rgb, s10.rgb), max(s01.rgb, s11.rgb));
+    let diff_c = max_c - min_c;
+    if max(diff_c.r, max(diff_c.g, diff_c.b)) < 0.0015 {
+        let top_c = mix(s00.rgb, s10.rgb, f.x);
+        let bot_c = mix(s01.rgb, s11.rgb, f.x);
+        return vec4<f32>(sanitize_hdr(mix(top_c, bot_c, f.y)), 1.0);
+    }
+
     let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
     let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
     let d = textureLoad(depth_tex, depth_i, 0i);
     let pixel_dist = select(min(view_distance(d), 256.0), 256.0, d <= 1e-6);
+    let neg_inv_sigma_log2 = -1.44269504 / max(pixel_dist * 0.035, 0.25);
 
-    let vp_origin = vec2<f32>(vol.bounds.xy);
-    let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
-    let h_coord = max((in.position.xy - vp_origin - vec2<f32>(0.5)) * 0.5, vec2<f32>(0.0));
-    let center = vec2<i32>(round(h_coord));
-    let inv_sigma = 1.0 / max(pixel_dist * 0.035, 0.25);
+    let dw00 = exp2(abs(pixel_dist - s00.a) * neg_inv_sigma_log2);
+    let dw10 = exp2(abs(pixel_dist - s10.a) * neg_inv_sigma_log2);
+    let dw01 = exp2(abs(pixel_dist - s01.a) * neg_inv_sigma_log2);
+    let dw11 = exp2(abs(pixel_dist - s11.a) * neg_inv_sigma_log2);
 
-    var acc = vec3<f32>(0.0);
-    var w_sum = 0.0;
-    var best_w = -1.0;
-    var best_rgb = vec3<f32>(0.0);
-    let offsets = array<vec2<i32>, 5>(
-        vec2<i32>(0, 0),
-        vec2<i32>(-1, 0),
-        vec2<i32>(1, 0),
-        vec2<i32>(0, -1),
-        vec2<i32>(0, 1),
-    );
-    for (var k = 0u; k < 5u; k++) {
-        let tap = center + offsets[k];
-        let hc = clamp(tap, vec2<i32>(0), half_max);
-        let s = textureLoad(half_tex, hc, 0i);
-        let delta = vec2<f32>(tap) - h_coord;
-        let spatial_w = exp(-dot(delta, delta) * 0.75);
-        let depth_w = exp(-abs(pixel_dist - s.a) * inv_sigma);
-        let w = spatial_w * depth_w;
-        acc = acc + s.rgb * w;
-        w_sum = w_sum + w;
-        if depth_w > best_w {
-            best_w = depth_w;
-            best_rgb = s.rgb;
-        }
+    let fx1 = 1.0 - f.x;
+    let fy1 = 1.0 - f.y;
+    let w00 = (fx1 * fy1) * dw00;
+    let w10 = (f.x * fy1) * dw10;
+    let w01 = (fx1 * f.y) * dw01;
+    let w11 = (f.x * f.y) * dw11;
+
+    let w_sum = w00 + w10 + w01 + w11;
+    var best_rgb = s00.rgb;
+    var best_w = dw00;
+    if dw10 > best_w {
+        best_w = dw10;
+        best_rgb = s10.rgb;
     }
-
+    if dw01 > best_w {
+        best_w = dw01;
+        best_rgb = s01.rgb;
+    }
+    if dw11 > best_w {
+        best_rgb = s11.rgb;
+    }
+    let acc = s00.rgb * w00 + s10.rgb * w10 + s01.rgb * w01 + s11.rgb * w11;
     let scatter = select(best_rgb, acc / max(w_sum, 1e-4), w_sum > 1e-4);
     return vec4<f32>(sanitize_hdr(scatter), 1.0);
 }
