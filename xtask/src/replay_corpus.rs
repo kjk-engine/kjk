@@ -1,0 +1,507 @@
+//! `cargo xtask replay-corpus`: proves that a branch steps the sim as its
+//! base commit does, on the games' own data.
+//!
+//! The corpus (`data/replay-corpus/corpus.json`) is a list of scripted
+//! `kjk` runs that write recordings (`*.kjkr`). It is a list of runs and not
+//! a folder of recordings, because a recording holds its start snapshot and
+//! the snapshot's format changes often. A recording made on last week's
+//! `main` does not load on this week's.
+//!
+//! ```text
+//! cargo xtask replay-corpus record --out DIR [--only NAME,...] [--kjk PATH]
+//! cargo xtask replay-corpus check --from DIR [--only NAME,...] [--kjk PATH]
+//! ```
+//!
+//! `record` runs on a build of the merge base. It runs every entry as
+//! `kjk --mute ARGS` in the repository's root, copies every recording that
+//! the entry's run folders hold into `DIR/<entry>/`, and replays each one
+//! once on the same build. A recording that does not replay to its own end
+//! on the build that made it is not deterministic, and `record` fails. It
+//! then runs `kjk sim rates` and writes `DIR/manifest.json`: the commit, each
+//! entry's recordings with their end hashes, and the step times.
+//!
+//! `check` runs on a build of the branch. It replays every recording of the
+//! manifest with `kjk --mute sim replay`, with the entry's `replay_env` set,
+//! and fails when any recording diverges. It also prints the step times of
+//! the branch beside those of the manifest.
+//!
+//! Both halves need `KJK_SETTINGS` to name a scratch copy of the settings
+//! file, so that no run changes the owner's own settings. Each run's saves
+//! go to `DIR/saves` unless `KJK_SAVES` names another folder.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+use serde_json::{Value, json};
+
+use crate::repo_root;
+
+const USAGE: &str = "usage: cargo xtask replay-corpus record --out DIR | check --from DIR [--only NAME,...] [--kjk PATH]";
+
+/// The step time measure stored in the manifest (`kjk sim rates`).
+const RATES: [&str; 6] = ["sim", "rates", "--hz", "125", "--entities", "40,160"];
+
+/// One scripted run of the corpus.
+struct Entry {
+    name: String,
+    args: Vec<String>,
+    /// Environment variables `kjk sim replay` needs to rebuild the level the
+    /// run played in (`KJK_REPLAY_STAGE`, `KJK_REPLAY_HOSTILE`).
+    replay_env: BTreeMap<String, String>,
+}
+
+/// The options both halves take.
+struct Options {
+    dir: PathBuf,
+    only: Option<BTreeSet<String>>,
+    kjk: Option<PathBuf>,
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let (verb, rest) = args.split_first().ok_or(USAGE)?;
+    let dir_flag = match verb.as_str() {
+        "record" => "--out",
+        "check" => "--from",
+        _ => return Err(USAGE.into()),
+    };
+    let mut options = Options {
+        dir: PathBuf::new(),
+        only: None,
+        kjk: None,
+    };
+    let mut words = rest.iter();
+    while let Some(flag) = words.next() {
+        let value = words
+            .next()
+            .ok_or_else(|| format!("{flag} needs a value"))?;
+        match flag.as_str() {
+            "--only" => options.only = Some(value.split(',').map(String::from).collect()),
+            "--kjk" => options.kjk = Some(PathBuf::from(value)),
+            _ if flag == dir_flag => options.dir = PathBuf::from(value),
+            _ => return Err(format!("{flag}: not an option of {verb}\n{USAGE}")),
+        }
+    }
+    if options.dir.as_os_str().is_empty() {
+        return Err(format!("{verb} needs {dir_flag} DIR\n{USAGE}"));
+    }
+    if std::env::var_os("KJK_SETTINGS").is_none() {
+        return Err(
+            "set KJK_SETTINGS to a scratch copy of the settings file first (docs/EQUIVALENCE.md)"
+                .into(),
+        );
+    }
+    let kjk = match options.kjk.clone() {
+        Some(path) => path,
+        None => crate::duo::build()?,
+    };
+    if verb == "record" {
+        record(&options, &kjk)
+    } else {
+        check(&options, &kjk)
+    }
+}
+
+/// The corpus's entries, those `only` names when it is given.
+fn corpus(only: Option<&BTreeSet<String>>) -> Result<Vec<Entry>, String> {
+    let path = repo_root().join("data/replay-corpus/corpus.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let value: Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let strings = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|word| word.as_str().map(String::from))
+            .collect()
+    };
+    let entries: Vec<Entry> = value["entries"]
+        .as_array()
+        .ok_or("corpus.json: no `entries` list")?
+        .iter()
+        .map(|entry| Entry {
+            name: entry["name"].as_str().unwrap_or("").to_string(),
+            args: strings(&entry["args"]),
+            replay_env: string_map(&entry["replay_env"]),
+        })
+        .filter(|entry| only.is_none_or(|only| only.contains(&entry.name)))
+        .collect();
+    if let Some(unknown) = only.and_then(|only| {
+        only.iter()
+            .find(|name| !entries.iter().any(|entry| &entry.name == *name))
+    }) {
+        return Err(format!("corpus.json has no entry {unknown}"));
+    }
+    if let Some(entry) = entries
+        .iter()
+        .find(|entry| entry.name.is_empty() || entry.args.is_empty())
+    {
+        return Err(format!(
+            "corpus.json: an entry without a name or args ({:?})",
+            entry.name
+        ));
+    }
+    Ok(entries)
+}
+
+/// A JSON object of strings as a map. Anything else is an empty map.
+fn string_map(value: &Value) -> BTreeMap<String, String> {
+    value
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_string())))
+        .collect()
+}
+
+/// The run folders `kjk` has made in the repository's root so far.
+fn run_folders() -> BTreeSet<PathBuf> {
+    std::fs::read_dir(repo_root().join("kjk-artifacts/runs"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect()
+}
+
+/// What one `kjk --mute ARGS` run left: whether it exited with success, its
+/// output, the run folders it made, and how long it took.
+struct Ran {
+    success: bool,
+    output: String,
+    folders: Vec<PathBuf>,
+    seconds: f64,
+}
+
+/// Runs `kjk --mute ARGS` in the repository's root with `env` added, its
+/// saves in `saves` unless `KJK_SAVES` is set.
+fn kjk_run(kjk: &Path, args: &[String], env: &BTreeMap<String, String>, saves: &Path) -> Ran {
+    let before = run_folders();
+    let began = Instant::now();
+    let mut command = Command::new(kjk);
+    command
+        .current_dir(repo_root())
+        .arg("--mute")
+        .args(args)
+        .envs(env)
+        .stdin(Stdio::null());
+    if std::env::var_os("KJK_SAVES").is_none() {
+        command.env("KJK_SAVES", saves);
+    }
+    let (success, output) = match command.output() {
+        Ok(out) => (
+            out.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            ),
+        ),
+        Err(error) => (false, format!("{}: {error}", kjk.display())),
+    };
+    Ran {
+        success,
+        output,
+        folders: run_folders().difference(&before).cloned().collect(),
+        seconds: began.elapsed().as_secs_f64(),
+    }
+}
+
+/// Every `*.kjkr` file under `folder`, in name order.
+fn recordings_under(folder: &Path, found: &mut Vec<PathBuf>) {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            recordings_under(&path, found);
+        } else if path.extension().is_some_and(|ext| ext == "kjkr") {
+            found.push(path);
+        }
+    }
+}
+
+/// What `kjk sim replay` said of one recording, read from its `facts.json`.
+struct Replayed {
+    same: bool,
+    end: String,
+    ticks: u64,
+    divergence: Option<u64>,
+    seconds: f64,
+    output: String,
+}
+
+fn replay(
+    kjk: &Path,
+    file: &Path,
+    env: &BTreeMap<String, String>,
+    saves: &Path,
+) -> Result<Replayed, String> {
+    let args = [
+        "sim".to_string(),
+        "replay".to_string(),
+        file.display().to_string(),
+    ];
+    let ran = kjk_run(kjk, &args, env, saves);
+    let facts: Option<Value> = ran
+        .folders
+        .iter()
+        .find_map(|folder| std::fs::read_to_string(folder.join("facts.json")).ok())
+        .and_then(|text| serde_json::from_str(&text).ok());
+    for folder in &ran.folders {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+    // A recording refused before it plays (its level cannot be made) leaves
+    // no facts. It counts as diverged, and the output says why.
+    let facts = facts.unwrap_or(Value::Null);
+    let same = facts["result"] == "same";
+    if same != ran.success {
+        return Err(format!(
+            "{}: kjk sim replay said {} but exited with {}",
+            file.display(),
+            facts["result"],
+            if ran.success { "success" } else { "failure" }
+        ));
+    }
+    Ok(Replayed {
+        same,
+        end: facts["end"].as_str().unwrap_or("").to_string(),
+        ticks: facts["ticks"].as_u64().unwrap_or(0),
+        divergence: facts["divergence_tick"].as_u64(),
+        seconds: ran.seconds,
+        output: ran.output,
+    })
+}
+
+/// The `kjk sim rates` lines that hold numbers.
+fn rates(kjk: &Path, saves: &Path) -> Vec<String> {
+    let args: Vec<String> = RATES.iter().map(|word| (*word).to_string()).collect();
+    let ran = kjk_run(kjk, &args, &BTreeMap::new(), saves);
+    ran.output
+        .lines()
+        .filter(|line| !line.starts_with("facts:"))
+        .map(String::from)
+        .collect()
+}
+
+fn git_text(args: &[&str]) -> String {
+    crate::git(args).map_or_else(
+        |error| format!("unknown ({error})"),
+        |bytes| String::from_utf8_lossy(&bytes).trim().to_string(),
+    )
+}
+
+fn record(options: &Options, kjk: &Path) -> Result<(), String> {
+    let entries = corpus(options.only.as_ref())?;
+    let saves = options.dir.join("saves");
+    std::fs::create_dir_all(&saves).map_err(|e| format!("{}: {e}", saves.display()))?;
+    let began = Instant::now();
+    let mut manifest_entries = Vec::new();
+    let mut unstable = Vec::new();
+    for entry in &entries {
+        let folder = options.dir.join(&entry.name);
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        // `{out}` in an entry's arguments is the entry's own folder, for a
+        // verb that writes its recording where it is told.
+        let folder =
+            std::path::absolute(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let args: Vec<String> = entry
+            .args
+            .iter()
+            .map(|word| word.replace("{out}", &folder.display().to_string()))
+            .collect();
+        println!("record {}: kjk --mute {}", entry.name, args.join(" "));
+        let ran = kjk_run(kjk, &args, &BTreeMap::new(), &saves);
+        let _ = std::fs::write(folder.join("run.log"), &ran.output);
+        // The recordings written into the entry's folder, then those in the
+        // run folders the run made, copied as `<run folder>/<file>` so that
+        // two runs' `inputs.kjkr` stay apart.
+        let mut files = Vec::new();
+        recordings_under(&folder, &mut files);
+        let mut found = Vec::new();
+        for run in &ran.folders {
+            recordings_under(run, &mut found);
+        }
+        for source in &found {
+            let run = source
+                .parent()
+                .and_then(Path::file_name)
+                .unwrap_or(std::ffi::OsStr::new(""));
+            let copy = folder
+                .join(run)
+                .join(source.file_name().unwrap_or(std::ffi::OsStr::new("")));
+            std::fs::create_dir_all(copy.parent().unwrap_or(&folder))
+                .and_then(|()| std::fs::copy(source, &copy).map(drop))
+                .map_err(|e| format!("{}: {e}", copy.display()))?;
+            files.push(copy);
+        }
+        let mut recordings = Vec::new();
+        for copy in &files {
+            let file = copy.strip_prefix(&folder).unwrap_or(copy);
+            let replayed = replay(kjk, copy, &entry.replay_env, &saves)?;
+            if !replayed.same {
+                unstable.push(format!("{}/{}", entry.name, file.display()));
+                eprintln!("{}", replayed.output.trim());
+            }
+            println!(
+                "  {}: {} ticks, ends at {}; replayed on this build: {} ({:.1} s)",
+                file.display(),
+                replayed.ticks,
+                replayed.end,
+                if replayed.same { "same" } else { "DIVERGED" },
+                replayed.seconds
+            );
+            recordings.push(json!({
+                "file": file.to_string_lossy().replace('\\', "/"),
+                "ticks": replayed.ticks,
+                "end": replayed.end,
+                "self_check": if replayed.same { "same" } else { "diverged" },
+            }));
+        }
+        println!(
+            "  {} recording(s); the run exited with {} after {:.1} s",
+            recordings.len(),
+            if ran.success { "success" } else { "failure" },
+            ran.seconds
+        );
+        // A run that ends with a failed check (a blocked goal, a companion
+        // that strayed) still recorded what it played.
+        if recordings.is_empty() {
+            return Err(format!(
+                "{}: the run wrote no recording; its output is in {}",
+                entry.name,
+                folder.join("run.log").display()
+            ));
+        }
+        manifest_entries.push(json!({
+            "name": entry.name,
+            "args": entry.args,
+            "replay_env": entry.replay_env,
+            "run_succeeded": ran.success,
+            "run_seconds": ran.seconds,
+            "recordings": recordings,
+        }));
+    }
+    println!("record: kjk --mute {}", RATES.join(" "));
+    let rates = rates(kjk, &saves);
+    for line in &rates {
+        println!("  {line}");
+    }
+    let manifest = json!({
+        "commit": git_text(&["rev-parse", "HEAD"]),
+        "changed_files": git_text(&["status", "--porcelain", "--untracked-files=no"]),
+        "kjk": kjk.display().to_string(),
+        "seconds": began.elapsed().as_secs_f64(),
+        "rates_command": RATES.join(" "),
+        "rates": rates,
+        "entries": manifest_entries,
+    });
+    let path = options.dir.join("manifest.json");
+    std::fs::write(
+        &path,
+        serde_json::to_string_pretty(&manifest).expect("json values serialize"),
+    )
+    .map_err(|e| format!("{}: {e}", path.display()))?;
+    let count: usize = manifest["entries"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| entry["recordings"].as_array().map_or(0, Vec::len))
+        .sum();
+    println!(
+        "record: {count} recording(s) from {} entries in {:.0} s; manifest {}",
+        entries.len(),
+        began.elapsed().as_secs_f64(),
+        path.display()
+    );
+    if unstable.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "record: {} recording(s) did not replay on the build that made them: {}",
+            unstable.len(),
+            unstable.join(", ")
+        ))
+    }
+}
+
+fn check(options: &Options, kjk: &Path) -> Result<(), String> {
+    let path = options.dir.join("manifest.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let manifest: Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let saves = options.dir.join("saves");
+    std::fs::create_dir_all(&saves).map_err(|e| format!("{}: {e}", saves.display()))?;
+    println!(
+        "check: recordings made on {}, replayed on {}",
+        manifest["commit"].as_str().unwrap_or("?"),
+        git_text(&["rev-parse", "HEAD"])
+    );
+    let began = Instant::now();
+    let (mut same, mut diverged) = (0usize, Vec::new());
+    for entry in manifest["entries"].as_array().into_iter().flatten() {
+        let name = entry["name"].as_str().unwrap_or("");
+        if options
+            .only
+            .as_ref()
+            .is_some_and(|only| !only.contains(name))
+        {
+            continue;
+        }
+        let env = string_map(&entry["replay_env"]);
+        for recording in entry["recordings"].as_array().into_iter().flatten() {
+            let file = recording["file"].as_str().unwrap_or("");
+            let full = options.dir.join(name).join(file);
+            let replayed = replay(kjk, &full, &env, &saves)?;
+            let label = format!("{name}/{file}");
+            if replayed.same && replayed.end == recording["end"].as_str().unwrap_or("") {
+                same += 1;
+                println!(
+                    "  {label}: same, {} ticks ({:.1} s)",
+                    replayed.ticks, replayed.seconds
+                );
+            } else {
+                let line = replayed
+                    .output
+                    .lines()
+                    .find(|line| line.contains("DIVERGED"))
+                    .or_else(|| replayed.output.lines().find(|line| !line.trim().is_empty()))
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                match replayed.divergence {
+                    Some(tick) => println!("  {label}: DIVERGED by tick {tick}: {line}"),
+                    None => println!("  {label}: NOT REPLAYED: {line}"),
+                }
+                diverged.push(label);
+            }
+        }
+    }
+    println!("check: kjk --mute {}", RATES.join(" "));
+    println!("  the manifest's:");
+    for line in manifest["rates"].as_array().into_iter().flatten() {
+        println!("    {}", line.as_str().unwrap_or(""));
+    }
+    println!("  this build's:");
+    for line in rates(kjk, &saves) {
+        println!("    {line}");
+    }
+    println!(
+        "check: {same} recording(s) the same, {} diverged, in {:.0} s",
+        diverged.len(),
+        began.elapsed().as_secs_f64()
+    );
+    if diverged.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("check: diverged: {}", diverged.join(", ")))
+    }
+}

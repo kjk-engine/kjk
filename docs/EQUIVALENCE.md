@@ -174,3 +174,63 @@ cargo llvm-cov report --summary-only
 The example's words: `trace PKG OUT (random SEED SEEDS N | FILE...)`.
 Branch coverage needs the compiler's unstable branch option (`--branch`
 under `RUSTC_BOOTSTRAP=1`); it changes only that measuring build.
+
+## Replay corpus
+
+The replay corpus proves that a branch steps the sim exactly as its base
+commit does, on the two games' own data. The traces above drive the
+movement code and the saber rules. The corpus also runs scripts,
+conversations, containers, locks, the party and the creature minds.
+
+The corpus is a list of scripted `kjk` runs that write recordings, kept
+in `data/replay-corpus/corpus.json`. Each entry has a name, the `kjk`
+arguments of its run, a `why` text, and an optional `replay_env` map. The
+map holds the environment variables that `kjk sim replay` needs to rebuild
+the level of a staged run (`KJK_REPLAY_STAGE` and `KJK_REPLAY_HOSTILE`,
+`docs/RUN.md`). In the arguments, `{out}` stands for the entry's own
+folder.
+
+```bash
+cp ~/Library/Application\ Support/kjk/settings.json /tmp/kjk-settings.json
+export KJK_SETTINGS=/tmp/kjk-settings.json
+# In a worktree of the merge base:
+cargo xtask replay-corpus record --out ~/Library/Caches/kjk-replay-corpus/<base commit>
+# In the branch's worktree:
+cargo xtask replay-corpus check --from ~/Library/Caches/kjk-replay-corpus/<base commit>
+```
+
+Both commands build `kjk` in release first. `--kjk PATH` uses another
+binary instead, and `--only NAME,NAME` runs only the entries named. Both
+commands refuse to start when `KJK_SETTINGS` is not set, so that no run
+changes the owner's settings. Each run's saves go to `<dir>/saves`
+unless `KJK_SAVES` names another folder.
+
+`record` runs every entry as `kjk --mute ARGS` in the repository's root.
+It copies every `*.kjkr` file in the run folders that the run made into
+`<dir>/<entry>/<run folder>/`. A playthrough that cuts its recording
+writes the earlier parts as `inputs-<tick>.kjkr` beside `inputs.kjkr`, and
+`record` keeps all of them. It then replays each recording once on the
+same build. A recording that does not replay to its own end on the build
+that made it is not deterministic, and `record` fails. A run that exits
+with a failure (a blocked route, a failed check) still counts when it
+wrote recordings. Last, `record` runs `kjk --mute sim rates --hz 125
+--entities 40,160` and writes `<dir>/manifest.json`. The manifest holds
+the commit, each recording's file, tick count and end hash, and the step
+times.
+
+`check` replays every recording of the manifest with `kjk --mute sim
+replay`, with its entry's `replay_env` set. It prints each recording as
+the same, diverged (with the tick and both hashes), or not replayed (with
+the reason). It exits with a failure when any recording is not the same.
+It also prints the manifest's step times beside the current build's.
+
+The `record` half always runs on a build of the merge base, never on an
+older recording. A recording holds its start snapshot, and the
+snapshot's format changes several times a week. A recording made on last
+week's `main` does not load on this week's. The corpus is therefore a
+list of runs and not a folder of recordings, and it is recorded again
+whenever the base moves. The recordings are kept outside the repository,
+keyed by the base commit.
+
+The corpus does not run in CI. Its runs need the games' data, which CI
+does not have. `sim_determinism` remains the check that CI runs.

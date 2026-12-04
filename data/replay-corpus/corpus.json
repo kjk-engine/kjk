@@ -1,0 +1,49 @@
+{
+  "about": "The replay corpus: scripted kjk runs that write recordings. `cargo xtask replay-corpus record` runs each entry as `kjk --mute ARGS` on a build of the merge base, and `check` replays every recording on a build of the branch (docs/EQUIVALENCE.md, \"Replay corpus\"). `{out}` in ARGS is the entry's own folder. `replay_env` holds the environment variables that `kjk sim replay` needs to rebuild the level of a staged run.",
+  "entries": [
+    {
+      "name": "sim-pilot",
+      "args": ["sim", "record", "{out}/pilot.kjkr", "--ticks", "10000"],
+      "why": "The determinism run's own world and pilot: movement, wanderers, saves and the test module's door and trigger."
+    },
+    {
+      "name": "combat-ai-endar-spire",
+      "args": ["combat", "ai", "k1", "end_m01aa", "--arrive", "wp_end_weld01_02", "--hostile", "end_sith2", "--hostile", "end_sith3"],
+      "replay_env": {"KJK_REPLAY_STAGE": "end_m01aa", "KJK_REPLAY_HOSTILE": "end_sith2,end_sith3"},
+      "why": "The creature minds in a module: two Sith soldiers turned hostile, the Endar Spire's crew fighting them, blasters, doors opened on the way."
+    },
+    {
+      "name": "combat-balance-dark-jedi",
+      "args": ["combat", "balance", "--a", "g_darkjedi01", "--b", "g_darkjedi01", "--seeds", "1", "--seconds", "60"],
+      "replay_env": {"KJK_REPLAY_STAGE": "arena"},
+      "why": "Two Dark Jedi creatures played by the creature AI on the arena's floor, under the JA and the advanced saber rules, with Force powers."
+    },
+    {
+      "name": "combat-balance-jedi-ai",
+      "args": ["combat", "balance", "--a", "jedi:consular:15:medium", "--b", "jedi:sentinel:15:staff", "--seeds", "1", "--seconds", "60"],
+      "replay_env": {"KJK_REPLAY_STAGE": "arena"},
+      "why": "Two levelled player characters (a consular with one saber, a sentinel with a staff) played by the creature AI, under both saber rule sets."
+    },
+    {
+      "name": "combat-balance-jedi-bot",
+      "args": ["combat", "balance", "--control", "bot:expert", "--a", "jedi:guardian:15:dual", "--b", "g_darkjedi01", "--seeds", "1", "--seconds", "60"],
+      "replay_env": {"KJK_REPLAY_STAGE": "arena"},
+      "why": "A seat's player with two sabers, driven by the duel bot through the player's own commands, against a Dark Jedi creature."
+    },
+    {
+      "name": "combat-duel",
+      "args": ["combat", "duel"],
+      "why": "Two players' saber duels on the duel floor: cuts, blocks at each defence level, bolts deflected and reflected, clashes, locks, throws and kicks."
+    },
+    {
+      "name": "chain-k1",
+      "args": ["chain", "k1", "--no-cache"],
+      "why": "Every KOTOR 1 route from the Endar Spire to both endings: scripts, conversations, containers, locks, the party, the swoop race and the turrets."
+    },
+    {
+      "name": "chain-tsl",
+      "args": ["chain", "tsl", "--no-cache"],
+      "why": "Every KOTOR 2 route from the prologue to the end: TSL's scripts, the remote, the workbench and TSL's party."
+    }
+  ]
+}
