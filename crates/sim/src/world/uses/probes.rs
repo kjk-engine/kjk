@@ -399,7 +399,9 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         ),
         (
             "stale_verb",
-            check(said_ever("opened") == 2, format!("{notices:?}")),
+            // The gate's later reopening, after the player closed it, is
+            // quiet (`QUIRKS.md` Q-0330a).
+            check(said_ever("opened") == 1, format!("{notices:?}")),
         ),
         (
             "click_open_door",
