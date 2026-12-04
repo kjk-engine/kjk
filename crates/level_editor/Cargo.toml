@@ -33,12 +33,15 @@ store.workspace = true
 vfs.workspace = true
 # The system's fonts for the panels, as the save editor reads them.
 fonts.workspace = true
-# The window's panels: egui on Bevy 0.19 (bevy_egui 0.42 is the release for
+# The window's panels: egui on Bevy 0.20 (bevy_egui 0.43 is the release for
 # it), without egui's own fonts, whose licences are not kjk's.
-bevy_egui = { version = "0.42.0", default-features = false, features = ["render", "manage_clipboard"] }
+bevy_egui = { version = "0.43.1", default-features = false, features = ["render", "manage_clipboard"] }
 # The move, rotate and scale handles, drawn with egui (its 0.11 is for
-# egui 0.36, bevy_egui 0.42's).
+# egui 0.36, bevy_egui 0.43's).
 transform-gizmo-egui = "0.11.0"
+# The thumbnails' view matrix (`glam::camera::rh::view::look_at_mat4`),
+# which Bevy does not re-export. It is the glam Bevy itself uses.
+glam.workspace = true
 # The markers' icons (`markers`), drawn from SVG once as the window opens.
 resvg = { version = "0.49", default-features = false }
 

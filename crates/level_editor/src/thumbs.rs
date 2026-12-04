@@ -219,7 +219,11 @@ fn draw_from(faces: &[Face], textures: &[Texels], eye: Vec3) -> Option<Picture> 
     let radius = ((high - low).length() * 0.5).max(0.01);
     // Looking from `eye`'s side, toward the centre.
     let eye_direction = eye.normalize();
-    let view = Mat4::look_at_rh(centre + eye_direction * radius * 4.0, centre, Vec3::Z);
+    let view = glam::camera::rh::view::look_at_mat4(
+        centre + eye_direction * radius * 4.0,
+        centre,
+        Vec3::Z,
+    );
     let light = Vec3::new(0.4, -0.7, 1.0).normalize();
     let mut colour = vec![0u8; SIDE * SIDE * 4];
     let mut depth = vec![f32::INFINITY; SIDE * SIDE];

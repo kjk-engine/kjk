@@ -3,7 +3,7 @@
 //! `(speed − 149) / 300`; Force Speed's (`script_fx::OwnScreen`), whole:
 //! the executable sets the same blur to its most (0.75, the swoop's at a
 //! ratio of 1). Drawn as the scene smeared toward the screen's
-//! middle (`speed_blur.wgsl`), none there and whole toward the edges, as far
+//! middle (`speed_blur.wesl`), none there and whole toward the edges, as far
 //! as the ratio says [verify by eye: KOTOR's own reach and fall-off]: a
 //! quad over the whole screen, a child of the scene's camera, drawn first
 //! of the transparent surfaces (`FIRST`): it smears the opaque scene
@@ -42,7 +42,7 @@ pub struct SpeedBlurPlugin;
 
 impl Plugin for SpeedBlurPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "speed_blur.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "speed_blur.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<SpeedBlurMaterial>::default())
             .add_systems(
                 PostUpdate,

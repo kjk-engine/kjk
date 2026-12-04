@@ -128,17 +128,20 @@ pub fn forced() -> Option<&'static str> {
 
 /// On a scene camera whose HDR frame is tonemapped into `[0, 1]` sRGB.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct RollOff;
 
 /// On an Enhanced scene camera using multi-sample MSAA (`2x`/`4x`), whose
 /// resolved main pass stays gamma-encoded and converts to linear before bloom.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct DecodeBeforeBloom;
 
 /// On a Classic-lighting scene camera using DLSS (`Hdr` float target), which
 /// decodes gamma to linear before DLSS (`PreNeuralSlot`) and re-encodes back
 /// to Classic sRGB `[0, 1]` after DLSS (`RollOffPass`).
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct ClassicDlssGuard;
 
 /// Whether the Classic + DLSS linear guard should be active on this camera.
@@ -223,7 +226,7 @@ pub struct RollOffPlugin;
 
 impl Plugin for RollOffPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "rolloff.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "rolloff.wesl", crate::shader_checks::wesl);
         app.init_resource::<LightingMode>()
             .add_plugins((
                 ExtractComponentPlugin::<RollOff>::default(),

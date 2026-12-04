@@ -412,7 +412,8 @@ pub(crate) fn egui_writes_gamma(mut shaders: ResMut<Assets<bevy::shader::Shader>
         warn!(target: "editor", "egui's shader is not loaded: the panels' colours stay linear");
         return;
     };
-    let bevy::shader::Source::Wgsl(source) = &shader.source else {
+    let bevy::shader::Source::Wesl(source) = &shader.source else {
+        warn!(target: "editor", "egui's shader is not WESL: the panels' colours stay linear");
         return;
     };
     if !source.contains(LINEAR) {
@@ -421,7 +422,7 @@ pub(crate) fn egui_writes_gamma(mut shaders: ResMut<Assets<bevy::shader::Shader>
     }
     let source = source.replace(LINEAR, "return color_gamma;");
     let path = shader.path.clone();
-    *shader = bevy::shader::Shader::from_wgsl(source, path);
+    *shader = bevy::shader::Shader::from_wesl(source, path);
 }
 
 /// How many frames the panels stay out after a picture of the view alone

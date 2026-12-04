@@ -216,6 +216,7 @@ pub mod ambient_fx;
 pub mod ja_made;
 mod severing;
 pub mod shader_checks;
+pub(crate) mod shader_data;
 pub mod shadow_tiles;
 pub mod shadows;
 pub mod sharpen;

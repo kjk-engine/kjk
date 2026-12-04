@@ -211,7 +211,7 @@ const PROJECT_SUN_WIDTH: f32 = 0.01;
 /// sees the whole sky shows (`PROJECT_SKY_SHARE` of the sun's), and half
 /// its width (`PROJECT_SUN_WIDTH`). The level is what the game's light list
 /// gives a character facing the sun at `middle`: its colour times its
-/// multiplier, falling off as `odyssey.wgsl` has a lamp fall off over the
+/// multiplier, falling off as `odyssey.wesl` has a lamp fall off over the
 /// distance. `None` for a sun that does not reach `middle`.
 pub fn project_sun_args(sun: &crate::area::SunLight, middle: [f32; 3]) -> Option<String> {
     let way: [f32; 3] = std::array::from_fn(|axis| sun.at[axis] - middle[axis]);

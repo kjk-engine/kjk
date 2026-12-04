@@ -26,7 +26,7 @@ use crate::viewer_ja::Files;
 const PROP_GLOW: f32 = 0.45;
 
 /// How much stronger a baked lightmap shows than it is stored
-/// (`BAKED_GAIN` in `odyssey.wgsl`).
+/// (`BAKED_GAIN` in `odyssey.wesl`).
 const BAKED_GAIN: f32 = 2.0;
 
 /// How far over the floor (metres) a prop's light is read: where the light
@@ -56,7 +56,7 @@ const FLOOR_ABOVE: f32 = 0.5;
 /// level by the power 1 / 2.2, as `light_probes::particle_light` turns it,
 /// and is taken as it is. The glow then lacks the direct light. It shows
 /// only where the shader finds no probe for the prop (`ROOM_GLOW` in
-/// `odyssey.wgsl`).
+/// `odyssey.wesl`).
 ///
 /// A prop with no floor that near, such as a rock on an outcrop with no
 /// walkable top, reads the light of the floor straight under it, however
@@ -80,7 +80,7 @@ fn room_glow(scene: &LoadedScene, at: [f32; 3]) -> Option<[f32; 3]> {
     }
     use crate::fitted_lights::Mode;
     // A baked lightmap is stored at half its level (`BAKED_GAIN` in
-    // `odyssey.wgsl`), and the probes read it as stored.
+    // `odyssey.wesl`), and the probes read it as stored.
     let kept = match crate::fitted_lights::mode_of_area(scene.baked) {
         Mode::Off => 1.0,
         Mode::Baked => BAKED_GAIN,
@@ -181,7 +181,7 @@ const POCKET_SHARE: f32 = 0.35;
 /// corners (`POCKET_SHARE`), takes the reading at the prop's own place
 /// (`base`): it read a pocket, under an overhang or between rocks. Each
 /// corner then takes the side it faces, weighed by how much it faces it, as
-/// the shader weighs a probe (`probe_light` in `odyssey.wgsl`). The light is
+/// the shader weighs a probe (`probe_light` in `odyssey.wesl`). The light is
 /// stored as the bake stores its lightmaps, at half its level, and the
 /// prop's material shows it as a room's baked lightmap
 /// (`OdysseyMaterial::room_glow`). Gives the lightmap.
