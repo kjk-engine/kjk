@@ -198,6 +198,10 @@ fn debug() -> u32 {
         .unwrap_or(0)
 }
 
+pub(crate) fn debug_active() -> bool {
+    debug() != 0
+}
+
 /// Whether the card can run the pass: Bevy's own pass needs 5 storage
 /// textures in one shader, and Bevy leaves it out on a card without them.
 #[derive(Resource, Clone, Copy, Default)]
@@ -450,7 +454,10 @@ struct Pipelines {
 
 /// A view's occlusion pipeline.
 #[derive(Component)]
-struct OcclusionPipeline(CachedComputePipelineId);
+struct OcclusionPipeline {
+    id: CachedComputePipelineId,
+    checkerboard: bool,
+}
 
 fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<PipelineCache>) {
     // As Bevy's `SsaoPipelines` chooses its depth format.
@@ -587,7 +594,10 @@ fn prepare(
                     ..default()
                 })
             });
-        commands.entity(entity).insert(OcclusionPipeline(id));
+        commands.entity(entity).insert(OcclusionPipeline {
+            id,
+            checkerboard: jitter,
+        });
     }
 }
 
@@ -622,10 +632,10 @@ fn occlude(
     let Some(pipelines) = pipelines else {
         return;
     };
-    let (Some(window), Some(depth), Some(occlusion), Some(denoise)) = (
+    let (Some(window), Some(depth), Some(occlusion_pipe), Some(denoise)) = (
         camera.physical_viewport_size,
         compiled.compute(&cache, pipelines.depth),
-        compiled.compute(&cache, occlusion.0),
+        compiled.compute(&cache, occlusion.id),
         compiled.compute(&cache, pipelines.denoise),
     ) else {
         return;
@@ -639,24 +649,32 @@ fn occlude(
     let time_span = diagnostics.time_span(ctx.command_encoder(), "ambient_occlusion");
     let encoder = ctx.command_encoder();
     encoder.push_debug_group("ambient_occlusion");
-    for (label, pipeline, group, per_workgroup) in [
+    let ssao_x = if occlusion.checkerboard {
+        size.x.div_ceil(2).div_ceil(8)
+    } else {
+        size.x.div_ceil(8)
+    };
+    for (label, pipeline, group, wg_x, wg_y) in [
         (
             "ambient_occlusion_depth",
             depth,
             &bind_groups.preprocess_depth_bind_group,
-            16,
+            size.x.div_ceil(16),
+            size.y.div_ceil(16),
         ),
         (
             "ambient_occlusion",
-            occlusion,
+            occlusion_pipe,
             &bind_groups.ssao_bind_group,
-            8,
+            ssao_x,
+            size.y.div_ceil(8),
         ),
         (
             "ambient_occlusion_denoise",
             denoise,
             &bind_groups.spatial_denoise_bind_group,
-            8,
+            size.x.div_ceil(16),
+            size.y.div_ceil(8),
         ),
     ] {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
@@ -666,11 +684,7 @@ fn occlude(
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.set_bind_group(1, &bind_groups.common_bind_group, &[offset.offset]);
-        pass.dispatch_workgroups(
-            size.x.div_ceil(per_workgroup),
-            size.y.div_ceil(per_workgroup),
-            1,
-        );
+        pass.dispatch_workgroups(wg_x, wg_y, 1);
     }
     encoder.pop_debug_group();
     time_span.end(ctx.command_encoder());

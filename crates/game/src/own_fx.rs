@@ -128,6 +128,7 @@ struct Stepping<'a> {
     placed_at: Option<bevy::math::Affine3A>,
     shown: bool,
     seen: bool,
+    bounds: Option<(Vec3, Vec3)>,
     laid: Option<model_fx::Laid>,
 }
 
@@ -139,7 +140,8 @@ impl Stepping<'_> {
         let (fx, space) = (&self.own.fx, self.space);
         self.spray
             .step(fx, (dt, self.detonated), (space, None), true);
-        self.seen = match (frustum, self.placed_at, self.spray.bounds(fx, space)) {
+        self.bounds = self.spray.bounds(fx, space);
+        self.seen = match (frustum, self.placed_at, self.bounds) {
             (Some(frustum), Some(placed_at), Some((low, high))) => frustum.intersects_obb(
                 &Aabb::from_min_max(low - CULL_MARGIN, high + CULL_MARGIN),
                 &placed_at,
@@ -585,7 +587,10 @@ fn draw(
     mut movers: ResMut<Movers>,
     (transforms, globals): (Query<&Transform>, Query<&GlobalTransform>),
     cameras: Query<(Entity, &Projection), SceneCamera>,
-    mut visibility: Query<&mut Visibility>,
+    mut visibility: Query<(
+        &mut Visibility,
+        Option<&mut crate::legacy_blend::DynamicLegacyBounds>,
+    )>,
     (mut stores, mut body_lights): (model_fx::SprayStores, ResMut<crate::scene::BodyLights>),
     (lighting, visual, mut facts, dump_due): DrawVisuals<'_>,
 ) {
@@ -638,7 +643,7 @@ fn draw(
             });
         let shown = visibility
             .get(mover.root)
-            .is_ok_and(|v| *v != Visibility::Hidden);
+            .is_ok_and(|(v, _)| *v != Visibility::Hidden);
         if body {
             mover.was.clear();
             (mover.was).extend(
@@ -698,7 +703,7 @@ fn draw(
                     crate::material::is_legacy_wave_emitter(&emitter.texture)
                 })
             {
-                if let Ok(mut vis) = visibility.get_mut(spray.entity)
+                if let Ok((mut vis, _)) = visibility.get_mut(spray.entity)
                     && *vis != Visibility::Hidden
                 {
                     *vis = Visibility::Hidden;
@@ -722,6 +727,7 @@ fn draw(
                 placed_at,
                 shown,
                 seen: true,
+                bounds: None,
                 laid: None,
             });
         }
@@ -744,15 +750,30 @@ fn draw(
         if let Some(laid) = one.laid {
             one.spray.put(laid, stores.assets());
         }
-        let drawn = if one.seen {
+        let drawn = if one.shown && one.seen && !one.spray.is_empty() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
-        if let Ok(mut visibility) = visibility.get_mut(one.spray.entity)
-            && *visibility != drawn
-        {
-            *visibility = drawn;
+        let next_bounds = if drawn == Visibility::Hidden {
+            crate::legacy_blend::DynamicLegacyBounds::Empty
+        } else if let Some((low, high)) = one.bounds {
+            crate::legacy_blend::DynamicLegacyBounds::Box(Aabb::from_min_max(
+                low - CULL_MARGIN,
+                high + CULL_MARGIN,
+            ))
+        } else {
+            crate::legacy_blend::DynamicLegacyBounds::Unbounded
+        };
+        if let Ok((mut vis, dyn_bounds)) = visibility.get_mut(one.spray.entity) {
+            if *vis != drawn {
+                *vis = drawn;
+            }
+            if let Some(mut dyn_bounds) = dyn_bounds
+                && *dyn_bounds != next_bounds
+            {
+                *dyn_bounds = next_bounds;
+            }
         }
     }
     body_lights.set_if_neq(crate::scene::BodyLights(carried));
@@ -789,7 +810,7 @@ fn draw(
                         "lit": mover.lit.as_ref().map_or(0, Vec::len),
                         "emitters": mover.sprays.len(),
                         "particles": mover.sprays.iter().map(Spray::particles).sum::<usize>(),
-                        "shown": visibility.get(mover.root).is_ok_and(|v| *v != Visibility::Hidden),
+                        "shown": visibility.get(mover.root).is_ok_and(|(v, _)| *v != Visibility::Hidden),
                     })
                 })
                 .collect();

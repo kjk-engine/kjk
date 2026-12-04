@@ -94,14 +94,16 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
                 continue;
             }
             let tap_dist = view_distance(tap_d);
-            let dw = exp(-abs(pixel_dist - tap_dist) * inv_depth_sigma);
+            let dw = exp2(-abs(pixel_dist - tap_dist) * (inv_depth_sigma * 1.44269504));
 
             let tap_raw_n = textureLoad(normal_tex, clamp(full_tap, vec2<i32>(0), norm_size_i - vec2<i32>(1)), 0i).rgb * 2.0 - vec3<f32>(1.0);
             var nw = 1.0;
             if has_n && dot(tap_raw_n, tap_raw_n) > 1e-6 {
                 let tap_n = normalize(tap_raw_n);
                 let ndot = max(dot(center_n, tap_n), 0.0);
-                nw = pow(ndot, 8.0);
+                let ndot2 = ndot * ndot;
+                let ndot4 = ndot2 * ndot2;
+                nw = ndot4 * ndot4;
             }
             let bx = select(1.0 - f.x, f.x, dx == 1i);
             let by = select(1.0 - f.y, f.y, dy == 1i);
@@ -481,15 +483,20 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         if clip_pos.w <= 1e-4 {
             break;
         }
-        let ndc_xy = clip_pos.xy / clip_pos.w;
+        let inv_w = 1.0 / clip_pos.w;
+        let ndc_xy = clip_pos.xy * inv_w;
         if abs(ndc_xy.x) > 1.0 || abs(ndc_xy.y) > 1.0 {
             break;
         }
         let uv = vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5);
         let tap = clamp(vec2<i32>(vp_origin + uv * vp_size), vec2<i32>(ssr.bounds.xy), vec2<i32>(ssr.bounds.zw) - vec2<i32>(1));
         let tap_depth = textureLoad(depth_tex, tap, 0i);
-        if tap_depth > min_depth_val && (!is_water_ssr || ray_t >= 0.8) {
-            let ray_dist = view_distance(clip_pos.z / clip_pos.w);
+        let ray_depth = clip_pos.z * inv_w;
+        if tap_depth > min_depth_val
+            && (!is_water_ssr || ray_t >= 0.8)
+            && !(view.clip_from_view[3][3] < 0.5 && tap_depth <= ray_depth)
+        {
+            let ray_dist = view_distance(ray_depth);
             let occ_dist = view_distance(tap_depth);
             let delta = ray_dist - occ_dist;
             let thickness = select(

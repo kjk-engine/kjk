@@ -118,6 +118,7 @@ pub use lifecycle_view::scene_hold_probes;
 mod legacy_blend;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
+pub mod contact_shadows;
 pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lobby_guest;
