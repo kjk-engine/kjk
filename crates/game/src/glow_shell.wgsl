@@ -23,6 +23,10 @@
 #import kjk::ring_distort::behind_rings
 #ifdef DANGLY
 #import kjk::sway::{SwayVertex, last_slot}
+#else
+#ifdef CLOTH
+#import kjk::sway::{SwayVertex, last_slot, NO_SLOT}
+#endif
 #endif
 
 struct Shell {
@@ -38,6 +42,10 @@ struct Shell {
 
 #ifdef DANGLY
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var<storage, read> sway: array<SwayVertex>;
+#else
+#ifdef CLOTH
+@group(#{MATERIAL_BIND_GROUP}) @binding(6) var<storage, read> sway: array<SwayVertex>;
+#endif
 #endif
 
 // The weights TSL's hologram fragment programs take luminance by
@@ -82,6 +90,10 @@ fn vertex(
     vertex: Vertex,
 #ifdef DANGLY
     @location(#{DANGLY_SLOT}) slot: u32,
+#else
+#ifdef CLOTH
+    @location(#{CLOTH_SLOT}) slot: u32,
+#endif
 #endif
 ) -> VertexOutput {
     var out: VertexOutput;
@@ -100,10 +112,18 @@ fn vertex(
 #else
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
 #endif
-    let world = mesh_functions::mesh_position_local_to_world(
+    var world = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4<f32>(position, 1.0)
     );
+#ifdef CLOTH
+    let last = last_slot(arrayLength(&sway));
+    let draped = slot != NO_SLOT;
+    if draped {
+        let cloth = sway[min(slot, last)].now;
+        world = vec4<f32>(cloth[0], cloth[1], cloth[2], 1.0);
+    }
+#endif
     var push = vec3<f32>(0.0);
 #ifdef VERTEX_NORMALS
 #ifdef SKINNED
@@ -114,7 +134,15 @@ fn vertex(
         vertex.instance_index
     );
 #endif
-    push = normalize(out.world_normal) * shell.push.x;
+#ifdef CLOTH
+    if draped {
+        let folded = sway[min(slot + 1u, last)].now;
+        out.world_normal = vec3<f32>(folded[0], folded[1], folded[2]);
+    }
+#endif
+    if dot(out.world_normal, out.world_normal) > 1e-12 {
+        push = normalize(out.world_normal) * shell.push.x;
+    }
 #endif
     out.world_position = vec4<f32>(world.xyz + push, 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);

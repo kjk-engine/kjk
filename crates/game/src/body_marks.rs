@@ -172,6 +172,9 @@ pub struct Mark(pub u32);
 #[derive(Component)]
 pub struct Glowing;
 
+#[derive(Component)]
+struct ClothMark(AssetId<Mesh>);
+
 /// A mark laid: on whom, which (`Mark`), how many meshes it covers, when it
 /// goes (the view's ms).
 struct Laid {
@@ -251,7 +254,8 @@ impl Plugin for BodyMarksPlugin {
             mark.run_if(resource_exists::<Looks>)
                 .run_if(resource_exists::<PresentedSnapshot>)
                 .after(crate::combat_fx::FightDrawn)
-                .after(crate::scene::BladesDrawn),
+                .after(crate::scene::BladesDrawn)
+                .after(crate::loose_parts::Draped),
         );
     }
 }
@@ -399,14 +403,32 @@ type MarkPieces = (
 fn mark(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
-    (mut state, mut looks): (ResMut<State>, ResMut<Looks>),
+    (mut state, mut looks, draping): (
+        ResMut<State>,
+        ResMut<Looks>,
+        Option<Res<crate::loose_parts::Draping>>,
+    ),
     (roots, wielders, drawn, records, hitboxes): FightReads,
     (children, scene_meshes, places): (Query<&'static Children>, SceneMeshes, Places),
     (mut meshes, bindposes, mut materials): MarkAssets,
-    marks: Query<MarkPieces>,
+    (marks, cloth_marks): (
+        Query<MarkPieces>,
+        Query<(Entity, &Mesh3d, &ChildOf, &ClothMark)>,
+    ),
     mut facts: ResMut<console::DumpFacts>,
     mut commands: Commands,
 ) {
+    for (entity, mesh3d, child_of, cloth_mark) in &cloth_marks {
+        if !draping
+            .as_deref()
+            .is_some_and(|d| d.is_draped_mesh(child_of.parent(), cloth_mark.0))
+        {
+            if let Some(mut mesh) = meshes.get_mut(&mesh3d.0) {
+                mesh.remove_attribute(crate::dangly::SLOT);
+            }
+            commands.entity(entity).remove::<ClothMark>();
+        }
+    }
     let state = &mut *state;
     // The marks gone this frame, every piece of each (by `Mark`).
     let mut gone = BTreeSet::new();
@@ -472,6 +494,7 @@ fn mark(
         places: &places,
         bindposes: &bindposes,
         hitboxes: &hitboxes,
+        draping: draping.as_deref(),
     };
     for &(by, victim, _) in &state.hits {
         let posed = world.posed_of(victim, &meshes);
@@ -619,7 +642,7 @@ fn as_drawn(
     let Some(VertexAttributeValues::Float32x3(positions)) = read(Mesh::ATTRIBUTE_POSITION) else {
         return None;
     };
-    let at = match skin {
+    let mut at = match skin {
         Some(skin) => world.skinned(
             skin,
             positions,
@@ -636,6 +659,7 @@ fn as_drawn(
                 .collect()
         }
     };
+    apply_cloth_slots(world.draping, entity, mesh, &mut at);
     let corners = match mesh.try_indices_option().ok().flatten()? {
         Indices::U16(list) => list.iter().map(|&v| usize::from(v)).collect(),
         Indices::U32(list) => list.iter().map(|&v| v as usize).collect(),
@@ -699,6 +723,33 @@ struct Bodies<'a, 'w, 's> {
     places: &'a Places<'w, 's>,
     bindposes: &'a Assets<SkinnedMeshInverseBindposes>,
     hitboxes: &'a Hitboxes,
+    draping: Option<&'a crate::loose_parts::Draping>,
+}
+
+fn apply_cloth_slots(
+    draping: Option<&crate::loose_parts::Draping>,
+    entity: Entity,
+    mesh: &Mesh,
+    at: &mut [Vec3],
+) {
+    let Some((first, places)) = draping.and_then(|d| d.world_places_of(entity)) else {
+        return;
+    };
+    let Some(VertexAttributeValues::Uint32(slots)) = mesh
+        .try_attribute_option(crate::dangly::SLOT)
+        .ok()
+        .flatten()
+    else {
+        return;
+    };
+    for (pos, &slot) in at.iter_mut().zip(slots.iter()) {
+        if slot != crate::dangly::NO_SLOT && slot >= first {
+            let idx = ((slot - first) / 2) as usize;
+            if let Some(&world_pos) = places.get(idx) {
+                *pos = world_pos;
+            }
+        }
+    }
 }
 
 /// A mesh of a body as posed now: the mesh entity, its asset, its skin,
@@ -756,7 +807,7 @@ impl Bodies<'_, '_, '_> {
                     read(Mesh::ATTRIBUTE_JOINT_INDEX),
                     read(Mesh::ATTRIBUTE_JOINT_WEIGHT),
                 );
-                let at = match skin {
+                let mut at = match skin {
                     Some(skin) => self.skinned(skin, positions, joints)?,
                     None => {
                         let place = self.places.get(entity).ok()?;
@@ -766,6 +817,7 @@ impl Bodies<'_, '_, '_> {
                             .collect()
                     }
                 };
+                apply_cloth_slots(self.draping, entity, mesh, &mut at);
                 let head_vertex = match (skin, joints) {
                     (
                         Some(skin),
@@ -929,6 +981,10 @@ fn lay(
     let id = state.count;
     let records = covered.len();
     for (posed, gore) in covered {
+        let cloth_mark = gore
+            .attribute(crate::dangly::SLOT)
+            .is_some()
+            .then_some(posed.mesh.id());
         let gore = meshes.add(gore);
         for (stage, glows) in &stages {
             let mut spawned = commands.spawn((
@@ -943,6 +999,9 @@ fn lay(
             }
             if *glows {
                 spawned.insert(Glowing);
+            }
+            if let Some(source_mesh) = cloth_mark {
+                spawned.insert(ClothMark(source_mesh));
             }
             let spawned = spawned.id();
             commands.entity(posed.entity).add_child(spawned);
@@ -1052,6 +1111,7 @@ fn gore(
         Mesh::ATTRIBUTE_NORMAL,
         Mesh::ATTRIBUTE_JOINT_INDEX,
         Mesh::ATTRIBUTE_JOINT_WEIGHT,
+        crate::dangly::SLOT,
     ] {
         if let Some(values) = mesh
             .attribute(attribute)
@@ -1257,6 +1317,7 @@ fn picked(values: &VertexAttributeValues, order: &[usize]) -> Option<VertexAttri
         VertexAttributeValues::Float32x3(all) => VertexAttributeValues::Float32x3(pick(all, order)),
         VertexAttributeValues::Float32x4(all) => VertexAttributeValues::Float32x4(pick(all, order)),
         VertexAttributeValues::Uint16x4(all) => VertexAttributeValues::Uint16x4(pick(all, order)),
+        VertexAttributeValues::Uint32(all) => VertexAttributeValues::Uint32(pick(all, order)),
         _ => return None,
     })
 }

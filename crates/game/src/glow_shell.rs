@@ -213,6 +213,8 @@ impl Material for GlowMaterial {
     ) -> Result<(), SpecializedMeshPipelineError> {
         if crate::dangly::slot_attribute(descriptor, layout)? {
             descriptor.vertex.shader_defs.push("DANGLY".into());
+        } else if crate::dangly::cloth_attribute(descriptor, layout)? {
+            descriptor.vertex.shader_defs.push("CLOTH".into());
         }
         descriptor.primitive.cull_mode = None;
         let depth_only = key.bind_group_data.depth_only;

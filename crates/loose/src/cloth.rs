@@ -1047,7 +1047,7 @@ impl Pattern {
             }
             let p = number[particle as usize];
             let own = |t: usize| outer_sheet[t] == vertex.sheet;
-            let drawing = if p != u32::MAX && (weights[p as usize] > 0.0 || in_robe[index]) {
+            let drawing = if p != u32::MAX && in_robe[index] {
                 Drawing::Particle(p)
             } else if p == u32::MAX
                 && in_robe[index]

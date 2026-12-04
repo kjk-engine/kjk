@@ -31,6 +31,7 @@ use crate::dangly::{NO_SLOT, SLOT, SwaySlots};
 struct Swapped {
     entity: Entity,
     own: Handle<Mesh>,
+    copy: AssetId<Mesh>,
     first: u32,
 }
 
@@ -64,6 +65,33 @@ impl Draped {
 #[derive(Resource, Default)]
 pub(crate) struct Draping {
     draped: HashMap<Entity, Draped>,
+}
+
+impl Draping {
+    /// The first sway slot and latest Bevy-world positions of a draped mesh entity.
+    pub(crate) fn world_places_of(&self, entity: Entity) -> Option<(u32, &[Vec3])> {
+        for draped in self.draped.values() {
+            for (sheet, swapped) in draped.swapped.iter().enumerate() {
+                if let Some(swapped) = swapped
+                    && swapped.entity == entity
+                {
+                    return Some((swapped.first, &draped.was[sheet]));
+                }
+            }
+        }
+        None
+    }
+
+    /// Whether `entity` is currently draped with swapped mesh asset `mesh_id`.
+    pub(crate) fn is_draped_mesh(&self, entity: Entity, mesh_id: AssetId<Mesh>) -> bool {
+        self.draped.values().any(|draped| {
+            draped
+                .swapped
+                .iter()
+                .flatten()
+                .any(|swapped| swapped.entity == entity && swapped.copy == mesh_id)
+        })
+    }
 }
 
 /// The skinned meshes of a body that its skirt draws, each replaced by a
@@ -114,13 +142,15 @@ fn attach(
         copy.insert_attribute(SLOT, VertexAttributeValues::Uint32(slot_of));
         let handle = meshes.add(copy);
         let count = 2 * drawn.len() as u32;
-        slots.hold_run(handle.id(), next, count);
+        let copy_id = handle.id();
+        slots.hold_run(copy_id, next, count);
         commands
             .entity(entity)
             .insert((Mesh3d(handle), NoFrustumCulling));
         swapped.push(Some(Swapped {
             entity,
             own,
+            copy: copy_id,
             first: next,
         }));
         next += count;

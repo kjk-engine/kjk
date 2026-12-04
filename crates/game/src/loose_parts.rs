@@ -69,6 +69,7 @@ use crate::wind::Wind;
 
 mod comb;
 mod drape;
+pub(crate) use drape::Draping;
 
 pub(crate) fn wanted() -> bool {
     static WANTED: OnceLock<bool> = OnceLock::new();
@@ -875,6 +876,10 @@ pub(crate) fn solve(
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct PosesBones;
 
+/// Cloth draping and hair combing after transform propagation.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Draped;
+
 /// Robes and capes in play.
 pub(crate) struct LoosePartsPlugin;
 
@@ -890,6 +895,7 @@ impl Plugin for LoosePartsPlugin {
             .add_systems(
                 PostUpdate,
                 (crate::loose_view::debug_overlay, drape::drape, comb::comb)
+                    .in_set(Draped)
                     .after(bevy::transform::TransformSystems::Propagate),
             )
             .configure_sets(
