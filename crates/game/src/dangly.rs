@@ -102,9 +102,11 @@ impl Plugin for DanglyPlugin {
 }
 
 pub fn init_sway(app: &mut App) {
-    load_internal_asset!(app, SWAY_SHADER, "sway.wgsl", crate::shader_checks::wgsl);
-    let list =
-        ShaderBuffer::with_size(SLOTS as usize * SLOT_BYTES, RenderAssetUsages::RENDER_WORLD);
+    load_internal_asset!(app, SWAY_SHADER, "sway.wesl", crate::shader_checks::wesl);
+    let list = ShaderBuffer::with_size(
+        (SLOTS as usize * SLOT_BYTES) as u64,
+        RenderAssetUsages::RENDER_WORLD,
+    );
     let _ = app
         .world_mut()
         .resource_mut::<Assets<ShaderBuffer>>()

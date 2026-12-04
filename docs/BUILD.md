@@ -137,11 +137,11 @@ of its marks (`RELEASE.md`).
 
 Building it needs, besides the toolchain:
 
-- **NVIDIA's DLSS SDK** at the tag `dlss_wgpu` pairs with: **v310.5.3**
-  for `dlss_wgpu` 4.0.0 (Bevy 0.19, wgpu 29; the crate's readme has the
+- **NVIDIA's DLSS SDK** at the tag `dlss_wgpu` pairs with: **v310.9.1**
+  for `dlss_wgpu` 6.0.1 (Bevy 0.20, wgpu 30; the crate's readme has the
   chart, `Cargo.lock` the version). Read its licence first
   (`LICENSE.txt`, the NVIDIA RTX SDKs licence), then
-  `git clone --depth 1 --branch v310.5.3 https://github.com/NVIDIA/DLSS.git`
+  `git clone --depth 1 --branch v310.9.1 https://github.com/NVIDIA/DLSS.git`
   and set `DLSS_SDK` to that folder's absolute path. The build links its
   static NGX library (`lib/<platform>/`); a run finds the DLSS library in
   `$DLSS_SDK/lib/<platform>/rel/` while `DLSS_SDK` is set, or beside the

@@ -290,7 +290,7 @@ fn hold_queue(
     device: bevy::prelude::Res<bevy::render::renderer::RenderDevice>,
     queue: bevy::prelude::Res<bevy::render::renderer::RenderQueue>,
 ) {
-    let held = (device.wgpu_device().clone(), (**queue.0).clone());
+    let held = (device.wgpu_device().clone(), (**queue).clone());
     commands.insert_resource(QueueAtExit(Some(held)));
 }
 

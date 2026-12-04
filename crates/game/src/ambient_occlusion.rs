@@ -5,7 +5,7 @@
 //! to a surface: under a chin, in an armpit, where a crate meets a wall or a
 //! floor. The room's light is the area's flat ambient, the light probes'
 //! light (`light_probes`) and the lightmap. A lamp's light, a fight's light
-//! and a surface's own glow are never darkened (`odyssey.wgsl`,
+//! and a surface's own glow are never darkened (`odyssey.wesl`,
 //! `room_light_kept`). A lightmapped surface takes the occlusion at
 //! `LIGHTMAP_SHARE` of its strength, which is all of it.
 //!
@@ -15,9 +15,9 @@
 //! has none either, as Bevy's own pass has none there.
 //!
 //! The occlusion is worked out from the scene camera's depth and normal
-//! prepass, before the main pass, by Bevy 0.19.1's own method: its
+//! prepass, before the main pass, by Bevy 0.20.1's own method: its
 //! `ScreenSpaceAmbientOcclusion` pass. Its three compute passes are run here
-//! from a copy of its shaders (`ambient_occlusion.wgsl`), for one reason.
+//! from a copy of its shaders (`ambient_occlusion.wesl`), for one reason.
 //! Bevy's passes measure a place on the frame by the window's size. Under an
 //! upscaler the camera draws a smaller frame, in the top left corner of the
 //! window-sized depth and normal textures. Bevy's passes then work out each
@@ -26,13 +26,13 @@
 //! copy measures places on the drawn frame and runs over it only. The copy
 //! also changes one count. Bevy's method hid a sliver of the horizon on
 //! every flat surface, so a floor in the open kept only 0.83 of the room's
-//! light. The copy keeps about 0.93 there (`ambient_occlusion.wgsl`,
+//! light. The copy keeps about 0.93 there (`ambient_occlusion.wesl`,
 //! `SLIVER`).
 //!
 //! Everything else is Bevy's. The camera carries Bevy's
 //! `ScreenSpaceAmbientOcclusion`, which brings the normal prepass, the
 //! textures and their bindings, and binds the result with the view, where
-//! `odyssey.wgsl` reads it. Bevy's own dispatch is held back each frame
+//! `odyssey.wesl` reads it. Bevy's own dispatch is held back each frame
 //! (`hold_back`), and this module's dispatch (`occlude`) runs in its place,
 //! between the prepass and the main pass, with Bevy's bind groups.
 //!
@@ -72,7 +72,8 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedComputePipelineId,
     ComputePassDescriptor, ComputePipelineDescriptor, PipelineCache, SamplerBindingType,
-    ShaderStages, StorageTextureAccess, TextureFormat, TextureSampleType, TextureUsages,
+    ShaderStages, ShaderType, StorageTextureAccess, TextureFormat, TextureSampleType,
+    TextureUsages,
 };
 use bevy::render::renderer::{RenderAdapter, RenderContext, RenderDevice, ViewQuery};
 use bevy::render::view::{ViewUniform, ViewUniformOffset};
@@ -92,7 +93,7 @@ const SHADER: Handle<Shader> = uuid_handle!("5d0e8b37-a1c4-4f92-8e6b-3c7a9f2d1b4
 /// owner chose 1 from captures at 0, 0.5 and 1 on 2026-11-14.
 pub const LIGHTMAP_SHARE: f32 = 1.0;
 
-/// The share of step 2's contact darkening (`odyssey.wgsl`, `contact_shade`)
+/// The share of step 2's contact darkening (`odyssey.wesl`, `contact_shade`)
 /// kept while ambient occlusion is on (0 to 1). 1 keeps all of it.
 pub const CONTACT_SHARE: f32 = 1.0;
 
@@ -226,9 +227,12 @@ pub(crate) fn active_level(
 pub(crate) fn component(
     quality_level: ScreenSpaceAmbientOcclusionQualityLevel,
 ) -> ScreenSpaceAmbientOcclusion {
+    // Bevy 0.20 added `radius`. Its default, 0.7285 metres, is the radius
+    // that Bevy 0.19's shader used, so the pass reaches as far as before.
     ScreenSpaceAmbientOcclusion {
         quality_level,
         constant_object_thickness: THICKNESS,
+        ..default()
     }
 }
 
@@ -251,8 +255,8 @@ impl Plugin for AmbientOcclusionPlugin {
         load_internal_asset!(
             app,
             SHADER,
-            "ambient_occlusion.wgsl",
-            crate::shader_checks::wgsl
+            "ambient_occlusion.wesl",
+            crate::shader_checks::wesl
         );
         let ran = Ran::default();
         app.init_resource::<AmbientOcclusion>()
@@ -355,20 +359,10 @@ fn mark(
         // A camera may be gone by the time this is applied.
         match (wanted, existing) {
             (Some(level), None) => {
-                commands
-                    .entity(camera)
-                    .try_insert(ScreenSpaceAmbientOcclusion {
-                        quality_level: level,
-                        constant_object_thickness: THICKNESS,
-                    });
+                commands.entity(camera).try_insert(component(level));
             }
             (Some(level), Some(cur)) if cur.quality_level != level => {
-                commands
-                    .entity(camera)
-                    .try_insert(ScreenSpaceAmbientOcclusion {
-                        quality_level: level,
-                        constant_object_thickness: THICKNESS,
-                    });
+                commands.entity(camera).try_insert(component(level));
             }
             (None, Some(_)) => {
                 commands
@@ -448,6 +442,14 @@ struct Pipelines {
     half_float: bool,
 }
 
+/// The layout of Bevy's settings buffer, which Bevy keeps private: the
+/// radius and the thickness, `ambient_occlusion.wesl`'s `SsaoSettings`.
+#[derive(ShaderType)]
+struct SettingsUniform {
+    radius: f32,
+    thickness: f32,
+}
+
 /// A view's occlusion pipeline.
 #[derive(Component)]
 struct OcclusionPipeline {
@@ -503,7 +505,7 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
                 texture_storage_2d(format, StorageTextureAccess::WriteOnly),
                 texture_storage_2d(TextureFormat::R32Uint, StorageTextureAccess::WriteOnly),
                 uniform_buffer::<GlobalsUniform>(false),
-                uniform_buffer::<f32>(false),
+                uniform_buffer::<SettingsUniform>(false),
             ),
         ),
     );
@@ -518,7 +520,7 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
             ),
         ),
     );
-    let defs = |pass: &str| {
+    let defs = |pass: &'static str| {
         let mut defs = vec![ShaderDefVal::from(pass)];
         if half_float {
             defs.push("USE_R16FLOAT".into());

@@ -71,7 +71,15 @@ impl Plugin for WarmupPlugin {
         app.insert_resource(compiled)
             .init_resource::<WarmedSet>()
             .init_resource::<WarmupModule>()
-            .add_systems(Update, finish.run_if(resource_exists::<Warmup>))
+            .add_systems(
+                Update,
+                (
+                    prewarm_more
+                        .run_if(resource_exists::<PrewarmQueue>)
+                        .before(finish),
+                    finish.run_if(resource_exists::<Warmup>),
+                ),
+            )
             .init_resource::<Shapes>()
             .add_systems(
                 PostUpdate,
@@ -239,6 +247,18 @@ impl Compiled {
 /// Active module name used to key persisted `(MaterialSpec, MeshLayout)` pairs.
 #[derive(Resource, Default, Clone)]
 pub(crate) struct WarmupModule(pub Option<String>);
+
+/// The module whose pairs a scene's meshes are remembered under. A play
+/// scene is named after its bodies and its module ("play pmbal in
+/// end_m01aa", `play::compose`), but the loading screen's pre-warm knows only
+/// the module (`kjk play --stage end_m01aa`). Both must use the same key, or
+/// the pre-warm never finds what the scenes remembered.
+pub(crate) fn module_of(scene: &str) -> String {
+    let module = scene
+        .rsplit_once(" in ")
+        .map_or(scene, |(_, module)| module);
+    module.to_ascii_lowercase()
+}
 
 /// Pairs already warmed in this process for the current camera pipeline key.
 #[derive(Resource, Default)]
@@ -735,6 +755,7 @@ pub(crate) fn start(
         for &entity in &prev.stand_ins {
             commands.entity(entity).try_despawn();
         }
+        commands.remove_resource::<PrewarmQueue>();
     }
 
     let same_camera = warmed.camera_key == Some(camera_key);
@@ -800,7 +821,11 @@ fn finish(
     compiled: Res<Compiled>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut warmed: ResMut<WarmedSet>,
+    queue: Option<Res<PrewarmQueue>>,
 ) {
+    if queue.is_some() {
+        return;
+    }
     if windows
         .iter()
         .any(|w| w.physical_width() == 0 || w.physical_height() == 0)
@@ -874,16 +899,14 @@ struct Stall {
 fn watch(
     cache: Res<PipelineCache>,
     compiled: Res<Compiled>,
-    windows: Option<Res<bevy::render::view::ExtractedWindows>>,
+    windows: Query<&bevy::render::view::ExtractedWindow, With<bevy::window::PrimaryWindow>>,
     mut ready: Local<Vec<bool>>,
     mut stall: Local<Stall>,
 ) {
     let counts = &compiled.0;
-    let minimized = windows.as_deref().is_some_and(|ws| {
-        ws.primary
-            .and_then(|id| ws.windows.get(&id))
-            .is_some_and(|w| w.physical_width == 0 || w.physical_height == 0)
-    });
+    let minimized = windows
+        .iter()
+        .any(|w| w.physical_width == 0 || w.physical_height == 0);
     let warm = counts.stage.load(Ordering::Relaxed) == WARM;
     let stall = &mut *stall;
     let waiting_set: HashSet<usize> = (cache.waiting_pipelines())
@@ -1000,6 +1023,7 @@ fn label(pipeline: &bevy::render::render_resource::CachedPipeline) -> String {
     let label = match &pipeline.descriptor {
         PipelineDescriptor::RenderPipelineDescriptor(descriptor) => &descriptor.label,
         PipelineDescriptor::ComputePipelineDescriptor(descriptor) => &descriptor.label,
+        PipelineDescriptor::MeshPipelineDescriptor(descriptor) => &descriptor.label,
     };
     label.as_deref().unwrap_or("(no label)").to_string()
 }
@@ -1017,7 +1041,7 @@ fn key(pipeline: &bevy::render::render_resource::CachedPipeline) -> String {
     let defs = |defs: &[bevy::shader::ShaderDefVal]| {
         defs.iter()
             .map(|def| match def {
-                bevy::shader::ShaderDefVal::Bool(name, true) => name.clone(),
+                bevy::shader::ShaderDefVal::Bool(name, true) => name.to_string(),
                 bevy::shader::ShaderDefVal::Bool(name, false) => format!("{name}=false"),
                 bevy::shader::ShaderDefVal::Int(name, value) => format!("{name}={value}"),
                 bevy::shader::ShaderDefVal::UInt(name, value) => format!("{name}={value}"),
@@ -1071,6 +1095,8 @@ fn key(pipeline: &bevy::render::render_resource::CachedPipeline) -> String {
             shader(&descriptor.shader),
             defs(&descriptor.shader_defs)
         ),
+        // kjk makes no task and mesh shader pipelines.
+        PipelineDescriptor::MeshPipelineDescriptor(_) => "mesh shader pipeline".to_string(),
     }
 }
 
@@ -1431,6 +1457,50 @@ fn made_shape(
     Some((meshes.add(mesh), skin))
 }
 
+/// How many pairs `prewarm` draws for the first time in one frame. On macOS
+/// the render thread compiles every new pipeline of a frame before that
+/// frame ends, and the main thread waits for it. With all the pairs in one
+/// frame, that frame lasted about 200 ms, and the main thread could not
+/// install the loaded session or spawn its scene in the meantime.
+const PREWARM_BATCH: usize = 4;
+
+/// The pairs `prewarm` has not drawn yet. `prewarm_more` draws the next
+/// `PREWARM_BATCH` of them each frame.
+#[derive(Resource)]
+pub(crate) struct PrewarmQueue(Vec<String>);
+
+/// Adds the next pairs of the queue to the warm-up under way. The queue is
+/// dropped when no warm-up is under way any more.
+fn prewarm_more(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    mut materials: WarmMaterials,
+    mut queue: ResMut<PrewarmQueue>,
+    warmup: Option<ResMut<Warmup>>,
+    compiled: Res<Compiled>,
+) {
+    let Some(mut warmup) = warmup else {
+        commands.remove_resource::<PrewarmQueue>();
+        return;
+    };
+    let count = queue.0.len().min(PREWARM_BATCH);
+    let batch: Vec<String> = queue.0.drain(..count).collect();
+    let spawned = spawn_pair_stand_ins(
+        &mut commands,
+        &batch,
+        false,
+        &mut meshes,
+        &mut bindposes,
+        &mut materials,
+    );
+    warmup.stand_ins.extend(spawned);
+    warmup.frame = compiled.frames();
+    if queue.0.is_empty() {
+        commands.remove_resource::<PrewarmQueue>();
+    }
+}
+
 /// While a session loads behind the loading screen: every exact
 /// `(MaterialSpec, MeshLayout)` pair remembered for the game (or `CORE_PAIRS`
 /// on a cold store) drawn through a camera matching the scene's features.
@@ -1458,14 +1528,18 @@ pub(crate) fn prewarm(
     } else {
         stored
     };
+    let first = pairs.len().min(PREWARM_BATCH);
     let mut spawned = spawn_pair_stand_ins(
         &mut commands,
-        &pairs,
+        &pairs[..first],
         true,
         &mut meshes,
         &mut bindposes,
         &mut materials,
     );
+    if first < pairs.len() {
+        commands.insert_resource(PrewarmQueue(pairs[first..].to_vec()));
+    }
     let mut camera = commands.spawn((
         crate::scene::camera_view(),
         Camera {

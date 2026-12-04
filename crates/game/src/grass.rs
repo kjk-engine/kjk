@@ -2,7 +2,7 @@
 //! `GRASS_*`): one mesh per room (`viewer::GrassPatch`), a quad per cluster
 //! standing upright on its point at the cluster's own turn (not facing the
 //! camera), two-sided, a quarter of the area's texture each, alpha tested at
-//! 0.4 and blended with depth writes on (`grass.wgsl`).
+//! 0.4 and blended with depth writes on (`grass.wesl`).
 //!
 //! Its light is the texture times the room's lightmap under the cluster,
 //! white where the room has no lightmap (the executable takes the room
@@ -25,7 +25,7 @@
 //! TAA or DLSS a swaying blade would move with the ground's motion behind
 //! it and smear. While the scene camera has a motion prepass, each patch
 //! has a motion twin (`GrassMotion`): the same mesh with an alpha-masked
-//! copy of its material, drawn only in the prepass (`grass.wgsl`), where it
+//! copy of its material, drawn only in the prepass (`grass.wesl`), where it
 //! writes the blades' motion, sway included, wherever the main pass's alpha
 //! test lets them show and they are in front of the opaque scene.
 //!
@@ -84,7 +84,7 @@ const LIGHTMAPPED: u32 = 2;
 /// The area is drawn under the bake of Enhanced Lightmaps
 /// (`LoadedScene::baked`). Its room lightmaps are stored at half their
 /// level, and the rooms' shader doubles them (`BAKED_GAIN` in
-/// `odyssey.wgsl`). The grass's shader doubles its lightmap too, so that
+/// `odyssey.wesl`). The grass's shader doubles its lightmap too, so that
 /// grass is as bright as the ground it grows on.
 const BAKED: u32 = 4;
 /// The grass's lightmap holds linear HDR radiance (`.klm`), not gamma 2.2
@@ -101,18 +101,18 @@ const REACH_QUADS: f32 = 1.2;
 /// prepass's sway then). One buffer for all of them, written once a frame
 /// (`blow`), so no material changes as the grass sways.
 pub const CLOCK: Handle<ShaderBuffer> = uuid_handle!("b7e2c1a4-3d59-4f86-9a0c-5e1d7f2b6c38");
-/// The texture's alpha test (`grass.wgsl`'s `ALPHA_TEST`).
+/// The texture's alpha test (`grass.wesl`'s `ALPHA_TEST`).
 const ALPHA_TEST: f32 = 0.4;
 
 pub struct GrassPlugin;
 
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "grass.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "grass.wesl", crate::shader_checks::wesl);
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&CLOCK, ShaderBuffer::from(Vec4::ZERO));
+            .insert(&CLOCK, crate::shader_data::buffer_of(&Vec4::ZERO));
         app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
             .add_systems(
                 Update,
@@ -696,7 +696,7 @@ fn blow(
     if clock != *written
         && let Some(mut buffer) = buffers.get_mut(&CLOCK)
     {
-        buffer.set_data(clock.extend(0.0));
+        crate::shader_data::set(&mut buffer, &clock.extend(0.0));
         *written = clock;
     }
 }
