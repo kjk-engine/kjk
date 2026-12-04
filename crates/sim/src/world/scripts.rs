@@ -1499,7 +1499,8 @@ pub(super) fn scripts(
     // stays shut.
     let blocked_every_ms = book.scripts.hooks.blocked_every_ms;
     for &(who, door) in &blocked.0 {
-        let opens = opened.0.contains(&(door, Some(who), Opening::Opened));
+        let opens = (opened.0.iter())
+            .any(|&(at, by, opening)| at == door && by == Some(who) && opening.opened());
         let again = moment(now, clock.msec, blocked_every_ms, u64::from(who.0));
         if opens || again {
             let who = ObjectId(who.0);
