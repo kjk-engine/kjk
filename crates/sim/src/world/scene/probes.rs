@@ -147,6 +147,15 @@ const PROBES: &[Probe] = &[
         resume_cleared_with_its_queue,
     ),
     ("resume_behind_an_attack", resume_behind_an_attack),
+    ("reply_pause_holds_next_entry", reply_pause_holds_next_entry),
+    (
+        "missing_script_lifts_fade_on_end",
+        missing_script_lifts_fade_on_end,
+    ),
+    (
+        "talk_click_clears_ambient_queue",
+        talk_click_clears_ambient_queue,
+    ),
     ("unskippable_line", unskippable_line),
     ("alien_speech", alien_speech),
     ("play_animation_lengths", play_animation_lengths),
@@ -154,6 +163,14 @@ const PROBES: &[Probe] = &[
     ("loop_ends_on_walk", loop_ends_on_walk),
     ("looping_row_plays_on", looping_row_plays_on),
     ("loop_outlives_a_clear", loop_outlives_a_clear),
+    (
+        "dialog_stands_up_speaker_and_keeps_bystander",
+        dialog_stands_up_speaker_and_keeps_bystander,
+    ),
+    (
+        "dialog_keeps_entry_script_animation",
+        dialog_keeps_entry_script_animation,
+    ),
     ("wait_for_gestures", wait_for_gestures),
     (
         "looping_gesture_holds_its_entry",
@@ -378,6 +395,8 @@ effect EffectLinkEffects(effect eChildEffect, effect eParentEffect);
 void JumpToLocation(location lDestination);
 // 41
 void SetOrientOnClick(object oCreature, int nState);
+// 42
+void SetGlobalFadeOut(float fWait=0.0, float fLength=0.0, float fR=0.0, float fG=0.0, float fB=0.0);
 "#;
 
 /// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
@@ -789,6 +808,17 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_pause_then_clear", pause_then_clear),
             ("probe_pause_long", pause_long),
             ("probe_pause_spar", pause_spar),
+            (
+                "probe_fade_out",
+                program(
+                    &[0.0, 0.0, 0.0, 0.2, 0.0]
+                        .into_iter()
+                        .map(Const::Float)
+                        .map(Op::Const)
+                        .chain([call(42, 5)])
+                        .collect::<Vec<_>>(),
+                ),
+            ),
             ("probe_clear", program(&[call(21, 0)])),
             (
                 "probe_cancel",
@@ -4978,6 +5008,107 @@ fn resume_behind_an_attack() -> Found {
     )
 }
 
+/// A reply script's `ActionPauseConversation` holds the next entry until
+/// `ActionResumeConversation` runs (`Talk::pending_entry`): after entry 0
+/// finishes (~1 s) and reply 0 runs `probe_pause` (pause, wait 3 s, resume),
+/// entry 1 is still held while paused at 2 s (`(entry=0, shown_ms=0, paused=true)`)
+/// and opens only once the pause lifts (`(entry=1, paused=false)` at 4.3 s).
+fn reply_pause_holds_next_entry() -> Found {
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_pause".into();
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+    )?;
+    ground.cutscene()?;
+    ground.idle(2000);
+    let mid = ground
+        .last
+        .talk
+        .conversations
+        .first()
+        .map(|c| (c.entry, c.shown_ms, c.paused));
+    ground.idle(2300);
+    let after = ground
+        .last
+        .talk
+        .conversations
+        .first()
+        .map(|c| (c.entry, c.shown_ms > 0, c.paused));
+    check(
+        mid == Some((0, 0, true)) && after == Some((1, true, false)),
+        format!("at 2 s {mid:?}, at 4.3 s {after:?}"),
+    )
+}
+
+/// A conversation whose action script is missing from the module library
+/// lifts an unlocked covering fade when it ends: reply 0 runs
+/// `probe_fade_out`, entry 1 names missing `probe_missing_fadein`, and once
+/// the conversation ends the screen fades back in (`!fade.out`, alpha 0).
+fn missing_script_lifts_fade_on_end() -> Found {
+    use crate::snapshot::LIFT_MS;
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_fade_out".into();
+    talk.entries[1].script.script = "probe_missing_fadein".into();
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+    )?;
+    ground.cutscene()?;
+    ground.idle(3000 + u64::from(LIFT_MS));
+    let ended = ground.last.talk.conversations.is_empty();
+    let fade = ground
+        .last
+        .fade
+        .map(|fade| (fade.out, fade.alpha(ground.last.time_ms)));
+    check(
+        ended && fade == Some((false, 0.0)),
+        format!("ended={ended}, fade={fade:?}"),
+    )
+}
+
+/// Clicking a creature whose conversation opens directly without an `OnDialog`
+/// script (`seats::talk_to`) clears any stacked ambient actions on its queue
+/// so a subsequent `ActionPauseConversation` / `ActionWait` / `ActionResumeConversation`
+/// runs promptly instead of queuing behind prior waits.
+fn talk_click_clears_ambient_queue() -> Found {
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_pause".into();
+    let (mut ground, _) = placed(
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+        FACING_SOUTH,
+    )?;
+    ground.run_script("probe_wait_4s", TALKER)?;
+    ground.click_talker(0)?;
+    ground.idle(2000);
+    let mid = ground
+        .last
+        .talk
+        .conversations
+        .first()
+        .map(|c| (c.entry, c.shown_ms, c.paused));
+    ground.idle(2500);
+    let after = ground
+        .last
+        .talk
+        .conversations
+        .first()
+        .map(|c| (c.entry, c.shown_ms > 0, c.paused));
+    check(
+        mid == Some((0, 0, true)) && after == Some((1, true, false)),
+        format!("at 2 s {mid:?}, at 4.5 s {after:?}"),
+    )
+}
+
 /// What the talker did running an animation script: the animation its body
 /// first played and when, when the walk queued behind the script first led
 /// its queue, and when its body first played nothing after that animation
@@ -5150,6 +5281,65 @@ fn loop_outlives_a_clear() -> Found {
     )
 }
 
+/// Starting a normal conversation clears any indefinite ambient loop (`u32::MAX`)
+/// on its speaker and listener so seated or meditating NPCs stand up, while
+/// leaving uninvolved bystanders' ambient loops undisturbed.
+fn dialog_stands_up_speaker_and_keeps_bystander() -> Found {
+    let stage = Stage {
+        talk: line("Hi.", None, 0, None).talk,
+        clips: [((0, TALK), TALK_MS)].into(),
+        ..Stage::default()
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    ground.run_script("probe_talk_on", TALKER)?;
+    ground.run_script("probe_talk_on", BUDDY)?;
+    let talker = ground.object(TALKER)?;
+    let buddy = ground.object(BUDDY)?;
+    let acting = |ground: &Ground, id| ground.entity(id).and_then(|e| e.fighter?.acting);
+    ground.idle(1500);
+    let before = (acting(&ground, talker), acting(&ground, buddy));
+    ground.cutscene()?;
+    ground.idle(300);
+    let during = (acting(&ground, talker), acting(&ground, buddy));
+    ground.goodbye()?;
+    ground.step();
+    let after = (acting(&ground, talker), acting(&ground, buddy));
+    let looping = |act: Option<Acting>| {
+        act.is_some_and(|acting| acting.animation == TALK && acting.ms == u32::MAX)
+    };
+    check(
+        looping(before.0)
+            && looping(before.1)
+            && during.0.is_none()
+            && looping(during.1)
+            && after.0.is_none()
+            && looping(after.1),
+        format!("before {before:?}, during {during:?}, after {after:?}"),
+    )
+}
+
+/// Resetting a speaker's ambient pose on entry runs before the entry script, so
+/// an animation started by the entry script is preserved.
+fn dialog_keeps_entry_script_animation() -> Found {
+    let mut stage = line("Hi.", None, 0, None);
+    stage.talk.entries[0].script.script = "probe_victory".into();
+    stage.clips = [((0, TALK), TALK_MS), ((0, VICTORY), BOW_MS)].into();
+    let mut ground = Ground::staged(1, stage)?;
+    ground.run_script("probe_talk_on", TALKER)?;
+    let talker = ground.object(TALKER)?;
+    let acting = |ground: &Ground| ground.entity(talker).and_then(|e| e.fighter?.acting);
+    ground.idle(1500);
+    let before = acting(&ground);
+    ground.cutscene()?;
+    ground.step();
+    let shown = acting(&ground);
+    check(
+        before.is_some_and(|a| a.animation == TALK && a.ms == u32::MAX)
+            && shown.is_some_and(|a| a.animation == VICTORY),
+        format!("before {before:?}, shown {shown:?}"),
+    )
+}
+
 /// S7: an animation queued for 30 s or more drops the same one queued after
 /// it: two 40 s sleeps queue one.
 fn long_animation_once() -> Found {
@@ -5256,6 +5446,8 @@ impl Ground {
             snapshot: self.last.clone(),
             script: self.world.script_state().clone(),
             stances: self.world.stance_ids(),
+            power_labels: self.world.power_labels(),
+            feat_labels: self.world.feat_labels(),
         };
         let save = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
         let world = save.world(level, self.seats, None)?;

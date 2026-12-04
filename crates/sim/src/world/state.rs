@@ -640,6 +640,8 @@ fn populate_resources(
         reconciled: None,
         dropped_code: Vec::new(),
         stances_gone: Vec::new(),
+        powers_gone: Vec::new(),
+        feats_gone: Vec::new(),
         arrival_fallback: None,
         explored: snapshot.explored.clone(),
         visuals: snapshot.visuals.clone(),

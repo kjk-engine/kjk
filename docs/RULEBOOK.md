@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `1db96a608bdd12ea`.
+Edition `cf333a5c8162b59b`.
 
 ## Contents
 
@@ -7864,8 +7864,7 @@ keeps firing.
 Every few seconds, the creature checks that it can still see its target. If
 it cannot, it runs to a spot with a view of the target and waits a moment
 there before it fires again. It never backs away from an enemy with a melee
-weapon. In a cutscene, and in a fight between creatures outside the party,
-it stands its ground.
+weapon. In a cutscene, it stands its ground.
 
 #### <a id="ai-gunners-aim"></a>Accuracy
 

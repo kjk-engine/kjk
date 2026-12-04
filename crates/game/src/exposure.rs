@@ -1,5 +1,5 @@
 //! Canonical `PreNeuralSlot` hook, 1×1 GPU metered exposure, and optional
-//! neural reactive mask (`exposure.wgsl`).
+//! neural reactive mask (`exposure.wesl`).
 //!
 //! Executes after all scene/post-opaque passes (`VolumetricsPass`) and strictly
 //! before temporal resolve / upscaling (`Core3dSystems::EarlyPostProcess`).
@@ -63,9 +63,11 @@ pub struct PreNeuralInputs {
 /// Marks a single-sample scene camera eligible for GPU exposure metering or
 /// reactive-mask generation inside [`PreNeuralSlot`].
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct MeteredExposureEnabled;
 
 #[derive(Resource, ExtractResource, Clone, Copy, Default)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct ExposureFrame {
     pub(crate) dt: f32,
     pub(crate) reset: bool,
@@ -106,7 +108,7 @@ pub struct ExposurePlugin;
 
 impl Plugin for ExposurePlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "exposure.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "exposure.wesl", crate::shader_checks::wesl);
         app.init_resource::<ExposureFrame>()
             .add_plugins((
                 ExtractComponentPlugin::<MeteredExposureEnabled>::default(),
@@ -603,7 +605,7 @@ fn pass(
     time_span.end(ctx.command_encoder());
 }
 
-/// Pure CPU reference matching `exposure.wgsl`'s temporal adaptation math.
+/// Pure CPU reference matching `exposure.wesl`'s temporal adaptation math.
 #[cfg_attr(not(feature = "probes"), allow(dead_code))]
 pub(crate) fn adapted_exposure(
     prev_log: f32,

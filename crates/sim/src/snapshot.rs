@@ -458,7 +458,14 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// power it paid for (`ForceState::cast_pause_until`). Old saves: old saves
 /// read `cast_pause_until = 0`: no character in an old save is in the pause
 /// after a power.
-pub const VERSION: u32 = 129 + crate::pending::SNAPSHOT;
+/// 130: a door keeps whether a player closed it (`ObjectState::player_closed`).
+/// Old saves: old saves read `player_closed = false`: no door in an old save
+/// was closed by a player.
+/// 131: a placed object keeps a script-assigned faction override
+/// (`ObjectState::faction`). Old saves: old saves read `faction = None`: the
+/// object uses its template faction (and any script faction override is
+/// restored from script state on load).
+pub const VERSION: u32 = 131 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -567,6 +574,10 @@ pub struct ObjectState {
     /// that opens it clears this: a script, a character outside the party, a
     /// key or a blow.
     pub player_closed: bool,
+    /// A door's or placeable's faction a script set
+    /// (`ChangeToStandardFaction`), so views on snapshots see it without
+    /// reading script state; `None` keeps its template's `faction`.
+    pub faction: Option<u8>,
 }
 
 /// `ObjectState::trap`'s bits.
@@ -603,6 +614,7 @@ impl ObjectState {
         trap: 0,
         hidden: false,
         player_closed: false,
+        faction: None,
     };
 
     /// A door opened to `state` by anything but a player's use. The door
@@ -1793,6 +1805,30 @@ impl Snapshot {
             self.stash = Stash::new(stashed);
         }
         gone
+    }
+
+    /// Remaps every [`EntityState`] stored in this snapshot
+    /// (live entities, departing entities, and stashed visited modules).
+    /// The callback returns whether the entity was modified.
+    pub(crate) fn remap_entities(&mut self, mut remap: impl FnMut(&mut EntityState) -> bool) {
+        for entity in &mut self.entities {
+            remap(entity);
+        }
+        for going in &mut self.departing {
+            remap(&mut going.entity);
+        }
+        if let Stash::Full(left) = &self.stash {
+            let mut stashed = left.modules.to_vec();
+            let mut changed = false;
+            for entry in &mut stashed {
+                for entity in &mut entry.entities {
+                    changed |= remap(entity);
+                }
+            }
+            if changed {
+                self.stash = Stash::new(stashed);
+            }
+        }
     }
 
     pub fn get(&self, id: SimId) -> Option<&EntityState> {
@@ -3684,6 +3720,13 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
             out.u8(object.trap);
             out.u8(u8::from(object.hidden));
             out.u8(u8::from(object.player_closed));
+            match object.faction {
+                Some(faction) => {
+                    out.u8(1);
+                    out.u8(faction);
+                }
+                None => out.u8(0),
+            }
         }
         None => out.u8(0),
     }
@@ -3859,6 +3902,16 @@ fn decode_entity(
                 input.u8()? != 0
             } else {
                 false
+            },
+            faction: if input.since(crate::since::snapshot::CUTSCENE_FIXES) {
+                let at = input.at();
+                match input.u8()? {
+                    0 => None,
+                    1 => Some(input.u8()?),
+                    _ => return Err(input.invalid("object faction flag", at)),
+                }
+            } else {
+                None
             },
         }),
         _ => return Err(input.invalid("object flag", at)),

@@ -99,6 +99,7 @@ jobs:
         shell: bash
         env:
           CI_TESTING_CONFIG: .github/ci-screenshot.ron
+          KJK_SOFTWARE_RENDERER: "1"
         run: xvfb-run -s "-screen 0 1280x720x24" ./target/debug/kjk 2>&1 | tee kjk.log
 
       - name: run

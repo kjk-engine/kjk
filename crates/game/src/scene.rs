@@ -26,13 +26,17 @@ use bevy::light::cluster::{ClusterConfig, GlobalClusterSettings};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
+use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
     BlendState, Extent3d, TextureDimension, TextureFormat, TextureUsages, TextureViewDescriptor,
     TextureViewDimension,
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::ShaderBuffer;
-use bevy::render::view::NoIndirectDrawing;
+use bevy::render::view::{
+    NoIndirectDrawing, ResolveCompositingSpaces, ResolvedCompositingSpace, prepare_view_targets,
+};
+use bevy::render::{Render, RenderApp, RenderSystems};
 use console::{AnimationTime, CameraPose, CameraRequest, CaptureTarget, DumpFacts};
 
 use crate::material::{
@@ -231,16 +235,16 @@ impl Culling {
 }
 
 /// The tag a mesh of room `room` carries. It is the room's index plus 1,
-/// so a mesh with no tag (0) is in no room (`odyssey.wgsl` `mesh_room`).
+/// so a mesh with no tag (0) is in no room (`odyssey.wesl` `mesh_room`).
 fn room_tag(room: usize) -> bevy::mesh::MeshTag {
-    bevy::mesh::MeshTag(room as u32 + 1)
+    bevy::mesh::MeshTag::new(room as u32 + 1)
 }
 
 /// The `MeshTag` of a mesh of model `model`, a character's or a
 /// placeable's: the model with `shadows::OWNER_TAG` set. Its own capsules
-/// or box cast no shadow on it (`odyssey.wgsl`'s `near_casters`).
+/// or box cast no shadow on it (`odyssey.wesl`'s `near_casters`).
 fn owner_tag(model: usize) -> bevy::mesh::MeshTag {
-    bevy::mesh::MeshTag(crate::shadows::OWNER_TAG | model as u32)
+    bevy::mesh::MeshTag::new(crate::shadows::OWNER_TAG | model as u32)
 }
 
 pub(crate) fn span(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
@@ -360,6 +364,16 @@ impl Plugin for ScenePlugin {
         // still hold the world as drawn, and resolving them over the frame
         // undid every pass between whenever it drew anything.
         app.add_plugins(bevy_post_process::msaa_writeback::MsaaWritebackPlugin);
+        app.add_plugins(ExtractComponentPlugin::<EncodedView>::default());
+        if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
+            render_app.add_systems(
+                Render,
+                keep_encoded_views
+                    .in_set(RenderSystems::CreateViews)
+                    .after(ResolveCompositingSpaces)
+                    .before(prepare_view_targets),
+            );
+        }
         app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
             .add_plugins((
                 OdysseyMaterialPlugin,
@@ -887,10 +901,14 @@ fn scene_camera(scene: &LoadedScene) -> impl Bundle {
 }
 
 /// What a scene's camera sees with, which every pipeline it draws with
-/// depends on (`warmup::prewarm` makes one the same).
+/// depends on (`warmup::prewarm` makes one the same). Heat haze, glow
+/// shells, refraction, speed blur, ring distortion and the modern water read
+/// the transmission texture, which Bevy binds only for a camera with
+/// `ScreenSpaceTransmission`.
 pub(crate) fn camera_view() -> impl Bundle {
     (
         Camera3d::default(),
+        bevy::pbr::ScreenSpaceTransmission::default(),
         crate::heat_haze::KeepTransmission,
         encoded_view(),
         Projection::Perspective(PerspectiveProjection {
@@ -923,7 +941,30 @@ pub(crate) fn encoded_view() -> impl Bundle {
         Tonemapping::None,
         DebandDither::Disabled,
         CompositingSpace::Srgb,
+        EncodedView,
     )
+}
+
+/// On a camera made by `encoded_view`.
+///
+/// Bevy 0.20 accepts `CompositingSpace::Srgb` only on a `Camera2d` and its
+/// stack. On a `Camera3d` it still gives the view its `Rgba8Unorm` texture,
+/// but it resolves the view's space to linear. Bevy would then clear the
+/// texture with linear values and copy it to the window without decoding it,
+/// so every encoded value would be encoded a second time.
+/// `keep_encoded_views` resolves these views to sRGB again after Bevy.
+#[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
+pub(crate) struct EncodedView;
+
+/// Puts back the sRGB space of every view made by `encoded_view`, after Bevy
+/// resolved it to linear. The clear and the final copy to the window read it.
+fn keep_encoded_views(mut views: Query<&mut ResolvedCompositingSpace, With<EncodedView>>) {
+    for mut space in &mut views {
+        if space.0 != Some(CompositingSpace::Srgb) {
+            space.0 = Some(CompositingSpace::Srgb);
+        }
+    }
 }
 
 /// A camera drawing over the world on its target, at `order` (the fade,
@@ -2377,60 +2418,84 @@ impl<'t> Spawner<'t> {
             .textures
             .contains_key(trail_core_name.as_str())
             .then(|| list(material(&trail_core_name, false, 1.0), true));
+        let mut glow_parts = Vec::new();
+        let mut trail_parts = Vec::new();
+        for (mesh, material) in parts {
+            glow_parts.push((mesh, material));
+        }
         if !spec.trail_only && shipped.is_empty() {
-            parts.push(glow.drawn());
-            parts.push(core.drawn());
+            glow_parts.push(glow.drawn());
+            glow_parts.push(core.drawn());
         }
         let (origin, dir) = (Vec3::from_array(spec.origin), Vec3::from_array(spec.dir));
         if !spec.trail.is_empty() || spec.live {
-            parts.push(trail_quads.drawn());
+            trail_parts.push(trail_quads.drawn());
             if let Some(core) = &trail_core {
-                parts.push(core.drawn());
+                trail_parts.push(core.drawn());
             }
         }
-        commands
-            .spawn((
-                SceneEntity,
-                Transform::IDENTITY,
-                Visibility::default(),
-                Blade {
-                    spec: index,
-                    live: spec.live.then(Live::default),
-                    trail_only: spec.trail_only,
-                    hilt,
-                    origin,
-                    dir,
-                    length: spec.length,
-                    radius: spec.radius,
-                    glow,
-                    core,
-                    extend: spec
-                        .extend
-                        .iter()
-                        .map(|&(t, l)| (t, [l, 0.0, 0.0]))
-                        .collect(),
-                    period: spec.period,
-                    trail: spec.trail.clone(),
-                    trail_quads,
-                    trail_core,
-                    trail_color: own.unwrap_or(spec.trail_color),
-                    shown: spec.shown.clone(),
-                    glow_empty: true,
-                    trail_empty: true,
-                    shipped,
-                    reach: spec.reach,
-                },
-            ))
+        let mut glow_entities = Vec::with_capacity(glow_parts.len());
+        let mut trail_entities = Vec::with_capacity(trail_parts.len());
+        let parent = commands
+            .spawn((SceneEntity, Transform::IDENTITY, Visibility::default()))
             .with_children(|blade| {
-                for (mesh, material) in parts {
-                    blade.spawn((
-                        Mesh3d(mesh),
-                        MeshMaterial3d(material),
-                        Transform::IDENTITY,
-                        bevy::camera::visibility::NoFrustumCulling,
-                    ));
+                for (mesh, material) in glow_parts {
+                    let id = blade
+                        .spawn((
+                            Mesh3d(mesh),
+                            MeshMaterial3d(material),
+                            Transform::IDENTITY,
+                            Visibility::Hidden,
+                            bevy::camera::visibility::NoFrustumCulling,
+                            crate::legacy_blend::DynamicLegacyBounds::Empty,
+                        ))
+                        .id();
+                    glow_entities.push(id);
                 }
-            });
+                for (mesh, material) in trail_parts {
+                    let id = blade
+                        .spawn((
+                            Mesh3d(mesh),
+                            MeshMaterial3d(material),
+                            Transform::IDENTITY,
+                            Visibility::Hidden,
+                            bevy::camera::visibility::NoFrustumCulling,
+                            crate::legacy_blend::DynamicLegacyBounds::Empty,
+                        ))
+                        .id();
+                    trail_entities.push(id);
+                }
+            })
+            .id();
+        commands.entity(parent).insert(Blade {
+            spec: index,
+            live: spec.live.then(Live::default),
+            trail_only: spec.trail_only,
+            hilt,
+            origin,
+            dir,
+            length: spec.length,
+            radius: spec.radius,
+            glow,
+            core,
+            extend: spec
+                .extend
+                .iter()
+                .map(|&(t, l)| (t, [l, 0.0, 0.0]))
+                .collect(),
+            period: spec.period,
+            trail: spec.trail.clone(),
+            trail_quads,
+            trail_core,
+            trail_color: own.unwrap_or(spec.trail_color),
+            shown: spec.shown.clone(),
+            glow_empty: true,
+            trail_empty: true,
+            glow_entities,
+            trail_entities,
+            shipped,
+            reach: spec.reach,
+        });
     }
 }
 
@@ -2479,7 +2544,7 @@ fn update_water_sdf(
     };
     let _ = images.insert(&crate::water_sdf::WATER_SDF, sdf_img);
     if let Some(mut buf) = buffers.get_mut(&crate::water_sdf::WATER_SDF_PARAMS) {
-        buf.set_data(params);
+        crate::shader_data::set(&mut buf, &params);
     }
 }
 
@@ -2514,7 +2579,7 @@ pub(crate) fn spawn_scene(
     if let Some(warmup_module) = warmup_module.as_deref_mut()
         && !loaded.name.is_empty()
     {
-        warmup_module.0 = Some(loaded.name.to_ascii_lowercase());
+        warmup_module.0 = Some(crate::warmup::module_of(&loaded.name));
     }
     let bounds = room_bounds(loaded);
     *culling = Culling {
@@ -2689,7 +2754,7 @@ pub(crate) fn spawn_scene(
             // An area under Enhanced Lightmaps with no bake the game shows,
             // after one with a bake: its rooms take no fitted light, as under
             // Enhanced.
-            buffer.data = Some(crate::fitted_lights::no_grid());
+            let _ = crate::shader_data::replace_bytes(&mut buffer, crate::fitted_lights::no_grid());
         }
     }
     let root = commands
@@ -3100,7 +3165,7 @@ pub(crate) fn minimized_frame(
 /// indirect buffers cost the render app 4 to 9 ms a frame (more the more
 /// views: each overlay camera, each shadow map) for nothing a frame here
 /// draws less of; the frames are the same.
-fn lean_camera(add: On<Add, Camera>, mut commands: Commands) {
+fn lean_camera(add: On<Add<Camera>>, mut commands: Commands) {
     commands
         .entity(add.entity)
         .insert((ClusterConfig::None, NoIndirectDrawing));
@@ -3893,6 +3958,8 @@ struct Blade {
     /// rebuilt every frame).
     glow_empty: bool,
     trail_empty: bool,
+    glow_entities: Vec<Entity>,
+    trail_entities: Vec<Entity>,
     /// The blade its mod ships, drawn instead of the glow and core
     /// (`BladeSpec::meshes`); empty for JA's.
     shipped: Vec<Shipped>,
@@ -4336,6 +4403,10 @@ fn draw_blades(
     transforms: Query<&GlobalTransform>,
     cameras: Query<&GlobalTransform, With<FlyCamera>>,
     mut stores: crate::model_fx::SprayStores,
+    mut part_vis: Query<(
+        &mut Visibility,
+        &mut crate::legacy_blend::DynamicLegacyBounds,
+    )>,
     (mut lights, mut facts): (ResMut<BladeLights>, ResMut<DumpFacts>),
 ) {
     let Ok(camera) = cameras.single() else {
@@ -4426,6 +4497,25 @@ fn draw_blades(
             let empty = trail.is_none();
             if !(empty && blade.trail_empty) {
                 let trail = trail.unwrap_or(Quads::EMPTY);
+                let trail_bounds = if empty {
+                    crate::legacy_blend::DynamicLegacyBounds::Empty
+                } else {
+                    crate::legacy_blend::aabb_from_positions(&trail.positions).map_or(
+                        crate::legacy_blend::DynamicLegacyBounds::Unbounded,
+                        crate::legacy_blend::DynamicLegacyBounds::Box,
+                    )
+                };
+                let trail_vis = if empty {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                };
+                for &entity in &blade.trail_entities {
+                    if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                        vis.set_if_neq(trail_vis);
+                        bounds.set_if_neq(trail_bounds);
+                    }
+                }
                 blade.trail_quads.write(&trail, stores.assets());
                 if let Some(list) = &mut blade.trail_core {
                     list.write(&core.unwrap_or(Quads::EMPTY), stores.assets());
@@ -4445,6 +4535,12 @@ fn draw_blades(
                         *asset = blade_mesh(Vec::new(), Vec::new());
                     }
                 }
+                for &entity in &blade.glow_entities {
+                    if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                        vis.set_if_neq(Visibility::Hidden);
+                        bounds.set_if_neq(crate::legacy_blend::DynamicLegacyBounds::Empty);
+                    }
+                }
                 blade.glow_empty = true;
             }
             continue;
@@ -4452,6 +4548,19 @@ fn draw_blades(
         blade.glow_empty = false;
         let length = current * unit;
         let start = origin + dir * length;
+        let pad = Vec3::splat((blade.radius.max(6.0) * 1.5) * unit);
+        let blade_bounds = crate::legacy_blend::DynamicLegacyBounds::Box(
+            bevy::camera::primitives::Aabb::from_min_max(
+                origin.min(start) - pad,
+                origin.max(start) + pad,
+            ),
+        );
+        for &entity in &blade.glow_entities {
+            if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                vis.set_if_neq(Visibility::Inherited);
+                bounds.set_if_neq(blade_bounds);
+            }
+        }
         lit.extend(blade_lights(origin, dir * length, blade.trail_color));
         if dump {
             ends.push(serde_json::json!({ "hilt": rounded(origin), "tip": rounded(start) }));

@@ -1,7 +1,0 @@
-sim = "a door a player closed does not run its OnOpen script when a player reopens it"
-
-[formats]
-snapshot = "a door keeps whether a player closed it (`ObjectState::player_closed`)."
-
-[migrations]
-snapshot = "old saves read `player_closed = false`: no door in an old save was closed by a player"

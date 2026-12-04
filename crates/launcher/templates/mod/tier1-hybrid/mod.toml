@@ -1,0 +1,14 @@
+[mod]
+id = "{{ID}}"
+name = "{{NAME}}"
+version = "0.1.0"
+game = "{{GAME}}"
+tier = 1
+engine_api = "0.1"
+description = "Tier-1 hybrid rules + structured records mod."
+
+[capabilities]
+rules = true
+records = true
+assets = false
+tsl_patch = false

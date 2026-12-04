@@ -131,6 +131,23 @@ pub(in crate::script) fn advance(step: &mut Step) {
     for id in shown {
         step.run_chosen(id);
     }
+    let ready: Vec<(u32, u32)> = step
+        .state
+        .talk
+        .pending_entry
+        .iter()
+        .filter(|(id, _)| {
+            step.state
+                .talk
+                .index(**id)
+                .is_some_and(|at| !step.state.talk.conversations[at].on_hold())
+        })
+        .map(|(&id, &entry)| (id, entry))
+        .collect();
+    for (id, entry) in ready {
+        step.state.talk.pending_entry.remove(&id);
+        step.show(id, entry);
+    }
     let due: Vec<u32> = step
         .state
         .talk

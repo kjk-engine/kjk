@@ -211,6 +211,7 @@ pub use settings::{key_bindings, key_rows};
 pub use warmup::LATE_PIPELINE;
 mod severing;
 pub mod shader_checks;
+pub(crate) mod shader_data;
 pub mod shadow_tiles;
 pub mod shadows;
 pub mod sharpen;

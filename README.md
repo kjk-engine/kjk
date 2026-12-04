@@ -84,7 +84,7 @@ marks, which its licence asks for.
 - The DLSS choices are shown only when the build, the card and its driver
   offer DLSS. Elsewhere, a saved DLSS choice plays as TAA.
 - The code is for NVIDIA's DLSS Super Resolution and DLAA, from the DLSS
-  SDK 310.5.3. The neural rendering NVIDIA calls DLSS 5 is for RTX 50
+  SDK 310.9.1. The neural rendering NVIDIA calls DLSS 5 is for RTX 50
   cards and its SDK is not public, so kjk does not have it.
 
 (Building from source is only needed for development; see

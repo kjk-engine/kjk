@@ -2822,3 +2822,32 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `dan14_cutscene` shows "[Failure]" and goes on. The same conversation
   under another name ends after "[Success]". With the roll set to pass,
   both show "[Success]" and then "Father...".
+
+### Q-0765 — Dendis Dobo plays his first-meeting lines after Samhan is jailed
+
+- Reference:  TSL (Obsidian's data in `modules/202tel_dlg.erf`, conversation
+  `dendis.dlg`). The retail executable plays that data as shipped.
+- Behaviour:  if the player arrests Samhan Dobo (`202TEL_Samhan_Gone = 1`)
+  before speaking to Dendis Dobo, Dendis first plays entry 11 and entry 12
+  (`c_local_set(30)`), which clear `LocalBoolean[30]` via `a_local_reset(30)`
+  but never call `a_talktrue` (`LocalBoolean[10]` stays `0`). On the next
+  visit, `StartingList[2]` (entry 10, the post-arrest greeting without Samhan)
+  checks `c_talkedto` (`Not = 0`) AND `c_glob_bool_set("202TEL_Samhan_Gone")`
+  with `Not2 = 1`, which inverts `202TEL_Samhan_Gone = 1` to false. The
+  conversation falls through to `StartingList[3]` (entry 6, the first-meeting
+  greeting warning about Samhan), which runs `a_talktrue` and advances to
+  entry 7 where Samhan speaks his interjection line from jail
+  (`wp_samhan_jail`).
+- Expected:   `StartingList[2]` should require `202TEL_Samhan_Gone = 1`
+  (`Not2 = 0`), and entry 11/12 should mark Dendis as spoken to via
+  `a_talktrue`. TSLRCM fixes `Not2` on `StartingList[2]` (and adds
+  `a_stockstore_01` to entries 10 and 11).
+- Status:     kept (owner's decision of 2026-12-04). kjk evaluates the
+  vanilla `dendis.dlg` conditions and scripts as authored.
+- Ours:       `sim::script::dialogue::lines`, `sim::script::dialogue::start`
+- Evidence:   GitHub issue https://github.com/kjk-engine/kjk/issues/1021.
+  The reporter's `202tel` save preserved `LocalNumber[31] = 10` (Samhan's
+  discount), `LocalBoolean[30] = 0`, `LocalBoolean[10] = 0`, and
+  `202TEL_Samhan_Gone = 1`; running `dendis.dlg` under vanilla data matches
+  the retail fallback to entry 6 and entry 7, while `KJK_WORKSHOP=on`
+  (TSLRCM) routes to entry 10.

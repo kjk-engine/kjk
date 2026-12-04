@@ -364,6 +364,10 @@ pub struct State {
     /// The in-game screen a seat shows now (`SUBSCREEN_ID_*`, 0 none), as
     /// `GetSubScreenID` reads it: KOTOR's client keeps it (not saved).
     pub subscreen: u8,
+    /// Whether `StartCreditSequence` or a credits-rolling ending movie has
+    /// started: `EndGame(FALSE)` ends the game to the main menu once credits
+    /// roll, while any other `EndGame` loses the game (`Snapshot::lost`).
+    pub credits_started: bool,
 }
 
 /// Where the loading screen's hints stand, as the games save them. Each
@@ -1170,6 +1174,7 @@ impl State {
         }
         out.u8(self.hints.gameplay);
         self.hints.story.iter().for_each(|row| out.u8(*row));
+        out.u8(u8::from(self.credits_started));
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1523,6 +1528,9 @@ impl State {
             for row in &mut state.hints.story {
                 *row = input.u8()?;
             }
+        }
+        if input.since(crate::since::save::FIX_MANAAN_BUGS) {
+            state.credits_started = input.u8()? != 0;
         }
         Ok(state)
     }

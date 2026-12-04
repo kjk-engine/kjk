@@ -72,5 +72,43 @@ impl Plugin for ExecutorsPlugin {
             single(render, ExtractSchedule);
         }
         info!("single-threaded schedules: {modes}{note}");
+        shuffle(render);
     }
+}
+
+/// `KJK_SHUFFLE_SEED` is a debugging switch. When it is set to a number,
+/// Bevy puts the render schedules' systems that have no stated order into
+/// an order drawn from that seed. A picture that changes with the seed shows
+/// two render systems that rely on an order nobody stated.
+/// `KJK_SHUFFLE_SCHEDULES` names the schedules to shuffle (a comma list of
+/// `render`, `graph`, `core3d` and `core2d`), all four when it is not set.
+fn shuffle(render: &mut SubApp) {
+    let Some(seed) = std::env::var("KJK_SHUFFLE_SEED")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+    else {
+        return;
+    };
+    let named = std::env::var("KJK_SHUFFLE_SCHEDULES").ok();
+    let wanted = |name: &str| {
+        named
+            .as_deref()
+            .is_none_or(|named| named.split(',').any(|named| named == name))
+    };
+    for (name, label) in [
+        ("render", Render.intern()),
+        ("graph", RenderGraph.intern()),
+        ("core3d", Core3d.intern()),
+        ("core2d", Core2d.intern()),
+    ] {
+        if !wanted(name) {
+            continue;
+        }
+        render.edit_schedule(label, |schedule| {
+            let mut settings = schedule.get_build_settings();
+            settings.shuffle_seed = Some(seed);
+            schedule.set_build_settings(settings);
+        });
+    }
+    info!("render schedules shuffled with seed {seed}");
 }

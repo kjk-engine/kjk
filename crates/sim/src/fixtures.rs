@@ -116,6 +116,8 @@ pub fn kitchen_sink() -> (Level, Save) {
         snapshot: run.world.snapshot(),
         script: run.world.script_state().clone(),
         stances: run.world.stance_ids(),
+        power_labels: run.world.power_labels(),
+        feat_labels: run.world.feat_labels(),
     };
     fill(&mut save, &ground);
     (ground, save)
@@ -219,6 +221,7 @@ fn fill(save: &mut Save, ground: &Level) {
     script.lock_head.insert(2);
     script.always_update.insert(2);
     script.pazaak_won = true;
+    script.credits_started = true;
     script.last_detect_ms = 2_000;
     script.next = 9;
     script.next_effect = 3;
@@ -497,6 +500,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         button_mash: _,
         subscreen: _,
         hints: _,
+        credits_started: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
@@ -511,7 +515,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         perception, stealth_xp, stealth_loss, pazaak, pazaak_won, components,
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
-        cost_multipliers, button_mash, subscreen, hints,
+        cost_multipliers, button_mash, subscreen, hints, credits_started,
     );
     out
 }

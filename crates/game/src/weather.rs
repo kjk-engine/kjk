@@ -895,7 +895,7 @@ fn stepped(indoors: bool) -> Stepped {
         .resource_mut::<Assets<ShaderBuffer>>()
         .insert(
             &crate::material::AREA_LIGHTS,
-            ShaderBuffer::from(crate::material::LightList::default()),
+            crate::shader_data::buffer_of(&crate::material::LightList::default()),
         );
     let mut frames = Vec::new();
     let mut cues = Vec::new();
@@ -909,7 +909,10 @@ fn stepped(indoors: bool) -> Stepped {
         let uploaded = world
             .resource::<Assets<ShaderBuffer>>()
             .get(&crate::material::AREA_LIGHTS)
-            .is_some_and(|buffer| buffer.data == ShaderBuffer::from(list).data);
+            .is_some_and(|buffer| {
+                crate::shader_data::bytes(buffer)
+                    == Some(crate::shader_data::encoded(&list).as_slice())
+            });
         let playing = world
             .resource::<Held>()
             .storm

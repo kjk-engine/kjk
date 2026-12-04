@@ -1,7 +1,7 @@
 //! The scene's acceleration structures (`docs/LIGHTING-PLAN.md`, steps 6c
 //! and 6d). A shader traces rays against them with a ray query. Under
 //! Shadows at Ultra, each light's shadow is one ray toward the light
-//! (`odyssey.wgsl`'s `ray_visibility`). The debug view `KJK_SHADOW_DEBUG=5`
+//! (`odyssey.wesl`'s `ray_visibility`). The debug view `KJK_SHADOW_DEBUG=5`
 //! also traces rays against them (`ray_debug`).
 //!
 //! The structures can be built on a card that offers ray queries
@@ -402,7 +402,7 @@ impl Plugin for RayStructuresPlugin {
                 .resource_mut::<Assets<bevy::render::storage::ShaderBuffer>>()
                 .get_mut(&crate::dangly::SWAY)
         {
-            list.buffer_description.usage |= BufferUsages::BLAS_INPUT;
+            list.buffer_usage |= BufferUsages::BLAS_INPUT;
         }
         if queries.available {
             app.init_resource::<RayProps>()
@@ -555,7 +555,7 @@ pub struct RayStructures {
     tlas: Tlas,
     /// The number of each geometry of the placeables' and the doors' merged
     /// structures, as the mesh's own instance would carry it. The shader reads it at a hit on a
-    /// merged structure (`odyssey.wgsl`'s `ray_number`).
+    /// merged structure (`odyssey.wesl`'s `ray_number`).
     numbers: Buffer,
     posed: Vec<Posed>,
     swayed: Vec<Posed>,
@@ -805,7 +805,7 @@ const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1
 
 /// The geometry flags of a mesh. A mesh cut by a texture is not opaque, so
 /// a later part can reject a hit on it. Under Ultra every hit comes as a
-/// candidate, and such a mesh casts whole (`odyssey.wgsl`'s
+/// candidate, and such a mesh casts whole (`odyssey.wesl`'s
 /// `ray_visibility`).
 fn geometry_flags(opaque: bool) -> AccelerationStructureGeometryFlags {
     if opaque {

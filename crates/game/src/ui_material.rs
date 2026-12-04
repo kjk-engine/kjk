@@ -1,4 +1,4 @@
-//! The game's screens' material (`ui.wgsl`): crisp at any window size.
+//! The game's screens' material (`ui.wesl`): crisp at any window size.
 //! A texture is read Catmull-Rom where enlarged and from its mipmaps where
 //! shrunk; a shape (`ui::raster::Pixels::shape`: a font, one-colour line
 //! art) keeps its edge one screen pixel wide. Drawn into the screens' own
@@ -21,11 +21,33 @@ pub struct UiMaterialPlugin;
 
 impl Plugin for UiMaterialPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "ui.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "ui.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<UiMaterial>::default())
             .add_systems(Last, rebind);
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render.add_systems(
+                bevy::render::Render,
+                images_before_materials
+                    .in_set(bevy::render::RenderSystems::PrepareAssets)
+                    .after(bevy::render::render_asset::prepare_assets::<bevy::render::texture::GpuImage>)
+                    .before(
+                        bevy::render::erased_render_asset::prepare_erased_assets::<
+                            MeshMaterial3d<UiMaterial>,
+                        >,
+                    ),
+            );
+        }
     }
 }
+
+/// Does nothing. It only puts the screens' materials after the images in
+/// each frame's preparation.
+///
+/// Bevy prepares images and materials in the same step with no order
+/// between them. A material that `rebind` changed together with its image
+/// could then be prepared first, with the image's old texture, and keep
+/// sampling that texture after Bevy replaced it.
+fn images_before_materials() {}
 
 /// Marks a material changed when the image it samples changes, so that the
 /// material is prepared again with the image's new texture.

@@ -526,12 +526,12 @@ The credits (`credits`, KOTOR 2's `credits_p`, skinned), which a script
 starts (`StartCreditSequence`: K1's ending): each `credits.2da` row's
 block of names rises through the list on black (`ListView::roll`, 40
 layout pixels a second [verify]), the music `credits` looping, then the
-main menu; Back goes there at once. The game's end without its death
-screen (`EndGame(FALSE)`) is the main menu at once, unless credits roll;
-both wait for the movies before them. A game won is noted beside the
-saves with each player's own character as it ended (`played.json`), for
-the main menu. With its death screen the game is
-lost: the fall's box (below).
+main menu; Back goes there at once. The game's end (`EndGame(FALSE)`)
+after credits or a credits-rolling ending movie goes to the main menu
+once credits finish, and notes the game won beside the saves with each
+player's own character as it ended (`played.json`); without credits, it
+is lost (the fall's box below). Both wait for the movies before them.
+With its death screen (`EndGame(TRUE)`) the game is lost too.
 
 Pazaak (`pazaak_wager`, `pazaak_setup`, `pazaak_game`;
 `game::pazaak_view`, `docs/PAZAAK.md`) is KOTOR's three screens over
@@ -962,7 +962,7 @@ Running and checking:
   rounded rim (its option buttons' `uibit_brdr_16wc`/`16we`) in the
   campaign's colour over a dark fill, "COMBAT DEBUG", then a row per key
   (the key in the highlight colour, what it does, its state at the right:
-  the foe F2 calls in, god mode bright when on).
+  the foe F3 calls in, god mode bright when on).
 The equip page: a slot chosen lists what the party carries that fits it,
 after "None" and, on a line of its own, what the slot holds marked
 "(Equipped)" (choosing that row changes nothing; the list's rows grow to

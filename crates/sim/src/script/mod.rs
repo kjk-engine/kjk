@@ -785,6 +785,10 @@ pub struct Library {
     /// The digest before the talk-table lines were added to it
     /// (`with_talk`). It is zeros without a talk table.
     untalked: [u8; 32],
+    /// `spells.2da` and `feat.2da` `(row, lowercase label)` tables captured for
+    /// save-game remapping across mod load-order changes (not part of the level digest).
+    power_labels: Vec<(u16, String)>,
+    feat_labels: Vec<(u16, String)>,
 }
 
 /// A script library's digest, and the digests of parts of it. A co-op
@@ -959,7 +963,31 @@ impl Library {
             digest: *hasher.finalize().as_bytes(),
             text_digest: [0; 32],
             untalked: [0; 32],
+            power_labels: Vec::new(),
+            feat_labels: Vec::new(),
         }
+    }
+
+    /// Attaches canonical `spells.2da` and `feat.2da` row labels for save
+    /// remapping across mod changes (intentionally omitted from `self.digest`).
+    pub fn with_row_labels(
+        mut self,
+        power_labels: Vec<(u16, String)>,
+        feat_labels: Vec<(u16, String)>,
+    ) -> Library {
+        self.power_labels = power_labels;
+        self.feat_labels = feat_labels;
+        self
+    }
+
+    /// `spells.2da` `(row, lowercase label)` pairs for save remapping.
+    pub fn power_labels(&self) -> &[(u16, String)] {
+        &self.power_labels
+    }
+
+    /// `feat.2da` `(row, lowercase label)` pairs for save remapping.
+    pub fn feat_labels(&self) -> &[(u16, String)] {
+        &self.feat_labels
     }
 
     /// The conversations (by lowercase resref) and their voiced lines'
@@ -2771,6 +2799,9 @@ pub enum Change {
     /// `who` stops `animation` if it plays it until stopped (`u32::MAX`): a
     /// conversation's looping gesture whose entry has gone.
     StopAnimating { who: ObjectId, animation: u16 },
+    /// `who` drops any non-debilitated looping pose when entering or leaving a
+    /// normal conversation (`ResetDialogPose`), matching `SetDialogAnimations`.
+    ResetDialogPose { who: ObjectId },
     /// `who` struck by a scene's shot that landed without its bolt, its
     /// answer row `row` (`effects::blows::struck`).
     Struck { who: ObjectId, row: u16 },
@@ -5036,6 +5067,7 @@ pub fn run_due_with_rules(
     step.levels();
     step.state.dress_changed(library.items(), view, step.out);
     step.summary_closed();
+    step.level_up_dlg();
     // A module a script started: the party leaves it as this step ends,
     // so its leaving's events run now, in the module they belong to.
     if step.out.new_module.is_some() {

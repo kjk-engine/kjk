@@ -8,7 +8,7 @@
 //! itself, and every loop whose count is read from a buffer is clamped too.
 //! The probes here read the shaders' source and fail when one is not.
 //!
-//! Every kjk shader is also loaded through `wgsl`, which can turn on wgpu's
+//! Every kjk shader is also loaded through `wesl`, which can turn on wgpu's
 //! runtime checks for it (`checked`). wgpu then clamps every index into an
 //! array in the shader, and bounds every loop. Bevy's own shaders stay
 //! unchecked.
@@ -30,10 +30,18 @@ pub fn checked() -> bool {
 /// Whether kjk's shaders are checked when `KJK_CHECKED_SHADERS` is not set.
 pub const CHECKED_BY_DEFAULT: bool = false;
 
-/// A kjk shader from its WGSL source, checked when `checked` says so. It
-/// takes the place of `Shader::from_wgsl` in `load_internal_asset!`.
-pub fn wgsl(source: impl Into<std::borrow::Cow<'static, str>>, path: impl Into<String>) -> Shader {
-    let mut shader = Shader::from_wgsl(source, path);
+/// A kjk shader from its WESL source, checked when `checked` says so. It
+/// takes the place of `Shader::from_wesl` in `load_internal_asset!`.
+///
+/// The shader is registered as `embedded://kjk/<file name>`, whatever
+/// folder `path` names. Another kjk shader then imports it as
+/// `kjk::<file name without .wesl>`.
+pub fn wesl(source: impl Into<std::borrow::Cow<'static, str>>, path: impl AsRef<str>) -> Shader {
+    let path = path.as_ref();
+    let name = std::path::Path::new(path)
+        .file_name()
+        .map_or_else(|| path.into(), |name| name.to_string_lossy());
+    let mut shader = Shader::from_wesl(source, format!("embedded://kjk/{name}"));
     if checked() {
         shader.validate_shader = ValidateShader::Enabled;
     }
@@ -43,47 +51,56 @@ pub fn wgsl(source: impl Into<std::borrow::Cow<'static, str>>, path: impl Into<S
 /// Every kjk shader, by its file name.
 pub const SHADERS: &[(&str, &str)] = &[
     (
-        "ambient_occlusion.wgsl",
-        include_str!("ambient_occlusion.wgsl"),
+        "ambient_occlusion.wesl",
+        include_str!("ambient_occlusion.wesl"),
     ),
-    ("dangly.wgsl", include_str!("dangly.wgsl")),
-    ("effects_quality.wgsl", include_str!("effects_quality.wgsl")),
-    ("exposure.wgsl", include_str!("exposure.wgsl")),
-    ("glow_shell.wgsl", include_str!("glow_shell.wgsl")),
-    ("grass.wgsl", include_str!("grass.wgsl")),
-    ("heat_haze.wgsl", include_str!("heat_haze.wgsl")),
-    ("legacy_blend.wgsl", include_str!("legacy_blend.wgsl")),
-    ("lighting.wgsl", include_str!("lighting.wgsl")),
-    ("motion_debug.wgsl", include_str!("motion_debug.wgsl")),
-    ("nowhere.wgsl", include_str!("nowhere.wgsl")),
-    ("odyssey.wgsl", include_str!("odyssey.wgsl")),
-    ("odyssey_prepass.wgsl", include_str!("odyssey_prepass.wgsl")),
-    ("particles.wgsl", include_str!("particles.wgsl")),
-    ("refraction.wgsl", include_str!("refraction.wgsl")),
-    ("ring_distort.wgsl", include_str!("ring_distort.wgsl")),
-    ("rolloff.wgsl", include_str!("rolloff.wgsl")),
-    ("rt_direct.wgsl", include_str!("rt_direct.wgsl")),
-    ("rt_gi.wgsl", include_str!("rt_gi.wgsl")),
-    ("screen_copy.wgsl", include_str!("screen_copy.wgsl")),
-    ("shadow_tiles.wgsl", include_str!("shadow_tiles.wgsl")),
-    ("shell.wgsl", include_str!("shell.wgsl")),
-    ("skin_once.wgsl", include_str!("skin_once.wgsl")),
-    ("speed_blur.wgsl", include_str!("speed_blur.wgsl")),
-    ("ssr.wgsl", include_str!("ssr.wgsl")),
-    ("sway.wgsl", include_str!("sway.wgsl")),
-    ("ui.wgsl", include_str!("ui.wgsl")),
-    ("ui_composite.wgsl", include_str!("ui_composite.wgsl")),
-    ("upscale.wgsl", include_str!("upscale.wgsl")),
-    ("sharpen.wgsl", include_str!("sharpen.wgsl")),
-    ("video_effect.wgsl", include_str!("video_effect.wgsl")),
-    ("volumetrics.wgsl", include_str!("volumetrics.wgsl")),
+    ("dangly.wesl", include_str!("dangly.wesl")),
+    ("effects_quality.wesl", include_str!("effects_quality.wesl")),
+    ("exposure.wesl", include_str!("exposure.wesl")),
+    ("glow_shell.wesl", include_str!("glow_shell.wesl")),
+    ("grass.wesl", include_str!("grass.wesl")),
+    ("heat_haze.wesl", include_str!("heat_haze.wesl")),
+    ("legacy_blend.wesl", include_str!("legacy_blend.wesl")),
+    ("lighting.wesl", include_str!("lighting.wesl")),
+    ("motion_debug.wesl", include_str!("motion_debug.wesl")),
+    ("nowhere.wesl", include_str!("nowhere.wesl")),
+    (
+        "nowhere_fragment.wesl",
+        include_str!("nowhere_fragment.wesl"),
+    ),
+    ("odyssey.wesl", include_str!("odyssey.wesl")),
+    ("odyssey_prepass.wesl", include_str!("odyssey_prepass.wesl")),
+    ("particles.wesl", include_str!("particles.wesl")),
+    ("refraction.wesl", include_str!("refraction.wesl")),
+    ("reshade_depth.wesl", include_str!("reshade_depth.wesl")),
+    (
+        "reshade_depth_debug.wesl",
+        include_str!("reshade_depth_debug.wesl"),
+    ),
+    ("ring_distort.wesl", include_str!("ring_distort.wesl")),
+    ("rolloff.wesl", include_str!("rolloff.wesl")),
+    ("rt_direct.wesl", include_str!("rt_direct.wesl")),
+    ("rt_gi.wesl", include_str!("rt_gi.wesl")),
+    ("screen_copy.wesl", include_str!("screen_copy.wesl")),
+    ("shadow_tiles.wesl", include_str!("shadow_tiles.wesl")),
+    ("shell.wesl", include_str!("shell.wesl")),
+    ("skin_once.wesl", include_str!("skin_once.wesl")),
+    ("speed_blur.wesl", include_str!("speed_blur.wesl")),
+    ("ssr.wesl", include_str!("ssr.wesl")),
+    ("sway.wesl", include_str!("sway.wesl")),
+    ("ui.wesl", include_str!("ui.wesl")),
+    ("ui_composite.wesl", include_str!("ui_composite.wesl")),
+    ("upscale.wesl", include_str!("upscale.wesl")),
+    ("sharpen.wesl", include_str!("sharpen.wesl")),
+    ("video_effect.wesl", include_str!("video_effect.wesl")),
+    ("volumetrics.wesl", include_str!("volumetrics.wesl")),
 ];
 
 /// The lists in buffers that a shader reads at an index it got from a
 /// buffer or from the draw. Each read must clamp its index with `min(`.
 const CLAMPED: &[(&str, &[&str])] = &[
     (
-        "odyssey.wgsl",
+        "odyssey.wesl",
         &[
             "shadows.casters[",
             "shadows.capsules[",
@@ -100,17 +117,17 @@ const CLAMPED: &[(&str, &[&str])] = &[
             "rt_direct.texels[",
         ],
     ),
-    ("odyssey_prepass.wgsl", &["animated["]),
-    ("shadow_tiles.wgsl", &["joints[", "draws[", "sway["]),
-    ("particles.wgsl", &["particles["]),
-    ("dangly.wgsl", &["sway["]),
-    ("shell.wgsl", &["sway["]),
-    ("glow_shell.wgsl", &["sway["]),
-    ("volumetrics.wgsl", &["vol.lights["]),
-    ("ssr.wgsl", &["ddgi.probes[", "lights.lights["]),
-    ("rt_gi.wgsl", &["ddgi.probes[", "lights.lights[", "fitted["]),
+    ("odyssey_prepass.wesl", &["animated["]),
+    ("shadow_tiles.wesl", &["joints[", "draws[", "sway["]),
+    ("particles.wesl", &["particles["]),
+    ("dangly.wesl", &["sway["]),
+    ("shell.wesl", &["sway["]),
+    ("glow_shell.wesl", &["sway["]),
+    ("volumetrics.wesl", &["vol.lights["]),
+    ("ssr.wesl", &["ddgi.probes[", "lights.lights["]),
+    ("rt_gi.wesl", &["ddgi.probes[", "lights.lights[", "fitted["]),
     (
-        "rt_direct.wgsl",
+        "rt_direct.wesl",
         &[
             "res_prev[",
             "res_temp[",
@@ -204,12 +221,12 @@ fn wgsl_array(source: &str, field: &str) -> Option<usize> {
     })
 }
 
-/// The lengths in `odyssey.wgsl` that differ from the CPU's, as
+/// The lengths in `odyssey.wesl` that differ from the CPU's, as
 /// "name: shader N, CPU M". A shader that clamps to a longer length than
 /// the CPU wrote would still read past what the CPU meant.
 pub fn mismatched_lengths() -> Vec<String> {
     use crate::shadows;
-    let source = include_str!("odyssey.wgsl");
+    let source = include_str!("odyssey.wesl");
     let wanted: [(&str, Option<usize>, usize); 17] = [
         ("CASTERS", wgsl_const(source, "CASTERS"), shadows::CASTERS),
         (
@@ -284,6 +301,31 @@ pub fn mismatched_lengths() -> Vec<String> {
         .collect()
 }
 
+/// The shader files in the game's source folder that are not WESL, and the
+/// WESL files missing from `SHADERS`. Bevy 0.20 ignores shader definitions
+/// on a plain WGSL shader, so every kjk shader must be a `.wesl` file.
+pub fn unconverted_shaders() -> Vec<String> {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return vec![format!("{folder}: not readable")];
+    };
+    let mut found: Vec<String> = entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|name| {
+            if name.ends_with(".wgsl") {
+                Some(format!("{name}: still WGSL"))
+            } else if name.ends_with(".wesl") && SHADERS.iter().all(|(listed, _)| *listed != name) {
+                Some(format!("{name}: not in SHADERS"))
+            } else {
+                None
+            }
+        })
+        .collect();
+    found.sort();
+    found
+}
+
 /// The probes of the shaders' source (`kjk sim probes`, group "shader
 /// bounds").
 #[cfg(feature = "probes")]
@@ -309,6 +351,10 @@ pub fn probes() -> sim::probe::Checks {
         (
             "the shaders' list lengths are the CPU's",
             listed(mismatched_lengths()),
+        ),
+        (
+            "every shader is a listed WESL file",
+            listed(unconverted_shaders()),
         ),
     ]
 }

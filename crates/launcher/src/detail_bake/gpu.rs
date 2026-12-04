@@ -270,6 +270,7 @@ impl Gpu {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: None,
+            apply_limit_buckets: false,
         }))
         .map_err(|error| format!("no Vulkan or Metal graphics card: {error}"))?;
         let info = adapter.get_info();
@@ -392,7 +393,9 @@ impl Gpu {
             None => return Err("reading a buffer back: it was never mapped".into()),
         }
         let values = {
-            let view = staging.get_mapped_range(..);
+            let view = staging
+                .get_mapped_range(..)
+                .map_err(|error| format!("reading a buffer back: {error}"))?;
             view.as_chunks::<16>()
                 .0
                 .iter()

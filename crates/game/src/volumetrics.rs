@@ -1,4 +1,4 @@
-//! Volumetric Fog, Sun Light Shafts & Local Fitted/Saber Light Cones (`volumetrics.wgsl`).
+//! Volumetric Fog, Sun Light Shafts & Local Fitted/Saber Light Cones (`volumetrics.wesl`).
 //!
 //! Runs once per frame in linear HDR after `Core3dSystems::MainPass` and before
 //! temporal resolve / upscaling (`Core3dSystems::EarlyPostProcess`).
@@ -46,7 +46,6 @@ use crate::rolloff::LightingMode;
 use crate::scene::{BladeLights, SceneContent, SceneLights};
 
 const SHADER: Handle<Shader> = uuid_handle!("8c3f1d90-4a2b-4e78-9d12-6f0e3a5b8c74");
-const SHADER_RT: Handle<Shader> = uuid_handle!("8c3f1d91-4a2b-4e78-9d12-6f0e3a5b8c75");
 const MAX_LIGHTS: usize = 32;
 const MAX_DIST: f32 = 36.0;
 const LOCAL_DENSITY: f32 = 0.0065;
@@ -59,6 +58,7 @@ pub(crate) struct VolumetricsPass;
 
 /// Marks a single-sample linear HDR scene camera eligible for volumetric scattering.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct VolumetricsEnabled;
 
 /// Fitted lights of the active scene kept on CPU for volumetric selection (`scene.rs`).
@@ -72,8 +72,9 @@ struct VolLight {
     aim_cone: Vec4,
 }
 
-/// Extracted frame parameters consumed by `volumetrics.wgsl`.
+/// Extracted frame parameters consumed by `volumetrics.wesl`.
 #[derive(Resource, ExtractResource, Clone)]
+#[extract_app(bevy::render::RenderApp)]
 struct VolumetricState {
     sun_dir: Vec4,
     sun_color: Vec4,
@@ -110,7 +111,7 @@ pub struct VolumetricsPlugin;
 
 impl Plugin for VolumetricsPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "volumetrics.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "volumetrics.wesl", crate::shader_checks::wesl);
         app.init_resource::<FittedVolumeLights>()
             .init_resource::<VolumetricState>()
             .add_plugins((
@@ -137,24 +138,6 @@ impl Plugin for VolumetricsPlugin {
                     .after(Core3dSystems::MainPass)
                     .before(Core3dSystems::EarlyPostProcess),
             );
-    }
-
-    fn finish(&self, app: &mut App) {
-        if !crate::ray_structures::available() {
-            return;
-        }
-        let shader = crate::shader_checks::wgsl(
-            concat!("enable wgpu_ray_query;\n", include_str!("volumetrics.wgsl")),
-            std::path::Path::new(file!())
-                .parent()
-                .map_or_else(Default::default, |dir| dir.join("volumetrics.wgsl"))
-                .to_string_lossy()
-                .into_owned(),
-        );
-        let _ = app
-            .world_mut()
-            .resource_mut::<Assets<Shader>>()
-            .insert(&SHADER_RT, shader);
     }
 }
 
@@ -433,6 +416,7 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>, fullscreen: Res<Fulls
         layout: vec![march_layout.clone()],
         vertex: fullscreen.to_vertex_state(),
         fragment: Some(FragmentState {
+            constants: Vec::new(),
             shader: SHADER,
             shader_defs: vec![ShaderDefVal::from("VOL_MARCH")],
             entry_point: Some("march_half".into()),
@@ -485,7 +469,8 @@ fn prepare(
                 layout: vec![rt_layout.clone()],
                 vertex: pipeline.fullscreen.to_vertex_state(),
                 fragment: Some(FragmentState {
-                    shader: SHADER_RT,
+                    constants: Vec::new(),
+                    shader: SHADER,
                     shader_defs: vec![
                         ShaderDefVal::from("VOL_MARCH"),
                         ShaderDefVal::from("VOL_RT_OCCLUSION"),
@@ -524,6 +509,7 @@ fn prepare(
                     layout: vec![pipeline.composite_layout.clone()],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
+                        constants: Vec::new(),
                         shader: SHADER,
                         shader_defs: vec![ShaderDefVal::from("VOL_COMPOSITE")],
                         entry_point: Some("composite_upsample".into()),
@@ -553,6 +539,7 @@ fn write_words(bytes: &mut [u8], at: &mut usize, words: [u32; 4]) {
 
 fn pack_uniform(
     state: &VolumetricState,
+    cam_pos: Vec3,
     bounds: UVec4,
     frame_count: u32,
     strength: f32,
@@ -592,15 +579,23 @@ fn pack_uniform(
         [frame_count, state.light_count, debug_mode(), quality],
     );
     for light in &state.lights {
+        let to_c = light.pos_radius.truncate() - cam_pos;
+        let radius = light.pos_radius.w.max(0.1);
+        let c2_minus_r2 = to_c.length_squared() - radius * radius;
         write_words(
             &mut bytes,
             &mut at,
-            light.pos_radius.to_array().map(f32::to_bits),
+            to_c.extend(radius).to_array().map(f32::to_bits),
         );
         write_words(
             &mut bytes,
             &mut at,
-            light.color_strength.to_array().map(f32::to_bits),
+            light
+                .color_strength
+                .truncate()
+                .extend(c2_minus_r2)
+                .to_array()
+                .map(f32::to_bits),
         );
         write_words(
             &mut bytes,
@@ -677,7 +672,22 @@ fn pass(
     };
     let vp_w = bounds.z.saturating_sub(bounds.x).max(1);
     let vp_h = bounds.w.saturating_sub(bounds.y).max(1);
-    let half_size = UVec2::new(vp_w.div_ceil(2).max(1), vp_h.div_ceil(2).max(1));
+    // Volumetric fog is smooth atmospheric scattering bilaterally upsampled with
+    // full-resolution depth; cap the march buffer at 960px on the long edge
+    // (1080p's native half-res) so 4K/ultrawide avoids redundant march pixels
+    // while keeping silhouettes razor-sharp at native resolution.
+    let raw_half_w = vp_w.div_ceil(2).max(1);
+    let raw_half_h = vp_h.div_ceil(2).max(1);
+    let long_edge = raw_half_w.max(raw_half_h);
+    let half_size = if long_edge > 960 {
+        let scale = 960.0 / long_edge as f32;
+        UVec2::new(
+            ((raw_half_w as f32 * scale).round() as u32).max(1),
+            ((raw_half_h as f32 * scale).round() as u32).max(1),
+        )
+    } else {
+        UVec2::new(raw_half_w, raw_half_h)
+    };
 
     let entry = view_cache
         .entry(extracted.retained_view_entity)
@@ -707,8 +717,10 @@ fn pass(
     }
 
     let visual = crate::visual_settings::active(visual.as_deref());
+    let cam_pos = extracted.world_from_view.translation();
     let uniform_bytes = pack_uniform(
         &state,
+        cam_pos,
         bounds,
         frame.0,
         visual.volumetrics_strength,

@@ -17,11 +17,13 @@ const ELSEWHERE: &str = "sta_m45aa";
 
 /// A creature with no `appearance.2da` row keeps nothing. With a K1
 /// install, dark side Bastila placed on the Star Forge from her kept facts
-/// is drawn with the same models her own module draws her with.
+/// is drawn with the same models her own module draws her with, and keeps
+/// her portrait on the Star Forge.
 pub fn probes() -> Checks {
     vec![
         ("kept_needs_an_appearance", no_appearance()),
         ("kept_companion_drawn", drawn_elsewhere()),
+        ("kept_companion_portrait", portrait_elsewhere()),
     ]
 }
 
@@ -109,6 +111,43 @@ fn drawn_elsewhere() -> Result<String, String> {
         format!(
             "{ELSEWHERE} lacks the template {lacks}, kept {kept:?} draws {kept_names:?}, \
              {OWN_MODULE} draws {own_names:?}"
+        ),
+    )
+}
+
+fn portrait_elsewhere() -> Result<String, String> {
+    let discovery = crate::discover();
+    let game = vfs::Game::Kotor1;
+    if discovery.get(game).is_none() {
+        return Ok(not_installed(game));
+    }
+    let mut assets = ui::assets::GuiAssets::open(&discovery, game)?;
+    assets.enter_module(OWN_MODULE);
+    let own_p0 = assets.portrait_of(TEMPLATE, 0);
+    let own_p4 = assets.portrait_of(TEMPLATE, 4);
+    assets.enter_module(ELSEWHERE);
+    let else_p0 = assets.portrait_of(TEMPLATE, 0);
+    let else_p4 = assets.portrait_of(TEMPLATE, 4);
+    let has_texture = |name: Option<&String>| {
+        name.is_some_and(|name| {
+            assets
+                .resolver()
+                .find_any(
+                    name,
+                    &[fmt_odyssey::ResType::TPC, fmt_odyssey::ResType::TGA],
+                )
+                .is_some()
+        })
+    };
+    check(
+        own_p0.is_some()
+            && else_p0 == own_p0
+            && else_p4 == own_p4
+            && has_texture(else_p0.as_ref())
+            && has_texture(else_p4.as_ref()),
+        format!(
+            "{OWN_MODULE} portraits ({own_p0:?}, {own_p4:?}), \
+             {ELSEWHERE} portraits ({else_p0:?}, {else_p4:?})"
         ),
     )
 }

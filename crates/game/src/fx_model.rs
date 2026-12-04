@@ -716,7 +716,7 @@ impl Drawing<'_, '_> {
                 );
             }
             spawned.glowing.extend(step.glow.take());
-            let drawn = if step.runs {
+            let drawn = if step.runs && !spray.is_empty() {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden

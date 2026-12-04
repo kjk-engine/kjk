@@ -54,7 +54,7 @@ use crate::shadow_tiles::{PLACE_1, PLACE_2, PLACE_3};
 
 const SHADER: Handle<Shader> = uuid_handle!("b7c41e59-8a2d-4d36-9f05-2e61c8a7d413");
 
-/// How many vertices one workgroup places (`skin_once.wgsl`'s `GROUP`).
+/// How many vertices one workgroup places (`skin_once.wesl`'s `GROUP`).
 const GROUP: u32 = 64;
 
 /// A placed vertex's size in `skinned`: four floats.
@@ -86,7 +86,7 @@ pub(crate) fn wanted() -> bool {
 /// run before Bevy makes its mesh allocator, which is when the plugins
 /// finish. With the structures available, their plugin adds the usage.
 pub(crate) fn build(app: &mut App) {
-    load_internal_asset!(app, SHADER, "skin_once.wgsl", crate::shader_checks::wgsl);
+    load_internal_asset!(app, SHADER, "skin_once.wesl", crate::shader_checks::wesl);
     if !asked() {
         return;
     }
@@ -160,7 +160,7 @@ struct Job {
     source: Option<(BufferId, u32)>,
 }
 
-/// A job as the shader reads it (`skin_once.wgsl`'s `Job`).
+/// A job as the shader reads it (`skin_once.wesl`'s `Job`).
 type GpuJob = [u32; 12];
 
 impl Job {
@@ -266,6 +266,7 @@ pub(crate) fn init(mut commands: Commands, cache: Res<PipelineCache>, device: Re
     );
     let pipeline = wanted().then(|| {
         cache.queue_compute_pipeline(ComputePipelineDescriptor {
+            constants: Vec::new(),
             label: Some("skin_once".into()),
             layout: vec![shared_layout.clone(), source_layout.clone()],
             immediate_size: 0,

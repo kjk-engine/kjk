@@ -839,15 +839,16 @@ fn held_node_straightened() {
 /// 309). A creature with no `appearance.2da` row keeps nothing. Dark side
 /// Bastila's template ships only in the Temple Summit. Placed on the Star
 /// Forge from her kept appearance and worn items, she is drawn with the
-/// same models as the Temple Summit draws her with. Needs `--features
-/// rig`; the second check needs a K1 install, else it is skipped.
+/// same models as the Temple Summit draws her with, and keeps her
+/// portrait from the Temple Summit (`kept_companion_portrait`). Needs
+/// `--features rig`; the K1 checks need a K1 install, else they are skipped.
 /// (proposed 2026-11-11)
 #[test]
 fn kept_companion_drawn() {
     #[cfg(not(feature = "rig"))]
     println!("kept_companion_drawn skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("kept companion drawn", &kjk::probes::kept_companion(), 2);
+    probed("kept companion drawn", &kjk::probes::kept_companion(), 3);
 }
 
 /// A character's look follows its alignment as both executables dress one
@@ -6105,6 +6106,8 @@ fn save(root: &std::path::Path, world: &mut sim::SimWorld, slot: Option<&str>) -
         script: world.script_state().clone(),
         snapshot,
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     saves::write(root, slot, &save, &meta).expect("the save is written")
 }
@@ -7979,10 +7982,10 @@ fn minigame_swoop() {
 /// and on no planet where the script asks for -1 (leaving Yavin); the
 /// guest's travel and the host's to a planet not selectable run nothing,
 /// the host's runs the travel script, which hears the planet;
-/// `EndGame(TRUE)` and K1's argument-less `EndGame()` lose the game,
-/// `EndGame(FALSE)` shows both the end, after the credits when
-/// `StartCreditSequence` started them or TSL's ending movie rolled them;
-/// the sim alone.
+/// `EndGame(TRUE)`, K1's argument-less `EndGame()`, and `EndGame(FALSE)`
+/// without credits or an ending movie lose the game; `EndGame(FALSE)`
+/// after `StartCreditSequence` or a credits-rolling ending movie shows the
+/// end; the sim alone.
 #[test]
 fn galaxy_and_end() {
     probed("galaxy and end", &sim::galaxy::probes(), 9);
@@ -10220,11 +10223,11 @@ const PREPASS_READERS: [(&str, &str); 8] = [
         "ReShade depth rescaling reads the sub-viewport prepass depth only while upscaling is active (`drawn != full`), for which `temporal::apply` declares `Need::TEMPORAL`.",
     ),
     (
-        "odyssey.wgsl",
+        "odyssey.wesl",
         "Ambient occlusion reads the depth, and its debug view of the normals reads the normals (`ambient_occlusion::mark` declares `Need::AMBIENT_OCCLUSION` for both); `rolloff::mark` also declares the depth prepass for contact shadows, modern water, and soft particles.",
     ),
     (
-        "motion_debug.wgsl",
+        "motion_debug.wesl",
         "The motion debug view reads the motion. `temporal::motion_debug` declares `Need::TEMPORAL` for it.",
     ),
     (
@@ -10241,11 +10244,12 @@ const PREPASS_READERS: [(&str, &str); 8] = [
     ),
 ];
 
-const PREPASS_READS: [&str; 5] = [
+const PREPASS_READS: [&str; 6] = [
     "depth_prepass_texture",
     "normal_prepass_texture",
     "motion_vector_prepass_texture",
     "prepass_utils::",
+    "prepass::utils::",
     "ViewPrepassTextures",
 ];
 
@@ -10259,7 +10263,7 @@ fn prepass_readers_declared() {
                 walk(&path, files);
             } else if path
                 .extension()
-                .is_some_and(|ext| ext == "rs" || ext == "wgsl")
+                .is_some_and(|ext| ext == "rs" || ext == "wesl")
             {
                 files.push(path);
             }
@@ -10471,6 +10475,7 @@ fn synthetic_layered_resolver(
             name,
             rank,
             resources: map,
+            hidden: Default::default(),
         })
     };
     Resolver {
@@ -10483,6 +10488,7 @@ fn synthetic_layered_resolver(
         talk,
         lent: None,
         rows: Arc::default(),
+        overlay_dirs: Vec::new(),
     }
 }
 

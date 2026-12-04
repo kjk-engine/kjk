@@ -24,6 +24,8 @@ bevy_post_process.workspace = true
 vfs.workspace = true
 fmt_odyssey.workspace = true
 script_ncs.workspace = true
+patcher.workspace = true
+record.workspace = true
 store.workspace = true
 ui.workspace = true
 fmt_ja.workspace = true
@@ -45,9 +47,12 @@ serde_json.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # The rooms' occlusion queries (`room_queries`) need wgpu's query set,
 # which Bevy does not re-export. This is the version Bevy itself uses.
-wgpu = { version = "29.0.3", default-features = false }
+wgpu = { version = "30", default-features = false }
 saves.workspace = true
 image.workspace = true
+# The shadow maps' view matrix (`glam::camera::rh::view::look_at_mat4`),
+# which Bevy does not re-export. It is the glam Bevy itself uses.
+glam.workspace = true
 lz4_flex.workspace = true
 # The window's icon (`src/window_icon.rs`), on bevy's own winit.
 winit = { version = "0.30", default-features = false }
@@ -62,11 +67,11 @@ libc.workspace = true
 # Raw Vulkan init (`RawVulkanInitSettings`) for `KJK_VULKAN_EXTRA_EXTS`,
 # gated behind `dlss` so non-DLSS builds keep wgpu's normal backend selection
 # and `WGPU_BACKEND=dx12` / DX12 fallback.
-bevy_render = { version = "0.19.1", default-features = false, features = ["raw_vulkan_init"], optional = true }
-bevy_internal = { version = "0.19.1", default-features = false, features = ["dlss"], optional = true }
+bevy_render = { version = "0.20.1", default-features = false, features = ["raw_vulkan_init"], optional = true }
+bevy_internal = { version = "0.20.1", default-features = false, features = ["dlss"], optional = true }
 # Direct access to `DlssSuperResolutionExposure::Manual` and `bias` (reactive
-# mask) for `PreNeuralInputs` (`dlss_pass.rs`), matching Bevy 0.19.1's version.
-dlss_wgpu = { version = "4.0.0", optional = true }
+# mask) for `PreNeuralInputs` (`dlss_pass.rs`), matching Bevy 0.20.1's version.
+dlss_wgpu = { version = "6", optional = true }
 
 # Finding ReShade in the process and registering with it (`src/reshade.rs`).
 [target.'cfg(windows)'.dependencies]

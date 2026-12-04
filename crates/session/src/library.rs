@@ -78,6 +78,26 @@ fn console_scripts(source: &dyn Source) -> Vec<String> {
         .collect()
 }
 
+/// Captures `(row, lowercase label)` pairs from a 2DA table for save-game
+/// remapping across mod load-order changes.
+fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
+    let Some(table) = source
+        .read(table_name, ResType::TWO_DA)
+        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    (0..table.cells.len())
+        .filter_map(|row| {
+            let index = u16::try_from(row).ok()?;
+            let label = table.text(row, "label")?;
+            let trimmed = label.trim();
+            (!trimmed.is_empty() && trimmed != "****")
+                .then(|| (index, trimmed.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
 /// The module's compiled scripts and conversations: the scripts its hooks
 /// name (the module's, the area's, its objects') and those `hooked` (the
 /// creature templates' hooks), its traps' rows' scripts, the DLGs its objects speak and those of the
@@ -269,6 +289,7 @@ pub(crate) fn script_library(
     };
     let library = sim::script::Library::new(catalog, gathered.scripts, talents)
         .with_rows(row_maps, lent_scripts.clone())
+        .with_row_labels(row_labels(source, "spells"), row_labels(source, "feat"))
         .with_lent_icons(lent_icons, lent_scripts)
         .with_dialogues(gathered.dialogues, voices)
         .with_camera_clips(clips)
@@ -1255,6 +1276,7 @@ fn tsl_rows_by_number(source: &dyn Source) -> Result<String, String> {
     let catalog = script_ncs::Catalog::parse(&text).map_err(|e| format!("{e:?}"))?;
     let rows = asset_odyssey::creature::animation_rows(source);
     let library = sim::script::Library::new(catalog, BTreeMap::new(), sheets::talents(source))
+        .with_row_labels(row_labels(source, "spells"), row_labels(source, "feat"))
         .with_animation_rows(played_rows(&rows));
     let cases = [
         (10_316, true, LOOPED + 316),

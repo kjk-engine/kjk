@@ -1,7 +1,12 @@
 //! Bevy's extract systems that have nothing to copy are skipped. The first
 //! run with nothing to copy clears what the system copied before, and later
-//! runs change nothing, so skipping them is safe. An asset system also runs
-//! while its asset messages wait, so it misses no new or changed asset.
+//! runs change nothing, so skipping them is safe. A system that keeps its
+//! data between frames (the UI's and the 2D meshes' on Bevy 0.20) removes an
+//! entity's data when it reads the entity's removal. Bevy holds a removal
+//! for two frames, and a gate stays open for `TAIL` frames after the last
+//! frame that had something to copy, so no removal is missed. An asset
+//! system also runs while its asset messages wait, so it misses no new or
+//! changed asset.
 //! Every `REFRESH` frames every gate opens for one frame, because a system
 //! that never runs for hours could see its change ticks wrap.
 
@@ -34,7 +39,7 @@ use bevy::render::gpu_readback::Readback;
 use bevy::render::occlusion_culling::OcclusionCulling;
 use bevy::render::{ExtractSchedule, RenderApp};
 use bevy::sprite_render::{
-    ColorMaterial, Material2d, MeshMaterial2d, SpriteMaterial, TilemapChunkMaterial,
+    ColorMaterial, Material2d, MeshMaterial2d, SpriteMeshMaterial, TilemapChunkMaterial,
 };
 use bevy::ui_render::RenderUiSystems;
 
@@ -120,10 +125,6 @@ fn any<F: QueryFilter + 'static>() -> Watch {
         let query = query.get_or_insert_with(|| QueryState::new(world));
         query.iter(world).next().is_some()
     })
-}
-
-fn either(mut first: Watch, mut second: Watch) -> Watch {
-    Box::new(move |world| first(world) || second(world))
 }
 
 fn messages<A: Asset>() -> Watch {
@@ -229,8 +230,8 @@ fn material_2d<M: Material2d>(gates: &mut Gates) {
             last_seen: 0,
         },
         [generic(
-            "bevy_render::render_asset::extract_render_asset",
-            &format!("bevy_sprite_render::mesh2d::material::PreparedMaterial2d<{ty}>"),
+            "bevy_render::erased_render_asset::extract_erased_render_asset",
+            &format!("bevy_sprite_render::mesh2d::material::MeshMaterial2d<{ty}>"),
         )],
     );
     gates.push(
@@ -273,7 +274,7 @@ fn camera_feature<C: Component>(gates: &mut Gates) {
     gates.add(
         any::<With<C>>(),
         [generic(
-            "bevy_render::extract_component::extract_components",
+            "bevy_extract::extract_component::extract_components",
             type_name::<C>(),
         )],
     );
@@ -281,32 +282,42 @@ fn camera_feature<C: Component>(gates: &mut Gates) {
 
 fn gates() -> Gates {
     let mut gates = Gates::default();
-    let ui = gates.add(any::<With<Node>>(), []);
+    // Bevy 0.20 keeps each camera's UI view in the render world between
+    // frames. The UI view of a removed camera is removed only by
+    // `extract_ui_camera_view`, and only while Bevy still holds the camera's
+    // removal (two frames). So the UI gate also opens when a camera is
+    // removed, or that camera's UI view would stay in the render world.
+    let mut nodes = any::<With<Node>>();
+    let ui = gates.add(
+        Box::new(move |world| world.removed::<Camera>().next().is_some() || nodes(world)),
+        [],
+    );
     debug_assert_eq!(ui, UI);
 
+    // A sprite is drawn as a `Mesh2d` with a `SpriteMeshMaterial`, so the
+    // mesh and material gates below cover it. Only 2D text has its own system.
     gates.add(
-        either(any::<With<Sprite>>(), any::<With<Text2d>>()),
-        [
-            system("bevy_sprite_render::render::extract_sprites"),
-            system("bevy_sprite_render::text2d::extract_text2d_sprite"),
-        ],
+        any::<With<Text2d>>(),
+        [system("bevy_sprite_render::text2d::extract_text2d_sprite")],
     );
     gates.add(
         any::<With<Camera2d>>(),
         [
             system("bevy_core_pipeline::core_2d::extract_core_2d_camera_phases"),
             generic(
-                "bevy_render::extract_component::extract_components",
+                "bevy_extract::extract_component::extract_components",
                 type_name::<Camera2d>(),
             ),
         ],
     );
     gates.add(
         any::<With<Mesh2d>>(),
-        [system("bevy_sprite_render::mesh2d::mesh::extract_mesh2d")],
+        [system(
+            "bevy_sprite_render::mesh2d::mesh::extract_2d_meshes",
+        )],
     );
     material_2d::<ColorMaterial>(&mut gates);
-    material_2d::<SpriteMaterial>(&mut gates);
+    material_2d::<SpriteMeshMaterial>(&mut gates);
     material_2d::<TilemapChunkMaterial>(&mut gates);
 
     let atmosphere = gates.add(
@@ -357,7 +368,7 @@ fn gates() -> Gates {
                 type_name::<EnvironmentMapLight>(),
             ),
             generic(
-                "bevy_render::extract_instances::extract_all",
+                "bevy_extract::extract_instances::extract_all",
                 "bevy_pbr::light_probe::environment_map::EnvironmentMapIds",
             ),
         ],
@@ -414,6 +425,9 @@ fn gates() -> Gates {
 /// It runs before the extract schedule's first run, so the conditions are
 /// initialised with the systems. A gate that finds none of its systems is
 /// logged, so a system that Bevy renames does not run ungated unnoticed.
+/// Every system that each gate matched is logged on one line, so that the
+/// list can be compared between Bevy versions. A gate that lists two names
+/// and loses one of them to a rename shows only one there.
 fn install(main: &World, render: &mut World, gates: &Gates) {
     let mut schedules = render.resource_mut::<Schedules>();
     let Some(schedule) = schedules.get_mut(ExtractSchedule) else {
@@ -426,14 +440,19 @@ fn install(main: &World, render: &mut World, gates: &Gates) {
     }
     let gated: Vec<_> = systems
         .iter()
-        .filter_map(|(key, system, _)| Some((key, gates.gate_of(&system.name().to_string())?)))
+        .filter_map(|(key, system, _)| {
+            let name = system.name().to_string();
+            let gate = gates.gate_of(&name)?;
+            Some((key, gate, name))
+        })
         .collect();
-    for &(key, gate) in &gated {
+    for &(key, gate, _) in &gated {
         let condition: BoxedCondition = Box::new(IntoSystem::into_system(open(gate)));
         if let Some(conditions) = systems.get_conditions_mut(key) {
             conditions.push(ConditionWithAccess::new(condition));
         }
     }
+    let mut matched = Vec::new();
     for (index, gate) in gates.gates.iter().enumerate() {
         let names: Vec<&str> = gates
             .systems
@@ -441,10 +460,20 @@ fn install(main: &World, render: &mut World, gates: &Gates) {
             .filter(|(_, of)| *of == index)
             .map(|(name, _)| name.as_str())
             .collect();
-        if !names.is_empty() && (gate.expected)(main) && !gated.iter().any(|(_, of)| *of == index) {
+        if names.is_empty() {
+            continue;
+        }
+        let found: Vec<&str> = gated
+            .iter()
+            .filter(|(_, of, _)| *of == index)
+            .map(|(_, _, name)| name.as_str())
+            .collect();
+        if (gate.expected)(main) && found.is_empty() {
             warn!("extract gates: no extract system found for {names:?}");
         }
+        matched.push(format!("{index} {found:?}"));
     }
+    info!("extract gates: matched by gate: {}", matched.join("; "));
     info!(
         "extract gates: {} of {} extract systems gated",
         gated.len(),

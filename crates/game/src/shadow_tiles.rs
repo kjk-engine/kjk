@@ -3,7 +3,7 @@
 //! the lamps and the sun that light them most (`shadows::tile_lights`). The
 //! placeables get kept tiles under the area's lamps and sun that light them
 //! most (`shadows::kept_lights`). The surface shader reads a tile instead of
-//! tracing a character's capsules or a placeable's box (`odyssey.wgsl`'s
+//! tracing a character's capsules or a placeable's box (`odyssey.wesl`'s
 //! `tile_visibility`). A tile is drawn from the caster's own meshes, so a
 //! character's shadow has hands, a weapon and a robe, and a plant's has
 //! leaves.
@@ -615,8 +615,8 @@ fn track_meshes(
     }
     for (entity, tag) in &tagged {
         models.forget(entity);
-        if tag.0 & OWNER_TAG != 0 {
-            let model = tag.0 & !OWNER_TAG;
+        if tag.value & OWNER_TAG != 0 {
+            let model = tag.value & !OWNER_TAG;
             models.of.entry(model).or_default().push(entity);
             models.model_of.insert(entity, model);
         }
@@ -627,7 +627,7 @@ pub struct ShadowTilesPlugin;
 
 impl Plugin for ShadowTilesPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "shadow_tiles.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "shadow_tiles.wesl", crate::shader_checks::wesl);
         skin_once::build(app);
         let _ = app
             .world_mut()
@@ -659,9 +659,14 @@ impl Plugin for ShadowTilesPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, (init, skin_once::init))
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
+            // The GPU load meter's first timestamp is queued in `Begin`. The
+            // atlas pass must be queued after it, or the meter leaves the pass
+            // out of the frame's GPU time. The two systems share no data, so
+            // only this explicit order keeps them in turn on Bevy 0.20.
             .add_systems(
                 RenderGraph,
                 draw.in_set(RenderGraphSystems::Render)
+                    .after(RenderGraphSystems::Begin)
                     .before(bevy::core_pipeline::schedule::camera_driver),
             );
     }
@@ -1464,6 +1469,7 @@ fn pipeline(
             ..default()
         },
         fragment: Some(FragmentState {
+            constants: Vec::new(),
             shader: SHADER,
             shader_defs,
             entry_point: None,
