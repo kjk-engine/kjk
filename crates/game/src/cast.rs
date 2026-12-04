@@ -212,17 +212,7 @@ pub type Rest = [(Option<usize>, Vec3, Quat)];
 
 /// `ir`'s rest pose.
 pub fn rest_of(ir: &ModelIr) -> Vec<(Option<usize>, Vec3, Quat)> {
-    ir.nodes
-        .iter()
-        .map(|n| {
-            let [x, y, z, w] = n.rotation;
-            (
-                n.parent,
-                Vec3::from_array(n.translation),
-                Quat::from_xyzw(x, y, z, w),
-            )
-        })
-        .collect()
+    loose_wear::skin::rest_of(ir)
 }
 
 /// A KOTOR body lined up with JA's skeleton, and its nodes' rest pose.
@@ -240,6 +230,9 @@ pub struct BodyRig {
     pub acted: Vec<(u16, Arc<AnimationIr>)>,
     /// The nodes left as the last clip put them (`held_nodes`).
     pub held: Vec<bool>,
+    /// The solver of its robe skirts and capes, where the solver moves them
+    /// (`loose_parts::worn`).
+    pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
     /// Its head's vertical look arc (`appearance.2da`'s `head_arc_v`).
     pub head_arc_v: Option<f32>,
 }
@@ -283,8 +276,13 @@ impl BodyRig {
             gait: crate::gait::GaitClips::default(),
             acted: Vec::new(),
             held: Vec::new(),
+            loose: None,
             head_arc_v: None,
         }
+    }
+
+    pub(crate) fn wearing(self, loose: Option<Arc<crate::loose_parts::Model>>) -> BodyRig {
+        BodyRig { loose, ..self }
     }
 
     /// Its head's vertical look arc (`appearance.2da`'s `head_arc_v`).
@@ -333,6 +331,7 @@ impl BodyRig {
         let hold = self.gripping_hold(double, dual);
         let gripped = BodyRig {
             held: self.held.clone(),
+            loose: self.loose.clone(),
             ..BodyRig::with_grips(self.ir, rig, hold, grips)
         };
         Some(gripped.walking(self.gait.clone()))
@@ -2387,6 +2386,8 @@ struct Body {
     /// droid's or beast's own and a script's over it, a humanoid's
     /// scripted and gait clips; empty when it was not posed.
     playing: Option<Vec<(Arc<AnimationIr>, f32)>>,
+    /// Its robes and capes, where the solver moves them (`loose_parts`).
+    loose: Option<crate::loose_parts::Wearer>,
 }
 
 /// A character's body as drawn (`Cast::drawn_body`).
@@ -2740,6 +2741,9 @@ pub struct Cast {
     /// each (seconds), by its model: what keys its emitters and lights
     /// (`own_fx::BodyClips`).
     pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>,
+    /// The bodies posed this frame whose robes or capes the solver moves
+    /// (`loose_parts`).
+    pub(crate) worn: Vec<crate::loose_parts::Worn>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2860,6 +2864,7 @@ impl Cast {
             #[cfg(feature = "probes")]
             talking_pinned: false,
             body_clips: BTreeMap::new(),
+            worn: Vec::new(),
         }
     }
 
@@ -3431,7 +3436,8 @@ impl Cast {
                 .or_insert_with(|| {
                     let hold = placed.clip.as_deref().map_or_else(Vec::new, finger_hold);
                     let rig = BodyRig::new(&placed.ir, &self.rig, hold);
-                    Arc::new(rig.with_acted(view.clips.acted.clone()))
+                    let rig = rig.with_acted(view.clips.acted.clone());
+                    Arc::new(rig.wearing(view.clips.loose.clone()))
                 });
             Look::retargeted(rig.clone(), acting::bind(placed, &view.clips.acted, nodes))
         } else {
@@ -3449,6 +3455,7 @@ impl Cast {
                 acted,
                 strides,
                 creature,
+                ..
             } = &view.clips;
             Look::Clips(Box::new(Clips {
                 clips: [pause, walk, run, die, dead, getup].map(bind),
@@ -3504,6 +3511,10 @@ impl Cast {
             models,
             commands,
         );
+        let hung_nodes = crate::face::hung_head(&scene.models, model).and_then(|head| {
+            let (head_root, head_nodes) = models.get(head)?.as_ref()?;
+            Some((*head_root, head_nodes.clone()))
+        });
         let hung = crate::face::hung_head(&scene.models, model).and_then(|head| {
             let (head_root, head_nodes) = models.get(head)?.as_ref()?;
             let placed = scene.models.get(head)?;
@@ -3518,6 +3529,26 @@ impl Cast {
             })
         });
         let head = head_bone((&placed.ir, &nodes), hung);
+        // Only a humanoid body has robe skirts or capes to move.
+        let loose = match &look {
+            Look::Retargeted { rig, .. } => rig.loose.clone(),
+            _ => None,
+        }
+        .map(|model| {
+            let mut listed = nodes.clone();
+            // A head hung later than the model was made, such as a
+            // disguise's, is left out unless it has as many nodes.
+            if let Some((head_root, head_nodes)) = hung_nodes
+                && model.head_nodes() == Some(head_nodes.len() + 1)
+            {
+                listed.push(head_root);
+                listed.extend(head_nodes);
+            }
+            crate::loose_parts::Wearer {
+                model,
+                nodes: listed.into(),
+            }
+        });
         if let Look::Retargeted { gait: bound, .. } = &mut look {
             *bound = gait.map(|clips| crate::gait::Gait::bound(placed, &clips, &nodes));
         }
@@ -3574,6 +3605,7 @@ impl Cast {
             playing: (scene.own_fx.iter())
                 .any(|own| own.model == model && matches!(own.plays, crate::viewer::Plays::Body))
                 .then(Vec::new),
+            loose,
         })
     }
 
@@ -4201,6 +4233,12 @@ impl Cast {
             self.floor_states.clone_from(&states);
         }
         self.body_clips.clear();
+        self.worn.clear();
+        let seat_bodies: Vec<SimId> = newest.map_or_else(Vec::new, |newest| {
+            (0..newest.seats())
+                .filter_map(|seat| Some(newest.body(Seat(seat))?.id))
+                .collect()
+        });
         let render_ms = ms;
         let mut placing = Vec::new();
         for (&id, member) in &mut self.members {
@@ -4223,6 +4261,7 @@ impl Cast {
                 self.ragdolls.rise(id);
             }
             let still = self.ragdolls.still(id);
+            let shared_ms = ms;
             let ms = match own {
                 Some(own) if own.id == id => own.ms,
                 _ => ms,
@@ -4386,6 +4425,7 @@ impl Cast {
                 at,
                 blasted,
                 ms,
+                shared_ms,
                 still,
                 falls,
                 armed,
@@ -4464,16 +4504,34 @@ impl Cast {
             at,
             blasted,
             ms,
+            shared_ms,
             still,
             falls,
             armed,
             drawn,
             sighted,
+            full,
             posed,
             ..
         } in placing
         {
             let moved = posed.as_ref().and_then(|posed| posed.root);
+            if full
+                && !still
+                && let Some(wearer) = &member.body.loose
+            {
+                self.worn.push(crate::loose_parts::Worn {
+                    root: member.body.root,
+                    wearer: wearer.clone(),
+                    ms,
+                    shared_ms,
+                    floor: (member.floor.as_ref())
+                        .and_then(|(_, floor)| floor.as_ref())
+                        .map(|floor| floor.z),
+                    player: seat_bodies.contains(&id),
+                    id,
+                });
+            }
             if !still {
                 if Some(id) == me {
                     self.sight = sighted.and_then(|point| {
@@ -4564,7 +4622,7 @@ impl Cast {
 
 /// With fewer, waking the threads and copying each character's transforms
 /// costs about as much time as it saves.
-const PARALLEL_FROM: usize = 8;
+pub(crate) const PARALLEL_FROM: usize = 8;
 
 /// Posing one character never reads what posing another writes, so the
 /// characters can be posed in any order, or in parallel (`Cast::draw`).
@@ -4574,6 +4632,9 @@ struct Placing<'a> {
     at: Blended,
     blasted: Option<u64>,
     ms: f64,
+    /// The game time the other characters are posed at, where `ms` is the
+    /// main character's own (ms).
+    shared_ms: f64,
     still: bool,
     falls: bool,
     armed: bool,

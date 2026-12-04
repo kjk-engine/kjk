@@ -18,6 +18,14 @@ KJK_SHADOW_TILES=off kjk …            # Shadows at High without shadow tiles: 
 KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's runtime checks: every array index clamped and every loop bounded (`game::shader_checks`); 0 turns them off
 KJK_SKIN_ONCE=on kjk …                # a compute pass skins each character with shadow tiles once a frame (`game::skin_once`)
 KJK_EXTRACT_GATES=off kjk …           # every one of Bevy's extract systems runs on every frame, even with nothing to copy (see "Three switches change how kjk runs")
+KJK_DANGLY=off kjk …                  # no danglymesh sways: hair, flaps and hoods stay at rest, to weigh the sway's cost in a bench (`game::dangly`)
+KJK_LOOSE=off kjk …                   # no robe and cape solver: robe skirts and capes play their clips' keys as before, to weigh the solver's cost in a bench (`game::loose_parts`)
+KJK_LOOSE_TUNE=damping=12,cape.bend=5e-4 kjk …  # the robes' and capes' default values changed for the run, for tuning: reach, max_distance, stretch, bend, drive, damping, inertia, radius, hang and link, for robes and capes, or for one kind with robe. or cape. before the name (`asset_ja::loose::physics::tune`)
+KJK_LOOSE_TRACE=t.jsonl kjk play …    # the robe and cape solver writes one JSON line per body per frame, and one per substep from KJK_LOOSE_TRACE_FROM to KJK_LOOSE_TRACE_TO seconds of game time; the log lists each model's points (`game::loose_parts`)
+KJK_LOOSE_RECORD=r.rec kjk play …     # the robe and cape solver writes the animated skeleton it reads, one binary frame per body per frame, for `loose-replay` (`loose_wear::record`)
+KJK_LOOSE_OVERLAY=1 kjk play …        # draws the robe solver's capsules, points, bones and targets over a body in play; KJK_LOOSE_GHOST=0.5 fades that body (`game::loose_view`)
+KJK_CLOTH_AT=3:off,5:high kjk play …  # the Cloth Physics level changes at those seconds of game time, to record a robe blending between its clips and the solver (`game::loose_parts`)
+KJK_SIDE_CAM=90,3.2,1,8,40 kjk play --camera side …  # places the side camera: yaw around the player from the side, distance, height, pitch and field of view, here behind the player
 KJK_STEP_BATCH=off kjk …              # each frame steps all but its last tick on the main thread, as before the step thread took them all (docs/SIM.md, "The step thread")
 KJK_STEP_ASYNC=off kjk …              # each frame waits for the step thread to finish its ticks before it draws, as every frame did before 2026-11-29 (docs/SIM.md, "The step thread")
 KJK_STEALTH_SHELL=1 kjk …             # Stealth Mode drawn with KOTOR's fallback shell instead of its distortion (COMBAT.md)
@@ -51,6 +59,14 @@ kjk movie import k1 01a               # a movie made ours by ffmpeg, in the stor
 kjk installs --json                   # one JSON line: each game's folder (found, refused or missing) and whether ffmpeg is there, for the launcher; no window
 kjk installs --json --check k1 <dir>  # the same for one folder a player picked; nothing is written
 kjk view k1 c_bantha --headless --cmds 'screenshot; quit'   # a model
+kjk view k1 n_darthmalak --clip cut013w --clip-from m44aa_c02_char02 --bones --ghost 0.55 --slow 0.4   # one clip of a model in a loop, with its loose bones drawn (docs/RAGDOLLS.md, "Seeing the loose parts")
+kjk rig a --game tsl --body pmbim --head pmha01 --moves acrobatics --capsules --marks --bones --ghost 0.4   # the 14 ragdoll capsules over a robed body doing acrobatics
+kjk rig a --game tsl --body pmbim --head pmha01 --moves acrobatics --sim   # the robe moved by the robe and cape solver (docs/RAGDOLLS.md)
+kjk loose-replay tsl pmbim r.rec --frames f.csv   # the robe solver stepped again on a KJK_LOOSE_RECORD record, the same way every time, with its counts in each frame and the solver's time per step (`loose_wear::replay`)
+KJK_LOOSE_RATE=120 kjk loose-replay tsl pmbim r.rec   # the same, with the solver at 120 substeps a second instead of 240, to test a lower rate against passing through the body (`loose_wear::replay`)
+cargo run --release -p loose_wear --bin loose-replay -- counts set.txt   # the same replay without the game, on every record of a set at once, with the count tables (`loose_wear`)
+cargo run --release -p loose_wear --bin loose-replay -- pictures tsl pmbim r.rec --at 8.2,8.5,8.8 --out p.png   # chosen frames of the replay from the side, drawn without the game, with --against's build in a second row
+cargo run --release -p loose_wear --bin loose-replay -- convert r.jsonl r.rec   # an older record of JSON lines turned into a binary record
 kjk gui catalogue --story main_menu/at-rest --at deck --headless --cmds 'wait views; screenshot; quit'   # a UI story on a virtual screen (UI-CATALOGUE.md, "The catalogue in the game")
 ```
 
@@ -221,9 +237,48 @@ the clock and shows fewer ticks, and its fight is then not the same.
 kjk bench --scenes crowd_brawl,refugee_brawl,anchorhead_brawl,trayus_academy,proving_grounds,upper_cantina
 ```
 
+The scene `robe_acrobatics` also runs only when named. It puts many robes
+under hard moves, to measure what moving loose parts costs
+(https://github.com/kjk-engine/roadmap/issues/5). It is the Trayus Academy
+on Malachor with its 70 Sith. The bench holds the world at tick 125, makes
+the player immortal and calls in 40 robed Sith, so 44 of the 110
+characters have robe bones. The player wears a robe (`pmbim`) and plays
+the same round of moves five times: a run, a forward flip, a cartwheel, a
+back flip, a run into a roll and two turns on the spot. The camera
+follows the player from the side.
+
+```bash
+kjk bench --headless --scenes robe_acrobatics
+```
+
+The scene `robe_solo` is the same scene with 4 robed Sith called in, in
+place of 40. That is about as many robes as a player alone meets at once.
+It also runs only when named.
+
+```bash
+kjk bench --headless --scenes robe_solo
+```
+
 The table's last two columns give the mean time per frame spent posing
 the characters (`game::cast`) and how many were posed per frame. A `kjk`
 whose dumps do not sum them shows `-`.
+
+Each scene's line in the results file also has `dangly`, the danglymesh
+sway (`game::dangly`). `sway_ms` is the sway's mean time per frame on the
+main thread. `stepped` and `stepped_vertices` are the meshes it moved per
+frame and the vertices those meshes hold. Only the meshes a camera saw in
+the frame before are moved. `meshes` and `vertices` count every
+danglymesh in the world at the last dump. A `kjk` from before 2026-11-19
+does not time the sway, and its `dangly` is null.
+
+Each scene's line also has `loose`, the robe and cape solver
+(`game::loose_parts`). `on` says whether the solver ran, which
+`KJK_LOOSE=off` turns off. `solve_ms` is the solver's mean time per frame,
+from the bodies the cast posed to the bone turns written. `bodies`,
+`points` and `substeps` are the bodies it solved per frame, their points
+and the substeps it took for them, summed over the bodies. `resets` is
+the bodies per frame whose points went back to their target pose. A `kjk`
+without the solver has a null `loose`.
 
 The scene `main_menu` is K1's main menu, started with no arguments. Malak
 stands in smoke and mist there, which the menu draws into a 3D view of its
