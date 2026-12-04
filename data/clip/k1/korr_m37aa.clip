@@ -2,14 +2,19 @@
 # crates/collision/src/clip_file.rs; KOTOR world metres, +Z up. Check with
 # `kjk collision audit k1 korr_m37aa`.
 
-# The upper walkway runs east along y 23.0 to 25.0, and the placeable
-# kor37_therangen at (86.70, 24.02) blocks it. Each side of the walkway has
-# a raised border, a curb 0.38 m high just outside the walkmesh, at z 4.13
-# (the south one at y 22.5, the north one at y 25.5). The original game has
-# no jump, so nobody ever stood on them. A character that jumps sideways
-# onto a border can run east past the pillar and every droid, and drops back
-# to the floor at x 108 to 113 next to the locked door at (114, 24). Each box
-# fills one border and the air above it, from the walkway's edge to the room's
-# wall, across the pillar's width plus the width of a character.
+# The upper walkway runs east between y 23.0 and y 25.0, at z 3.75. The
+# placeable kor37_therangen at (86.70, 24.02) blocks it. On each side of the
+# walkway there is a raised border outside the walkmesh. The south border is
+# at y 22.5 and the north border is at y 25.5. Each is a curb 0.38 m high,
+# so its top is at z 4.13.
+#
+# The original game has no jump, so nobody could stand on a border. A
+# character that jumps sideways onto one can run east past the pillar and
+# every droid. It drops back to the floor at x 108 to 113, next to the locked
+# door at (114, 24).
+#
+# Each box fills one border and the air above it, from the walkway's edge
+# outward. Each reaches 1.2 m to the west and 1.3 m to the east of the
+# pillar's middle. The walkway between the boxes stays open.
 box pillar_border_south 85.5 22.0 3.0 88.0 23.0 9.0
 box pillar_border_north 85.5 25.0 3.0 88.0 26.2 9.0
