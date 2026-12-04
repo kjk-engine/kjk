@@ -730,17 +730,30 @@ impl Stepper {
     }
 
     /// The step thread's next event, or `None` once `Wait::Until` has passed.
-    /// The deadline is kept by yielding rather than by a timed block, because a
-    /// timed block is only as precise as the system timer. On Windows that is
-    /// 15.6 ms unless the process asks for 1 ms with `timeBeginPeriod`, which
-    /// the game would then hold for its whole life and pay for in power. A
-    /// frame waits only when its ticks are expected to land within the
-    /// deadline, so the yielding usually lasts only as long as they take.
+    /// On macOS and Linux a timed block keeps the deadline to well under a
+    /// millisecond, and the thread uses no processor time while it waits.
+    /// On Windows the deadline is kept by yielding instead, because a timed
+    /// block there is only as precise as the system timer. That timer ticks
+    /// every 15.6 ms unless the process asks for 1 ms with `timeBeginPeriod`,
+    /// which the game would then hold for its whole life and pay for in
+    /// power. A frame waits only when its ticks are expected to land within
+    /// the deadline, so the yielding usually lasts only as long as they take.
     fn next_event(&mut self, wait: Wait) -> Option<StepEvent> {
         let rx = self.done.get_mut().expect("the step thread's channel");
         let Wait::Until(deadline) = wait else {
             return Some(rx.recv().expect("the sim's step thread answers"));
         };
+        #[cfg(not(windows))]
+        {
+            use std::sync::mpsc::RecvTimeoutError;
+            let left = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(left) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => panic!("the sim's step thread exited"),
+            }
+        }
+        #[cfg(windows)]
         loop {
             match rx.try_recv() {
                 Ok(event) => return Some(event),

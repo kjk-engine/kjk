@@ -186,10 +186,11 @@ impl ViewClock {
         }
     }
 
-    fn seed(&mut self, current_view_ms: f64, dt_ms: f64, newest_ms: f64) {
+    /// Starts async mode. The frame that starts it is counted in
+    /// `recent_frames` by `advance_async`, which runs right after.
+    fn seed(&mut self, current_view_ms: f64, newest_ms: f64) {
         self.render_ms = self.render_ms.max(current_view_ms);
         self.recent_frames.clear();
-        self.note_frame(dt_ms);
         self.landing_rate = 1.0;
         self.last_newest_ms = newest_ms;
         self.caught_up_ms = 0.0;
@@ -289,7 +290,7 @@ impl ViewClock {
         let newest_ms = frame.newest_landed.time_ms as f64;
         if frame.queued && !frame.snap_to_sync {
             if self.mode != ViewMode::Async {
-                self.seed(frame.current_view_ms, frame.dt_ms, newest_ms);
+                self.seed(frame.current_view_ms, newest_ms);
             }
             let issued_ms = newest_ms + frame.in_flight.ms().max(0.0);
             let held = self.advance_async(
@@ -399,7 +400,7 @@ pub fn probes() -> sim::probe::Checks {
     }
 
     let mut burst_clock = ViewClock::new(snaps[0].clone());
-    burst_clock.seed(0.0, 4.0, 0.0);
+    burst_clock.seed(0.0, 0.0);
     let mut landed_idx = 0usize;
     let mut prev_ms = 0.0f64;
     let mut mono_ok = true;
@@ -502,7 +503,7 @@ pub fn probes() -> sim::probe::Checks {
         && full_clock.render_ms - 16.0 > (slow_clock.render_ms - 16.0) * 3.0;
 
     let mut catchup_clock = ViewClock::new(snaps[5].clone());
-    catchup_clock.seed(40.0, 8.0, 64.0);
+    catchup_clock.seed(40.0, 64.0);
     let mut steps = Vec::new();
     for _ in 0..10 {
         let still = catchup_clock.advance_catchup(8.0, 64.0);
@@ -514,7 +515,7 @@ pub fn probes() -> sim::probe::Checks {
     let catchup_mono =
         steps.windows(2).all(|w| w[1] >= w[0]) && catchup_clock.mode == ViewMode::Sync;
     let reached = (catchup_clock.render_ms - 64.0).abs() < 1e-6 && steps.len() >= 2;
-    catchup_clock.seed(48.0, 8.0, 64.0);
+    catchup_clock.seed(48.0, 64.0);
     let no_rewind = catchup_clock.render_ms >= 64.0 && catchup_clock.mode == ViewMode::Async;
     let continuity_pass = catchup_mono && reached && no_rewind;
 

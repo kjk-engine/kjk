@@ -602,8 +602,10 @@ pub(crate) fn assemble(
     // arrival (`PARTY`), clear of the seats, the area's living creatures and
     // the companions before it. The search takes a place with a route back
     // to the arrival where there is one. When it finds none, the companion
-    // stands on the last seat's place.
-    let arrival = origin_at(soles);
+    // stands on the last seat's place. The route leads to where the first
+    // seat stands, which is on the floor even when the arrival point itself
+    // is above it or inside a door.
+    let arrival = origins.first().copied().unwrap_or_else(|| origin_at(soles));
     let states_by_index: std::collections::HashMap<u32, ObjectState> = objects(&entities)
         .map(|(index, state)| (index, *state))
         .collect();
