@@ -115,8 +115,9 @@ struct GpuTile {
     // atlas's layer: 0 for the characters', 1 for the placeables' kept
     // tiles.
     span: vec4<f32>,
-    // The depth range's near and far ends (metres from the light), and 1
-    // for the sun's flat projection or 0 for a lamp's.
+    // The depth range's near and far ends (metres from the light), 1 for
+    // the sun's flat projection or 0 for a lamp's, and the light's maximum
+    // reach along the tile view axis (1e9 for suns).
     depth: vec4<f32>,
 }
 
@@ -1154,13 +1155,16 @@ fn hold_nearest(count: ptr<function, u32>, at: ptr<function, array<u32, 6>>, far
 }
 
 // Whether `position` falls inside one of `caster`'s tiles, seen from its
-// light. A point past the tile's far end still counts, as its lookup
-// reads it (`tile_visibility`).
+// light, and within the light's reach (`tile.depth.w`) in front of its
+// near plane (`clip.z >= 0.0`). A point past the tile's far end still
+// counts while inside the light's reach (`tile_visibility`).
 fn in_tiles(position: vec3<f32>, caster: GpuCaster) -> bool {
     let count = min(countOneBits(caster.tiles.y), TILES);
     for (var t = 0u; t < count; t++) {
-        let clip = tile_at(caster.tiles.x + t).view_proj * vec4<f32>(position, 1.0);
-        if clip.w > 1e-4 && abs(clip.x) < clip.w && abs(clip.y) < clip.w {
+        let tile = tile_at(caster.tiles.x + t);
+        let clip = tile.view_proj * vec4<f32>(position, 1.0);
+        if clip.w > 1e-4 && clip.w < tile.depth.w && clip.z >= 0.0
+            && abs(clip.x) < clip.w && abs(clip.y) < clip.w {
             return true;
         }
     }
@@ -1307,7 +1311,7 @@ fn tile_metres(tile: GpuTile, depth: f32) -> f32 {
 // `TILE_SPREAD` says.
 fn tile_visibility(position: vec3<f32>, ahead: f32, source: f32, tile: GpuTile) -> f32 {
     let clip = tile.view_proj * vec4<f32>(position, 1.0);
-    if clip.w <= 1e-4 {
+    if clip.w <= 1e-4 || clip.z <= 0.0 {
         return 1.0;
     }
     let ndc = clip.xyz / clip.w;
@@ -1883,6 +1887,28 @@ fn contact_shade(position: vec3<f32>, normal: vec3<f32>, near: Near) -> f32 {
     return kept;
 }
 
+// What `light` weighs in `room_shadow` at `position` of `room` facing
+// `normal`, or zero when it does not light the point.
+fn room_light_weight(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, room: u32) -> vec3<f32> {
+    if light.kind.x != 0u || light.kind.z == LIGHT_COMBAT || !reaches_room(light, room) {
+        return vec3<f32>(0.0);
+    }
+    let radius = light.position_radius.w;
+    let to_light = light.position_radius.xyz - position;
+    let distance = length(to_light);
+    if distance >= radius {
+        return vec3<f32>(0.0);
+    }
+    let facing = max(0.0, dot(normal, to_light / max(1e-4, distance)));
+    let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
+    let reach = 1.0 - smoothstep(0.9 * radius, radius, distance);
+    let weight = light.color_multiplier.rgb * (light.color_multiplier.w * falloff * reach * facing);
+    if max3(weight) < 1e-3 {
+        return vec3<f32>(0.0);
+    }
+    return weight;
+}
+
 // A room's baked light `lighting` at `position` of room `room`, with the
 // characters' shadows on it. The lightmap is taken to hold the light of
 // each light of the list that lights the point, and light bounced about
@@ -1937,32 +1963,33 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
         }
     }
 #endif
+    var cast_mask = 0u;
     if !use_probe_suns && !baked_room {
-        for (var i = 0u; i < light_count(); i++) {
+        var casters = cast_near.at;
+        for (var k = 0u; k < near_count(cast_near); k++) {
+            cast_mask |= caster_at(casters[k]).lights.x;
+        }
+        var placeables = cast_near.box_at;
+        for (var k = 0u; k < near_box_count(cast_near); k++) {
+            cast_mask |= near_box_at(placeables[k]).y;
+        }
+        let n_lights = light_count();
+        var mask = cast_mask;
+        for (var step = 0u; step < MAX_LIGHTS; step++) {
+            if mask == 0u {
+                break;
+            }
+            let i = firstTrailingBit(mask);
+            mask = mask & (mask - 1u);
+            if i >= n_lights {
+                break;
+            }
             let light = light_at(i);
-            if light.kind.x != 0u || light.kind.z == LIGHT_COMBAT || !reaches_room(light, room) {
+            let weight = room_light_weight(light, position, normal, room);
+            if max3(weight) == 0.0 {
                 continue;
             }
             let radius = light.position_radius.w;
-#ifdef FITTED_LIGHTS
-            // A baked room holds its local lamps in `.klm`/baked lightmaps and traces
-            // dynamic shadows via `fitted_lights`, leaving only suns here.
-            if baked_room && radius < SUN_RADIUS {
-                continue;
-            }
-#endif
-            let to_light = light.position_radius.xyz - position;
-            let distance = length(to_light);
-            if distance >= radius {
-                continue;
-            }
-            let facing = max(0.0, dot(normal, to_light / max(1e-4, distance)));
-            let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
-            let reach = 1.0 - smoothstep(0.9 * radius, radius, distance);
-            let weight = light.color_multiplier.rgb * (light.color_multiplier.w * falloff * reach * facing);
-            if max3(weight) < 1e-3 {
-                continue;
-            }
             weights = weights + weight;
             if radius >= SUN_RADIUS {
                 weights = weights + weight * SKY_FILL;
@@ -1989,6 +2016,25 @@ fn room_shadow(position: vec3<f32>, normal: vec3<f32>, room: u32, lighting: vec3
         let overhead = room_light_visibility(position, cast_near);
         weights = weights + vec3<f32>(up);
         blocked = blocked + vec3<f32>(up * (1.0 - overhead));
+    }
+    // Non-casting lights only normalize `taken` when something is actually
+    // blocked (or debug mode 2 asks for total weights).
+    if !use_probe_suns && !baked_room && (max3(blocked) > 0.0 || shadows.debug == 2u) {
+        let n_lights = light_count();
+        for (var i = 0u; i < n_lights; i++) {
+            if (cast_mask & (1u << i)) != 0u {
+                continue;
+            }
+            let light = light_at(i);
+            let weight = room_light_weight(light, position, normal, room);
+            if max3(weight) == 0.0 {
+                continue;
+            }
+            weights = weights + weight;
+            if light.position_radius.w >= SUN_RADIUS {
+                weights = weights + weight * SKY_FILL;
+            }
+        }
     }
     let taken = lighting * blocked / weights;
     // `KJK_SHADOW_DEBUG=2`: red is the share of the light blocked, green

@@ -10,8 +10,8 @@ use std::f32::consts::FRAC_PI_2;
 use bevy::prelude::*;
 
 use super::{
-    BoxTally, Line, Seen, ShadowBox, Traced, bounds, capsule_of, casting_lights, fill,
-    outside_capsules, reach_of, sight_of, world_box,
+    BoxTally, Line, SUN_RADIUS, Seen, ShadowBox, Traced, bounds, capsule_of, casting_lights, fill,
+    gpu_tile, outside_capsules, reach_of, sight_of, tile_view, world_box,
 };
 use crate::material::{GpuLight, LIGHT_COMBAT};
 use crate::probe_kit::{Checks, check};
@@ -28,6 +28,7 @@ pub fn probes() -> Checks {
         ("box_placed", box_placed()),
         ("reach_holds_casters", reach_holds_casters()),
         ("held_light_casts_none", held_light_casts_none()),
+        ("tile_reach_bounds", tile_reach_bounds()),
     ]
 }
 
@@ -329,6 +330,47 @@ fn held_light_casts_none() -> Result<String, String> {
         format!(
             "lights casting {bits:#b}, held {}; wanted 0b10 and 1",
             traced.held
+        ),
+    )
+}
+
+/// Each tile records its light's reach in `GpuTile::depth.w` and clips
+/// surfaces between the light and the near plane (`clip.z < 0.0`) or beyond
+/// the light's radius (`clip.w >= depth.w`).
+fn tile_reach_bounds() -> Result<String, String> {
+    let centre = Vec3::new(0.0, 1.0, 2.0);
+    let radius = 1.0;
+    let rect = UVec4::new(0, 0, 256, 256);
+
+    let point = light(Vec3::new(0.0, 1.0, 0.0), 5.0);
+    let (pv, ps) = tile_view(&point, centre, radius, true).ok_or("point tile missing")?;
+    let pt = gpu_tile(pv, rect, ps, 0);
+
+    let mut line = light(Vec3::new(0.0, 1.0, 0.0), 5.0);
+    line.way = Vec4::new(1.0, 0.0, 0.0, 1.5);
+    let (lv, ls) = tile_view(&line, centre, radius, true).ok_or("line tile missing")?;
+    let lt = gpu_tile(lv, rect, ls, 0);
+
+    let sun = light(Vec3::new(0.0, 500.0, 0.0), SUN_RADIUS);
+    let (sv, ss) = tile_view(&sun, centre, radius, false).ok_or("sun tile missing")?;
+    let st = gpu_tile(sv, rect, ss, 0);
+
+    let in_front_of_near = pt.view_proj * Vec4::new(0.0, 1.0, 0.5, 1.0);
+    let on_caster = pt.view_proj * centre.extend(1.0);
+    let past_radius = pt.view_proj * Vec4::new(0.0, 1.0, 6.0, 1.0);
+
+    let ok = (pt.depth.w - 5.0).abs() < 1e-4
+        && (lt.depth.w - 8.0).abs() < 1e-4
+        && st.depth.w >= 1e9
+        && in_front_of_near.z < 0.0
+        && on_caster.z > 0.0
+        && on_caster.w < pt.depth.w
+        && past_radius.w >= pt.depth.w;
+    check(
+        ok,
+        format!(
+            "depths=({}, {}, {}), clips=(near:{in_front_of_near}, caster:{on_caster}, far:{past_radius})",
+            pt.depth.w, lt.depth.w, st.depth.w
         ),
     )
 }
