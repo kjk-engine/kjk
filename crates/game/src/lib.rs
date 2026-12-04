@@ -84,6 +84,7 @@ pub mod foot_plant_probes;
 mod force_fx;
 mod force_view;
 mod form_view;
+mod fsr_pass;
 mod fx_model;
 mod gait;
 pub mod glow_shell;
