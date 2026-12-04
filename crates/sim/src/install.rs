@@ -1179,16 +1179,6 @@ enum Fit {
     WholeBodyOverSteps,
 }
 
-impl Fit {
-    fn whole_body(self) -> bool {
-        self != Fit::Column
-    }
-
-    fn over_steps(self) -> bool {
-        self == Fit::WholeBodyOverSteps
-    }
-}
-
 /// A script's jump, a GIT creature's or a script-made one's place, with
 /// the walk back.
 pub(crate) const JUMP: Reach = Reach {
@@ -1373,7 +1363,6 @@ pub(crate) fn jump_place_reachable(
         maxs: [half_width, half_width, motion::SOLE_Z * UNIT],
     };
     let body_extents = motion::body_box(motion::STAND_HEIGHT);
-    let whole_body = reach.fit.whole_body();
     let ring_extents = Extents {
         mins: [
             body_extents.mins[0],
@@ -1382,11 +1371,12 @@ pub(crate) fn jump_place_reachable(
         ],
         maxs: body_extents.maxs,
     };
-    let whole_extents = if reach.fit.over_steps() {
-        ring_extents
-    } else {
-        body_extents
+    let whole_extents = match reach.fit {
+        Fit::Column => None,
+        Fit::WholeBody => Some(body_extents),
+        Fit::WholeBodyOverSteps => Some(ring_extents),
     };
+    let whole_body = whole_extents.is_some();
     let nav = level.nav();
     let height = |[x, y, z]: [f32; 3]| match nav {
         Some(nav) => nav.height([x, y, z], JUMP_COLUMN_M, JUMP_COLUMN_M),
@@ -1485,7 +1475,9 @@ pub(crate) fn jump_place_reachable(
             dx * dx + dy * dy >= apart * apart
         });
         let whole = || {
-            !whole_body || world.fits(end, &Shape::Upright(whole_extents), Contents::PLAYER_SOLID)
+            whole_extents.is_none_or(|extents| {
+                world.fits(end, &Shape::Upright(extents), Contents::PLAYER_SOLID)
+            })
         };
         (stands && clear && whole()).then_some(stand)
     };
