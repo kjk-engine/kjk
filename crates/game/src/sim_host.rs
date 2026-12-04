@@ -57,7 +57,7 @@ use crate::pad::Actions;
 use crate::play::BodyScene;
 use crate::scene::{Headless, SceneContent};
 use crate::settings::{Action, MouseFeel};
-use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, WorldSlot};
+use crate::sim_worker::{HostLink, Order, OrderInput, Prepare, Stepper, Wait, WorldSlot};
 use crate::solo::Solo;
 #[cfg(feature = "probes")]
 pub use crate::view_clock::probes as view_clock_unit_probes;
@@ -77,8 +77,8 @@ const KEPT_IN_A_JUMP: usize = 256;
 /// Ticks between the hashes a live session's recording keeps.
 const RECORD_EVERY: u64 = 100;
 
-/// The longest a frame waits for the ticks it just queued, so that it draws
-/// them as a frame without the step thread would (issue 946).
+/// The longest a frame waits for the ticks it has just queued. When they land
+/// in time, the frame draws them as the frame would without the step thread.
 const LANDING_WAIT: Duration = Duration::from_millis(2);
 
 /// Degrees of view per unit of mouse motion (JA's `m_yaw` 0.022 at
@@ -1873,27 +1873,25 @@ impl Authority {
         self.finish_drained(drained);
     }
 
-    /// Waits for the ticks in flight as `StepPolicy::landing` says. With
-    /// `Landing::Timed` a frame waits up to `LANDING_WAIT`, and only when the
-    /// step thread was idle as the frame began and its recent ticks say they
-    /// can land in time, so it never waits behind an earlier frame's ticks.
+    /// With `Landing::Timed`, a frame waits only when its own ticks are the
+    /// only ones queued, so it never waits behind an earlier frame's ticks.
     fn wait_landed(&mut self, queued_now: usize) {
         if self.in_flight() == 0 {
             return;
         }
-        let within = match self.step_policy.landing {
+        let wait = match self.step_policy.landing {
             Landing::Timed => {
                 let expected_us = queued_now as f64 * self.tick_us_ema;
                 if self.saturated_frames > 0 || expected_us > LANDING_WAIT.as_micros() as f64 {
                     return;
                 }
-                Some(LANDING_WAIT)
+                Wait::Until(Instant::now() + LANDING_WAIT)
             }
-            Landing::Always => None,
+            Landing::Always => Wait::Unbounded,
         };
         let _span = bevy::log::info_span!("sim.wait").entered();
         let started = Instant::now();
-        let drained = Stepper::wait_landed(&mut self.world, &mut self.stepper, within);
+        let drained = Stepper::wait_landed(&mut self.world, &mut self.stepper, wait);
         self.metrics.record_wait(started.elapsed());
         self.finish_drained(drained);
     }
@@ -3702,13 +3700,14 @@ fn advance(
         .unwrap_or(authority.last.tick)
         .max(authority.last.tick);
     let paused_view = waiting || installing || !playing;
-    let in_flight_ms = crate::view_clock::in_flight_ms(
+    let in_flight = crate::view_clock::in_flight(
         rate,
         &authority.last,
         issued_tick,
         authority.clock.alpha(),
         paused_view,
     );
+    let in_flight_ms = in_flight.ms();
     let (previous, newest) = match &presented.1[fresh..] {
         [] => (None, None),
         [only] => (None, Some(only.clone())),
@@ -3746,13 +3745,12 @@ fn advance(
         dt_ms,
         scale,
         tick_ms,
-        in_flight_ms,
+        in_flight,
         newest_landed: &authority.last,
         queued,
         saturated,
         paused: paused_view,
         snap_to_sync: held_ms.is_some() || authority.job.is_some(),
-        caught_up: authority.in_flight() == 0,
         current_view_ms: view_ms(&presented.0),
     });
     if frame_view.held {

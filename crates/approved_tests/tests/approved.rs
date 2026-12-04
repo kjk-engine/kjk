@@ -721,7 +721,8 @@ fn sim_worker_queue() {
 /// `view_held_frames`, safe equal-`time_ms` handling across paused ticks,
 /// slow-motion/pause invariance, queue-mode leave/re-enter continuity,
 /// saturated slow-sim pacing, `ViewMode` state transitions, frame-cadence pacing,
-/// hitches that do not hold the picture back and caught-up pacing (issue 946), rate-independent
+/// hitches that do not hold the picture back, caught-up pacing, frames that
+/// alternate between waiting and not waiting, rate-independent
 /// `in_flight_ms`, and host-level `sim_host::advance` latency when
 /// `Snapshot::time_ms` diverges from `rate.time_ms(tick)`.
 /// Needs `--features rig`; no installs (proposed 2026-11-28, awaiting approval).
@@ -730,7 +731,7 @@ fn view_clock() {
     #[cfg(not(feature = "rig"))]
     println!("view_clock skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 16);
+    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 17);
 }
 
 /// The headgear a conversation hides (`kjk_game::headgear::probes`): a DLG

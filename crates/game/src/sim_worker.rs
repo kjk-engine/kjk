@@ -1,9 +1,9 @@
 //! Persistent background worker for authority world stepping (`sim_host`).
 
 use std::ops::{Deref, DerefMut};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use sim::notice::Notice;
 use sim::{Level, Seat, SimWorld, Snapshot, StepReason, TickInput, step};
@@ -207,6 +207,13 @@ enum Mode {
     Idle,
     Blocking,
     CheckedIn { generation: u64, in_flight: usize },
+}
+
+/// How long `Stepper::wait_landed` waits for ticks to land.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Wait {
+    Unbounded,
+    Until(Instant),
 }
 
 pub(crate) struct Stepper {
@@ -675,11 +682,7 @@ impl Stepper {
             return out;
         };
         stepper.drain_ready(&mut out);
-        if out.ended {
-            stepper.drain_cut(&mut out);
-            stepper.issued_tick = None;
-        }
-        slot.append_talk(&out.stepped);
+        stepper.finish(slot, &mut out);
         out
     }
 
@@ -694,28 +697,20 @@ impl Stepper {
         if stepper.in_flight() == 0 {
             return out;
         }
-        let event = stepper
-            .done
-            .get_mut()
-            .expect("the step thread's channel")
-            .recv()
-            .expect("the sim's step thread answers");
-        Self::apply_event(&mut stepper.mode, event, &mut out);
-        stepper.drain_ready(&mut out);
-        if out.ended {
-            stepper.drain_cut(&mut out);
-            stepper.issued_tick = None;
+        if let Some(event) = stepper.next_event(Wait::Unbounded) {
+            Self::apply_event(&mut stepper.mode, event, &mut out);
         }
-        slot.append_talk(&out.stepped);
+        stepper.drain_ready(&mut out);
+        stepper.finish(slot, &mut out);
         out
     }
 
-    /// Takes the ticks that land within `within` (with no limit when `None`),
-    /// returning once none is in flight.
+    /// Takes the ticks in flight as they land, until none is left or `wait`
+    /// runs out.
     pub(crate) fn wait_landed(
         slot: &mut WorldSlot,
         stepper: &mut Option<Stepper>,
-        within: Option<Duration>,
+        wait: Wait,
     ) -> Drained {
         let mut out = Drained::empty();
         let Some(stepper) = stepper
@@ -724,29 +719,41 @@ impl Stepper {
         else {
             return out;
         };
-        let deadline = within.map(|within| Instant::now() + within);
         while stepper.in_flight() > 0 && !out.ended {
-            let rx = stepper.done.get_mut().expect("the step thread's channel");
-            let event = match deadline {
-                Some(deadline) => {
-                    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                        Ok(event) => event,
-                        Err(RecvTimeoutError::Timeout) => break,
-                        Err(RecvTimeoutError::Disconnected) => {
-                            panic!("the sim's step thread exited")
-                        }
-                    }
-                }
-                None => rx.recv().expect("the sim's step thread answers"),
+            let Some(event) = stepper.next_event(wait) else {
+                break;
             };
             Self::apply_event(&mut stepper.mode, event, &mut out);
         }
+        stepper.finish(slot, &mut out);
+        out
+    }
+
+    /// The step thread's next event, or `None` once `Wait::Until` has passed.
+    /// The deadline is kept by yielding rather than by a timed block, because a
+    /// timed block is only as precise as the system timer. On Windows that is
+    /// 15.6 ms unless a process asks for a finer one.
+    fn next_event(&mut self, wait: Wait) -> Option<StepEvent> {
+        let rx = self.done.get_mut().expect("the step thread's channel");
+        let Wait::Until(deadline) = wait else {
+            return Some(rx.recv().expect("the sim's step thread answers"));
+        };
+        loop {
+            match rx.try_recv() {
+                Ok(event) => return Some(event),
+                Err(TryRecvError::Empty) if Instant::now() >= deadline => return None,
+                Err(TryRecvError::Empty) => std::thread::yield_now(),
+                Err(TryRecvError::Disconnected) => panic!("the sim's step thread exited"),
+            }
+        }
+    }
+
+    fn finish(&mut self, slot: &mut WorldSlot, out: &mut Drained) {
         if out.ended {
-            stepper.drain_cut(&mut out);
-            stepper.issued_tick = None;
+            self.drain_cut(out);
+            self.issued_tick = None;
         }
         slot.append_talk(&out.stepped);
-        out
     }
 
     pub(crate) fn home(slot: &mut WorldSlot, stepper: &mut Option<Stepper>) -> Drained {

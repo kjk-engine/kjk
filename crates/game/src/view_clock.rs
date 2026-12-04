@@ -14,6 +14,11 @@ const VIEW_ERR_GAIN: f64 = 0.25;
 const VIEW_SLEW_SLOW: f64 = 0.15;
 const VIEW_SLEW_FAST: f64 = 0.20;
 const VIEW_SNAP_BEHIND_MS: f64 = 64.0;
+/// How long every frame must have had all its issued ticks land before the
+/// clock draws one tick behind issued time. A frame with ticks still in flight
+/// starts the count again. Frames that alternate between the two then keep the
+/// trailing target, which covers the frames whose ticks land late.
+const VIEW_SETTLE_MS: f64 = 100.0;
 
 pub fn view_ms(presented: &Presented) -> f64 {
     let (previous, current) = (presented.previous(), presented.current());
@@ -21,28 +26,46 @@ pub fn view_ms(presented: &Presented) -> f64 {
         + (current.time_ms as f64 - previous.time_ms as f64) * f64::from(presented.alpha())
 }
 
-/// Pending simulation time (ms) between `last` and `issued_tick` + `clock_alpha`.
+/// Simulation time (ms) that has been issued and not yet drawn from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct InFlight {
+    /// The time of the ticks issued but not landed.
+    pub pending_ms: f64,
+    /// The clock's fraction of the next tick, in ms.
+    pub fraction_ms: f64,
+}
+
+impl InFlight {
+    pub(crate) fn ms(self) -> f64 {
+        self.pending_ms + self.fraction_ms
+    }
+}
+
+/// The simulation time between `last` and `issued_tick` + `clock_alpha`.
 ///
 /// Computed as a relative duration rather than an absolute `rate.time_ms(issued_tick)`
 /// so `ViewClock` stays strictly in `Snapshot::time_ms` coordinates even when
 /// `Snapshot::time_ms` diverges from `rate.time_ms(tick)` (reloaded saves or
 /// tactical breaks `Action::Break`..`Action::Resume`).
-pub(crate) fn in_flight_ms(
+pub(crate) fn in_flight(
     rate: TickRate,
     last: &Snapshot,
     issued_tick: u64,
     clock_alpha: f32,
     paused: bool,
-) -> f64 {
+) -> InFlight {
     if paused || last.paused_by.is_some() {
-        return 0.0;
+        return InFlight::default();
     }
     let issued_tick = issued_tick.max(last.tick);
     let pending_ms = rate
         .time_ms(issued_tick)
         .saturating_sub(rate.time_ms(last.tick));
     let next_tick_ms = f64::from(rate.msec(issued_tick + 1));
-    pending_ms as f64 + f64::from(clock_alpha.clamp(0.0, 1.0)) * next_tick_ms
+    InFlight {
+        pending_ms: pending_ms as f64,
+        fraction_ms: f64::from(clock_alpha.clamp(0.0, 1.0)) * next_tick_ms,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,18 +75,44 @@ pub(crate) enum ViewMode {
     CatchUp,
 }
 
+/// What an async frame has to draw from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Feed {
+    Paused,
+    /// The step thread falls behind the clock, so the frame follows the
+    /// measured landing rate behind the newest landed tick.
+    Saturated,
+    /// Every issued tick has landed.
+    CaughtUp,
+    /// Some issued ticks have not landed yet.
+    Trailing,
+}
+
 pub(crate) struct FrameIn<'a> {
     pub dt_ms: f64,
     pub scale: f32,
     pub tick_ms: f64,
-    pub in_flight_ms: f64,
+    pub in_flight: InFlight,
     pub newest_landed: &'a Arc<Snapshot>,
     pub queued: bool,
     pub saturated: bool,
     pub paused: bool,
     pub snap_to_sync: bool,
-    pub caught_up: bool,
     pub current_view_ms: f64,
+}
+
+impl FrameIn<'_> {
+    fn feed(&self) -> Feed {
+        if self.paused {
+            Feed::Paused
+        } else if self.saturated {
+            Feed::Saturated
+        } else if self.in_flight.pending_ms <= 0.0 {
+            Feed::CaughtUp
+        } else {
+            Feed::Trailing
+        }
+    }
 }
 
 pub(crate) struct PresentedFrame {
@@ -71,16 +120,18 @@ pub(crate) struct PresentedFrame {
     pub held: bool,
 }
 
-/// Monotonic presentation clock for `KJK_STEP_ASYNC`. A frame whose issued
-/// ticks all landed (`FrameIn::caught_up`) is drawn one tick behind issued
-/// time, as sync mode draws it. Otherwise the clock trails issued time by the
-/// recent frame cadence plus a jitter margin (or follows the measured landing
-/// rate behind the newest landed tick when saturated), so views advance in
-/// lockstep with real frame deltas without extrapolating past landed ticks.
+/// Monotonic presentation clock for `KJK_STEP_ASYNC`. Once every frame of the
+/// last `VIEW_SETTLE_MS` had all its issued ticks land, a frame is drawn one
+/// tick behind issued time, as sync mode draws it. Otherwise the clock trails
+/// issued time by the recent frame cadence plus a jitter margin. When the step
+/// thread is saturated, it follows the measured landing rate behind the newest
+/// landed tick instead. Views advance in lockstep with real frame deltas and
+/// never extrapolate past landed ticks.
 ///
 /// The cadence is the second longest of the last `VIEW_CADENCE_FRAMES` frame
-/// times: a steady uneven cadence (VSync, ProMotion) is covered, while a single
-/// hitch is ignored and stops counting 16 frames later.
+/// times. A steady uneven cadence, such as VSync or ProMotion, is covered by
+/// it. A single hitch is ignored, and it leaves the window
+/// `VIEW_CADENCE_FRAMES` frames later.
 pub(crate) struct ViewClock {
     history: VecDeque<Arc<Snapshot>>,
     mode: ViewMode,
@@ -88,6 +139,20 @@ pub(crate) struct ViewClock {
     recent_frames: VecDeque<f64>,
     landing_rate: f64,
     last_newest_ms: f64,
+    caught_up_ms: f64,
+}
+
+/// One frame's move of the drawn time from `render_ms` toward `target_ms`.
+/// The drawn time moves by `step_ms` plus `gain` of the remaining error. It
+/// moves at most `VIEW_SLEW_FAST` faster and `VIEW_SLEW_SLOW` slower than
+/// `step_ms`, unless it is more than `VIEW_SNAP_BEHIND_MS` behind.
+fn slew(render_ms: f64, step_ms: f64, target_ms: f64, gain: f64) -> f64 {
+    let base_ms = render_ms + step_ms;
+    let err = target_ms - base_ms;
+    if err > VIEW_SNAP_BEHIND_MS {
+        return target_ms;
+    }
+    base_ms + (err * gain).clamp(-VIEW_SLEW_SLOW * step_ms, VIEW_SLEW_FAST * step_ms)
 }
 
 impl ViewClock {
@@ -100,6 +165,7 @@ impl ViewClock {
             recent_frames: VecDeque::with_capacity(VIEW_CADENCE_FRAMES),
             landing_rate: 1.0,
             last_newest_ms: start_ms,
+            caught_up_ms: VIEW_SETTLE_MS,
         }
     }
 
@@ -112,6 +178,7 @@ impl ViewClock {
         self.recent_frames.clear();
         self.landing_rate = 1.0;
         self.last_newest_ms = start_ms;
+        self.caught_up_ms = VIEW_SETTLE_MS;
     }
 
     pub(crate) fn push(&mut self, snapshot: Arc<Snapshot>) {
@@ -134,6 +201,7 @@ impl ViewClock {
         self.note_frame(dt_ms);
         self.landing_rate = 1.0;
         self.last_newest_ms = newest_ms;
+        self.caught_up_ms = VIEW_SETTLE_MS;
         self.mode = ViewMode::Async;
     }
 
@@ -165,7 +233,6 @@ impl ViewClock {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn advance_async(
         &mut self,
         dt_ms: f64,
@@ -173,78 +240,50 @@ impl ViewClock {
         tick_ms: f64,
         issued_ms: f64,
         newest_ms: f64,
-        saturated: bool,
-        caught_up: bool,
-        paused: bool,
+        feed: Feed,
     ) -> bool {
         self.note_frame(dt_ms);
-        if paused || dt_ms <= 0.0 || scale <= 0.0 {
+        if feed == Feed::Paused || dt_ms <= 0.0 || scale <= 0.0 {
             self.last_newest_ms = newest_ms;
             return false;
         }
         let requested_dt_ms = dt_ms * f64::from(scale);
-        if saturated {
-            let measured = ((newest_ms - self.last_newest_ms).max(0.0) / requested_dt_ms)
-                .clamp(VIEW_RATE_MIN, 1.0);
-            self.landing_rate += (measured - self.landing_rate) * VIEW_RATE_ALPHA;
+        let measured = if feed == Feed::Saturated {
+            ((newest_ms - self.last_newest_ms).max(0.0) / requested_dt_ms).clamp(VIEW_RATE_MIN, 1.0)
         } else {
-            self.landing_rate += (1.0 - self.landing_rate) * VIEW_RATE_ALPHA;
-        }
+            1.0
+        };
+        self.landing_rate += (measured - self.landing_rate) * VIEW_RATE_ALPHA;
         self.last_newest_ms = newest_ms;
+        self.caught_up_ms = if feed == Feed::CaughtUp {
+            self.caught_up_ms + dt_ms
+        } else {
+            0.0
+        };
 
         let step_ms = requested_dt_ms * self.landing_rate;
-        if caught_up && !saturated {
-            // Behind after a missed wait: catch up no faster than the fallback
-            // does, so the miss is not followed by a lurch.
-            let target_ms = (issued_ms - tick_ms).min(newest_ms);
-            let next_ms = if target_ms - (self.render_ms + step_ms) > VIEW_SNAP_BEHIND_MS {
-                target_ms
-            } else {
-                target_ms.min(self.render_ms + step_ms * (1.0 + VIEW_SLEW_FAST))
-            };
-            self.render_ms = self.render_ms.max(next_ms);
-            return false;
-        }
-        let target_lag_ms = if saturated {
-            // Under saturation `target_ref_ms` is already `newest_ms` (behind
-            // `issued_ms` by the in-flight queue), so we only need a small
-            // jitter buffer for ±1 tick landing quantization rather than a full
-            // extra frame of lag.
-            1.5 * tick_ms
-        } else {
-            self.cadence_ms() + VIEW_JITTER_TICKS * tick_ms
+        let (target_ms, gain) = match feed {
+            // The newest landed tick is already behind issued time by the
+            // ticks in flight, so a margin for landing a tick early or late is
+            // enough.
+            Feed::Saturated => (newest_ms - VIEW_JITTER_TICKS * tick_ms, VIEW_ERR_GAIN),
+            Feed::CaughtUp if self.caught_up_ms >= VIEW_SETTLE_MS => (issued_ms - tick_ms, 1.0),
+            _ => (
+                issued_ms - self.cadence_ms() - VIEW_JITTER_TICKS * tick_ms,
+                VIEW_ERR_GAIN,
+            ),
         };
-        let target_ref_ms = if saturated { newest_ms } else { issued_ms };
-        let ideal_ms = target_ref_ms - target_lag_ms;
-        let base_ms = self.render_ms + step_ms;
-        let err = ideal_ms - base_ms;
-        let next_ms = if err > VIEW_SNAP_BEHIND_MS {
-            ideal_ms.max(self.render_ms)
-        } else {
-            let correction =
-                (err * VIEW_ERR_GAIN).clamp(-VIEW_SLEW_SLOW * step_ms, VIEW_SLEW_FAST * step_ms);
-            base_ms + correction
-        };
+        let next_ms = slew(self.render_ms, step_ms, target_ms, gain);
         let held = next_ms > newest_ms;
         self.render_ms = next_ms.clamp(self.render_ms, newest_ms);
         held
     }
 
     fn advance_catchup(&mut self, dt_ms: f64, settled_ms: f64) -> bool {
+        let next_ms = slew(self.render_ms, dt_ms.max(0.0), settled_ms, 1.0);
+        self.render_ms = next_ms.min(settled_ms).max(self.render_ms);
         if self.render_ms + 1e-3 >= settled_ms {
             self.render_ms = self.render_ms.max(settled_ms);
-            self.mode = ViewMode::Sync;
-            return false;
-        }
-        if settled_ms - self.render_ms > VIEW_SNAP_BEHIND_MS {
-            self.render_ms = settled_ms;
-            self.mode = ViewMode::Sync;
-            return false;
-        }
-        let step = dt_ms.max(0.0) * (1.0 + VIEW_SLEW_FAST);
-        self.render_ms = (self.render_ms + step).min(settled_ms);
-        if self.render_ms + 1e-3 >= settled_ms {
-            self.render_ms = settled_ms;
             self.mode = ViewMode::Sync;
             false
         } else {
@@ -258,16 +297,14 @@ impl ViewClock {
             if self.mode != ViewMode::Async {
                 self.seed(frame.current_view_ms, frame.dt_ms, newest_ms);
             }
-            let issued_ms = newest_ms + frame.in_flight_ms.max(0.0);
+            let issued_ms = newest_ms + frame.in_flight.ms().max(0.0);
             let held = self.advance_async(
                 frame.dt_ms,
                 frame.scale,
                 frame.tick_ms,
                 issued_ms,
                 newest_ms,
-                frame.saturated,
-                frame.caught_up,
-                frame.paused,
+                frame.feed(),
             );
             return PresentedFrame {
                 presented: Self::bracket(&self.history, self.render_ms),
@@ -378,7 +415,7 @@ pub fn probes() -> sim::probe::Checks {
         }
         let issued_ms = (frame as f64) * 2.5;
         let newest_ms = snaps[landed_idx].time_ms as f64;
-        burst_clock.advance_async(4.0, 1.0, 8.0, issued_ms, newest_ms, false, false, false);
+        burst_clock.advance_async(4.0, 1.0, 8.0, issued_ms, newest_ms, Feed::Trailing);
         let p = ViewClock::bracket(&burst_clock.history, burst_clock.render_ms).expect("bracketed");
         let ms = view_ms(&p);
         if ms + 1e-6 < prev_ms || ms > newest_ms + 1e-6 {
@@ -393,25 +430,29 @@ pub fn probes() -> sim::probe::Checks {
 
     let mut hold_clock = ViewClock::new(snaps[0].clone());
     hold_clock.push(snaps[1].clone());
-    hold_clock.seed(0.0, 8.0, snaps[1].time_ms as f64);
     let newest_ms = snaps[1].time_ms as f64;
     let mut held_hits = 0usize;
     let mut clamp_ok = true;
     for frame in 1..=10 {
-        let held = hold_clock.advance_async(
-            8.0,
-            1.0,
-            8.0,
-            (frame as f64) * 12.0,
-            newest_ms,
-            false,
-            false,
-            false,
-        );
-        if held {
+        let out = hold_clock.present(&FrameIn {
+            dt_ms: 8.0,
+            scale: 1.0,
+            tick_ms: 8.0,
+            in_flight: InFlight {
+                pending_ms: (frame as f64) * 12.0 - newest_ms,
+                fraction_ms: 0.0,
+            },
+            newest_landed: &snaps[1],
+            queued: true,
+            saturated: false,
+            paused: false,
+            snap_to_sync: false,
+            current_view_ms: 0.0,
+        });
+        if out.held {
             held_hits += 1;
         }
-        let p = ViewClock::bracket(&hold_clock.history, hold_clock.render_ms).expect("bracketed");
+        let p = out.presented.expect("bracketed");
         if hold_clock.render_ms > newest_ms + 1e-9 || view_ms(&p) > newest_ms + 1e-9 {
             clamp_ok = false;
         }
@@ -435,15 +476,34 @@ pub fn probes() -> sim::probe::Checks {
     let at_paused = ViewClock::bracket(&paused_hist, paused_ms).expect("at paused");
     let paused_pass = paused_ok && (view_ms(&at_paused) - paused_ms).abs() < 1e-6;
 
-    let mut pause_clock = ViewClock::new(snaps[2].clone());
-    pause_clock.seed(16.0, 8.0, 56.0);
-    let paused_held = pause_clock.advance_async(16.0, 1.0, 8.0, 64.0, 56.0, false, false, true);
-    let mut full_clock = ViewClock::new(snaps[2].clone());
-    full_clock.seed(16.0, 8.0, 56.0);
-    full_clock.advance_async(8.0, 1.0, 8.0, 64.0, 56.0, false, false, false);
-    let mut slow_clock = ViewClock::new(snaps[2].clone());
-    slow_clock.seed(16.0, 8.0, 56.0);
-    slow_clock.advance_async(8.0, 0.25, 8.0, 64.0, 56.0, false, false, false);
+    // Three clocks start at 16 ms with the newest landed tick at 56 ms and
+    // ticks issued up to 64 ms. One is paused, one runs at full speed and one
+    // at a quarter speed.
+    let scaled = |dt_ms: f64, scale: f32, paused: bool| {
+        let mut clock = ViewClock::new(snaps[2].clone());
+        for snap in &snaps[3..=7] {
+            clock.push(snap.clone());
+        }
+        let out = clock.present(&FrameIn {
+            dt_ms,
+            scale,
+            tick_ms: 8.0,
+            in_flight: InFlight {
+                pending_ms: 8.0,
+                fraction_ms: 0.0,
+            },
+            newest_landed: &snaps[7],
+            queued: true,
+            saturated: false,
+            paused,
+            snap_to_sync: false,
+            current_view_ms: 16.0,
+        });
+        (clock, out.held)
+    };
+    let (pause_clock, paused_held) = scaled(16.0, 1.0, true);
+    let (full_clock, _) = scaled(8.0, 1.0, false);
+    let (slow_clock, _) = scaled(8.0, 0.25, false);
     let scale_pass = !paused_held
         && (pause_clock.render_ms - 16.0).abs() < 1e-9
         && slow_clock.render_ms > 16.0
@@ -495,13 +555,15 @@ pub fn probes() -> sim::probe::Checks {
             dt_ms: 19.0,
             scale: 1.0,
             tick_ms: 8.0,
-            in_flight_ms: 16.0,
+            in_flight: InFlight {
+                pending_ms: 16.0,
+                fraction_ms: 0.0,
+            },
             newest_landed: newest,
             queued: true,
             saturated: frame >= 3,
             paused: false,
             snap_to_sync: false,
-            caught_up: false,
             current_view_ms: sat_prev,
         });
         let p = out.presented.expect("sat presented");
@@ -557,13 +619,15 @@ pub fn probes() -> sim::probe::Checks {
             dt_ms: 34.0,
             scale: 1.0,
             tick_ms: 8.0,
-            in_flight_ms: 32.0,
+            in_flight: InFlight {
+                pending_ms: 32.0,
+                fraction_ms: 0.0,
+            },
             newest_landed: newest,
             queued: true,
             saturated: frame >= 3,
             paused: false,
             snap_to_sync: false,
-            caught_up: false,
             current_view_ms: low_fps_prev,
         });
         let p = out.presented.expect("low_fps presented");
@@ -587,13 +651,15 @@ pub fn probes() -> sim::probe::Checks {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        in_flight_ms: 0.0,
+        in_flight: InFlight {
+            pending_ms: 0.0,
+            fraction_ms: 0.0,
+        },
         newest_landed: &snaps[1],
         queued: false,
         saturated: false,
         paused: false,
         snap_to_sync: false,
-        caught_up: false,
         current_view_ms: 0.0,
     });
     trans_clock.push(snaps[1].clone());
@@ -603,39 +669,45 @@ pub fn probes() -> sim::probe::Checks {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        in_flight_ms: 16.0,
+        in_flight: InFlight {
+            pending_ms: 16.0,
+            fraction_ms: 0.0,
+        },
         newest_landed: &snaps[3],
         queued: true,
         saturated: false,
         paused: false,
         snap_to_sync: false,
-        caught_up: false,
         current_view_ms: 0.0,
     });
     let catchup_out = trans_clock.present(&FrameIn {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        in_flight_ms: 0.0,
+        in_flight: InFlight {
+            pending_ms: 0.0,
+            fraction_ms: 0.0,
+        },
         newest_landed: &snaps[3],
         queued: false,
         saturated: false,
         paused: false,
         snap_to_sync: false,
-        caught_up: false,
         current_view_ms: 0.0,
     });
     let snap_out = trans_clock.present(&FrameIn {
         dt_ms: 8.0,
         scale: 1.0,
         tick_ms: 8.0,
-        in_flight_ms: 0.0,
+        in_flight: InFlight {
+            pending_ms: 0.0,
+            fraction_ms: 0.0,
+        },
         newest_landed: &snaps[3],
         queued: false,
         saturated: false,
         paused: false,
         snap_to_sync: true,
-        caught_up: false,
         current_view_ms: 0.0,
     });
     let transitions_pass = sync_out.presented.is_none()
@@ -652,14 +724,14 @@ pub fn probes() -> sim::probe::Checks {
         let mut clock = ViewClock::new(initial.clone());
         let mut acc = sim::Accumulator::new(rate, 0);
         let mut landed = initial;
-        let mut in_flight: Vec<(u64, u32)> = Vec::new();
+        let mut issued: Vec<(u64, u32)> = Vec::new();
         let mut prev_view = 0.0f64;
         let mut held_after = 0usize;
         let mut min_ratio = f64::INFINITY;
         let mut max_ratio = 0.0f64;
         let mut mono = true;
         for (idx, &dt_ms) in frame_dts.iter().enumerate() {
-            for (tick, msec) in in_flight.drain(..) {
+            for (tick, msec) in issued.drain(..) {
                 let s = Arc::new(step(
                     &mut w,
                     tick,
@@ -670,23 +742,21 @@ pub fn probes() -> sim::probe::Checks {
                 clock.push(s.clone());
                 landed = s;
             }
-            in_flight = acc.advance_budget(
+            issued = acc.advance_budget(
                 std::time::Duration::from_secs_f64(dt_ms / 1000.0),
                 sim::MAX_CATCH_UP,
                 sim::MAX_CATCH_UP,
             );
-            let in_flight_ms = in_flight_ms(rate, &landed, acc.tick(), acc.alpha(), false);
             let out = clock.present(&FrameIn {
                 dt_ms,
                 scale: 1.0,
                 tick_ms: 1000.0 / f64::from(rate.hz()),
-                in_flight_ms,
+                in_flight: in_flight(rate, &landed, acc.tick(), acc.alpha(), false),
                 newest_landed: &landed,
                 queued: true,
                 saturated: false,
                 paused: false,
                 snap_to_sync: false,
-                caught_up: false,
                 current_view_ms: prev_view,
             });
             let p = out.presented.expect("cadence presented");
@@ -719,11 +789,12 @@ pub fn probes() -> sim::probe::Checks {
     let (heavy_held, heavy_min, heavy_max, heavy_mono) = run_cadence(&heavy_dts, 12);
     let heavy_pass = heavy_mono && heavy_held == 0 && heavy_min >= 0.96 && heavy_max <= 1.04;
 
-    // `waits(idx, hitch)` says whether a frame's ticks land within the host's
-    // wait (`caught_up`); otherwise they land as the next frame begins. The
-    // trail is how far the picture is behind the newest landed tick, which is
-    // how far it is behind the newest input beyond the frame still in flight.
-    // It is checked from 15 frames after each hitch and each missed wait.
+    // `lands(idx, hitch)` says whether a frame's ticks land within the host's
+    // wait. Otherwise they land as the next frame begins. A frame whose ticks
+    // are still in flight when it draws has missed its wait. The trail is how
+    // far the picture is behind the newest landed tick. That is how far it is
+    // behind the newest input, beyond the frame still in flight. The trail is
+    // checked from 15 frames after each hitch and each missed wait.
     struct WaitRun {
         held: usize,
         missed: usize,
@@ -731,7 +802,7 @@ pub fn probes() -> sim::probe::Checks {
         pace: (f64, f64),
         mono: bool,
     }
-    let run_waits = |frame_dts: &[f64], waits: &dyn Fn(usize, bool) -> bool| -> WaitRun {
+    let run_waits = |frame_dts: &[f64], lands: &dyn Fn(usize, bool) -> bool| -> WaitRun {
         let rate = TickRate::default();
         let tick_ms = 1000.0 / f64::from(rate.hz());
         let mut w = SimWorld::new(sim::WorldConfig::one_seat(), Level::arena()).expect("waits");
@@ -742,7 +813,7 @@ pub fn probes() -> sim::probe::Checks {
         let mut late: Vec<(u64, u32)> = Vec::new();
         let mut prev_view = 0.0f64;
         let mut last_miss: Option<usize> = None;
-        let mut prev_caught_up = true;
+        let mut prev_missed = false;
         let mut run = WaitRun {
             held: 0,
             missed: 0,
@@ -772,28 +843,26 @@ pub fn probes() -> sim::probe::Checks {
                 1,
             );
             let hitch = dt_ms > 50.0;
-            let caught_up = waits(idx, hitch);
-            if hitch || (!caught_up && prev_caught_up) {
-                last_miss = Some(idx);
-            }
-            prev_caught_up = caught_up;
-            if caught_up {
+            if lands(idx, hitch) {
                 land(issued, &mut clock, &mut landed);
             } else {
                 late = issued;
             }
-            let in_flight_ms = in_flight_ms(rate, &landed, acc.tick(), acc.alpha(), false);
+            let missed = !late.is_empty();
+            if hitch || (missed && !prev_missed) {
+                last_miss = Some(idx);
+            }
+            prev_missed = missed;
             let out = clock.present(&FrameIn {
                 dt_ms,
                 scale: 1.0,
                 tick_ms,
-                in_flight_ms,
+                in_flight: in_flight(rate, &landed, acc.tick(), acc.alpha(), false),
                 newest_landed: &landed,
                 queued: true,
                 saturated: false,
                 paused: false,
                 snap_to_sync: false,
-                caught_up,
                 current_view_ms: prev_view,
             });
             let vm = view_ms(&out.presented.expect("waits presented"));
@@ -802,7 +871,7 @@ pub fn probes() -> sim::probe::Checks {
             }
             if idx >= 20 {
                 run.held += usize::from(out.held);
-                run.missed += usize::from(!caught_up);
+                run.missed += usize::from(missed);
                 let pace = (vm - prev_view) / dt_ms;
                 run.pace = (run.pace.0.min(pace), run.pace.1.max(pace));
                 if last_miss.is_none_or(|at| idx >= at + 15) {
@@ -822,10 +891,11 @@ pub fn probes() -> sim::probe::Checks {
             _ => 16.67,
         })
         .collect();
-    // Three hitches over 50 ms among 16.7 ms frames, each frame's ticks landing
-    // within the wait; then with the hitches' waits and every twentieth
-    // frame's wait missed; then with no frame waiting. A hitch that leaves the
-    // picture more than `VIEW_SNAP_BEHIND_MS` behind snaps it forward instead.
+    // The frames are 16.7 ms long, with three hitches of 55, 60 and 58 ms.
+    // In the first run, every frame's ticks land within the wait. In the
+    // second, the ticks of the hitches and of every twentieth frame land late.
+    // In the third, no frame's ticks land within the wait. A hitch that leaves
+    // the picture more than `VIEW_SNAP_BEHIND_MS` behind snaps it forward.
     let waited = run_waits(&hitch_dts, &|_, _| true);
     let missed = run_waits(&hitch_dts, &|idx, hitch| !hitch && idx % 20 != 10);
     let unwaited = run_waits(&hitch_dts, &|_, _| false);
@@ -848,6 +918,20 @@ pub fn probes() -> sim::probe::Checks {
     let caught_pace_pass = [&caught_promo, &caught_heavy]
         .iter()
         .all(|run| run.mono && run.held == 0 && run.pace.0 >= 0.96 && run.pace.1 <= 1.04);
+
+    // Frames that alternate between waiting and not waiting. At 60 frames a
+    // second, every other frame's ticks land within the wait, as when the
+    // ticks' expected step time sits near the wait's limit. On a 240 Hz
+    // display, no frame waits, so the frames with no tick due are caught up
+    // and the frames with a tick due are not.
+    let alternating = run_waits(&vec![16.67; 130], &|idx, _| idx % 2 == 0);
+    let fast_display = run_waits(&vec![1000.0 / 240.0; 400], &|_, _| false);
+    let alternating_pass = [&alternating, &fast_display].iter().all(|run| {
+        run.mono
+            && run.held == 0
+            && run.pace.0 >= 1.0 - VIEW_SLEW_SLOW - 1e-6
+            && run.pace.1 <= 1.0 + VIEW_SLEW_FAST + 1e-6
+    });
 
     // Campaign history with tactical breaks > VIEW_SNAP_BEHIND_MS (20 paused ticks = 160 ms skew
     // between `rate.time_ms(tick)` and `snapshot.time_ms`).
@@ -895,8 +979,8 @@ pub fn probes() -> sim::probe::Checks {
             sim::MAX_CATCH_UP,
             sim::MAX_CATCH_UP,
         );
-        let in_flight_ms = in_flight_ms(rate, &camp_last, camp_acc.tick(), camp_acc.alpha(), false);
-        let age_ms = in_flight_ms;
+        let camp_in_flight = in_flight(rate, &camp_last, camp_acc.tick(), camp_acc.alpha(), false);
+        let age_ms = camp_in_flight.ms();
         if !(0.0..=64.0).contains(&age_ms) {
             camp_age_ok = false;
         }
@@ -904,13 +988,12 @@ pub fn probes() -> sim::probe::Checks {
             dt_ms,
             scale: 1.0,
             tick_ms: 1000.0 / f64::from(rate.hz()),
-            in_flight_ms,
+            in_flight: camp_in_flight,
             newest_landed: &camp_last,
             queued: true,
             saturated: false,
             paused: false,
             snap_to_sync: false,
-            caught_up: false,
             current_view_ms: camp_prev,
         });
         let p = out.presented.expect("camp presented");
@@ -935,16 +1018,16 @@ pub fn probes() -> sim::probe::Checks {
         s.paused_by = paused_by;
         s
     };
-    let f125 = in_flight_ms(rate_125, &snap_at(2_763_970, None), 2_763_972, 0.5, false);
-    let f60_0 = in_flight_ms(rate_60, &snap_at(0, None), 0, 0.0, false);
-    let f60_1 = in_flight_ms(rate_60, &snap_at(0, None), 1, 0.0, false);
-    let f60_2_from_0 = in_flight_ms(rate_60, &snap_at(0, None), 2, 0.0, false);
-    let f60_2_from_1 = in_flight_ms(rate_60, &snap_at(1, None), 3, 0.0, false);
-    let f60_3 = in_flight_ms(rate_60, &snap_at(0, None), 3, 0.0, false);
-    let clamped_low = in_flight_ms(rate_125, &snap_at(100, None), 90, -0.5, false);
-    let clamped_high = in_flight_ms(rate_125, &snap_at(100, None), 101, 1.5, false);
-    let paused_flag = in_flight_ms(rate_125, &snap_at(100, None), 102, 0.5, true);
-    let paused_world = in_flight_ms(rate_125, &snap_at(100, Some(Seat(0))), 102, 0.5, false);
+    let f125 = in_flight(rate_125, &snap_at(2_763_970, None), 2_763_972, 0.5, false).ms();
+    let f60_0 = in_flight(rate_60, &snap_at(0, None), 0, 0.0, false).ms();
+    let f60_1 = in_flight(rate_60, &snap_at(0, None), 1, 0.0, false).ms();
+    let f60_2_from_0 = in_flight(rate_60, &snap_at(0, None), 2, 0.0, false).ms();
+    let f60_2_from_1 = in_flight(rate_60, &snap_at(1, None), 3, 0.0, false).ms();
+    let f60_3 = in_flight(rate_60, &snap_at(0, None), 3, 0.0, false).ms();
+    let clamped_low = in_flight(rate_125, &snap_at(100, None), 90, -0.5, false).ms();
+    let clamped_high = in_flight(rate_125, &snap_at(100, None), 101, 1.5, false).ms();
+    let paused_flag = in_flight(rate_125, &snap_at(100, None), 102, 0.5, true).ms();
+    let paused_world = in_flight(rate_125, &snap_at(100, Some(Seat(0))), 102, 0.5, false).ms();
     let rate_pass = (f125 - 20.0).abs() < 1e-6
         && f60_0.abs() < 1e-6
         && (f60_1 - 16.0).abs() < 1e-6
@@ -1084,6 +1167,25 @@ pub fn probes() -> sim::probe::Checks {
                     caught_heavy.held,
                     caught_heavy.pace.0,
                     caught_heavy.pace.1
+                ),
+            ),
+        ),
+        (
+            "alternating_waits_do_not_hold_the_picture",
+            sim::probe::check(
+                alternating_pass,
+                format!(
+                    "60 fps: missed {}, held {}, ratio [{:.3}, {:.3}]; 240 Hz: missed {}, held {}, ratio [{:.3}, {:.3}] (mono {} {})",
+                    alternating.missed,
+                    alternating.held,
+                    alternating.pace.0,
+                    alternating.pace.1,
+                    fast_display.missed,
+                    fast_display.held,
+                    fast_display.pace.0,
+                    fast_display.pace.1,
+                    alternating.mono,
+                    fast_display.mono
                 ),
             ),
         ),
