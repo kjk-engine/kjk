@@ -7,7 +7,7 @@
 //! derives on `Surface` and `Surface::moved`. That pull request fits one
 //! fixed place per body with it. Here it sets where a swinging hilt rests.
 
-use asset_odyssey::model::{Matrix, ModelIr};
+use asset_odyssey::model::{Matrix, ModelIr, SkinIr};
 use bevy::prelude::*;
 
 use crate::scene::to_mat4;
@@ -28,6 +28,14 @@ pub(crate) struct BodySkin<'a> {
     /// Per mesh, its triangles (vertex indexes) and whether each one's
     /// winding faces against its vertex normals.
     parts: Vec<(usize, Vec<[u32; 3]>, Vec<bool>)>,
+}
+
+/// The node that moves vertex `vertex` of `skin` the most.
+pub(crate) fn top_joint(skin: &SkinIr, vertex: usize) -> Option<usize> {
+    let joints = skin.vertex_joints.get(vertex)?;
+    let weights = skin.vertex_weights.get(vertex)?;
+    let top = (0..4).max_by(|&a, &b| weights[a].total_cmp(&weights[b]))?;
+    skin.joints.get(usize::from(joints[top])).copied()
 }
 
 /// The node `node` and every node under it.
@@ -111,17 +119,11 @@ impl<'a> BodySkin<'a> {
             };
             let arm_vertex = |vertex: usize| {
                 hung_on_arm
-                    || mesh.skin.as_ref().is_some_and(|skin| {
-                        let (joints, weights) = (
-                            skin.vertex_joints.get(vertex),
-                            skin.vertex_weights.get(vertex),
-                        );
-                        joints.zip(weights).is_some_and(|(joints, weights)| {
-                            let top = (0..4).max_by(|&a, &b| weights[a].total_cmp(&weights[b]));
-                            top.and_then(|slot| skin.joints.get(usize::from(joints[slot])))
-                                .is_some_and(|joint| arms.contains(joint))
-                        })
-                    })
+                    || mesh
+                        .skin
+                        .as_ref()
+                        .and_then(|skin| top_joint(skin, vertex))
+                        .is_some_and(|joint| arms.contains(&joint))
             };
             let (mut triangles, mut flips) = (Vec::new(), Vec::new());
             for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {

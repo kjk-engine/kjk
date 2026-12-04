@@ -166,8 +166,9 @@ pub(super) fn rest_poses() -> Result<String, String> {
     )
 }
 
-/// The Jedi robes of both games, and TSL's armours with a skirt behind.
-/// TSL's robes and skirts hang from bones of their own.
+/// The Jedi robes of both games, and TSL's armours `pfbmm` and `pmbmm`,
+/// which hang a skirt behind. TSL's robes and skirts hang from bones of
+/// their own.
 const ROBES: [(vfs::Game, &str); 10] = [
     (vfs::Game::Kotor1, "pfbim"),
     (vfs::Game::Kotor1, "pmbim"),
@@ -181,14 +182,19 @@ const ROBES: [(vfs::Game, &str); 10] = [
     (vfs::Game::Kotor2, "pmbnm"),
 ];
 
-/// On a robe, K1's single hilt leans out by at most this many degrees, and
-/// stands at most this far (degrees) off straight down with the legs in
-/// the rest pose. Its belt loop lies at most this far (metres) from the
-/// body's middle. Measured over the robe, TSL's female Jedi robe `pfbnm`
-/// leaned 12 degrees out and stood at 17.5, and the male one's loop lay
-/// 24 cm out.
+/// On a robe, K1's single hilt leans out by at most this many degrees.
+/// Measured over its robe, TSL's female Jedi robe `pfbnm` had the hilt
+/// lean 12 degrees out.
 const ROBE_LEAN_OUT_MOST: f32 = 9.0;
+
+/// On a robe, with the legs in the rest pose, K1's single hilt stands at
+/// most this many degrees off straight down. Measured over its robe,
+/// `pfbnm` had it stand at 17.5 degrees.
 const ROBE_STANDS_MOST: f32 = 16.0;
+
+/// On a robe, the belt loop lies at most this far (metres) from the
+/// body's middle. Measured over its robe, TSL's male Jedi robe `pmbnm` had
+/// the loop 24 cm out.
 const ROBE_LOOP_MOST: f32 = 0.19;
 
 /// K1's single hilt on each side of each body of `ROBES`: it hangs from

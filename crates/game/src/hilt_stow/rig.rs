@@ -1,14 +1,15 @@
 //! Where a body's belt is and how wide its hips, thighs and shins are, for
 //! hanging a hilt clear of them (`HipRig`).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use asset_odyssey::hooks;
-use asset_odyssey::model::ModelIr;
+use asset_odyssey::model::{MeshIr, ModelIr};
 use bevy::prelude::*;
 
-use super::skin::{BodySkin, Surface};
+use super::skin::{BodySkin, Surface, top_joint};
 use super::{HiltKind, Tapered, percentile};
 
 /// The right and the left thigh's node.
@@ -54,6 +55,11 @@ const OUTER_SIDE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 /// The bones of a TSL robe's or an armour's skirt have this in their names
 /// (`rrobe1_g`, `lrobe1_g`, `mrobe1_g`, `frobe1_g`, hung from the torso).
 const ROBE: &str = "robe";
+
+/// A skinned mesh belongs to a robe when robe bones move at least this
+/// share of its vertices. A loincloth over the thighs, of which they move
+/// a tenth, stays part of the body.
+const ROBE_SHARE: f32 = 0.25;
 
 /// A vertex the pelvis moves and that lies more than this far (metres)
 /// below the hip joints belongs to a K1 robe's skirt, and counts toward the
@@ -320,32 +326,38 @@ impl HipRig {
     }
 }
 
-/// Body model `ir` without its robe: every mesh of which a vertex is
-/// moved mostly by a robe bone (`ROBE`), its upper edge on the torso
-/// included. TSL's Jedi robes hang such a coat over the body, open in
-/// front, and some of its armours a skirt behind. The hilt hangs from the
-/// belt under them.
-fn without_robe(ir: &ModelIr) -> std::borrow::Cow<'_, ModelIr> {
-    let robe = |mesh: &asset_odyssey::model::MeshIr| {
-        mesh.skin.as_ref().is_some_and(|skin| {
-            skin.vertex_joints
-                .iter()
-                .zip(&skin.vertex_weights)
-                .any(|(joints, weights)| {
-                    let top = (0..4).max_by(|&a, &b| weights[a].total_cmp(&weights[b]));
-                    top.and_then(|slot| skin.joints.get(usize::from(joints[slot])))
-                        .is_some_and(|&joint| {
-                            ir.nodes[joint].name.to_ascii_lowercase().contains(ROBE)
-                        })
-                })
-        })
+/// Body model `ir` without its robe: every mesh hung from a robe bone
+/// (`ROBE`), and every skinned mesh of which robe bones move at least
+/// `ROBE_SHARE` of the vertices, its upper edge on the torso included.
+/// TSL's Jedi robes hang such a coat over the body, open in front, and its
+/// armours `pfbmm` and `pmbmm` a skirt behind. The hilt hangs from the belt
+/// under them.
+fn without_robe(ir: &ModelIr) -> Cow<'_, ModelIr> {
+    let robe_bone = |node: usize| ir.nodes[node].name.to_ascii_lowercase().contains(ROBE);
+    let hangs_from_robe = |mesh: &MeshIr| match &mesh.skin {
+        Some(skin) => {
+            let moved = (0..skin.vertex_joints.len())
+                .filter(|&vertex| top_joint(skin, vertex).is_some_and(robe_bone))
+                .count();
+            moved > 0 && moved as f32 >= ROBE_SHARE * skin.vertex_joints.len() as f32
+        }
+        None => {
+            let mut at = ir.nodes[mesh.node].parent;
+            while let Some(node) = at {
+                if robe_bone(node) {
+                    return true;
+                }
+                at = ir.nodes[node].parent;
+            }
+            false
+        }
     };
-    if !ir.meshes.iter().any(robe) {
-        return std::borrow::Cow::Borrowed(ir);
+    if !ir.meshes.iter().any(hangs_from_robe) {
+        return Cow::Borrowed(ir);
     }
     let mut body = ir.clone();
-    body.meshes.retain(|mesh| !robe(mesh));
-    std::borrow::Cow::Owned(body)
+    body.meshes.retain(|mesh| !hangs_from_robe(mesh));
+    Cow::Owned(body)
 }
 
 /// The radius that leaves `OUTER_SHARE` of `gaps` within it, clamped to
