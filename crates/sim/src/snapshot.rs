@@ -604,9 +604,9 @@ impl ObjectState {
         player_closed: false,
     };
 
-    /// An open door's state, set by anything but a player's reopening: it
-    /// forgets that a player closed it.
-    pub fn open_as(&mut self, state: u8) {
+    /// A door opened to `state` by anything but a player's use: it forgets
+    /// that a player closed it.
+    pub fn open_by_other(&mut self, state: u8) {
         self.state = state;
         self.player_closed = false;
     }

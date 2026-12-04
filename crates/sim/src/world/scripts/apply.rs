@@ -693,7 +693,7 @@ pub(in crate::world) fn apply(
                     _ => u8::from(open),
                 };
                 if open {
-                    object.state.open_as(state);
+                    object.state.open_by_other(state);
                 } else {
                     object.state.state = state;
                 }

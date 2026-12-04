@@ -81,8 +81,8 @@ fn quarrel() -> Dlg {
     dlg
 }
 
-/// The entries shown, in order, when the main character takes the persuade reply
-/// of `dialog` and the roll `k_con_perseasy` is `roll`.
+/// The entries shown, in order, when the main character takes the persuade
+/// reply of `dialog` and the roll `k_con_perseasy` is `roll`.
 fn shown(dialog: &str, roll: i32, altered: bool) -> Result<Vec<u32>, String> {
     let mut other_line = quarrel();
     other_line.replies[REPLY_PERSUADE].text.strref += 1;

@@ -143,7 +143,7 @@ pub(super) fn interact(
             // Blocked by it, as KOTOR's walker is: its `OnBlocked` hears.
             blocked.0.push((by, door));
             if let Some(state) = opening {
-                object.state.open_as(state);
+                object.state.open_by_other(state);
                 opened.0.push((door, Some(by), scripts::Opening::Opened));
             }
         }
