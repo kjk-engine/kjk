@@ -1,6 +1,7 @@
 //! A world made, restored from a snapshot, and taken as one: what every
 //! change to the snapshot's format touches.
 
+use super::stages::staged;
 use super::*;
 
 pub(super) type EntityRow = (
@@ -262,7 +263,15 @@ impl SimWorld {
         let away = switch::leaves_area_with_rules(game, &world.resource::<super::RuleBookRes>().0);
         for entity in &snapshot.entities {
             let mut spawned = world.spawn(Id(entity.id));
-            sync_entity(&mut spawned, entity, &instances, &driving, tsl, away);
+            sync_entity(
+                &mut spawned,
+                entity,
+                &instances,
+                &snapshot.progress.careers,
+                &driving,
+                tsl,
+                away,
+            );
         }
         let schedule = build_schedule();
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
@@ -371,7 +380,15 @@ impl SimWorld {
                 }
                 None => self.world.spawn(Id(entity.id)),
             };
-            sync_entity(&mut em, entity, &instances, &driving, tsl, away);
+            sync_entity(
+                &mut em,
+                entity,
+                &instances,
+                &snapshot.progress.careers,
+                &driving,
+                tsl,
+                away,
+            );
         }
         Ok(())
     }
@@ -653,6 +670,7 @@ fn sync_entity(
     em: &mut bevy_ecs::world::EntityWorldMut<'_>,
     entity: &EntityState,
     instances: &Instances,
+    careers: &std::collections::BTreeMap<u32, crate::levels::Career>,
     driving: &[Seat],
     tsl: bool,
     away: bool,
@@ -665,6 +683,12 @@ fn sync_entity(
             let mut sheet = entity.sheet.unwrap_or_else(Sheet::dev_soldier);
             if tsl {
                 sheet.flags |= flags::TSL;
+            }
+            sheet.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
+            if sheet.mastery & !crate::combat::sheet::mastery::ELIGIBLE == 0
+                && let Some(career) = careers.get(&entity.id.0)
+            {
+                sheet.mastery = crate::combat::sheet::mastery::with_classes(sheet.mastery, career);
             }
             let fighter = entity.fighter.unwrap_or_else(|| Fighter::of(&sheet));
             em.insert((Player(player), Fighting(fighter), PlayerSheet(sheet)));
@@ -728,7 +752,24 @@ fn sync_entity(
             } else {
                 em.remove::<(Player, Fighting, Avatar)>();
             }
-            if let Some(sheet) = entity.sheet {
+            if let Some(mut sheet) = entity.sheet {
+                if kind == ObjectKind::Creature
+                    && entity.fighter.is_some_and(|f| f.mind.leader.is_some())
+                    && tsl
+                {
+                    sheet.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
+                }
+                if sheet.mastery & !crate::combat::sheet::mastery::ELIGIBLE == 0 {
+                    if let Some(career) = careers.get(&entity.id.0) {
+                        sheet.mastery =
+                            crate::combat::sheet::mastery::with_classes(sheet.mastery, career);
+                    } else if let Some(facts) = instances.facts(index) {
+                        sheet.mastery = crate::combat::sheet::mastery::with_classes(
+                            sheet.mastery,
+                            &facts.classes,
+                        );
+                    }
+                }
                 em.insert(PlayerSheet(sheet));
             } else {
                 em.remove::<PlayerSheet>();
@@ -750,92 +791,74 @@ pub(super) fn build_schedule() -> Schedule {
     schedule.set_executor(SingleThreadedExecutor::new());
     schedule.add_systems(
         (
-            party::breaks.in_set(Stage::SessionBreaks),
+            staged(party::breaks, Stage::SessionBreaks),
             (
-                drivers::assign
-                    .run_if(on_authority)
-                    .in_set(Stage::InputDrivers),
-                minigame::steer.in_set(Stage::InputMinigame),
+                staged(drivers::assign, Stage::InputDrivers),
+                staged(minigame::steer, Stage::InputMinigame),
                 (
-                    scene::hold.in_set(Stage::InputSceneHold),
-                    remote::launch
-                        .run_if(on_authority)
-                        .in_set(Stage::InputRemoteLaunch),
-                    hold_talkers.in_set(Stage::InputHoldTalkers),
-                    restrict_seats.in_set(Stage::InputRestrictSeats),
-                    ready_grenades.in_set(Stage::InputReadyGrenades),
+                    staged(scene::hold, Stage::InputSceneHold),
+                    staged(remote::launch, Stage::InputRemoteLaunch),
+                    staged(hold_talkers, Stage::InputHoldTalkers),
+                    staged(restrict_seats, Stage::InputRestrictSeats),
+                    staged(ready_grenades, Stage::InputReadyGrenades),
                 )
                     .chain(),
                 (
-                    made_faces.in_set(Stage::DecideFaces),
-                    minds::think.run_if(on_authority).in_set(Stage::DecideMinds),
+                    staged(made_faces, Stage::DecideFaces),
+                    staged(minds::think, Stage::DecideMinds),
                 )
                     .chain(),
-                powers::force.in_set(Stage::PreForce),
+                staged(powers::force, Stage::PreForce),
                 (
-                    stances::picks.in_set(Stage::PreStances),
-                    feat_styles::feat_styles.in_set(Stage::PreFeatStyles),
-                    move_actors.in_set(Stage::MoveActors),
-                    remote::flight::fly.in_set(Stage::MoveRemoteFlight),
-                    remote::kit::kit
-                        .run_if(on_authority)
-                        .in_set(Stage::MoveRemoteKit),
+                    staged(stances::picks, Stage::PreStances),
+                    staged(feat_styles::feat_styles, Stage::PreFeatStyles),
+                    staged(move_actors, Stage::MoveActors),
+                    staged(remote::flight::fly, Stage::MoveRemoteFlight),
+                    staged(remote::kit::kit, Stage::MoveRemoteKit),
                 )
                     .chain(),
-                fire.in_set(Stage::CombatFire),
-                sabers::sabers.in_set(Stage::CombatSabers),
+                staged(fire, Stage::CombatFire),
+                staged(sabers::sabers, Stage::CombatSabers),
                 (
-                    strikes::strikes.in_set(Stage::CombatStrikes),
-                    grapples::grapples.in_set(Stage::CombatGrapples),
+                    staged(strikes::strikes, Stage::CombatStrikes),
+                    staged(grapples::grapples, Stage::CombatGrapples),
                 )
                     .chain(),
-                fly.in_set(Stage::CombatBolts),
+                staged(fly, Stage::CombatBolts),
                 (
-                    hurt.in_set(Stage::HitHurt),
-                    objects::objects.in_set(Stage::HitObjects),
-                    party::combat.in_set(Stage::HitPartyCombat),
-                    falls::falls.run_if(on_authority).in_set(Stage::HitFalls),
+                    staged(hurt, Stage::HitHurt),
+                    staged(objects::objects, Stage::HitObjects),
+                    staged(party::combat, Stage::HitPartyCombat),
+                    staged(falls::falls, Stage::HitFalls),
                 )
                     .chain(),
                 (
-                    interact.in_set(Stage::WorldInteract),
-                    party::ready.in_set(Stage::WorldPartyReady),
+                    staged(interact, Stage::WorldInteract),
+                    staged(party::ready, Stage::WorldPartyReady),
                 )
                     .chain(),
-                containers::containers.in_set(Stage::WorldContainers),
+                staged(containers::containers, Stage::WorldContainers),
                 (
-                    locks::locks.run_if(on_authority).in_set(Stage::WorldLocks),
-                    covert::covert
-                        .run_if(on_authority)
-                        .in_set(Stage::WorldCovert),
+                    staged(locks::locks, Stage::WorldLocks),
+                    staged(covert::covert, Stage::WorldCovert),
                 )
                     .chain(),
-                wander.in_set(Stage::WorldWander),
-                spawn_wanderers
-                    .run_if(on_authority)
-                    .in_set(Stage::WorldSpawnWanderers),
+                staged(wander, Stage::WorldWander),
+                staged(spawn_wanderers, Stage::WorldSpawnWanderers),
                 (
-                    integrate.in_set(Stage::PostIntegrate),
-                    charting::explore
-                        .run_if(on_authority)
-                        .in_set(Stage::PostExplore),
+                    staged(integrate, Stage::PostIntegrate),
+                    staged(charting::explore, Stage::PostExplore),
                 )
                     .chain(),
-                expire.in_set(Stage::PostExpire),
-                history::remember
-                    .run_if(on_authority)
-                    .in_set(Stage::PostHistory),
+                staged(expire, Stage::PostExpire),
+                staged(history::remember, Stage::PostHistory),
                 (
-                    (
-                        scripts::scripts.in_set(Stage::StoryScripts),
-                        scene::hold.in_set(Stage::StorySceneHold),
-                        scripts::apply.in_set(Stage::StoryApply),
-                        locks::refused.in_set(Stage::StoryLocksRefused),
-                        super::shut_in::free_shut_in.in_set(Stage::StoryFreeShutIn),
-                    )
-                        .chain()
-                        .run_if(on_authority),
-                    bars::settle.run_if(on_authority).in_set(Stage::StoryBars),
+                    staged(scripts::scripts, Stage::StoryScripts),
+                    staged(scene::hold, Stage::StorySceneHold),
+                    staged(scripts::apply, Stage::StoryApply),
+                    staged(locks::refused, Stage::StoryLocksRefused),
+                    staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
+                    staged(bars::settle, Stage::StoryBars),
                 )
                     .chain(),
             )

@@ -710,9 +710,8 @@ impl State {
             .filter(|_| (carried || worn) && facts.ready(worn))
             .filter(|row| target == who || within(library, *row, from, at))
             .ok_or(Notice::CannotUse)?;
-        let pressed = target == who
-            && crate::combat::items::use_of(row)
-                .is_some_and(|known| known != crate::combat::items::Use::Grenade);
+        let pressed =
+            target == who && crate::combat::items::use_of(row).is_some_and(|known| !known.thrown());
         let shield = facts.shield;
         // A kind a button takes leaves the goods as its use lands
         // (`combat::items::press`); any other now.

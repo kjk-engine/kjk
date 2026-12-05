@@ -833,20 +833,27 @@ impl<'a> Player<'a> {
             // captured pose's to the new one's.
             let joints = |f: &[Local]| [limb.upper, limb.lower, limb.end].map(|bone| at(f, bone));
             let parts = [(limb.upper, 0), (limb.lower, 1)];
+            let new = [hip, knee, ankle];
+            // The knee's plane in the most bent of the three poses: a knee
+            // held straight has none of its own to side with.
+            let plane = |j: [Vec3; 3]| (j[1] - j[0]).cross(j[2] - j[1]);
+            let bent = [plane(joints(&was)), plane(joints(&will)), plane(new)]
+                .into_iter()
+                .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+                .unwrap_or(Vec3::ZERO);
             let rolls = |f: &[Local]| {
                 let j = joints(f);
                 parts.map(|(bone, i)| {
-                    bend_frame(j, i, f[bone].0 * Vec3::X)
+                    bend_frame(j, i, f[bone].0 * Vec3::X, bent)
                         .map(|frame| (frame.inverse() * f[bone].0).normalize())
                 })
             };
             let (from, to) = (rolls(&was), rolls(&will));
-            let new = [hip, knee, ankle];
             // Straight legs have no plane: the bone's own side, blended.
             let fallback = |bone: usize| now[bone].0 * Vec3::X;
             let mut wanted = BTreeMap::new();
             for (k, &(bone, i)) in parts.iter().enumerate() {
-                let turn = match (from[k], to[k], bend_frame(new, i, fallback(bone))) {
+                let turn = match (from[k], to[k], bend_frame(new, i, fallback(bone), bent)) {
                     (Some(a), Some(b), Some(frame)) => {
                         let b = if a.dot(b) < 0.0 { -b } else { b };
                         (frame * a.slerp(b, t)).normalize()
@@ -877,8 +884,12 @@ impl<'a> Player<'a> {
 /// joints (hip, knee, ankle): along the bone, then the knee's bend axis
 /// square to it, then their cross product. A limb nearly straight has no
 /// bend axis: `side` (the bone's own, blended) stands in as it straightens,
-/// kept on the same side as the bend's. `None` for a bone with no length.
-fn bend_frame(joints: [Vec3; 3], i: usize, side: Vec3) -> Option<Quat> {
+/// kept on the side of `bent`, the knee's plane in the blend's most bent
+/// pose. A straight knee's own plane is too small to pick that side: a
+/// landing from a flip's straight legs then took the thigh and shin half a
+/// turn round their own lines in one frame. `None` for a bone with no
+/// length.
+fn bend_frame(joints: [Vec3; 3], i: usize, side: Vec3, bent: Vec3) -> Option<Quat> {
     let along = (joints[i + 1] - joints[i]).try_normalize()?;
     let (thigh, shin) = (joints[1] - joints[0], joints[2] - joints[1]);
     let bend = thigh.cross(shin);
@@ -888,7 +899,7 @@ fn bend_frame(joints: [Vec3; 3], i: usize, side: Vec3) -> Option<Quat> {
     let sine = bend.length() / (thigh.length() * shin.length()).max(1e-9);
     let w = ((sine - 0.02) / 0.08).clamp(0.0, 1.0);
     let axis = square(bend).normalize_or_zero();
-    let side = if side.dot(axis) < 0.0 { -side } else { side };
+    let side = if side.dot(bent) < 0.0 { -side } else { side };
     let axis = (axis * w + side * (1.0 - w)).try_normalize()?;
     Some(Quat::from_mat3(&Mat3::from_cols(along, axis, along.cross(axis))).normalize())
 }

@@ -2,23 +2,34 @@
 //! (`docs/SIM.md`, section "Areas").
 //!
 //! `data/sim-areas.json` assigns every file under `crates/sim/src` to one
-//! area or to the probes. The counter reads each file as text. It finds the
-//! paths that start with `crate::` or `super::`, resolves each one to the
-//! file of its module, and records the area of that file. A file counts once
-//! for each other area it refers to, however many times it does so.
+//! area or to the probes. The counter reads each file with the Rust parser
+//! `syn` and removes every item, statement, field, match arm and list
+//! element marked `#[cfg(feature = "probes")]`. It then reads the paths of
+//! the file, in `use` lines, in code and in the bodies of macros. A path
+//! counts when it starts with `crate`, `super` or `self`, with a module of
+//! the file's own module, or with a name that the module imports. The
+//! counter resolves each path to the module it names, and records the area
+//! of that module. A file counts once for each other area it refers to,
+//! however many times it does so.
 //!
-//! The counter leaves out comments, the inside of string and character
-//! literals, and every item marked `#[cfg(feature = "probes")]`. A name that
-//! is not a module of the crate root, such as `crate::Command`, is a
-//! re-export of `lib.rs` and counts as a reference to the crate root's area.
-//! Names that arrive through a glob import or a re-export are not followed,
-//! so the counts are a lower bound. `data/sim-area-edges.json` lists the
-//! files with `use super::*;` so that this hidden part cannot grow.
+//! A name that a module imports with `use` is followed to the module it
+//! comes from. `crate::party::Party` therefore resolves through the line
+//! `pub use world::party;` of `lib.rs` to `world/party.rs`. A path that names
+//! the crate root and then a name the root neither declares nor imports is
+//! an error. Names that arrive through a glob import are not followed, so
+//! the counts are a lower bound. `data/sim-area-edges.json` lists the files
+//! with a glob import of a module of the crate, so that this hidden part
+//! cannot grow.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+use quote::ToTokens;
 use serde_json::Value;
+use syn::punctuated::Punctuated;
+use syn::visit_mut::{self, VisitMut};
+use syn::{Attribute, Expr, ImplItem, Item, Meta, Stmt, TraitItem, UseTree};
 
 /// The table of areas, relative to the workspace.
 pub const AREAS_FILE: &str = "data/sim-areas.json";
@@ -29,11 +40,9 @@ pub const SIM_SOURCE: &str = "crates/sim/src";
 /// The area that every other area may refer to without a pin.
 pub const SHARED: &str = "shared";
 
-/// The attribute that marks an item compiled only for the probes, as its
-/// tokens. Whitespace may stand between the tokens.
-const PROBES_ATTRIBUTE: [&str; 9] = ["#", "[", "cfg", "(", "feature", "=", "\"probes\"", ")", "]"];
-
-const GLOB_IMPORT: &str = "use super::*;";
+/// The most imports one path may pass through before the counter calls it
+/// a loop.
+const MOST_HOPS: usize = 16;
 
 /// The table of `data/sim-areas.json`.
 ///
@@ -85,6 +94,14 @@ fn module_of(key: &str) -> Vec<String> {
     key.split('/').map(str::to_string).collect()
 }
 
+/// The name of a module path in messages, `lib` for the crate root.
+fn module_name(module: &[String]) -> String {
+    match module.is_empty() {
+        true => "lib".to_string(),
+        false => module.join("::"),
+    }
+}
+
 impl Areas {
     /// Reads the table from the text of `data/sim-areas.json`.
     pub fn parse(json: &str) -> Result<Self, String> {
@@ -109,7 +126,9 @@ impl Areas {
         names
     }
 
-    fn is_probe(&self, key: &str) -> bool {
+    /// Whether the file at `path`, under `crates/sim/src`, is a probe file.
+    pub fn is_probe_file(&self, path: &str) -> bool {
+        let key = file_key(path);
         key.split('/')
             .any(|part| part == "probes" || part.ends_with("_probes"))
             || self.probes.iter().any(|entry| entry_matches(entry, key))
@@ -118,7 +137,7 @@ impl Areas {
     /// The area of a file key. It is `None` for a probe file, and an error
     /// when no entry or more than one entry matches the file.
     fn area_of(&self, key: &str) -> Result<Option<&str>, String> {
-        if self.is_probe(key) {
+        if self.is_probe_file(key) {
             return Ok(None);
         }
         let matches: Vec<(&str, &str)> = self
@@ -158,7 +177,7 @@ pub struct Census {
     /// For each file, the other areas it refers to and the modules of each
     /// of those areas that it names.
     pub refers: BTreeMap<String, BTreeMap<String, BTreeSet<String>>>,
-    /// The files that contain `use super::*;`.
+    /// The files with a glob import of a module of the crate.
     pub globs: BTreeSet<String>,
 }
 
@@ -203,8 +222,8 @@ impl Census {
     }
 
     /// Compares this census with the text of `data/sim-area-edges.json`. An
-    /// edge above its pin, an edge below its pin, a new file with
-    /// `use super::*;` and a listed file without it are each a problem.
+    /// edge above its pin, an edge below its pin, a new file with a glob
+    /// import and a listed file without one are each a problem.
     pub fn check(&self, names: &[&str], pins_json: &str) -> Vec<String> {
         let pins: Value = match serde_json::from_str(pins_json) {
             Ok(pins) => pins,
@@ -231,12 +250,20 @@ impl Census {
             };
             let count = files.len() as u64;
             if count > pin {
+                let named: Vec<String> = files
+                    .iter()
+                    .map(|file| {
+                        let modules = &self.refers[*file][to];
+                        let modules: Vec<&str> = modules.iter().map(String::as_str).collect();
+                        format!("{file} (names {})", modules.join(", "))
+                    })
+                    .collect();
                 problems.push(format!(
                     "{count} files of {from} now refer to {to}, more than the {pin} that \
                      {EDGES_FILE} allows. The files are: {}. A new reference from one area \
                      to another needs a reason in the pull request description. Remove the \
                      reference, or raise the number for \"{key}\" and give the reason.",
-                    files.join(", ")
+                    named.join(", ")
                 ));
             } else if count < pin {
                 problems.push(format!(
@@ -258,14 +285,15 @@ impl Census {
             .filter(|file| !listed.contains(file.as_str()))
         {
             problems.push(format!(
-                "{file} contains `{GLOB_IMPORT}`. Import the names it uses one by one. A glob \
-                 import hides which areas a file refers to."
+                "{file} has a glob import of a module of the crate, such as `use super::*;`. \
+                 Import the names it uses one by one. A glob import hides which areas a \
+                 file refers to."
             ));
         }
         for file in listed.iter().filter(|&&file| !self.globs.contains(file)) {
             problems.push(format!(
-                "{file} no longer contains `{GLOB_IMPORT}`. Remove it from glob_imports in \
-                 {EDGES_FILE}."
+                "{file} no longer has a glob import of a module of the crate. Remove it from \
+                 glob_imports in {EDGES_FILE}."
             ));
         }
         problems
@@ -291,8 +319,12 @@ impl Census {
 }
 
 /// Reads every `.rs` file under `root`, as paths relative to `root` with
-/// `/` between their parts, sorted.
-pub fn read_tree(root: &Path) -> std::io::Result<Vec<(String, String)>> {
+/// `/` between their parts, sorted. A file for which `skip` is true is
+/// listed with no text and is not read.
+pub fn read_tree(
+    root: &Path,
+    skip: impl Fn(&str) -> bool,
+) -> std::io::Result<Vec<(String, String)>> {
     let mut files = Vec::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -303,7 +335,12 @@ pub fn read_tree(root: &Path) -> std::io::Result<Vec<(String, String)>> {
             } else if path.extension().is_some_and(|extension| extension == "rs") {
                 let relative = path.strip_prefix(root).expect("the walk stays under root");
                 let parts: Vec<_> = relative.iter().map(|part| part.to_string_lossy()).collect();
-                files.push((parts.join("/"), std::fs::read_to_string(&path)?));
+                let relative = parts.join("/");
+                let text = match skip(&relative) {
+                    true => String::new(),
+                    false => std::fs::read_to_string(&path)?,
+                };
+                files.push((relative, text));
             }
         }
     }
@@ -311,10 +348,43 @@ pub fn read_tree(root: &Path) -> std::io::Result<Vec<(String, String)>> {
     Ok(files)
 }
 
+/// What a module declares: the names its `use` lines import, with the path
+/// each one names, and the names of its own items.
+#[derive(Debug, Default)]
+struct Declared {
+    imports: BTreeMap<String, Vec<String>>,
+    names: BTreeSet<String>,
+}
+
+/// A module of the crate, which is a file or an inline `mod x { .. }`.
+#[derive(Debug, Default)]
+struct Module {
+    /// The area, or `None` in a probe file.
+    area: Option<String>,
+    declared: Declared,
+}
+
+/// A path that one file names.
+struct Reference {
+    line: usize,
+    /// The module in which the path stands.
+    here: Vec<String>,
+    path: Vec<String>,
+    /// Whether the path ends a `use` line with `*`.
+    glob: bool,
+}
+
+/// Where a path leads.
+struct Located {
+    module: Vec<String>,
+    /// Whether the path names the module itself rather than a name in it.
+    whole: bool,
+}
+
 /// Counts the references between areas in `files`, which are pairs of a
 /// path under `crates/sim/src` and its text. The errors name each file
-/// without an area, each entry that matches no file, and each path that
-/// cannot be resolved.
+/// without an area, each entry that matches no file, each file that does
+/// not parse, and each path that cannot be resolved.
 pub fn census(areas: &Areas, files: &[(String, String)]) -> Result<Census, Vec<String>> {
     let mut problems = Vec::new();
     let keys: Vec<&str> = files.iter().map(|(path, _)| file_key(path)).collect();
@@ -323,52 +393,64 @@ pub fn census(areas: &Areas, files: &[(String, String)]) -> Result<Census, Vec<S
             .unused_entries(&keys)
             .map(|entry| format!("The entry {entry} of {AREAS_FILE} matches no file.")),
     );
-    let mut area_of = BTreeMap::new();
-    for key in &keys {
-        match areas.area_of(key) {
-            Ok(area) => {
-                area_of.insert(module_of(key), area);
+    let mut modules: BTreeMap<Vec<String>, Module> = BTreeMap::new();
+    let mut read = Vec::new();
+    for ((path, source), key) in files.iter().zip(&keys) {
+        let area = match areas.area_of(key) {
+            Ok(area) => area.map(str::to_string),
+            Err(problem) => {
+                problems.push(problem);
+                continue;
             }
-            Err(problem) => problems.push(problem),
+        };
+        let module = module_of(key);
+        modules.insert(
+            module.clone(),
+            Module {
+                area: area.clone(),
+                ..Module::default()
+            },
+        );
+        let Some(area) = area else {
+            continue;
+        };
+        match outline(source, &module) {
+            Ok((declared, references)) => {
+                for (inner, declared) in declared {
+                    let area = Some(area.clone());
+                    modules.insert(inner, Module { area, declared });
+                }
+                read.push((path, area, references));
+            }
+            Err(lines) => problems.extend(lines.into_iter().map(|line| format!("{path}:{line}"))),
         }
     }
     let mut census = Census::default();
-    for ((path, source), key) in files.iter().zip(&keys) {
-        let Some(Some(from)) = area_of.get(&module_of(key)).copied() else {
-            continue;
-        };
-        census.area.insert(path.clone(), from.to_string());
+    for (path, from, references) in read {
+        census.area.insert(path.clone(), from.clone());
         let refers = census.refers.entry(path.clone()).or_default();
-        let found = match references(source, &module_of(key)) {
-            Ok(found) => found,
-            Err(lines) => {
-                problems.extend(lines.into_iter().map(|line| format!("{path}:{line}")));
-                continue;
+        for reference in references {
+            let mut through = Vec::new();
+            match locate(&modules, &reference.here, &reference.path, &mut through) {
+                Ok(Some(located)) => {
+                    if reference.glob && located.whole {
+                        census.globs.insert(path.clone());
+                    }
+                    through.push(located.module);
+                }
+                Ok(None) => {}
+                Err(problem) => {
+                    problems.push(format!("{path}:{}: {problem}", reference.line));
+                    continue;
+                }
             }
-        };
-        if found.glob {
-            census.globs.insert(path.clone());
-        }
-        for (line, target) in found.targets {
-            let Some(len) = (0..=target.len())
-                .rev()
-                .find(|&len| area_of.contains_key(&target[..len]))
-            else {
-                problems.push(format!(
-                    "{path}:{line}: the path {} names no file of the crate.",
-                    target.join("::")
-                ));
-                continue;
-            };
-            let Some(to) = area_of[&target[..len]] else {
-                continue;
-            };
-            if to != from {
-                let module = match len {
-                    0 => "lib".to_string(),
-                    _ => target[..len].join("::"),
-                };
-                refers.entry(to.to_string()).or_default().insert(module);
+            for module in through {
+                if let Some(to) = modules[&module].area.as_ref().filter(|&to| *to != from) {
+                    refers
+                        .entry(to.clone())
+                        .or_default()
+                        .insert(module_name(&module));
+                }
             }
         }
     }
@@ -378,420 +460,458 @@ pub fn census(areas: &Areas, files: &[(String, String)]) -> Result<Census, Vec<S
     }
 }
 
-/// The paths one file names, and whether it has a glob import of its
-/// parent.
-struct Found {
-    /// The line and the resolved module path of each reference.
-    targets: Vec<(usize, Vec<String>)>,
-    glob: bool,
-}
-
-/// Finds the paths that start with `crate::` or `super::` in a file whose
-/// module path is `module`. The error lists `line: message` for each
-/// `super::` that goes above the crate root.
-fn references(source: &str, module: &[String]) -> Result<Found, Vec<String>> {
-    let mut text = clean(source);
-    drop_probe_items(&mut text);
-    let glob = String::from_iter(&text).contains(GLOB_IMPORT);
-    let mut scan = Scan { text: &text, at: 0 };
-    let mut targets = Vec::new();
-    let mut problems = Vec::new();
-    // Each inline module is its name and the brace depth inside it.
-    let mut inline: Vec<(String, usize)> = Vec::new();
-    let mut depth = 0;
-    while scan.at < text.len() {
-        let start = scan.at;
-        match text[start] {
-            '{' => depth += 1,
-            '}' => {
-                if inline.last().is_some_and(|(_, inside)| *inside == depth) {
-                    inline.pop();
-                }
-                depth = depth.saturating_sub(1);
-            }
-            _ => {}
-        }
-        if !scan.word_starts() {
-            scan.at += 1;
-            continue;
-        }
-        let word = scan.ident().expect("a word starts here");
-        if word == "mod" {
-            if let Some(name) = scan.ident_after_space() {
-                scan.skip_space();
-                if scan.peek() == Some('{') {
-                    inline.push((name, depth + 1));
-                }
-            }
-            continue;
-        }
-        let path_start = (word == "crate" || word == "super")
-            && start
-                .checked_sub(1)
-                .is_none_or(|before| text[before] != ':')
-            && !scan.visibility_before(start);
-        if !path_start || !scan.eat("::") {
-            continue;
-        }
-        let here: Vec<String> = module
-            .iter()
-            .cloned()
-            .chain(inline.iter().map(|(name, _)| name.clone()))
-            .collect();
-        let mut paths = Vec::new();
-        scan.tree(vec![word], &mut paths);
-        let line = 1 + text[..start].iter().filter(|&&c| c == '\n').count();
-        for path in paths {
-            match resolve(&path, &here) {
-                Some(target) => targets.push((line, target)),
-                None => problems.push(format!(
-                    "{line}: the path {} goes above the crate root.",
-                    path.join("::")
-                )),
-            }
-        }
+/// The module that `path`, standing in module `here`, leads to. It is
+/// `None` for a path into another crate or to an item of a function. Each
+/// module whose import the path passes through is added to `through`, so
+/// that `crate::motion::HALF_WIDTH` counts as a reference to `motion` even
+/// though `motion` imports the constant from another crate.
+fn locate(
+    modules: &BTreeMap<Vec<String>, Module>,
+    here: &[String],
+    path: &[String],
+    through: &mut Vec<Vec<String>>,
+) -> Result<Option<Located>, String> {
+    let shown = path.join("::");
+    if through.len() > MOST_HOPS {
+        return Err(format!(
+            "the path {shown} passes through more than {MOST_HOPS} imports."
+        ));
     }
-    match problems.is_empty() {
-        true => Ok(Found { targets, glob }),
-        false => Err(problems),
-    }
-}
-
-/// The module path that `path` names from module `here`, or `None` when a
-/// `super` goes above the crate root.
-fn resolve(path: &[String], here: &[String]) -> Option<Vec<String>> {
-    let mut resolved = match path.first().map(String::as_str) {
-        Some("super") => here.to_vec(),
-        _ => Vec::new(),
+    let Some(first) = path.first() else {
+        return Ok(None);
     };
-    for segment in path {
+    let declared = |module: &[String]| modules.get(module).map(|module| &module.declared);
+    let mut whole: Vec<String> = match first.as_str() {
+        "crate" => Vec::new(),
+        "super" | "self" => here.to_vec(),
+        name => {
+            let child = [here, std::slice::from_ref(first)].concat();
+            if modules.contains_key(&child) {
+                here.to_vec()
+            } else if let Some(import) = declared(here).and_then(|d| d.imports.get(name)) {
+                let path = [import.as_slice(), &path[1..]].concat();
+                through.push(here.to_vec());
+                return locate(modules, here, &path, through);
+            } else {
+                return Ok(None);
+            }
+        }
+    };
+    let skip = usize::from(first == "crate");
+    for segment in &path[skip..] {
         match segment.as_str() {
-            "crate" | "self" => {}
+            "self" => {}
             "super" => {
-                resolved.pop()?;
+                if whole.pop().is_none() {
+                    return Err(format!("the path {shown} goes above the crate root."));
+                }
             }
-            name => resolved.push(name.to_string()),
+            name => whole.push(name.to_string()),
         }
     }
-    Some(resolved)
-}
-
-/// The source with its comments blanked and its literals emptied. A newline
-/// stays a newline, so lines keep their numbers. Inside a string literal,
-/// letters, digits, `_` and spaces stay, so that `"probes"` can still be
-/// read, and every other character becomes a space. A character literal
-/// becomes spaces between its quotes.
-fn clean(source: &str) -> Vec<char> {
-    let mut text: Vec<char> = source.chars().collect();
-    let mut at = 0;
-    while at < text.len() {
-        let rest = &text[at..];
-        if rest.starts_with(&['/', '/']) {
-            let end = rest
-                .iter()
-                .position(|&c| c == '\n')
-                .map_or(text.len(), |n| at + n);
-            blank(&mut text, at, end);
-            at = end;
-        } else if rest.starts_with(&['/', '*']) {
-            let (mut nesting, mut end) = (0, at);
-            while end < text.len() {
-                if text[end..].starts_with(&['/', '*']) {
-                    nesting += 1;
-                    end += 2;
-                } else if text[end..].starts_with(&['*', '/']) {
-                    nesting -= 1;
-                    end += 2;
-                    if nesting == 0 {
-                        break;
-                    }
-                } else {
-                    end += 1;
-                }
-            }
-            blank(&mut text, at, end);
-            at = end;
-        } else if let Some(hashes) = string_start(&text, at) {
-            let open = at + hashes.map_or(0, |n| n + 1);
-            let mut end = open + 1;
-            while end < text.len() {
-                match (text[end], hashes) {
-                    ('\\', None) => end += 1,
-                    ('"', None) => break,
-                    ('"', Some(n))
-                        if text[end + 1..]
-                            .iter()
-                            .take(n)
-                            .filter(|&&c| c == '#')
-                            .count()
-                            == n =>
-                    {
-                        break;
-                    }
-                    _ => {}
-                }
-                end += 1;
-            }
-            let len = text.len();
-            for c in &mut text[open + 1..end.min(len)] {
-                if !is_ident(*c) && *c != ' ' && *c != '\n' {
-                    *c = ' ';
-                }
-            }
-            at = end + 1 + hashes.unwrap_or(0);
-        } else if text[at] == '\'' {
-            let close = match text.get(at + 1) {
-                Some('\\') => text
-                    .get(at + 3..)
-                    .and_then(|rest| rest.iter().position(|&c| c == '\''))
-                    .map(|n| at + 3 + n),
-                _ => (text.get(at + 2) == Some(&'\'')).then_some(at + 2),
-            };
-            match close {
-                Some(close) => {
-                    blank(&mut text, at + 1, close);
-                    at = close + 1;
-                }
-                None => at += 1,
-            }
-        } else if is_ident(text[at]) {
-            while at < text.len() && is_ident(text[at]) {
-                at += 1;
-            }
-        } else {
-            at += 1;
+    let len = (0..=whole.len())
+        .rev()
+        .find(|&len| modules.contains_key(&whole[..len]))
+        .ok_or_else(|| format!("the path {shown} starts outside the crate's modules."))?;
+    let module = &whole[..len];
+    if let Some(next) = whole.get(len) {
+        let declared = declared(module).expect("the module was found above");
+        if let Some(import) = declared.imports.get(next) {
+            let path = [import.as_slice(), &whole[len + 1..]].concat();
+            through.push(module.to_vec());
+            return locate(modules, module, &path, through);
+        }
+        if module.is_empty() && !declared.names.contains(next) {
+            return Err(format!(
+                "the path {shown} names {next}, which the crate root neither declares nor \
+                 imports."
+            ));
         }
     }
-    text
+    Ok(Some(Located {
+        module: module.to_vec(),
+        whole: len == whole.len(),
+    }))
 }
 
-fn is_ident(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+/// What one file declares, for itself and for each of its inline modules
+/// with the module path of each, and the paths the file names.
+type Outline = (Vec<(Vec<String>, Declared)>, Vec<Reference>);
+
+/// Reads one file of module `module`. It returns what the file and each of
+/// its inline modules declare, with the module path of each, and the paths
+/// the file names. The error lists `line: message` for a file that does not
+/// parse and for a probe item that the counter cannot remove.
+fn outline(source: &str, module: &[String]) -> Result<Outline, Vec<String>> {
+    let mut file = syn::parse_file(source).map_err(|error| {
+        let line = error.span().start().line;
+        vec![format!("{line}: the file cannot be read as Rust: {error}.")]
+    })?;
+    if is_probes(&file.attrs) {
+        file.items.clear();
+    }
+    DropProbes.visit_file_mut(&mut file);
+    let mut declared = Vec::new();
+    declare(&file.items, &mut module.to_vec(), &mut declared);
+    let mut scan = Scan::default();
+    scan.stream(file.into_token_stream(), &mut module.to_vec());
+    match scan.problems.is_empty() {
+        true => Ok((declared, scan.references)),
+        false => Err(scan.problems),
+    }
 }
 
-/// Whether a string literal starts at `at`. It is `Some(None)` for a plain
-/// string and `Some(Some(n))` for a raw string with `n` times `#`. `clean`
-/// asks this only where a word starts, so an `r` here is never inside a
-/// word.
-fn string_start(text: &[char], at: usize) -> Option<Option<usize>> {
-    match text[at] {
-        '"' => Some(None),
-        'r' => {
-            let hashes = text[at + 1..].iter().take_while(|&&c| c == '#').count();
-            (text.get(at + 1 + hashes) == Some(&'"')).then_some(Some(hashes))
+/// Whether an attribute list holds `#[cfg(feature = "probes")]`.
+fn is_probes(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| is_probes_meta(&attr.meta))
+}
+
+fn is_probes_meta(meta: &Meta) -> bool {
+    let Meta::List(list) = meta else {
+        return false;
+    };
+    let is_probes_value = |value: syn::MetaNameValue| {
+        let Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Str(text),
+            ..
+        }) = &value.value
+        else {
+            return false;
+        };
+        value.path.is_ident("feature") && text.value() == "probes"
+    };
+    list.path.is_ident("cfg") && list.parse_args().is_ok_and(is_probes_value)
+}
+
+/// The attributes of a node of one of the `syn` enums, or none for a kind
+/// that has no attributes.
+macro_rules! attributes {
+    ($node:expr, $kind:ident: $($variant:ident),*) => {
+        match $node {
+            $($kind::$variant(node) => node.attrs.as_slice(),)*
+            _ => &[],
         }
+    };
+}
+
+fn item_attrs(item: &Item) -> &[Attribute] {
+    attributes!(item, Item: Const, Enum, ExternCrate, Fn, ForeignMod, Impl, Macro, Mod, Static,
+        Struct, Trait, TraitAlias, Type, Union, Use)
+}
+
+fn impl_item_attrs(item: &ImplItem) -> &[Attribute] {
+    attributes!(item, ImplItem: Const, Fn, Type, Macro)
+}
+
+fn trait_item_attrs(item: &TraitItem) -> &[Attribute] {
+    attributes!(item, TraitItem: Const, Fn, Type, Macro)
+}
+
+fn expr_attrs(expr: &Expr) -> &[Attribute] {
+    attributes!(expr, Expr: Array, Assign, Async, Await, Binary, Block, Break, Call, Cast,
+        Closure, Const, Continue, Field, ForLoop, Group, If, Index, Infer, Let, Lit, Loop, Macro,
+        Match, MethodCall, Paren, Path, Range, RawAddr, Reference, Repeat, Return, Struct, Try,
+        TryBlock, Tuple, Unary, Unsafe, While, Yield)
+}
+
+fn stmt_attrs(stmt: &Stmt) -> &[Attribute] {
+    match stmt {
+        Stmt::Local(local) => &local.attrs,
+        Stmt::Item(item) => item_attrs(item),
+        Stmt::Expr(expr, _) => expr_attrs(expr),
+        Stmt::Macro(mac) => &mac.attrs,
+    }
+}
+
+fn field_attrs(field: &syn::Field) -> &[Attribute] {
+    &field.attrs
+}
+
+/// A list of nodes from which the nodes marked for the probes can be
+/// removed.
+trait Nodes<T> {
+    fn drop_probes(&mut self, attrs: fn(&T) -> &[Attribute]);
+}
+
+impl<T> Nodes<T> for Vec<T> {
+    fn drop_probes(&mut self, attrs: fn(&T) -> &[Attribute]) {
+        self.retain(|node| !is_probes(attrs(node)));
+    }
+}
+
+impl<T, P> Nodes<T> for Punctuated<T, P> {
+    fn drop_probes(&mut self, attrs: fn(&T) -> &[Attribute]) {
+        *self = std::mem::take(self)
+            .into_pairs()
+            .filter(|pair| !is_probes(attrs(pair.value())))
+            .collect();
+    }
+}
+
+/// Removes every node marked `#[cfg(feature = "probes")]` from a parsed
+/// file.
+struct DropProbes;
+
+/// Each method removes the marked nodes of one list and then visits what is
+/// left.
+macro_rules! drop_probes {
+    ($($visit:ident($node:ty) $($list:ident).+ by $attrs:expr;)*) => {
+        $(fn $visit(&mut self, node: &mut $node) {
+            node.$($list).+.drop_probes($attrs);
+            visit_mut::$visit(self, node);
+        })*
+    };
+}
+
+impl VisitMut for DropProbes {
+    drop_probes! {
+        visit_file_mut(syn::File) items by item_attrs;
+        visit_item_impl_mut(syn::ItemImpl) items by impl_item_attrs;
+        visit_item_trait_mut(syn::ItemTrait) items by trait_item_attrs;
+        visit_item_enum_mut(syn::ItemEnum) variants by |variant| &variant.attrs;
+        visit_fields_named_mut(syn::FieldsNamed) named by field_attrs;
+        visit_fields_unnamed_mut(syn::FieldsUnnamed) unnamed by field_attrs;
+        visit_block_mut(syn::Block) stmts by stmt_attrs;
+        visit_expr_match_mut(syn::ExprMatch) arms by |arm| &arm.attrs;
+        visit_expr_struct_mut(syn::ExprStruct) fields by |field| &field.attrs;
+        visit_expr_array_mut(syn::ExprArray) elems by expr_attrs;
+        visit_expr_tuple_mut(syn::ExprTuple) elems by expr_attrs;
+        visit_expr_call_mut(syn::ExprCall) args by expr_attrs;
+        visit_expr_method_call_mut(syn::ExprMethodCall) args by expr_attrs;
+    }
+
+    fn visit_item_mod_mut(&mut self, node: &mut syn::ItemMod) {
+        if let Some((_, items)) = &mut node.content {
+            items.drop_probes(item_attrs);
+        }
+        visit_mut::visit_item_mod_mut(self, node);
+    }
+}
+
+/// Records what the items of `module` declare, and what its inline
+/// modules declare, into `out`.
+fn declare(items: &[Item], module: &mut Vec<String>, out: &mut Vec<(Vec<String>, Declared)>) {
+    let mut declared = Declared::default();
+    for item in items {
+        let name = match item {
+            Item::Use(item) => {
+                imports(&item.tree, Vec::new(), &mut declared.imports);
+                None
+            }
+            Item::Mod(item) => {
+                if let Some((_, inner)) = &item.content {
+                    module.push(item.ident.to_string());
+                    declare(inner, module, out);
+                    module.pop();
+                }
+                Some(&item.ident)
+            }
+            Item::Const(item) => Some(&item.ident),
+            Item::Enum(item) => Some(&item.ident),
+            Item::ExternCrate(item) => Some(item.rename.as_ref().map_or(&item.ident, |r| &r.1)),
+            Item::Fn(item) => Some(&item.sig.ident),
+            Item::Macro(item) => item.ident.as_ref(),
+            Item::Static(item) => Some(&item.ident),
+            Item::Struct(item) => Some(&item.ident),
+            Item::Trait(item) => Some(&item.ident),
+            Item::TraitAlias(item) => Some(&item.ident),
+            Item::Type(item) => Some(&item.ident),
+            Item::Union(item) => Some(&item.ident),
+            _ => None,
+        };
+        declared.names.extend(name.map(ToString::to_string));
+    }
+    out.push((module.clone(), declared));
+}
+
+/// Adds the names that a `use` tree imports, with the path of each, to
+/// `out`. A glob imports no name the counter can see.
+fn imports(tree: &UseTree, mut prefix: Vec<String>, out: &mut BTreeMap<String, Vec<String>>) {
+    match tree {
+        UseTree::Path(path) => {
+            prefix.push(path.ident.to_string());
+            imports(&path.tree, prefix, out);
+        }
+        UseTree::Name(name) => import(&name.ident, None, prefix, out),
+        UseTree::Rename(rename) => import(&rename.ident, Some(&rename.rename), prefix, out),
+        UseTree::Glob(_) => {}
+        UseTree::Group(group) => {
+            for tree in &group.items {
+                imports(tree, prefix.clone(), out);
+            }
+        }
+    }
+}
+
+/// Adds the name that `ident` of a `use` tree imports, or `rename` when the
+/// tree renames it, to `out`. `self` in a braced list imports the module
+/// that the list is in.
+fn import(
+    ident: &syn::Ident,
+    rename: Option<&syn::Ident>,
+    mut prefix: Vec<String>,
+    out: &mut BTreeMap<String, Vec<String>>,
+) {
+    if ident != "self" {
+        prefix.push(ident.to_string());
+    }
+    let name = match rename {
+        Some(rename) => Some(rename.to_string()),
+        None => prefix.last().cloned(),
+    };
+    if let Some(name) = name.filter(|name| name != "_") {
+        out.insert(name, prefix);
+    }
+}
+
+/// Reads the paths of a token stream.
+#[derive(Default)]
+struct Scan {
+    references: Vec<Reference>,
+    problems: Vec<String>,
+}
+
+fn is_punct(token: Option<&TokenTree>, c: char) -> bool {
+    matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == c)
+}
+
+/// Whether `::` starts at `at`.
+fn path_sep(tokens: &[TokenTree], at: usize) -> bool {
+    matches!(tokens.get(at), Some(TokenTree::Punct(p)) if p.as_char() == ':' && p.spacing() == Spacing::Joint)
+        && is_punct(tokens.get(at + 1), ':')
+}
+
+fn ident(token: Option<&TokenTree>) -> Option<String> {
+    match token {
+        Some(TokenTree::Ident(ident)) => Some(ident.to_string()),
         _ => None,
     }
 }
 
-/// Blanks every item marked `#[cfg(feature = "probes")]`, with its other
-/// attributes. An item ends at a `;` or, outside angle brackets, a `,` that
-/// is not inside brackets of the item. An item with a body ends at the
-/// brace that closes it, unless the code goes on after the brace, as in
-/// `Foo { .. };` or `if a { .. } else { .. }`. An item also ends where the
-/// block around it closes.
-fn drop_probe_items(text: &mut [char]) {
-    let mut at = 0;
-    while at < text.len() {
-        let Some(after) = probes_attribute(text, at) else {
-            at += 1;
-            continue;
-        };
-        let mut scan = Scan { text, at: after };
-        loop {
-            scan.skip_space();
-            if !(scan.peek() == Some('#') && text.get(scan.at + 1) == Some(&'[')) {
-                break;
-            }
-            scan.at = scan
-                .closing(scan.at + 1)
-                .map_or(text.len(), |close| close + 1);
-        }
-        let end = item_end(text, scan.at);
-        blank(text, at, end);
-        at = end;
-    }
-}
-
-/// Turns every character from `from` up to `to` into a space, except the
-/// newlines.
-fn blank(text: &mut [char], from: usize, to: usize) {
-    let to = to.min(text.len());
-    for c in &mut text[from..to] {
-        if *c != '\n' {
-            *c = ' ';
-        }
-    }
-}
-
-/// The end of `#[cfg(feature = "probes")]` when it starts at `at`.
-fn probes_attribute(text: &[char], at: usize) -> Option<usize> {
-    let mut scan = Scan { text, at };
-    PROBES_ATTRIBUTE
-        .iter()
-        .all(|token| scan.eat(token))
-        .then_some(scan.at)
-}
-
-fn item_end(text: &[char], start: usize) -> usize {
-    let (mut depth, mut angle) = (0usize, 0usize);
-    let mut at = start;
-    while at < text.len() {
-        let c = text[at];
-        let before = at.checked_sub(1).map(|n| text[n]);
-        match c {
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' if depth == 0 => return at,
-            ')' | ']' => depth -= 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 && !goes_on(text, at + 1) {
-                    return at + 1;
+impl Scan {
+    /// Reads the paths of `stream`, which stands in module `here`.
+    fn stream(&mut self, stream: TokenStream, here: &mut Vec<String>) {
+        let tokens: Vec<TokenTree> = stream.into_iter().collect();
+        let mut at = 0;
+        while at < tokens.len() {
+            let token = &tokens[at];
+            let line = token.span().start().line;
+            match (token, tokens.get(at + 1), tokens.get(at + 2)) {
+                (TokenTree::Group(group), ..) => {
+                    self.stream(group.stream(), here);
+                    at += 1;
                 }
-            }
-            ';' if depth == 0 => return at + 1,
-            ',' if depth == 0 && angle == 0 => return at + 1,
-            '<' if before.is_some_and(|b| is_ident(b) || b == ':')
-                && text.get(at + 1).is_some_and(|&n| n != '=' && n != ' ') =>
-            {
-                angle += 1
-            }
-            '>' if angle > 0 && before.is_some_and(|b| b != '-' && b != '=') => angle -= 1,
-            _ => {}
-        }
-        at += 1;
-    }
-    text.len()
-}
-
-/// Whether the expression goes on after a closing brace that ends just
-/// before `at`.
-fn goes_on(text: &[char], at: usize) -> bool {
-    let mut scan = Scan { text, at };
-    scan.skip_space();
-    matches!(scan.peek(), Some('.' | '?' | ';' | ',' | ')'))
-        || scan.ident().as_deref() == Some("else")
-}
-
-/// A cursor over cleaned source text.
-struct Scan<'a> {
-    text: &'a [char],
-    at: usize,
-}
-
-impl Scan<'_> {
-    fn peek(&self) -> Option<char> {
-        self.text.get(self.at).copied()
-    }
-
-    fn skip_space(&mut self) {
-        while self.peek().is_some_and(char::is_whitespace) {
-            self.at += 1;
-        }
-    }
-
-    /// Skips spaces and then `token`, or moves nowhere when `token` does
-    /// not come next.
-    fn eat(&mut self, token: &str) -> bool {
-        let start = self.at;
-        self.skip_space();
-        let chars: Vec<char> = token.chars().collect();
-        if self.text[self.at.min(self.text.len())..].starts_with(&chars) {
-            self.at += chars.len();
-            true
-        } else {
-            self.at = start;
-            false
-        }
-    }
-
-    /// Whether an identifier starts at the cursor.
-    fn word_starts(&self) -> bool {
-        self.peek().is_some_and(|c| c.is_alphabetic() || c == '_')
-            && self
-                .at
-                .checked_sub(1)
-                .is_none_or(|before| !is_ident(self.text[before]))
-    }
-
-    fn ident(&mut self) -> Option<String> {
-        if !self.word_starts() {
-            return None;
-        }
-        let start = self.at;
-        while self.peek().is_some_and(is_ident) {
-            self.at += 1;
-        }
-        Some(String::from_iter(&self.text[start..self.at]))
-    }
-
-    fn ident_after_space(&mut self) -> Option<String> {
-        self.skip_space();
-        self.ident()
-    }
-
-    /// Whether the word at `start` follows `(in`, as in `pub(in crate::world)`.
-    fn visibility_before(&self, start: usize) -> bool {
-        let before: String = self.text[..start]
-            .iter()
-            .rev()
-            .filter(|c| !c.is_whitespace())
-            .take(3)
-            .collect();
-        before == "ni("
-    }
-
-    /// The index of the bracket that closes the one at `open`.
-    fn closing(&self, open: usize) -> Option<usize> {
-        let mut depth = 0usize;
-        for (at, &c) in self.text.iter().enumerate().skip(open) {
-            match c {
-                '(' | '[' | '{' => depth += 1,
-                ')' | ']' | '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(at);
+                (TokenTree::Punct(punct), Some(TokenTree::Group(attr)), _)
+                    if punct.as_char() == '#' && attr.delimiter() == Delimiter::Bracket =>
+                {
+                    if syn::parse2::<Meta>(attr.stream()).is_ok_and(|meta| is_probes_meta(&meta)) {
+                        self.problems.push(format!(
+                            "{line}: the counter cannot remove the item marked \
+                             #[cfg(feature = \"probes\")] here. Move the mark to an item, a \
+                             statement, a field, a match arm or a list element."
+                        ));
+                    }
+                    self.stream(attr.stream(), here);
+                    at += 2;
+                }
+                (
+                    TokenTree::Ident(word),
+                    Some(TokenTree::Ident(name)),
+                    Some(TokenTree::Group(body)),
+                ) if word == "mod" && body.delimiter() == Delimiter::Brace => {
+                    here.push(name.to_string());
+                    self.stream(body.stream(), here);
+                    here.pop();
+                    at += 3;
+                }
+                (TokenTree::Ident(word), Some(TokenTree::Group(group)), _)
+                    if word == "pub" && group.delimiter() == Delimiter::Parenthesis =>
+                {
+                    at += 2;
+                }
+                (TokenTree::Ident(word), ..) if word == "use" => {
+                    at += 1;
+                    if path_sep(&tokens, at) {
+                        at += 2;
+                    }
+                    let mut paths = Vec::new();
+                    use_tree(&tokens, &mut at, Vec::new(), &mut paths);
+                    for (path, glob) in paths {
+                        self.push(line, here, path, glob);
                     }
                 }
-                _ => {}
+                (TokenTree::Ident(word), ..)
+                    if path_sep(&tokens, at + 1) && !(at >= 2 && path_sep(&tokens, at - 2)) =>
+                {
+                    let mut path = vec![word.to_string()];
+                    at += 1;
+                    while path_sep(&tokens, at) {
+                        let Some(segment) = ident(tokens.get(at + 2)) else {
+                            break;
+                        };
+                        path.push(segment);
+                        at += 3;
+                    }
+                    self.push(line, here, path, false);
+                }
+                _ => at += 1,
             }
         }
-        None
     }
 
-    /// Reads a use tree after `prefix` and its `::`, and adds each path in
-    /// it to `paths`. A braced list adds one path for each of its parts.
-    fn tree(&mut self, mut prefix: Vec<String>, paths: &mut Vec<Vec<String>>) {
-        loop {
-            if self.eat("{") {
-                while self.at < self.text.len() && !self.eat("}") {
-                    let before = self.at;
-                    self.tree(prefix.clone(), paths);
-                    self.eat(",");
-                    if self.at == before {
-                        self.at += 1;
-                    }
+    fn push(&mut self, line: usize, here: &[String], path: Vec<String>, glob: bool) {
+        if !path.is_empty() {
+            let here = here.to_vec();
+            self.references.push(Reference {
+                line,
+                here,
+                path,
+                glob,
+            });
+        }
+    }
+}
+
+/// Reads a `use` tree from `at` and adds each path in it to `paths`, with
+/// whether the path ends in `*`. A braced list adds one path for each of
+/// its parts.
+fn use_tree(
+    tokens: &[TokenTree],
+    at: &mut usize,
+    mut prefix: Vec<String>,
+    paths: &mut Vec<(Vec<String>, bool)>,
+) {
+    loop {
+        match tokens.get(*at) {
+            Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
+                *at += 1;
+                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
+                let mut inside = 0;
+                while inside < inner.len() {
+                    let before = inside;
+                    use_tree(&inner, &mut inside, prefix.clone(), paths);
+                    inside += usize::from(is_punct(inner.get(inside), ',') || inside == before);
                 }
                 return;
             }
-            if self.eat("*") {
-                break;
+            Some(token) if is_punct(Some(token), '*') => {
+                *at += 1;
+                paths.push((prefix, true));
+                return;
             }
-            match self.ident_after_space() {
-                Some(segment) => prefix.push(segment),
-                None => break,
+            Some(TokenTree::Ident(segment)) => {
+                prefix.push(segment.to_string());
+                *at += 1;
+                if !path_sep(tokens, *at) {
+                    break;
+                }
+                *at += 2;
             }
-            if !self.eat("::") {
-                break;
-            }
+            _ => break,
         }
-        let before_alias = self.at;
-        match self.ident_after_space().as_deref() {
-            Some("as") => {
-                self.ident_after_space();
-            }
-            _ => self.at = before_alias,
-        }
-        paths.push(prefix);
     }
+    if ident(tokens.get(*at)).as_deref() == Some("as") {
+        *at += 2;
+    }
+    paths.push((prefix, false));
 }

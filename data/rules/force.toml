@@ -40,14 +40,14 @@ party, or during a friendly-fire duel. Any other character counts as in
 combat while targeting, engaging or chasing a foe, and for
 {combat.timing.combat_ms:s} after the character's last attack and after the
 last attack against the character.
-A Force Jump
-and a toggled power, such as Force Speed or Force Armor, do not stop
-regeneration. Force points stop regenerating while the character uses
-lightning or a grip power, makes a lightsaber special attack or has a
-thrown lightsaber in the air. A drain power does not stop regeneration in
-this way. Each drain strike pauses it instead, as described under Drain
-Life. Out of combat, the next point returns one full regeneration interval
-after a pause ends. A power that the character keeps going by keeping its
+Force points do not regenerate during a Force Jump, nor while a toggled
+power such as Force Speed, Force Armor, Force Immunity, Affect Mind,
+Fury or Force Sight is active. Force points stop regenerating while the
+character uses lightning or a grip power, makes a lightsaber special
+attack or has a thrown lightsaber in the air. A drain power does not stop
+regeneration in this way. Each drain strike pauses it instead, as described
+under Drain Life. Out of combat, the next point returns one full
+regeneration interval after a pause ends. A power that the character keeps going by keeping its
 key pressed costs its Force points once for the first
 {force.channel.run_ms:s}. After that, it costs the same amount again over
 every {force.channel.impact_every_ms:s} when the power's script runs, or
@@ -1047,11 +1047,11 @@ applies = ["spell:FORCE_POWER_CURE", "spell:FORCE_POWER_HEAL", "spell:FORCE_POWE
 [heal.cost_times]
 name = "Healing Cost Multiplier"
 type = "f32"
-value = 2.0
+value = 1.0
 unit = "×"
 range = [1.0, 5.0]
 summary = "Cure, Heal and Master Heal cost {force.heal.cost_times:bare} times the Force points their descriptions list, before alignment and room adjustments."
-source = "the owner's decision, 2026-11-30"
+source = "KOTOR spells.2da (the owner's decision, 2026-12-05)"
 see = "sim::module::ModuleData::power_cost"
 applies = ["spell:FORCE_POWER_CURE", "spell:FORCE_POWER_HEAL", "spell:FORCE_POWER_MASTER_HEAL"]
 

@@ -1437,6 +1437,10 @@ fn pipeline(
         attributes.push(crate::dangly::SLOT.at_shader_location(7));
         shader_defs.push("DANGLY".into());
     }
+    if kind == Kind::Skinned && layout.0.contains(crate::dangly::SLOT) {
+        attributes.push(crate::dangly::SLOT.at_shader_location(7));
+        shader_defs.push("CLOTH".into());
+    }
     if kind == Kind::Baked {
         attributes.push(PLACE_1.at_shader_location(4));
         attributes.push(PLACE_2.at_shader_location(5));
@@ -1698,7 +1702,8 @@ fn prepare(
                 ready.layer.write((remade, list), &pipelines, gpu);
                 // A mesh written anew since its job was made: the draw
                 // calls and the jobs are made anew for the next frame.
-                if !skin.refresh((&meshes, &allocator), ready.layer.matrices.buffer(), gpu) {
+                let read = (ready.layer.matrices.buffer(), list);
+                if !skin.refresh((&meshes, &allocator), read, gpu) {
                     ready.made_of = None;
                 }
             }

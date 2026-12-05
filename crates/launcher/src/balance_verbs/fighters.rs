@@ -76,6 +76,9 @@ pub(super) fn saber_items(style: Style) -> [Option<&'static str>; 2] {
         _ => [Some(SABER), None],
     }
 }
+/// The word for a character who holds nothing and fights with its fists,
+/// in place of a weapon item's template.
+const FISTS: &str = "fists";
 const SABER: &str = "g_w_lghtsbr01";
 const STAFF: &str = "g_w_dblsbr001";
 
@@ -92,13 +95,13 @@ fn name_of<T: Copy + PartialEq>(list: &[(&'static str, T)], value: T) -> &'stati
 }
 
 impl Spec {
-    /// `[jedi:]<class>:<level>:<fast|medium|strong|dual|staff|weapon item>[+<power|critical|flurry>][:<base><levels>]`
+    /// `[jedi:]<class>:<level>:<fast|medium|strong|dual|staff|fists|weapon item>[+<power|critical|flurry>][:<base><levels>]`
     /// (a class of both games' six: guardian, consular, sentinel, soldier,
-    /// scout, scoundrel), else a template's resref.
+    /// scout, scoundrel), else a template's resref. `fists` holds nothing.
     pub fn parse(text: &str) -> Result<Spec, String> {
         let usage = || {
             format!(
-                "{text}: a template resref, or [jedi:]<guardian|consular|sentinel|soldier|scout|scoundrel>:<level>:<fast|medium|strong|dual|staff|a weapon item's template>[+power|+critical|+flurry, for dual and staff][:soldier<n>|scout<n>|scoundrel<n>]"
+                "{text}: a template resref, or [jedi:]<guardian|consular|sentinel|soldier|scout|scoundrel>:<level>:<fast|medium|strong|dual|staff|fists|a weapon item's template>[+power|+critical|+flurry, for dual and staff][:soldier<n>|scout<n>|scoundrel<n>]"
             )
         };
         if text.is_empty() {
@@ -256,6 +259,7 @@ pub(crate) fn sheet(
         }
     }
     let items = match &build.weapon {
+        Some(item) if item == FISTS => [None, None],
         Some(item) => [Some(item.as_str()), None],
         None => saber_items(build.style),
     };
