@@ -2774,9 +2774,9 @@ pub(super) fn interface_options() -> Vec<Check> {
 /// setting the other way, and Default puts the page back.
 pub(super) fn reticle_options() -> Vec<Check> {
     use crate::draw::{
-        ENEMY_RETICLE, INTERACT_RETICLE, RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS,
-        RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, RETICLES, interact_reticle, kjk_option,
-        reticle_on,
+        ENEMY_RETICLE, ENEMY_RETICLE_STYLE, INTERACT_RETICLE, RETICLE_AWAY, RETICLE_BLASTER,
+        RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, RETICLES,
+        interact_reticle, kjk_option, reticle_on,
     };
     let mut assets = Fake::new();
     assets.layouts.insert("optfeedback", option_list_layout());
@@ -2792,6 +2792,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
     let rows = [
         (crate::strings::INTERACT_RETICLE, true),
         (crate::strings::ENEMY_RETICLE, false),
+        (crate::strings::ENEMY_RETICLE_STYLE, false),
         (crate::strings::RETICLE_AWAY, false),
         (crate::strings::RETICLE_MELEE, false),
         (crate::strings::RETICLE_BLASTER, true),
@@ -2800,6 +2801,13 @@ pub(super) fn reticle_options() -> Vec<Check> {
         (crate::strings::RETICLE_GRENADE, true),
     ]
     .map(|(words, checked)| (words.to_string(), checked));
+    // The style row shows its value after its name, Vanilla while unset.
+    let mut rows = rows;
+    rows[2].0 = format!(
+        "{}: {}",
+        crate::strings::ENEMY_RETICLE_STYLE,
+        crate::strings::ENEMY_RETICLE_VANILLA
+    );
     let unset = std::collections::BTreeMap::new();
     let read: Vec<bool> = RETICLES
         .iter()
@@ -2817,6 +2825,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
     let wanted = [
         (INTERACT_RETICLE, "false"),
         (ENEMY_RETICLE, "true"),
+        (ENEMY_RETICLE_STYLE, "glow"),
         (RETICLE_AWAY, "true"),
         (RETICLE_MELEE, "true"),
         (RETICLE_BLASTER, "false"),
@@ -2862,7 +2871,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the eight rows, ticked as their defaults: {shown:?}"),
+                &format!("the nine rows, ticked as their defaults: {shown:?}"),
                 shown == rows,
             )
         })
@@ -2890,7 +2899,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
                 reset == [Intent::Setting("reset".into(), "options_reticle".into())],
             )
         })
-        .map(|()| "the camera page opens it, title, eight rows ticked as their defaults, activate, default".into())
+        .map(|()| "the camera page opens it, title, nine rows ticked as their defaults, activate, default".into())
     })]
 }
 
