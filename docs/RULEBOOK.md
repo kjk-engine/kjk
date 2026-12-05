@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `9be29e7296fcbbd3`.
+Edition `da294c8b1fa41638`.
 
 ## Contents
 
@@ -2202,7 +2202,7 @@ For one round after a burst, inflicts -4 (Rapid Shot), -2 (Improved), or -1 (Mas
 
 <a id="feats-specials-rapid-shot-min-cadence-ms"></a>**Rapid Shot Minimum Cadence** = **0.35 seconds** (`350 ms`) · `feats.specials.rapid_shot.min_cadence_ms`
 
-Each shot of a Rapid Shot burst counts at least 0.35 seconds of attack time for damage and burst recovery, so rapid-firing repeating blasters scale properly instead of dealing basic spray damage per bolt.
+Each shot of a Rapid Shot burst counts at least 0.35 seconds of attack time when scaling damage and setting burst recovery. Repeating blasters fire faster than 0.35 seconds per shot, so this floor raises their Rapid Shot damage per bolt and burst recovery to match a blaster rifle.
 
 <sub>Source: ours (matching Blaster Rifle refire rate for heavy weapon Rapid Shot). Code: `sim::combat::specials::pull`.</sub>
 
@@ -2256,7 +2256,7 @@ Inflicts -5 Defense for one round after firing.
 
 <a id="feats-specials-sniper-shot-min-cadence-ms"></a>**Sniper Shot Minimum Cadence** = **0.35 seconds** (`350 ms`) · `feats.specials.sniper_shot.min_cadence_ms`
 
-A steadied Sniper Shot counts at least 0.35 seconds of attack time for damage, so fast-firing repeating blasters still deal meaningful aimed-shot damage.
+A steadied Sniper Shot counts at least 0.35 seconds of attack time when scaling damage. Repeating blasters fire faster than 0.35 seconds per shot, so this floor raises their Sniper Shot damage to match a blaster rifle.
 
 <sub>Source: ours (matching Blaster Rifle cadence floor for Sniper Shot). Code: `sim::combat::specials::pull`.</sub>
 
@@ -10745,34 +10745,37 @@ A Sith Lord or a Jedi Master multiplies the pull on party members by ×1.2 / ×1
 A Jedi or Sith class whose alignment reaches full Light Side
 (100) or full Dark Side
 (0) gains a class mastery bonus while at
-extreme alignment. In KOTOR 1 this applies to the player character only; in
-KOTOR 2 it applies to the player and companions, and a base class's mastery
-stacks with its prestige class's mastery.
+extreme alignment. In KOTOR 1 this bonus applies to the player character
+only. In KOTOR 2 it applies to both the player character and companions,
+and a base class's mastery stacks with its prestige class's mastery.
 
 Full Light Side grants +3 Strength
-for Guardians (and Weapon Masters or Marauders), +3
-Constitution for Sentinels (and Watchmen or Assassins), and
-+3 Charisma (KOTOR 1) or Wisdom
-(KOTOR 2) for Consulars (and Jedi Masters or Sith Lords).
+for Guardians (and Weapon Masters or Marauders),
++3 Constitution for Sentinels (and
+Watchmen or Assassins), and +3
+Charisma (KOTOR 1) or Wisdom (KOTOR 2) for Consulars (and Jedi Masters or
+Sith Lords).
 
 Full Dark Side grants +1d8
-physical weapon damage for Guardians, Weapon Masters and Marauders; poison
-immunity (KOTOR 1) or +3 Dexterity
-(KOTOR 2) for Sentinels, Watchmen and Assassins; and
-+50 maximum Force points for
-Consulars, Jedi Masters and Sith Lords.
+weapon damage on every armed attack (melee weapons, lightsabers, and
+blasters, excluding unarmed strikes) for Guardians, Weapon Masters, and
+Marauders. For Sentinels, Watchmen, and Assassins, full Dark Side grants
+poison immunity in KOTOR 1 or +3
+Dexterity in KOTOR 2. For Consulars, Jedi Masters, and Sith Lords, full
+Dark Side grants +50 maximum
+Force points.
 
 <a id="progression-mastery-light-min"></a>**Light Mastery Threshold** = **100** · `progression.mastery.light_min`
 
 Alignment must be at least 100 to gain Light Side mastery.
 
-<sub>Source: Both executables (CSWSCreatureStats alignment mastery threshold). Code: `sim::combat::sheet::Sheet::mastery_side_with_rules`.</sub>
+<sub>Source: both games' alignment mastery threshold. Code: `sim::combat::sheet::Sheet::mastery_side_with_rules`.</sub>
 
 <a id="progression-mastery-dark-max"></a>**Dark Mastery Threshold** = **0** · `progression.mastery.dark_max`
 
 Alignment must be at most 0 to gain Dark Side mastery.
 
-<sub>Source: Both executables (CSWSCreatureStats alignment mastery threshold). Code: `sim::combat::sheet::Sheet::mastery_side_with_rules`.</sub>
+<sub>Source: both games' alignment mastery threshold. Code: `sim::combat::sheet::Sheet::mastery_side_with_rules`.</sub>
 
 <a id="progression-mastery-ability-bonus"></a>**Mastery Ability Bonus** = **3** · `progression.mastery.ability_bonus`
 
@@ -10782,7 +10785,7 @@ Class mastery ability bonuses grant +3 to the class's attribute per eligible cla
 
 <a id="progression-mastery-guardian-dark-dice"></a>**Dark Guardian Damage Dice** = **1** · `progression.mastery.guardian_dark_dice`
 
-Dark Side Guardian, Weapon Master, or Marauder mastery adds 1d8 physical damage per eligible class.
+Dark Side Guardian, Weapon Master, or Marauder mastery adds 1d8 weapon damage per eligible class on every armed attack (excluding unarmed strikes).
 
 <sub>Source: Both games' class mastery rules. Code: `sim::combat::damage::weapon_roll_with_rules`.</sub>
 

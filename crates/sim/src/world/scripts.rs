@@ -2118,7 +2118,7 @@ fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed)
         .iter()
         .filter_map(|(&npc, slot)| Some((slot.object?, npc)))
         .collect();
-    let unjoined_switch = state.party.is_unjoined_switch();
+    let unjoined_switch = state.is_object_switch();
     let differs = current.xp != xp
         || current.journal != state.journal
         || current.careers != state.careers

@@ -698,8 +698,9 @@ fn centre_cancels() -> Result<String, String> {
 }
 
 /// Selecting a wrist launcher dart or rocket picks that item and holds
-/// `holds::LAUNCHER` without readying a hand grenade; up to 16 arc items
-/// stay in view without scrolling.
+/// `holds::LAUNCHER` without readying a hand grenade; an arc with more than
+/// `ARC_SHOWN` (7) items scrolls via `arc_window` without wrapping around the
+/// wheel.
 fn wrist_launcher_arc_and_use() -> Result<String, String> {
     let dart = sim::combat::spells::ITEM_ABILITY_DART_POISON;
     let mut queued = due(
@@ -715,15 +716,19 @@ fn wrist_launcher_arc_and_use() -> Result<String, String> {
         },
         0.01,
     );
-    let window = arc_window(10, 14);
+    let win_start = arc_window(0, 10);
+    let win_end = arc_window(9, 10);
     check(
-        ARC_SHOWN == 16
-            && window == 0
+        ARC_SHOWN == 7
+            && win_start == 0
+            && win_end == 3
             && first == (vec![Action::PickItem { row: dart }], BarUse::default())
             && !first.0.is_empty()
             && second.0.is_empty()
             && second.1.holds == sim::holds::LAUNCHER
             && second.1.buttons == 0,
-        format!("arc {ARC_SHOWN} win {window}, first {first:?}, second {second:?}"),
+        format!(
+            "arc {ARC_SHOWN} wins ({win_start}, {win_end}), first {first:?}, second {second:?}"
+        ),
     )
 }

@@ -437,7 +437,7 @@ type = "u32"
 value = 350
 unit = "ms"
 range = [50, 2000]
-summary = "Each shot of a Rapid Shot burst counts at least {feats.specials.rapid_shot.min_cadence_ms:s} of attack time for damage and burst recovery, so rapid-firing repeating blasters scale properly instead of dealing basic spray damage per bolt."
+summary = "Each shot of a Rapid Shot burst counts at least {feats.specials.rapid_shot.min_cadence_ms:s} of attack time when scaling damage and setting burst recovery. Repeating blasters fire faster than {feats.specials.rapid_shot.min_cadence_ms:s} per shot, so this floor raises their Rapid Shot damage per bolt and burst recovery to match a blaster rifle."
 source = "ours (matching Blaster Rifle refire rate for heavy weapon Rapid Shot)"
 see = "sim::combat::specials::pull"
 
@@ -510,7 +510,7 @@ type = "u32"
 value = 350
 unit = "ms"
 range = [50, 2000]
-summary = "A steadied Sniper Shot counts at least {feats.specials.sniper_shot.min_cadence_ms:s} of attack time for damage, so fast-firing repeating blasters still deal meaningful aimed-shot damage."
+summary = "A steadied Sniper Shot counts at least {feats.specials.sniper_shot.min_cadence_ms:s} of attack time when scaling damage. Repeating blasters fire faster than {feats.specials.sniper_shot.min_cadence_ms:s} per shot, so this floor raises their Sniper Shot damage to match a blaster rifle."
 source = "ours (matching Blaster Rifle cadence floor for Sniper Shot)"
 see = "sim::combat::specials::pull"
 

@@ -2624,12 +2624,26 @@ fn alignment_mastery() -> (&'static str, Result<String, String>) {
     let k2_comp_ds_sent = make(true, 0, &[(5, 10)], true);
 
     let k2_ds_range = damage::damage_range(&k2_ds_stack, &longsword);
+    let ds_saber = Weapon {
+        delivery: crate::combat::sheet::Delivery::Saber(crate::combat::sheet::SaberShape::Single),
+        ..longsword
+    };
+    let ds_blaster = Weapon {
+        delivery: crate::combat::sheet::Delivery::Blaster(crate::combat::sheet::Blaster::Pistol),
+        ..longsword
+    };
+    let ds_saber_range = damage::damage_range(&ds_guardian, &ds_saber);
+    let ds_blaster_range = damage::damage_range(&ds_guardian, &ds_blaster);
+    let ds_unarmed_range = damage::damage_range(&ds_guardian, &Weapon::UNARMED);
     let poison_ok = k1_ds_sent.gear.immune_to(immunity::POISON);
     let fp_diff = i32::from(k1_ds_cons.force_points()) - i32::from(k1_cons_base.force_points());
     let k1_comp_dice = k1_comp_ds.mastery_damage_dice_with_rules(&rules::DEFAULTS);
 
     let ok = ds_range == (5, 19)
         && near_ds_range == (4, 11)
+        && ds_saber_range == (5, 19)
+        && ds_blaster_range == (5, 19)
+        && ds_unarmed_range == (1, 3)
         && k1_ls_guard.abilities[Ability::Strength as usize] == 13
         && poison_ok
         && fp_diff == 50
@@ -2642,7 +2656,7 @@ fn alignment_mastery() -> (&'static str, Result<String, String>) {
         check(
             ok,
             format!(
-                "k1 ds guard {ds_range:?} (at ge=1 {near_ds_range:?}), ls str {}, sent poison {poison_ok}, \
+                "k1 ds guard {ds_range:?} (at ge=1 {near_ds_range:?}, saber {ds_saber_range:?}, blaster {ds_blaster_range:?}, unarmed {ds_unarmed_range:?}), ls str {}, sent poison {poison_ok}, \
                  cons +fp {fp_diff}, k1 comp dice {k1_comp_dice}, k2 ds stack {k2_ds_range:?}, \
                  k2 ls str {}, k2 comp dex {}",
                 k1_ls_guard.abilities[Ability::Strength as usize],

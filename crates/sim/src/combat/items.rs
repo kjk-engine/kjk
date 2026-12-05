@@ -632,6 +632,7 @@ impl Pack {
             .picks
             .item(shelf)
             .and_then(|row| self.left_of(items, row))
+            .filter(|(_, carried)| of_shelf(carried.kind()))
             .or_else(|| match shelf {
                 Shelf::Medpac => self
                     .next(items, |u| u == Use::Antidote)

@@ -297,23 +297,27 @@ fn heal_uses_listed_cost() -> Result<String, String> {
     };
     let ground = crate::determinism::proving_ground();
     let mut module = (**ground.module().ok_or("no module")?).clone();
-    let rows = [
-        FORCE_POWER_CURE,
-        FORCE_POWER_HEAL,
-        FORCE_POWER_MASTER_HEAL,
-        FORCE_POWER_FORCE_BARRIER,
+    let cases = [
+        (FORCE_POWER_CURE, 30),
+        (FORCE_POWER_HEAL, 30),
+        (FORCE_POWER_MASTER_HEAL, 25),
+        (FORCE_POWER_FORCE_BARRIER, 20),
     ];
-    let max_row = rows.into_iter().map(usize::from).max().unwrap_or(0);
+    let max_row = cases
+        .into_iter()
+        .map(|(r, _)| usize::from(r))
+        .max()
+        .unwrap_or(0);
     module.force_costs = vec![0; max_row + 1];
-    for row in rows {
-        module.force_costs[usize::from(row)] = 25;
+    for (row, cost) in cases {
+        module.force_costs[usize::from(row)] = cost;
     }
     let caster = Sheet::dev_jedi();
-    let got: Vec<Option<i32>> = rows
+    let got: Vec<Option<i32>> = cases
         .into_iter()
-        .map(|row| module.power_cost(row, &caster, true, [0.0; 3]))
+        .map(|(row, _)| module.power_cost(row, &caster, true, [0.0; 3]))
         .collect();
-    let want = vec![Some(25), Some(25), Some(25), Some(25)];
+    let want = vec![Some(30), Some(30), Some(25), Some(20)];
     check(got == want, format!("costs {got:?}, want {want:?}"))
 }
 

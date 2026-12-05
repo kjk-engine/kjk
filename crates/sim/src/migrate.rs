@@ -17,14 +17,15 @@ pub(crate) fn save(save: &mut Save, versions: Versions) -> Result<(), DecodeErro
             found: pack,
         });
     }
-    let old_mastery = versions.snapshot
+    let old_rules = versions.snapshot
         < crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1
         || versions.save < crate::since::save::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1;
-    if old_mastery {
+    if old_rules {
         for entity in &mut save.snapshot.entities {
             let Some(sheet) = entity.sheet.as_mut() else {
                 continue;
             };
+            sheet.picks.migrate_launcher_pick(&sheet.items);
             let tsl = sheet.flags & crate::combat::sheet::flags::TSL != 0;
             let leader = entity.fighter.is_some_and(|f| f.mind.leader.is_some());
             match entity.kind {
@@ -46,7 +47,8 @@ pub(crate) fn save(save: &mut Save, versions: Versions) -> Result<(), DecodeErro
             continue;
         };
         let facts = crate::pack::creature_of(bytes, versions)?;
-        if old_mastery && let Some(kept) = npc.kept.as_mut() {
+        if old_rules && let Some(kept) = npc.kept.as_mut() {
+            kept.sheet.picks.migrate_launcher_pick(&kept.sheet.items);
             if kept.sheet.flags & crate::combat::sheet::flags::TSL != 0 {
                 kept.sheet.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
             }

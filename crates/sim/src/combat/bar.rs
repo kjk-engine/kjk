@@ -471,10 +471,17 @@ impl Contents {
     }
 
     /// Writes the set as a snapshot of `versions` holds it. A snapshot
-    /// older than devices on the bar holds no devices.
+    /// older than devices on the bar holds no devices, and one older than
+    /// the wrist launcher clears its bit.
     fn encode_as(&self, out: &mut Writer, versions: crate::wire::Versions) {
         write_rows(&self.powers, out);
-        write_rows(&self.others, out);
+        let mut others = self.others;
+        if !holds_launcher(versions)
+            && let Bit::Other(bit) = Content::Item(Shelf::Launcher).bit()
+        {
+            others.remove(bit);
+        }
+        write_rows(&others, out);
         if holds_devices(versions) {
             write_rows(&self.devices, out);
         }

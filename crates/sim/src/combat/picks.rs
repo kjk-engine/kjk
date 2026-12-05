@@ -234,6 +234,26 @@ impl Picks {
         Some(shelf)
     }
 
+    /// Moves an old pre-launcher Grenade-slot pick (rocket or dart) onto
+    /// `Shelf::Launcher` so pre-existing saves stop firing rockets on the
+    /// grenade key.
+    pub(crate) fn migrate_launcher_pick(&mut self, carried: &[Option<Carried>]) {
+        let Some(row) = self.items[Shelf::Grenade as usize] else {
+            return;
+        };
+        let is_launcher = items::use_of(row) == Some(Use::Launcher)
+            || carried
+                .iter()
+                .flatten()
+                .any(|kind| kind.row == row && kind.kind() == Use::Launcher);
+        if is_launcher {
+            if self.items[Shelf::Launcher as usize].is_none() {
+                self.items[Shelf::Launcher as usize] = Some(row);
+            }
+            self.items[Shelf::Grenade as usize] = None;
+        }
+    }
+
     /// Which of `kinds` (more than a character has slots for) keep a slot,
     /// in their order: for each key its pick or the kind it would use, a
     /// medpac key's a heal for its race (a `droid`'s or not) over an antidote,
@@ -246,7 +266,11 @@ impl Picks {
             .into_iter()
             .filter_map(|shelf| {
                 self.item(shelf)
-                    .filter(|row| kinds.iter().any(|known| known.row == *row))
+                    .filter(|row| {
+                        kinds
+                            .iter()
+                            .any(|known| known.row == *row && on(&known, shelf))
+                    })
                     .or_else(|| {
                         kinds
                             .iter()
@@ -524,6 +548,13 @@ impl Picks {
             };
             for item in &mut items[..item_count] {
                 *item = Some(input.u16()?).filter(|row| *row != NO_ITEM);
+            }
+            if !with_launcher
+                && let Some(row) = items[Shelf::Grenade as usize]
+                && items::use_of(row) == Some(Use::Launcher)
+            {
+                items[Shelf::Launcher as usize] = Some(row);
+                items[Shelf::Grenade as usize] = None;
             }
         }
         let hands = match with_hands {

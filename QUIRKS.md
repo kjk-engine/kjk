@@ -2751,7 +2751,10 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 ### Q-0762 — Cure, Heal and Master Heal use their listed spells.2da Force costs
 
 - Reference:  KOTOR (`spells.2da` lists 25 Force points for Cure and Heal in
-  K1, or 30, 30 and 25 in TSL, before alignment and room adjustments)
+  K1. TSL's `spells.2da` lists 30 Force points for Cure, 30 for Heal, and 25
+  for Master Heal, before alignment and room adjustments. An earlier note here
+  listed 15, 25 and 30 for K1 and 15, 20 and 25 for TSL, which did not match
+  either game's table.)
 - Behaviour:  PR #947 set `force.heal.cost_times = 2.0`, doubling the base
   cost of healing powers before K1's `forceadjust.2da` alignment penalty,
   which pushed a dark-side Cure from 44 Force points to ~70–87 Force points.

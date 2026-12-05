@@ -719,10 +719,12 @@ fn object_switch_keeps_own_xp() -> Result<String, String> {
     )
 }
 
-/// An unjoined switched character (TSL's B-4D4 or Remote) cannot level up
-/// even when the XP pool is high enough (for instance from an older save or
-/// gained while switched), and exposes `progress.unjoined_switch = true` so
-/// the Character screen hides Level Up.
+/// An unjoined object-added switched character (TSL's B-4D4 or Remote) cannot
+/// level up even when the XP pool is high enough (for instance from an older
+/// save or gained while switched), and exposes `progress.unjoined_switch = true`
+/// so the Character screen hides Level Up. An unjoined template-added switch
+/// (like T3-M4 in TSL's prologue) leaves `unjoined_switch = false` and can
+/// still level up.
 fn unjoined_switch_cannot_level_up_even_with_high_xp() -> Result<String, String> {
     use crate::inventory::PARTY;
     use crate::levels::{Choices, Class, Classes, SKILLS};
@@ -784,16 +786,41 @@ fn unjoined_switch_cannot_level_up_even_with_high_xp() -> Result<String, String>
     run(&mut world, 1, 0);
     let back = run(&mut world, 1, 0);
 
+    // Now switch to an unjoined template-added NPC (like T3-M4 in TSL's prologue).
+    queue(&mut world, "probe_sw_to2");
+    run(&mut world, 1, 0);
+    let tpl_switched = run(&mut world, 1, 0);
+    let tpl_id = tpl_switched
+        .body(Seat(0))
+        .map(|e| e.id)
+        .ok_or("no template-switched body")?;
+    let tpl_before = tpl_switched
+        .get(tpl_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+    let mut tpl_input = TickInput::default();
+    tpl_input.insert(Seat(0), Command::default());
+    tpl_input.act(Seat(0), crate::action::Action::LevelUp(Choices::default()));
+    let tpl_tick = world.tick() + 1;
+    let tpl_after = crate::step(&mut world, tpl_tick, &tpl_input, 8, StepReason::Authority);
+    let tpl_after_level = tpl_after
+        .get(tpl_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+
     check(
         switched.progress.unjoined_switch
             && after_try.progress.unjoined_switch
             && !back.progress.unjoined_switch
-            && level_before == level_after,
+            && level_before == level_after
+            && !tpl_switched.progress.unjoined_switch
+            && tpl_after_level == tpl_before + 1,
         format!(
-            "unjoined_switch {}->{}/{}, level {level_before}->{level_after}",
+            "object unjoined_switch {}->{}/{}, level {level_before}->{level_after}; template unjoined_switch {}, level {tpl_before}->{tpl_after_level}",
             switched.progress.unjoined_switch,
             after_try.progress.unjoined_switch,
-            back.progress.unjoined_switch
+            back.progress.unjoined_switch,
+            tpl_switched.progress.unjoined_switch,
         ),
     )
 }

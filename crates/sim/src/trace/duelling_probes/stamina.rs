@@ -569,8 +569,9 @@ pub(in crate::trace) fn npc_heavy_parry_drains_and_holds_refill() -> Result<Stri
 }
 
 /// An NPC swinging or caught with its guard down suffers the same Stamina
-/// outcome as a player in the exchange resolver, and an attacking NPC drops
-/// its passive guard mid-swing.
+/// outcome as a player in the exchange resolver, and a tired attacking NPC
+/// drops its passive guard mid-swing while a fresh NPC continues guarding
+/// during plain attacks per `docs/SABER-RULES.md` §10.
 pub(in crate::trace) fn player_and_npc_melee_stamina_parity() -> Result<String, String> {
     let att = Side {
         attacking: true,
@@ -593,9 +594,24 @@ pub(in crate::trace) fn player_and_npc_melee_stamina_parity() -> Result<String, 
          creature medium x=45 yaw=180 defence=2 tiers=2 hp=40000\n\
          begin\ntick 1 b0=attack\ntick 60\nduel c0 points=80\n\
          tick 150 b0=attack\n";
+    let frames = play(text)?;
+    let lowest = creature_fighters(&frames)
+        .iter()
+        .skip(SETTLED)
+        .map(|f| i32::from(f.saber.duel.points))
+        .min()
+        .unwrap_or(80);
+
+    // When a creature is tired (points=10) and swinging, its passive guard
+    // drops mid-swing (`!(mv.attack() && saber.duel.tired())`).
+    let tired_text = "scenario probe\nrules advanced\nseed 7\n\
+         fighter 0 medium x=0 defence=2 tiers=2 fp=100 hp=40000\n\
+         creature medium x=45 yaw=180 defence=2 tiers=2 hp=40000\n\
+         begin\ntick 1 b0=attack\ntick 60\nduel c0 points=10\n\
+         tick 150 b0=attack\n";
     tap::listen();
-    let res = play(text);
-    let parries: Vec<u64> = tap::take()
+    let tired_res = play(tired_text);
+    let tired_parries: Vec<u64> = tap::take()
         .into_iter()
         .filter_map(|tapped| match tapped {
             Tapped::Exchange {
@@ -608,9 +624,9 @@ pub(in crate::trace) fn player_and_npc_melee_stamina_parity() -> Result<String, 
         })
         .collect();
     tap::stop();
-    let frames = res?;
-    let c0_attacking_at_parry = parries.iter().any(|&t| {
-        frames
+    let tired_frames = tired_res?;
+    let tired_mid_swing_parry = tired_parries.iter().any(|&t| {
+        tired_frames
             .iter()
             .find(|fr| fr.tick == t)
             .and_then(|fr| {
@@ -621,16 +637,11 @@ pub(in crate::trace) fn player_and_npc_melee_stamina_parity() -> Result<String, 
             })
             .is_some_and(|f| f.saber.current_move.attack())
     });
-    let lowest = creature_fighters(&frames)
-        .iter()
-        .skip(SETTLED)
-        .map(|f| i32::from(f.saber.duel.points))
-        .min()
-        .unwrap_or(80);
+
     check(
-        npc_x.points == player_x.points && lowest < 80 && !c0_attacking_at_parry,
+        npc_x.points == player_x.points && lowest < 80 && !tired_mid_swing_parry,
         format!(
-            "both-swing points npc={:?} player={:?}, creature min stamina={lowest}, mid-swing parries={c0_attacking_at_parry} ({parries:?})",
+            "both-swing points npc={:?} player={:?}, creature min stamina={lowest}, tired mid-swing parries={tired_mid_swing_parry} ({tired_parries:?})",
             npc_x.points, player_x.points
         ),
     )

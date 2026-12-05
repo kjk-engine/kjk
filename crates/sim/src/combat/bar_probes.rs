@@ -123,6 +123,10 @@ fn content_bits() -> Result<String, String> {
 /// A bar holding each kind of content, two hidden powers, one shown lower
 /// tier, every content seen by the fill, and the first fill done.
 fn full_bar() -> Bar {
+    full_bar_with(true)
+}
+
+fn full_bar_with(with_launcher: bool) -> Bar {
     let contents = [
         Content::Power(10),
         Content::Item(Shelf::Grenade),
@@ -139,7 +143,9 @@ fn full_bar() -> Bar {
     bar.hidden.insert(300);
     bar.unhidden.insert(7);
     for content in others() {
-        bar.seen.insert(content);
+        if with_launcher || !matches!(content, Content::Item(Shelf::Launcher)) {
+            bar.seen.insert(content);
+        }
     }
     bar.filled = true;
     bar
@@ -198,6 +204,7 @@ fn old_snapshot_has_empty_bar() -> Result<String, String> {
 /// slots 7 to 10 are empty.
 fn six_slot_snapshot() -> Result<String, String> {
     let bar = full_bar();
+    let expected = full_bar_with(false);
     let versions = Versions {
         snapshot: crate::since::snapshot::FEAT_ACTION_BAR_TEN_SLOTS.1 - 1,
         ..Versions::THIS_BUILD
@@ -206,16 +213,16 @@ fn six_slot_snapshot() -> Result<String, String> {
     bar.encode(&mut now);
     bar.encode_as(&mut old, versions);
     // An empty slot takes one byte, and the old bar has four slots fewer.
-    // The old bar also has no set of devices seen, which takes two bytes
-    // when it is empty.
-    if now.0.len() != old.0.len() + (SLOTS - KEPT) + 2 {
+    // The old bar also has no set of devices seen (two bytes when empty),
+    // and clears the wrist launcher bit from `seen` (two bytes).
+    if now.0.len() != old.0.len() + (SLOTS - KEPT) + 2 + 2 {
         return Err(format!("{} bytes now, {} before", now.0.len(), old.0.len()));
     }
     let mut input = Reader::new("probe", &old.0).with_versions(versions);
     let read = Bar::decode(&mut input);
     let whole = input.finish();
     check(
-        read == Ok(bar) && whole.is_ok(),
+        read == Ok(expected) && whole.is_ok(),
         format!("read {read:?}, rest {whole:?}"),
     )
 }
@@ -1126,6 +1133,90 @@ fn wrist_launcher_shelf() -> Result<String, String> {
     let ((no_bar, no_wheel), no_key, no_grenade) = list(false);
     let ((yes_bar, yes_wheel), yes_key, yes_grenade) = list(true);
     let dart_use = crate::combat::items::use_of(ITEM_ABILITY_DART_POISON);
+
+    // Pre-launcher snapshots/saves with a rocket picked on Shelf::Grenade
+    // migrate it to Shelf::Launcher on decode, and keyed/grenade pull ignore
+    // any stale launcher row left on Shelf::Grenade.
+    let mut old_rocket_buf = Writer::default();
+    old_rocket_buf.bytes(&[0u8; 7]);
+    old_rocket_buf.u8(0);
+    old_rocket_buf.u8(0);
+    old_rocket_buf.u16(u16::MAX); // Medpac (0)
+    old_rocket_buf.u16(u16::MAX); // Stim (1)
+    old_rocket_buf.u16(u16::MAX); // Shield (2)
+    old_rocket_buf.u16(ITEM_ABILITY_ROCKET_EXPLOSIVE); // Grenade (3) held a rocket before this change
+    old_rocket_buf.u8(0);
+    old_rocket_buf.u16(0);
+    let mut rdr = Reader::new("old_rocket_pick", &old_rocket_buf.0);
+    let decoded_picks = Picks::decode(&mut rdr, true, true, true, false)
+        .map_err(|e| format!("decode old rocket pick: {e}"))?;
+    let migrated_ok = decoded_picks.item(Shelf::Launcher) == Some(ITEM_ABILITY_ROCKET_EXPLOSIVE)
+        && decoded_picks.item(Shelf::Grenade).is_none();
+
+    // Even if a stale rocket row sits in Shelf::Grenade (e.g. a new-header
+    // struct before migrate::save runs), Pack::keyed and grenades::pull
+    // ignore it and fall back to an actual grenade.
+    let mut dirty_buf = Writer::default();
+    dirty_buf.bytes(&[0u8; 7]);
+    dirty_buf.u8(0);
+    dirty_buf.u8(0);
+    dirty_buf.u16(u16::MAX); // Medpac (0)
+    dirty_buf.u16(u16::MAX); // Stim (1)
+    dirty_buf.u16(u16::MAX); // Shield (2)
+    dirty_buf.u16(ITEM_ABILITY_ROCKET_EXPLOSIVE); // Stale rocket on Grenade shelf (3)
+    dirty_buf.u16(u16::MAX); // Launcher (4)
+    dirty_buf.u8(0);
+    dirty_buf.u16(0);
+    let mut dirty_rdr = Reader::new("dirty_rocket_pick", &dirty_buf.0);
+    let dirty_picks = Picks::decode(&mut dirty_rdr, true, true, true, true)
+        .map_err(|e| format!("decode dirty rocket pick: {e}"))?;
+    let mut dirty_sheet = Sheet::dev_soldier();
+    dirty_sheet.items = carried;
+    dirty_sheet.gear.traits |= traits::WRIST_LAUNCHER;
+    dirty_sheet.picks = dirty_picks;
+    let dirty_pack = Pack::default();
+    let clean_grenade = dirty_pack
+        .keyed(&dirty_sheet, Shelf::Grenade, 0)
+        .map(|(_, c)| c.row);
+    let mut pull_pack = Pack::default();
+    let _ = crate::combat::grenades::pull(
+        &mut pull_pack,
+        (&carried, dirty_sheet.picks.item(Shelf::Grenade)),
+        0,
+        true,
+        0,
+    );
+    let thrown_row = crate::combat::grenades::pull(
+        &mut pull_pack,
+        (&carried, dirty_sheet.picks.item(Shelf::Grenade)),
+        0,
+        false,
+        10,
+    )
+    .map(|(k, _)| k.row);
+    let slotted_ok = dirty_picks
+        .slotted(&carried.into_iter().flatten().collect::<Vec<_>>(), false)
+        .iter()
+        .any(|c| c.row == ITEM_ABILITY_GRENADE_FRAGMENTATION);
+
+    // Pre-launcher snapshot encoding of Bar clears Shelf::Launcher's slot and
+    // seen bit (>= 13) so older decoders never reject the set.
+    let mut bar = Bar::default();
+    bar.put(0, Content::Item(Shelf::Launcher));
+    bar.seen.insert(Content::Item(Shelf::Launcher));
+    let old_versions = Versions {
+        snapshot: crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1 - 1,
+        ..Versions::THIS_BUILD
+    };
+    let mut old_bar_bytes = Writer::default();
+    bar.encode_as(&mut old_bar_bytes, old_versions);
+    let mut bar_rdr = Reader::new("old_bar_launcher", &old_bar_bytes.0).with_versions(old_versions);
+    let decoded_bar = Bar::decode(&mut bar_rdr).map_err(|e| format!("decode old bar: {e}"))?;
+    let bar_finish = bar_rdr.finish().is_ok();
+    let old_bar_stripped = decoded_bar.slots()[0].is_none()
+        && !decoded_bar.seen.has(Content::Item(Shelf::Launcher))
+        && bar_finish;
+
     let ok = dart_use == Some(crate::combat::items::Use::Launcher)
         && !no_bar.contains(&Content::Item(Shelf::Launcher))
         && !no_wheel.contains(&Content::Item(Shelf::Launcher))
@@ -1135,11 +1226,16 @@ fn wrist_launcher_shelf() -> Result<String, String> {
         && yes_wheel.contains(&Content::Item(Shelf::Launcher))
         && yes_bar.contains(&Content::Item(Shelf::Grenade))
         && yes_key == Some(ITEM_ABILITY_ROCKET_EXPLOSIVE)
-        && yes_grenade == Some(ITEM_ABILITY_GRENADE_FRAGMENTATION);
+        && yes_grenade == Some(ITEM_ABILITY_GRENADE_FRAGMENTATION)
+        && migrated_ok
+        && clean_grenade == Some(ITEM_ABILITY_GRENADE_FRAGMENTATION)
+        && thrown_row == Some(ITEM_ABILITY_GRENADE_FRAGMENTATION)
+        && slotted_ok
+        && old_bar_stripped;
     check(
         ok,
         format!(
-            "without launcher ({no_key:?}, {no_grenade:?}), with launcher ({yes_key:?}, {yes_grenade:?})"
+            "without launcher ({no_key:?}, {no_grenade:?}), with launcher ({yes_key:?}, {yes_grenade:?}), migrated {migrated_ok}, clean {clean_grenade:?}/{thrown_row:?}, stripped {old_bar_stripped}"
         ),
     )
 }

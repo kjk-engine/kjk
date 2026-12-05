@@ -72,7 +72,7 @@ use std::sync::Arc;
 use asset_ja::fx::{self, Rng, Spawned};
 use asset_odyssey::texture::TextureIr;
 use bevy::prelude::*;
-use collision::{Contents, Extents};
+use collision::{Bodies, CollisionWorld as _, Contents, Extents};
 use console::DumpFacts;
 use sim::combat::specials::Special;
 use sim::combat::{Delivery, Event, Missile, Outcome, mind, weapons};
@@ -785,12 +785,21 @@ fn draw(
     }
     for (tick, missile) in std::mem::take(&mut fire.bolts) {
         let known = |b: &OwnBolt| b.tick == tick && b.is(&missile, 0.0);
-        if own_now.is_some()
+        if let (Some(me), Some(_)) = (me, own_now)
             && !drawn.own_bolts.iter().any(known)
-            && let Some(bolt) = OwnBolt::new(tick, &missile)
         {
-            drawn.own_bolts.push(bolt);
-            drawn.own[0] += 1;
+            let converge = own_bolt_converge(
+                Vec3::from_array(missile.base),
+                Vec3::from_array(missile.velocity),
+                me,
+                &swap.level,
+                states.as_deref(),
+                &fire.bodies,
+            );
+            if let Some(bolt) = OwnBolt::new(tick, &missile, converge) {
+                drawn.own_bolts.push(bolt);
+                drawn.own[0] += 1;
+            }
         }
     }
     for snapshot in &presented.1 {
@@ -952,7 +961,10 @@ fn draw(
             fired: missile.from_ms as f32,
             until: f32::INFINITY,
             launch: launched(drawn, missile.owner, missile.from_ms),
-            converge: CONVERGE,
+            converge: drawn
+                .handovers
+                .get(&entity.id)
+                .map_or(CONVERGE, |handover| handover.converge),
         };
         let key = host_key(entity.id);
         if let Some(shown) = path.shown(key, model, now) {
@@ -974,14 +986,6 @@ fn draw(
             let Some(model) = bolt_model(kotor, &own.weapon, own.power) else {
                 continue;
             };
-            let converge = match own.fate {
-                Fate::Ended(end) => {
-                    let flight =
-                        own.velocity.length() * ((end - own.fired) as f32).max(0.0) / 1000.0;
-                    flight.clamp(1.0, CONVERGE)
-                }
-                _ => CONVERGE,
-            };
             let path = Path {
                 base: own.base,
                 velocity: own.velocity,
@@ -992,7 +996,7 @@ fn draw(
                     _ => f32::INFINITY,
                 },
                 launch: launched(drawn, me, own.fired as u64),
-                converge,
+                converge: own.converge,
             };
             let key = own_key(me, own.tick);
             if let Some(shown) = path.shown(key, model, own_now as f32) {
@@ -1411,6 +1415,7 @@ fn take_over(
     let handover = Handover {
         offset: own.at(own_now) - host,
         since: now,
+        converge: own.converge,
     };
     // The copy leaves the gun as the own bolt did.
     if let Some(&launch) = drawn.launches.get(&(missile.owner, own.fired as u64)) {
@@ -1432,6 +1437,32 @@ fn take_over(
     drawn.handovers.insert(id, handover);
     drawn.own[1] += 1;
     Some(handover.offset)
+}
+
+/// Distance over which a newly fired own bolt converges onto its true flight
+/// line (units): clamped to the first hit along its path so close-range shots
+/// meet their target smoothly without jumping mid-flight.
+fn own_bolt_converge(
+    base: Vec3,
+    velocity: Vec3,
+    me: SimId,
+    level: &sim::Level,
+    doors: Option<&[u8]>,
+    bodies: &[collision::Body],
+) -> f32 {
+    let Some(way) = velocity.try_normalize() else {
+        return CONVERGE;
+    };
+    let to = base + way * CONVERGE;
+    let trace = level.with_unremembered(doors, |world| {
+        Bodies::new(world, bodies).skipping(me.0 | sim::BODY).trace(
+            (base * UNIT).to_array(),
+            (to * UNIT).to_array(),
+            &Extents::POINT,
+            sim::SHOT,
+        )
+    });
+    (trace.fraction * CONVERGE).clamp(1.0, CONVERGE)
 }
 
 /// The own bolts fly to own time: each stops at the first wall or body it

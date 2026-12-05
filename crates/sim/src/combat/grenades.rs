@@ -468,7 +468,11 @@ pub fn pull_with_rules(
                 pack.queued = None;
             }
             let (at, kind) = chosen
-                .or_else(|| picked.and_then(|row| pack.left_of(items, row)))
+                .or_else(|| {
+                    picked
+                        .and_then(|row| pack.left_of(items, row))
+                        .filter(|(_, kind)| grenade(kind.kind()))
+                })
                 .or_else(|| pack.next(items, grenade))?;
             pack.spend(at, kind.row, now);
             Some((kind, strength_with_rules(now.saturating_sub(from), book)))

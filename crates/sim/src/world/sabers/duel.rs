@@ -131,7 +131,7 @@ impl Man {
             && !mv.broken()
             && self.ps.ground.is_some()
             && !motion::roll_playing(&self.ps, self.ps.legs.anim)
-            && !mv.attack()
+            && !(mv.attack() && saber.duel.tired())
     }
 }
 
