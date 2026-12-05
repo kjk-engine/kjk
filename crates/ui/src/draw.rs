@@ -92,6 +92,9 @@ pub struct DrawList {
     /// Drawn against the window's left edge rather than centred across it
     /// (a layout file's `dock = "left"`, `layout_files::Dock`).
     pub left: bool,
+    /// Centred on this share of the window's width rather than on its
+    /// middle: a popup over a docked screen, centred on that screen.
+    pub centre: Option<f32>,
     pub quads: Vec<Quad>,
     /// The textures whose quads reach the window's sides past the layout's
     /// (`ControlState::wide`): their height the layout's, their width the
@@ -168,7 +171,7 @@ impl DrawList {
         if self.fill {
             fill(window, self.size)
         } else {
-            fit_at(window, self.size, self.left)
+            fit_placed(window, self.size, self.left, self.centre)
         }
     }
 }
@@ -499,8 +502,24 @@ pub fn fit(window: (f32, f32), size: (f32, f32)) -> (f32, [f32; 2]) {
 /// Where a layout of `size` sits in a window: as `fit` places it, but
 /// against the window's left edge when `left` is set.
 pub fn fit_at(window: (f32, f32), size: (f32, f32), left: bool) -> (f32, [f32; 2]) {
+    fit_placed(window, size, left, None)
+}
+
+/// As `fit_at`, and centred on the share `centre` of the window's width
+/// when it is given, at the same scale.
+pub fn fit_placed(
+    window: (f32, f32),
+    size: (f32, f32),
+    left: bool,
+    centre: Option<f32>,
+) -> (f32, [f32; 2]) {
     let (scale, [x, y]) = fit(window, size);
-    (scale, [if left { 0.0 } else { x }, y])
+    let x = match (left, centre) {
+        (true, _) => 0.0,
+        (false, Some(centre)) => centre * window.0 - size.0 * scale / 2.0,
+        (false, None) => x,
+    };
+    (scale, [x, y])
 }
 
 /// Where a layout of `size` sits in a window stretched to fill it:

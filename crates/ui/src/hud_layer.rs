@@ -461,6 +461,7 @@ impl Hud {
             size: kept.out.size,
             fill: kept.out.fill,
             left: kept.out.left,
+            centre: None,
             quads,
             wide: kept.out.wide.clone(),
             sized: kept.out.sized.clone(),
