@@ -150,6 +150,10 @@ fn ComputeUpsampledColorAndWeight(params: AccumulationPassCommonParams, data: pt
 
     iSampleIndex = 0;
 
+    // naga 30's SPIR-V writer panics on a pointer into a struct field passed
+    // to a function. The box is updated through a local and written back.
+    var clippingBox: RectificationBox = (*data).clippingBox;
+
     
     for (var row: FfxInt32 = 0; row < 3; row++)
     {
@@ -178,14 +182,15 @@ fn ComputeUpsampledColorAndWeight(params: AccumulationPassCommonParams, data: pt
                 var fBoxSampleWeight: FfxFloat32 = exp(fRectificationCurveBias * fSrcSampleOffsetSq) * fOnScreenFactor;
 
                 var bInitialSample: FfxBoolean = (row == 0) && (col == 0);
-                RectificationBoxAddSample_b_RectificationBox_f32x3_f32(bInitialSample, &((*data).clippingBox), fSamples[iSampleIndex], fBoxSampleWeight);
+                RectificationBoxAddSample_b_RectificationBox_f32x3_f32(bInitialSample, &clippingBox, fSamples[iSampleIndex], fBoxSampleWeight);
             }
             iSampleIndex++;
         }
     }
 	
 
-    RectificationBoxComputeVarianceBoxData_RectificationBox(&((*data).clippingBox));
+    RectificationBoxComputeVarianceBoxData_RectificationBox(&clippingBox);
+    (*data).clippingBox = clippingBox;
 
     (*data).fUpsampledWeight *= FfxFloat32((*data).fUpsampledWeight > FSR3UPSCALER_EPSILON);
 

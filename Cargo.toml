@@ -167,6 +167,7 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
-# sp-fidelity 0.3.4, carried in third_party/ (third_party/README.md).
+# sp-fidelity 0.3.4 with two FSR shaders changed so that naga 30 can convert
+# them to SPIR-V for Vulkan (third_party/README.md).
 [patch.crates-io]
 sp-fidelity = { path = "third_party/sp-fidelity" }
