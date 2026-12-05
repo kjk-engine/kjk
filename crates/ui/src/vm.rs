@@ -1572,7 +1572,8 @@ impl PazaakView {
     }
 }
 
-/// A way the game's window may be shown (`optresolution`): its mode
+/// A way the game's window may be shown (the graphics menu's Window Mode
+/// and Resolution rows): its mode
 /// (`window`, `borderless` or `fullscreen`), its size in the screen's
 /// pixels (`1920x1080`; none for borderless, the screen's own), how the
 /// list says it, and whether the window is shown so now.

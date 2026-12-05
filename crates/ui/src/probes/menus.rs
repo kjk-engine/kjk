@@ -2058,11 +2058,23 @@ pub(super) fn options() -> Vec<Check> {
     })]
 }
 
-/// The sound sliders, the unified graphics page's stepped anti-aliasing,
-/// shadows, ambient occlusion, anisotropy, gamma, frame rate limit, sharpening,
-/// section skipping, contextual greying, and the screen resolution's list.
+/// The sound sliders step by a twentieth. The graphics menu
+/// (`screens::graphics`) has its three tabs, which the bumpers change too,
+/// with the rows of each. The anti-aliasing is two rows: each value of
+/// `display.msaa` is one method and one upscaling tier, and back again. A
+/// step of the method passes the methods this machine does not offer and
+/// keeps the tier between TAA and DLSS. A locked row says "(locked)" after
+/// its name, changes nothing, and its description first says why. The
+/// window's mode and size change only when Apply is pressed, and Apply
+/// shows on the Display tab alone. A slider steps its setting and lights its
+/// squares from its normal value. Defaults resets the open tab. The
+/// ray-traced rows show only on a card that traces rays. From the main
+/// menu the menu is the page, and its view button is greyed. During play on
+/// a wide window it is the datapad, docked to the left with the world
+/// beside it, and the view button asks for the page. On a 4:3 window it is
+/// the page during play too.
 pub(super) fn display_options() -> Vec<Check> {
-    use crate::screens::options::{CLOTH_KEY, FRAME_LIMIT, SHARPENING};
+    use crate::screens::graphics::{VIEW, VIEW_PAGE};
     use crate::vm::DisplayChoice;
     let mut assets = Fake::new();
     assets.layouts.insert(
@@ -2077,345 +2089,176 @@ pub(super) fn display_options() -> Vec<Check> {
             ],
         ),
     );
-    assets.layouts.insert("optfeedback", option_list_layout());
-    assets.layouts.insert("optresolution", {
-        let mut list = button("LB_RESOLUTIONS", [20, 60, 400, 300], b"");
-        list.kind = Kind::ListBox;
-        list.proto = Some(Box::new(button("PROTOITEM", [20, 60, 400, 30], b"")));
-        root(
-            640,
-            480,
-            vec![
-                list,
-                linked("BTN_OK", 1, 400, -1, -1),
-                linked("BTN_CANCEL", 2, 440, -1, -1),
-            ],
-        )
-    });
+    let loud = settings_vm(&[("sound.music", "1.00")]);
+    let mut sound = opened("options_sound", &mut assets, &loud);
+    let quieter = sound.step(&mut assets, &loud, &keys(&[Key::Left])).intents;
+    let graphics_assets = || {
+        let mut assets = Fake::new();
+        assets.layouts.insert("kjk:graphics_page", graphics_layout());
+        assets.layouts.insert("kjk:graphics_datapad", graphics_layout());
+        assets
+    };
     let setting = |key: &str, value: &str| (key.to_string(), value.to_string());
-    let choice = |mode: &str, size: &str| DisplayChoice {
+    let choice = |mode: &str, size: &str, current: bool| DisplayChoice {
         mode: mode.into(),
         size: size.into(),
         label: format!("{mode} {size}"),
-        current: size == "1280x720",
+        current,
     };
-    let vm = ViewModel {
-        settings: [
-            setting("sound.music", "1.00"),
-            setting("display.msaa", "4"),
-            setting("display.vsync", "true"),
-            setting("display.lighting", "enhanced"),
-        ]
-        .into_iter()
-        .collect(),
+    let offered = |values: &[&str]| -> Vec<String> { values.iter().map(|value| value.to_string()).collect() };
+    let taa_only = offered(&[
+        "1",
+        "2",
+        "4",
+        "taa",
+        "taa_quality",
+        "taa_balanced",
+        "taa_performance",
+        "taa_ultra_performance",
+    ]);
+    let vm_with = |pairs: &[(&str, &str)]| ViewModel {
+        settings: pairs.iter().map(|(key, value)| setting(key, value)).collect(),
         displays: vec![
-            choice("window", "1920x1080"),
-            choice("window", "1280x720"),
-            choice("borderless", ""),
+            choice("window", "1280x720", true),
+            choice("window", "1920x1080", false),
+            choice("borderless", "", false),
         ],
-        // A machine without DLSS.
-        antialias: [
-            "1",
-            "2",
-            "4",
-            "taa",
-            "taa_quality",
-            "taa_balanced",
-            "taa_performance",
-            "taa_ultra_performance",
-        ]
-        .map(String::from)
-        .to_vec(),
+        antialias: taa_only.clone(),
         ..ViewModel::default()
     };
-    let row_text = |page: &Stack, view: &ViewModel, row: usize| {
-        option_rows(page, view)
-            .get(row)
-            .map(|r| String::from_utf8_lossy(&r.text).into_owned())
-    };
-    let on_row = |view: &ViewModel, row: usize, key: Key| {
-        let mut local = Fake::new();
-        local.layouts.insert("optfeedback", option_list_layout());
-        let mut page = opened("options_graphics", &mut local, view);
-        while page.list_at("LB_OPTIONS").map(|(_, r)| r) != Some(row) {
-            let before = page.list_at("LB_OPTIONS").map(|(_, r)| r);
-            page.step(&mut local, view, &keys(&[Key::Down]));
-            if page.list_at("LB_OPTIONS").map(|(_, r)| r) == before {
-                break;
-            }
-        }
-        settings_of(&page.step(&mut local, view, &keys(&[key])).intents)
-    };
-    let mut sound = opened("options_sound", &mut assets, &vm);
-    let quieter = sound.step(&mut assets, &vm, &keys(&[Key::Left])).intents;
-
-    // Unified graphics page: row 13 is Anti-Aliasing.
-    let graphics = opened("options_graphics", &mut assets, &vm);
-    let title = graphics
-        .text_of("LBL_TITLE", &vm)
-        .map(|text| String::from_utf8_lossy(&text).into_owned());
-    let initial_at = graphics.list_at("LB_OPTIONS");
-    let shown = row_text(&graphics, &vm, 13);
-    let on = on_row(&vm, 13, Key::Activate);
-    let back = on_row(&vm, 13, Key::Left);
-    let temporal = ViewModel {
-        settings: [
-            setting("display.msaa", "taa"),
-            setting("display.lighting", "enhanced"),
-        ]
-        .into_iter()
-        .collect(),
-        ..vm.clone()
-    };
-    let to_upscaled = on_row(&temporal, 13, Key::Activate);
-    let upscaled = ViewModel {
-        settings: [setting("display.msaa", "taa_quality")]
-            .into_iter()
-            .collect(),
-        ..temporal.clone()
-    };
-    let upscaled_shown = row_text(&graphics, &upscaled, 13);
-    let smallest = ViewModel {
-        settings: [setting("display.msaa", "taa_ultra_performance")]
-            .into_iter()
-            .collect(),
-        ..temporal.clone()
-    };
-    let past_dlss = on_row(&smallest, 13, Key::Activate);
-
-    // Ambient Occlusion (row 20) under Enhanced + TAA: Off -> Low -> Medium -> High.
-    let occlusion_shown = row_text(&graphics, &temporal, 20);
-    let occlusion_low = on_row(&temporal, 20, Key::Activate);
-
-    // Anisotropic Filtering (row 35): 16x -> 8x.
-    let sharpest = ViewModel {
-        settings: [setting("display.anisotropy", "16")].into_iter().collect(),
-        ..vm.clone()
-    };
-    let anisotropy_shown = row_text(&graphics, &sharpest, 35);
-    let anisotropy_down = on_row(&sharpest, 35, Key::Left);
-
-    // Shadows (row 18): High steps to Ultra only when ultra_shadows is true.
-    let high = ViewModel {
-        settings: [setting("display.shadows", "high")].into_iter().collect(),
-        ..vm.clone()
-    };
-    let traces = ViewModel {
-        ultra_shadows: true,
-        ..high.clone()
-    };
-    let no_ultra = on_row(&high, 18, Key::Activate);
-    let to_ultra = on_row(&traces, 18, Key::Activate);
-
-    // Gamma (row 5): 0.50 -> 100%, steps in 5% (0.05).
-    let gamma_shown = row_text(&graphics, &vm, 5);
-    let gamma_steps = [on_row(&vm, 5, Key::Left), on_row(&vm, 5, Key::Right)];
-
-    // Frame Limit (row 4) and Sharpening (row 14).
-    let limits_shown = ["75", " 60 ", "fast"].map(|value| {
-        let view = ViewModel {
-            settings: [setting(FRAME_LIMIT, value)].into_iter().collect(),
-            ..vm.clone()
-        };
-        row_text(&graphics, &view, 4)
-    });
-    let frame_arrows = [
-        on_row(&vm, 4, Key::Left),
-        on_row(
-            &ViewModel {
-                settings: [setting(FRAME_LIMIT, "75")].into_iter().collect(),
-                ..vm.clone()
-            },
-            4,
-            Key::Left,
-        ),
-        on_row(
-            &ViewModel {
-                settings: [setting(FRAME_LIMIT, "75")].into_iter().collect(),
-                ..vm.clone()
-            },
-            4,
-            Key::Right,
-        ),
-    ];
-    let sharpen_under_msaa = option_rows(&graphics, &vm)
-        .get(14)
-        .is_some_and(|r| r.look.greyed)
-        && on_row(&vm, 14, Key::Right).is_empty();
-    let sharpen_under_taa = !option_rows(&graphics, &temporal)
-        .get(14)
-        .is_some_and(|r| r.look.greyed)
-        && on_row(
-            &ViewModel {
-                settings: [setting("display.msaa", "taa"), setting(SHARPENING, "0.35")]
-                    .into_iter()
-                    .collect(),
-                ..vm.clone()
-            },
-            14,
-            Key::Right,
-        ) == vec![setting(SHARPENING, "0.4")];
-    let cloth_shown = row_text(&graphics, &vm, 36);
-    let cloth_to_high = on_row(&vm, 36, Key::Right);
-
-    let aa_help = |view: &ViewModel| {
-        let mut local = Fake::new();
-        local.layouts.insert("optfeedback", option_list_layout());
-        let mut page = opened("options_graphics", &mut local, view);
-        while page.list_at("LB_OPTIONS").map(|(_, r)| r) != Some(13) {
-            let before = page.list_at("LB_OPTIONS").map(|(_, r)| r);
-            page.step(&mut local, view, &keys(&[Key::Down]));
-            if page.list_at("LB_OPTIONS").map(|(_, r)| r) == before {
-                break;
-            }
-        }
-        page.state_of("LB_DESC", view)
-            .and_then(|s| s.text)
-            .map_or_else(String::new, |b| String::from_utf8_lossy(&b).into_owned())
-    };
-    let temporal_ao_high = ViewModel {
-        settings: [
-            setting("display.msaa", "taa_quality"),
-            setting("display.lighting", "enhanced"),
-            setting("display.ambient_occlusion", "high"),
-        ]
-        .into_iter()
-        .collect(),
-        ..vm.clone()
-    };
-    let msaa_ao_high = ViewModel {
-        settings: [
-            setting("display.msaa", "4"),
-            setting("display.lighting", "enhanced"),
-            setting("display.ambient_occlusion", "high"),
-        ]
-        .into_iter()
-        .collect(),
-        ..vm.clone()
-    };
-    let ao_note_shown =
-        aa_help(&temporal_ao_high).contains(crate::strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
-    let ao_note_hidden_when_ao_off =
-        !aa_help(&upscaled).contains(crate::strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
-    let ao_note_hidden_when_msaa =
-        !aa_help(&msaa_ao_high).contains(crate::strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
-    let aa_step_leaves_ao =
-        on_row(&msaa_ao_high, 13, Key::Activate) == vec![setting("display.msaa", "taa")];
-
-    // Section navigation + pointer hover/click on section row 0 must skip sections.
-    let mut nav = opened("options_graphics", &mut assets, &vm);
-    let mut visited = vec![nav.list_at("LB_OPTIONS").map(|(_, r)| r)];
-    for _ in 0..8 {
-        nav.step(&mut assets, &vm, &keys(&[Key::Down]));
-        visited.push(nav.list_at("LB_OPTIONS").map(|(_, r)| r));
-    }
-    nav.step(&mut assets, &vm, &keys(&[Key::Up]));
-    let up_from_7 = nav.list_at("LB_OPTIONS").map(|(_, r)| r);
-    // Hover and click on section row 0 (y=115 inside LB_OPTIONS [70..370, 100..300]).
-    let mut sec_click = opened("options_graphics", &mut assets, &vm);
-    let hover_section = UiInput {
-        pointer: Some([150.0, 115.0]),
-        moved: true,
-        window: (800.0, 600.0),
-        ..keys(&[])
-    };
-    sec_click.step(&mut assets, &vm, &hover_section);
-    let after_hover = sec_click.list_at("LB_OPTIONS").map(|(_, r)| r);
-    let click_intents = sec_click
-        .step(
-            &mut assets,
-            &vm,
-            &UiInput {
-                click: true,
-                ..hover_section
-            },
-        )
-        .intents;
-    let stayed_on_graphics = sec_click.top().map(|s| s.0) == Some("options_graphics");
-
-    // Contextual greying: Classic lighting greys Tonemapper (row 9), PBR (16), Water (27), etc.
-    let classic = ViewModel {
-        settings: [
-            setting("display.lighting", "classic"),
-            setting("display.msaa", "taa"),
-        ]
-        .into_iter()
-        .collect(),
-        ultra_shadows: true,
-        ..vm.clone()
-    };
-    let classic_rows = option_rows(&graphics, &classic);
-    let classic_greyed = [
-        9, 16, 17, 19, 20, 21, 22, 23, 24, 25, 27, 28, 29, 30, 31, 32,
-    ]
-    .into_iter()
-    .all(|idx| classic_rows[idx].look.greyed)
-        && on_row(&classic, 9, Key::Activate).is_empty()
-        && on_row(&classic, 16, Key::Activate).is_empty();
-    // Under Enhanced lighting with Shadows at Ultra on a card that traces
-    // rays, each anti-aliasing choice greys the rows whose passes it stops:
-    // Ambient Occlusion (20), RT Direct Lighting (22), RT Global
-    // Illumination (23), Screen-Space Reflections (28) and Volumetrics (30).
-    let requirement_rows = [20, 22, 23, 28, 30];
-    let greyed_under = |antialias: &str| {
-        let view = ViewModel {
-            settings: [
-                setting("display.lighting", "enhanced"),
-                setting("display.shadows", "ultra"),
-                setting("display.msaa", antialias),
-            ]
-            .into_iter()
-            .collect(),
-            ultra_shadows: true,
-            ..vm.clone()
-        };
-        let rows = option_rows(&graphics, &view);
-        requirement_rows.map(|idx| rows[idx].look.greyed)
-    };
-    let requirements_greyed = [
-        ("4", [true; 5]),
-        ("1", [true, true, true, false, false]),
-        ("taa", [false; 5]),
-    ]
-    .map(|(antialias, wanted)| greyed_under(antialias) == wanted);
-
-    // Default reset on unified graphics page.
-    let mut reset_page = opened("options_graphics", &mut assets, &vm);
-    let reset = press(&mut reset_page, &mut assets, &vm, "BTN_DEFAULT");
-
-    let mut resolution = opened("options_resolution", &mut assets, &vm);
-    let current = resolution
-        .state_of("LB_RESOLUTIONS", &vm)
-        .and_then(|state| state.list)
-        .and_then(|list| list.selected);
-    resolution.step(&mut assets, &vm, &keys(&[Key::Down]));
-    resolution.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    let applied = press(&mut resolution, &mut assets, &vm, "BTN_OK");
-    let ok_closed = resolution.top().is_none();
-    let mut pointing = opened("options_resolution", &mut assets, &vm);
-    let over_first = UiInput {
-        pointer: Some([200.0, 75.0]),
-        moved: true,
-        window: (640.0, 480.0),
-        ..keys(&[])
-    };
-    let chosen = |stack: &Stack| {
+    let words = |stack: &Stack, vm: &ViewModel, tag: &str| {
         stack
-            .state_of("LB_RESOLUTIONS", &vm)
-            .and_then(|state| state.list)
-            .and_then(|list| list.selected)
+            .text_of(tag, vm)
+            .map(|text| String::from_utf8_lossy(&text).into_owned())
+            .unwrap_or_default()
     };
-    pointing.step(&mut assets, &vm, &over_first);
-    let passed_over = chosen(&pointing);
-    pointing.step(
-        &mut assets,
-        &vm,
-        &UiInput {
-            click: true,
-            ..over_first
-        },
+    // The menu on `vm`, its tab `tab` open, the focus on row `row`. A
+    // pressed tab keeps the focus, and Down takes it to the first row.
+    let at_row = |vm: &ViewModel, tab: usize, row: usize| {
+        let mut assets = graphics_assets();
+        let mut menu = opened("options_graphics", &mut assets, vm);
+        if tab > 0 {
+            press(&mut menu, &mut assets, vm, &format!("BTN_TAB{tab}"));
+            menu.step(&mut assets, vm, &keys(&[Key::Down]));
+        }
+        for _ in 0..row {
+            menu.step(&mut assets, vm, &keys(&[Key::Down]));
+        }
+        (menu, assets)
+    };
+    let stepped = |vm: &ViewModel, tab: usize, row: usize, key: Key| {
+        let (mut menu, mut assets) = at_row(vm, tab, row);
+        settings_of(&menu.step(&mut assets, vm, &keys(&[key])).intents)
+    };
+
+    let plain = vm_with(&[]);
+    let (menu, _) = at_row(&plain, 0, 0);
+    let display_rows: Vec<String> = (0..6)
+        .map(|row| words(&menu, &plain, &format!("LBL_NAME{row}")))
+        .collect();
+    let tabs: Vec<String> = (0..3)
+        .map(|tab| words(&menu, &plain, &format!("BTN_TAB{tab}")))
+        .collect();
+    let (mut bumped, mut bumped_assets) = at_row(&plain, 0, 0);
+    bumped.step(&mut bumped_assets, &plain, &keys(&[Key::NextTab]));
+    let bumped_to = words(&bumped, &plain, "LBL_NAME0");
+
+    let antialias = crate::screens::graphics::antialias_round_trip_faults();
+    let four = vm_with(&[("display.msaa", "4")]);
+    let method_steps = [
+        stepped(&four, 1, 2, Key::Right),
+        stepped(&four, 1, 2, Key::Left),
+    ];
+    let (tier_menu, _) = at_row(&four, 1, 3);
+    let tier_name = words(&tier_menu, &four, "LBL_SUB3");
+    let tier_why = words(&tier_menu, &four, "LB_DESC");
+    let tier_locked = stepped(&four, 1, 3, Key::Right);
+    let balanced = vm_with(&[("display.msaa", "taa_balanced")]);
+    let past_unoffered = stepped(&balanced, 1, 2, Key::Right);
+    let tier_on = stepped(&balanced, 1, 3, Key::Right);
+    let with_dlss = ViewModel {
+        antialias: offered(&[
+            "1",
+            "taa",
+            "taa_balanced",
+            "dlss_quality",
+            "dlss_balanced",
+        ]),
+        ..balanced.clone()
+    };
+    let to_dlss = stepped(&with_dlss, 1, 2, Key::Right);
+
+    let classic = vm_with(&[("display.lighting", "classic")]);
+    let (locked, _) = at_row(&classic, 2, 0);
+    let locked_name = words(&locked, &classic, "LBL_NAME0");
+    let locked_why = words(&locked, &classic, "LB_DESC");
+    let locked_step = stepped(&classic, 2, 0, Key::Right);
+
+    let (mut display, mut display_assets) = at_row(&plain, 0, 0);
+    let staged = settings_of(&display.step(&mut display_assets, &plain, &keys(&[Key::Right])).intents);
+    let staged_shown = words(&display, &plain, "LBL_VAL0");
+    let apply_ready = display
+        .state_of("BTN_APPLY", &plain)
+        .is_some_and(|state| !state.disabled && !state.hidden);
+    let applied = press(&mut display, &mut display_assets, &plain, "BTN_APPLY");
+    let (quality, _) = at_row(&plain, 1, 0);
+    let apply_hidden = quality.hidden("BTN_APPLY", &plain);
+
+    let gamma = stepped(&plain, 0, 4, Key::Right);
+    let (gamma_menu, _) = at_row(&plain, 0, 4);
+    let squares = gamma_menu.state_of("SLI_ROW4", &plain).map(|state| {
+        (state.value, state.value_named("centre"))
+    });
+
+    let (mut reset_menu, mut reset_assets) = at_row(&plain, 1, 0);
+    let reset = press(&mut reset_menu, &mut reset_assets, &plain, "BTN_DEFAULT");
+
+    let count = |vm: &ViewModel| {
+        let (menu, _) = at_row(vm, 2, 0);
+        menu.state_of("LB_ROWBOX", vm)
+            .and_then(|state| state.value_named("count"))
+    };
+    let rays = ViewModel {
+        ultra_shadows: true,
+        ..plain.clone()
+    };
+    let rows_counted = (count(&plain), count(&rays));
+
+    let from_menu = (
+        menu.layouts().last().map(str::to_string),
+        menu.state_of("BTN_VIEW", &plain)
+            .map(|state| (state.disabled, state.text)),
     );
-    let clicked = chosen(&pointing);
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..plain.clone()
+    };
+    let window = |width: f32, height: f32| UiInput {
+        window: (width, height),
+        ..keys(&[])
+    };
+    let mut in_play = Stack::new(crate::screens::open);
+    let mut play_assets = graphics_assets();
+    in_play.open("options_in_game", &playing);
+    in_play.open("options_graphics", &playing);
+    in_play.step(&mut play_assets, &playing, &window(1920.0, 1080.0));
+    let wide = in_play.step(&mut play_assets, &playing, &window(1920.0, 1080.0));
+    let docked = (
+        in_play.layouts().last().map(str::to_string),
+        in_play.docked_width((1920.0, 1080.0)),
+        in_play.covers_world(),
+        wide.layers.first().map(|layer| layer.quads.len()),
+    );
+    in_play.press("BTN_VIEW");
+    let asked = settings_of(&in_play.step(&mut play_assets, &playing, &window(1920.0, 1080.0)).intents);
+    in_play.step(&mut play_assets, &playing, &window(1440.0, 1080.0));
+    let narrow = (
+        in_play.layouts().last().map(str::to_string),
+        in_play
+            .state_of("BTN_VIEW", &playing)
+            .map(|state| state.disabled),
+    );
+
     vec![
         check("display_options", {
             expect(
@@ -2424,188 +2267,206 @@ pub(super) fn display_options() -> Vec<Check> {
             )
             .and_then(|()| {
                 expect(
-                    &format!("graphics title is Graphics: {title:?}"),
-                    title.as_deref() == Some(crate::strings::GRAPHICS),
+                    &format!("the three tabs: {tabs:?}"),
+                    tabs == ["Display", "Quality", "Lighting and Effects"],
                 )
             })
             .and_then(|()| {
                 expect(
-                    &format!("anti-aliasing shows its choice: {shown:?}"),
-                    shown.as_deref() == Some("Anti-Aliasing: 4x"),
+                    &format!("the Display tab's rows: {display_rows:?}"),
+                    display_rows
+                        == [
+                            "Window Mode",
+                            "Resolution",
+                            "V-Sync",
+                            crate::strings::FRAME_LIMIT,
+                            "Gamma",
+                            crate::strings::OVERLAY_KEY,
+                        ],
                 )
             })
             .and_then(|()| {
                 expect(
-                    &format!("4x steps on to TAA, back to 2x: {on:?} {back:?}"),
-                    on == vec![setting("display.msaa", "taa")]
-                        && back == vec![setting("display.msaa", "2")],
+                    &format!("a bumper opens the Quality tab: {bumped_to:?}"),
+                    bumped_to == "Graphics Preset",
                 )
             })
             .and_then(|()| {
                 expect(
-                    &format!(
-                        "TAA steps on to TAA Quality, which shows so: {to_upscaled:?} {upscaled_shown:?}"
-                    ),
-                    to_upscaled == vec![setting("display.msaa", "taa_quality")]
-                        && upscaled_shown.as_deref() == Some("Anti-Aliasing: TAA Quality"),
+                    &format!("each anti-aliasing value is a method and a tier and back: {antialias:?}"),
+                    antialias.is_empty(),
                 )
             })
             .and_then(|()| {
                 expect(
-                    &format!(
-                        "TAA Ultra Performance steps past unoffered DLSS to Off: {past_dlss:?}"
-                    ),
-                    past_dlss == vec![setting("display.msaa", "1")],
-                )
-            })
-            .and_then(|()| {
-                let shadows = |value: &str| vec![setting("display.shadows", value)];
-                expect(
-                    &format!(
-                        "High steps on to Ultra only where offered: {no_ultra:?} {to_ultra:?}"
-                    ),
-                    no_ultra == shadows("off") && to_ultra == shadows("ultra"),
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!(
-                        "Ambient Occlusion shows Off and steps to Low: {occlusion_shown:?} {occlusion_low:?}"
-                    ),
-                    occlusion_shown.as_deref() == Some("Ambient Occlusion: Off")
-                        && occlusion_low == vec![setting("display.ambient_occlusion", "low")],
+                    &format!("4x steps on to TAA and back to 2x: {method_steps:?}"),
+                    method_steps
+                        == [
+                            vec![setting("display.msaa", "taa")],
+                            vec![setting("display.msaa", "2")],
+                        ],
                 )
             })
             .and_then(|()| {
                 expect(
                     &format!(
-                        "Anisotropic Filtering shows 16x and steps down to 8x: {anisotropy_shown:?} {anisotropy_down:?}"
+                        "under 4x the tier is locked and says why: {tier_name:?} {tier_locked:?} {tier_why:?}"
                     ),
-                    anisotropy_shown.as_deref() == Some("Anisotropic Filtering: 16x")
-                        && anisotropy_down == vec![setting("display.anisotropy", "8")],
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!("the window in use is chosen: {current:?}"),
-                    current == Some(1),
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!("a row chosen, OK shows it and closes: {applied:?}"),
-                    applied
-                        == vec![
-                            Intent::Setting("display.size".into(), String::new()),
-                            Intent::Setting("display.mode".into(), "borderless".into()),
-                        ]
-                        && ok_closed,
+                    tier_name == "Upscaling Quality (locked)"
+                        && tier_locked.is_empty()
+                        && tier_why.starts_with(crate::strings::NEEDS_UPSCALER),
                 )
             })
             .and_then(|()| {
                 expect(
                     &format!(
-                        "the pointer passing over a row leaves the choice, a click chooses it: {passed_over:?} {clicked:?}"
+                        "TAA steps past unoffered methods, and its tier steps on: {past_unoffered:?} {tier_on:?}"
                     ),
-                    passed_over == Some(1) && clicked == Some(0),
+                    past_unoffered.is_empty()
+                        && tier_on == vec![setting("display.msaa", "taa_performance")],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("TAA Balanced goes to DLSS Balanced: {to_dlss:?}"),
+                    to_dlss == vec![setting("display.msaa", "dlss_balanced")],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "Classic lighting locks the tonemapper: {locked_name:?} {locked_step:?} {locked_why:?}"
+                    ),
+                    locked_name == "Tonemapper (locked)"
+                        && locked_step.is_empty()
+                        && locked_why.starts_with(crate::strings::NEEDS_ENHANCED),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "the window mode waits for Apply: {staged:?} {staged_shown:?} {apply_ready} {applied:?}"
+                    ),
+                    staged.is_empty()
+                        && staged_shown == "Borderless"
+                        && apply_ready
+                        && applied
+                            == vec![
+                                Intent::Setting("display.size".into(), String::new()),
+                                Intent::Setting("display.mode".into(), "borderless".into()),
+                            ],
+                )
+            })
+            .and_then(|()| {
+                expect("Apply is on the Display tab alone", apply_hidden)
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Gamma's slider steps and lights from 100%: {gamma:?} {squares:?}"),
+                    gamma == vec![setting("display.gamma", "0.55")]
+                        && squares == Some((Some(0.5), Some(0.5))),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Defaults resets the open tab: {reset:?}"),
+                    reset
+                        == [Intent::Setting(
+                            "reset".into(),
+                            "options_graphics_quality".into(),
+                        )],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("the ray-traced rows show on a card that traces rays: {rows_counted:?}"),
+                    rows_counted == (Some(12.0), Some(16.0)),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("from the main menu it is the page, its view button greyed: {from_menu:?}"),
+                    from_menu
+                        == (
+                            Some("kjk:graphics_page".into()),
+                            Some((true, Some(crate::strings::bytes("View in Game")))),
+                        ),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "during play it is the datapad, docked, the world shown and nothing under it drawn: {docked:?}"
+                    ),
+                    docked.0.as_deref() == Some("kjk:graphics_datapad")
+                        && docked.1.is_some()
+                        && !docked.2
+                        && docked.3 == Some(0),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("its view button asks for the page: {asked:?}"),
+                    asked == vec![setting(VIEW, VIEW_PAGE)],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("on a 4:3 window it is the page, its view button greyed: {narrow:?}"),
+                    narrow == (Some("kjk:graphics_page".into()), Some(true)),
                 )
             })
             .map(|()| {
-                "volumes, unified graphics, anti-aliasing, shadows, AO, anisotropy, resolution"
+                "tabs, anti-aliasing's two rows, locks, Apply, sliders, defaults, ray-traced rows, the datapad and the page"
                     .into()
             })
         }),
-        check("graphics_sections_and_greying", {
-            expect(
-                &format!("opens on first non-section row 1: {initial_at:?}"),
-                initial_at == Some((0, 1)),
-            )
-            .and_then(|()| {
-                expect(
-                    &format!("Down skips section row 6, Up skips back: {visited:?} {up_from_7:?}"),
-                    visited == [1, 2, 3, 4, 5, 7, 8, 9, 10].map(Some)
-                        && up_from_7 == Some(9),
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!(
-                        "hover/click on section header skips it: {after_hover:?} {click_intents:?} {stayed_on_graphics}"
-                    ),
-                    after_hover == Some(1) && click_intents.is_empty() && stayed_on_graphics,
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!("Gamma shows 100% and steps in 5%: {gamma_shown:?} {gamma_steps:?}"),
-                    gamma_shown.as_deref() == Some("Gamma: 100%")
-                        && gamma_steps
-                            == [
-                                vec![setting("display.gamma", "0.45")],
-                                vec![setting("display.gamma", "0.55")],
-                            ],
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!("Frame limit shown & stepped: {limits_shown:?} {frame_arrows:?}"),
-                    limits_shown
-                        == [
-                            Some("Frame rate limit: 75 FPS".into()),
-                            Some("Frame rate limit: 60 FPS".into()),
-                            Some("Frame rate limit: Off".into()),
-                        ]
-                        && frame_arrows
-                            == [
-                                vec![setting(FRAME_LIMIT, "240")],
-                                vec![setting(FRAME_LIMIT, "60")],
-                                vec![setting(FRAME_LIMIT, "90")],
-                            ],
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!(
-                        "Sharpening greyed under MSAA, active under TAA: {sharpen_under_msaa} {sharpen_under_taa}"
-                    ),
-                    sharpen_under_msaa && sharpen_under_taa,
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!(
-                        "Classic greys Enhanced rows, and each anti-aliasing greys the passes it stops: {classic_greyed} {requirements_greyed:?}"
-                    ),
-                    classic_greyed && requirements_greyed.iter().all(|ok| *ok),
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!("Cloth Physics defaults to Medium and steps to High: {cloth_shown:?} {cloth_to_high:?}"),
-                    cloth_shown.as_deref() == Some("Cloth Physics: Medium")
-                        && cloth_to_high == vec![setting(CLOTH_KEY, "high")],
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!("Default resets options_graphics: {reset:?}"),
-                    reset == [Intent::Setting("reset".into(), "options_graphics".into())],
-                )
-            })
-            .and_then(|()| {
-                expect(
-                    &format!(
-                        "AA help notes active AO without changing it: shown={ao_note_shown} off={ao_note_hidden_when_ao_off} msaa={ao_note_hidden_when_msaa} leaves_ao={aa_step_leaves_ao}"
-                    ),
-                    ao_note_shown
-                        && ao_note_hidden_when_ao_off
-                        && ao_note_hidden_when_msaa
-                        && aa_step_leaves_ao,
-                )
-            })
-            .map(|()| "sections skipped, gamma, frame limit, sharpening, contextual greying, reset".into())
-        }),
     ]
+}
+
+/// The graphics menu's layout as the probes make it: its title, tabs, the
+/// rows' box, sixteen rows of a frame, a name, an indented name, two
+/// arrows, a value, a slider and a slider's value, the description and the
+/// four buttons, in an 800 by 600 frame.
+fn graphics_layout() -> Gui {
+    let label = |tag: &str, rect: [i32; 4]| Control {
+        kind: Kind::Label,
+        ..button(tag, rect, b"")
+    };
+    let mut controls = vec![
+        label("LBL_TITLE", [80, 20, 600, 30]),
+        button("BTN_TAB0", [80, 60, 190, 24], b""),
+        button("BTN_TAB1", [290, 60, 190, 24], b""),
+        button("BTN_TAB2", [500, 60, 190, 24], b""),
+        Control {
+            kind: Kind::Panel,
+            ..button("LB_ROWBOX", [80, 100, 600, 380], b"")
+        },
+    ];
+    for row in 0..16 {
+        let top = 104 + row * 22;
+        controls.extend([
+            button(&format!("BTN_ROW{row}"), [84, top, 590, 20], b""),
+            label(&format!("LBL_NAME{row}"), [88, top, 300, 20]),
+            label(&format!("LBL_SUB{row}"), [104, top, 284, 20]),
+            label(&format!("LBL_DEC{row}"), [400, top + 2, 12, 16]),
+            label(&format!("LBL_VAL{row}"), [414, top, 240, 20]),
+            label(&format!("SLI_ROW{row}"), [420, top, 228, 20]),
+            label(&format!("LBL_SVAL{row}"), [414, top, 240, 20]),
+            label(&format!("LBL_INC{row}"), [656, top + 2, 12, 16]),
+        ]);
+    }
+    controls.extend([
+        Control {
+            kind: Kind::ListBox,
+            ..button("LB_DESC", [80, 490, 600, 60], b"")
+        },
+        button("BTN_BACK", [80, 560, 140, 30], b""),
+        button("BTN_DEFAULT", [230, 560, 140, 30], b""),
+        button("BTN_APPLY", [380, 560, 140, 30], b""),
+        button("BTN_VIEW", [540, 560, 140, 30], b""),
+    ]);
+    root(800, 600, controls)
 }
 
 /// The Feedback page's layout as the probes make it (`optfeedback`): the
@@ -2686,10 +2547,21 @@ pub(super) fn interface_options() -> Vec<Check> {
         (CORNER_NOTICES, "false"),
         (TARGET_TOP, "true"),
     ]);
-    let mut graphics = opened("options_graphics", &mut assets, &vm);
-    graphics.step(&mut assets, &vm, &keys(&[Key::Down]));
-    graphics.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    let reached = graphics.top().map(|screen| screen.0);
+    assets.layouts.insert(
+        "optionsmain",
+        root(
+            800,
+            600,
+            vec![
+                linked("BTN_GRAPHICS", 1, 100, -1, 2),
+                linked("BTN_SOUND", 2, 150, 1, -1),
+            ],
+        ),
+    );
+    let mut options = opened("options", &mut assets, &vm);
+    press(&mut options, &mut assets, &vm, crate::screens::options::INTERFACE_BUTTON);
+    options.step(&mut assets, &vm, &keys(&[]));
+    let reached = options.top().map(|screen| screen.0);
     let mut page = opened("options_interface", &mut assets, &vm);
     let title = page
         .text_of("LBL_TITLE", &vm)
@@ -2769,7 +2641,7 @@ pub(super) fn interface_options() -> Vec<Check> {
     );
     vec![check("interface_options", {
         expect(
-            &format!("the graphics page opens the Interface page: {reached:?}"),
+            &format!("the main options page opens the Interface page: {reached:?}"),
             reached == Some("options_interface"),
         )
         .and_then(|()| {

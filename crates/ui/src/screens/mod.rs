@@ -39,7 +39,6 @@ pub mod party;
 pub mod pazaak;
 pub mod photo;
 pub mod report;
-pub mod resolution;
 pub mod save_load;
 pub mod status_summary;
 pub mod store;
@@ -175,12 +174,8 @@ pub const SCREENS: &[Registered] = &[
     screen("options_keymap", |vm| {
         boxed(key_mapping::KeyMapping::new(vm))
     }),
-    screen("options_resolution", |vm| {
-        boxed(resolution::Resolution::new(vm))
-    })
-    .stands_in(resolution::stand_in),
     screen("options_graphics", |vm| boxed(graphics::Graphics::new(vm)))
-        .stands_in(resolution::stand_in),
+        .stands_in(graphics::stand_in),
     screen("main_menu", |_| boxed(main_menu::MainMenu)),
     screen("layout_test", |_| boxed(layout_test::LayoutTest::new())),
     screen("join", |_| boxed(join::Join::new())),

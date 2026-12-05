@@ -1310,38 +1310,44 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.rumble",
         ],
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
-        "options_graphics" => &[
+        // The graphics menu's tabs (`ui::screens::graphics`). The window's
+        // mode and size are kept, as the Display tab only applies them.
+        "options_graphics_display" => &[
             "display.vsync",
             ui::screens::options::FRAME_LIMIT,
             "display.gamma",
+            "display.overlay_key",
+        ],
+        "options_graphics_quality" => &[
             "display.preset",
             "display.lighting",
-            "display.tonemap",
-            "display.bloom",
-            "display.exposure_bias",
             "display.msaa",
             ui::screens::options::SHARPENING,
-            "display.pbr",
-            "display.pbr_specular",
             "display.shadows",
-            "display.contact_shadows",
             AMBIENT_OCCLUSION,
             "display.ao_strength",
-            "display.rt_direct",
-            "display.rt_gi",
-            "display.rt_gi_strength",
-            "display.rt_reflections",
-            "display.water",
-            "display.ssr",
-            "display.ssr_strength",
-            "display.volumetrics",
-            "display.volumetrics_strength",
-            "display.soft_particles",
             EFFECTS,
             "display.grass",
             ANISOTROPY,
             CLOTH,
-            "display.overlay_key",
+        ],
+        "options_graphics_lighting" => &[
+            "display.tonemap",
+            "display.bloom",
+            "display.exposure_bias",
+            "display.pbr",
+            "display.pbr_specular",
+            "display.water",
+            "display.ssr",
+            "display.ssr_strength",
+            "display.contact_shadows",
+            "display.volumetrics",
+            "display.volumetrics_strength",
+            "display.soft_particles",
+            "display.rt_direct",
+            "display.rt_gi",
+            "display.rt_gi_strength",
+            "display.rt_reflections",
         ],
         "options_interface" => &[
             ui::draw::MenuWidth::SETTING,
@@ -2877,10 +2883,13 @@ fn graphics_preset_probe() -> Result<String, String> {
     s.apply("display.preset", "ultra");
     let tonemap_kept = tonemap_no_flip && s.value("display.tonemap") == Some("off");
 
-    // Resetting options_graphics restores defaults without touching display.mode/size.
+    // Resetting the graphics menu's tabs restores defaults without touching
+    // display.mode/size.
     s.apply("display.mode", "borderless");
     s.apply("display.size", "1920x1080");
-    s.apply("reset", "options_graphics");
+    for tab in ["display", "quality", "lighting"] {
+        s.apply("reset", &format!("options_graphics_{tab}"));
+    }
     let reset_ok = s.value("display.preset") == Some("custom")
         && s.value("display.lighting") == Some("classic")
         && s.value("display.tonemap") == Some("agx")
