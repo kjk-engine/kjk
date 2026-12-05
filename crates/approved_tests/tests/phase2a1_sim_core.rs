@@ -14,6 +14,10 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+/// Two manifests (the crate's and the workspace's, or the firewall's crate
+/// and the crate's), and the foreign dependency with its line, if any.
+type Case = (&'static str, &'static str, Option<(&'static str, usize)>);
+
 /// The foreign dependencies as pairs of name and line, for short cases.
 fn foreign(manifest: &str, workspace: &str, allowed: &[&str]) -> Vec<(String, usize)> {
     foreign_dependencies(manifest, workspace, allowed)
@@ -55,7 +59,7 @@ fn sim_core_and_mod_abi_firewalls() {
     const MOD_ABI: &str = "crates/mod_abi/Cargo.toml";
     assert_eq!(allowed(SIM_CORE), &["mod_abi"]);
     assert_eq!(allowed(MOD_ABI), &[] as &[&str]);
-    let cases: [(&str, &str, Option<(&str, usize)>); 6] = [
+    let cases: [Case; 6] = [
         (SIM_CORE, "[dependencies]\nmod_abi.workspace = true\n", None),
         (
             SIM_CORE,
@@ -100,9 +104,6 @@ fn firewall_finds_a_dependency_in_every_form() {
     const ALLOWED: &[&str] = &["blake3"];
     const RENAMING_WORKSPACE: &str =
         "[workspace.dependencies]\nblake3 = { package = \"rules\", path = \"crates/rules\" }\n";
-    /// The manifest, the workspace's manifest, and the foreign dependency
-    /// with its line, if any.
-    type Case = (&'static str, &'static str, Option<(&'static str, usize)>);
     let cases: [Case; 17] = [
         ("[dependencies]\nblake3 = \"1\"\n", "", None),
         ("[dependencies]\nblake3.workspace = true\n", "", None),

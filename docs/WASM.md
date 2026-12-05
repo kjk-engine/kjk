@@ -109,9 +109,9 @@ The names are constants in `mod_abi::wasm`.
 | `init_post_load` | `void init_post_load(void)` | Runs once after loading, with 100,000,000 units of fuel. The host saves the module's image after it. |
 | `io_buffer` | `uint8_t *io_buffer(void)` | Returns the address of the I/O buffer: 4,096 bytes (`IO_BYTES`), at an address that is a multiple of 8. `mod_abi::export_io_buffer!()` defines it. |
 | `kjk_on_damage` | `int32_t kjk_on_damage(const uint8_t *input, uint32_t input_len, uint8_t *output, uint32_t output_len)` | The input is a `DamageCtx` (24 bytes) followed by the target's running effects as `LastingView`s (32 bytes each, at most 126). The output is a `DamageMod` (16 bytes). |
-| `kjk_tick` | the same | The input is `dt_ms` as a `uint32_t`. The output is the slot's `LastingView` followed by a `StatDelta` (40 bytes). |
+| `kjk_tick` | the same | The input is a `StatusStep` (16 bytes): the step's end `now_ms`, its length `dt_ms`, and the number of entries `count`. The output is `count` `StatusEntry`s (40 bytes each) followed by `count` `StatDelta`s (8 bytes each), at most 85 of each (`MOST_STATUS_ENTRIES`). |
 | `kjk_apply` | the same | The input is a `CastCtx` (96 bytes). The output is an `EffectCmds` (164 bytes). |
-| `kjk_score` | the same | The input is an `AiView` (536 bytes). The output is a `TacticBids` (68 bytes). |
+| `kjk_score` | the same | The input is an `AiView` (1,048 bytes). The output is a `TacticBids` (68 bytes). |
 | `kjk_eval_move` | the same | The input is a `MoveActor` (8 bytes). The output is a `MoveMod` (12 bytes). |
 
 For each call, the host writes the input at the start of the I/O buffer and
@@ -121,7 +121,45 @@ before the call, for example the `DamageMod` that earlier hooks of the same
 hit filled in. The function changes the output in place and returns 0. The
 host writes every field of a value little-endian at its offset, and writes
 0 into every padding byte, so a guest that reads a padding byte reads 0 on
-every peer.
+every peer. The host reads the output back field by field and never reads
+a padding byte.
+
+### The status hook
+
+The status hook runs once per step for all the running lasting effects of
+all living characters. The host calls `kjk_tick` once for every 85 of
+them. A step with 160 entries is therefore 2 calls, one with 85 entries
+and one with 75. Each call has the same `now_ms` and `dt_ms`. The entries
+come in the order of the characters' IDs and then of the slots, so a
+character's entries can be split between two calls. A hook that treats
+each entry on its own gives the same result however the entries are
+split.
+
+The I/O buffer stays at 4,096 bytes. A call with 85 entries takes 16 bytes
+of input and 4,080 bytes of output, which fills it. A larger buffer would
+make the module's memory larger, and the host copies the whole memory
+before every call of every hook.
+
+Each `StatusEntry` is a `LastingView` (`slot`, bytes 0 to 31), the
+bearer's ID (`bearer`, byte 32) and a number that is always 0
+(`reserved`, byte 36). Bytes 26 to 31 of the slot are padding. A hook may
+change the slot, and the sim keeps the changes to `amount`, `of`, `third`
+and `until` for the kinds of effect mods may use. The host does not read
+back what a hook writes into `bearer`, `reserved` or the padding. Each
+`StatDelta` starts at 0, and the hook writes what it adds to the bearer
+of the entry with the same index. `mod_abi::wasm::status_call(input,
+output)` returns the step and the two slices for a Rust mod.
+
+### Bounds the host applies
+
+After a call that succeeds, the host holds the output within the hook's
+bounds before the sim sees it. A damage factor above 4000 thousandths is
+lowered to 4000 (`DamageMod::bounded`). A bid's score above 1000 is lowered
+to 1000 (`TacticBids::bounded`, `MOST_BID_PERMILLE`). Each lightsaber move
+factor is held between 500 and 2000 (`MoveMod::bounded`). The sim applies
+the same bounds again after each hook of a list. Each power hook fills in
+an `EffectCmds` of its own that starts empty, so the guest never sees
+another hook's commands.
 
 A mod may import these functions from the module `kjk`. Each is one of
 `collision::trig`'s functions, which return the same bits on every system.
@@ -167,8 +205,12 @@ shows this with the guest `counter`, and with a module built in the test
 that changes a mutable global and its memory on every call.
 
 One call of the doubling guest's damage hook, with the reset of its 64 KiB
-image, took between 0.61 and 1.13 microseconds on an Apple M-series Mac
-(release build, 20,000 calls, six runs). Before 2026-12-06 the host copied
+image, took between 0.61 and 1.17 microseconds on an Apple M-series Mac
+(release build, 20,000 calls, six runs). One step of its status hook with
+160 entries, which is 2 calls, took 2.6 microseconds on the same Mac. That
+is 1.3 microseconds per call and 16 nanoseconds per entry. One call per
+entry would have taken about 160 times 1.2 microseconds, or 190
+microseconds. Before 2026-12-06 the host copied
 each value twice, through a buffer of 4 KiB, reset the table slot by slot
 on every call, and found the hook function by its name. That host took
 between 0.75 and 1.35 microseconds in the same six runs. A version that
@@ -181,7 +223,7 @@ copies the whole memory.
 `CALL_FUEL` is 1,000,000 units for every call, on every peer. Wasmtime 51
 spends one unit for each WebAssembly instruction, except `nop`, `drop`,
 `block`, `loop`, `unreachable`, `return`, `else` and `end`, which cost
-nothing. The largest call of the test guests uses 1,287 units. A guest that
+nothing. The largest call of the test guests uses 1,974 units. A guest that
 loops forever stops after about 45 microseconds on an Apple M-series Mac.
 Because the count is in WebAssembly instructions, a call that runs out of
 fuel runs out at the same instruction on every peer.
@@ -212,9 +254,12 @@ limit does not prevent this. A mod must not recurse deeply.
 ## The adapters
 
 `WasmDamageHook`, `WasmStatusEffect`, `WasmPowerEffect`, `WasmAiTactic` and
-`WasmSaberMove` each keep a `GuestHandle` and implement one hook trait with
-one `Guest::call`. `new(&handle)` refuses a guest that does not export the
-hook's function. Several adapters of one module use one handle.
+`WasmSaberMove` each keep a `GuestHandle` and implement one hook trait.
+Each hook call is one guest call, except that `WasmStatusEffect` writes
+`tick_all` and makes one guest call for every 85 entries of the step. Its
+`tick` passes a single entry the same way. `new(&handle)` refuses a guest
+that does not export the hook's function. Several adapters of one module
+use one handle.
 
 The hook traits take `&self`, so a handle keeps its `Guest` behind a
 `Mutex`. The sim calls hooks from one thread, so the lock is never waited
@@ -242,7 +287,12 @@ runs without a cache.
 
 The test guests are Rust source in `crates/wasm_host/guests`, a cargo
 workspace outside the main one. No `.wasm` file is in the repository. The
-approved test `phase2a3_wasm_host` builds the guests with
+approved test `phase2a3_wasm_host` builds only with the cargo feature
+`wasm` of `approved_tests`, so the `ci` workflow's tests job neither
+builds Wasmtime nor runs it. The workflow `wasm-determinism` (below) runs
+it with `--features wasm`. Locally it runs with
+`cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host`.
+The test builds the guests with
 `cargo build --release --locked --target wasm32-unknown-unknown` into its
 scratch folder (`target/tmp/wasm-guests`). `rust-toolchain.toml` lists the
 target, so `rustup` installs it. Where the target is missing, each test
@@ -251,17 +301,22 @@ fails instead.
 
 The guests:
 - `doubler` offers all five hooks. Each doubles a number of its input or its
-  output.
+  output. Its status hook also writes over each entry's bearer and
+  reserved number, which the host ignores. Its tactic hook bids scores
+  above 1000, which the host lowers.
 - `counter` adds 1 to a counter in a `static` on every call.
 - `spin` loops forever in its damage hook, and returns the status 3 from its
-  lightsaber move hook.
+  lightsaber move hook and its status hook.
 - `trig` calls the three trig imports, does float math with `+ - * /`, and
   makes a NaN by dividing 0 by 0. It writes the bits of every result.
 
-The test pins the BLAKE3 digest of the outputs and the fuel of fixed calls
-of `doubler`, `counter` and `trig`, and the digest of the four guests'
-bytes. A change to a guest's source or link options changes the second
-digest.
+The test pins the BLAKE3 digest of the outputs and the fuel of 27 fixed
+calls of `doubler`, `counter` and `trig`, and the digest of the four
+guests' bytes. One of the fixed status steps has 90 entries, so it is
+split into 2 calls. A change to a guest's source, to its link options or
+to a value type of `mod_abi` changes the second digest. A step of 200
+status entries is checked to give each entry the same result as a step
+of that entry alone.
 
 Other modules are built in the test with `wasm-encoder`. They show that
 these are refused: an unexported mutable global, a passive data segment, a
@@ -274,5 +329,10 @@ one, and each time the module is compiled again with the same outputs.
 
 The workflow `.github/workflows/wasm-determinism.yml` runs the test and the
 layout test on Linux, Windows and macOS when `crates/wasm_host`,
-`crates/mod_abi`, these tests or the workflow change. Each system writes its
+`crates/mod_abi`, `crates/sim_core`, these tests, the manifest of
+`approved_tests`, `crates/collision/src/trig.rs`, `rust-toolchain.toml`,
+`Cargo.lock` or the workflow change. A pull request that changes any of
+them therefore runs the WASM tests there. The `ci` workflow runs only the
+layout test, which needs no Wasmtime, and its clippy job builds
+`wasm_host`. Each system writes its
 digests to a file, and the last job compares the three files.

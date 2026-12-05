@@ -45,9 +45,10 @@ sim_core.workspace = true
 ui = { workspace = true, features = ["probes"] }
 vfs = { workspace = true, features = ["probes"] }
 # The WASM mod host and the adversarial modules its test builds
-# (`phase2a3_wasm_host`).
-wasm_host.workspace = true
-wasm-encoder = "=0.263.0"
+# (`phase2a3_wasm_host`): only with `--features wasm`, which the workflow
+# `wasm-determinism` passes. The `ci` tests job leaves Wasmtime out.
+wasm_host = { workspace = true, optional = true }
+wasm-encoder = { version = "=0.263.0", optional = true }
 # The rig's timelines live in kjk's library and the weapon holdings in the
 # game's, both of which build Bevy: only with `--features rig`
 # (timeline_jolt_ceilings, weapon_holdings), never in CI.
@@ -61,6 +62,11 @@ save_editor = { workspace = true, features = ["probes"], optional = true }
 [features]
 rig = ["dep:launcher", "dep:game"]
 editor = ["dep:edit", "dep:save_editor"]
+wasm = ["dep:wasm_host", "dep:wasm-encoder"]
+
+[[test]]
+name = "phase2a3_wasm_host"
+required-features = ["wasm"]
 
 [lints]
 workspace = true

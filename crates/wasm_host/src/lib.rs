@@ -15,7 +15,8 @@
 //! - The adapters (`WasmDamageHook`, `WasmStatusEffect`, `WasmPowerEffect`,
 //!   `WasmAiTactic`, `WasmSaberMove`) implement the hook traits with one
 //!   guest call each, so a guest goes into a `HookList` as a native hook
-//!   does.
+//!   does. The status hook makes one guest call per step for every
+//!   `MOST_STATUS_ENTRIES` (85) entries.
 //!
 //! The crate does not depend on `sim`, and `sim` does not depend on it. The
 //! game reaches it only through its cargo feature `wasm-mods`.

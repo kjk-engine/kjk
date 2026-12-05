@@ -1,5 +1,8 @@
 //! The WASM mod host (`wasm_host`, `docs/WASM.md`). These tests need no
-//! game data.
+//! game data. They build only with the cargo feature `wasm` of
+//! `approved_tests`, which the workflow `wasm-determinism` passes
+//! (`cargo test --release -p approved_tests --features wasm --test
+//! phase2a3_wasm_host`).
 //!
 //! The test guests are Rust source in `crates/wasm_host/guests`. The tests
 //! build them with `cargo build --release --target wasm32-unknown-unknown`
@@ -19,11 +22,11 @@ use std::time::Instant;
 
 use sim_core::hooks::wasm::{
     EXPORT_DAMAGE, EXPORT_INIT, EXPORT_IO, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS,
-    EXPORT_TACTIC, IMPORT_MODULE, IMPORT_SIN_COS_DEG,
+    EXPORT_TACTIC, IMPORT_MODULE, IMPORT_SIN_COS_DEG, MOST_STATUS_ENTRIES,
 };
 use sim_core::hooks::{
     AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmds, LastingView,
-    MoveActor, MoveMod, NO_ID, SourceKind, StatDelta, TacticBids,
+    MoveActor, MoveMod, NO_ID, SourceKind, StatDelta, StatusEntry, TacticBids, status,
 };
 use sim_core::hooks::{AiTactic, DamageHook, PowerEffect, SaberMove, StatusEffect};
 use wasm_encoder::{
@@ -143,6 +146,27 @@ fn lasting(spell: u16, amount: i16, third: u32) -> LastingView {
     }
 }
 
+fn entry(bearer: u32, slot: LastingView) -> StatusEntry {
+    StatusEntry {
+        slot,
+        bearer,
+        reserved: 0,
+    }
+}
+
+/// Runs `hook` once on `entries` in a step of `dt_ms` that ends at
+/// `now_ms`, and returns the entries and the deltas it wrote.
+fn tick_all(
+    hook: &impl StatusEffect,
+    now_ms: u64,
+    dt_ms: u32,
+    mut entries: Vec<StatusEntry>,
+) -> (Vec<StatusEntry>, Vec<StatDelta>) {
+    let mut out = vec![StatDelta::default(); entries.len()];
+    hook.tick_all(now_ms, dt_ms, &mut entries, &mut out);
+    (entries, out)
+}
+
 fn cast(row: u16, at: [f32; 3], caught: &[u32]) -> CastCtx {
     let mut ctx = CastCtx {
         now_ms: 12_345,
@@ -157,6 +181,9 @@ fn cast(row: u16, at: [f32; 3], caught: &[u32]) -> CastCtx {
     ctx
 }
 
+/// A view of the characters `seen`: each one's ID, distance, vitality, foe
+/// mark and power rows. The `n`th row has `250 * n` milliseconds left. A foe
+/// is slowed, and an ally has Valor.
 fn ai_view(seen: &[(u32, f32, u16, u8, &[u16])]) -> AiView {
     let mut view = AiView {
         now_ms: 5_000,
@@ -171,17 +198,28 @@ fn ai_view(seen: &[(u32, f32, u16, u8, &[u16])]) -> AiView {
             distance_m: *distance_m,
             vitality_permille: *vitality_permille,
             spell_count: spells.len() as u16,
+            statuses: if *foe == 1 {
+                status::SLOWED
+            } else {
+                status::VALOR
+            },
             foe: *foe,
             ..AiSeen::default()
         };
         slot.spells[..spells.len()].copy_from_slice(spells);
+        for (at, left) in slot.spells_left_ms[..spells.len()].iter_mut().enumerate() {
+            *left = 250 * (at as u32 + 1);
+        }
     }
     view
 }
 
 /// Each hook of the doubling guest changes its output as the guest's source
-/// says, through the hook traits a `HookList` would call. (proposed
-/// 2026-12-05, awaiting approval)
+/// says, through the hook traits a `HookList` would call. The host lowers a
+/// damage factor above 4 times and a bid's score above 1000 after the call,
+/// and it does not read back what the guest wrote into a status entry's
+/// bearer and reserved number. (proposed 2026-12-05, changed 2026-12-06,
+/// awaiting approval)
 #[test]
 fn doubler_runs_every_hook() {
     let host = host();
@@ -210,19 +248,50 @@ fn doubler_runs_every_hook() {
         acc.scale_permille, 4000,
         "a second hit doubles the factor again"
     );
+    damage.on_damage(&damage_ctx(700), &[], &mut acc);
+    assert_eq!(
+        acc.scale_permille, 4000,
+        "the host lowers a factor of 8 times to 4 times after the call"
+    );
 
     let status = WasmStatusEffect::new(&handle).expect("the status hook");
-    let mut slot = lasting(9, 300, 25);
-    let mut delta = StatDelta::default();
-    status.tick(&mut slot, 40, &mut delta);
-    assert_eq!(slot.amount, 600);
-    assert_eq!(
-        delta,
-        StatDelta {
-            vitality: -80,
-            force_points: 25
-        }
+    let (entries, deltas) = tick_all(
+        &status,
+        123_456,
+        40,
+        vec![entry(4, lasting(9, 300, 25)), entry(6, lasting(4, -7, 1))],
     );
+    assert_eq!(
+        entries,
+        [
+            entry(
+                4,
+                LastingView {
+                    amount: 600,
+                    third: 23_456,
+                    ..lasting(9, 300, 25)
+                }
+            ),
+            entry(
+                6,
+                LastingView {
+                    amount: -14,
+                    third: 23_456,
+                    ..lasting(4, -7, 1)
+                }
+            ),
+        ],
+        "the guest's bearer and reserved number are not read back"
+    );
+    let delta = |vitality, force_points| StatDelta {
+        vitality,
+        force_points,
+    };
+    assert_eq!(deltas, [delta(-80, 29), delta(-80, 7)]);
+    let mut one = entry(4, lasting(9, 300, 25));
+    let mut out = StatDelta::default();
+    status.tick(&mut one, 123_456, 40, &mut out);
+    assert_eq!((one, out), (entries[0], deltas[0]), "one entry alone");
 
     let power = WasmPowerEffect::new(&handle).expect("the power hook");
     let mut cmds = EffectCmds::default();
@@ -247,7 +316,11 @@ fn doubler_runs_every_hook() {
         .iter()
         .map(|bid| (bid.row, bid.score_permille, bid.tag))
         .collect();
-    assert_eq!(made, [(17, 800, 5)]);
+    assert_eq!(
+        made,
+        [(17, 1000, 5 | status::SLOWED << 8)],
+        "the host lowers the score of 1050 to 1000"
+    );
 
     let saber = WasmSaberMove::new(&handle).expect("the lightsaber move hook");
     let mut factors = MoveMod::default();
@@ -268,6 +341,34 @@ fn doubler_runs_every_hook() {
             block_cost_permille: 1044,
         }
     );
+    assert_eq!(handle.faults(), 0);
+}
+
+/// A step with more than `MOST_STATUS_ENTRIES` (85) entries is split into
+/// calls of at most 85 entries, in order. Every entry is ticked once, with
+/// the same result as alone. (proposed 2026-12-06, awaiting approval)
+#[test]
+fn status_hook_runs_in_batches() {
+    assert_eq!(MOST_STATUS_ENTRIES, 85);
+    let host = host();
+    let Some(handle) = load(&host, "doubler") else {
+        return;
+    };
+    let hook = WasmStatusEffect::new(&handle).expect("the status hook");
+    let count = 2 * MOST_STATUS_ENTRIES + 30;
+    let entries: Vec<StatusEntry> = (0..count as u32)
+        .map(|at| entry(at / 3, lasting(at as u16, at as i16, 1000 + at)))
+        .collect();
+    let (batched, deltas) = tick_all(&hook, 77_000, 8, entries.clone());
+    for (at, entry) in entries.into_iter().enumerate() {
+        let alone = tick_all(&hook, 77_000, 8, vec![entry]);
+        assert_eq!(
+            (batched[at], deltas[at]),
+            (alone.0[0], alone.1[0]),
+            "entry {at}"
+        );
+        assert_eq!(batched[at].slot.amount, 2 * entry.slot.amount);
+    }
     assert_eq!(handle.faults(), 0);
 }
 
@@ -294,8 +395,9 @@ fn hidden_counter_is_reset_before_every_call() {
 
 /// A guest that loops forever runs out of fuel after `CALL_FUEL` units on
 /// every run, its output is discarded, and the fault names the mod. A guest
-/// that returns a status other than 0 has its output discarded too.
-/// (proposed 2026-12-05, awaiting approval)
+/// that returns a status other than 0 has its output discarded too, from
+/// its lightsaber move hook and from its status hook with three entries.
+/// (proposed 2026-12-05, changed 2026-12-06, awaiting approval)
 #[test]
 fn looping_guest_runs_out_of_fuel() {
     let host = host();
@@ -328,7 +430,12 @@ fn looping_guest_runs_out_of_fuel() {
         handle.last_fault(),
         Some(ModFault::BadOutput { mod_id, why }) if mod_id == "spin" && why.contains("returned 3")
     ));
-    assert_eq!(handle.faults(), 3);
+    let status = WasmStatusEffect::new(&handle).expect("the status hook");
+    let before = vec![entry(4, lasting(9, 300, 25)); 3];
+    let (entries, deltas) = tick_all(&status, 1_000, 8, before.clone());
+    assert_eq!(entries, before, "the entries are left as they were");
+    assert_eq!(deltas, [StatDelta::default(); 3], "the deltas stay 0");
+    assert_eq!(handle.faults(), 4);
     assert!(
         WasmPowerEffect::new(&handle).is_err(),
         "the guest has no power hook"
@@ -824,11 +931,23 @@ fn pinned_outputs(host: &Host) -> Option<String> {
             }
         }
         if let Ok(hook) = WasmStatusEffect::new(&handle) {
-            for (amount, third, dt_ms) in [(300, 25, 40), (i16::MAX, u32::MAX, 0), (-7, 1, 1000)] {
-                let mut slot = lasting(9, amount, third);
-                let mut delta = StatDelta::default();
-                hook.tick(&mut slot, dt_ms, &mut delta);
-                line(&mut out, name, EXPORT_STATUS, &(slot, delta), fuel());
+            let steps = [
+                (40, 8, vec![(300, 25), (i16::MAX, u32::MAX), (-7, 1)]),
+                (u64::MAX, 0, vec![(1, 0)]),
+                (
+                    1_000,
+                    1000,
+                    (0..90).map(|at| (at as i16 - 45, at)).collect(),
+                ),
+            ];
+            for (now_ms, dt_ms, slots) in steps {
+                let entries = slots
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, (amount, third))| entry(at as u32, lasting(9, amount, third)))
+                    .collect();
+                let written = tick_all(&hook, now_ms, dt_ms, entries);
+                line(&mut out, name, EXPORT_STATUS, &written, fuel());
             }
         }
         if let Ok(hook) = WasmPowerEffect::new(&handle) {
@@ -900,8 +1019,8 @@ fn digest(text: &str) -> String {
 /// awaiting approval)
 #[test]
 fn outputs_have_the_pinned_digest() {
-    const OUTPUTS: &str = "7aac79a2c791ed6f70b7e58691c2c97ee4ca413c91279087bb696fd915db8036";
-    const BINARIES: &str = "39396950a11ba72728b3c42457abe9402bc93b1c98aaea9128e3b448cebc707e";
+    const OUTPUTS: &str = "aa33cbd07e22c0274cea49ced5cd95799adb58dc573a225854e4cdb69c2c60f9";
+    const BINARIES: &str = "5371ccdb11ad8787e8e6b484d4032b7b15bc16f654db0e6f4f7aad55dd638940";
     let host = host();
     let Some(outputs) = pinned_outputs(&host) else {
         return;
@@ -993,7 +1112,10 @@ fn wasmtime_version_is_the_locked_one() {
 
 /// Prints what one call of the doubling guest's damage hook takes, with
 /// the reset of its image. The test times 7 rounds of 20,000 calls and
-/// prints the median round's time of one call. Nothing is asserted.
+/// prints the median round's time of one call. It also times 7 rounds of
+/// 2,000 steps of the status hook with 160 entries, which the host passes
+/// in 2 guest calls, and prints the median time of one step, of one guest
+/// call and of one entry. Nothing is asserted.
 #[test]
 fn one_call_takes() {
     let host = host();
@@ -1018,5 +1140,31 @@ fn one_call_takes() {
     eprintln!(
         "one damage hook call with the reset of a {image}-byte image took {:?} (median of 7 rounds)",
         rounds[3]
+    );
+
+    let status = WasmStatusEffect::new(&handle).expect("the status hook");
+    const ENTRIES: usize = 160;
+    let steps = 2_000;
+    let mut entries = vec![entry(3, lasting(9, 3, 0)); ENTRIES];
+    let mut out = vec![StatDelta::default(); ENTRIES];
+    let mut rounds: Vec<_> = (0..7)
+        .map(|_| {
+            let started = Instant::now();
+            for _ in 0..steps {
+                out.fill(StatDelta::default());
+                status.tick_all(40_000, 8, &mut entries, &mut out);
+                std::hint::black_box(&out);
+            }
+            started.elapsed() / steps
+        })
+        .collect();
+    rounds.sort();
+    let calls = ENTRIES.div_ceil(MOST_STATUS_ENTRIES) as u32;
+    eprintln!(
+        "one batched status step of {ENTRIES} entries ({calls} guest calls) took {:?}, \
+         {:?} per guest call and {:?} per entry (median of 7 rounds)",
+        rounds[3],
+        rounds[3] / calls,
+        rounds[3] / ENTRIES as u32
     );
 }

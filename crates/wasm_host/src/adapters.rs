@@ -1,26 +1,30 @@
 //! The hook traits implemented by calls into a guest.
 //!
 //! Each adapter keeps a `GuestHandle` and names one hook function. Its trait
-//! method makes one `Guest::call` through `GuestHandle::run`. A fault leaves
-//! the hook's output as it was before the call, so the sim goes on as if the
-//! hook had not run.
+//! method makes one guest call through `GuestHandle::run`. The status hook
+//! makes one call per step for up to `MOST_STATUS_ENTRIES` entries. A fault
+//! leaves the hook's output as it was before the call, so the sim goes on
+//! as if the hook had not run. After a call that succeeded, the adapter
+//! holds the output within the hook's bounds (`DamageMod::bounded`,
+//! `TacticBids::bounded`, `MoveMod::bounded`) before the sim sees it.
 //!
 //! The hook traits take `&self`, so a handle keeps its guest behind a
 //! `Mutex`. The sim calls the hooks from one thread, so the lock is never
 //! contended. Several adapters of one module use one handle.
 
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use mod_abi::wasm::IO_BYTES;
+use mod_abi::wasm::{IO_BYTES, MOST_STATUS_ENTRIES, StatusStep};
 use mod_abi::{
     AiView, CastCtx, DamageCtx, DamageMod, EffectCmds, LastingView, MoveActor, MoveMod, StatDelta,
-    TacticBids,
+    StatusEntry, TacticBids,
 };
 use sim_core::hooks::{AiTactic, DamageHook, PowerEffect, SaberMove, StatusEffect};
 
 use crate::fault::ModFault;
-use crate::flat::{Output, Put};
+use crate::flat::{Output, Put, Take};
 use crate::guest::Guest;
 use crate::validate::{HOOK_EXPORTS, hook};
 
@@ -101,8 +105,49 @@ impl GuestHandle {
             )
         });
         match result {
-            Ok(written) => *out = written,
+            Ok(written) => *out = written.settled(),
             Err(fault) => self.report(fault),
+        }
+    }
+
+    /// Calls the status hook once with `entries` and `out`, which have the
+    /// same length of at most `MOST_STATUS_ENTRIES`. When the call succeeds,
+    /// each entry's slot and each delta become what the guest wrote. The
+    /// host never reads an entry's `bearer` or `reserved` back, nor any
+    /// padding byte. On a fault both slices keep their values.
+    fn run_status(&self, step: StatusStep, entries: &mut [StatusEntry], out: &mut [StatDelta]) {
+        const ENTRY: usize = size_of::<StatusEntry>();
+        const DELTA: usize = size_of::<StatDelta>();
+        let count = entries.len();
+        let deltas_at = count * ENTRY;
+        let both = RefCell::new((entries, out));
+        let result = self.with(|guest| {
+            guest.call_at(
+                hook::STATUS,
+                step.size(),
+                count * (ENTRY + DELTA),
+                |input, output| {
+                    let (entries, out) = &*both.borrow();
+                    step.put(input);
+                    let (entry_bytes, delta_bytes) = output.split_at_mut(deltas_at);
+                    entries.put(entry_bytes);
+                    out.put(delta_bytes);
+                },
+                |output| {
+                    let (entries, out) = &mut *both.borrow_mut();
+                    let (entry_bytes, delta_bytes) = output.split_at(deltas_at);
+                    for (at, entry) in entries.iter_mut().enumerate() {
+                        entry.slot = LastingView::take(&entry_bytes[at * ENTRY..]);
+                    }
+                    for (at, delta) in out.iter_mut().enumerate() {
+                        *delta = StatDelta::take(&delta_bytes[at * DELTA..]);
+                    }
+                    Ok(())
+                },
+            )
+        });
+        if let Err(fault) = result {
+            self.report(fault);
         }
     }
 
@@ -170,7 +215,8 @@ adapter!(
     hook::DAMAGE
 );
 adapter!(
-    /// A `StatusEffect` that calls `kjk_tick`.
+    /// A `StatusEffect` that calls `kjk_tick` once per step for every
+    /// `MOST_STATUS_ENTRIES` entries, in order.
     WasmStatusEffect,
     hook::STATUS
 );
@@ -198,10 +244,34 @@ impl DamageHook for WasmDamageHook {
 }
 
 impl StatusEffect for WasmStatusEffect {
-    fn tick(&self, slot: &mut LastingView, dt_ms: u32, out: &mut StatDelta) {
-        let mut both = (*slot, *out);
-        self.0.run(hook::STATUS, &dt_ms, &mut both);
-        (*slot, *out) = both;
+    fn tick(&self, entry: &mut StatusEntry, now_ms: u64, dt_ms: u32, out: &mut StatDelta) {
+        self.tick_all(
+            now_ms,
+            dt_ms,
+            std::slice::from_mut(entry),
+            std::slice::from_mut(out),
+        );
+    }
+
+    fn tick_all(
+        &self,
+        now_ms: u64,
+        dt_ms: u32,
+        entries: &mut [StatusEntry],
+        out: &mut [StatDelta],
+    ) {
+        let count = entries.len().min(out.len());
+        let chunks = entries[..count]
+            .chunks_mut(MOST_STATUS_ENTRIES)
+            .zip(out[..count].chunks_mut(MOST_STATUS_ENTRIES));
+        for (entries, out) in chunks {
+            let step = StatusStep {
+                now_ms,
+                dt_ms,
+                count: entries.len() as u32,
+            };
+            self.0.run_status(step, entries, out);
+        }
     }
 }
 

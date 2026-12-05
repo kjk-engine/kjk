@@ -23,6 +23,7 @@ crates/mod_abi/src/lib.rs SPEED  # a bit flag: Burst of Speed runs on a characte
 crates/mod_abi/src/lib.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
 crates/mod_abi/src/lib.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
 crates/mod_abi/src/wasm.rs IO_BYTES  # a buffer's size: the bytes a WASM mod sets aside for one hook call
+crates/mod_abi/src/wasm.rs MOST_STATUS_ENTRIES  # a buffer's size: the status entries one call of a WASM mod's status hook covers
 crates/sim/src/action.rs ALL  # every interaction verb, a list
 crates/sim/src/action.rs ARENA  # a player action's wire tag
 crates/sim/src/action.rs ASSEMBLE  # a player action's wire tag
