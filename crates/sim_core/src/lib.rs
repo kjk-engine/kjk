@@ -6,3 +6,4 @@
 //! here.
 
 pub mod math;
+pub mod wire;
