@@ -1,0 +1,77 @@
+# Force Bleed. The columns are copied from Force Wound (FORCE_POWER_WOUND),
+# the first-party hostile power that is cast at one target.
+#
+# A Tier-1 mod cannot add lines to the talk table. The name and the
+# description therefore point at Force Wound's lines (309 and 1249). The
+# text this power should show is in README.md.
+[[records]]
+record = "tsl:2da/spells/SITH_BLEED"
+
+[records.fields]
+name = "309"
+spelldesc = "1249"
+forcepoints = "25"
+goodevil = "E"
+usertype = "1"
+prerequisites = { ref_row = "spells:FORCE_POWER_WOUND" }
+guardian = "6"
+consular = "6"
+sentinel = "6"
+weapmstr = "6"
+jedimaster = "6"
+watchman = "6"
+marauder = "6"
+sithlord = "6"
+assassin = "6"
+inate = "0"
+maxcr = "3"
+category = "0x1301"
+range = "M"
+iconresref = "ip_plague"
+impactscript = "sith_bleed"
+conjtime = "170"
+conjanim = "hand"
+castanim = "self"
+casttime = "1330"
+casthandvisual = "v_con_dark"
+castsound = "v_useforce"
+catchtime = "0"
+proj = "0"
+itemimmunity = "0"
+forcehostile = "2"
+forcepriority = "0"
+dark_recom = "13"
+light_recom = "56"
+exclusion = "0x02"
+requireitemmask = "0x0000"
+forbiditemmask = "0x0000"
+pips = "1"
+hostilesetting = "1"
+formmask = "0x19"
+
+# The bleeding: 4 damage every second for 12 seconds. The script makes the
+# Fortitude save, so the poison itself has none (dc_save 0).
+[[records]]
+record = "tsl:2da/poison/SITH_BLEED"
+
+[records.fields]
+dc_save = "0"
+duration = "12"
+period = "1"
+dam_hp = "4"
+dam_fp = "0"
+dam_str = "0"
+dam_dex = "0"
+dam_con = "0"
+dam_int = "0"
+dam_wis = "0"
+dam_chr = "0"
+
+# The icon a bleeding target shows. It reuses Force Plague's icon.
+[[records]]
+record = "tsl:2da/effecticon/SITH_BLEED"
+
+[records.fields]
+iconresref = "ip_plague"
+good = "0"
+priority = "71"
