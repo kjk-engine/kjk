@@ -202,7 +202,7 @@ fn gaps(fired: &[Fired]) -> Vec<u64> {
 
 pub fn probes() -> Checks {
     type Case = fn() -> Result<String, String>;
-    let cases: [(&'static str, Case); 19] = [
+    let cases: [(&'static str, Case); 20] = [
         ("pair_hands_alternate", alternate),
         ("pair_hands_to_hit", to_hit),
         ("pair_two_weapon_ranks", ranks),
@@ -222,6 +222,10 @@ pub fn probes() -> Checks {
         ("pair_holster_draw_burst", holster_burst),
         ("pair_state_round_trip", round_trip),
         ("repeater_rapid_and_sniper_shot_scaling", repeater_specials),
+        (
+            "pair_offhand_keeps_attack_torso",
+            offhand_keeps_attack_torso,
+        ),
     ];
     cases.into_iter().map(|(name, run)| (name, run())).collect()
 }
@@ -871,5 +875,35 @@ fn repeater_specials() -> Result<String, String> {
         format!(
             "repeater rapid {rapid_cadences:?}, sniper {sniper_cadence:?}, pistol {pistol_cadence:?}"
         ),
+    )
+}
+
+/// While dual pistols wind down after an offhand shot, an active offhand shot
+/// timer (`shooting.off_ms > 0`) keeps `BOTH_ATTACK2` instead of prematurely
+/// overwriting torso to `TORSO_WEAPONREADY2` when the main-hand timer hits zero first.
+fn offhand_keeps_attack_torso() -> Result<String, String> {
+    let mut range = Range::new(pair())?;
+    range.run(200, idle());
+    while range.fired.len() < 2 {
+        range.run(MSEC, firing());
+    }
+    let mut off_ticks = 0u32;
+    let mut kept_attack = 0u32;
+    for _ in 0..120 {
+        range.run(MSEC, idle());
+        if let Some(me) = range.last.as_ref().and_then(|s| s.own(Seat(0)))
+            && let (Some(f), Some(ps)) = (me.fighter.as_ref(), me.player.as_ref())
+            && f.weapon_wait_ms <= 0
+            && f.shooting.off_ms > 0
+        {
+            off_ticks += 1;
+            if ps.torso.anim == crate::motion::Anim::BOTH_ATTACK2 {
+                kept_attack += 1;
+            }
+        }
+    }
+    check(
+        off_ticks > 0 && kept_attack == off_ticks,
+        format!("off_ticks={off_ticks} kept_attack={kept_attack}"),
     )
 }

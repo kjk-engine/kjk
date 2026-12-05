@@ -945,17 +945,32 @@ impl Particles {
             values.or(emit::P2P_BEZIER2, 0.0),
             values.or(emit::P2P_BEZIER3, 0.0),
         );
+        let along_len_sq = along.length_squared();
+        let check_ortho = emitter.facing == Facing::Linked && along_len_sq > 1e-6;
         for particle in &mut self.list {
             particle.age += dt;
             let before = particle.at;
             match (emitter.p2p, goal) {
                 (Some(P2p::Bezier), Some(goal)) => {
-                    let t = if life > 0.0 {
-                        (particle.age / life).min(1.0)
+                    let linked_ortho = if check_ortho {
+                        let chord = goal - particle.from;
+                        let chord_len_sq = chord.length_squared();
+                        let dot = along.dot(chord);
+                        chord_len_sq > 1e-6 && dot * dot < 0.0625 * along_len_sq * chord_len_sq
                     } else {
-                        0.0
+                        false
                     };
-                    particle.at = bezier(particle.from, goal, along, bends, t);
+                    let reach_life = if linked_ortho { life.min(0.15) } else { life };
+                    let t = if reach_life > 0.0 {
+                        (particle.age / reach_life).min(1.0)
+                    } else {
+                        1.0
+                    };
+                    particle.at = if linked_ortho {
+                        particle.from.lerp(goal, t)
+                    } else {
+                        bezier(particle.from, goal, along, bends, t)
+                    };
                     particle.turned += particle.spin * dt;
                     continue;
                 }
@@ -1114,18 +1129,17 @@ impl Particles {
             })
             .collect();
         // For point-to-point linked ribbons (e.g. Sniper Shot's LazerSight),
-        // anchor the leading end at the emitter origin so discrete spawn ticks
-        // do not open a periodic gap at the weapon muzzle.
+        // `self.shown` already puts `points` in world/game space (even when
+        // `!emitter.world`), and `self.list` is oldest-first (`points.last()` is
+        // the newest particle at the muzzle). Anchor the muzzle end at the
+        // emitter's world origin so discrete spawn ticks neither open a gap at
+        // the barrel nor draw a stray vertex toward `(0, 0, 0)`.
         if emitter.p2p.is_some()
-            && let Some(&(first, w, rgba)) = points.first()
+            && let Some(&(last, w, rgba)) = points.last()
         {
-            let origin = if emitter.world {
-                space.w_axis.truncate()
-            } else {
-                Vec3::ZERO
-            };
-            if origin.distance_squared(first) > 1e-6 {
-                points.insert(0, (origin, w, rgba));
+            let origin = space.w_axis.truncate();
+            if origin.distance_squared(last) > 1e-6 {
+                points.push((origin, w, rgba));
             }
         }
         let last = points.len().saturating_sub(1).max(1) as f32;
@@ -2236,6 +2250,7 @@ pub fn limit_probes() -> Checks {
     .chain(detonation_probes())
     .chain(bounce_probes())
     .chain(birth_probes())
+    .chain(linked_p2p_probes())
     .chain(crate::particle_surfaces::probes())
     .chain(probes::probes())
     .collect()
@@ -2649,6 +2664,76 @@ fn detonation_probes() -> Checks {
         (
             "detonate_not_as_a_loop_begins",
             check(passed(&[(0.05, 0.05)]) == 0, "its first frame".into()),
+        ),
+    ]
+}
+
+/// Regression probes for Sniper Shot (`v_sn_r_gen`-style `P2p::Bezier + Facing::Linked`)
+/// ribbons: orthogonal Bezier tangent does not bow sideways, local emitter does not
+/// inject a stray `(0, 0, 0)` origin vertex, and ribbon extends briskly by `0.20s`.
+#[cfg(feature = "probes")]
+fn linked_p2p_probes() -> Checks {
+    let rest = [
+        (emit::LIFE_EXP, 1.0),
+        (emit::BIRTHRATE, 30.0),
+        (emit::SIZE_START, 0.05),
+        (emit::SIZE_MID, 0.05),
+        (emit::SIZE_END, 0.05),
+        (emit::P2P_BEZIER2, 5.0),
+        (emit::P2P_BEZIER3, 0.0),
+    ];
+    let emitter = Emitter {
+        update: Update::Fountain,
+        facing: Facing::Linked,
+        world: false,
+        p2p: Some(P2p::Bezier),
+        ..limit_emitter(Update::Fountain, &rest, &[])
+    };
+    let values = Values::of(&emitter);
+    let space = Mat4::from_translation(Vec3::new(10.0, 20.0, 3.0));
+    let target = Vec3::new(0.0, 8.0, 0.0);
+    let world_start = space.w_axis.truncate();
+    let world_end = space.transform_point3(target);
+    let mut particles = Particles::new(42, emitter.limit());
+    for _ in 0..12 {
+        particles.step(
+            &emitter,
+            &values,
+            (1.0 / 60.0, false, true),
+            (space, None),
+            Some(target),
+        );
+    }
+    let mut shape = Shape::default();
+    particles.quads(&emitter, &values, space, (Vec3::X, Vec3::Z), &mut shape);
+
+    let seg = world_end - world_start;
+    let seg_len_sq = seg.length_squared();
+    let mut max_dev = 0.0f32;
+    let mut max_reach = 0.0f32;
+    for &[x, y, z] in &shape.positions {
+        let p = Vec3::new(x, y, z);
+        let t = ((p - world_start).dot(seg) / seg_len_sq).clamp(0.0, 1.0);
+        let proj = world_start + seg * t;
+        max_dev = max_dev.max(p.distance(proj));
+        max_reach = max_reach.max(t * seg.length());
+    }
+    let straight_ok = !shape.positions.is_empty() && max_dev < 0.15;
+    let reach_ok = max_reach >= seg.length() - 0.10;
+    vec![
+        (
+            "linked_p2p_ortho_bezier_straight_and_anchored",
+            check(
+                straight_ok,
+                format!("verts={} max_dev={max_dev:.4}", shape.positions.len()),
+            ),
+        ),
+        (
+            "linked_p2p_reaches_target_briskly",
+            check(
+                reach_ok,
+                format!("max_reach={max_reach:.3} / {:.3}", seg.length()),
+            ),
         ),
     ]
 }
