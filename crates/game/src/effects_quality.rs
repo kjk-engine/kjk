@@ -50,9 +50,9 @@ use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::render_phase::{SortedRenderPhase, ViewSortedRenderPhases};
+use bevy::render::render_phase::{SortedRenderPhase, TrackedRenderPass, ViewSortedRenderPhases};
 use bevy::render::render_resource::binding_types::{
-    texture_2d, texture_depth_2d, texture_depth_2d_multisampled,
+    texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
 };
 use bevy::render::render_resource::{
     BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
@@ -115,6 +115,81 @@ impl EffectsQuality {
 #[extract_app(bevy::render::RenderApp)]
 pub struct HalfSizeParticles;
 
+/// On a scene camera at High whose large emitters' particles may be drawn
+/// at half size (`Selective`): under Enhanced lighting without MSAA, where
+/// the legacy blend (`legacy_blend`) draws them.
+#[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct SelectiveHalfSize;
+
+/// How Effects Quality High draws a large emitter's particles
+/// (`KJK_SELECTIVE_HALF_RES`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Selective {
+    /// At half size while the emitter covers much of the view with large
+    /// quads (`wants_half`). The default.
+    Auto,
+    /// Always at full size, as before.
+    Off,
+    /// Every emitter at half size, as at Low, for comparing.
+    Force,
+}
+
+pub(crate) fn selective() -> Selective {
+    static MODE: std::sync::OnceLock<Selective> = std::sync::OnceLock::new();
+    *MODE.get_or_init(
+        || match std::env::var("KJK_SELECTIVE_HALF_RES").as_deref() {
+            Ok("off") => Selective::Off,
+            Ok("force") => Selective::Force,
+            _ => Selective::Auto,
+        },
+    )
+}
+
+/// On each level emitter: whether its particles are drawn at half size at
+/// High (`route`). `hold` counts the frames in a row in which the emitter
+/// wanted the other size. The size changes only after `HOLD_FRAMES` such
+/// frames, so an emitter near the threshold does not flicker between sizes.
+#[derive(Component, ExtractComponent, Clone, Copy, Default, Debug, PartialEq, Eq)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct HalfResParticle {
+    pub(crate) active: bool,
+    hold: u8,
+}
+
+/// The frames in a row an emitter must want the other size before it
+/// changes (`HalfResParticle`).
+const HOLD_FRAMES: u8 = 15;
+
+/// An emitter is drawn at half size at High when its quads cover more than
+/// this part of the view's pixels...
+const LARGE_SHARE: f64 = 0.35;
+
+/// ...and its quads cover at least this many pixels each on average, a
+/// square 48 pixels wide.
+const LARGE_QUAD_PX: f64 = 48.0 * 48.0;
+
+/// Whether an emitter whose quads cover `pixels` of a view of `view_pixels`,
+/// over `quads` quads, is drawn at half size at High.
+fn wants_half(pixels: f64, quads: usize, view_pixels: f64) -> bool {
+    quads > 0 && pixels > LARGE_SHARE * view_pixels && pixels / quads as f64 >= LARGE_QUAD_PX
+}
+
+impl HalfResParticle {
+    /// One frame's wish, kept only after `HOLD_FRAMES` frames in a row.
+    fn step(&mut self, wanted: bool) {
+        if wanted == self.active {
+            self.hold = 0;
+            return;
+        }
+        self.hold += 1;
+        if self.hold >= HOLD_FRAMES {
+            self.active = wanted;
+            self.hold = 0;
+        }
+    }
+}
+
 pub struct EffectsQualityPlugin;
 
 impl Plugin for EffectsQualityPlugin {
@@ -126,10 +201,15 @@ impl Plugin for EffectsQualityPlugin {
             crate::shader_checks::wesl
         );
         app.init_resource::<EffectsQuality>()
-            .add_plugins(ExtractComponentPlugin::<HalfSizeParticles>::default())
-            // The facts read the particle lists after every spray wrote its
-            // list for the frame, and before the render world takes them.
-            .add_systems(Last, (mark, level_particle_facts));
+            .add_plugins((
+                ExtractComponentPlugin::<HalfSizeParticles>::default(),
+                ExtractComponentPlugin::<SelectiveHalfSize>::default(),
+                ExtractComponentPlugin::<HalfResParticle>::default(),
+            ))
+            // The facts and the routing read the particle lists after every
+            // spray wrote its list for the frame, and before the render
+            // world takes them.
+            .add_systems(Last, (mark, route, level_particle_facts).chain());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -157,36 +237,178 @@ impl Plugin for EffectsQualityPlugin {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ParticlesDrawn;
 
-/// Every 3D camera takes the marker at Low and loses it at High. A marked
-/// camera's depth can also be read by a shader, which the half-size pass
-/// needs. A camera is changed only in the frame the setting changes or the
-/// camera is added.
+/// Every 3D camera takes the marker at Low and loses it at High. At High a
+/// scene camera under Enhanced lighting without MSAA takes
+/// `SelectiveHalfSize` instead, unless `KJK_SELECTIVE_HALF_RES=off`. A
+/// marked camera's depth can also be read by a shader, which the half-size
+/// passes need. A camera is changed only in the frame the setting, the
+/// lighting or its MSAA changes, or the camera is added. Under Enhanced
+/// lighting without MSAA the legacy blend (`legacy_blend`) draws the
+/// half-size particles, and this module's own passes leave such a camera
+/// alone.
+#[allow(clippy::type_complexity)]
 fn mark(
     quality: Res<EffectsQuality>,
     lighting: Option<Res<crate::rolloff::LightingMode>>,
-    mut cameras: Query<(Entity, &mut Camera3d, Ref<Msaa>, Has<HalfSizeParticles>)>,
+    mut cameras: Query<(
+        Entity,
+        &mut Camera3d,
+        Ref<Msaa>,
+        Has<HalfSizeParticles>,
+        Has<SelectiveHalfSize>,
+        Has<crate::scene::FlyCamera>,
+    )>,
     mut commands: Commands,
 ) {
     let enhanced = lighting.as_deref().is_some_and(|l| l.enhanced());
     let changed = quality.is_changed() || lighting.as_ref().is_some_and(|l| l.is_changed());
     let low = *quality == EffectsQuality::Low;
-    for (entity, mut camera, msaa, marked) in &mut cameras {
+    for (entity, mut camera, msaa, half, selective_marked, scene) in &mut cameras {
         if !changed && !camera.is_added() && !msaa.is_changed() {
             continue;
         }
-        // Under Enhanced lighting without MSAA, the half-size particle pass
-        // does not run (until it is built into the blended pass or the menu
-        // row is greyed).
-        let want_half = low && !(enhanced && *msaa == Msaa::Off);
+        let want_selective =
+            !low && scene && enhanced && *msaa == Msaa::Off && selective() != Selective::Off;
+        let mut entity = commands.entity(entity);
+        toggle(&mut entity, HalfSizeParticles, low, half);
+        toggle(
+            &mut entity,
+            SelectiveHalfSize,
+            want_selective,
+            selective_marked,
+        );
         let usages = TextureUsages::from(camera.depth_texture_usages);
-        if want_half && !marked {
-            camera.depth_texture_usages = (usages | TextureUsages::TEXTURE_BINDING).into();
-            commands.entity(entity).try_insert(HalfSizeParticles);
+        let usages = if low || want_selective {
+            usages | TextureUsages::TEXTURE_BINDING
+        } else {
+            usages - TextureUsages::TEXTURE_BINDING
+        };
+        if TextureUsages::from(camera.depth_texture_usages) != usages {
+            camera.depth_texture_usages = usages.into();
         }
-        if !want_half && marked {
-            camera.depth_texture_usages = (usages - TextureUsages::TEXTURE_BINDING).into();
-            commands.entity(entity).try_remove::<HalfSizeParticles>();
+    }
+}
+
+/// Adds `marker` to `entity` when it is wanted and missing, and takes it off
+/// when it is there and not wanted.
+fn toggle<C: Component>(entity: &mut EntityCommands, marker: C, want: bool, has: bool) {
+    match (want, has) {
+        (true, false) => {
+            entity.try_insert(marker);
         }
+        (false, true) => {
+            entity.try_remove::<C>();
+        }
+        _ => {}
+    }
+}
+
+/// The matrix from the world to a camera's clip space, and the size in
+/// pixels of what the camera draws (smaller than the window when kjk's
+/// upscaler is on).
+fn view_of(
+    camera: &Camera,
+    eye: &GlobalTransform,
+    upscale: Option<&crate::upscale::Upscale>,
+) -> Option<(Mat4, Vec2)> {
+    let window = camera.physical_viewport_size()?;
+    let size = upscale.map_or(window, |upscale| {
+        crate::upscale::drawn(window, upscale.scale)
+    });
+    Some((
+        camera.clip_from_view() * eye.to_matrix().inverse(),
+        size.as_vec2(),
+    ))
+}
+
+/// The pixels the quads of one particle list cover in a view, and how many
+/// quads are in view. Each quad's corners are placed by `to_world` and
+/// counted with `emitter_view::covered`.
+fn list_pixels(list: &[u8], to_world: Mat4, clip_from_world: Mat4, size: Vec2) -> (f64, usize) {
+    let vertices = list.as_chunks::<{ crate::material::PARTICLE_BYTES }>().0;
+    let (mut quads, mut pixels) = (0usize, 0.0f64);
+    for quad in vertices.as_chunks::<4>().0 {
+        // A vertex starts with its place, three floats.
+        let corners = quad.map(|vertex| {
+            let [x, y, z] =
+                std::array::from_fn(|k| f32::from_ne_bytes(vertex.as_chunks::<4>().0[k]));
+            to_world.transform_point3(Vec3::new(x, y, z)).to_array()
+        });
+        let covered = crate::emitter_view::covered(&corners, clip_from_world, size);
+        // The list's room past its quads holds nothing.
+        if covered > 0.0 {
+            quads += 1;
+            pixels += covered;
+        }
+    }
+    (pixels, quads)
+}
+
+/// The particle list of an emitter's material, when it draws one.
+fn particle_list<'a>(
+    material: &MeshMaterial3d<crate::material::OdysseyMaterial>,
+    materials: &Assets<crate::material::OdysseyMaterial>,
+    buffers: &'a Assets<bevy::render::storage::ShaderBuffer>,
+) -> Option<&'a [u8]> {
+    materials
+        .get(&material.0)
+        .filter(|made| {
+            made.particles.id() != crate::material::NO_PARTICLES.id() && !made.listed_quads
+        })
+        .and_then(|made| buffers.get(&made.particles))
+        .and_then(crate::shader_data::bytes)
+}
+
+/// Decides for each level emitter in the scene camera's view whether its
+/// particles are drawn at half size at High (`HalfResParticle`). Without a
+/// camera marked `SelectiveHalfSize` every emitter is drawn full size, and
+/// the emitters are only visited in the first frame without one.
+#[allow(clippy::type_complexity)]
+fn route(
+    cameras: Query<
+        (&Camera, &GlobalTransform, Option<&crate::upscale::Upscale>),
+        With<SelectiveHalfSize>,
+    >,
+    mut sprays: Query<(
+        &mut HalfResParticle,
+        &GlobalTransform,
+        &ViewVisibility,
+        Option<&MeshMaterial3d<crate::material::OdysseyMaterial>>,
+    )>,
+    materials: Res<Assets<crate::material::OdysseyMaterial>>,
+    buffers: Res<Assets<bevy::render::storage::ShaderBuffer>>,
+    mut all_full: Local<bool>,
+) {
+    let view = cameras
+        .single()
+        .ok()
+        .and_then(|(camera, eye, upscale)| view_of(camera, eye, upscale));
+    if view.is_none() && *all_full {
+        return;
+    }
+    *all_full = view.is_none();
+    for (mut half, place, shown, material) in &mut sprays {
+        let wanted = match (view, selective()) {
+            (None, _) => {
+                // Full size at once, with no waiting.
+                half.set_if_neq(HalfResParticle::default());
+                continue;
+            }
+            (Some(_), Selective::Force) => true,
+            (Some((clip_from_world, size)), _) => {
+                shown.get()
+                    && material
+                        .and_then(|material| particle_list(material, &materials, &buffers))
+                        .is_some_and(|list| {
+                            let (pixels, quads) =
+                                list_pixels(list, place.to_matrix(), clip_from_world, size);
+                            wants_half(pixels, quads, f64::from(size.x * size.y))
+                        })
+            }
+        };
+        let mut next = *half;
+        next.step(wanted);
+        half.set_if_neq(next);
     }
 }
 
@@ -201,7 +423,6 @@ fn mark(
 #[allow(clippy::type_complexity)]
 fn level_particle_facts(
     quality: Res<EffectsQuality>,
-    lighting: Option<Res<crate::rolloff::LightingMode>>,
     cameras: Query<
         (
             &Camera,
@@ -215,6 +436,7 @@ fn level_particle_facts(
     sprays: Query<(
         &GlobalTransform,
         &MeshMaterial3d<crate::material::OdysseyMaterial>,
+        Option<&HalfResParticle>,
     )>,
     materials: Res<Assets<crate::material::OdysseyMaterial>>,
     buffers: Res<Assets<bevy::render::storage::ShaderBuffer>>,
@@ -223,62 +445,36 @@ fn level_particle_facts(
     if !facts.wanted() {
         return;
     }
-    let enhanced = lighting.as_deref().is_some_and(|l| l.enhanced());
     let mut views = Vec::new();
     for (camera, eye, msaa, upscale, half_marked) in &cameras {
         if !camera.is_active {
             continue;
         }
-        let Some(window) = camera.physical_viewport_size() else {
+        let Some((clip_from_world, size)) = view_of(camera, eye, upscale) else {
             continue;
         };
-        // kjk's upscaler draws the scene, and its particles, smaller.
-        let size = upscale.map_or(window, |upscale| {
-            crate::upscale::drawn(window, upscale.scale)
-        });
-        let clip_from_world = camera.clip_from_view() * eye.to_matrix().inverse();
-        let (mut quads, mut pixels) = (0usize, 0.0f64);
-        for (place, material) in &sprays {
-            let Some(list) = materials
-                .get(&material.0)
-                .filter(|made| {
-                    made.particles.id() != crate::material::NO_PARTICLES.id() && !made.listed_quads
-                })
-                .and_then(|made| buffers.get(&made.particles))
-                .and_then(crate::shader_data::bytes)
-            else {
+        let (mut quads, mut pixels, mut shaded) = (0usize, 0.0f64, 0.0f64);
+        let mut half_res = 0usize;
+        for (place, material, routed) in &sprays {
+            let Some(list) = particle_list(material, &materials, &buffers) else {
                 continue;
             };
-            let to_world = place.to_matrix();
-            let vertices = list.as_chunks::<{ crate::material::PARTICLE_BYTES }>().0;
-            for quad in vertices.as_chunks::<4>().0 {
-                // A vertex starts with its place, three floats.
-                let corners = quad.map(|vertex| {
-                    let [x, y, z] =
-                        std::array::from_fn(|k| f32::from_ne_bytes(vertex.as_chunks::<4>().0[k]));
-                    to_world.transform_point3(Vec3::new(x, y, z)).to_array()
-                });
-                let covered =
-                    crate::emitter_view::covered(&corners, clip_from_world, size.as_vec2());
-                // The list's room past its quads holds nothing.
-                if covered > 0.0 {
-                    quads += 1;
-                    pixels += covered;
-                }
-            }
+            let (covered, count) = list_pixels(list, place.to_matrix(), clip_from_world, size);
+            let half = half_marked || routed.is_some_and(|routed| routed.active);
+            half_res += usize::from(half && count > 0);
+            quads += count;
+            pixels += covered;
+            // A quarter of the pixels at half size.
+            shaded += if half { covered * 0.25 } else { covered };
         }
-        let pixel_part = if half_marked && !(enhanced && *msaa == Msaa::Off) {
-            quality.pixel_part()
-        } else {
-            1.0
-        };
         views.push(serde_json::json!({
             "quads": quads,
             "pixels": pixels.round(),
             "view_pixels": size.x * size.y,
             "samples": msaa.samples(),
             "effects": quality.name(),
-            "shaded": (pixels * pixel_part).round(),
+            "shaded": shaded.round(),
+            "half_res_particles": half_res,
         }));
     }
     facts
@@ -289,6 +485,10 @@ fn level_particle_facts(
 /// The format of the half-size texture: float, so added light above 1 is
 /// kept until the texture is laid over the frame.
 const HALF_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+/// The shader definition a half-size particle pipeline carries
+/// (`odyssey.wesl`).
+pub(crate) const HALF_SIZE_DEF: &str = "HALF_SIZE_PARTICLES";
 
 /// What is known of a pipeline met in the transparent phase.
 #[derive(Clone, Copy)]
@@ -312,12 +512,14 @@ struct Variants {
     passes: HashMap<(u32, TextureFormat), Passes>,
 }
 
+/// The depth downsample and the composite of the half-size particles, and
+/// the layouts of their bindings.
 #[derive(Clone)]
-struct Passes {
-    downsample_layout: BindGroupLayoutDescriptor,
-    composite_layout: BindGroupLayoutDescriptor,
-    downsample: CachedRenderPipelineId,
-    composite: CachedRenderPipelineId,
+pub(crate) struct Passes {
+    pub(crate) downsample_layout: BindGroupLayoutDescriptor,
+    pub(crate) composite_layout: BindGroupLayoutDescriptor,
+    pub(crate) downsample: CachedRenderPipelineId,
+    pub(crate) composite: CachedRenderPipelineId,
 }
 
 /// At most this many runs of particles are drawn apart (`Run`). The
@@ -348,10 +550,125 @@ struct Held {
     frame: Option<HalfFrame>,
 }
 
-struct HalfFrame {
-    colour: CachedTexture,
-    depth: CachedTexture,
-    passes: Passes,
+/// A frame's half-size particle texture and depth, and the passes that
+/// fill and composite them. Both the High-quality path here and the
+/// legacy blend's half runs use it.
+pub(crate) struct HalfFrame {
+    pub(crate) colour: CachedTexture,
+    pub(crate) depth: CachedTexture,
+    pub(crate) passes: Passes,
+}
+
+impl HalfFrame {
+    /// The textures for a frame of `size` pixels, each half as wide and
+    /// half as high, rounded up.
+    pub(crate) fn new(
+        textures: &mut TextureCache,
+        device: &RenderDevice,
+        size: UVec2,
+        passes: Passes,
+    ) -> HalfFrame {
+        let texture = |label: &'static str, format: TextureFormat| TextureDescriptor {
+            label: Some(label),
+            size: Extent3d {
+                width: size.x.div_ceil(2),
+                height: size.y.div_ceil(2),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        };
+        HalfFrame {
+            colour: textures.get(device, texture("half_size_particles", HALF_FORMAT)),
+            depth: textures.get(device, texture("half_size_depth", CORE_3D_DEPTH_FORMAT)),
+            passes,
+        }
+    }
+
+    /// The frame's depth made half size (`effects_quality.wesl`'s
+    /// `downsample`). Each texel keeps the nearest of the four pixels under it.
+    pub(crate) fn downsample_depth(
+        &self,
+        ctx: &mut RenderContext,
+        cache: &PipelineCache,
+        device: &RenderDevice,
+        depth: &ViewDepthStencilTexture,
+    ) {
+        let Some(downsample) = cache.get_render_pipeline(self.passes.downsample) else {
+            return;
+        };
+        let bindings = device.create_bind_group(
+            "half_size_depth",
+            &cache.get_bind_group_layout(&self.passes.downsample_layout),
+            &BindGroupEntries::single(crate::prepasses::depth_view(depth)),
+        );
+        let mut pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("half_size_depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                    view: &self.depth.default_view,
+                    depth_ops: Some(Operations {
+                        load: LoadOp::Clear(0.0),
+                        store: StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        pass.set_pipeline(downsample);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// A pass that draws particles into the half-size texture. The texture
+    /// starts cleared to no light with everything showing through, and the
+    /// particles are tested against the half-size depth. Under a viewport the
+    /// pass draws into the matching half-size corner.
+    pub(crate) fn particle_pass<'a>(
+        &'a self,
+        ctx: &'a mut RenderContext,
+        viewport: Option<&Viewport>,
+    ) -> TrackedRenderPass<'a> {
+        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+            label: Some("half_size_particles"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: &self.colour.default_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Clear(LinearRgba::BLACK.into()),
+                    store: StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &self.depth.default_view,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Load,
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        if let Some(viewport) = viewport {
+            pass.set_camera_viewport(&Viewport {
+                physical_position: viewport.physical_position / 2,
+                physical_size: (viewport.physical_size + 1) / 2,
+                depth: viewport.depth.clone(),
+            });
+        }
+        pass
+    }
 }
 
 /// The alpha part of a particle's blend in the half-size texture: what
@@ -371,11 +688,16 @@ fn through(colour: BlendComponent) -> Option<BlendComponent> {
 
 /// A particle pipeline's copy for the half-size texture: one sample a
 /// pixel, the texture's format, and its blend writing what shows through.
+/// Its fragment shader gets `HALF_SIZE_PARTICLES`, so a soft particle reads
+/// the full-size depth prepass at twice its own pixel position. The view's
+/// viewport uniform is the full-size one in this pass, so the shader cannot
+/// work the position out from it.
 fn half_size_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescriptor> {
     let mut copy = original.clone();
     copy.label = Some("half_size_particles".into());
     copy.multisample = MultisampleState::default();
     let fragment = copy.fragment.as_mut()?;
+    fragment.shader_defs.push(HALF_SIZE_DEF.into());
     for target in fragment.targets.iter_mut().flatten() {
         let blend = target.blend?;
         target.blend = Some(BlendState {
@@ -426,9 +748,21 @@ impl Variants {
     ) -> Passes {
         self.passes
             .entry((samples, format))
-            .or_insert_with(|| make_passes(cache, fullscreen, samples, format))
+            .or_insert_with(|| make_passes(cache, fullscreen, samples, format, false))
             .clone()
     }
+}
+
+/// The passes `legacy_blend` draws half-size particles with, for a frame of
+/// `format` and one sample a pixel. Its composite (`composite_legacy`)
+/// also binds a copy of the frame and the drawn frame's bounds, and writes
+/// each pixel anew rather than blending.
+pub(crate) fn legacy_passes(
+    cache: &PipelineCache,
+    fullscreen: &FullscreenShader,
+    format: TextureFormat,
+) -> Passes {
+    make_passes(cache, fullscreen, 1, format, true)
 }
 
 fn make_passes(
@@ -436,6 +770,7 @@ fn make_passes(
     fullscreen: &FullscreenShader,
     samples: u32,
     format: TextureFormat,
+    legacy: bool,
 ) -> Passes {
     let multisampled = samples > 1;
     let scene_depth = if multisampled {
@@ -447,17 +782,30 @@ fn make_passes(
         "half_size_depth",
         &BindGroupLayoutEntries::single(ShaderStages::FRAGMENT, scene_depth),
     );
-    let composite_layout = BindGroupLayoutDescriptor::new(
-        "half_size_composite",
-        &BindGroupLayoutEntries::sequential(
-            ShaderStages::FRAGMENT,
-            (
-                scene_depth,
-                texture_2d(TextureSampleType::Float { filterable: false }),
-                texture_depth_2d(),
+    let texture = texture_2d(TextureSampleType::Float { filterable: false });
+    let composite_layout = if legacy {
+        BindGroupLayoutDescriptor::new(
+            "half_size_composite_legacy",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (
+                    scene_depth,
+                    texture,
+                    texture_depth_2d(),
+                    texture,
+                    uniform_buffer::<UVec4>(false),
+                ),
             ),
-        ),
-    );
+        )
+    } else {
+        BindGroupLayoutDescriptor::new(
+            "half_size_composite",
+            &BindGroupLayoutEntries::sequential(
+                ShaderStages::FRAGMENT,
+                (scene_depth, texture, texture_depth_2d()),
+            ),
+        )
+    };
     let mut defs: Vec<ShaderDefVal> = Vec::new();
     if multisampled {
         defs.push("MULTISAMPLED".into());
@@ -483,6 +831,9 @@ fn make_passes(
         ..default()
     });
     defs.push("COMPOSITE".into());
+    if legacy {
+        defs.push("LEGACY".into());
+    }
     let composite = cache.queue_render_pipeline(RenderPipelineDescriptor {
         label: Some("half_size_composite".into()),
         layout: vec![composite_layout.clone()],
@@ -491,11 +842,19 @@ fn make_passes(
             constants: Vec::new(),
             shader: SHADER,
             shader_defs: defs,
-            entry_point: Some("composite".into()),
+            entry_point: Some(
+                if legacy {
+                    "composite_legacy"
+                } else {
+                    "composite"
+                }
+                .into(),
+            ),
             // The frame times what shows through, plus the particles' light.
+            // The legacy composite writes the result of its own blend.
             targets: vec![Some(ColorTargetState {
                 format,
-                blend: Some(BlendState {
+                blend: (!legacy).then_some(BlendState {
                     color: BlendComponent {
                         src_factor: BlendFactor::One,
                         dst_factor: BlendFactor::SrcAlpha,
@@ -624,23 +983,6 @@ fn hold_back(
     {
         return;
     }
-    let half = Extent3d {
-        width: size.x.div_ceil(2),
-        height: size.y.div_ceil(2),
-        depth_or_array_layers: 1,
-    };
-    let texture = |label: &'static str, format: TextureFormat| TextureDescriptor {
-        label: Some(label),
-        size: half,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format,
-        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    };
-    let colour = textures.get(&device, texture("half_size_particles", HALF_FORMAT));
-    let depth = textures.get(&device, texture("half_size_depth", CORE_3D_DEPTH_FORMAT));
     held.order.clear();
     held.runs.resize_with(RUNS, Run::default);
     held.used = 0;
@@ -666,11 +1008,7 @@ fn hold_back(
             run.after.items.insert(key, item);
         }
     }
-    held.frame = Some(HalfFrame {
-        colour,
-        depth,
-        passes,
-    });
+    held.frame = Some(HalfFrame::new(&mut textures, &device, size, passes));
 }
 
 /// What `draw_half_size` reads of a view.
@@ -703,48 +1041,11 @@ fn draw_half_size(
     let Some(frame) = &held.frame else {
         return;
     };
-    let (Some(downsample), Some(composite)) = (
-        cache.get_render_pipeline(frame.passes.downsample),
-        cache.get_render_pipeline(frame.passes.composite),
-    ) else {
+    let Some(composite) = cache.get_render_pipeline(frame.passes.composite) else {
         return;
     };
     let viewport = Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution);
-    let half_depth = || RenderPassDepthStencilAttachment {
-        view: &frame.depth.default_view,
-        depth_ops: Some(Operations {
-            load: LoadOp::Load,
-            store: StoreOp::Store,
-        }),
-        stencil_ops: None,
-    };
-
-    let bindings = device.create_bind_group(
-        "half_size_depth",
-        &cache.get_bind_group_layout(&frame.passes.downsample_layout),
-        &BindGroupEntries::single(crate::prepasses::depth_view(depth)),
-    );
-    {
-        let mut pass = ctx
-            .command_encoder()
-            .begin_render_pass(&RenderPassDescriptor {
-                label: Some("half_size_depth"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                    depth_ops: Some(Operations {
-                        load: LoadOp::Clear(0.0),
-                        store: StoreOp::Store,
-                    }),
-                    ..half_depth()
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-        pass.set_pipeline(downsample);
-        pass.set_bind_group(0, &bindings, &[]);
-        pass.draw(0..3, 0..1);
-    }
+    frame.downsample_depth(&mut ctx, &cache, &device, depth);
 
     let bindings = device.create_bind_group(
         "half_size_composite",
@@ -755,34 +1056,8 @@ fn draw_half_size(
             &frame.depth.default_view,
         )),
     );
-    let half_viewport = viewport.as_ref().map(|viewport| Viewport {
-        physical_position: viewport.physical_position / 2,
-        physical_size: UVec2::new(
-            viewport.physical_size.x.div_ceil(2),
-            viewport.physical_size.y.div_ceil(2),
-        ),
-        depth: viewport.depth.clone(),
-    });
     for run in &held.runs[..held.used] {
-        let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-            label: Some("half_size_particles"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: &frame.colour.default_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations {
-                    load: LoadOp::Clear(LinearRgba::BLACK.into()),
-                    store: StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(half_depth()),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        if let Some(viewport) = &half_viewport {
-            pass.set_camera_viewport(viewport);
-        }
+        let mut pass = frame.particle_pass(&mut ctx, viewport.as_ref());
         if let Err(err) = run.particles.render(&mut pass, world, view_entity) {
             error!("drawing the half-size particles: {err:?}");
         }
@@ -872,4 +1147,50 @@ fn give_back(
         }
     }
     held.used = 0;
+}
+
+/// At High, an emitter is drawn at half size only when its quads cover more
+/// than 35% of the view and are 48 pixels square or larger on average. It
+/// changes size only after wanting the other size for 15 frames in a row.
+#[cfg(feature = "probes")]
+pub(crate) fn selective_probe() -> Result<String, String> {
+    let view = 1920.0 * 1080.0;
+    let rule = [
+        // Half the view in 100 quads of about 100 pixels square.
+        (view * 0.5, 100, true),
+        // Half the view in 10 000 small quads, 14 pixels square.
+        (view * 0.5, 10_000, false),
+        // A tenth of the view in large quads.
+        (view * 0.1, 10, false),
+        (0.0, 0, false),
+    ]
+    .iter()
+    .all(|&(pixels, quads, want)| wants_half(pixels, quads, view) == want);
+    let mut emitter = HalfResParticle::default();
+    let mut after = Vec::new();
+    for frame in 1..=HOLD_FRAMES + 3 {
+        // A frame that wants full size again starts the count over.
+        emitter.step(frame != 3);
+        after.push(emitter.active);
+    }
+    // Frames 4 to 18 want half size: the 15th of them is frame 18.
+    let turned = after.iter().position(|&active| active);
+    let waited = turned == Some(usize::from(HOLD_FRAMES) + 2);
+    let mut emitter = HalfResParticle::default();
+    for _ in 0..HOLD_FRAMES {
+        emitter.step(true);
+    }
+    let on = emitter.active;
+    for _ in 0..HOLD_FRAMES - 1 {
+        emitter.step(false);
+    }
+    let still = emitter.active;
+    emitter.step(false);
+    sim::probe::check(
+        rule && waited && on && still && !emitter.active,
+        format!(
+            "rule={rule} first_active_frame={turned:?} on_after_15={on} on_after_14_off={still} off_after_15={}",
+            !emitter.active
+        ),
+    )
 }
