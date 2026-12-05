@@ -952,6 +952,7 @@ fn draw(
             fired: missile.from_ms as f32,
             until: f32::INFINITY,
             launch: launched(drawn, missile.owner, missile.from_ms),
+            converge: CONVERGE,
         };
         let key = host_key(entity.id);
         if let Some(shown) = path.shown(key, model, now) {
@@ -973,6 +974,14 @@ fn draw(
             let Some(model) = bolt_model(kotor, &own.weapon, own.power) else {
                 continue;
             };
+            let converge = match own.fate {
+                Fate::Ended(end) => {
+                    let flight =
+                        own.velocity.length() * ((end - own.fired) as f32).max(0.0) / 1000.0;
+                    flight.clamp(1.0, CONVERGE)
+                }
+                _ => CONVERGE,
+            };
             let path = Path {
                 base: own.base,
                 velocity: own.velocity,
@@ -983,6 +992,7 @@ fn draw(
                     _ => f32::INFINITY,
                 },
                 launch: launched(drawn, me, own.fired as u64),
+                converge,
             };
             let key = own_key(me, own.tick);
             if let Some(shown) = path.shown(key, model, own_now as f32) {
@@ -1093,25 +1103,29 @@ fn draw(
 
 /// A bolt's way: from `base` (units) at `fired` (ms) at `velocity`
 /// (units per second), stopped at `until`; drawn leaving the gun, `launch`
-/// off its way at first, closing over its first `CONVERGE` units.
+/// off its way at first, closing over `converge` units.
 struct Path {
     base: Vec3,
     velocity: Vec3,
     fired: f32,
     until: f32,
     launch: Vec3,
+    converge: f32,
 }
 
 /// Where a bolt from `base` (units) at `velocity` (units per second),
 /// leaving the gun `launch` off its way, is drawn `t` ms after it was
 /// fired, and its way as drawn there (a unit vector, toward where it will be
 /// a frame on). It is drawn off its way by all of `launch` at first and by
-/// none once `CONVERGE` units out, in step with the way flown. So it flies
-/// straight from the muzzle to its way there, along the barrel aimed at that
-/// point (`cast::gun_aim`).
-pub(crate) fn drawn_line((base, velocity, launch): (Vec3, Vec3, Vec3), t: f32) -> (Vec3, Vec3) {
+/// none once `converge` units out, in step with the way flown.
+fn drawn_line_over(
+    (base, velocity, launch): (Vec3, Vec3, Vec3),
+    converge: f32,
+    t: f32,
+) -> (Vec3, Vec3) {
     let at = |t: f32| {
-        let off = launch * (1.0 - velocity.length() * t / 1000.0 / CONVERGE).clamp(0.0, 1.0);
+        let off =
+            launch * (1.0 - velocity.length() * t / 1000.0 / converge.max(1.0)).clamp(0.0, 1.0);
         base + velocity * (t / 1000.0) + off
     };
     let (here, next) = (at(t), at(t + FRAME_MS));
@@ -1119,6 +1133,11 @@ pub(crate) fn drawn_line((base, velocity, launch): (Vec3, Vec3, Vec3), t: f32) -
         here,
         (next - here).normalize_or(velocity.normalize_or(Vec3::Y)),
     )
+}
+
+/// [`drawn_line_over`] closing over the default `CONVERGE` units.
+pub(crate) fn drawn_line((base, velocity, launch): (Vec3, Vec3, Vec3), t: f32) -> (Vec3, Vec3) {
+    drawn_line_over((base, velocity, launch), CONVERGE, t)
 }
 
 impl Path {
@@ -1129,7 +1148,7 @@ impl Path {
             return None;
         }
         let t = now - self.fired;
-        let (at, way) = drawn_line((self.base, self.velocity, self.launch), t);
+        let (at, way) = drawn_line_over((self.base, self.velocity, self.launch), self.converge, t);
         let speed = self.velocity.length() * UNIT / 1000.0;
         Some(BoltShown {
             key,

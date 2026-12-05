@@ -110,7 +110,7 @@ pub(super) fn fire(
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, avatar, ..)| (avatar.is_none(), avatar.map(|a| a.0), id.0));
     for (id, avatar, object, sheet, mut player, mut fighting) in actors {
-        if clock.reason == StepReason::Predict && avatar.is_none() {
+        if clock.reason == StepReason::Predict && !super::played(id.0, avatar, lent) {
             continue;
         }
         let fighter = &mut fighting.0;
@@ -540,10 +540,10 @@ pub(super) fn fire(
             let muzzle = hand_muzzle(ps, spec.muzzle, if pair { hand } else { 0 });
             let share = (1000 / u16::from(spec.shards.max(1))).max(1);
             // A player's shot meets the others as it saw them (I25, C18).
-            let view = match avatar {
-                Some(avatar) if clock.reason != StepReason::Predict => history.view_tick(
+            let view = match super::keyed_by(avatar.map(|a| a.0), id.0, lent) {
+                Some(seat) if clock.reason != StepReason::Predict => history.view_tick(
                     clock.tick,
-                    inputs.0.view_lag(avatar.0),
+                    inputs.0.view_lag(seat),
                     clock.msec,
                     rulebook,
                 ),

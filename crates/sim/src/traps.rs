@@ -487,12 +487,26 @@ pub fn centre(geometry: &[[f32; 3]], position: [f32; 3]) -> [f32; 3] {
 }
 
 /// A trap's middle on `level`'s floor (metres): `centre`, lifted onto the
-/// walkable mesh when a placed trigger's outline sits slightly beneath it so
-/// its `shot_box` never hides under the floor's collision.
+/// walkable mesh and solid floor geometry when a placed trigger's outline
+/// sits slightly beneath it so its `shot_box` never hides under collision.
 pub fn floor_middle(level: &crate::Level, geometry: &[[f32; 3]], position: [f32; 3]) -> [f32; 3] {
     let mut middle = centre(geometry, position);
     if let Some(floor) = level.nav().and_then(|nav| nav.height(middle, 1.0, 1.0)) {
         middle[2] = middle[2].max(floor);
+    }
+    let top = [middle[0], middle[1], middle[2] + 1.0].map(|m| m / collision::UNIT);
+    let bottom = [middle[0], middle[1], middle[2] - 1.0].map(|m| m / collision::UNIT);
+    let solid = level.with(None, |world| {
+        collision::CollisionWorld::trace(
+            world,
+            top,
+            bottom,
+            &collision::Extents::POINT,
+            collision::Contents::SOLID,
+        )
+    });
+    if solid.fraction < 1.0 && !solid.start_solid {
+        middle[2] = middle[2].max(solid.end[2] * collision::UNIT);
     }
     middle
 }

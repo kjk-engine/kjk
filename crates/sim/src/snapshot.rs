@@ -2012,7 +2012,16 @@ impl Snapshot {
     /// the level rather than foretelling a creature hit.
     pub fn shootable_mines(
         &self,
+        level_and_instances: (&crate::Level, &crate::Instances),
+    ) -> Vec<collision::Body> {
+        self.shootable_mines_with_rules(level_and_instances, &rules::DEFAULTS)
+    }
+
+    /// [`shootable_mines`] reading a live [`rules::RuleBook`].
+    pub fn shootable_mines_with_rules(
+        &self,
         (level, instances): (&crate::Level, &crate::Instances),
+        book: &rules::RuleBook,
     ) -> Vec<collision::Body> {
         use crate::module::ObjectKind;
         use crate::script::{Holder, Hook};
@@ -2029,7 +2038,7 @@ impl Snapshot {
                 let row = table.get(usize::from(found.row));
                 crate::traps::shootable(state.trap, false, own, row).then_some(())?;
                 let middle = crate::traps::floor_middle(level, &facts.geometry, entity.position);
-                let (min, max) = crate::traps::shot_box(middle);
+                let (min, max) = crate::traps::shot_box_with_rules(middle, book);
                 Some(collision::Body {
                     entity: entity.id.0,
                     min,
