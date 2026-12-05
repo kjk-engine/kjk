@@ -1843,10 +1843,11 @@ pub(super) fn scripts(
             &mut out,
             book,
         );
-        // The power hooks, after every cast's impact script has run
-        // (`crate::hooks`).
+        // The power hooks, after every cast's impact script has run, on the
+        // casts of rows a Force power menu offers (`crate::hooks`).
         if !hooks.power.is_empty() {
-            crate::hooks::run_power(&hooks.power, &casts, &mut scripts.state, now);
+            let is_power = |row| library.spell(row).menu != script::Menu::None;
+            crate::hooks::run_power(&hooks.power, &casts, is_power, &mut scripts.state, now);
         }
         move_meter.finish(&mut scripts.report, &scripts.state);
         door_speaks(&view, &mut scripts.state, &out.changes, &doors);

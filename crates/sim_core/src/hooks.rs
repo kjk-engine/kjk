@@ -24,8 +24,8 @@ pub const UNTYPED: u8 = u8::MAX;
 /// thousandths. A factor of 4000 is 4 times the damage.
 pub const MOST_SCALE_PERMILLE: u32 = 4000;
 
-/// The most vitality or Force points that one status hook may add or take
-/// in one step, in hundredths of a point.
+/// The most vitality or Force points that the status hooks together may add
+/// to or take from one character in one step, in hundredths of a point.
 pub const MOST_STAT_DELTA: i32 = 10_000;
 
 /// The most targets a cast names to a power hook. A cast that caught more
@@ -181,8 +181,9 @@ pub struct StatusRequest {
 
 /// What the damage hooks of one hit change. All hooks of the hit fill in the
 /// same value, one after the other. `scale_permille` starts at 1000, which
-/// leaves the damage as it is. The host holds it between 0 and
-/// `MOST_SCALE_PERMILLE`. A later hook's status request replaces an
+/// leaves the damage as it is. After each hook the host lowers it to
+/// `MOST_SCALE_PERMILLE` if it is higher, so the next hook starts from a
+/// factor of at most 4 times. A later hook's status request replaces an
 /// earlier hook's.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +216,16 @@ impl DamageMod {
         };
     }
 
+    /// The same value with its factor lowered to `MOST_SCALE_PERMILLE` if it
+    /// is higher. The host calls it after each hook.
+    #[inline]
+    pub fn bounded(self) -> DamageMod {
+        DamageMod {
+            scale_permille: self.scale_permille.min(MOST_SCALE_PERMILLE),
+            ..self
+        }
+    }
+
     /// `damage` (hundredths) scaled by the factor, held between 0 and
     /// `MOST_SCALE_PERMILLE`.
     pub fn scaled(&self, damage: i32) -> i32 {
@@ -228,10 +239,14 @@ impl DamageMod {
     }
 }
 
-/// What a status hook adds to its bearer in one step, in hundredths of a
-/// point. The host holds each between `-MOST_STAT_DELTA` and
-/// `MOST_STAT_DELTA`, never takes the bearer below 1 vitality point, and
-/// never raises it past its most.
+/// What a status hook adds to the bearer of one lasting effect in one step,
+/// in hundredths of a point. The host adds up what every hook wrote for
+/// every lasting effect of one bearer. It holds that sum between
+/// `-MOST_STAT_DELTA` and `MOST_STAT_DELTA`. It never takes the bearer below
+/// 1 vitality point or 0 Force points, and never raises either past the
+/// bearer's most at that moment.
+///
+/// The layout is 8 bytes: `vitality` at byte 0 and `force_points` at byte 4.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StatDelta {
@@ -241,6 +256,7 @@ pub struct StatDelta {
 
 impl StatDelta {
     /// The change held within `MOST_STAT_DELTA` each way.
+    #[inline]
     pub fn bounded(self) -> StatDelta {
         let within = |points: i32| points.clamp(-MOST_STAT_DELTA, MOST_STAT_DELTA);
         StatDelta {
@@ -248,7 +264,42 @@ impl StatDelta {
             force_points: within(self.force_points),
         }
     }
+
+    /// The two changes added together, each saturating at the ends of
+    /// `i32`.
+    #[inline]
+    pub fn plus(self, other: StatDelta) -> StatDelta {
+        StatDelta {
+            vitality: self.vitality.saturating_add(other.vitality),
+            force_points: self.force_points.saturating_add(other.force_points),
+        }
+    }
 }
+
+/// One lasting effect running on one character, as a status hook sees it
+/// in a step. `bearer` is the ID of the character it runs on, and `slot` is
+/// the effect. `reserved` is always 0.
+///
+/// The host gives a hook every running lasting effect of the step in one
+/// slice. The slice lists the characters in the sim's own order, and the
+/// effects of each character in the order of its lasting slots. All the
+/// entries of one character stand next to each other.
+///
+/// The layout is 40 bytes with an alignment of 8. `slot` takes bytes 0 to
+/// 31: `until` at 0, `by` at 8, `id` at 12, `third` at 16, `spell` at 20,
+/// `amount` at 22, `modifies` at 24, `of` at 25, and 6 bytes of padding.
+/// `bearer` is at byte 32 and `reserved` at byte 36.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StatusEntry {
+    pub slot: LastingView,
+    pub bearer: u32,
+    pub reserved: u32,
+}
+
+const _: () = assert!(size_of::<LastingView>() == 32 && align_of::<LastingView>() == 8);
+const _: () = assert!(size_of::<StatusEntry>() == 40 && align_of::<StatusEntry>() == 8);
+const _: () = assert!(size_of::<StatDelta>() == 8 && align_of::<StatDelta>() == 4);
 
 /// One cast of a Force power, as a power hook sees it. `row` is the power's
 /// row. `target` is the character aimed at, or `NO_ID`. The first
@@ -284,9 +335,13 @@ impl CastCtx {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmdKind {
     /// Deals `amount` whole points of the damage type `damage_type` to `who`.
+    /// The damage type is a row of the game's damage types, 0 to 12, or
+    /// `UNTYPED`. The host refuses a command with any other damage type.
     Damage = 1,
     /// Puts a lasting effect on `who`: what it changes (`modifies`), by
-    /// `amount`, of `of`, for `duration_ms`.
+    /// `amount`, of `of`, for `duration_ms`. The host refuses a kind of
+    /// effect that mods may not use, and a duration of 0 (`sim::hooks`
+    /// lists the kinds mods may use and the limits on their amounts).
     AddLasting = 2,
     /// Takes the lasting effect of ID `id` off `who`.
     RemoveLasting = 3,
@@ -375,21 +430,51 @@ impl<F: Fn(&DamageCtx, &[LastingView], &mut DamageMod) + Send + Sync> DamageHook
     }
 }
 
-/// A hook that runs each step on each lasting effect running on a
-/// character. It may change the slot's `amount`, `of`, `third` and `until`,
-/// and add vitality or Force points to its bearer through `out`.
+/// A hook that runs once each step on every lasting effect running on a
+/// living character. The step is `dt_ms` long and ends at `now_ms`.
+///
+/// The host calls `tick_all` once per hook per step, with every entry of the
+/// step (`StatusEntry`) and a slice `out` of the same length, all zero. The
+/// hook writes what it adds to the bearer of `entries[i]` into `out[i]`. It
+/// may change the `amount`, `of`, `third` and `until` of each entry's slot.
+/// The host keeps those changes only for the kinds of effect that mods may
+/// use (`sim::hooks`). Hooks run one after the other, each on the slots as
+/// the hooks before it left them.
+///
+/// A native hook usually writes only `tick`, which sees one entry. The
+/// provided `tick_all` calls `tick` on each entry in order, so the result is
+/// the same as one call per entry. A host for another language, such as a
+/// WASM mod, writes `tick_all` and copies the whole slice in one call.
 pub trait StatusEffect: Send + Sync {
-    fn tick(&self, slot: &mut LastingView, dt_ms: u32, out: &mut StatDelta);
+    /// Runs on one entry. The provided version does nothing.
+    fn tick(&self, _entry: &mut StatusEntry, _now_ms: u64, _dt_ms: u32, _out: &mut StatDelta) {}
+
+    /// Runs on every entry of the step.
+    fn tick_all(
+        &self,
+        now_ms: u64,
+        dt_ms: u32,
+        entries: &mut [StatusEntry],
+        out: &mut [StatDelta],
+    ) {
+        for (entry, out) in entries.iter_mut().zip(out) {
+            self.tick(entry, now_ms, dt_ms, out);
+        }
+    }
 }
 
+/// A closure that sees only the slot and the step's length is a status hook
+/// whose `tick` calls it.
 impl<F: Fn(&mut LastingView, u32, &mut StatDelta) + Send + Sync> StatusEffect for F {
-    fn tick(&self, slot: &mut LastingView, dt_ms: u32, out: &mut StatDelta) {
-        self(slot, dt_ms, out)
+    fn tick(&self, entry: &mut StatusEntry, _now_ms: u64, dt_ms: u32, out: &mut StatDelta) {
+        self(&mut entry.slot, dt_ms, out)
     }
 }
 
 /// A hook that runs after each cast of a Force power and gives commands on
-/// the caster and the characters the cast names.
+/// the caster and the characters the cast names. Each hook fills in its own
+/// `EffectCmds`, which starts empty, so one hook never sees or changes
+/// another hook's commands.
 pub trait PowerEffect: Send + Sync {
     fn apply(&self, ctx: &CastCtx, out: &mut EffectCmds);
 }

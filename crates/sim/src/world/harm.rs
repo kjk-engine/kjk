@@ -263,7 +263,8 @@ pub(super) fn hurt(
                             }
                             effects::Modifies::Vitality => {
                                 let more = i32::from(*amount) * 100;
-                                fighter.pack.vitality = fighter.pack.vitality.saturating_add(more);
+                                fighter.pack.vitality =
+                                    fighter.pack.vitality.saturating_add(more).max(0);
                             }
                             // Fury's kills are counted afresh.
                             effects::Modifies::Fury => fighter.effects.fury = Some(0),
@@ -600,11 +601,19 @@ pub(super) fn hurt(
     }
     // The status hooks on every running lasting effect, before the effects
     // settle (`crate::hooks`).
+    // Each hook runs once on every entry, and only the characters that had
+    // an entry build their sheet.
     if !hooks.status.is_empty() {
-        for (_, _, object, sheet, _, fighting) in actors.iter_mut() {
+        let mut batch = crate::hooks::StatusBatch::default();
+        for (at, (id, .., fighting)) in actors.iter().enumerate() {
+            batch.gather(at, id.0, &fighting.0, now);
+        }
+        for ticked in batch.run(&hooks.status, now, clock.msec) {
+            let (.., object, sheet, _, fighting) = &mut actors[ticked.bearer];
             let worn = sheet_of(*sheet, *object);
-            let most = (worn.max_hp, worn.pool_with_rules(rulebook));
-            crate::hooks::tick_status(&hooks.status, &mut fighting.0, most, (now, clock.msec));
+            let effective = effects::sheet_now_with_rules(worn, &fighting.0, now, rulebook);
+            let most = (effective.max_hp, effective.pool_with_rules(rulebook));
+            batch.settle(&ticked, &mut fighting.0, most);
         }
     }
     for (id, .., fighting) in actors.iter_mut() {

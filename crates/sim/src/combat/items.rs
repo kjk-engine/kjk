@@ -699,9 +699,9 @@ impl Pack {
     }
 
     /// What a battle stim's vitality takes of `damage` hundredths: the part
-    /// it takes, spent from it.
+    /// it takes, spent from it. Vitality below 0 takes nothing.
     pub fn soak(&mut self, damage: i32) -> i32 {
-        let taken = damage.clamp(0, self.vitality);
+        let taken = damage.clamp(0, self.vitality.max(0));
         self.vitality -= taken;
         taken
     }
