@@ -255,11 +255,13 @@ impl Shapes {
     }
 
     /// The table with no mod rows, for a caller with no script library.
+    #[inline]
     pub fn none() -> &'static Shapes {
         &NO_SHAPES
     }
 
     /// The table of `library`, or the table with no mod rows without one.
+    #[inline]
     pub fn of(library: Option<&crate::script::Library>) -> &Shapes {
         library.map_or(Shapes::none(), crate::script::Library::shapes)
     }
@@ -285,28 +287,77 @@ impl Shapes {
         Shapes { rows: kept }
     }
 
+    /// The table of the shapes the profile's mods declare (`powers/*.toml`),
+    /// each a `spells.2da` label, a shape's name and a level, in load order.
+    /// `row_of` gives the number of the row a label names. A label that no
+    /// row has and a shape name the engine does not know are left out, and
+    /// so is what `from_rows` leaves out. `kjk mod check` reports each.
+    pub fn declared<'a>(
+        declared: impl IntoIterator<Item = (&'a str, &'a str, u8)>,
+        row_of: impl Fn(&str) -> Option<u16>,
+    ) -> Shapes {
+        Shapes::from_rows(
+            declared.into_iter().filter_map(|(label, shape, level)| {
+                Some((row_of(label)?, shape_named(shape)?, level))
+            }),
+        )
+    }
+
     /// The power and level that row `row` casts as: its first-party shape
     /// (`of_row`), else the shape a mod gave it.
     #[expect(
         clippy::disallowed_methods,
         reason = "the table falls back to the first-party shapes"
     )]
+    #[inline]
     pub fn of_row(&self, row: u16) -> Option<(Power, u8)> {
-        of_row(row).or_else(|| {
-            let at = self
-                .rows
-                .binary_search_by_key(&row, |&(row, ..)| row)
-                .ok()?;
-            let (_, power, level) = self.rows[at];
-            Some((power, level))
-        })
+        of_row(row).or_else(|| self.of_mod_row(row))
+    }
+
+    /// The power and level a mod gave row `row`, or `None` for a row that
+    /// no mod gave a shape. First-party rows are never in the table.
+    #[inline]
+    pub fn of_mod_row(&self, row: u16) -> Option<(Power, u8)> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let at = self
+            .rows
+            .binary_search_by_key(&row, |&(row, ..)| row)
+            .ok()?;
+        let (_, power, level) = self.rows[at];
+        Some((power, level))
+    }
+
+    /// Whether a character who knows `powers` knows the first-party row
+    /// `row`, or a mod row that casts as `row` does: the same power at the
+    /// same level. The engine treats such a mod row as the first-party row
+    /// wherever it tests for that row by its number.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts from the first-party row's own shape"
+    )]
+    pub fn knows_as(&self, powers: &Powers, row: u16) -> bool {
+        powers.has(row)
+            || of_row(row).is_some_and(|shape| {
+                (self.rows.iter())
+                    .any(|&(own, power, level)| (power, level) == shape && powers.has(own))
+            })
+    }
+
+    /// Whether row `row` is a throw: it casts as Force Push. These are Force
+    /// Push, Force Whirlwind, Force Wave and a mod's rows of that shape.
+    pub fn is_throw(&self, row: u16) -> bool {
+        matches!(self.of_row(row), Some((Power::Push, _)))
     }
 
     /// The mod rows, sorted by row.
+    #[inline]
     pub fn rows(&self) -> &[(u16, Power, u8)] {
         &self.rows
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
@@ -573,13 +624,21 @@ pub fn best(powers: &Powers, power: Power, shapes: &Shapes) -> Option<(u16, u8)>
         .map(|(row, _, level)| (row, level))
 }
 
-/// The row of `power`'s chain at `level` the character knows, else its best
-/// (a channel keeps its level, not its row: the row it runs as). Of two
-/// known rows with the same shape and level, the lower row is the one.
-pub fn row_at(powers: &Powers, power: Power, level: u8, shapes: &Shapes) -> Option<u16> {
-    (0..Powers::ROWS)
-        .find(|&row| powers.has(row) && shapes.of_row(row) == Some((power, level)))
-        .or_else(|| best(powers, power, shapes).map(|(row, _)| row))
+impl Channel {
+    /// The channel of a snapshot from before channels kept their row, given
+    /// the row it ran as then. That was the lowest row of the channel's
+    /// power and level that the caster knows (`powers`), else the caster's
+    /// best row of the power. Such a snapshot had no mod shapes.
+    pub(crate) fn with_row_before(self, powers: &Powers) -> Channel {
+        let shapes = Shapes::none();
+        let row = (0..Powers::ROWS)
+            .find(|&row| powers.has(row) && shapes.of_row(row) == Some((self.power, self.level)))
+            .or_else(|| best(powers, self.power, shapes).map(|(row, _)| row));
+        Channel {
+            row: row.unwrap_or(0),
+            ..self
+        }
+    }
 }
 
 /// Whether `row` is a power only its impact script casts
@@ -741,6 +800,10 @@ pub fn choices(powers: &Powers, library: Option<&crate::script::Library>) -> Vec
 pub struct Channel {
     pub power: Power,
     pub level: u8,
+    /// The `spells.2da` row the channel started with. The channel pays this
+    /// row's cost and runs this row's impact script until it ends, even when
+    /// the caster knows another row of the same power and level.
+    pub row: u16,
     /// When it runs out unless held on (sim ms), and its next tick.
     pub until: u64,
     pub next_tick: u64,
@@ -756,6 +819,7 @@ impl Channel {
     const BLANK: Channel = Channel {
         power: Power::Push,
         level: 1,
+        row: 0,
         until: 0,
         next_tick: 0,
         from: 0,
@@ -765,6 +829,7 @@ impl Channel {
     fn encode(&self, out: &mut Writer) {
         out.u8(self.power as u8);
         out.u8(self.level);
+        out.u16(self.row);
         out.u64(self.until);
         out.u64(self.next_tick);
         out.u64(self.from);
@@ -782,9 +847,17 @@ impl Channel {
         if !(1..=3).contains(&level) {
             return Err(input.invalid("channel level", at));
         }
+        // Older snapshots have no row. `snapshot::decode_entity` gives such
+        // a channel the row it ran as then (`Channel::row_before`).
+        let row = if input.since(crate::since::snapshot::POWER_REGISTRY_CHANNEL_ROW) {
+            input.u16()?
+        } else {
+            0
+        };
         Ok(Channel {
             power,
             level,
+            row,
             until: input.u64()?,
             next_tick: input.u64()?,
             from: input.u64()?,

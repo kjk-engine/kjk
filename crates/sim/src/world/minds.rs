@@ -841,7 +841,7 @@ pub(super) fn think(
                         cap,
                     )
                 }),
-            knows_push: me.powers.has(crate::combat::spells::FORCE_POWER_FORCE_PUSH),
+            knows_push: shapes.knows_as(&me.powers, crate::combat::spells::FORCE_POWER_FORCE_PUSH),
             can_jump: !facts.is_some_and(|facts| facts.strike.is_some()),
             has_force: me.max_fp > 0,
             gunner: matches!(in_hand.delivery, Delivery::Blaster(_)),
@@ -2191,7 +2191,7 @@ fn run_chooser(
                         || entry.target == Some(me_id)
                         || ctx.target.is_some_and(|aimed| aimed.id == entry.id))
             },
-            shapes,
+            (shapes, &spell_facts),
             ctx.book,
         ),
         target: ctx.target.map(|entry| {

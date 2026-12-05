@@ -75,8 +75,10 @@ pub mod xp;
 pub use actions::DOOR_REACH;
 #[cfg(feature = "probes")]
 pub(crate) use engine::MOVE_TO_LOCATION_RANGE;
-pub(crate) use engine::immune_effect;
 pub use engine::{CONVERSATION_RANGE, bound};
+#[cfg(feature = "probes")]
+pub(crate) use engine::chooser_casts;
+pub(crate) use engine::immune_effect;
 pub use engine::{last, local};
 pub use hooks::{Holder, Hook};
 pub use presentation::ENGINE_SCRIPTS;

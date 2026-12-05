@@ -32,6 +32,31 @@ pub struct Option_ {
     /// The choice's effect is already running on the character it would
     /// strengthen.
     pub running: bool,
+    /// The choice damages its target and heals the caster
+    /// (`heals_caster`).
+    pub heals_caster: bool,
+}
+
+/// Whether power `row` is used on enemies: it disables or damages
+/// (`kind_of_with_rules`). A first-party row is known by its number. A
+/// mod's own row (`rules::rows::spells::K2_ROWS` or past it) is read from
+/// its `spells.2da` facts (`facts`). Other rows are not read from their
+/// facts, as before mods had rows of their own.
+pub fn used_on_foes(row: u16, facts: Option<SpellFacts>, book: &rules::RuleBook) -> bool {
+    let facts = facts.filter(|_| row >= rules::rows::spells::K2_ROWS);
+    let kind = kind_of_with_rules(row, facts, book).map(|(kind, _)| kind);
+    matches!(kind, Some(Kind::Disable | Kind::Damage | Kind::AreaDamage))
+}
+
+/// Whether power `row` damages its target and heals the caster. Drain Life
+/// and Death Field do so by their impact scripts. A mod's row of the drain
+/// shape (`shapes`) with no impact script (`scripted` is false) does so by
+/// the engine's own drain, which heals the caster by what it drains.
+pub fn heals_caster(row: u16, shapes: &crate::combat::force::Shapes, scripted: bool) -> bool {
+    use crate::combat::force::Power;
+    use crate::combat::spells::{FORCE_POWER_DEATH_FIELD, FORCE_POWER_DRAIN_LIFE};
+    let own_drain = matches!(shapes.of_mod_row(row), Some((Power::Drain, _))) && !scripted;
+    matches!(row, FORCE_POWER_DRAIN_LIFE | FORCE_POWER_DEATH_FIELD) || own_drain
 }
 
 /// What the character sees of its target.
@@ -379,16 +404,9 @@ pub fn score_with_why_with_rules(
                 }
                 Kind::Heal | Kind::Buff => None,
             };
-            // Drain Life and Death Field also heal the caster, so a hurt
-            // caster scores them at least as high as a self-heal.
-            if matches!(
-                option.choice,
-                Choice::Power(
-                    crate::combat::spells::FORCE_POWER_DRAIN_LIFE
-                        | crate::combat::spells::FORCE_POWER_DEATH_FIELD
-                )
-            ) && scene.own_health < choices.heal_below
-            {
+            // A power that also heals the caster (`heals_caster`) scores at
+            // least as high as a self-heal for a hurt caster.
+            if option.heals_caster && scene.own_health < choices.heal_below {
                 let drain_heal = heal_score_with_rules(scene.own_health, book);
                 return match base {
                     Some((score, why)) if score >= drain_heal => Some((score, why)),

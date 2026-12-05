@@ -3937,6 +3937,13 @@ fn decode_entity(
         let missile = decode_entity_missile(input, kind)?;
         (sheet, missile)
     };
+    let mut fighter = fighter;
+    if !input.since(crate::since::snapshot::POWER_REGISTRY_CHANNEL_ROW)
+        && let (Some(fighter), Some(sheet)) = (fighter.as_mut(), sheet.as_ref())
+        && let Some(channel) = fighter.force.channel.as_mut()
+    {
+        *channel = channel.with_row_before(&crate::combat::force::known_powers(sheet));
+    }
     Ok(EntityState {
         id,
         kind,

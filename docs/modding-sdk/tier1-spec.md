@@ -156,7 +156,8 @@ An enemy who knows a mod row of the `dispel` shape may cast it at a target with 
 ### Rules
 
 - A label must name a row that a mod's record patch adds, or a first-party row the engine does not already cast as a power. A mod cannot change the shape of a first-party power such as `FORCE_POWER_LIGHTNING`.
-- When two mods declare the same row, the mod later in the solved order wins. `kjk mod check` on the profile warns about it, and fails with `--strict`.
+- When two or more mods declare the same row, the mod latest in the solved order wins. `kjk mod check` on the profile warns about it once and names every mod that declares the row. With `--strict` the check fails.
+- Jedi Academy (`ja`) mods cannot have `powers/*.toml` files. `kjk mod check` fails on one that does.
 - Power shapes are part of the level's script library digest. Co-op peers whose mods give rows different shapes refuse to join each other.
 - A save keeps the label of every power a character knows, so a character keeps a mod's power across a change in row numbers.
 
@@ -187,7 +188,7 @@ Saves persist `spells.2da` and `feat.2da` row-label maps (`power_labels`, `feat_
 - `mod.toml` schema, normalized IDs, `engine_api`, `tier`, game key, and `[capabilities]` warnings.
 - Profile schema, layer paths (`mod_folder` and `tsl_patch` directories and `tslpatchdata`/INI presence), dependency solving, conflicts, and cycle detection.
 - Top-level `rules/*.toml` syntax and min/max range bounds.
-- `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, a label that no record patch and no first-party row defines, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label it does not define, because another mod may define it. Checking a profile fails.
+- `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label that no record patch and no first-party row defines, because another mod may define it. Checking a profile reads the profile's merged `spells.2da` when the game is installed. A label that this table has passes, whether a `tsl_patch` layer, a loose `spells.2da` or the game's own table defines it. A label that the table lacks fails. Without an install the check warns about the label and does not fail.
 - `records/*.rec.toml` syntax, game key match, offline patch validity (rejecting 2DA `{ add/remove }` list ops, non-scalar 2DA edits, and GFF field labels over 16 bytes), and cross-mod static field conflicts.
 
 Opening the profile against an actual game install additionally checks install-dependent constraints:

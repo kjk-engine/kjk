@@ -5867,6 +5867,7 @@ fn choice_ranks() {
         kind,
         droids_only: false,
         running: false,
+        heals_caster: false,
     };
     let target = Target {
         in_reach: false,
@@ -6560,11 +6561,14 @@ fn choice_scores() {
     let offer = |choice: Choice| {
         let (Choice::Power(row) | Choice::Item(row) | Choice::Grenade(row)) = choice;
         let (kind, droids_only) = kind_of(row, None).expect("a listed row");
+        let none = sim::combat::force::Shapes::none();
         Option_ {
             choice,
             kind,
             droids_only,
             running: false,
+            heals_caster: matches!(choice, Choice::Power(row)
+                if sim::combat::choose::heals_caster(row, none, true)),
         }
     };
     let running = |choice: Choice| Option_ {
@@ -6576,6 +6580,7 @@ fn choice_scores() {
         kind: Kind::Buff,
         droids_only: false,
         running: false,
+        heals_caster: false,
     };
     let foe = Target {
         in_reach: false,
