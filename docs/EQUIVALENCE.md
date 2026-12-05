@@ -238,3 +238,24 @@ keyed by the base commit.
 
 The corpus does not run in CI. Its runs need the games' data, which CI
 does not have. `sim_determinism` remains the check that CI runs.
+
+To see which systems of the tick the corpus runs, replay it on a build
+with coverage. Only `sim` and the `kjk` binary need the instrumentation,
+so the dependencies come from a copy of the build seed and are not built
+again:
+
+```bash
+cp -c -R ~/Library/Caches/kjk-seed/target /tmp/target-cov
+eval "$(cargo llvm-cov show-env --sh --release)"
+export CARGO_TARGET_DIR=/tmp/target-cov CARGO_LLVM_COV_TARGET_DIR=/tmp/target-cov \
+  CARGO_LLVM_COV_BUILD_DIR=/tmp/target-cov __CARGO_LLVM_COV_RUSTC_WRAPPER_CRATE_NAMES=sim,kjk
+cargo clean -p sim --release && cargo build --release -p launcher --bin kjk
+LLVM_PROFILE_FILE="/tmp/prof/k-%p-%m.profraw" cargo xtask replay-corpus check \
+  --from <dir> --kjk /tmp/target-cov/release/kjk
+```
+
+Then merge the profiles with `llvm-profdata merge` and read each system's
+regions with `llvm-cov export`. A system counts as run when a region after
+its early returns ran at least once. On 2026-12-05 the instrumented build
+took 7 minutes, and its check took 18 minutes against 10 for the release
+build.
