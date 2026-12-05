@@ -407,6 +407,9 @@ struct Install {
     before: Option<Snapshot>,
     announced: Option<(u16, sim::Announcement)>,
     level: Option<Level>,
+    /// Whether the host had heard this client loaded the world the install
+    /// leaves. That world goes on if the host abandons the install.
+    told_loaded: bool,
 }
 
 /// Prediction and presentation, once loaded.
@@ -1346,6 +1349,7 @@ impl Client {
                     before,
                     announced: None,
                     level: None,
+                    told_loaded: session.told_loaded,
                 });
                 // The actions held name the world this install leaves.
                 session.told_loaded = false;
@@ -1398,12 +1402,11 @@ impl Client {
             }
             Message::Resume { tick } => {
                 // Resumed with no announcement: the host abandoned it.
-                if session
+                if let Some(install) = session
                     .install
-                    .as_ref()
-                    .is_some_and(|install| install.announced.is_none())
+                    .take_if(|install| install.announced.is_none())
                 {
-                    session.install = None;
+                    session.told_loaded = install.told_loaded;
                 }
                 session.running = true;
                 session.starting_rebase = false;
