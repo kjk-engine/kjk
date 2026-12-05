@@ -89,6 +89,9 @@ pub struct DrawList {
     /// size (`fit`): a frame already of the window's shape, sized to its
     /// height (the conversation's, a bark's).
     pub fill: bool,
+    /// Drawn against the window's left edge rather than centred across it
+    /// (a layout file's `dock = "left"`, `layout_files::Dock`).
+    pub left: bool,
     pub quads: Vec<Quad>,
     /// The textures whose quads reach the window's sides past the layout's
     /// (`ControlState::wide`): their height the layout's, their width the
@@ -165,7 +168,7 @@ impl DrawList {
         if self.fill {
             fill(window, self.size)
         } else {
-            fit(window, self.size)
+            fit_at(window, self.size, self.left)
         }
     }
 }
@@ -491,6 +494,13 @@ pub fn fit(window: (f32, f32), size: (f32, f32)) -> (f32, [f32; 2]) {
         scale,
         [centred(window.0, size.0), centred(window.1, size.1)],
     )
+}
+
+/// Where a layout of `size` sits in a window: as `fit` places it, but
+/// against the window's left edge when `left` is set.
+pub fn fit_at(window: (f32, f32), size: (f32, f32), left: bool) -> (f32, [f32; 2]) {
+    let (scale, [x, y]) = fit(window, size);
+    (scale, [if left { 0.0 } else { x }, y])
 }
 
 /// Where a layout of `size` sits in a window stretched to fill it:

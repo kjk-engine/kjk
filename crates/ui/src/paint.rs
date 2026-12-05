@@ -543,7 +543,7 @@ pub(crate) fn none(name: &str) -> bool {
     name.is_empty() || name == "0"
 }
 
-fn rgba(rgb: [f32; 3], alpha: f32) -> [f32; 4] {
+pub(crate) fn rgba(rgb: [f32; 3], alpha: f32) -> [f32; 4] {
     [rgb[0], rgb[1], rgb[2], alpha]
 }
 
@@ -1160,7 +1160,8 @@ impl<'a> Painter<'a> {
         // The quads drawn at that alpha start here, when any is.
         let mut pulses = state.look.pulsing.then_some(out.quads.len());
         let marked = !(control.kind == Kind::CheckBox && state.look.unmarked);
-        if let Some(border) = border.filter(|_| marked) {
+        let whole = crate::components::draws_whole(control, state);
+        if let Some(border) = border.filter(|_| marked && !whole) {
             let mut tint = if state.disabled || state.look.greyed {
                 self.palette.disabled
             } else if state.look.refused {
@@ -1189,6 +1190,7 @@ impl<'a> Painter<'a> {
             self.image(Source::Campaign, fill, rect, rgba([1.0; 3], alpha), out);
         }
         if can_hover
+            && !whole
             && !matches!(control.kind, Kind::ListBox | Kind::CheckBox)
             && let Some(hilight) = textured(&control.hilight)
         {
@@ -1232,7 +1234,7 @@ impl<'a> Painter<'a> {
         match control.kind {
             Kind::ListBox => self.list(control, state, out),
             Kind::Progress => self.progress(control, state, out),
-            Kind::Slider => self.thumb(control, state, out),
+            Kind::Slider if !whole => self.thumb(control, state, out),
             _ => {}
         }
         crate::components::paint(control, state, self, out);

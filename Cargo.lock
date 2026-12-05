@@ -7087,6 +7087,7 @@ version = "0.0.0"
 dependencies = [
  "asset_odyssey",
  "fmt_odyssey",
+ "image",
  "rules",
  "serde",
  "serde_json",

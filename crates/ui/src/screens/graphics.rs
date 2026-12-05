@@ -1,0 +1,1614 @@
+//! The graphics menu (https://github.com/kjk-engine/roadmap/issues/27): the
+//! graphics settings in three tabs, Display, Quality and Lighting and
+//! Effects.
+//!
+//! During play the menu sits in a datapad docked to the window's left edge
+//! (`kjk:graphics_datapad`), so the player sees the world change beside it.
+//! From the main menu, on a window narrower than 3:2, or when the player
+//! chose it, the menu is KOTOR's own options page (`kjk:graphics_page`).
+//! Both layouts have the same controls, so one screen draws both. The
+//! player's choice is the setting `VIEW`.
+//!
+//! Each row is a copy of a row of the layout: a frame that takes the focus
+//! (`BTN_ROW#`), the row's name, a minus and a plus arrow, and between them
+//! the value or a slider of squares. The rows scroll when there are more
+//! than fit. A row whose setting depends on another stays in its place and
+//! is locked, and its description says why.
+//!
+//! The window mode and the resolution change only when the player presses
+//! Apply. Every other row changes its setting at once.
+
+use std::collections::BTreeMap;
+
+use fmt_odyssey::gui::{Control, Gui, Rect};
+
+use crate::draw::Textures;
+use crate::input::Key;
+use crate::intent::{GuiSound, Intent};
+use crate::layout_files::Numbered;
+use crate::paint::{ControlState, Look};
+use crate::screen::{Pointer, Screen, ScreenId};
+use crate::screens::key_mapping;
+use crate::screens::options::{
+    ANISOTROPY_KEY, ANTIALIAS, AO_KEY, BAKED, CLOTH_KEY, FRAME_LIMIT, LIGHTING_KEY, SHADOWS_KEY,
+    SHARPENING, ULTRA, Values, offered, set_or, setting,
+};
+use crate::skin::Source;
+use crate::strings;
+use crate::vm::{DisplayChoice, ViewModel};
+
+/// The setting that holds how the menu shows during play: `datapad`, the
+/// default, or `page`.
+pub const VIEW: &str = "display.graphics_menu";
+pub const VIEW_DATAPAD: &str = "datapad";
+pub const VIEW_PAGE: &str = "page";
+
+const DATAPAD: &str = "kjk:graphics_datapad";
+const PAGE: &str = "kjk:graphics_page";
+
+/// The narrowest window, as its width over its height, that the datapad is
+/// drawn in. A narrower one, such as a 4:3 window, leaves too little of the
+/// world beside it, so the menu is the page there.
+const DATAPAD_SHAPE: f32 = 1.5;
+
+/// The tabs, their buttons, and what each one's Defaults button resets
+/// (`game::settings`).
+const TABS: [(&str, &str, &str); 3] = [
+    ("BTN_TAB0", strings::TAB_DISPLAY, "options_graphics_display"),
+    ("BTN_TAB1", strings::TAB_QUALITY, "options_graphics_quality"),
+    ("BTN_TAB2", strings::TAB_LIGHTING, "options_graphics_lighting"),
+];
+
+/// The row copies of the layouts and their parts.
+const COPIES: usize = 16;
+const ROWS: Numbered = Numbered::new("BTN_ROW#", COPIES);
+const NAMES: Numbered = Numbered::new("LBL_NAME#", COPIES);
+const SUBS: Numbered = Numbered::new("LBL_SUB#", COPIES);
+const MINUS: Numbered = Numbered::new("LBL_DEC#", COPIES);
+const PLUS: Numbered = Numbered::new("LBL_INC#", COPIES);
+const VALUES: Numbered = Numbered::new("LBL_VAL#", COPIES);
+const SLIDERS: Numbered = Numbered::new("SLI_ROW#", COPIES);
+const SLID: Numbered = Numbered::new("LBL_SVAL#", COPIES);
+const PARTS: [Numbered; 8] = [ROWS, NAMES, SUBS, MINUS, PLUS, VALUES, SLIDERS, SLID];
+
+/// The box the rows are in, which draws their scroll bar.
+const ROW_BOX: &str = "LB_ROWBOX";
+const DESCRIPTION: &str = "LB_DESC";
+
+/// What a row shows and changes.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// A setting stepped through its values between the arrows.
+    Step(Values),
+    /// A setting that is `true` or `false`, shown as On or Off. It is
+    /// `default` while it holds neither.
+    Toggle(bool),
+    /// A setting stepped through its values on a slider of squares. The
+    /// squares light from `normal`, the value of the normal look, where it
+    /// is inside the slider, else from the left end.
+    Slide(Values, Option<&'static str>),
+    /// The window's mode, chosen and then applied.
+    WindowMode,
+    /// The window's size, chosen and then applied.
+    Resolution,
+    /// The anti-aliasing's method: Off, 2x, 4x, TAA, DLAA or DLSS.
+    Method,
+    /// The upscaling of TAA and DLSS.
+    Tier,
+}
+
+#[derive(Clone, Copy)]
+struct Row {
+    key: &'static str,
+    name: &'static str,
+    help: &'static str,
+    kind: Kind,
+    /// It tunes the row above it, and is indented under it.
+    sub: bool,
+    /// The player judges it by eye, so it is best set during play.
+    seen: bool,
+    /// It needs a graphics card that traces rays, and is hidden without one.
+    rays: bool,
+}
+
+const fn row(key: &'static str, name: &'static str, help: &'static str, kind: Kind) -> Row {
+    Row {
+        key,
+        name,
+        help,
+        kind,
+        sub: false,
+        seen: true,
+        rays: false,
+    }
+}
+
+const fn sub(row: Row) -> Row {
+    Row { sub: true, ..row }
+}
+
+const fn unseen(row: Row) -> Row {
+    Row { seen: false, ..row }
+}
+
+const fn rays(row: Row) -> Row {
+    Row { rays: true, ..row }
+}
+
+const DISPLAY: [Row; 6] = [
+    unseen(row(
+        "display.mode",
+        strings::WINDOW_MODE,
+        strings::WINDOW_MODE_HELP,
+        Kind::WindowMode,
+    )),
+    unseen(row(
+        "display.size",
+        strings::RESOLUTION,
+        strings::RESOLUTION_HELP,
+        Kind::Resolution,
+    )),
+    unseen(row(
+        "display.vsync",
+        strings::V_SYNC,
+        strings::V_SYNC_HELP,
+        Kind::Toggle(true),
+    )),
+    unseen(row(
+        FRAME_LIMIT,
+        strings::FRAME_LIMIT,
+        strings::FRAME_LIMIT_HELP,
+        Kind::Step(Values::Rates(FRAME_LIMITS)),
+    )),
+    row(
+        "display.gamma",
+        strings::GAMMA,
+        strings::GAMMA_HELP,
+        Kind::Slide(Values::Gamma, Some("0.50")),
+    ),
+    unseen(row(
+        "display.overlay_key",
+        strings::OVERLAY_KEY,
+        strings::OVERLAY_KEY_HELP,
+        Kind::Step(Values::Choice(OVERLAY_KEYS, "off")),
+    )),
+];
+
+const QUALITY: [Row; 12] = [
+    row(
+        "display.preset",
+        strings::GRAPHICS_PRESET,
+        strings::GRAPHICS_PRESET_HELP,
+        Kind::Step(Values::Choice(GRAPHICS_PRESETS, "custom")),
+    ),
+    row(
+        LIGHTING_KEY,
+        strings::LIGHTING,
+        strings::LIGHTING_HELP,
+        Kind::Step(Values::Choice(LIGHTING, "classic")),
+    ),
+    row(
+        ANTIALIAS,
+        strings::ANTI_ALIASING,
+        strings::ANTI_ALIASING_HELP,
+        Kind::Method,
+    ),
+    sub(row(
+        ANTIALIAS,
+        strings::UPSCALING,
+        strings::UPSCALING_HELP,
+        Kind::Tier,
+    )),
+    row(
+        SHARPENING,
+        strings::SHARPENING,
+        strings::SHARPENING_HELP,
+        Kind::Slide(Values::Choice(SHARPENINGS, "0.35"), None),
+    ),
+    row(
+        SHADOWS_KEY,
+        strings::SHADOWS,
+        strings::SHADOWS_HELP,
+        Kind::Step(Values::Choice(SHADOWS, "high")),
+    ),
+    row(
+        AO_KEY,
+        strings::AMBIENT_OCCLUSION,
+        strings::AMBIENT_OCCLUSION_HELP,
+        Kind::Step(Values::Choice(AMBIENT_OCCLUSION, "off")),
+    ),
+    sub(row(
+        "display.ao_strength",
+        strings::AO_STRENGTH,
+        strings::AO_STRENGTH_HELP,
+        Kind::Slide(Values::Choice(PERCENT_25_150, "1.00"), Some("1.00")),
+    )),
+    row(
+        "display.effects",
+        strings::EFFECTS,
+        strings::EFFECTS_HELP,
+        Kind::Step(Values::Choice(EFFECTS, "high")),
+    ),
+    row(
+        "display.grass",
+        strings::GRASS,
+        strings::GRASS_HELP,
+        Kind::Toggle(true),
+    ),
+    row(
+        ANISOTROPY_KEY,
+        strings::ANISOTROPY,
+        strings::ANISOTROPY_HELP,
+        Kind::Step(Values::Choice(ANISOTROPY, "16")),
+    ),
+    row(
+        CLOTH_KEY,
+        strings::CLOTH,
+        strings::CLOTH_HELP,
+        Kind::Step(Values::Choice(CLOTH, "medium")),
+    ),
+];
+
+const LIGHTING_AND_EFFECTS: [Row; 16] = [
+    row(
+        "display.tonemap",
+        strings::TONEMAP,
+        strings::TONEMAP_HELP,
+        Kind::Step(Values::Choice(TONEMAPS, "agx")),
+    ),
+    row(
+        "display.bloom",
+        strings::BLOOM,
+        strings::BLOOM_HELP,
+        Kind::Slide(Values::Choice(BLOOMS, "1.00"), Some("1.00")),
+    ),
+    row(
+        "display.exposure_bias",
+        strings::EXPOSURE_BIAS,
+        strings::EXPOSURE_BIAS_HELP,
+        Kind::Slide(Values::Choice(EXPOSURE_BIASES, "0.0"), Some("0.0")),
+    ),
+    row(
+        "display.pbr",
+        strings::PBR,
+        strings::PBR_HELP,
+        Kind::Toggle(true),
+    ),
+    sub(row(
+        "display.pbr_specular",
+        strings::PBR_SPECULAR,
+        strings::PBR_SPECULAR_HELP,
+        Kind::Slide(Values::Choice(PERCENT_25_150, "1.00"), Some("1.00")),
+    )),
+    row(
+        "display.water",
+        strings::MODERN_WATER,
+        strings::MODERN_WATER_HELP,
+        Kind::Step(Values::Choice(WATERS, "enhanced")),
+    ),
+    row(
+        "display.ssr",
+        strings::SSR,
+        strings::SSR_HELP,
+        Kind::Step(Values::Choice(SSRS, "off")),
+    ),
+    sub(row(
+        "display.ssr_strength",
+        strings::SSR_STRENGTH,
+        strings::SSR_STRENGTH_HELP,
+        Kind::Slide(Values::Choice(PERCENT_25_150, "1.00"), Some("1.00")),
+    )),
+    row(
+        "display.contact_shadows",
+        strings::CONTACT_SHADOWS,
+        strings::CONTACT_SHADOWS_HELP,
+        Kind::Toggle(true),
+    ),
+    row(
+        "display.volumetrics",
+        strings::VOLUMETRICS,
+        strings::VOLUMETRICS_HELP,
+        Kind::Step(Values::Choice(VOLUMETRICS, "low")),
+    ),
+    sub(row(
+        "display.volumetrics_strength",
+        strings::VOLUMETRICS_STRENGTH,
+        strings::VOLUMETRICS_STRENGTH_HELP,
+        Kind::Slide(Values::Choice(PERCENT_25_200, "1.00"), Some("1.00")),
+    )),
+    row(
+        "display.soft_particles",
+        strings::SOFT_PARTICLES,
+        strings::SOFT_PARTICLES_HELP,
+        Kind::Toggle(true),
+    ),
+    rays(row(
+        "display.rt_direct",
+        strings::RT_DIRECT,
+        strings::RT_DIRECT_HELP,
+        Kind::Step(Values::Choice(RT_DIRECTS, "off")),
+    )),
+    rays(row(
+        "display.rt_gi",
+        strings::RT_GI,
+        strings::RT_GI_HELP,
+        Kind::Toggle(false),
+    )),
+    rays(sub(row(
+        "display.rt_gi_strength",
+        strings::RT_GI_STRENGTH,
+        strings::RT_GI_STRENGTH_HELP,
+        Kind::Slide(Values::Choice(PERCENT_25_150, "1.00"), Some("1.00")),
+    ))),
+    rays(row(
+        "display.rt_reflections",
+        strings::RT_REFLECTIONS,
+        strings::RT_REFLECTIONS_HELP,
+        Kind::Toggle(false),
+    )),
+];
+
+const PAGES: [&[Row]; 3] = [&DISPLAY, &QUALITY, &LIGHTING_AND_EFFECTS];
+
+/// The frame rate limits offered, from none up to the refresh rates of
+/// common screens.
+const FRAME_LIMITS: &[&str] = &["0", "30", "60", "90", "120", "144", "165", "240"];
+
+const OVERLAY_KEYS: &[(&str, &str)] = &[
+    ("off", strings::OVERLAY_OFF),
+    ("insert", strings::OVERLAY_INSERT),
+    ("home", strings::OVERLAY_HOME),
+    ("f11", strings::OVERLAY_F11),
+];
+
+const GRAPHICS_PRESETS: &[(&str, &str)] = &[
+    ("classic", strings::PRESET_CLASSIC),
+    ("low", strings::PRESET_LOW),
+    ("medium", strings::PRESET_MEDIUM),
+    ("high", strings::PRESET_HIGH),
+    ("ultra", strings::PRESET_ULTRA),
+    ("custom", strings::PRESET_CUSTOM),
+];
+
+/// Lighting: the original game's lighting, kjk's own with glow, or kjk's
+/// own with the baked lightmaps of the lighting download. Enhanced
+/// Lightmaps is offered only with the download (`offered`).
+const LIGHTING: &[(&str, &str)] = &[
+    ("classic", strings::LIGHTING_CLASSIC),
+    ("enhanced", strings::LIGHTING_ENHANCED),
+    (BAKED, strings::LIGHTING_BAKED),
+];
+
+/// Sharpening's steps. 35% is the default.
+const SHARPENINGS: &[(&str, &str)] = &[
+    ("0", strings::SHARPENING_OFF),
+    ("0.1", "10%"),
+    ("0.2", "20%"),
+    ("0.3", "30%"),
+    ("0.35", "35%"),
+    ("0.4", "40%"),
+    ("0.5", "50%"),
+    ("0.6", "60%"),
+    ("0.7", "70%"),
+    ("0.8", "80%"),
+    ("0.9", "90%"),
+    ("1", "100%"),
+];
+
+/// Shadows. Ultra is offered only on a card that traces rays (`offered`).
+const SHADOWS: &[(&str, &str)] = &[
+    ("off", strings::SHADOWS_OFF),
+    ("low", strings::SHADOWS_LOW),
+    ("high", strings::SHADOWS_HIGH),
+    (ULTRA, strings::SHADOWS_ULTRA),
+];
+
+const AMBIENT_OCCLUSION: &[(&str, &str)] = &[
+    ("off", strings::AMBIENT_OCCLUSION_OFF),
+    ("low", strings::AMBIENT_OCCLUSION_LOW),
+    ("medium", strings::AMBIENT_OCCLUSION_MEDIUM),
+    ("high", strings::AMBIENT_OCCLUSION_HIGH),
+];
+
+/// Effects Quality: particles drawn at the frame's size, or at half its
+/// width and height.
+const EFFECTS: &[(&str, &str)] = &[
+    ("low", strings::EFFECTS_LOW),
+    ("high", strings::EFFECTS_HIGH),
+];
+
+/// Anisotropic Filtering: how many samples a texture seen at a shallow
+/// angle takes.
+const ANISOTROPY: &[(&str, &str)] = &[
+    ("1", strings::ANISOTROPY_OFF),
+    ("2", strings::ANISOTROPY_2X),
+    ("4", strings::ANISOTROPY_4X),
+    ("8", strings::ANISOTROPY_8X),
+    ("16", strings::ANISOTROPY_16X),
+];
+
+/// Cloth Physics: which characters' robes and capes move with physics.
+const CLOTH: &[(&str, &str)] = &[
+    ("off", strings::CLOTH_OFF),
+    ("low", strings::CLOTH_LOW),
+    ("medium", strings::CLOTH_MEDIUM),
+    ("high", strings::CLOTH_HIGH),
+];
+
+const TONEMAPS: &[(&str, &str)] = &[
+    ("agx", strings::TONEMAP_AGX),
+    ("agx_punchy", strings::TONEMAP_AGX_PUNCHY),
+    ("aces", strings::TONEMAP_ACES),
+    ("rolloff", strings::TONEMAP_ROLLOFF),
+    ("off", strings::TONEMAP_OFF),
+];
+
+const BLOOMS: &[(&str, &str)] = &[
+    ("0.00", strings::BLOOM_OFF),
+    ("0.25", "25%"),
+    ("0.50", "50%"),
+    ("0.75", "75%"),
+    ("1.00", "100%"),
+    ("1.25", "125%"),
+    ("1.50", "150%"),
+    ("2.00", "200%"),
+];
+
+const EXPOSURE_BIASES: &[(&str, &str)] = &[
+    ("-1.0", "-1.0 EV"),
+    ("-0.9", "-0.9 EV"),
+    ("-0.8", "-0.8 EV"),
+    ("-0.7", "-0.7 EV"),
+    ("-0.6", "-0.6 EV"),
+    ("-0.5", "-0.5 EV"),
+    ("-0.4", "-0.4 EV"),
+    ("-0.3", "-0.3 EV"),
+    ("-0.2", "-0.2 EV"),
+    ("-0.1", "-0.1 EV"),
+    ("0.0", "0.0 EV"),
+    ("0.1", "+0.1 EV"),
+    ("0.2", "+0.2 EV"),
+    ("0.3", "+0.3 EV"),
+    ("0.4", "+0.4 EV"),
+    ("0.5", "+0.5 EV"),
+    ("0.6", "+0.6 EV"),
+    ("0.7", "+0.7 EV"),
+    ("0.8", "+0.8 EV"),
+    ("0.9", "+0.9 EV"),
+    ("1.0", "+1.0 EV"),
+];
+
+const PERCENT_25_150: &[(&str, &str)] = &[
+    ("0.25", "25%"),
+    ("0.50", "50%"),
+    ("0.75", "75%"),
+    ("1.00", "100%"),
+    ("1.25", "125%"),
+    ("1.50", "150%"),
+];
+
+const PERCENT_25_200: &[(&str, &str)] = &[
+    ("0.25", "25%"),
+    ("0.50", "50%"),
+    ("0.75", "75%"),
+    ("1.00", "100%"),
+    ("1.25", "125%"),
+    ("1.50", "150%"),
+    ("1.75", "175%"),
+    ("2.00", "200%"),
+];
+
+const RT_DIRECTS: &[(&str, &str)] = &[
+    ("off", strings::RT_DIRECT_OFF),
+    ("auto", strings::RT_DIRECT_AUTO),
+    ("all", strings::RT_DIRECT_ALL),
+];
+
+const WATERS: &[(&str, &str)] = &[
+    ("classic", strings::WATER_CLASSIC),
+    ("enhanced", strings::WATER_ENHANCED),
+];
+
+const SSRS: &[(&str, &str)] = &[
+    ("off", strings::SSR_OFF),
+    ("half", strings::SSR_HALF),
+    ("full", strings::SSR_FULL),
+];
+
+const VOLUMETRICS: &[(&str, &str)] = &[
+    ("off", strings::VOLUMETRICS_OFF),
+    ("low", strings::VOLUMETRICS_LOW),
+    ("high", strings::VOLUMETRICS_HIGH),
+];
+
+/// The anti-aliasing's methods, as the Anti-Aliasing row names them.
+const METHODS: [&str; 6] = [
+    strings::ANTI_ALIASING_OFF,
+    strings::ANTI_ALIASING_2X,
+    strings::ANTI_ALIASING_4X,
+    strings::ANTI_ALIASING_TAA,
+    strings::ANTI_ALIASING_DLAA,
+    strings::ANTI_ALIASING_DLSS,
+];
+const OFF: usize = 0;
+const TAA: usize = 3;
+const DLAA: usize = 4;
+const DLSS: usize = 5;
+
+/// The upscaling's tiers, as the Upscaling Quality row names them. DLSS
+/// has every tier but Native.
+const TIERS: [&str; 5] = [
+    strings::UPSCALING_NATIVE,
+    strings::UPSCALING_QUALITY,
+    strings::UPSCALING_BALANCED,
+    strings::UPSCALING_PERFORMANCE,
+    strings::UPSCALING_ULTRA_PERFORMANCE,
+];
+const TIER_NAMES: [&str; 5] = ["", "_quality", "_balanced", "_performance", "_ultra_performance"];
+
+/// The value of `display.msaa` as the game reads it (`game::temporal`):
+/// `off` is `1`, and anything unknown is `4`.
+fn antialias(vm: &ViewModel) -> &str {
+    let value = setting(vm, ANTIALIAS).trim();
+    if value.eq_ignore_ascii_case("off") {
+        return "1";
+    }
+    let known = matches!(value, "1" | "2" | "4" | "dlaa")
+        || ["taa", "dlss"].iter().any(|method| {
+            TIER_NAMES
+                .iter()
+                .any(|tier| value == format!("{method}{tier}") && value != "dlss")
+        });
+    if known { value } else { "4" }
+}
+
+/// The method and the tier `display.msaa`'s `value` is. Every value maps
+/// onto exactly one pair. A method with no tiers has tier 0.
+fn method_and_tier(value: &str) -> (usize, usize) {
+    let tier = |rest: &str| TIER_NAMES.iter().position(|tier| *tier == rest).unwrap_or(0);
+    match value {
+        "1" => (OFF, 0),
+        "2" => (1, 0),
+        "4" => (2, 0),
+        "dlaa" => (DLAA, 0),
+        _ => match value.strip_prefix("taa") {
+            Some(rest) => (TAA, tier(rest)),
+            None => (DLSS, tier(value.strip_prefix("dlss").unwrap_or("")).max(1)),
+        },
+    }
+}
+
+/// The value of `display.msaa` for `method` at `tier`. DLSS at Native is
+/// DLSS at Quality.
+fn antialias_value(method: usize, tier: usize) -> String {
+    match method {
+        OFF => "1".into(),
+        1 => "2".into(),
+        2 => "4".into(),
+        TAA => format!("taa{}", TIER_NAMES[tier]),
+        DLAA => "dlaa".into(),
+        _ => format!("dlss{}", TIER_NAMES[tier.max(1)]),
+    }
+}
+
+fn classic_lighting(vm: &ViewModel) -> bool {
+    !matches!(setting(vm, LIGHTING_KEY), "enhanced" | BAKED)
+}
+
+/// Whether the anti-aliasing blends frames together: TAA, a TAA upscaling
+/// tier, DLAA or DLSS.
+fn temporal(vm: &ViewModel) -> bool {
+    !matches!(antialias(vm), "1" | "2" | "4")
+}
+
+/// Whether the world is drawn with one sample a pixel, as screen-space
+/// reflections, contact shadows and volumetrics need. Anti-aliasing at Off
+/// or a temporal method draws it so, and 2x or 4x does not.
+fn single_sample(vm: &ViewModel) -> bool {
+    !matches!(antialias(vm), "2" | "4")
+}
+
+/// Whether ambient occlusion can run: Enhanced lighting and a temporal
+/// anti-aliasing method.
+fn ao_can_run(vm: &ViewModel) -> bool {
+    !classic_lighting(vm) && temporal(vm)
+}
+
+/// Whether screen-space reflections, contact shadows and volumetrics can
+/// run: Enhanced lighting and one sample a pixel.
+fn screen_space_can_run(vm: &ViewModel) -> bool {
+    !classic_lighting(vm) && single_sample(vm)
+}
+
+/// Whether rays are traced: the card traces rays, the lighting is
+/// Enhanced, Shadows is at Ultra and the anti-aliasing is temporal.
+fn rays_traced(vm: &ViewModel) -> bool {
+    vm.ultra_shadows
+        && !classic_lighting(vm)
+        && setting(vm, SHADOWS_KEY) == ULTRA
+        && temporal(vm)
+}
+
+/// Whether the setting `key` is one of `off`, `0` and `false`.
+fn turned_off(vm: &ViewModel, key: &str, unset: bool) -> bool {
+    match setting(vm, key).trim().to_ascii_lowercase().as_str() {
+        "" => unset,
+        "off" | "0" | "false" => true,
+        _ => false,
+    }
+}
+
+/// Why the row `row` cannot be changed now, from the other settings. None
+/// when it can.
+fn lock(vm: &ViewModel, row: &Row) -> Option<&'static str> {
+    let enhanced = !classic_lighting(vm);
+    let screen_space = screen_space_can_run(vm);
+    let rays = rays_traced(vm);
+    let needs = |can: bool, why: &'static str| (!can).then_some(why);
+    match (row.key, row.kind) {
+        (ANTIALIAS, Kind::Tier) => needs(
+            matches!(method_and_tier(antialias(vm)).0, TAA | DLSS),
+            strings::NEEDS_UPSCALER,
+        ),
+        (SHARPENING, _) => needs(temporal(vm), strings::NEEDS_TEMPORAL),
+        (AO_KEY, _) => needs(ao_can_run(vm), strings::NEEDS_AO_RUN),
+        ("display.ao_strength", _) => needs(ao_can_run(vm), strings::NEEDS_AO_RUN)
+            .or(needs(!turned_off(vm, AO_KEY, true), strings::NEEDS_AO_ON)),
+        ("display.effects", _) => needs(!screen_space, strings::EFFECTS_FULL_SIZE),
+        (
+            "display.tonemap" | "display.bloom" | "display.exposure_bias" | "display.pbr"
+            | "display.water" | "display.soft_particles",
+            _,
+        ) => needs(enhanced, strings::NEEDS_ENHANCED),
+        ("display.pbr_specular", _) => needs(enhanced, strings::NEEDS_ENHANCED).or(needs(
+            set_or(vm, "display.pbr", true),
+            strings::NEEDS_PBR_ON,
+        )),
+        ("display.ssr" | "display.contact_shadows" | "display.volumetrics", _) => {
+            needs(screen_space, strings::NEEDS_SCREEN_SPACE)
+        }
+        ("display.ssr_strength", _) => needs(screen_space, strings::NEEDS_SCREEN_SPACE).or(
+            needs(!turned_off(vm, "display.ssr", true), strings::NEEDS_SSR_ON),
+        ),
+        ("display.volumetrics_strength", _) => {
+            needs(screen_space, strings::NEEDS_SCREEN_SPACE).or(needs(
+                !turned_off(vm, "display.volumetrics", false),
+                strings::NEEDS_VOLUMETRICS_ON,
+            ))
+        }
+        ("display.rt_direct" | "display.rt_gi", _) => needs(rays, strings::NEEDS_RAYS),
+        ("display.rt_gi_strength", _) => needs(rays, strings::NEEDS_RAYS).or(needs(
+            set_or(vm, "display.rt_gi", false),
+            strings::NEEDS_RT_GI_ON,
+        )),
+        ("display.rt_reflections", _) => needs(rays, strings::NEEDS_RAYS).or(needs(
+            !turned_off(vm, "display.ssr", true),
+            strings::NEEDS_SSR_ON,
+        )),
+        _ => None,
+    }
+}
+
+/// The modes the window may be shown in, in the order `vm.displays` first
+/// has them.
+fn modes(vm: &ViewModel) -> Vec<&str> {
+    let mut modes: Vec<&str> = Vec::new();
+    for choice in &vm.displays {
+        if !modes.contains(&choice.mode.as_str()) {
+            modes.push(&choice.mode);
+        }
+    }
+    modes
+}
+
+fn mode_name(mode: &str) -> &'static str {
+    match mode {
+        "window" => strings::WINDOWED,
+        "borderless" => strings::BORDERLESS,
+        _ => strings::FULL_SCREEN,
+    }
+}
+
+/// A display's size as the Resolution row shows it: `1920 x 1080`. A
+/// borderless window has the screen's size, which its label ends with.
+fn size_name(choice: &DisplayChoice) -> String {
+    match choice.size.split_once('x') {
+        Some((width, height)) => format!("{width} x {height}"),
+        None => (choice.label.split_once(' '))
+            .map_or_else(|| choice.label.clone(), |(_, size)| size.to_string()),
+    }
+}
+
+/// How the menu shows now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    /// In the datapad, docked to the left of the world.
+    Datapad,
+    /// On KOTOR's options page, during play, by the player's choice or for
+    /// a window narrower than `DATAPAD_SHAPE`.
+    PageInPlay,
+    /// On KOTOR's options page, from the main menu.
+    PageFromMenu,
+}
+
+/// Where the rows' parts are, as `fit_drawn` laid them out, for the
+/// pointer: each row copy's minus arrow, plus arrow and slider, and the
+/// box the rows scroll in with its scroll bar.
+#[derive(Clone, Default)]
+struct Places {
+    minus: Vec<Rect>,
+    plus: Vec<Rect>,
+    sliders: Vec<Rect>,
+    rows: Rect,
+    bar: Option<Rect>,
+}
+
+pub struct Graphics {
+    view: View,
+    tab: usize,
+    /// The row the description tells, of the open tab.
+    row: usize,
+    /// The first row shown.
+    first: usize,
+    /// How many rows fit in the box (`fit_drawn`).
+    shown: usize,
+    /// The window mode and size chosen but not applied yet, as a place in
+    /// `vm.displays`.
+    staged: Option<usize>,
+    /// The card traces rays, so the ray-traced rows show.
+    rays: bool,
+    /// The window is wide enough for the datapad (`DATAPAD_SHAPE`).
+    wide: bool,
+    /// The row copy the focus is on, if one has it.
+    focus: Option<usize>,
+    places: Places,
+    /// The width of each slider value's words (`fit_drawn`), for the dark
+    /// plate under them.
+    widths: BTreeMap<String, f32>,
+    /// The pointer pressed an arrow or a slider this frame, so the row's
+    /// own press does not step it again (`clicked`).
+    took_click: bool,
+    /// The row copy whose slider the pointer drags.
+    dragging: Option<usize>,
+    /// The control the focus goes to when the layout is loaded again.
+    refocus: &'static str,
+    /// What `fit_drawn` measured with changed (the ray-traced rows came or
+    /// went), so the layout is laid out again.
+    reshape: bool,
+}
+
+impl Graphics {
+    pub fn new(vm: &ViewModel) -> Graphics {
+        Graphics {
+            view: View::PageFromMenu,
+            tab: 0,
+            row: 0,
+            first: 0,
+            shown: COPIES,
+            staged: None,
+            rays: vm.ultra_shadows,
+            wide: true,
+            focus: None,
+            places: Places::default(),
+            widths: BTreeMap::new(),
+            took_click: false,
+            dragging: None,
+            refocus: "BTN_ROW0",
+            reshape: false,
+        }
+    }
+
+    /// The open tab's rows, without those this card cannot use.
+    fn rows(&self) -> Vec<&'static Row> {
+        rows_of(self.tab, self.rays)
+    }
+
+    /// The row a copy shows, and where it is in the tab, if it shows one.
+    fn row_of(&self, copy: usize) -> Option<(usize, &'static Row)> {
+        let at = self.first + copy;
+        (copy < self.shown)
+            .then(|| self.rows().get(at).map(|row| (at, *row)))
+            .flatten()
+    }
+
+    fn open_tab(&mut self, tab: usize) {
+        self.tab = tab;
+        self.row = 0;
+        self.first = 0;
+    }
+
+    /// Scrolls the rows `by` rows down, or up when negative.
+    fn scroll(&mut self, by: i32) {
+        let last = self.rows().len().saturating_sub(self.shown);
+        self.first = (self.first as i32 + by).clamp(0, last as i32) as usize;
+    }
+
+    /// The display the window mode and resolution rows show: the staged
+    /// one, else the window's own.
+    fn display<'a>(&self, vm: &'a ViewModel) -> Option<(usize, &'a DisplayChoice)> {
+        let at = self
+            .staged
+            .or_else(|| vm.displays.iter().position(|choice| choice.current))?;
+        vm.displays.get(at).map(|choice| (at, choice))
+    }
+
+    /// Whether the staged window mode and size differ from the window's.
+    fn staged(&self, vm: &ViewModel) -> bool {
+        self.staged
+            .is_some_and(|at| vm.displays.get(at).is_some_and(|choice| !choice.current))
+    }
+
+    /// `row`'s value as the row shows it.
+    fn shown(&self, vm: &ViewModel, row: &Row) -> String {
+        match row.kind {
+            Kind::Step(values) | Kind::Slide(values, _) => values.shown(vm, row.key),
+            Kind::Toggle(default) => if set_or(vm, row.key, default) {
+                strings::ON
+            } else {
+                strings::OFF
+            }
+            .to_string(),
+            Kind::WindowMode => (self.display(vm))
+                .map_or("", |(_, choice)| mode_name(&choice.mode))
+                .to_string(),
+            Kind::Resolution => self
+                .display(vm)
+                .map_or_else(String::new, |(_, choice)| size_name(choice)),
+            Kind::Method => METHODS[method_and_tier(antialias(vm)).0].to_string(),
+            Kind::Tier => {
+                let (method, tier) = method_and_tier(antialias(vm));
+                let tier = if method == TAA || method == DLSS { tier } else { 0 };
+                TIERS[tier].to_string()
+            }
+        }
+    }
+
+    /// Steps the row at `at` of the open tab, `back` or on. A stepped row
+    /// wraps when `wraps`, as a press on the row does, and stops at its
+    /// ends otherwise, as the arrows do. A locked row does not change.
+    /// Returns whether it changed.
+    fn step(
+        &mut self,
+        at: usize,
+        back: bool,
+        wraps: bool,
+        vm: &ViewModel,
+        out: &mut Vec<Intent>,
+    ) -> bool {
+        let Some(row) = self.rows().get(at).copied() else {
+            return false;
+        };
+        if lock(vm, row).is_some() {
+            return false;
+        }
+        let mut set = |value: String| {
+            out.push(Intent::Setting(row.key.into(), value));
+            true
+        };
+        match row.kind {
+            Kind::Step(values) => {
+                let Some(next) = values.stepped(vm, row.key, back) else {
+                    return false;
+                };
+                let (now, _) = values.chosen(vm, row.key);
+                let wrapped = if back { next > now } else { next < now };
+                if wrapped && !wraps {
+                    return false;
+                }
+                set(values.value(next).into())
+            }
+            Kind::Slide(values, _) => {
+                let (now, _) = values.chosen(vm, row.key);
+                let next = if back {
+                    now.checked_sub(1)
+                } else {
+                    Some(now + 1).filter(|next| *next < values.count())
+                };
+                next.is_some_and(|next| set(values.value(next).into()))
+            }
+            Kind::Toggle(default) => set((!set_or(vm, row.key, default)).to_string()),
+            Kind::Method => {
+                let (method, tier) = method_and_tier(antialias(vm));
+                let count = METHODS.len();
+                let next = (1..count)
+                    .map(|steps| {
+                        let by = if back { count - steps } else { steps };
+                        (method + by) % count
+                    })
+                    .filter(|next| wraps || (*next < method) == back)
+                    .map(|next| antialias_value(next, tier))
+                    .find(|value| offered(vm, ANTIALIAS, value));
+                next.is_some_and(set)
+            }
+            Kind::Tier => {
+                let (method, tier) = method_and_tier(antialias(vm));
+                let lowest = if method == DLSS { 1 } else { 0 };
+                let count = TIERS.len();
+                let next = (1..count)
+                    .map(|steps| {
+                        let by = if back { count - steps } else { steps };
+                        (tier + by) % count
+                    })
+                    .filter(|next| *next >= lowest)
+                    .filter(|next| wraps || (*next < tier) == back)
+                    .map(|next| antialias_value(method, next))
+                    .find(|value| offered(vm, ANTIALIAS, value));
+                next.is_some_and(set)
+            }
+            Kind::WindowMode => {
+                let Some((at, choice)) = self.display(vm) else {
+                    return false;
+                };
+                let modes = modes(vm);
+                let Some(now) = modes.iter().position(|mode| *mode == choice.mode) else {
+                    return false;
+                };
+                let next = if back {
+                    now.checked_sub(1).or(wraps.then(|| modes.len() - 1))
+                } else {
+                    Some(now + 1)
+                        .filter(|next| *next < modes.len())
+                        .or(wraps.then_some(0))
+                };
+                let Some(mode) = next.and_then(|next| modes.get(next)).filter(|_| modes.len() > 1)
+                else {
+                    return false;
+                };
+                // The same size in the new mode where it has it, else its
+                // first.
+                let same = |other: &DisplayChoice| other.mode == *mode && other.size == choice.size;
+                self.staged = (vm.displays.iter().position(same))
+                    .or_else(|| vm.displays.iter().position(|other| other.mode == *mode))
+                    .or(Some(at));
+                true
+            }
+            Kind::Resolution => {
+                let Some((at, choice)) = self.display(vm) else {
+                    return false;
+                };
+                let sizes: Vec<usize> = (0..vm.displays.len())
+                    .filter(|other| vm.displays[*other].mode == choice.mode)
+                    .collect();
+                let Some(now) = sizes.iter().position(|other| *other == at) else {
+                    return false;
+                };
+                let next = if back {
+                    now.checked_sub(1).or(wraps.then(|| sizes.len() - 1))
+                } else {
+                    Some(now + 1)
+                        .filter(|next| *next < sizes.len())
+                        .or(wraps.then_some(0))
+                };
+                match next.filter(|next| *next != now) {
+                    Some(next) => {
+                        self.staged = Some(sizes[next]);
+                        true
+                    }
+                    None => false,
+                }
+            }
+        }
+    }
+
+    /// Moves the slider of the row at `at` to `share` of its length, at the
+    /// nearest of its values.
+    fn slide_to(&self, at: usize, share: f32, vm: &ViewModel, out: &mut Vec<Intent>) {
+        let Some(row) = self.rows().get(at).copied() else {
+            return;
+        };
+        let Kind::Slide(values, _) = row.kind else {
+            return;
+        };
+        if lock(vm, row).is_some() {
+            return;
+        }
+        let last = values.count().saturating_sub(1);
+        let next = (share.clamp(0.0, 1.0) * last as f32).round() as usize;
+        if next != values.chosen(vm, row.key).0 {
+            out.push(Intent::Setting(row.key.into(), values.value(next).into()));
+        }
+    }
+
+    /// The description box's words: why the row is locked, what the area
+    /// has of what it changes, its own help, and from the main menu that a
+    /// setting judged by eye is best set during play.
+    fn description(&self, vm: &ViewModel) -> String {
+        let Some(row) = self.rows().get(self.row).copied() else {
+            return String::new();
+        };
+        let mut parts: Vec<String> = Vec::new();
+        parts.extend(lock(vm, row).map(str::to_string));
+        let area = vm.area_has.filter(|_| self.view != View::PageFromMenu);
+        match row.key {
+            "display.water" if area.is_some_and(|area| !area.water) => {
+                parts.push(strings::NO_WATER.into())
+            }
+            "display.grass" if area.is_some_and(|area| !area.grass) => {
+                parts.push(strings::NO_GRASS.into())
+            }
+            _ => {}
+        }
+        let help = match row.key {
+            LIGHTING_KEY if vm.baked_lighting => strings::LIGHTING_BAKED_HELP,
+            _ => row.help,
+        };
+        parts.push(key_mapping::with_bindings(help, vm));
+        if row.key == ANTIALIAS
+            && row.kind == Kind::Method
+            && ao_can_run(vm)
+            && !turned_off(vm, AO_KEY, true)
+        {
+            parts.push(strings::ANTI_ALIASING_AO_ACTIVE_NOTE.into());
+        }
+        let shows = match row.key {
+            "display.volumetrics" => Some(strings::VOLUMETRICS_SHOWN),
+            "display.effects" => Some(strings::EFFECTS_SHOWN),
+            "display.soft_particles" => Some(strings::SOFT_PARTICLES_SHOWN),
+            _ => None,
+        };
+        parts.extend(shows.map(str::to_string));
+        if self.view == View::PageFromMenu && row.seen {
+            parts.push(strings::SEEN_IN_PLAY.into());
+        }
+        parts.join("\n\n")
+    }
+
+    /// The Defaults button's page of settings, the open tab's
+    /// (`game::settings`).
+    fn defaults(&self) -> &'static str {
+        TABS[self.tab].2
+    }
+}
+
+impl PartialEq for Kind {
+    fn eq(&self, other: &Kind) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
+
+/// The rows of tab `tab`, without the ray-traced ones unless `rays`.
+fn rows_of(tab: usize, rays: bool) -> Vec<&'static Row> {
+    PAGES[tab].iter().filter(|row| rays || !row.rays).collect()
+}
+
+/// Every value a row may show, for the widest of them (`fit_drawn`).
+fn every_value(row: &Row) -> Vec<String> {
+    let named = |choices: &[(&str, &str)]| choices.iter().map(|(_, name)| name.to_string()).collect();
+    match row.kind {
+        Kind::Step(Values::Choice(choices, _) | Values::Named(choices))
+        | Kind::Slide(Values::Choice(choices, _) | Values::Named(choices), _) => named(choices),
+        Kind::Step(Values::Rates(rates)) => rates
+            .iter()
+            .map(|rate| match crate::screens::options::frame_limit(rate) {
+                Some(rate) => strings::fps(&rate.to_string()),
+                None => strings::FRAME_LIMIT_OFF.to_string(),
+            })
+            .collect(),
+        Kind::Step(values) | Kind::Slide(values, _) => match values {
+            Values::Gamma => (0..21).map(|step| format!("{}%", 50 + step * 5)).collect(),
+            Values::Percents(percents, _) => {
+                percents.iter().map(|percent| strings::percent(percent)).collect()
+            }
+            _ => Vec::new(),
+        },
+        Kind::Toggle(_) => vec![strings::ON.into(), strings::OFF.into()],
+        Kind::WindowMode => [strings::WINDOWED, strings::BORDERLESS, strings::FULL_SCREEN]
+            .map(str::to_string)
+            .into(),
+        Kind::Resolution => vec!["3840 x 2160".into()],
+        Kind::Method => METHODS.map(str::to_string).into(),
+        Kind::Tier => TIERS.map(str::to_string).into(),
+    }
+}
+
+/// Where along a slider of `values` the setting `key` lights its squares
+/// from, as a share of its length, when its normal value is inside it.
+fn centre(values: Values, normal: Option<&str>) -> Option<f32> {
+    let last = values.count().saturating_sub(1).max(1) as f32;
+    let at = (0..values.count()).find(|at| Some(values.value(*at)) == normal)?;
+    let share = at as f32 / last;
+    (share > 0.0 && share < 1.0).then_some(share)
+}
+
+/// The gap, in layout pixels, between a row's name and its minus arrow,
+/// between an arrow and the value, and around a value's dark plate.
+const GAP: f32 = 6.0;
+/// Room above and below a row's words, in layout pixels.
+const PAD: f32 = 2.0;
+
+impl Screen for Graphics {
+    fn id(&self) -> ScreenId {
+        ScreenId("options_graphics")
+    }
+
+    fn layout(&self) -> &str {
+        match self.view {
+            View::Datapad => DATAPAD,
+            View::PageInPlay | View::PageFromMenu => PAGE,
+        }
+    }
+
+    fn window(&mut self, window: (f32, f32), vm: &ViewModel) {
+        self.wide = window.0 >= window.1 * DATAPAD_SHAPE;
+        let chosen = setting(vm, VIEW) != VIEW_PAGE;
+        self.view = match (vm.hud.is_some(), self.wide && chosen) {
+            (false, _) => View::PageFromMenu,
+            (true, true) => View::Datapad,
+            (true, false) => View::PageInPlay,
+        };
+        if self.rays != vm.ultra_shadows {
+            self.rays = vm.ultra_shadows;
+            self.reshape = true;
+            self.open_tab(self.tab);
+        }
+    }
+
+    fn reshapes(&mut self) -> bool {
+        std::mem::take(&mut self.reshape)
+    }
+
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        let tag = control.tag.as_str();
+        let text = |words: &str| ControlState {
+            text: Some(strings::bytes(words)),
+            ..ControlState::default()
+        };
+        if let Some(at) = TABS.iter().position(|(tab, ..)| *tab == tag) {
+            return ControlState {
+                selected: at == self.tab,
+                ..text(TABS[at].1)
+            };
+        }
+        match tag {
+            "LBL_TITLE" => return text(strings::GRAPHICS),
+            DESCRIPTION => return text(&self.description(vm)),
+            ROW_BOX => {
+                return ControlState {
+                    values: vec![
+                        ("count", self.rows().len() as f32),
+                        ("shown", self.shown as f32),
+                        ("first", self.first as f32),
+                    ],
+                    ..ControlState::default()
+                };
+            }
+            "BTN_BACK" => return text(strings::BACK),
+            "BTN_DEFAULT" => return text(strings::DEFAULTS),
+            "BTN_APPLY" => {
+                return ControlState {
+                    hidden: self.tab != 0,
+                    disabled: !self.staged(vm),
+                    ..text(strings::APPLY)
+                };
+            }
+            "BTN_VIEW" => {
+                return match self.view {
+                    View::Datapad => text(strings::FULLSCREEN),
+                    View::PageInPlay => ControlState {
+                        disabled: !self.wide,
+                        ..text(strings::VIEW_IN_GAME)
+                    },
+                    View::PageFromMenu => ControlState {
+                        disabled: true,
+                        ..text(strings::VIEW_IN_GAME)
+                    },
+                };
+            }
+            _ => {}
+        }
+        let Some((copy, part)) = crate::layout_files::copy_of(tag, &PARTS) else {
+            return ControlState::default();
+        };
+        let hidden = ControlState {
+            hidden: true,
+            ..ControlState::default()
+        };
+        let Some((at, row)) = self.row_of(copy) else {
+            return hidden;
+        };
+        let locked = lock(vm, row).is_some();
+        let look = Look {
+            greyed: locked,
+            ..Look::default()
+        };
+        let slider = matches!(row.kind, Kind::Slide(..));
+        let name = || {
+            let name = if locked {
+                format!("{} {}", row.name, strings::LOCKED)
+            } else {
+                row.name.to_string()
+            };
+            ControlState { look, ..text(&name) }
+        };
+        match PARTS[part].tag {
+            "BTN_ROW#" => ControlState {
+                selected: at == self.row,
+                ..ControlState::default()
+            },
+            "LBL_NAME#" if !row.sub => name(),
+            "LBL_SUB#" if row.sub => name(),
+            "LBL_DEC#" | "LBL_INC#" => ControlState {
+                look: Look {
+                    dimmed: locked,
+                    ..Look::default()
+                },
+                ..ControlState::default()
+            },
+            "LBL_VAL#" if !slider => ControlState {
+                look,
+                ..text(&self.shown(vm, row))
+            },
+            "LBL_SVAL#" if slider => ControlState {
+                look,
+                ..text(&self.shown(vm, row))
+            },
+            "SLI_ROW#" => match row.kind {
+                Kind::Slide(values, normal) => {
+                    let (now, _) = values.chosen(vm, row.key);
+                    let last = values.count().saturating_sub(1).max(1) as f32;
+                    let words = self.shown(vm, row);
+                    let width = self.widths.get(&words).copied().unwrap_or(0.0);
+                    let mut values_named = vec![("underlay", width + 2.0 * GAP)];
+                    values_named.extend(centre(values, normal).map(|at| ("centre", at)));
+                    ControlState {
+                        value: Some(now as f32 / last),
+                        values: values_named,
+                        look,
+                        ..ControlState::default()
+                    }
+                }
+                _ => hidden,
+            },
+            _ => hidden,
+        }
+    }
+
+    fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
+        if let Some(tab) = TABS.iter().position(|(button, ..)| *button == tag) {
+            if tab != self.tab {
+                self.open_tab(tab);
+            }
+            return;
+        }
+        if let Some(copy) = ROWS.copy(tag) {
+            if let Some((at, _)) = self.row_of(copy) {
+                self.row = at;
+                self.step(at, false, true, vm, out);
+            }
+            return;
+        }
+        match tag {
+            "BTN_APPLY" => {
+                if let Some(choice) = self.staged.and_then(|at| vm.displays.get(at)) {
+                    out.extend([
+                        Intent::Setting("display.size".into(), choice.size.clone()),
+                        Intent::Setting("display.mode".into(), choice.mode.clone()),
+                    ]);
+                }
+                self.staged = None;
+            }
+            "BTN_DEFAULT" => {
+                out.push(Intent::Setting("reset".into(), self.defaults().into()));
+                if self.tab == 0 {
+                    self.staged = None;
+                }
+            }
+            "BTN_VIEW" => {
+                let view = match self.view {
+                    View::Datapad => VIEW_PAGE,
+                    View::PageInPlay => VIEW_DATAPAD,
+                    View::PageFromMenu => return,
+                };
+                self.refocus = "BTN_VIEW";
+                out.push(Intent::Setting(VIEW.into(), view.into()));
+            }
+            "BTN_BACK" => out.push(Intent::Close),
+            _ => {}
+        }
+    }
+
+    /// The pointer on a row's arrows steps it back or on, and on its slider
+    /// moves the slider to it and drags it while the button is held. The
+    /// wheel over the rows scrolls them, and a press on the scroll bar's
+    /// arrows does too.
+    fn pointer(&mut self, pointer: Pointer<'_>, vm: &ViewModel, out: &mut Vec<Intent>) {
+        self.took_click = false;
+        if !pointer.held {
+            self.dragging = None;
+        }
+        let Some([x, y]) = pointer.at else {
+            return;
+        };
+        let inside = |rect: &Rect| {
+            x >= rect.left as f32
+                && x <= (rect.left + rect.width) as f32
+                && y >= rect.top as f32
+                && y <= (rect.top + rect.height) as f32
+        };
+        if pointer.notches != 0.0 && inside(&self.places.rows) {
+            self.scroll(-pointer.notches.signum() as i32 * pointer.notches.abs().ceil() as i32);
+        }
+        let share = |rect: &Rect| (x - rect.left as f32) / rect.width.max(1) as f32;
+        if let Some(copy) = self.dragging {
+            if pointer.moved
+                && let (Some(rect), Some((at, _))) = (self.places.sliders.get(copy), self.row_of(copy))
+            {
+                self.slide_to(at, share(rect), vm, out);
+            }
+            return;
+        }
+        if !pointer.press {
+            return;
+        }
+        if let Some(bar) = self.places.bar.filter(|bar| inside(bar)) {
+            let half = bar.top as f32 + bar.height as f32 / 2.0;
+            self.scroll(if y < half { -1 } else { 1 });
+            self.took_click = true;
+            return;
+        }
+        for copy in 0..self.shown.min(COPIES) {
+            let Some((at, row)) = self.row_of(copy) else {
+                continue;
+            };
+            let slider = matches!(row.kind, Kind::Slide(..));
+            let arrow = if self.places.minus.get(copy).is_some_and(inside) {
+                Some(true)
+            } else if self.places.plus.get(copy).is_some_and(inside) {
+                Some(false)
+            } else {
+                None
+            };
+            if let Some(back) = arrow {
+                self.row = at;
+                if self.step(at, back, false, vm, out) {
+                    out.push(Intent::Sound(GuiSound::Clicked));
+                }
+                self.took_click = true;
+                return;
+            }
+            if slider && let Some(rect) = self.places.sliders.get(copy).filter(|rect| inside(rect)) {
+                self.row = at;
+                self.slide_to(at, share(rect), vm, out);
+                self.dragging = Some(copy);
+                self.took_click = true;
+                return;
+            }
+        }
+    }
+
+    fn clicked(&mut self, _vm: &ViewModel, _out: &mut Vec<Intent>) -> bool {
+        std::mem::take(&mut self.took_click)
+    }
+
+    fn focused(&mut self, tag: &str, _vm: &ViewModel) {
+        self.focus = ROWS.copy(tag);
+        if let Some((at, _)) = self.focus.and_then(|copy| self.row_of(copy)) {
+            self.row = at;
+        }
+    }
+
+    /// Left and Right step the focused row back and on. Down on the last
+    /// row shown, and Up on the first, scroll the rows while there are more
+    /// that way. The bumpers change the tab (`tabs`).
+    fn key(&mut self, key: Key, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
+        let Some(copy) = self.focus else {
+            return false;
+        };
+        let Some((at, _)) = self.row_of(copy) else {
+            return false;
+        };
+        match key {
+            Key::Left | Key::Right => {
+                self.row = at;
+                if self.step(at, key == Key::Left, false, vm, out) {
+                    out.push(Intent::Sound(GuiSound::Clicked));
+                }
+                true
+            }
+            Key::Down if copy + 1 == self.shown && at + 1 < self.rows().len() => {
+                self.scroll(1);
+                self.row = at + 1;
+                out.push(Intent::Sound(GuiSound::Entered));
+                true
+            }
+            Key::Up if copy == 0 && self.first > 0 => {
+                self.scroll(-1);
+                self.row = at - 1;
+                out.push(Intent::Sound(GuiSound::Entered));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The rows laid out for the size the words are drawn at. A row is as
+    /// tall as its words and the room around them, and never shorter than
+    /// the layout's. The column of values is as wide as the widest value
+    /// with its arrows, and never narrower than the layout's. A name too
+    /// long for what is left of the row wraps onto a second line, and every
+    /// row is then two lines tall. As many rows as fit in the box are
+    /// shown, and the rest scroll, with the box's scroll bar beside them.
+    fn fit_drawn(&mut self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+        let find = |gui: &Gui, tag: &str| gui.find(tag).map(|control| control.extent);
+        let (Some(row), Some(name), Some(sub), Some(minus), Some(value), Some(plus), Some(slider)) = (
+            find(gui, "BTN_ROW0"),
+            find(gui, "LBL_NAME0"),
+            find(gui, "LBL_SUB0"),
+            find(gui, "LBL_DEC0"),
+            find(gui, "LBL_VAL0"),
+            find(gui, "LBL_INC0"),
+            find(gui, "SLI_ROW0"),
+        ) else {
+            return;
+        };
+        let step = find(gui, "BTN_ROW1").map_or(row.height + 2, |next| next.top - row.top);
+        let Some(boxed) = find(gui, ROW_BOX) else {
+            return;
+        };
+        let font_of = |gui: &Gui, tag: &str| {
+            gui.find(tag)
+                .and_then(|control| control.text.as_ref())
+                .map(|text| text.font.clone())
+                .unwrap_or_default()
+        };
+        let Some((_, names)) = textures.font(source, &font_of(gui, "LBL_NAME0")) else {
+            return;
+        };
+        let Some((_, values)) = textures.font(source, &font_of(gui, "LBL_VAL0")) else {
+            return;
+        };
+        let pitch = names.line_height().max(values.line_height());
+        let every: Vec<&Row> = (0..TABS.len()).flat_map(|tab| rows_of(tab, self.rays)).collect();
+        let widest_value = every
+            .iter()
+            .flat_map(|row| every_value(row))
+            .map(|words| values.measure(words.as_bytes()))
+            .fold(0.0_f32, f32::max);
+        self.widths = every
+            .iter()
+            .filter(|row| matches!(row.kind, Kind::Slide(..)))
+            .flat_map(|row| every_value(row))
+            .map(|words| {
+                let width = values.measure(words.as_bytes());
+                (words, width)
+            })
+            .collect();
+        // The rows scroll when the longest tab has more rows than fit at
+        // the layout's height, and then leave room for the scroll bar.
+        let most = (0..TABS.len()).map(|tab| rows_of(tab, self.rays).len()).max().unwrap_or(0);
+        let bar_width = gui
+            .find(ROW_BOX)
+            .and_then(|boxed| boxed.scrollbar.as_ref())
+            .map_or(0, |bar| bar.extent.width);
+        let right = (plus.left + plus.width) as f32;
+        // The row's frame reaches past its plus arrow by as much as the
+        // layout has it.
+        let margin = (row.left + row.width - (plus.left + plus.width)).max(0);
+        let arrow = minus.width as f32;
+        let wanted = widest_value + 2.0 * GAP;
+        let column = (value.width as f32).max(wanted);
+        let fit = |reserve: f32| {
+            let right = right - reserve;
+            let plus_left = right - arrow;
+            let value_left = plus_left - GAP - column;
+            let minus_left = value_left - GAP - arrow;
+            let room = minus_left - GAP - name.left as f32;
+            (right, room)
+        };
+        let lines_for = |room: f32| {
+            let need = every
+                .iter()
+                .map(|row| {
+                    let indent = if row.sub { (sub.left - name.left) as f32 } else { 0.0 };
+                    let words = format!("{} {}", row.name, strings::LOCKED);
+                    names.measure(words.as_bytes()) + indent
+                })
+                .fold(0.0_f32, f32::max);
+            if need <= room { 1.0 } else { 2.0 }
+        };
+        let layout_for = |reserve: f32| {
+            let (_, room) = fit(reserve);
+            let lines = lines_for(room);
+            let height = (row.height as f32).max(lines * pitch + 2.0 * PAD).ceil() as i32;
+            let step = step.max(height + (step - row.height).max(1));
+            let room_down = (boxed.top + boxed.height) - row.top - (row.top - boxed.top).max(0);
+            let shown = ((room_down + step - height) / step).max(1) as usize;
+            (height, step, shown)
+        };
+        let (mut height, mut step, mut shown) = layout_for(0.0);
+        let mut reserve = 0.0;
+        if most > shown && bar_width > 0 {
+            reserve = bar_width as f32 + GAP;
+            (height, step, shown) = layout_for(reserve);
+        }
+        let shown = shown.min(COPIES);
+        let (right, _) = fit(reserve);
+        let plus_left = right - arrow;
+        let value_left = plus_left - GAP - column;
+        let minus_left = value_left - GAP - arrow;
+        let slider_width = (slider.width as f32).min(column - 2.0 * (slider.left - value.left) as f32);
+        let slider_left = value_left + (column - slider_width) / 2.0;
+        let round = |at: f32| at.round() as i32;
+        let mut places = Places {
+            rows: boxed,
+            ..Places::default()
+        };
+        for copy in 0..COPIES {
+            let top = row.top + copy as i32 * step;
+            let middle = |tall: i32| top + (height - tall) / 2;
+            let mut place = |tag: &str, left: i32, top: i32, width: i32, tall: i32| {
+                if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag) {
+                    control.extent = Rect {
+                        left,
+                        top,
+                        width,
+                        height: tall,
+                    };
+                }
+            };
+            place(ROWS.tag(copy), row.left, top, round(right) + margin - row.left, height);
+            place(NAMES.tag(copy), name.left, top, round(minus_left - GAP) - name.left, height);
+            place(SUBS.tag(copy), sub.left, top, round(minus_left - GAP) - sub.left, height);
+            place(MINUS.tag(copy), round(minus_left), middle(minus.height), minus.width, minus.height);
+            place(PLUS.tag(copy), round(plus_left), middle(plus.height), plus.width, plus.height);
+            place(VALUES.tag(copy), round(value_left), top, round(column), height);
+            place(SLID.tag(copy), round(value_left), top, round(column), height);
+            place(SLIDERS.tag(copy), round(slider_left), middle(slider.height), round(slider_width), slider.height);
+            places.minus.push(Rect {
+                left: round(minus_left) - 2,
+                top,
+                width: minus.width + 4,
+                height,
+            });
+            places.plus.push(Rect {
+                left: round(plus_left) - 2,
+                top,
+                width: plus.width + 4,
+                height,
+            });
+            places.sliders.push(Rect {
+                left: round(slider_left),
+                top,
+                width: round(slider_width),
+                height,
+            });
+        }
+        if let Some(bar) = crate::layout_files::find_mut(&mut gui.controls, ROW_BOX)
+            .and_then(|boxed| boxed.scrollbar.as_deref_mut())
+        {
+            bar.extent.left = round(right + GAP);
+            bar.extent.top = row.top;
+            bar.extent.height = shown as i32 * step - (step - height);
+            places.bar = (reserve > 0.0).then_some(bar.extent);
+        }
+        self.shown = shown;
+        self.places = places;
+        self.scroll(0);
+    }
+
+    fn takes_focus(&self, tag: &str, _vm: &ViewModel) -> bool {
+        ROWS.copy(tag).is_some()
+            || TABS.iter().any(|(tab, ..)| *tab == tag)
+            || matches!(tag, "BTN_BACK" | "BTN_DEFAULT" | "BTN_APPLY" | "BTN_VIEW")
+    }
+
+    fn first_focus(&self) -> Option<&str> {
+        Some(self.refocus)
+    }
+
+    fn accept(&self) -> Option<&str> {
+        Some("BTN_BACK")
+    }
+
+    fn second(&self) -> Option<&str> {
+        Some("BTN_DEFAULT")
+    }
+
+    fn tabs(&self) -> Vec<&'static str> {
+        TABS.iter().map(|(tab, ..)| *tab).collect()
+    }
+
+    fn scrolls(&self) -> Option<&str> {
+        Some(DESCRIPTION)
+    }
+}

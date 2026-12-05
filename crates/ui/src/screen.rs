@@ -30,12 +30,13 @@ use fmt_odyssey::gui::{Control, Gui, Kind, Rect};
 
 use crate::assets::Assets;
 use crate::draw::{
-    DrawList, MenuWidth, Quad, Sizing, SmallFonts, TextScale, Textures, fit, image_aspect, sized,
-    window_to_layout,
+    DrawList, MenuWidth, Quad, Sizing, SmallFonts, TextScale, Textures, fit, fit_at, image_aspect,
+    sized, window_to_layout,
 };
 use crate::edit::EditBox;
 use crate::input::{Key, UiInput};
 use crate::intent::{GuiSound, Intent};
+use crate::layout_files::Dock;
 use crate::paint::{
     ControlState, Hint, ListView, Painter, Palette, arrow_at, flow_cell_at, proto_height,
     row_height, rows_that_fit,
@@ -193,6 +194,11 @@ pub trait Screen: Send + Sync {
     fn under(&self) -> Option<&str> {
         None
     }
+    /// The window's size in pixels, each frame before the stack loads the
+    /// screen's layout. A screen that draws another layout in a window of
+    /// another shape (the graphics menu, which leaves its datapad on a 4:3
+    /// window) changes what `layout` gives here.
+    fn window(&mut self, _window: (f32, f32), _vm: &ViewModel) {}
     /// Adjusts the layout once it is loaded (a box grown for its text).
     fn shape(&self, _gui: &mut Gui) {}
     /// True when the screen's view changed what `shape` makes (the action
@@ -287,6 +293,8 @@ pub struct Pointer<'a> {
     pub press: bool,
     /// The main button is held down.
     pub held: bool,
+    /// The wheel's notches this frame, up positive.
+    pub notches: f32,
 }
 
 /// How far a control has grown beyond its extent in the layout
@@ -365,6 +373,9 @@ struct Entry {
     /// How much wider and taller `stretch` made the layout than it was
     /// read: (1, 1) when it was not stretched.
     stretch: (f32, f32),
+    /// Where its layout file places it in the window, when it says
+    /// (`layout_files::Dock`).
+    dock: Option<Dock>,
     /// `gui` as drawn and hit this frame, with the controls the screen
     /// grows (`Screen::grown`) at their size now; none when it grows none.
     drawn: Option<Gui>,
@@ -1094,6 +1105,7 @@ impl Stack {
             text_size: 0.0,
             stretched: None,
             stretch: (1.0, 1.0),
+            dock: None,
             drawn: None,
             largest: BTreeMap::new(),
             focus: None,
@@ -1344,7 +1356,7 @@ impl Stack {
         let gui = entry.shown()?;
         let (width, height) = entry.frame(gui);
         let size = (width as f32, height as f32);
-        let at = window_to_layout(fit(input.window, size), size, input.pointer?)?;
+        let at = window_to_layout(entry.placed(input.window, size), size, input.pointer?)?;
         let at = [
             at[0] - gui.extent.left as f32,
             at[1] - gui.extent.top as f32,
@@ -1393,10 +1405,28 @@ impl Stack {
         self.covers()
     }
 
+    /// How wide, in window pixels, the top screen is when it is docked to
+    /// an edge of a window of `window` pixels (`layout_files::Dock`), with
+    /// the world visible beside it. None when it is not docked.
+    pub fn docked_width(&self, window: (f32, f32)) -> Option<f32> {
+        let entry = self.entries.last().filter(|entry| entry.dock.is_some())?;
+        let (width, height) = entry.frame(entry.gui.as_ref()?);
+        let (scale, _) = fit(window, (width as f32, height as f32));
+        Some(width as f32 * scale)
+    }
+
+    /// Whether the top screen is docked to an edge of the window, the world
+    /// visible beside it (`layout_files::Dock`).
+    fn top_docked(&self) -> bool {
+        self.entries.last().is_some_and(|entry| entry.dock.is_some())
+    }
+
     /// Whether a screen as big as its frame (not a popup, not one the game
-    /// shows by itself) is open.
+    /// shows by itself) is open. A docked top screen leaves the world in
+    /// view, and nothing under it is drawn.
     fn covers(&self) -> bool {
-        self.entries.iter().any(|entry| {
+        !self.top_docked()
+            && self.entries.iter().any(|entry| {
             !entry.screen.quiet()
                 && entry.gui.as_ref().is_some_and(|gui| {
                     let (width, height) = entry.frame(gui);
@@ -1463,6 +1493,7 @@ impl Stack {
                             None => {}
                         }
                         entry.screen.shape(&mut gui);
+                        entry.dock = assets.layout_dock(entry.screen.layout());
                         // The conversation is drawn outside the stack, and
                         // KOTOR 2 does not stretch its box either.
                         let name = entry.screen.layout();
@@ -1560,6 +1591,9 @@ impl Stack {
         self.clock += input.dt;
         let mut frame = Frame::default();
         let placed = Placement::of(vm, input.window);
+        for entry in &mut self.entries {
+            entry.screen.window(input.window, vm);
+        }
         self.load(assets, vm, placed, &mut frame, true);
         let presses = std::mem::take(&mut self.presses);
         let row_clicks = std::mem::take(&mut self.row_clicks);
@@ -1624,7 +1658,13 @@ impl Stack {
         let blink = self.clock % 1.0 < 0.5;
         let count = self.entries.len();
         let stepped = assets.sizing();
+        let docked = self.top_docked();
         for (at, entry) in self.entries.iter_mut().enumerate() {
+            // Under a docked screen the world shows, not the screens under it.
+            if docked && at + 1 < count {
+                frame.layers.push(DrawList::default());
+                continue;
+            }
             // A press this frame may have loaded another layout, or changed
             // what the screen grows.
             entry.regrow();
@@ -1644,6 +1684,7 @@ impl Stack {
             let mut painter = brush.painter(assets, entry.source);
             painter.pulse = pulse;
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
+            out.left = entry.dock == Some(Dock::Left);
             // A menu narrower or shorter than the window has black bars
             // beside it, and nothing of it shows on them. Nor does anything
             // of a popup stretched in the same frame.
@@ -1654,7 +1695,8 @@ impl Stack {
             if let Some(size) = barred {
                 kept_in_frame(&mut out, size);
             }
-            if let (Some(gui), Some((w, h))) = (&entry.gui, size) {
+            // A docked screen has no veil: the world shows beside it.
+            if let (Some(gui), Some((w, h)), None) = (&entry.gui, size, entry.dock) {
                 // Past the frame, to the window's edges whatever its shape
                 // and size: a frame is drawn at its own size, so a window
                 // can be many frames wide. A popup's veil over a menu with
@@ -1691,7 +1733,11 @@ impl Stack {
                     .filter_map(|control| control.text.as_ref())
                     .find(|text| text.strref.is_some() || !text.text.is_empty())
                     .and_then(|text| text.color);
-                let reach = if barred.is_some() { 0.0 } else { VEIL_REACH };
+                let reach = if barred.is_some() || entry.dock.is_some() {
+                    0.0
+                } else {
+                    VEIL_REACH
+                };
                 painter.hint_bar((&vm.pad_kind, tint), &hints, size, reach, &mut out);
             }
             frame.refusals.append(&mut painter.refusals);
@@ -1746,6 +1792,12 @@ impl Entry {
     /// controls (`drawn`), else as read.
     fn shown(&self) -> Option<&Gui> {
         self.drawn.as_ref().or(self.gui.as_ref())
+    }
+
+    /// Where its layout's frame of `size` sits in a window of `window`
+    /// pixels: its scale and its top left corner (`draw::fit_at`).
+    fn placed(&self, window: (f32, f32), size: (f32, f32)) -> (f32, [f32; 2]) {
+        fit_at(window, size, self.dock == Some(Dock::Left))
     }
 
     /// The frame its layout `gui` is drawn and hit in, in the layout's
@@ -1968,7 +2020,7 @@ impl Entry {
         let (width, height) = self.frame(gui);
         let size = (width as f32, height as f32);
         let pointed = input.pointer.and_then(|point| {
-            let at = window_to_layout(fit(input.window, size), size, point)?;
+            let at = window_to_layout(self.placed(input.window, size), size, point)?;
             Some([at[0] - origin[0], at[1] - origin[1]])
         });
         let under = pointed.and_then(|at| {
@@ -1981,6 +2033,7 @@ impl Entry {
             moved: input.moved,
             press: input.click,
             held: input.held,
+            notches,
         };
         self.screen.pointer(pointer, vm, out);
         // A left click on a control is the control's, not a press to bind.

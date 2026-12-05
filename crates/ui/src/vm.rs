@@ -1585,6 +1585,15 @@ pub struct DisplayChoice {
     pub current: bool,
 }
 
+/// Whether the area being played has water and grass, which the graphics
+/// menu's Modern Water and Grass rows only change where there is some.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AreaHas {
+    pub water: bool,
+    pub grass: bool,
+}
+
 /// The name of the duel rules, the Advanced rules, as
 /// `ViewModel::session_rules` holds it (`SaberRules::name`).
 pub const DUEL_RULES: &str = "advanced";
@@ -1652,6 +1661,9 @@ pub struct ViewModel {
     /// FSR failed in this run, so the game draws with kjk's own upscaler
     /// instead. The anti-aliasing row says so beside each FSR choice.
     pub fsr_failed: bool,
+    /// What the area being played has of what some graphics settings show
+    /// on, for the graphics menu's descriptions. None outside play.
+    pub area_has: Option<AreaHas>,
     pub session: SessionView,
     /// The saved games found, the latest first.
     pub saves: Vec<SaveView>,
