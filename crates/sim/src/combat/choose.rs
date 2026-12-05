@@ -596,6 +596,51 @@ pub struct Mark {
     /// The target's body is a creature model's, such as a kath hound's or
     /// a rancor's.
     pub beast: bool,
+    /// The power rows of the lasting effects running on the target.
+    pub running: RunningSpells,
+}
+
+/// The power rows (`Lasting::spell`) of the lasting effects running on a
+/// character, in slot order. An effect that no power applied is left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunningSpells {
+    rows: [u16; crate::combat::effects::LASTING_SLOTS],
+    len: u8,
+}
+
+impl Default for RunningSpells {
+    fn default() -> Self {
+        RunningSpells {
+            rows: [0; crate::combat::effects::LASTING_SLOTS],
+            len: 0,
+        }
+    }
+}
+
+impl RunningSpells {
+    /// The rows of the lasting effects running on `effects` at `now`.
+    pub fn of(effects: &crate::combat::effects::Effects, now: u64) -> RunningSpells {
+        let mut spells = RunningSpells::default();
+        let rows = effects.running(now).map(|lasting| lasting.spell);
+        for row in rows.filter(|&row| row != u16::MAX) {
+            spells.rows[usize::from(spells.len)] = row;
+            spells.len += 1;
+        }
+        spells
+    }
+
+    /// The rows, in slot order.
+    pub fn rows(&self) -> &[u16] {
+        &self.rows[..usize::from(self.len)]
+    }
+}
+
+/// Whether casting the power `row` at a target with `mark` would only repeat
+/// it: a lasting effect of `row` already runs on the target, from any
+/// caster. The chooser asks it of a hostile power that only its script
+/// casts (`world::minds::choices`).
+pub fn repeats(row: u16, mark: &Mark) -> bool {
+    mark.running.rows().contains(&row)
 }
 
 /// Whether power `row` would do anything to a target with `mark`. Force

@@ -10,8 +10,8 @@
 //!
 //! The checks of the mod hooks (`sim::hooks`) register native hooks in the
 //! worlds they step, as a mod's code would: Sith Bleed's damage hook, the
-//! damage hook of a second mock mod, and a status hook and a power hook for
-//! the row.
+//! damage hook of a second mock mod, a status hook and a power hook for the
+//! row, and enemy tactic hooks that bid for a power.
 //!
 //! A check that fails because the engine lacks something is marked with
 //! `sim::probe::expected_failure` and the missing piece. Such a check fails
@@ -28,8 +28,8 @@ use kjk_game::profile::LoadedProfile;
 use sim::{SimId, Snapshot};
 use sim::combat::sheet::{Rows, Sheet};
 use sim::hooks::{
-    CastCtx, CmdKind, DamageCtx, DamageHook, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
-    HookKey, Hooks, LastingView, StatDelta, UNTYPED,
+    AiView, CastCtx, CmdKind, DamageCtx, DamageHook, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
+    HookKey, Hooks, LastingView, StatDelta, TacticBid, TacticBids, UNTYPED,
 };
 use sim::probe::{Checks, check};
 use vfs::Game;
@@ -56,6 +56,11 @@ const SCRIPT: &str = "sith_bleed";
 
 /// The first-party power the row needs (`prerequisites`).
 const WOUND: &str = "FORCE_POWER_WOUND";
+
+/// A first-party hostile power that the tactic checks' enemy knows beside
+/// the mod's. It is not on the line of the mod's power, so the enemy's
+/// chooser lists both.
+const SHOCK: &str = "FORCE_POWER_SHOCK";
 
 /// The rows the script names by their labels (`ROW_POISON_SITH_BLEED` and
 /// `ROW_EFFECTICON_SITH_BLEED` in `sith_bleed.nss`), as the merge numbers
@@ -126,7 +131,7 @@ type Case = fn(&Bleed) -> Result<String, String>;
 
 /// The checks: a name, the check, and for a check that fails because the
 /// engine lacks something, the missing piece.
-const CASES: [(&str, Case, Option<&str>); 20] = [
+const CASES: [(&str, Case, Option<&str>); 22] = [
     ("row", row, None),
     ("compiles", compiles, None),
     ("script", script, None),
@@ -144,15 +149,9 @@ const CASES: [(&str, Case, Option<&str>); 20] = [
     ("status_hook", status_hook, None),
     ("power_hook", power_hook, None),
     ("enemy_casts", enemy_casts, None),
-    (
-        "enemy_waits",
-        enemy_waits,
-        Some(
-            "a creature's chooser cannot see that its target already bleeds, since choose::Mark \
-             has none of the target's lasting effects and Chooser::row_running reads only the \
-             chooser's own.",
-        ),
-    ),
+    ("enemy_waits", enemy_waits, None),
+    ("tactic_bid", tactic_bid, None),
+    ("tactic_tie", tactic_tie, None),
     ("save_and_load", save_and_load, None),
     ("co_op", co_op, None),
 ];
@@ -761,44 +760,56 @@ fn saber_hits(before: &Snapshot, after: &Snapshot, id: SimId) -> Vec<i32> {
         .collect()
 }
 
-/// An enemy Jedi who knows only the mod's power fights the player for 20
-/// seconds. The player always fails the save. Each of the enemy's casts:
-/// the moment it spent the row's cost (ms after the start), and whether the
-/// player bled just before.
-fn enemy_scene(data: &Bleed) -> Result<Vec<(u64, bool)>, String> {
+/// An enemy Jedi who knows the powers of `rows` fights the player for `ms`,
+/// in a world with `hooks`. The player knows no power and always fails the
+/// save. Returns the snapshots of the fight and the moment it starts.
+fn enemy_fight(data: &Bleed, rows: &[u16], hooks: Hooks, ms: u64) -> Result<(Vec<Snapshot>, u64), String> {
     let mut player = caster(data.row);
     player.powers = Rows::default();
     player.saves = [FAILS; 3];
     let mut start = start_with(data, player, FAILS, |enemy| {
-        enemy.powers = Rows::default().with(data.row);
+        enemy.powers = rows.iter().fold(Rows::default(), |known, &row| known.with(row));
         enemy.max_fp = enemy.max_fp.max(100);
     })?;
-    let stage = &data.stage;
-    let me = seat0(&start);
     let time = start.time_ms;
     if let Some(theirs) = start.entities[data.target].fighter.as_mut() {
         theirs.mind.cast_after = time;
         theirs.fp = theirs.fp.max(10_000);
     }
-    let run = stage.run(&start, data.target, 20_000, &mut |_| (0, 0, 0));
-    // Each cast: the moment the enemy spent the row's cost, and whether the
-    // player bled then.
-    let cost = cost(data);
+    let mut world = hooked(data, &start, hooks)?;
+    let mut idle = |_: u64| (0, 0, 0);
+    Ok((stepped(&data.stage, &mut world, start, (time, ms), (data.target, &mut idle)), time))
+}
+
+/// Each of the enemy's casts in `fight`: the moment it spent at least
+/// `least` hundredths of a Force point (ms after the start), and whether a
+/// bleed from before that step still ran on the player at that moment.
+fn casts_in(data: &Bleed, (snapshots, time): &(Vec<Snapshot>, u64), least: i32) -> Vec<(u64, bool)> {
     let mut casts = Vec::new();
-    let (mut fp, mut bled) = (10_000, false);
-    for snapshot in &run.snapshots {
+    let (mut fp, mut before) = (10_000, None);
+    for snapshot in snapshots {
         let Some(theirs) = snapshot.entities[data.target].fighter else {
             continue;
         };
-        if fp - theirs.fp + 100 >= cost {
+        if fp - theirs.fp + 100 >= least {
+            // The player's effects from before the cast, at the moment the
+            // enemy chose it.
+            let bled = before.is_some_and(|mine: sim::combat::Fighter| {
+                mine.effects.icons(snapshot.time_ms).any(|icon| icon == ICON_ROW)
+            });
             casts.push((snapshot.time_ms - time, bled));
         }
         fp = theirs.fp;
-        bled = snapshot.entities[me]
-            .fighter
-            .is_some_and(|mine| mine.effects.icons(snapshot.time_ms).any(|icon| icon == ICON_ROW));
+        before = snapshot.entities[seat0(snapshot)].fighter;
     }
-    Ok(casts)
+    casts
+}
+
+/// The casts of an enemy Jedi who knows only the mod's power and fights the
+/// player for 20 seconds with no hooks.
+fn enemy_scene(data: &Bleed) -> Result<Vec<(u64, bool)>, String> {
+    let fight = enemy_fight(data, &[data.row], Hooks::default(), 20_000)?;
+    Ok(casts_in(data, &fight, cost(data)))
 }
 
 /// An enemy Jedi who knows only the mod's power casts it at the player, who
@@ -812,12 +823,92 @@ fn enemy_casts(data: &Bleed) -> Result<String, String> {
 }
 
 /// The same enemy does not cast the power again while the player still
-/// bleeds from it.
+/// bleeds from it. It casts again once the bleed has ended.
 fn enemy_waits(data: &Bleed) -> Result<String, String> {
     let casts = enemy_scene(data)?;
     check(
-        !casts.is_empty() && casts.iter().all(|(_, bled)| !bled),
+        casts.len() >= 2 && casts.iter().all(|(_, bled)| !bled),
         format!("the enemy's casts (ms, whether the player already bled): {casts:?}"),
+    )
+}
+
+/// How long a fight of the tactic checks runs, and the score of each bid of
+/// their hooks. A first-party choice scores at most 1000.
+const TACTIC_MS: u64 = 4000;
+const TACTIC_SCORE: u32 = 2000;
+
+/// Enemy tactic hooks, one for each (mod load index, tag, row), in order.
+/// Each bids `TACTIC_SCORE` for its row with its tag, when it sees the
+/// enemy's target among its foes.
+fn tactic_hooks(bids: &[(u32, u16, u16)]) -> Result<Hooks, String> {
+    let mut hooks = Hooks::default();
+    for (entry, &(mod_index, tag, row)) in bids.iter().enumerate() {
+        let bid = move |view: &AiView, out: &mut TacticBids| {
+            if view.seen().iter().any(|seen| seen.foe == 1 && seen.id == view.target) {
+                out.push(TacticBid { score_permille: TACTIC_SCORE, row, tag });
+            }
+        };
+        let key = HookKey { priority: 0, mod_index, entry: entry as u32 };
+        hooks.tactic.insert(key, Box::new(bid)).map_err(|key| format!("two hooks at {key:?}"))?;
+    }
+    Ok(hooks)
+}
+
+/// Whether the first power cast by an enemy who knows the mod's power and
+/// Force Shock, with the enemy tactic hooks `hooks`, is the mod's: whether
+/// the player bleeds within a second of the enemy's first cast.
+fn first_cast_bleeds(data: &Bleed, hooks: Hooks) -> Result<bool, String> {
+    let shock = spells_row(&data.resolver, SHOCK)?;
+    let fight = enemy_fight(data, &[data.row, shock], hooks, TACTIC_MS)?;
+    let least = cost(data).min(crate::sample_mods::row_cost(&data.stage, shock));
+    let (at, _) = *casts_in(data, &fight, least).first().ok_or("the enemy cast nothing")?;
+    let (snapshots, time) = &fight;
+    let after = snapshots.iter().filter(|snapshot| (at..at + EVERY_MS).contains(&(snapshot.time_ms - time)));
+    Ok(after.clone().any(|snapshot| bleeding(snapshot, snapshot.entities[seat0(snapshot)].id)))
+}
+
+/// An enemy who knows the mod's power and Force Shock casts the one its
+/// chooser prefers. With a mod's tactic hook that bids for the other power,
+/// it casts the other power first.
+fn tactic_bid(data: &Bleed) -> Result<String, String> {
+    let shock = spells_row(&data.resolver, SHOCK)?;
+    let plain = first_cast_bleeds(data, Hooks::default())?;
+    let other = if plain { shock } else { data.row };
+    let bid = first_cast_bleeds(data, tactic_hooks(&[(0, 0, other)])?)?;
+    check(
+        bid != plain,
+        format!("with no hook the first cast bleeds the player {plain}; with a bid for row {other} it bleeds {bid}"),
+    )
+}
+
+/// One tie case: two bids as (mod load index, tag, whether the bid is for
+/// the mod's power), and whether the winner is the mod's power.
+type Tie = ([(u32, u16, bool); 2], bool);
+
+/// Two bids with the same score, one for the mod's power and one for Force
+/// Shock. The bid from the mod with the lower load index wins. Within one
+/// mod, the bid with the lower tag wins, whichever hook comes first.
+const TIES: [Tie; 4] = [
+    ([(1, 0, true), (0, 0, false)], false),
+    ([(0, 0, true), (1, 0, false)], true),
+    ([(0, 1, true), (0, 0, false)], false),
+    ([(0, 0, true), (0, 1, false)], true),
+];
+
+/// Each case of `TIES` casts the power whose bid the tie rule picks.
+fn tactic_tie(data: &Bleed) -> Result<String, String> {
+    let shock = spells_row(&data.resolver, SHOCK)?;
+    let mut wrong = Vec::new();
+    for (bids, wanted) in TIES {
+        let bids = bids.map(|(mod_index, tag, bleed)| (mod_index, tag, if bleed { data.row } else { shock }));
+        let won = first_cast_bleeds(data, tactic_hooks(&bids)?)?;
+        if won != wanted {
+            wrong.push((bids, won));
+        }
+    }
+    check(
+        wrong.is_empty(),
+        format!("{} tie cases; wrong (bids as (mod, tag, row), whether the bleed won): {wrong:?}", TIES.len()),
     )
 }
 

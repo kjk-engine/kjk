@@ -3,8 +3,9 @@
 //! probe group "sith bleed" runs the hooks in a real fight.
 
 use sim::hooks::{
-    CastCtx, CmdKind, DamageMod, EffectCmd, EffectCmds, HookKey, HookList, Hooks,
-    MOST_CAST_TARGETS, MOST_EFFECT_CMDS, NO_ID, StatDelta,
+    AiSeen, AiView, CastCtx, CmdKind, DamageMod, EffectCmd, EffectCmds, HookKey, HookList, Hooks,
+    MOST_AI_SEEN, MOST_AI_SPELLS, MOST_CAST_TARGETS, MOST_EFFECT_CMDS, MOST_TACTIC_BIDS, NO_ID,
+    StatDelta, TacticBid, TacticBids,
 };
 
 fn key(priority: i32, mod_index: u32, entry: u32) -> HookKey {
@@ -112,4 +113,36 @@ fn power_commands_are_bounded() {
         .filter(|who| ctx.names(*who))
         .collect();
     assert_eq!(named, [1, 2, 7]);
+}
+
+/// An enemy tactic hook's bid list keeps at most `MOST_TACTIC_BIDS` bids.
+/// The view's lists of characters and of running power rows never read past
+/// their arrays, whatever count a value says. (proposed 2026-12-05,
+/// awaiting approval)
+#[test]
+fn tactic_values_are_bounded() {
+    let mut out = TacticBids::default();
+    let pushed = (0..MOST_TACTIC_BIDS + 2)
+        .filter(|at| {
+            out.push(TacticBid {
+                score_permille: 1000,
+                row: *at as u16,
+                tag: 0,
+            })
+        })
+        .count();
+    assert_eq!(
+        (pushed, out.given().len()),
+        (MOST_TACTIC_BIDS, MOST_TACTIC_BIDS)
+    );
+    let seen = AiSeen {
+        spell_count: u16::MAX,
+        ..AiSeen::default()
+    };
+    assert_eq!(seen.spells().len(), MOST_AI_SPELLS);
+    let view = AiView {
+        seen_count: u32::MAX,
+        ..AiView::default()
+    };
+    assert_eq!(view.seen().len(), MOST_AI_SEEN);
 }

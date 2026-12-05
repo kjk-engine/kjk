@@ -2,6 +2,8 @@
 
 This file lists what the Sith Bleed sample mod cannot do with the Tier-1 mod SDK, and where the engine decides it today. The probe group `kjk sim probes --only "sith bleed"` (`crates/launcher/src/sith_bleed_probes.rs`) tries each part of the gate "add one complete Force power using only the SDK". A check that fails because the engine lacks something is marked as expected to fail. Such a check fails the run as soon as it passes, so the change that closes a gap must also remove its marker.
 
+Every check passes, and no check is marked. That meets the gate of Phase 2A.2: one complete Force power added with the SDK and native hooks.
+
 The probes load the mod as a `mod_folder` layer over the clean KOTOR 2 install. The install's own Override folder and the Steam Workshop are left out. The power is cast at a guard in Telos station's residential module (`202tel`).
 
 ## The checks
@@ -25,11 +27,13 @@ The probes load the mod as a `mod_folder` layer over the clean KOTOR 2 install. 
 | `status_hook` | Passes | A test status hook that drains 10 vitality points a second while the row's icon effect runs takes 120 points more from the guard over the bleed's 12 seconds. |
 | `power_hook` | Passes | A test power hook that deals 7 points to the target of each cast of the row takes exactly 7 points more from the guard. Its second command names a character outside the cast and is dropped. |
 | `enemy_casts` | Passes | An enemy Jedi who knows only the row casts it at the player 1.7 seconds into the fight, before the player bleeds. |
-| `enemy_waits` | Expected to fail | The same enemy casts the power again at 7.1, 12.5 and 18.7 seconds, each time while the player still bleeds from the cast before. |
+| `enemy_waits` | Passes | The same enemy casts the power again only at 13.7 seconds, when the first bleed has ended. Before PR 2A.2d it cast again at 7.1, 12.5 and 18.7 seconds, each time while the player still bled. |
+| `tactic_bid` | Passes | An enemy who knows the row and Force Shock casts Force Shock first with no hook. With a test enemy tactic hook that bids for the row, it casts the row first. |
+| `tactic_tie` | Passes | Two test hooks bid the same score, one for the row and one for Force Shock. In four cases the enemy casts the power whose bid comes from the mod with the lower load index, or, within one mod, the bid with the lower tag. |
 | `save_and_load` | Passes | A save made 4 seconds into the bleed is written to bytes, read back and loaded. The guard's vitality then falls exactly as in the game that was never saved, from 284 to 252. |
 | `co_op` | Passes | A co-op client rebuilds the bleeding guard from the snapshot codec's keyframe. The client's guard has the same lasting effects, the same poison and the same vitality as the host's. |
 
-The overview predicted that the status icon and the enemy's cast would fail. Both pass. The status icon passes because the script links `SetEffectIcon` to a lasting effect. The enemy's first cast passes because the enemy's chooser already classifies a mod's row from its `spells.2da` facts. The enemy's repeated casts on a bleeding target are the real gap.
+The overview predicted that the status icon and the enemy's cast would fail. Both pass. The status icon passes because the script links `SetEffectIcon` to a lasting effect. The enemy's first cast passes because the enemy's chooser already classifies a mod's row from its `spells.2da` facts. The enemy's repeated casts on a bleeding target were the real gap, and PR 2A.2d closed it.
 
 ## Gaps the probes found
 
@@ -45,10 +49,17 @@ PR 2A.2f closed this gap. A mod adds talk-table lines in `text/*.toml`, and a re
 
 PR 2A.2c closed this gap. `combat::damage::assess_with_rules` runs the world's damage hooks (`sim::hooks`) on each hit after its damage is final. `world::harm::hurt` passes the target's running lasting effects to them. The probe registers Sith Bleed's damage hook natively, because kjk cannot load a mod's code yet. That is the work of 2A.3.
 
-### An enemy casts the power again at a target that already bleeds
+### An enemy cast the power again at a target that already bled (closed)
 
-- **What is missing.** The enemy's chooser (`world::minds::choices::Chooser::powers`) lists the row each time its Force points allow it. `Chooser::row_running` reads only the chooser's own effects. `combat::choose::Mark`, what the chooser sees of its target, has only the fields `deaf`, `buff` and `beast`, so `combat::choose::does_something` cannot tell that the target already bleeds. The scoring in `combat::choose::score_with_why_with_rules` scores a `Kind::Damage` row the same whether or not its effect already runs on the target.
-- **Which change closes it.** 2A.2d, the `AiTactic` hook, whose `AiView` lists the active statuses of the visible enemies.
+PR 2A.2d closed this gap. `combat::choose::Mark`, what the enemy's chooser sees of its target, has the power rows of the lasting effects running on the target (`choose::RunningSpells`). `world::minds::choices::Chooser::powers` does not list a hostile power that only its script casts while a lasting effect of its row runs on the target, from any caster (`choose::repeats`). The rule applies to every such row, a mod's or the games' own. The replay corpus of 106 recordings, 28 of them from the KOTOR 2 chain, replays the same with the rule, so it changes no recorded first-party fight.
+
+PR 2A.2d also added the enemy tactic hook (`AiTactic`, `sim::hooks`). A mod's hook sees the chooser's foes and allies with the power rows running on them, and bids for a power the enemy should cast.
+
+### What is still limited
+
+- The hooks are native Rust in the probes. kjk cannot load a mod's code yet, and no host code registers hooks outside the probes. PR 2A.3 adds both.
+- A bid can only name a power the chooser could cast at its current target now. A hook cannot pick another target.
+- The enemy waits only while a lasting effect of the row runs on the target. A mod row whose script deals its damage with no lasting effect, for example a poison with no icon, is cast again as before.
 
 ## Gaps found outside the probes
 

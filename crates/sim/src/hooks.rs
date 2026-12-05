@@ -2,19 +2,23 @@
 //! (`docs/SIM.md`, section "Hooks"). The hooks' traits and flat values are
 //! `sim_core::hooks`, re-exported here.
 //!
-//! There are three sites:
+//! There are four sites:
 //! - `combat::damage::assess_with_rules` runs the damage hooks on each hit
 //!   after its damage is final.
 //! - `world::harm::hurt` runs the status hooks on each running lasting effect
 //!   of each character, once a step, before the effects are settled.
 //! - `world::scripts::scripts` runs the power hooks on each cast after the
 //!   cast's impact script has run.
+//! - `world::minds::think` runs the enemy tactic hooks each time a character
+//!   chooses a power, an item or a grenade, on the authority only.
 //!
 //! A site with an empty list asks `HookList::is_empty` and does nothing
 //! else, so a world with no hooks steps exactly as it did before hooks
 //! existed.
 
 pub use sim_core::hooks::*;
+
+use std::cmp::Reverse;
 
 use bevy_ecs::prelude::Resource;
 use script_ncs::vm::ObjectId;
@@ -38,12 +42,16 @@ pub struct Hooks {
     pub damage: HookList<dyn DamageHook>,
     pub status: HookList<dyn StatusEffect>,
     pub power: HookList<dyn PowerEffect>,
+    pub tactic: HookList<dyn AiTactic>,
 }
 
 impl Hooks {
     /// Whether no list has a hook.
     pub fn is_empty(&self) -> bool {
-        self.damage.is_empty() && self.status.is_empty() && self.power.is_empty()
+        self.damage.is_empty()
+            && self.status.is_empty()
+            && self.power.is_empty()
+            && self.tactic.is_empty()
     }
 }
 
@@ -299,4 +307,29 @@ pub(crate) fn run_power(
             });
         }
     }
+}
+
+/// The winning bid of the enemy tactic hooks `hooks` on `view`, of the bids
+/// whose row `castable` accepts. The highest score wins. Of bids with the
+/// same score, the one from the mod with the lowest load index wins, then
+/// the one with the lowest tag, then the one made first.
+pub(crate) fn best_bid(
+    hooks: &HookList<dyn AiTactic>,
+    view: &AiView,
+    castable: &dyn Fn(u16) -> bool,
+) -> Option<TacticBid> {
+    let mut best: Option<(TacticBid, u32)> = None;
+    for (key, hook) in hooks.keyed() {
+        let mut out = TacticBids::default();
+        hook.score(view, &mut out);
+        for bid in out.given().iter().filter(|bid| castable(bid.row)) {
+            let rank = |(bid, mod_index): (TacticBid, u32)| {
+                (bid.score_permille, Reverse(mod_index), Reverse(bid.tag))
+            };
+            if best.is_none_or(|held| rank((*bid, key.mod_index)) > rank(held)) {
+                best = Some((*bid, key.mod_index));
+            }
+        }
+    }
+    best.map(|(bid, _)| bid)
 }

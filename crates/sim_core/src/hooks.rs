@@ -35,6 +35,18 @@ pub const MOST_CAST_TARGETS: usize = 16;
 /// The most commands one power hook may give for one cast.
 pub const MOST_EFFECT_CMDS: usize = 8;
 
+/// The most characters an enemy tactic hook sees. A chooser that sees more
+/// lists only the nearest ones.
+pub const MOST_AI_SEEN: usize = 16;
+
+/// The most power rows of running lasting effects that an enemy tactic hook
+/// sees on one character. A character with more lists only the first ones,
+/// in slot order.
+pub const MOST_AI_SPELLS: usize = 8;
+
+/// The most bids one enemy tactic hook may make for one choice.
+pub const MOST_TACTIC_BIDS: usize = 8;
+
 /// Where a hook stands in its list. Lists run their hooks in the order of
 /// this key, which compares the priority first (lowest first), then the
 /// mod's load index (its position in the profile's layers), then the entry
@@ -48,7 +60,8 @@ pub struct HookKey {
 }
 
 /// The hooks of one kind, in the order of their keys. `H` is the hook's
-/// trait (`dyn DamageHook`, `dyn StatusEffect` or `dyn PowerEffect`).
+/// trait (`dyn DamageHook`, `dyn StatusEffect`, `dyn PowerEffect` or
+/// `dyn AiTactic`).
 pub struct HookList<H: ?Sized> {
     entries: Vec<(HookKey, Box<H>)>,
 }
@@ -99,6 +112,11 @@ impl<H: ?Sized> HookList<H> {
     /// The hooks, in the order they run.
     pub fn iter(&self) -> impl Iterator<Item = &H> + '_ {
         self.entries.iter().map(|(_, hook)| &**hook)
+    }
+
+    /// The hooks with their keys, in the order they run.
+    pub fn keyed(&self) -> impl Iterator<Item = (HookKey, &H)> + '_ {
+        self.entries.iter().map(|(key, hook)| (*key, &**hook))
     }
 }
 
@@ -359,6 +377,100 @@ impl EffectCmds {
     /// The commands given.
     pub fn given(&self) -> &[EffectCmd] {
         &self.cmds[..(self.len as usize).min(MOST_EFFECT_CMDS)]
+    }
+}
+
+/// One character an enemy tactic hook sees. `foe` is 1 for a hostile and 0
+/// for an ally. `distance_m` is how far it stands from the chooser (metres).
+/// `vitality_permille` is its vitality as thousandths of its most. The first
+/// `spell_count` entries of `spells` are the power rows of the lasting
+/// effects running on it.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AiSeen {
+    pub id: u32,
+    pub distance_m: f32,
+    pub vitality_permille: u16,
+    pub spell_count: u16,
+    pub spells: [u16; MOST_AI_SPELLS],
+    pub foe: u8,
+}
+
+impl AiSeen {
+    /// The power rows of the lasting effects running on it.
+    pub fn spells(&self) -> &[u16] {
+        &self.spells[..usize::from(self.spell_count).min(MOST_AI_SPELLS)]
+    }
+}
+
+/// What an enemy tactic hook sees when a character chooses a power. `me` is
+/// the chooser's ID and `target` the ID of the character it fights, or
+/// `NO_ID`. The first `seen_count` entries of `seen` are the living foes and
+/// allies it sees, nearest first.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct AiView {
+    pub now_ms: u64,
+    pub me: u32,
+    pub target: u32,
+    pub seen_count: u32,
+    pub seen: [AiSeen; MOST_AI_SEEN],
+}
+
+impl AiView {
+    /// The characters it sees.
+    pub fn seen(&self) -> &[AiSeen] {
+        &self.seen[..(self.seen_count as usize).min(MOST_AI_SEEN)]
+    }
+}
+
+/// One bid of an enemy tactic hook: cast the power of row `row` at the
+/// chooser's target, with a score in thousandths. `tag` is a number the mod
+/// picks to tell its own bids apart, and it breaks ties.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TacticBid {
+    pub score_permille: u32,
+    pub row: u16,
+    pub tag: u16,
+}
+
+/// The bids one enemy tactic hook makes for one choice, at most
+/// `MOST_TACTIC_BIDS`. The first `len` entries of `bids` count.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TacticBids {
+    pub len: u32,
+    pub bids: [TacticBid; MOST_TACTIC_BIDS],
+}
+
+impl TacticBids {
+    /// Adds `bid`. Returns false, and adds nothing, when the list is full.
+    pub fn push(&mut self, bid: TacticBid) -> bool {
+        let at = self.len as usize;
+        if at >= MOST_TACTIC_BIDS {
+            return false;
+        }
+        self.bids[at] = bid;
+        self.len += 1;
+        true
+    }
+
+    /// The bids made.
+    pub fn given(&self) -> &[TacticBid] {
+        &self.bids[..(self.len as usize).min(MOST_TACTIC_BIDS)]
+    }
+}
+
+/// A hook that runs when an enemy chooses a power and bids for the powers
+/// it would like the enemy to cast.
+pub trait AiTactic: Send + Sync {
+    fn score(&self, view: &AiView, out: &mut TacticBids);
+}
+
+impl<F: Fn(&AiView, &mut TacticBids) + Send + Sync> AiTactic for F {
+    fn score(&self, view: &AiView, out: &mut TacticBids) {
+        self(view, out)
     }
 }
 

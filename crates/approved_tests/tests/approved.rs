@@ -5994,8 +5994,10 @@ fn real_mods() {
 /// mock mod's damage hook runs beside it in both load orders, the same
 /// scene with both hooks ends with the same hash twice, and a test status
 /// hook and a test power hook change the target's vitality by their exact
-/// amounts. The checks the engine cannot pass yet are marked as
-/// expected to fail, each with the missing piece (`samples/mods/sith-bleed/GAPS.md`).
+/// amounts. An enemy who knows the power waits until the target has stopped
+/// bleeding before it casts the power again. A test enemy tactic hook's bid
+/// is cast, and two bids of the same score follow the tie rule. No check is
+/// marked as expected to fail (`samples/mods/sith-bleed/GAPS.md`).
 /// Without a KOTOR 2 install every check is skipped and says so. Needs
 /// `--features rig`. (proposed 2026-12-05, awaiting approval)
 #[test]
@@ -6003,7 +6005,7 @@ fn sith_bleed() {
     #[cfg(not(feature = "rig"))]
     println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("sith bleed", &kjk::probes::sith_bleed(), 20);
+    probed("sith bleed", &kjk::probes::sith_bleed(), 22);
 }
 
 /// Storm Bolt, the sample mod in `samples/mods/storm-bolt`

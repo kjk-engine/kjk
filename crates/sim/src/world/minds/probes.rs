@@ -595,6 +595,7 @@ fn seen_gun_target(id: u32, pos_m: [f32; 2], faction: u8) -> super::Seen {
         hit_by: None,
         deaf: false,
         buff: None,
+        running: crate::combat::choose::RunningSpells::default(),
         pack: Default::default(),
         beast: false,
         droid: false,

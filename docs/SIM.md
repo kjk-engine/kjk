@@ -235,7 +235,7 @@ the core crate.
 
 ## Hooks
 A mod changes the fight through hooks. A hook is a plain function or a
-boxed closure behind one of three traits in `sim_core::hooks`. `sim::hooks`
+boxed closure behind one of four traits in `sim_core::hooks`. `sim::hooks`
 re-exports them and holds the world resource `Hooks`, which has one ordered
 list (`HookList`) for each kind.
 
@@ -244,6 +244,7 @@ list (`HookList`) for each kind.
 | `DamageHook` | `on_damage(ev: &DamageCtx, target_effects: &[LastingView], acc: &mut DamageMod)` | `combat::damage::assess_with_rules`, on each hit that is not refused, after the first-party multipliers have made the damage final. `world::harm::hurt` passes the target's running lasting effects. `world::objects::objects` passes none, because a door or a placeable has no effects. | The damage, scaled by a factor between 0 and 4 times. One lasting effect to put on the target, which `hurt` puts on when the blow was not parried and the target still stands. |
 | `StatusEffect` | `tick(slot: &mut LastingView, dt_ms: u32, out: &mut StatDelta)` | `world::harm::hurt`, once a step, on each running lasting effect of each living character, just before the effects are settled (`combat::effects::settle`). | The slot's `amount`, `of`, third integer and end. The bearer's vitality and Force points, at most 100 points each way a step, never below 1 vitality point and never past the bearer's sheet's most. |
 | `PowerEffect` | `apply(ctx: &CastCtx, out: &mut EffectCmds)` | `world::scripts::scripts`, on each cast of the step, after every cast's impact script has run. A power that the engine casts by its shape sends a cast there when its row has an impact script, so the hook then runs after the shape too. A row with no impact script runs no power hook. | At most 8 commands: deal damage, add a lasting effect, remove a lasting effect by its ID, and push. A command may name only the caster, the character aimed at and the characters the cast caught. The commands become effects in the scripts' list of applied effects, so the next step's `hurt` applies them as it applies a script's. |
+| `AiTactic` | `score(view: &AiView, out: &mut TacticBids)` | `world::minds::run_chooser`, each time a character chooses a power, an item or a grenade of its own. `AiView` has the chooser's ID, its target's ID, and up to 16 living foes and allies it sees, nearest first. Each has its ID, its distance in metres, its vitality in thousandths of its most, and up to 8 power rows of the lasting effects running on it. | At most 8 bids, each a power row, a score in thousandths and a tag. A bid counts only when the chooser can cast its row at its target now. The highest bid wins. Of bids with the same score, the bid from the mod with the lowest load index wins, then the bid with the lowest tag, then the bid made first. The winning bid replaces the first-party choice when its score is higher than the first-party choice's score in thousandths. A first-party choice scores at most 1000, so a bid above 1000 always wins. |
 
 A list runs its hooks in the order of their `HookKey`: the priority
 first, lowest first, then the mod's load index, then the entry ID. The
@@ -258,7 +259,7 @@ recording has none until the host sets them again.
 
 With every list empty, each hook site asks `HookList::is_empty` once and
 does nothing else. The site does not build the slice of lasting effects
-either. A world with no hooks therefore steps bit for bit as it did before
+either, and the enemy tactic site does not build its `AiView`. A world with no hooks therefore steps bit for bit as it did before
 hooks existed, and the replay corpus checks that.
 
 The values that cross into a hook are `#[repr(C)]` structs of plain
@@ -279,8 +280,9 @@ know.
 - A hook runs on every peer where its site runs on every peer. The damage
   and status sites run in `hurt` and the door and placeable site in
   `objects`, which run on the authority and in replays and not in a
-  client's prediction. The power site runs in `scripts`, which runs only on
-  the authority. Every peer and every replay must therefore register the
+  client's prediction. The power site runs in `scripts`, and the enemy
+  tactic site in `minds::think`. Both run only on the authority. Every peer
+  and every replay must therefore register the
   same hooks in the same order, or their worlds part.
 - A hook keeps no state of its own between calls. State that must last
   goes in a lasting effect's slot, which the snapshot keeps.

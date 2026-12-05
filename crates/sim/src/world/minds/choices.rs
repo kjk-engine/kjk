@@ -68,7 +68,9 @@ impl Chooser<'_> {
     /// (`choose::highest_known`). It has the Force points for the power,
     /// and the power's own wait is over. A power used
     /// on an enemy reaches its target and would do something to it
-    /// (`choose::does_something`). Revitalize is listed only when a fallen
+    /// (`choose::does_something`). A hostile power that only its script
+    /// casts is not listed while a lasting effect of its row runs on the
+    /// target (`choose::repeats`). Revitalize is listed only when a fallen
     /// member of its party is within the power's reach.
     fn powers(&self) -> Vec<(Option_, Cast)> {
         let powers = force::known_powers(self.sheet);
@@ -99,10 +101,12 @@ impl Chooser<'_> {
                     _ => reach,
                 };
                 let is_throw = crate::combat::saber::throw::is_throw(row);
-                let works = |&(distance, mark): &(f32, choose::Mark)| {
-                    distance <= reach
-                        && (!is_throw || distance > throw_clear)
-                        && choose::does_something(row, mark)
+                let scripted = (self.scripted)(row).is_some();
+                let works = |(distance, mark): &(f32, choose::Mark)| {
+                    *distance <= reach
+                        && (!is_throw || *distance > throw_clear)
+                        && choose::does_something(row, *mark)
+                        && !(scripted && choose::repeats(row, mark))
                 };
                 if at_enemy && !self.target.as_ref().is_some_and(works) {
                     return None;
