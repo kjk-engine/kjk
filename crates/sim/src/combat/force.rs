@@ -866,6 +866,84 @@ impl Channel {
     }
 }
 
+/// What a stream of slices takes or gives (`Stream`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    /// Damage of a damage type row (none: untyped), already assessed and
+    /// reduced: its slices skip the target's guards.
+    Hurt(Option<u8>),
+    /// Hit points healed.
+    Heal,
+    /// Force points gained (a positive amount) or lost (a negative one).
+    Pool,
+}
+
+/// What one roll of a lightning or drain power's impact script dealt,
+/// dealt out in equal slices over `force.channel.impact_every_ms`, one
+/// every `force.channel.stream_every_ms` (hundredths left to deal, slices
+/// left, when the next is due and who cast it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stream {
+    pub by: SimId,
+    pub flow: Flow,
+    pub left: i32,
+    pub slices: u8,
+    pub next: u64,
+}
+
+/// How many streams a character can take at once: more casters than this
+/// streaming at one target deal the extra rolls whole.
+pub const STREAMS: usize = 4;
+
+impl Stream {
+    /// The slice due now, if one is: an equal part of what is left, the
+    /// last slice taking what rounding left over.
+    fn take(&mut self, now: u64, every_ms: u64) -> Option<i32> {
+        if self.slices == 0 || self.next > now {
+            return None;
+        }
+        let slice = self.left / i32::from(self.slices);
+        self.left -= slice;
+        self.slices -= 1;
+        self.next += every_ms;
+        Some(slice)
+    }
+
+    fn encode(&self, out: &mut Writer) {
+        encode_id(&self.by, out);
+        let (code, row) = match self.flow {
+            Flow::Hurt(row) => (0, row),
+            Flow::Heal => (1, None),
+            Flow::Pool => (2, None),
+        };
+        out.u8(code);
+        write_fixed(out, row.as_ref(), &0, |row, out| out.u8(*row));
+        out.u32(self.left as u32);
+        out.u8(self.slices);
+        out.u64(self.next);
+    }
+
+    fn decode(input: &mut Reader) -> Result<Stream, DecodeError> {
+        let by = decode_id(input)?;
+        let at = input.at();
+        let code = input.u8()?;
+        let row = read_fixed(input, &0, |input| input.u8(), "stream type flag")?;
+        let flow = match code {
+            0 => Flow::Hurt(row),
+            1 => Flow::Heal,
+            2 => Flow::Pool,
+            _ => return Err(input.invalid("stream flow", at)),
+        };
+        Ok(Stream {
+            by,
+            flow,
+            left: input.u32()? as i32,
+            slices: input.u8()?,
+            next: input.u64()?,
+        })
+    }
+}
+
 /// A hand held out (JA's `forceHandExtend`): what it plays on the torso
 /// while it lasts. Grip, lightning and drain hold theirs while they run
 /// (`Channel`); these are the timed ones.
@@ -967,6 +1045,9 @@ pub struct ForceState {
     /// Until when this character's Force points do not regenerate after a
     /// power it paid for (sim ms; `CAST_PAUSE_MS` after the payment).
     pub cast_pause_until: u64,
+    /// The lightning and drain rolls still being dealt out to this
+    /// character in slices (`Stream`).
+    pub streams: [Option<Stream>; STREAMS],
 }
 
 /// How long Force points stop regenerating after a character pays for a
@@ -1297,6 +1378,58 @@ impl ForceState {
         }
     }
 
+    /// Starts dealing out `total` hundredths from `by` in `slices` equal
+    /// slices, one every `every_ms`: returns the first slice, which is due
+    /// now. A stream already running from `by` of the same flow adds what it
+    /// has left to the new one. With no free slot, or a single slice, all of
+    /// it is due now.
+    pub fn stream(
+        &mut self,
+        by: SimId,
+        flow: Flow,
+        total: i32,
+        slices: u8,
+        (now, every_ms): (u64, u64),
+    ) -> i32 {
+        let same = |stream: &Option<Stream>| {
+            stream.is_some_and(|stream| stream.by == by && stream.flow == flow)
+        };
+        let slot = match self.streams.iter().position(same) {
+            Some(at) => Some(at),
+            None => self.streams.iter().position(Option::is_none),
+        };
+        let Some(slot) = slot.filter(|_| slices > 1) else {
+            return total;
+        };
+        let total = total + self.streams[slot].map_or(0, |old| old.left);
+        let mut stream = Stream {
+            by,
+            flow,
+            left: total,
+            slices,
+            next: now,
+        };
+        let first = stream.take(now, every_ms).unwrap_or(total);
+        self.streams[slot] = Some(stream);
+        first
+    }
+
+    /// The slices due by `now` (who cast each, what it does and how much),
+    /// the streams that dealt their last slice ended.
+    pub fn due_slices(&mut self, now: u64, every_ms: u64) -> Vec<(SimId, Flow, i32)> {
+        let mut due = Vec::new();
+        for slot in &mut self.streams {
+            let Some(stream) = slot else { continue };
+            while let Some(slice) = stream.take(now, every_ms) {
+                due.push((stream.by, stream.flow, slice));
+            }
+            if stream.slices == 0 {
+                *slot = None;
+            }
+        }
+        due
+    }
+
     pub(crate) fn encode(&self, out: &mut Writer) {
         out.u64(self.regen_at);
         out.u32(self.fp_carry as u32);
@@ -1373,6 +1506,11 @@ impl ForceState {
         out.u8(self.recent);
         out.u64(self.recent_until);
         out.u64(self.cast_pause_until);
+        let streams: Vec<&Stream> = self.streams.iter().flatten().collect();
+        out.u8(streams.len() as u8);
+        for stream in streams {
+            stream.encode(out);
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<ForceState, DecodeError> {
@@ -1480,6 +1618,16 @@ impl ForceState {
         }
         if input.since(crate::since::snapshot::FORCE_REBALANCE_POINTS) {
             state.cast_pause_until = input.u64()?;
+        }
+        if input.since(crate::since::snapshot::STREAMED_FORCE_CHANNELS) {
+            let at = input.at();
+            let count = usize::from(input.u8()?);
+            if count > STREAMS {
+                return Err(input.invalid("stream count", at));
+            }
+            for slot in &mut state.streams[..count] {
+                *slot = Some(Stream::decode(input)?);
+            }
         }
         Ok(state)
     }
