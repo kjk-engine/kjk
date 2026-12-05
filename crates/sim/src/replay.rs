@@ -332,11 +332,15 @@ impl Recording {
             reason: Some(reason),
         };
         if check_data {
-            self.level
-                .check(level)
-                .and_then(|()| self.check_stances(level))
-                .map_err(|error| error.to_string())
-                .and_then(|()| self.check_profile(level))
+            // The profile is checked first. A mod changes the level's data
+            // too, and the profile's message names the fix.
+            self.check_profile(level)
+                .and_then(|()| {
+                    self.level
+                        .check(level)
+                        .and_then(|()| self.check_stances(level))
+                        .map_err(|error| error.to_string())
+                })
                 .map_err(|error| failed(self.start.tick, error))?;
         }
         let mut world = SimWorld::from_snapshot(&self.start, level.clone())
