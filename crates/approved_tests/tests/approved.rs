@@ -1000,6 +1000,25 @@ fn capsule_shadows() {
     probed("capsule shadows", &kjk::probes::capsule_shadows(), 9);
 }
 
+/// The lights of lasting script effects (`kjk::probes::stacked_effect_lights`),
+/// on effects made in the test. Eleven copies of one effect stacked on a
+/// creature, as eleven conversations leave the damaged HK-47's sparks in
+/// TSL's Ebon Hawk, give one light. Two different effects on one creature
+/// keep a light each, and so do effects with no key. Needs `--features rig`;
+/// no installs. (proposed 2026-12-05 for
+/// https://github.com/kjk-engine/kjk/issues/1025)
+#[test]
+fn stacked_effect_lights() {
+    #[cfg(not(feature = "rig"))]
+    println!("stacked_effect_lights skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "stacked effect lights",
+        &kjk::probes::stacked_effect_lights(),
+        2,
+    );
+}
+
 /// A lighting bake's fingerprint (`kjk_game::bake_fingerprint::probes`),
 /// on fingerprints made here. A fingerprint written as the text of its
 /// file reads back the same. The same fingerprint lets the game take the

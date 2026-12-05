@@ -2105,11 +2105,25 @@ fn draw(
             crate::material::lamp_kind(ambient_only, dynamic_type)
         }
     };
-    let lit: Vec<crate::material::GpuLight> = {
-        let transforms = posing.p0();
+    let shown = |live: &&Live| live.frames >= HIDDEN_FRAMES;
+    let first = first_copies(
         view.live
             .iter()
-            .filter(|live| live.lasting && live.frames >= HIDDEN_FRAMES)
+            .filter(shown)
+            .map(|live| live.kept.map(|kept| (kept, live.source))),
+    );
+    let lights: Vec<&Live> = view
+        .live
+        .iter()
+        .filter(shown)
+        .zip(first)
+        .filter_map(|(live, first)| first.then_some(live))
+        .collect();
+    let lit: Vec<crate::material::GpuLight> = {
+        let transforms = posing.p0();
+        lights
+            .iter()
+            .filter(|live| live.lasting)
             .filter_map(|live| Some((live, transforms.get(live.spawned.root).ok()?)))
             .flat_map(|(live, root)| {
                 let ir = &live.spawned.model.placed.ir;
@@ -2125,10 +2139,9 @@ fn draw(
                     }
                 })
             })
-            .chain(
-                view.live
+            .chain(lights
                     .iter()
-                    .filter(|live| live.glows && live.frames >= HIDDEN_FRAMES)
+                    .filter(|live| live.glows)
                     // Where it is drawn (Bevy's space); a beam halfway to
                     // where it ends, on its target.
                     .filter_map(|live| {
@@ -2142,8 +2155,7 @@ fn draw(
                             _ => drawn,
                         };
                         Some(glow_light(at, colour, weight))
-                    }),
-            )
+                    }))
             .collect()
     };
     carried.set_if_neq(crate::scene::CarriedLights(lit));
@@ -2366,6 +2378,30 @@ fn body_node(
             Some((*model.nodes.get(node)?, ir.nodes[node].world[2][3]))
         })
 }
+
+/// Which of the effects keyed by `keys` are the first copy of their key,
+/// in order. A key is the character and row the sim keeps a lasting effect
+/// as, with a beam's source. An effect with no key is always first.
+///
+/// A script that applies a lasting effect again stacks one more copy on its
+/// object, as the original game does. TSL's damaged HK-47 takes a new sparks
+/// effect at the end of each conversation. Each copy's particles start from
+/// their own seed, so their glows can differ, and only the first copy lights.
+fn first_copies(keys: impl Iterator<Item = Option<((SimId, u16), Option<SimId>)>>) -> Vec<bool> {
+    let mut seen = Vec::new();
+    keys.map(|key| match key {
+        Some(key) if seen.contains(&key) => false,
+        Some(key) => {
+            seen.push(key);
+            true
+        }
+        None => true,
+    })
+    .collect()
+}
+
+#[cfg(feature = "probes")]
+pub mod probes;
 
 /// A visual's glow (`fx_model::Spawned::glow`: its colour and how much of
 /// it there is) at `at` (Bevy's space) as a fight's light (`GLOW_*`).
