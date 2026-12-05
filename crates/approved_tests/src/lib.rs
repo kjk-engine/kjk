@@ -7,6 +7,8 @@
 //! the sim, the collision and their readers alone. The rig's timelines
 //! need kjk's library: `--features rig`.
 
+pub mod sim_areas;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
