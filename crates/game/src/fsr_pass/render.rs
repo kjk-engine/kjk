@@ -23,7 +23,7 @@ use sp_fidelity::fsr3upscaler::{
     ffx_fsr3_upscaler_get_jitter_offset, ffx_fsr3_upscaler_get_jitter_phase_count,
 };
 
-use super::Fsr;
+use super::{Fsr, FsrStarting, FsrStatus};
 use super::worker::{self, ContextKey, ContextReply, Dispatch, DispatchReply, Request};
 
 /// Timestamp pairs FSR's passes can write in a frame (`KJK_PASS_TIMES=1`).
@@ -36,11 +36,15 @@ pub(crate) struct FsrPlugin;
 
 impl Plugin for FsrPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(First, settle_resets);
+        let status = FsrStatus::default();
+        app.insert_resource(status.clone())
+            .add_systems(First, settle_resets)
+            .add_systems(Last, super::tell::tell.after(crate::temporal::Applied));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
+            .insert_resource(status)
             .add_systems(ExtractSchedule, extract)
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareViews))
             .add_systems(
@@ -72,6 +76,7 @@ impl Plugin for FsrPlugin {
                 dispatches,
                 asked: None,
                 ready: None,
+                attempt: 0,
                 said_waiting: false,
                 errors: 0,
                 dispatched: 0,
@@ -119,6 +124,8 @@ struct WorkerState {
     asked: Option<ContextKey>,
     /// The context the thread has made.
     ready: Option<ContextKey>,
+    /// The attempt at FSR the requests are for (`FsrStatus::retry`).
+    attempt: u32,
     said_waiting: bool,
     errors: u32,
     /// Dispatches and the time waited for them since the mean was last logged.
@@ -127,32 +134,60 @@ struct WorkerState {
 }
 
 impl WorkerState {
-    /// Takes the thread's answers to context requests.
-    fn take_contexts(&mut self) {
+    /// Takes the thread's answers to context requests. A context that
+    /// could not be made is a failure of FSR.
+    fn take_contexts(&mut self, status: &FsrStatus) {
         while let Ok((key, made)) = self.contexts.try_recv() {
             match made {
                 Ok(()) => self.ready = Some(key),
-                Err(error) => warn!("fsr: {error}"),
+                Err(error) => status.fail(true, error),
             }
+        }
+    }
+
+    /// Asks the thread for the context `key` names, unless it was asked
+    /// for last.
+    fn ask(&mut self, requests: &Sender<Request>, status: &FsrStatus, key: ContextKey) {
+        if self.asked == Some(key) {
+            return;
+        }
+        self.asked = Some(key);
+        self.said_waiting = false;
+        if requests.send(Request::Context(key)).is_err() {
+            status.fail(true, STOPPED.into());
         }
     }
 }
 
+/// The failure of a thread that is gone.
+const STOPPED: &str = "the FSR thread has stopped";
+
+#[allow(clippy::type_complexity)]
 fn extract(
     mut commands: Commands,
-    cameras: Extract<Query<(RenderEntity, &Camera, Option<&Fsr>)>>,
-    had: Query<Has<Fsr>>,
+    cameras: Extract<Query<(RenderEntity, &Camera, Option<&Fsr>, Option<&FsrStarting>)>>,
+    had: Query<(Has<Fsr>, Has<FsrStarting>)>,
 ) {
-    for (entity, camera, fsr) in &cameras {
+    for (entity, camera, fsr, starting) in &cameras {
         let Ok(mut render) = commands.get_entity(entity) else {
             continue;
         };
+        let (had_fsr, had_starting) = had.get(entity).unwrap_or_default();
+        match starting {
+            Some(starting) if camera.is_active => {
+                render.insert(*starting);
+            }
+            _ if had_starting => {
+                render.remove::<FsrStarting>();
+            }
+            _ => {}
+        }
         match fsr {
             Some(fsr) if camera.is_active => {
                 render.insert(*fsr);
             }
             _ => {
-                if had.get(entity) == Ok(true) {
+                if had_fsr {
                     render.remove::<(Fsr, MainPassResolutionOverride, Sizes)>();
                 }
             }
@@ -217,12 +252,15 @@ fn context_key(window: UVec2, drawn: UVec2) -> ContextKey {
 
 /// The frame a camera draws, its jitter for this frame, a reset when the
 /// sizes change, and a context request when the context's sizes change.
-/// Runs before Bevy makes the view's uniforms, which read the size and the
-/// jitter.
+/// A camera that FSR will draw for once its context is made only asks for
+/// the context. Runs before Bevy makes the view's uniforms, which read the
+/// size and the jitter.
 #[allow(clippy::type_complexity)]
 fn prepare(
     frame: Res<FrameCount>,
     worker: Option<Res<FsrWorker>>,
+    status: Res<FsrStatus>,
+    starting: Query<(&ExtractedView, &FsrStarting), Without<Fsr>>,
     mut views: Query<(
         Entity,
         &ExtractedView,
@@ -237,7 +275,20 @@ fn prepare(
         return;
     };
     let mut state = worker.state.lock().unwrap_or_else(|poison| poison.into_inner());
-    state.take_contexts();
+    // The player picked FSR again after it failed: every context is asked
+    // for anew.
+    let attempt = status.attempt();
+    if state.attempt != attempt {
+        state.attempt = attempt;
+        state.asked = None;
+        state.ready = None;
+    }
+    state.take_contexts(&status);
+    for (view, starting) in &starting {
+        let window = view.viewport.zw();
+        let drawn = crate::upscale::drawn(window, starting.0.share());
+        state.ask(&worker.requests, &status, context_key(window, drawn));
+    }
     for (entity, view, mut fsr, jitter, size, sizes) in &mut views {
         let window = view.viewport.zw();
         let drawn = crate::upscale::drawn(window, fsr.scale.share());
@@ -263,15 +314,9 @@ fn prepare(
                 jitter.offset = Vec2::new(x, y);
             }
         }
-        let key = context_key(window, drawn);
-        if state.asked != Some(key) {
-            state.asked = Some(key);
-            state.said_waiting = false;
-            if worker.requests.send(Request::Context(key)).is_err() {
-                warn!("fsr: the FSR thread has stopped");
-            }
-        }
+        state.ask(&worker.requests, &status, context_key(window, drawn));
     }
+    status.set_ready(state.asked.is_some() && state.ready == state.asked);
 }
 
 type FsrViewItems<'a> = (
@@ -288,6 +333,7 @@ type FsrViewItems<'a> = (
 fn upscale(
     view: ViewQuery<FsrViewItems<'_>>,
     worker: Option<Res<FsrWorker>>,
+    status: Res<FsrStatus>,
     exposure: Option<Res<crate::exposure::ExposureFrame>>,
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
     mut ctx: RenderContext,
@@ -300,7 +346,7 @@ fn upscale(
         return;
     };
     let mut state = worker.state.lock().unwrap_or_else(|poison| poison.into_inner());
-    state.take_contexts();
+    state.take_contexts(&status);
     let window = extracted.viewport.zw();
     let key = context_key(window, drawn.0);
     if state.ready != Some(key) || state.asked != Some(key) {
@@ -342,9 +388,11 @@ fn upscale(
         .send(Request::Dispatch(Box::new(frame)))
         .is_err()
     {
+        status.fail(false, STOPPED.into());
         return;
     }
     let Ok(reply) = state.dispatches.recv() else {
+        status.fail(false, STOPPED.into());
         return;
     };
     state.waited_ms += started.elapsed().as_secs_f64() * 1000.0;
@@ -371,9 +419,7 @@ fn upscale(
                 times.used("fsr_upscale", 0);
             }
             state.errors += 1;
-            if state.errors <= 5 {
-                warn!("fsr: {error}");
-            }
+            status.fail(false, error);
             return;
         }
     };
