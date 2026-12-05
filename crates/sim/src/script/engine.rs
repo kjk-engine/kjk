@@ -572,6 +572,20 @@ pub(crate) fn immune_effect(c: &Character, immunity: u8, now: u64) -> bool {
         })
 }
 
+/// Whether the engine's chooser can cast the power or item spell of `row`
+/// (`Engine::leaves_talent_to_chooser`). These are the first-party powers
+/// and item spells it knows by row, and a row its kind of power can be read
+/// for (`choose::kind_of`) that casts by its impact script alone
+/// (`force::scripted`) or that a mod gave a shape (`force::Shapes`).
+pub(crate) fn chooser_casts(library: &Library, row: u16) -> bool {
+    use crate::combat::{choose, force, items, spells};
+    let shaped = library.shapes().of_row(row).is_some();
+    spells::kind_of_row(row).is_some()
+        || items::use_of(row).is_some()
+        || ((shaped || force::scripted(Some(library), row))
+            && choose::kind_of(row, library.spell_facts(row)).is_some())
+}
+
 /// What power `row` costs `thing`, a character, now (hundredths of FP;
 /// `ModuleData::power_cost`: TSL's adjustments by alignment, Charisma, the
 /// room's Force rating where it stands and the Form in use, K1's row as
@@ -1918,7 +1932,7 @@ impl Engine<'_> {
     /// it chooses nothing.
     fn leaves_talent_to_chooser(&self, who: ObjectId, talent: Use) -> bool {
         use crate::combat::bar::FeatLine;
-        use crate::combat::{choose, force, items, spells};
+        use crate::combat::{items, spells};
         if self.event.ai != Some(who) {
             return false;
         }
@@ -1933,11 +1947,7 @@ impl Engine<'_> {
             Use::Feat(row) => FeatLine::of(row).is_some() && (party || generic()),
             Use::Power(row) if spells::droid_weapon(row) => false,
             Use::Power(row) => {
-                let handled = spells::kind_of_row(row).is_some()
-                    || items::use_of(row).is_some()
-                    || (force::scripted(Some(self.library), row)
-                        && choose::kind_of(row, self.library.spell_facts(row)).is_some());
-                if !handled {
+                if !chooser_casts(self.library, row) {
                     return false;
                 }
                 if party {
@@ -2282,8 +2292,9 @@ impl Engine<'_> {
                     0,
                     int(args, 1),
                 );
-                if local_boolean_with_rules(&view.module.game, int(args, 1), self.book) {
-                    state.locals.insert(key, i32::from(int(args, 2) != 0));
+                let index = int(args, 1);
+                if local_boolean_with_rules(&view.module.game, index, self.book) {
+                    self.state.locals.insert(key, i32::from(int(args, 2) != 0));
                 }
                 Value::Int(0)
             }
@@ -5595,19 +5606,20 @@ impl Engine<'_> {
                 object(args, 1),
                 [int(args, 2), int(args, 3)],
             ),
-            // TSL's, its item creation not disabled: the workbench
-            // (`script::workbench`), of the character given, else the
-            // player; upgrading too unless disabled; the table a script
-            // names, else the bench's own.
+            // TSL's workbench (`script::workbench`), when its item
+            // creation is not disabled. Upgrading is offered too unless it
+            // is disabled. The table is the one a script names, else the
+            // bench's own. The maker is the character the player controls
+            // (`acting_for_screen`), because TSL's panel reads
+            // `GetPlayerCreature()`. The benches' scripts pass
+            // `GetFirstPC()`, the main character, and kjk does not use it.
+            // TSL takes the breakdown yield from the creature the script
+            // passes, and kjk takes it from the maker.
             ShowUpgradeScreen | ShowChemicalUpgradeScreen
                 if bound == ShowChemicalUpgradeScreen || (args.len() > 1 && int(args, 2) == 0) =>
             {
                 let lab = bound == ShowChemicalUpgradeScreen;
-                let given = object(args, usize::from(!lab));
-                let maker = Some(given)
-                    .filter(|given| *given != ObjectId::INVALID)
-                    .or_else(|| self.main_characters().first().copied())
-                    .unwrap_or(ObjectId::INVALID);
+                let maker = self.acting_for_screen();
                 let list = match lab {
                     true => crate::inventory::workshop::LAB.to_string(),
                     false => text(args, 4).to_ascii_lowercase(),
@@ -5636,6 +5648,7 @@ impl Engine<'_> {
             // row can be still opens it, on none (`Screen::GalaxyMap`).
             ShowGalaxyMap => {
                 let planet = u8::try_from(int(args, 0)).ok();
+                self.state.galaxy.current = planet;
                 let shown = self.state.galaxy.shown(planet);
                 self.tell(None, Notice::Show(shown))
             }
@@ -6638,16 +6651,41 @@ impl Engine<'_> {
     /// (K1's `k_con_com32` reads `GetPartyMemberByIndex(0)`, its
     /// `k_con_perseasy` and `k_con_repair` read `GetPCSpeaker()`).
     pub(super) fn skilled(&self, id: ObjectId) -> ObjectId {
-        let talk = &self.state.talk;
-        let Some(user) = talk.user.filter(|_| talk.current.is_some()) else {
+        let Some(user) = self.seated_user() else {
             return id;
         };
+        let talk = &self.state.talk;
         let stands_in = talk.running == Some(id) || self.party().first() == Some(&id);
-        if stands_in && user != id && self.view.seat_of(user).is_some() {
-            user
-        } else {
-            id
-        }
+        if stands_in { user } else { id }
+    }
+
+    /// The body that uses the conversation running (`Talk::user`), when a
+    /// seat plays that body.
+    fn seated_user(&self) -> Option<ObjectId> {
+        let talk = &self.state.talk;
+        talk.user
+            .filter(|user| talk.current.is_some() && self.view.seat_of(*user).is_some())
+    }
+
+    /// The character that acts for a screen a script opens, such as TSL's
+    /// workbench. KOTOR opens such a screen for the character its player
+    /// controls, whatever creature the script passes. The answer is
+    /// looked for in this order:
+    /// 1. While a conversation runs, the body that uses it, when a seat
+    ///    plays that body (`seated_user`). A guest who opens a bench through
+    ///    its conversation gets the guest's own character.
+    /// 2. The companion a guest drives whose own act raised the event this
+    ///    run answers (`Event::leads`), such as a bench it used.
+    /// 3. The body the first seat acts through (`View::host`). That is the
+    ///    companion leading, while one leads and the first seat is played,
+    ///    else the main character.
+    ///
+    /// `open_store` answers a close question its own way. It follows the
+    /// asker of a conversation that is ending too, and it moves a store
+    /// only from the main character to the body acting.
+    fn acting_for_screen(&self) -> ObjectId {
+        let [_, acting] = self.view.host(&self.state.party);
+        self.seated_user().or(self.event.leads).unwrap_or(acting)
     }
 
     /// Whether `id` is a player's character: a PC, the companion leading in
@@ -7580,7 +7618,18 @@ pub fn local_with_rules(
     book: &rules::RuleBook,
 ) -> i32 {
     let (game, module) = place;
-    let key = (local_owner(module, id), u8::from(!boolean), index);
+    local_for_owner_with_rules(state, game, local_owner(module, id), boolean, index, book)
+}
+
+fn local_for_owner_with_rules(
+    state: &State,
+    game: &str,
+    owner: u32,
+    boolean: bool,
+    index: i32,
+    book: &rules::RuleBook,
+) -> i32 {
+    let key = (owner, u8::from(!boolean), index);
     let kept = state.locals.get(&key).copied().unwrap_or(0);
     if boolean {
         local_boolean_read(

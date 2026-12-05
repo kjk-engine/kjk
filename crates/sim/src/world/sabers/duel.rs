@@ -437,21 +437,29 @@ impl Step<'_> {
             return turned;
         }
         let from = self.men[a].ps.origin;
-        // A creature whose guard is not up yet lets the blow on, and the
-        // verdict stays open: the next contact finds its guard up, or not.
-        // A swing that has hurt it while its guard was down is a hit: it is
-        // not judged again once the guard is up.
-        if self.guard_down(d, Some(a)) {
-            return false;
-        }
         if self.men[a].f.swing.has_hurt(victim) {
             self.men[a].f.swing.pass(victim, point, self.now);
             return false;
         }
+        // A creature whose guard is not up yet lets the blow on without a
+        // parry, while a met blade-on-blade swing still drains the attacker.
+        let swung = self.men[a].f.saber.current_move;
+        if self.guard_down(d, Some(a)) {
+            if !met {
+                return false;
+            }
+            let stops = self.duel_meet(a, d, point, true, Guard::None, swung);
+            let swing = &mut self.men[a].f.swing;
+            if stops {
+                swing.turn(victim, point, self.now);
+            } else {
+                swing.pass(victim, point, self.now);
+            }
+            return stops;
+        }
         // A creature parries every swing its block can pay for, as a player
         // does: the sheets are counted once, in what the block costs
         // (`duel_odds`), so no attack roll decides whether its guard holds.
-        let swung = self.men[a].f.saber.current_move;
         let guard = self.duel_guard_when(d, from, Some((a, swung)), false);
         let stops = (met || guard != Guard::None) && self.duel_meet(a, d, point, met, guard, swung);
         let swing = &mut self.men[a].f.swing;

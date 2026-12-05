@@ -176,7 +176,8 @@ An enemy who knows a mod row of the `dispel` shape may cast it at a target with 
 ### Rules
 
 - A label must name a row that a mod's record patch adds, or a first-party row the engine does not already cast as a power. A mod cannot change the shape of a first-party power such as `FORCE_POWER_LIGHTNING`.
-- When two mods declare the same row, the mod later in the solved order wins. `kjk mod check` on the profile warns about it, and fails with `--strict`.
+- When two or more mods declare the same row, the mod latest in the solved order wins. `kjk mod check` on the profile warns about it once and names every mod that declares the row. With `--strict` the check fails.
+- Jedi Academy (`ja`) mods cannot have `powers/*.toml` files. `kjk mod check` fails on one that does.
 - Power shapes are part of the level's script library digest. Co-op peers whose mods give rows different shapes refuse to join each other.
 - A save keeps the label of every power a character knows, so a character keeps a mod's power across a change in row numbers.
 
@@ -251,9 +252,12 @@ spelldesc = "@sith-bleed.description"
 ### Rules
 
 - A key uses only lower-case letters, digits and `_`. A key that two of a mod's text files define fails the check.
+- A text key may stand in a 2DA cell, in a GFF field, and as the `strref` of a GFF localized string (`{ strref = "@sith-bleed.name" }`). In a 2DA cell and as a `strref` it becomes the line's number. A GFF field whose whole value is a text key becomes a localized string that names the line. A GFF field of another type, such as a plain string or a number, cannot take a text key, and the load fails. The `text` of a localized string is the text itself, so `{ text = "@sith-bleed.name" }` stays as it is written.
 - A record may name another mod's line. Checking a single mod only warns about a text key it does not define, because another mod may define it. Checking a profile, or loading it, fails on a text key that no mod defines.
 - When the profile loads, the lines are added after the talk table's own lines. The mods' lines are numbered in the solved load order, and one mod's lines in the order of their keys. The same profile therefore numbers every line the same way on every machine.
 - The text is stored as bytes in the talk table's code page. A character that neither Windows-1252 nor Windows-1251 can write fails the check.
+- The talk table holds at most 16,777,216 lines. A higher number marks a line that the other game lends, so a mod's line that would get one fails the load.
+- Jedi Academy mods have no talk table, and `kjk mod check` refuses their `text/*.toml` files.
 - The line numbers and texts are part of the record digest, and so of the profile's digest. Co-op peers with different lines refuse to join each other.
 - No `dialog.tlk` is written. The lines are added to the talk table in memory.
 
@@ -264,12 +268,15 @@ spelldesc = "@sith-bleed.description"
 kjk compiles a mod folder's NWScript source when it loads the profile. It compiles the `.nss` files at the top of the mod folder and in `override/`, and in TSL also those one folder deeper in `override/`. A file without `main` or `StartingConditional` is an include, and only scripts that include it compile it. The mod needs no `.ncs` files, and the repository refuses them.
 
 - A script that does not compile stops the load. The error names the mod, the file and the line.
-- The compiled scripts are served from the profile's top layer, over every layer below. When two mods have a script of the same name, the mod later in the solved order wins.
+- A compiled script is served exactly where the profile would serve the mod's other files, as if the `.ncs` stood beside its `.nss`.
+  - Inside one mod folder, a file at the folder's top level comes before one in `override/`. The top level of `override/` comes before its subfolders, and the subfolders come in name order.
+  - Across the profile's layers, a later layer comes first. A later layer's `.ncs` (a `tsl_patch` layer, a plain folder or another mod) comes before the mod's compiled script, and the mod's compiled script comes before an earlier layer's `.ncs`. A `.ncs` in the same folder as its `.nss` gives way to the compiled source.
+- An include (`#include "name"`) that several Tier-1 mods have is read from the mod last in the solved load order, the order the records merge in. An include that a later `tsl_patch` layer, a plain folder or the game's `override/` serves over every mod's copy is read from there.
 - The compiled scripts are part of the record digest, and so of the profile's digest.
 
 ### Row numbers in scripts (`ROW_<TABLE>_<LABEL>`)
 
-A script names a row of a merged 2DA table as `ROW_<TABLE>_<LABEL>`. The compiler writes in the row's number after every mod's records are merged. The table and the label are matched without regard to case.
+A script names a row of a merged 2DA table as `ROW_<TABLE>_<LABEL>`. The compiler writes in the row's number after every mod's records are merged. The table and the label are matched without regard to case. The number is the row's install number, the number the game's own scripts speak. On KOTOR 1 kjk serves `spells.2da` and `feat.2da` with other numbers inside the engine, and a script still gets the install number. A name with no label after the table, such as `ROW_SPELLS_`, names no row.
 
 ```c
 // The poison.2da row SITH_BLEED and the effecticon.2da row SITH_BLEED.
@@ -308,7 +315,7 @@ Saves persist `spells.2da` and `feat.2da` row-label maps (`power_labels`, `feat_
 - Top-level `rules/*.toml` syntax and min/max range bounds, and that `mods.*` keys use the mod's own ID.
 - `text/*.toml` syntax, keys and characters, and that every text key in a record names a defined line.
 - `styles/*.toml` syntax, keys, IDs, base styles, multiplier ranges and `who` rows. It refuses an empty or blank name in `who.templates` or `who.tags`, and any style file on a mod for Jedi Academy. It warns about a style ID that two mods declare. Where Movie Duels is installed, it warns about a skeleton that names none of its skeletons.
-- `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, a label that no record patch and no first-party row defines, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label it does not define, because another mod may define it. Checking a profile fails.
+- `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label that no record patch and no first-party row defines, because another mod may define it. Checking a profile reads the profile's merged `spells.2da` when the game is installed. A label that this table has passes, whether a `tsl_patch` layer, a loose `spells.2da` or the game's own table defines it. A label that the table lacks fails. Without an install the check warns about the label and does not fail.
 - `records/*.rec.toml` syntax, game key match, offline patch validity (rejecting 2DA `{ add/remove }` list ops, non-scalar 2DA edits, and GFF field labels over 16 bytes), and cross-mod static field conflicts.
 
 When it finds an install of the mod's game, `kjk mod check` also merges the records over the clean install and compiles every script, as loading the profile does. It warns about a `spells.2da` row whose `impactscript` names a script that no layer serves, because casting that power does nothing. Without an install it reports that the scripts were not compiled. Checking a single mod that names another mod's text lines does not compile its scripts, because the mod loads only with that other mod. A profile check ignores `tsl_patch` layers here.

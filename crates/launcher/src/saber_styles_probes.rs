@@ -29,7 +29,7 @@ use vfs::Discovery;
 
 use crate::cli_mod::{OutputFormat, exec_check};
 use crate::sample_mods::{
-    SAMPLES, copy_dir, saved_and_loaded, scratch, stepped, world, write_files,
+    SAMPLES, Scratch, copy_dir, saved_and_loaded, scratch, stepped, world, write_files,
 };
 use crate::scenes::{Stage, seat0};
 
@@ -42,7 +42,7 @@ const ID: &str = "form_zero";
 /// The clean KOTOR 2 install with the mod, and the stage.
 struct Styled {
     discovery: Discovery,
-    scratch: PathBuf,
+    scratch: Scratch,
     stage: Stage,
     target: usize,
 }
@@ -68,9 +68,6 @@ pub fn probes() -> Checks {
         };
         (name, result)
     }));
-    if let Some(Ok(data)) = &data {
-        let _ = std::fs::remove_dir_all(&data.scratch);
-    }
     checks
 }
 
@@ -172,7 +169,7 @@ fn hex(digest: &[u8; 32]) -> String {
 /// the mod that has no `styles` folder. Co-op peers compare this digest, so
 /// two machines with different styles do not join.
 fn digest(data: &Styled) -> Result<String, String> {
-    let copy = data.scratch.join("form-zero-without-styles");
+    let copy = data.scratch.path().join("form-zero-without-styles");
     copy_dir(&mod_dir(), &copy).map_err(|e| format!("copying the mod: {e}"))?;
     std::fs::remove_dir_all(copy.join("styles")).map_err(|e| format!("removing styles: {e}"))?;
     let without = stage(&data.discovery, &copy)?;
@@ -331,6 +328,7 @@ fn mod_check(data: &Styled) -> Result<String, String> {
     for (name, text, refusal) in FILES {
         let folder = data
             .scratch
+            .path()
             .join(format!("check-{}", name.replace(' ', "-")));
         copy_dir(&mod_dir(), &folder).map_err(|e| format!("copying the mod: {e}"))?;
         write_files(&folder, &[("styles/form-zero.toml", text)])?;
@@ -343,7 +341,7 @@ fn mod_check(data: &Styled) -> Result<String, String> {
             wrong.push(format!("{name}: {out}"));
         }
     }
-    let second = data.scratch.join("form-zero-2");
+    let second = data.scratch.path().join("form-zero-2");
     write_files(
         &second,
         &[
@@ -359,7 +357,7 @@ fn mod_check(data: &Styled) -> Result<String, String> {
             ),
         ],
     )?;
-    let profile = data.scratch.join("conflict.toml");
+    let profile = data.scratch.path().join("conflict.toml");
     let layers = format!(
         "name = \"conflict\"\ngame = \"tsl\"\n\n[[layers]]\nname = \"base\"\nkind = \"install\"\n\n\
          [[layers]]\nname = \"form-zero\"\nkind = \"mod_folder\"\npath = {:?}\n\n\

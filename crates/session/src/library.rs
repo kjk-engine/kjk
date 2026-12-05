@@ -100,18 +100,27 @@ fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
 
 /// The power shapes the profile's mods declare (`Source::power_shapes`),
 /// each label turned into the number of the `spells.2da` row it labels
-/// (`labels`, from `row_labels`). A label that no row has and a shape name
-/// the engine does not know are left out, and so is what
-/// `force::Shapes::from_rows` leaves out. `kjk mod check` reports each of
-/// them.
+/// (`labels`, from `row_labels`), as `force::Shapes::declared` builds them.
 fn power_shapes(source: &dyn Source, labels: &[(u16, String)]) -> sim::combat::force::Shapes {
     let declared = source.power_shapes();
-    sim::combat::force::Shapes::from_rows(declared.iter().filter_map(|(label, shape, level)| {
-        let (row, _) = labels
+    sim::combat::force::Shapes::declared(
+        declared
             .iter()
-            .find(|(_, of)| of.eq_ignore_ascii_case(label))?;
-        Some((*row, sim::combat::force::shape_named(shape)?, *level))
-    }))
+            .map(|(label, shape, level)| (label.as_str(), shape.as_str(), *level)),
+        |label| {
+            labels
+                .iter()
+                .find(|(_, of)| of.eq_ignore_ascii_case(label))
+                .map(|(row, _)| *row)
+        },
+    )
+}
+
+/// The power shapes the mods of `source`'s profile declare, by the rows of
+/// its `spells.2da`. The level's library reads the same table
+/// (`Library::shapes`). The codex and the game's interface read it here.
+pub fn mod_power_shapes(source: &dyn Source) -> sim::combat::force::Shapes {
+    power_shapes(source, &row_labels(source, "spells"))
 }
 
 /// The lightsaber styles the profile's mods declare

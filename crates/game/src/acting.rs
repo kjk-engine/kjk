@@ -307,11 +307,6 @@ impl Once {
         self.pending = true;
     }
 
-    /// Begun and not yet played out.
-    fn busy(&self) -> bool {
-        self.pending || self.from.is_some()
-    }
-
     /// The clip at `ms` (sim ms), the first of `clips` the body has: how
     /// far in and how much over the pose; none once it has played.
     pub fn shown<'a>(
@@ -482,6 +477,7 @@ fn attack_of(wield: u8, count: u8) -> [u16; 4] {
 #[derive(Default, Clone, Copy)]
 pub struct Attack {
     timer: Option<i32>,
+    off_timer: Option<i32>,
     /// How many it has begun (its clip's turn; for dumps).
     pub count: u8,
     once: Once,
@@ -492,11 +488,14 @@ impl Attack {
     pub fn follow(&mut self, fighter: Option<&sim::combat::Fighter>) {
         let Some(fighter) = fighter else {
             self.timer = None;
+            self.off_timer = None;
             return;
         };
         let before = self.timer.replace(fighter.weapon_wait_ms);
-        let begun = before.is_some_and(|before| fighter.weapon_wait_ms > before);
-        if begun && fighter.alive() && !self.once.busy() {
+        let off_before = self.off_timer.replace(fighter.shooting.off_ms);
+        let begun = before.is_some_and(|before| fighter.weapon_wait_ms > before)
+            || off_before.is_some_and(|before| fighter.shooting.off_ms > before);
+        if begun && fighter.alive() {
             self.count = self.count.wrapping_add(1);
             self.once.begin();
         }
@@ -937,10 +936,35 @@ pub fn attack_probes() -> sim::probe::Checks {
     };
     let rifle = ATTACK + 70;
     let blade = ATTACK + 20;
+    let rapid_retrigger = {
+        let mut rapid = Attack::default();
+        let mut f = Fighter::fresh(10, 0);
+        f.weapon_wait_ms = 1200;
+        rapid.follow(Some(&f));
+        f.weapon_wait_ms = 1800;
+        rapid.follow(Some(&f));
+        let first_pending = std::mem::take(&mut rapid.once.pending);
+        rapid.once.from = Some(100.0);
+        // Simulate rapid next shot while previous clip is still playing (`once.busy()`).
+        f.weapon_wait_ms = 2400;
+        rapid.follow(Some(&f));
+        let second_pending = std::mem::take(&mut rapid.once.pending);
+        f.shooting.off_ms = 800;
+        rapid.follow(Some(&f));
+        let off_pending = std::mem::take(&mut rapid.once.pending);
+        first_pending && second_pending && off_pending && rapid.count == 3
+    };
     vec![
         (
             "a rising weapon timer begins an attack, not the first look or a fall",
             check(looks == [false, false, true], format!("{looks:?}")),
+        ),
+        (
+            "rapid main or offhand shots re-trigger Attack even while the prior clip plays",
+            check(
+                rapid_retrigger,
+                format!("rapid_retrigger={rapid_retrigger}"),
+            ),
         ),
         (
             "a creature model's attacks: g0a1 and g0a2 in turn, a gun's b0a1",

@@ -193,3 +193,42 @@ fn signal() -> Result<Sound, String> {
         rate: 1.0,
     })
 }
+
+/// Checks normalized inverse-distance `Falloff::Range` attenuation at
+/// `[50, 100, 200, 300, 400, 500, 700]` units (`near = 100`, `far = 500`).
+pub fn range_falloff_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::Listener;
+    use crate::spatial::{EAR_SHARE, gains};
+
+    let listener = Listener {
+        origin: Vec3::ZERO,
+        right: Vec3::Y,
+        entity: None,
+    };
+    let at_distance = |d: f32| {
+        let emitter = Emitter {
+            at: Vec3::new(d, 0.0, 0.0),
+            entity: None,
+            falloff: Falloff::Range {
+                near: 100.0,
+                far: 500.0,
+                placed: true,
+            },
+        };
+        gains(&listener, &emitter).0 / EAR_SHARE
+    };
+    let vals = [50.0, 100.0, 200.0, 300.0, 400.0, 500.0, 700.0].map(at_distance);
+    let expected = [1.0, 1.0, 0.375, 1.0 / 6.0, 0.0625, 0.0, 0.0];
+    let ok = vals
+        .iter()
+        .zip(expected)
+        .all(|(got, want)| (*got - want).abs() < 1e-6);
+    vec![(
+        "range_falloff_inverse_distance",
+        if ok {
+            Ok(format!("gains={vals:?}"))
+        } else {
+            Err(format!("got {vals:?}, expected {expected:?}"))
+        },
+    )]
+}

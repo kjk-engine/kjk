@@ -500,6 +500,16 @@ pub struct Played {
     /// This player's own character as the game was won; none while it
     /// goes on.
     pub won: Option<Winner>,
+    /// How many times KOTOR 2 has been completed on this machine
+    /// (`GameCompleted` in `swkotor2.ini`), seeded into a new KOTOR 2 game's
+    /// `GBL_GAME_COMPLETE` so its scripts unlock the multi-completion easter
+    /// eggs once `GBL_GAME_COMPLETE > 2`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tsl_completed: u32,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// A player's character as its game was won.

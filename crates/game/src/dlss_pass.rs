@@ -191,11 +191,16 @@ fn extract_dlss(
             .get_entity(entity)
             .expect("Camera entity wasn't synced.");
         if let Some(mut dlss) = dlss
-            && camera.is_active
             && camera_projection.is_perspective()
         {
-            entity_commands.insert(dlss.clone());
-            dlss.reset = false;
+            // Keep `KjkDlssRenderContext` and `MainPassResolutionOverride` alive when
+            // `camera.is_active` is false (e.g. opaque full-screen menu covering the
+            // viewport) so reopening the 3D scene resets DLSS history via `temporal::cut`
+            // instead of paying to rebuild the NGX context.
+            if camera.is_active {
+                entity_commands.insert(dlss.clone());
+                dlss.reset = false;
+            }
         } else if cleanup_query.get(entity) == Ok(true) {
             entity_commands.remove::<(
                 Dlss<DlssSuperResolutionFeature>,

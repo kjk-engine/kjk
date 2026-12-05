@@ -595,6 +595,7 @@ impl Level {
                 (Kind::Object(_, index), Some(mut object)) => {
                     if object.state != collision::GONE {
                         object.state = 1;
+                        object.opening_ms = 0;
                     }
                     Some((index, object))
                 }
@@ -620,13 +621,13 @@ impl Level {
             };
             // A placeable's walkmesh stands in every look it takes (open,
             // on, an animloop): only one gone from play lets bodies by.
-            let placeable = self
-                .placed
-                .get(index as usize)
-                .is_some_and(|facts| facts.kind == ObjectKind::Placeable);
+            let placed = self.placed.get(index as usize);
+            let placeable = placed.is_some_and(|facts| facts.kind == ObjectKind::Placeable);
+            let blocking =
+                !placeable && object.blocking_opening(placed.map_or(0, |facts| facts.open_ms));
             states[slot] = match object.state {
                 collision::GONE => collision::GONE,
-                _ if placeable => 0,
+                _ if placeable || blocking => 0,
                 state => state,
             };
         }

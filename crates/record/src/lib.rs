@@ -36,6 +36,6 @@ pub use styles::{
     styles_allowed,
 };
 pub use text::{
-    TalkLine, TextLine, assign, mod_text_lines, parse_text_toml, patch_text_keys,
+    LineNumbers, TalkLine, TextLine, assign, mod_text_lines, parse_text_toml, patch_text_keys,
     resolve_text_keys, text_files, text_key, unwritable, valid_key,
 };

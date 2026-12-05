@@ -703,7 +703,11 @@ impl Step<'_> {
             )
         };
         // Both blades out under the duel modes: the second's own attack
-        // (`damage::Second`), the pair's other hand, the staff's other end.
+        // (`damage::Second`), the pair's other hand, the staff's other end;
+        // or an off-hand stun baton / plasma torch paired with a main-hand blade.
+        let off_baton = blow.hand == 0
+            && man.sheet.weapons[1]
+                .is_some_and(|w| w.delivery == crate::combat::sheet::Delivery::Baton);
         let second = (blow.style.second_attack_with_rules(self.book))
             .filter(|_| rules.duel_attacks() && man.f.saber.thrown.is_none())
             .map(|share| damage::Second {
@@ -712,6 +716,14 @@ impl Step<'_> {
                     _ => swung(blow.hand),
                 },
                 share,
+            })
+            .or_else(|| {
+                (off_baton && man.f.saber.thrown.is_none()).then(|| damage::Second {
+                    weapon: swung(1),
+                    share: Style::Dual
+                        .second_attack_with_rules(self.book)
+                        .unwrap_or(1000),
+                })
             });
         // A blow's damage follows its cadence (`damage::pace`), so a mod
         // style or a move hook scales the cadence (`hooks::MoveSite`).

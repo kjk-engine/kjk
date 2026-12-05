@@ -53,13 +53,23 @@ pub(crate) fn row_tags(assets: &mut GuiAssets, table: &str, row: usize) -> Vec<S
         return Vec::new();
     };
     let mut tags = vec![format!("{what}:{label}")];
-    // A power JA has a shape for, or one a menu of the game offers that its
-    // impact script alone casts (`session::codex`'s `scripted`).
+    // A power JA has a shape for, or a mod gave a shape (`powers/*.toml`),
+    // or one a menu of the game offers that its impact script alone casts
+    // (`session::codex`'s `scripted`).
+    let declared = assets.resolver().power_shape_rows();
+    let shaped = sim::combat::force::Shapes::declared(
+        declared
+            .iter()
+            .map(|(of, shape, level)| (of.as_str(), shape.as_str(), *level)),
+        |of| of.eq_ignore_ascii_case(&label).then_some(row as u16),
+    )
+    .of_row(row as u16)
+    .is_some();
     let mut cell = |column| assets.cell_as_written(table, row, column).is_some();
     let scripted = (cell("forcehostile") || cell("forcefriendly"))
         && cell("impactscript")
         && !sim::combat::saber::throw::is_throw(row as u16);
-    if table == "spells" && (sim::combat::force::of_row(row as u16).is_some() || scripted) {
+    if table == "spells" && (shaped || scripted) {
         tags.push("kind:force".to_string());
     }
     tags
@@ -86,7 +96,7 @@ fn flat(text: &str) -> String {
 /// `text` in the talk table's encoding (Windows-1252), which the game's
 /// fonts draw: the book's own signs as theirs where it has them, a minus
 /// as a hyphen, anything else it lacks as `?`.
-fn game_bytes(text: &str) -> Vec<u8> {
+pub(crate) fn game_bytes(text: &str) -> Vec<u8> {
     text.chars()
         .map(|c| match c {
             c if c.is_ascii() => c as u8,

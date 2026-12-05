@@ -177,8 +177,9 @@ include!(concat!(env!("OUT_DIR"), "/book.rs"));
 /// no digest.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ModRules {
-    /// Each number by its mod's ID and its key.
-    values: std::collections::BTreeMap<(String, String), f64>,
+    /// Each number by its mod's ID, then by its key. A lookup by `&str`
+    /// needs no new `String`.
+    values: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f64>>,
 }
 
 impl ModRules {
@@ -189,17 +190,16 @@ impl ModRules {
     }
 
     /// The number the mod `mod_id` defines under `key`.
+    #[inline]
     pub fn get(&self, mod_id: &str, key: &str) -> Option<f64> {
-        self.values
-            .get(&(mod_id.to_string(), key.to_string()))
-            .copied()
+        self.values.get(mod_id)?.get(key).copied()
     }
 
     /// Every number, as (mod ID, key, value), sorted by mod ID and key.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str, f64)> {
-        self.values
-            .iter()
-            .map(|((id, key), value)| (id.as_str(), key.as_str(), *value))
+        self.values.iter().flat_map(|(id, numbers)| {
+            (numbers.iter()).map(move |(key, value)| (id.as_str(), key.as_str(), *value))
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -210,7 +210,7 @@ impl ModRules {
     /// empty set passes nothing, so a book without mod numbers keeps the
     /// edition it had before mods could define any.
     fn mix(&self, mix: &mut dyn FnMut(&[u8])) {
-        for ((id, key), value) in &self.values {
+        for (id, key, value) in self.iter() {
             for text in [id, key] {
                 mix(&(text.len() as u64).to_le_bytes());
                 mix(text.as_bytes());
@@ -258,8 +258,7 @@ impl ModRules {
                     .as_value()
                     .ok_or_else(|| format!("`{path}` must be a number"))?;
                 let number = parse_runtime::as_float(value, None, &path)?;
-                self.values
-                    .insert((id.to_string(), key.to_string()), number);
+                (self.values.entry(id.to_string()).or_default()).insert(key.to_string(), number);
                 set += 1;
             }
         }
@@ -270,6 +269,7 @@ impl ModRules {
 impl RuleBook {
     /// The number the mod `mod_id` defines under `mods.<mod_id>.<key>`, if
     /// its rule files define one.
+    #[inline]
     pub fn mod_number(&self, mod_id: &str, key: &str) -> Option<f64> {
         self.mods.get(mod_id, key)
     }

@@ -68,7 +68,8 @@ pub struct HudSetup {
 /// The icons of every `spells.2da` row that the action bar and the power
 /// wheel can show, read from `game`'s install. These are each row the sim
 /// maps to a power, and each row a menu of the game offers (its
-/// `forcehostile` or `forcefriendly` cell, `script::Menu`). A row whose
+/// `forcehostile` or `forcefriendly` cell, `script::Menu`). A mod's row that
+/// a mod gave a shape counts as a row the sim maps. A row whose
 /// icon does not read has none. The icons are read through `installer`
 /// (the stage's, open already), else through one opened here.
 pub fn load(
@@ -81,6 +82,7 @@ pub fn load(
     let resolver = dialogue.base();
     let table = resolver.and_then(|resolver| resolver.two_da("spells"));
     if let (Some(resolver), Some(table)) = (resolver, &table) {
+        let shapes = session::mod_power_shapes(&crate::modules::ResolverSource(resolver));
         for at in 0..table.cells.len() {
             let Ok(row) = u16::try_from(at) else {
                 break;
@@ -88,7 +90,7 @@ pub fn load(
             let offered = ["forcehostile", "forcefriendly"]
                 .iter()
                 .any(|column| table.text(at, column).is_some());
-            if row == force::PULL || (force::of_row(row).is_none() && !offered) {
+            if row == force::PULL || (shapes.of_row(row).is_none() && !offered) {
                 continue;
             }
             let icon = table
@@ -324,11 +326,12 @@ struct SlotNow {
 /// An item template of each kind, by `Shelf`, whose icon a kind's slot
 /// shows while the character has none of that kind left. Each list is tried
 /// in order, because the two games name their energy shields differently.
-pub(crate) const SHELF_ICONS: [&[&str]; 4] = [
+pub(crate) const SHELF_ICONS: [&[&str]; items::Shelf::ALL.len()] = [
     &["g_i_medeqpmnt01"],
     &["g_i_adrnaline001"],
     &["g_i_frarmbnds01", "a_shield_01"],
     &["g_w_fraggren01"],
+    &["w_rocket_01", "w_dart_01", "g_w_fraggren01"],
 ];
 /// The item template whose icon the mine slot shows when the party carries
 /// no kit to lay (`sim::traps::laid_kit`), a mine kit that both games have.
@@ -915,7 +918,7 @@ pub(crate) fn busy(snapshot: &sim::Snapshot, seat: sim::Seat) -> Option<ui::vm::
 /// An item kind's colour.
 fn colour(kind: Use) -> Vec4 {
     match kind {
-        Use::Grenade => Vec4::new(1.0, 0.55, 0.1, 0.95),
+        Use::Grenade | Use::Launcher => Vec4::new(1.0, 0.55, 0.1, 0.95),
         Use::Heal { .. } | Use::Antidote | Use::Squad { .. } => Vec4::new(0.3, 0.9, 0.35, 0.95),
         Use::Shield { .. } | Use::Activated => Vec4::new(0.3, 0.9, 1.0, 0.95),
         Use::Stim(_) => Vec4::new(1.0, 0.9, 0.2, 0.95),
