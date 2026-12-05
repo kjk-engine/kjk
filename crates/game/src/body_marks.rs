@@ -60,7 +60,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use asset_odyssey::texture::TextureIr;
 use bevy::asset::RenderAssetUsages;
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{DynamicSkinnedMeshBounds, NoAutoAabb, NoFrustumCulling};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
@@ -600,7 +601,7 @@ fn mark(
             .values()
             .flat_map(|&root| std::iter::once(root).chain(children.iter_descendants(root)))
             .filter_map(|entity| {
-                let (mesh3d, _, skin, _) = scene_meshes.get(entity).ok()?;
+                let (mesh3d, _, skin, _, ..) = scene_meshes.get(entity).ok()?;
                 as_drawn(&world, &meshes, (entity, mesh3d, skin))
             })
             .flat_map(|drawn| triangles_of(&drawn))
@@ -763,6 +764,8 @@ struct Posed {
     mesh: Handle<Mesh>,
     skin: Option<SkinnedMesh>,
     at: Vec<Vec3>,
+    source_bound: Option<Aabb>,
+    follow_bones: bool,
     /// Whether the mesh hangs under the body's head node (a head model's).
     head_mesh: bool,
     /// Whether each vertex is the head's: skinned with a weight of 0.5 or
@@ -799,7 +802,10 @@ impl Bodies<'_, '_, '_> {
         std::iter::once(root)
             .chain(self.children.iter_descendants(root))
             .filter_map(|entity| {
-                let (mesh3d, _, skin, _) = self.scene_meshes.get(entity).ok()?;
+                let (mesh3d, _, skin, _, fixed_box, aabb, dyn_bounds) =
+                    self.scene_meshes.get(entity).ok()?;
+                let source_bound = fixed_box.map(|b| b.0).or_else(|| aabb.copied());
+                let follow_bones = dyn_bounds.is_some() && skin.is_some();
                 let mesh = meshes.get(&mesh3d.0)?;
                 let read = |id| mesh.try_attribute_option(id).ok().flatten();
                 let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -844,6 +850,8 @@ impl Bodies<'_, '_, '_> {
                     mesh: mesh3d.0.clone(),
                     skin: skin.cloned(),
                     at: at.into_iter().map(|point| to_game * point).collect(),
+                    source_bound,
+                    follow_bones,
                     head_mesh: head.contains(&entity),
                     head_vertex,
                 })
@@ -996,8 +1004,21 @@ fn lay(
                 MeshMaterial3d(stage.clone()),
                 Mark(id),
                 Transform::IDENTITY,
-                NoFrustumCulling,
             ));
+            if cloth_mark.is_some() {
+                spawned.insert(NoFrustumCulling);
+            } else if let Some(bound) = posed.source_bound {
+                let expanded = Aabb {
+                    center: bound.center,
+                    half_extents: (Vec3::from(bound.half_extents) + Vec3::splat(0.05)).into(),
+                };
+                spawned.insert((expanded, NoAutoAabb));
+                if posed.follow_bones {
+                    spawned.insert(DynamicSkinnedMeshBounds);
+                }
+            } else {
+                spawned.insert(NoFrustumCulling);
+            }
             if let Some(skin) = &posed.skin {
                 spawned.insert(skin.clone());
             }

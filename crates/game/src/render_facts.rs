@@ -53,9 +53,17 @@ pub enum Fact {
     /// The GPU memory wgpu has allocated, in MiB (0 where wgpu does not
     /// report it).
     GpuMemory,
+    /// Rooms hidden by GPU occlusion queries this frame.
+    OccludedRooms,
+    /// Shadow tile atlas size in KiB.
+    ShadowAtlasKib,
+    /// Layer 0 dynamic character shadow tiles drawn this frame.
+    L0TilesDrawn,
+    /// Layer 0 dynamic character shadow tiles reused from cache this frame.
+    L0TilesReused,
 }
 
-const ALL: [Fact; 13] = [
+const ALL: [Fact; 17] = [
     Fact::Lights,
     Fact::Casters,
     Fact::Capsules,
@@ -69,6 +77,10 @@ const ALL: [Fact; 13] = [
     Fact::Height,
     Fact::Pipelines,
     Fact::GpuMemory,
+    Fact::OccludedRooms,
+    Fact::ShadowAtlasKib,
+    Fact::L0TilesDrawn,
+    Fact::L0TilesReused,
 ];
 
 impl Fact {
@@ -87,6 +99,10 @@ impl Fact {
             Fact::Height => "height",
             Fact::Pipelines => "compiling",
             Fact::GpuMemory => "gpu_mib",
+            Fact::OccludedRooms => "occluded_rooms",
+            Fact::ShadowAtlasKib => "shadow_atlas_kib",
+            Fact::L0TilesDrawn => "l0_tiles_drawn",
+            Fact::L0TilesReused => "l0_tiles_reused",
         }
     }
 }

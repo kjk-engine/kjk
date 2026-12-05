@@ -985,7 +985,7 @@ fn capsule_shadows() {
     #[cfg(not(feature = "rig"))]
     println!("capsule_shadows skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("capsule shadows", &kjk::probes::capsule_shadows(), 9);
+    probed("capsule shadows", &kjk::probes::capsule_shadows(), 13);
 }
 
 /// A lighting bake's fingerprint (`kjk_game::bake_fingerprint::probes`),
