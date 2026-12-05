@@ -567,6 +567,31 @@ pub fn interaction_stepping(settings: &std::collections::BTreeMap<String, String
     settings.get(INTERACTION_STEPPING).map(String::as_str) != Some("false")
 }
 
+/// The setting of kjk's Reticle option "Vanilla Reticle Appearance With
+/// Non-enemies": `false` draws a thin blue glow round the outline of a
+/// target that is not hostile in the interaction reticle's place
+/// (`game::target_glow`). It is on unless the setting says `false`
+/// (`vanilla_reticle`), as the reticle is the games' own.
+pub const VANILLA_RETICLE: &str = "display.vanilla_reticle";
+
+/// The setting of kjk's Reticle option "Vanilla Reticle Appearance With
+/// Enemies": `false` draws a thin red glow round the outline of a hostile
+/// target in the combat reticle's place. It is on unless the setting says
+/// `false` (`vanilla_enemy_reticle`).
+pub const VANILLA_ENEMY_RETICLE: &str = "display.vanilla_enemy_reticle";
+
+/// Whether "Vanilla Reticle Appearance With Non-enemies" is on in
+/// `settings`: on unless its setting says `false`.
+pub fn vanilla_reticle(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(VANILLA_RETICLE).map(String::as_str) != Some("false")
+}
+
+/// Whether "Vanilla Reticle Appearance With Enemies" is on in `settings`:
+/// on unless its setting says `false`.
+pub fn vanilla_enemy_reticle(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(VANILLA_ENEMY_RETICLE).map(String::as_str) != Some("false")
+}
+
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is
 /// off unless its setting says `true`, so that an unset setting behaves as
 /// KOTOR 2 does. kjk's settings file starts with all of them on but

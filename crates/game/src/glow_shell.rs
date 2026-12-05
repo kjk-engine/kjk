@@ -131,6 +131,20 @@ impl GlowMaterial {
         }
     }
 
+    /// A target's outline in the glow's mask (`target_glow`): the mesh as
+    /// it is drawn, not pushed out, in `tint`, added to what the mask holds.
+    pub fn silhouette(tint: Vec4) -> GlowMaterial {
+        GlowMaterial {
+            push: Vec4::ZERO,
+            texture: None,
+            tint,
+            filter: None,
+            surface: Surface::AddOne,
+            depth_only: false,
+            sway: crate::dangly::SWAY,
+        }
+    }
+
     /// A mark's stage (`body_marks`): `texture` by the mark's own UVs,
     /// `push` metres out of the skin it lies on, blended as `surface`.
     pub fn mark(texture: Handle<Image>, push: f32, surface: Surface) -> GlowMaterial {

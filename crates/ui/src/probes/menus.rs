@@ -2765,20 +2765,22 @@ pub(super) fn interface_options() -> Vec<Check> {
 
 /// kjk's Reticle Settings page: the camera page's Reticle Settings button
 /// opens it. It is a list on the Feedback page's layout under its own title.
-/// Its eleven rows are Interaction Stepping, the interaction reticle and the
-/// off-screen arrow on non-enemies, the same two on enemies, then whether the
+/// Its thirteen rows are Interaction Stepping, the interaction reticle, whether
+/// it keeps the games' look and the off-screen arrow on non-enemies, the same
+/// three on enemies, then whether the
 /// crosshair shows with the weapons away, a melee weapon, a
 /// blaster, a blaster aimed down its sights, a Force power and a grenade.
 /// With nothing set, Interaction Stepping, the non-enemies reticle and
-/// arrow, the two blaster rows and the grenade's are ticked and the others not (`draw::RETICLES`), and the
+/// arrow, both rows of the games' look, the two blaster rows and the grenade's are ticked and the others not (`draw::RETICLES`), and the
 /// game reads them so (`draw::reticle_on`). Activating each row turns its
 /// setting the other way, and Default puts the page back.
 pub(super) fn reticle_options() -> Vec<Check> {
     use crate::draw::{
         ENEMY_OFFSCREEN_ARROW, ENEMY_RETICLE, INTERACT_RETICLE, INTERACTION_STEPPING,
         OFFSCREEN_ARROW, RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE,
-        RETICLE_GRENADE, RETICLE_MELEE, RETICLES, interact_reticle, interaction_stepping,
-        kjk_option, offscreen_arrow, reticle_on,
+        RETICLE_GRENADE, RETICLE_MELEE, RETICLES, VANILLA_ENEMY_RETICLE, VANILLA_RETICLE,
+        interact_reticle, interaction_stepping, kjk_option, offscreen_arrow, reticle_on,
+        vanilla_enemy_reticle, vanilla_reticle,
     };
     let mut assets = Fake::new();
     assets.layouts.insert("optfeedback", option_list_layout());
@@ -2794,8 +2796,10 @@ pub(super) fn reticle_options() -> Vec<Check> {
     let rows = [
         (crate::strings::INTERACTION_STEPPING, true),
         (crate::strings::INTERACT_RETICLE, true),
+        (crate::strings::VANILLA_RETICLE, true),
         (crate::strings::OFFSCREEN_ARROW, true),
         (crate::strings::ENEMY_RETICLE, false),
+        (crate::strings::VANILLA_ENEMY_RETICLE, true),
         (crate::strings::ENEMY_OFFSCREEN_ARROW, false),
         (crate::strings::RETICLE_AWAY, false),
         (crate::strings::RETICLE_MELEE, false),
@@ -2817,6 +2821,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         kjk_option(&unset, ENEMY_RETICLE),
         kjk_option(&unset, ENEMY_OFFSCREEN_ARROW),
     );
+    let vanilla = (vanilla_reticle(&unset), vanilla_enemy_reticle(&unset));
     let mut activated = Vec::new();
     for row in 0..rows.len() {
         if row > 0 {
@@ -2828,8 +2833,10 @@ pub(super) fn reticle_options() -> Vec<Check> {
     let wanted = [
         (INTERACTION_STEPPING, "false"),
         (INTERACT_RETICLE, "false"),
+        (VANILLA_RETICLE, "false"),
         (OFFSCREEN_ARROW, "false"),
         (ENEMY_RETICLE, "true"),
+        (VANILLA_ENEMY_RETICLE, "false"),
         (ENEMY_OFFSCREEN_ARROW, "true"),
         (RETICLE_AWAY, "true"),
         (RETICLE_MELEE, "true"),
@@ -2876,7 +2883,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the eleven rows, ticked as their defaults: {shown:?}"),
+                &format!("the thirteen rows, ticked as their defaults: {shown:?}"),
                 shown == rows,
             )
         })
@@ -2894,6 +2901,12 @@ pub(super) fn reticle_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
+                &format!("both reticles keep the games' look while unset: {vanilla:?}"),
+                vanilla == (true, true),
+            )
+        })
+        .and_then(|()| {
+            expect(
                 &format!("each row activated turns its setting the other way: {activated:?}"),
                 activated == wanted,
             )
@@ -2904,7 +2917,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
                 reset == [Intent::Setting("reset".into(), "options_reticle".into())],
             )
         })
-        .map(|()| "the camera page opens it, title, eleven rows ticked as their defaults, activate, default".into())
+        .map(|()| "the camera page opens it, title, thirteen rows ticked as their defaults, activate, default".into())
     })]
 }
 

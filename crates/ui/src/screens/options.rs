@@ -23,7 +23,7 @@ use crate::draw::{
     CORNER_NOTICES, ENEMY_OFFSCREEN_ARROW, ENEMY_RETICLE, IMAGE_ASPECT, INTERACT_RETICLE,
     INTERACTION_STEPPING, MenuWidth, OFFSCREEN_ARROW, RETICLE_AWAY, RETICLE_BLASTER,
     RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, SmallFonts, TARGET_TOP,
-    TextScale, Textures,
+    TextScale, Textures, VANILLA_ENEMY_RETICLE, VANILLA_RETICLE,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -1292,14 +1292,14 @@ const INTERFACE: [Line; 6] = [
 /// The Reticle Settings page's rows, which the camera page's Reticle
 /// Settings button opens. The first row is Interaction Stepping (on while
 /// unset). Next come the interaction reticle round a target that is not
-/// hostile (on while unset) and the off-screen arrow for one (on while
-/// unset). Then come the interaction reticle round a hostile target (off
-/// while unset) and the off-screen arrow for one (off while unset). The
+/// hostile (on while unset), whether it keeps the games' look (on while
+/// unset) and the off-screen arrow for one (on while unset). Then come the
+/// same three for a hostile target (off, on and off while unset). The
 /// last rows say whether the crosshair shows with the weapons away, a melee
 /// weapon, a blaster, a blaster aimed down its sights, a Force power under
 /// way and a grenade (`draw::RETICLES`, whose defaults these rows show
 /// while unset).
-const RETICLES: [Line; 11] = [
+const RETICLES: [Line; 13] = [
     ticked_on_by(
         INTERACTION_STEPPING,
         strings::INTERACTION_STEPPING,
@@ -1311,6 +1311,11 @@ const RETICLES: [Line; 11] = [
         strings::INTERACT_RETICLE_HELP,
     ),
     ticked_on_by(
+        VANILLA_RETICLE,
+        strings::VANILLA_RETICLE,
+        strings::VANILLA_RETICLE_HELP,
+    ),
+    ticked_on_by(
         OFFSCREEN_ARROW,
         strings::OFFSCREEN_ARROW,
         strings::OFFSCREEN_ARROW_HELP,
@@ -1319,6 +1324,11 @@ const RETICLES: [Line; 11] = [
         ENEMY_RETICLE,
         strings::ENEMY_RETICLE,
         strings::ENEMY_RETICLE_HELP,
+    ),
+    ticked_on_by(
+        VANILLA_ENEMY_RETICLE,
+        strings::VANILLA_ENEMY_RETICLE,
+        strings::VANILLA_ENEMY_RETICLE_HELP,
     ),
     ticked_by(
         ENEMY_OFFSCREEN_ARROW,

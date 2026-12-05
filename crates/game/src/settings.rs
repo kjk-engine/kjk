@@ -1035,7 +1035,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 75] = [
+const DEFAULTS: [(&str, &str); 77] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1097,6 +1097,8 @@ const DEFAULTS: [(&str, &str); 75] = [
     (ui::draw::OFFSCREEN_ARROW, "true"),
     (ui::draw::ENEMY_RETICLE, "false"),
     (ui::draw::ENEMY_OFFSCREEN_ARROW, "false"),
+    (ui::draw::VANILLA_RETICLE, "true"),
+    (ui::draw::VANILLA_ENEMY_RETICLE, "true"),
     (AUTOSAVE, "true"),
     (
         ui::screens::options::CHEATS,
@@ -1389,8 +1391,10 @@ fn page_keys(page: &str) -> &'static [&'static str] {
         "options_reticle" => &[
             ui::draw::INTERACTION_STEPPING,
             ui::draw::INTERACT_RETICLE,
+            ui::draw::VANILLA_RETICLE,
             ui::draw::OFFSCREEN_ARROW,
             ui::draw::ENEMY_RETICLE,
+            ui::draw::VANILLA_ENEMY_RETICLE,
             ui::draw::ENEMY_OFFSCREEN_ARROW,
             ui::draw::RETICLE_AWAY,
             ui::draw::RETICLE_MELEE,
