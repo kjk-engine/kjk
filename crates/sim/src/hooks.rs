@@ -310,19 +310,22 @@ pub(crate) fn run_power(
 }
 
 /// The winning bid of the enemy tactic hooks `hooks` on `view`, of the bids
-/// whose row `castable` accepts. The highest score wins. Of bids with the
-/// same score, the one from the mod with the lowest load index wins, then
-/// the one with the lowest tag, then the one made first.
-pub(crate) fn best_bid(
+/// that `accepts` accepts. Each hook's scores are lowered to at most
+/// `MOST_BID_PERMILLE` as soon as the hook has run, before `accepts` sees
+/// them. The highest score wins. Of bids with the same score, the one from
+/// the mod with the lowest load index wins, then the one with the lowest
+/// tag, then the one made first.
+pub fn best_bid(
     hooks: &HookList<dyn AiTactic>,
     view: &AiView,
-    castable: &dyn Fn(u16) -> bool,
+    accepts: &dyn Fn(&TacticBid) -> bool,
 ) -> Option<TacticBid> {
     let mut best: Option<(TacticBid, u32)> = None;
     for (key, hook) in hooks.keyed() {
         let mut out = TacticBids::default();
         hook.score(view, &mut out);
-        for bid in out.given().iter().filter(|bid| castable(bid.row)) {
+        let out = out.bounded();
+        for bid in out.given().iter().filter(|bid| accepts(bid)) {
             let rank = |(bid, mod_index): (TacticBid, u32)| {
                 (bid.score_permille, Reverse(mod_index), Reverse(bid.tag))
             };

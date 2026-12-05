@@ -53,12 +53,13 @@ PR 2A.2c closed this gap. `combat::damage::assess_with_rules` runs the world's d
 
 PR 2A.2d closed this gap. `combat::choose::Mark`, what the enemy's chooser sees of its target, has the power rows of the lasting effects running on the target (`choose::RunningSpells`). `world::minds::choices::Chooser::powers` does not list a hostile power that only its script casts while a lasting effect of its row runs on the target, from any caster (`choose::repeats`). The rule applies to every such row, a mod's or the games' own. The replay corpus of 106 recordings, 28 of them from the KOTOR 2 chain, replays the same with the rule, so it changes no recorded first-party fight.
 
-PR 2A.2d also added the enemy tactic hook (`AiTactic`, `sim::hooks`). A mod's hook sees the chooser's foes and allies with the power rows running on them, and bids for a power the enemy should cast.
+PR 2A.2d also added the enemy tactic hook (`AiTactic`, `sim::hooks`). A mod's hook sees the chooser itself and the foes and allies that the chooser sees. It sees only the characters within the chooser's sight range, in its line of sight, and spotted by it when they are in stealth mode. For each character it sees the power rows running on it, each row once, with the time left, and the engine's own effects such as Valor or a stun. The hook bids for a power the enemy should cast. The engine refuses a bid that its own choice would refuse, such as a disable at a droid or a heal when nobody is hurt, and a bid below the choice threshold. A bid scores at most 1000 thousandths, and a bid that is not a heal never replaces a heal the engine chose.
 
 ### What is still limited
 
 - The hooks are native Rust in the probes. kjk cannot load a mod's code yet, and no host code registers hooks outside the probes. PR 2A.3 adds both.
 - A bid can only name a power the chooser could cast at its current target now. A hook cannot pick another target.
+- A bid may cast the row again only when every lasting effect of the row on the target ends within 1 second. The engine's own choice still waits until the bleed has ended.
 - The enemy waits only while a lasting effect of the row runs on the target. A mod row whose script deals its damage with no lasting effect, for example a poison with no icon, is cast again as before.
 
 ## Gaps found outside the probes

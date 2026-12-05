@@ -493,13 +493,23 @@ crates/sim/src/remote.rs KIT_BOLT  # an index into a droid's cooldowns
 crates/sim/src/remote.rs KIT_DART  # an index into a droid's cooldowns
 crates/sim/src/remote.rs KIT_SONIC  # an index into a droid's cooldowns
 crates/sim/src/replay.rs VERSION  # format version
+crates/sim_core/src/hooks.rs ABSORB  # a bit flag: Force Absorb runs on a character an enemy tactic hook sees
+crates/sim_core/src/hooks.rs FLOORED  # a bit flag: a character an enemy tactic hook sees is knocked down
 crates/sim_core/src/hooks.rs MOST_AI_SEEN  # a buffer's size: the characters an enemy tactic hook sees
 crates/sim_core/src/hooks.rs MOST_AI_SPELLS  # a buffer's size: the effects an enemy tactic hook sees on one character
+crates/sim_core/src/hooks.rs MOST_BID_PERMILLE  # a bound on what a mod hook may change
 crates/sim_core/src/hooks.rs MOST_CAST_TARGETS  # a buffer's size: the targets a cast names to a mod hook
 crates/sim_core/src/hooks.rs MOST_EFFECT_CMDS  # a buffer's size: the commands a mod hook may give
 crates/sim_core/src/hooks.rs MOST_SCALE_PERMILLE  # a bound on what a mod hook may change
 crates/sim_core/src/hooks.rs MOST_STAT_DELTA  # a bound on what a mod hook may change
 crates/sim_core/src/hooks.rs MOST_TACTIC_BIDS  # a buffer's size: the bids an enemy tactic hook may make
+crates/sim_core/src/hooks.rs PROTECT  # a bit flag: Force Armor runs on a character an enemy tactic hook sees
+crates/sim_core/src/hooks.rs RENEW_WITHIN_MS  # a bound on what a mod hook may change
+crates/sim_core/src/hooks.rs RESIST  # a bit flag: Energy Resistance runs on a character an enemy tactic hook sees
+crates/sim_core/src/hooks.rs SLOWED  # a bit flag: Slow runs on a character an enemy tactic hook sees
+crates/sim_core/src/hooks.rs SPEED  # a bit flag: Burst of Speed runs on a character an enemy tactic hook sees
+crates/sim_core/src/hooks.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
+crates/sim_core/src/hooks.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
 crates/sim_core/src/rng.rs GOLDEN_64  # the generator's constant (SplitMix64)
 crates/sim_core/src/rng.rs MULTIPLIER  # the generator's constant (PCG)
 crates/sim/src/save.rs PACK_BEFORE_RECORDED  # a format version
