@@ -58,6 +58,13 @@ pub struct UiComposite {
     /// (in full): the world under the screens reddens at its edges
     /// (`low_health`).
     pub vignette: f32,
+    /// The target glow's mask (`target_glow`): the outline of the target
+    /// whose glow fades in or out, in its red channel or its green one.
+    /// `None` until a glow has shown.
+    pub glow_mask: Option<Handle<Image>>,
+    /// The two glows of `glow_mask`'s red and green channels: each one's
+    /// colour, in stored values, and how far it has faded in (0 to 1).
+    pub glows: [[f32; 4]; 2],
 }
 
 impl UiComposite {
@@ -73,6 +80,8 @@ impl UiComposite {
             held: false,
             bare: false,
             vignette: 0.0,
+            glow_mask: None,
+            glows: [[0.0; 4]; 2],
         }
     }
 }
@@ -104,6 +113,8 @@ impl Plugin for UiCompositePlugin {
 struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
+    /// The glow's mask is half the window's size: read smoothly.
+    smooth: Sampler,
     fullscreen: FullscreenShader,
     ids: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
@@ -122,6 +133,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
                 texture_2d(TextureSampleType::Float { filterable: true }),
                 sampler(SamplerBindingType::Filtering),
                 uniform_buffer_sized(false, None),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
             ),
         ),
     );
@@ -131,9 +144,15 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         min_filter: FilterMode::Nearest,
         ..SamplerDescriptor::default()
     });
+    let smooth = device.create_sampler(&SamplerDescriptor {
+        mag_filter: FilterMode::Linear,
+        min_filter: FilterMode::Linear,
+        ..SamplerDescriptor::default()
+    });
     commands.insert_resource(Pipeline {
         layout,
         sampler,
+        smooth,
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
     });
@@ -215,7 +234,30 @@ fn composite(
         composite.tint[1],
         composite.tint[2],
         composite.vignette,
+        composite.glows[0][0],
+        composite.glows[0][1],
+        composite.glows[0][2],
+        composite.glows[0][3],
+        composite.glows[1][0],
+        composite.glows[1][1],
+        composite.glows[1][2],
+        composite.glows[1][3],
     ];
+    // Until the glow's mask is on the GPU, the screens stand in for it,
+    // and no glow is drawn.
+    let mask = composite
+        .glow_mask
+        .as_ref()
+        .and_then(|mask| images.get(mask));
+    let (mask_view, data) = match mask {
+        Some(mask) => (&mask.texture_view, data),
+        None => {
+            let mut data = data;
+            data[11] = 0.0;
+            data[15] = 0.0;
+            (&screens.texture_view, data)
+        }
+    };
     let settings = device.create_buffer_with_data(&BufferInitDescriptor {
         label: Some("ui_composite"),
         contents: &data
@@ -233,6 +275,8 @@ fn composite(
             &previous.texture_view,
             &pipeline.sampler,
             settings.as_entire_binding(),
+            mask_view,
+            &pipeline.smooth,
         )),
     );
     // The pass's time on the GPU, where a run measures it

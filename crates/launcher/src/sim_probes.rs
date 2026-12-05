@@ -79,6 +79,7 @@ const GROUPS: &[Group] = &[
     ("effect aim", kjk_game::script_fx::aim_probes),
     ("beam source", kjk_game::script_fx::beam_source_probes),
     ("holograms", kjk_game::glow_shell::hologram_probes),
+    ("target glow", kjk_game::target_glow::probes),
     ("hologram templates", hologram_templates),
     ("line video effect", kjk_game::video_effect::line_probes),
     ("stunt events", crate::play_view::stunt_heard_probes),

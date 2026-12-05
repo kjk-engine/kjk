@@ -22,7 +22,7 @@ use fmt_odyssey::gui::Control;
 use crate::draw::{
     CORNER_NOTICES, ENEMY_RETICLE, IMAGE_ASPECT, INTERACT_RETICLE, MenuWidth, RETICLE_AWAY,
     RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE,
-    SmallFonts, TARGET_TOP, TextScale, Textures,
+    SmallFonts, TARGET_TOP, TextScale, Textures, VANILLA_ENEMY_RETICLE, VANILLA_RETICLE,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -1291,20 +1291,32 @@ const INTERFACE: [Line; 6] = [
 /// The Reticle Visibility page's rows, which the camera page's Reticle
 /// Visibility button opens:
 /// first the interaction reticle round a target that is not hostile (on
-/// while unset) and round a hostile one (off while unset); then whether the
+/// while unset) and whether it keeps the games' look (on while unset), then
+/// the reticle round a hostile one (off while unset) and whether it keeps
+/// the games' look (on while unset); then whether the
 /// crosshair shows with the weapons away, a melee weapon, a blaster, a
 /// blaster aimed down its sights, a Force power under way and a grenade
 /// (`draw::RETICLES`, whose defaults these rows show while unset).
-const RETICLES: [Line; 8] = [
+const RETICLES: [Line; 10] = [
     ticked_on_by(
         INTERACT_RETICLE,
         strings::INTERACT_RETICLE,
         strings::INTERACT_RETICLE_HELP,
     ),
+    ticked_on_by(
+        VANILLA_RETICLE,
+        strings::VANILLA_RETICLE,
+        strings::VANILLA_RETICLE_HELP,
+    ),
     ticked_by(
         ENEMY_RETICLE,
         strings::ENEMY_RETICLE,
         strings::ENEMY_RETICLE_HELP,
+    ),
+    ticked_on_by(
+        VANILLA_ENEMY_RETICLE,
+        strings::VANILLA_ENEMY_RETICLE,
+        strings::VANILLA_ENEMY_RETICLE_HELP,
     ),
     ticked_by(
         RETICLE_AWAY,

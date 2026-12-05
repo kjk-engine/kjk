@@ -588,8 +588,12 @@ pub fn menu_node_probes() -> sim::probe::Checks {
 /// While the point cannot be projected, the block keeps the last one, as
 /// KOTOR 2's keeps its place.
 #[allow(clippy::type_complexity)]
-fn project(
-    (mut targeted, mut look_turn): (ResMut<Targeted>, ResMut<LookTurn>),
+pub(crate) fn project(
+    (mut targeted, mut look_turn, mut glow): (
+        ResMut<Targeted>,
+        ResMut<LookTurn>,
+        ResMut<crate::target_glow::GlowTarget>,
+    ),
     cameras: Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
     (scene, made, roots): (
         Option<Res<SceneContent>>,
@@ -621,8 +625,17 @@ fn project(
     // "Interaction reticle on non-enemies".
     let on_foes = ui::draw::kjk_option(&ui.vm.settings, ui::draw::ENEMY_RETICLE);
     let on_others = ui::draw::interact_reticle(&ui.vm.settings);
+    // The Reticle options "Vanilla Reticle Appearance With Enemies" and
+    // "Vanilla Reticle Appearance With Non-enemies". While one is off, a
+    // target of its kind has a glow round its outline in the reticle's place
+    // (`target_glow`).
+    let vanilla_foes = ui::draw::vanilla_enemy_reticle(&ui.vm.settings);
+    let vanilla_others = ui::draw::vanilla_reticle(&ui.vm.settings);
     let Some(target) = ui.vm.target.as_mut() else {
         *last = None;
+        if glow.0.is_some() {
+            glow.0 = None;
+        }
         return;
     };
     let drawn = targeted
@@ -676,11 +689,36 @@ fn project(
                 rest,
             });
     }
+    let vanilla = if target.hostile {
+        vanilla_foes
+    } else {
+        vanilla_others
+    };
     target.reticle = targeted
         .object
         .and(body)
-        .filter(|_| shown)
+        .filter(|_| shown && vanilla)
         .and_then(|body| reticle_on_screen(body, &cameras));
+    // The glow is drawn round the target's drawn model: a creature's body,
+    // or a door's or placeable's model.
+    let glow_root = targeted
+        .object
+        .filter(|_| shown && !vanilla)
+        .and_then(|_| {
+            let body = targeted
+                .creature
+                .zip(roots.as_deref())
+                .and_then(|(id, roots)| roots.0.get(&id).copied());
+            body.or_else(|| {
+                let (menu, scene) = targeted.menu_model.zip(scene.as_deref())?;
+                object_model(menu, scene, made.as_deref(), (&models, &children))
+                    .map(|(entity, _)| entity)
+            })
+        })
+        .map(|root| (root, target.hostile));
+    if glow.0 != glow_root {
+        glow.0 = glow_root;
+    }
     if dump_due.0 {
         facts.0.insert(
             "target_point".into(),

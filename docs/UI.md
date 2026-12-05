@@ -903,15 +903,26 @@ Running and checking:
   page's layout, with a Default button that puts back its defaults. Each
   row says whether the crosshair shows for what the
   player's character uses (`play_view::Hands`, `ui::draw::RETICLES`),
-  after the two rows of the interaction reticle:
+  after the four rows of the interaction reticle:
   - Interaction reticle on non-enemies (`display.interact_reticle`): the
     reticle round a target that is not hostile ("Targeting and use",
     "The reticle"). It starts on, and an unset setting counts as on
     (`draw::interact_reticle`). Off, no door, container, corpse or
     character the player may talk to has a reticle. Their target block
     still shows.
+  - Vanilla Reticle Appearance With Non-enemies
+    (`display.vanilla_reticle`): the reticle round a target that is not
+    hostile keeps the games' look. It starts on, and an unset setting
+    counts as on (`draw::vanilla_reticle`). Off, the reticle is replaced
+    by a blue glow round the target's outline ("The target glow"). The
+    row does nothing while the row above it is off.
   - Interaction reticle on enemies (`display.enemy_reticle`): a hostile
     target has the reticle too, in red. It starts off.
+  - Vanilla Reticle Appearance With Enemies
+    (`display.vanilla_enemy_reticle`): the reticle round a hostile target
+    keeps the games' look. It starts on (`draw::vanilla_enemy_reticle`).
+    Off, the reticle is replaced by a red glow round the target's
+    outline. The row does nothing while the row above it is off.
   - Reticle when weapons are away (`display.reticle.away`, off). A
     Force power used with the weapons away follows this row too.
   - Reticle using melee (`display.reticle.melee`, off): a lightsaber,
@@ -1684,6 +1695,29 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   verb }` (wire 16) is checked (a verb the object takes, within reach, in
   sight) and does what the use key does; the games' scripts see their
   usual events (`OnOpen`, `OnUsed`, `ScriptDialogue`, `OnClick`, …).
+
+  The target glow (`target_glow`) takes the reticle's place while the
+  Reticle option "Vanilla Reticle Appearance With Non-enemies" or
+  "Vanilla Reticle Appearance With Enemies" is off, for a target of that
+  kind. It is a thin glow round the outline of the target's drawn model:
+  blue round a door, container, corpse or character that is not hostile,
+  and red round a hostile one. It looks like light coming off the target,
+  but it lights nothing. It is strongest at the outline and fades to
+  nothing about 14 pixels out at a 1080-high window, and it is never
+  opaque (at most 75%). A new target's glow fades in over a quarter of a
+  second. The glow of the target the player looked at before fades out
+  over a quarter of a second at the same time.
+
+  Each of the target's meshes gets a copy of itself on a layer of its own
+  (`target_glow::MASK_LAYER`). A camera of the glow's own follows the
+  scene's camera and draws only those copies into a mask at half the
+  window's size, the fading-in target in one channel and the fading-out
+  target in another. The pass that puts the screens over the world
+  (`ui_composite.wgsl`) spreads the mask out on three rings round each
+  pixel and shines the glow's colour on the world outside the outline,
+  under the screens, as the low health vignette is drawn. A mesh that
+  only adds light (a glow, a flame, a blade) is not part of the outline.
+  The glow is drawn round the parts of the target that walls hide too.
 
 Approved tests: `use_actions`, `use_scripts`, `use_walk`; the block's
 checks are in `gui_layouts`.
