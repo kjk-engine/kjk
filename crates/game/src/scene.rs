@@ -4204,16 +4204,35 @@ pub(crate) fn shipped_odyssey_material(
     facts: &asset_odyssey::texture::TextureFacts,
     area: &crate::material::AreaLight,
 ) -> OdysseyMaterial {
-    let surface = material::surface(
+    let mut blade_facts = facts.clone();
+    // Shipped blade materials never bind an envmap, so a blade texture's
+    // alpha is always coverage rather than an envmap mask (`OpaqueEnvMasked`).
+    blade_facts.envmap = None;
+    if blade_facts.blending == asset_odyssey::texture::Blending::Default
+        && blade_facts
+            .odd_blending
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("additive"))
+    {
+        blade_facts.blending = asset_odyssey::texture::Blending::Additive;
+    }
+    let raw_surface = material::surface(
         (part.transparency_hint, false),
         part.alpha,
-        (Some(facts), &[facts]),
+        (Some(&blade_facts), &[&blade_facts]),
     );
-    let lighting = shipped_lighting(part, facts);
+    // Crossed alpha-blended blade planes must not write depth or bypass
+    // `legacy_blend` (unlike opaque character skin/foliage `OpaqueAlpha`).
+    let surface = match raw_surface {
+        Surface::OpaqueAlpha => Surface::Blend,
+        other => other,
+    };
+    let has_alpha = (blade_facts.alpha && blade_facts.alpha_mean != Some(1.0)) || part.alpha < 1.0;
+    let lighting = shipped_lighting(part, &blade_facts);
     OdysseyMaterial::new(Vec4::ONE, image, None, None, surface, &lighting, area)
-        .opaque_texture(!facts.alpha)
-        .culled(!facts.decal)
-        .glowing(shipped_glow(surface))
+        .opaque_texture(!blade_facts.alpha)
+        .culled(!blade_facts.decal)
+        .glowing(shipped_glow(surface, has_alpha))
         .unlit_unshadowed()
 }
 
@@ -4240,14 +4259,15 @@ pub(crate) fn shipped_lighting(
 }
 
 /// How many times as bright one mesh of a blade a mod ships is drawn under
-/// Enhanced lighting (`BLADE_CORE_GLOW`). A mesh the blade's texture covers
-/// whole, such as the Schematic Lightsaber Mod's 3D core, is drawn like
-/// kjk's own blade core. It passes white, and bloom spreads a glow of the
-/// blade's colour around it. Without this, the mod's blade had only the faint
-/// halo of its planes, and looked dim next to the other blades. The added
-/// planes are drawn as they are, like the glow sprites of kjk's own blades.
-pub(crate) fn shipped_glow(surface: Surface) -> f32 {
-    if matches!(surface, Surface::Opaque) {
+/// Enhanced lighting (`BLADE_CORE_GLOW`). Solid meshes without translucent
+/// alpha coverage (whether `Surface::Opaque` or a `decal 1` `Surface::Blend`
+/// 3D core like the Schematic Lightsaber Mod) receive `BLADE_CORE_GLOW` so
+/// bloom spreads a colour halo around them. Additive planes and feathered
+/// translucent alpha planes (`has_alpha`) stay at `1.0` so they composite in
+/// gamma space through `legacy_blend` without `HDR_GLOW` blowing out faint
+/// outer alpha texels into white slabs.
+pub(crate) fn shipped_glow(surface: Surface, has_alpha: bool) -> f32 {
+    if !has_alpha && !matches!(surface, Surface::Additive | Surface::AddOne) {
         BLADE_CORE_GLOW
     } else {
         1.0
@@ -5075,13 +5095,105 @@ fn blade_centering_and_glow_probe() -> Result<String, String> {
         .ok_or_else(|| "missing position attribute".to_string())?;
     let centered_ok = (Vec3::from_array(positions[0]) - Vec3::new(0.0, -0.5, 0.0)).length() < 1e-4
         && (Vec3::from_array(positions[1]) - Vec3::new(0.0, 0.5, 0.0)).length() < 1e-4;
-    let opaque_glow = shipped_glow(Surface::Opaque);
-    let additive_glow = shipped_glow(Surface::Additive);
-    let glow_ok =
-        (opaque_glow - BLADE_CORE_GLOW).abs() < 1e-5 && (additive_glow - 1.0).abs() < 1e-5;
+    let opaque_glow = shipped_glow(Surface::Opaque, false);
+    let additive_glow = shipped_glow(Surface::Additive, true);
+    let part = asset_odyssey::model::MeshIr {
+        node: 0,
+        positions: vec![],
+        normals: vec![],
+        uv1: vec![],
+        uv2: vec![],
+        indices: vec![],
+        texture: Some("w_lsabcr_probe".to_string()),
+        lightmap: None,
+        transparency_hint: 0,
+        skinned: false,
+        shadow: false,
+        self_illum: [0.0; 3],
+        alpha: 1.0,
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        uv_scroll: None,
+        skin: None,
+        dangly: None,
+        referenced: false,
+    };
+    let area = crate::material::AreaLight::ambient([0.2; 3]);
+    let cases = [
+        (
+            "solid_opaque_core",
+            TextureFacts::default(),
+            Surface::Opaque,
+            BLADE_CORE_GLOW,
+        ),
+        (
+            "solid_decal_core",
+            TextureFacts {
+                decal: true,
+                alpha: false,
+                ..Default::default()
+            },
+            Surface::Blend,
+            BLADE_CORE_GLOW,
+        ),
+        (
+            "feathered_decal_plane",
+            TextureFacts {
+                decal: true,
+                alpha: true,
+                ..Default::default()
+            },
+            Surface::Blend,
+            1.0,
+        ),
+        (
+            "feathered_non_decal_plane",
+            TextureFacts {
+                decal: false,
+                alpha: true,
+                ..Default::default()
+            },
+            Surface::Blend,
+            1.0,
+        ),
+        (
+            "feathered_envmap_plane",
+            TextureFacts {
+                decal: false,
+                alpha: true,
+                envmap: Some("cm_baremetal".to_string()),
+                ..Default::default()
+            },
+            Surface::Blend,
+            1.0,
+        ),
+        (
+            "case_variant_additive_plane",
+            TextureFacts {
+                odd_blending: Some("Additive".to_string()),
+                alpha: true,
+                ..Default::default()
+            },
+            Surface::Additive,
+            1.0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, facts, wanted_surface, wanted_glow) in &cases {
+        let mat = shipped_odyssey_material(None, &part, facts, &area);
+        if mat.surface != *wanted_surface || (mat.params.glow.x - *wanted_glow).abs() >= 1e-5 {
+            wrong.push(format!(
+                "{name}: got ({:?}, {}), wanted ({:?}, {})",
+                mat.surface, mat.params.glow.x, wanted_surface, wanted_glow
+            ));
+        }
+    }
+    let glow_ok = (opaque_glow - BLADE_CORE_GLOW).abs() < 1e-5
+        && (additive_glow - 1.0).abs() < 1e-5
+        && wrong.is_empty();
     sim::probe::check(
         centered_ok && glow_ok,
-        format!("pos={positions:?} opaque={opaque_glow} additive={additive_glow}"),
+        format!("pos={positions:?} opaque={opaque_glow} additive={additive_glow} wrong={wrong:?}"),
     )
 }
 
