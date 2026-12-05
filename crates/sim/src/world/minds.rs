@@ -85,6 +85,8 @@ struct Seen {
     deaf: bool,
     /// The lowest level of the powers it could be dispelled of.
     buff: Option<u8>,
+    /// The power rows of the lasting effects running on it.
+    running: choose::RunningSpells,
     /// What it has used of what it carries, and the grenade it is about to
     /// throw (`Pack::not_yet_taken`).
     pack: items::Pack,
@@ -215,12 +217,13 @@ pub(super) fn think(
         ResMut<super::scripts::WeaponSwaps>,
         ResMut<super::scripts::MoveMeter>,
     ),
-    (talking, world_held, made_walls, rules, rulebook): (
+    (talking, world_held, made_walls, rules, rulebook, hooks): (
         Res<super::Talking>,
         Res<super::scene::Held>,
         Res<super::MadeFaces>,
         Res<super::Rules>,
         Res<super::RuleBookRes>,
+        Res<crate::hooks::Hooks>,
     ),
     (objects, placed, bolts): (
         Query<&Object>,
@@ -402,6 +405,7 @@ pub(super) fn think(
                 hit_by: fighting.0.last_attacker,
                 deaf: fighting.0.force.deaf_with_rules(now, rulebook),
                 buff: crate::combat::effects::weakest_buff(&fighting.0, now),
+                running: choose::RunningSpells::of(&fighting.0.effects, now),
                 shielded: fighting
                     .0
                     .pack
@@ -618,13 +622,14 @@ pub(super) fn think(
         // adjustments, `ModuleData::power_cost`).
         let party = super::in_party(avatar, fighter);
         let place = crate::math::scale(ps.origin, collision::UNIT);
+        let library = level.0.scripts().map(|library| &**library);
+        let shapes = crate::combat::force::Shapes::of(library);
         let cost = |row: u16| {
             module
-                .power_cost(row, &me_now, party, place)
+                .power_cost(row, &me_now, party, place, shapes)
                 .map(|cost| cost * 100)
         };
         // The powers only their impact scripts cast (`force::scripted`).
-        let library = level.0.scripts().map(|library| &**library);
         let scripted_row = |row: u16| {
             library
                 .filter(|library| crate::combat::force::scripted(Some(library), row))
@@ -842,7 +847,7 @@ pub(super) fn think(
             can_jump: !facts.is_some_and(|facts| facts.strike.is_some()),
             has_force: me.max_fp > 0,
             gunner: matches!(in_hand.delivery, Delivery::Blaster(_)),
-            push: ai::push_cast_with_rules(&me, fighter, &cost, now, rulebook),
+            push: ai::push_cast_with_rules(&me, fighter, &cost, (now, shapes), rulebook),
             aware: true,
             locked: fighter.saber.lock.is_some(),
             ducked: ps.ducked(),
@@ -1552,7 +1557,7 @@ pub(super) fn think(
                         .and_then(|on| seen.binary_search_by_key(&on, |entry| entry.id).ok())
                         .is_none_or(|at| {
                             distance(&seen[at].ps)
-                                <= ai::power_reach_with_rules(row, &scripted_row, rulebook)
+                                <= ai::power_reach_with_rules(row, &scripted_row, shapes, rulebook)
                         });
                     // Its script chooses a refused power again next round.
                     let cast = (near
@@ -1568,7 +1573,7 @@ pub(super) fn think(
                             &me,
                             &fighter_now,
                             &cost,
-                            &scripted_row,
+                            (&scripted_row, shapes),
                             rulebook,
                         )
                     })
@@ -1677,6 +1682,7 @@ pub(super) fn think(
                 hostile: &hostile,
                 in_fight: &in_fight,
                 faces: &faces,
+                tactics: &hooks.tactic,
             };
             run_chooser(&ctx, fighter, &mut command, &mut thrown_now, &mut used_now);
         }
@@ -2101,6 +2107,47 @@ struct ChoiceStep<'a> {
     hostile: &'a dyn Fn(&Seen) -> bool,
     in_fight: &'a dyn Fn(&Seen) -> bool,
     faces: &'a dyn Fn(&Seen) -> bool,
+    /// The enemy tactic hooks (`hooks::best_bid`).
+    tactics: &'a crate::hooks::HookList<dyn crate::hooks::AiTactic>,
+}
+
+/// What the enemy tactic hooks see of a chooser's look (`hooks::AiView`):
+/// the living foes and allies (`ally`) it sees, nearest first.
+fn tactic_view(ctx: &ChoiceStep<'_>, ally: &dyn Fn(&Seen) -> bool) -> crate::hooks::AiView {
+    use crate::hooks::{AiSeen, AiView, MOST_AI_SEEN, MOST_AI_SPELLS, NO_ID};
+    let me = ctx.own.id;
+    let mut near: Vec<(f32, &Seen, bool)> = (ctx.seen.iter())
+        .filter(|entry| entry.alive && entry.id != me)
+        .filter_map(|entry| {
+            let foe = (ctx.hostile)(entry);
+            let distance = math::length(math::sub(entry.ps.origin, ctx.ps.origin)) * UNIT;
+            (foe || ally(entry)).then_some((distance, entry, foe))
+        })
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+    let mut view = AiView {
+        now_ms: ctx.now,
+        me: me.0,
+        target: ctx.target.map_or(NO_ID, |entry| entry.id.0),
+        ..AiView::default()
+    };
+    for (slot, (distance_m, entry, foe)) in view.seen.iter_mut().zip(&near) {
+        let rows = entry.running.rows();
+        let mut spells = [0; MOST_AI_SPELLS];
+        for (to, row) in spells.iter_mut().zip(rows) {
+            *to = *row;
+        }
+        *slot = AiSeen {
+            id: entry.id.0,
+            distance_m: *distance_m,
+            vitality_permille: (entry.health.clamp(0.0, 1.0) * 1000.0) as u16,
+            spell_count: rows.len().min(MOST_AI_SPELLS) as u16,
+            spells,
+            foe: u8::from(*foe),
+        };
+    }
+    view.seen_count = near.len().min(MOST_AI_SEEN) as u32;
+    view
 }
 
 /// Scores and applies a Force power, item or grenade of the character's own
@@ -2116,6 +2163,7 @@ fn run_chooser(
     let me_id = ctx.own.id;
     let distance = |other: &MotionState| math::length(math::sub(other.origin, ctx.ps.origin));
     let spell_facts = |row: u16| ctx.library.and_then(|library| library.spell_facts(row));
+    let shapes = crate::combat::force::Shapes::of(ctx.library);
     // Its side: the party for a party member, else its faction outside the party.
     let side =
         |entry: &Seen| entry.party == ctx.in_party && (ctx.in_party || entry.faction == ctx.mine);
@@ -2130,6 +2178,7 @@ fn run_chooser(
                 deaf: entry.deaf,
                 buff: entry.buff,
                 beast: entry.beast,
+                running: entry.running,
             };
             (distance(&entry.ps), mark)
         }),
@@ -2147,6 +2196,7 @@ fn run_chooser(
         },
         cost: ctx.cost,
         scripted: ctx.scripted,
+        shapes,
         spell_facts: &spell_facts,
         prerequisites: ctx.library.map(|library| &library.classes().prerequisites),
         fallen: ctx
@@ -2170,7 +2220,7 @@ fn run_chooser(
             (ctx.ps.origin, own_health),
             ctx.seen,
             &ally,
-            ctx.book,
+            (shapes, ctx.book),
         ),
         own_droid: ctx.sheet.flags & crate::combat::sheet::flags::DROID != 0,
         own_blade: !held_with_rules(ctx.sheet, &fighter_now, ctx.book)
@@ -2185,6 +2235,7 @@ fn run_chooser(
                         || entry.target == Some(me_id)
                         || ctx.target.is_some_and(|aimed| aimed.id == entry.id))
             },
+            shapes,
             ctx.book,
         ),
         target: ctx.target.map(|entry| {
@@ -2259,6 +2310,24 @@ fn run_chooser(
         .into_iter()
         .filter_map(|choice| options.iter().find(|(option, _)| option.choice == choice))
         .find(|(option, _)| doable(option));
+    let used = if ctx.tactics.is_empty() {
+        used
+    } else {
+        let power = |row: u16| {
+            options
+                .iter()
+                .find(|(option, _)| option.choice == choose::Choice::Power(row) && doable(option))
+        };
+        let view = tactic_view(ctx, &ally);
+        let bid = crate::hooks::best_bid(ctx.tactics, &view, &|row| power(row).is_some());
+        let own_score = used.map_or(0.0, |(option, _)| {
+            choose::score_with_rules(option, &scene, ctx.book)
+        });
+        match bid {
+            Some(bid) if bid.score_permille as f32 > own_score * 1000.0 => power(bid.row),
+            _ => used,
+        }
+    };
     if let Some((option, cast)) = used {
         let (applied, held_ms) = match option.choice {
             choose::Choice::Item(row) if !ctx.own_choice => {

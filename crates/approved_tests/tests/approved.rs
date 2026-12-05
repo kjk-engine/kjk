@@ -5495,7 +5495,8 @@ fn choice_effects() {
         ("heal below the limit", FORCE_POWER_HEAL, limit - 0.01, true),
     ];
     for (what, row, health, wanted) in wise {
-        assert_eq!(wise_for(row, health), wanted, "{what}");
+        let none = sim::combat::force::Shapes::none();
+        assert_eq!(wise_for(row, health, none), wanted, "{what}");
     }
     // A rank is outranked when the character knows a rank that lists it
     // as a prerequisite in `spells.2da`. Force Barrier (135) is needed by
@@ -5511,9 +5512,10 @@ fn choice_effects() {
         FORCE_POWER_MASTER_FORCE_BARRIER,
     );
     // Master Energy Resistance (133) needs Resist Energy 2 (40) and Resist
-    // Energy 1 (42). `force::of_row` orders only Resist Energy 1 and 2.
-    // Mass Stasis (44) needs Stun (46) and Stasis (29), and `force::of_row`
-    // puts all three on one line of the same level.
+    // Energy 1 (42). The first-party shapes order only Resist Energy 1 and
+    // 2. Mass Stasis (44) needs Stun (46) and Stasis (29), and the
+    // first-party shapes put all three on one line of the same level.
+    let none = sim::combat::force::Shapes::none();
     use sim::combat::spells::{
         FORCE_POWER_MASS_STASIS, FORCE_POWER_MASTER_ENERGY_RESISTANCE, FORCE_POWER_RESIST_ENERGY_1,
         FORCE_POWER_RESIST_ENERGY_2, FORCE_POWER_STASIS,
@@ -5586,7 +5588,7 @@ fn choice_effects() {
     ];
     for (what, row, known, wanted) in ranks {
         assert_eq!(
-            outranked(row, |r| known.contains(&r), &needs),
+            outranked(row, |r| known.contains(&r), &needs, none),
             wanted,
             "{what}"
         );
@@ -5635,7 +5637,7 @@ fn choice_effects() {
     ];
     for (what, row, known, wanted) in highest {
         assert_eq!(
-            highest_known(row, &knowing(known), Some(&needs)),
+            highest_known(row, &knowing(known), Some(&needs), none),
             wanted,
             "{what}"
         );
@@ -6021,6 +6023,44 @@ fn real_mods() {
         // mod it lacks are left out and named on the standard error.
         probed("real mods", &kjk::probes::real_mods(), 3 * named);
     }
+}
+
+/// Force Bleed, the sample mod in `samples/mods/sith-bleed`
+/// (`kjk::probes::sith_bleed`, `kjk sim probes --only "sith bleed"`): its
+/// rows merged, its compiled script up to date, its menu, level-up, cast, damage over time, save, status
+/// icon, an enemy's cast, a save and load and a co-op client's copy of the
+/// bleeding target. Native mod hooks add the lightsaber bonus, a second
+/// mock mod's damage hook runs beside it in both load orders, the same
+/// scene with both hooks ends with the same hash twice, and a test status
+/// hook and a test power hook change the target's vitality by their exact
+/// amounts. An enemy who knows the power waits until the target has stopped
+/// bleeding before it casts the power again. A test enemy tactic hook's bid
+/// is cast, and two bids of the same score follow the tie rule. No check is
+/// marked as expected to fail (`samples/mods/sith-bleed/GAPS.md`).
+/// Without a KOTOR 2 install every check is skipped and says so. Needs
+/// `--features rig`. (proposed 2026-12-05, awaiting approval)
+#[test]
+fn sith_bleed() {
+    #[cfg(not(feature = "rig"))]
+    println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("sith bleed", &kjk::probes::sith_bleed(), 22);
+}
+
+/// Storm Bolt, the sample mod in `samples/mods/storm-bolt`
+/// (`kjk::probes::power_registry`, `kjk sim probes --only "power
+/// registry"`). The mod's row casts as Force Lightning at level 2, for a
+/// player and for an enemy, and a save made during its channel loads. The
+/// level's digest differs without the mod's power file, and `kjk mod check`
+/// refuses each bad power file. Without a KOTOR 2 install every check is
+/// skipped and says so. Needs `--features rig`. (proposed 2026-12-05,
+/// awaiting approval)
+#[test]
+fn power_registry() {
+    #[cfg(not(feature = "rig"))]
+    println!("power_registry skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("power registry", &kjk::probes::power_registry(), 7);
 }
 
 /// TSL's workbench, lab station and upgrade bench (`kjk sim probes --only
@@ -9401,8 +9441,9 @@ fn console_page() {
 
 /// The rulebook (`data/rules/`, proposed 2026-10-24): `docs/RULEBOOK.md`
 /// is the page `cargo xtask rulebook` writes from it; every rule is read by
-/// the code; every literal constant in `crates/sim` is a rule's alias or
-/// listed in `data/rules/not-rules.txt` (`rules::audit`); a table change
+/// the code; every literal constant in `crates/sim` and `crates/sim_core`
+/// is a rule's alias or listed in `data/rules/not-rules.txt`
+/// (`rules::audit`); a table change
 /// changes its cell (`vfs::resolver::change_cell`) and, for each game
 /// installed, names a row and a column its table has.
 #[test]
@@ -10528,6 +10569,7 @@ fn synthetic_layered_resolver(
         lent: None,
         rows: Arc::default(),
         overlay_dirs: Vec::new(),
+        power_shapes: Arc::default(),
     }
 }
 

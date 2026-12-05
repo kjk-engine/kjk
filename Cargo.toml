@@ -15,6 +15,7 @@ fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
 sim = { path = "crates/sim" }
+sim_core = { path = "crates/sim_core" }
 original_find = { path = "crates/original_find" }
 original_hook = { path = "crates/original_hook" }
 collision = { path = "crates/collision" }
