@@ -289,6 +289,58 @@ pub mod flags {
     pub const ASSURED_HIT: u8 = 8;
 }
 
+/// Alignment mastery eligibility and Force/prestige class bits
+/// (`Sheet::mastery`), packed into one byte so `Sheet` stays `Copy`.
+pub mod mastery {
+    /// Character may receive alignment mastery bonuses (player character in
+    /// both games; party companions in TSL).
+    pub const ELIGIBLE: u8 = 1;
+    /// Jedi Guardian (`classes.2da` row 3).
+    pub const GUARDIAN: u8 = 2;
+    /// Jedi Consular (`classes.2da` row 4).
+    pub const CONSULAR: u8 = 4;
+    /// Jedi Sentinel (`classes.2da` row 5).
+    pub const SENTINEL: u8 = 8;
+    /// Jedi Weapon Master (11) or Sith Marauder (14).
+    pub const WARRIOR_PRESTIGE: u8 = 16;
+    /// Jedi Master (12) or Sith Lord (15).
+    pub const MYSTIC_PRESTIGE: u8 = 32;
+    /// Jedi Watchman (13) or Sith Assassin (16).
+    pub const SHADOW_PRESTIGE: u8 = 64;
+
+    /// Maps `(class_row, levels)` pairs to their alignment mastery bitmask,
+    /// keeping `ELIGIBLE` when `eligible` is set.
+    pub fn of_classes(classes: &[(u8, u8)], eligible: bool) -> u8 {
+        with_classes(if eligible { ELIGIBLE } else { 0 }, classes)
+    }
+
+    /// Recomputes the class mastery bits from `classes` while preserving
+    /// `ELIGIBLE` on `existing`.
+    pub fn with_classes(existing: u8, classes: &[(u8, u8)]) -> u8 {
+        let mut mask = existing & ELIGIBLE;
+        for &(class, levels) in classes {
+            if levels == 0 {
+                continue;
+            }
+            mask |= match class {
+                3 => GUARDIAN,
+                4 => CONSULAR,
+                5 => SENTINEL,
+                11 | 14 => WARRIOR_PRESTIGE,
+                12 | 15 => MYSTIC_PRESTIGE,
+                13 | 16 => SHADOW_PRESTIGE,
+                _ => 0,
+            };
+        }
+        mask
+    }
+
+    /// Counts how many bits in `pair` are set in `mask`.
+    pub(super) fn count(mask: u8, pair: u8) -> u8 {
+        (mask & pair).count_ones() as u8
+    }
+}
+
 /// Abilities, in `ABILITY_*` order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ability {
@@ -863,6 +915,9 @@ pub struct Sheet {
     /// `levels::JEDI_WEAPON_MASTER`), used by `passive::deflect_bonus`.
     /// Encoded beside the sheet in snapshots and saved party entries.
     pub weapon_master_level: u8,
+    /// Alignment mastery eligibility and Force/prestige class bits
+    /// (`mastery`), encoded beside the sheet after the bump.
+    pub mastery: u8,
     /// The feat attacks its weapons carry (`combat::picks`), encoded beside
     /// the sheet.
     pub picks: crate::combat::picks::Picks,
@@ -898,22 +953,109 @@ impl Sheet {
     pub fn pool_with_rules(&self, book: &rules::RuleBook) -> u16 {
         let sheet = &book.combat.sheet;
         if self.max_fp > 0 {
-            self.force_points()
+            self.force_points_with_rules(book)
         } else {
             (sheet.stamina_base + sheet.stamina_per_con * self.modifier(Ability::Constitution))
                 .max(sheet.stamina_least) as u16
         }
     }
 
+    /// Whether `self` is eligible for and currently has full Light Side
+    /// (`Some(true)`) or full Dark Side (`Some(false)`) alignment mastery.
+    pub fn mastery_side_with_rules(&self, book: &rules::RuleBook) -> Option<bool> {
+        let m = &book.progression.mastery;
+        if self.mastery & mastery::ELIGIBLE == 0 || self.mastery & !mastery::ELIGIBLE == 0 {
+            return None;
+        }
+        if self.good_evil >= m.light_min {
+            Some(true)
+        } else if self.good_evil <= m.dark_max {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Ability score bonuses (`[STR, DEX, CON, INT, WIS, CHA]`) granted by
+    /// `self`'s active alignment mastery.
+    pub fn mastery_abilities_with_rules(&self, book: &rules::RuleBook) -> [u8; 6] {
+        let mut bonus = [0u8; 6];
+        let Some(light) = self.mastery_side_with_rules(book) else {
+            return bonus;
+        };
+        let step = book.progression.mastery.ability_bonus;
+        let tsl = self.flags & flags::TSL != 0;
+        if light {
+            bonus[Ability::Strength as usize] = step.saturating_mul(mastery::count(
+                self.mastery,
+                mastery::GUARDIAN | mastery::WARRIOR_PRESTIGE,
+            ));
+            bonus[Ability::Constitution as usize] = step.saturating_mul(mastery::count(
+                self.mastery,
+                mastery::SENTINEL | mastery::SHADOW_PRESTIGE,
+            ));
+            let mystic = step.saturating_mul(mastery::count(
+                self.mastery,
+                mastery::CONSULAR | mastery::MYSTIC_PRESTIGE,
+            ));
+            let target = if tsl {
+                Ability::Wisdom
+            } else {
+                Ability::Charisma
+            };
+            bonus[target as usize] = mystic;
+        } else if tsl {
+            bonus[Ability::Dexterity as usize] = step.saturating_mul(mastery::count(
+                self.mastery,
+                mastery::SENTINEL | mastery::SHADOW_PRESTIGE,
+            ));
+        }
+        bonus
+    }
+
+    /// Whether Dark Side Sentinel mastery grants poison immunity (KOTOR 1).
+    pub fn mastery_poison_immune_with_rules(&self, book: &rules::RuleBook) -> bool {
+        self.mastery_side_with_rules(book) == Some(false)
+            && self.flags & flags::TSL == 0
+            && self.mastery & (mastery::SENTINEL | mastery::SHADOW_PRESTIGE) != 0
+    }
+
+    /// Extra `1d8` physical weapon damage dice granted by Dark Side
+    /// Guardian/Weapon Master/Marauder mastery.
+    pub fn mastery_damage_dice_with_rules(&self, book: &rules::RuleBook) -> u8 {
+        if self.mastery_side_with_rules(book) != Some(false) {
+            return 0;
+        }
+        let classes = mastery::count(self.mastery, mastery::GUARDIAN | mastery::WARRIOR_PRESTIGE);
+        book.progression
+            .mastery
+            .guardian_dark_dice
+            .saturating_mul(classes)
+    }
+
+    /// Maximum Force points added by Dark Side Consular/Master/Sith Lord
+    /// mastery.
+    pub fn mastery_fp_with_rules(&self, book: &rules::RuleBook) -> i32 {
+        if self.mastery_side_with_rules(book) != Some(false) {
+            return 0;
+        }
+        let classes = mastery::count(self.mastery, mastery::CONSULAR | mastery::MYSTIC_PRESTIGE);
+        book.progression.mastery.consular_dark_fp * i32::from(classes)
+    }
+
     /// Its most FP (`GetMaxForcePoints`), worked out as both executables
     /// do each time it is asked: the sheet's own (`max_fp`: the force dice
     /// its levels rolled, a template's `ForcePoints`, Force Sensitive's)
     /// plus the Wisdom modifier a level, and in K1 the Charisma modifier a
-    /// level too (TSL counts Wisdom alone), plus TSL's bonus (`bonus_fp`);
-    /// never below its level. So an ability raised, by a level or an
-    /// item, moves it at once, as it does there. It counts only for a
-    /// Force user: anyone else's bar is stamina (`pool`).
+    /// level too (TSL counts Wisdom alone), plus TSL's bonus (`bonus_fp`)
+    /// and Dark Side Consular mastery; never below its level. It counts only
+    /// for a Force user: anyone else's bar is stamina (`pool`).
     pub fn force_points(&self) -> u16 {
+        self.force_points_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Sheet::force_points`] reading a live [`rules::RuleBook`].
+    pub fn force_points_with_rules(&self, book: &rules::RuleBook) -> u16 {
         if self.max_fp == 0 {
             return 0;
         }
@@ -922,9 +1064,12 @@ impl Sheet {
             per_level += self.modifier(Ability::Charisma);
         }
         let level = i32::from(self.level);
-        (i32::from(self.max_fp) + per_level * level + i32::from(self.bonus_fp))
-            .max(level)
-            .clamp(0, i32::from(u16::MAX)) as u16
+        (i32::from(self.max_fp)
+            + per_level * level
+            + i32::from(self.bonus_fp)
+            + self.mastery_fp_with_rules(book))
+        .max(level)
+        .clamp(0, i32::from(u16::MAX)) as u16
     }
 
     /// The weapon in the right hand, else fists.
@@ -1062,6 +1207,7 @@ impl Sheet {
             save_bonus: [0; 3],
             form: 0,
             weapon_master_level: 0,
+            mastery: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1128,6 +1274,7 @@ impl Sheet {
                 Some(Carried { row: 89, count: 1 }),
                 Some(Carried { row: 64, count: 2 }),
                 Some(Carried { row: 99, count: 1 }),
+                None,
             ],
             skills: [0; 8],
             gear: Gear::default(),
@@ -1137,6 +1284,7 @@ impl Sheet {
             save_bonus: [0; 3],
             form: 0,
             weapon_master_level: 0,
+            mastery: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1215,6 +1363,7 @@ impl Sheet {
                 Some(Carried { row: 64, count: 1 }),
                 None,
                 None,
+                None,
             ],
             skills: [0; 8],
             gear: Gear::default(),
@@ -1224,6 +1373,7 @@ impl Sheet {
             save_bonus: [0; 3],
             form: 0,
             weapon_master_level: 0,
+            mastery: 0,
             picks: Default::default(),
             bar: Default::default(),
         }
@@ -1261,7 +1411,14 @@ impl Sheet {
         for weapon in &self.weapons {
             write_fixed(out, weapon.as_ref(), &Weapon::UNARMED, encode_weapon);
         }
-        for carried in &self.items {
+        let kinds = if versions.snapshot
+            >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1
+        {
+            KINDS
+        } else {
+            KINDS - 1
+        };
+        for carried in &self.items[..kinds] {
             write_fixed(out, carried.as_ref(), &Carried::BLANK, Carried::encode);
         }
         out.bytes(&self.skills);
@@ -1301,7 +1458,12 @@ impl Sheet {
             *weapon = read_fixed(input, &Weapon::UNARMED, decode_weapon, "weapon flag")?;
         }
         let mut items = [None; KINDS];
-        for carried in &mut items {
+        let kinds = if input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
+            KINDS
+        } else {
+            KINDS - 1
+        };
+        for carried in &mut items[..kinds] {
             *carried = read_fixed(input, &Carried::BLANK, Carried::decode, "item flag")?;
         }
         let skills = input.array()?;
@@ -1336,6 +1498,7 @@ impl Sheet {
             save_bonus,
             form,
             weapon_master_level: 0,
+            mastery: 0,
             picks: Default::default(),
             bar: Default::default(),
         })

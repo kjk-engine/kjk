@@ -134,24 +134,30 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   the campaign's own logo.
 - The main menu is in the game played last (`game::menu_figure`): the
   newer of the newest save (one's own or a copy of a host's) and the note
-  every machine keeps beside the saves of the module it last played and
-  how its game was won (`played.json`, `saves::Played`), so a guest who
-  never saves is kept up to date too. A KOTOR 1 game's menu is in KOTOR
-  1's colours with Malak (`mainmenu`); a KOTOR 2 game's in its own with
-  the story's Sith Lord, as KOTOR 2 picks him from its global
-  `GBL_MAIN_SITH_LORD` (the newest save's: its story, else its world):
-  Sion (`mainmenu01`; its prologue sets 0), Nihilus (`mainmenu03`;
-  meeting Visas sets 2), Traya (`mainmenu02`) once on Malachor V, and
-  after a game won the player's own character standing in the dark
-  side's stance on the empty stage (`mainmenu05`) after a dark-side end,
-  Kreia (`mainmenu04`) after a light-side one. One showing
-  of Nihilus in eight has the Twi'lek dancers KOTOR 2 ships and never
-  shows (`mainmenu06`). The model's smoke and mist play and its lights
-  light it, its ambient-only lights as the view's ambient; seen from its
-  `camerahook` through the 3D screens' lens (`STAGE_FOV` top to bottom)
-  at the layout's scale, its view reaching the window's sides
-  (`ControlState::wide`). `KJK_MENU_FIGURE=<model>`
-  stands a model there whatever the saves say.
+  every machine keeps beside the saves of the module it last played, how
+  its game was won, and how many times KOTOR 2 has been completed
+  (`played.json`, `saves::Played`), so a guest who never saves is kept up
+  to date too. A KOTOR 1 game's menu is in KOTOR 1's colours with Malak
+  (`mainmenu`); a KOTOR 2 game's in its own with the story's Sith Lord,
+  as KOTOR 2 picks him from its global `GBL_MAIN_SITH_LORD` (the newest
+  save's: its story, else its world): Sion (`mainmenu01`; `001EBO` and
+  `101PER` set 0), `mainmenu02` (1; TSLRCM replaces it with Nihilus and
+  the dancing Twi'leks and sets 1 in `k_align_movie` once
+  `GBL_GAME_COMPLETE > 2`), Nihilus (`mainmenu03`; meeting Visas sets 2
+  when `GBL_GAME_COMPLETE <= 2`), Kreia (`mainmenu04`; `262TEL` `atrend3`
+  sets 3 for light or neutral), the player's own dark-side character
+  standing in the dark side's stance on the empty stage (`mainmenu05`;
+  `262TEL` `atrend3` sets 4 for dark side), and `mainmenu06` (5; vanilla's
+  `k_align_movie` sets 5 once `GBL_GAME_COMPLETE > 2`). After a game
+  won, the player's own character stands there after a dark-side end,
+  and Kreia after a light-side one. New KOTOR 2 games seed
+  `GBL_GAME_COMPLETE` from `played.json`'s `tsl_completed` (matching
+  `GameCompleted` in `swkotor2.ini`). The model's smoke and mist play
+  and its lights light it, its ambient-only lights as the view's ambient;
+  seen from its `camerahook` through the 3D screens' lens (`STAGE_FOV`
+  top to bottom) at the layout's scale, its view reaching the window's
+  sides (`ControlState::wide`). `KJK_MENU_FIGURE=<model>` stands a model
+  there whatever the saves say.
 - 3D views (`game::gui_scene`): a screen names one per control
   (`ui::vm::SceneView`: the main menu's turning model, the character
   page's party member, class select's six figures, the upgrade bench's

@@ -594,6 +594,8 @@ fn rules() -> Checks {
         shield_breaker(),
         companion_abilities(),
         dialogue_feats(),
+        alignment_mastery(),
+        tsl_created_character_unarmed_dueling(),
     ]
 }
 
@@ -2560,4 +2562,220 @@ fn dialogue_feats() -> (&'static str, Result<String, String>) {
             (Some("0".into()), Some("0".into())),
         ]);
     ("dialogue_feats", check(ok, format!("{res:?}")))
+}
+
+/// Alignment mastery: extreme light (100) and extreme dark (0) grant each
+/// Jedi or Sith class its mastery bonus dynamically, PC-only in KOTOR 1 and
+/// stacked with prestige classes (plus eligible for companions) in KOTOR 2.
+fn alignment_mastery() -> (&'static str, Result<String, String>) {
+    use crate::combat::Fighter;
+    use crate::combat::effects::sheet_now;
+    use crate::combat::force::crowd::immunity;
+    use crate::combat::sheet::{Ability, flags, mastery};
+
+    let sword = weapon(5, feats::PROFICIENCY_MELEE);
+    let make = |tsl: bool, good_evil: u8, classes: &[(u8, u8)], eligible: bool| {
+        let mut sheet = Sheet {
+            level: 14,
+            abilities: [10; 6],
+            max_fp: 40,
+            good_evil,
+            flags: if tsl { flags::TSL } else { 0 },
+            mastery: mastery::of_classes(classes, eligible),
+            weapons: [Some(sword), None],
+            ..Sheet::commoner()
+        };
+        let fighter = Fighter::of(&sheet);
+        sheet = sheet_now(sheet, &fighter, 0);
+        sheet
+    };
+
+    // K1 Dark Side Guardian (`Orzo Sordana`: Longsword 1d8 + 3 base damage = 1-11 -> 2-19).
+    let longsword = Weapon {
+        dice: 1,
+        die: 8,
+        damage_bonus: 3,
+        ..sword
+    };
+    let ds_guardian = Sheet {
+        abilities: [10; 6],
+        good_evil: 0,
+        mastery: mastery::of_classes(&[(1, 5), (3, 9)], true),
+        weapons: [Some(longsword), None],
+        ..Sheet::commoner()
+    };
+    let ds_range = damage::damage_range(&ds_guardian, &longsword);
+    let off_max = Sheet {
+        good_evil: 1,
+        ..ds_guardian
+    };
+    let near_ds_range = damage::damage_range(&off_max, &longsword);
+
+    // K1 Light Side Guardian (+3 STR), K1 DS Sentinel (Poison Immunity), K1 DS Consular (+50 FP).
+    let k1_ls_guard = make(false, 100, &[(3, 5)], true);
+    let k1_ds_sent = make(false, 0, &[(5, 5)], true);
+    let k1_ds_cons = make(false, 0, &[(4, 5)], true);
+    let k1_cons_base = make(false, 50, &[(4, 5)], true);
+    let k1_comp_ds = make(false, 0, &[(3, 5)], false);
+
+    // K2 stacked base + prestige (Guardian + Weapon Master DS = +2d8, LS = +6 STR; Sentinel DS = +3 DEX; companion eligible).
+    let k2_ds_stack = make(true, 0, &[(3, 15), (11, 3)], true);
+    let k2_ls_stack = make(true, 100, &[(3, 15), (11, 3)], true);
+    let k2_comp_ds_sent = make(true, 0, &[(5, 10)], true);
+
+    let k2_ds_range = damage::damage_range(&k2_ds_stack, &longsword);
+    let ds_saber = Weapon {
+        delivery: crate::combat::sheet::Delivery::Saber(crate::combat::sheet::SaberShape::Single),
+        ..longsword
+    };
+    let ds_blaster = Weapon {
+        delivery: crate::combat::sheet::Delivery::Blaster(crate::combat::sheet::Blaster::Pistol),
+        ..longsword
+    };
+    let ds_saber_range = damage::damage_range(&ds_guardian, &ds_saber);
+    let ds_blaster_range = damage::damage_range(&ds_guardian, &ds_blaster);
+    let ds_unarmed_range = damage::damage_range(&ds_guardian, &Weapon::UNARMED);
+    let poison_ok = k1_ds_sent.gear.immune_to(immunity::POISON);
+    let fp_diff = i32::from(k1_ds_cons.force_points()) - i32::from(k1_cons_base.force_points());
+    let k1_comp_dice = k1_comp_ds.mastery_damage_dice_with_rules(&rules::DEFAULTS);
+
+    let ok = ds_range == (5, 19)
+        && near_ds_range == (4, 11)
+        && ds_saber_range == (5, 19)
+        && ds_blaster_range == (5, 19)
+        && ds_unarmed_range == (1, 3)
+        && k1_ls_guard.abilities[Ability::Strength as usize] == 13
+        && poison_ok
+        && fp_diff == 50
+        && k1_comp_dice == 0
+        && k2_ds_range == (6, 27)
+        && k2_ls_stack.abilities[Ability::Strength as usize] == 16
+        && k2_comp_ds_sent.abilities[Ability::Dexterity as usize] == 13;
+    (
+        "alignment_mastery",
+        check(
+            ok,
+            format!(
+                "k1 ds guard {ds_range:?} (at ge=1 {near_ds_range:?}, saber {ds_saber_range:?}, blaster {ds_blaster_range:?}, unarmed {ds_unarmed_range:?}), ls str {}, sent poison {poison_ok}, \
+                 cons +fp {fp_diff}, k1 comp dice {k1_comp_dice}, k2 ds stack {k2_ds_range:?}, \
+                 k2 ls str {}, k2 comp dex {}",
+                k1_ls_guard.abilities[Ability::Strength as usize],
+                k2_ls_stack.abilities[Ability::Strength as usize],
+                k2_comp_ds_sent.abilities[Ability::Dexterity as usize],
+            ),
+        ),
+    )
+}
+
+/// Creating a character in a TSL module preserves `flags::TSL`, and
+/// Dueling adds its attack and defense bonuses while unarmed (both on the
+/// sheet and in live unarmed combat hits).
+fn tsl_created_character_unarmed_dueling() -> (&'static str, Result<String, String>) {
+    use crate::combat::sheet::flags;
+    use crate::creation::Creation;
+    use crate::levels::{Choices, Classes};
+    use crate::module::{ObjectData, ObjectKind, Placement, Repute};
+    use crate::persona::Persona;
+    use crate::{Guests, StepReason, TickInput, WorldConfig};
+
+    let run = || -> Result<String, String> {
+        let mut classes = Classes::default();
+        classes.classes.push(class(&[feats::DUELING[0]], &[]));
+        classes.classes[0].hit_die = 10;
+        let library = crate::probe::library("", Vec::<(&str, _)>::new()).with_classes(classes);
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("no ground")?).clone();
+        data.game = "tsl".into();
+        data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+        data.entry.position = crate::determinism::ground_point(-4.0, 0.0, 0.0);
+        data.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Creature,
+            tag: "dummy".into(),
+            sheet: Some(Sheet {
+                faction: factions::HOSTILE_1,
+                abilities: [10; 6],
+                defence: 10,
+                max_hp: 200,
+                ..Sheet::commoner()
+            }),
+            ..ObjectData::unknown(
+                "dummy",
+                crate::determinism::ground_point(-4.0, 1.0, 0.0),
+                180.0,
+            )
+        }));
+        let level = ground.with_module(data).with_scripts(library);
+        let mut world = SimWorld::new(
+            WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: [0.0; 3],
+                yaw: 0.0,
+                sheet: Sheet::commoner(),
+                guests: Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|e| e.to_string())?;
+        world.create(&Creation {
+            persona: Persona {
+                seat: crate::Seat(0),
+                appearance: 0,
+                gender: 0,
+                portrait: 0,
+                name: "Exile".into(),
+            },
+            abilities: [10, 10, 10, 10, 10, 10],
+            choices: Choices {
+                class: 0,
+                feats: vec![feats::DUELING[0]],
+                ..Choices::default()
+            },
+        })?;
+        let snap0 = world.snapshot();
+        let me = snap0.own(crate::Seat(0)).ok_or("no pc")?;
+        let pc = me.sheet.ok_or("no pc sheet")?;
+        let has_tsl = pc.flags & flags::TSL != 0;
+        let hand_atk = damage::in_hand(&pc, 0).attack_bonus;
+        let defence = pc.defence();
+        let dummy = snap0
+            .entities
+            .iter()
+            .find(|e| e.id != me.id && e.fighter.is_some())
+            .ok_or("no dummy")?;
+        let yaw = crate::math::atan2_deg(
+            dummy.position[1] - me.position[1],
+            dummy.position[0] - me.position[0],
+        );
+        let cmd = crate::Command {
+            angles: [0, crate::math::degrees_to_short(yaw), 0],
+            buttons: crate::input::buttons::ATTACK,
+            ..crate::Command::default()
+        };
+        let mut struck = false;
+        for tick in 1..=200u64 {
+            let mut input = TickInput::default();
+            input.insert(crate::Seat(0), cmd);
+            let snap = crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+            if let Some(d) = snap
+                .entities
+                .iter()
+                .find(|e| e.id == dummy.id)
+                .and_then(|e| e.fighter)
+                && d.hp < 200 * 100
+            {
+                struck = true;
+                break;
+            }
+        }
+        let detail =
+            format!("has_tsl {has_tsl}, hand_atk {hand_atk}, defence {defence}, struck {struck}");
+        if has_tsl && hand_atk == 1 && defence == 11 && struck {
+            Ok(detail)
+        } else {
+            Err(detail)
+        }
+    };
+    ("tsl_created_character_unarmed_dueling", run())
 }

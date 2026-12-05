@@ -43,10 +43,11 @@ fn meter_exposure(
     let px = clamp(raw_px, vec2<i32>(0), tex_dims - vec2<i32>(1));
 
     let rgb = sanitize_hdr(textureLoad(scene_tex, px, 0i).rgb);
+    let peak = max(rgb.r, max(rgb.g, rgb.b));
     let luma = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     let idx = min(lid, 255u);
-    if luma > 1e-4 {
-        shared_log[idx] = log2(clamp(luma, 1e-4, 60000.0));
+    if luma > 1e-4 && peak <= 4.0 {
+        shared_log[idx] = log2(clamp(luma, 1e-4, 4.0));
         shared_w[idx] = 1.0;
     } else {
         shared_log[idx] = 0.0;

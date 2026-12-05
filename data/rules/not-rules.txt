@@ -68,6 +68,7 @@ crates/sim/src/combat/bar.rs DEVICE  # a device slot's wire tag
 crates/sim/src/combat/bar.rs EMPTY  # an empty slot's wire tag
 crates/sim/src/combat/bar.rs FILLED  # the action bar's layout: the slots its own fill uses
 crates/sim/src/combat/bar.rs KEPT  # the action bar's layout: the slots the HUD always shows
+crates/sim/src/combat/bar.rs MINE  # format bit index: preserves Contents::others bit layout across older saves
 crates/sim/src/combat/bar.rs SHELVES  # table width: the Shelf enum's variants, in the wheel's order
 crates/sim/src/combat/bar.rs SLOTS  # the action bar's layout: its number of slots
 crates/sim/src/combat/damage.rs WHOLE_CADENCE_MS  # derived: the round over the pace
@@ -166,7 +167,6 @@ crates/sim/src/combat/items.rs COLD  # a damageflags bit
 crates/sim/src/combat/items.rs ELECTRICAL  # a damageflags bit
 crates/sim/src/combat/items.rs FIRE  # a damageflags bit
 crates/sim/src/combat/items.rs INJECT  # a script constant's number (ANIMATION_FIREFORGET_INJECT)
-crates/sim/src/combat/items.rs KINDS  # a snapshot array's size
 crates/sim/src/combat/items.rs REDRAW_BIT  # a bit flag in the snapshot's readied-grenade byte
 crates/sim/src/combat/mind.rs AIM_STEP  # Command::aim's wire step
 crates/sim/src/combat/mind.rs SWINGS  # the movement keys that pick each swing (input axes)
@@ -228,6 +228,13 @@ crates/sim/src/combat/sheet.rs DEMOLITIONS  # skills.2da row
 crates/sim/src/combat/sheet.rs DOUBLE  # a bit flag
 crates/sim/src/combat/sheet.rs DROID  # a sheet flag bit; racialtypes.2da row
 crates/sim/src/combat/sheet.rs DROID_INTERFACE  # feat.2da row
+crates/sim/src/combat/sheet.rs ELIGIBLE  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs GUARDIAN  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs CONSULAR  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs SENTINEL  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs WARRIOR_PRESTIGE  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs MYSTIC_PRESTIGE  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs SHADOW_PRESTIGE  # a sheet mastery bit
 crates/sim/src/combat/sheet.rs DROID_TRICK  # feat.2da row
 crates/sim/src/combat/sheet.rs DUAL_STRIKE  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs DUELING  # feat.2da row(s)
@@ -356,6 +363,7 @@ crates/sim/src/input.rs FORCE_LIGHTNING  # bit flag: a command button
 crates/sim/src/input.rs FORCE_POWER  # bit flag: a command button
 crates/sim/src/input.rs GRENADE  # bit flag: a command button
 crates/sim/src/input.rs KICK  # bit flag: a held command button
+crates/sim/src/input.rs LAUNCHER  # bit flag: a held command button
 crates/sim/src/input.rs LAY_MINE  # bit flag: a command button
 crates/sim/src/input.rs MEDPAC  # bit flag: a command button
 crates/sim/src/input.rs SABER_STYLE  # bit flag: a command button
@@ -783,7 +791,7 @@ crates/sim/src/action.rs BAR  # a player action's wire tag
 crates/sim/src/action.rs FEAT  # a player action's wire tag
 crates/sim/src/world/stances.rs NOBODY  # a name the stance table reads: no template, no tag, not a seat's
 crates/sim/src/world/stances.rs SEAT  # a name the stance table reads: a seat's own character
-crates/sim_core/src/stages.rs ALL  # the stages in tick order
+crates/sim/src/world/stages.rs ALL  # the stages in tick order
 crates/sim/src/notice.rs ALL  # the party screen refusals in their wire order
 crates/sim/src/notice.rs ROSTER_CANCEL  # a party screen flags byte bit
 crates/sim/src/notice.rs ROSTER_OPEN  # a party screen flags byte bit
