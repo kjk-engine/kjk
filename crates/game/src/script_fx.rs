@@ -488,9 +488,8 @@ struct Live {
     until: Option<u64>,
     lasting: bool,
     source: Option<SimId>,
-    /// The node of its row it stands on. A row names at most one model
-    /// for each node.
-    node: Node,
+    /// Its place among the models its row spawns, a beam last.
+    part: usize,
     frames: u32,
     kept: Kept,
     glows: bool,
@@ -1695,7 +1694,7 @@ fn spawn(
             .iter()
             .map(|(node, name)| (*node, name))
             .chain(beam);
-        for (node, name) in models {
+        for (part, (node, name)) in models.enumerate() {
             let Some(Loaded::Ready(Some((model, textures)))) = view.models.get(name) else {
                 continue;
             };
@@ -1802,7 +1801,7 @@ fn spawn(
                 } else {
                     None
                 },
-                node,
+                part,
                 frames: 0,
                 kept: asked.kept,
                 glows: asked.glows,
@@ -2119,7 +2118,7 @@ fn draw(
             shown: live.frames >= HIDDEN_FRAMES,
             key: live.kept.map(|kept| LightKey {
                 kept,
-                node: live.node,
+                part: live.part,
                 lasting: live.lasting,
                 source: live.source,
             }),
@@ -2391,13 +2390,15 @@ fn body_node(
 }
 
 /// What a light of a lasting effect is shared by. That is the character
-/// and row the sim keeps the effect as, the node of the row's model, and a
-/// beam's source. A row's start models last and its end models do not, so
-/// an end model never shares the light of a start model.
+/// and row the sim keeps the effect as, the model's place among the row's
+/// models, and a beam's source. Two models of one row on the same node,
+/// such as a power's fizzle and its beam at the hand, keep a light each. A
+/// row's start models last and its end models do not, so an end model never
+/// shares the light of a start model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct LightKey {
     kept: (SimId, u16),
-    node: Node,
+    part: usize,
     lasting: bool,
     source: Option<SimId>,
 }

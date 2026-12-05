@@ -6671,9 +6671,8 @@ impl Engine<'_> {
     /// asker of a conversation that is ending too, and it moves a store
     /// only from the main character to the body acting.
     fn acting_for_screen(&self) -> ObjectId {
-        self.seated_user()
-            .or(self.event.leads)
-            .unwrap_or_else(|| self.view.host(&self.state.party)[1])
+        let [_, acting] = self.view.host(&self.state.party);
+        self.seated_user().or(self.event.leads).unwrap_or(acting)
     }
 
     /// Whether `id` is a player's character: a PC, the companion leading in

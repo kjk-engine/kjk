@@ -4,7 +4,7 @@
 
 use sim::SimId;
 
-use super::{Lamp, LightKey, Node, lit_copies};
+use super::{Lamp, LightKey, lit_copies};
 use crate::probe_kit::{Checks, check};
 
 /// The checks, for `stacked_effect_lights` in the approved tests.
@@ -37,13 +37,14 @@ const OTHER: u16 = 2068;
 /// How many copies of the sparks eleven conversations leave on the HK.
 const COPIES: usize = 11;
 
-/// A shown model of a lasting effect of row `row` on the HK, at `node`.
-fn lamp(row: u16, node: Node) -> Lamp {
+/// A shown model of a lasting effect of row `row` on the HK, the `part`th
+/// model its row spawns.
+fn lamp(row: u16, part: usize) -> Lamp {
     Lamp {
         shown: true,
         key: Some(LightKey {
             kept: (HK, row),
-            node,
+            part,
             lasting: true,
             source: None,
         }),
@@ -61,7 +62,7 @@ const KEYLESS: Lamp = Lamp {
 /// Eleven copies of the sparks effect on the HK give one light, the first
 /// copy's.
 fn stacked_copies_one_light() -> Result<String, String> {
-    let lamps = vec![lamp(SPARKS, Node::Root); COPIES];
+    let lamps = vec![lamp(SPARKS, 0); COPIES];
     let lit = lit_copies(&lamps);
     check(
         lit == [0],
@@ -72,7 +73,7 @@ fn stacked_copies_one_light() -> Result<String, String> {
 /// Two different effects on the HK, twice each, keep a light each, in the
 /// order they came. Two effects with no key both light.
 fn different_effects_two_lights() -> Result<String, String> {
-    let (sparks, other) = (lamp(SPARKS, Node::Root), lamp(OTHER, Node::Root));
+    let (sparks, other) = (lamp(SPARKS, 0), lamp(OTHER, 0));
     let lit = lit_copies(&[sparks, other, sparks, other, KEYLESS, KEYLESS]);
     let want = [0, 1, 4, 5];
     check(
@@ -81,11 +82,12 @@ fn different_effects_two_lights() -> Result<String, String> {
     )
 }
 
-/// A row with a model at the feet and one at the middle, stacked eleven
-/// times, gives two lights, one for each model. Each copy spawns its
-/// models one after the other.
+/// A row with two models, stacked eleven times, gives two lights, one for
+/// each model. The two models may stand on one node, as a power's fizzle
+/// and its beam do at the hand. Each copy spawns its models one after the
+/// other.
 fn every_model_of_a_row_lights() -> Result<String, String> {
-    let copy = [lamp(SPARKS, Node::Root), lamp(SPARKS, Node::Impact)];
+    let copy = [lamp(SPARKS, 0), lamp(SPARKS, 1)];
     let lamps: Vec<Lamp> = copy.iter().copied().cycle().take(2 * COPIES).collect();
     let lit = lit_copies(&lamps);
     check(
@@ -97,7 +99,7 @@ fn every_model_of_a_row_lights() -> Result<String, String> {
 /// The model a lasting effect plays as it ends stands at the feet, as its
 /// lasting model does, while the lasting model fades. Both give a light.
 fn an_end_model_keeps_its_light() -> Result<String, String> {
-    let lasting = lamp(SPARKS, Node::Root);
+    let lasting = lamp(SPARKS, 0);
     let mut ending = lasting;
     if let Some(key) = &mut ending.key {
         key.lasting = false;
@@ -112,9 +114,9 @@ fn an_end_model_keeps_its_light() -> Result<String, String> {
 /// A first copy still hidden after it was spawned gives no light. The
 /// second copy, shown, gives the light.
 fn a_hidden_copy_gives_no_light() -> Result<String, String> {
-    let mut hidden = lamp(SPARKS, Node::Root);
+    let mut hidden = lamp(SPARKS, 0);
     hidden.shown = false;
-    let lit = lit_copies(&[hidden, lamp(SPARKS, Node::Root), lamp(SPARKS, Node::Root)]);
+    let lit = lit_copies(&[hidden, lamp(SPARKS, 0), lamp(SPARKS, 0)]);
     check(
         lit == [1],
         format!("a hidden copy then two shown copies light {lit:?}, [1] wanted"),
@@ -124,14 +126,9 @@ fn a_hidden_copy_gives_no_light() -> Result<String, String> {
 /// When the first copy gives no glow in a frame, the first copy that
 /// glows gives the light instead.
 fn a_glowing_copy_lights_first() -> Result<String, String> {
-    let mut dark = lamp(SPARKS, Node::Root);
+    let mut dark = lamp(SPARKS, 0);
     dark.glowing = false;
-    let lit = lit_copies(&[
-        dark,
-        dark,
-        lamp(SPARKS, Node::Root),
-        lamp(SPARKS, Node::Root),
-    ]);
+    let lit = lit_copies(&[dark, dark, lamp(SPARKS, 0), lamp(SPARKS, 0)]);
     check(
         lit == [2],
         format!("two copies without a glow then two with one light {lit:?}, [2] wanted"),

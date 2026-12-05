@@ -9,8 +9,8 @@
 //! sure T3-M4 starts the prologue with nothing in his hands, on his sheet
 //! as well as among his items. In a third check Bao-Dur leads the party
 //! and uses the Ebon Hawk's workbench (003ebo), answering its conversation
-//! as a player would. The main character keeps the game's own 1 rank in
-//! Awareness, and Bao-Dur has 10. Bao-Dur must be the bench's maker, as
+//! as a player would. The main character keeps the game's own rank in
+//! Awareness, which is 1. Bao-Dur must be the bench's maker, as
 //! TSL's panel reads the character the player controls. He must then make
 //! the upgrade `u_r_targ_01`, which needs 4 ranks of Awareness, more than
 //! the main character has and no more than Bao-Dur has. Skipped without

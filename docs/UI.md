@@ -318,8 +318,9 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   his skills reach. The bench's maker is the character the player
   controls, because TSL's panel reads `GetPlayerCreature()`. While the
   bench's conversation runs, the maker is the player's body that uses
-  the conversation. Otherwise the maker is the body the first player
-  acts through, which is the companion leading, while one leads. The
+  the conversation. Otherwise, when a guest's companion used the bench,
+  the maker is that companion. Otherwise the maker is the body the first
+  player acts through, which is the companion leading, while one leads. The
   maker is not the main character that the benches' scripts pass. UI
   probe `bench_screens`. Item names leave out TSL's sort keys in braces
   (`{cr 02}Crystal, Rubat`, `fmt_odyssey::tlk::unbraced`, as
