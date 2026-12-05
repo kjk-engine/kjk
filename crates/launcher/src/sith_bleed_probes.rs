@@ -8,6 +8,11 @@
 //! The install's own `override` folder and the Steam Workshop are left out,
 //! so that other mods on this machine change nothing.
 //!
+//! The checks of the mod hooks (`sim::hooks`) register native hooks in the
+//! worlds they step, as a mod's code would: Sith Bleed's damage hook, the
+//! damage hook of a second mock mod, and a status hook and a power hook for
+//! the row.
+//!
 //! A check that fails because the engine lacks something is marked with
 //! `sim::probe::expected_failure` and the missing piece. Such a check fails
 //! the run once it passes, so the pull request that adds the piece must
@@ -16,12 +21,16 @@
 //! Without a KOTOR 2 install every check is skipped and says so.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use fmt_odyssey::ResType;
 use kjk_game::profile::LoadedProfile;
 use sim::{SimId, Snapshot};
 use sim::combat::sheet::{Rows, Sheet};
+use sim::hooks::{
+    CastCtx, CmdKind, DamageCtx, DamageHook, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
+    HookKey, Hooks, LastingView, StatDelta, UNTYPED,
+};
 use sim::probe::{Checks, check};
 use vfs::Game;
 use vfs::resolver::Resolver;
@@ -63,6 +72,21 @@ const EVERY_MS: u64 = 1000;
 const FOR_MS: u64 = 12_000;
 const SABER_BONUS: (&str, f64) = ("saber_bonus", 10.0);
 
+/// The second mock mod beside Sith Bleed. Its damage hook sets the factor
+/// of every lightsaber hit to exactly 2 times, whatever the hooks before it
+/// did, so its place in the order shows in the damage.
+const MOCK_ID: &str = "saber-double";
+const MOCK_PERMILLE: u32 = 2000;
+
+/// The test status hook drains 10 vitality points a second (one hundredth
+/// of a point each millisecond) from a character the power bleeds, on top
+/// of the bleed.
+const DRAIN_PER_MS: i32 = 1;
+
+/// The test power hook deals 7 whole points to the character the power is
+/// aimed at, once per cast.
+const POWER_HOOK_DAMAGE: i32 = 7;
+
 /// A KOTOR 2 module and the creature the power is cast at there.
 const STAGE: (&str, &str) = ("202tel", "guard");
 
@@ -84,13 +108,25 @@ struct Bleed {
     target: usize,
     row: u16,
     saber_bonus: i64,
+    /// The step before the first lightsaber hit on the bleeding target,
+    /// found once (`split`).
+    split: OnceLock<Result<Split, String>>,
+}
+
+/// The step before the first lightsaber hit that strikes the target while
+/// it bleeds: when it is (ms after the start), the snapshot, and the same
+/// snapshot with the bleed taken off the target.
+struct Split {
+    ms: u64,
+    bleeding: Snapshot,
+    clean: Snapshot,
 }
 
 type Case = fn(&Bleed) -> Result<String, String>;
 
 /// The checks: a name, the check, and for a check that fails because the
 /// engine lacks something, the missing piece.
-const CASES: [(&str, Case, Option<&str>); 15] = [
+const CASES: [(&str, Case, Option<&str>); 20] = [
     ("row", row, None),
     ("compiles", compiles, None),
     ("script", script, None),
@@ -101,14 +137,12 @@ const CASES: [(&str, Case, Option<&str>); 15] = [
     ("damage_over_time", damage_over_time, None),
     ("save", save, None),
     ("status_icon", status_icon, None),
-    (
-        "saber_bonus",
-        saber_bonus,
-        Some(
-            "no hook changes a lightsaber hit's damage by the target's lasting effects, and \
-             damage::assess_with_rules sees only the target's sheet.",
-        ),
-    ),
+    ("saber_bonus", saber_bonus, None),
+    ("two_mods", two_mods, None),
+    ("load_order", load_order, None),
+    ("same_twice", same_twice, None),
+    ("status_hook", status_hook, None),
+    ("power_hook", power_hook, None),
     ("enemy_casts", enemy_casts, None),
     (
         "enemy_waits",
@@ -171,6 +205,7 @@ fn open() -> Option<Result<Bleed, String>> {
             target,
             row,
             saber_bonus: saber_bonus as i64,
+            split: OnceLock::new(),
         })
     })())
 }
@@ -462,58 +497,249 @@ fn status_icon(data: &Bleed) -> Result<String, String> {
     )
 }
 
-/// A lightsaber hit on a bleeding target deals 10% more damage than the
-/// same hit on the same target without the bleed. The caster casts the
-/// power and then attacks with a lightsaber. At the step before the first
-/// hit that strikes while the target bleeds, the scene is split in two: one
-/// as it is, and one with the bleed taken off the target (the lasting
-/// effects of the row and the poison). Both take the same step with the same
-/// dice, so the hit differs only by the bleed.
-fn saber_bonus(data: &Bleed) -> Result<String, String> {
-    let stage = &data.stage;
-    let start = start_with(data, caster(data.row), FAILS, |_| {})?;
-    let target_id = start.entities[data.target].id;
-    let row = data.row;
-    let mut press = move |ms: u64| match ms {
+/// The press script of the lightsaber scenes: the power for the first
+/// second, then a pause, then attacks.
+fn saber_press(row: u16) -> impl FnMut(u64) -> (u16, u16, i8) {
+    move |ms: u64| match ms {
         0..1000 => (sim::buttons::FORCE_POWER, row, 0),
         1000..1500 => (0, row, 0),
         _ => (sim::buttons::ATTACK, row, 127),
-    };
-    let mut scene = world(stage, &start)?;
-    let snapshots = stepped(stage, &mut scene, start.clone(), (start.time_ms, SCENE_MS), (data.target, &mut press));
-    let bleeding = |snapshot: &Snapshot| {
-        by_id(snapshot, target_id)
-            .and_then(|entity| entity.fighter)
-            .is_some_and(|fighter| fighter.effects.icons(snapshot.time_ms).any(|icon| icon == ICON_ROW))
-    };
-    let before = snapshots
-        .windows(2)
-        .find(|pair| bleeding(&pair[0]) && !saber_hits(&pair[0], &pair[1], target_id).is_empty())
-        .map(|pair| pair[0].clone())
-        .ok_or("no lightsaber hit landed while the target bled")?;
-    let mut clean = before.clone();
-    if let Some(fighter) = clean.entities.iter_mut().find(|entity| entity.id == target_id).and_then(|entity| entity.fighter.as_mut()) {
-        for slot in &mut fighter.effects.lasting {
-            if slot.is_some_and(|lasting| lasting.spell == row) {
-                *slot = None;
-            }
-        }
-        fighter.pack.poison = None;
     }
-    let ms = before.time_ms - start.time_ms;
-    let hit = |from: &Snapshot| -> Result<Vec<i32>, String> {
-        let mut world = world(stage, from)?;
-        let mut same = |_: u64| press(ms);
-        let after = stepped(stage, &mut world, from.clone(), (from.time_ms, 1), (data.target, &mut same));
-        Ok(after.first().map(|after| saber_hits(from, after, target_id)).unwrap_or_else(Vec::new))
-    };
-    let (with_bleed, without) = (hit(&before)?, hit(&clean)?);
-    let more = with_bleed.first().zip(without.first()).is_some_and(|(with, without)| {
-        i64::from(*with) * 100 >= i64::from(*without) * (100 + data.saber_bonus) - 100
-    });
+}
+
+/// Whether the target of `id` shows the mod's icon in `snapshot`.
+fn bleeding(snapshot: &Snapshot, id: SimId) -> bool {
+    by_id(snapshot, id)
+        .and_then(|entity| entity.fighter)
+        .is_some_and(|fighter| fighter.effects.icons(snapshot.time_ms).any(|icon| icon == ICON_ROW))
+}
+
+/// The world of `from` on the stage with `hooks`.
+fn hooked(data: &Bleed, from: &Snapshot, hooks: Hooks) -> Result<sim::SimWorld, String> {
+    let mut world = world(&data.stage, from)?;
+    world.set_hooks(hooks);
+    Ok(world)
+}
+
+/// The caster casts the power and then attacks with a lightsaber, with no
+/// hooks. The scene is split at the step before the first hit that strikes
+/// while the target bleeds: one copy as it is, and one with the bleed taken
+/// off the target (the lasting effects of the row and the poison).
+fn split(data: &Bleed) -> Result<&Split, String> {
+    data.split
+        .get_or_init(|| {
+            let stage = &data.stage;
+            let start = start_with(data, caster(data.row), FAILS, |_| {})?;
+            let target_id = start.entities[data.target].id;
+            let mut scene = world(stage, &start)?;
+            let mut press = saber_press(data.row);
+            let snapshots = stepped(stage, &mut scene, start.clone(), (start.time_ms, SCENE_MS), (data.target, &mut press));
+            let bleeding_now = snapshots
+                .windows(2)
+                .find(|pair| bleeding(&pair[0], target_id) && !saber_hits(&pair[0], &pair[1], target_id).is_empty())
+                .map(|pair| pair[0].clone())
+                .ok_or("no lightsaber hit landed while the target bled")?;
+            let mut clean = bleeding_now.clone();
+            if let Some(fighter) = clean.entities.iter_mut().find(|entity| entity.id == target_id).and_then(|entity| entity.fighter.as_mut()) {
+                for slot in &mut fighter.effects.lasting {
+                    if slot.is_some_and(|lasting| lasting.spell == data.row) {
+                        *slot = None;
+                    }
+                }
+                fighter.pack.poison = None;
+            }
+            if bleeding(&clean, target_id) || !bleeding(&bleeding_now, target_id) {
+                return Err("the bleed could not be taken off the target".into());
+            }
+            Ok(Split {
+                ms: bleeding_now.time_ms - start.time_ms,
+                bleeding: bleeding_now,
+                clean,
+            })
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// The damage hooks of the mods in `order`, each mod's load index its place
+/// in `order`: Sith Bleed's (`MOD_ID`), which adds the mod's lightsaber
+/// bonus on a target with a running lasting effect of the row, and the mock
+/// mod's (`MOCK_ID`).
+fn damage_hooks(data: &Bleed, order: &[&str]) -> Result<Hooks, String> {
+    let (row, bonus) = (data.row, data.saber_bonus as u32);
+    let mut hooks = Hooks::default();
+    for (index, id) in order.iter().enumerate() {
+        let hook: Box<dyn DamageHook> = match *id {
+            MOD_ID => Box::new(move |ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod| {
+                if ev.delivery == DeliveryKind::Lightsaber && effects.iter().any(|lasting| lasting.spell == row) {
+                    acc.scale_percent(100 + bonus);
+                }
+            }),
+            _ => Box::new(|ev: &DamageCtx, _: &[LastingView], acc: &mut DamageMod| {
+                if ev.delivery == DeliveryKind::Lightsaber {
+                    acc.scale_permille = MOCK_PERMILLE;
+                }
+            }),
+        };
+        let key = HookKey { priority: 0, mod_index: index as u32, entry: 0 };
+        hooks.damage.insert(key, hook).map_err(|key| format!("two hooks at {key:?}"))?;
+    }
+    Ok(hooks)
+}
+
+/// The first lightsaber hit of the step after `from`, at `ms` after the
+/// start, with the damage hooks of the mods in `order`.
+fn hit(data: &Bleed, from: &Snapshot, ms: u64, order: &[&str]) -> Result<i32, String> {
+    let target_id = from.entities[data.target].id;
+    let mut world = hooked(data, from, damage_hooks(data, order)?)?;
+    let mut press = saber_press(data.row);
+    let mut same = |_: u64| press(ms);
+    let after = stepped(&data.stage, &mut world, from.clone(), (from.time_ms, 1), (data.target, &mut same));
+    after
+        .first()
+        .and_then(|after| saber_hits(from, after, target_id).first().copied())
+        .ok_or(format!("no lightsaber hit at {ms} ms"))
+}
+
+/// The same lightsaber hit on the bleeding target and on the target without
+/// the bleed, with the hooks of the mods in `order`.
+fn hits(data: &Bleed, order: &[&str]) -> Result<(u64, i32, i32), String> {
+    let split = split(data)?;
+    Ok((
+        split.ms,
+        hit(data, &split.bleeding, split.ms, order)?,
+        hit(data, &split.clean, split.ms, order)?,
+    ))
+}
+
+/// Whether `damage` is `percent` percent of `base`, within one hundredth of
+/// a point for the rounding of each factor.
+fn is_percent(damage: i32, base: i32, percent: i64) -> bool {
+    (i64::from(damage) * 100 - i64::from(base) * percent).abs() <= 100
+}
+
+/// A lightsaber hit on a bleeding target deals 10% more damage than the
+/// same hit on the same target without the bleed, with Sith Bleed's damage
+/// hook. Both hits take the same step from the same snapshot with the same
+/// dice, so they differ only by the bleed.
+fn saber_bonus(data: &Bleed) -> Result<String, String> {
+    let (ms, with_bleed, without) = hits(data, &[MOD_ID])?;
+    let base = hit(data, &split(data)?.bleeding, ms, &[])?;
     check(
-        more && bleeding(&before) && !bleeding(&clean),
-        format!("at {ms} ms a lightsaber hit deals {with_bleed:?} to the bleeding target and {without:?} without the bleed"),
+        is_percent(with_bleed, without, 100 + data.saber_bonus) && base == without,
+        format!(
+            "at {ms} ms a lightsaber hit deals {with_bleed} to the bleeding target and {without} without the bleed; \
+             {base} to the bleeding target with no hook"
+        ),
+    )
+}
+
+/// The mock mod's damage hook runs beside Sith Bleed's, after it, as the
+/// mod loaded second. It sets the factor to 2 times after the bleed's
+/// bonus, so the hit deals twice the hook-free damage on the bleeding target
+/// and on the target without the bleed.
+fn two_mods(data: &Bleed) -> Result<String, String> {
+    let (ms, with_bleed, without) = hits(data, &[MOD_ID, MOCK_ID])?;
+    let base = hit(data, &split(data)?.clean, ms, &[])?;
+    let hooks = damage_hooks(data, &[MOD_ID, MOCK_ID])?;
+    let keys: Vec<u32> = hooks.damage.keys().map(|key| key.mod_index).collect();
+    check(
+        is_percent(with_bleed, base, 200) && is_percent(without, base, 200) && keys == [0, 1],
+        format!("the hit deals {with_bleed} bleeding and {without} without the bleed, {base} with no hook; load indices {keys:?}"),
+    )
+}
+
+/// With the two mods in the other load order, the mock mod's hook runs
+/// first and Sith Bleed's bonus applies after it. The bleeding target then
+/// takes 10% more than twice the damage.
+fn load_order(data: &Bleed) -> Result<String, String> {
+    let (ms, with_bleed, without) = hits(data, &[MOCK_ID, MOD_ID])?;
+    let base = hit(data, &split(data)?.clean, ms, &[])?;
+    check(
+        is_percent(with_bleed, base, 2 * (100 + data.saber_bonus)) && is_percent(without, base, 200),
+        format!("mock mod first: the hit deals {with_bleed} bleeding and {without} without the bleed, {base} with no hook"),
+    )
+}
+
+/// The final snapshot of the whole lightsaber scene from `start`, with the
+/// hooks of the mods in `order`.
+fn saber_scene_end(data: &Bleed, start: &Snapshot, order: &[&str]) -> Result<Snapshot, String> {
+    let mut world = hooked(data, start, damage_hooks(data, order)?)?;
+    let mut press = saber_press(data.row);
+    stepped(&data.stage, &mut world, start.clone(), (start.time_ms, SCENE_MS), (data.target, &mut press))
+        .pop()
+        .ok_or("no steps".into())
+}
+
+/// The lightsaber scene with both mods' hooks, stepped twice from the same
+/// snapshot with the same inputs, ends with the same hash. The hash differs
+/// from the same scene's with no hooks, so the hooks changed the game.
+fn same_twice(data: &Bleed) -> Result<String, String> {
+    let start = start_with(data, caster(data.row), FAILS, |_| {})?;
+    let both = [MOD_ID, MOCK_ID];
+    let first = saber_scene_end(data, &start, &both)?.hash();
+    let second = saber_scene_end(data, &start, &both)?.hash();
+    let none = saber_scene_end(data, &start, &[])?.hash();
+    check(
+        first == second && first != none,
+        format!("the end hashes are {first:?} and {second:?}; with no hooks {none:?}"),
+    )
+}
+
+/// How much vitality (hundredths) the target loses in the cast scene with
+/// `hooks`.
+fn lost_with(data: &Bleed, hooks: Hooks) -> Result<i32, String> {
+    let start = start_with(data, caster(data.row), FAILS, |_| {})?;
+    let target_id = start.entities[data.target].id;
+    let row = data.row;
+    let mut press = move |ms: u64| (if ms < 1000 { sim::buttons::FORCE_POWER } else { 0 }, row, 0);
+    let mut world = hooked(data, &start, hooks)?;
+    let after = stepped(&data.stage, &mut world, start.clone(), (start.time_ms, SCENE_MS), (data.target, &mut press));
+    let hp = vitality(&after, target_id);
+    let first = vitality(std::slice::from_ref(&start), target_id);
+    Ok(first.first().zip(hp.last()).map_or(0, |(first, last)| first - last))
+}
+
+/// A test status hook drains 10 vitality points a second from the target
+/// while the row's icon effect runs on it. Over the 12 seconds of the bleed
+/// the target loses 120 points more than the bleed's 48.
+fn status_hook(data: &Bleed) -> Result<String, String> {
+    let (row, icon) = (data.row, sim::combat::effects::Modifies::Icon.index());
+    let mut hooks = Hooks::default();
+    let drain = move |slot: &mut LastingView, dt_ms: u32, out: &mut StatDelta| {
+        if slot.spell == row && slot.modifies == icon {
+            out.vitality = -(dt_ms as i32) * DRAIN_PER_MS;
+        }
+    };
+    hooks.status.insert(HookKey { priority: 0, mod_index: 0, entry: 0 }, Box::new(drain)).map_err(|key| format!("{key:?}"))?;
+    let (plain, drained) = (lost_with(data, Hooks::default())?, lost_with(data, hooks)?);
+    let wanted = (FOR_MS as i32) * DRAIN_PER_MS;
+    check(
+        plain == 12 * DAMAGE && (drained - plain - wanted).abs() <= 20,
+        format!("the target loses {plain} hundredths without the hook and {drained} with it; the hook should add {wanted}"),
+    )
+}
+
+/// A test power hook deals 7 points to the character the row is aimed at,
+/// once per cast. It also names a character the cast does not name, and
+/// that command is dropped.
+fn power_hook(data: &Bleed) -> Result<String, String> {
+    let row = data.row;
+    let mut hooks = Hooks::default();
+    let strike = move |ctx: &CastCtx, out: &mut EffectCmds| {
+        if ctx.row != row {
+            return;
+        }
+        for who in [ctx.target, sim::hooks::NO_ID - 1] {
+            let cmd = EffectCmd { amount: POWER_HOOK_DAMAGE, damage_type: UNTYPED, ..EffectCmd::new(CmdKind::Damage, who) };
+            out.push(cmd);
+        }
+    };
+    hooks.power.insert(HookKey { priority: 0, mod_index: 0, entry: 0 }, Box::new(strike)).map_err(|key| format!("{key:?}"))?;
+    let (plain, struck) = (lost_with(data, Hooks::default())?, lost_with(data, hooks)?);
+    check(
+        struck - plain == POWER_HOOK_DAMAGE * 100,
+        format!("the target loses {plain} hundredths without the hook and {struck} with it"),
     )
 }
 

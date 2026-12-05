@@ -18,7 +18,12 @@ The probes load the mod as a `mod_folder` layer over the clean KOTOR 2 install. 
 | `damage_over_time` | Passes | A guard that fails the Fortitude save loses 4 vitality points every second, 12 times. |
 | `save` | Passes | A guard that passes the save loses no vitality and shows no icon, although the caster cast the power and spent 25 Force points. |
 | `status_icon` | Passes | While the guard bleeds, its snapshot has the effect icon row 114 for 12 seconds. The row is a bad icon with Force Plague's picture, which the install serves. |
-| `saber_bonus` | Expected to fail | A lightsaber hit deals 22.88 damage to the bleeding guard and 22.88 to the same guard with the bleed taken off, from the same snapshot and the same dice. The rule book has the mod's number `mods.sith-bleed.saber_bonus` (10), but no engine code reads it, so the 10% bonus is missing. |
+| `saber_bonus` | Passes | With the mod's native damage hook, a lightsaber hit deals 10% more damage to the bleeding guard than to the same guard with the bleed taken off, from the same snapshot and the same dice. The hook reads the mod's number `mods.sith-bleed.saber_bonus` (10) when it is registered. |
+| `two_mods` | Passes | A second mock mod, loaded after Sith Bleed, has a damage hook that sets every lightsaber hit to twice its damage. It runs after Sith Bleed's hook, so the hit deals twice the hook-free damage whether the guard bleeds or not. |
+| `load_order` | Passes | With the mock mod loaded first, its hook runs first and Sith Bleed's bonus applies after it. The bleeding guard takes 2.2 times the hook-free damage. |
+| `same_twice` | Passes | The whole lightsaber scene with both mods' hooks, stepped twice from the same snapshot with the same inputs, ends with the same hash. The hash differs from the scene's hash with no hooks. |
+| `status_hook` | Passes | A test status hook that drains 10 vitality points a second while the row's icon effect runs takes 120 points more from the guard over the bleed's 12 seconds. |
+| `power_hook` | Passes | A test power hook that deals 7 points to the target of each cast of the row takes exactly 7 points more from the guard. Its second command names a character outside the cast and is dropped. |
 | `enemy_casts` | Passes | An enemy Jedi who knows only the row casts it at the player 1.7 seconds into the fight, before the player bleeds. |
 | `enemy_waits` | Expected to fail | The same enemy casts the power again at 7.1, 12.5 and 18.7 seconds, each time while the player still bleeds from the cast before. |
 | `save_and_load` | Passes | A save made 4 seconds into the bleed is written to bytes, read back and loaded. The guard's vitality then falls exactly as in the game that was never saved, from 284 to 252. |
@@ -36,10 +41,9 @@ PR 2A.2f closed this gap. kjk now compiles a mod folder's `.nss` files when it l
 
 PR 2A.2f closed this gap. A mod adds talk-table lines in `text/*.toml`, and a record field names a line with a text key such as `@sith-bleed.name`. The sample's row now names its own two lines.
 
-### No hook changes a lightsaber hit's damage
+### No hook changed a lightsaber hit's damage (closed)
 
-- **What is missing.** `combat::damage::assess_with_rules` (`crates/sim/src/combat/damage.rs`) works out a hit's damage from the attacker's sheet, the target's sheet and the blow. It never sees the target's `Fighter`, so it cannot see the target's lasting effects. Its caller, `world::harm::hurt` (`crates/sim/src/world/harm.rs`, the call near line 923), has the target's `Fighter` but changes nothing by its effects.
-- **Which change closes it.** 2A.2c, the `DamageHook` chain.
+PR 2A.2c closed this gap. `combat::damage::assess_with_rules` runs the world's damage hooks (`sim::hooks`) on each hit after its damage is final. `world::harm::hurt` passes the target's running lasting effects to them. The probe registers Sith Bleed's damage hook natively, because kjk cannot load a mod's code yet. That is the work of 2A.3.
 
 ### An enemy casts the power again at a target that already bleeds
 
@@ -48,9 +52,9 @@ PR 2A.2f closed this gap. A mod adds talk-table lines in `text/*.toml`, and a re
 
 ## Gaps found outside the probes
 
-- **A rule file could not define new numbers (closed).** Since PR 2A.2f a mod's rule file may define its own numbers under `[mods.<mod id>]`. The sample sets `saber_bonus = 10`, and a hook reads it with `RuleBook::mod_number`. No hook reads it yet.
+- **A rule file could not define new numbers (closed).** Since PR 2A.2f a mod's rule file may define its own numbers under `[mods.<mod id>]`. The sample sets `saber_bonus = 10`, and the probe's damage hook reads it with `RuleBook::mod_number`.
 - **A script could not learn the number of a mod's row (closed).** Since PR 2A.2f the compiler fills in each `ROW_<TABLE>_<LABEL>` name with the row's number in the merged table. `sith_bleed.nss` uses `ROW_POISON_SITH_BLEED` and `ROW_EFFECTICON_SITH_BLEED`, so a second mod that adds rows before this one no longer breaks it.
-- **The bleed is a poison.** The script applies its damage with `EffectPoison` and the mod's `poison.2da` row, because that is the effect function the game's own scripts use for damage over time. A character has one poison slot (`combat::items::Pack::poison`). A real poison and the bleed therefore replace each other. Poison immunity ends the bleed (`world::harm::hurt`, the call to `effects::end_poison`). The HUD's party portraits mark a bleeding member as poisoned (`kjk_game::character`, `poisoned: fighter.pack.poison.is_some()`). 2A.2c's `StatusEffect` hook is the place for a damage over time of its own.
+- **The bleed is a poison.** The script applies its damage with `EffectPoison` and the mod's `poison.2da` row, because that is the effect function the game's own scripts use for damage over time. A character has one poison slot (`combat::items::Pack::poison`). A real poison and the bleed therefore replace each other. Poison immunity ends the bleed (`world::harm::hurt`, the call to `effects::end_poison`). The HUD's party portraits mark a bleeding member as poisoned (`kjk_game::character`, `poisoned: fighter.pack.poison.is_some()`). A `StatusEffect` hook (`sim::hooks`, since PR 2A.2c) can deal a damage over time of its own from a lasting effect's slot instead.
 - **The impact script runs when the button is pressed.** The first dose hits 16 ms after the press, while the cast animations run for 1.5 seconds (`world::powers`, `scripted_power` calls `cast_at` at once and `cast_clips` only shows the animation). This is how kjk casts every scripted power, not only a mod's. It is noted here, not judged.
 - **`kjk mod new --template tier1-hybrid` wrote a sample that changed the game (closed).** Since PR 2A.2f the template's rule file defines a number of its own under `mods.<mod id>` and changes no rule of the game. Its row names two text lines of its own.
 - **`kjk mod check` missed what makes a power fail in the game.** Since PR 2A.2f the check compiles every script when a KOTOR install is found, and warns when a `spells.2da` row names an impact script that no layer serves. It refuses a text key that no mod defines, and warns when `assets = false` and the mod has an `override/` folder. It still does not check string-reference numbers against the talk table.

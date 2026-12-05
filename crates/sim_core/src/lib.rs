@@ -6,6 +6,7 @@
 //! here.
 
 mod hash;
+pub mod hooks;
 mod id;
 pub mod math;
 pub mod rng;

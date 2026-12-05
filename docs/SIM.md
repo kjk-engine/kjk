@@ -215,6 +215,8 @@ depending on `sim`. The crate holds these items:
 - The vector and angle functions (`sim_core::math`).
 - The entity ID `SimId` and the snapshot hash `SnapshotHash`.
 - The stage IDs `Stage` and `Phase` (`sim_core::stages`).
+- The mod hooks' traits, their flat values and the ordered hook list
+  (`sim_core::hooks`, see "Hooks" below).
 
 `sim` re-exports each of these items at its old path, so `sim::SimId`,
 `sim::math::scale` and `sim::rng::hashed` still work. Some code stays in
@@ -230,6 +232,58 @@ publish-check` and the approved test `phase2a1_sim_core` read
 dependency. The rules audit (`rules::audit`) scans `crates/sim_core/src`
 as well as `crates/sim/src`, so a number the game plays by cannot hide in
 the core crate.
+
+## Hooks
+A mod changes the fight through hooks. A hook is a plain function or a
+boxed closure behind one of three traits in `sim_core::hooks`. `sim::hooks`
+re-exports them and holds the world resource `Hooks`, which has one ordered
+list (`HookList`) for each kind.
+
+| Kind | Signature | Where it runs | What it may change |
+|---|---|---|---|
+| `DamageHook` | `on_damage(ev: &DamageCtx, target_effects: &[LastingView], acc: &mut DamageMod)` | `combat::damage::assess_with_rules`, on each hit that is not refused, after the first-party multipliers have made the damage final. `world::harm::hurt` passes the target's running lasting effects. `world::objects::objects` passes none, because a door or a placeable has no effects. | The damage, scaled by a factor between 0 and 4 times. One lasting effect to put on the target, which `hurt` puts on when the blow was not parried and the target still stands. |
+| `StatusEffect` | `tick(slot: &mut LastingView, dt_ms: u32, out: &mut StatDelta)` | `world::harm::hurt`, once a step, on each running lasting effect of each living character, just before the effects are settled (`combat::effects::settle`). | The slot's `amount`, `of`, third integer and end. The bearer's vitality and Force points, at most 100 points each way a step, never below 1 vitality point and never past the bearer's sheet's most. |
+| `PowerEffect` | `apply(ctx: &CastCtx, out: &mut EffectCmds)` | `world::scripts::scripts`, on each cast of the step, after every cast's impact script has run. A power that the engine casts by its shape sends a cast there when its row has an impact script, so the hook then runs after the shape too. A row with no impact script runs no power hook. | At most 8 commands: deal damage, add a lasting effect, remove a lasting effect by its ID, and push. A command may name only the caster, the character aimed at and the characters the cast caught. The commands become effects in the scripts' list of applied effects, so the next step's `hurt` applies them as it applies a script's. |
+
+A list runs its hooks in the order of their `HookKey`: the priority
+first, lowest first, then the mod's load index, then the entry ID. The
+mod's load index is its position in the profile's layers. A list refuses a
+second hook at a key it already has, so two hooks never tie.
+
+The host builds the hooks when it loads a level and puts them in the world
+with `SimWorld::set_hooks`, outside any step. No system changes them
+during a tick, because every system reads `Res<Hooks>`. The hooks are not
+part of a snapshot or a save. A world built from a snapshot, a save or a
+recording has none until the host sets them again.
+
+With every list empty, each hook site asks `HookList::is_empty` once and
+does nothing else. The site does not build the slice of lasting effects
+either. A world with no hooks therefore steps bit for bit as it did before
+hooks existed, and the replay corpus checks that.
+
+The values that cross into a hook are `#[repr(C)]` structs of plain
+numbers and fixed arrays, or slices of them. They refer to no ECS type, no
+`String` and no `Vec`, so that the mod host can copy them into a WASM
+module's memory. The kinds a hook writes back (`CmdKind`, the `modifies`
+of a status) are plain bytes, and the host refuses a byte it does not
+know.
+
+### Rules for hook authors
+- A hook must be deterministic. It may read only its arguments and the
+  numbers it captured when it was registered, such as a mod rule read with
+  `rules::RuleBook::mod_number`. It may not read a clock, a random number
+  generator of its own, a file, the network or a global that changes.
+- A hook must give the same answer on every machine. The rules of
+  "Rules every system keeps" above apply: integer arithmetic where it can,
+  and floats only through `+ - * /`, `sqrt`, comparisons and rounding.
+- A hook runs on every peer where its site runs on every peer. The damage
+  and status sites run in `hurt` and the door and placeable site in
+  `objects`, which run on the authority and in replays and not in a
+  client's prediction. The power site runs in `scripts`, which runs only on
+  the authority. Every peer and every replay must therefore register the
+  same hooks in the same order, or their worlds part.
+- A hook keeps no state of its own between calls. State that must last
+  goes in a lasting effect's slot, which the snapshot keeps.
 
 ## Areas
 The files of `crates/sim/src` belong to four areas. `data/sim-areas.json`

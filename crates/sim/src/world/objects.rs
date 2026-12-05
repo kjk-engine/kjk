@@ -399,7 +399,11 @@ fn break_open(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn objects(
     clock: Res<Clock>,
-    (level, rulebook): (Res<Static>, Res<super::RuleBookRes>),
+    (level, rulebook, hooks): (
+        Res<Static>,
+        Res<super::RuleBookRes>,
+        Res<crate::hooks::Hooks>,
+    ),
     mut streams: ResMut<Streams>,
     mut battering: ResMut<Battering>,
     mut battered: ResMut<Battered>,
@@ -534,6 +538,12 @@ pub(super) fn objects(
             level.0.game(),
             &mut streams.authority,
             book,
+            crate::hooks::DamageSite {
+                hooks: &hooks.damage,
+                target,
+                effects: None,
+                now: clock.time_ms,
+            },
         );
         let worth = match source.weapon() {
             // TSL's Door Cutting (the plasma torch): a hit takes all its

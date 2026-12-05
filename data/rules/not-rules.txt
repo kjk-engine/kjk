@@ -493,6 +493,10 @@ crates/sim/src/remote.rs KIT_BOLT  # an index into a droid's cooldowns
 crates/sim/src/remote.rs KIT_DART  # an index into a droid's cooldowns
 crates/sim/src/remote.rs KIT_SONIC  # an index into a droid's cooldowns
 crates/sim/src/replay.rs VERSION  # format version
+crates/sim_core/src/hooks.rs MOST_CAST_TARGETS  # a buffer's size: the targets a cast names to a mod hook
+crates/sim_core/src/hooks.rs MOST_EFFECT_CMDS  # a buffer's size: the commands a mod hook may give
+crates/sim_core/src/hooks.rs MOST_SCALE_PERMILLE  # a bound on what a mod hook may change
+crates/sim_core/src/hooks.rs MOST_STAT_DELTA  # a bound on what a mod hook may change
 crates/sim_core/src/rng.rs GOLDEN_64  # the generator's constant (SplitMix64)
 crates/sim_core/src/rng.rs MULTIPLIER  # the generator's constant (PCG)
 crates/sim/src/save.rs PACK_BEFORE_RECORDED  # a format version

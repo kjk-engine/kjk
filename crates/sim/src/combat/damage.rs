@@ -42,6 +42,7 @@ use crate::combat::gear::{Caps, Roll, immunity};
 use crate::combat::grenades;
 use crate::combat::passive::{self, Game};
 use crate::combat::sheet::{Ability, Delivery, Sheet, Weapon, feats, flags, races, type_rows};
+use crate::hooks::{DamageSite, SourceKind, StatusRequest};
 use crate::inventory::properties::OWN_TYPE;
 use crate::rng::SimRng;
 use crate::snapshot::SimId;
@@ -219,6 +220,28 @@ impl Source {
     pub fn scales_difficulty(&self) -> bool {
         !self.stages_death()
     }
+
+    /// What struck: a weapon's attack its weapon's delivery, a scripted
+    /// shot or a scene's blow the weapon it came from, and any other blow
+    /// nothing.
+    pub fn delivery(&self) -> Option<Delivery> {
+        match self {
+            Source::Weapon { weapon, .. } => Some(weapon.delivery),
+            Source::Script { shot, .. } => *shot,
+            _ => None,
+        }
+    }
+
+    /// The kind of blow, as a mod hook sees it (`crate::hooks`).
+    pub fn kind(&self) -> SourceKind {
+        match self {
+            Source::Weapon { .. } => SourceKind::Weapon,
+            Source::Power { .. } => SourceKind::Power,
+            Source::Script { .. } => SourceKind::Script,
+            Source::Blast { .. } => SourceKind::Blast,
+            Source::Death => SourceKind::Death,
+        }
+    }
 }
 
 /// One hit to resolve.
@@ -252,6 +275,9 @@ pub struct Assessed {
     /// The damage type it dealt (a `sheet::DAMAGE_TYPES` row), if typed:
     /// what an energy shield asks.
     pub damage_type: Option<u8>,
+    /// The lasting effect a damage hook asked to put on the target
+    /// (`crate::hooks`), if any.
+    pub status: Option<StatusRequest>,
 }
 
 /// What a hit did.
@@ -894,10 +920,21 @@ pub fn assess(
     game: Game,
     rng: &mut SimRng,
 ) -> Assessed {
-    assess_with_rules(blow, attacker, target, mode, game, rng, &rules::DEFAULTS)
+    assess_with_rules(
+        blow,
+        attacker,
+        target,
+        mode,
+        game,
+        rng,
+        &rules::DEFAULTS,
+        DamageSite::none(),
+    )
 }
 
-/// [`assess`] reading a live [`rules::RuleBook`].
+/// [`assess`] reading a live [`rules::RuleBook`], with the damage hooks of
+/// `hooked` run on the final damage of a hit that is not refused.
+#[allow(clippy::too_many_arguments)]
 pub fn assess_with_rules(
     blow: &Blow,
     attacker: Option<&Sheet>,
@@ -906,6 +943,7 @@ pub fn assess_with_rules(
     game: Game,
     rng: &mut SimRng,
     book: &rules::RuleBook,
+    hooked: DamageSite<'_>,
 ) -> Assessed {
     let mut outcome = Outcome::Hit;
     // Its types took all of it: no minimum hundredth.
@@ -1059,12 +1097,19 @@ pub fn assess_with_rules(
     } else {
         damage
     };
+    let damage = i32::try_from(damage).unwrap_or(i32::MAX);
+    let (damage, status) = if hooked.hooks.is_empty() || outcome == Outcome::Refused {
+        (damage, None)
+    } else {
+        hooked.run(blow, damage, damage_type)
+    };
     Assessed {
         outcome,
-        damage: i32::try_from(damage).unwrap_or(i32::MAX),
+        damage,
         push,
         saved,
         damage_type,
+        status,
     }
 }
 
@@ -1154,11 +1199,7 @@ pub fn apply(
         result: assessed.outcome,
         location: blow.location,
         damage,
-        weapon: match blow.source {
-            Source::Weapon { weapon, .. } => Some(weapon.delivery),
-            Source::Script { shot, .. } => shot,
-            _ => None,
-        },
+        weapon: blow.source.delivery(),
         at: None,
         visual: None,
         wild: false,

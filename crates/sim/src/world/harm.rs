@@ -25,13 +25,14 @@ pub(super) fn hurt(
     mut battering: ResMut<objects::Battering>,
     mut notices: ResMut<crate::notice::Notices>,
     mut module: ResMut<Module>,
-    (scene_held, talking, saber_rules, damage_taken, rulebook, mut progressed): (
+    (scene_held, talking, saber_rules, damage_taken, rulebook, mut progressed, hooks): (
         Res<scene::Held>,
         Res<Talking>,
         Res<super::Rules>,
         Res<super::DamageTaken>,
         Res<super::RuleBookRes>,
         ResMut<super::Progressed>,
+        Res<crate::hooks::Hooks>,
     ),
     mut states_ended: ResMut<scripts::StatesEnded>,
     // A benched character is out of the area in TSL (`Away`): found here too.
@@ -597,6 +598,15 @@ pub(super) fn hurt(
             float(&mut progressed, &level, id.0, FEEDBACK_SAVED, now);
         }
     }
+    // The status hooks on every running lasting effect, before the effects
+    // settle (`crate::hooks`).
+    if !hooks.status.is_empty() {
+        for (_, _, object, sheet, _, fighting) in actors.iter_mut() {
+            let worn = sheet_of(*sheet, *object);
+            let most = (worn.max_hp, worn.pool_with_rules(rulebook));
+            crate::hooks::tick_status(&hooks.status, &mut fighting.0, most, (now, clock.msec));
+        }
+    }
     for (id, .., fighting) in actors.iter_mut() {
         settle_effects(
             id.0,
@@ -928,6 +938,12 @@ pub(super) fn hurt(
             level.0.game(),
             &mut streams.authority,
             rulebook,
+            crate::hooks::DamageSite {
+                hooks: &hooks.damage,
+                target: hit.target,
+                effects: Some(&fighting.0.effects),
+                now: clock.time_ms,
+            },
         );
         let surprised = fighting.0.target.is_none();
         // A hit makes anyone aware at once.
@@ -1104,6 +1120,17 @@ pub(super) fn hurt(
             clock.tick,
             member,
         );
+        // The status a damage hook asked for, on a blow that was not
+        // parried, on a target that still stands.
+        if let Some(status) = assessed.status.filter(|_| !parried && fighting.0.alive()) {
+            crate::hooks::put_status(
+                &mut fighting.0,
+                status,
+                hit.attacker,
+                &mut scripts.state.next_effect,
+                clock.time_ms,
+            );
+        }
         // A creature with Min1HP takes a blow's damage, but its hit points
         // stop at 1. Its damaged script still runs for the part the floor
         // held, so a script waiting for 1 HP sees the creature there on the

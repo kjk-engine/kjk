@@ -24,6 +24,7 @@ pub mod creation;
 pub mod determinism;
 pub mod fixtures;
 pub mod fog;
+pub mod hooks;
 mod input;
 mod install;
 pub mod instance;

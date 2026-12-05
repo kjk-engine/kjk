@@ -5990,7 +5990,11 @@ fn real_mods() {
 /// (`kjk::probes::sith_bleed`, `kjk sim probes --only "sith bleed"`): its
 /// rows merged, its compiled script up to date, its menu, level-up, cast, damage over time, save, status
 /// icon, an enemy's cast, a save and load and a co-op client's copy of the
-/// bleeding target. The checks the engine cannot pass yet are marked as
+/// bleeding target. Native mod hooks add the lightsaber bonus, a second
+/// mock mod's damage hook runs beside it in both load orders, the same
+/// scene with both hooks ends with the same hash twice, and a test status
+/// hook and a test power hook change the target's vitality by their exact
+/// amounts. The checks the engine cannot pass yet are marked as
 /// expected to fail, each with the missing piece (`samples/mods/sith-bleed/GAPS.md`).
 /// Without a KOTOR 2 install every check is skipped and says so. Needs
 /// `--features rig`. (proposed 2026-12-05, awaiting approval)
@@ -5999,7 +6003,7 @@ fn sith_bleed() {
     #[cfg(not(feature = "rig"))]
     println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("sith bleed", &kjk::probes::sith_bleed(), 15);
+    probed("sith bleed", &kjk::probes::sith_bleed(), 20);
 }
 
 /// Storm Bolt, the sample mod in `samples/mods/storm-bolt`

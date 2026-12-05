@@ -254,6 +254,7 @@ impl SimWorld {
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
         world.insert_resource(super::RuleBookRes(rules));
+        world.init_resource::<crate::hooks::Hooks>();
         populate_resources(&mut world, snapshot, &level, &instances);
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
@@ -282,6 +283,19 @@ impl SimWorld {
     /// Replaces the world's runtime [`rules::RuleBook`].
     pub fn set_rules(&mut self, rules: Arc<rules::RuleBook>) {
         self.world.insert_resource(super::RuleBookRes(rules));
+    }
+
+    /// Replaces the world's mod hooks (`crate::hooks`). The host calls this
+    /// when it loads a level, after it builds the world from a snapshot or a
+    /// save, and never during a step. A world starts with no hooks, and
+    /// `restore_from` keeps the hooks it has.
+    pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
+        self.world.insert_resource(hooks);
+    }
+
+    /// The world's mod hooks.
+    pub fn hooks(&self) -> &crate::hooks::Hooks {
+        self.world.resource::<crate::hooks::Hooks>()
     }
 
     /// The runtime [`rules::RuleBook`] bound to this world.
