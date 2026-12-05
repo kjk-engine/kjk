@@ -835,6 +835,10 @@ struct Traced {
 #[derive(Resource, Default)]
 pub(crate) struct PlaceablePoseEpoch {
     pub global: u64,
+    /// Incremented only on discrete placeable state/look changes (`own_fx::look`),
+    /// never on continuous looping ambient animations (`own_fx::pose`), so kept
+    /// shadow plans and room occlusion queries only invalidate when geometry/state changes.
+    pub discrete_global: u64,
     pub by_model: HashMap<usize, u64>,
     pub consecutive_moving: HashMap<usize, u32>,
 }
@@ -849,6 +853,7 @@ impl PlaceablePoseEpoch {
             }
         } else {
             self.consecutive_moving.remove(&model);
+            self.discrete_global = self.discrete_global.wrapping_add(1);
         }
         self.global = self.global.wrapping_add(1);
         let entry = self.by_model.entry(model).or_insert(0);
@@ -1484,7 +1489,7 @@ fn place_boxes(
         casters.sight.is_some(),
         settings,
         door_hash,
-        pose_epoch.global,
+        pose_epoch.discrete_global,
         atlas_cfg.atlas_size,
     );
     let mut now: Vec<(Entity, usize, GpuBox, [Option<usize>; 3])> = placed
@@ -1508,6 +1513,8 @@ fn place_boxes(
     if placed_now == boxes.placed && *planned_for == Some(lights_key) && !rooms_changed {
         return;
     }
+    let state_invalidated =
+        planned_for.is_some_and(|prev| prev.3 != door_hash || prev.4 != pose_epoch.discrete_global);
     *planned_for = Some(lights_key);
     // The room each box stands in, found from the middle of its base.
     for (_, _, gpu, _) in &mut now {
@@ -1542,7 +1549,9 @@ fn place_boxes(
     }
     boxes.shown = now;
     boxes.placed = placed_now;
-    kept.set_if_neq(KeptPlan(plan));
+    if state_invalidated || kept.0 != plan {
+        kept.0 = plan;
+    }
 }
 
 /// A kept tile's texels a side for a placeable of `radius` (metres).

@@ -3244,7 +3244,7 @@ fn cull_rooms(
     let now_doors = casters.and_then(|casters| casters.sight.as_ref()?.doors.clone());
     let doors_moved = *doors != now_doors;
     *doors = now_doors;
-    let now_epoch = pose_epoch.map_or(0, |e| e.global);
+    let now_epoch = pose_epoch.map_or(0, |e| e.discrete_global);
     let pose_changed = *last_epoch != now_epoch;
     *last_epoch = now_epoch;
     let shown = occlusion.decide(
