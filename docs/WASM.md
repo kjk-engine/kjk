@@ -299,8 +299,9 @@ it.
 A build without the cargo feature `wasm-mods` refuses to open a profile
 with a WASM mod, and `kjk mod check` refuses such a mod. The message names
 the mod and the feature. The release build of `kjk` turns the feature on.
-With it, the release binary of `kjk` on an Apple M-series Mac was 6.0 MB
-larger (section "Build effect" of the pull request that added it).
+With it, the release binary of `kjk` on an Apple M-series Mac is 238,578,944
+bytes, 11,497,888 bytes (5.1%) more than the 227,081,056 bytes without it
+(December 2026, `cargo build --release -p launcher`).
 
 ## The compiled-module cache
 
