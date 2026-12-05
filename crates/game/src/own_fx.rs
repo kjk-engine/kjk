@@ -43,7 +43,9 @@ use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
 use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
 use bevy::prelude::*;
+use bevy::render::camera::MipBias;
 use bevy::tasks::ComputeTaskPool;
 use console::{AnimationTime, DumpDue, DumpFacts};
 use sim::module::ObjectKind;
@@ -124,6 +126,7 @@ struct Stepping<'a> {
     own: &'a crate::viewer::OwnFx,
     space: Mat4,
     facing: (Vec3, Vec3),
+    view: Option<model_fx::QuadView>,
     detonated: bool,
     placed_at: Option<bevy::math::Affine3A>,
     shown: bool,
@@ -151,7 +154,8 @@ impl Stepping<'_> {
             _ => true,
         };
         if self.shown && self.seen {
-            self.laid = (self.spray).build((fx, &self.own.chunks), space, self.facing, true);
+            self.laid =
+                (self.spray).build((fx, &self.own.chunks), space, self.facing, self.view, true);
         }
     }
 }
@@ -386,7 +390,7 @@ fn bind(
         let placed = &loaded.models[own.model];
         let sprays = model_fx::sprays(
             (&own.fx, &placed.ir, &own.chunks),
-            (&spawner.textures, &area),
+            (&spawner.textures, &loaded.textures, &area),
             &mut stores,
             &mut hazes,
             &mut commands,
@@ -620,15 +624,20 @@ type DrawVisuals<'w> = (
 
 /// Keys each model's emitters by the clips it plays, steps their particles
 /// and draws a shown model's, facing the camera as placed.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     (scene, room_light): (Res<SceneContent>, crate::particle_light::ParticleLight),
     mut movers: ResMut<Movers>,
     (transforms, globals): (Query<&Transform>, Query<&GlobalTransform>),
-    cameras: Query<(Entity, &Projection), SceneCamera>,
+    cameras: Query<(Entity, &Projection, Option<&Camera>, Option<&MipBias>), SceneCamera>,
     mut visibility: Query<(
         &mut Visibility,
         Option<&mut crate::legacy_blend::DynamicLegacyBounds>,
+        Option<&mut Aabb>,
+        Has<NoFrustumCulling>,
+        Has<NoAutoAabb>,
     )>,
+    mut commands: Commands,
     (mut stores, mut body_lights): (model_fx::SprayStores, ResMut<crate::scene::BodyLights>),
     (lighting, visual, mut facts, dump_due): DrawVisuals<'_>,
 ) {
@@ -645,12 +654,25 @@ fn draw(
     let (loaded, dt) = (&scene.0, movers.dt);
     // The camera's right and up, in the game's space, turned into each
     // model's (a room is only moved; a placeable turned by its bearing).
-    let camera = (cameras.iter().next())
-        .and_then(|(camera, projection)| Some((transforms.get(camera).ok()?, projection)));
-    let turn = camera.map_or(Quat::IDENTITY, |(t, _)| t.rotation);
+    let camera = (cameras.iter().next()).and_then(|(camera, projection, cam_comp, mip_bias)| {
+        let t = transforms.get(camera).ok()?;
+        let vh = cam_comp
+            .and_then(|c| {
+                c.physical_viewport_size()
+                    .or_else(|| c.physical_target_size())
+            })
+            .map_or(720.0, |s| s.y as f32);
+        let bias = mip_bias.map_or(0.0, |b| b.0);
+        let cam_world = globals
+            .get(camera)
+            .ok()
+            .map_or(t.translation, GlobalTransform::translation);
+        Some((t, projection, cam_world, vh, bias))
+    });
+    let turn = camera.map_or(Quat::IDENTITY, |(t, ..)| t.rotation);
     // What the camera sees this frame (it is placed already).
     let frustum =
-        camera.map(|(t, projection)| projection.compute_frustum(&GlobalTransform::from(*t)));
+        camera.map(|(t, projection, ..)| projection.compute_frustum(&GlobalTransform::from(*t)));
     let local = |e: Entity| transforms.get(e).ok().map(|t| t.to_matrix());
     // Each emitter's step and mesh, made side by side once its clips have
     // keyed it (`Stepping`).
@@ -681,7 +703,7 @@ fn draw(
             });
         let shown = visibility
             .get(mover.root)
-            .is_ok_and(|(v, _)| *v != Visibility::Hidden);
+            .is_ok_and(|(v, ..)| *v != Visibility::Hidden);
         if body {
             mover.was.clear();
             (mover.was).extend(
@@ -735,13 +757,22 @@ fn draw(
             _ => None,
         }
         .map(|(clip, end)| (clip.name.to_ascii_lowercase(), end));
+        let mover_view = camera.and_then(|(_, projection, cam_world, vh, bias)| {
+            model_fx::quad_view(
+                cam_world,
+                projection,
+                vh,
+                bias,
+                globals.get(mover.root).ok(),
+            )
+        });
         for (spray, &space) in mover.sprays.iter_mut().zip(&mover.spaces) {
             if suppress_wave_sprites
                 && own.fx.emitters.get(spray.emitter).is_some_and(|emitter| {
                     crate::material::is_legacy_wave_emitter(&emitter.texture)
                 })
             {
-                if let Ok((mut vis, _)) = visibility.get_mut(spray.entity)
+                if let Ok((mut vis, ..)) = visibility.get_mut(spray.entity)
                     && *vis != Visibility::Hidden
                 {
                     *vis = Visibility::Hidden;
@@ -761,6 +792,7 @@ fn draw(
                 own,
                 space,
                 facing,
+                view: mover_view,
                 detonated,
                 placed_at,
                 shown,
@@ -793,17 +825,19 @@ fn draw(
         } else {
             Visibility::Hidden
         };
+        let spray_aabb = one
+            .bounds
+            .map(|(low, high)| Aabb::from_min_max(low - CULL_MARGIN, high + CULL_MARGIN));
         let next_bounds = if drawn == Visibility::Hidden {
             crate::legacy_blend::DynamicLegacyBounds::Empty
-        } else if let Some((low, high)) = one.bounds {
-            crate::legacy_blend::DynamicLegacyBounds::Box(Aabb::from_min_max(
-                low - CULL_MARGIN,
-                high + CULL_MARGIN,
-            ))
+        } else if let Some(aabb) = spray_aabb {
+            crate::legacy_blend::DynamicLegacyBounds::Box(aabb)
         } else {
             crate::legacy_blend::DynamicLegacyBounds::Unbounded
         };
-        if let Ok((mut vis, dyn_bounds)) = visibility.get_mut(one.spray.entity) {
+        if let Ok((mut vis, dyn_bounds, mut existing_aabb, has_no_cull, has_no_auto)) =
+            visibility.get_mut(one.spray.entity)
+        {
             if *vis != drawn {
                 *vis = drawn;
             }
@@ -811,6 +845,28 @@ fn draw(
                 && *dyn_bounds != next_bounds
             {
                 *dyn_bounds = next_bounds;
+            }
+            if let Some(aabb) = spray_aabb.filter(|_| one.placed_at.is_some()) {
+                match existing_aabb.as_deref_mut() {
+                    Some(cur) => {
+                        if *cur != aabb {
+                            *cur = aabb;
+                        }
+                    }
+                    None => {
+                        commands.entity(one.spray.entity).insert(aabb);
+                    }
+                }
+                if !has_no_auto {
+                    commands.entity(one.spray.entity).insert(NoAutoAabb);
+                }
+                if has_no_cull {
+                    commands
+                        .entity(one.spray.entity)
+                        .remove::<NoFrustumCulling>();
+                }
+            } else if !has_no_cull {
+                commands.entity(one.spray.entity).insert(NoFrustumCulling);
             }
         }
     }
@@ -835,7 +891,7 @@ fn draw(
                 .filter(|mover| kind(&loaded.own_fx[mover.fx].plays) == key)
                 .map(|mover| {
                     let own = &loaded.own_fx[mover.fx];
-                    serde_json::json!({
+                    let mut entry = serde_json::json!({
                         "model": loaded.models[own.model].ir.name,
                         "object": match &own.plays {
                             Plays::Look { object, .. } => Some(object),
@@ -848,8 +904,27 @@ fn draw(
                         "lit": mover.lit.as_ref().map_or(0, Vec::len),
                         "emitters": mover.sprays.len(),
                         "particles": mover.sprays.iter().map(Spray::particles).sum::<usize>(),
-                        "shown": visibility.get(mover.root).is_ok_and(|(v, _)| *v != Visibility::Hidden),
-                    })
+                        "shown": visibility.get(mover.root).is_ok_and(|(v, ..)| *v != Visibility::Hidden),
+                    });
+                    if std::env::var_os("KJK_EMITTER_AUDIT").is_some() {
+                        let details: Vec<serde_json::Value> = mover
+                            .sprays
+                            .iter()
+                            .filter_map(|spray| {
+                                let emitter = own.fx.emitters.get(spray.emitter)?;
+                                Some(serde_json::json!({
+                                    "texture": emitter.texture,
+                                    "blend": format!("{:?}", emitter.blend),
+                                    "facing": format!("{:?}", emitter.facing),
+                                    "grid": emitter.grid,
+                                    "particles": spray.particles(),
+                                    "shown": visibility.get(spray.entity).is_ok_and(|(v, ..)| *v != Visibility::Hidden),
+                                }))
+                            })
+                            .collect();
+                        entry["emitter_details"] = serde_json::json!(details);
+                    }
+                    entry
                 })
                 .collect();
             facts.0.insert(key.into(), serde_json::json!(dumped));

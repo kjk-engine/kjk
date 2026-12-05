@@ -36,17 +36,19 @@
 //! none). A view's
 //! look, not the sim's: its randomness is the view's own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
-use asset_odyssey::texture::{Blending, TextureIr};
+use asset_odyssey::texture::{Blending, Encoding, TextureIr};
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec4};
 use bevy::prelude::{
     Assets, Children, Commands, Entity, Handle, Image, Mesh, Mesh3d, MeshMaterial3d, Query,
     Transform, Visibility,
 };
+use bevy::prelude::{GlobalTransform, Projection};
 use bevy::render::storage::ShaderBuffer;
 use fmt_odyssey::mdl::{
     self, CONTROLLER_ALPHA as ALPHA, CONTROLLER_SCALE as SCALE,
@@ -209,6 +211,263 @@ pub enum Facing {
 pub enum P2p {
     Bezier,
     Gravity,
+}
+
+/// Normalized active UV bounds inside one particle sprite-sheet cell (`0..1`),
+/// matching TPC's bottom-row-first UV orientation (`u` = `-x..+x`, `v` = `-y..+y`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrimRect {
+    pub u0: f32,
+    pub v0: f32,
+    pub u1: f32,
+    pub v1: f32,
+}
+
+impl TrimRect {
+    const FULL: Self = Self {
+        u0: 0.0,
+        v0: 0.0,
+        u1: 1.0,
+        v1: 1.0,
+    };
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            u0: self.u0.min(other.u0),
+            v0: self.v0.min(other.v0),
+            u1: self.u1.max(other.u1),
+            v1: self.v1.max(other.v1),
+        }
+    }
+}
+
+/// Monotonic per-mip lossless trim rectangles for a single sprite-sheet cell.
+/// `mip_rects[k]` encloses active texels + 1-texel pad at mip `k` and every finer mip `<= k`.
+#[derive(Debug, Clone)]
+pub struct CellTrim {
+    pub mip_rects: Vec<TrimRect>,
+    pub empty: bool,
+}
+
+/// Cached per-cell trim table keyed by `(texture_name, grid, blend)`.
+#[derive(Debug, Clone)]
+pub struct TrimTable {
+    pub grid: [u32; 2],
+    pub cell_texels: f32,
+    pub cells: Vec<CellTrim>,
+}
+
+/// Camera parameters in the spray parent's space for coarsest-mip selection.
+#[derive(Debug, Clone, Copy)]
+pub struct QuadView {
+    pub cam_in_parent: Vec3,
+    pub px_per_rad: f32,
+    pub mip_bias: f32,
+}
+
+/// Computes `QuadView` in `parent_global`'s space from the active perspective camera.
+pub fn quad_view(
+    cam_world: Vec3,
+    projection: &Projection,
+    viewport_h_px: f32,
+    mip_bias: f32,
+    parent_global: Option<&GlobalTransform>,
+) -> Option<QuadView> {
+    let Projection::Perspective(p) = projection else {
+        return None;
+    };
+    let cam_in_parent = match parent_global {
+        Some(g) => g.affine().inverse().transform_point3(cam_world),
+        None => cam_world,
+    };
+    let half_tan = (p.fov * 0.5).tan().max(1e-4);
+    let px_per_rad = viewport_h_px.max(1.0) / (2.0 * half_tan);
+    Some(QuadView {
+        cam_in_parent,
+        px_per_rad,
+        mip_bias,
+    })
+}
+
+impl TrimTable {
+    /// Builds a lossless per-mip monotonic trim table for `texture` split by `grid` under `blend`.
+    pub fn from_texture(texture: &TextureIr, grid: [u32; 2], blend: Blend) -> Option<Self> {
+        if texture.cube
+            || texture.encoding == Encoding::Rgba16Float
+            || texture.mips.is_empty()
+            || texture.width == 0
+            || texture.height == 0
+        {
+            return None;
+        }
+        let gx = grid[0].max(1) as usize;
+        let gy = grid[1].max(1) as usize;
+        let cell_count = gx.checked_mul(gy)?;
+        let cell_w0 = texture.width as usize / gx;
+        let cell_h0 = texture.height as usize / gy;
+        if cell_w0 < 4 || cell_h0 < 4 {
+            return None;
+        }
+        let decoded = texture.decoded();
+        let mut cells: Vec<CellTrim> = (0..cell_count)
+            .map(|_| CellTrim {
+                mip_rects: Vec::new(),
+                empty: true,
+            })
+            .collect();
+        let active_px = |px: &[u8]| -> bool {
+            let max_rgb = px[0].max(px[1]).max(px[2]);
+            match blend {
+                Blend::Normal | Blend::PunchThrough => px[3] > 0,
+                Blend::Lighten => px[3] > 0 && max_rgb > 0,
+            }
+        };
+        for (level, mip_bytes) in decoded.mips.iter().enumerate() {
+            let mw = (decoded.width as usize >> level).max(1);
+            let mh = (decoded.height as usize >> level).max(1);
+            let cw = mw / gx;
+            let ch = mh / gy;
+            if cw < 4 || ch < 4 || mip_bytes.len() < mw * mh * 4 {
+                break;
+            }
+            for cell_idx in 0..cell_count {
+                let col = cell_idx % gx;
+                let row = cell_idx / gx;
+                let x_start = col * cw;
+                let y_start = row * ch;
+                let mut min_x = cw;
+                let mut min_y = ch;
+                let mut max_x = 0usize;
+                let mut max_y = 0usize;
+                let mut any = false;
+                for ly in 0..ch {
+                    let row_off = (y_start + ly) * mw;
+                    for lx in 0..cw {
+                        let off = (row_off + x_start + lx) * 4;
+                        if active_px(&mip_bytes[off..off + 4]) {
+                            any = true;
+                            min_x = min_x.min(lx);
+                            min_y = min_y.min(ly);
+                            max_x = max_x.max(lx);
+                            max_y = max_y.max(ly);
+                        }
+                    }
+                }
+                let rect = if any {
+                    cells[cell_idx].empty = false;
+                    let px0 = min_x.saturating_sub(1);
+                    let py0 = min_y.saturating_sub(1);
+                    let px1 = (max_x + 2).min(cw);
+                    let py1 = (max_y + 2).min(ch);
+                    TrimRect {
+                        u0: px0 as f32 / cw as f32,
+                        v0: py0 as f32 / ch as f32,
+                        u1: px1 as f32 / cw as f32,
+                        v1: py1 as f32 / ch as f32,
+                    }
+                } else if level == 0 {
+                    // Empty on mip 0 means empty unless a coarser level turns active.
+                    TrimRect::FULL
+                } else if let Some(&prev) = cells[cell_idx].mip_rects.last() {
+                    prev
+                } else {
+                    TrimRect::FULL
+                };
+                let mono = match cells[cell_idx].mip_rects.last() {
+                    Some(&prev) if !cells[cell_idx].empty => prev.union(rect),
+                    _ => rect,
+                };
+                cells[cell_idx].mip_rects.push(mono);
+            }
+        }
+        if cells.iter().all(|c| c.mip_rects.is_empty()) {
+            return None;
+        }
+        Some(TrimTable {
+            grid: [gx as u32, gy as u32],
+            cell_texels: cell_w0.max(cell_h0) as f32,
+            cells,
+        })
+    }
+
+    /// Selects the lossless coarsest-mip trim rectangle for a particle quad.
+    fn rect_for(
+        &self,
+        frame: u32,
+        facing: Facing,
+        corners: [Vec3; 4],
+        normal: Vec3,
+        size: f32,
+        view: QuadView,
+    ) -> Option<TrimRect> {
+        let cell = self.cells.get(frame as usize)?;
+        if cell.empty {
+            return None;
+        }
+        if cell.mip_rects.is_empty() || size <= 1e-4 {
+            return Some(TrimRect::FULL);
+        }
+        let mut d_max = 0.0_f32;
+        let mut min_cos = 1.0_f32;
+        for c in corners {
+            let diff = view.cam_in_parent - c;
+            let dist = diff.length();
+            d_max = d_max.max(dist);
+            if facing != Facing::Camera && dist > 1e-4 {
+                min_cos = min_cos.min(normal.dot(diff / dist).abs());
+            }
+        }
+        let cos_theta = if facing == Facing::Camera {
+            1.0
+        } else {
+            min_cos.max(1e-4)
+        };
+        let texels_per_px = (self.cell_texels * d_max.max(1e-4))
+            / (2.0 * size * view.px_per_rad.max(1.0) * cos_theta);
+        let mip = (texels_per_px.max(1.0).log2() + view.mip_bias.max(0.0)).ceil() as usize;
+        Some(cell.mip_rects.get(mip).copied().unwrap_or(TrimRect::FULL))
+    }
+}
+
+fn trim_blend_key(blend: Blend) -> u8 {
+    match blend {
+        Blend::Normal => 0,
+        Blend::Lighten => 1,
+        Blend::PunchThrough => 2,
+    }
+}
+
+fn trim_for(
+    texture: Option<&TextureIr>,
+    name: &str,
+    grid: [u32; 2],
+    blend: Blend,
+) -> Option<Arc<TrimTable>> {
+    let ir = texture?;
+    static CACHE: OnceLock<
+        Mutex<HashMap<(String, u32, u32, [u32; 2], u8), Option<Arc<TrimTable>>>>,
+    > = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (
+        name.to_ascii_lowercase(),
+        ir.width,
+        ir.height,
+        grid.map(|g| g.max(1)),
+        trim_blend_key(blend),
+    );
+    if let Ok(guard) = cache.lock()
+        && let Some(hit) = guard.get(&key)
+    {
+        return hit.clone();
+    }
+    let built = TrimTable::from_texture(ir, grid, blend).map(Arc::new);
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 2048 {
+            guard.clear();
+        }
+        guard.insert(key, built.clone());
+    }
+    built
 }
 
 /// The header's blend.
@@ -1251,6 +1510,8 @@ impl Particles {
         values: &Values,
         space: Mat4,
         (right, up): (Vec3, Vec3),
+        trim: Option<&TrimTable>,
+        view: Option<QuadView>,
         out: &mut Shape,
     ) {
         if emitter.update == Update::Lightning {
@@ -1279,10 +1540,18 @@ impl Particles {
             ),
         };
         let upright = if axis_y.z < 0.0 { Vec3::NEG_Z } else { Vec3::Z };
+        let trim_facing = matches!(
+            emitter.facing,
+            Facing::Camera | Facing::WorldZ | Facing::LocalZ | Facing::AlignedWorldZ
+        );
+        let can_trim = trim_facing && crate::material::particle_trim_enabled();
         for (particle, centre, f, rgba) in self.shown(emitter, values, space) {
             let size = values.three([emit::SIZE_START, emit::SIZE_MID, emit::SIZE_END], f)
                 * self.grown(emitter)
                 / 2.0;
+            if size <= 1e-4 || rgba[3] <= 0.0 {
+                continue;
+            }
             // At its frames a second, round its run (the asteroids
             // tumbling); else once over its life (reone).
             // Frames on from its first, the run's way (a run may go down).
@@ -1316,38 +1585,71 @@ impl Particles {
                 }
                 _ => (spun, (axis_y * cos - axis_x * sin) * size),
             };
-            // A streak faces the camera, long from its tail to it.
-            let (tail, centre, x, y) = match emitter.facing {
-                Facing::MotionBlur => {
-                    // One riding with its emitter streaks along the
-                    // emitter's own way (a bolt's `zap`).
-                    let tail = match emitter.world {
-                        true => particle.trail,
-                        false if self.moving.length_squared() > STREAK_SPEED_SQ => {
-                            centre - self.moving * STREAK_S
-                        }
-                        false => space.transform_point3(particle.trail),
-                    };
-                    let gap = centre - tail;
-                    let seen = right * gap.dot(right) + up * gap.dot(up);
-                    match seen.length() > f32::EPSILON {
-                        true => {
-                            let along = seen.normalize();
-                            let across = right * along.dot(up) - up * along.dot(right);
-                            (tail, centre, across * size, along * size)
-                        }
-                        false => (centre, centre, x, y),
+            if emitter.facing == Facing::MotionBlur {
+                // A streak faces the camera, long from its tail to it.
+                // One riding with its emitter streaks along the
+                // emitter's own way (a bolt's `zap`).
+                let tail = match emitter.world {
+                    true => particle.trail,
+                    false if self.moving.length_squared() > STREAK_SPEED_SQ => {
+                        centre - self.moving * STREAK_S
                     }
+                    false => space.transform_point3(particle.trail),
+                };
+                let gap = centre - tail;
+                let seen = right * gap.dot(right) + up * gap.dot(up);
+                let (x, y, tail, centre) = match seen.length() > f32::EPSILON {
+                    true => {
+                        let along = seen.normalize();
+                        let across = right * along.dot(up) - up * along.dot(right);
+                        (across * size, along * size, tail, centre)
+                    }
+                    false => (x, y, centre, centre),
+                };
+                for (corner, uv) in [
+                    (tail - x - y, [u0, v0]),
+                    (tail + x - y, [u1, v0]),
+                    (centre + x + y, [u1, v1]),
+                    (centre - x + y, [u0, v1]),
+                ] {
+                    out.positions.push(corner.to_array());
+                    out.uvs.push(uv);
+                    out.colours.push(rgba);
                 }
-                _ => (centre, centre, x, y),
+                continue;
+            }
+            let rect = if can_trim && let (Some(table), Some(quad_view)) = (trim, view) {
+                let untrimmed = [
+                    centre - x - y,
+                    centre + x - y,
+                    centre + x + y,
+                    centre - x + y,
+                ];
+                let normal = x.cross(y).normalize_or_zero();
+                match table.rect_for(frame, emitter.facing, untrimmed, normal, size, quad_view) {
+                    Some(rect) => rect,
+                    None => continue,
+                }
+            } else {
+                TrimRect::FULL
             };
+            let du = u1 - u0;
+            let dv = v1 - v0;
+            let tu0 = u0 + rect.u0 * du;
+            let tu1 = u0 + rect.u1 * du;
+            let tv0 = v0 + rect.v0 * dv;
+            let tv1 = v0 + rect.v1 * dv;
+            let kx0 = 2.0 * rect.u0 - 1.0;
+            let kx1 = 2.0 * rect.u1 - 1.0;
+            let ky0 = 2.0 * rect.v0 - 1.0;
+            let ky1 = 2.0 * rect.v1 - 1.0;
             // The texture's rows go up bottom first (as the models' UVs read
             // them), so the cell's low v is its picture's foot (reone).
             for (corner, uv) in [
-                (tail - x - y, [u0, v0]),
-                (tail + x - y, [u1, v0]),
-                (centre + x + y, [u1, v1]),
-                (centre - x + y, [u0, v1]),
+                (centre + x * kx0 + y * ky0, [tu0, tv0]),
+                (centre + x * kx1 + y * ky0, [tu1, tv0]),
+                (centre + x * kx1 + y * ky1, [tu1, tv1]),
+                (centre + x * kx0 + y * ky1, [tu0, tv1]),
             ] {
                 out.positions.push(corner.to_array());
                 out.uvs.push(uv);
@@ -1674,6 +1976,8 @@ pub struct Spray {
     /// (`OdysseyMaterial::room_lit`).
     room_lit: bool,
     pub weather: Option<WeatherSpray>,
+    /// Per-mip lossless sprite trim bounds when emitter texture has empty margins.
+    trim: Option<Arc<TrimTable>>,
 }
 
 /// What reads the room's light at a point (Bevy space) for a spray's
@@ -1762,7 +2066,11 @@ pub(crate) fn particle_list(bytes: Vec<u8>) -> ShaderBuffer {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sprays(
     (fx, ir, chunks): (&ModelFx, &ModelIr, &BTreeMap<String, Chunk>),
-    (textures, area): (&BTreeMap<&str, Handle<Image>>, &AreaLight),
+    (textures, texture_irs, area): (
+        &BTreeMap<&str, Handle<Image>>,
+        &BTreeMap<String, TextureIr>,
+        &AreaLight,
+    ),
     stores: &mut Stores,
     hazes: &mut Assets<HeatHazeMaterial>,
     commands: &mut Commands,
@@ -1864,6 +2172,16 @@ pub(crate) fn sprays(
             let reference = node
                 .filter(|_| e.update == Update::Lightning || e.p2p.is_some())
                 .and_then(|node| ir.nodes.iter().position(|child| child.parent == Some(node)));
+            let trim = if !e.distorts() && chunk.is_none() {
+                trim_for(
+                    texture_irs.get(e.texture.as_str()),
+                    &e.texture,
+                    e.grid,
+                    e.blend,
+                )
+            } else {
+                None
+            };
             Spray {
                 emitter: k,
                 node,
@@ -1882,6 +2200,7 @@ pub(crate) fn sprays(
                 looked: None,
                 room_lit: false,
                 weather: None,
+                trim,
             }
         })
         .collect()
@@ -2044,6 +2363,7 @@ impl Spray {
         (fx, chunks): (&ModelFx, &BTreeMap<String, Chunk>),
         space: Mat4,
         facing: (Vec3, Vec3),
+        view: Option<QuadView>,
         shown: bool,
     ) -> Option<Laid> {
         let emitter = &fx.emitters[self.emitter];
@@ -2055,9 +2375,15 @@ impl Spray {
                     self.particles
                         .chunks(emitter, &self.values, space, chunk, &mut shape)
                 }
-                None => self
-                    .particles
-                    .quads(emitter, &self.values, space, facing, &mut shape),
+                None => self.particles.quads(
+                    emitter,
+                    &self.values,
+                    space,
+                    facing,
+                    self.trim.as_deref(),
+                    view,
+                    &mut shape,
+                ),
             }
         }
         let empty = shape.positions.is_empty();
@@ -2428,6 +2754,8 @@ pub(crate) fn lit_colours(
                 &values,
                 Mat4::IDENTITY,
                 (Vec3::X, Vec3::Z),
+                None,
+                None,
                 &mut shape,
             );
             let [r, g, b, _] = *shape.colours.first()?;
@@ -2546,7 +2874,15 @@ fn facing_axes(
         particles.step(&emitter, &values, (step, false, true), (space, None), None);
     }
     let mut shape = Shape::default();
-    particles.quads(&emitter, &values, space, (right, up), &mut shape);
+    particles.quads(
+        &emitter,
+        &values,
+        space,
+        (right, up),
+        None,
+        None,
+        &mut shape,
+    );
     let corner = |k: usize| Vec3::from_array(shape.positions[k]);
     (
         (corner(1) - corner(0)).normalize_or_zero(),
@@ -2705,7 +3041,15 @@ fn linked_p2p_probes() -> Checks {
         );
     }
     let mut shape = Shape::default();
-    particles.quads(&emitter, &values, space, (Vec3::X, Vec3::Z), &mut shape);
+    particles.quads(
+        &emitter,
+        &values,
+        space,
+        (Vec3::X, Vec3::Z),
+        None,
+        None,
+        &mut shape,
+    );
 
     let seg = world_end - world_start;
     let seg_len_sq = seg.length_squared();
@@ -2736,4 +3080,199 @@ fn linked_p2p_probes() -> Checks {
             ),
         ),
     ]
+}
+
+/// Phase 2 particle trim probes (`lopsided_cell_trim_no_y_flip`,
+/// `coarsest_mip_covers_tilted_and_aniso`, `blend_mode_activity_rules`).
+#[cfg(feature = "probes")]
+pub fn particle_trim_probes() -> Checks {
+    vec![
+        (
+            "lopsided_cell_trim_no_y_flip",
+            lopsided_cell_trim_no_y_flip(),
+        ),
+        (
+            "coarsest_mip_covers_tilted_and_aniso",
+            coarsest_mip_covers_tilted_and_aniso(),
+        ),
+        ("blend_mode_activity_rules", blend_mode_activity_rules()),
+    ]
+}
+
+#[cfg(feature = "probes")]
+fn make_rgba_ir(width: u32, height: u32, mips: Vec<Vec<u8>>) -> TextureIr {
+    TextureIr {
+        width,
+        height,
+        encoding: Encoding::Rgba8,
+        mips,
+        cube: false,
+        frames: 1,
+        facts: asset_odyssey::texture::TextureFacts {
+            alpha: true,
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    }
+}
+
+#[cfg(feature = "probes")]
+fn lopsided_cell_trim_no_y_flip() -> Result<String, String> {
+    // 16x16 mip 0 single cell; active texel block in top-right (x=12..14, y=12..14 in bottom-row-first TPC order).
+    let mut mip0 = vec![0u8; 16 * 16 * 4];
+    for y in 12..14 {
+        for x in 12..14 {
+            let off = (y * 16 + x) * 4;
+            mip0[off..off + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+    let ir = make_rgba_ir(16, 16, asset_odyssey::texture::made_mips(mip0, 16, 16));
+    let trim = TrimTable::from_texture(&ir, [1, 1], Blend::Normal)
+        .ok_or_else(|| "expected TrimTable".to_string())?;
+    let r0 = trim.cells[0].mip_rects[0];
+    let rest = [
+        (emit::LIFE_EXP, 1.0),
+        (emit::BIRTHRATE, 1.0),
+        (emit::SIZE_START, 2.0),
+        (emit::SIZE_MID, 2.0),
+        (emit::SIZE_END, 2.0),
+    ];
+    let emitter = Emitter {
+        update: Update::Single,
+        facing: Facing::Camera,
+        ..limit_emitter(Update::Single, &rest, &[])
+    };
+    let values = Values::of(&emitter);
+    let mut particles = Particles::new(1, 4);
+    particles.step(
+        &emitter,
+        &values,
+        (0.1, false, true),
+        (Mat4::IDENTITY, None),
+        None,
+    );
+    let mut shape = Shape::default();
+    let view = QuadView {
+        cam_in_parent: Vec3::new(0.0, 0.0, 1.0),
+        px_per_rad: 1000.0,
+        mip_bias: 0.0,
+    };
+    particles.quads(
+        &emitter,
+        &values,
+        Mat4::IDENTITY,
+        (Vec3::X, Vec3::Y),
+        Some(&trim),
+        Some(view),
+        &mut shape,
+    );
+    let min_x = shape
+        .positions
+        .iter()
+        .map(|p| p[0])
+        .fold(f32::INFINITY, f32::min);
+    let min_y = shape
+        .positions
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::INFINITY, f32::min);
+    let min_u = shape.uvs.iter().map(|u| u[0]).fold(f32::INFINITY, f32::min);
+    let min_v = shape.uvs.iter().map(|u| u[1]).fold(f32::INFINITY, f32::min);
+    // 1-texel pad around 12..14 => 11..15 out of 16 => [0.6875, 0.9375].
+    let ok = shape.positions.len() == 4
+        && (r0.u0 - 11.0 / 16.0).abs() < 1e-4
+        && (r0.v0 - 11.0 / 16.0).abs() < 1e-4
+        && min_x > 0.3
+        && min_y > 0.3
+        && (min_u - r0.u0).abs() < 1e-4
+        && (min_v - r0.v0).abs() < 1e-4;
+    sim::probe::check(
+        ok,
+        format!("rect={r0:?} min_pos=({min_x:.3},{min_y:.3}) min_uv=({min_u:.3},{min_v:.3})"),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn coarsest_mip_covers_tilted_and_aniso() -> Result<String, String> {
+    // 32x32 single cell: active pixel at (x=16, y=16), with mip1/mip2 box-averaged (covering 4..6).
+    let mut mip0 = vec![0u8; 32 * 32 * 4];
+    let off = (16 * 32 + 16) * 4;
+    mip0[off..off + 4].copy_from_slice(&[255, 255, 255, 255]);
+    let ir = make_rgba_ir(32, 32, asset_odyssey::texture::made_mips(mip0, 32, 32));
+    let trim = TrimTable::from_texture(&ir, [1, 1], Blend::Normal)
+        .ok_or_else(|| "expected TrimTable".to_string())?;
+    let rects = &trim.cells[0].mip_rects;
+    let monotonic = rects.windows(2).all(|w| {
+        w[1].u0 <= w[0].u0 + 1e-6
+            && w[1].v0 <= w[0].v0 + 1e-6
+            && w[1].u1 >= w[0].u1 - 1e-6
+            && w[1].v1 >= w[0].v1 - 1e-6
+    });
+    // Steeply tilted WorldZ quad vs upright camera quad at same distance: tilted quad picks coarser mip or full fallback.
+    let corners = [
+        Vec3::new(-1.0, -1.0, 0.0),
+        Vec3::new(1.0, -1.0, 0.0),
+        Vec3::new(1.0, 1.0, 0.0),
+        Vec3::new(-1.0, 1.0, 0.0),
+    ];
+    let view_tilted = QuadView {
+        cam_in_parent: Vec3::new(0.0, 15.0, 1.0),
+        px_per_rad: 500.0,
+        mip_bias: 0.0,
+    };
+    let view_front = QuadView {
+        cam_in_parent: Vec3::new(0.0, 0.0, 15.0),
+        px_per_rad: 500.0,
+        mip_bias: 0.0,
+    };
+    let rect_tilted = trim
+        .rect_for(0, Facing::WorldZ, corners, Vec3::Z, 1.0, view_tilted)
+        .ok_or_else(|| "missing tilted rect".to_string())?;
+    let rect_front = trim
+        .rect_for(0, Facing::Camera, corners, Vec3::Z, 1.0, view_front)
+        .ok_or_else(|| "missing front rect".to_string())?;
+    let area = |r: TrimRect| (r.u1 - r.u0) * (r.v1 - r.v0);
+    let ok = monotonic
+        && rects.len() >= 3
+        && area(rect_front) < 0.25
+        && area(rect_tilted) >= area(rect_front);
+    sim::probe::check(
+        ok,
+        format!(
+            "monotonic={monotonic} mips={} front_area={:.3} tilted_area={:.3}",
+            rects.len(),
+            area(rect_front),
+            area(rect_tilted)
+        ),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn blend_mode_activity_rules() -> Result<String, String> {
+    // Texel (2,2): opaque black (0,0,0,255) -> active under Normal, NOT active under Lighten!
+    // Texel (13,13): transparent white (255,255,255,0) -> NOT active under either!
+    // Texel (6,6): opaque white (255,255,255,255) -> active under both.
+    let mut mip0 = vec![0u8; 16 * 16 * 4];
+    for (x, y, px) in [
+        (2usize, 2usize, [0u8, 0, 0, 255]),
+        (13, 13, [255, 255, 255, 0]),
+        (6, 6, [255, 255, 255, 255]),
+    ] {
+        let off = (y * 16 + x) * 4;
+        mip0[off..off + 4].copy_from_slice(&px);
+    }
+    let ir = make_rgba_ir(16, 16, vec![mip0]);
+    let normal = TrimTable::from_texture(&ir, [1, 1], Blend::Normal)
+        .ok_or_else(|| "expected Normal trim".to_string())?;
+    let lighten = TrimTable::from_texture(&ir, [1, 1], Blend::Lighten)
+        .ok_or_else(|| "expected Lighten trim".to_string())?;
+    let rn = normal.cells[0].mip_rects[0];
+    let rl = lighten.cells[0].mip_rects[0];
+    // Normal covers (1..8) because (2,2) counts; Lighten covers only (5..8) because (2,2) is rgb=0 and (13,13) has a=0.
+    let ok = (rn.u0 - 1.0 / 16.0).abs() < 1e-4
+        && (rn.u1 - 8.0 / 16.0).abs() < 1e-4
+        && (rl.u0 - 5.0 / 16.0).abs() < 1e-4
+        && (rl.u1 - 8.0 / 16.0).abs() < 1e-4;
+    sim::probe::check(ok, format!("normal={rn:?} lighten={rl:?}"))
 }
