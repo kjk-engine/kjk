@@ -1,0 +1,4 @@
+# The sim's hash moves on purpose: an accel pad in the swoop races reaches
+# over its drawn width (`Follower::reach`, QUIRKS.md Q-0766), and the reach
+# joins the minigame's digest.
+sim = "accel pads boost a swoop anywhere over their drawn width"

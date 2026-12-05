@@ -199,8 +199,10 @@ pub fn race(rules: &Rules, course: &Course, gear: i32, now_ms: u64) -> Command {
     let mut pads: Vec<(f32, f32, f32)> = (1..rules.followers())
         .filter(|&n| rules.enemies[n - 1].trigger && course.movers[n].alive)
         .filter_map(|n| {
-            let touch = (mover.radius + course.movers[n].radius).max(rules.enemies[n - 1].reach);
-            Some((frame(course.position(rules, n)?), touch))
+            Some((
+                frame(course.position(rules, n)?),
+                course.pad_reach(rules, n),
+            ))
         })
         .filter(|(there, _)| there[1] > at[1] && there[1] < at[1] + reach(PAD_AHEAD_M, PAD_AHEAD_S))
         .map(|(there, touch)| {

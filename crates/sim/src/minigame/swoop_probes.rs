@@ -173,12 +173,12 @@ fn pad() -> Result<String, String> {
 }
 
 /// TSL's Telos pads: the swoop's track 3.8 m above the pad's, the pad
-/// 4.1 m half its drawn width, its reach as the session sets it (5.59 m).
+/// 4.08 m half its drawn width, its reach as the session sets it (5.58 m).
 /// Both spheres are 2 m. 2 m off the pad's middle the swoop is 4.29 m from
 /// it, outside the two radii (4 m) but within the reach, and meets it; 5 m
 /// off, past the pad's edge, it is 6.28 m away and misses.
 fn accel_pad() -> Result<String, String> {
-    let (telos, reach) = ((3.8, 2.0), (4.1f32 * 4.1 + 3.8 * 3.8).sqrt());
+    let (telos, reach) = ((3.8, 2.0), (4.08f32 * 4.08 + 3.8 * 3.8).sqrt());
     let narrow = passing_over(2.0, telos, 0.0, None).contains(&Hook::HitFollower);
     let met = passing_over(2.0, telos, reach, None).contains(&Hook::HitFollower);
     let missed = !passing_over(5.0, telos, reach, None).contains(&Hook::HitFollower);

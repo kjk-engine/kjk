@@ -1322,6 +1322,20 @@ impl Course {
         self.bullets = flying;
     }
 
+    /// How near the player's middle comes to trigger enemy `n`'s to meet
+    /// it: the two spheres, or an accel pad's `reach` if more (QUIRKS.md
+    /// Q-0766). A pad whose sphere a script has changed
+    /// (`SWMG_SetSphereRadius`) keeps the spheres alone.
+    pub fn pad_reach(&self, rules: &Rules, n: usize) -> f32 {
+        let spheres = self.movers[0].radius + self.movers[n].radius;
+        let pad = &rules.enemies[n - 1];
+        if self.movers[n].radius == pad.radius {
+            spheres.max(pad.reach)
+        } else {
+            spheres
+        }
+    }
+
     /// The player meets enemies it may pass through and obstacles, each
     /// newly touched heard of: a pad by the player's `OnHitFollower`, then
     /// its own (each side's last follower hit the other: Nar Shaddaa's pads
@@ -1342,7 +1356,6 @@ impl Course {
             return;
         }
         let was = before.first().copied().flatten().unwrap_or(player);
-        let radius = self.movers[0].radius;
         let followers = rules.followers();
         let mut touching = Vec::new();
         // Both executables trace the step's way: a pad is met where the
@@ -1356,7 +1369,7 @@ impl Course {
                 if !mover.alive || !rules.enemies[n - 1].trigger {
                     continue;
                 }
-                let reach = (radius + mover.radius).max(rules.enemies[n - 1].reach);
+                let reach = self.pad_reach(rules, n);
                 self.position(rules, n).is_some_and(|there| {
                     let then = before.get(n).copied().flatten().unwrap_or(there);
                     closest_between((was, player), (then, there)) < reach

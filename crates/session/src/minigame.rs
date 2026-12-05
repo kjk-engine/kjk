@@ -288,7 +288,10 @@ fn bump(source: &dyn Source, name: &str, place: [f32; 3]) -> ([f32; 3], [f32; 3]
 /// Q-0766): anywhere over its drawn width, at the height the main
 /// character's track passes over the pad. 0 for a follower that is not an
 /// accel pad.
-fn pad_reach(source: &dyn Source, player: &Follower, pad: &Follower) -> f32 {
+fn pad_reach(source: &dyn Source, main: &Follower, pad: &Follower) -> f32 {
+    if !pad.trigger {
+        return 0.0;
+    }
     let Some((name, _)) = pad.models.iter().find(|(model, _)| {
         ACCEL_PADS
             .iter()
@@ -296,7 +299,7 @@ fn pad_reach(source: &dyn Source, player: &Follower, pad: &Follower) -> f32 {
     }) else {
         return 0.0;
     };
-    let Some(model) = model(source, name).filter(|_| pad.trigger) else {
+    let Some(model) = model(source, name) else {
         return 0.0;
     };
     let half_width = model
@@ -308,7 +311,7 @@ fn pad_reach(source: &dyn Source, player: &Follower, pad: &Follower) -> f32 {
             Some((mesh.bounds[0] + x).abs().max((mesh.bounds[3] + x).abs()))
         })
         .fold(0.0, f32::max);
-    match passing(&player.path, pad.path.at(0.0)) {
+    match passing(&main.path, pad.path.at(0.0)) {
         Some((across, height)) if across <= PAD_NEAR && height > 0.0 => {
             (half_width * half_width + height * height).sqrt()
         }

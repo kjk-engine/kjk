@@ -2873,7 +2873,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   (https://nexusmods.com/kotor/mods/1196).
 - Expected:   a swoop whose middle crosses any part of the drawn pad gets
   the boost.
-- Status:     fixed (approved by David on 2026-12-05). An accel pad
+- Status:     fixed (approved 2026-12-05, by David). An accel pad
   (`mgf_accelpad01` in K1, `mgf_acpad` in TSL) reaches the hypotenuse of
   its drawn half width (4.08 m in both games) and of the height at which
   the main character's track passes over it, when that is more than the
@@ -2883,10 +2883,21 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   from the main character's track keeps the original reach. Tatooine's and
   Manaan's unused ninth pads, parked 1.6 km and more away, are such pads.
   A jump high over a pad still misses it, and mines, other followers and
-  obstacles are unchanged.
+  obstacles are unchanged. A pad whose sphere a script changes keeps the
+  two spheres alone. The reach is a sphere, so it also reaches 4.08 m
+  along the track from the pad's middle at the swoop's normal height. The
+  pads are drawn 18 m (K1) and 20 m (TSL) long, so that stays on the
+  drawn pad. This reach was chosen over a new test against the pad's
+  footprint on the ground. It keeps the original swept two-sphere test,
+  its timing and its fall-off with height, and changes only one number
+  per pad, taken from the pad's model and the track. A footprint test
+  would need the pad's turn and a new height limit of our own making.
 - Ours:       `session::minigame::pad_reach`, `sim::minigame::Follower::reach`,
   `sim::minigame::Course::touch`
 - Evidence:   `kjk sim probes --only "minigame swoop"`
   (`accel_pad_met_over_its_width`). The reporter's Telos flight of
   https://github.com/kjk-engine/kjk/issues/1052 met 14 of 23 pads. Along
-  the same flight, 20 of the 23 pads fall within the new reach.
+  the same flight, 20 of the 23 pads fall within the new reach. The other
+  three still miss. The swoop jumped 6.2 m over one of them, passed 4.5 m
+  off the middle of another, just past its drawn edge, and passed 9.5 m
+  off the third.
