@@ -277,7 +277,8 @@ impl Party {
     /// Whether the first seat is currently switched to an NPC added to the
     /// party table who is not a party member (e.g. TSL's B-4D4 or Remote).
     pub fn is_unjoined_switch(&self) -> bool {
-        self.switched.is_some_and(|npc| !self.members.contains(&npc))
+        self.switched
+            .is_some_and(|npc| !self.members.contains(&npc))
     }
 
     /// The first seat leading through `body` (KOTOR's leader key, a

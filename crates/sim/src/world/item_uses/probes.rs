@@ -194,7 +194,9 @@ impl Ran {
         };
         let used = host
             .fighter
-            .map_or([0; crate::combat::items::KINDS], |fighter| fighter.pack.used);
+            .map_or([0; crate::combat::items::KINDS], |fighter| {
+                fighter.pack.used
+            });
         host.sheet
             .map_or([None; crate::combat::items::KINDS], |sheet| sheet.items)
             .iter()

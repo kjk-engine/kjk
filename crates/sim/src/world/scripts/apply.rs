@@ -238,9 +238,7 @@ pub(in crate::world) fn apply(
                 _ => fighter.faction = script::faction_step(fighter.faction, change, made.id),
             }
         }
-        if fighter.mind.leader.is_some()
-            && sheet.flags & crate::combat::sheet::flags::TSL != 0
-        {
+        if fighter.mind.leader.is_some() && sheet.flags & crate::combat::sheet::flags::TSL != 0 {
             sheet.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
         }
         if let Some(career) = scripts.state.careers.get(&made.id.0) {

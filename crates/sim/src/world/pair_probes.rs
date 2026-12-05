@@ -221,10 +221,7 @@ pub fn probes() -> Checks {
         ("pair_holster_draw_plain", holster_draw),
         ("pair_holster_draw_burst", holster_burst),
         ("pair_state_round_trip", round_trip),
-        (
-            "repeater_rapid_and_sniper_shot_scaling",
-            repeater_specials,
-        ),
+        ("repeater_rapid_and_sniper_shot_scaling", repeater_specials),
     ];
     cases.into_iter().map(|(name, run)| (name, run())).collect()
 }

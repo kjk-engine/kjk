@@ -17,7 +17,8 @@ pub(crate) fn save(save: &mut Save, versions: Versions) -> Result<(), DecodeErro
             found: pack,
         });
     }
-    let old_mastery = versions.snapshot < crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1
+    let old_mastery = versions.snapshot
+        < crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1
         || versions.save < crate::since::save::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1;
     if old_mastery {
         for entity in &mut save.snapshot.entities {

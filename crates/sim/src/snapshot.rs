@@ -3792,7 +3792,8 @@ pub(crate) fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
 pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
     sheet.encode_as(out, versions);
     let player = versions.snapshot >= crate::since::snapshot::AI_CHOICES.1;
-    let launcher = versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1;
+    let launcher =
+        versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1;
     sheet.picks.encode_as(out, player, launcher);
     if versions.snapshot >= crate::since::snapshot::FEAT_ACTION_BAR.1 {
         sheet.bar.encode_as(out, versions);

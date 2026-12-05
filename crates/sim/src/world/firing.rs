@@ -247,7 +247,10 @@ pub(super) fn fire(
             if !firing_launcher || fighter.weapon_wait_ms > 0 {
                 return None;
             }
-            let (at, carried) = fighter.pack.keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
+            let (at, carried) =
+                fighter
+                    .pack
+                    .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
             fighter.pack.spend(at, carried.row, clock.time_ms);
             Some((carried, 1.0, false))
         });
@@ -541,12 +544,9 @@ pub(super) fn fire(
             let share = (1000 / u16::from(spec.shards.max(1))).max(1);
             // A player's shot meets the others as it saw them (I25, C18).
             let view = match super::keyed_by(avatar.map(|a| a.0), id.0, lent) {
-                Some(seat) if clock.reason != StepReason::Predict => history.view_tick(
-                    clock.tick,
-                    inputs.0.view_lag(seat),
-                    clock.msec,
-                    rulebook,
-                ),
+                Some(seat) if clock.reason != StepReason::Predict => {
+                    history.view_tick(clock.tick, inputs.0.view_lag(seat), clock.msec, rulebook)
+                }
                 _ => None,
             };
             let rewound = view.map(|tick| history.targets_at(tick, level.0.friendly_fire));

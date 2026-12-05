@@ -236,7 +236,8 @@ pub(super) fn ready_grenades(
                     ready = Some(!on);
                 }
                 Action::PickItem { row }
-                    if crate::combat::items::use_of(*row) == Some(crate::combat::items::Use::Grenade) =>
+                    if crate::combat::items::use_of(*row)
+                        == Some(crate::combat::items::Use::Grenade) =>
                 {
                     ready = Some(true);
                 }

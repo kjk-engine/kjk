@@ -1027,7 +1027,10 @@ impl Sheet {
             return 0;
         }
         let classes = mastery::count(self.mastery, mastery::GUARDIAN | mastery::WARRIOR_PRESTIGE);
-        book.progression.mastery.guardian_dark_dice.saturating_mul(classes)
+        book.progression
+            .mastery
+            .guardian_dark_dice
+            .saturating_mul(classes)
     }
 
     /// Maximum Force points added by Dark Side Consular/Master/Sith Lord
@@ -1408,7 +1411,8 @@ impl Sheet {
         for weapon in &self.weapons {
             write_fixed(out, weapon.as_ref(), &Weapon::UNARMED, encode_weapon);
         }
-        let kinds = if versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1
+        let kinds = if versions.snapshot
+            >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1
         {
             KINDS
         } else {

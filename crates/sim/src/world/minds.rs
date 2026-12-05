@@ -663,9 +663,9 @@ pub(super) fn think(
         ) && fighter.weapon_wait_ms <= 0;
         let close = match facts.and_then(|facts| facts.strike) {
             _ if !closes_in => mind::Attack::Swing,
-            Some(strike) => {
-                mind::Attack::Blow(super::strikes::strike_reach_with_rules(&strike, space, rulebook))
-            }
+            Some(strike) => mind::Attack::Blow(super::strikes::strike_reach_with_rules(
+                &strike, space, rulebook,
+            )),
             None => mind::Attack::Blow(super::strikes::punch_reach_with_rules(space, rulebook)),
         };
         let eye = mind::eye(ps);
@@ -1505,7 +1505,8 @@ pub(super) fn think(
                 // round.
                 Use::Power(row)
                     if grenade_target.is_some()
-                        && items::use_of_with_rules(row, rulebook).is_some_and(items::Use::thrown)
+                        && items::use_of_with_rules(row, rulebook)
+                            .is_some_and(items::Use::thrown)
                         && fighter.pack.left_of(&me.items, row).is_some() =>
                 {
                     let (at_pos, aim_pos) = grenade_target.expect("checked above");

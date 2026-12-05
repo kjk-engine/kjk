@@ -721,7 +721,10 @@ fn mastery_label(sheet: &Sheet) -> Option<String> {
     let dice = sheet.mastery_damage_dice_with_rules(book);
     if dice > 0 {
         let die = book.progression.mastery.guardian_dark_die;
-        parts.push(format!("+{dice}-{} Damage", u16::from(dice) * u16::from(die)));
+        parts.push(format!(
+            "+{dice}-{} Damage",
+            u16::from(dice) * u16::from(die)
+        ));
     }
     if sheet.mastery_poison_immune_with_rules(book) {
         parts.push("Immunity: Poison".to_string());

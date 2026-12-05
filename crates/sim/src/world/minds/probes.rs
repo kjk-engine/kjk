@@ -889,11 +889,13 @@ fn rancor_small_reach_is_capped() -> Result<String, String> {
     };
     let rancor_m = crate::world::strikes::strike_reach(&rancor, 1.0) * UNIT;
     let normal_m = crate::world::strikes::strike_reach(&normal, 0.6) * UNIT;
-    let max_m = 1.0 + rules::creatures::beasts::MAX_HIT_DISTANCE_M + crate::motion::HALF_WIDTH * UNIT;
+    let max_m =
+        1.0 + rules::creatures::beasts::MAX_HIT_DISTANCE_M + crate::motion::HALF_WIDTH * UNIT;
     let ok = (rancor_m - max_m).abs() < 0.01
         && rancor_m < 3.0
         && (normal_m - (1.6 + crate::motion::HALF_WIDTH * UNIT)).abs() < 0.01;
-    let detail = format!("rancor_small {rancor_m:.2} m (cap {max_m:.2} m), kath_hound {normal_m:.2} m");
+    let detail =
+        format!("rancor_small {rancor_m:.2} m (cap {max_m:.2} m), kath_hound {normal_m:.2} m");
     if ok { Ok(detail) } else { Err(detail) }
 }
 
@@ -973,9 +975,11 @@ fn beast_strike_requires_facing_arc() -> Result<String, String> {
         // Read live origins in JA units so we keep the beast pinned and place
         // the player behind it cleanly without unit mixups.
         let (beast_origin, forward_yaw) = {
-            let mut q = world
-                .world
-                .query::<(&crate::world::Id, &mut crate::world::Player, &mut crate::world::Fighting)>();
+            let mut q = world.world.query::<(
+                &crate::world::Id,
+                &mut crate::world::Player,
+                &mut crate::world::Fighting,
+            )>();
             let mut beast_o = None;
             let mut player_o = None;
             for (id, p, mut f) in q.iter_mut(&mut world.world) {
@@ -1015,7 +1019,13 @@ fn beast_strike_requires_facing_arc() -> Result<String, String> {
                     }
                 }
             }
-            snap = crate::step(&mut world, tick, &TickInput::default(), 8, StepReason::Authority);
+            snap = crate::step(
+                &mut world,
+                tick,
+                &TickInput::default(),
+                8,
+                StepReason::Authority,
+            );
         }
         let end_hp = snap
             .entities

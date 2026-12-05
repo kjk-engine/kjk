@@ -104,6 +104,7 @@ pub(super) fn reach_with_rules(
 
 /// How far a beast's `strike` reaches (units, as `reach`), from its
 /// personal space (metres).
+#[cfg(feature = "probes")]
 pub(super) fn strike_reach(strike: &Strike, personal_space: f32) -> f32 {
     strike_reach_with_rules(strike, personal_space, &rules::DEFAULTS)
 }
