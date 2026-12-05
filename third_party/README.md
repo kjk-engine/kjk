@@ -9,8 +9,9 @@ are not members of the workspace.
 
 The copy is sp-fidelity 0.3.4 from crates.io, under the MIT licence in
 `sp-fidelity/LICENSE.txt`. The crate's `vendor/` folder, which holds AMD's
-original FidelityFX SDK sources, is left out because no build reads it. Its
-notices are the ones that `LICENSE.txt` repeats.
+original FidelityFX SDK sources, is left out because no build reads it.
+AMD's copyright notice and licence from that folder are also in
+`LICENSE.txt`.
 
 Two shaders are changed. Both changes are in the upscalers' accumulate pass.
 
@@ -26,8 +27,9 @@ to SPIR-V. The panic message is "Expression [N] is not cached!". naga's
 SPIR-V writer cannot pass a pointer to a struct field, such as
 `&params.field` or `&((*data).field)`, as a function argument. Every Vulkan
 system hits the panic, so FSR could not start on Windows with Vulkan, on Linux
-or on the Steam Deck. Metal and DirectX 12 were not affected. naga's Metal and HLSL writers convert the same shaders without
-the change. The arithmetic of the shaders is unchanged.
+or on the Steam Deck. Metal and DirectX 12 were not affected, because naga's
+Metal and HLSL writers convert the same shaders without the change. The
+arithmetic of the shaders is unchanged.
 
 The copy can be removed once a release of sp-fidelity or naga fixes the
 problem.
