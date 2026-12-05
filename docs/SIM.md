@@ -354,7 +354,7 @@ kjk sim determinism [--ticks 10000] [--hz N] [--seed N] [--pilot N] [--expect HA
 kjk sim probes [--only GROUP,CASE]   # groups: the list in crates/launcher/src/sim_probes.rs (containers, falls, party, dual pistols, …)
 kjk sim record run.kjkr [--ticks N]  ;  kjk sim replay run.kjkr
 kjk sim save s.kjkv --ticks 5000 --then 5000  ;  kjk sim load s.kjkv --then 5000
-kjk sim rates [--hz 20,40,60,125] [--entities 8,256,2048]   # use --release
+kjk sim rates [--hz 20,40,60,125] [--entities 8,256,2048] [--rounds 5]   # use --release; 1 s warm-up, the median of the rounds
 kjk sim skeleton [--saber single_1]   # blades vs Ghoul2 and the renderer (SKELETON-SIM.md)
 kjk sim view [--replay file] [--headless --cmds 'wait 3s; dump; quit']
 kjk play …   # the player on a stage (docs/MOVEMENT.md); same host

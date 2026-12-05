@@ -20,6 +20,7 @@ import bevy_pbr::render::view_transformations::position_world_to_clip;
 import kjk::screen_copy::on_frame;
 import kjk::ring_distort::behind_rings;
 @if(DANGLY) import kjk::sway::{SwayVertex, last_slot};
+@if(CLOTH) import kjk::sway::{SwayVertex, last_slot, NO_SLOT};
 
 struct Shell {
     push: vec4<f32>,
@@ -32,7 +33,7 @@ struct Shell {
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var filter_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var filter_sampler: sampler;
 
-@if(DANGLY) {
+@if(DANGLY || CLOTH) {
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<storage, read> sway: array<SwayVertex>;
 }
 
@@ -99,6 +100,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
 fn vertex(
     vertex: Vertex,
     @if(DANGLY) @location(constants::DANGLY_SLOT) slot: u32,
+    @if(CLOTH) @location(constants::CLOTH_SLOT) slot: u32,
 ) -> VertexOutput {
     var out: VertexOutput;
 @if(DANGLY) {
@@ -116,10 +118,18 @@ fn vertex(
 } @else {
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
 }
-    let world = mesh_functions::mesh_position_local_to_world(
+    var world = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4<f32>(position, 1.0)
     );
+@if(CLOTH) {
+    let last = last_slot(arrayLength(&sway));
+    let draped = slot != NO_SLOT;
+    if draped {
+        let cloth = sway[min(slot, last)].now;
+        world = vec4<f32>(cloth[0], cloth[1], cloth[2], 1.0);
+    }
+}
     var push = vec3<f32>(0.0);
 @if(VERTEX_NORMALS) {
 @if(SKINNED) {
@@ -130,7 +140,15 @@ fn vertex(
         vertex.instance_index
     );
 }
-    push = normalize(out.world_normal) * shell.push.x;
+@if(CLOTH) {
+    if draped {
+        let folded = sway[min(slot + 1u, last)].now;
+        out.world_normal = vec3<f32>(folded[0], folded[1], folded[2]);
+    }
+}
+    if dot(out.world_normal, out.world_normal) > 1e-12 {
+        push = normalize(out.world_normal) * shell.push.x;
+    }
 }
     out.world_position = vec4<f32>(world.xyz + push, 1.0);
     out.position = position_world_to_clip(out.world_position.xyz);

@@ -160,6 +160,8 @@ pub mod holds {
     pub const AIM: u8 = 1 << 2;
     /// A blaster's feat attack.
     pub const FEAT: u8 = 1 << 3;
+    /// Fire a wrist launcher's dart or rocket.
+    pub const LAUNCHER: u8 = 1 << 4;
 }
 
 /// How many seats there can be: every value of a `Seat`.
