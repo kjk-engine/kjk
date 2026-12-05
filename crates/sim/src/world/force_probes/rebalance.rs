@@ -455,11 +455,14 @@ fn single_strikes() -> Result<String, String> {
 /// the power's comes in 8 parts 250 ms apart, adding up to Force Push's,
 /// which comes whole.
 fn streamed_strikes() -> Result<String, String> {
+    /// A case's name, the power, the effect, whether it lands on the Jedi,
+    /// and the number it changes.
+    type Case = (&'static str, u16, Effect, bool, fn(&Fighter) -> i32);
     const EVERY_MS: u64 = rules::force::channel::STREAM_EVERY_MS;
     let parts = (rules::force::channel::IMPACT_EVERY_MS / EVERY_MS) as usize;
     let hp = |f: &Fighter| f.hp;
     let fp = |f: &Fighter| f.fp;
-    let cases: [(&str, u16, Effect, bool, fn(&Fighter) -> i32); 3] = [
+    let cases: [Case; 3] = [
         (
             "Force Storm's damage",
             FORCE_POWER_FORCE_STORM,
