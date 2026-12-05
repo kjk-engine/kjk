@@ -28,6 +28,7 @@ pub mod events;
 pub mod fx;
 pub mod g2;
 pub mod grapple;
+pub mod loose;
 mod playback;
 pub mod rig;
 mod rules;

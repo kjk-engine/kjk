@@ -1,0 +1,9 @@
+sim = "opening doors hold collision and visibility until partly open (`open ms` changes every door-bearing module's level digest), and key-required locks reject ActionUnlockObject"
+
+[formats]
+save = "script state tracks previously carried datapad templates (`State::seen_templates`) and current galaxy planet (`Galaxy::current`)"
+snapshot = "an object keeps how much of a door's opening animation remains (`ObjectState::opening_ms`), dialogue snapshots carry the last picked reply (`Told::picked`), and party goods track previously carried datapad templates (`Goods::seen_templates`)."
+
+[migrations]
+save = "old saves initialize `seen_templates` empty and seed from currently carried datapads once loaded"
+snapshot = "old saves read `opening_ms = 0`, `Told::picked = None`, and empty `Goods::seen_templates`"

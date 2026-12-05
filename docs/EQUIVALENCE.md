@@ -200,33 +200,56 @@ cargo xtask replay-corpus check --from ~/Library/Caches/kjk-replay-corpus/<base 
 ```
 
 Both commands build `kjk` in release first. `--kjk PATH` uses another
-binary instead, and `--only NAME,NAME` runs only the entries named. Both
-commands refuse to start when `KJK_SETTINGS` is not set, so that no run
-changes the owner's settings. Each run's saves go to `<dir>/saves`
-unless `KJK_SAVES` names another folder.
+binary instead, and `--only NAME,NAME` runs only the entries named. A name
+that the corpus (for `record`) or the manifest (for `check`) does not have
+is refused. Both commands refuse to start when `KJK_SETTINGS` is not set,
+so that no run changes the owner's settings. Each run's saves go to
+`<dir>/saves` unless `KJK_SAVES` names another folder. Every run clears
+the `KJK_REPLAY_*` variables it would inherit, so that only its entry's
+`replay_env` reaches it.
+
+Both commands run as many `kjk` processes at once as `--jobs N` says. The
+default is half the processor's cores. A run folder's name ends with the
+process id of the `kjk` that made it, so each run takes only its own
+folders, and the folders its logs name (a chain's playthroughs). Runs side
+by side, and any other `kjk` run in the same checkout, never take or
+remove each other's folders.
 
 `record` runs every entry as `kjk --mute ARGS` in the repository's root.
-It copies every `*.kjkr` file in the run folders that the run made into
-`<dir>/<entry>/<run folder>/`. A playthrough that cuts its recording
-writes the earlier parts as `inputs-<tick>.kjkr` beside `inputs.kjkr`, and
-`record` keeps all of them. It then replays each recording once on the
-same build. A recording that does not replay to its own end on the build
-that made it is not deterministic. `record` leaves it out of the
-manifest's recordings and fails, unless the entry's `known_unstable` map
-names it with a reason. That map names a recording by its route and file
-name (`star_forge_dark/inputs.kjkr`), because a chain names each route's
-run folder by the time of the run. A run that exits
-with a failure (a blocked route, a failed check) still counts when it
-wrote recordings. Last, `record` runs `kjk --mute sim rates --hz 125
---entities 40,160` and writes `<dir>/manifest.json`. The manifest holds
-the commit, each recording's file, tick count and end hash, and the step
-times.
+It copies every `*.kjkr` file and every log in the run folders that the
+run made into `<dir>/<entry>/<run folder>/`, and then removes those run
+folders. A playthrough that cuts its recording writes the earlier parts as
+`inputs-<tick>.kjkr` beside `inputs.kjkr`, and `record` keeps all of them.
+It then replays each recording once on the same build. A recording that
+does not replay to its own end on the build that made it is not
+deterministic. `record` leaves it out of the manifest's recordings and
+fails, unless the entry's `known_unstable` map names it with a reason.
+That map names a recording by its route and file name
+(`star_forge_dark/inputs.kjkr`), because a chain names each route's run
+folder by the time of the run. A run that exits with a failure (a blocked
+route, a failed check) still counts when it wrote recordings. Last,
+`record` runs `kjk --mute sim rates --hz 125 --entities 40,160` and
+writes `<dir>/manifest.json`. The manifest holds the commit, each
+recording's file, tick count and end hash, and the step times as numbers,
+read from the facts of `sim rates`. `record --only` records the entries
+named again and keeps the manifest's other entries. It refuses when the
+manifest was recorded on another commit.
+
+`sim rates` steps one second of sim time before it times any step, so
+that a world's first ticks are not timed. It times five rounds of each
+cell, each with a fresh world, and shows the median of each figure. It
+measures the snapshot's size on every 50th tick only, and does not time
+the step after it, because encoding the snapshot fills the processor's
+caches with it.
 
 `check` replays every recording of the manifest with `kjk --mute sim
 replay`, with its entry's `replay_env` set. It prints each recording as
 the same, diverged (with the tick and both hashes), or not replayed (with
-the reason). It exits with a failure when any recording is not the same.
-It also prints the manifest's step times beside the current build's.
+the reason). It exits with a failure when any recording is not the same,
+and also when it replayed no recording at all. It also prints the
+manifest's step times beside the current build's, with the change of each
+mean. A manifest recorded before 2026-12-06 kept the printed lines of
+`sim rates`, and `check` shows them as they are.
 
 The `record` half always runs on a build of the merge base, never on an
 older recording. A recording holds its start snapshot, and the
@@ -236,8 +259,16 @@ list of runs and not a folder of recordings, and it is recorded again
 whenever the base moves. The recordings are kept outside the repository,
 keyed by the base commit.
 
-The corpus does not run in CI. Its runs need the games' data, which CI
-does not have. `sim_determinism` remains the check that CI runs.
+The corpus's runs do not run in CI, because they need the games' data,
+which CI does not have. CI checks the rest. The approved tests
+`replay_corpus_*` check the corpus tool's logic without `kjk` or game
+data (the `replay_corpus` crate): the `--only` names, the list and the
+manifest, the verdict, the merge of `record --only`, the run folders and
+the step times. `sim_determinism` replays a recording of the placeholder
+arena, made without game data, to its end hash. CI times nothing, because
+a slow runner would fail a timing check.
+
+What the corpus does not cover is listed in the `notes` of `corpus.json`.
 
 To see which systems of the tick the corpus runs, replay it on a build
 with coverage. Only `sim` and the `kjk` binary need the instrumentation,
@@ -245,7 +276,7 @@ so the dependencies come from a copy of the build seed and are not built
 again:
 
 ```bash
-cp -c -R ~/Library/Caches/kjk-seed/target /tmp/target-cov
+cp -c -R ~/Library/Caches/kjk-seed/target /tmp/target-cov   # on Linux: cp -R --reflink=auto
 eval "$(cargo llvm-cov show-env --sh --release)"
 export CARGO_TARGET_DIR=/tmp/target-cov CARGO_LLVM_COV_TARGET_DIR=/tmp/target-cov \
   CARGO_LLVM_COV_BUILD_DIR=/tmp/target-cov __CARGO_LLVM_COV_RUSTC_WRAPPER_CRATE_NAMES=sim,kjk
@@ -258,4 +289,4 @@ Then merge the profiles with `llvm-profdata merge` and read each system's
 regions with `llvm-cov export`. A system counts as run when a region after
 its early returns ran at least once. On 2026-12-05 the instrumented build
 took 7 minutes, and its check took 18 minutes against 10 for the release
-build.
+build. The check then replayed one recording at a time.

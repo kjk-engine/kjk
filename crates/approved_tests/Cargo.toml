@@ -9,7 +9,11 @@ description = "The owner-approved test scenarios, and nothing else (docs/TESTS.m
 
 # The scenarios are the layers' probes (their `probes` feature).
 [dependencies]
+asset_ja.workspace = true
 asset_odyssey.workspace = true
+# `debug` makes `bevy_ecs` keep the systems' names, which the test
+# `phase2a1_stages` pins.
+bevy_ecs = { workspace = true, features = ["debug"] }
 audio = { workspace = true, features = ["probes"] }
 bink = { workspace = true, features = ["probes"] }
 bumps.workspace = true
@@ -17,18 +21,26 @@ collision = { workspace = true, features = ["probes"] }
 commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
 fmt_odyssey.workspace = true
+loose = { workspace = true, features = ["probes"] }
 net = { workspace = true, features = ["probes"] }
 original_find.workspace = true
 patcher.workspace = true
 ragdoll = { workspace = true, features = ["probes"] }
 record.workspace = true
+# `replay_corpus_*`: the replay corpus's tool, without kjk or game data.
+replay_corpus.workspace = true
 rules.workspace = true
 saves = { workspace = true, features = ["probes"] }
 script_ncs = { workspace = true, features = ["probes"] }
 serde_json.workspace = true
+# `sim_area_*`: the counter reads the sim's files with a Rust parser.
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
 session.workspace = true
 store.workspace = true
 sim = { workspace = true, features = ["probes"] }
+sim_core.workspace = true
 ui = { workspace = true, features = ["probes"] }
 vfs = { workspace = true, features = ["probes"] }
 # The rig's timelines live in kjk's library and the weapon holdings in the

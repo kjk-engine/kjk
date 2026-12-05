@@ -118,14 +118,19 @@ shared replays run between Windows, Linux and macOS machines.
 ## Stages
 Every system in the tick's schedule (`build_schedule()` in
 `crates/sim/src/world/state.rs`) belongs to one named stage. A stage is a
-variant of `sim::Stage`, which is `sim_core::Stage`. Each stage has a
-stable ID, such as `combat.sabers`, and belongs to one of ten phases
-(`sim::Phase`). Tests, tools and later mod hooks use the ID to refer to one
-system.
+variant of `sim::Stage`. Each stage has a stable ID, such as
+`combat.sabers`, and belongs to one of the phases in `sim::Phase`. Tests,
+tools and later mod hooks use the ID to refer to one system. `Stage` is a
+plain enum. A crate can name a stage without depending on `bevy_ecs`. The
+variants are declared in tick order, so the derived order of two stages is
+their order in the tick. `Stage::from_id` finds a stage by its ID.
 
-The labels do not change the order or the conditions of the systems. Each
-system receives `.in_set(Stage::X)` in the place where the tuple names it.
-Every tuple, every `.chain()` and every `.run_if(...)` stays as it was.
+The labels do not change the order of the systems. Each system is added
+with `staged(system, Stage::X)` in the place where the tuple names it. The
+function `staged` puts the system in the set `StageSet(Stage::X)`, which is
+private to `sim`. It also adds the condition `on_authority` when
+`Stage::X.authority_only()` is true. No system receives `on_authority` in
+any other way, so the table and the schedule cannot differ.
 
 The table below lists the stages in the order the tick runs them. "Authority
 only" means that a client skips the system on the steps it predicts ahead
@@ -141,68 +146,80 @@ of the host.
 | 6 | `input.hold_talkers` | `hold_talkers` | InputResolve | |
 | 7 | `input.restrict_seats` | `restrict_seats` | InputResolve | |
 | 8 | `input.ready_grenades` | `ready_grenades` | InputResolve | |
-| 9 | `decide.faces` | `made_faces` | Decision | |
-| 10 | `decide.minds` | `minds::think` | Decision | Yes |
-| 11 | `pre.force` | `powers::force` | PreMotion | |
-| 12 | `pre.stances` | `stances::picks` | PreMotion | |
-| 13 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
-| 14 | `move.actors` | `move_actors` | Locomotion | |
-| 15 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
-| 16 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
-| 17 | `combat.fire` | `fire` | ActionCombat | |
-| 18 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
-| 19 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
-| 20 | `combat.grapples` | `grapples::grapples` | ActionCombat | |
-| 21 | `combat.bolts` | `fly` | ActionCombat | |
-| 22 | `hit.hurt` | `hurt` | HitResolution | |
-| 23 | `hit.objects` | `objects::objects` | HitResolution | |
-| 24 | `hit.party_combat` | `party::combat` | HitResolution | |
-| 25 | `hit.falls` | `falls::falls` | HitResolution | Yes |
-| 26 | `world.interact` | `interact` | WorldInteract | |
-| 27 | `world.party_ready` | `party::ready` | WorldInteract | |
-| 28 | `world.containers` | `containers::containers` | WorldInteract | |
-| 29 | `world.locks` | `locks::locks` | WorldInteract | Yes |
-| 30 | `world.covert` | `covert::covert` | WorldInteract | Yes |
-| 31 | `world.wander` | `wander` | WorldInteract | |
-| 32 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
-| 33 | `post.integrate` | `integrate` | PostMotion | |
-| 34 | `post.explore` | `charting::explore` | PostMotion | Yes |
-| 35 | `post.expire` | `expire` | PostMotion | |
-| 36 | `post.history` | `history::remember` | PostMotion | Yes |
-| 37 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
-| 38 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
-| 39 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
-| 40 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
-| 41 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
-| 42 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
+| 9 | `input.opening_doors` | `tick_opening_doors` | InputResolve | |
+| 10 | `decide.faces` | `made_faces` | Decision | |
+| 11 | `decide.minds` | `minds::think` | Decision | Yes |
+| 12 | `pre.force` | `powers::force` | PreMotion | |
+| 13 | `pre.stances` | `stances::picks` | PreMotion | |
+| 14 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
+| 15 | `move.actors` | `move_actors` | Locomotion | |
+| 16 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
+| 17 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
+| 18 | `combat.fire` | `fire` | ActionCombat | |
+| 19 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
+| 20 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
+| 21 | `combat.grapples` | `grapples::grapples` | ActionCombat | Yes |
+| 22 | `combat.bolts` | `fly` | ActionCombat | |
+| 23 | `hit.hurt` | `hurt` | HitResolution | |
+| 24 | `hit.objects` | `objects::objects` | HitResolution | |
+| 25 | `hit.party_combat` | `party::combat` | HitResolution | |
+| 26 | `hit.falls` | `falls::falls` | HitResolution | Yes |
+| 27 | `world.interact` | `interact` | WorldInteract | |
+| 28 | `world.party_ready` | `party::ready` | WorldInteract | |
+| 29 | `world.containers` | `containers::containers` | WorldInteract | |
+| 30 | `world.locks` | `locks::locks` | WorldInteract | Yes |
+| 31 | `world.covert` | `covert::covert` | WorldInteract | Yes |
+| 32 | `world.wander` | `wander` | WorldInteract | |
+| 33 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
+| 34 | `post.integrate` | `integrate` | PostMotion | |
+| 35 | `post.explore` | `charting::explore` | PostMotion | Yes |
+| 36 | `post.expire` | `expire` | PostMotion | |
+| 37 | `post.history` | `history::remember` | PostMotion | Yes |
+| 38 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
+| 39 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
+| 40 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
+| 41 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
+| 42 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
+| 43 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
 
-Stages 2 to 42 run only while `party::running` is true. Stage 1 always
-runs. The condition `party::running` sits on the group of stages 2 to 42,
+Stages 2 to 43 run only while `party::running` is true. Stage 1 always
+runs. The condition `party::running` sits on the group of stages 2 to 43,
 so it is checked once per tick, after `party::breaks`. It must stay on the
 group. A script can pause the party in the middle of a tick, and a check
 before each system would then stop the systems after that script. The
-condition `on_authority` on the group of stages 37 to 41 is also checked
-once, before `scripts::scripts`.
+condition `on_authority` is checked before each authority-only system. The
+step's reason does not change during a tick, so every check in one tick has
+the same result.
 
-The spec names an eleventh phase, SnapshotPack. It is `world.snapshot()` in
-`step()`, which runs after the schedule and has no system.
+The last phase, `Phase::SnapshotPack`, is `world.snapshot()` in `step()`. It
+runs after the schedule and has no system, so no stage belongs to it.
 
 To add a system to the tick:
 1. Choose its position in the tuple in `build_schedule()` and add it there
-   with `.in_set(Stage::X)`.
+   with `staged(system, Stage::X)`. Do not add `.run_if(on_authority)`.
 2. Add a row for `Stage::X` to the `stages!` table in
-   `crates/sim_core/src/stages.rs`, at the same position. The row names the
+   `crates/sim/src/world/stages.rs`, at the same position. The row names the
    ID, the phase and whether the system runs only on the authority.
-3. Add the ID at the same position in the pinned list of the approved test
-   `stage_ids_are_pinned` (`crates/approved_tests/tests/phase2a1_stages.rs`).
+3. Add a row at the same position in the list `PINNED` of the approved
+   tests (`crates/approved_tests/tests/phase2a1_stages.rs`). The row names the
+   ID, the phase, the system and whether it runs only on the authority.
 4. Add the row to the table above.
 
 The approved test `stage_order_matches_table` builds the real schedule and
 checks that its stages run in the order of `Stage::ALL`. The test
-`every_system_has_one_stage` fails when a system has no stage or more than
-one. Do not order stages with `configure_sets(...).before(...)`. An ordering
-between sets can add a point where queued commands are applied, and that
-can change what the sim computes.
+`stages_are_pinned` checks each stage's ID, phase and authority flag
+against `PINNED`. The test `built_schedule_matches_stages` reads the built
+schedule. It fails when a system has no stage or more than one, when a
+system's name differs from `PINNED`, when a system runs under `on_authority`
+and its stage is not authority only or the other way round, and when a
+system other than the first does not run under `party::running`.
+
+The built schedule also has 5 points where `bevy_ecs` applies the commands
+that systems queued. They are not systems of the game. The same test pins
+the stages they follow, in the list `SYNCS_AFTER`. Do not order stages with
+`configure_sets(...).before(...)`. An ordering between sets can add a point
+where queued commands are applied, and that can change what the sim
+computes.
 
 ## The core crate
 `sim_core` holds the code that would be the same in a game that is not
@@ -214,7 +231,9 @@ depending on `sim`. The crate holds these items:
 - The random number generator `SimRng` and its helpers (`sim_core::rng`).
 - The vector and angle functions (`sim_core::math`).
 - The entity ID `SimId` and the snapshot hash `SnapshotHash`.
-- The stage IDs `Stage` and `Phase` (`sim_core::stages`).
+
+The stages `Stage` and `Phase` stay in `sim`, because their variants name
+the systems of KOTOR's tick.
 
 `sim` re-exports each of these items at its old path, so `sim::SimId`,
 `sim::math::scale` and `sim::rng::hashed` still work. Some code stays in
@@ -224,10 +243,18 @@ writes. The tick rate types in `rate.rs` read `rules::engine::tick`.
 `sim::math` re-exports `collision::trig` beside the functions of
 `sim_core::math`.
 
-`sim_core` may depend only on `bevy_ecs` and `blake3`. `cargo xtask
-publish-check` and the approved test `phase2a1_sim_core` read
-`crates/sim_core/Cargo.toml` as text and fail when it names any other
-dependency. The rules audit (`rules::audit`) scans `crates/sim_core/src`
+`sim_core` has no dependencies. Its small functions are marked
+`#[inline]`, because the release build has no link-time optimisation and
+`sim` calls them across the crate boundary on every tick.
+
+The table `rules::audit::FIREWALLS` lists each crate whose dependencies are
+checked, with the dependencies it may name. `cargo xtask publish-check` and
+the approved test `phase2a1_sim_core` parse the crate's `Cargo.toml` as
+TOML. They fail when any dependency table names a crate that the line does
+not allow. A dependency table at the top of the manifest and one inside a
+`target` table both count. A dependency renamed with a `package` key counts
+by its real name, also when the rename is in the workspace's own
+`Cargo.toml`. The rules audit (`rules::audit`) scans `crates/sim_core/src`
 as well as `crates/sim/src`, so a number the game plays by cannot hide in
 the core crate.
 
@@ -261,18 +288,32 @@ counter does not see it.
 
 The approved test `sim_area_edges` counts how many files of each area refer
 to each other area. A file counts once for each other area it refers to.
-It counts the paths that start with `crate::` or `super::`, in `use` lines
-and in code. It leaves out comments, the text of strings, and every item
-marked `#[cfg(feature = "probes")]`. A name imported from the crate root,
-such as `crate::Command`, counts as a reference to `shared`. On the day the
-test was added the counts were these:
+The counter reads each file with the Rust parser `syn`. It first removes
+every item, statement, struct field, enum variant, match arm and list
+element marked `#[cfg(feature = "probes")]`. A mark in any other place
+fails the test, because the counter cannot remove it. Comments and the
+text of strings are never read as paths.
+
+The counter then reads the paths in `use` lines, in code and in the bodies
+of macros. A path counts when it starts with `crate`, `super` or `self`,
+with a child module of the file's module, or with a name that the module
+imports with `use`. The counter follows each imported name to the module it
+comes from. For example, `lib.rs` has the line `pub use world::party;`, so
+the path `crate::party::Party` counts as a reference to `world/party.rs`,
+which is in `world_kotor`. The modules that a path passes through count
+too. `crate::motion::HALF_WIDTH` therefore counts as a reference to
+`motion`, although `motion` imports the constant from the crate
+`collision`. A path that names the crate root and then a name that
+`lib.rs` neither declares nor imports fails the test.
+
+On 2026-12-05 the counts were these:
 
 | From \ to | combat | move_ja | world_kotor | shared |
 |---|---|---|---|---|
-| combat | - | 28 | 16 | 48 |
+| combat | - | 28 | 17 | 48 |
 | move_ja | 9 | - | 3 | 12 |
 | world_kotor | 43 | 16 | - | 70 |
-| shared | 12 | 6 | 14 | - |
+| shared | 14 | 6 | 16 | - |
 
 `data/sim-area-edges.json` pins the six counts between `combat`,
 `move_ja` and `world_kotor`. A reference into `shared` or out of it is not
@@ -283,9 +324,11 @@ is below its pin. The author then lowers the pin, so that the pin is always
 the real count. The long-term direction is for `move_ja` to refer to no
 other area.
 
-A glob import such as `use super::*;` hides which names a file uses, so the
-counter cannot see them. The same file lists the files that contain
-`use super::*;`, and no other file may contain one.
+A glob import of a module of the crate, such as `use super::*;`,
+`use crate::world::*;` or `pub use {firing::*, level::*};`, hides which
+names a file uses, so the counter cannot see them. The same file lists the
+24 files that have such an import, and no other file may have one. A glob
+import of an enum's variants or of another crate is allowed.
 
 To write both JSON files again after a change, run the test. When it fails,
 it prints the counts of today in the form of `data/sim-area-edges.json`.
@@ -444,7 +487,7 @@ kjk sim determinism [--ticks 10000] [--hz N] [--seed N] [--pilot N] [--expect HA
 kjk sim probes [--only GROUP,CASE]   # groups: the list in crates/launcher/src/sim_probes.rs (containers, falls, party, dual pistols, …)
 kjk sim record run.kjkr [--ticks N]  ;  kjk sim replay run.kjkr
 kjk sim save s.kjkv --ticks 5000 --then 5000  ;  kjk sim load s.kjkv --then 5000
-kjk sim rates [--hz 20,40,60,125] [--entities 8,256,2048]   # use --release
+kjk sim rates [--hz 20,40,60,125] [--entities 8,256,2048] [--rounds 5]   # use --release; 1 s warm-up, the median of the rounds
 kjk sim skeleton [--saber single_1]   # blades vs Ghoul2 and the renderer (SKELETON-SIM.md)
 kjk sim view [--replay file] [--headless --cmds 'wait 3s; dump; quit']
 kjk play …   # the player on a stage (docs/MOVEMENT.md); same host

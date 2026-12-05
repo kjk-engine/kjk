@@ -15,6 +15,7 @@ use record::{
 };
 use rules::RuleBook;
 use serde_json::json;
+use sim::combat::mod_powers::{self, Declared, Defined};
 use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
@@ -426,7 +427,8 @@ fn check_single_mod(
     }
 
     let mods = [(&manifest, mod_dir)];
-    let power_count = match powers_checked(&mods, &spell_labels, true) {
+    let unseen = |_: &str| Defined::Unseen;
+    let power_count = match powers_checked(manifest.game, &mods, &spell_labels, &unseen) {
         Ok((count, found)) => {
             warnings.extend(found);
             count
@@ -551,24 +553,19 @@ fn warning_lines(warnings: &[String]) -> String {
 }
 
 /// Checks the power shapes (`powers/*.toml`) of `mods`, each a manifest and
-/// its folder, in load order. `defined` holds the `spells.2da` labels the
-/// mods' records define, in upper case. `alone` is true when one mod is
-/// checked by itself, so another mod of a profile may define a label this
-/// check cannot see. Returns how many shapes there are and the warnings,
-/// or the first error.
-///
-/// An error is a shape name the engine does not know, a shape that a mod row
-/// cannot take (`force::refusal`), a level outside 1 to 3 (refused when the
-/// file is read), and the label of a first-party row that already has a
-/// shape. A label that no mod and no first-party row defines is an error in
-/// a profile and a warning for one mod alone. Two declarations of one label
-/// are a warning: the later mod in the load order wins.
+/// its folder, in load order, for the game `game`. `defined` holds the
+/// `spells.2da` labels the mods' records define, in upper case. `table`
+/// says whether a label no record defines is a row of the profile's
+/// `spells.2da` (`mod_powers::Defined`). Returns how many shapes there are
+/// and the warnings, or the first error. A level outside 1 to 3 is refused
+/// when the file is read, and `sim::combat::mod_powers::check` judges the
+/// rest.
 fn powers_checked(
+    game: Game,
     mods: &[(&ModManifest, &Path)],
     defined: &BTreeSet<String>,
-    alone: bool,
+    table: &dyn Fn(&str) -> Defined,
 ) -> Result<(usize, Vec<String>), String> {
-    use sim::combat::force;
     let mut warnings = Vec::new();
     let mut shapes: Vec<PowerShape> = Vec::new();
     for (manifest, dir) in mods {
@@ -587,54 +584,57 @@ fn powers_checked(
         }
         shapes.extend(declared);
     }
-    let names: Vec<&str> = force::SHAPE_NAMES.iter().map(|(name, _)| *name).collect();
-    for (at, shape) in shapes.iter().enumerate() {
-        let what = format!("{}: power `{}`", shape.by, shape.row);
-        let power = force::shape_named(&shape.shape).ok_or_else(|| {
-            format!(
-                "{what}: unknown shape `{}`. The shapes are {}",
-                shape.shape,
-                names.join(", ")
+    let entries: Vec<Declared> = shapes
+        .iter()
+        .map(|shape| Declared {
+            by: &shape.by,
+            label: &shape.row,
+            shape: &shape.shape,
+            level: shape.level,
+        })
+        .collect();
+    let defined = |label: &str| match defined.contains(label) {
+        true => Defined::Yes,
+        false => table(label),
+    };
+    warnings.extend(mod_powers::check(
+        game == Game::JediAcademy,
+        &entries,
+        &defined,
+    )?);
+    Ok((shapes.len(), warnings))
+}
+
+/// Whether `label` is a row of the `spells.2da` that the profile `loaded`
+/// serves, with its patcher layers applied. The game's install is opened
+/// the first time a label asks. Without the install the row is
+/// `Defined::Unseen`.
+fn profile_table(loaded: &LoadedProfile) -> impl Fn(&str) -> Defined + '_ {
+    let labels: std::cell::OnceCell<Option<BTreeSet<String>>> = std::cell::OnceCell::new();
+    move |label: &str| {
+        let labels = labels.get_or_init(|| {
+            let discovery = kjk_game::discover();
+            let install = kjk_game::installs::open_with_profile(
+                &discovery,
+                loaded.profile.game,
+                loaded,
+                None,
             )
-        })?;
-        if let Some(why) = force::refusal(power) {
-            return Err(format!(
-                "{what}: a mod row cannot take the shape `{}`, because {why}",
-                shape.shape
-            ));
-        }
-        let label = shape.row.to_ascii_uppercase();
-        let first_party = sim::combat::spells::NAMED
-            .iter()
-            .find(|(named, _)| *named == label);
-        let shaped = first_party.and_then(|&(_, row)| force::of_row(row));
-        if let Some((power, level)) = shaped {
-            return Err(format!(
-                "{what}: `{label}` is a first-party row that already casts as `{}` at level {level}, and a mod cannot change it",
-                force::shape_name(power)
-            ));
-        }
-        if first_party.is_none() && !defined.contains(&label) {
-            let missing =
-                format!("{what}: no record and no first-party row defines the label `{label}`");
-            match alone {
-                true => warnings.push(format!(
-                    "{missing}. Another mod in the load order must define it"
-                )),
-                false => return Err(missing),
-            }
-        }
-        if let Some(later) = shapes[at + 1..]
-            .iter()
-            .find(|later| later.row.eq_ignore_ascii_case(&label))
-        {
-            warnings.push(format!(
-                "power `{label}` is declared by {} and by {}. The later declaration, by {}, wins",
-                shape.by, later.by, later.by
-            ));
+            .ok()?;
+            let spells = install.base().ok()?.two_da("spells")?;
+            let rows = 0..spells.cells.len();
+            Some(
+                rows.filter_map(|at| spells.text(at, "label"))
+                    .map(|label| label.to_ascii_uppercase())
+                    .collect(),
+            )
+        });
+        match labels {
+            Some(labels) if labels.contains(label) => Defined::Yes,
+            Some(_) => Defined::No,
+            None => Defined::Unseen,
         }
     }
-    Ok((shapes.len(), warnings))
 }
 
 fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
@@ -732,7 +732,9 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         .iter()
         .filter_map(|(_, patch)| spells_label(&patch.record))
         .collect();
-    let (power_count, mut warnings) = match powers_checked(&mods, &defined, false) {
+    let table = profile_table(&loaded);
+    let game = loaded.profile.game;
+    let (power_count, mut warnings) = match powers_checked(game, &mods, &defined, &table) {
         Ok(found) => found,
         Err(err) => return check_error(path, "profile", format, &err),
     };

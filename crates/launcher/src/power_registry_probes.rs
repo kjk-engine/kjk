@@ -26,8 +26,8 @@ use vfs::Discovery;
 
 use crate::cli_mod::{OutputFormat, exec_check};
 use crate::sample_mods::{
-    SAMPLES, by_id, caster, copy_dir, row_cost, saved_and_loaded, scene_start, scratch, spells_row,
-    stepped, vitality, world, write_files,
+    SAMPLES, Scratch, by_id, caster, copy_dir, row_cost, saved_and_loaded, scene_start, scratch,
+    spells_row, stepped, vitality, world, write_files,
 };
 use crate::scenes::{Stage, seat0};
 
@@ -66,7 +66,9 @@ const PLAIN_LIGHTNING: [(&str, &str); 2] = [
 /// the power is cast on, and the two rows.
 struct Registry {
     discovery: Discovery,
-    scratch: PathBuf,
+    /// The folder of the probes' own layers and copies, deleted when the
+    /// data is dropped.
+    scratch: Scratch,
     stage: Stage,
     target: usize,
     row: u16,
@@ -87,7 +89,7 @@ const CASES: [(&str, Case); 7] = [
 
 pub fn probes() -> Checks {
     let data = open();
-    let checks = CASES
+    CASES
         .iter()
         .map(|&(name, case)| {
             let result = match &data {
@@ -97,11 +99,7 @@ pub fn probes() -> Checks {
             };
             (name, result)
         })
-        .collect();
-    if let Some(Ok(data)) = &data {
-        let _ = std::fs::remove_dir_all(&data.scratch);
-    }
-    checks
+        .collect()
 }
 
 /// The sample mod's folder in the repository.
@@ -137,7 +135,7 @@ fn open() -> Option<Result<Registry, String>> {
     discovery.get(vfs::Game::Kotor2)?;
     Some((|| {
         let scratch = scratch("power-registry");
-        let (stage, row, lightning) = self::stage(&discovery, &scratch, &mod_dir())?;
+        let (stage, row, lightning) = self::stage(&discovery, scratch.path(), &mod_dir())?;
         let (module, tag) = STAGE;
         let target = stage.creature(tag).ok_or(format!("no {tag} in {module}"))?;
         Ok(Registry {
@@ -413,10 +411,10 @@ fn save_and_load(data: &Registry) -> Result<String, String> {
 /// the mod that has no `powers` folder. Co-op peers compare this digest, so
 /// two machines whose mods shape rows differently do not join.
 fn digest(data: &Registry) -> Result<String, String> {
-    let copy = data.scratch.join("storm-bolt-without-powers");
+    let copy = data.scratch.path().join("storm-bolt-without-powers");
     copy_dir(&mod_dir(), &copy).map_err(|e| format!("copying the mod: {e}"))?;
     std::fs::remove_dir_all(copy.join("powers")).map_err(|e| format!("removing powers: {e}"))?;
-    let (without, ..) = stage(&data.discovery, &data.scratch.join("without"), &copy)?;
+    let (without, ..) = stage(&data.discovery, &data.scratch.path().join("without"), &copy)?;
     let shapes = |stage: &Stage| {
         stage
             .level
@@ -504,13 +502,18 @@ const FILES: [(&str, &str, bool, Option<&str>); 9] = [
 ];
 
 /// `kjk mod check` passes the sample's power file and refuses each bad one
-/// in `FILES`. A profile in which a second mod declares the same row passes
-/// with a warning about the conflict, and fails with `--strict`.
+/// in `FILES`, and a Jedi Academy mod with a power file. A profile in which
+/// two more mods declare the same row passes with a warning that names the
+/// last of the three as the winner, and fails with `--strict`. A profile
+/// whose mod shapes a row of the game's own table that the engine does not
+/// name passes, even with `--strict`. A profile whose mod shapes a label
+/// that no layer defines fails.
 fn mod_check(data: &Registry) -> Result<String, String> {
     let mut wrong = Vec::new();
     for (name, text, strict, refusal) in FILES {
         let folder = data
             .scratch
+            .path()
             .join(format!("check-{}", name.replace(' ', "-")));
         copy_dir(&mod_dir(), &folder).map_err(|e| format!("copying the mod: {e}"))?;
         write_files(&folder, &[("powers/storm-bolt.toml", text)])?;
@@ -523,43 +526,128 @@ fn mod_check(data: &Registry) -> Result<String, String> {
             wrong.push(format!("{name}: {out}"));
         }
     }
-    let second = data.scratch.join("storm-bolt-3");
-    write_files(
-        &second,
-        &[
-            (
-                "mod.toml",
-                "[mod]\nid = \"storm-bolt-3\"\nname = \"Storm Bolt 3\"\nversion = \"0.1.0\"\n\
-                 game = \"tsl\"\ntier = 1\nengine_api = \"0.1\"\n\n[capabilities]\npowers = true\n",
-            ),
-            (
-                "powers/storm-bolt.toml",
-                "[[power]]\nrow = \"STORM_BOLT\"\nshape = \"lightning\"\nlevel = 3\n",
-            ),
-        ],
-    )?;
-    let profile = data.scratch.join("conflict.toml");
-    let layers = format!(
-        "name = \"conflict\"\ngame = \"tsl\"\n\n[[layers]]\nname = \"base\"\nkind = \"install\"\n\n\
-         [[layers]]\nname = \"storm-bolt\"\nkind = \"mod_folder\"\npath = {:?}\n\n\
-         [[layers]]\nname = \"storm-bolt-3\"\nkind = \"mod_folder\"\npath = {:?}\n",
-        mod_dir().display().to_string(),
-        second.display().to_string()
+    let (ja_code, ja_out) = exec_check(
+        &power_mod(data, "ja-powers", "ja", LABEL, 2)?,
+        OutputFormat::Text,
+        false,
     );
-    std::fs::write(&profile, layers).map_err(|e| format!("{}: {e}", profile.display()))?;
-    let (loose, warned) = exec_check(&profile, OutputFormat::Text, false);
-    let (strict, _) = exec_check(&profile, OutputFormat::Text, true);
-    let conflict = loose == ExitCode::SUCCESS
-        && warned.contains("declared by storm-bolt and by storm-bolt-3")
-        && strict != ExitCode::SUCCESS;
-    if !conflict {
-        wrong.push(format!("conflict: {warned}"));
+    if ja_code == ExitCode::SUCCESS || !ja_out.contains("do not support `powers/*.toml`") {
+        wrong.push(format!("ja: {ja_out}"));
+    }
+    let unnamed = unnamed_label(data)?;
+    let three = [
+        mod_dir(),
+        power_mod(data, "storm-bolt-3", "tsl", LABEL, 3)?,
+        power_mod(data, "storm-bolt-1", "tsl", LABEL, 1)?,
+    ];
+    let profiles = [
+        (
+            "three declarations",
+            profile_of(data, "three", &three)?,
+            Some(
+                "declared by storm-bolt, by storm-bolt-3 and by storm-bolt-1. The last declaration, by storm-bolt-1, wins",
+            ),
+            false,
+        ),
+        (
+            "a row of the game's table the engine does not name",
+            profile_of(
+                data,
+                "unnamed",
+                &[power_mod(data, "unnamed", "tsl", &unnamed, 2)?],
+            )?,
+            None,
+            true,
+        ),
+        (
+            "a label no layer defines",
+            profile_of(
+                data,
+                "missing",
+                &[power_mod(data, "missing", "tsl", "NO_SUCH_ROW", 2)?],
+            )?,
+            Some("has no such row"),
+            false,
+        ),
+    ];
+    for (name, profile, words, passes) in &profiles {
+        let (loose, out) = exec_check(profile, OutputFormat::Text, false);
+        let (strict, _) = exec_check(profile, OutputFormat::Text, true);
+        let said = words.is_none_or(|words| out.contains(words));
+        let right = match passes {
+            true => loose == ExitCode::SUCCESS && strict == ExitCode::SUCCESS,
+            false => strict != ExitCode::SUCCESS,
+        };
+        if !(said && right) {
+            wrong.push(format!("{name}: {out}"));
+        }
     }
     check(
         wrong.is_empty(),
         format!(
-            "{} files and one conflict checked; wrong: {wrong:?}",
-            FILES.len()
+            "{} files, a Jedi Academy mod and {} profiles checked ({unnamed} is a row the engine does not name); wrong: {wrong:?}",
+            FILES.len(),
+            profiles.len()
         ),
     )
+}
+
+/// A mod folder `id` for the game `game` in the scratch folder, with one
+/// power file that gives `label` the lightning shape at `level`.
+fn power_mod(
+    data: &Registry,
+    id: &str,
+    game: &str,
+    label: &str,
+    level: u8,
+) -> Result<PathBuf, String> {
+    let folder = data.scratch.path().join(id);
+    let manifest = format!(
+        "[mod]\nid = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\ngame = \"{game}\"\n\
+         tier = 1\nengine_api = \"0.1\"\n\n[capabilities]\npowers = true\n"
+    );
+    let power = format!("[[power]]\nrow = \"{label}\"\nshape = \"lightning\"\nlevel = {level}\n");
+    write_files(
+        &folder,
+        &[("mod.toml", &manifest), ("powers/power.toml", &power)],
+    )?;
+    Ok(folder)
+}
+
+/// A KOTOR 2 profile named `name` in the scratch folder, with the install
+/// and the mod folders `mods` in that order.
+fn profile_of(data: &Registry, name: &str, mods: &[PathBuf]) -> Result<PathBuf, String> {
+    let mut text = format!(
+        "name = \"{name}\"\ngame = \"tsl\"\n\n[[layers]]\nname = \"base\"\nkind = \"install\"\n"
+    );
+    for folder in mods {
+        let layer = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("mod");
+        text += &format!(
+            "\n[[layers]]\nname = \"{layer}\"\nkind = \"mod_folder\"\npath = {:?}\n",
+            folder.display().to_string()
+        );
+    }
+    let path = data.scratch.path().join(format!("{name}.toml"));
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// The label of a row of KOTOR 2's own `spells.2da` that the engine does not
+/// name (`sim::combat::spells::NAMED`). Only the game's table defines it.
+fn unnamed_label(data: &Registry) -> Result<String, String> {
+    let own = rules::rows::spells::K2_ROWS;
+    library(data)?
+        .power_labels()
+        .iter()
+        .filter(|(row, label)| *row < own && !label.is_empty())
+        .map(|(_, label)| label.to_ascii_uppercase())
+        .find(|label| {
+            sim::combat::spells::NAMED
+                .iter()
+                .all(|(named, _)| named != label)
+        })
+        .ok_or("every row of KOTOR 2's table is named".into())
 }

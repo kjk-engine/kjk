@@ -1,6 +1,6 @@
 # What Sith Bleed cannot do yet
 
-This file lists what the Sith Bleed sample mod cannot do with the Tier-1 mod SDK, and where the engine decides it today. The probe group `kjk sim probes --only "sith bleed"` (`crates/launcher/src/sith_bleed_probes.rs`) tries each part of the gate "add one complete Force power using only the SDK". A check that fails because the engine lacks something is marked as expected to fail. Such a check fails the run as soon as it passes, so the change that closes a gap must also remove its marker.
+This file lists what the Sith Bleed sample mod cannot do with the Tier-1 mod SDK, and where the engine decides it today. The probe group `kjk sim probes --only "sith bleed"` (`crates/launcher/src/sith_bleed_probes.rs`) tries each part of the gate "add one complete Force power using only the SDK". A check that fails because the engine lacks something is marked as expected to fail. Such a check fails the run as soon as it passes, so the change that closes a gap must also remove its marker. A marked check asserts only the one thing this file names as missing. If a marked check cannot get as far as that assertion, for example because a scene brought no lightsaber hit, the check fails the run and is not counted as expected to fail.
 
 The probes load the mod as a `mod_folder` layer over the clean KOTOR 2 install. The install's own Override folder and the Steam Workshop are left out. The power is cast at a guard in Telos station's residential module (`202tel`).
 
@@ -12,15 +12,18 @@ The probes load the mod as a `mod_folder` layer over the clean KOTOR 2 install. 
 | `compiles` | Passes | The script that kjk compiled when it loaded the mod is the same as `sith_bleed.nss` compiled with the row numbers 13 and 114 written in place of `ROW_POISON_SITH_BLEED` and `ROW_EFFECTICON_SITH_BLEED`. |
 | `script` | Passes | The mod's folder as the repository keeps it has only `sith_bleed.nss`. The loaded profile serves `sith_bleed.ncs`, which kjk compiled from that source when it loaded the profile. |
 | `menu` | Passes | The level's script library offers the row in the hostile Force power menu with its impact script, so the row is a power only its script casts (`Power::Scripted`). |
-| `level_up` | Passes | Each of KOTOR 2's nine Force-using classes may pick the power at level 6 once the character knows Force Wound, and not before. |
-| `name_and_icon` | Passes | The power is on the power wheel and its icon (`ip_plague`) is served. Its name is "Force Bleed" and its description is the mod's own, both from `text/strings.toml`. |
-| `cast` | Passes | A Jedi who selects the row and presses the power button spends 25 Force points and acts out the row's two cast animations. The recording replays. |
+| `level_up` | Passes | Each of KOTOR 2's nine Force-using classes may pick the power at level 6 once the character knows Force Wound. A class may not pick it at level 6 without Force Wound, and may not pick it at level 5. |
+| `level_up_chart` | Passes | On each of the nine classes' level-up charts, Force Wound, Force Choke and Force Kill stay in one row, and the power has a row of its own. See "The level-up chart" below. |
+| `on_wheel` | Passes | A Jedi who knows only the power has it on the power wheel. |
+| `icon` | Passes | The power's icon (`ip_plague`) is a texture the install serves. |
+| `name` | Passes | The power's name is "Force Bleed" and its description is the mod's own, both from `text/strings.toml`. |
+| `cast` | Passes | A Jedi who selects the row and presses the power button spends 25 Force points and acts out both of the row's cast animations. The recording replays. |
 | `damage_over_time` | Passes | A guard that fails the Fortitude save loses 4 vitality points every second, 12 times. |
 | `save` | Passes | A guard that passes the save loses no vitality and shows no icon, although the caster cast the power and spent 25 Force points. |
 | `status_icon` | Passes | While the guard bleeds, its snapshot has the effect icon row 114 for 12 seconds. The row is a bad icon with Force Plague's picture, which the install serves. |
-| `saber_bonus` | Expected to fail | A lightsaber hit deals 22.88 damage to the bleeding guard and 22.88 to the same guard with the bleed taken off, from the same snapshot and the same dice. The rule book has the mod's number `mods.sith-bleed.saber_bonus` (10), but no engine code reads it, so the 10% bonus is missing. |
+| `saber_bonus` | Expected to fail | A lightsaber hit deals 22.88 damage to the bleeding guard and 22.88 to the same guard with the bleed taken off, from the same snapshot and the same dice. The rule book has the mod's number `mods.sith-bleed.saber_bonus` (10), but no engine code reads it, so the 10% bonus is missing. A scene with no such hit, or a hit that deals no damage without the bleed, fails the check. |
 | `enemy_casts` | Passes | An enemy Jedi who knows only the row casts it at the player 1.7 seconds into the fight, before the player bleeds. |
-| `enemy_waits` | Expected to fail | The same enemy casts the power again at 7.1, 12.5 and 18.7 seconds, each time while the player still bleeds from the cast before. |
+| `enemy_waits` | Expected to fail | The same enemy casts the power again at 7.1, 12.5 and 18.7 seconds, each time while the player still bleeds from the cast before. An enemy that never casts fails the check. |
 | `save_and_load` | Passes | A save made 4 seconds into the bleed is written to bytes, read back and loaded. The guard's vitality then falls exactly as in the game that was never saved, from 284 to 252. |
 | `co_op` | Passes | A co-op client rebuilds the bleeding guard from the snapshot codec's keyframe. The client's guard has the same lasting effects, the same poison and the same vitality as the host's. |
 
@@ -45,6 +48,12 @@ PR 2A.2f closed this gap. A mod adds talk-table lines in `text/*.toml`, and a re
 
 - **What is missing.** The enemy's chooser (`world::minds::choices::Chooser::powers`) lists the row each time its Force points allow it. `Chooser::row_running` reads only the chooser's own effects. `combat::choose::Mark`, what the chooser sees of its target, has only the fields `deaf`, `buff` and `beast`, so `combat::choose::does_something` cannot tell that the target already bleeds. The scoring in `combat::choose::score_with_why_with_rules` scores a `Kind::Damage` row the same whether or not its effect already runs on the target.
 - **Which change closes it.** 2A.2d, the `AiTactic` hook, whose `AiView` lists the active statuses of the visible enemies.
+
+## The level-up chart
+
+The level-up screen's power chart (`sim::levels::Classes::power_chart`) puts each power in a row of three. The second power of a row needs only the first, and the third needs the first and another power. In KOTOR 2, Force Choke (row 9) needs Force Wound (row 50), and Force Kill (row 32) needs both. The mod's power (row 282) needs only Force Wound too.
+
+Before this was fixed, the chart took the last power that needs only the first as the second. That was the mod's row 282, so the chart showed Force Wound, Force Bleed and Force Kill in one row. Force Choke then began a row of its own, with Force Kill a second time after it. The fix is in `sim::levels::chain`. The chart now takes as the second power the one that the third power also needs, when there is one, and the last power needing only the first otherwise. The mod's power then begins a row of its own. Without mods, the feat chart and the power chart of every class of KOTOR 1 (9 classes) and KOTOR 2 (17 classes) are the same as before the fix. The check `level_up_chart` shows the fix with the mod, and the `power_chart` check of `sim::feats::probes` shows it with no install.
 
 ## Gaps found outside the probes
 
@@ -84,4 +93,4 @@ The record merge appends a row whose label the table lacks at the end of the tab
 
 The engine's own row number comes from `rules::rows::RowMap::build` (`crates/rules/src/rows.rs`). On KOTOR 2 a row that the engine does not name keeps its own number when that number is free, so the map stays the identity and the power is row 282 everywhere. The number depends only on the merged table. It is the same in every run with the same install and the same profile, and on two co-op peers with the same data. Two peers with different mods do not connect, because the install's world digest includes the profile and the record merge (`kjk_game::installs::Install::world`, `record::RecordDB::digest`). A save keeps each power by its label (`sim::Save::power_labels`) and fits saved rows to the new numbers when it loads.
 
-The set of known powers, `combat::sheet::Powers`, is a fixed bitset of 512 rows (`Rows<8>`, `Powers::ROWS`). Row 282 is a bit like any other: `Powers::has`, `force::choices` and the snapshot all treat it as they treat a first-party row, and the probe `name_and_icon` finds it on the power wheel. A row that would get a number of 512 or more gets none, and `RowMap::build` reports it. `session::classes` and `force::choices` look at no row past 511.
+The set of known powers, `combat::sheet::Powers`, is a fixed bitset of 512 rows (`Rows<8>`, `Powers::ROWS`). Row 282 is a bit like any other: `Powers::has`, `force::choices` and the snapshot all treat it as they treat a first-party row, and the probe `on_wheel` finds it on the power wheel. A row that would get a number of 512 or more gets none, and `RowMap::build` reports it. `session::classes` and `force::choices` look at no row past 511.

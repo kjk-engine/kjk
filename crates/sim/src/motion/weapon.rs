@@ -71,6 +71,8 @@ pub struct Arms<'a> {
     pub keyed: bool,
     /// Sorted by entity number.
     pub others: &'a [Other],
+    /// Whether `entity` (from `others`) is seen as hostile by this actor.
+    pub is_hostile: &'a dyn Fn(u32) -> bool,
     pub rng: &'a mut SimRng,
     /// A creature's enemy's eye (units), where its swings from ready aim.
     pub enemy: Option<math::Vec3>,
@@ -1084,7 +1086,7 @@ impl Move<'_, '_> {
             self.lower_weapon(arms);
         }
         let change = arms.fighter.saber.change;
-        if arms.fighter.weapon_wait_ms > 0 {
+        if arms.fighter.weapon_wait_ms > 0 || arms.fighter.shooting.off_ms > 0 {
             if change == Change::None && ready.is_none() {
                 self.torso_follows_legs();
             }

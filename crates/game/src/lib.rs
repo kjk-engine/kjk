@@ -39,6 +39,7 @@ pub mod bark_view;
 pub mod battle_music;
 pub mod blade_fx;
 mod blaster_view;
+mod blasts;
 pub mod block_reticle_view;
 pub mod block_verdict;
 pub mod body_marks;
@@ -123,11 +124,16 @@ pub mod lighting_bakes;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
+mod loose_parts;
+mod loose_sim;
+pub mod loose_view;
 mod loot;
 mod made;
 mod map_view;
 pub mod material;
 mod menu_figure;
+#[cfg(feature = "probes")]
+pub use menu_figure::probes as menu_figure_probes;
 mod merchant;
 mod message_log;
 #[cfg(feature = "probes")]

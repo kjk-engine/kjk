@@ -168,6 +168,7 @@ pub const PRESET_HIGH: &str = "High";
 pub const PRESET_ULTRA: &str = "Ultra";
 pub const PRESET_CUSTOM: &str = "Custom";
 pub const ANTI_ALIASING_HELP: &str = "Smooths jagged edges.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer.";
+pub const ANTI_ALIASING_AO_ACTIVE_NOTE: &str = "Ambient Occlusion is active with this Anti-Aliasing mode. On slower graphics cards, set Ambient Occlusion to Off if upscaling does not improve frame rate.";
 pub const V_SYNC: &str = "V-Sync";
 pub const V_SYNC_HELP: &str =
     "Synchronizes frames with your display refresh rate to prevent tearing.";
@@ -289,6 +290,17 @@ pub const ANISOTROPY_16X: &str = "16x";
 pub const ANISOTROPY_HELP: &str = "Keeps floors and walls sharp when the camera sees them at a shallow angle. Higher values are sharper. Lower values can raise the frame rate on slower graphics cards.
 
 A change applies when the next area loads.";
+pub const CLOTH: &str = "Cloth Physics";
+pub const CLOTH_OFF: &str = "Off";
+pub const CLOTH_LOW: &str = "Low";
+pub const CLOTH_MEDIUM: &str = "Medium";
+pub const CLOTH_HIGH: &str = "High";
+pub const CLOTH_HELP: &str = "Sets which characters' robes and capes swing and fly with physics. Physics also keeps a character's legs inside their robe.
+
+Off: robes and capes move as in the original game.
+Low: only your own character's robe or cape moves with physics. In co-op, each player's character does.
+Medium: your own character, and characters within 12 metres of the camera, move with physics. Characters from 12 to 25 metres away move with physics at half the rate. Characters farther away or out of view move as in the original game.
+High: every character moves with physics. This costs the most on the processor.";
 pub const OVERLAY_KEY: &str = "External Overlay Key";
 pub const OVERLAY_OFF: &str = "Off";
 pub const OVERLAY_INSERT: &str = "Insert";

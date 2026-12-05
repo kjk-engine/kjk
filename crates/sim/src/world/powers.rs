@@ -685,7 +685,14 @@ impl Cast<'_, '_> {
         let person = self.person(at);
         let place = scale(person.ps.origin, collision::UNIT);
         module
-            .power_cost(row, &person.sheet, person.party, place, self.shapes())
+            .power_cost_with_rules(
+                row,
+                &person.sheet,
+                person.party,
+                place,
+                self.shapes(),
+                self.book,
+            )
             .map(|cost| cost * 100)
     }
 
@@ -864,7 +871,7 @@ impl Cast<'_, '_> {
             );
         self.order(at, orders);
         if let Some(channel) = force.channel {
-            self.row = force::row_at(&powers, channel.power, channel.level, shapes).unwrap_or(0);
+            self.row = channel.row;
             self.run(at, channel, holding(channel.power));
         } else {
             for power in HELD {
@@ -1010,6 +1017,7 @@ impl Cast<'_, '_> {
         force.channel = Some(Channel {
             power,
             level,
+            row,
             until,
             next_tick: self.now,
             from: self.now,
@@ -1026,14 +1034,8 @@ impl Cast<'_, '_> {
     /// while kept going, paying its cost over each `impact_every_ms` past
     /// its first `ja::CHANNEL_MS` (QUIRKS.md Q-0750).
     fn run(&mut self, at: usize, mut channel: Channel, held: bool) {
-        let row = force::row_at(
-            &force::known_powers(&self.person(at).sheet),
-            channel.power,
-            channel.level,
-            self.shapes(),
-        );
         let channel_rule = &self.book.force.channel;
-        let cost = row.and_then(|row| self.cost(at, row)).unwrap_or(0);
+        let cost = self.cost(at, channel.row).unwrap_or(0);
         let scripted = self.scripted();
         if channel.power != Power::Grip && channel.level > 1 && held {
             channel.until = self.now + channel_rule.run_ms;
@@ -1109,20 +1111,14 @@ impl Cast<'_, '_> {
     fn end(&mut self, at: usize, channel: Channel) {
         if channel.power == Power::Grip
             && let Some(victim) = channel.target.and_then(|id| self.scene.find(id))
-            && let Some(row) = force::row_at(
-                &self.person(at).sheet.powers,
-                channel.power,
-                channel.level,
-                self.shapes(),
-            )
             && self
                 .library
-                .is_some_and(|library| library.impact(row).is_some())
+                .is_some_and(|library| library.impact(channel.row).is_some())
             && self.fighters[victim].force.gripped_by == Some(self.person(at).id)
         {
             if self.authority {
                 let id = |them: usize| script_ncs::vm::ObjectId(self.person(them).id.0);
-                self.let_go.push((id(at), row, id(victim)));
+                self.let_go.push((id(at), channel.row, id(victim)));
             }
             let theirs = &mut self.fighters[victim].force;
             theirs.stunned_until = theirs.stunned_until.min(self.now);
@@ -1810,25 +1806,19 @@ impl Cast<'_, '_> {
 
     /// Whether `them` is still down or held by a throw: knocked down (by a
     /// throw's own knockdown or its script's), held by Force Whirlwind's
-    /// delivery, or held by a state that the script of Force Push, Force
-    /// Whirlwind or Force Wave applied (`Lasting::spell`).
+    /// delivery, or held by a state that the script of a throw applied
+    /// (`Lasting::spell`). The throws are the rows that cast as Force Push:
+    /// Force Push, Force Whirlwind, Force Wave and a mod's rows of that shape.
     fn thrown_down(&self, them: usize) -> bool {
-        use crate::combat::spells::{
-            FORCE_POWER_FORCE_PUSH, FORCE_POWER_FORCE_WAVE, FORCE_POWER_FORCE_WHIRLWIND,
-        };
-        const THROWS: [u16; 3] = [
-            FORCE_POWER_FORCE_PUSH,
-            FORCE_POWER_FORCE_WHIRLWIND,
-            FORCE_POWER_FORCE_WAVE,
-        ];
         let fighter = &self.fighters[them];
         let now = self.now;
+        let throw = |row: u16| self.shapes().is_throw(row);
         fighter.saber.floored()
             || (fighter.force.stunned_until > now && fighter.force.hold == Hold::Whirlwind)
             || fighter
                 .effects
                 .running(now)
-                .any(|l| l.modifies == Modifies::State && THROWS.contains(&l.spell))
+                .any(|l| l.modifies == Modifies::State && throw(l.spell))
     }
 
     /// A gripped caster's throw at its gripper of no higher a grip level
