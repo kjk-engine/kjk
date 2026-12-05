@@ -15,3 +15,7 @@ panic = "abort"
 opt-level = "s"
 lto = true
 codegen-units = 1
+# Without stripping, a module's name section has mangled symbol names. They
+# contain a hash of the crate's folder, so the bytes would differ between
+# checkouts.
+strip = true

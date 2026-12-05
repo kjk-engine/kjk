@@ -80,7 +80,10 @@ has:
 - `-C link-arg=--max-memory=16777216` declares the maximum of 16 MiB.
 
 A mod should build with `panic = "abort"` and `#![no_std]`, and define a
-panic handler that runs `core::arch::wasm32::unreachable()`.
+panic handler that runs `core::arch::wasm32::unreachable()`. It should also
+build with `strip = true`. Without it, the module keeps a name section with
+mangled symbol names, and those names contain a hash of the crate's folder.
+The same source built in two folders then makes two different modules.
 
 ## The interface
 
