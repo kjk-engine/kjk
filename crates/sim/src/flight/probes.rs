@@ -21,7 +21,7 @@ fn recorded() -> (Recording, Vec<u8>, Level) {
     let mut recorder = Recorder::new(
         run.rate.hz(),
         run.last.clone(),
-        id.clone(),
+        &level,
         RECORD_EVERY,
         run.world.stance_ids(),
     )

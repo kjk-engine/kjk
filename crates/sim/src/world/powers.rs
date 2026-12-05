@@ -672,6 +672,12 @@ impl Cast<'_, '_> {
         &self.scene.people[at]
     }
 
+    /// Which power each row casts as: the level's script library's table
+    /// (`force::Shapes`).
+    fn shapes(&self) -> &force::Shapes {
+        force::Shapes::of(self.library)
+    }
+
     /// What `row` costs `at` (hundredths; `ModuleData::power_cost`, TSL's
     /// adjustments); `None` where the module lists none.
     fn cost(&self, at: usize, row: u16) -> Option<i32> {
@@ -679,7 +685,7 @@ impl Cast<'_, '_> {
         let person = self.person(at);
         let place = scale(person.ps.origin, collision::UNIT);
         module
-            .power_cost(row, &person.sheet, person.party, place)
+            .power_cost(row, &person.sheet, person.party, place, self.shapes())
             .map(|cost| cost * 100)
     }
 
@@ -840,6 +846,7 @@ impl Cast<'_, '_> {
         self.fighters[at].force.held = held & FORCE_BUTTONS;
         let powers = force::known_powers(&self.person(at).sheet);
         let chosen = force::selected(&powers, selected, self.person(at).ordered, self.library);
+        let shapes = force::Shapes::of(self.library);
         let holding = |power: Power| {
             held & held_button(power) != 0
                 || (held & buttons::FORCE_POWER != 0 && chosen.is_some_and(|(p, ..)| p == power))
@@ -853,11 +860,11 @@ impl Cast<'_, '_> {
             .chain(
                 HELD.into_iter()
                     .filter(|power| pressed & held_button(*power) != 0)
-                    .filter_map(|power| force::best(&powers, power).map(|(row, _)| row)),
+                    .filter_map(|power| force::best(&powers, power, shapes).map(|(row, _)| row)),
             );
         self.order(at, orders);
         if let Some(channel) = force.channel {
-            self.row = force::row_at(&powers, channel.power, channel.level).unwrap_or(0);
+            self.row = force::row_at(&powers, channel.power, channel.level, shapes).unwrap_or(0);
             self.run(at, channel, holding(channel.power));
         } else {
             for power in HELD {
@@ -867,7 +874,7 @@ impl Cast<'_, '_> {
                     Some((p, level, row)) if p == power && held & held_button(power) == 0 => {
                         (row, level)
                     }
-                    _ => force::best(&powers, power).unwrap_or((0, 1)),
+                    _ => force::best(&powers, power, shapes).unwrap_or((0, 1)),
                 };
                 self.row = row;
                 if holding(power) && self.start(at, power, row, level) {
@@ -1023,6 +1030,7 @@ impl Cast<'_, '_> {
             &force::known_powers(&self.person(at).sheet),
             channel.power,
             channel.level,
+            self.shapes(),
         );
         let channel_rule = &self.book.force.channel;
         let cost = row.and_then(|row| self.cost(at, row)).unwrap_or(0);
@@ -1101,8 +1109,12 @@ impl Cast<'_, '_> {
     fn end(&mut self, at: usize, channel: Channel) {
         if channel.power == Power::Grip
             && let Some(victim) = channel.target.and_then(|id| self.scene.find(id))
-            && let Some(row) =
-                force::row_at(&self.person(at).sheet.powers, channel.power, channel.level)
+            && let Some(row) = force::row_at(
+                &self.person(at).sheet.powers,
+                channel.power,
+                channel.level,
+                self.shapes(),
+            )
             && self
                 .library
                 .is_some_and(|library| library.impact(row).is_some())
@@ -1614,7 +1626,12 @@ impl Cast<'_, '_> {
     fn set_toggle(&mut self, at: usize, power: Power, until: u64, level: u8) {
         let now = self.now;
         if until == 0 {
-            effects::end_power(&mut self.fighters[at], power, now);
+            effects::end_power(
+                &mut self.fighters[at],
+                power,
+                now,
+                force::Shapes::of(self.library),
+            );
         }
         let force = &mut self.fighters[at].force;
         match power {
@@ -1892,8 +1909,8 @@ impl Cast<'_, '_> {
     /// `them`'s level against a push or pull: its push chain's best, one
     /// less while it moves (a forward or side key held).
     fn push_pull_level(&self, them: usize, power: Power) -> u8 {
-        let known =
-            force::best(&self.person(them).sheet.powers, power).map_or(0, |(_, level)| level);
+        let known = force::best(&self.person(them).sheet.powers, power, self.shapes())
+            .map_or(0, |(_, level)| level);
         let command = &self.fighters[them].last_command;
         let moving = command.forward != 0 || command.right != 0;
         known.saturating_sub(u8::from(moving))
@@ -2634,7 +2651,7 @@ impl Cast<'_, '_> {
             fighter.fake_until = 0;
         }
         let over = fighter.effects.sum(Modifies::ForcePoints, now).max(0);
-        let duel = self.person(at).rules.duel();
+        let duel = self.person(at).rules.block_points();
         let fighter = &mut self.fighters[at];
         let has_outsiders = self.scene.people.iter().any(|person| !person.party);
         let fighting = if party && module.is_some() && has_outsiders {

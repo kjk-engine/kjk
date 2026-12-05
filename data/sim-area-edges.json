@@ -1,0 +1,29 @@
+{
+  "edges": {
+    "combat -> move_ja": 28,
+    "combat -> world_kotor": 16,
+    "move_ja -> combat": 9,
+    "move_ja -> world_kotor": 3,
+    "world_kotor -> combat": 43,
+    "world_kotor -> move_ja": 16
+  },
+  "glob_imports": [
+    "script/dialogue/answers.rs",
+    "script/dialogue/interrupts.rs",
+    "script/dialogue/lines.rs",
+    "script/dialogue/pass.rs",
+    "script/dialogue/start.rs",
+    "script/dialogue/told.rs",
+    "world/bolts.rs",
+    "world/firing.rs",
+    "world/harm.rs",
+    "world/interaction.rs",
+    "world/level.rs",
+    "world/movement.rs",
+    "world/scripts/apply.rs",
+    "world/scripts/perceiving.rs",
+    "world/scripts/seats.rs",
+    "world/shut_in.rs",
+    "world/state.rs"
+  ]
+}

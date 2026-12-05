@@ -1091,14 +1091,19 @@ impl fmt::Display for Refusal {
                 write!(f, "the host runs build {host}, this is build {here}")
             }
             Refusal::GameData { game, groups } => {
-                // A group is a folder, a file at the data's root, or a
-                // Steam Workshop item (`workshop/<id>`, the items past the
-                // groups a handshake carries in `workshop/later`).
+                // A group is a folder, a file at the data's root, a Steam
+                // Workshop item (`workshop/<id>`, the items past the groups
+                // a handshake carries in `workshop/later`), the mod profile
+                // (`profile`) or a mod's WASM module (`wasm/<mod id>`).
                 let named: Vec<String> = groups
                     .iter()
                     .map(|group| match group.strip_prefix("workshop/") {
                         Some("later") => "later Steam Workshop items".to_string(),
                         Some(id) => format!("Steam Workshop item {id}"),
+                        None if let Some(id) = group.strip_prefix("wasm/") => {
+                            format!("WASM module of the mod {id}")
+                        }
+                        None if group == "profile" => "mod profile".to_string(),
                         None if group.contains('.') => group.clone(),
                         None => format!("{group} folder"),
                     })

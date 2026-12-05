@@ -32,6 +32,19 @@ pub struct Install {
     profile_mount: Option<ProfileMount>,
     profile_digest: Option<[u8; 32]>,
     record_db: Option<Arc<record::RecordDB>>,
+    /// The power shapes the profile's mods declare (`powers/*.toml`), in
+    /// load order.
+    power_shapes: Arc<[record::PowerShape]>,
+    /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
+    /// in load order.
+    saber_styles: Arc<[record::SaberStyle]>,
+    /// The profile the install was opened with.
+    loaded: Option<crate::profile::LoadedProfile>,
+    /// The profile's WASM mods, in load order (`mod_hooks::wasm_mods`).
+    wasm_mods: Vec<crate::mod_hooks::WasmMod>,
+    /// The profile's mods as its levels carry them, loaded by the first plan
+    /// (`mods`).
+    mods: OnceLock<Result<Option<Arc<dyn sim::hooks::ModHooks>>, String>>,
     purity: InstallPurity,
     fingerprint: OnceLock<Fingerprint>,
     pre_base: Mutex<Option<Resolver>>,
@@ -95,15 +108,7 @@ pub fn open_with_profile_in_store(
         manifest,
     )
     .map_err(|e| e.to_string())?;
-    opened(
-        found,
-        Some((
-            loaded.profile.digest(),
-            mount,
-            loaded.solved_mods.as_slice(),
-            store,
-        )),
-    )
+    opened(found, Some((loaded.profile.digest(), mount, loaded, store)))
 }
 
 /// The campaigns this machine may begin a new game of: the KOTOR games
@@ -135,7 +140,12 @@ pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
 
 fn opened(
     found: &vfs::Install,
-    profile: Option<([u8; 32], ProfileMount, &[record::SolvedMod], &store::Store)>,
+    profile: Option<(
+        [u8; 32],
+        ProfileMount,
+        &crate::profile::LoadedProfile,
+        &store::Store,
+    )>,
 ) -> Result<Arc<Install>, String> {
     let key_part = profile
         .as_ref()
@@ -155,8 +165,30 @@ fn opened(
     let started = Instant::now();
     let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
     let index_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let (power_shapes, saber_styles, wasm_mods) = match &profile {
+        Some((_, _, loaded, _)) => {
+            let solved_mods = &loaded.solved_mods;
+            let (mut shapes, mut styles) = (Vec::new(), Vec::new());
+            for (load_index, solved) in (0u32..).zip(solved_mods.iter()) {
+                let (root, id) = (&solved.root, &solved.manifest.id);
+                shapes.extend(record::mod_power_shapes(root, id)?);
+                styles.extend(
+                    record::mod_saber_styles(root, id)?
+                        .into_iter()
+                        .map(|style| record::SaberStyle {
+                            load_index,
+                            ..style
+                        }),
+                );
+            }
+            (shapes, styles, crate::mod_hooks::wasm_mods(solved_mods)?)
+        }
+        None => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let loaded = profile.as_ref().map(|(_, _, loaded, _)| (*loaded).clone());
     let (profile_mount, profile_digest, record_db, purity, patch_errors, pre_base) = match profile {
-        Some((_, mut mount, solved_mods, store)) => {
+        Some((_, mut mount, loaded, store)) => {
+            let solved_mods = loaded.solved_mods.as_slice();
             let materialization =
                 materialize_profile_patches(found.game, &index, &mut mount, store)?;
             let record_db = materialize_profile_records(
@@ -206,6 +238,11 @@ fn opened(
         profile_mount,
         profile_digest,
         record_db,
+        power_shapes: power_shapes.into(),
+        saber_styles: saber_styles.into(),
+        loaded,
+        wasm_mods,
+        mods: OnceLock::new(),
         purity,
         fingerprint: OnceLock::new(),
         pre_base: Mutex::new(pre_base),
@@ -369,8 +406,13 @@ fn materialize_profile_records(
     if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
         return Ok(None);
     }
-    let has_records = solved_mods.iter().any(|m| m.root.join("records").is_dir());
-    if !has_records {
+    let mut has_content = false;
+    for solved in solved_mods {
+        has_content |= solved.root.join("records").is_dir()
+            || solved.root.join("text").is_dir()
+            || !record::mod_scripts(&solved.root, game)?.is_empty();
+    }
+    if !has_content {
         return Ok(None);
     }
     let owned_pre;
@@ -639,10 +681,47 @@ impl Install {
     /// active virtual profile mod layers (`WorldData::with_profile`).
     pub fn world(&self, print: &Fingerprint) -> vfs::fingerprint::WorldData {
         let lent = self.base().ok().and_then(Resolver::lent_digest);
+        let wasm: Vec<(String, [u8; 32])> = self
+            .wasm_mods
+            .iter()
+            .map(|wasm| (wasm.id.clone(), wasm.digest))
+            .collect();
         print
             .world()
             .with_lent(lent)
             .with_profile(self.profile_digest)
+            .with_wasm_mods(&wasm)
+    }
+
+    /// The mods of the profile the install was opened with, as its levels
+    /// carry them (`sim::Level::with_mods`): `None` without a profile, or
+    /// with one that changes nothing (`ProfileMount::content_digest`). The
+    /// first call loads the profile's WASM mods (`mod_hooks::hooks_of`),
+    /// with the rows their `[wasm].rows` name read from the install's
+    /// merged tables.
+    pub fn mods(&self) -> Result<Option<Arc<dyn sim::hooks::ModHooks>>, String> {
+        self.mods
+            .get_or_init(|| {
+                let (Some(loaded), Some(digest)) = (&self.loaded, self.profile_digest) else {
+                    return Ok(None);
+                };
+                let base = match self.wasm_mods.is_empty() {
+                    true => None,
+                    false => Some(self.base()?),
+                };
+                let rows = |table: &str, label: &str| {
+                    let table = base?.two_da(table)?;
+                    u16::try_from(table.find("label", label)?).ok()
+                };
+                let mods = crate::mod_hooks::hooks_of(loaded, &self.wasm_mods, &rows, digest)?;
+                Ok(Some(Arc::new(mods) as Arc<dyn sim::hooks::ModHooks>))
+            })
+            .clone()
+    }
+
+    /// The profile's WASM mods, in load order.
+    pub fn wasm_mods(&self) -> &[crate::mod_hooks::WasmMod] {
+        &self.wasm_mods
     }
 
     /// Whether this install was opened with a virtual profile mount.
@@ -732,6 +811,17 @@ impl Install {
                 {
                     *base = base.with_layer(layer);
                 }
+                let lines: Vec<_> = self
+                    .record_db
+                    .iter()
+                    .flat_map(|db| db.talk_lines())
+                    .map(record::TalkLine::entry)
+                    .collect();
+                if !lines.is_empty() {
+                    base.talk = base.talk.adding(lines.into());
+                }
+                base.power_shapes = self.power_shapes.clone();
+                base.saber_styles = self.saber_styles.clone();
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
                     lend_kotor2_powers(base);

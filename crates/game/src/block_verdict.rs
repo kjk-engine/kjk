@@ -159,7 +159,7 @@ impl Verdicts {
         arcs: Option<BlockReticleView>,
     ) -> Vec<Said> {
         let own = (snapshot.body(seat))
-            .filter(|_| snapshot.saber_rules.duel())
+            .filter(|_| snapshot.saber_rules.block_button())
             .and_then(|own| Some((own.id, own.fighter?)));
         let Some((id, fighter)) = own else {
             *self = Self::default();

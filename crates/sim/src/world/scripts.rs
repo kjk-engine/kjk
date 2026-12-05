@@ -541,10 +541,11 @@ pub(super) fn scripts(
         Res<LetGo>,
         ResMut<super::traps::Shot>,
     ),
-    (area, mut cheats, rulebook): (
+    (area, mut cheats, rulebook, hooks): (
         Res<super::Module>,
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
+        Res<crate::hooks::Hooks>,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -1842,6 +1843,11 @@ pub(super) fn scripts(
             &mut out,
             book,
         );
+        // The power hooks, after every cast's impact script has run
+        // (`crate::hooks`).
+        if !hooks.power.is_empty() {
+            crate::hooks::run_power(&hooks.power, &casts, &mut scripts.state, now);
+        }
         move_meter.finish(&mut scripts.report, &scripts.state);
         door_speaks(&view, &mut scripts.state, &out.changes, &doors);
         super::traps::forget(&mut scripts.state, &out.changes);

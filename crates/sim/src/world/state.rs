@@ -254,6 +254,12 @@ impl SimWorld {
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
         world.insert_resource(super::RuleBookRes(rules));
+        match level.mods() {
+            Some(mods) => world.insert_resource(mods.hooks()),
+            None => {
+                world.init_resource::<crate::hooks::Hooks>();
+            }
+        }
         populate_resources(&mut world, snapshot, &level, &instances);
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
@@ -284,6 +290,19 @@ impl SimWorld {
         self.world.insert_resource(super::RuleBookRes(rules));
     }
 
+    /// Replaces the world's mod hooks (`crate::hooks`), outside any step. A
+    /// world starts with the hooks of its level's mods (`Level::with_mods`),
+    /// or with none. `restore_from` keeps the hooks it has, unless it moves
+    /// the world to another level that has mods.
+    pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
+        self.world.insert_resource(hooks);
+    }
+
+    /// The world's mod hooks.
+    pub fn hooks(&self) -> &crate::hooks::Hooks {
+        self.world.resource::<crate::hooks::Hooks>()
+    }
+
     /// The runtime [`rules::RuleBook`] bound to this world.
     pub fn rules(&self) -> &rules::RuleBook {
         &self.world.resource::<super::RuleBookRes>().0
@@ -302,6 +321,9 @@ impl SimWorld {
             );
         if !same_level {
             *self.world.resource_mut::<Static>() = Static(level.clone());
+            if let Some(mods) = level.mods() {
+                self.world.insert_resource(mods.hooks());
+            }
         }
         if !preserve_faces {
             *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();
@@ -745,67 +767,97 @@ fn sync_entity(
     }
 }
 
-fn build_schedule() -> Schedule {
+pub(super) fn build_schedule() -> Schedule {
     let mut schedule = Schedule::default();
     schedule.set_executor(SingleThreadedExecutor::new());
     schedule.add_systems(
         (
-            party::breaks,
+            party::breaks.in_set(Stage::SessionBreaks),
             (
-                drivers::assign.run_if(on_authority),
-                minigame::steer,
+                drivers::assign
+                    .run_if(on_authority)
+                    .in_set(Stage::InputDrivers),
+                minigame::steer.in_set(Stage::InputMinigame),
                 (
-                    scene::hold,
-                    remote::launch.run_if(on_authority),
-                    hold_talkers,
-                    restrict_seats,
-                    ready_grenades,
+                    scene::hold.in_set(Stage::InputSceneHold),
+                    remote::launch
+                        .run_if(on_authority)
+                        .in_set(Stage::InputRemoteLaunch),
+                    hold_talkers.in_set(Stage::InputHoldTalkers),
+                    restrict_seats.in_set(Stage::InputRestrictSeats),
+                    ready_grenades.in_set(Stage::InputReadyGrenades),
                 )
                     .chain(),
-                (made_faces, minds::think.run_if(on_authority)).chain(),
-                powers::force,
                 (
-                    stances::picks,
-                    feat_styles::feat_styles,
-                    move_actors,
-                    remote::flight::fly,
-                    remote::kit::kit.run_if(on_authority),
+                    made_faces.in_set(Stage::DecideFaces),
+                    minds::think.run_if(on_authority).in_set(Stage::DecideMinds),
                 )
                     .chain(),
-                fire,
-                sabers::sabers,
-                (strikes::strikes, grapples::grapples).chain(),
-                fly,
+                powers::force.in_set(Stage::PreForce),
                 (
-                    hurt,
-                    objects::objects,
-                    party::combat,
-                    falls::falls.run_if(on_authority),
+                    stances::picks.in_set(Stage::PreStances),
+                    feat_styles::feat_styles.in_set(Stage::PreFeatStyles),
+                    move_actors.in_set(Stage::MoveActors),
+                    remote::flight::fly.in_set(Stage::MoveRemoteFlight),
+                    remote::kit::kit
+                        .run_if(on_authority)
+                        .in_set(Stage::MoveRemoteKit),
                 )
                     .chain(),
-                (interact, party::ready).chain(),
-                containers::containers,
+                fire.in_set(Stage::CombatFire),
+                sabers::sabers.in_set(Stage::CombatSabers),
                 (
-                    locks::locks.run_if(on_authority),
-                    covert::covert.run_if(on_authority),
+                    strikes::strikes.in_set(Stage::CombatStrikes),
+                    grapples::grapples.in_set(Stage::CombatGrapples),
                 )
                     .chain(),
-                wander,
-                spawn_wanderers.run_if(on_authority),
-                (integrate, charting::explore.run_if(on_authority)).chain(),
-                expire,
-                history::remember.run_if(on_authority),
+                fly.in_set(Stage::CombatBolts),
+                (
+                    hurt.in_set(Stage::HitHurt),
+                    objects::objects.in_set(Stage::HitObjects),
+                    party::combat.in_set(Stage::HitPartyCombat),
+                    falls::falls.run_if(on_authority).in_set(Stage::HitFalls),
+                )
+                    .chain(),
+                (
+                    interact.in_set(Stage::WorldInteract),
+                    party::ready.in_set(Stage::WorldPartyReady),
+                )
+                    .chain(),
+                containers::containers.in_set(Stage::WorldContainers),
+                (
+                    locks::locks.run_if(on_authority).in_set(Stage::WorldLocks),
+                    covert::covert
+                        .run_if(on_authority)
+                        .in_set(Stage::WorldCovert),
+                )
+                    .chain(),
+                wander.in_set(Stage::WorldWander),
+                spawn_wanderers
+                    .run_if(on_authority)
+                    .in_set(Stage::WorldSpawnWanderers),
+                (
+                    integrate.in_set(Stage::PostIntegrate),
+                    charting::explore
+                        .run_if(on_authority)
+                        .in_set(Stage::PostExplore),
+                )
+                    .chain(),
+                expire.in_set(Stage::PostExpire),
+                history::remember
+                    .run_if(on_authority)
+                    .in_set(Stage::PostHistory),
                 (
                     (
-                        scripts::scripts,
-                        scene::hold,
-                        scripts::apply,
-                        locks::refused,
-                        super::shut_in::free_shut_in,
+                        scripts::scripts.in_set(Stage::StoryScripts),
+                        scene::hold.in_set(Stage::StorySceneHold),
+                        scripts::apply.in_set(Stage::StoryApply),
+                        locks::refused.in_set(Stage::StoryLocksRefused),
+                        super::shut_in::free_shut_in.in_set(Stage::StoryFreeShutIn),
                     )
                         .chain()
                         .run_if(on_authority),
-                    bars::settle.run_if(on_authority),
+                    bars::settle.run_if(on_authority).in_set(Stage::StoryBars),
                 )
                     .chain(),
             )

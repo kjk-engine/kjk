@@ -363,7 +363,7 @@ fn overhead(
     let snapshot = presented.0.current();
     let rules = snapshot.saber_rules;
     let (true, Some(swap), Ok(camera)) = (
-        options.bars && rules.duel(),
+        options.bars && rules.block_points(),
         swap.as_ref(),
         cameras.single(),
     ) else {
@@ -452,7 +452,8 @@ fn warning(
     let snapshot = presented.0.current();
     let seat = seat.map_or(sim::Seat(0), |seat| seat.0);
     let me = crate::cast::me(snapshot, seat);
-    let shown = options.warning && snapshot.saber_rules.duel() && snapshot.talk_for(seat).is_none();
+    let shown =
+        options.warning && snapshot.saber_rules.block_points() && snapshot.talk_for(seat).is_none();
     let swinging: Vec<SimId> = snapshot
         .entities
         .iter()

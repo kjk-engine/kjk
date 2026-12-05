@@ -102,7 +102,7 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
         }
     };
     let mut credentials = solo::credentials("host", data);
-    let saber_duel = Settings::load().saber_rules().duel();
+    let saber_duel = Settings::load().saber_rules().stance_sets();
     let stances = world
         .level()
         .anims()

@@ -7,6 +7,8 @@
 //! the sim, the collision and their readers alone. The rig's timelines
 //! need kjk's library: `--features rig`.
 
+pub mod sim_areas;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -57,6 +59,63 @@ pub fn discovery() -> Discovery {
     })
 }
 
+/// Builds the WASM crates of the cargo workspace in `folder` (a test
+/// guest's or a mod's) with `cargo build --release --locked --target
+/// wasm32-unknown-unknown` into `target_dir`, and returns the folder of the
+/// built modules. When the target is not installed, it says why, and a test
+/// passes without running unless `KJK_WASM_TESTS=required` is set, which
+/// the workflow `wasm-determinism` sets. A build that fails panics.
+pub fn build_wasm(folder: &std::path::Path, target_dir: &std::path::Path) -> Option<PathBuf> {
+    let missing = || -> Option<String> {
+        let sysroot = std::process::Command::new("rustc")
+            .args(["--print", "sysroot"])
+            .output();
+        let Ok(sysroot) = sysroot else {
+            return Some("rustc could not be run".to_string());
+        };
+        let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot.stdout).trim());
+        (!sysroot.join("lib/rustlib/wasm32-unknown-unknown").is_dir()).then(|| {
+            "the Rust target wasm32-unknown-unknown is not installed \
+             (rustup target add wasm32-unknown-unknown)"
+                .to_string()
+        })
+    };
+    if let Some(why) = missing() {
+        if std::env::var("KJK_WASM_TESTS").as_deref() == Ok("required") {
+            panic!("the WASM tests are required here, and {why}");
+        }
+        eprintln!("skipped: {why}");
+        return None;
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+    // The crates' link options are in their `.cargo/config.toml`, which
+    // cargo reads from the folder it runs in. A `RUSTFLAGS` of the outer
+    // build would replace them, so it is removed.
+    let built = std::process::Command::new(cargo)
+        .current_dir(folder)
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "--target",
+            "wasm32-unknown-unknown",
+        ])
+        .arg("--target-dir")
+        .arg(target_dir)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .env_remove("CARGO_BUILD_RUSTFLAGS")
+        .output()
+        .expect("cargo runs");
+    assert!(
+        built.status.success(),
+        "{} did not build:\n{}",
+        folder.display(),
+        String::from_utf8_lossy(&built.stderr)
+    );
+    Some(target_dir.join("wasm32-unknown-unknown/release"))
+}
+
 /// The pinned sim hash (`bumps/SIM_HASH`).
 pub fn pinned_hash() -> Result<String, String> {
     bumps::pinned_hash(&workspace())
@@ -101,6 +160,14 @@ impl Source for ResolverSource {
 
     fn door_tag_from_git(&self) -> bool {
         self.0.game == vfs::Game::Kotor2
+    }
+
+    fn power_shapes(&self) -> Vec<(String, String, u8)> {
+        self.0.power_shape_rows()
+    }
+
+    fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
+        self.0.saber_style_rows()
     }
 
     fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {

@@ -308,7 +308,7 @@ impl Bot {
             return keys;
         }
         if let Some(threat) = self.threat
-            && self.rules.duel()
+            && self.rules.block_button()
             && let Some(block_at) = threat.block_at
             && now >= block_at
         {
@@ -345,7 +345,7 @@ impl Bot {
     fn see_swing(&mut self, now: u64) {
         let seen = now;
         let (mut block_at, mut press_at) = (None, None);
-        if self.rules.duel() && self.chance(self.skill.block) {
+        if self.rules.block_button() && self.chance(self.skill.block) {
             let at = seen + self.reaction();
             block_at = Some(at);
             self.tries.blocks += 1;
@@ -373,7 +373,7 @@ impl Bot {
         // guard then holds only on KOTOR's miss chance, as in every rule
         // set), or a foe that has not swung for a while (no fight waits for
         // ever).
-        let duel = self.rules.duel();
+        let duel = self.rules.paced_enemies();
         let reeling = mv.bounce() || mv.broken() || mv.knockaway();
         let recovering = mv.ret()
             || self
@@ -392,7 +392,7 @@ impl Bot {
         if waits && self.chance(self.skill.discipline) {
             return;
         }
-        if self.rules.duel() && apart < KICK && !self.foe_swinging && self.chance(self.skill.kick) {
+        if self.rules.duel_kicks() && apart < KICK && !self.foe_swinging && self.chance(self.skill.kick) {
             self.tries.kicks += 1;
             let kick = Keys {
                 holds: holds::KICK,

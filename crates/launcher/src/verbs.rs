@@ -2482,7 +2482,14 @@ pub(crate) enum SimVerb {
         world: SimWorldArgs,
     },
     /// Play a recording back and check it reaches the hashes it recorded.
-    Replay { file: std::path::PathBuf },
+    Replay {
+        file: std::path::PathBuf,
+        /// The mod profile (`profiles/<name>.toml`) the recording was made
+        /// with. A recording made with a profile replays only with a profile
+        /// of the same digest.
+        #[arg(long)]
+        profile: Option<std::path::PathBuf>,
+    },
     /// Step scripted commands, save, and print the hash a load must reach.
     Save {
         file: std::path::PathBuf,
@@ -2674,7 +2681,12 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
             world,
         } => sim_verbs::determinism(&world.setup(), ticks, expect.as_deref()),
         SimVerb::Record { file, ticks, world } => sim_verbs::record(&world.setup(), ticks, &file),
-        SimVerb::Replay { file } => sim_verbs::replay(&discover(), &file),
+        SimVerb::Replay { file, profile } => {
+            match crate::cli_profile::load_flag(profile.as_deref()) {
+                Ok(profile) => sim_verbs::replay(&discover(), &file, profile),
+                Err(code) => code,
+            }
+        }
         SimVerb::Save {
             file,
             ticks,

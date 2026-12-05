@@ -1,0 +1,15 @@
+[mod]
+id = "storm-bolt"
+name = "Storm Bolt"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.1"
+description = "Adds Storm Bolt, a dark side Force power that the engine casts as Force Lightning at level 2."
+
+[capabilities]
+rules = false
+records = true
+assets = false
+tsl_patch = false
+powers = true

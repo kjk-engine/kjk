@@ -167,9 +167,10 @@ impl Rules<'_> {
     /// Runs `run` with the rules of `library`. With a library, the `spells.2da`
     /// row of each power says whether it is used on an enemy. That covers a
     /// scripted power too. Without a library (the combat arena, the proving
-    /// ground) the powers are Jedi Academy's. A power is then used on an
-    /// enemy unless `force::on_own_side` says otherwise, and each tier of a
-    /// chain needs the tier below it (`force::of_row`). `mines` and
+    /// ground) the powers are Jedi Academy's, and no mod gives a row a
+    /// shape (`force::Shapes::none`). A power is then used on an enemy
+    /// unless `force::on_own_side` says otherwise, and each tier of a chain
+    /// needs the tier below it. `mines` and
     /// `devices` say what the party carries (`Rules::mines`,
     /// `Rules::devices`).
     pub fn with<R>(
@@ -186,7 +187,9 @@ impl Rules<'_> {
                         spells::FORCE_POWER_DROID_TRICK | spells::FORCE_POWER_DROID_CONFUSION
                     )
             }
-            None => force::of_row(row).is_some_and(|(power, _)| !force::on_own_side(power)),
+            None => force::Shapes::none()
+                .of_row(row)
+                .is_some_and(|(power, _)| !force::on_own_side(power)),
         };
         run(&Rules {
             game,
@@ -232,12 +235,14 @@ pub enum Group {
 }
 
 /// The powers each power needs where no game data says so: each tier of a
-/// chain (`force::of_row`) needs the rows of the tier below it, at most two.
+/// first-party chain (`force::Shapes::none`) needs the rows of the tier below
+/// it, at most two. Without game data no mod gives a row a shape.
 fn chains() -> &'static BTreeMap<u16, [Option<u16>; 2]> {
     static CHAINS: std::sync::OnceLock<BTreeMap<u16, [Option<u16>; 2]>> =
         std::sync::OnceLock::new();
     CHAINS.get_or_init(|| {
-        let rows = || (0..Powers::ROWS).filter_map(|row| Some((row, force::of_row(row)?)));
+        let shapes = force::Shapes::none();
+        let rows = || (0..Powers::ROWS).filter_map(|row| Some((row, shapes.of_row(row)?)));
         rows()
             .filter(|(_, (_, level))| *level > 1)
             .map(|(row, (power, level))| {
