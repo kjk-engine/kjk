@@ -992,7 +992,7 @@ fn beast_strike_requires_facing_arc() -> Result<String, String> {
             }
             let bo = beast_o.ok_or("beast body missing")?;
             let po = player_o.ok_or("player body missing")?;
-            let yaw = (po[1] - bo[1]).atan2(po[0] - bo[0]).to_degrees();
+            let yaw = crate::math::atan2_deg(po[1] - bo[1], po[0] - bo[0]);
             for (id, mut p, _) in q.iter_mut(&mut world.world) {
                 if id.0 == beast_id {
                     p.0.face(yaw);

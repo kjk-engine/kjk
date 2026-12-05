@@ -2730,9 +2730,10 @@ fn tsl_created_character_unarmed_dueling() -> (&'static str, Result<String, Stri
             .iter()
             .find(|e| e.id != me.id && e.fighter.is_some())
             .ok_or("no dummy")?;
-        let yaw = (dummy.position[1] - me.position[1])
-            .atan2(dummy.position[0] - me.position[0])
-            .to_degrees();
+        let yaw = crate::math::atan2_deg(
+            dummy.position[1] - me.position[1],
+            dummy.position[0] - me.position[0],
+        );
         let cmd = crate::Command {
             angles: [0, crate::math::degrees_to_short(yaw), 0],
             buttons: crate::input::buttons::ATTACK,
