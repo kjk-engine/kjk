@@ -205,11 +205,13 @@ shows this with the guest `counter`, and with a module built in the test
 that changes a mutable global and its memory on every call.
 
 One call of the doubling guest's damage hook, with the reset of its 64 KiB
-image, took between 0.61 and 1.17 microseconds on an Apple M-series Mac
-(release build, 20,000 calls, six runs). One step of its status hook with
-160 entries, which is 2 calls, took 2.6 microseconds on the same Mac. That
-is 1.3 microseconds per call and 16 nanoseconds per entry. One call per
-entry would have taken about 160 times 1.2 microseconds, or 190
+image, took between 0.61 and 1.13 microseconds on an Apple M-series Mac
+(release build, 20,000 calls, six runs). On 2026-12-06 six more runs on
+the same Mac took between 0.60 and 0.62 microseconds. In those runs, one
+step of the guest's status hook with 160 entries, which is 2 calls, took
+between 2.32 and 2.51 microseconds. That is between 1.16 and 1.26
+microseconds per call, and between 14 and 15 nanoseconds per entry. One
+call per entry would have taken about 160 times 0.6 microseconds, or 100
 microseconds. Before 2026-12-06 the host copied
 each value twice, through a buffer of 4 KiB, reset the table slot by slot
 on every call, and found the hook function by its name. That host took
