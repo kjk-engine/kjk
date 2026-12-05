@@ -437,14 +437,7 @@ pub(super) fn strikes(
             };
             let foe = match beast {
                 _ if !landing || held_up => None,
-                Some(_) => target.filter(|body| {
-                    let front = book.creatures.beasts.front;
-                    let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
-                    let ([cx, cy], _) = body.round;
-                    let mut way = [cx - ps.origin[0], cy - ps.origin[1], 0.0];
-                    let apart = math::normalize(&mut way);
-                    apart == 0.0 || math::dot(way, forward) >= front
-                }),
+                Some(_) => target.filter(|body| beast_in_arc_with_rules(ps, body.round.0, book)),
                 None => {
                     let party = in_party(avatar, fighter) || lent == Some(id.0);
                     let apart = level.0.friendly_fire == FriendlyFire::Off && party;
@@ -662,23 +655,37 @@ fn in_front(
     book: &rules::RuleBook,
 ) -> Option<Standing> {
     let front = book.creatures.fists.front;
-    let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
     // To the middle of its round, where a blow meets it (`met_round`).
     let flat = |body: &Standing| {
         let ([x, y], _) = body.round;
         [x - ps.origin[0], y - ps.origin[1], 0.0]
     };
-    let mut met = bodies.iter().filter(|body| {
-        let mut way = flat(body);
-        let apart = math::normalize(&mut way);
-        body.id != own && meets(body) && (apart == 0.0 || math::dot(way, forward) >= front)
-    });
+    let mut met = bodies
+        .iter()
+        .filter(|body| body.id != own && meets(body) && in_cone(ps, body.round.0, front));
     let nearest = met
         .clone()
         .min_by(|a, b| math::length(flat(a)).total_cmp(&math::length(flat(b))));
     met.find(|body| Some(body.id) == target)
         .or(nearest)
         .copied()
+}
+
+fn in_cone(ps: &motion::MotionState, [cx, cy]: [f32; 2], min_dot: f32) -> bool {
+    let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
+    let mut way = [cx - ps.origin[0], cy - ps.origin[1], 0.0];
+    let apart = math::normalize(&mut way);
+    apart == 0.0 || math::dot(way, forward) >= min_dot
+}
+
+/// Whether `target_center` stands inside a beast's forward strike arc
+/// (`creatures.beasts.front`).
+pub(super) fn beast_in_arc_with_rules(
+    ps: &motion::MotionState,
+    target_center: [f32; 2],
+    book: &rules::RuleBook,
+) -> bool {
+    in_cone(ps, target_center, book.creatures.beasts.front)
 }
 
 #[cfg(feature = "probes")]

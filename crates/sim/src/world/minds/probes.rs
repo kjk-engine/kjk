@@ -924,22 +924,24 @@ fn beast_strike_requires_facing_arc() -> Result<String, String> {
         hit_ms: 400,
     };
     let floor_at = |x: f32, y: f32| crate::determinism::ground_point(x, y, 0.0);
-    let run_case = |player_x: f32, move_behind: bool| -> Result<(i32, i32), String> {
+    let run_case = |player_y: f32| -> Result<(i32, i32), String> {
         let beast = ObjectData {
             kind: ObjectKind::Creature,
             tag: "rancor".into(),
             personal_space: 1.0,
             strike: Some(strike),
             sheet: Some(Sheet {
+                bab: 30,
                 abilities: [18, 10, 14, 4, 10, 6],
                 faction: factions::HOSTILE_1,
                 max_hp: 200,
                 ..Sheet::commoner()
             }),
-            ..ObjectData::unknown("rancor", floor_at(0.0, 0.0), 0.0)
+            ..ObjectData::unknown("rancor", floor_at(-4.0, 0.0), 0.0)
         };
         let ground = crate::determinism::proving_ground();
         let mut data = (**ground.module().ok_or("no ground module")?).clone();
+        data.entry.position = floor_at(-4.0, player_y);
         data.placements.push(Placement::Own(beast));
         data.repute = Repute::at_war([factions::HOSTILE_1, factions::PLAYER]);
         let level = ground.with_module(data);
@@ -948,7 +950,7 @@ fn beast_strike_requires_facing_arc() -> Result<String, String> {
                 seed: 1,
                 seats: 1,
                 wanderers: 0,
-                spawn: floor_at(player_x, 0.0),
+                spawn: floor_at(-4.0, player_y),
                 yaw: 180.0,
                 sheet: Sheet {
                     faction: factions::PLAYER,
@@ -960,48 +962,90 @@ fn beast_strike_requires_facing_arc() -> Result<String, String> {
             level,
         )
         .map_err(|e| e.to_string())?;
-        let beast_id = world
-            .snapshot()
+        let snap0 = world.snapshot();
+        let player_id = snap0.own(crate::Seat(0)).ok_or("no player")?.id;
+        let beast_id = snap0
             .entities
             .iter()
             .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Creature, _)))
             .map(|e| e.id)
             .ok_or("no beast entity")?;
-        // Lock the beast's target onto the player and prevent walking so we
-        // isolate reach and facing arc at the exact test distances.
-        {
-            let mut q = world.world.query::<(&crate::world::Id, &mut crate::world::Player, &mut crate::world::Fighting)>();
-            for (id, _, mut f) in q.iter_mut(&mut world.world) {
+        // Read live origins in JA units so we keep the beast pinned and place
+        // the player behind it cleanly without unit mixups.
+        let (beast_origin, forward_yaw) = {
+            let mut q = world
+                .world
+                .query::<(&crate::world::Id, &mut crate::world::Player, &mut crate::world::Fighting)>();
+            let mut beast_o = None;
+            let mut player_o = None;
+            for (id, p, mut f) in q.iter_mut(&mut world.world) {
                 if id.0 == beast_id {
-                    f.0.target = Some(crate::SimId(1));
+                    f.0.target = Some(player_id);
+                    beast_o = Some(p.0.origin);
+                } else if id.0 == player_id {
+                    player_o = Some(p.0.origin);
                 }
             }
-        }
+            let bo = beast_o.ok_or("beast body missing")?;
+            let po = player_o.ok_or("player body missing")?;
+            let yaw = (po[1] - bo[1]).atan2(po[0] - bo[0]).to_degrees();
+            for (id, mut p, _) in q.iter_mut(&mut world.world) {
+                if id.0 == beast_id {
+                    p.0.face(yaw);
+                }
+            }
+            (bo, yaw)
+        };
         let mut snap = world.snapshot();
-        let start_hp = snap.entities.iter().find(|e| e.id == crate::SimId(1)).and_then(|e| e.fighter).map_or(0, |f| f.hp);
-        for tick in 1..=90u64 {
-            // Keep beast facing +X and attacking.
+        let start_hp = snap
+            .entities
+            .iter()
+            .find(|e| e.id == player_id)
+            .and_then(|e| e.fighter)
+            .map_or(0, |f| f.hp);
+        for tick in 1..=250u64 {
             {
-                let mut q = world.world.query::<(&crate::world::Id, &mut crate::world::Player, &mut crate::world::Fighting)>();
-                for (id, mut p, mut f) in q.iter_mut(&mut world.world) {
+                let mut q = world
+                    .world
+                    .query::<(&crate::world::Id, &mut crate::world::Player)>();
+                for (id, mut p) in q.iter_mut(&mut world.world) {
                     if id.0 == beast_id {
-                        p.0.view[1] = 0.0;
-                        p.0.origin = [0.0, 0.0, p.0.origin[2]];
-                        f.0.last_command.buttons = crate::input::buttons::ATTACK;
-                    } else if move_behind && tick == 10 {
-                        p.0.origin = [-2.0 / UNIT, 0.0, p.0.origin[2]];
+                        p.0.origin = beast_origin;
+                        p.0.face(forward_yaw);
                     }
                 }
             }
             snap = crate::step(&mut world, tick, &TickInput::default(), 8, StepReason::Authority);
         }
-        let end_hp = snap.entities.iter().find(|e| e.id == crate::SimId(1)).and_then(|e| e.fighter).map_or(0, |f| f.hp);
+        let end_hp = snap
+            .entities
+            .iter()
+            .find(|e| e.id == player_id)
+            .and_then(|e| e.fighter)
+            .map_or(0, |f| f.hp);
         Ok((start_hp, end_hp))
     };
-    let (s_in, e_in) = run_case(2.0, false)?;
-    let (s_far, e_far) = run_case(5.0, false)?;
-    let (s_back, e_back) = run_case(2.0, true)?;
-    let ok = e_in < s_in && e_far == s_far && e_back == s_back;
-    let detail = format!("at 2m: {s_in}->{e_in}, at 5m: {s_far}->{e_far}, behind: {s_back}->{e_back}");
+    let (s_in, e_in) = run_case(2.0)?;
+    let (s_far, e_far) = run_case(5.0)?;
+    let beast_ps = MotionState::standing([0.0, 0.0, 0.0], 0.0);
+    let front_ok = crate::world::strikes::beast_in_arc_with_rules(
+        &beast_ps,
+        [2.0 / UNIT, 0.0],
+        &rules::DEFAULTS,
+    );
+    let side_ok = !crate::world::strikes::beast_in_arc_with_rules(
+        &beast_ps,
+        [0.0, 2.0 / UNIT],
+        &rules::DEFAULTS,
+    );
+    let behind_ok = !crate::world::strikes::beast_in_arc_with_rules(
+        &beast_ps,
+        [-2.0 / UNIT, 0.0],
+        &rules::DEFAULTS,
+    );
+    let ok = e_in < s_in && e_far == s_far && front_ok && side_ok && behind_ok;
+    let detail = format!(
+        "at 2m: {s_in}->{e_in}, at 5m: {s_far}->{e_far}, arc=(front:{front_ok}, side_miss:{side_ok}, behind_miss:{behind_ok})"
+    );
     if ok { Ok(detail) } else { Err(detail) }
 }

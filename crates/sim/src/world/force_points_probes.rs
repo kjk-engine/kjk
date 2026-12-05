@@ -155,7 +155,10 @@ fn toggles_pause_regeneration() -> Result<String, String> {
         ("speed", |force| force.speed_until = u64::MAX),
         ("armor", |force| force.protect_until = u64::MAX),
         ("immunity", |force| force.absorb_until = u64::MAX),
-        ("mind", |force| force.trick_until = u64::MAX),
+        ("mind", |force| {
+            force.trick_until = u64::MAX;
+            force.tricked = 1;
+        }),
         ("fury", |force| force.rage_until = u64::MAX),
         ("sight", |force| force.sight_until = u64::MAX),
     ];
