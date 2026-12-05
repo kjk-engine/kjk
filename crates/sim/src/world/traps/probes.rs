@@ -3051,11 +3051,16 @@ fn shot_mine_dome_edge_and_lent_predict(middle: &[f32; 3]) -> Result<String, Str
     let edge_hit = boom == [(3, *middle)] && trap_bits(&world.snapshot(), MINE).is_none();
 
     // 2) Switched (`lent`) companion predicts its shot on `StepReason::Predict`.
-    let (mut lent_world, companion) = led_world_with(skilled(0, 0), Sheet::dev_soldier(), None)?;
+    let (mut lent_world, companion) =
+        led_world_with(Sheet::dev_soldier(), Sheet::dev_soldier(), None)?;
+    let companion_id = (lent_world.snapshot().entities.iter())
+        .find(|e| e.kind == crate::Kind::Object(ObjectKind::Creature, companion))
+        .map(|e| e.id)
+        .ok_or("no companion entity")?;
     {
         let mut bodies = lent_world.world.query::<(&Id, &mut Fighting)>();
         for (id, mut f) in bodies.iter_mut(&mut lent_world.world) {
-            if id.0 == crate::SimId(companion) {
+            if id.0 == companion_id {
                 f.0.sheath = crate::combat::Sheath::Drawn;
             }
         }
@@ -3080,7 +3085,7 @@ fn shot_mine_dome_edge_and_lent_predict(middle: &[f32; 3]) -> Result<String, Str
         .entities
         .iter()
         .filter_map(|e| e.missile)
-        .any(|m| m.owner == crate::SimId(companion));
+        .any(|m| m.owner == companion_id);
     check(
         edge_hit && lent_predicted,
         format!("edge_hit {edge_hit} ({boom:?}), lent_predicted {lent_predicted}"),
