@@ -562,6 +562,7 @@ pub(crate) struct CameraInput<'w, 's> {
     power_wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
     cursors: Query<'w, 's, &'static bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     autopilot: Option<Res<'w, crate::target_view::Autopilot>>,
+    lock: Option<Res<'w, crate::lock_on::LockOn>>,
 }
 
 /// Whether the player moves the character this frame: a movement key held,
@@ -623,7 +624,10 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     orbit.swapped ^= actions.pressed(Action::SwapShoulder);
     // The wheel zooms with the orbit key held in either camera (out of the
     // own eyes too); the camera turns around only in the third person's.
-    let key = actions.held(Action::Orbit);
+    // Locked on, the orbit key does nothing, and the mouse and the right
+    // stick do not turn the camera: it follows the enemy (`lock_on`).
+    let locked = crate::lock_on::on(input.lock.as_deref());
+    let key = actions.held(Action::Orbit) && !locked;
     if key {
         orbit.zoom += wheel;
     }
@@ -646,7 +650,11 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         return;
     }
     let walking = (input.autopilot.as_deref()).is_some_and(|pilot| pilot.command.is_some());
-    orbit.turned = mouse() + actions.turn + actions.look;
+    orbit.turned = if locked {
+        Vec2::ZERO
+    } else {
+        mouse() + actions.turn + actions.look
+    };
     orbit.running = false;
     if orbit.may_stand {
         orbit.loose = true;

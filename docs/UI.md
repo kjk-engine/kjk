@@ -911,7 +911,16 @@ Running and checking:
     character the player may talk to has a reticle. Their target block
     still shows.
   - Interaction reticle on enemies (`display.enemy_reticle`): a hostile
-    target has the reticle too, in red. It starts off.
+    target has the reticle too, in red. It starts off. The enemy the
+    player is locked on to (`lock_on`) always has it.
+  - Enemy reticle style (`display.enemy_reticle_style`): how a hostile
+    target's reticle is drawn. Vanilla (`vanilla`, also while unset) is
+    the games' combat reticle. Glow (`glow`) is a thin white glow round
+    the enemy's outline. Its look is merged from another branch, and until
+    then it draws as Vanilla. Dot (`dot`) is the crosshair's dot, in its
+    size and colour, on the enemy's chest, with a thin white ring round
+    the dot alone. While locked on, the crosshair and the blaster's
+    reticle are hidden, whatever the rows below say.
   - Reticle when weapons are away (`display.reticle.away`, off). A
     Force power used with the weapons away follows this row too.
   - Reticle using melee (`display.reticle.melee`, off): a lightsaber,

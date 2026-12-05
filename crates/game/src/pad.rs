@@ -91,9 +91,12 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// A, B, X or Y uses the action bar's first four slots. LB held with the
 /// right trigger attacks while the block is held (`UNDER_BLOCK`), which
 /// aims the block. The D-pad's left and right turn the target's action
-/// (Swap to previous and next interaction), as KOTOR's pad does. The right stick's click is both Saber
-/// style and the camera's orbit. Held, it orbits, and its stick pushed up
-/// or down zooms. Tapped, it changes the style as it is let go
+/// (Swap to previous and next interaction), as KOTOR's pad does. The right
+/// stick's click locks the camera onto an enemy, or lets go of it
+/// (`lock_on`). Saber style and the camera's orbit, which the right stick's
+/// click used to hold, have no chord until the player binds one. Where a
+/// player binds both to one button, holding it orbits and its stick pushed
+/// up or down zooms, and tapping it changes the style as it is let go
 /// (`TAP_ON_ORBIT`).
 ///
 /// The left trigger is both the alternate attack and Aim. LB held with the
@@ -101,7 +104,7 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// (`HELD_UNDER_BLOCK`). The weapon in hand picks which one counts, because
 /// a blaster aims and makes the feat attack, and a blade uses the alternate
 /// attack and attacks while blocking.
-const PAD: [(Action, Chord); 30] = {
+const PAD: [(Action, Chord); 29] = {
     use GamepadButton::*;
     [
         (Action::Attack, alone(RightTrigger2)),
@@ -116,8 +119,7 @@ const PAD: [(Action, Chord); 30] = {
         (Action::NextInteraction, alone(DPadRight)),
         (Action::Leader, alone(North)),
         (Action::Stealth, alone(LeftThumb)),
-        (Action::SaberStyle, alone(RightThumb)),
-        (Action::Orbit, alone(RightThumb)),
+        (Action::LockOn, alone(RightThumb)),
         (Action::Wheel, alone(RB)),
         (Action::Block, alone(SHIFT)),
         (Action::Inventory, alone(Select)),
@@ -773,8 +775,8 @@ pub enum Device {
 /// This frame's actions, from the keys and the pads alike.
 #[derive(Resource, Debug, Clone, Copy, Default)]
 pub struct Actions {
-    held: u64,
-    pressed: u64,
+    held: Bits,
+    pressed: Bits,
     /// The left stick, rested (`rest`): x right, y forward.
     pub stick: Vec2,
     /// Degrees the right stick turns the view this frame (x to the right,
@@ -804,7 +806,11 @@ pub struct Actions {
     pub feat_under_block: bool,
 }
 
-pub(crate) const fn bit(action: Action) -> u64 {
+/// The bits `Actions` keeps its held and pressed actions in, one for each
+/// `settings::Action`. There are more actions than 64.
+pub(crate) type Bits = u128;
+
+pub(crate) const fn bit(action: Action) -> Bits {
     1 << action as u32
 }
 
@@ -1130,7 +1136,7 @@ impl Taken {
 }
 
 /// The bits of `actions` in `Actions`.
-fn bits<'a>(actions: impl IntoIterator<Item = &'a Action>) -> u64 {
+fn bits<'a>(actions: impl IntoIterator<Item = &'a Action>) -> Bits {
     actions
         .into_iter()
         .fold(0, |bits, action| bits | bit(*action))
@@ -1144,7 +1150,7 @@ fn bits<'a>(actions: impl IntoIterator<Item = &'a Action>) -> u64 {
 /// bound to a key the conversation reads itself (`dialogue_view::reads`:
 /// a reply's number, or a key that moves through the replies or the
 /// lines). The conversation's use of that key wins.
-pub(crate) fn open_keys(taken: Taken, keys: &KeyMap) -> Option<u64> {
+pub(crate) fn open_keys(taken: Taken, keys: &KeyMap) -> Option<Bits> {
     let screens = bits(SCREEN_ACTIONS.iter().chain(&SCREEN_KEYS));
     let talk = TALK_KEYS.iter().filter(|action| {
         keys.key(**action)
@@ -1152,7 +1158,7 @@ pub(crate) fn open_keys(taken: Taken, keys: &KeyMap) -> Option<u64> {
     });
     match taken {
         Taken::Play => None,
-        Taken::Photo => Some(u64::MAX),
+        Taken::Photo => Some(Bits::MAX),
         Taken::Screens => Some(screens),
         Taken::Talk => Some(screens | bits(talk)),
     }
@@ -1160,7 +1166,7 @@ pub(crate) fn open_keys(taken: Taken, keys: &KeyMap) -> Option<u64> {
 
 /// The movement keys' bits: each action that `settings::ACTIONS` marks as
 /// a movement key.
-const MOVEMENT: u64 = {
+const MOVEMENT: Bits = {
     let (mut bits, mut at) = (0, 0);
     while at < crate::settings::ACTIONS.len() {
         if crate::settings::ACTIONS[at].4 {
@@ -1179,7 +1185,12 @@ const MOVEMENT: u64 = {
 /// The key that picked the last reply is often still down as play resumes.
 /// The movement keys are never kept. A player who holds W as a screen
 /// closes goes on moving.
-pub(crate) fn gate_keys(open: Option<u64>, kept: &mut u64, held: u64, down: u64) -> (u64, u64) {
+pub(crate) fn gate_keys(
+    open: Option<Bits>,
+    kept: &mut Bits,
+    held: Bits,
+    down: Bits,
+) -> (Bits, Bits) {
     let held_kept = held & !MOVEMENT;
     *kept = if open.is_some() {
         held_kept
@@ -1340,7 +1351,7 @@ pub(crate) fn sample(
     (mut boost, mut was_busy, mut flicked, mut stepping, mut orbited, mut pressed, mut wheeled): Kept,
     (picking, wheel, photo): Overlays,
     scripted: Option<Res<ScriptedPad>>,
-    mut kept_keys: Local<u64>,
+    mut kept_keys: Local<Bits>,
 ) {
     if headless.0 {
         let pad = scripted.and_then(|scripted| scripted.0);
@@ -1384,13 +1395,13 @@ pub(crate) fn sample(
     let mouse = desk.mouse.as_deref().filter(|_| grabbed);
     let (mut held, mut down) = (0, 0);
     for (action, on, pressed) in key_map.read(desk.keys.as_deref(), mouse) {
-        held |= u64::from(on) * bit(action);
-        down |= u64::from(pressed) * bit(action);
+        held |= Bits::from(on) * bit(action);
+        down |= Bits::from(pressed) * bit(action);
     }
     if let Some(keys) = desk.keys.as_deref() {
         // The right Shift walks and the left Ctrl crouches too.
-        held |= u64::from(keys.pressed(KeyCode::ShiftRight)) * bit(Action::Walk);
-        held |= u64::from(keys.pressed(KeyCode::ControlLeft)) * bit(Action::Crouch);
+        held |= Bits::from(keys.pressed(KeyCode::ShiftRight)) * bit(Action::Walk);
+        held |= Bits::from(keys.pressed(KeyCode::ControlLeft)) * bit(Action::Crouch);
     }
     let open = open_keys(taken, key_map);
     (next.held, next.pressed) = gate_keys(open, &mut kept_keys, held, down);
@@ -1480,8 +1491,9 @@ pub(crate) fn sample(
             }
             // The tap on the orbit's chord fires as it is let go (below).
             let on_release = *action == TAP_ON_ORBIT && tap == Some(*chord);
-            next.held |= u64::from(pad.pressed(chord.button)) * bit(*action);
-            next.pressed |= u64::from(pad.just_pressed(chord.button) && !on_release) * bit(*action);
+            next.held |= Bits::from(pad.pressed(chord.button)) * bit(*action);
+            next.pressed |=
+                Bits::from(pad.just_pressed(chord.button) && !on_release) * bit(*action);
         }
         if menus {
             continue;

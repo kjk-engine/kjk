@@ -365,24 +365,42 @@ impl Hud {
     /// The reticle round the target for a window of `window` pixels, in the
     /// HUD's frame as placed for the window (`hud::interaction_reticle`), while
     /// there is a target in sight that is not hostile, or a hostile one while
-    /// the Reticle option "Interaction reticle on enemies" is on. It is the
-    /// campaign's own reticle texture: a ring in KOTOR 1, a square with a gap in
-    /// each side in KOTOR 2, red on a foe. It shows whether the target block
-    /// floats or stands at the top centre.
-    pub fn target_reticle(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<Quad> {
+    /// the Reticle option "Interaction reticle on enemies" is on or the player
+    /// is locked on to it. It is the campaign's own reticle texture: a ring in
+    /// KOTOR 1, a square with a gap in each side in KOTOR 2, red on a foe. A
+    /// foe's is drawn in the style of the Reticle option "Enemy reticle style"
+    /// (`hud::styled_reticle`). It shows whether the target block floats or
+    /// stands at the top centre.
+    pub fn target_reticle(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Vec<Quad> {
         use crate::draw::Textures;
-        let target = frame.vm.target.as_ref()?;
-        let (reticle, hostile) = (target.reticle?, target.hostile);
-        let placed = self.gui(frame.assets, frame.vm, window)?;
+        let Some(target) = frame.vm.target.as_ref() else {
+            return Vec::new();
+        };
+        let (Some(reticle), hostile) = (target.reticle, target.hostile) else {
+            return Vec::new();
+        };
+        let Some(placed) = self.gui(frame.assets, frame.vm, window) else {
+            return Vec::new();
+        };
+        let (brush, source) = (frame.brush, placed.source);
         let name = hud::interaction_reticle_texture(frame.assets.game, hostile);
-        let texture = frame.assets.texture(Source::Campaign, name)?;
+        let Some(texture) = frame.assets.texture(Source::Campaign, name) else {
+            return Vec::new();
+        };
         let additive = frame.assets.additive(texture);
-        Some(hud::interaction_reticle(
-            placed.gui.frame(),
-            reticle,
-            texture,
-            additive,
-        ))
+        let gui_frame = placed.gui.frame();
+        placed
+            .sized(frame, window, |assets, sizing| {
+                let tint = brush.painter(assets, source).interface_colour();
+                Some(hud::styled_reticle(
+                    gui_frame,
+                    reticle,
+                    (texture, additive),
+                    sizing.pixel,
+                    tint,
+                ))
+            })
+            .unwrap_or_else(Vec::new)
     }
 
     /// The interaction reticle and the floating target block for a window of
@@ -398,16 +416,16 @@ impl Hud {
         let floats = self.target_block(frame, window, pointer);
         let floating = floats.is_some();
         // The reticle round the target lies under the block.
-        let combined = match (reticle, floats) {
-            (Some(reticle), Some(mut block)) => {
-                block.quads.insert(0, reticle);
+        let combined = match (reticle.is_empty(), floats) {
+            (false, Some(mut block)) => {
+                block.quads.splice(0..0, reticle);
                 Some(block)
             }
-            (Some(reticle), None) => Some(DrawList {
-                quads: vec![reticle],
+            (false, None) => Some(DrawList {
+                quads: reticle,
                 ..DrawList::default()
             }),
-            (None, block) => block,
+            (true, block) => block,
         };
         (combined, floating)
     }

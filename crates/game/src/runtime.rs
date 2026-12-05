@@ -370,7 +370,10 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::ui_sounds::UiSoundsPlugin,
             ),
             crate::use_view::UseViewPlugin,
-            crate::target_view::TargetViewPlugin,
+            (
+                crate::target_view::TargetViewPlugin,
+                crate::lock_on::LockOnPlugin,
+            ),
             (
                 crate::bark_view::BarkViewPlugin,
                 crate::arena::ArenaPlugin,

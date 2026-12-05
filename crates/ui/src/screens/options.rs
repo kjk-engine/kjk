@@ -20,9 +20,9 @@
 use fmt_odyssey::gui::Control;
 
 use crate::draw::{
-    CORNER_NOTICES, ENEMY_RETICLE, IMAGE_ASPECT, INTERACT_RETICLE, MenuWidth, RETICLE_AWAY,
-    RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE,
-    SmallFonts, TARGET_TOP, TextScale, Textures,
+    CORNER_NOTICES, ENEMY_RETICLE, ENEMY_RETICLE_STYLE, IMAGE_ASPECT, INTERACT_RETICLE, MenuWidth,
+    RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE,
+    RETICLE_MELEE, SmallFonts, TARGET_TOP, TextScale, Textures,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -751,6 +751,14 @@ const MENU_WIDTHS: &[(&str, &str)] = &[
     ("4x3", strings::MENU_WIDTH_4X3),
 ];
 
+/// How the interaction reticle round a hostile target is drawn
+/// (`draw::ENEMY_RETICLE_STYLE`). An unset setting shows the first.
+const ENEMY_RETICLE_STYLES: &[(&str, &str)] = &[
+    ("vanilla", strings::ENEMY_RETICLE_VANILLA),
+    ("glow", strings::ENEMY_RETICLE_GLOW),
+    ("dot", strings::ENEMY_RETICLE_DOT),
+];
+
 /// Which of each font's sheets the text is read from (`SmallFonts`).
 const TEXT_SIZES: &[(&str, &str)] = &[
     ("auto", strings::TEXT_SIZE_AUTO),
@@ -1291,11 +1299,12 @@ const INTERFACE: [Line; 6] = [
 /// The Reticle Visibility page's rows, which the camera page's Reticle
 /// Visibility button opens:
 /// first the interaction reticle round a target that is not hostile (on
-/// while unset) and round a hostile one (off while unset); then whether the
+/// while unset) and round a hostile one (off while unset), and how the one
+/// round a hostile target is drawn (`ENEMY_RETICLE_STYLES`); then whether the
 /// crosshair shows with the weapons away, a melee weapon, a blaster, a
 /// blaster aimed down its sights, a Force power under way and a grenade
 /// (`draw::RETICLES`, whose defaults these rows show while unset).
-const RETICLES: [Line; 8] = [
+const RETICLES: [Line; 9] = [
     ticked_on_by(
         INTERACT_RETICLE,
         strings::INTERACT_RETICLE,
@@ -1305,6 +1314,12 @@ const RETICLES: [Line; 8] = [
         ENEMY_RETICLE,
         strings::ENEMY_RETICLE,
         strings::ENEMY_RETICLE_HELP,
+    ),
+    stepped(
+        strings::ENEMY_RETICLE_STYLE,
+        strings::ENEMY_RETICLE_STYLE_HELP,
+        ENEMY_RETICLE_STYLE,
+        Values::Named(ENEMY_RETICLE_STYLES),
     ),
     ticked_by(
         RETICLE_AWAY,

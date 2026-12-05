@@ -929,7 +929,8 @@ pub(crate) fn advance(
 
     // The player's command for the ticks this frame predicts: held, as the
     // host's, while a movie the host plays for everyone is up.
-    let Read { actions, turn } = input.read(own.presented.current(), joined.joining.seat);
+    let Read { actions, turn } =
+        input.read(own.presented.current(), joined.joining.seat, joined.look);
     if let (Some(degrees), Driver::Player(None)) = (turn, &joined.driver) {
         let held = crate::sim_host::held_pitch(own.presented.current(), joined.joining.seat);
         joined.look.turn(degrees, held);

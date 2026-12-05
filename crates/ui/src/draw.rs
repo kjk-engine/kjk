@@ -519,6 +519,25 @@ pub fn low_health_vignette(settings: &std::collections::BTreeMap<String, String>
 /// round what the player may use or talk to. It is off unless set.
 pub const ENEMY_RETICLE: &str = "display.enemy_reticle";
 
+/// The setting of kjk's Reticle option "Enemy reticle style": `vanilla`
+/// (the games' combat reticle, also while unset), `glow` (a thin white glow
+/// round the enemy's outline) or `dot` (the crosshair's dot on the enemy's chest,
+/// with a thin white glow round the dot). It sets how the interaction
+/// reticle round a hostile target is drawn, whether "Interaction reticle on
+/// enemies" or lock-on shows it.
+pub const ENEMY_RETICLE_STYLE: &str = "display.enemy_reticle_style";
+
+/// The enemy reticle's style in `settings` (`ENEMY_RETICLE_STYLE`).
+pub fn enemy_reticle_style(
+    settings: &std::collections::BTreeMap<String, String>,
+) -> crate::vm::ReticleStyle {
+    match settings.get(ENEMY_RETICLE_STYLE).map(String::as_str) {
+        Some("glow") => crate::vm::ReticleStyle::Glow,
+        Some("dot") => crate::vm::ReticleStyle::Dot,
+        _ => crate::vm::ReticleStyle::Vanilla,
+    }
+}
+
 /// The setting of kjk's Reticle option "Interaction reticle on
 /// non-enemies": `false` takes the reticle away from every target that is
 /// not hostile (a door, a container, a corpse, a character the player may

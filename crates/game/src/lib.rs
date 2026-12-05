@@ -122,6 +122,7 @@ pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lobby_guest;
 pub mod lobby_host;
+pub mod lock_on;
 mod lock_view;
 mod loot;
 mod made;

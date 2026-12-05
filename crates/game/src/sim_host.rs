@@ -1287,6 +1287,8 @@ pub(crate) struct PlayerInput<'w, 's> {
     summary: Option<Res<'w, crate::progress::SummaryHold>>,
     wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
     photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    lock: Option<Res<'w, crate::lock_on::LockOn>>,
+    time: Res<'w, Time>,
 }
 
 /// A frame's `PlayerInput`.
@@ -1313,7 +1315,10 @@ impl PlayerInput<'_, '_> {
         self.photo.as_deref().filter(|photo| photo.is_on())
     }
 
-    pub(crate) fn read(&self, snapshot: &Snapshot, seat: Seat) -> Read {
+    /// The frame's actions and the view's turn for the body `seat` plays
+    /// in `snapshot`, whose look is `look` (the angles its next command
+    /// sends).
+    pub(crate) fn read(&self, snapshot: &Snapshot, seat: Seat, look: Look) -> Read {
         // In walk mode the keys and the mouse move the camera, never the
         // player.
         if crate::walk::on() {
@@ -1382,6 +1387,20 @@ impl PlayerInput<'_, '_> {
         // The mouse while it holds the cursor, the stick while it turns.
         let turn =
             (turning && (grabbed || stick != Vec2::ZERO) || scripted).then_some(mouse + stick);
+        // Locked on, the view follows the enemy (`lock_on::follow`), and
+        // neither the mouse nor the stick turns it.
+        let locked = (self.lock.as_deref())
+            .and_then(|lock| lock.aim)
+            .filter(|_| !headless && !self.movie_up() && !wheeling && self.photo().is_none())
+            .and_then(|aim| {
+                let view = locked_view(snapshot, seat, look)?;
+                Some(crate::lock_on::follow(view, aim, self.time.delta_secs()))
+            });
+        let turn = match locked {
+            Some(follow) if !held => Some(follow),
+            Some(_) => None,
+            None => turn,
+        };
         Read {
             turn: match (turn, hand != Vec2::ZERO) {
                 (Some(turn), _) => Some(turn + hand),
@@ -1391,6 +1410,20 @@ impl PlayerInput<'_, '_> {
             actions,
         }
     }
+}
+
+/// The view (degrees: pitch down, yaw) that `look` gives the body `seat`
+/// plays in `snapshot`: the look's angles with the offset the sim adds to
+/// them (a saber move holding the view, a script's facing), as the body's
+/// view and command angles in `snapshot` differ. Lock-on turns the view from
+/// here, not from the presented view, which lags the look by the frames the
+/// sim has not shown yet.
+fn locked_view(snapshot: &Snapshot, seat: Seat, look: Look) -> Option<Vec2> {
+    let player = snapshot.body(seat)?.player?;
+    let [pitch, yaw, _] = player.command_angles.map(sim::math::short_to_degrees);
+    let offset_pitch = sim::combat::mind::turn(player.view[0], pitch);
+    let offset_yaw = sim::combat::mind::turn(player.view[1], yaw);
+    Some(Vec2::new(look.pitch + offset_pitch, look.yaw + offset_yaw))
 }
 
 /// `actions` with their movement turned straight ahead: the movement keys
@@ -3342,7 +3375,7 @@ fn advance(
             _ => due,
         }
     };
-    let Read { actions, turn } = input.read(&authority.last, own_seat);
+    let Read { actions, turn } = input.read(&authority.last, own_seat, authority.look);
     if let (Some(degrees), Driver::Player(_)) = (turn, &authority.driver) {
         let held = held_pitch(&authority.last, own_seat);
         authority.look.turn(degrees, held);
