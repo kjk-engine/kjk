@@ -260,9 +260,11 @@ pub(crate) fn assist(
         return turn;
     }
     if tune.magnetism > 0.0 && angle <= tune.outer_cone {
-        let falloff = 1.0 - angle / tune.outer_cone;
         turn += lock.drift * tune.magnetism;
-        turn += lock.to * (1.0 - (-PULL_RATE * tune.magnetism * falloff * dt).exp());
+        if angle > 0.0 {
+            let left = pulled(angle, tune.outer_cone, PULL_RATE * tune.magnetism, dt);
+            turn += lock.to * (1.0 - left / angle);
+        }
     }
     if aim.snap_left > 0.0 && tune.snap_seconds > 0.0 && angle <= tune.inner_cone {
         let envelope = (aim.snap_left / tune.snap_seconds).clamp(0.0, 1.0);
@@ -270,6 +272,19 @@ pub(crate) fn assist(
         turn += lock.to * (1.0 - (-rate * dt).exp());
     }
     turn
+}
+
+/// The angle left to the point aimed at after `dt` seconds of magnetism,
+/// from `angle` degrees. Magnetism closes the gap at `rate` times itself
+/// each second, fading to nothing at the edge of the cone (`cone`
+/// degrees): the angle `a` falls as `-rate * a * (1 - a / cone)`. This is
+/// that fall's exact solution, so a second of it in many short frames ends
+/// where it does in a few long ones.
+fn pulled(angle: f32, cone: f32, rate: f32, dt: f32) -> f32 {
+    if angle >= cone {
+        return angle;
+    }
+    1.0 / ((1.0 / angle - 1.0 / cone) * (rate * dt).exp() + 1.0 / cone)
 }
 
 /// The pitch (down) and the yaw (to the left) of `d` (the game's space), in
