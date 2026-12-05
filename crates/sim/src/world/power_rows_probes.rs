@@ -405,10 +405,11 @@ fn minds_read_rows() -> Result<String, String> {
     let sheet = caster();
     let fighter = Fighter::of(&sheet);
     let free = |_: u16| Some(0);
-    let pressed = ai::power_cast(ROW, &sheet, &fighter, &free, &hostile);
-    let unknown = ai::power_cast(ROW, &sheet, &fighter, &free, &ai::no_scripted);
-    let reach = ai::power_reach(ROW, &hostile);
-    let anywhere = ai::power_reach(ROW, &friendly);
+    let none = force::Shapes::none();
+    let pressed = ai::power_cast(ROW, &sheet, &fighter, &free, (&hostile, none));
+    let unknown = ai::power_cast(ROW, &sheet, &fighter, &free, (&ai::no_scripted, none));
+    let reach = ai::power_reach(ROW, &hostile, none);
+    let anywhere = ai::power_reach(ROW, &friendly, none);
     let range = force::scripted_reach(talent(Menu::Hostile));
     check(
         pressed == Some(ai::Cast::Press(ROW))

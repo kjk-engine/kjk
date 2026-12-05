@@ -25,13 +25,14 @@ pub(super) fn hurt(
     mut battering: ResMut<objects::Battering>,
     mut notices: ResMut<crate::notice::Notices>,
     mut module: ResMut<Module>,
-    (scene_held, talking, saber_rules, damage_taken, rulebook, mut progressed): (
+    (scene_held, talking, saber_rules, damage_taken, rulebook, mut progressed, hooks): (
         Res<scene::Held>,
         Res<Talking>,
         Res<super::Rules>,
         Res<super::DamageTaken>,
         Res<super::RuleBookRes>,
         ResMut<super::Progressed>,
+        Res<crate::hooks::Hooks>,
     ),
     mut states_ended: ResMut<scripts::StatesEnded>,
     // A benched character is out of the area in TSL (`Away`): found here too.
@@ -597,6 +598,15 @@ pub(super) fn hurt(
             float(&mut progressed, &level, id.0, FEEDBACK_SAVED, now);
         }
     }
+    // The status hooks on every running lasting effect, before the effects
+    // settle (`crate::hooks`).
+    if !hooks.status.is_empty() {
+        for (_, _, object, sheet, _, fighting) in actors.iter_mut() {
+            let worn = sheet_of(*sheet, *object);
+            let most = (worn.max_hp, worn.pool_with_rules(rulebook));
+            crate::hooks::tick_status(&hooks.status, &mut fighting.0, most, (now, clock.msec));
+        }
+    }
     for (id, .., fighting) in actors.iter_mut() {
         settle_effects(
             id.0,
@@ -721,7 +731,7 @@ pub(super) fn hurt(
                 held(&who[by].0, &actors[by].5.0).delivery,
                 Delivery::Unarmed | Delivery::Baton
             );
-            beast && bare && matches!(hit.source, Source::Weapon { .. })
+            beast && bare && hit.source.is_weapon_like()
         });
         if let (
             Some(by),
@@ -747,7 +757,7 @@ pub(super) fn hurt(
         // (`stealth::OPENER_MS`): on a target that has not perceived the
         // attacker it lands unaware (S14); the opener is spent.
         let opener = attacker
-            .filter(|by| *by != at && matches!(hit.source, Source::Weapon { .. }))
+            .filter(|by| *by != at && hit.source.is_weapon_like())
             .filter(|by| actors[*by].5.0.covert.opener_until >= clock.time_ms)
             .map(|by| {
                 spent.push(by);
@@ -816,8 +826,8 @@ pub(super) fn hurt(
         // What the attacker's feats add to hit for where the fight stands
         // (`Blow::aim`): Dual Strike's when another of its side attacks the
         // target too, Close Combat's with a ranged weapon at short range.
-        let aim = match (hit.source, attacker, attacker_origin) {
-            (Source::Weapon { weapon, .. }, Some(by), Some(from)) if by != at => {
+        let aim = match (hit.source.weapon(), attacker, attacker_origin) {
+            (Some(weapon), Some(by), Some(from)) if by != at => {
                 let feats = &who[by].0.feats;
                 let teamed = (0..actors.len()).any(|other| {
                     other != by
@@ -850,14 +860,14 @@ pub(super) fn hurt(
         };
         // The dead take nothing more; the downed nothing but the story's
         // death of a companion.
-        let death = matches!(hit.source, Source::Death);
+        let death = hit.source.is_death();
         if !fighting.0.alive() && !(death && fighting.0.downed() && member.dies_of_death()) {
             continue;
         }
         let was_down = fighting.0.downed();
         // A sneak attack: a weapon's hit on one who cannot answer it.
-        let sneak = match (hit.source, attacker, attacker_origin) {
-            (Source::Weapon { .. }, Some(by), Some(from)) if by != at => {
+        let sneak = match (hit.source.is_weapon_like(), attacker, attacker_origin) {
+            (true, Some(by), Some(from)) if by != at => {
                 let force = &fighting.0.force;
                 let exposure = specials::Exposure {
                     behind: specials::behind(player.0.origin, player.0.view[1], from),
@@ -928,6 +938,12 @@ pub(super) fn hurt(
             level.0.game(),
             &mut streams.authority,
             rulebook,
+            crate::hooks::DamageSite {
+                hooks: &hooks.damage,
+                target: hit.target,
+                effects: Some(&fighting.0.effects),
+                now: clock.time_ms,
+            },
         );
         let surprised = fighting.0.target.is_none();
         // A hit makes anyone aware at once.
@@ -936,8 +952,8 @@ pub(super) fn hurt(
         let mut assessed = assessed;
         // A blade turns a beast's attack (`sabers::strike_block`): no
         // damage, no push, and the attacker hears it was parried.
-        if let (true, Some(by), Some(from), Source::Weapon { weapon, .. }) =
-            (strike, attacker, attacker_origin, hit.source)
+        if let (true, Some(by), Some(from), Some(weapon)) =
+            (strike, attacker, attacker_origin, hit.source.weapon())
             && assessed.outcome != crate::combat::Outcome::Refused
         {
             let rules = scene_held.saber_rules(&talking.0, hit.target, saber_rules.0);
@@ -975,7 +991,7 @@ pub(super) fn hurt(
         if !death {
             // The options' damage multipliers come first. A blow the story
             // stages keeps its number, so a scene plays out as written.
-            if !matches!(hit.source, Source::Script { staged: true, .. }) {
+            if hit.source.scales_difficulty() {
                 assessed.damage =
                     damage_taken
                         .0
@@ -985,11 +1001,11 @@ pub(super) fn hurt(
             // weapon hit's budget (C2); an energy shield takes what it covers,
             // until spent; a battle stim's vitality goes before hit points;
             // protect turns its share of the rest (paid from FP); rage last.
-            if extra > 0 && matches!(hit.source, Source::Weapon { .. }) {
+            if extra > 0 && hit.source.is_weapon_like() {
                 assessed.damage =
                     effects::extra_attack_damage_with_rules(assessed.damage, extra, rulebook);
             }
-            if let Source::Weapon { weapon, .. } = hit.source {
+            if let Some(weapon) = hit.source.weapon() {
                 if !weapon.delivery.ranged()
                     && !parried
                     && assessed.outcome != crate::combat::Outcome::Refused
@@ -1104,6 +1120,17 @@ pub(super) fn hurt(
             clock.tick,
             member,
         );
+        // The status a damage hook asked for, on a blow that was not
+        // parried, on a target that still stands.
+        if let Some(status) = assessed.status.filter(|_| !parried && fighting.0.alive()) {
+            crate::hooks::put_status(
+                &mut fighting.0,
+                status,
+                hit.attacker,
+                &mut scripts.state.next_effect,
+                clock.time_ms,
+            );
+        }
         // A creature with Min1HP takes a blow's damage, but its hit points
         // stop at 1. Its damaged script still runs for the part the floor
         // held, so a script waiting for 1 HP sees the creature there on the
@@ -1119,7 +1146,7 @@ pub(super) fn hurt(
             if min_one_held {
                 watched.hp = watched.hp.max(fighting.0.hp.saturating_add(held));
             }
-            if matches!(hit.source, Source::Script { staged: true, .. }) {
+            if hit.source.stages_death() && !death {
                 let staged_part =
                     resolved
                         .damage
@@ -1204,7 +1231,7 @@ pub(super) fn hurt(
             );
         }
         // How the attacker's blow came out, for its AI (`GetLastAttackResult`).
-        if matches!(hit.source, Source::Weapon { .. }) {
+        if hit.source.is_weapon_like() {
             let key = (hit.attacker.0, crate::script::last::ATTACK_RESULT);
             scripts.state.last.insert(key, resolved.outcome as u32);
         }
@@ -1244,13 +1271,12 @@ pub(super) fn hurt(
         }
         // A mind trick or a droid's scramble breaks on any damage, and on
         // another's attack reaching it.
-        let attacked = attacker.is_some_and(|by| by != at)
-            && matches!(hit.source, Source::Weapon { .. } | Source::Blast { .. });
+        let attacked = attacker.is_some_and(|by| by != at) && hit.source.is_attack();
         if (resolved.damage > 0 || attacked) && break_fragile(&mut fighting.0, clock.time_ms) {
             broken.push(at);
         }
         // A weapon's kill feeds its attacker's Fury.
-        let killed = resolved.died && matches!(hit.source, Source::Weapon { .. });
+        let killed = resolved.died && hit.source.is_weapon_like();
         // A death KOTOR stages plays its dying clip where it stands.
         // KOTOR's rules: a blow it stages pushes nothing and makes no JA
         // flinch (a scene's blow plays its own reaction, `blows::HURT`).
@@ -1344,7 +1370,7 @@ pub(super) fn hurt(
         if attacker_blade
             && landed
             && attacker.is_some_and(|by| by != at)
-            && matches!(hit.source, Source::Weapon { .. })
+            && hit.source.triggers_shields()
         {
             let back: Vec<Hit> = fighting
                 .0

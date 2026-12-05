@@ -338,7 +338,8 @@ pub(super) fn fly(
                         rng,
                         rulebook,
                     );
-                lands_through_blade = rules.duel() || overwhelmed || !fighting.0.can_defend(now);
+                lands_through_blade =
+                    rules.bolt_blocks() || overwhelmed || !fighting.0.can_defend(now);
                 let fate = (!overwhelmed)
                     .then(|| {
                         sabers::bolt_block_with_rules(

@@ -5469,6 +5469,7 @@ dependencies = [
  "blake3",
  "fmt_odyssey",
  "rules",
+ "script_ncs",
  "serde",
  "serde_json",
  "toml_edit",
@@ -5923,6 +5924,15 @@ dependencies = [
  "fmt_odyssey",
  "rules",
  "script_ncs",
+ "sim_core",
+]
+
+[[package]]
+name = "sim_core"
+version = "0.0.0"
+dependencies = [
+ "bevy_ecs",
+ "blake3",
 ]
 
 [[package]]

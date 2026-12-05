@@ -153,7 +153,12 @@ pub(crate) fn with_bar_of<R>(
         sim::inventory::devices(&snapshot.goods, library.items(), sheet.race, rows)
     });
     let device_rows: Vec<u16> = devices.iter().map(|device| device.row).collect();
-    let cost = |row| level.module()?.power_cost(row, &sheet, true, body.position);
+    let shapes = force::Shapes::of(library);
+    let cost = |row| {
+        level
+            .module()?
+            .power_cost(row, &sheet, true, body.position, shapes)
+    };
     let barred = |row| {
         level
             .module()
@@ -476,7 +481,8 @@ fn use_bar(
         let target = cast_target(rules, content, foe, means.me.0);
         let usable = usable(content, means);
         let busy = !crate::wheel_view::ready(content, means.fighter, means.now_ms);
-        if pressed && usable && queues(content) && (waiting || busy) {
+        let shapes = sim::combat::force::Shapes::of(rules.library);
+        if pressed && usable && queues(content, shapes) && (waiting || busy) {
             return Some(Err(crate::wheel_view::Due::new(
                 content, means, target, None,
             )));
@@ -513,11 +519,12 @@ fn use_bar(
 /// `Power::Drain`, `Power::Grip`) keep feeding `FORCE_POWER` while their
 /// bar key is held so they start as soon as the hand clears and continue
 /// channeling seamlessly; items stay with the item picker (`pick_view`),
-/// which reads their keys itself.
-fn queues(content: Content) -> bool {
+/// which reads their keys itself. `shapes` says which power each row casts
+/// as.
+fn queues(content: Content, shapes: &sim::combat::force::Shapes) -> bool {
     match content {
         Content::Power(row) => !matches!(
-            sim::combat::force::of_row(row),
+            shapes.of_row(row),
             Some((
                 sim::combat::force::Power::Lightning
                     | sim::combat::force::Power::Drain
@@ -1501,9 +1508,10 @@ pub mod probes {
     }
 
     fn channeled_powers_bypass_queue() -> Result<String, String> {
+        let none = sim::combat::force::Shapes::none();
         let bypass = [STORM, LIGHTNING, DEATH_FIELD, KILL]
             .into_iter()
-            .map(|row| (row, queues(Content::Power(row))))
+            .map(|row| (row, queues(Content::Power(row), none)))
             .collect::<Vec<_>>();
         let queued = [
             Content::Power(PUSH),
@@ -1512,7 +1520,7 @@ pub mod probes {
             Content::Mine,
         ]
         .into_iter()
-        .map(queues)
+        .map(|content| queues(content, none))
         .collect::<Vec<_>>();
         check(
             bypass.iter().all(|&(_, q)| !q) && queued.iter().all(|&q| q),

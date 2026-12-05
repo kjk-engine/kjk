@@ -88,6 +88,10 @@ pub struct Arms<'a> {
     /// is set for every body, but only a keyed body uses it, because
     /// `duel_block` and `track_turn` act only when `keyed` is set.
     pub targeted: bool,
+    /// The body's ID, which the lightsaber move hooks see.
+    pub id: crate::snapshot::SimId,
+    /// What scales its lightsaber moves (`hooks::MoveSite`).
+    pub moves: crate::hooks::MoveSite<'a>,
 }
 
 /// Another character, as a saber move's check meets it: its body's entity
@@ -590,14 +594,14 @@ impl Move<'_, '_> {
             // The keys still count while the hands are busy: a kick or an
             // aimed block wants a fresh press once they are free.
             // Under JA's rules the duel state is never touched.
-            let kick = arms.rules.duel() && self.cmd.holds & holds::KICK != 0;
+            let kick = arms.rules.duel_kicks() && self.cmd.holds & holds::KICK != 0;
             let attack = self.attack_held();
             let state = &mut arms.fighter.saber.duel;
             state.kick_held = kick;
             state.aimed &= attack;
             return;
         }
-        if arms.rules.duel() && (self.duel_kick(arms) || self.duel_grab(arms)) {
+        if arms.rules.duel_kicks() && (self.duel_kick(arms) || self.duel_grab(arms)) {
             return;
         }
 
@@ -1012,7 +1016,7 @@ impl Move<'_, '_> {
         // Under the Advanced rules a tired player cannot use the Force
         // get-up or the acrobatic get-up (`rules::duel::meters::TIRED`).
         // A tired player can still roll away from the ground.
-        let weary = arms.rules.duel() && arms.keyed && arms.fighter.saber.duel.tired();
+        let weary = arms.rules.block_points() && arms.keyed && arms.fighter.saber.duel.tired();
         let knockdown = &self.rules.weapons_in_hand.knockdown;
         let saber = &mut arms.fighter.saber;
         let acrobatic = |saber: &mut SaberState, ps: &mut super::MotionState| {

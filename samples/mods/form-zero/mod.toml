@@ -1,0 +1,16 @@
+[mod]
+id = "form-zero"
+name = "Form Zero"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.1"
+description = "Adds Form Zero, a lightsaber style for the player and the Sith that swings slower and blocks for fewer block points."
+
+[capabilities]
+rules = false
+records = false
+assets = false
+tsl_patch = false
+powers = false
+styles = true

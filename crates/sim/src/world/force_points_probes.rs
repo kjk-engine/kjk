@@ -308,7 +308,15 @@ fn heal_cost_doubled() -> Result<String, String> {
     let caster = Sheet::dev_jedi();
     let got: Vec<Option<i32>> = rows
         .into_iter()
-        .map(|row| module.power_cost(row, &caster, true, [0.0; 3]))
+        .map(|row| {
+            module.power_cost(
+                row,
+                &caster,
+                true,
+                [0.0; 3],
+                crate::combat::force::Shapes::none(),
+            )
+        })
         .collect();
     let want = vec![Some(40), Some(40), Some(40), Some(20)];
     check(got == want, format!("costs {got:?}, want {want:?}"))

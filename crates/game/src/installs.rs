@@ -32,6 +32,12 @@ pub struct Install {
     profile_mount: Option<ProfileMount>,
     profile_digest: Option<[u8; 32]>,
     record_db: Option<Arc<record::RecordDB>>,
+    /// The power shapes the profile's mods declare (`powers/*.toml`), in
+    /// load order.
+    power_shapes: Arc<[record::PowerShape]>,
+    /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
+    /// in load order.
+    saber_styles: Arc<[record::SaberStyle]>,
     purity: InstallPurity,
     fingerprint: OnceLock<Fingerprint>,
     pre_base: Mutex<Option<Resolver>>,
@@ -155,6 +161,18 @@ fn opened(
     let started = Instant::now();
     let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
     let index_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let (power_shapes, saber_styles) = match &profile {
+        Some((_, _, solved_mods, _)) => {
+            let (mut shapes, mut styles) = (Vec::new(), Vec::new());
+            for solved in solved_mods.iter() {
+                let (root, id) = (&solved.root, &solved.manifest.id);
+                shapes.extend(record::mod_power_shapes(root, id)?);
+                styles.extend(record::mod_saber_styles(root, id)?);
+            }
+            (shapes, styles)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
     let (profile_mount, profile_digest, record_db, purity, patch_errors, pre_base) = match profile {
         Some((_, mut mount, solved_mods, store)) => {
             let materialization =
@@ -206,6 +224,8 @@ fn opened(
         profile_mount,
         profile_digest,
         record_db,
+        power_shapes: power_shapes.into(),
+        saber_styles: saber_styles.into(),
         purity,
         fingerprint: OnceLock::new(),
         pre_base: Mutex::new(pre_base),
@@ -369,8 +389,13 @@ fn materialize_profile_records(
     if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
         return Ok(None);
     }
-    let has_records = solved_mods.iter().any(|m| m.root.join("records").is_dir());
-    if !has_records {
+    let mut has_content = false;
+    for solved in solved_mods {
+        has_content |= solved.root.join("records").is_dir()
+            || solved.root.join("text").is_dir()
+            || !record::mod_scripts(&solved.root, game)?.is_empty();
+    }
+    if !has_content {
         return Ok(None);
     }
     let owned_pre;
@@ -732,6 +757,17 @@ impl Install {
                 {
                     *base = base.with_layer(layer);
                 }
+                let lines: Vec<_> = self
+                    .record_db
+                    .iter()
+                    .flat_map(|db| db.talk_lines())
+                    .map(record::TalkLine::entry)
+                    .collect();
+                if !lines.is_empty() {
+                    base.talk = base.talk.adding(lines.into());
+                }
+                base.power_shapes = self.power_shapes.clone();
+                base.saber_styles = self.saber_styles.clone();
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
                     lend_kotor2_powers(base);

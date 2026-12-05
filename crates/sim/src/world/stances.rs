@@ -38,7 +38,7 @@ fn playing(rules: SaberRules, level: &Level) -> Option<&StanceSets> {
     level
         .anims()
         .stances()
-        .filter(|sets| rules.duel() && !sets.is_empty())
+        .filter(|sets| rules.stance_sets() && !sets.is_empty())
 }
 
 /// The first frame the stance sets lend to `level`'s skeleton, which is the
@@ -140,7 +140,7 @@ fn restance(f: &mut Fighter, sets: Option<(&StanceSets, Named)>, lent: i32) {
 /// (`SimWorld::restance`). A save's load fits the same three places
 /// (`Snapshot::fit_stances`).
 pub(crate) fn restance_snapshot(snapshot: &mut Snapshot, level: &Level) {
-    if !snapshot.saber_rules.duel() {
+    if !snapshot.saber_rules.stance_sets() {
         return;
     }
     let sets = playing(snapshot.saber_rules, level);
