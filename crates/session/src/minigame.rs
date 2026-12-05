@@ -287,8 +287,9 @@ fn bump(source: &dyn Source, name: &str, place: [f32; 3]) -> ([f32; 3], [f32; 3]
 /// How near the main character's middle must come to accel pad `pad` to
 /// meet it (QUIRKS.md Q-0766). The reach covers the pad's drawn width at
 /// the height where the main character's track passes over the pad. A
-/// follower that is not an accel pad gets 0. The half width reads each
-/// node's position and its mesh's bounds only. Both real pad models have no
+/// follower that is not an accel pad gets 0. The half width reads only the
+/// x of each rendered node's position and of its mesh's bounds. Both real
+/// pad models have no
 /// rotation, scale or nested parent, so this equals the full transform:
 /// 4.084 m for K1's `mgf_accelpad01` and 4.082 m for TSL's `mgf_acpad`.
 fn accel_reach(source: &dyn Source, main: &Follower, pad: &Follower) -> f32 {

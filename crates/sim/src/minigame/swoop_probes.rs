@@ -10,15 +10,16 @@
 //! - the walls: K1 keeps the drift, TSL stops a fast one;
 //! - the hits: a pad's reach counts the swoop's height above it, a buoy is
 //!   met only where the swoop's middle passes into its box;
-//! - an accel pad met anywhere over its drawn width (QUIRKS.md Q-0766),
-//!   no longer once a script sets its sphere, and read with no reach from
-//!   a snapshot before its reach was kept.
+//! - an accel pad met anywhere over its drawn width (QUIRKS.md Q-0766);
+//! - an accel pad met only within the two spheres once a script sets its
+//!   sphere;
+//! - an accel pad read with no reach from a snapshot older than its reach.
 
 use fmt_odyssey::ncs::{Const, Op};
 use script_ncs::probes::Asm;
 use script_ncs::vm::ObjectId;
 
-use super::probes::{MSEC, track};
+use super::probes::{MSEC, again, track};
 use super::tsl_probes::{advance, call, course_of, world_in};
 use super::{Course, Follower, Hook, Kind, Obstacle, Path, Rules};
 use crate::input::{Command, TickInput};
@@ -298,8 +299,8 @@ fn old_snapshot() -> Result<String, String> {
         course.encode(&mut out);
         out.0
     };
-    // The reaches are the bytes that two reaches differing in every byte
-    // change.
+    // Every byte of a reach differs between these two encodings, so the
+    // bytes that differ are exactly the reaches.
     let ones = bytes(&with_reach(f32::from_bits(0x0101_0101)));
     let twos = bytes(&with_reach(f32::from_bits(0x0202_0202)));
     let old: Vec<u8> = bytes(&course)
@@ -316,11 +317,12 @@ fn old_snapshot() -> Result<String, String> {
     let mut input = Reader::new("snapshot", &old).with_versions(versions);
     let read = Course::decode(&mut input).map_err(|why| why.to_string())?;
     input.finish().map_err(|why| why.to_string())?;
+    let kept = again(&course)? == course;
     check(
-        cut == 4 * course.movers.len() && read == with_reach(0.0),
+        cut == 4 * course.movers.len() && read == with_reach(0.0) && kept,
         format!(
             "{cut} bytes of reach cut for {} movers; the old snapshot's pad reach {} m, \
-             the rest as written: {}",
+             the rest as written: {}; this build's reads back the same: {kept}",
             course.movers.len(),
             read.movers[1].reach,
             read == with_reach(0.0)

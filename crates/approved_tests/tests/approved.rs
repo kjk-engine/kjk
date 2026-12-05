@@ -8061,9 +8061,10 @@ fn minigame_coop() {
 /// swoop's middle; no install. The accel pad check was added on 2026-12-05
 /// for https://github.com/kjk-engine/kjk/issues/1052 and approved by David
 /// on 2026-12-05. Two more accel pad checks were proposed on 2026-12-05
-/// and await approval: a script that sets the pad's sphere turns its reach
-/// off (`accel_pad_sphere_set_by_script`), and a snapshot from before the
-/// reach reads it as 0 (`accel_pad_old_snapshot`).
+/// and await approval. `accel_pad_sphere_set_by_script` checks that a
+/// script that sets a pad's sphere turns the pad's reach off.
+/// `accel_pad_old_snapshot` checks that a snapshot from before the accel
+/// pad reach reads every reach as 0.
 #[test]
 fn minigame_swoop() {
     probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 10);
