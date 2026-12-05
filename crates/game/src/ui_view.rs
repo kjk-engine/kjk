@@ -1716,6 +1716,12 @@ fn rest_scene(
     }
 }
 
+/// The size of the window the screens were last laid out in, or of the
+/// frame a run with no window draws.
+pub(crate) fn frame_size(ui: &Ui) -> (f32, f32) {
+    ui.floating.window
+}
+
 /// Whether a menu is docked to the window's edge with the world drawn
 /// beside it (`rest_scene`).
 pub(crate) fn world_docked(ui: &Ui) -> bool {
@@ -1726,49 +1732,101 @@ pub(crate) fn world_docked(ui: &Ui) -> bool {
 #[derive(Component)]
 struct Shifted;
 
-/// The scene camera's view moved right by half the width of a menu docked
-/// to the window's left edge, so that what it centres on, the main
-/// character, stands in the middle of the part of the window left open.
-/// The camera keeps its place and its field of view. It draws the window's
-/// part of a wider view, whose centre is the open part's centre. A camera
-/// whose view another system sets is left alone.
+/// How high over the main character's soles the point that `shift_scene`
+/// centres stands, in metres: about the middle of the body.
+const SHIFT_AIM_UP: f32 = 1.0;
+
+/// The scene camera's view moved sideways while a menu is docked to the
+/// window's left edge, so that the main character stands in the middle of
+/// the part of the window left open. Where the character stands on the
+/// screen comes from the camera's own projection, without the shift, so it
+/// holds for any camera: one that keeps the character off centre, over a
+/// shoulder or trailing behind, as well as one that centres it. With no
+/// character followed, the view moves by half the menu's width. The camera
+/// keeps its place and its field of view. It draws the window's part of a
+/// wider view. A camera whose view another system sets is left alone.
+#[allow(clippy::type_complexity)]
 fn shift_scene(
     mut commands: Commands,
     ui: Res<Ui>,
+    shot: Option<Res<crate::play_view::ShotTaken>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
-    mut cameras: Query<(Entity, &mut Camera, Has<Shifted>), crate::lifecycle_view::SceneCamera>,
+    mut cameras: Query<
+        (
+            Entity,
+            &mut Camera,
+            &GlobalTransform,
+            &Projection,
+            Has<Shifted>,
+        ),
+        crate::lifecycle_view::SceneCamera,
+    >,
 ) {
     let window = ui.floating.window;
     let docked = ui.stack.docked_width(window).filter(|width| *width > 0.0);
-    for (entity, mut camera, shifted) in &mut cameras {
+    let aim = shot
+        .as_ref()
+        .filter(|shot| shot.shot.is_some())
+        .map(|shot| crate::scene::game_to_bevy() * (shot.soles + Vec3::Z * SHIFT_AIM_UP));
+    for (entity, mut camera, placed, projection, shifted) in &mut cameras {
         if camera.sub_camera_view.is_some() && !shifted {
             continue;
         }
         let wanted = docked.map(|docked| {
+            // Where the character stands, in window pixels right of the
+            // middle, as the camera draws it without the shift.
+            let off = aim
+                .and_then(|aim| across(placed, projection, aim, window))
+                .unwrap_or(0.0);
+            let shift = docked / 2.0 - off;
             let scale = 1000.0 / window.1.max(1.0);
             let size = UVec2::new(
                 (window.0 * scale).round() as u32,
                 (window.1 * scale).round() as u32,
             );
+            let extra = (shift.abs() * scale).round() as u32;
             SubCameraView {
-                full_size: UVec2::new(((window.0 + docked) * scale).round() as u32, size.y),
-                offset: Vec2::ZERO,
+                full_size: UVec2::new(size.x + 2 * extra, size.y),
+                offset: Vec2::new(extra as f32 - (shift * scale).round(), 0.0),
                 size,
             }
         });
         if camera.sub_camera_view == wanted {
             continue;
         }
-        if let Some(cut) = temporal_cut.as_deref_mut() {
-            cut.0 = true;
-        }
-        if wanted.is_some() {
-            commands.entity(entity).insert(Shifted);
-        } else {
-            commands.entity(entity).remove::<Shifted>();
+        if wanted.is_some() != shifted {
+            if let Some(cut) = temporal_cut.as_deref_mut() {
+                cut.0 = true;
+            }
+            if wanted.is_some() {
+                commands.entity(entity).insert(Shifted);
+            } else {
+                commands.entity(entity).remove::<Shifted>();
+            }
         }
         camera.sub_camera_view = wanted;
     }
+}
+
+/// How far right of the window's middle a camera placed at `placed` with
+/// a perspective `projection` draws the point `at`, in pixels of a window
+/// `window` large. None for a point behind the camera or another lens.
+fn across(
+    placed: &GlobalTransform,
+    projection: &Projection,
+    at: Vec3,
+    window: (f32, f32),
+) -> Option<f32> {
+    let Projection::Perspective(perspective) = projection else {
+        return None;
+    };
+    let seen = placed.affine().inverse().transform_point3(at);
+    if seen.z >= -f32::EPSILON {
+        return None;
+    }
+    let aspect = window.0 / window.1.max(1.0);
+    let ndc = seen.x / -seen.z / ((perspective.fov / 2.0).tan() * aspect);
+    Some(ndc * window.0 / 2.0)
 }
 
 /// Whether a window `pixels` large is minimized. A minimized window is 0 by
