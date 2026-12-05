@@ -672,6 +672,12 @@ impl Cast<'_, '_> {
         &self.scene.people[at]
     }
 
+    /// Which power each row casts as: the level's script library's table
+    /// (`force::Shapes`).
+    fn shapes(&self) -> &force::Shapes {
+        force::Shapes::of(self.library)
+    }
+
     /// What `row` costs `at` (hundredths; `ModuleData::power_cost`, TSL's
     /// adjustments); `None` where the module lists none.
     fn cost(&self, at: usize, row: u16) -> Option<i32> {
@@ -679,7 +685,14 @@ impl Cast<'_, '_> {
         let person = self.person(at);
         let place = scale(person.ps.origin, collision::UNIT);
         module
-            .power_cost_with_rules(row, &person.sheet, person.party, place, self.book)
+            .power_cost_with_rules(
+                row,
+                &person.sheet,
+                person.party,
+                place,
+                self.shapes(),
+                self.book,
+            )
             .map(|cost| cost * 100)
     }
 
@@ -840,6 +853,7 @@ impl Cast<'_, '_> {
         self.fighters[at].force.held = held & FORCE_BUTTONS;
         let powers = force::known_powers(&self.person(at).sheet);
         let chosen = force::selected(&powers, selected, self.person(at).ordered, self.library);
+        let shapes = force::Shapes::of(self.library);
         let holding = |power: Power| {
             held & held_button(power) != 0
                 || (held & buttons::FORCE_POWER != 0 && chosen.is_some_and(|(p, ..)| p == power))
@@ -853,11 +867,11 @@ impl Cast<'_, '_> {
             .chain(
                 HELD.into_iter()
                     .filter(|power| pressed & held_button(*power) != 0)
-                    .filter_map(|power| force::best(&powers, power).map(|(row, _)| row)),
+                    .filter_map(|power| force::best(&powers, power, shapes).map(|(row, _)| row)),
             );
         self.order(at, orders);
         if let Some(channel) = force.channel {
-            self.row = force::row_at(&powers, channel.power, channel.level).unwrap_or(0);
+            self.row = channel.row;
             self.run(at, channel, holding(channel.power));
         } else {
             for power in HELD {
@@ -867,7 +881,7 @@ impl Cast<'_, '_> {
                     Some((p, level, row)) if p == power && held & held_button(power) == 0 => {
                         (row, level)
                     }
-                    _ => force::best(&powers, power).unwrap_or((0, 1)),
+                    _ => force::best(&powers, power, shapes).unwrap_or((0, 1)),
                 };
                 self.row = row;
                 if holding(power) && self.start(at, power, row, level) {
@@ -1003,6 +1017,7 @@ impl Cast<'_, '_> {
         force.channel = Some(Channel {
             power,
             level,
+            row,
             until,
             next_tick: self.now,
             from: self.now,
@@ -1019,13 +1034,8 @@ impl Cast<'_, '_> {
     /// while kept going, paying its cost over each `impact_every_ms` past
     /// its first `ja::CHANNEL_MS` (QUIRKS.md Q-0750).
     fn run(&mut self, at: usize, mut channel: Channel, held: bool) {
-        let row = force::row_at(
-            &force::known_powers(&self.person(at).sheet),
-            channel.power,
-            channel.level,
-        );
         let channel_rule = &self.book.force.channel;
-        let cost = row.and_then(|row| self.cost(at, row)).unwrap_or(0);
+        let cost = self.cost(at, channel.row).unwrap_or(0);
         let scripted = self.scripted();
         if channel.power != Power::Grip && channel.level > 1 && held {
             channel.until = self.now + channel_rule.run_ms;
@@ -1101,16 +1111,14 @@ impl Cast<'_, '_> {
     fn end(&mut self, at: usize, channel: Channel) {
         if channel.power == Power::Grip
             && let Some(victim) = channel.target.and_then(|id| self.scene.find(id))
-            && let Some(row) =
-                force::row_at(&self.person(at).sheet.powers, channel.power, channel.level)
             && self
                 .library
-                .is_some_and(|library| library.impact(row).is_some())
+                .is_some_and(|library| library.impact(channel.row).is_some())
             && self.fighters[victim].force.gripped_by == Some(self.person(at).id)
         {
             if self.authority {
                 let id = |them: usize| script_ncs::vm::ObjectId(self.person(them).id.0);
-                self.let_go.push((id(at), row, id(victim)));
+                self.let_go.push((id(at), channel.row, id(victim)));
             }
             let theirs = &mut self.fighters[victim].force;
             theirs.stunned_until = theirs.stunned_until.min(self.now);
@@ -1614,7 +1622,12 @@ impl Cast<'_, '_> {
     fn set_toggle(&mut self, at: usize, power: Power, until: u64, level: u8) {
         let now = self.now;
         if until == 0 {
-            effects::end_power(&mut self.fighters[at], power, now);
+            effects::end_power(
+                &mut self.fighters[at],
+                power,
+                now,
+                force::Shapes::of(self.library),
+            );
         }
         let force = &mut self.fighters[at].force;
         match power {
@@ -1793,25 +1806,19 @@ impl Cast<'_, '_> {
 
     /// Whether `them` is still down or held by a throw: knocked down (by a
     /// throw's own knockdown or its script's), held by Force Whirlwind's
-    /// delivery, or held by a state that the script of Force Push, Force
-    /// Whirlwind or Force Wave applied (`Lasting::spell`).
+    /// delivery, or held by a state that the script of a throw applied
+    /// (`Lasting::spell`). The throws are the rows that cast as Force Push:
+    /// Force Push, Force Whirlwind, Force Wave and a mod's rows of that shape.
     fn thrown_down(&self, them: usize) -> bool {
-        use crate::combat::spells::{
-            FORCE_POWER_FORCE_PUSH, FORCE_POWER_FORCE_WAVE, FORCE_POWER_FORCE_WHIRLWIND,
-        };
-        const THROWS: [u16; 3] = [
-            FORCE_POWER_FORCE_PUSH,
-            FORCE_POWER_FORCE_WHIRLWIND,
-            FORCE_POWER_FORCE_WAVE,
-        ];
         let fighter = &self.fighters[them];
         let now = self.now;
+        let throw = |row: u16| self.shapes().is_throw(row);
         fighter.saber.floored()
             || (fighter.force.stunned_until > now && fighter.force.hold == Hold::Whirlwind)
             || fighter
                 .effects
                 .running(now)
-                .any(|l| l.modifies == Modifies::State && THROWS.contains(&l.spell))
+                .any(|l| l.modifies == Modifies::State && throw(l.spell))
     }
 
     /// A gripped caster's throw at its gripper of no higher a grip level
@@ -1892,8 +1899,8 @@ impl Cast<'_, '_> {
     /// `them`'s level against a push or pull: its push chain's best, one
     /// less while it moves (a forward or side key held).
     fn push_pull_level(&self, them: usize, power: Power) -> u8 {
-        let known =
-            force::best(&self.person(them).sheet.powers, power).map_or(0, |(_, level)| level);
+        let known = force::best(&self.person(them).sheet.powers, power, self.shapes())
+            .map_or(0, |(_, level)| level);
         let command = &self.fighters[them].last_command;
         let moving = command.forward != 0 || command.right != 0;
         known.saturating_sub(u8::from(moving))

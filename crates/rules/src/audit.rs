@@ -1,18 +1,66 @@
 //! What keeps the book whole (the approved test `rulebook`, `cargo xtask
 //! rulebook`): every rule read by the code, and no number the sim plays by
-//! kept outside the book. A literal constant in `crates/sim` is either a
-//! rule's alias or listed in `data/rules/not-rules.txt` with why it is no
-//! rule (a table's row, a bit flag, a format's version).
+//! kept outside the book. A literal constant in `crates/sim` or
+//! `crates/sim_core` is either a rule's alias or listed in
+//! `data/rules/not-rules.txt` with why it is no rule (a table's row, a bit
+//! flag, a format's version).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+
+use toml_edit::{Document, Item, Key, TableLike};
 
 use crate::{BOOK, Kind};
 
 /// Where the sim's sources are, below the workspace root.
 pub const SIM: &str = "crates/sim/src";
+/// Where the sources of the sim's core crate are, below the workspace root.
+pub const SIM_CORE: &str = "crates/sim_core/src";
 /// The constants that are no rules, below the workspace root.
 pub const NOT_RULES: &str = "data/rules/not-rules.txt";
+/// The workspace's own manifest, below the workspace root.
+pub const WORKSPACE_MANIFEST: &str = "Cargo.toml";
+
+/// A crate whose manifest may name only the dependencies in `allowed`.
+#[derive(Debug, Clone, Copy)]
+pub struct Firewall {
+    /// The crate's manifest, below the workspace root.
+    pub manifest: &'static str,
+    /// The real names of the only crates it may depend on.
+    pub allowed: &'static [&'static str],
+}
+
+/// Every crate with a firewall. `cargo xtask publish-check` and the approved
+/// test `phase2a1_sim_core` check each one. A new crate with a firewall is
+/// one more line here.
+///
+/// The mod host and `sim` both build on `sim_core`, so a dependency on a
+/// game crate would tie the mod host to the game (`docs/SIM.md`, section
+/// "The core crate").
+pub const FIREWALLS: [Firewall; 1] = [Firewall {
+    manifest: "crates/sim_core/Cargo.toml",
+    allowed: &[],
+}];
+
+/// The names of the tables that list a crate's dependencies. Cargo accepts
+/// both spellings of the two with a dash.
+const DEPENDENCY_TABLES: [&str; 5] = [
+    "dependencies",
+    "dev-dependencies",
+    "dev_dependencies",
+    "build-dependencies",
+    "build_dependencies",
+];
+
+/// A dependency that a firewall refuses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Foreign {
+    /// The real name of the crate, which is the `package` key when the
+    /// manifest renames the dependency.
+    pub name: String,
+    /// The line of the manifest that names the dependency, counted from 1.
+    pub line: usize,
+}
 
 /// A literal constant: its file (from the workspace root) and its name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,11 +102,14 @@ fn is_probe(file: &str) -> bool {
     file.contains("probes")
 }
 
-/// The constants `crates/sim` writes as a literal number (or an array or
-/// tuple of them), its probes left out.
+/// The constants `crates/sim` and `crates/sim_core` write as a literal
+/// number (or an array or tuple of them), their probes left out.
 pub fn literal_constants(root: &Path) -> Vec<Literal> {
     let mut out = Vec::new();
-    for path in sources(&root.join(SIM)) {
+    for path in [SIM, SIM_CORE]
+        .iter()
+        .flat_map(|dir| sources(&root.join(dir)))
+    {
         let file = path
             .strip_prefix(root)
             .unwrap_or(&path)
@@ -231,4 +282,102 @@ pub fn problems(root: &Path) -> Vec<String> {
         ));
     }
     out
+}
+
+/// The dependencies that `manifest` names and that are not in `allowed`.
+///
+/// The check parses both texts as TOML, so every way of writing a table or
+/// a key reads the same. It reads the tables `dependencies`,
+/// `dev-dependencies` and `build-dependencies`, in either spelling, at the
+/// top of the manifest and in each `target` table. A dependency's real name
+/// is its `package` key when it has one. A dependency written with
+/// `workspace = true` takes the `package` key of its entry in the table
+/// `workspace.dependencies` of `workspace`, the text of the workspace's own
+/// manifest. The result is an error when either text is not valid TOML, or
+/// when a dependency table or a `target` table is not a table.
+pub fn foreign_dependencies(
+    manifest: &str,
+    workspace: &str,
+    allowed: &[&str],
+) -> Result<Vec<Foreign>, String> {
+    let renamed = workspace_renames(workspace)?;
+    let document = parse_toml(manifest)?;
+    let root: &dyn TableLike = document.as_table();
+    let mut scopes = vec![root];
+    if let Some(targets) = root.get("target") {
+        for (name, target) in table_like(targets, "target")?.iter() {
+            scopes.push(table_like(target, &format!("target.{name}"))?);
+        }
+    }
+    let mut out = Vec::new();
+    for scope in scopes {
+        for kind in DEPENDENCY_TABLES {
+            let Some(table) = scope.get(kind) else {
+                continue;
+            };
+            let table = table_like(table, kind)?;
+            for (key, item) in table.iter() {
+                let name = real_name(key, item, &renamed);
+                if allowed.contains(&name.as_str()) {
+                    continue;
+                }
+                let start = table
+                    .key(key)
+                    .and_then(Key::span)
+                    .map_or(0, |span| span.start);
+                out.push(Foreign {
+                    name,
+                    line: manifest[..start].matches('\n').count() + 1,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The text parsed as TOML, or the parser's message.
+fn parse_toml(text: &str) -> Result<Document<&str>, String> {
+    Document::parse(text).map_err(|error| error.to_string())
+}
+
+/// `item` as a table, or an error that names it.
+fn table_like<'a>(item: &'a Item, what: &str) -> Result<&'a dyn TableLike, String> {
+    item.as_table_like()
+        .ok_or_else(|| format!("`{what}` is not a table"))
+}
+
+/// The real name of the dependency written as `key = item`.
+fn real_name(key: &str, item: &Item, renamed: &HashMap<String, String>) -> String {
+    let Some(entry) = item.as_table_like() else {
+        return key.to_string();
+    };
+    if let Some(package) = entry.get("package").and_then(Item::as_str) {
+        return package.to_string();
+    }
+    if entry.get("workspace").and_then(Item::as_bool) == Some(true)
+        && let Some(package) = renamed.get(key)
+    {
+        return package.clone();
+    }
+    key.to_string()
+}
+
+/// The entries of the table `workspace.dependencies` that have a `package`
+/// key, from the name the members use to the real name.
+fn workspace_renames(workspace: &str) -> Result<HashMap<String, String>, String> {
+    let document = parse_toml(workspace)?;
+    let Some(table) = document
+        .get("workspace")
+        .and_then(Item::as_table_like)
+        .and_then(|table| table.get("dependencies"))
+    else {
+        return Ok(HashMap::new());
+    };
+    Ok(table_like(table, "workspace.dependencies")?
+        .iter()
+        .filter_map(|(key, item)| {
+            let package = item.as_table_like()?.get("package")?.as_str()?;
+            Some((key.to_string(), package.to_string()))
+        })
+        .collect())
 }

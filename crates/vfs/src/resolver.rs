@@ -385,6 +385,9 @@ pub struct Resolver {
     /// `TslPatch` outputs) kept so [`Self::with_module`] can resolve virtual
     /// `.mod` / `.rim` / lip archives too.
     pub overlay_dirs: Vec<(String, Arc<DirIndex>)>,
+    /// The power shapes the profile's mods declare (`powers/*.toml`), in
+    /// load order; none without a mod that declares any.
+    pub power_shapes: Arc<[crate::profile::PowerShape]>,
 }
 
 struct ModuleSources<'a> {
@@ -739,6 +742,7 @@ impl Resolver {
             lent: None,
             rows: Arc::default(),
             overlay_dirs: overlay_indices.clone(),
+            power_shapes: Arc::default(),
         };
 
         let chitin =
@@ -1031,6 +1035,15 @@ impl Resolver {
         hasher.update(b"rows by label\n");
         hasher.update(&self.rows.bytes());
         Some(*hasher.finalize().as_bytes())
+    }
+
+    /// The power shapes its mods declare (`power_shapes`), each as a
+    /// `spells.2da` row's label, the shape's name and the level.
+    pub fn power_shape_rows(&self) -> Vec<(String, String, u8)> {
+        let shapes = self.power_shapes.iter();
+        shapes
+            .map(|shape| (shape.row.clone(), shape.shape.clone(), shape.level))
+            .collect()
     }
 
     /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2

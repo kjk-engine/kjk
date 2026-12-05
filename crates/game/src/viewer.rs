@@ -2964,6 +2964,10 @@ impl Source for ResolverSource<'_> {
         self.0.lent_icon_map()
     }
 
+    fn power_shapes(&self) -> Vec<(String, String, u8)> {
+        self.0.power_shape_rows()
+    }
+
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.find(resref, restype).is_some()
     }

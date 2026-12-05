@@ -32,6 +32,9 @@ pub struct Install {
     profile_mount: Option<ProfileMount>,
     profile_digest: Option<[u8; 32]>,
     record_db: Option<Arc<record::RecordDB>>,
+    /// The power shapes the profile's mods declare (`powers/*.toml`), in
+    /// load order.
+    power_shapes: Arc<[record::PowerShape]>,
     purity: InstallPurity,
     fingerprint: OnceLock<Fingerprint>,
     pre_base: Mutex<Option<Resolver>>,
@@ -155,6 +158,16 @@ fn opened(
     let started = Instant::now();
     let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
     let index_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let power_shapes: Vec<record::PowerShape> = match &profile {
+        Some((_, _, solved_mods, _)) => {
+            let mut shapes = Vec::new();
+            for solved in solved_mods.iter() {
+                shapes.extend(record::mod_power_shapes(&solved.root, &solved.manifest.id)?);
+            }
+            shapes
+        }
+        None => Vec::new(),
+    };
     let (profile_mount, profile_digest, record_db, purity, patch_errors, pre_base) = match profile {
         Some((_, mut mount, solved_mods, store)) => {
             let materialization =
@@ -206,6 +219,7 @@ fn opened(
         profile_mount,
         profile_digest,
         record_db,
+        power_shapes: power_shapes.into(),
         purity,
         fingerprint: OnceLock::new(),
         pre_base: Mutex::new(pre_base),
@@ -732,6 +746,7 @@ impl Install {
                 {
                     *base = base.with_layer(layer);
                 }
+                base.power_shapes = self.power_shapes.clone();
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
                     lend_kotor2_powers(base);

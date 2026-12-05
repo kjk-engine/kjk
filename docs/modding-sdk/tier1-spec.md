@@ -7,6 +7,7 @@ my_mod/
 ├── mod.toml                # Required manifest (engine_api = "0.1")
 ├── rules/*.toml            # Optional top-level rule overlays (sorted lexicographically; subfolders ignored)
 ├── records/*.rec.toml      # Optional record patches (k1/tsl only; sorted recursively)
+├── powers/*.toml           # Optional power shapes for the mod's own spells.2da rows (k1/tsl only)
 └── override/...            # Optional loose override assets (k1/tsl)
 ```
 
@@ -41,11 +42,12 @@ rules = true                 # Informational metadata (checked by `kjk mod check
 records = true               # Informational metadata (checked by `kjk mod check` warnings)
 assets = false               # Informational metadata only
 tsl_patch = false            # Informational metadata only; TSLPatcher mods mount via `kind = "tsl_patch"` in a profile
+powers = false               # Informational metadata (checked by `kjk mod check` warnings)
 ```
 
 Unknown keys in any section or unsupported `engine_api` / `tier` values fail validation (`kjk mod check` exit code `2`).
 
-`[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files, but setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
+`[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files. It also warns when `powers = true` with no `powers/*.toml` files, or when a mod has `powers/*.toml` files and does not set `powers = true`. Setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
 
 ### Dependency Solver & Tie-Breaking
 
@@ -121,7 +123,47 @@ deleted = true
 
 ---
 
-## 5. Legacy `tsl_patch` Layers & Save Survival
+## 5. Power Shapes (`powers/*.toml`, KOTOR 1 & TSL Only)
+
+A mod that adds a row to `spells.2da` can tell the engine to cast that row as one of the engine's own Force powers. Without a power file, a mod row is cast by its impact script alone. With one, the engine casts the row as the power it names, at the level it names. The row's own columns still decide its Force point cost, range, icon, name and prerequisites.
+
+Each top-level `.toml` file in `powers/` lists `[[power]]` entries. An entry has exactly three keys:
+
+```toml
+[[power]]
+row = "STORM_BOLT"     # The row's label in spells.2da
+shape = "lightning"    # One of the shapes a mod row may take (see below)
+level = 2              # 1, 2 or 3
+```
+
+The level is the rank of the power. For the `lightning` shape, level 1 acts as Force Shock, level 2 as Force Lightning, and level 3 as Force Storm. The sample mod `samples/mods/storm-bolt` declares one row this way.
+
+### Shapes a mod row may take
+
+A mod row may take 11 of the engine's 17 shapes: `push`, `lightning`, `drain`, `grip`, `heal`, `rage`, `sight`, `valor`, `resist`, `slow` and `dispel`.
+
+The engine refuses the other six, because each depends on the first-party rows:
+
+| Shape | Why a mod row cannot take it |
+| --- | --- |
+| `pull` | Force Pull is cast from Force Push's row and has no row of its own. |
+| `stun` | The crowd control shape chooses its effect, reach and splash by the first-party row. |
+| `mind_trick` | The mind trick shape runs an impact script only for the droid rows and KOTOR 2's own rows, which it finds by their row numbers. |
+| `speed`, `protect`, `absorb` | The engine matches the lasting effects of a toggled power to its toggle by the first-party rows alone. |
+
+An enemy who knows a mod row of the `dispel` shape may cast it at a target with no running power to end. An enemy checks for such a power only before it casts the first-party Force Suppression or Force Breach rows.
+
+### Rules
+
+- A label must name a row that a mod's record patch adds, or a first-party row the engine does not already cast as a power. A mod cannot change the shape of a first-party power such as `FORCE_POWER_LIGHTNING`.
+- When two or more mods declare the same row, the mod latest in the solved order wins. `kjk mod check` on the profile warns about it once and names every mod that declares the row. With `--strict` the check fails.
+- Jedi Academy (`ja`) mods cannot have `powers/*.toml` files. `kjk mod check` fails on one that does.
+- Power shapes are part of the level's script library digest. Co-op peers whose mods give rows different shapes refuse to join each other.
+- A save keeps the label of every power a character knows, so a character keeps a mod's power across a change in row numbers.
+
+---
+
+## 6. Legacy `tsl_patch` Layers & Save Survival
 
 In `profiles/<name>.toml`, existing TSLPatcher mods mount cleanly without touching the base install (`k1` and `tsl` only):
 
@@ -140,12 +182,13 @@ Saves persist `spells.2da` and `feat.2da` row-label maps (`power_labels`, `feat_
 
 ---
 
-## 6. Offline Validation vs Install-Time Checks
+## 7. Offline Validation vs Install-Time Checks
 
 `kjk mod check` runs **offline** without opening a game install folder. It verifies:
 - `mod.toml` schema, normalized IDs, `engine_api`, `tier`, game key, and `[capabilities]` warnings.
 - Profile schema, layer paths (`mod_folder` and `tsl_patch` directories and `tslpatchdata`/INI presence), dependency solving, conflicts, and cycle detection.
 - Top-level `rules/*.toml` syntax and min/max range bounds.
+- `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label that no record patch and no first-party row defines, because another mod may define it. Checking a profile reads the profile's merged `spells.2da` when the game is installed. A label that this table has passes, whether a `tsl_patch` layer, a loose `spells.2da` or the game's own table defines it. A label that the table lacks fails. Without an install the check warns about the label and does not fail.
 - `records/*.rec.toml` syntax, game key match, offline patch validity (rejecting 2DA `{ add/remove }` list ops, non-scalar 2DA edits, and GFF field labels over 16 bytes), and cross-mod static field conflicts.
 
 Opening the profile against an actual game install additionally checks install-dependent constraints:
@@ -156,7 +199,7 @@ Opening the profile against an actual game install additionally checks install-d
 
 ---
 
-## 7. CLI Reference (`kjk mod`)
+## 8. CLI Reference (`kjk mod`)
 
 - `kjk mod new <dir> --template <tier1-rules|tier1-records|tier1-hybrid> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
   - Scaffolds a starter Tier-1 mod directory. Exits `2` if `<dir>` already exists and is non-empty, or if `--game ja` is passed with `tier1-records` or `tier1-hybrid`.

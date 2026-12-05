@@ -36,6 +36,19 @@ A power or feat that a mod adds at a place in the table where the game
 already has one keeps working. kjk finds the powers and feats its own rules
 know by their names in the table, not by their place in it.
 
+## New powers that act as the game's own
+
+A mod made for kjk can add a power that kjk casts as one of the game's own
+powers. For example, the sample mod Storm Bolt adds a power that kjk casts
+as Force Lightning. Storm Bolt deals the same damage as Force Lightning,
+but it uses 15 Force points instead of 20. Enemies who know Storm Bolt use
+it as they use Force Lightning.
+
+Such a mod lists its powers in a `powers` folder, as
+`docs/modding-sdk/tier1-spec.md` describes. A mod cannot change how kjk
+casts the game's own powers. When two mods make the same power act as
+different game powers, the mod loaded last decides.
+
 ## KOTOR 2's powers and feats in a modded KOTOR 1
 
 kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are
