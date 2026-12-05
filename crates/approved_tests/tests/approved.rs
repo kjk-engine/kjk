@@ -4216,7 +4216,8 @@ fn creatures_without_a_template() {
 /// `OnEnter`, as both executables do. No installs. The bug was KOTOR 1
 /// Restoration's conversation triggers in the Vulkar base, which were
 /// taken for exits (https://github.com/kjk-engine/kjk/issues/1054).
-/// Proposed on 2026-12-05 and approved by David on 2026-12-05.
+/// The test was proposed on 2026-12-05, and David approved it on
+/// 2026-12-05.
 #[test]
 fn triggers_lead_out_by_type() {
     probed(

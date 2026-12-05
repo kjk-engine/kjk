@@ -119,6 +119,7 @@ fn passing(across: f32, obstacle: Option<Obstacle>) -> Vec<Hook> {
 }
 
 /// The main character's swoop in a probe race (metres).
+#[derive(Clone, Copy)]
 struct Swoop {
     /// How high its track runs above the ground.
     height: f32,
@@ -185,14 +186,14 @@ fn pad() -> Result<String, String> {
 /// but within the reach, so the swoop meets the pad. A swoop 5 m off, past
 /// the pad's edge, is 6.28 m away and misses it.
 fn accel_pad() -> Result<String, String> {
-    let telos = || Swoop {
+    let telos = Swoop {
         height: 3.8,
         radius: 2.0,
     };
     let reach = (4.08f32 * 4.08 + 3.8 * 3.8).sqrt();
-    let narrow = passing_over(2.0, telos(), 0.0, None).contains(&Hook::HitFollower);
-    let met = passing_over(2.0, telos(), reach, None).contains(&Hook::HitFollower);
-    let missed = !passing_over(5.0, telos(), reach, None).contains(&Hook::HitFollower);
+    let narrow = passing_over(2.0, telos, 0.0, None).contains(&Hook::HitFollower);
+    let met = passing_over(2.0, telos, reach, None).contains(&Hook::HitFollower);
+    let missed = !passing_over(5.0, telos, reach, None).contains(&Hook::HitFollower);
     check(
         !narrow && met && missed,
         format!(
