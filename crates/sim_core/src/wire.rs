@@ -98,3 +98,125 @@ impl Writer {
         self.section(text.as_bytes());
     }
 }
+
+/// Reads fields in order, failing as `Truncated` instead of panicking.
+pub struct ByteReader<'a> {
+    format: &'static str,
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> ByteReader<'a> {
+    pub fn new(format: &'static str, bytes: &'a [u8]) -> Self {
+        ByteReader {
+            format,
+            bytes,
+            at: 0,
+        }
+    }
+
+    /// The 4-byte signature, then a u32 version that must be `version`.
+    pub fn header(&mut self, magic: &[u8; 4], version: u32) -> Result<(), DecodeError> {
+        self.check(magic, version, version).map(|_| ())
+    }
+
+    /// The 4-byte signature, then a u32 version from `oldest` to `current`.
+    /// The result is the version found.
+    pub fn check(&mut self, magic: &[u8; 4], oldest: u32, current: u32) -> Result<u32, DecodeError> {
+        let found: [u8; 4] = self.take(4)?.try_into().expect("take of 4");
+        if &found != magic {
+            return Err(DecodeError::Signature {
+                format: self.format,
+                found,
+            });
+        }
+        let found = self.u32()?;
+        if !(oldest..=current).contains(&found) {
+            return Err(DecodeError::Version {
+                format: self.format,
+                found,
+            });
+        }
+        Ok(found)
+    }
+
+    pub fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
+        let end = self.at.checked_add(len).ok_or(DecodeError::Truncated {
+            format: self.format,
+            needed: usize::MAX,
+            len: self.bytes.len(),
+        })?;
+        let slice = self.bytes.get(self.at..end).ok_or(DecodeError::Truncated {
+            format: self.format,
+            needed: end,
+            len: self.bytes.len(),
+        })?;
+        self.at = end;
+        Ok(slice)
+    }
+
+    pub fn u8(&mut self) -> Result<u8, DecodeError> {
+        Ok(self.take(1)?[0])
+    }
+
+    pub fn i8(&mut self) -> Result<i8, DecodeError> {
+        Ok(i8::from_le_bytes([self.u8()?]))
+    }
+
+    pub fn u16(&mut self) -> Result<u16, DecodeError> {
+        Ok(u16::from_le_bytes(self.array()?))
+    }
+
+    pub fn u32(&mut self) -> Result<u32, DecodeError> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+
+    pub fn u64(&mut self) -> Result<u64, DecodeError> {
+        Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    pub fn f32(&mut self) -> Result<f32, DecodeError> {
+        Ok(f32::from_bits(self.u32()?))
+    }
+
+    pub fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
+        Ok(self.take(N)?.try_into().expect("take of N"))
+    }
+
+    /// A length (u32) and that many bytes.
+    pub fn section(&mut self) -> Result<&'a [u8], DecodeError> {
+        let len = self.u32()? as usize;
+        self.take(len)
+    }
+
+    /// A string written by `Writer::string`.
+    pub fn string(&mut self) -> Result<String, DecodeError> {
+        let at = self.at;
+        let bytes = self.section()?;
+        String::from_utf8(bytes.to_vec()).map_err(|_| self.invalid("text (not UTF-8)", at))
+    }
+
+    /// Where the next field starts, for errors.
+    pub fn at(&self) -> usize {
+        self.at
+    }
+
+    pub fn invalid(&self, what: &'static str, at: usize) -> DecodeError {
+        DecodeError::Invalid {
+            format: self.format,
+            what,
+            at,
+        }
+    }
+
+    /// Fails unless every byte was read.
+    pub fn finish(self) -> Result<(), DecodeError> {
+        match self.bytes.len() - self.at {
+            0 => Ok(()),
+            extra => Err(DecodeError::Trailing {
+                format: self.format,
+                extra,
+            }),
+        }
+    }
+}
