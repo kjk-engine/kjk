@@ -1,0 +1,64 @@
+{
+  "about": "The replay corpus: scripted kjk runs that write recordings. `cargo xtask replay-corpus record` runs each entry as `kjk --mute ARGS` on a build of the merge base, and `check` replays every recording on a build of the branch (docs/EQUIVALENCE.md, \"Replay corpus\"). `{out}` in ARGS is the entry's own folder. `replay_env` holds the environment variables that `kjk sim replay` needs to rebuild the level of a staged run. `known_unstable` names, by route and file name, the recordings that do not replay even on the build that made them, each with the reason. No entry has one now.",
+  "notes": [
+    "Two systems of the tick have no recording, because no kjk verb that a corpus entry can run sends the actions that start them. `stances::picks` acts only on `Action::PickStance`, which only the game's stance menu and the sim's game-data-free duel trace (its `pick` directive) send. `feat_styles` acts only on `Action::Feat`, which only the game's action bar and the sim's probes send. Neither the creature minds, the duel bot, the playthrough bot nor scripted `--moves` send either action.",
+    "chain-tsl does not play every KOTOR 2 route. A route that blocks saves none of the checkpoints after its blocked goal, so every route that starts from one of them is skipped, even with `--keep-going`. The flag only lets a route play on past its own blocked goal, and lets the chain play the routes whose checkpoints were saved. Each record lists the routes played in its manifest (each recording's `route`) and the skipped ones in chain-tsl/run.log."
+  ],
+  "entries": [
+    {
+      "name": "sim-pilot",
+      "args": ["sim", "record", "{out}/pilot.kjkr", "--ticks", "10000"],
+      "why": "The placeholder arena without game data: four seats moved by the pilot's random commands, and 28 wanderers, for 10,000 ticks. The arena has no module, so no door, trigger or script runs."
+    },
+    {
+      "name": "combat-ai-endar-spire",
+      "args": ["combat", "ai", "k1", "end_m01aa", "--arrive", "wp_end_weld01_02", "--hostile", "end_sith2", "--hostile", "end_sith3"],
+      "replay_env": {"KJK_REPLAY_STAGE": "end_m01aa", "KJK_REPLAY_HOSTILE": "end_sith2,end_sith3"},
+      "why": "The creature minds in a module: two Sith soldiers turned hostile, the Endar Spire's crew fighting them, blasters, doors opened on the way."
+    },
+    {
+      "name": "combat-balance-dark-jedi",
+      "args": ["combat", "balance", "--a", "g_darkjedi01", "--b", "g_darkjedi01", "--seeds", "1", "--seconds", "60"],
+      "replay_env": {"KJK_REPLAY_STAGE": "arena"},
+      "why": "Two Dark Jedi creatures played by the creature AI on the arena's floor, under the JA and the advanced saber rules, with Force powers."
+    },
+    {
+      "name": "combat-balance-jedi-ai",
+      "args": ["combat", "balance", "--a", "jedi:consular:15:medium", "--b", "jedi:sentinel:15:staff", "--seeds", "1", "--seconds", "60"],
+      "replay_env": {"KJK_REPLAY_STAGE": "arena"},
+      "why": "Two levelled player characters (a consular with one saber, a sentinel with a staff) played by the creature AI, under both saber rule sets."
+    },
+    {
+      "name": "combat-balance-jedi-bot",
+      "args": ["combat", "balance", "--control", "bot:expert", "--a", "jedi:guardian:15:dual", "--b", "g_darkjedi01", "--seeds", "1", "--seconds", "60"],
+      "replay_env": {"KJK_REPLAY_STAGE": "arena"},
+      "why": "A seat's player with two sabers, driven by the duel bot through the player's own commands, against a Dark Jedi creature."
+    },
+    {
+      "name": "combat-balance-fists",
+      "args": ["combat", "balance", "--a", "jedi:soldier:12:fists", "--b", "jedi:soldier:12:fists", "--seeds", "1", "--seconds", "60"],
+      "replay_env": {"KJK_REPLAY_STAGE": "arena"},
+      "why": "Two level 12 soldiers with bare hands, played by the creature AI. Under the Advanced rules each grabs the other once the other is hurt, so the grapples system runs."
+    },
+    {
+      "name": "combat-duel",
+      "args": ["combat", "duel", "--only", "blocks,blade_bolts,clashes,lock_down"],
+      "why": "Two players' saber duels on the duel floor: blocks at each defence level, blaster bolts deflected and reflected by blades, clashes and saber locks. Only these four sections of `kjk combat duel` write recordings."
+    },
+    {
+      "name": "coop-endar-spire",
+      "args": ["playthrough", "k1", "end_m01aa", "data/routes/k1/endar_spire.route", "--god", "--mighty", "--skill", "security=2", "--coop"],
+      "why": "The Endar Spire's route played by a host and a guest in a co-op session. The guest flies a remote droid and fires its kit, so the droids' flight and kit systems run."
+    },
+    {
+      "name": "chain-k1",
+      "args": ["chain", "k1", "--no-cache"],
+      "why": "Every KOTOR 1 route from the Endar Spire to both endings: scripts, conversations, containers, locks, the party, the swoop race and the turrets."
+    },
+    {
+      "name": "chain-tsl",
+      "args": ["chain", "tsl", "--no-cache", "--keep-going"],
+      "why": "The KOTOR 2 routes from the prologue on: TSL's scripts, the remote, the workbench and TSL's party. Only the routes whose start checkpoints were saved play (see the notes)."
+    }
+  ]
+}

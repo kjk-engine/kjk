@@ -281,6 +281,7 @@ dependencies = [
  "patcher",
  "ragdoll",
  "record",
+ "replay_corpus",
  "rules",
  "save_editor",
  "saves",
@@ -5562,6 +5563,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "replay_corpus"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "resvg"
 version = "0.49.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7818,6 +7826,7 @@ dependencies = [
  "bumps",
  "commands",
  "image",
+ "replay_corpus",
  "resvg",
  "rules",
  "serde_json",
