@@ -1,14 +1,12 @@
 # The link options every kjk WASM mod needs (`docs/WASM.md`):
 # - A stack of 32 KiB, so that the memory the host copies before each call
 #   stays small.
-# - The stack pointer and the function table exported, so that the host can
-#   reset them. The host refuses a module with a mutable global or a table
-#   that it does not export.
+# - The stack pointer exported, so that the host can reset it. The host
+#   refuses a module with a mutable global that it does not export.
 # - A memory of at most 16 MiB.
 [target.wasm32-unknown-unknown]
 rustflags = [
     "-C", "link-arg=-zstack-size=32768",
     "-C", "link-arg=--export=__stack_pointer",
-    "-C", "link-arg=--export-table",
     "-C", "link-arg=--max-memory=16777216",
 ]

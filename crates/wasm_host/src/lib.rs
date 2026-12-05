@@ -4,13 +4,14 @@
 //! one or more of the five hooks of `sim_core::hooks`. The host runs it in
 //! Wasmtime with these steps:
 //! - `validate` checks the module's bytes and refuses a module that could
-//!   keep state the host cannot reset, import anything but the trig
-//!   functions, or use threads.
+//!   keep state the host cannot reset, change a table, import anything but
+//!   the trig functions, or use threads.
 //! - `Guest::load` compiles the module (through the compiled-module cache
 //!   in `crates/store`), runs `init_post_load` once, and saves the image of
-//!   its memory, its mutable globals and its tables.
+//!   its memory and its mutable globals.
 //! - `Guest::call` restores that image, writes the inputs, runs one export
-//!   with `CALL_FUEL` units of fuel, and reads the output back.
+//!   with `CALL_FUEL` units of fuel, and reads the output back. The memory
+//!   and the tables cannot grow during a call.
 //! - The adapters (`WasmDamageHook`, `WasmStatusEffect`, `WasmPowerEffect`,
 //!   `WasmAiTactic`, `WasmSaberMove`) implement the hook traits with one
 //!   guest call each, so a guest goes into a `HookList` as a native hook
@@ -31,5 +32,7 @@ pub use adapters::{
 };
 pub use fault::ModFault;
 pub use guest::{CALL_FUEL, Guest, INIT_FUEL};
-pub use host::{CACHE_KIND, Host, WASMTIME_VERSION};
-pub use validate::{FEATURES, MOST_MEMORY_PAGES, Validated, validate};
+pub use host::{CACHE_KIND, Host, WASM_STACK_BYTES, WASMTIME_VERSION};
+pub use validate::{
+    FEATURES, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS, MOST_TABLES, Validated, validate,
+};

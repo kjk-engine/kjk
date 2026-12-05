@@ -8,7 +8,10 @@ use mod_abi::wasm::{
     IMPORT_SIN_COS_DEG,
 };
 use wasmparser::types::{EntityType, TypesRef};
-use wasmparser::{ExternalKind, Parser, Payload, ValType, Validator, WasmFeatures};
+use wasmparser::{
+    DataKind, ElementKind, ExternalKind, Operator, Parser, Payload, ValType, Validator,
+    WasmFeatures,
+};
 
 use crate::fault::ModFault;
 
@@ -22,6 +25,14 @@ pub const FEATURES: WasmFeatures = WasmFeatures::WASM2.difference(WasmFeatures::
 /// memory must declare a maximum of at most this many pages.
 pub const MOST_MEMORY_PAGES: u64 = 256;
 
+/// The most tables a mod may have. A Rust mod has one, the table of the
+/// functions it calls through a pointer.
+pub const MOST_TABLES: u32 = 1;
+
+/// The most slots a mod's table may have. Each table must declare a
+/// maximum of at most this many slots.
+pub const MOST_TABLE_SLOTS: u64 = 16_384;
+
 /// The hook functions a module may export.
 pub(crate) const HOOK_EXPORTS: [&str; 5] = [
     EXPORT_DAMAGE,
@@ -30,6 +41,15 @@ pub(crate) const HOOK_EXPORTS: [&str; 5] = [
     EXPORT_TACTIC,
     EXPORT_SABER_MOVE,
 ];
+
+/// The index of each hook function in `HOOK_EXPORTS`.
+pub(crate) mod hook {
+    pub const DAMAGE: usize = 0;
+    pub const STATUS: usize = 1;
+    pub const POWER: usize = 2;
+    pub const TACTIC: usize = 3;
+    pub const SABER_MOVE: usize = 4;
+}
 
 /// The imports a module may name, each with its parameters and results.
 const IMPORTS: [(&str, &[ValType], &[ValType]); 3] = [
@@ -88,8 +108,18 @@ impl Validated {
 /// - It is not valid WebAssembly with the features of `FEATURES`.
 /// - It imports anything other than the functions `sin_cos_deg`, `sin_cos`
 ///   and `atan2_deg` of the module `kjk`, with their exact types.
-/// - It has a mutable global that it does not export, or a table that it
-///   does not export. The host could not reset either between calls.
+/// - It has a mutable global that it does not export. The host could not
+///   reset it between calls.
+/// - It has a passive data segment or a passive element segment. Such a
+///   segment can be dropped during a call, and the host could not undo
+///   that.
+/// - It has more than `MOST_TABLES` tables, or a table that declares no
+///   maximum or a maximum above `MOST_TABLE_SLOTS` slots.
+/// - It has an instruction that changes a table (`table.set`, `table.fill`,
+///   `table.copy`, `table.grow`, `table.init` or `elem.drop`), or one that
+///   reads or drops a data segment (`memory.init` or `data.drop`). The
+///   tables are therefore the same in every call, and the host never
+///   resets them.
 /// - It does not have exactly one memory, exported as `memory`, that is
 ///   not shared, is 32-bit, and declares a maximum of at most
 ///   `MOST_MEMORY_PAGES` pages.
@@ -113,21 +143,36 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
         }
     }
 
-    let exported = exported_indices(bytes).map_err(&invalid)?;
+    let exported = exported_globals(bytes).map_err(&invalid)?;
     for index in 0..types.global_count() {
-        if types.global_at(index).mutable && !exported.globals.contains(&index) {
+        if types.global_at(index).mutable && !exported.contains(&index) {
             return Err(invalid(format!(
                 "its mutable global {index} is not exported, so the host could not reset it"
             )));
         }
     }
+    if types.table_count() > MOST_TABLES {
+        return Err(invalid(format!(
+            "it has {} tables, and a mod may have at most {MOST_TABLES}",
+            types.table_count()
+        )));
+    }
     for index in 0..types.table_count() {
-        if !exported.tables.contains(&index) {
-            return Err(invalid(format!(
-                "its table {index} is not exported, so the host could not reset it"
-            )));
+        match types.table_at(index).maximum {
+            Some(most) if most <= MOST_TABLE_SLOTS => {}
+            Some(most) => {
+                return Err(invalid(format!(
+                    "its table {index} may grow to {most} slots, and a mod's table may have at most {MOST_TABLE_SLOTS}"
+                )));
+            }
+            None => {
+                return Err(invalid(format!(
+                    "its table {index} declares no maximum, and a mod's table must declare at most {MOST_TABLE_SLOTS} slots"
+                )));
+            }
         }
     }
+    unchanging_segments_and_tables(bytes).map_err(&invalid)?;
 
     if types.memory_count() != 1 {
         return Err(invalid(format!(
@@ -204,28 +249,76 @@ fn is_func(types: &TypesRef<'_>, ty: EntityType, params: &[ValType], results: &[
     func.params() == params && func.results() == results
 }
 
-/// The indices of the globals and the tables that a module exports.
-#[derive(Default)]
-struct Exported {
-    globals: BTreeSet<u32>,
-    tables: BTreeSet<u32>,
-}
-
-/// The exported globals and tables of a module that `Validator` accepted.
-fn exported_indices(bytes: &[u8]) -> Result<Exported, String> {
-    let mut exported = Exported::default();
+/// The indices of the globals that a module that `Validator` accepted
+/// exports.
+fn exported_globals(bytes: &[u8]) -> Result<BTreeSet<u32>, String> {
+    let mut exported = BTreeSet::new();
     for payload in Parser::new(0).parse_all(bytes) {
         let Payload::ExportSection(reader) = payload.map_err(|error| error.to_string())? else {
             continue;
         };
         for export in reader {
             let export = export.map_err(|error| error.to_string())?;
-            match export.kind {
-                ExternalKind::Global => exported.globals.insert(export.index),
-                ExternalKind::Table => exported.tables.insert(export.index),
-                _ => false,
-            };
+            if export.kind == ExternalKind::Global {
+                exported.insert(export.index);
+            }
         }
     }
     Ok(exported)
+}
+
+/// Checks that a module that `Validator` accepted has no passive data or
+/// element segment, and no instruction that changes a table or uses a
+/// segment after the module is instantiated. The error says what was
+/// found.
+fn unchanging_segments_and_tables(bytes: &[u8]) -> Result<(), String> {
+    let text = |error: wasmparser::BinaryReaderError| error.to_string();
+    for payload in Parser::new(0).parse_all(bytes) {
+        match payload.map_err(text)? {
+            Payload::DataSection(reader) => {
+                for (index, data) in reader.into_iter().enumerate() {
+                    if matches!(data.map_err(text)?.kind, DataKind::Passive) {
+                        return Err(format!(
+                            "its data segment {index} is passive, so a call could drop it and the host could not undo that"
+                        ));
+                    }
+                }
+            }
+            Payload::ElementSection(reader) => {
+                for (index, element) in reader.into_iter().enumerate() {
+                    if matches!(element.map_err(text)?.kind, ElementKind::Passive) {
+                        return Err(format!(
+                            "its element segment {index} is passive, so a call could drop it and the host could not undo that"
+                        ));
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                for operator in body.get_operators_reader().map_err(text)? {
+                    if let Some(name) = refused_instruction(&operator.map_err(text)?) {
+                        return Err(format!(
+                            "it has the instruction `{name}`, and a mod may not change a table or use a segment after it is loaded"
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The name of `operator` when it changes a table or uses a segment.
+fn refused_instruction(operator: &Operator<'_>) -> Option<&'static str> {
+    Some(match operator {
+        Operator::TableSet { .. } => "table.set",
+        Operator::TableFill { .. } => "table.fill",
+        Operator::TableCopy { .. } => "table.copy",
+        Operator::TableGrow { .. } => "table.grow",
+        Operator::TableInit { .. } => "table.init",
+        Operator::ElemDrop { .. } => "elem.drop",
+        Operator::MemoryInit { .. } => "memory.init",
+        Operator::DataDrop { .. } => "data.drop",
+        _ => return None,
+    })
 }

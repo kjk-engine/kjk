@@ -48,6 +48,10 @@ The engine (`Host::with_cache`) is configured like this:
 - Every WebAssembly feature outside `wasm_host::FEATURES` is off.
   `FEATURES` is WebAssembly 2.0 without SIMD.
 - `memory_init_cow` is off, so a memory is filled by copying.
+- WebAssembly code may use 512 KiB of the native stack in one call
+  (`wasm_host::WASM_STACK_BYTES`). This is Wasmtime 51's default, and the
+  host sets it so that a newer Wasmtime with another default does not
+  change it.
 - Cranelift compiles every module.
 
 ## What a mod's module must be
@@ -60,8 +64,17 @@ The engine (`Host::with_cache`) is configured like this:
 - It imports anything other than the three trig functions below, or imports
   one of them with another type. A module that imports a clock, a random
   number, WASI or a memory is refused.
-- It has a mutable global that it does not export, or a table that it does
-  not export. The host could not reset either between calls.
+- It has a mutable global that it does not export. The host could not
+  reset it between calls.
+- It has a passive data segment or a passive element segment. A call
+  could drop such a segment, and the host could not undo that.
+- It has more than one table (`wasm_host::MOST_TABLES`), or a table that
+  declares no maximum or a maximum above 16,384 slots
+  (`wasm_host::MOST_TABLE_SLOTS`).
+- It has an instruction that changes a table: `table.set`, `table.fill`,
+  `table.copy`, `table.grow`, `table.init` or `elem.drop`. It also may not
+  have `memory.init` or `data.drop`. A table is therefore the same in every
+  call as after loading, and the host never resets it.
 - It does not have exactly one memory, exported as `memory`, that is not
   shared, is 32-bit, and declares a maximum of at most 256 pages (16 MiB).
 - It does not export `init_post_load: [] -> []` and
@@ -73,10 +86,11 @@ A Rust mod meets these rules with these link options for
 `wasm32-unknown-unknown`, which `crates/wasm_host/guests/.cargo/config.toml`
 has:
 - `-C link-arg=-zstack-size=32768` makes a stack of 32 KiB. The memory the
-  host copies before each call is then 64 KiB for a small mod.
+  host copies before each call is then 64 KiB for a small mod. Without
+  this option the stack is 1 MiB, and the host copies more than 1 MiB
+  before each call, which takes about 16 times as long.
 - `-C link-arg=--export=__stack_pointer` exports the stack pointer, a
   mutable global.
-- `-C link-arg=--export-table` exports the function table.
 - `-C link-arg=--max-memory=16777216` declares the maximum of 16 MiB.
 
 A mod should build with `panic = "abort"` and `#![no_std]`, and define a
@@ -119,29 +133,48 @@ A mod may import these functions from the module `kjk`. Each is one of
 | `sin_cos` | `uint64_t sin_cos(float radians)` | The same for an angle in radians. |
 | `atan2_deg` | `float atan2_deg(float y, float x)` | The angle of the vector (x, y) in degrees. |
 
+When an input is infinite or NaN, `sin_cos_deg` and `sin_cos` return a
+sine of 0 and a cosine of 1, and `atan2_deg` returns 0. A NaN made by the
+host is not canonicalized as a NaN made by the module is, so without these
+checks its bits could differ between x86 and ARM processors. The approved
+test calls the three imports with infinities and NaNs, one of them with the
+sign bit and a payload, and the digest of the results is pinned on all
+three systems.
+
 ## Loading and calling
 
 `Guest::load(&host, &validated)` compiles the module, instantiates it, runs
 `init_post_load`, asks `io_buffer` for the buffer's address, and saves the
-image. The image is the whole memory, the value of every exported mutable
-global, and every slot of every exported table, in the order of the export
-names.
+image. The image is the whole memory and the value of every exported
+mutable global, in the order of the export names.
 
 `Guest::call(export, input, output)` puts the image back, writes the input
 and the output, sets the fuel to `CALL_FUEL`, and calls the export. When the
-export returns 0, `output` becomes what the guest left there. When a call
-grew the memory or a table, the next call makes a new instance and runs
-`init_post_load` again instead of copying the image. That makes the same
-image, because `init_post_load` sees nothing but the module.
+export returns 0, `output` becomes what the guest left there. The adapters
+write the input and the output straight into the module's I/O buffer and
+read the output straight from it, so a call copies each value once.
+
+While the module starts, its memory may grow to 256 pages and its table to
+16,384 slots. Once `init_post_load` has returned, a `memory.grow` or a
+`table.grow` traps. The call then faults, and its output is discarded. The
+memory keeps its size, so the next call puts the image back as usual. A
+module is never started a second time, so `init_post_load` and its
+100,000,000 units of fuel run only once.
 
 A guest therefore keeps no state between calls. A counter in a `static`
 reads on every call the value that `init_post_load` left. The approved test
 shows this with the guest `counter`, and with a module built in the test
-that changes a mutable global and a table slot on every call.
+that changes a mutable global and its memory on every call.
 
 One call of the doubling guest's damage hook, with the reset of its 64 KiB
-image, took between 0.65 and 1.15 microseconds on an Apple M-series Mac
-(release build, 20,000 calls).
+image, took between 0.61 and 1.13 microseconds on an Apple M-series Mac
+(release build, 20,000 calls, six runs). Before 2026-12-06 the host copied
+each value twice, through a buffer of 4 KiB, reset the table slot by slot
+on every call, and found the hook function by its name. That host took
+between 0.75 and 1.35 microseconds in the same six runs. A version that
+compared the memory with the image in pieces of 1 KiB and copied only the
+pieces that differ took between 1.59 and 2.24 microseconds, so the host
+copies the whole memory.
 
 ## Fuel
 
@@ -157,18 +190,22 @@ fuel runs out at the same instruction on every peer.
 
 `ModFault` has four variants, and each names the mod's ID:
 - `Invalid`: the module was refused by `validate` or could not be loaded.
-- `Trap`: the call trapped, for example on an out-of-bounds access.
+- `Trap`: the call trapped, for example on an out-of-bounds access, an
+  `unreachable` instruction, or a `memory.grow` during a call.
 - `FuelExhausted`: the call used all of its fuel.
 - `BadOutput`: the export returned a status other than 0, or wrote an
   `EffectCmds` or a `TacticBids` with a length above its limit of 8.
 
 A fault during a call discards the call's output. The hook's output keeps
 the value it had before the call, and the sim continues as if the hook had
-not run. The adapter's `GuestHandle` counts the faults, keeps the last one,
-and prints the first one to standard error with the mod's ID.
+not run. The adapter's `GuestHandle` counts the faults and keeps the last
+one. It prints the 1st, 10th, 100th, 1,000th fault and so on, at every
+power of 10, to standard error with the mod's ID and the count. A mod that
+faults on every call therefore prints a few lines and not one line per
+call, and a new kind of fault that starts later is still printed.
 
 A guest that recurses very deeply can overflow Wasmtime's native stack,
-which is 512 KiB. The depth at which this happens depends on the processor,
+which is 512 KiB (`wasm_host::WASM_STACK_BYTES`). The depth at which this happens depends on the processor,
 so such a guest could trap on one system and not on another. The fuel
 limit does not prevent this. A mod must not recurse deeply.
 
@@ -186,11 +223,20 @@ for.
 ## The compiled-module cache
 
 `Host::new` uses the machine's store (`crates/store`, `docs/IMPORT.md`)
-as a cache of compiled modules, under the kind `wasm/module-v1`. The key is
-the hash of the module's bytes, the Wasmtime version and the system
-(processor and operating system). A cached file that Wasmtime refuses, for
-example one from another configuration, is compiled again and replaced.
-`Host::with_cache(None)` runs without a cache.
+as a cache of compiled modules, under the kind `wasm/module-v2`. The key
+(`Host::cache_key`) is the hash of the module's bytes, the Wasmtime
+version, the system (processor and operating system), and the engine's
+compatibility hash (`Engine::precompile_compatibility_hash`). That hash
+changes with every setting of the engine and of the processor that a
+compiled module depends on.
+
+A cached file is the BLAKE3 hash of the compiled module followed by the
+compiled module. The host checks the hash before it gives the bytes to
+Wasmtime, because Wasmtime trusts a compiled module and runs its code. A
+file whose hash does not match, for example one cut short when the
+machine lost power, is never loaded. The module is compiled again and the
+file is replaced. So is a file that Wasmtime refuses. `Host::with_cache(None)`
+runs without a cache.
 
 ## The tests
 
@@ -214,7 +260,17 @@ The guests:
 
 The test pins the BLAKE3 digest of the outputs and the fuel of fixed calls
 of `doubler`, `counter` and `trig`, and the digest of the four guests'
-bytes.
+bytes. A change to a guest's source or link options changes the second
+digest.
+
+Other modules are built in the test with `wasm-encoder`. They show that
+these are refused: an unexported mutable global, a passive data segment, a
+passive element segment, two tables, a table without a maximum or with
+more than 16,384 slots, and a hook with `table.set` or `table.grow`. A hook
+that grows its memory traps, and so does a hook that runs `unreachable`. A
+hook that writes a list longer than its limit makes a `BadOutput` fault.
+The cache test changes a byte of a cached file, cuts one short and empties
+one, and each time the module is compiled again with the same outputs.
 
 The workflow `.github/workflows/wasm-determinism.yml` runs the test and the
 layout test on Linux, Windows and macOS when `crates/wasm_host`,

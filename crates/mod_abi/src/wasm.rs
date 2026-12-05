@@ -38,7 +38,8 @@ pub const IMPORT_SIN_COS_DEG: &str = "sin_cos_deg";
 pub const IMPORT_SIN_COS: &str = "sin_cos";
 
 /// The import `atan2_deg(y: f32, x: f32) -> f32`
-/// (`collision::trig::atan2_deg`).
+/// (`collision::trig::atan2_deg`). When `y` or `x` is infinite or NaN the
+/// result is 0, as `sin_cos_deg` treats such an angle as 0.
 pub const IMPORT_ATAN2_DEG: &str = "atan2_deg";
 
 /// The exported memory.

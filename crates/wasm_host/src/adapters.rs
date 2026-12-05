@@ -12,10 +12,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use mod_abi::wasm::{
-    EXPORT_DAMAGE, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC, IO_BYTES,
-    output_offset,
-};
+use mod_abi::wasm::IO_BYTES;
 use mod_abi::{
     AiView, CastCtx, DamageCtx, DamageMod, EffectCmds, LastingView, MoveActor, MoveMod, StatDelta,
     TacticBids,
@@ -25,6 +22,7 @@ use sim_core::hooks::{AiTactic, DamageHook, PowerEffect, SaberMove, StatusEffect
 use crate::fault::ModFault;
 use crate::flat::{Output, Put};
 use crate::guest::Guest;
+use crate::validate::{HOOK_EXPORTS, hook};
 
 /// The most running effects of the target that the damage hook receives.
 /// The input and the output of the call then fit the I/O buffer.
@@ -74,33 +72,33 @@ impl GuestHandle {
             .clone()
     }
 
-    /// Calls `export` with `input`, and sets `out` to what the guest wrote
-    /// when the call succeeds and the output is valid. On a fault `out`
-    /// keeps its value. The first fault of a guest is printed to standard
-    /// error with the mod's ID. Later faults are counted.
-    fn run<O: Output>(&self, export: &str, input: &impl Put, out: &mut O) {
-        let mut io = [0u8; IO_BYTES];
-        let in_len = input.size();
-        let out_at = output_offset(in_len);
-        let out_len = out.size();
-        let (input_bytes, output_bytes) = io.split_at_mut(out_at);
-        let output_bytes = &mut output_bytes[..out_len];
-        input.put(&mut input_bytes[..in_len]);
-        out.put(output_bytes);
+    /// Calls the hook at `hook` in `HOOK_EXPORTS` with `input`, and sets
+    /// `out` to what the guest wrote when the call succeeds and the output
+    /// is valid. The input and the output are written straight into the
+    /// guest's I/O buffer and read straight from it. On a fault `out` keeps
+    /// its value and the fault is reported (`report`).
+    fn run<O: Output>(&self, hook: usize, input: &impl Put, out: &mut O) {
         let result = self.with(|guest| {
-            guest
-                .call(export, &input_bytes[..in_len], output_bytes)
-                .and_then(|_| {
+            guest.call_at(
+                hook,
+                input.size(),
+                out.size(),
+                |input_bytes, output_bytes| {
+                    input.put(input_bytes);
+                    out.put(output_bytes);
+                },
+                |output_bytes| {
                     let written = O::take(output_bytes);
                     if written.valid() {
                         Ok(written)
                     } else {
-                        Err(ModFault::bad_output(
-                            guest.mod_id(),
-                            format!("`{export}` wrote a list longer than its limit"),
+                        Err(format!(
+                            "`{}` wrote a list longer than its limit",
+                            HOOK_EXPORTS[hook]
                         ))
                     }
-                })
+                },
+            )
         });
         match result {
             Ok(written) => *out = written,
@@ -108,9 +106,19 @@ impl GuestHandle {
         }
     }
 
+    /// Counts `fault` and keeps it as the last fault. The 1st, 10th, 100th,
+    /// 1,000th fault of the guest, and so on at every power of 10, is
+    /// printed to standard error with the mod's ID and the count. A mod
+    /// that faults on every call therefore prints a few lines and not one
+    /// line per call, and a new kind of fault that starts later is still
+    /// seen.
     fn report(&self, fault: ModFault) {
-        if self.0.faults.fetch_add(1, Ordering::Relaxed) == 0 {
-            eprintln!("{fault}. Later faults of this mod are counted and not printed.");
+        let count = self.0.faults.fetch_add(1, Ordering::Relaxed) + 1;
+        if is_power_of_ten(count) {
+            eprintln!(
+                "{fault}. This is fault {count} of this mod. The next one printed is fault {}.",
+                count * 10
+            );
         }
         *self
             .0
@@ -120,10 +128,18 @@ impl GuestHandle {
     }
 }
 
+/// Whether `count` is 1, 10, 100, 1,000 and so on.
+fn is_power_of_ten(mut count: u64) -> bool {
+    while count >= 10 && count.is_multiple_of(10) {
+        count /= 10;
+    }
+    count == 1
+}
+
 /// An adapter: a struct that keeps a handle, and its constructor, which
 /// refuses a guest that does not export the adapter's hook function.
 macro_rules! adapter {
-    ($(#[$doc:meta])* $name:ident, $export:expr) => {
+    ($(#[$doc:meta])* $name:ident, $hook:expr) => {
         $(#[$doc])*
         pub struct $name(GuestHandle);
 
@@ -131,13 +147,14 @@ macro_rules! adapter {
             /// The hook of `handle`'s guest. Refused when the guest does
             /// not export the hook function.
             pub fn new(handle: &GuestHandle) -> Result<$name, ModFault> {
+                let export = HOOK_EXPORTS[$hook];
                 handle.with(|guest| {
-                    if guest.has_hook($export) {
+                    if guest.has_hook(export) {
                         Ok($name(handle.clone()))
                     } else {
                         Err(ModFault::invalid(
                             guest.mod_id(),
-                            format!("it does not export the hook function `{}`", $export),
+                            format!("it does not export the hook function `{export}`"),
                         ))
                     }
                 })
@@ -150,58 +167,58 @@ adapter!(
     /// A `DamageHook` that calls `kjk_on_damage`. The target's effects past
     /// the first `MOST_DAMAGE_EFFECTS` are left out of the input.
     WasmDamageHook,
-    EXPORT_DAMAGE
+    hook::DAMAGE
 );
 adapter!(
     /// A `StatusEffect` that calls `kjk_tick`.
     WasmStatusEffect,
-    EXPORT_STATUS
+    hook::STATUS
 );
 adapter!(
     /// A `PowerEffect` that calls `kjk_apply`.
     WasmPowerEffect,
-    EXPORT_POWER
+    hook::POWER
 );
 adapter!(
     /// An `AiTactic` that calls `kjk_score`.
     WasmAiTactic,
-    EXPORT_TACTIC
+    hook::TACTIC
 );
 adapter!(
     /// A `SaberMove` that calls `kjk_eval_move`.
     WasmSaberMove,
-    EXPORT_SABER_MOVE
+    hook::SABER_MOVE
 );
 
 impl DamageHook for WasmDamageHook {
     fn on_damage(&self, ev: &DamageCtx, target_effects: &[LastingView], acc: &mut DamageMod) {
         let effects = &target_effects[..target_effects.len().min(MOST_DAMAGE_EFFECTS)];
-        self.0.run(EXPORT_DAMAGE, &(ev, effects), acc);
+        self.0.run(hook::DAMAGE, &(ev, effects), acc);
     }
 }
 
 impl StatusEffect for WasmStatusEffect {
     fn tick(&self, slot: &mut LastingView, dt_ms: u32, out: &mut StatDelta) {
         let mut both = (*slot, *out);
-        self.0.run(EXPORT_STATUS, &dt_ms, &mut both);
+        self.0.run(hook::STATUS, &dt_ms, &mut both);
         (*slot, *out) = both;
     }
 }
 
 impl PowerEffect for WasmPowerEffect {
     fn apply(&self, ctx: &CastCtx, out: &mut EffectCmds) {
-        self.0.run(EXPORT_POWER, ctx, out);
+        self.0.run(hook::POWER, ctx, out);
     }
 }
 
 impl AiTactic for WasmAiTactic {
     fn score(&self, view: &AiView, out: &mut TacticBids) {
-        self.0.run(EXPORT_TACTIC, view, out);
+        self.0.run(hook::TACTIC, view, out);
     }
 }
 
 impl SaberMove for WasmSaberMove {
     fn eval_move(&self, actor: &MoveActor, out: &mut MoveMod) {
-        self.0.run(EXPORT_SABER_MOVE, actor, out);
+        self.0.run(hook::SABER_MOVE, actor, out);
     }
 }

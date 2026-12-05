@@ -6,8 +6,9 @@ name: wasm-determinism
 # digest of the guests' outputs and fuel, so each system fails on its own
 # when its outputs differ. The last job also compares the three digest
 # files line by line. It runs only when the host, the value types, their
-# tests or this file change, because a macOS minute counts ten times on
-# GitHub's free plan.
+# tests, the trig functions the host imports, the Rust version, the locked
+# crate versions or this file change, because a macOS minute counts ten
+# times on GitHub's free plan.
 on:
   push:
     branches: [main]
@@ -15,6 +16,9 @@ on:
       - "crates/wasm_host/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/tests/phase2a3_*"
+      - "crates/collision/src/trig.rs"
+      - "rust-toolchain.toml"
+      - "Cargo.lock"
       - ".github/workflows/wasm-determinism.yml"
   pull_request:
     types: [opened, synchronize, reopened, closed]
@@ -22,6 +26,9 @@ on:
       - "crates/wasm_host/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/tests/phase2a3_*"
+      - "crates/collision/src/trig.rs"
+      - "rust-toolchain.toml"
+      - "Cargo.lock"
       - ".github/workflows/wasm-determinism.yml"
   workflow_dispatch:
 

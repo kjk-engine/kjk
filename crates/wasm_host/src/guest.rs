@@ -1,21 +1,19 @@
 //! One loaded WASM module, reset to the same image before every call.
 
 use mod_abi::wasm::{EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, IO_BYTES, output_offset};
-use wasmtime::{
-    Extern, Global, InstancePre, Memory, Mutability, Ref, Store, Table, Trap, TypedFunc, Val,
-};
+use wasmtime::{Extern, Global, Memory, Mutability, ResourceLimiter, Store, Trap, TypedFunc, Val};
 
 use crate::fault::ModFault;
 use crate::host::Host;
-use crate::validate::Validated;
+use crate::validate::{HOOK_EXPORTS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS, MOST_TABLES, Validated};
 
 /// The fuel of one hook call. Wasmtime 51 spends one unit for each
 /// WebAssembly instruction it runs, except `nop`, `drop`, `block`, `loop`,
 /// `unreachable`, `return`, `else` and `end`, which cost nothing. A call
-/// therefore stops after about a million instructions. The largest call of the test guests uses 1,287
-/// units. A guest that loops forever stops after about 45 microseconds on
-/// an Apple M-series processor. Every peer uses the same limit, so a call
-/// that runs out of fuel runs out on every peer.
+/// therefore stops after about a million instructions. The largest call of
+/// the test guests uses 1,287 units. A guest that loops forever stops after
+/// about 45 microseconds on an Apple M-series processor. Every peer uses
+/// the same limit, so a call that runs out of fuel runs out on every peer.
 pub const CALL_FUEL: u64 = 1_000_000;
 
 /// The fuel of `init_post_load`, which runs once when the module is loaded.
@@ -24,36 +22,83 @@ pub const INIT_FUEL: u64 = 100_000_000;
 /// The parameters and the result of a hook function.
 type HookFunc = TypedFunc<(i32, i32, i32, i32), i32>;
 
+/// What a module's store may make: one instance, one memory and
+/// `MOST_TABLES` tables. While the module starts, its memory may grow to
+/// `MOST_MEMORY_PAGES` pages and a table to `MOST_TABLE_SLOTS` slots. Once
+/// `init_post_load` has returned, any growth traps. A hook call can
+/// therefore never change the size of the memory or of a table.
+pub(crate) struct Limits {
+    started: bool,
+}
+
+impl ResourceLimiter for Limits {
+    fn memory_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if self.started {
+            return Err(wasmtime::Error::msg(
+                "it grew its memory during a hook call, and a mod may grow its memory only in init_post_load",
+            ));
+        }
+        Ok(desired as u64 <= MOST_MEMORY_PAGES * 65_536)
+    }
+
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        if self.started {
+            return Err(wasmtime::Error::msg(
+                "it grew a table during a hook call, and a mod may not grow a table",
+            ));
+        }
+        Ok(desired as u64 <= MOST_TABLE_SLOTS)
+    }
+
+    fn instances(&self) -> usize {
+        1
+    }
+
+    fn tables(&self) -> usize {
+        MOST_TABLES as usize
+    }
+
+    fn memories(&self) -> usize {
+        1
+    }
+}
+
 /// A running instance of the module and the handles the host resets.
 struct Live {
-    store: Store<()>,
+    store: Store<Limits>,
     memory: Memory,
     globals: Vec<Global>,
-    tables: Vec<Table>,
-    hooks: Vec<(&'static str, HookFunc)>,
+    /// The hook functions, at the index of their names in `HOOK_EXPORTS`.
+    hooks: [Option<HookFunc>; HOOK_EXPORTS.len()],
     io: usize,
 }
 
-/// The state of the module right after `init_post_load`: its memory, its
-/// exported mutable globals and its exported tables, in the order of the
-/// export names.
+/// The state of the module right after `init_post_load`: its memory and
+/// its exported mutable globals, in the order of the export names.
 struct Image {
     memory: Vec<u8>,
     globals: Vec<Val>,
-    tables: Vec<Vec<Ref>>,
 }
 
 /// A WASM mod's module, loaded and ready to call.
 ///
 /// The guest keeps no state between calls. Before each call the host puts
-/// back the image it saved after `init_post_load`: the whole memory, every
-/// exported mutable global and every slot of every exported table. When a
-/// call grew the memory or a table, the host makes a new instance and runs
-/// `init_post_load` again instead, which makes the same image.
+/// back the image it saved after `init_post_load`: the whole memory and
+/// every exported mutable global. The tables need no reset, because
+/// `validate` refuses every instruction that changes a table. The memory
+/// and the tables cannot grow during a call (`Limits`).
 pub struct Guest {
     mod_id: String,
-    pre: InstancePre<()>,
-    hook_names: Vec<&'static str>,
     live: Live,
     image: Image,
     dirty: bool,
@@ -66,15 +111,9 @@ impl Guest {
     /// asks `io_buffer` for the I/O buffer, and saves the image.
     pub fn load(host: &Host, validated: &Validated) -> Result<Guest, ModFault> {
         let module = host.compile(validated)?;
-        let pre = host
-            .linker
-            .instantiate_pre(&module)
-            .map_err(|error| ModFault::invalid(&validated.mod_id, error))?;
-        let (live, image) = start(&validated.mod_id, &pre, &validated.hooks)?;
+        let (live, image) = start(host, &validated.mod_id, &module, &validated.hooks)?;
         Ok(Guest {
             mod_id: validated.mod_id.clone(),
-            pre,
-            hook_names: validated.hooks.clone(),
             live,
             image,
             dirty: false,
@@ -89,7 +128,7 @@ impl Guest {
 
     /// Whether the module exports the hook function `export`.
     pub fn has_hook(&self, export: &str) -> bool {
-        self.hook_names.contains(&export)
+        hook_index(export).is_some_and(|at| self.live.hooks[at].is_some())
     }
 
     /// The bytes of the saved image's memory.
@@ -114,33 +153,57 @@ impl Guest {
         input: &[u8],
         output: &mut [u8],
     ) -> Result<usize, ModFault> {
-        let out_at = output_offset(input.len());
-        if out_at + output.len() > IO_BYTES {
+        let Some(hook) = hook_index(export) else {
+            return Err(self.missing(export));
+        };
+        let written = self.call_at(
+            hook,
+            input.len(),
+            output.len(),
+            |guest_input, guest_output| {
+                guest_input.copy_from_slice(input);
+                guest_output.copy_from_slice(output);
+            },
+            |guest_output| Ok(guest_output.to_vec()),
+        )?;
+        output.copy_from_slice(&written);
+        Ok(output.len())
+    }
+
+    /// Calls the hook at `hook` in `HOOK_EXPORTS` with an input of `in_len`
+    /// bytes and an output of `out_len` bytes. The host restores the image
+    /// and sets those bytes of the I/O buffer to 0. `write` then writes the
+    /// input and the output straight into the guest's memory. After the
+    /// function returns 0, `read` reads the output from the guest's memory.
+    pub(crate) fn call_at<R>(
+        &mut self,
+        hook: usize,
+        in_len: usize,
+        out_len: usize,
+        write: impl FnOnce(&mut [u8], &mut [u8]),
+        read: impl FnOnce(&[u8]) -> Result<R, String>,
+    ) -> Result<R, ModFault> {
+        let out_at = output_offset(in_len);
+        if out_at + out_len > IO_BYTES {
             return Err(ModFault::bad_output(
                 &self.mod_id,
                 format!(
                     "the call's values take {} bytes, more than the {IO_BYTES} of the I/O buffer",
-                    out_at + output.len()
+                    out_at + out_len
                 ),
             ));
         }
-        let Some(at) = self.hook_names.iter().position(|name| *name == export) else {
-            return Err(ModFault::invalid(
-                &self.mod_id,
-                format!("it does not export the hook function `{export}`"),
-            ));
+        let Some(func) = self.live.hooks[hook].clone() else {
+            return Err(self.missing(HOOK_EXPORTS[hook]));
         };
         self.reset()?;
         self.dirty = true;
         let live = &mut self.live;
-        // The function is taken after the reset, because a reset that makes
-        // a new instance makes new functions. `hooks` is in the order of
-        // `hook_names`.
-        let func = live.hooks[at].1.clone();
         let io = live.io;
-        let memory = live.memory.data_mut(&mut live.store);
-        memory[io..io + input.len()].copy_from_slice(input);
-        memory[io + out_at..io + out_at + output.len()].copy_from_slice(output);
+        let buffer = &mut live.memory.data_mut(&mut live.store)[io..io + out_at + out_len];
+        buffer.fill(0);
+        let (input, output) = buffer.split_at_mut(out_at);
+        write(&mut input[..in_len], output);
         let mod_id = &self.mod_id;
         live.store
             .set_fuel(CALL_FUEL)
@@ -150,76 +213,72 @@ impl Guest {
             &mut live.store,
             (
                 address(io),
-                address(input.len()),
+                address(in_len),
                 address(io + out_at),
-                address(output.len()),
+                address(out_len),
             ),
         );
         self.fuel_used = CALL_FUEL - live.store.get_fuel().unwrap_or(0);
-        let status = called.map_err(|error| trap(&self.mod_id, error))?;
+        let status = called.map_err(|error| trap(mod_id, error))?;
         if status != 0 {
             return Err(ModFault::bad_output(
-                &self.mod_id,
-                format!("`{export}` returned {status}"),
+                mod_id,
+                format!("`{}` returned {status}", HOOK_EXPORTS[hook]),
             ));
         }
-        let memory = live.memory.data(&live.store);
-        output.copy_from_slice(&memory[io + out_at..io + out_at + output.len()]);
-        Ok(output.len())
+        let at = io + out_at;
+        read(&live.memory.data(&live.store)[at..at + out_len])
+            .map_err(|why| ModFault::bad_output(mod_id, why))
     }
 
-    /// Puts back the saved image, or makes a new instance when a call grew
-    /// the memory or a table.
+    /// The fault for a call of a hook function the module does not export.
+    fn missing(&self, export: &str) -> ModFault {
+        ModFault::invalid(
+            &self.mod_id,
+            format!("it does not export the hook function `{export}`"),
+        )
+    }
+
+    /// Puts back the saved image after a call.
     fn reset(&mut self) -> Result<(), ModFault> {
         if !self.dirty {
             return Ok(());
         }
         let live = &mut self.live;
-        let grown = live.memory.data_size(&live.store) != self.image.memory.len()
-            || live
-                .tables
-                .iter()
-                .zip(&self.image.tables)
-                .any(|(table, slots)| table.size(&live.store) != slots.len() as u64);
-        if grown {
-            let (live, image) = start(&self.mod_id, &self.pre, &self.hook_names)?;
-            self.live = live;
-            self.image = image;
-        } else {
-            let mod_id = &self.mod_id;
-            let fail = |error: wasmtime::Error| ModFault::invalid(mod_id, error);
-            live.memory
-                .data_mut(&mut live.store)
-                .copy_from_slice(&self.image.memory);
-            for (global, value) in live.globals.iter().zip(&self.image.globals) {
-                global.set(&mut live.store, *value).map_err(fail)?;
-            }
-            for (table, slots) in live.tables.iter().zip(&self.image.tables) {
-                for (at, slot) in slots.iter().enumerate() {
-                    table
-                        .set(&mut live.store, at as u64, slot.clone())
-                        .map_err(fail)?;
-                }
-            }
+        live.memory
+            .data_mut(&mut live.store)
+            .copy_from_slice(&self.image.memory);
+        for (global, value) in live.globals.iter().zip(&self.image.globals) {
+            global
+                .set(&mut live.store, *value)
+                .map_err(|error| ModFault::invalid(&self.mod_id, error))?;
         }
         self.dirty = false;
         Ok(())
     }
 }
 
+/// The index of the hook function `export` in `HOOK_EXPORTS`.
+pub(crate) fn hook_index(export: &str) -> Option<usize> {
+    HOOK_EXPORTS.iter().position(|name| *name == export)
+}
+
 /// A new instance of the module, with `init_post_load` run, and its image.
 fn start(
+    host: &Host,
     mod_id: &str,
-    pre: &InstancePre<()>,
+    module: &wasmtime::Module,
     hook_names: &[&'static str],
 ) -> Result<(Live, Image), ModFault> {
     let invalid = |why: String| ModFault::invalid(mod_id, why);
-    let mut store = Store::new(pre.module().engine(), ());
+    let mut store = Store::new(&host.engine, Limits { started: false });
+    store.limiter(|limits| limits);
     store
         .set_fuel(INIT_FUEL)
         .map_err(|error| invalid(error.to_string()))?;
-    let instance = pre
-        .instantiate(&mut store)
+    let instance = host
+        .linker
+        .instantiate(&mut store, module)
         .map_err(|error| trap(mod_id, error))?;
     let init = instance
         .get_typed_func::<(), ()>(&mut store, EXPORT_INIT)
@@ -230,6 +289,7 @@ fn start(
         .get_typed_func::<(), i32>(&mut store, EXPORT_IO)
         .and_then(|io_buffer| io_buffer.call(&mut store, ()))
         .map_err(|error| trap(mod_id, error))? as u32 as usize;
+    store.data_mut().started = true;
     let memory = instance
         .get_memory(&mut store, EXPORT_MEMORY)
         .ok_or_else(|| invalid(format!("it does not export `{EXPORT_MEMORY}`")))?;
@@ -238,12 +298,14 @@ fn start(
             "`{EXPORT_IO}` returned {io}, which is not a multiple of 8 with {IO_BYTES} bytes of memory after it"
         )));
     }
-    let mut hooks = Vec::new();
+    let mut hooks = [const { None }; HOOK_EXPORTS.len()];
     for name in hook_names {
         let func = instance
             .get_typed_func(&mut store, name)
             .map_err(|error| invalid(error.to_string()))?;
-        hooks.push((*name, func));
+        if let Some(at) = hook_index(name) {
+            hooks[at] = Some(func);
+        }
     }
 
     let mut exports: Vec<(String, Extern)> = instance
@@ -252,27 +314,16 @@ fn start(
         .collect();
     exports.sort_by(|a, b| a.0.cmp(&b.0));
     let mut globals = Vec::new();
-    let mut tables = Vec::new();
     let mut image = Image {
         memory: memory.data(&store).to_vec(),
         globals: Vec::new(),
-        tables: Vec::new(),
     };
     for (_, export) in exports {
-        match export {
-            Extern::Global(global) if global.ty(&store).mutability() == Mutability::Var => {
-                image.globals.push(global.get(&mut store));
-                globals.push(global);
-            }
-            Extern::Table(table) => {
-                let slots = (0..table.size(&store))
-                    .map(|at| table.get(&mut store, at))
-                    .collect::<Option<Vec<Ref>>>()
-                    .ok_or_else(|| invalid("a slot of a table could not be read".to_string()))?;
-                image.tables.push(slots);
-                tables.push(table);
-            }
-            _ => {}
+        if let Extern::Global(global) = export
+            && global.ty(&store).mutability() == Mutability::Var
+        {
+            image.globals.push(global.get(&mut store));
+            globals.push(global);
         }
     }
     Ok((
@@ -280,7 +331,6 @@ fn start(
             store,
             memory,
             globals,
-            tables,
             hooks,
             io,
         },
@@ -289,7 +339,8 @@ fn start(
 }
 
 /// The fault for an error of a call: `FuelExhausted` when the fuel ran out,
-/// `Trap` otherwise.
+/// `Trap` otherwise. A trap's reason is the error's root cause, for example
+/// the refusal of `Limits`, without Wasmtime's backtrace.
 fn trap(mod_id: &str, error: wasmtime::Error) -> ModFault {
     match error.downcast_ref::<Trap>() {
         Some(Trap::OutOfFuel) => ModFault::FuelExhausted {
@@ -297,7 +348,7 @@ fn trap(mod_id: &str, error: wasmtime::Error) -> ModFault {
         },
         _ => ModFault::Trap {
             mod_id: mod_id.to_string(),
-            why: error.to_string(),
+            why: error.root_cause().to_string(),
         },
     }
 }
