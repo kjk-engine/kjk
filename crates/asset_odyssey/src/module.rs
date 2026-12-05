@@ -817,9 +817,11 @@ fn state_field(kind: Kind) -> &'static str {
 /// area transition). Any other runs its `OnEnter`, whatever `LinkedToModule`
 /// says (`CSWSTrigger::EventHandler`). The area reads `Type` from the
 /// template alone, and from the entry only when it loads a trigger without
-/// one. K1R's conversation triggers in the Vulkar base name their own tags
-/// as modules and are `Type` 0. A trigger whose records have no `Type` leads
-/// out by its names, as kjk read every trigger before.
+/// one. KOTOR 1 Restoration's conversation triggers in the Vulkar base name
+/// their own tags as modules and are `Type` 0. The executables read a
+/// missing `Type` as 0. kjk lets a trigger whose records have no `Type` lead
+/// out by its names, so a mod's template that leaves the field out keeps its
+/// exit.
 fn transition(item: &GffStruct, template: Option<&GffStruct>) -> bool {
     template
         .unwrap_or(item)
@@ -1184,16 +1186,15 @@ impl ModuleIr {
                         .chain(blueprint.as_ref().map(|b| &b.root))
                         .collect();
                     instance.trap = TrapIr::read(&records);
-                    if kind == Kind::Trigger
-                        && let Some(linked_to) = &mut instance.linked_to
-                        && !transition(item, blueprint.as_ref().map(|b| &b.root))
-                    {
-                        linked_to.0.clear();
-                    }
                     if kind == Kind::Trigger {
                         // A trap trigger's faction (whom it spares) and key.
                         instance.faction = records.iter().find_map(|record| record.uint("Faction"));
                         instance.lock = Lock::read(&records);
+                        if let Some(linked_to) = &mut instance.linked_to
+                            && !transition(item, blueprint.as_ref().map(|b| &b.root))
+                        {
+                            linked_to.0.clear();
+                        }
                     }
                 }
                 instances.push(instance);
@@ -1459,11 +1460,11 @@ pub fn placement_probes() -> Vec<(&'static str, Result<String, String>)> {
 /// The checks of which GIT triggers lead to the module they name, from a
 /// module made here. Its GIT lists five triggers, each naming `ebo_m12aa`
 /// and its tag `ramp`. The templates of the first three are of `Type` 0 (a
-/// conversation trigger, as K1R's in the Vulkar base), 1 (an area
-/// transition) and 2 (a mine). The fourth's template has no `Type`. The
-/// fifth names a template the module lacks, and its entry is of `Type` 0.
-/// Only the transition and the trigger without a `Type` lead out. Each
-/// keeps the tag it names.
+/// conversation trigger, as KOTOR 1 Restoration's in the Vulkar base), 1
+/// (an area transition) and 2 (a mine). The fourth's template has no
+/// `Type`. The fifth names a template the module lacks, and its entry is of
+/// `Type` 0. Only the transition and the trigger without a `Type` lead out.
+/// Each keeps the tag it names.
 pub fn transition_probes() -> Vec<(&'static str, Result<String, String>)> {
     use crate::made::{blank_module, gff, node, resref};
     let placed = |template: &str, own: Vec<(&'static str, GffValue)>| {

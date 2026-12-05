@@ -4212,9 +4212,10 @@ fn creatures_without_a_template() {
 }
 
 /// A trigger leads to the module it names only when its `Type` is 1 (an
-/// area transition), or when it has no `Type`. Any other runs its
-/// `OnEnter`, as both executables do. No installs (issue 1054, K1R's
-/// conversation triggers in the Vulkar base taken for exits).
+/// area transition), or when it has no `Type`. Any other trigger runs its
+/// `OnEnter`, as both executables do. No installs. Issue 1054 was KOTOR 1
+/// Restoration's conversation triggers in the Vulkar base, taken for exits
+/// (proposed 2026-12-05).
 #[test]
 fn triggers_lead_out_by_type() {
     probed(
@@ -8254,7 +8255,11 @@ fn net_checks(probes: net::probes::Probes) -> Vec<(String, Result<String, String
 /// challenges and never accepts times out with the host heard. The check
 /// "actions: held until the host hears the player loaded" was added on
 /// 2026-11-26. A real client holds an action made before the host heard it
-/// loaded the world the action names, and sends it right after.
+/// loaded the world the action names, and sends it right after. The check
+/// "actions: taken again after an abandoned install" was proposed on
+/// 2026-12-05 (issue 1054) and awaits approval. An action made after the
+/// host abandons an install, as it does when the module fails to load,
+/// reaches the host.
 #[test]
 fn net_core() {
     for (name, run) in net::probes::groups() {

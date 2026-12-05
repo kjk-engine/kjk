@@ -1406,7 +1406,7 @@ impl Client {
                     .install
                     .take_if(|install| install.announced.is_none())
                 {
-                    session.told_loaded = install.told_loaded;
+                    session.told_loaded |= install.told_loaded;
                 }
                 session.running = true;
                 session.starting_rebase = false;
