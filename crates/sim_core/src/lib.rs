@@ -9,9 +9,11 @@ mod hash;
 mod id;
 pub mod math;
 pub mod rng;
+pub mod stages;
 pub mod wire;
 
 pub use hash::SnapshotHash;
 pub use id::SimId;
 pub use rng::SimRng;
+pub use stages::{Phase, Stage};
 pub use wire::DecodeError;
