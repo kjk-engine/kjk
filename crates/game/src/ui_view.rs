@@ -1444,6 +1444,36 @@ const HOTKEYS: [(crate::settings::Action, &str); 9] = {
     ]
 };
 
+/// The own-character screen's choices kept current for the player's seat
+/// (`co_pcs::choices`), and the screen opened by itself once for a guest
+/// of a multi-PC session who has no character of their own, as soon as no
+/// screen is up. A guest who loses a borrowed character to its own player
+/// and has none of their own is such a guest again, so it opens for them
+/// then too. They can open it again from the menu (Your Character) for as
+/// long as the session is one of the players' own characters. It never
+/// opens in a session of companions alone.
+pub fn own_character_prompt(
+    mut ui: ResMut<Ui>,
+    presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
+    own: Option<Res<crate::sim_host::OwnSeat>>,
+    mut prompted: Local<bool>,
+) {
+    let ui = &mut *ui;
+    let choices = (presented.as_ref().zip(own.as_ref()))
+        .and_then(|(presented, own)| crate::co_pcs::choices(presented.0.current(), own.0));
+    let wanted = (presented.as_ref().zip(own.as_ref())).is_some_and(|(presented, own)| {
+        choices.is_some() && !crate::co_pcs::has_own(presented.0.current(), own.0)
+    });
+    if !wanted {
+        *prompted = false;
+    } else if !*prompted && !ui.stack.is_open() {
+        *prompted = true;
+        ui.vm.own_character = choices.clone();
+        ui.stack.open(ui::screens::own_character::NAME, &ui.vm);
+    }
+    ui.vm.own_character = choices;
+}
+
 /// The player down closes every screen once (`Stack::fell`), before a
 /// script's panel for the fall opens; the whole party down (I30 P13) holds
 /// the lost box open on every seat, the host's with Load, until the world

@@ -541,10 +541,11 @@ pub(super) fn scripts(
         Res<LetGo>,
         ResMut<super::traps::Shot>,
     ),
-    (area, mut cheats, rulebook): (
+    (area, mut cheats, rulebook, pc_roster): (
         Res<super::Module>,
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
+        Res<super::PcRoster>,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -561,6 +562,7 @@ pub(super) fn scripts(
             Option<&PlayerSheet>,
             Option<&Benched>,
             Has<Away>,
+            Option<&super::PcSlot>,
         ),
         bevy_ecs::query::Allow<Away>,
     >,
@@ -588,6 +590,9 @@ pub(super) fn scripts(
     let mut party = Vec::new();
     // The players' own characters, by seat: those benched too.
     let mut own = Vec::new();
+    let multi_pc = pc_roster.on;
+    // The guests' characters in the area (`script::View::co_pcs`).
+    let mut co_pcs: Vec<script::CoPc> = Vec::new();
     let mut lives = Vec::new();
     let mut bodies = Vec::new();
     // The bodies a walk stopped by may wait for (`Character::bumped_stuck`):
@@ -604,7 +609,7 @@ pub(super) fn scripts(
         })
         .map(|(id, ..)| id.0)
         .collect();
-    for (id, avatar, object, player, placed, fighting, sheet, benched, away) in rows {
+    for (id, avatar, object, player, placed, fighting, sheet, benched, away, pc_slot) in rows {
         let data = object.and_then(|object| object.facts.as_deref());
         // A character's sheet as it wears it, and with its effects and
         // items, each worked out once.
@@ -669,10 +674,15 @@ pub(super) fn scripts(
             .zip(worn)
             .zip(affected)
             .map(|((fighting, worn), affected)| (&fighting.0, worn, affected));
-        // A seat's own character, benched or not: its player's persona.
-        let persona = avatar
-            .map(|avatar| avatar.0)
-            .or(benched.map(|benched| benched.0))
+        // A seat's own character, benched or not: its player's persona
+        // (using fixed `PcSlot` so seat rebindings keep the character's persona).
+        let persona = pc_slot
+            .map(|p| crate::input::Seat(p.0))
+            .or_else(|| {
+                avatar
+                    .map(|avatar| avatar.0)
+                    .or(benched.map(|benched| benched.0))
+            })
             .filter(|_| object.is_none())
             .and_then(|seat| crate::persona::of(&personas.0, seat))
             .cloned();
@@ -855,14 +865,31 @@ pub(super) fn scripts(
         *its_persona = persona;
         if let Some(avatar) = avatar {
             party.push((avatar.0, sim));
-            if object.is_none() {
+            if object.is_none() && (!multi_pc || pc_slot.is_none_or(|p| p.0 == 0)) {
                 own.push((avatar.0, sim));
             }
         }
-        if let Some(benched) = benched {
+        // A guest's character's `Benched` names its slot, not a seat.
+        if let Some(benched) = benched
+            && (!multi_pc || pc_slot.is_none_or(|p| p.0 == 0))
+        {
             own.push((benched.0, sim));
         }
+        if multi_pc
+            && !away
+            && let Some(entry) = pc_slot
+                .filter(|slot| slot.0 > 0)
+                .and_then(|slot| pc_roster.entry(slot.0))
+        {
+            co_pcs.push(script::CoPc {
+                id: sim,
+                seat: entry.seat.map(|seat| seat.0),
+                slot: entry.slot,
+                pending_tier: entry.pending_tier,
+            });
+        }
     }
+    co_pcs.sort_by_key(|pc| pc.slot);
     list.truncate(filled);
     party.sort();
     let mut picks = answers(&mut scripts.state, &inputs.0, &party);
@@ -909,7 +936,7 @@ pub(super) fn scripts(
         .or(leader_own);
     let fighters: BTreeMap<u32, &crate::combat::Fighter> = things
         .iter()
-        .filter_map(|(id, .., fighting, _, _, _)| Some((id.0.0, &fighting?.0)))
+        .filter_map(|(id, .., fighting, _, _, _, _)| Some((id.0.0, &fighting?.0)))
         .collect();
     // A companion another seat plays is that seat's, so the first seat
     // cannot lead through it.
@@ -1161,6 +1188,8 @@ pub(super) fn scripts(
         walks: &walks,
         minigame: game.0.as_ref().zip(level.minigame().map(|rules| &**rules)),
         held: held.world,
+        multi_pc,
+        co_pcs: &co_pcs,
     };
     let state = &mut scripts.state;
     // What players did with items: taken from containers (before the
@@ -1324,7 +1353,12 @@ pub(super) fn scripts(
     // TSL: a party member's player ordering a Force power in a duel that
     // forbids them.
     for who in &ordered.0 {
-        if script::in_party(&view, state, ObjectId(who.0)) {
+        if script::in_party(&view, state, ObjectId(who.0))
+            && view.co_pc(ObjectId(who.0)).is_none()
+            && view
+                .seat_of(ObjectId(who.0))
+                .is_none_or(|seat| seat == super::LEADER_SEAT.0)
+        {
             script::forfeit(&view, state, script::party::forfeit::FORCE_POWERS);
         }
     }
@@ -2593,11 +2627,15 @@ impl SimWorld {
                 let balanced = come_alive(state, library, &placed, &book);
                 self.balance(balanced);
             }
+            let multi_pc = self.world.resource::<super::PcRoster>().on;
             let mut players: Vec<(u8, ObjectId)> = self
                 .world
                 .query::<(&Id, &Avatar, Option<&Object>)>()
                 .iter(&self.world)
-                .filter(|(_, avatar, object)| super::switch::pc(avatar, *object))
+                .filter(|(_, avatar, object)| {
+                    super::switch::pc(avatar, *object)
+                        && (!multi_pc || avatar.0 == super::LEADER_SEAT)
+                })
                 .map(|(id, avatar, _)| (avatar.0.0, ObjectId(id.0.0)))
                 .collect();
             players.sort();

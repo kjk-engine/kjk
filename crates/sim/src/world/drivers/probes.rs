@@ -129,7 +129,7 @@ fn companion(template: &str, at: [f32; 3]) -> ObjectData {
 
 /// The probes' scripts (the party check, `PARTY`) and the companions'
 /// templates (what an install makes them again from).
-fn library() -> crate::script::Library {
+pub(in crate::world) fn library() -> crate::script::Library {
     let creatures = COMPANIONS
         .iter()
         .map(|template| {
@@ -324,7 +324,7 @@ int RemovePartyMember(int nNPC);
 /// of its entry, facing its way, and `library`: the level, and the
 /// companions' object numbers. The second stands 1.5 m to the side, so the
 /// first can run forward without meeting its body.
-fn ground() -> Result<(Level, [u32; 2]), String> {
+pub(in crate::world) fn ground() -> Result<(Level, [u32; 2]), String> {
     ground_with(Vec::new(), None)
 }
 
@@ -412,7 +412,7 @@ pub(in crate::world) fn party_world(
 }
 
 /// `party_world` on `ground` (a level and its companions' numbers).
-fn party_on(
+pub(in crate::world) fn party_on(
     (level, numbers): (Level, [u32; 2]),
     guests: Guests,
     seats: u8,

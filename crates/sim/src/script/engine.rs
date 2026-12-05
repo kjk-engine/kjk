@@ -2345,7 +2345,9 @@ impl Engine<'_> {
             // the companion it drives (`Event::leads`).
             GetPartyLeader => maybe(self.party().first().copied()),
             GetIsPartyLeader => truth(self.party().first() == Some(&object(args, 0))),
-            GetIsPlayerMadeCharacter => truth(view.party.contains(&object(args, 0))),
+            GetIsPlayerMadeCharacter => truth(
+                view.party.contains(&object(args, 0)) || view.co_pc(object(args, 0)).is_some(),
+            ),
             // A seat's commands act at once and are never queued (C14): no
             // one has a user's actions waiting.
             GetUserActionsPending => Value::Int(0),
@@ -2936,7 +2938,7 @@ impl Engine<'_> {
             // queued one she could not cast every round and never fought).
             GetHasSpell => {
                 let row = u16::try_from(int(args, 0)).ok();
-                truth(row.is_some_and(|row| self.can_cast(object(args, 1), row)))
+                truth(row.is_some_and(|row| self.can_cast(self.skilled(object(args, 1)), row)))
             }
             IsObjectPartyMember => truth(self.character(object(args, 0)).is_some_and(|c| c.party)),
             FindSubString => {
@@ -3412,7 +3414,7 @@ impl Engine<'_> {
             GetHasFeat | GetFeatAcquired => truth(
                 u16::try_from(int(args, 0))
                     .ok()
-                    .zip(self.character(object(args, 1)))
+                    .zip(self.character(self.skilled(object(args, 1))))
                     .is_some_and(|(feat, c)| c.feats.has(feat)),
             ),
             // TSL's: the feat without its prerequisites, and what learning
@@ -3426,6 +3428,9 @@ impl Engine<'_> {
                         let levels = sheet.level;
                         crate::combat::passive::learn(&mut sheet, feat, levels);
                         self.out.changes.push(Change::Sheet { who, sheet });
+                        if self.mirrors_to_guests(who) {
+                            self.out.changes.push(Change::MirrorFeat { feat });
+                        }
                     }
                 }
                 Value::Int(0)
@@ -3650,7 +3655,11 @@ impl Engine<'_> {
                         let light = sheet.good_evil > was;
                         self.out.statuses.push(StatusKind::Alignment { light });
                     }
+                    let good_evil = sheet.good_evil;
                     self.out.changes.push(Change::Sheet { who, sheet });
+                    if self.mirrors_to_guests(who) {
+                        self.out.changes.push(Change::MirrorAlignment { good_evil });
+                    }
                 }
                 Value::Int(0)
             }
@@ -3659,7 +3668,11 @@ impl Engine<'_> {
                 if let Some(c) = self.character(who) {
                     let mut sheet = self.out.sheet(who, c.worn);
                     sheet.good_evil = int(args, 1).clamp(0, 100) as u8;
+                    let good_evil = sheet.good_evil;
                     self.out.changes.push(Change::Sheet { who, sheet });
+                    if self.mirrors_to_guests(who) {
+                        self.out.changes.push(Change::MirrorAlignment { good_evil });
+                    }
                 }
                 Value::Int(0)
             }
@@ -4494,15 +4507,18 @@ impl Engine<'_> {
                 usize::try_from(int(args, 1))
                     .ok()
                     .filter(|ability| *ability < 6)
-                    .zip(self.character(object(args, 0)))
+                    .zip(self.character(self.skilled(object(args, 0))))
                     .map_or(0, |(ability, c)| i32::from(c.sheet.abilities[ability])),
             ),
             GetAbilityModifier => {
                 let ability = int(args, 0).clamp(0, 5) as usize;
-                Value::Int(self.character(object(args, 1)).map_or(0, |c| {
-                    c.sheet
-                        .modifier(crate::combat::sheet::Ability::ALL[ability])
-                }))
+                Value::Int(
+                    self.character(self.skilled(object(args, 1)))
+                        .map_or(0, |c| {
+                            c.sheet
+                                .modifier(crate::combat::sheet::Ability::ALL[ability])
+                        }),
+                )
             }
             GetIsLinkImmune => {
                 let immune_to = self.character(object(args, 0)).is_some_and(|c| {
@@ -6129,8 +6145,14 @@ impl Engine<'_> {
                 }
                 match made {
                     // TSL's fourth argument hides it; K1 has none.
-                    Some(made) if self.is_pc(on) && int(args, 3) == 0 => self.received(made),
-                    Some(_) => {}
+                    Some(made) => {
+                        if self.is_pc(on) && int(args, 3) == 0 {
+                            self.received(made);
+                        }
+                        if holder == inventory::PARTY {
+                            self.mirror_pc_gear(catalog, made);
+                        }
+                    }
                     None => self.trace(&format!("  no item template {:?}", text(args, 0))),
                 }
                 Value::Object(made.unwrap_or(ObjectId::INVALID))
@@ -6149,12 +6171,30 @@ impl Engine<'_> {
                 }
                 maybe(made)
             }
-            GetItemInSlot => Value::Object(
-                u8::try_from(int(args, 0))
-                    .ok()
-                    .and_then(|slot| self.state.in_slot(object(args, 1).0, slot))
-                    .unwrap_or(ObjectId::INVALID),
-            ),
+            // In a multi-PC session a slot empty on the protagonist or on a
+            // guest's character also looks at the others' worn plot items
+            // and disguises (`worn_beside`), so a key, mask or disguise
+            // check passes for whoever wears it. The item is the one worn:
+            // nothing is copied.
+            GetItemInSlot => {
+                let who = object(args, 1);
+                let found = u8::try_from(int(args, 0)).ok().and_then(|slot| {
+                    self.state.in_slot(who.0, slot).or_else(|| {
+                        self.worn_beside(who).into_iter().find_map(|other| {
+                            self.state.in_slot(other.0, slot).filter(|item| {
+                                self.state.items.get(&item.0).is_some_and(|held| {
+                                    held.plot
+                                        || self
+                                            .state
+                                            .item_facts(catalog, &held.template)
+                                            .is_some_and(|facts| facts.gear.disguise.is_some())
+                                })
+                            })
+                        })
+                    })
+                });
+                Value::Object(found.unwrap_or(ObjectId::INVALID))
+            }
             GetFirstItemInInventory => {
                 let carried = self
                     .state
@@ -6172,14 +6212,26 @@ impl Engine<'_> {
                         .is_some_and(|facts| facts.tag == tag)
                 };
                 let items = &self.state.items;
-                // Its own (worn or carried), or its holder's carried: the
-                // first by id.
+                // Its own (worn or carried), or its holder's carried (the
+                // party's, for a guest's character too): the first by id.
+                // Else, in a multi-PC session, what the protagonist or the
+                // guests' characters wear (`worn_beside`).
                 let own = items.held_by(who.0).find(tagged);
                 let carried = items
                     .held_by(holder)
                     .filter(|(_, held)| held.slot.is_none())
                     .find(tagged);
-                let found = own.into_iter().chain(carried).map(|(id, _)| id).min();
+                let found = own
+                    .into_iter()
+                    .chain(carried)
+                    .map(|(id, _)| id)
+                    .min()
+                    .or_else(|| {
+                        (self.worn_beside(who).into_iter())
+                            .filter_map(|other| items.held_by(other.0).find(tagged))
+                            .map(|(id, _)| id)
+                            .min()
+                    });
                 Value::Object(found.map_or(ObjectId::INVALID, ObjectId))
             }
             GetItemPossessor => Value::Object(possessor(self.state, view, item)),
@@ -6368,6 +6420,9 @@ impl Engine<'_> {
                 }
                 if self.is_pc(receiver) && !had && self.pc_holds(item) {
                     self.received(item);
+                }
+                if to == inventory::PARTY && !had {
+                    self.mirror_pc_gear(catalog, item);
                 }
                 Value::Int(0)
             }
@@ -6642,21 +6697,75 @@ impl Engine<'_> {
             return id;
         };
         let stands_in = talk.running == Some(id) || self.party().first() == Some(&id);
-        if stands_in && user != id && self.view.seat_of(user).is_some() {
+        if stands_in
+            && user != id
+            && (self.view.seat_of(user).is_some() || self.view.co_pc(user).is_some())
+        {
             user
         } else {
             id
         }
     }
 
-    /// Whether `id` is a player's character: a PC, the companion leading in
-    /// its player's hands (`leading`), or the one a guest drives into or
-    /// out of the trigger this run is for (`Event::guest`; `GetIsPC`). What
-    /// a script gives or takes from one is told in the status summary.
+    /// Whether `id` is a player's character: a PC, a guest's character in
+    /// the area, the companion leading in its player's hands (`leading`), or
+    /// the one a guest drives into or out of the trigger this run is for
+    /// (`Event::guest`; `GetIsPC`).
     pub(super) fn is_pc(&self, id: ObjectId) -> bool {
         self.main_characters().contains(&id)
+            || self.view.co_pc(id).is_some()
             || self.leading() == Some(id)
             || self.event.guest == Some(id)
+    }
+
+    /// Whether what a script does to `who` reaches the guests' characters
+    /// too: `who` is the protagonist of a multi-PC session.
+    pub(super) fn mirrors_to_guests(&self, who: ObjectId) -> bool {
+        self.view.multi_pc && self.view.party.first() == Some(&who)
+    }
+
+    /// The other player characters whose worn items a check of `who`'s
+    /// looks at when `who` lacks one (`GetItemInSlot`,
+    /// `GetItemPossessedBy`), in a multi-PC session: for the protagonist the
+    /// guests' characters in the area, for a guest's character the
+    /// protagonist. None otherwise.
+    fn worn_beside(&self, who: ObjectId) -> Vec<ObjectId> {
+        if !self.view.multi_pc {
+            return Vec::new();
+        }
+        let protagonist = self.main_characters().first().copied();
+        if protagonist == Some(who) {
+            self.view.co_pcs.iter().map(|pc| pc.id).collect()
+        } else if self.view.co_pc(who).is_some() {
+            protagonist.into_iter().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Mirror the Protagonist's first non-plot lightsaber and first non-plot Jedi robe
+    /// (one basic copy per Guest Co-PC in `PARTY`) when first acquired, in a
+    /// multi-PC session.
+    fn mirror_pc_gear(&mut self, catalog: &inventory::Catalog, item: ObjectId) {
+        if !self.view.multi_pc {
+            return;
+        }
+        let Some(facts) = self
+            .state
+            .items
+            .get(&item.0)
+            .filter(|held| !held.plot)
+            .and_then(|held| self.state.item_facts(catalog, &held.template))
+        else {
+            return;
+        };
+        let saber = !self.state.pc_saber_mirrored && items::is_basic_saber(facts);
+        let robe = !self.state.pc_robe_mirrored && items::is_basic_robe(facts);
+        if saber || robe {
+            self.state.pc_saber_mirrored |= saber;
+            self.state.pc_robe_mirrored |= robe;
+            self.out.changes.push(Change::MirrorPcGear { saber, robe });
+        }
     }
 
     /// Whether item `item` is a player's character's: the party's (its
@@ -6947,6 +7056,11 @@ impl Engine<'_> {
         if made {
             let to = moved(was);
             influence::set_alignment(self.view, self.out, who, to);
+            if self.mirrors_to_guests(who) {
+                self.out
+                    .changes
+                    .push(Change::MirrorAlignment { good_evil: to });
+            }
             if !quiet {
                 if declared(self.view.module, influence::PC_ALIGNMENT, Global::Number) {
                     set_global(

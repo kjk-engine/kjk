@@ -105,6 +105,9 @@ pub enum Action {
     Solo,
     /// While the seat watches (I30 P3): follow the next party member.
     Follow,
+    /// A guest's character in a multi-PC session goes to stand beside the
+    /// party's leader (`sim::action::Action::WarpToLeader`).
+    WarpToLeader,
     Break,
     Ready,
     /// Turn between the own eyes and JA's camera (`play_view::CameraMode`).
@@ -165,7 +168,7 @@ pub(crate) const UNBOUND: &str = "none";
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 64] = [
     (
         Action::Forward,
         "forward",
@@ -482,6 +485,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
         "follow",
         "Follow the next (watching)",
         Some(Input::Key(KeyCode::KeyN)),
+        false,
+    ),
+    (
+        Action::WarpToLeader,
+        "warp_to_leader",
+        "Go to the party leader",
+        Some(Input::Key(KeyCode::F7)),
         false,
     ),
     (
@@ -1206,6 +1216,24 @@ const VOLUMES: [(Bus, &str); 4] = [
 
 /// The key of this install's host id (`Settings::host_id`).
 pub(crate) const HOST_ID: &str = "host.id";
+/// The key of this install's secret player id (`Settings::player_secret`).
+pub(crate) const PLAYER_ID: &str = "player.id";
+
+/// 64 random bits as 16 hexadecimal digits, never all zeros.
+fn random_id() -> String {
+    let key = crate::solo::random_key();
+    let id = u64::from_le_bytes(key[..8].try_into().unwrap_or([1; 8])).max(1);
+    format!("{id:016x}")
+}
+
+/// The secret player id `text` keeps, if it is one: 16 hexadecimal digits,
+/// not all zeros.
+fn secret_of(text: &str) -> Option<u64> {
+    (text.len() == 16)
+        .then(|| u64::from_str_radix(text, 16).ok())
+        .flatten()
+        .filter(|id| *id != 0)
+}
 
 /// The key of the layout of the key bindings a file was saved with, and
 /// the layout now: 2 moved the medpac, stim and shield to the number row,
@@ -1497,9 +1525,14 @@ impl Settings {
         }
         settings.path = path;
         if !settings.values.contains_key(HOST_ID) {
-            let key = crate::solo::random_key();
-            let id = key[..8].iter().map(|byte| format!("{byte:02x}")).collect();
-            settings.values.insert(HOST_ID.into(), id);
+            settings.values.insert(HOST_ID.into(), random_id());
+            changed = true;
+        }
+        // The secret player id is made apart from the host id, which save
+        // copies show the host's players. One that does not read is made
+        // again: an id every broken install shared would be no secret.
+        if settings.value(PLAYER_ID).and_then(secret_of).is_none() {
+            settings.values.insert(PLAYER_ID.into(), random_id());
             changed = true;
         }
         if changed {
@@ -1521,6 +1554,15 @@ impl Settings {
     /// The value set for `key`, if any.
     pub fn value(&self, key: &str) -> Option<&str> {
         self.values.get(key).map(String::as_str)
+    }
+
+    /// This install's secret player id: 64 random bits made once, which
+    /// this game sends only to the hosts it joins
+    /// (`net::wire::Credentials::player`). Nothing shows it and no report
+    /// keeps it. Settings that hold none (made without a file) give 0, no
+    /// id.
+    pub fn player_secret(&self) -> u64 {
+        self.value(PLAYER_ID).and_then(secret_of).unwrap_or(0)
     }
 
     /// This install's host id: its players' copies of its saves say it,

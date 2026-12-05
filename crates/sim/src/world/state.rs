@@ -16,6 +16,7 @@ pub(super) type EntityRow = (
     Option<&'static PlayerSheet>,
     Option<&'static Bolt>,
     Option<&'static Benched>,
+    Option<&'static PcSlot>,
 );
 
 /// An entity's state as plain values at `time_ms`.
@@ -36,6 +37,7 @@ pub(super) fn entity_state(
         sheet,
         bolt,
         benched,
+        pc_slot,
     ) = row;
     let player = player.map(|player| player.0);
     let (position, velocity) = match (&player, motion, placed, bolt) {
@@ -51,10 +53,17 @@ pub(super) fn entity_state(
     EntityState {
         id: id.0,
         // A driven companion stays its object (its driver is
-        // in its mind); a benched character its seat's avatar.
-        kind: match (avatar.map(|a| a.0).or(benched.map(|b| b.0)), object, bolt) {
+        // in its mind); a custom PC keeps its fixed `PcSlot` even when
+        // bound to another seat or benched.
+        kind: match (
+            pc_slot
+                .map(|p| Seat(p.0))
+                .or_else(|| avatar.map(|a| a.0).or(benched.map(|b| b.0))),
+            object,
+            bolt,
+        ) {
             (_, Some(object), _) => Kind::Object(object.kind, object.index),
-            (Some(seat), None, _) => Kind::Avatar(seat),
+            (Some(slot), None, _) => Kind::Avatar(slot),
             (None, None, Some(_)) => Kind::Missile,
             (None, None, None) => Kind::Wanderer,
         },
@@ -118,10 +127,11 @@ impl SimWorld {
         let mut authority = SimRng::new(config.seed, 1);
         let mut entities = Vec::new();
         let mut next_id = 0;
-        // Under `Guests::Companions` only seat 0 has a player of its own.
+        // Under `Guests::Companions` or `Guests::PartyPcs`, only slot 0 starts as an initial entity;
+        // Guest Co-PCs are spawned via `spawn_guest_pc`.
         let players = match config.guests {
             Guests::Avatars => config.seats,
-            Guests::Companions => config.seats.min(1),
+            Guests::Companions | Guests::PartyPcs => config.seats.min(1),
         };
         for seat in 0..players {
             let [x, y, z] = config.spawn;
@@ -213,6 +223,9 @@ impl SimWorld {
             waiting: Vec::new(),
             damage_taken: Default::default(),
             cheats: Default::default(),
+            multi_pc: config.guests == Guests::PartyPcs,
+            pc_roster: Vec::new(),
+            seat_players: Vec::new(),
             shared: SimRng::new(config.seed, 0),
             authority,
             next_id,
@@ -262,7 +275,15 @@ impl SimWorld {
         let away = switch::leaves_area_with_rules(game, &world.resource::<super::RuleBookRes>().0);
         for entity in &snapshot.entities {
             let mut spawned = world.spawn(Id(entity.id));
-            sync_entity(&mut spawned, entity, &instances, &driving, tsl, away);
+            sync_entity(
+                &mut spawned,
+                entity,
+                &instances,
+                &driving,
+                tsl,
+                away,
+                &snapshot.pc_roster,
+            );
         }
         let schedule = build_schedule();
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
@@ -371,7 +392,15 @@ impl SimWorld {
                 }
                 None => self.world.spawn(Id(entity.id)),
             };
-            sync_entity(&mut em, entity, &instances, &driving, tsl, away);
+            sync_entity(
+                &mut em,
+                entity,
+                &instances,
+                &driving,
+                tsl,
+                away,
+                &snapshot.pc_roster,
+            );
         }
         Ok(())
     }
@@ -433,6 +462,9 @@ impl SimWorld {
         let in_combat = self.world.resource::<InCombat>().0;
         let party = self.world.resource::<party::PartyState>();
         let (paused_by, ready) = (party.paused_by, party.ready.clone());
+        let pcs = self.world.resource::<PcRoster>();
+        let (multi_pc, pc_roster, seat_players) =
+            (pcs.on, pcs.entries.clone(), pcs.players.clone());
         // The rows (references) put in id order before each (large) state
         // is made; ids are unique, so an unstable sort orders them one way.
         let mut rows: Vec<_> = self.rows.iter(&self.world).collect();
@@ -479,6 +511,9 @@ impl SimWorld {
             targeted_blocks: self.world.resource::<super::Rules>().1,
             damage_taken: self.world.resource::<super::DamageTaken>().0,
             cheats: self.world.resource::<super::CheatState>().0,
+            multi_pc,
+            pc_roster,
+            seat_players,
             shared,
             authority,
             next_id,
@@ -562,6 +597,11 @@ fn populate_resources(
     });
     world.insert_resource(NextId(snapshot.next_id));
     world.insert_resource(SeatsHeld(snapshot.seats_held));
+    world.insert_resource(PcRoster {
+        on: snapshot.multi_pc,
+        entries: snapshot.pc_roster.clone(),
+        players: snapshot.seat_players.clone(),
+    });
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));
     world.insert_resource(super::CheatState(snapshot.cheats));
@@ -656,9 +696,10 @@ fn sync_entity(
     driving: &[Seat],
     tsl: bool,
     away: bool,
+    pc_roster: &[crate::snapshot::PcEntry],
 ) {
     match entity.kind {
-        Kind::Avatar(seat) => {
+        Kind::Avatar(slot) => {
             let player = entity
                 .player
                 .unwrap_or_else(|| MotionState::standing(scale(entity.position, 1.0 / UNIT), 0.0));
@@ -667,10 +708,17 @@ fn sync_entity(
                 sheet.flags |= flags::TSL;
             }
             let fighter = entity.fighter.unwrap_or_else(|| Fighter::of(&sheet));
-            em.insert((Player(player), Fighting(fighter), PlayerSheet(sheet)));
-            if driving.contains(&seat) {
+            em.insert((
+                PcSlot(slot.0),
+                Player(player),
+                Fighting(fighter),
+                PlayerSheet(sheet),
+            ));
+            if let Some(entry) = pc_roster.iter().find(|entry| entry.slot == slot.0) {
+                super::co_pcs::put_body(em, entry);
+            } else if driving.contains(&slot) {
                 em.remove::<Avatar>();
-                em.insert(Benched(seat));
+                em.insert(Benched(slot));
                 if away {
                     em.insert(Away);
                 } else {
@@ -678,7 +726,7 @@ fn sync_entity(
                 }
             } else {
                 em.remove::<(Benched, Away)>();
-                em.insert(Avatar(seat));
+                em.insert(Avatar(slot));
             }
         }
         Kind::Wanderer => {

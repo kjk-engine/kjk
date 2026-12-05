@@ -1,0 +1,7 @@
+# The stories of the screens in crates/ui/src/screens/own_character.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "A guest's choice of character in a multi-PC co-op game: make a new character, take their own parked character, borrow another absent player's character, or play a companion."
+
+[[story]]
+name = "Choosing a character"
+screen = "own_character"

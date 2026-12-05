@@ -93,6 +93,8 @@ const CHOOSE: u8 = 17;
 const READY: u8 = 18;
 const START: u8 = 19;
 const CLOSED: u8 = 20;
+const SUBMIT_CHARACTER: u8 = 21;
+const CREATING: u8 = 22;
 
 /// Bytes of a save copy in one `SaveCopy` message. A connection sends a
 /// part only when nothing else of its reliable channel is in flight, so a
@@ -305,6 +307,10 @@ pub enum Message<'a> {
     Start,
     /// The lobby ended, with the reason a player reads.
     Closed(String),
+    /// A player submitted their custom character in the lobby.
+    SubmitCharacter(Box<::session::lobby::LobbyCharacter>),
+    /// Whether a player is currently inside character creation in the lobby.
+    Creating(bool),
 }
 
 impl Message<'_> {
@@ -405,6 +411,10 @@ impl Message<'_> {
                 match pick {
                     ::session::lobby::Pick::Hero => out.push(0),
                     ::session::lobby::Pick::Companion(npc) => out.extend_from_slice(&[1, *npc]),
+                    ::session::lobby::Pick::CustomPc(pc_slot) => {
+                        out.extend_from_slice(&[2, *pc_slot])
+                    }
+                    ::session::lobby::Pick::NewPc => out.push(3),
                 }
                 out.push(u8::from(*swap));
             }
@@ -414,6 +424,11 @@ impl Message<'_> {
                 out.push(CLOSED);
                 put_text(out, reason);
             }
+            Message::SubmitCharacter(character) => {
+                out.push(SUBMIT_CHARACTER);
+                super::lobby::put_lobby_character(out, character);
+            }
+            Message::Creating(on) => out.extend_from_slice(&[CREATING, u8::from(*on)]),
         }
     }
 
@@ -531,6 +546,8 @@ impl Message<'_> {
                 pick: match input.u8("pick")? {
                     0 => ::session::lobby::Pick::Hero,
                     1 => ::session::lobby::Pick::Companion(input.u8("npc")?),
+                    2 => ::session::lobby::Pick::CustomPc(input.u8("pc slot")?),
+                    3 => ::session::lobby::Pick::NewPc,
                     _ => return Err(WireError::Invalid { what: "pick" }),
                 },
                 swap: input.u8("swap")? != 0,
@@ -538,6 +555,10 @@ impl Message<'_> {
             READY => Message::Ready(input.u8("ready")? != 0),
             START => Message::Start,
             CLOSED => Message::Closed(input.text("reason")?),
+            SUBMIT_CHARACTER => {
+                Message::SubmitCharacter(Box::new(super::lobby::read_lobby_character(&mut input)?))
+            }
+            CREATING => Message::Creating(input.u8("creating")? != 0),
             got => {
                 return Err(WireError::Kind {
                     what: "message",

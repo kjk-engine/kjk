@@ -119,6 +119,8 @@ struct Placed {
     /// Which of the Form slot and the feat slot the HUD shows, inside the
     /// frame after the slots (`hud::EXTRA`).
     extras: [bool; 2],
+    /// How many party portraits the HUD shows (`hud::portraits_extra`).
+    portraits: usize,
 }
 
 /// KOTOR's HUD as kept between frames (`Hud::kept`): all of it but what
@@ -142,6 +144,7 @@ struct Moving {
     under: Vec<Quad>,
     arrow: Option<Quad>,
     duel: Vec<Quad>,
+    badges: Vec<Quad>,
 }
 
 /// All the kept part of KOTOR's HUD is drawn from (`Hud::layer`): the
@@ -275,6 +278,7 @@ impl Hud {
             slots: vm.hud.as_ref().map_or(0, |hud| hud.bar.len()),
             extras: (vm.hud.as_ref())
                 .map_or([false; 2], |hud| hud.extra().map(|slot| slot.is_some())),
+            portraits: vm.party.len().clamp(3, 6),
         };
         let (layout, source, _) = self.layout()?;
         if let Some((last, placed)) = &self.placed
@@ -288,6 +292,7 @@ impl Hud {
             hud::to_top(&mut gui);
         }
         hud::bar_extra(&mut gui, from.slots, from.extras);
+        hud::portraits_extra(&mut gui, from.portraits);
         hud::solo_beside_portrait(&mut gui);
         if from.cross {
             hud::bar_cross(&mut gui);
@@ -436,7 +441,7 @@ impl Hud {
         // drawing of the whole HUD gives.
         let (arrow_at, duel_at) = (kept.arrow_at, kept.duel_at);
         let arrows = usize::from(moving.arrow.is_some());
-        let added = moving.under.len() + arrows + moving.duel.len();
+        let added = moving.under.len() + arrows + moving.duel.len() + moving.badges.len();
         let mut quads = Vec::with_capacity(kept.out.quads.len() + added);
         quads.extend_from_slice(&moving.under);
         quads.extend_from_slice(&kept.out.quads[..arrow_at]);
@@ -444,6 +449,7 @@ impl Hud {
         quads.extend_from_slice(&kept.out.quads[arrow_at..duel_at]);
         quads.extend_from_slice(&moving.duel);
         quads.extend_from_slice(&kept.out.quads[duel_at..]);
+        quads.extend_from_slice(&moving.badges);
         // What pulses was drawn at full alpha: this frame's pulse dims it.
         for range in &kept.pulses {
             let mut moved = moving.under.len();
@@ -541,7 +547,7 @@ impl Hud {
     /// `Hud::layer` draws them each frame and keeps the rest of the HUD.
     fn moving(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<Moving> {
         let shown = frame.vm.hud.as_ref()?;
-        if shown.minimap.is_none() && shown.duel.is_none() {
+        if shown.minimap.is_none() && shown.duel.is_none() && frame.vm.badges.is_empty() {
             return None;
         }
         let placed = self.gui(frame.assets, frame.vm, window)?;
@@ -554,17 +560,19 @@ impl Hud {
                 .minimap
                 .as_ref()
                 .and_then(|view| hud::minimap(gui, view, stretch, assets, source));
-            let mut duel = DrawList::default();
-            if shown.duel.is_some() {
-                let mut painter = brush.painter(assets, source);
-                if let Some(art) = hud::BarArt::vitality(gui, &mut painter) {
-                    hud::duel_bars(gui, vm, art, stretch, &mut duel);
-                }
+            let (mut duel, mut badges) = (DrawList::default(), DrawList::default());
+            let mut painter = brush.painter(assets, source);
+            if shown.duel.is_some()
+                && let Some(art) = hud::BarArt::vitality(gui, &mut painter)
+            {
+                hud::duel_bars(gui, vm, art, stretch, &mut duel);
             }
+            hud::badges(gui, vm, &mut painter, &mut badges);
             Some(Moving {
                 under: minimap.iter().flat_map(hud::Minimap::under).collect(),
                 arrow: minimap.and_then(|minimap| minimap.arrow),
                 duel: duel.quads,
+                badges: badges.quads,
             })
         })
     }

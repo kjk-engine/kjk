@@ -785,6 +785,78 @@ pub enum Notice {
     /// Why the seat's cheat order was refused (`world::cheats`), told to
     /// that seat's player. An order carried out sends no notice.
     Cheat(crate::cheats::Outcome),
+    /// Why the seat's order about a guest's own character was refused
+    /// (`world::co_pcs`), told to that seat's player.
+    PcRefused(PcRefusal),
+    /// The player whose character the seat borrowed came back and plays
+    /// it again (`world::co_pcs`). The seat's player has no character of
+    /// their own to go back to, so the seat plays nothing until its player
+    /// chooses again.
+    PcTakenBack,
+}
+
+/// Why an order about a guest's own character (a Co-PC) was refused:
+/// making one (`Action::CreateCharacter`), claiming one (`Action::ClaimPc`),
+/// picking its second class (`Action::PickMulticlass`), warping it
+/// (`Action::WarpToLeader`), or a host's order (`SimWorld::claim_pc` and the
+/// rest).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PcRefusal {
+    /// The session is not a multi-PC one.
+    NotMultiPc,
+    /// The first seat plays the story's protagonist and no other character.
+    FirstSeat,
+    /// No guest's character is in that slot.
+    NoSuchCharacter,
+    /// Another seat plays that character now.
+    Taken { by: Seat },
+    /// The seat's player already has a character of their own.
+    HasOne,
+    /// All three slots for guests' characters are taken.
+    NoSlot,
+    /// The character is not one the game's own creation screen makes: a
+    /// class it does not offer, scores it cannot buy, a name too long, or
+    /// picks its first level does not offer.
+    Creation,
+    /// The character has no second class left to pick, or may not take
+    /// that class.
+    NoClassToPick,
+    /// The character is down.
+    Downed,
+    /// A conversation or a cutscene holds the world.
+    NotNow,
+    /// Only a character parked out of the area can be retired.
+    NotParked,
+    /// The character's own player is in the game: only they may play it.
+    OwnerHere,
+    /// Only the host gives that order (`Action::Host`).
+    HostOnly,
+}
+
+impl std::fmt::Display for PcRefusal {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PcRefusal::NotMultiPc => {
+                write!(out, "This game has no characters of the players' own.")
+            }
+            PcRefusal::FirstSeat => write!(out, "The host plays the main character."),
+            PcRefusal::NoSuchCharacter => write!(out, "There is no such character."),
+            PcRefusal::Taken { by } => write!(out, "Player {} plays that character.", by.0 + 1),
+            PcRefusal::HasOne => write!(out, "You already have a character of your own."),
+            PcRefusal::NoSlot => write!(out, "The party has no room for another character."),
+            PcRefusal::Creation => write!(out, "That character cannot be made."),
+            PcRefusal::NoClassToPick => write!(out, "That class cannot be taken now."),
+            PcRefusal::Downed => write!(out, "A character who is down cannot do that."),
+            PcRefusal::NotNow => write!(out, "That cannot be done during a conversation."),
+            PcRefusal::NotParked => {
+                write!(out, "Only a character out of the party can be retired.")
+            }
+            PcRefusal::OwnerHere => {
+                write!(out, "That character's own player is in the game.")
+            }
+            PcRefusal::HostOnly => write!(out, "Only the host can give that order."),
+        }
+    }
 }
 
 impl Notice {

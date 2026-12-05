@@ -430,8 +430,7 @@ pub(super) fn new_or_load() -> Vec<Check> {
     let bad_port = press(&mut host, &mut assets, &vm, "BTN_SAVELOAD");
     host.step(&mut assets, &vm, &keys(&[Key::Backspace; 8]));
     host.step(&mut assets, &vm, &typed("29171"));
-    press(&mut host, &mut assets, &vm, "BTN_SAVELOAD");
-    let hosted = super::chargen::quick(&mut host, &mut assets, &vm);
+    let hosted = press(&mut host, &mut assets, &vm, "BTN_SAVELOAD");
     vec![check("new_or_load", {
         expect(
             &format!("New game first: {first_row:?}"),
@@ -452,13 +451,13 @@ pub(super) fn new_or_load() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("two seats on 29171, as the character made: {hosted:?}"),
+                &format!("two seats on 29171 open lobby directly: {hosted:?}"),
                 hosted
                     == vec![Intent::Session(SessionIntent::Host {
                         save: None,
                         seats: 2,
                         port: 29171,
-                        character: super::chargen::made(),
+                        character: None,
                         campaign: None,
                     })],
             )
@@ -803,7 +802,7 @@ pub(super) fn saves() -> Vec<Check> {
                     && hosted
                         == vec![Intent::Session(SessionIntent::Host {
                             save: Some("quick".into()),
-                            seats: crate::screens::main_menu::SEATS % 3 + 1,
+                            seats: crate::screens::main_menu::SEATS % 4 + 1,
                             port: crate::intent::DEFAULT_PORT,
                             character: None,
                             campaign: None,

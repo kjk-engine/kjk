@@ -203,6 +203,11 @@ impl Step<'_> {
         } else {
             entering.unwrap_or(start.pc)
         };
+        let initiator = if start.asker != ObjectId::INVALID {
+            start.asker
+        } else {
+            listener
+        };
         self.state.talk.conversations.push(Conversation {
             id,
             dialog: start.dialog,
@@ -218,6 +223,7 @@ impl Step<'_> {
             locked: party || story_abort(library, dlg),
             lock_turn: self.state.lock_turn.iter().copied().map(ObjectId).collect(),
             lock_head: self.state.lock_head.iter().copied().map(ObjectId).collect(),
+            initiator,
             ..Conversation::default()
         });
         if let Some(who) = gathers {
