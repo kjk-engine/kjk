@@ -883,12 +883,21 @@ impl Graphics {
                 strings::OFF
             }
             .to_string(),
+            // Before the game has listed the window's modes, the saved
+            // ones show.
             Kind::WindowMode => (self.display(vm))
-                .map_or("", |(_, choice)| mode_name(&choice.mode))
+                .map_or_else(
+                    || match setting(vm, "display.mode") {
+                        "" => "",
+                        mode => mode_name(mode),
+                    },
+                    |(_, choice)| mode_name(&choice.mode),
+                )
                 .to_string(),
-            Kind::Resolution => self
-                .display(vm)
-                .map_or_else(String::new, |(_, choice)| size_name(choice)),
+            Kind::Resolution => self.display(vm).map_or_else(
+                || setting(vm, "display.size").replacen('x', " x ", 1),
+                |(_, choice)| size_name(choice),
+            ),
             Kind::Method => METHODS[method_and_tier(antialias(vm)).0].to_string(),
             Kind::Tier => {
                 let (method, tier) = method_and_tier(antialias(vm));
