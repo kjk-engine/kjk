@@ -8060,10 +8060,13 @@ fn minigame_coop() {
 /// pad met over its drawn width (QUIRKS.md Q-0766), a buoy met only by the
 /// swoop's middle; no install. The accel pad check was added on 2026-12-05
 /// for https://github.com/kjk-engine/kjk/issues/1052 and approved by David
-/// on 2026-12-05.
+/// on 2026-12-05. Two more accel pad checks were proposed on 2026-12-05
+/// and await approval: a script that sets the pad's sphere turns its reach
+/// off (`accel_pad_sphere_set_by_script`), and a snapshot from before the
+/// reach reads it as 0 (`accel_pad_old_snapshot`).
 #[test]
 fn minigame_swoop() {
-    probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 8);
+    probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 10);
 }
 
 /// The galaxy map and the game's end: `sim::galaxy::probes`, on the
