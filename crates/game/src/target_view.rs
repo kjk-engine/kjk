@@ -166,7 +166,7 @@ const AIM_PASSES: usize = 4;
 /// where the camera will stand when it ends, worked out again from each
 /// aim (`AIM_PASSES`), so that one turn lands on the object, with no
 /// correction after it. Without a pivot it is aimed from the camera.
-fn camera_turn(
+pub(crate) fn camera_turn(
     middle: [f32; 3],
     pivot: Option<Vec3>,
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,

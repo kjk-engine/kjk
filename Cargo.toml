@@ -101,6 +101,10 @@ bevy = { version = "0.19.1", default-features = false, features = [
     "bevy_picking",
     "ui_picking",
     "bevy_gilrs",
+    # The aim assist's debug drawing of its cones and target
+    # (`game::aim_assist`), off unless the player turns it on.
+    "bevy_gizmos",
+    "bevy_gizmos_render",
     "bevy_log",
     "png",
     "trace",

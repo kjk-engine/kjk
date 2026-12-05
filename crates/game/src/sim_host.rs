@@ -1013,6 +1013,7 @@ impl Plugin for SimHostPlugin {
         // The keys and the pads play reads (`pad::Actions`), with or
         // without the screens (`kjk sim view` drives seat 0 by them).
         app.add_plugins((crate::pad::PadPlugin, crate::camera_tune::CameraTunePlugin))
+            .add_plugins(crate::aim_assist::AimAssistPlugin)
             .init_resource::<Waited>()
             .init_resource::<CameraAim>()
             .init_resource::<ReloadRequest>()
@@ -1287,6 +1288,12 @@ pub(crate) struct PlayerInput<'w, 's> {
     summary: Option<Res<'w, crate::progress::SummaryHold>>,
     wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
     photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    /// Aim assist for a controller with a gun in hand (`aim_assist`).
+    aim: (
+        Option<Res<'w, crate::aim_assist::AimLock>>,
+        Option<Res<'w, crate::aim_assist::AimAssistTune>>,
+        Res<'w, Time>,
+    ),
 }
 
 /// A frame's `PlayerInput`.
@@ -1311,6 +1318,33 @@ impl PlayerInput<'_, '_> {
     /// Photo mode, while it is on (`photo_mode`).
     pub(crate) fn photo(&self) -> Option<&crate::photo_mode::PhotoMode> {
         self.photo.as_deref().filter(|photo| photo.is_on())
+    }
+
+    /// The right stick's turn `pad` with aim assist applied
+    /// (`aim_assist::assist`). Aim assist helps a controller alone: never
+    /// while the mouse turns the view, the keys and the mouse were played
+    /// with last, or the run has no window. It moves the view only while
+    /// the player pushes a stick.
+    fn assisted(&self, pad: Vec2, actions: Option<&Actions>, mouse: Vec2, headless: bool) -> Vec2 {
+        let (Some(actions), (Some(aim), Some(tune), time)) = (actions, &self.aim) else {
+            return pad;
+        };
+        if headless
+            || !tune.on
+            || mouse != Vec2::ZERO
+            || !matches!(actions.device, crate::pad::Device::Pad(_))
+        {
+            return pad;
+        }
+        let moving = actions.stick != Vec2::ZERO;
+        crate::aim_assist::assist(
+            pad,
+            actions.aim.length(),
+            moving,
+            aim,
+            tune,
+            time.delta_secs(),
+        )
     }
 
     pub(crate) fn read(&self, snapshot: &Snapshot, seat: Seat) -> Read {
@@ -1362,6 +1396,7 @@ impl PlayerInput<'_, '_> {
                 .map_or(0.0, |fighter| fighter.shooting.aim_share());
             crate::pad::aimed_turn(pad, raised)
         };
+        let pad = self.assisted(pad, actions.as_ref(), mouse, headless);
         let direct = actions.map_or(Vec2::ZERO, |actions| actions.look);
         let stick = pad + direct;
         // The orbit held, or the player standing with Always Face Forward

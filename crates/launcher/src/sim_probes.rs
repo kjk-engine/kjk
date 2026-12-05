@@ -33,6 +33,7 @@ const GROUPS: &[Group] = &[
     ("menu music", kjk_game::ambience::menu_music_probes),
     ("sound groups", asset_odyssey::sound::group_probes),
     ("pad", kjk_game::pad::probes),
+    ("aim assist", kjk_game::aim_assist::probes),
     ("camera sizes", kjk_game::display::probes),
     ("sharpening", kjk_game::sharpen::probes),
     ("scene hold", kjk_game::scene_hold_probes),

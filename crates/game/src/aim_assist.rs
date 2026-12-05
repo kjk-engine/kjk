@@ -1,0 +1,583 @@
+//! Aim assist for a controller with a gun in hand.
+//!
+//! Aim assist helps a player who aims with a controller's right stick. It
+//! never helps the mouse. It only works while the character the player
+//! moves holds a blaster. It has three parts, each tuned on the controller
+//! options' Aim Assist Tuning page (`AimAssistTune`).
+//!
+//! * Friction. While the reticle is over or near an enemy, the right stick
+//!   turns the view slower, so the reticle stays on the enemy and does not
+//!   overshoot it.
+//! * Magnetism. While the player pushes either stick, the view follows an
+//!   enemy that moves across it (or that the player strafes past), and is
+//!   drawn gently toward it.
+//! * The sights' snap. As the player raises the gun to aim down its sights,
+//!   the view is drawn toward an enemy close to the reticle for a moment.
+//!
+//! The view is never turned while both sticks rest. A player who pushes the
+//! right stick hard away from the enemy turns away with no assist at all.
+//!
+//! Each frame, after the camera has moved, `scan` picks the enemy to help
+//! with (`AimLock`). On the next frame `assist` changes the stick's turn as
+//! play reads it (`sim_host::PlayerInput::read`). Every turn it adds is
+//! worked out from the frame's time, so the assist is as strong at 30
+//! frames a second as at 144.
+
+use bevy::prelude::*;
+
+use crate::lifecycle_view::SceneCamera;
+use crate::pad::{Actions, Device};
+use crate::sim_host::{OwnSeat, PresentedDoors, PresentedSnapshot, SceneSwap};
+
+/// The setting that turns aim assist on or off (on while unset).
+pub(crate) const ON: &str = ui::screens::options::AIM_ASSIST;
+/// The farthest an enemy is helped with while the gun is fired from the
+/// hip (metres).
+pub(crate) const HIP_RANGE: &str = ui::screens::options::AIM_HIP_RANGE;
+/// The farthest an enemy is helped with while the gun is raised to aim down
+/// its sights (metres).
+pub(crate) const ADS_RANGE: &str = ui::screens::options::AIM_ADS_RANGE;
+/// The inner cone round the reticle (degrees), in which the sights' snap
+/// works.
+pub(crate) const INNER_CONE: &str = ui::screens::options::AIM_INNER_CONE;
+/// The outer cone round the reticle (degrees), in which an enemy is found
+/// and magnetism works.
+pub(crate) const OUTER_CONE: &str = ui::screens::options::AIM_OUTER_CONE;
+/// How fast the right stick turns the view while the reticle is over an
+/// enemy, as a share of its usual speed.
+pub(crate) const FRICTION: &str = ui::screens::options::AIM_FRICTION;
+/// How strongly the view follows and is drawn to an enemy (0 to 1).
+pub(crate) const MAGNETISM: &str = ui::screens::options::AIM_MAGNETISM;
+/// How long the sights' snap lasts (seconds, 0 for none).
+pub(crate) const SNAP: &str = ui::screens::options::AIM_SNAP;
+/// Where on an enemy the assist aims, from the chest (0) to the head (1).
+pub(crate) const HEAD_BIAS: &str = ui::screens::options::AIM_HEAD_BIAS;
+/// Whether the cones, the friction zone and the enemy found are drawn.
+pub(crate) const DEBUG: &str = ui::screens::options::AIM_DEBUG;
+
+/// Every tuning value of aim assist, read from the settings. The settings'
+/// defaults are `DEFAULTS`.
+#[derive(Resource, Debug, Clone, Copy, PartialEq)]
+pub struct AimAssistTune {
+    pub on: bool,
+    /// Metres (`HIP_RANGE`).
+    pub max_range_hip: f32,
+    /// Metres (`ADS_RANGE`).
+    pub max_range_ads: f32,
+    /// Degrees (`INNER_CONE`).
+    pub inner_cone: f32,
+    /// Degrees (`OUTER_CONE`).
+    pub outer_cone: f32,
+    /// A share of the stick's turn, 1 for no friction (`FRICTION`).
+    pub friction: f32,
+    /// 0 to 1, 0 for no magnetism (`MAGNETISM`).
+    pub magnetism: f32,
+    /// Seconds, 0 for no snap (`SNAP`).
+    pub snap_seconds: f32,
+    /// 0 (the chest) to 1 (the head) (`HEAD_BIAS`).
+    pub head_bias: f32,
+    pub debug: bool,
+}
+
+/// Each setting of aim assist and its default. Aim assist is on. It helps
+/// with an enemy up to 10 metres away from the hip and up to 30 metres
+/// away down the sights.
+pub(crate) const DEFAULTS: [(&str, &str); 10] = [
+    (ON, "true"),
+    (HIP_RANGE, "10"),
+    (ADS_RANGE, "30"),
+    (INNER_CONE, "3"),
+    (OUTER_CONE, "10"),
+    (FRICTION, "0.65"),
+    (MAGNETISM, "0.35"),
+    (SNAP, "0.2"),
+    (HEAD_BIAS, "0"),
+    (DEBUG, "false"),
+];
+
+/// The settings the Aim Assist Tuning page's Default button puts back.
+pub(crate) const TUNING_KEYS: [&str; 9] = [
+    HIP_RANGE, ADS_RANGE, INNER_CONE, OUTER_CONE, FRICTION, MAGNETISM, SNAP, HEAD_BIAS, DEBUG,
+];
+
+impl Default for AimAssistTune {
+    fn default() -> AimAssistTune {
+        AimAssistTune::read(|_| None)
+    }
+}
+
+impl AimAssistTune {
+    /// The tuning `value` gives for each setting, the default (`DEFAULTS`)
+    /// for one it has not or that is not a number.
+    pub(crate) fn read<'a>(value: impl Fn(&str) -> Option<&'a str>) -> AimAssistTune {
+        let text = |key: &str| {
+            value(key).unwrap_or_else(|| {
+                DEFAULTS
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map_or("", |(_, default)| default)
+            })
+        };
+        let number = |key: &str, low: f32, high: f32| {
+            let default = DEFAULTS
+                .iter()
+                .find(|(name, _)| *name == key)
+                .and_then(|(_, default)| default.parse::<f32>().ok())
+                .unwrap_or(low);
+            text(key)
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|number| number.is_finite())
+                .unwrap_or(default)
+                .clamp(low, high)
+        };
+        let inner_cone = number(INNER_CONE, 0.5, 30.0);
+        AimAssistTune {
+            on: text(ON) != "false",
+            max_range_hip: number(HIP_RANGE, 1.0, 100.0),
+            max_range_ads: number(ADS_RANGE, 1.0, 200.0),
+            inner_cone,
+            outer_cone: number(OUTER_CONE, 0.5, 45.0).max(inner_cone),
+            friction: number(FRICTION, 0.1, 1.0),
+            magnetism: number(MAGNETISM, 0.0, 1.0),
+            snap_seconds: number(SNAP, 0.0, 1.0),
+            head_bias: number(HEAD_BIAS, 0.0, 1.0),
+            debug: text(DEBUG) == "true",
+        }
+    }
+}
+
+/// The enemy aim assist helps with this frame, as `scan` found it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Lock {
+    /// The enemy's number among the area's objects.
+    pub index: u32,
+    /// The turn that puts the reticle on the point aimed at (degrees, to
+    /// the right and down, as `pad::Actions::turn` takes them).
+    pub to: Vec2,
+    /// How far the point aimed at moved across the view since the frame
+    /// before, because it moved or the player did (degrees, as `to`). It is
+    /// zero on the first frame an enemy is found.
+    pub drift: Vec2,
+    /// How far out from the reticle the friction zone reaches (degrees):
+    /// the enemy's body as it looks from here, and at least the inner
+    /// cone.
+    pub sticky: f32,
+    /// The point aimed at and where the line of sight starts (the game's
+    /// space, metres), for the debug drawing.
+    pub point: Vec3,
+    pub eye: Vec3,
+    /// Metres from the eye to the point aimed at.
+    pub distance: f32,
+}
+
+/// What aim assist works with in play: the enemy found, and how long the
+/// sights' snap has left (seconds). `range` and `cone` are what the scan
+/// used, for the debug drawing.
+#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
+pub(crate) struct AimLock {
+    pub lock: Option<Lock>,
+    pub snap_left: f32,
+    /// The range the scan used (metres): the hip's or the sights'.
+    pub range: f32,
+    /// Where the scene's camera stood and looked (the game's space).
+    pub camera: Option<(Vec3, Vec3)>,
+}
+
+/// How far the right stick must be pushed (0 to 1) for a push away from the
+/// enemy to switch magnetism and friction off.
+const OVERRIDE_PUSH: f32 = 0.5;
+
+/// A push counts as away from the enemy when the cosine of the angle
+/// between it and the way to the enemy is below this (about 100 degrees
+/// apart or more).
+const OVERRIDE_DOT: f32 = -0.17;
+
+/// How fast magnetism at full strength closes the gap to the point aimed at
+/// (a share of the gap each second, as the rate of an exponential decay).
+const PULL_RATE: f32 = 4.0;
+
+/// How much of the gap the sights' snap closes over its whole time, as the
+/// rate of an exponential decay times the snap's length.
+const SNAP_RATE: f32 = 6.0;
+
+/// The most a target may seem to move across the view in one frame and
+/// still be followed (degrees). A larger jump is a new target or a camera
+/// cut, not motion.
+const MOST_DRIFT: f32 = 6.0;
+
+/// The weights of the score that picks among enemies in the outer cone:
+/// how close to the reticle first, how close to the player second.
+const ANGLE_WEIGHT: f32 = 0.7;
+const DISTANCE_WEIGHT: f32 = 0.3;
+
+/// How far up its body an enemy's chest and head are, as a share of its
+/// height.
+const CHEST_SHARE: f32 = 0.62;
+const HEAD_SHARE: f32 = 0.9;
+
+/// How far round the middle of an enemy's head the reticle counts as on
+/// the head (metres). With the reticle there, aim assist aims at the head
+/// whatever the aim point setting says.
+const HEAD_RADIUS: f32 = 0.15;
+
+/// The stick's turn this frame with aim assist applied.
+///
+/// `stick` is the right stick's turn (degrees, to the right and down).
+/// `push` is how far the right stick is pushed (0 to 1). `moving` is
+/// whether the player moves the character. `dt` is the frame's time
+/// (seconds).
+pub(crate) fn assist(
+    stick: Vec2,
+    push: f32,
+    moving: bool,
+    aim: &AimLock,
+    tune: &AimAssistTune,
+    dt: f32,
+) -> Vec2 {
+    let Some(lock) = aim.lock else {
+        return stick;
+    };
+    let angle = lock.to.length();
+    // A hard push away from the enemy: no assist at all.
+    let away = push >= OVERRIDE_PUSH
+        && stick != Vec2::ZERO
+        && lock.to != Vec2::ZERO
+        && stick.normalize().dot(lock.to.normalize()) < OVERRIDE_DOT;
+    if away {
+        return stick;
+    }
+    let mut turn = stick;
+    // Friction: strongest with the reticle on the point, none at the edge
+    // of the zone.
+    if angle <= lock.sticky && lock.sticky > 0.0 {
+        let out = (angle / lock.sticky).clamp(0.0, 1.0);
+        turn *= tune.friction + (1.0 - tune.friction) * out * out;
+    }
+    // Magnetism and the snap only move the view while a stick is pushed.
+    if push <= 0.0 && !moving {
+        return turn;
+    }
+    if tune.magnetism > 0.0 && angle <= tune.outer_cone {
+        let falloff = 1.0 - angle / tune.outer_cone;
+        turn += lock.drift * tune.magnetism;
+        turn += lock.to * (1.0 - (-PULL_RATE * tune.magnetism * falloff * dt).exp());
+    }
+    if aim.snap_left > 0.0 && tune.snap_seconds > 0.0 && angle <= tune.inner_cone {
+        let envelope = (aim.snap_left / tune.snap_seconds).clamp(0.0, 1.0);
+        let rate = SNAP_RATE / tune.snap_seconds * envelope;
+        turn += lock.to * (1.0 - (-rate * dt).exp());
+    }
+    turn
+}
+
+/// The pitch (down) and the yaw (to the left) of `d` (the game's space), in
+/// degrees, as the view's angles are.
+fn angles(d: Vec3) -> (f32, f32) {
+    use collision::trig::atan2_deg;
+    let flat = d.truncate().length();
+    (atan2_deg(-d.z, flat), atan2_deg(d.y, d.x))
+}
+
+/// Whether the creature `entity` is hostile to the player, by the
+/// standings as scripts left them (`target_view` decides the same way).
+fn hostile(
+    level: &sim::Level,
+    snapshot: &sim::Snapshot,
+    instances: &sim::Instances,
+    entity: &sim::EntityState,
+) -> bool {
+    let Some(facts) = instances.of_entity(entity) else {
+        return false;
+    };
+    let Some(module) = level.module() else {
+        return false;
+    };
+    let sheet = entity.sheet.or(facts.sheet);
+    entity
+        .fighter
+        .as_ref()
+        .filter(|fighter| fighter.alive())
+        .zip(sheet)
+        .is_some_and(|(fighter, sheet)| {
+            snapshot.standings(module).hostile(
+                fighter.faction.unwrap_or(sheet.faction),
+                sim::combat::sheet::factions::PLAYER,
+            )
+        })
+}
+
+/// The things `scan` reads of play.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Scene<'w, 's> {
+    presented: Option<Res<'w, PresentedSnapshot>>,
+    own: Option<Res<'w, OwnSeat>>,
+    swap: Option<Res<'w, SceneSwap>>,
+    doors: Option<Res<'w, PresentedDoors>>,
+    actions: Option<Res<'w, Actions>>,
+    tune: Option<Res<'w, AimAssistTune>>,
+    cameras: Query<'w, 's, (&'static GlobalTransform, &'static Camera), SceneCamera>,
+    time: Res<'w, Time>,
+}
+
+/// What `scan` keeps from frame to frame: the enemy found the frame before
+/// and the angles of its point from the player, and whether the gun was
+/// raised.
+#[derive(Default)]
+pub(crate) struct Kept {
+    last: Option<(u32, (f32, f32))>,
+    raised: bool,
+}
+
+/// Finds the enemy aim assist helps with (`AimLock`). It needs aim assist
+/// on, a controller being played with, and a living character holding a
+/// blaster. Each hostile creature within range and inside the outer cone
+/// that the player can see is scored: how close to the reticle first, how
+/// close to the player second. The lowest score wins.
+pub(crate) fn scan(scene: Scene, mut aim: ResMut<AimLock>, mut kept: Local<Kept>) {
+    let dt = scene.time.delta_secs();
+    let tune = scene
+        .tune
+        .as_deref()
+        .copied()
+        .unwrap_or_else(AimAssistTune::default);
+    let found = find(&scene, &tune, &mut kept, dt);
+    match found {
+        Some((lock, range, camera, raised)) => {
+            // The gun raised just now: the sights' snap starts.
+            if raised && !kept.raised {
+                aim.snap_left = tune.snap_seconds;
+            } else {
+                aim.snap_left = (aim.snap_left - dt).max(0.0);
+            }
+            if !raised {
+                aim.snap_left = 0.0;
+            }
+            kept.raised = raised;
+            aim.lock = lock;
+            aim.range = range;
+            aim.camera = Some(camera);
+        }
+        None => {
+            *aim = AimLock::default();
+            kept.last = None;
+            kept.raised = false;
+        }
+    }
+}
+
+/// What `scan` finds: the enemy (if any), the range used, the camera's
+/// place and forward, and whether the gun is raised. `None` while aim
+/// assist does not apply at all.
+type Found = (Option<Lock>, f32, (Vec3, Vec3), bool);
+
+fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option<Found> {
+    let actions = scene.actions.as_deref()?;
+    if !tune.on || !matches!(actions.device, Device::Pad(_)) || dt <= 0.0 {
+        return None;
+    }
+    let presented = scene.presented.as_deref()?;
+    let seat = scene.own.as_deref()?.0;
+    let swap = scene.swap.as_ref()?;
+    let snapshot = presented.0.current();
+    let level = &swap.level;
+    // Only a gun is helped.
+    if !crate::sim_host::InHand::of(snapshot, level, seat).blaster {
+        return None;
+    }
+    let me = snapshot.standing(seat)?;
+    let player = me.player.as_ref()?;
+    let fighter = me.fighter.as_ref()?;
+    let raised = fighter.shooting.aim_share() > 0.0;
+    let range = if raised {
+        tune.max_range_ads
+    } else {
+        tune.max_range_hip
+    };
+    let (place, _) = scene.cameras.single().ok()?;
+    let to_game = crate::scene::game_to_bevy().inverse();
+    let camera = (to_game * place.translation(), to_game * *place.forward());
+    let eye = Vec3::from_array(sim::combat::mind::crosshair(player)) * collision::UNIT;
+    let states = scene
+        .doors
+        .as_deref()
+        .and_then(|doors| doors.of(&presented.0, swap));
+    let instances = sim::Instances::in_snapshot(level, snapshot);
+    let mut best: Option<(f32, Lock)> = None;
+    for candidate in sim::target::candidates(level, snapshot, Some(me.id)) {
+        if candidate.kind != sim::module::ObjectKind::Creature || candidate.ahead {
+            continue;
+        }
+        let Some(entity) = sim::target::entity(snapshot, candidate.index) else {
+            continue;
+        };
+        if !hostile(level, snapshot, &instances, entity) {
+            continue;
+        }
+        let chest = Vec3::from_array(candidate.up(CHEST_SHARE));
+        let head = Vec3::from_array(candidate.up(HEAD_SHARE));
+        let distance = eye.distance(chest);
+        if distance > range {
+            continue;
+        }
+        let Some(to_chest) =
+            crate::target_view::camera_turn(chest.to_array(), Some(eye), &scene.cameras)
+        else {
+            continue;
+        };
+        if to_chest.length() > tune.outer_cone {
+            continue;
+        }
+        // The point aimed at: toward the head by the bias, or the head
+        // itself when the reticle is already on it (the pull toward the
+        // critical zone).
+        let to_head = crate::target_view::camera_turn(head.to_array(), Some(eye), &scene.cameras)
+            .unwrap_or(to_chest);
+        let on_head = HEAD_RADIUS.atan2(eye.distance(head).max(0.1)).to_degrees();
+        let point = if to_head.length() <= on_head {
+            head
+        } else {
+            chest.lerp(head, tune.head_bias)
+        };
+        let seen = |at: Vec3| {
+            sim::target::in_sight(
+                level,
+                states.as_deref(),
+                eye.to_array(),
+                at.to_array(),
+                candidate.index,
+            )
+        };
+        // Never through walls or solid cover.
+        if !seen(point) && !seen(chest) {
+            continue;
+        }
+        let to = if point == chest {
+            to_chest
+        } else if point == head {
+            to_head
+        } else {
+            crate::target_view::camera_turn(point.to_array(), Some(eye), &scene.cameras)
+                .unwrap_or(to_chest)
+        };
+        let score =
+            ANGLE_WEIGHT * to.length() / tune.outer_cone + DISTANCE_WEIGHT * distance / range;
+        let body = (candidate.height * 0.5).max(candidate.radius);
+        let sticky = body
+            .atan2(distance.max(0.1))
+            .to_degrees()
+            .max(tune.inner_cone);
+        let lock = Lock {
+            index: candidate.index,
+            to,
+            drift: Vec2::ZERO,
+            sticky,
+            point,
+            eye,
+            distance,
+        };
+        if best.as_ref().is_none_or(|(least, _)| score < *least) {
+            best = Some((score, lock));
+        }
+    }
+    let lock = best.map(|(_, mut lock)| {
+        // The point's angles from the player, the frame before's and now:
+        // how far it moved across the view.
+        let now = angles(lock.point - lock.eye);
+        if let Some((index, before)) = kept.last
+            && index == lock.index
+        {
+            let drift = Vec2::new(
+                -sim::combat::mind::turn(now.1, before.1),
+                sim::combat::mind::turn(now.0, before.0),
+            );
+            if drift.length() <= MOST_DRIFT {
+                lock.drift = drift;
+            }
+        }
+        kept.last = Some((lock.index, now));
+        lock
+    });
+    if lock.is_none() {
+        kept.last = None;
+    }
+    Some((lock, range, camera, raised))
+}
+
+/// Draws what aim assist works with while its debug drawing is on: the
+/// inner cone (yellow) and the outer cone (blue) out to the range in use,
+/// the line of sight to the point aimed at (green), and the friction zone
+/// round that point (red).
+pub(crate) fn draw(aim: Res<AimLock>, tune: Option<Res<AimAssistTune>>, mut gizmos: Gizmos) {
+    let Some(tune) = tune.filter(|tune| tune.debug && tune.on) else {
+        return;
+    };
+    let Some((camera, forward)) = aim.camera else {
+        return;
+    };
+    let to_bevy = crate::scene::game_to_bevy();
+    let at = |p: Vec3| to_bevy * p;
+    let forward = forward.normalize_or_zero();
+    if forward == Vec3::ZERO {
+        return;
+    }
+    let facing = Quat::from_rotation_arc(Vec3::Z, to_bevy * forward);
+    let (side, up) = forward.any_orthonormal_pair();
+    let cones = [
+        (tune.inner_cone, Color::srgb(1.0, 0.85, 0.2)),
+        (tune.outer_cone, Color::srgb(0.3, 0.7, 1.0)),
+    ];
+    for (cone, color) in cones {
+        let centre = camera + forward * aim.range;
+        let radius = aim.range * cone.to_radians().tan();
+        gizmos.circle(Isometry3d::new(at(centre), facing), radius, color);
+        // The cone's edges, from a metre ahead of the camera.
+        let near = camera + forward;
+        let near_radius = cone.to_radians().tan();
+        for edge in [side, -side, up, -up] {
+            gizmos.line(
+                at(near + edge * near_radius),
+                at(centre + edge * radius),
+                color,
+            );
+        }
+    }
+    if let Some(lock) = aim.lock {
+        gizmos.line(at(lock.eye), at(lock.point), Color::srgb(0.2, 1.0, 0.3));
+        let radius = lock.distance * lock.sticky.to_radians().tan();
+        gizmos.sphere(
+            Isometry3d::from_translation(at(lock.point)),
+            radius,
+            Color::srgb(1.0, 0.3, 0.3),
+        );
+    }
+}
+
+/// Aim assist's systems and resources.
+pub struct AimAssistPlugin;
+
+impl Plugin for AimAssistPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<AimLock>()
+            .init_resource::<AimAssistTune>()
+            .add_systems(
+                PostUpdate,
+                scan.after(bevy::transform::TransformSystems::Propagate),
+            )
+            .add_systems(
+                PostUpdate,
+                draw.after(scan)
+                    .run_if(resource_exists::<bevy::gizmos::config::GizmoConfigStore>),
+            );
+    }
+}
+
+/// The probes of aim assist (`kjk sim probes --only "aim assist"`).
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    probes::checks()
+}
+
+#[cfg(feature = "probes")]
+mod probes;
