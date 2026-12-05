@@ -1766,13 +1766,14 @@ fn merge_static_parts(parts: &[PendingStaticPart], rest_xforms: &[Mat4]) -> Mesh
         uv2.extend_from_slice(&p.uv2);
         colors.extend_from_slice(&p.colors);
         if flip {
-            for tri in p.indices.chunks_exact(3) {
-                indices.push(base + tri[0]);
-                indices.push(base + tri[2]);
-                indices.push(base + tri[1]);
+            let (tris, rem) = p.indices.as_chunks::<3>();
+            for &[a, b, c] in tris {
+                indices.push(base + a);
+                indices.push(base + c);
+                indices.push(base + b);
             }
-            for &rem in p.indices.chunks_exact(3).remainder() {
-                indices.push(base + rem);
+            for &r in rem {
+                indices.push(base + r);
             }
         } else {
             indices.extend(p.indices.iter().map(|&i| base + i));
