@@ -5594,30 +5594,20 @@ impl Engine<'_> {
                 object(args, 1),
                 [int(args, 2), int(args, 3)],
             ),
-            // TSL's, its item creation not disabled: the workbench
-            // (`script::workbench`); upgrading too unless disabled; the
-            // table a script names, else the bench's own. Its maker is the
-            // character the player controls, because TSL's panel reads
+            // TSL's workbench (`script::workbench`), when its item
+            // creation is not disabled. Upgrading is offered too unless it
+            // is disabled. The table is the one a script names, else the
+            // bench's own. The maker is the character the player controls
+            // (`acting_for_screen`), because TSL's panel reads
             // `GetPlayerCreature()`. The benches' scripts pass
-            // `GetFirstPC()`, which is the main character even while a
-            // companion leads. Inside the conversation that opens the
-            // bench, the maker is the body standing in it, so a guest's
-            // companion uses its own skills. Outside one, it is the
-            // party's leader. TSL takes the breakdown yield from the
-            // creature the script passes, and kjk takes it from the maker.
+            // `GetFirstPC()`, the main character, and kjk does not use it.
+            // TSL takes the breakdown yield from the creature the script
+            // passes, and kjk takes it from the maker.
             ShowUpgradeScreen | ShowChemicalUpgradeScreen
                 if bound == ShowChemicalUpgradeScreen || (args.len() > 1 && int(args, 2) == 0) =>
             {
                 let lab = bound == ShowChemicalUpgradeScreen;
-                let given = object(args, usize::from(!lab));
-                let talk = &self.state.talk;
-                let maker = talk
-                    .user
-                    .filter(|user| talk.current.is_some() && self.view.seat_of(*user).is_some())
-                    .or_else(|| self.leading())
-                    .or(Some(given).filter(|given| *given != ObjectId::INVALID))
-                    .or_else(|| self.main_characters().first().copied())
-                    .unwrap_or(ObjectId::INVALID);
+                let maker = self.acting_for_screen();
                 let list = match lab {
                     true => crate::inventory::workshop::LAB.to_string(),
                     false => text(args, 4).to_ascii_lowercase(),
@@ -6648,16 +6638,42 @@ impl Engine<'_> {
     /// (K1's `k_con_com32` reads `GetPartyMemberByIndex(0)`, its
     /// `k_con_perseasy` and `k_con_repair` read `GetPCSpeaker()`).
     pub(super) fn skilled(&self, id: ObjectId) -> ObjectId {
-        let talk = &self.state.talk;
-        let Some(user) = talk.user.filter(|_| talk.current.is_some()) else {
+        let Some(user) = self.seated_user() else {
             return id;
         };
+        let talk = &self.state.talk;
         let stands_in = talk.running == Some(id) || self.party().first() == Some(&id);
-        if stands_in && user != id && self.view.seat_of(user).is_some() {
-            user
-        } else {
-            id
-        }
+        if stands_in { user } else { id }
+    }
+
+    /// The body that uses the conversation running (`Talk::user`), when a
+    /// seat plays that body.
+    fn seated_user(&self) -> Option<ObjectId> {
+        let talk = &self.state.talk;
+        talk.user
+            .filter(|user| talk.current.is_some() && self.view.seat_of(*user).is_some())
+    }
+
+    /// The character that acts for a screen a script opens, such as TSL's
+    /// workbench. KOTOR opens such a screen for the character its player
+    /// controls, whatever creature the script passes. The answer is
+    /// looked for in this order:
+    /// 1. While a conversation runs, the body that uses it, when a seat
+    ///    plays that body (`seated_user`). A guest who opens a bench through
+    ///    its conversation gets the guest's own character.
+    /// 2. The companion a guest drives whose own act raised the event this
+    ///    run answers (`Event::leads`), such as a bench it used.
+    /// 3. The body the first seat acts through (`View::host`). That is the
+    ///    companion leading, while one leads and the first seat is played,
+    ///    else the main character.
+    ///
+    /// `open_store` answers a close question its own way. It follows the
+    /// asker of a conversation that is ending too, and it moves a store
+    /// only from the main character to the body acting.
+    fn acting_for_screen(&self) -> ObjectId {
+        self.seated_user()
+            .or(self.event.leads)
+            .unwrap_or_else(|| self.view.host(&self.state.party)[1])
     }
 
     /// Whether `id` is a player's character: a PC, the companion leading in

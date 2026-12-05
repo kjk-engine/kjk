@@ -9,15 +9,21 @@
 //! sure T3-M4 starts the prologue with nothing in his hands, on his sheet
 //! as well as among his items. In a third check Bao-Dur leads the party
 //! and uses the Ebon Hawk's workbench (003ebo), answering its conversation
-//! as a player would. He must be the bench's maker, as TSL's panel reads
-//! the character the player controls. An item that his skills reach and
-//! the main character's do not must then be made. Skipped without TSL.
+//! as a player would. The main character keeps the game's own 1 rank in
+//! Awareness, and Bao-Dur has 10. Bao-Dur must be the bench's maker, as
+//! TSL's panel reads the character the player controls. He must then make
+//! the upgrade `u_r_targ_01`, which needs 4 ranks of Awareness, more than
+//! the main character has and no more than Bao-Dur has. Skipped without
+//! TSL.
 
 use std::sync::Arc;
 
 use sim::action::{Action, Workbench};
+use sim::combat::sheet::skills::AWARENESS;
 use sim::notice::{Bench, Notice, Screen};
 use sim::probe::{Checks, check};
+use sim::script::actions::{self, Queued, Target};
+use sim::script::dialogue::{Pick, answer};
 use vfs::Game;
 
 use crate::dialogue_verbs::{Run, play};
@@ -25,6 +31,14 @@ use crate::lifecycle::Installer;
 
 const BLASTER: &str = "w_blaste_03";
 const KIT: &str = "g_i_drdrepeqp001";
+/// The upgrade Bao-Dur makes in the third check, and the ranks of
+/// Awareness it needs.
+const UPGRADE: &str = "u_r_targ_01";
+const UPGRADE_RANKS: u8 = 4;
+/// The replies of the workbench's conversation (`workbnch`) that open the
+/// bench to create items: "[Use the workbench to create or breakdown
+/// items.]". The conversation shows one of the two.
+const CREATE_REPLIES: [u32; 2] = [1, 2];
 
 pub fn probes() -> Checks {
     let discovery = crate::discover();
@@ -86,9 +100,9 @@ fn step(world: &mut sim::SimWorld, action: Option<Action>) -> Vec<Notice> {
 
 /// Seat 0's character uses the area's workbench, as a player's click does,
 /// and answers its conversation (`workbnch`) with the reply that opens the
-/// bench to create items: the screen shown, the bench, and the
-/// conversation's listener.
-fn use_bench(world: &mut sim::SimWorld) -> Result<(Bench, Workbench, u32), String> {
+/// bench to create items. It gives the screen shown and the conversation's
+/// listener.
+fn use_bench(world: &mut sim::SimWorld) -> Result<(Bench, Option<u32>), String> {
     let snapshot = world.snapshot();
     let objects = sim::Instances::in_snapshot(world.level(), &snapshot);
     let (object, there) = snapshot
@@ -108,22 +122,23 @@ fn use_bench(world: &mut sim::SimWorld) -> Result<(Bench, Workbench, u32), Strin
     // Seat 0's character stands a metre from the bench on its own side,
     // facing it.
     let me = crate::cast::me(&snapshot, sim::Seat(0)).ok_or("no character for seat 0")?;
-    let here = snapshot.get(sim::SimId(me.0)).ok_or("no body for seat 0")?.position;
+    let here = snapshot
+        .get(sim::SimId(me.0))
+        .ok_or("no body for seat 0")?
+        .position;
     let (dx, dy) = (here[0] - there[0], here[1] - there[1]);
     let apart = dx.hypot(dy).max(f32::EPSILON);
     let stand = [there[0] + dx / apart, there[1] + dy / apart, there[2]];
-    let facing = (there[1] - stand[1]).atan2(there[0] - stand[0]).to_degrees();
+    let facing = (there[1] - stand[1])
+        .atan2(there[0] - stand[0])
+        .to_degrees();
     let mut state = world.script_state().clone();
-    state
-        .actions
-        .entry(me.0)
-        .or_default()
-        .push(sim::script::actions::Queued {
-            action: sim::script::actions::Action::Jump {
-                to: sim::script::actions::Target::Point(stand, facing),
-            },
-            started_ms: None,
-        });
+    state.actions.entry(me.0).or_default().push(Queued {
+        action: actions::Action::Jump {
+            to: Target::Point(stand, facing),
+        },
+        started_ms: None,
+    });
     world.set_script_state(state);
     step(world, None);
     step(world, None);
@@ -134,34 +149,45 @@ fn use_bench(world: &mut sim::SimWorld) -> Result<(Bench, Workbench, u32), Strin
     let (mut reply, mut listener) = (0, None);
     for _ in 0..30 * sim::TICK_HZ {
         let mut input = sim::TickInput::default();
-        input.insert(sim::Seat(0), sim::Command { reply, ..sim::Command::default() });
+        input.insert(
+            sim::Seat(0),
+            sim::Command {
+                reply,
+                ..sim::Command::default()
+            },
+        );
         if let Some(action) = action.take() {
             input.act(sim::Seat(0), action);
         }
         let tick = world.tick() + 1;
         let rate = sim::TickRate::default();
-        let snapshot = sim::step(world, tick, &input, rate.msec(tick), sim::StepReason::Authority);
-        let shown = world.take_notices().into_iter().find_map(|(_, notice)| match notice {
-            Notice::Show(Screen::Workbench(bench)) => Some(bench),
-            _ => None,
-        });
+        let snapshot = sim::step(
+            world,
+            tick,
+            &input,
+            rate.msec(tick),
+            sim::StepReason::Authority,
+        );
+        let shown = world
+            .take_notices()
+            .into_iter()
+            .find_map(|(_, notice)| match notice {
+                Notice::Show(Screen::Workbench(bench)) => Some(bench),
+                _ => None,
+            });
         if let Some(opened) = shown {
-            let bench = Workbench {
-                list: opened.list.clone(),
-                lab: opened.lab,
-                maker: opened.maker,
-            };
-            return Ok((opened, bench, listener.unwrap_or(0)));
+            return Ok((opened, listener));
         }
-        // R2 and R1, the one shown of the two: "[Use the workbench to
-        // create or breakdown items.]"
         let offered = snapshot.talk.conversations.iter().find_map(|talk| {
-            let nth = talk.replies.iter().position(|reply| matches!(reply, 1 | 2))?;
+            let nth = talk
+                .replies
+                .iter()
+                .position(|reply| CREATE_REPLIES.contains(reply))?;
             (talk.until_ms == u64::MAX).then_some((talk.listener.0, nth))
         });
         if let Some((by, nth)) = offered.filter(|_| listener.is_none()) {
             listener = Some(by);
-            reply = sim::script::dialogue::answer(reply, sim::script::dialogue::Pick::Reply(nth as u8));
+            reply = answer(reply, Pick::Reply(nth as u8));
         }
     }
     Err("using the workbench opened no bench".into())
@@ -184,11 +210,7 @@ fn run(discovery: &vfs::Discovery) -> Result<String, String> {
             _ => None,
         })
         .ok_or("k_workbench_tut opened no workbench")?;
-    let bench = Workbench {
-        list: opened.list.clone(),
-        lab: opened.lab,
-        maker: opened.maker,
-    };
+    let bench = Workbench::from(&opened);
     let library = world.level().scripts().cloned().ok_or("no scripts")?;
     let shop = library.workshop();
     let row = shop
@@ -251,11 +273,21 @@ fn run(discovery: &vfs::Discovery) -> Result<String, String> {
 }
 
 /// A party member's total in skill `skill` as the bench reads it.
-fn rank(snapshot: &sim::Snapshot, library: &sim::script::Library, id: sim::SimId, skill: u8) -> Option<u8> {
+fn rank(
+    snapshot: &sim::Snapshot,
+    library: &sim::script::Library,
+    id: sim::SimId,
+    skill: u8,
+) -> Option<u8> {
     let entity = snapshot.get(id)?;
     let (sheet, fighter) = (entity.sheet?, entity.fighter.as_ref()?);
     let now = sim::combat::effects::sheet_now(sheet, fighter, snapshot.time_ms);
-    Some(sim::script::workbench::total(Some(library), &sheet, &now, skill))
+    Some(sim::script::workbench::total(
+        Some(library),
+        &sheet,
+        &now,
+        skill,
+    ))
 }
 
 /// The module doc's third check. The bench's conversation opens the screen
@@ -266,7 +298,6 @@ fn leader_makes(discovery: &vfs::Discovery) -> Result<String, String> {
     let installer = Installer::new(discovery, Game::Kotor2, anims)?;
     let run = Run {
         seconds: 1,
-        skills: vec![(usize::from(sim::inventory::workshop::REPAIR), 0)],
         party: vec!["p_baodur".into()],
         ..Run::default()
     };
@@ -295,27 +326,22 @@ fn leader_makes(discovery: &vfs::Discovery) -> Result<String, String> {
     let mut state = world.script_state().clone();
     state.components = 5000;
     world.set_script_state(state);
-    let (opened, bench, listener) = use_bench(&mut world)?;
+    let (opened, listener) = use_bench(&mut world)?;
     let library = world.level().scripts().cloned().ok_or("no scripts")?;
     let snapshot = world.snapshot();
-    let ranks = |skill| {
-        Some((
-            rank(&snapshot, &library, sim::SimId(main.0), skill)?,
-            rank(&snapshot, &library, sim::SimId(bao_dur), skill)?,
-        ))
-    };
-    let shop = library.workshop();
-    let (row, recipe, (main_rank, his_rank)) = shop
+    let (row, recipe) = library
+        .workshop()
         .table(&opened.list)
         .ok_or(format!("{}: no such table", opened.list))?
         .iter()
         .enumerate()
-        .filter(|(_, recipe)| recipe.level == 0 && recipe.align == 0)
-        .find_map(|(row, recipe)| {
-            let (main_rank, his_rank) = ranks(recipe.base_skill)?;
-            (recipe.open(his_rank) && !recipe.open(main_rank)).then_some((row, recipe, (main_rank, his_rank)))
-        })
-        .ok_or("no item Bao-Dur's skills reach and the main character's do not")?;
+        .find(|(_, recipe)| recipe.template.eq_ignore_ascii_case(UPGRADE))
+        .ok_or(format!("{UPGRADE}: not in {}", opened.list))?;
+    let skill = recipe.base_skill;
+    let ranks = |id: u32| {
+        rank(&snapshot, &library, sim::SimId(id), skill).ok_or(format!("no ranks for {id}"))
+    };
+    let (main_rank, his_rank) = (ranks(main.0)?, ranks(bao_dur)?);
     let held = |world: &sim::SimWorld| {
         world
             .script_state()
@@ -328,19 +354,24 @@ fn leader_makes(discovery: &vfs::Discovery) -> Result<String, String> {
     let told = step(
         &mut world,
         Some(Action::Create {
-            bench,
+            bench: Workbench::from(&opened),
             row: row as u16,
         }),
     );
     let made = held(&world) - before;
     check(
-        opened.maker == bao_dur && listener == bao_dur && made == 1,
+        opened.maker == bao_dur
+            && listener == Some(bao_dur)
+            && usize::from(skill) == AWARENESS
+            && recipe.skill == UPGRADE_RANKS
+            && main_rank < UPGRADE_RANKS
+            && his_rank >= UPGRADE_RANKS
+            && made == 1,
         format!(
-            "bench {opened:?} opened in a conversation with {listener}, with Bao-Dur {bao_dur} \
-             leading and the main character {}; {} needs \
-             {} in skill {}, the main character has {main_rank} and Bao-Dur {his_rank}; made {made}, told \
-             {told:?}",
-            main.0, recipe.template, recipe.skill, recipe.base_skill
+            "bench {opened:?} opened in a conversation with {listener:?}, with Bao-Dur {bao_dur} \
+             leading and the main character {}. {UPGRADE} needs {} in skill {skill}. The main \
+             character has {main_rank} and Bao-Dur {his_rank}. Made {made}, told {told:?}",
+            main.0, recipe.skill
         ),
     )
 }

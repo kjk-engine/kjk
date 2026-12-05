@@ -7,8 +7,8 @@ use fmt_odyssey::rim::write as rim_write;
 use fmt_odyssey::twoda::TwoDa;
 use record::{
     FieldOp, FieldValue, ModEntry, ModManifest, RecordDB, RecordError, RecordId, RecordPatch,
-    SolveError, SolvedMod, parse_record_toml, scan_static_conflicts,
-    solve_order, validate_patch_offline,
+    SolveError, SolvedMod, parse_record_toml, scan_static_conflicts, solve_order,
+    validate_patch_offline,
 };
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
