@@ -318,6 +318,20 @@ how it reads. A new field is an entry there, a field of
   `VISIBLEVALUE`, `Obj_Locked` and `Obj_Parent` and does not use them,
   so a layout file has no need of them.
 
+### A layout docked to the window's edge
+
+A standalone layout with `dock = "left"` at its top, next to `frame`, is
+drawn against the window's left edge instead of in its middle. It is as
+tall as the window and keeps its frame's shape, so on a wide window the
+world shows to its right. The graphics menu's datapad
+(`data/ui/layouts/graphics_datapad.toml`) is such a layout. While a
+docked screen is open, or is under a popup that is open, the stack draws
+none of the screens under it and no veil, and it does not count as
+covering the world. The game then draws the world beside it
+(`Stack::docked_width`). An override cannot set `dock`. A layout that kjk
+ships inside the game, and not only in the checkout, is listed in
+`layout_files::BUILT_IN`.
+
 ### Repeated controls
 
 A `[[repeat]]` table writes a row or a group of

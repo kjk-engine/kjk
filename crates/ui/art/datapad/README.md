@@ -8,16 +8,19 @@ of the games.
 - `frame3d.py` builds the datapad as a 3D model in Blender and renders it from
   straight above. It is the source. Every shape in it is a number or an outline
   near the top of the file.
-- `datapad-frame-k1.png` and `datapad-frame-tsl.png` are the renders for a
-  1080p window, in KOTOR 1's blue and KOTOR 2's brown. Each is 1162 by 1080
-  pixels with a transparent background.
+- `datapad-k1.png` and `datapad-tsl.png` are the renders the game ships, in
+  KOTOR 1's blue and KOTOR 2's brown. They are rendered at 200%, so each is
+  2324 by 2160 pixels with a transparent background. The game builds them in
+  (`crates/ui/src/components/datapad.rs`) and resamples them to the window's
+  height. The render draws the screen's opening black, and the game clears
+  that opening when it reads the picture, so the menu shows through it.
 - `datapad-frame-model.blend` is the last model the script saved, for looking
   at it in Blender. The script does not read it.
-- `reference/` shows the design the owner approved on 2026-12-05. The
-  `in-game-*` pictures are the datapad with the menu in its screen. The
-  `main-menu-*` pictures are the same menu as the main menu opens it, on
-  KOTOR's own options page. `board.dc.html` is the canvas board that composed
-  the in-game pictures. Its style rules give the exact screen effect.
+- The design the owner approved on 2026-12-05 is in the prototype's
+  `tools/datapad-frame/reference/` folder, on the branch
+  `prototype/graphics-menu`. The `in-game-*` pictures are the datapad with
+  the menu in its screen. The `main-menu-*` pictures are the same menu as the
+  main menu opens it, on KOTOR's own options page.
 
 ## Rendering
 
@@ -30,12 +33,15 @@ blender -b -P frame3d.py -- GAME out.png [percent] [samples] [--save]
 - `GAME` is `K1` or `TSL`.
 - `percent` is the size of the picture, where 100 is the size for a 1080p
   window. 200 gives the picture for a 4K window.
-- `samples` is the number of Cycles samples. The pictures here use 300.
+- `samples` is the number of Cycles samples. The pictures here use 300, at
+  200%: `blender -b -P frame3d.py -- K1 datapad-k1.png 200 300`.
 - `--save` also writes the model next to the picture as a `.blend` file.
 
 ## The numbers a layout needs
 
-All of these are in pixels of the 1080p picture.
+All of these are in pixels of a picture at 100%, for a 1080p window. The
+layout `data/ui/layouts/graphics_datapad.toml` divides them by 1.5, because
+its frame is 720 tall.
 
 - The picture is 1162 wide and 1080 tall. The datapad is flush with the left,
   top and bottom edges of the window.

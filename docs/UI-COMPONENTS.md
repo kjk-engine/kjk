@@ -30,6 +30,24 @@ a new control goes"). The components are these.
   middle, for a label laid over the slider, and the squares then stand
   in two halves. Every look is cut from the slider's own art and
   KOTOR's thumb.
+- `scroll` draws KOTOR's scroll bar for rows that a screen lays out
+  itself as copies of one row, such as the graphics menu's rows. The
+  control is a copy of a KOTOR list box (such as
+  `optfeedback:LB_OPTIONS`) with `kind = "panel"`, so it keeps the box's
+  frame and its scroll bar's art. It has no options. The screen gives the
+  values `count` (how many rows there are), `shown` (how many show at
+  once) and `first` (the first row shown, from 0).
+- `datapad` draws the datapad that the graphics menu sits in during
+  play. Its option `part` is `back` or `front`. The `back` part draws the
+  datapad's shadow on the world and the dark glass of its screen, so it
+  goes first in the layout. The `front` part draws the screen's tint,
+  scan lines, darker edges and corner glares over the menu, and then the
+  datapad's body, so it goes last. The body is kjk's own art, the one
+  exception to drawing every part with KOTOR's art. Its source and its
+  renders are in `crates/ui/art/datapad`. The renders are built into
+  the game and resampled to the window's height. The screen effects are
+  made textures (`icons::MADE`, the `kjk_datapad_` family). A KOTOR 1
+  campaign gets the blue render and a KOTOR 2 campaign the brown one.
 
 ## What a component's paint can use
 

@@ -771,7 +771,8 @@ Running and checking:
   mouse's sensitivity and buttons, key mapping, the
   four volumes (`SOUND.md`), and the graphics (`game::display`):
   brightness (a gamma over the whole frame in `ui_composite`, a half to
-  twice, 1 in the middle), the screen resolution (`optresolution`: windows
+  twice, 1 in the middle), the screen resolution (the graphics menu's
+  Window Mode and Resolution rows, `screens::graphics`: windows
   of common sizes that fit the screen, largest first, borderless, and, on
   Linux only, the screen's own fullscreen modes; sizes in the screen's
   pixels; the window's present one chosen). On Windows and macOS the list
