@@ -1176,7 +1176,8 @@ fn step(
             talking,
             minigame,
             faded,
-            hidden: *hud_hidden,
+            // The HUD hides behind a docked menu, as behind any menu.
+            hidden: *hud_hidden || stack.docked_width(window).is_some(),
             photo: photo.as_ref(),
             corner,
             clock: stack.clock(),
@@ -1671,6 +1672,7 @@ fn rest_scene(
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
     mut composites: Query<&mut crate::ui_composite::UiComposite>,
+    measuring: Option<Res<crate::graphics_guard::Measuring>>,
     mut rest: Local<WorldRest>,
 ) {
     let held = scene_hold.is_some_and(|hold| hold.0);
@@ -1679,7 +1681,8 @@ fn rest_scene(
         rest.since += time.delta_secs();
         let changed =
             !rest.resting || rest.settings != ui.vm.settings || rest.window != ui.floating.window;
-        if changed || rest.since >= WORLD_REFRESH {
+        let timed = measuring.is_some_and(|measuring| measuring.0);
+        if changed || timed || rest.since >= WORLD_REFRESH {
             rest.since = 0.0;
             rest.frames = WORLD_FRAMES;
             rest.settings.clone_from(&ui.vm.settings);
