@@ -601,7 +601,7 @@ fn mark(
             .values()
             .flat_map(|&root| std::iter::once(root).chain(children.iter_descendants(root)))
             .filter_map(|entity| {
-                let (mesh3d, _, skin, _, ..) = scene_meshes.get(entity).ok()?;
+                let (mesh3d, _, skin, ..) = scene_meshes.get(entity).ok()?;
                 as_drawn(&world, &meshes, (entity, mesh3d, skin))
             })
             .flat_map(|drawn| triangles_of(&drawn))

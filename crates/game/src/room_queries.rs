@@ -371,6 +371,7 @@ fn box_distance_sq(low: Vec3, high: Vec3, p: Vec3) -> f32 {
 }
 
 impl RoomQueries {
+    #[allow(clippy::too_many_arguments)]
     fn decide_inner(
         &mut self,
         picked: &[bool],
