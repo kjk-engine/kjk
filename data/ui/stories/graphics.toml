@@ -49,3 +49,15 @@ steps = ["press BTN_TAB1"]
 name = "Page, Lighting and Effects"
 screen = "options_graphics"
 steps = ["press BTN_TAB2"]
+
+[[story]]
+name = "Datapad, largest text"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["set display.text_scale 150", "set display.lighting classic", "press BTN_TAB2"]
+
+[[story]]
+name = "Page, largest text"
+screen = "options_graphics"
+steps = ["set display.text_scale 150", "set display.lighting classic", "press BTN_TAB2"]
