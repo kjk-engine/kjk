@@ -620,7 +620,7 @@ pub(super) fn think(
         let place = crate::math::scale(ps.origin, collision::UNIT);
         let cost = |row: u16| {
             module
-                .power_cost(row, &me_now, party, place)
+                .power_cost_with_rules(row, &me_now, party, place, rulebook)
                 .map(|cost| cost * 100)
         };
         // The powers only their impact scripts cast (`force::scripted`).

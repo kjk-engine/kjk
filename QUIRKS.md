@@ -2536,27 +2536,28 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `padawan_in_combat`, `master_in_combat`, `low_wisdom_in_combat`,
   `refills_out_of_combat` and `stamina_unchanged`.
 
-### Q-0741 — Force points stop regenerating for 1 second after a power
+### Q-0741 — Toggled powers, Force Jump, and post-cast pause stop Force regeneration
 
 - Reference:  Jedi Academy (its powers stop regeneration while they run)
-- Behaviour:  Before this change, Force points did not regenerate while
-  Force Speed, Force Armor, Force Immunity, Affect Mind, Fury or Force
-  Sight was running, nor during a Force Jump.
-- Expected:   a toggled power would leave regeneration running, as in TSL,
-  where toggled powers never stop it.
-- Status:     changed (the Force rebalance design of 2026-11-29, waiting for
-  the owner's approval). Toggled powers and a Force Jump no longer stop
-  regeneration. Instead, every Force power that costs Force points stops
-  regeneration for 1 second after it is paid for. A thrown lightsaber
-  counts as such a power. Lightning and a grip still stop regeneration
-  while they run, and a drain power still pauses it with each strike. A
-  power that is kept going by holding its key pays again every second, so
-  its 1-second pause lasts until 1 second after the key is let go.
+- Behaviour:  PR #947 temporarily allowed Force points to regenerate while
+  Force Speed, Force Armor, Force Immunity, Affect Mind, Fury, Force Sight,
+  and Force Jump were active, pausing only for 1 second after a power was
+  paid for.
+- Expected:   toggled powers and Force Jump should pause Force point
+  regeneration while active, as previously in kjk, in addition to the
+  1-second post-cast pause after a power is paid for.
+- Status:     reverted (owner's decision of 2026-12-05). Toggled powers
+  (Force Speed, Force Armor, Force Immunity, Affect Mind, Fury, Force Sight)
+  and Force Jump pause Force point regeneration while active. Every Force
+  power that costs Force points also stops regeneration for 1 second after
+  it is paid for. A thrown lightsaber counts as such a power. Lightning and
+  a grip still stop regeneration while they run, and a drain power still
+  pauses it with each strike.
 - Ours:       `ForceState::cast_pause_until` and `ForceState::pausing` in
   `sim::combat::force`, `Cast::pay` in `sim::world::powers`;
   `force.pool.cast_pause_ms` in `data/rules/force.toml`
 - Evidence:   `kjk sim probes --only "force points"`: the checks
-  `pause_after_power` and `toggles_regenerate`.
+  `pause_after_power` and `toggles_pause_regeneration`.
 
 ### Q-0742 — A party member's alignment changes power costs in KOTOR 1
 
@@ -2747,23 +2748,22 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Evidence:   `kjk sim probes --only "force points"`, the
   `party_combat_state_gates_refill` check.
 
-### Q-0762 — Cure, Heal and Master Heal cost twice their listed Force points
+### Q-0762 — Cure, Heal and Master Heal use their listed spells.2da Force costs
 
-- Reference:  KOTOR (`spells.2da` lists 15, 25 and 30 Force points in K1, or
-  15, 20 and 25 in TSL, before alignment and room adjustments)
-- Behaviour:  With alignment discounts, a high-Wisdom Jedi could cast `Heal`
-  or `Master Heal` for 12 to 17 Force points out of a 250 to 330 point bar,
-  making healing powers nearly free compared to medpacs and offensive powers.
-- Expected:   Force healing should be a meaningful spend from the Force pool
-  rather than something spammed throughout a boss fight.
-- Status:     changed (the Force rebalance, owner's decision of
-  2026-11-30). `ModuleData::power_cost` multiplies the base Force cost of
-  `Cure`, `Heal` and `Master Heal` by `force.heal.cost_times` (2.0) before
-  alignment and room adjustments apply.
+- Reference:  KOTOR (`spells.2da` lists 25 Force points for Cure and Heal in
+  K1, or 30, 30 and 25 in TSL, before alignment and room adjustments)
+- Behaviour:  PR #947 set `force.heal.cost_times = 2.0`, doubling the base
+  cost of healing powers before K1's `forceadjust.2da` alignment penalty,
+  which pushed a dark-side Cure from 44 Force points to ~70–87 Force points.
+- Expected:   Cure, Heal and Master Heal should charge their listed
+  `spells.2da` cost before alignment and room adjustments.
+- Status:     reverted (owner's decision of 2026-12-05). `force.heal.cost_times`
+  is `1.0`, so `ModuleData::power_cost` uses the listed `spells.2da` cost
+  before alignment and room adjustments apply.
 - Ours:       `data/rules/force.toml` (`heal.cost_times`),
-  `sim::module::ModuleData::power_cost`
-- Evidence:   `kjk sim probes --only "force points"`, the `heal_cost_doubled`
-  check.
+  `sim::module::ModuleData::power_cost_with_rules`
+- Evidence:   `kjk sim probes --only "force points"`, the `heal_uses_listed_cost`
+  check, and `kjk sim probes --only "force fixes"`, the `heal_needs_a_hand` check.
 
 ### Q-0763 — AI Jedi and Sith use Force Pull and guided Throw Lightsaber
 
