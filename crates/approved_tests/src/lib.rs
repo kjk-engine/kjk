@@ -105,6 +105,10 @@ impl Source for ResolverSource {
         self.0.game == vfs::Game::Kotor2
     }
 
+    fn power_shapes(&self) -> Vec<(String, String, u8)> {
+        self.0.power_shape_rows()
+    }
+
     fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {
         self.0.lent_icon_map()
     }

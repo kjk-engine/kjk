@@ -20,15 +20,17 @@ use std::sync::Arc;
 
 use fmt_odyssey::ResType;
 use kjk_game::profile::LoadedProfile;
+use sim::{SimId, Snapshot};
 use sim::combat::sheet::{Rows, Sheet};
 use sim::probe::{Checks, check};
-use sim::{Seat, SimId, Snapshot, StepReason, TickInput, step};
-use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
 use crate::modules::ResolverSource;
-use crate::scenes::{Stage, aim, seat0};
+use crate::sample_mods::{
+    by_id, caster, copy_dir, saved_and_loaded, scene_start, scratch, spells_row, stepped, vitality, world,
+};
+use crate::scenes::{Stage, seat0};
 
 /// The sample mod's folder in the repository.
 const MOD_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mods/sith-bleed");
@@ -67,10 +69,6 @@ const SCENE_MS: u64 = 16_000;
 /// save, one so high it always passes.
 const FAILS: i8 = -50;
 const PASSES: i8 = 100;
-
-/// The least vitality a target has in a scene, so that it outlives the
-/// bleed and the lightsaber hits.
-const STURDY: u16 = 300;
 
 /// The clean KOTOR 2 install with the built mod, the stage the power is cast
 /// on, and the mod's row number. `built` is the temporary copy of the mod
@@ -155,35 +153,14 @@ pub fn probes() -> Checks {
 }
 
 /// A profile of the clean KOTOR 2 install with the mod folder `folder` on
-/// top, and the install's `override` folder and the Workshop left out.
+/// top (`sample_mods::profile`).
 fn profile(folder: &Path) -> Result<Arc<LoadedProfile>, String> {
-    let layer = |name: &str, kind, path: Option<PathBuf>, enabled| ProfileLayer {
-        name: name.into(),
-        kind,
-        path,
-        namespace: None,
-        enabled,
-    };
-    let profile = Profile {
-        schema_version: Profile::SCHEMA_VERSION,
-        name: "sith-bleed-probe".into(),
-        game: Game::Kotor2,
-        layers: vec![
-            layer("base", LayerKind::Install, None, true),
-            layer("override", LayerKind::Override, None, false),
-            layer("workshop", LayerKind::Workshop, None, false),
-            layer("sith-bleed", LayerKind::ModFolder, Some(folder.to_path_buf()), true),
-        ],
-        rules_override: None,
-    };
-    Ok(Arc::new(LoadedProfile::from_profile(profile, None)?))
+    crate::sample_mods::profile("sith-bleed-probe", &[("sith-bleed", folder)])
 }
 
 /// The resolver of the clean KOTOR 2 install with the mod folder `folder`.
 fn resolver(discovery: &Discovery, folder: &Path) -> Result<Resolver, String> {
-    let loaded = profile(folder)?;
-    let install = kjk_game::installs::open_with_profile(discovery, Game::Kotor2, &loaded, None)?;
-    Ok(install.base()?.clone())
+    crate::sample_mods::resolver(discovery, &*profile(folder)?)
 }
 
 /// The data every check reads, or `None` without a KOTOR 2 install.
@@ -207,13 +184,6 @@ fn open() -> Option<Result<Bleed, String>> {
             row,
         })
     })())
-}
-
-/// The number of the `spells.2da` row labelled `label`.
-fn spells_row(resolver: &Resolver, label: &str) -> Result<u16, String> {
-    let spells = resolver.two_da("spells").ok_or("no spells.2da")?;
-    let row = spells.find("label", label).ok_or(format!("no spells.2da row {label}"))?;
-    u16::try_from(row).map_err(|_| format!("{label} at row {row}"))
 }
 
 /// The merged tables have the mod's three rows. The `spells.2da` row comes
@@ -273,8 +243,7 @@ fn compiled(resolver: &Resolver) -> Result<Vec<u8>, String> {
 /// check `script`), so the probes load this copy.
 fn build(discovery: &Discovery) -> Result<PathBuf, String> {
     let ncs = compiled(&resolver(discovery, Path::new(MOD_DIR))?)?;
-    let copy = std::env::temp_dir().join(format!("kjk-sith-bleed-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&copy);
+    let copy = scratch("sith-bleed");
     copy_dir(Path::new(MOD_DIR), &copy).map_err(|e| format!("copying the mod: {e}"))?;
     std::fs::write(copy.join("override").join(format!("{SCRIPT}.ncs")), ncs)
         .map_err(|e| format!("writing the copy's {SCRIPT}.ncs: {e}"))?;
@@ -294,21 +263,6 @@ fn compiles(data: &Bleed) -> Result<String, String> {
 fn script(data: &Bleed) -> Result<String, String> {
     let served = resolver(&data.discovery, Path::new(MOD_DIR))?.find(SCRIPT, ResType::NCS).is_some();
     check(served, format!("a mod with only {SCRIPT}.nss is served a compiled {SCRIPT}.ncs {served}"))
-}
-
-/// Copies the folder `from` to `to`, with every file under it.
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
 }
 
 /// The level's script library offers the row in the hostile Force power
@@ -385,43 +339,25 @@ struct Seen {
 }
 
 /// The start of a scene on the stage, with `player` 160 units from the
-/// target. The target's sheet is its own with its Fortitude save set to
-/// `fortitude` and at least `STURDY` vitality points, changed further by
-/// `change`, and the target is at full vitality.
+/// target. The target's Fortitude save is set to `fortitude`, and its sheet
+/// is changed further by `change`.
 fn start_with(
     data: &Bleed,
     player: Sheet,
     fortitude: i8,
     change: impl FnOnce(&mut Sheet),
 ) -> Result<Snapshot, String> {
-    let mut start = data.stage.scene(data.target, 160.0, player).ok_or("no scene")?;
-    let objects = sim::Instances::in_snapshot(&data.stage.level, &start);
-    let mut sheet = crate::cast::sheet(&start.entities[data.target], &objects);
-    sheet.saves[0] = fortitude;
-    sheet.max_hp = sheet.max_hp.max(STURDY);
-    change(&mut sheet);
-    let entity = &mut start.entities[data.target];
-    entity.sheet = Some(sheet);
-    if let Some(fighter) = entity.fighter.as_mut() {
-        fighter.hp = i32::from(sheet.max_hp) * 100;
-    }
-    Ok(start)
-}
-
-/// A Jedi who knows only the mod's power, with Force points for it, 160
-/// units from the target.
-fn caster(data: &Bleed) -> Sheet {
-    let mut sheet = Sheet::dev_jedi();
-    sheet.powers = Rows::default().with(data.row);
-    sheet.flags |= sim::combat::sheet::flags::IMMORTAL | sim::combat::sheet::flags::TSL;
-    sheet
+    scene_start(&data.stage, data.target, player, |sheet| {
+        sheet.saves[0] = fortitude;
+        change(sheet);
+    })
 }
 
 /// The power cast at the target, whose Fortitude save is `fortitude`. The
 /// power button is held for the first second.
 fn scene(data: &Bleed, fortitude: i8) -> Result<Seen, String> {
     let stage = &data.stage;
-    let start = start_with(data, caster(data), fortitude, |_| {})?;
+    let start = start_with(data, caster(data.row), fortitude, |_| {})?;
     let me = seat0(&start);
     let target_id = start.entities[data.target].id;
     let row = data.row;
@@ -452,11 +388,6 @@ fn scene(data: &Bleed, fortitude: i8) -> Result<Seen, String> {
         }
     }
     Ok(seen)
-}
-
-/// The entity of `id` in `snapshot`, if it is there.
-fn by_id(snapshot: &Snapshot, id: SimId) -> Option<&sim::EntityState> {
-    snapshot.entities.iter().find(|entity| entity.id == id)
 }
 
 /// Each drop of the target's vitality: when it came (ms after the start)
@@ -497,11 +428,7 @@ fn cast(data: &Bleed) -> Result<String, String> {
 
 /// The row's cost (hundredths of a Force point), as the level reads it.
 fn cost(data: &Bleed) -> i32 {
-    data.stage
-        .level
-        .module()
-        .and_then(|module| module.force_costs.get(usize::from(data.row)).copied())
-        .map_or(0, |cost| i32::from(cost) * 100)
+    crate::sample_mods::row_cost(&data.stage, data.row)
 }
 
 /// Whether the caster spent the row's cost in `seen`. The caster regains a
@@ -558,7 +485,7 @@ fn status_icon(data: &Bleed) -> Result<String, String> {
 /// dice, so the hit differs only by the bleed.
 fn saber_bonus(data: &Bleed) -> Result<String, String> {
     let stage = &data.stage;
-    let start = start_with(data, caster(data), FAILS, |_| {})?;
+    let start = start_with(data, caster(data.row), FAILS, |_| {})?;
     let target_id = start.entities[data.target].id;
     let row = data.row;
     let mut press = move |ms: u64| match ms {
@@ -566,9 +493,8 @@ fn saber_bonus(data: &Bleed) -> Result<String, String> {
         1000..1500 => (0, row, 0),
         _ => (sim::buttons::ATTACK, row, 127),
     };
-    let mut world = sim::SimWorld::from_snapshot(&start, stage.level.clone()).map_err(|e| e.to_string())?;
-    world.set_script_state(stage.script.clone());
-    let snapshots = stepped(stage, &mut world, start.clone(), (start.time_ms, SCENE_MS), (data.target, &mut press));
+    let mut scene = world(stage, &start)?;
+    let snapshots = stepped(stage, &mut scene, start.clone(), (start.time_ms, SCENE_MS), (data.target, &mut press));
     let bleeding = |snapshot: &Snapshot| {
         by_id(snapshot, target_id)
             .and_then(|entity| entity.fighter)
@@ -590,8 +516,7 @@ fn saber_bonus(data: &Bleed) -> Result<String, String> {
     }
     let ms = before.time_ms - start.time_ms;
     let hit = |from: &Snapshot| -> Result<Vec<i32>, String> {
-        let mut world = sim::SimWorld::from_snapshot(from, stage.level.clone()).map_err(|e| e.to_string())?;
-        world.set_script_state(stage.script.clone());
+        let mut world = world(stage, from)?;
         let mut same = |_: u64| press(ms);
         let after = stepped(stage, &mut world, from.clone(), (from.time_ms, 1), (data.target, &mut same));
         Ok(after.first().map(|after| saber_hits(from, after, target_id)).unwrap_or_else(Vec::new))
@@ -629,7 +554,7 @@ fn saber_hits(before: &Snapshot, after: &Snapshot, id: SimId) -> Vec<i32> {
 /// the moment it spent the row's cost (ms after the start), and whether the
 /// player bled just before.
 fn enemy_scene(data: &Bleed) -> Result<Vec<(u64, bool)>, String> {
-    let mut player = caster(data);
+    let mut player = caster(data.row);
     player.powers = Rows::default();
     player.saves = [FAILS; 3];
     let mut start = start_with(data, player, FAILS, |enemy| {
@@ -684,61 +609,20 @@ fn enemy_waits(data: &Bleed) -> Result<String, String> {
     )
 }
 
-/// Steps `world` from `last` until `until_ms` after `start_ms`, the caster
-/// aiming at the target and doing what `script` says, and returns the
-/// snapshots.
-fn stepped(
-    stage: &Stage,
-    world: &mut sim::SimWorld,
-    mut last: Snapshot,
-    (start_ms, until_ms): (u64, u64),
-    (target, script): (usize, &mut dyn FnMut(u64) -> (u16, u16, i8)),
-) -> Vec<Snapshot> {
-    let me = seat0(&last);
-    let mut snapshots = Vec::new();
-    while stage.rate.time_ms(last.tick) < start_ms + until_ms {
-        let tick = last.tick + 1;
-        let mut input = TickInput::default();
-        input.insert(Seat(0), aim(&last, me, target, script(last.time_ms - start_ms)));
-        last = step(world, tick, &input, stage.rate.msec(tick), StepReason::Authority);
-        snapshots.push(last.clone());
-    }
-    snapshots
-}
-
-/// The target's vitality in each of `snapshots`.
-fn vitality(snapshots: &[Snapshot], target: SimId) -> Vec<i32> {
-    snapshots
-        .iter()
-        .filter_map(|snapshot| by_id(snapshot, target).and_then(|entity| entity.fighter).map(|f| f.hp))
-        .collect()
-}
-
 /// The power is cast and the target bleeds. A save is made 4 seconds in,
 /// written to bytes, read back and loaded. The loaded game goes on as the
 /// game that was never saved does, and the target keeps bleeding.
 fn save_and_load(data: &Bleed) -> Result<String, String> {
     let stage = &data.stage;
-    let start = start_with(data, caster(data), FAILS, |_| {})?;
+    let start = start_with(data, caster(data.row), FAILS, |_| {})?;
     let target_id = start.entities[data.target].id;
     let row = data.row;
     let mut press = move |ms: u64| (if ms < 1000 { sim::buttons::FORCE_POWER } else { 0 }, row, 0);
-    let mut world = sim::SimWorld::from_snapshot(&start, stage.level.clone()).map_err(|e| e.to_string())?;
-    world.set_script_state(stage.script.clone());
+    let mut world = world(stage, &start)?;
     let begun = start.time_ms;
     let before = stepped(stage, &mut world, start.clone(), (begun, 4000), (data.target, &mut press));
     let saved_at = before.last().ok_or("no steps")?.clone();
-    let save = sim::Save {
-        hz: stage.rate.hz(),
-        level: stage.level.id(),
-        snapshot: saved_at.clone(),
-        script: world.script_state().clone(),
-        stances: world.stance_ids(),
-        power_labels: world.power_labels(),
-        feat_labels: world.feat_labels(),
-    };
-    let loaded = sim::Save::decode(&save.encode()).map_err(|e| format!("the save does not read: {e:?}"))?;
-    let mut reloaded = loaded.world_as_saved(stage.level.clone()).map_err(|e| e.to_string())?;
+    let (loaded, mut reloaded) = saved_and_loaded(stage, &world, &saved_at)?;
     let on = (begun, SCENE_MS);
     let unbroken = stepped(stage, &mut world, saved_at.clone(), on, (data.target, &mut press));
     let after = stepped(stage, &mut reloaded, loaded.snapshot.clone(), on, (data.target, &mut press));
@@ -762,7 +646,7 @@ fn save_and_load(data: &Bleed) -> Result<String, String> {
 /// poison as the host's.
 fn co_op(data: &Bleed) -> Result<String, String> {
     let stage = &data.stage;
-    let start = start_with(data, caster(data), FAILS, |_| {})?;
+    let start = start_with(data, caster(data.row), FAILS, |_| {})?;
     let target_id = start.entities[data.target].id;
     let row = data.row;
     let run = stage.run(&start, data.target, 4000, &mut |ms| {

@@ -379,9 +379,9 @@ pub(super) fn target(
 pub(super) fn lowest_ally_health(
     sheet: &Sheet,
     (at, own): (Vec3, f32),
-    (seen, ally): (&[Seen], &dyn Fn(&Seen) -> bool),
-    shapes: &Shapes,
-    book: &rules::RuleBook,
+    seen: &[Seen],
+    ally: &dyn Fn(&Seen) -> bool,
+    (shapes, book): (&Shapes, &rules::RuleBook),
 ) -> f32 {
     let Some((_, level)) = force::best(&sheet.powers, Power::Heal, shapes) else {
         return own;

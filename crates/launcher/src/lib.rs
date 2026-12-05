@@ -48,6 +48,10 @@ macro_rules! probes {
 mod gui_catalogue;
 #[cfg(feature = "probes")]
 mod gui_verbs;
+#[cfg(feature = "probes")]
+mod power_registry_probes;
+#[cfg(feature = "probes")]
+mod sample_mods;
 
 // The verbs that check and measure rather than play (`verbs`), and what
 // only they use.

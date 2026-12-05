@@ -2171,9 +2171,9 @@ fn run_chooser(
         lowest_ally_health: choices::lowest_ally_health(
             ctx.sheet,
             (ctx.ps.origin, own_health),
-            (ctx.seen, &ally),
-            shapes,
-            ctx.book,
+            ctx.seen,
+            &ally,
+            (shapes, ctx.book),
         ),
         own_droid: ctx.sheet.flags & crate::combat::sheet::flags::DROID != 0,
         own_blade: !held_with_rules(ctx.sheet, &fighter_now, ctx.book)

@@ -177,7 +177,7 @@ pub fn of_row(row: u16) -> Option<(Power, u8)> {
 }
 
 /// The shape names a mod's `powers/*.toml` file uses, one for each `Power`.
-pub const SHAPE_NAMES: [(&str, Power); 17] = [
+pub const SHAPE_NAMES: &[(&str, Power)] = &[
     ("push", Power::Push),
     ("pull", Power::Pull),
     ("lightning", Power::Lightning),
@@ -219,15 +219,15 @@ pub fn shape_name(power: Power) -> &'static str {
 /// first-party rows of that shape do.
 pub fn refusal(power: Power) -> Option<&'static str> {
     Some(match power {
-        Power::Pull => "Force Pull has no row of its own; it is cast from Force Push's row",
+        Power::Pull => "Force Pull is cast from Force Push's row and has no row of its own",
         Power::Stun => {
             "the crowd control shape chooses its effect, reach and splash by the first-party row"
         }
         Power::MindTrick => {
-            "the mind trick shape casts the droid rows and KOTOR 2's own rows by their row numbers, and runs no impact script for any other row"
+            "the mind trick shape runs an impact script only for the droid rows and KOTOR 2's own rows, which it finds by their row numbers"
         }
         Power::Speed | Power::Protect | Power::Absorb => {
-            "the lasting effects of a toggled power are matched to its toggle by the first-party rows alone (combat::effects)"
+            "the engine matches the lasting effects of a toggled power to its toggle by the first-party rows alone"
         }
         Power::Scripted => "a row with no shape is already cast by its impact script",
         _ => return None,

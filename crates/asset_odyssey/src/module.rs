@@ -68,6 +68,13 @@ pub trait Source: Sync {
     fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {
         std::collections::BTreeMap::new()
     }
+
+    /// The power shapes the profile's mods declare (`powers/*.toml`), in
+    /// load order: a `spells.2da` row's label, the shape's name and the
+    /// level. None by default.
+    fn power_shapes(&self) -> Vec<(String, String, u8)> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
