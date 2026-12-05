@@ -18,7 +18,6 @@ collision = { workspace = true, features = ["probes"] }
 commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
 fmt_odyssey.workspace = true
-mod_abi.workspace = true
 net = { workspace = true, features = ["probes"] }
 original_find.workspace = true
 patcher.workspace = true

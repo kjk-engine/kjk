@@ -1,11 +1,13 @@
 //! The layout of the hooks' flat values (`mod_abi`, `docs/WASM.md`). A WASM
 //! mod reads and writes these structs in its own memory, so their sizes,
 //! alignments and field offsets are part of the mod interface. A change to
-//! any number here breaks every built mod. These tests need no game data.
+//! any number here breaks every built mod. The types are `mod_abi`'s, read
+//! through their re-export in `sim_core::hooks`. These tests need no game
+//! data.
 
 use std::mem::{align_of, offset_of, size_of};
 
-use mod_abi::{
+use sim_core::hooks::{
     AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
     LastingView, MoveActor, MoveMod, SourceKind, StatDelta, StatusRequest, TacticBid, TacticBids,
 };

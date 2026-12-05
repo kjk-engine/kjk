@@ -17,11 +17,11 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use mod_abi::wasm::{
+use sim_core::hooks::wasm::{
     EXPORT_DAMAGE, EXPORT_INIT, EXPORT_IO, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS,
     EXPORT_TACTIC, IMPORT_MODULE, IMPORT_SIN_COS_DEG,
 };
-use mod_abi::{
+use sim_core::hooks::{
     AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmds, LastingView,
     MoveActor, MoveMod, NO_ID, SourceKind, StatDelta, TacticBids,
 };
@@ -148,7 +148,7 @@ fn cast(row: u16, at: [f32; 3], caught: &[u32]) -> CastCtx {
         at,
         caster: 1,
         target: 2,
-        caught: [0; mod_abi::MOST_CAST_TARGETS],
+        caught: [0; sim_core::hooks::MOST_CAST_TARGETS],
         row,
         caught_count: caught.len() as u16,
     };

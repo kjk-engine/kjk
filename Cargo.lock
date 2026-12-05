@@ -290,7 +290,6 @@ dependencies = [
  "fmt_odyssey",
  "game",
  "launcher",
- "mod_abi",
  "net",
  "original_find",
  "patcher",
