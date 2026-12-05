@@ -5456,7 +5456,8 @@ fn choice_effects() {
         ("heal below the limit", FORCE_POWER_HEAL, limit - 0.01, true),
     ];
     for (what, row, health, wanted) in wise {
-        assert_eq!(wise_for(row, health), wanted, "{what}");
+        let none = sim::combat::force::Shapes::none();
+        assert_eq!(wise_for(row, health, none), wanted, "{what}");
     }
     // A rank is outranked when the character knows a rank that lists it
     // as a prerequisite in `spells.2da`. Force Barrier (135) is needed by
@@ -5472,9 +5473,10 @@ fn choice_effects() {
         FORCE_POWER_MASTER_FORCE_BARRIER,
     );
     // Master Energy Resistance (133) needs Resist Energy 2 (40) and Resist
-    // Energy 1 (42). `force::of_row` orders only Resist Energy 1 and 2.
-    // Mass Stasis (44) needs Stun (46) and Stasis (29), and `force::of_row`
-    // puts all three on one line of the same level.
+    // Energy 1 (42). The first-party shapes order only Resist Energy 1 and
+    // 2. Mass Stasis (44) needs Stun (46) and Stasis (29), and the
+    // first-party shapes put all three on one line of the same level.
+    let none = sim::combat::force::Shapes::none();
     use sim::combat::spells::{
         FORCE_POWER_MASS_STASIS, FORCE_POWER_MASTER_ENERGY_RESISTANCE, FORCE_POWER_RESIST_ENERGY_1,
         FORCE_POWER_RESIST_ENERGY_2, FORCE_POWER_STASIS,
@@ -5547,7 +5549,7 @@ fn choice_effects() {
     ];
     for (what, row, known, wanted) in ranks {
         assert_eq!(
-            outranked(row, |r| known.contains(&r), &needs),
+            outranked(row, |r| known.contains(&r), &needs, none),
             wanted,
             "{what}"
         );
@@ -5596,7 +5598,7 @@ fn choice_effects() {
     ];
     for (what, row, known, wanted) in highest {
         assert_eq!(
-            highest_known(row, &knowing(known), Some(&needs)),
+            highest_known(row, &knowing(known), Some(&needs), none),
             wanted,
             "{what}"
         );
