@@ -68,6 +68,7 @@ crates/sim/src/combat/bar.rs DEVICE  # a device slot's wire tag
 crates/sim/src/combat/bar.rs EMPTY  # an empty slot's wire tag
 crates/sim/src/combat/bar.rs FILLED  # the action bar's layout: the slots its own fill uses
 crates/sim/src/combat/bar.rs KEPT  # the action bar's layout: the slots the HUD always shows
+crates/sim/src/combat/bar.rs MINE  # format bit index: preserves Contents::others bit layout across older saves
 crates/sim/src/combat/bar.rs SHELVES  # table width: the Shelf enum's variants, in the wheel's order
 crates/sim/src/combat/bar.rs SLOTS  # the action bar's layout: its number of slots
 crates/sim/src/combat/damage.rs WHOLE_CADENCE_MS  # derived: the round over the pace
@@ -166,7 +167,6 @@ crates/sim/src/combat/items.rs COLD  # a damageflags bit
 crates/sim/src/combat/items.rs ELECTRICAL  # a damageflags bit
 crates/sim/src/combat/items.rs FIRE  # a damageflags bit
 crates/sim/src/combat/items.rs INJECT  # a script constant's number (ANIMATION_FIREFORGET_INJECT)
-crates/sim/src/combat/items.rs KINDS  # a snapshot array's size
 crates/sim/src/combat/items.rs REDRAW_BIT  # a bit flag in the snapshot's readied-grenade byte
 crates/sim/src/combat/mind.rs AIM_STEP  # Command::aim's wire step
 crates/sim/src/combat/mind.rs SWINGS  # the movement keys that pick each swing (input axes)
