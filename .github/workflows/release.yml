@@ -98,6 +98,16 @@ jobs:
         with:
           tool: cargo-about@0.9.3
 
+      # Standard macOS runners (macos-15) only have 7 GB RAM: fat LTO exceeds
+      # physical RAM and thrashes swap for 63-119 min. Thin LTO across 16 CGUs
+      # stays in RAM and drops macOS to ~22 min warm (~40 min cold), while
+      # Windows, Linux, and local Mac builds keep fat LTO.
+      - name: Use thin LTO on macOS runner
+        if: runner.os == 'macOS'
+        run: |
+          echo "CARGO_PROFILE_DIST_LTO=thin" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_DIST_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+
       # Exclude workspace and cargo folders from Windows Defender real-time
       # scanning before restoring the cache and building.
       - name: Windows Defender exclusions
