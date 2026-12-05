@@ -132,6 +132,7 @@ probes!(
     script_verbs,
     security_verbs,
     seated_probes,
+    sith_bleed_probes,
     sim_probes,
     sim_verbs,
     skeleton_probe,

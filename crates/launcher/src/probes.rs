@@ -34,6 +34,7 @@ pub use crate::rows_by_label_probes::probes as rows_by_label;
 pub use crate::scene::camera_room_probes::probes as camera_rooms;
 pub use crate::script_feat_probes::probes as script_feats;
 pub use crate::shadows::probes::probes as capsule_shadows;
+pub use crate::sith_bleed_probes::probes as sith_bleed;
 pub use crate::viewer::kept_probes::probes as kept_companion;
 pub use crate::viewer::undrawn_probes::probes as undrawn_creature;
 pub use crate::weather::probes as weather;

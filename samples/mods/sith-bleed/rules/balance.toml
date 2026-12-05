@@ -1,0 +1,13 @@
+# Force Bleed's numbers would live here:
+#
+#   [mods.sith_bleed]
+#   damage_per_second = 4
+#   every_ms = 1000
+#   for_ms = 12000
+#   saber_bonus_percent = 10
+#
+# A Tier-1 rule file can only change rules the engine already has, and
+# `kjk mod check` refuses a new key with "unknown rule path". The damage, the
+# period and the duration are therefore in records/spells.rec.toml (the
+# poison.2da row SITH_BLEED). The lightsaber bonus has no place to live yet.
+# See GAPS.md.
