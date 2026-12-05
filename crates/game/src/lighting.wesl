@@ -53,3 +53,18 @@ fn decode_22(value: vec3<f32>) -> vec3<f32> {
 fn encode_22(value: vec3<f32>) -> vec3<f32> {
     return pow(max(value, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
 }
+
+// Legacy see-through surfaces laid over the linear HDR frame `bg`
+// (`legacy_blend`). They were blended in gamma space as KOTOR blended them:
+// `accum` is their gamma-encoded light and `trans` how much of the frame
+// shows through. The frame's light above 1 is kept apart and dimmed only by
+// `trans`, so an HDR highlight behind smoke stays bright. A channel that is
+// negative, not a number or endless comes out as 0.
+fn legacy_over(bg: vec3<f32>, accum: vec3<f32>, trans: vec3<f32>) -> vec3<f32> {
+    let base_lin = clamp(bg, vec3<f32>(0.0), vec3<f32>(1.0));
+    let over_lin = max(bg - vec3<f32>(1.0), vec3<f32>(0.0));
+    let blended_gamma = clamp(trans * encode_22(base_lin) + accum, vec3<f32>(0.0), vec3<f32>(4.0));
+    let result = decode_22(blended_gamma) + over_lin * max(trans, vec3<f32>(0.0));
+    let valid = (result >= vec3<f32>(0.0)) & (result < vec3<f32>(1e20));
+    return select(vec3<f32>(0.0), clamp(result, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
+}

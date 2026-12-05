@@ -84,7 +84,7 @@ pub(crate) struct FlyCamera {
 
 /// A module room's root entity: index into `LoadedScene::rooms`.
 #[derive(Component)]
-struct RoomOf(usize);
+pub(crate) struct RoomOf(pub(crate) usize);
 
 /// A placed model's root: its index in `LoadedScene::models` and its node
 /// entities (in the model's node order), for systems that pose it live.
@@ -119,6 +119,17 @@ pub(crate) struct Culling {
     pub(crate) fight: crate::fight_rooms::FightRooms,
 }
 
+/// Whether two boxes, each its lowest and highest corner, come within
+/// `margin` of each other on every axis.
+pub(crate) fn boxes_meet(
+    (low, high): (Vec3, Vec3),
+    (other_low, other_high): (Vec3, Vec3),
+    margin: f32,
+) -> bool {
+    let margin = Vec3::splat(margin);
+    (low - margin).cmple(other_high).all() && (high + margin).cmpge(other_low).all()
+}
+
 impl Culling {
     /// The box (game space) that holds every room of `rooms` but those
     /// that are only seen (a sky, whose bounds can hold the whole area);
@@ -137,6 +148,24 @@ impl Culling {
 
     pub(crate) fn shown(&self) -> &[bool] {
         &self.shown
+    }
+
+    /// Puts in `out` the rooms whose model's bounds, grown by `margin`
+    /// metres, meet the box from `low` to `high` (game space). A room that
+    /// is only seen (a sky) is left out, because its bounds can hold the
+    /// whole area. `out` stays empty for a box that meets no room.
+    pub(crate) fn rooms_meeting(
+        &self,
+        rooms: &[RoomView],
+        (low, high): (Vec3, Vec3),
+        margin: f32,
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
+        out.extend((0..rooms.len().min(self.bounds.len())).filter(|&index| {
+            !crate::fight_rooms::seen_only(&rooms[index])
+                && self.bounds[index].is_some_and(|room| boxes_meet((low, high), room, margin))
+        }));
     }
 
     /// The rooms the camera's eye at `eye` (game space) is in. Over a
@@ -412,6 +441,7 @@ impl Plugin for ScenePlugin {
                 crate::rt_direct::RtDirectPlugin,
                 crate::fixed_bounds::FixedBoundsPlugin,
                 crate::loose_view::LooseViewPlugin,
+                crate::entity_cull::EntityCullPlugin,
             ))
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
@@ -1702,7 +1732,7 @@ fn fill_variant(
         return;
     }
     let texture = match rescale {
-        true => Cow::Owned(rescaled_cutout_ir(texture)),
+        true => Cow::Owned(rescaled_cutout_ir(texture, material::PUNCH_THROUGH_CUT)),
         false => Cow::Borrowed(texture),
     };
     if !images.contains(base.id()) {
@@ -1794,9 +1824,12 @@ impl<'t> Cutouts<'t> {
     }
 }
 
-fn rescaled_cutout_ir(texture: &TextureIr) -> TextureIr {
+/// A copy of `texture` whose mip levels' alpha is scaled up (by at most 2.5
+/// times) so each level keeps the first level's coverage at the alpha test
+/// `cut`.
+pub(crate) fn rescaled_cutout_ir(texture: &TextureIr, cut: f32) -> TextureIr {
     let mut rescaled = texture.clone();
-    rescaled.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    rescaled.rescale_alpha_mips_for_coverage(cut, 2.5);
     rescaled
 }
 
@@ -6414,7 +6447,7 @@ fn shared_images_variant_isolation_probe() -> Result<String, String> {
     let h1 = shared.image_variant(
         "fence",
         1,
-        || Cow::Owned(rescaled_cutout_ir(&ir)),
+        || Cow::Owned(rescaled_cutout_ir(&ir, material::PUNCH_THROUGH_CUT)),
         &mut images,
     );
     let h0_cached = shared.image("fence", &ir, &mut images);

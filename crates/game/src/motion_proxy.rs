@@ -61,6 +61,13 @@ pub struct MotionProxy {
     of: Entity,
 }
 
+impl MotionProxy {
+    /// The mesh entity this proxy stands for.
+    pub(crate) fn of(&self) -> Entity {
+        self.of
+    }
+}
+
 /// A mesh entity's proxy, which goes when this does.
 #[derive(Component)]
 #[component(on_remove = drop_proxy)]

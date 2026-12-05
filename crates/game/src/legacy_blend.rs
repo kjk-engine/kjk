@@ -22,6 +22,21 @@
 //! legacy run clears the two targets, draws and composites on its own, and each
 //! other run draws straight into the linear `ViewTarget`, so back-to-front order
 //! holds between the two kinds.
+//!
+//! At Effects Quality Low (`HalfSizeParticles`) the emitters' particles are
+//! drawn at half the frame's width and height, as `effects_quality` draws
+//! them under MSAA. A run of such particles is a half run. It is drawn into
+//! one `Rgba16Float` texture of half size: its colour holds the particles'
+//! gamma-encoded light and its alpha how much of the frame shows through.
+//! Every blend a particle can have keeps that alpha as one number for the
+//! three channels, so one texture holds what the two full-size targets
+//! hold. The half-size texture is laid over the frame with the depth-aware
+//! upsampling of `effects_quality.wesl` and the same gamma-preserving blend
+//! (`composite_legacy`). Modulated particles (`2 * src * dst`), particles
+//! drawn on top of everything, and the quads of `quad_list` stay full size.
+//! A frame has at most `MAX_HALF_RUNS` half runs. Particles past that are
+//! drawn full size in the legacy runs, so the passes a frame draws stay
+//! bounded.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -56,8 +71,13 @@ use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilText
 use bevy::render::{Extract, ExtractSchedule, RenderApp, RenderStartup};
 use bevy::shader::ShaderDefVal;
 
+use crate::effects_quality::HalfFrame;
+
 const SHADER: Handle<Shader> = uuid_handle!("9d4e71a2-6c38-4b09-a2f5-8e1c4d7b3a91");
 const TARGET_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
+
+/// The most half runs (see the module docs) a frame draws.
+const MAX_HALF_RUNS: usize = 4;
 
 /// Marks a single-sample linear HDR scene camera that routes legacy
 /// non-depth-writing transparents through the two-texture composite pass.
@@ -240,6 +260,48 @@ fn mrt_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescrip
     Some(copy)
 }
 
+/// The half-size copy of a legacy particle pipeline (see the module docs):
+/// its two-target copy drawn into one texture, the colour blended as the
+/// first target blends it and the alpha as the second target blends its
+/// colour. `None` for a pipeline that stays full size.
+fn half_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescriptor> {
+    let particles = original.vertex.shader.id() == crate::material::PARTICLES_SHADER.id();
+    let on_top = original
+        .depth_stencil
+        .as_ref()
+        .is_some_and(|depth| depth.depth_compare == Some(CompareFunction::Always));
+    if !particles || on_top {
+        return None;
+    }
+    let mut copy = mrt_copy(original)?;
+    copy.label = Some("legacy_blend_half".into());
+    let fragment = copy.fragment.as_mut()?;
+    if fragment
+        .shader_defs
+        .contains(&ShaderDefVal::from("LEGACY_MODULATE"))
+    {
+        return None;
+    }
+    fragment
+        .shader_defs
+        .push(crate::effects_quality::HALF_SIZE_DEF.into());
+    let accum = fragment.targets.first().cloned().flatten()?.blend?;
+    let trans = fragment.targets.get(1).cloned().flatten()?.blend?;
+    fragment.targets = vec![Some(ColorTargetState {
+        format: TARGET_FORMAT,
+        blend: Some(BlendState {
+            color: accum.color,
+            alpha: BlendComponent {
+                src_factor: BlendFactor::Zero,
+                dst_factor: trans.color.dst_factor,
+                operation: BlendOperation::Add,
+            },
+        }),
+        write_mask: ColorWrites::ALL,
+    })];
+    Some(copy)
+}
+
 #[derive(Clone, Copy)]
 enum EntityBound {
     Empty,
@@ -324,10 +386,15 @@ struct Variants {
     /// Original pipeline -> `Some((mrt_id, is_particle))` for legacy transparents,
     /// `None` for HDR glows / depth-writing / non-legacy pipelines.
     mrt: HashMap<CachedRenderPipelineId, Option<(CachedRenderPipelineId, bool)>>,
-    /// MRT pipeline -> original pipeline (to restore `Transparent3d`).
+    /// Original pipeline -> its half-size copy (`half_copy`), `None` for a
+    /// pipeline that stays full size.
+    half: HashMap<CachedRenderPipelineId, Option<CachedRenderPipelineId>>,
+    /// MRT or half-size pipeline -> original pipeline (to restore `Transparent3d`).
     original: HashMap<CachedRenderPipelineId, CachedRenderPipelineId>,
     /// Composite fullscreen pipelines per `ViewTarget` format.
     composites: HashMap<TextureFormat, CompositePass>,
+    /// The half runs' depth downsample and composite per `ViewTarget` format.
+    half_passes: HashMap<TextureFormat, crate::effects_quality::Passes>,
 }
 
 impl Variants {
@@ -362,6 +429,45 @@ impl Variants {
             self.original.insert(mrt_id, id);
         }
         built
+    }
+
+    /// The half-size copy of `id` when it is compiled, asked for the first
+    /// time it is needed. A copy that failed to compile is forgotten, so its
+    /// items are drawn full size.
+    fn half(
+        &mut self,
+        cache: &PipelineCache,
+        id: CachedRenderPipelineId,
+    ) -> Option<CachedRenderPipelineId> {
+        let half = *self.half.entry(id).or_insert_with(|| {
+            half_copy(cache.get_render_pipeline_descriptor(id))
+                .map(|copy| cache.queue_render_pipeline(copy))
+        });
+        let half = half?;
+        if let CachedPipelineState::Err(err) = cache.get_render_pipeline_state(half) {
+            error!("half-size legacy particle pipeline failed, drawing them full size: {err}");
+            self.half.insert(id, None);
+            return None;
+        }
+        self.original.insert(half, id);
+        cache.get_render_pipeline(half).is_some().then_some(half)
+    }
+
+    /// The half runs' passes when they are compiled, asked for the first time
+    /// they are needed.
+    fn half_passes(
+        &mut self,
+        cache: &PipelineCache,
+        fullscreen: &FullscreenShader,
+        format: TextureFormat,
+    ) -> Option<crate::effects_quality::Passes> {
+        let passes = self
+            .half_passes
+            .entry(format)
+            .or_insert_with(|| crate::effects_quality::legacy_passes(cache, fullscreen, format));
+        let ready = cache.get_render_pipeline(passes.downsample).is_some()
+            && cache.get_render_pipeline(passes.composite).is_some();
+        ready.then(|| passes.clone())
     }
 
     fn composite(
@@ -474,11 +580,25 @@ struct LegacyFrame {
     bg_copy: CachedTexture,
     bounds: [u32; 4],
     composite: CompositePass,
+    /// The half runs' texture, depth and passes, when the frame has a half run.
+    half: Option<HalfFrame>,
+}
+
+/// How a held item is drawn.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Kind {
+    /// Straight into the linear frame (HDR glows, modern water).
+    #[default]
+    Other,
+    /// Into the two full-size targets.
+    Legacy,
+    /// Into the half-size texture (see the module docs).
+    Half,
 }
 
 #[derive(Clone)]
 struct RunInfo {
-    is_legacy: bool,
+    kind: Kind,
     has_particles: bool,
     range: Range<usize>,
 }
@@ -494,7 +614,9 @@ struct Held {
     /// Main-world entity for each entry in `items`, parallel to `items` order.
     item_entities: Vec<MainEntity>,
     order: Vec<(Entity, MainEntity)>,
-    is_legacy: Vec<(bool, bool)>,
+    /// Each item's kind as its pipeline allows, before the cap on half runs,
+    /// and whether it is a particle.
+    kinds: Vec<(Kind, bool)>,
     frame: Option<LegacyFrame>,
 }
 
@@ -503,6 +625,8 @@ type HeldView = (
     &'static ExtractedCamera,
     &'static ViewTarget,
     Option<&'static MainPassResolutionOverride>,
+    Has<crate::effects_quality::HalfSizeParticles>,
+    Has<crate::effects_quality::SelectiveHalfSize>,
 );
 
 fn drawn_extent(
@@ -533,8 +657,9 @@ fn hold_back(
     fullscreen: Res<FullscreenShader>,
     mut textures: ResMut<TextureCache>,
     device: Res<RenderDevice>,
+    routed: Query<&crate::effects_quality::HalfResParticle>,
 ) {
-    let (extracted, camera, target, resolution) = view.into_inner();
+    let (extracted, camera, target, resolution, half_view, selective) = view.into_inner();
     held.frame = None;
     if crate::material::overdraw_debug() != 0 {
         return;
@@ -557,28 +682,43 @@ fn hold_back(
         && compiled.render(&cache, composite.copy_touched).is_some()
         && compiled.render(&cache, composite.inplace).is_some();
 
+    let half_passes = (half_view || selective)
+        .then(|| variants.half_passes(&cache, &fullscreen, format))
+        .flatten();
+    // On a view marked for selective half size, only the particles of
+    // emitters routed to half size (`effects_quality::route`) are drawn so.
+    let routed_half =
+        |entity: Entity| half_view || routed.get(entity).is_ok_and(|routed| routed.active);
+
     let held = &mut *held;
-    held.is_legacy.clear();
+    held.kinds.clear();
     let mut first = None;
-    let mut last = (false, false);
+    let mut last = (Kind::Other, false);
 
     // An item whose two-target pipeline is still compiling stays legacy. Its
     // draw is skipped by `SetItemPipeline` until the pipeline is ready, which
-    // looks better than drawing it unblended into the linear target.
-    for item in phase.items.values() {
+    // looks better than drawing it unblended into the linear target. A
+    // particle whose half-size pipeline is still compiling is drawn full size.
+    for (key, item) in phase.items.iter() {
         let kind = if item.batch_range.is_empty() {
             last
         } else {
-            let mapped = variants
-                .mrt(&cache, item.pipeline)
-                .map_or((false, false), |(_, is_particle)| (true, is_particle));
+            let mapped = match variants.mrt(&cache, item.pipeline) {
+                None => (Kind::Other, false),
+                Some((_, is_particle)) => {
+                    let half = half_passes.is_some()
+                        && routed_half(key.0)
+                        && variants.half(&cache, item.pipeline).is_some();
+                    (if half { Kind::Half } else { Kind::Legacy }, is_particle)
+                }
+            };
             last = mapped;
             mapped
         };
-        if kind.0 && first.is_none() {
-            first = Some(held.is_legacy.len());
+        if kind.0 != Kind::Other && first.is_none() {
+            first = Some(held.kinds.len());
         }
-        held.is_legacy.push(kind);
+        held.kinds.push(kind);
     }
 
     let Some(first) = first else {
@@ -615,32 +755,66 @@ fn hold_back(
     held.item_entities.clear();
     held.runs.clear();
 
+    let mut half_runs = 0;
+    let mut last = Kind::Other;
     for (at, (key, mut item)) in std::mem::take(&mut phase.items).into_iter().enumerate() {
         held.order.push(key);
         if at < first {
             phase.items.insert(key, item);
             continue;
         }
-        let (is_legacy, is_particle) = held.is_legacy[at];
-        if is_legacy && let Some(Some((mrt_id, _))) = variants.mrt.get(&item.pipeline) {
-            item.pipeline = *mrt_id;
+        let (mut kind, is_particle) = held.kinds[at];
+        if item.batch_range.is_empty() {
+            // Batch followers share their leader's kind, so a run never
+            // splits a batch.
+            kind = last;
+        } else if kind == Kind::Half && last != Kind::Half {
+            if half_runs == MAX_HALF_RUNS {
+                kind = Kind::Legacy;
+            } else {
+                half_runs += 1;
+            }
+        }
+        last = kind;
+        let pipeline = match kind {
+            Kind::Other => None,
+            Kind::Legacy => variants
+                .mrt
+                .get(&item.pipeline)
+                .copied()
+                .flatten()
+                .map(|(mrt, _)| mrt),
+            Kind::Half => variants.half.get(&item.pipeline).copied().flatten(),
+        };
+        if let Some(pipeline) = pipeline {
+            item.pipeline = pipeline;
         }
         let index = held.items.items.len();
         held.items.items.insert(key, item);
         held.item_entities.push(key.1);
-        // Batch followers share their leader's kind, so a run never splits a batch.
         match held.runs.last_mut() {
-            Some(run) if run.is_legacy == is_legacy => {
+            Some(run) if run.kind == kind => {
                 run.range.end = index + 1;
                 run.has_particles |= is_particle;
             }
             _ => held.runs.push(RunInfo {
-                is_legacy,
+                kind,
                 has_particles: is_particle,
                 range: index..index + 1,
             }),
         }
     }
+
+    // The half-size textures cover the drawn frame's corner, so the
+    // composite's edge clamp stops at its last texel.
+    let half = half_passes.filter(|_| half_runs > 0).map(|passes| {
+        HalfFrame::new(
+            &mut textures,
+            &device,
+            UVec2::new(bounds[2], bounds[3]),
+            passes,
+        )
+    });
 
     held.frame = Some(LegacyFrame {
         accum,
@@ -648,6 +822,7 @@ fn hold_back(
         bg_copy,
         bounds,
         composite,
+        half,
     });
 }
 
@@ -860,8 +1035,35 @@ fn draw_legacy_blend(
     // Runs are drawn in sorted order. Each legacy run starts from cleared
     // targets and is composited before the next run, so every composite applies
     // only that run's accumulation and transmittance to what lies behind it.
+    let mut half_depth_made = false;
     for run in &held.runs {
-        if !run.is_legacy {
+        if run.kind == Kind::Half
+            && let Some(half) = &frame.half
+        {
+            if !half_depth_made {
+                half.downsample_depth(&mut ctx, &cache, &device, depth);
+                half_depth_made = true;
+            }
+            let mut pass = half.particle_pass(&mut ctx, viewport.as_ref());
+            if let Err(err) =
+                held.items
+                    .render_range(&mut pass, world, view_entity, run.range.clone())
+            {
+                error!("drawing half-size legacy particles: {err:?}");
+            }
+            drop(pass);
+            let post = target.post_process_write();
+            composite_half_run(
+                &mut ctx,
+                (&cache, &device),
+                half,
+                depth,
+                (post.source, post.destination),
+                &entry.bounds_buf,
+            );
+            continue;
+        }
+        if run.kind == Kind::Other {
             let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
                 label: Some("legacy_blend_hdr_between"),
                 color_attachments: &[Some(target.get_color_attachment())],
@@ -1067,6 +1269,53 @@ fn draw_legacy_blend(
     time_span.end(ctx.command_encoder());
 }
 
+/// The half-size texture laid over the frame (`composite_legacy`), read
+/// from `source` and written whole into `destination`.
+fn composite_half_run(
+    ctx: &mut RenderContext,
+    (cache, device): (&PipelineCache, &RenderDevice),
+    half: &HalfFrame,
+    depth: &ViewDepthStencilTexture,
+    (source, destination): (
+        &bevy::render::render_resource::TextureView,
+        &bevy::render::render_resource::TextureView,
+    ),
+    bounds: &Buffer,
+) {
+    let Some(composite) = cache.get_render_pipeline(half.passes.composite) else {
+        return;
+    };
+    let bindings = device.create_bind_group(
+        "legacy_blend_half_composite",
+        &cache.get_bind_group_layout(&half.passes.composite_layout),
+        &BindGroupEntries::sequential((
+            crate::prepasses::depth_view(depth),
+            &half.colour.default_view,
+            &half.depth.default_view,
+            source,
+            bounds.as_entire_binding(),
+        )),
+    );
+    let mut pass = ctx
+        .command_encoder()
+        .begin_render_pass(&RenderPassDescriptor {
+            label: Some("legacy_blend_half_composite"),
+            color_attachments: &[Some(RenderPassColorAttachment {
+                view: destination,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations::default(),
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+    pass.set_pipeline(composite);
+    pass.set_bind_group(0, &bindings, &[]);
+    pass.draw(0..3, 0..1);
+}
+
 fn give_back(
     view: ViewQuery<&ExtractedView, With<LinearLegacyBlend>>,
     mut phases: ResMut<ViewSortedRenderPhases<Transparent3d>>,
@@ -1164,13 +1413,91 @@ pub fn probes() -> sim::probe::Checks {
     });
 
     let ok = blend_ok && additive_ok && add_one_ok && hologram_ok && modulate_ok;
-    vec![(
-        "mrt_blend_maps_all_legacy_modes",
-        check(
-            ok,
-            format!(
-                "blend={blend_ok} additive={additive_ok} add_one={add_one_ok} hologram={hologram_ok} modulate={modulate_ok}"
+    vec![
+        (
+            "mrt_blend_maps_all_legacy_modes",
+            check(
+                ok,
+                format!(
+                    "blend={blend_ok} additive={additive_ok} add_one={add_one_ok} hologram={hologram_ok} modulate={modulate_ok}"
+                ),
             ),
         ),
-    )]
+        (
+            "half_copy_routes_particles_only",
+            half_copy_probe(BlendState::ALPHA_BLENDING, additive, mod_state),
+        ),
+        (
+            "selective_half_size_waits_15_frames",
+            crate::effects_quality::selective_probe(),
+        ),
+    ]
+}
+
+/// A particle drawn with an alpha blend or an additive blend gets a
+/// half-size copy whose one target keeps what shows through in its alpha.
+/// A modulated particle, a particle drawn on top of everything and a mesh
+/// that is not a particle get none.
+#[cfg(feature = "probes")]
+fn half_copy_probe(
+    alpha: BlendState,
+    additive: BlendState,
+    modulate: BlendState,
+) -> Result<String, String> {
+    let pipeline =
+        |blend: BlendState, particles: bool, compare: CompareFunction| RenderPipelineDescriptor {
+            vertex: bevy::render::render_resource::VertexState {
+                shader: if particles {
+                    crate::material::PARTICLES_SHADER
+                } else {
+                    crate::material::SHADER
+                },
+                ..default()
+            },
+            fragment: Some(FragmentState {
+                shader: crate::material::SHADER,
+                targets: vec![Some(ColorTargetState {
+                    format: TARGET_FORMAT,
+                    blend: Some(blend),
+                    write_mask: ColorWrites::ALL,
+                })],
+                ..default()
+            }),
+            depth_stencil: Some(DepthStencilState {
+                format: CORE_3D_DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(compare),
+                stencil: StencilState::default(),
+                bias: DepthBiasState::default(),
+            }),
+            ..default()
+        };
+    let single = |copy: Option<RenderPipelineDescriptor>, through: BlendFactor| {
+        copy.and_then(|copy| copy.fragment).is_some_and(|fragment| {
+            let half_def = fragment
+                .shader_defs
+                .contains(&ShaderDefVal::from(crate::effects_quality::HALF_SIZE_DEF));
+            matches!(
+                fragment.targets.as_slice(),
+                [Some(target)] if target.blend.is_some_and(|blend| {
+                    blend.alpha.src_factor == BlendFactor::Zero && blend.alpha.dst_factor == through
+                })
+            ) && half_def
+        })
+    };
+    let near = CompareFunction::GreaterEqual;
+    let alpha_ok = single(
+        half_copy(&pipeline(alpha, true, near)),
+        BlendFactor::OneMinusSrcAlpha,
+    );
+    let additive_ok = single(half_copy(&pipeline(additive, true, near)), BlendFactor::One);
+    let modulate_kept = half_copy(&pipeline(modulate, true, near)).is_none();
+    let on_top_kept = half_copy(&pipeline(alpha, true, CompareFunction::Always)).is_none();
+    let mesh_kept = half_copy(&pipeline(alpha, false, near)).is_none();
+    sim::probe::check(
+        alpha_ok && additive_ok && modulate_kept && on_top_kept && mesh_kept,
+        format!(
+            "alpha {alpha_ok}, additive {additive_ok}, modulate full size {modulate_kept}, on top full size {on_top_kept}, mesh full size {mesh_kept}"
+        ),
+    )
 }

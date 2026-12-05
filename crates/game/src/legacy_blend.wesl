@@ -3,17 +3,12 @@
 // preserving linear HDR background highlights above 1.0.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import kjk::lighting::{decode_22, encode_22};
+import kjk::lighting::legacy_over;
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var accum_colour: texture_2d<f32>;
 @group(0) @binding(2) var transmittance: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> bounds: vec4<u32>;
-
-fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
-    let valid = (c >= vec3<f32>(0.0)) & (c < vec3<f32>(1e20));
-    return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
-}
 
 struct ClearOut {
     @location(0) accum: vec4<f32>,
@@ -50,11 +45,7 @@ fn composite_inplace(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
     let bg = textureLoad(scene, pixel, 0);
-    let base_lin = clamp(bg.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let over_lin = max(bg.rgb - vec3<f32>(1.0), vec3<f32>(0.0));
-    let blended_gamma = clamp(trans * encode_22(base_lin) + accum, vec3<f32>(0.0), vec3<f32>(4.0));
-    let result = decode_22(blended_gamma) + over_lin * max(trans, vec3<f32>(0.0));
-    return vec4<f32>(sanitize_hdr(result), bg.a);
+    return vec4<f32>(legacy_over(bg.rgb, accum, trans), bg.a);
 }
 
 @fragment
@@ -69,9 +60,5 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if all(accum == vec3<f32>(0.0)) && all(trans == vec3<f32>(1.0)) {
         return bg;
     }
-    let base_lin = clamp(bg.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let over_lin = max(bg.rgb - vec3<f32>(1.0), vec3<f32>(0.0));
-    let blended_gamma = clamp(trans * encode_22(base_lin) + accum, vec3<f32>(0.0), vec3<f32>(4.0));
-    let result = decode_22(blended_gamma) + over_lin * max(trans, vec3<f32>(0.0));
-    return vec4<f32>(sanitize_hdr(result), bg.a);
+    return vec4<f32>(legacy_over(bg.rgb, accum, trans), bg.a);
 }

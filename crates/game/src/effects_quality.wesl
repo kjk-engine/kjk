@@ -14,6 +14,16 @@
 // lies at another depth (the pixel is at the edge of a nearer object), the
 // pixel takes only the texel whose depth is closest to its own. Smoke then
 // does not spill over the edge of a character standing in front of it.
+//
+// `composite_legacy` does the same under Enhanced lighting with TAA, where
+// the particles are blended in gamma space as KOTOR blended them
+// (`legacy_blend`). The half-size texture's colour then holds their
+// gamma-encoded light and its alpha how much of the frame shows through.
+// The frame cannot be blended so by the GPU's fixed blend, so the pass reads
+// a copy of the frame (`scene`) and writes every pixel of the drawn frame
+// (`bounds`) anew.
+
+@if(LEGACY) import kjk::lighting::legacy_over;
 
 @if(MULTISAMPLED) {
 @group(0) @binding(0) var scene_depth: texture_depth_multisampled_2d;
@@ -24,6 +34,11 @@
 @if(COMPOSITE) {
 @group(0) @binding(1) var effects: texture_2d<f32>;
 @group(0) @binding(2) var effects_depth: texture_depth_2d;
+}
+
+@if(LEGACY) {
+@group(0) @binding(3) var scene: texture_2d<f32>;
+@group(0) @binding(4) var<uniform> bounds: vec4<u32>;
 }
 
 // When the depths of the four texels differ from the pixel's by more than
@@ -53,10 +68,11 @@ fn gap(a: f32, b: f32) -> f32 {
     return abs(a - b) / max(max(a, b), 1e-7);
 }
 
-@fragment
-fn composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    let depth = depth_at(vec2<i32>(position.xy));
-    let spot = position.xy * 0.5 - 0.5;
+// The half-size texture at the frame pixel `position`, as the module's
+// notes above describe.
+fn upsampled(position: vec2<f32>) -> vec4<f32> {
+    let depth = depth_at(vec2<i32>(position));
+    let spot = position * 0.5 - 0.5;
     let base = vec2<i32>(floor(spot));
     let f = spot - floor(spot);
     let size = vec2<i32>(textureDimensions(effects));
@@ -79,5 +95,23 @@ fn composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
         widest_gap = max(widest_gap, here);
     }
     return select(closest, blended, widest_gap < EDGE);
+}
+
+@fragment
+fn composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    return upsampled(position.xy);
+}
+}
+
+@if(LEGACY) {
+@fragment
+fn composite_legacy(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<u32>(position.xy);
+    let bg = textureLoad(scene, pixel, 0);
+    if any(pixel < bounds.xy) || any(pixel >= bounds.zw) {
+        return bg;
+    }
+    let half = upsampled(position.xy);
+    return vec4<f32>(legacy_over(bg.rgb, half.rgb, vec3<f32>(half.a)), bg.a);
 }
 }

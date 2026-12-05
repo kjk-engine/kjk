@@ -65,6 +65,7 @@ pub mod drawn_floor;
 pub mod duel_view;
 pub mod effects_quality;
 mod emitter_view;
+mod entity_cull;
 mod executors;
 pub mod exposure;
 mod extract_gates;
@@ -117,6 +118,8 @@ mod lifecycle_view;
 #[cfg(feature = "probes")]
 pub use lifecycle_view::scene_hold_probes;
 mod legacy_blend;
+#[cfg(feature = "probes")]
+pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
 pub mod light_probes;
