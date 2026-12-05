@@ -1023,11 +1023,17 @@ pub(crate) fn fly_axes(yaw: f32, pitch: f32) -> (Vec3, Vec3) {
     (forward, Vec3::new(yaw.sin(), -yaw.cos(), 0.0))
 }
 
+type FlyCameraOwners<'w> = (
+    Option<Res<'w, crate::play_view::View>>,
+    Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    Option<Res<'w, crate::minigame_view::MinigameView>>,
+);
+
 /// WASD to move, Q/E down and up, Shift faster, right mouse button to look.
 /// In walk mode (`walk`) the mouse also looks while the game holds the
 /// cursor, and nothing moves while a screen is open (a bug report's box
 /// takes typing).
-fn fly(
+pub(crate) fn fly(
     time: Res<Time>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
@@ -1036,8 +1042,19 @@ fn fly(
         Option<Res<crate::ui_view::UiOpen>>,
         Query<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     ),
+    (play, photo, minigame): FlyCameraOwners<'_>,
     mut cameras: Query<(&mut Transform, &mut FlyCamera)>,
 ) {
+    if play.is_some_and(|view| !view.is_fixed())
+        || photo
+            .as_deref()
+            .is_some_and(crate::photo_mode::PhotoMode::is_on)
+        || minigame
+            .as_deref()
+            .is_some_and(crate::minigame_view::MinigameView::is_drawn)
+    {
+        return;
+    }
     let (Some(keys), Some(buttons), Some(motion)) = (keys, buttons, motion) else {
         return;
     };
@@ -1050,7 +1067,8 @@ fn fly(
             .iter()
             .any(|cursor| cursor.grab_mode != bevy::window::CursorGrabMode::None);
     for (mut transform, mut fly) in &mut cameras {
-        if buttons.pressed(MouseButton::Right) || grabbed {
+        let turned = (buttons.pressed(MouseButton::Right) || grabbed) && motion.delta != Vec2::ZERO;
+        if turned {
             fly.yaw -= motion.delta.x * 0.15;
             let most = crate::sim_host::pitch_limit();
             fly.pitch = (fly.pitch - motion.delta.y * 0.15).clamp(-most, most);
@@ -1068,6 +1086,9 @@ fn fly(
             if keys.pressed(key) {
                 step += direction;
             }
+        }
+        if !turned && step == Vec3::ZERO {
+            continue;
         }
         let speed = if keys.pressed(KeyCode::ShiftLeft) {
             20.0

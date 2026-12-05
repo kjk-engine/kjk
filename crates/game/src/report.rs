@@ -493,7 +493,7 @@ fn ask(
     folder: Res<console::RunFolder>,
     windows: Query<(), With<bevy::window::PrimaryWindow>>,
     mut waiting: Local<Option<u8>>,
-    cameras: Query<(&Transform, &Projection), With<crate::scene::FlyCamera>>,
+    cameras: Query<(&Transform, &Projection), crate::lifecycle_view::SceneCamera>,
 ) {
     if let Some(frames) = *waiting {
         *waiting = frames.checked_sub(1);
@@ -691,8 +691,8 @@ fn make(world: &mut World) {
         .remove_resource::<ShotCamera>()
         .map(|shot| shot.0)
         .or_else(|| {
-            let mut cameras =
-                world.query_filtered::<(&Transform, &Projection), With<crate::scene::FlyCamera>>();
+            let mut cameras = world
+                .query_filtered::<(&Transform, &Projection), crate::lifecycle_view::SceneCamera>();
             let (transform, projection) = cameras.iter(world).next()?;
             Some(camera_line(transform, projection))
         });
