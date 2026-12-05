@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use asset_odyssey::emitter::{Blend, EmitterIr, Look, Params, Particle, Render, Stream, look};
 use asset_odyssey::model::Matrix;
 use asset_odyssey::texture::TextureIr;
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::NoAutoAabb;
 use bevy::prelude::*;
 
 use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
@@ -21,6 +22,7 @@ use crate::scene_fx::Batch;
 /// One emitter being drawn: its kind, its numbers now, its particles and
 /// the mesh they go into.
 pub(crate) struct Drawn {
+    entity: Entity,
     emitter: EmitterIr,
     params: Params,
     /// The emitter node's transform in the model (game space).
@@ -111,7 +113,9 @@ pub(crate) fn spawn(
                 Mesh3d(mesh.clone()),
                 MeshMaterial3d(material),
                 Transform::IDENTITY,
-                NoFrustumCulling,
+                Visibility::Hidden,
+                Aabb::default(),
+                NoAutoAabb,
             ))
             .id();
         commands.entity(parent).add_child(child);
@@ -122,6 +126,7 @@ pub(crate) fn spawn(
             stream.step(&params, emitter.update, &to_model, step);
         }
         drawn.push(Drawn {
+            entity: child,
             emitter,
             params,
             to_model,
@@ -137,6 +142,7 @@ pub(crate) fn step(
     time: Res<Time>,
     mut all: Query<&mut Emitters>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut bounds: Query<(&mut Visibility, &mut Aabb)>,
 ) {
     let dt = time.delta_secs().min(0.1);
     for mut emitters in &mut all {
@@ -148,6 +154,19 @@ pub(crate) fn step(
             let mut batch = Batch::default();
             for particle in &drawn.stream.particles {
                 quad(&mut batch, drawn, particle, eye);
+            }
+            let aabb = crate::legacy_blend::aabb_from_positions(&batch.positions);
+            if let Ok((mut vis, mut box_aabb)) = bounds.get_mut(drawn.entity) {
+                match aabb {
+                    Some(aabb) => {
+                        vis.set_if_neq(Visibility::Inherited);
+                        box_aabb.set_if_neq(aabb);
+                    }
+                    None => {
+                        vis.set_if_neq(Visibility::Hidden);
+                        box_aabb.set_if_neq(Aabb::default());
+                    }
+                }
             }
             if let Some(mut mesh) = meshes.get_mut(&drawn.mesh) {
                 *mesh = batch.into_mesh();

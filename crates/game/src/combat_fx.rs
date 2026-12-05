@@ -643,6 +643,7 @@ fn draw(
         crate::particle_light::ParticleLight,
         Query<(
             &mut Visibility,
+            &mut bevy::camera::primitives::Aabb,
             &mut crate::legacy_blend::DynamicLegacyBounds,
         )>,
     ),

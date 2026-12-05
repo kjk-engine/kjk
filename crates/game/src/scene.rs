@@ -133,6 +133,10 @@ impl Culling {
         self.shown.get(room).copied().unwrap_or(true)
     }
 
+    pub(crate) fn shown(&self) -> &[bool] {
+        &self.shown
+    }
+
     /// The rooms the camera's eye at `eye` (game space) is in. Over a
     /// walkable floor it is the room of the topmost floor under it
     /// (`room_at`). The third-person camera often stops against a wall,
@@ -2476,7 +2480,8 @@ impl<'t> Spawner<'t> {
                             MeshMaterial3d(material),
                             Transform::IDENTITY,
                             Visibility::Hidden,
-                            bevy::camera::visibility::NoFrustumCulling,
+                            bevy::camera::primitives::Aabb::default(),
+                            bevy::camera::visibility::NoAutoAabb,
                             crate::legacy_blend::DynamicLegacyBounds::Empty,
                         ))
                         .id();
@@ -2489,7 +2494,8 @@ impl<'t> Spawner<'t> {
                             MeshMaterial3d(material),
                             Transform::IDENTITY,
                             Visibility::Hidden,
-                            bevy::camera::visibility::NoFrustumCulling,
+                            bevy::camera::primitives::Aabb::default(),
+                            bevy::camera::visibility::NoAutoAabb,
                             crate::legacy_blend::DynamicLegacyBounds::Empty,
                         ))
                         .id();
@@ -3215,9 +3221,11 @@ fn cull_rooms(
     (mut culling, controlled): (ResMut<Culling>, Res<ControlledRoom>),
     mut occlusion: crate::room_queries::Occlusion,
     mut facts: ResMut<DumpFacts>,
-    (casters, mut doors, mut exempt): (
+    (casters, pose_epoch, mut doors, mut last_epoch, mut exempt): (
         Option<Res<crate::shadows::Casters>>,
+        Option<Res<crate::shadows::PlaceablePoseEpoch>>,
         Local<Option<Vec<u8>>>,
+        Local<u64>,
         Local<Vec<bool>>,
     ),
 ) {
@@ -3257,12 +3265,15 @@ fn cull_rooms(
     let now_doors = casters.and_then(|casters| casters.sight.as_ref()?.doors.clone());
     let doors_moved = *doors != now_doors;
     *doors = now_doors;
+    let now_epoch = pose_epoch.map_or(0, |e| e.discrete_global);
+    let pose_changed = *last_epoch != now_epoch;
+    *last_epoch = now_epoch;
     let shown = occlusion.decide(
         &culling.picked,
         &exempt,
         eye,
         ((camera.translation, camera.rotation), frustum),
-        doors_moved,
+        doors_moved || pose_changed,
     );
     let shown_changed = shown != culling.shown;
     if shown_changed {
@@ -3275,6 +3286,16 @@ fn cull_rooms(
         }
         culling.shown = shown;
     }
+    let occluded_count = (0..all.len())
+        .filter(|&index| {
+            culling.picked.get(index).copied().unwrap_or(false)
+                && !culling.shown.get(index).copied().unwrap_or(true)
+        })
+        .count();
+    crate::render_facts::note(
+        crate::render_facts::Fact::OccludedRooms,
+        occluded_count as u32,
+    );
     if !picked_changed && !facts.wanted() {
         return;
     }
@@ -3317,6 +3338,11 @@ fn cull_rooms(
             "visible": visible,
             "rooms": all.len(),
             "queries": occlusion.on(),
+            "asked": occlusion.asked_count(),
+            "bypassed": occlusion.bypassed(),
+            "predicted_reveals": occlusion.predicted_reveals(),
+            "cut_triggers": occlusion.cut_triggers(),
+            "occluded_count": occluded.len(),
             "occluded": occluded,
             "answer_lag_frames": occlusion.lag(),
         }),
@@ -4507,6 +4533,7 @@ fn draw_blades(
             &mut Visibility,
             &mut Transform,
             &mut GlobalTransform,
+            &mut bevy::camera::primitives::Aabb,
             &mut crate::legacy_blend::DynamicLegacyBounds,
         ),
         Without<FlyCamera>,
@@ -4640,11 +4667,18 @@ fn draw_blades(
                 };
                 let trail_xf = Transform::from_translation(trail_mid);
                 let trail_gxf = GlobalTransform::from_translation(trail_mid);
+                let trail_aabb = match trail_bounds {
+                    crate::legacy_blend::DynamicLegacyBounds::Box(aabb) => aabb,
+                    _ => Default::default(),
+                };
                 for &entity in &blade.trail_entities {
-                    if let Ok((mut vis, mut xf, mut gxf, mut bounds)) = part_vis.get_mut(entity) {
+                    if let Ok((mut vis, mut xf, mut gxf, mut aabb, mut bounds)) =
+                        part_vis.get_mut(entity)
+                    {
                         vis.set_if_neq(trail_vis);
                         xf.set_if_neq(trail_xf);
                         gxf.set_if_neq(trail_gxf);
+                        aabb.set_if_neq(trail_aabb);
                         bounds.set_if_neq(trail_bounds);
                     }
                 }
@@ -4668,10 +4702,13 @@ fn draw_blades(
                     }
                 }
                 for &entity in &blade.glow_entities {
-                    if let Ok((mut vis, mut xf, mut gxf, mut bounds)) = part_vis.get_mut(entity) {
+                    if let Ok((mut vis, mut xf, mut gxf, mut aabb, mut bounds)) =
+                        part_vis.get_mut(entity)
+                    {
                         vis.set_if_neq(Visibility::Hidden);
                         xf.set_if_neq(Transform::IDENTITY);
                         gxf.set_if_neq(GlobalTransform::IDENTITY);
+                        aabb.set_if_neq(Default::default());
                         bounds.set_if_neq(crate::legacy_blend::DynamicLegacyBounds::Empty);
                     }
                 }
@@ -4690,13 +4727,18 @@ fn draw_blades(
                 (origin.max(start) + pad) - mid,
             ),
         );
+        let blade_aabb = match blade_bounds {
+            crate::legacy_blend::DynamicLegacyBounds::Box(aabb) => aabb,
+            _ => Default::default(),
+        };
         let blade_xf = Transform::from_translation(mid);
         let blade_gxf = GlobalTransform::from_translation(mid);
         for &entity in &blade.glow_entities {
-            if let Ok((mut vis, mut xf, mut gxf, mut bounds)) = part_vis.get_mut(entity) {
+            if let Ok((mut vis, mut xf, mut gxf, mut aabb, mut bounds)) = part_vis.get_mut(entity) {
                 vis.set_if_neq(Visibility::Inherited);
                 xf.set_if_neq(blade_xf);
                 gxf.set_if_neq(blade_gxf);
+                aabb.set_if_neq(blade_aabb);
                 bounds.set_if_neq(blade_bounds);
             }
         }

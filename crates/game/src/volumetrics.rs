@@ -634,6 +634,9 @@ fn pass(
     mut ctx: RenderContext,
 ) {
     let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
+    if crate::material::overdraw_debug() != 0 {
+        return;
+    }
     let march_rt_render = id.march_rt.and_then(|rid| compiled.render(&cache, rid));
     let march_render = compiled.render(&cache, id.march);
     let comp_render = compiled.render(&cache, id.composite);
