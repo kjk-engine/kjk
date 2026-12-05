@@ -256,6 +256,7 @@ fn draw(
     mut stores: SprayStores,
     mut shader_vis: Query<(
         &mut Visibility,
+        &mut bevy::camera::primitives::Aabb,
         &mut crate::legacy_blend::DynamicLegacyBounds,
     )>,
     (mut lights, mut facts): (ResMut<ForceLights>, ResMut<DumpFacts>),

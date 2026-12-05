@@ -200,6 +200,7 @@ struct Mover {
     lit: Option<Vec<Lit>>,
     sprays: Vec<Spray>,
     look: Option<Look>,
+    last_pose_hash: Option<u64>,
 }
 
 /// What a placeable shows as the sim has it: whether a snapshot was seen
@@ -265,8 +266,9 @@ impl Look {
         (state, damage): (u8, u16),
         clips: &BTreeMap<String, Arc<AnimationIr>>,
         at: f64,
-    ) {
+    ) -> bool {
         let first = !std::mem::replace(&mut self.seen, true);
+        let mut changed = false;
         if first {
             self.state = state;
             self.held = clips
@@ -282,11 +284,14 @@ impl Look {
             self.since = Some(at);
             self.state = state;
             self.held = Some(held.clone());
+            changed = true;
         }
         if damage > self.damage && !first {
             self.hit = Some(at);
+            changed = true;
         }
         self.damage = damage;
+        changed
     }
 
     /// The clip it plays at `now` (sim ms; `seconds` the animations' clock)
@@ -414,6 +419,7 @@ fn bind(
             lit: None,
             sprays,
             look: matches!(own.plays, Plays::Look { .. }).then(Look::default),
+            last_pose_hash: None,
         });
     }
     movers.seed = seed;
@@ -425,6 +431,7 @@ fn look(
     scene: Res<SceneContent>,
     presented: Option<Res<PresentedSnapshot>>,
     mut movers: ResMut<Movers>,
+    mut pose_epoch: Option<ResMut<crate::shadows::PlaceablePoseEpoch>>,
 ) {
     let loaded = &scene.0;
     let Some(presented) = presented else {
@@ -440,9 +447,8 @@ fn look(
     };
     let current = presented.0.current();
     for mover in &mut movers.movers {
-        let (Some(look), Plays::Look { object, clips, .. }) =
-            (&mut mover.look, &loaded.own_fx[mover.fx].plays)
-        else {
+        let own = &loaded.own_fx[mover.fx];
+        let (Some(look), Plays::Look { object, clips, .. }) = (&mut mover.look, &own.plays) else {
             continue;
         };
         let Some(entity) = current
@@ -453,7 +459,11 @@ fn look(
             continue;
         };
         let state = entity.object.unwrap_or(sim::ObjectState::default());
-        look.see((state.state, state.damage), clips, current.time_ms as f64);
+        if look.see((state.state, state.damage), clips, current.time_ms as f64)
+            && let Some(epoch) = pose_epoch.as_deref_mut()
+        {
+            epoch.note_changed(own.model, false);
+        }
     }
 }
 
@@ -482,6 +492,7 @@ fn pose(
         Query<&mut MeshMaterial3d<OdysseyMaterial>>,
     ),
     (mut materials, mut animated, mut moving): PoseMaterials,
+    mut pose_epoch: Option<ResMut<crate::shadows::PlaceablePoseEpoch>>,
 ) {
     let movers = &mut *movers;
     if movers.movers.is_empty() {
@@ -550,9 +561,36 @@ fn pose(
             name.make_ascii_lowercase();
         }
         if !staged.0.contains(&own.model) {
-            for ((_, at, _), name) in mover.moments.iter().zip(&mover.names) {
+            let mut pose_hash = 0xcbf2_9ce4_8422_2325u64;
+            let mut posed_placeable = false;
+            for ((clip, at, _), name) in mover.moments.iter().zip(&mover.names) {
                 if let Some(animator) = mover.animators.get(name) {
                     animator.pose(*at, &mut transforms);
+                    if matches!(own.plays, Plays::Look { .. }) {
+                        posed_placeable = true;
+                        for b in name.bytes() {
+                            pose_hash ^= u64::from(b);
+                            pose_hash = pose_hash.wrapping_mul(0x0100_0000_01b3);
+                        }
+                        if clip.length > 0.0 {
+                            pose_hash ^= u64::from(at.to_bits());
+                            pose_hash = pose_hash.wrapping_mul(0x0100_0000_01b3);
+                        }
+                    }
+                }
+            }
+            if matches!(own.plays, Plays::Look { .. })
+                && let Some(epoch) = pose_epoch.as_deref_mut()
+            {
+                if posed_placeable {
+                    let prev = mover.last_pose_hash.replace(pose_hash);
+                    if prev.is_some_and(|was| was != pose_hash) {
+                        epoch.note_changed(own.model, true);
+                    } else {
+                        epoch.note_idle(own.model);
+                    }
+                } else {
+                    epoch.note_idle(own.model);
                 }
             }
         }

@@ -14,7 +14,7 @@ import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
 @if(AO_DEBUG_NORMALS) import bevy_pbr::render::mesh_view_bindings::normal_prepass_texture;
 @if(OCCLUDED) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 @if(OCCLUDED) import bevy_pbr::ssao::utils::ssao_multibounce;
-@if(DEPTH_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @if(MODERN_WATER && VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 
 @if(RAY_QUERIES) enable wgpu_ray_query;
@@ -2846,7 +2846,6 @@ fn screen_contact_shadow(
     pixel_xy: vec2<f32>,
 ) -> f32 {
 @if(DEPTH_PREPASS) {
-@if(!MULTISAMPLED) {
     let cam_dist = length(view.world_position - world_pos);
     if cam_dist > 22.0 || dot(surf_normal, light_dir) <= 0.05 {
         return 1.0;
@@ -2854,7 +2853,7 @@ fn screen_contact_shadow(
     let dist_fade = 1.0 - smoothstep(12.0, 22.0, cam_dist);
     let origin = world_pos + surf_normal * (0.015 + cam_dist * 0.0012);
     let max_len = clamp(0.32 + cam_dist * 0.012, 0.32, 0.65);
-    let cs_steps: u32 = 6u;
+    let cs_steps: u32 = select(6u, 3u, shadows.low != 0u);
     let step_len = max_len / f32(cs_steps);
     let jitter = ign_noise(pixel_xy, 0.0);
     let min_thick = 0.012 + cam_dist * 0.0015;
@@ -2897,9 +2896,6 @@ fn screen_contact_shadow(
         }
     }
     return 1.0 - occluded * 0.36 * dist_fade;
-} @else {
-    return 1.0;
-}
 } @else {
     return 1.0;
 }
@@ -3608,6 +3604,25 @@ fn sample_lightmap_bicubic(
     return mix(center, cubic, blend);
 }
 
+@if(OVERDRAW_DEBUG) {
+fn overdraw_colour() -> vec4<f32> {
+@if(OVERDRAW_TRANSPARENT_ONLY) {
+@if(OVERDRAW_CH_OPAQUE) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+}
+}
+@if(OVERDRAW_CH_OPAQUE) {
+    return vec4<f32>(1.0 / 32.0, 0.0, 0.0, 1.0);
+} @else {
+@if(OVERDRAW_CH_CUTOUT) {
+    return vec4<f32>(0.0, 1.0 / 32.0, 0.0, 1.0);
+} @else {
+    return vec4<f32>(0.0, 0.0, 1.0 / 32.0, 1.0);
+}
+}
+}
+}
+
 @if(PARTICLE_SURFACE) {
 fn shade(in: VertexOutput) -> vec4<f32> {
     let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
@@ -3656,6 +3671,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     if (params.flags & FOG) == 0u && max3(colour) <= 0.001 {
         discard;
     }
+}
+@if(OVERDRAW_DEBUG) {
+    return overdraw_colour();
 }
 @if(ENHANCED_LIGHTING) {
     let enhanced = (lights.enhanced & ENHANCED_BIT) != 0u;
@@ -3937,6 +3955,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         if linear_output {
             plain_rgb = sanitize_hdr(plain_rgb);
         }
+@if(OVERDRAW_DEBUG) {
+        return overdraw_colour();
+}
         return vec4<f32>(plain_rgb, plain.a);
     }
 }
@@ -4018,6 +4039,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             discard;
         }
     }
+}
+@if(OVERDRAW_DEBUG) {
+    return overdraw_colour();
 }
 @if(ENHANCED_LIGHTING) {
     if lm_grad_max > 5e-4 {

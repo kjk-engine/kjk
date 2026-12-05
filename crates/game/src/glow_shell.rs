@@ -26,7 +26,8 @@
 
 use asset_odyssey::texture::{Blending, TextureIr};
 use bevy::asset::{load_internal_asset, uuid_handle};
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{DynamicSkinnedMeshBounds, NoAutoAabb, NoFrustumCulling};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
@@ -249,7 +250,7 @@ impl Material for GlowMaterial {
     }
 }
 
-/// The scene's meshes: each one's mesh, material, skin and parent.
+/// The scene's meshes: each one's mesh, material, skin, parent, and bounds.
 pub type SceneMeshes<'w, 's> = Query<
     'w,
     's,
@@ -258,6 +259,9 @@ pub type SceneMeshes<'w, 's> = Query<
         &'static MeshMaterial3d<OdysseyMaterial>,
         Option<&'static SkinnedMesh>,
         &'static ChildOf,
+        Option<&'static crate::fixed_bounds::FixedBox>,
+        Option<&'static Aabb>,
+        Option<&'static DynamicSkinnedMeshBounds>,
     ),
 >;
 
@@ -399,9 +403,12 @@ impl Glow {
         commands: &mut Commands,
     ) {
         for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
-            let Ok((mesh, made, skin, parent)) = meshes.get(entity) else {
+            let Ok((mesh, made, skin, parent, fixed_box, aabb, dyn_bounds)) = meshes.get(entity)
+            else {
                 continue;
             };
+            let source_bound = fixed_box.map(|b| b.0).or_else(|| aabb.copied());
+            let follow_bones = dyn_bounds.is_some() && skin.is_some();
             let made = odyssey.get(&made.0);
             // A hologram covers every mesh: the executable draws all of a
             // hologram's parts by its hologram pass.
@@ -422,7 +429,12 @@ impl Glow {
                 None => vec![self.material.clone()],
             };
             for material in materials {
-                self.shell(entity, (mesh, skin, parent), material, commands);
+                self.shell(
+                    entity,
+                    (mesh, skin, parent, source_bound, follow_bones),
+                    material,
+                    commands,
+                );
             }
         }
     }
@@ -431,7 +443,13 @@ impl Glow {
     fn shell(
         &mut self,
         entity: Entity,
-        (mesh, skin, parent): (&Mesh3d, Option<&SkinnedMesh>, &ChildOf),
+        (mesh, skin, parent, source_bound, follow_bones): (
+            &Mesh3d,
+            Option<&SkinnedMesh>,
+            &ChildOf,
+            Option<Aabb>,
+            bool,
+        ),
         material: Handle<GlowMaterial>,
         commands: &mut Commands,
     ) {
@@ -439,8 +457,19 @@ impl Glow {
             Mesh3d(mesh.0.clone()),
             MeshMaterial3d(material),
             Transform::IDENTITY,
-            NoFrustumCulling,
         ));
+        if let Some(bound) = source_bound {
+            let expanded = Aabb {
+                center: bound.center,
+                half_extents: (Vec3::from(bound.half_extents) + Vec3::splat(0.05)).into(),
+            };
+            shell.insert((expanded, NoAutoAabb));
+            if follow_bones {
+                shell.insert(DynamicSkinnedMeshBounds);
+            }
+        } else {
+            shell.insert(NoFrustumCulling);
+        }
         if let Some(skin) = skin {
             shell.insert(skin.clone());
         }
