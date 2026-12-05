@@ -108,6 +108,8 @@ pub(super) fn hurt(
             }
         }
     };
+    // The power each row casts as, a mod's shaped rows included.
+    let shapes = force::Shapes::of(level.0.scripts().map(|library| &**library));
     let applied = std::mem::take(&mut scripts.state.applied);
     let count = applied.len() as u32;
     for (index, applied) in applied.into_iter().enumerate() {
@@ -118,7 +120,7 @@ pub(super) fn hurt(
         let at = find(&actors, target);
         let channelled = applied.cast()
             && matches!(
-                force::of_row(applied.spell),
+                shapes.of_row(applied.spell),
                 Some((force::Power::Lightning | force::Power::Drain, _))
             );
         // A poison decides its link (`EffectLinkEffects`): kept off where
