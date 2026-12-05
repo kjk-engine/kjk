@@ -10325,6 +10325,10 @@ const PREPASS_READERS: [(&str, &str); 8] = [
         "kjk's DLSS pass reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",
     ),
     (
+        "fsr_pass/render.rs",
+        "The FSR pass reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",
+    ),
+    (
         "upscale.rs",
         "kjk's upscaler reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",
     ),
