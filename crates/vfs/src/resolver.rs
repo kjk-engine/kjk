@@ -53,7 +53,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use fmt_odyssey::ResType;
 use fmt_odyssey::texture::{Texture, texture_txi};
-use fmt_odyssey::tlk::{LENT_FLAG, Tlk};
+use fmt_odyssey::tlk::{LENT_FLAG, Tlk, TlkEntry};
 use fmt_odyssey::twoda::TwoDa;
 use fmt_odyssey::txi::Txi;
 
@@ -385,6 +385,12 @@ pub struct Resolver {
     /// `TslPatch` outputs) kept so [`Self::with_module`] can resolve virtual
     /// `.mod` / `.rim` / lip archives too.
     pub overlay_dirs: Vec<(String, Arc<DirIndex>)>,
+    /// The power shapes the profile's mods declare (`powers/*.toml`), in
+    /// load order; none without a mod that declares any.
+    pub power_shapes: Arc<[crate::profile::PowerShape]>,
+    /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
+    /// in load order; none without a mod that declares any.
+    pub saber_styles: Arc<[crate::profile::SaberStyle]>,
 }
 
 struct ModuleSources<'a> {
@@ -404,6 +410,9 @@ pub struct TalkTable {
     /// Another game's talk table and the strrefs of the lines it lends
     /// this one (`Tlk::lent`).
     lent: Option<Arc<(TalkTable, Vec<u32>)>>,
+    /// The lines the profile's mods add, appended in this order after the
+    /// file's own lines (`Tlk::append`).
+    added: Option<Arc<[TlkEntry]>>,
 }
 
 impl TalkTable {
@@ -413,6 +422,19 @@ impl TalkTable {
             path: Some(path),
             read: Arc::default(),
             lent: None,
+            added: None,
+        }
+    }
+
+    /// This talk table (read anew) with `lines` appended after the file's
+    /// own lines. The first of them gets the strref that is the file's line
+    /// count.
+    pub fn adding(&self, lines: Arc<[TlkEntry]>) -> TalkTable {
+        TalkTable {
+            path: self.path.clone(),
+            read: Arc::default(),
+            lent: self.lent.clone(),
+            added: Some(lines),
         }
     }
 
@@ -426,6 +448,9 @@ impl TalkTable {
             .get_or_init(|| {
                 let bytes = std::fs::read(self.path.as_ref()?).ok()?;
                 let mut tlk = Tlk::parse(&bytes).ok()?;
+                for line in self.added.iter().flat_map(|added| added.iter()) {
+                    tlk.append(line.clone());
+                }
                 if let Some((from, strrefs)) = self.lent.as_deref()
                     && let Some(from) = from.get()
                 {
@@ -447,6 +472,7 @@ impl TalkTable {
             path: self.path.clone(),
             read: Arc::default(),
             lent: Some(Arc::new((from, strrefs))),
+            added: self.added.clone(),
         }
     }
 }
@@ -735,10 +761,13 @@ impl Resolver {
                 path: talk_path,
                 read: Arc::default(),
                 lent: None,
+                added: None,
             },
             lent: None,
             rows: Arc::default(),
             overlay_dirs: overlay_indices.clone(),
+            power_shapes: Arc::default(),
+            saber_styles: Arc::default(),
         };
 
         let chitin =
@@ -1031,6 +1060,21 @@ impl Resolver {
         hasher.update(b"rows by label\n");
         hasher.update(&self.rows.bytes());
         Some(*hasher.finalize().as_bytes())
+    }
+
+    /// The power shapes its mods declare (`power_shapes`), each as a
+    /// `spells.2da` row's label, the shape's name and the level.
+    pub fn power_shape_rows(&self) -> Vec<(String, String, u8)> {
+        let shapes = self.power_shapes.iter();
+        shapes
+            .map(|shape| (shape.row.clone(), shape.shape.clone(), shape.level))
+            .collect()
+    }
+
+    /// The lightsaber styles its mods declare (`saber_styles`), each as a
+    /// row (`SaberStyle::row`).
+    pub fn saber_style_rows(&self) -> Vec<crate::profile::StyleRow> {
+        self.saber_styles.iter().map(|style| style.row()).collect()
     }
 
     /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2

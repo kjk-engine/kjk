@@ -128,7 +128,20 @@ pub struct Recording {
     /// recorder's segment has `None`, because a segment does not carry the
     /// list, and its sets are not checked.
     pub stances: Option<Vec<(String, [u8; 32])>>,
+    /// The digest of the mod profile the recording was made with
+    /// (`Level::profile_digest`): `Some(None)` without a profile. A replay
+    /// needs a level built with the same profile (`check_profile`). A
+    /// recording read from a flight recorder's segment has `None`, because a
+    /// segment does not carry it, and its profile is not checked.
+    pub profile: Option<Option<[u8; 32]>>,
 }
+
+/// The tag of the part of a recording's file that names its mod profile.
+/// The part follows the installs, and only a recording made with a profile
+/// has it, so the file of a recording made without one is the same as
+/// before profiles were recorded, and older recordings read as made without
+/// a profile.
+const PROFILE_TAG: &[u8; 4] = b"PROF";
 
 /// Collects a recording while a host steps: the ticks kept as the
 /// recording's file has them (a few bytes each, where a `TickInput` held
@@ -144,10 +157,12 @@ impl Recorder {
     /// Starts from the snapshot the world is at in `level`, hashing every
     /// `every` ticks. `stances` are the stance sets that world plays
     /// (`SimWorld::stance_ids`, or `played_ids` with the start's rules).
+    /// The recording names the level (`Level::id`) and the digest of the mod
+    /// profile it was built with (`Level::profile_digest`).
     pub fn new(
         hz: u32,
         start: Snapshot,
-        level: LevelId,
+        level: &Level,
         every: u64,
         stances: Vec<(String, [u8; 32])>,
     ) -> Self {
@@ -155,7 +170,7 @@ impl Recorder {
         Recorder {
             recording: Recording {
                 hz,
-                level,
+                level: level.id(),
                 start,
                 script: ScriptVmState::default(),
                 ticks: Vec::new(),
@@ -163,6 +178,7 @@ impl Recorder {
                 end,
                 installs: Vec::new(),
                 stances: Some(stances),
+                profile: Some(level.profile_digest()),
             },
             ticks: Writer::default(),
             count: 0,
@@ -249,6 +265,28 @@ impl Recording {
         Err(InstallError::StanceSets { missing })
     }
 
+    /// Whether `level` was built with the mod profile this recording was
+    /// made with: both without a profile, or both with profiles of the same
+    /// digest. A recording whose profile is not known is not checked.
+    pub fn check_profile(&self, level: &Level) -> Result<(), String> {
+        let Some(recorded) = self.profile else {
+            return Ok(());
+        };
+        let here = level.profile_digest();
+        if here == recorded {
+            return Ok(());
+        }
+        let named = |digest: Option<[u8; 32]>| match digest {
+            Some(digest) => format!("the mod profile {}", short_hex(&digest)),
+            None => "no mod profile".to_string(),
+        };
+        Err(format!(
+            "the recording was made with {}, and this level was built with {}. Replay it with the profile it was made with",
+            named(recorded),
+            named(here)
+        ))
+    }
+
     /// Steps the recording from its start in `level`; the final snapshot,
     /// or where it diverged. A recording that installs modules needs
     /// `play_with`.
@@ -294,10 +332,16 @@ impl Recording {
             reason: Some(reason),
         };
         if check_data {
-            self.level
-                .check(level)
-                .and_then(|()| self.check_stances(level))
-                .map_err(|error| failed(self.start.tick, error.to_string()))?;
+            // The profile is checked first. A mod changes the level's data
+            // too, and the profile's message names the fix.
+            self.check_profile(level)
+                .and_then(|()| {
+                    self.level
+                        .check(level)
+                        .and_then(|()| self.check_stances(level))
+                        .map_err(|error| error.to_string())
+                })
+                .map_err(|error| failed(self.start.tick, error))?;
         }
         let mut world = SimWorld::from_snapshot(&self.start, level.clone())
             .map_err(|error| failed(self.start.tick, error.to_string()))?;
@@ -402,6 +446,10 @@ impl Recording {
         for announcement in &self.installs {
             announcement.write(&mut out);
         }
+        if let Some(Some(profile)) = self.profile {
+            out.bytes(PROFILE_TAG);
+            out.bytes(&profile);
+        }
         out.0
     }
 
@@ -439,6 +487,16 @@ impl Recording {
         for _ in 0..input.u32()? {
             installs.push(Announcement::read(&mut input)?);
         }
+        let profile = match input.at() < bytes.len() {
+            true => {
+                let at = input.at();
+                if input.take(PROFILE_TAG.len())? != PROFILE_TAG {
+                    return Err(input.invalid("recording's profile tag", at));
+                }
+                Some(input.array()?)
+            }
+            false => None,
+        };
         input.finish()?;
         Ok(Recording {
             hz,
@@ -450,8 +508,17 @@ impl Recording {
             end,
             installs,
             stances: Some(stances),
+            profile: Some(profile),
         })
     }
+}
+
+/// The first 8 bytes of `digest` in hex, for a message.
+fn short_hex(digest: &[u8; 32]) -> String {
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub(crate) fn encode_tick(msec: u32, input: &TickInput, out: &mut Writer) {

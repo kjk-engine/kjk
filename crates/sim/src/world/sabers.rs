@@ -64,6 +64,7 @@ use crate::combat::saber::throw::{self, Flight, Thrown};
 use crate::combat::saber::{Blade, Blocked, Hand, Kit, Move, SaberRules, Style, kick, power};
 use crate::combat::sheet::{Ability, Delivery, flags, type_rows};
 use crate::combat::{Fighter, Sheet, mind};
+use crate::hooks::MoveMod;
 use crate::input::buttons;
 use crate::math::{self, Vec3, scale};
 use crate::motion::{self, Anim, MotionState};
@@ -262,6 +263,8 @@ struct Step<'a> {
     targeted: bool,
     /// Live runtime rules (`RuleBookRes`).
     book: &'a rules::RuleBook,
+    /// What scales the lightsaber moves (`hooks::MoveSite`).
+    moves: crate::hooks::MoveSite<'a>,
 }
 
 /// The blades system (see the module documentation).
@@ -276,11 +279,12 @@ pub(super) fn sabers(
     mut spells: ResMut<super::scripts::SpellsAt>,
     mut cache: ResMut<Blades>,
     scripts: Res<super::scripts::Scripts>,
-    (scene, talking, rules, rulebook): (
+    (scene, talking, rules, rulebook, hooks): (
         Res<super::scene::Held>,
         Res<super::Talking>,
         Res<super::Rules>,
         Res<super::RuleBookRes>,
+        Res<crate::hooks::Hooks>,
     ),
     objects: Query<&Object>,
     placed: Query<(&Id, &Object)>,
@@ -398,6 +402,10 @@ pub(super) fn sabers(
         rules: rules.0,
         targeted: rules.targeted(),
         book: &rulebook.0,
+        moves: crate::hooks::MoveSite {
+            hooks: &hooks.saber_move,
+            styles: level.0.styles(),
+        },
     };
     step.pose();
     step.placed = step.place(&near);
@@ -409,7 +417,7 @@ pub(super) fn sabers(
     ));
     step.swings(authority);
     if authority {
-        if step.rules.duel() {
+        if step.rules.block_points() {
             step.duel_upkeep();
         }
         step.graces();
@@ -512,7 +520,7 @@ impl Step<'_> {
         if anims.skeleton().is_none() {
             return;
         }
-        let duel = self.rules.duel();
+        let duel = self.rules.stance_sets();
         for man in &mut self.men {
             if !man.f.alive() {
                 continue;
@@ -615,7 +623,7 @@ impl Step<'_> {
             if authority {
                 due.extend(owed(man, self.now, true, self.book));
             }
-            if self.rules.duel() {
+            if self.rules.duel_attacks() {
                 let before = man.f.swing.saber_move;
                 let winding = before.start() || before.transition();
                 if (mv.start() || mv.transition() || mv.attack()) && !winding {
@@ -697,7 +705,7 @@ impl Step<'_> {
         // Both blades out under the duel modes: the second's own attack
         // (`damage::Second`), the pair's other hand, the staff's other end.
         let second = (blow.style.second_attack_with_rules(self.book))
-            .filter(|_| rules.duel() && man.f.saber.thrown.is_none())
+            .filter(|_| rules.duel_attacks() && man.f.saber.thrown.is_none())
             .map(|share| damage::Second {
                 weapon: match blow.style {
                     Style::Dual => swung(1 - blow.hand.min(1)),
@@ -705,14 +713,24 @@ impl Step<'_> {
                 },
                 share,
             });
+        // A blow's damage follows its cadence (`damage::pace`), so a mod
+        // style or a move hook scales the cadence (`hooks::MoveSite`).
+        let paced = man
+            .kit
+            .paced_with_rules(blow.style, blow.cadence_ms, self.book);
+        let paced = match self
+            .moves
+            .eval(blow.by, Some(blow.style), man.f.stance_set, blow.swung)
+        {
+            Some(moves) => MoveMod::apply(i64::from(paced), moves.damage_permille) as u32,
+            None => paced,
+        };
         self.hits.push(Hit {
             attacker: blow.by,
             target: victim,
             source: Source::Weapon {
                 weapon: swung(blow.hand),
-                cadence_ms: man
-                    .kit
-                    .paced_with_rules(blow.style, blow.cadence_ms, self.book),
+                cadence_ms: paced,
                 share: blow.share,
                 area: false,
                 second,
@@ -724,7 +742,7 @@ impl Step<'_> {
         let confirms = self
             .find(victim)
             .map_or(self.own_rules(at), |d| self.pair_rules(at, d));
-        if confirms.duel() {
+        if confirms.blade_exchange() {
             self.confirmed(at, victim);
         }
     }
@@ -767,7 +785,7 @@ impl Step<'_> {
                 let from = attacker.map_or(blow.point, |a| self.men[a].ps.origin);
                 let rules = attacker.map_or(self.own_rules(d), |a| self.pair_rules(a, d));
                 let by = attacker.map(|a| (a, blow.swung));
-                let guard = (saw && rules.duel()).then(|| self.duel_guard(d, from, by));
+                let guard = (saw && rules.block_button()).then(|| self.duel_guard(d, from, by));
                 let blocking = match guard {
                     Some(guard) => guard != crate::combat::saber::duel::exchange::Guard::None,
                     None => saw && self.blocks(d, from, Against::Blade),
@@ -871,11 +889,11 @@ impl Step<'_> {
                 // the blow gets past it (`turned`). A meeting with one in a
                 // scene plays by JA's rules (`pair_rules`).
                 let broke_through = power::final_break_won(torso.anim);
-                let met = (self.own_rules(a).duel() || !broke_through)
+                let met = (self.own_rules(a).blade_exchange() || !broke_through)
                     .then(|| self.meets(a, &blade, view))
                     .flatten();
                 if let Some((d, point)) = met {
-                    if self.pair_rules(a, d).duel() {
+                    if self.pair_rules(a, d).blade_exchange() {
                         if self.duel_turned(a, d, point, true) {
                             continue;
                         }
@@ -1073,7 +1091,7 @@ impl Step<'_> {
             // Under a duel mode a swing made with block held harms no one,
             // and a body that blocks it decides it (`duel_turned`); with one
             // in a scene, JA's rules (`pair_rules`).
-            if self.pair_rules(a, d).duel() {
+            if self.pair_rules(a, d).block_button() {
                 let blocking = self.men[a].f.saber.duel.block_held;
                 if blocking || (!assured && self.foes(a, d) && self.duel_turned(a, d, point, false))
                 {
@@ -1150,7 +1168,7 @@ impl Step<'_> {
     /// path reads this.
     fn block_level(&self, d: usize) -> u8 {
         let man = &self.men[d];
-        if self.own_rules(d).duel() {
+        if self.own_rules(d).blade_exchange() {
             u8::from(man.blade().is_some())
         } else {
             man.defence()
@@ -1573,7 +1591,7 @@ impl Step<'_> {
     fn end_lock(&mut self, w: usize, l: usize, victory: bool, strength: i32) {
         let now = self.now;
         let banked = self.men[w].f.saber.lock.map_or(0, |mine| mine.hits);
-        let duel = self.pair_rules(w, l).duel();
+        let duel = self.pair_rules(w, l).blade_exchange();
         let super_break = if duel {
             victory && self.duel_super_break(l, strength)
         } else {
@@ -1714,7 +1732,7 @@ impl Step<'_> {
         });
         // Under the Advanced rules a kick with bare hands also deals what
         // the kicker's Strength and Unarmed Specialist add to a punch.
-        if self.pair_rules(a, d).duel()
+        if self.pair_rules(a, d).duel_kicks()
             && let Some(weapon) = kick_bonus(&self.men[a], self.book)
         {
             self.hits.push(Hit {
@@ -1741,7 +1759,7 @@ impl Step<'_> {
         {
             return;
         }
-        if self.pair_rules(a, d).duel() && self.men[d].saber_out() {
+        if self.pair_rules(a, d).duel_kicks() && self.men[d].saber_out() {
             self.duel_kicked(a, d, kick);
             return;
         }
@@ -1758,7 +1776,7 @@ impl Step<'_> {
             victim.saber_out(),
             victim.f.saber.floored(),
         );
-        if self.pair_rules(a, d).duel() && self.duel_kick_guard(d, floored) {
+        if self.pair_rules(a, d).duel_kicks() && self.duel_kick_guard(d, floored) {
             floored = false;
         }
         let victim = &mut self.men[d];
@@ -2017,7 +2035,7 @@ impl Step<'_> {
         };
         t.hit_until = self.now + hits.hit_every_ms;
         let (thrower, weapon) = (self.men[a].id, self.men[a].delivery());
-        let duel = self.pair_rules(a, d).duel();
+        let duel = self.pair_rules(a, d).block_button();
         let parried = if duel {
             self.duel_guard(d, t.at, None) != crate::combat::saber::duel::exchange::Guard::None
         } else {
@@ -2152,7 +2170,7 @@ pub(super) fn could_turn_with_rules(
         .blade(fighter.hand)
         .filter(|_| saber_out(fighter, sheet))
     {
-        Some(_) if rules.duel() => kit.jedi_defense > 0,
+        Some(_) if rules.bolt_blocks() => kit.jedi_defense > 0,
         Some(blade) => defence::can_turn_bolt_with_rules(
             kit.defence(blade),
             held_with_rules(sheet, fighter, book).deflect,
@@ -2335,7 +2353,7 @@ pub(super) fn bolt_block_with_rules(
     let kit = Kit::of(sheet);
     let blade = kit.blade(fighter.hand)?;
     let deflect = passive::deflect_after(held_with_rules(sheet, fighter, book).deflect, penalty);
-    if rules.duel() {
+    if rules.bolt_blocks() {
         // The Advanced rules decide who turns a bolt (the Jedi Defense feat
         // and its arc, for a player and a creature alike), what it costs,
         // where it goes and the pose. A creature's pause before it blocks a
@@ -2470,7 +2488,7 @@ pub(super) fn strike_block_with_rules(
     }
     use crate::combat::saber::duel::{meter, standing};
     let current = fighter.saber.current_move;
-    if rules.duel() && player {
+    if rules.block_points() && player {
         let cost = strike_cost(&blow, book);
         let steady = !(current.broken() || current.kick() || current.attack());
         if !(fighter.saber.duel.block_held && steady && meter::meter(fighter) >= cost) {

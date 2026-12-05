@@ -139,6 +139,7 @@ mod message_log;
 #[cfg(feature = "probes")]
 pub mod minigame_bot;
 mod minigame_view;
+pub mod mod_hooks;
 pub mod model_fx;
 pub mod modules;
 mod motion_proxy;

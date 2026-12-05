@@ -269,7 +269,7 @@ fn recording(rules: &str, sets: bool) -> Result<Recording, String> {
     let made_in = level(sets.then_some(Variant::Same))?;
     let mut world =
         SimWorld::from_snapshot(start, made_in.clone()).map_err(|error| error.to_string())?;
-    let mut recorder = Recorder::new(TICK_HZ, start.clone(), made_in.id(), 10, world.stance_ids());
+    let mut recorder = Recorder::new(TICK_HZ, start.clone(), &made_in, 10, world.stance_ids());
     let mut last = start.clone();
     for _ in 0..40 {
         last = next_tick(&mut world, &last);

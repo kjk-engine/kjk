@@ -39,9 +39,21 @@ fn planned(installer: &Installer, place: &sim::Place, seats: u8) -> Result<Level
 pub(crate) struct Installers {
     anims: Option<Arc<sim::motion::AnimTable>>,
     made: Vec<Arc<Installer>>,
+    /// The mod profile the installers stage, for the game it names.
+    profile: Option<Arc<kjk_game::profile::LoadedProfile>>,
 }
 
 impl Installers {
+    /// Installers that stage `profile` for the game it names, so the levels
+    /// they build carry its mods (`sim::Level::with_mods`).
+    #[cfg(feature = "probes")]
+    pub(crate) fn with_profile(profile: Option<Arc<kjk_game::profile::LoadedProfile>>) -> Self {
+        Installers {
+            profile,
+            ..Installers::default()
+        }
+    }
+
     fn anims(&mut self, discovery: &vfs::Discovery) -> Arc<sim::motion::AnimTable> {
         self.anims
             .get_or_insert_with(|| Arc::new(kjk_game::stage::anims(discovery).0))
@@ -61,7 +73,13 @@ impl Installers {
             return Ok(made.clone());
         }
         let anims = self.anims(discovery);
-        let made = Arc::new(Installer::new(discovery, game, anims)?);
+        let made = Arc::new(Installer::open_with_profile(
+            discovery,
+            game,
+            anims,
+            true,
+            self.profile.as_deref(),
+        )?);
         self.made.push(made.clone());
         Ok(made)
     }

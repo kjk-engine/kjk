@@ -67,7 +67,7 @@ fn duellist(weapons: [Option<sim::combat::sheet::Weapon>; 2], level: u8) -> Shee
 /// Advanced rules, the alternate attack with the staff walking forward
 /// under JA's.
 fn kick_keys(rules: SaberRules) -> Keys {
-    if rules.duel() {
+    if rules.duel_kicks() {
         Keys {
             holds: holds::KICK,
             ..Keys::default()
@@ -163,7 +163,7 @@ fn kicked_again(level: &Level, rules: SaberRules, seed: u64) -> KickedAgain {
             seen.longest_helpless_ms = seen.longest_helpless_ms.max(stretch);
         }
         let apart = sim::math::length(sim::math::sub(bout.ps(1).origin, bout.ps(0).origin));
-        let affords = !rules.duel() || meter::can_kick(i32::from(me.saber.duel.points));
+        let affords = !rules.block_points() || meter::can_kick(i32::from(me.saber.duel.points));
         let tap = bout.last.tick.is_multiple_of(2);
         let kick = if tap && !kicking && !down && affords && apart < NEAR + 15.0 {
             kick_keys(rules)
@@ -308,7 +308,7 @@ pub(super) fn kick_spam(level: &Level, report: &mut Report) -> Value {
                 json!({ "level": at, "kicks": kicks, "stamina": full, "left": left })
             })
             .collect();
-        if rules.duel() {
+        if rules.duel_kicks() {
             let most = rows.iter().filter_map(|row| row["kicks"].as_u64()).max().unwrap_or(0);
             report.check(
                 format!("{name}: at most {IN_A_ROW_MOST} kicks in a row from full Stamina"),

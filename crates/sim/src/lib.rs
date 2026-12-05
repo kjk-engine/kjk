@@ -24,6 +24,7 @@ pub mod creation;
 pub mod determinism;
 pub mod fixtures;
 pub mod fog;
+pub mod hooks;
 mod input;
 mod install;
 pub mod instance;
@@ -68,6 +69,8 @@ pub mod spawner;
 pub mod stealth;
 pub mod target;
 #[cfg(feature = "probes")]
+pub mod timing;
+#[cfg(feature = "probes")]
 #[allow(
     clippy::disallowed_methods,
     reason = "checks and traces set up their own cases on one machine"
@@ -87,20 +90,19 @@ pub use install::{origin_at, probe_party_place};
 pub use instance::Instances;
 pub use rate::{Accumulator, MAX_CATCH_UP, TICK_HZ, TickRate};
 pub use replay::{Divergence, RecordedTick, Recorder, Recording};
-pub use rng::SimRng;
 pub use rules::RuleBook;
 pub use save::{FORMAT as SAVE_FORMAT, OLDEST as SAVE_OLDEST, Save, ScriptVmState, StoredVersions};
 #[cfg(feature = "probes")]
 pub use script::flee_probes;
+pub use sim_core::{DecodeError, SimId, SimRng, SnapshotHash};
 pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{
     AreaSound, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade, Feedback, Going,
     Kill, Kind, ObjectState, Parts, Place, Presented, PresentedEntity, Progress, ReadyCheck,
-    RequestWait, RoomAnim, Screens, SimId, Snapshot, SnapshotHash, Spawned, Stash, Stashed, Status,
-    StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin, room_key,
-    sound, trap,
+    RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash, Stashed, Status, StatusKind, Track,
+    Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin, room_key, sound, trap,
 };
-pub use wire::{DecodeError, Since, Stored};
+pub use wire::{Since, Stored};
 #[cfg(feature = "probes")]
 pub use world::aim_probes;
 pub use world::arena;
@@ -231,5 +233,8 @@ pub use world::{
     SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body, bulk_of,
     hand_muzzle, lent, muzzle, party_member, seen_cuts, step,
 };
+pub use world::{Phase, Stage};
+#[cfg(feature = "probes")]
+pub use world::{ScheduledSystem, scheduled_systems, stage_order};
 #[cfg(feature = "probes")]
 pub use world::{battle_ring_probes, minds_probes};

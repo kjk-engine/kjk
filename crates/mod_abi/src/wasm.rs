@@ -1,0 +1,194 @@
+//! The names and sizes of the WASM mod interface (`docs/WASM.md`).
+//!
+//! A WASM mod is a module built for `wasm32-unknown-unknown`. It exports its
+//! memory as `memory`, a function `init_post_load` that the host runs once
+//! after loading it, a function `io_buffer` that returns the address of
+//! `IO_BYTES` bytes of its memory, and one function for each hook it
+//! offers. It may import only the trig functions below.
+//!
+//! Every hook function has the C signature
+//! `extern "C" fn(input: *const u8, input_len: u32, output: *mut u8, output_len: u32) -> i32`.
+//! The host writes the hook's inputs at `input` and the value the hook
+//! fills in at `output`, both inside the I/O buffer. The function changes
+//! the value at `output` in place and returns 0. Any other return value is
+//! a fault, and the host then keeps the value as it was before the call.
+//!
+//! What each hook receives and fills in:
+//! - `kjk_on_damage`: the input is a `DamageCtx` followed by the target's
+//!   running effects as `LastingView`s. The output is a `DamageMod`.
+//! - `kjk_tick`: the input is `dt_ms` as a `u32`. The output is the slot's
+//!   `LastingView` followed by a `StatDelta`.
+//! - `kjk_apply`: the input is a `CastCtx`. The output is an `EffectCmds`.
+//! - `kjk_score`: the input is an `AiView`. The output is a `TacticBids`.
+//! - `kjk_eval_move`: the input is a `MoveActor`. The output is a `MoveMod`.
+//!
+//! The output starts at the first multiple of 8 bytes after the end of the
+//! input.
+
+/// The module that a mod's imports name.
+pub const IMPORT_MODULE: &str = "kjk";
+
+/// The import `sin_cos_deg(degrees: f32) -> u64`. The low 32 bits of the
+/// result are the sine's bits and the high 32 bits the cosine's
+/// (`collision::trig::sin_cos_deg`).
+pub const IMPORT_SIN_COS_DEG: &str = "sin_cos_deg";
+
+/// The import `sin_cos(radians: f32) -> u64`, packed as `sin_cos_deg`'s
+/// result is (`collision::trig::sin_cos`).
+pub const IMPORT_SIN_COS: &str = "sin_cos";
+
+/// The import `atan2_deg(y: f32, x: f32) -> f32`
+/// (`collision::trig::atan2_deg`).
+pub const IMPORT_ATAN2_DEG: &str = "atan2_deg";
+
+/// The exported memory.
+pub const EXPORT_MEMORY: &str = "memory";
+
+/// The function `init_post_load()` that the host runs once after loading
+/// the module, before it saves the module's image.
+pub const EXPORT_INIT: &str = "init_post_load";
+
+/// The function `io_buffer() -> *mut u8` that returns the address of the
+/// module's I/O buffer. The address must be a multiple of 8, and the
+/// buffer must have `IO_BYTES` bytes.
+pub const EXPORT_IO: &str = "io_buffer";
+
+/// The damage hook's function.
+pub const EXPORT_DAMAGE: &str = "kjk_on_damage";
+
+/// The status hook's function.
+pub const EXPORT_STATUS: &str = "kjk_tick";
+
+/// The power hook's function.
+pub const EXPORT_POWER: &str = "kjk_apply";
+
+/// The enemy tactic hook's function.
+pub const EXPORT_TACTIC: &str = "kjk_score";
+
+/// The lightsaber move hook's function.
+pub const EXPORT_SABER_MOVE: &str = "kjk_eval_move";
+
+/// The size of a mod's I/O buffer in bytes. The inputs and the output of
+/// the largest hook call take less than 1,000 bytes.
+pub const IO_BYTES: usize = 4096;
+
+/// The offset of a hook's output from the start of its input, for an
+/// input of `input_len` bytes.
+pub const fn output_offset(input_len: usize) -> usize {
+    input_len.div_ceil(8) * 8
+}
+
+/// The most numbers the host passes to `init_post_load`.
+///
+/// Before the host runs `init_post_load`, it writes the mod's init numbers
+/// at the start of the I/O buffer. The first 4 bytes are the count as a
+/// little-endian `u32`, and the next 4 bytes are 0. Each number follows as
+/// a little-endian `f64`, at offset `INIT_NUMBERS_AT + 8 * index`. The
+/// numbers are the mod's rule numbers that `mod.toml` lists in
+/// `[wasm].rules`, in that order, followed by the row numbers of the labels
+/// it lists in `[wasm].rows`, in that order. A rule that the rule book does
+/// not have is written as NaN, and so is a label that no row has.
+///
+/// The buffer is overwritten by the first hook call, so a mod copies the
+/// numbers it needs into its own statics in `init_post_load`. The host
+/// saves the module's image after `init_post_load`, so the statics keep
+/// these values in every call.
+pub const MOST_INIT_NUMBERS: usize = 64;
+
+/// The offset in the I/O buffer of the first init number.
+pub const INIT_NUMBERS_AT: usize = 8;
+
+/// The init numbers in `buffer`, the start of a module's I/O buffer as the
+/// host leaves it before `init_post_load`: the count, then each number.
+/// A count above `MOST_INIT_NUMBERS` reads as `MOST_INIT_NUMBERS`.
+pub fn init_numbers(buffer: &[u8; IO_BYTES]) -> impl Iterator<Item = f64> + '_ {
+    let mut count = [0; 4];
+    count.copy_from_slice(&buffer[..4]);
+    let count = (u32::from_le_bytes(count) as usize).min(MOST_INIT_NUMBERS);
+    (0..count).map(|index| {
+        let at = INIT_NUMBERS_AT + 8 * index;
+        let mut number = [0; 8];
+        number.copy_from_slice(&buffer[at..at + 8]);
+        f64::from_le_bytes(number)
+    })
+}
+
+/// Writes `numbers` as the init numbers at the start of `buffer`, as the
+/// host does before `init_post_load`. Numbers past `MOST_INIT_NUMBERS` are
+/// left out.
+pub fn put_init_numbers(buffer: &mut [u8], numbers: &[f64]) {
+    let numbers = &numbers[..numbers.len().min(MOST_INIT_NUMBERS)];
+    buffer[..4].copy_from_slice(&(numbers.len() as u32).to_le_bytes());
+    buffer[4..INIT_NUMBERS_AT].fill(0);
+    for (index, number) in numbers.iter().enumerate() {
+        let at = INIT_NUMBERS_AT + 8 * index;
+        buffer[at..at + 8].copy_from_slice(&number.to_le_bytes());
+    }
+}
+
+/// The trig functions that the host provides, for a mod to call.
+#[cfg(target_arch = "wasm32")]
+pub mod host {
+    #[link(wasm_import_module = "kjk")]
+    unsafe extern "C" {
+        #[link_name = "sin_cos_deg"]
+        fn import_sin_cos_deg(degrees: f32) -> u64;
+        #[link_name = "sin_cos"]
+        fn import_sin_cos(radians: f32) -> u64;
+        #[link_name = "atan2_deg"]
+        fn import_atan2_deg(y: f32, x: f32) -> f32;
+    }
+
+    fn unpack(both: u64) -> (f32, f32) {
+        (
+            f32::from_bits(both as u32),
+            f32::from_bits((both >> 32) as u32),
+        )
+    }
+
+    /// The sine and cosine of `degrees`.
+    pub fn sin_cos_deg(degrees: f32) -> (f32, f32) {
+        // SAFETY: the host defines the import with this signature.
+        unpack(unsafe { import_sin_cos_deg(degrees) })
+    }
+
+    /// The sine and cosine of `radians`.
+    pub fn sin_cos(radians: f32) -> (f32, f32) {
+        // SAFETY: the host defines the import with this signature.
+        unpack(unsafe { import_sin_cos(radians) })
+    }
+
+    /// The angle of the vector (`x`, `y`) in degrees.
+    pub fn atan2_deg(y: f32, x: f32) -> f32 {
+        // SAFETY: the host defines the import with this signature.
+        unsafe { import_atan2_deg(y, x) }
+    }
+}
+
+/// Defines a mod's I/O buffer of `IO_BYTES` bytes, aligned to 8, and exports
+/// the function `io_buffer` that returns its address. A mod's module calls
+/// it once at its top level.
+#[macro_export]
+macro_rules! export_io_buffer {
+    () => {
+        #[repr(C, align(8))]
+        struct KjkIoBuffer([u8; $crate::wasm::IO_BYTES]);
+
+        static mut KJK_IO_BUFFER: KjkIoBuffer = KjkIoBuffer([0; $crate::wasm::IO_BYTES]);
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn io_buffer() -> *mut u8 {
+            (&raw mut KJK_IO_BUFFER).cast()
+        }
+
+        /// The init numbers the host wrote into the I/O buffer before
+        /// `init_post_load` (`mod_abi::wasm::init_numbers`). They are there
+        /// only while `init_post_load` runs.
+        #[allow(dead_code)]
+        fn kjk_init_numbers() -> impl Iterator<Item = f64> {
+            // SAFETY: the guest runs on one thread, and the host does not
+            // touch the buffer while the guest runs.
+            $crate::wasm::init_numbers(unsafe { &(*(&raw const KJK_IO_BUFFER)).0 })
+        }
+    };
+}

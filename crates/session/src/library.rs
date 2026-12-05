@@ -98,6 +98,68 @@ fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
         .collect()
 }
 
+/// The power shapes the profile's mods declare (`Source::power_shapes`),
+/// each label turned into the number of the `spells.2da` row it labels
+/// (`labels`, from `row_labels`). A label that no row has and a shape name
+/// the engine does not know are left out, and so is what
+/// `force::Shapes::from_rows` leaves out. `kjk mod check` reports each of
+/// them.
+fn power_shapes(source: &dyn Source, labels: &[(u16, String)]) -> sim::combat::force::Shapes {
+    let declared = source.power_shapes();
+    sim::combat::force::Shapes::from_rows(declared.iter().filter_map(|(label, shape, level)| {
+        let (row, _) = labels
+            .iter()
+            .find(|(_, of)| of.eq_ignore_ascii_case(label))?;
+        Some((*row, sim::combat::force::shape_named(shape)?, *level))
+    }))
+}
+
+/// The lightsaber styles the profile's mods declare
+/// (`Source::saber_styles`). Each style's key puts it in the order of the
+/// lightsaber move hooks: priority 0, then the position of its mod in the
+/// profile's load order, as the mods' code hooks have it
+/// (`kjk_game::mod_hooks`), then its place among that mod's styles. A style
+/// whose base style the engine does not know is left out, and `kjk mod
+/// check` reports it.
+fn saber_styles(source: &dyn Source) -> sim::combat::saber::styles::ModStyles {
+    use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
+    let declared = source.saber_styles();
+    let mut styles = Vec::new();
+    for (id, base, skeleton, [damage, swing, block], player, templates, tags, (_, mod_index)) in
+        &declared
+    {
+        let mod_index = *mod_index as usize;
+        let entry = styles
+            .iter()
+            .filter(|style: &&ModStyle| style.key.mod_index == mod_index as u32)
+            .count();
+        let Some(base) = sim::combat::saber::Style::named(base) else {
+            continue;
+        };
+        styles.push(ModStyle {
+            id: id.clone(),
+            base,
+            skeleton: skeleton.clone(),
+            moves: sim::hooks::MoveMod {
+                damage_permille: *damage,
+                swing_time_permille: *swing,
+                block_cost_permille: *block,
+            },
+            who: Who {
+                player: *player,
+                templates: templates.clone(),
+                tags: tags.clone(),
+            },
+            key: sim::hooks::HookKey {
+                priority: 0,
+                mod_index: mod_index as u32,
+                entry: entry as u32,
+            },
+        });
+    }
+    ModStyles::of(styles)
+}
+
 /// The module's compiled scripts and conversations: the scripts its hooks
 /// name (the module's, the area's, its objects') and those `hooked` (the
 /// creature templates' hooks), its traps' rows' scripts, the DLGs its objects speak and those of the
@@ -287,9 +349,13 @@ pub(crate) fn script_library(
             .cloned()
             .collect()
     };
+    let spell_labels = row_labels(source, "spells");
+    let shapes = power_shapes(source, &spell_labels);
     let library = sim::script::Library::new(catalog, gathered.scripts, talents)
         .with_rows(row_maps, lent_scripts.clone())
-        .with_row_labels(row_labels(source, "spells"), row_labels(source, "feat"))
+        .with_row_labels(spell_labels, row_labels(source, "feat"))
+        .with_shapes(shapes)
+        .with_styles(saber_styles(source))
         .with_lent_icons(lent_icons, lent_scripts)
         .with_dialogues(gathered.dialogues, voices)
         .with_camera_clips(clips)

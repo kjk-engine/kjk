@@ -1664,11 +1664,11 @@ impl Figure {
             self.swapped = duel.contains(&true);
             // A held block's guard (or JA's parry) on the torso over legs
             // that walk or run their own sequence.
-            self.guard_walks = rules.duel()
+            self.guard_walks = rules.block_button()
                 && sim::skeleton::stance::moves(parts[0].anim)
                 && duel[1]
                 && parts[0].plays != parts[1].plays;
-            self.guarding = rules.duel() && duel[1];
+            self.guarding = rules.block_button() && duel[1];
             let played = parts.map(|part| (part.anim, part.plays));
             if self.shown.as_ref().map(|(was, _)| was) != Some(&played) {
                 let name = |(anim, plays): PartPlays| {
@@ -6028,7 +6028,7 @@ fn place<T: Transforms>(
             // of a lead-in before its cut.
             let turn = if audit_off("turn") {
                 0.0
-            } else if rules.duel() {
+            } else if rules.duel_attacks() {
                 let saber = at.fighter.as_ref().map(|f| &f.saber);
                 let contact = saber
                     .is_some_and(|saber| in_contact(cutting(saber), saber, ms.max(0.0) as u64));
@@ -6206,7 +6206,7 @@ fn place<T: Transforms>(
             }
             let ja = figure.pose_facing(ms, !turn_root);
             // Under JA's rules the hand always turns with the hilt.
-            let in_fist = if rules.duel() && !audit_off("fist") {
+            let in_fist = if rules.stance_sets() && !audit_off("fist") {
                 figure.duel_share(ms)
             } else {
                 0.0
