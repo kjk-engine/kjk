@@ -2116,12 +2116,15 @@ fn draw(
         .iter()
         .map(|live| Lamp {
             shown: live.frames >= HIDDEN_FRAMES,
-            key: live.kept.map(|kept| LightKey {
-                kept,
-                part: live.part,
-                lasting: live.lasting,
-                source: live.source,
-            }),
+            key: live
+                .kept
+                .filter(|_| matches!(live.anchor, Anchor::On(_)))
+                .map(|kept| LightKey {
+                    kept,
+                    part: live.part,
+                    lasting: live.lasting,
+                    source: live.source,
+                }),
             glowing: live.glows && live.spawned.glow().is_some(),
         })
         .collect();
@@ -2405,7 +2408,8 @@ struct LightKey {
 
 /// What `lit_copies` reads of one model of an effect in play. `shown` is
 /// false while the model is still hidden after it was spawned
-/// (`HIDDEN_FRAMES`). `key` is None for an effect the sim does not keep.
+/// (`HIDDEN_FRAMES`). `key` is None for an effect the sim does not keep,
+/// and for one placed at a point in the world rather than on a character.
 /// `glowing` is true when its particles give a glow this frame.
 #[derive(Debug, Clone, Copy)]
 struct Lamp {

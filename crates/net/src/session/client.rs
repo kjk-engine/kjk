@@ -1350,11 +1350,15 @@ impl Client {
                 session.running = false;
                 session.was_held = false;
                 session.starting_rebase = false;
+                // An install that starts before the last one ended finds
+                // `told_loaded` already cleared, so it keeps the last one's.
+                let told_loaded = session.told_loaded
+                    || session.install.as_ref().is_some_and(|prev| prev.told_loaded);
                 session.install = Some(Install {
                     before,
                     announced: None,
                     level: None,
-                    told_loaded: session.told_loaded,
+                    told_loaded,
                 });
                 // The actions held name the world this install leaves.
                 session.told_loaded = false;
