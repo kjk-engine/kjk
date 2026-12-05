@@ -1,0 +1,216 @@
+# The graphics menu during play: the menu inside the screen of a datapad, docked
+# to the window's left edge, with the world to its right
+# (https://github.com/kjk-engine/roadmap/issues/27). The screen
+# crates/ui/src/screens/graphics.rs names it as "kjk:graphics_datapad", and lays
+# the rows out again for the size their words are drawn at. The frame is as
+# tall as the window and keeps its shape. docs/UI-LAYOUTS.md describes the
+# format.
+layout = "graphics_datapad"
+frame = [775, 720]
+dock = "left"
+
+# The datapad's shadow and the screen's dark glass, under the menu.
+[[control]]
+tag = "DATAPAD_BACK"
+kind = "label"
+left = 0
+top = 0
+width = 775
+height = 720
+component = "datapad"
+options = { part = "back" }
+
+[[control]]
+tag = "LBL_TITLE"
+part = "optionsmain:LBL_TITLE"
+left = 86
+top = 62
+width = 592
+height = 34
+align = "left middle"
+
+[[control]]
+tag = "BTN_TAB0"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 86
+top = 96
+width = 144
+height = 31
+text = ""
+frames = { dimension = 6 }
+move_to = { left = "BTN_TAB2", right = "BTN_TAB1", down = "BTN_ROW0" }
+
+[[control]]
+tag = "BTN_TAB1"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 240
+top = 96
+width = 144
+height = 31
+text = ""
+frames = { dimension = 6 }
+move_to = { left = "BTN_TAB0", right = "BTN_TAB2", down = "BTN_ROW0" }
+
+[[control]]
+tag = "BTN_TAB2"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 393
+top = 96
+width = 285
+height = 31
+text = ""
+frames = { dimension = 6 }
+move_to = { left = "BTN_TAB1", right = "BTN_TAB0", down = "BTN_ROW0" }
+
+# The rows' outlined box. It draws their scroll bar when they scroll.
+[[control]]
+tag = "LB_ROWBOX"
+part = "optfeedback:LB_OPTIONS"
+kind = "panel"
+component = "scroll"
+left = 80
+top = 130
+width = 604
+height = 326
+
+# The rows. The screen shows as many as fit and hides the rest.
+[[repeat]]
+count = 16
+step = [0, 26]
+
+[[repeat.control]]
+tag = "BTN_ROW#"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 86
+top = 134
+width = 592
+height = 24
+text = ""
+border = { corner = "", edge = "", fill = "" }
+frames = { dimension = 6 }
+
+[[repeat.control]]
+tag = "LBL_NAME#"
+part = "optsound:LBL_MUSIC"
+left = 90
+top = 134
+width = 350
+height = 24
+text = ""
+align = "left middle"
+pulse = false
+lit_by = "BTN_ROW#"
+
+[[repeat.control]]
+tag = "LBL_SUB#"
+part = "optsound:LBL_MUSIC"
+left = 118
+top = 134
+width = 322
+height = 24
+text = ""
+align = "left middle"
+pulse = false
+lit_by = "BTN_ROW#"
+
+[[repeat.control]]
+tag = "LBL_DEC#"
+part = "portcust:BTN_ARRL"
+kind = "label"
+left = 448
+top = 137
+width = 19
+height = 19
+
+[[repeat.control]]
+tag = "LBL_VAL#"
+part = "optsound:LBL_MUSIC"
+left = 470
+top = 134
+width = 179
+height = 24
+text = ""
+align = "centre middle"
+
+[[repeat.control]]
+tag = "SLI_ROW#"
+part = "optsound:SLI_MUSIC"
+kind = "label"
+component = "slider"
+options = { look = "squares" }
+left = 476
+top = 136
+width = 166
+height = 23
+
+[[repeat.control]]
+tag = "LBL_SVAL#"
+part = "optsound:LBL_MUSIC"
+left = 470
+top = 132
+width = 179
+height = 24
+text = ""
+align = "centre middle"
+
+[[repeat.control]]
+tag = "LBL_INC#"
+part = "portcust:BTN_ARRR"
+kind = "label"
+left = 652
+top = 137
+width = 19
+height = 19
+
+# The description of the row with the focus, in a second outlined box.
+[[control]]
+tag = "LB_DESC"
+part = "optfeedback:LB_DESC"
+left = 80
+top = 461
+width = 604
+height = 141
+
+[[control]]
+tag = "BTN_BACK"
+part = "optionsmain:BTN_BACK"
+left = 86
+top = 610
+width = 128
+height = 34
+
+[[control]]
+tag = "BTN_DEFAULT"
+part = "optionsmain:BTN_BACK"
+left = 224
+top = 610
+width = 154
+height = 34
+
+[[control]]
+tag = "BTN_APPLY"
+part = "optionsmain:BTN_BACK"
+left = 387
+top = 610
+width = 128
+height = 34
+
+[[control]]
+tag = "BTN_VIEW"
+part = "optionsmain:BTN_BACK"
+left = 524
+top = 610
+width = 154
+height = 34
+
+# The screen's tint, darker edges, scan lines and glares over the menu, and
+# the datapad's body over everything.
+[[control]]
+tag = "DATAPAD"
+kind = "label"
+left = 0
+top = 0
+width = 775
+height = 720
+component = "datapad"
+options = { part = "front" }

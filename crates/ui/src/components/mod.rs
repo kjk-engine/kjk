@@ -12,6 +12,9 @@ use crate::draw::DrawList;
 use crate::layout_files::Tokens;
 use crate::paint::{ControlState, Painter};
 
+pub(crate) mod datapad;
+mod scroll;
+mod slider;
 mod swatch;
 
 /// A kind of control that kjk adds to KOTOR's.
@@ -27,6 +30,12 @@ pub trait Component: Sync {
     /// (`ControlState::value_named`), with what it sets, for the docs.
     fn values(&self) -> &'static [(&'static str, &'static str)] {
         &[]
+    }
+
+    /// Whether it draws the whole control, so that the painter draws
+    /// neither the control's frame nor a slider's thumb.
+    fn draws_whole(&self, _placed: &Placed, _state: &ControlState) -> bool {
+        false
     }
 
     /// The option `key` as a layout file writes it, written down as the
@@ -67,7 +76,12 @@ pub struct Opt {
 }
 
 /// Every component, by name.
-pub const ALL: [&dyn Component; 1] = [&swatch::Swatch];
+pub const ALL: [&dyn Component; 4] = [
+    &datapad::Datapad,
+    &scroll::Scroll,
+    &slider::Slider,
+    &swatch::Swatch,
+];
 
 pub fn named(name: &str) -> Option<&'static dyn Component> {
     ALL.into_iter().find(|component| component.name() == name)
@@ -91,6 +105,13 @@ pub(crate) fn paint(
     if let Some(component) = named(&placed.name) {
         component.paint(control, placed, state, painter, out);
     }
+}
+
+/// Whether the component `control` is draws the whole control
+/// (`Component::draws_whole`).
+pub(crate) fn draws_whole(control: &Control, state: &ControlState) -> bool {
+    (control.component.as_deref())
+        .is_some_and(|placed| named(&placed.name).is_some_and(|it| it.draws_whole(placed, state)))
 }
 
 /// A colour as an option holds it: three numbers from 0 to 1.

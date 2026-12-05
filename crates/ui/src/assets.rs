@@ -690,8 +690,8 @@ impl GuiAssets {
     /// for one of the campaign's own world (`skin::own`), which a KOTOR 2
     /// campaign names as KOTOR 2 does (`skin::moved`).
     pub fn screen_layout(&self, name: &str) -> Result<(Gui, Source), String> {
-        if let Some(path) = layout_files::standalone_path(name) {
-            return Ok((self.standalone_layout(name, &path)?, Source::Skin));
+        if let Some(read) = layout_files::standalone_text(name) {
+            return Ok((self.standalone_layout(read?)?, Source::Skin));
         }
         if skin::own(name) {
             let mut gui = GuiAssets::layout(self, &self.own_layout_name(name))?;
@@ -768,11 +768,11 @@ impl GuiAssets {
         Ok(())
     }
 
-    /// The layout of the standalone file `path`, built from KOTOR 2's parts.
-    fn standalone_layout(&self, name: &str, path: &std::path::Path) -> Result<Gui, String> {
+    /// The layout of the standalone file `label` of text `text`
+    /// (`layout_files::standalone_text`), built from KOTOR 2's parts.
+    fn standalone_layout(&self, (label, text): (String, String)) -> Result<Gui, String> {
         let tokens = layout_files::Tokens::read()?;
-        let file = layout_files::read(path, &tokens)?;
-        let label = format!("{}.toml", name.trim_start_matches(layout_files::PREFIX));
+        let file = layout_files::parse(&label, &text, &tokens)?;
         let gui = layout_files::standalone_gui(&label, &file, &tokens, &mut |part| {
             self.skin_layout(part)
         })?;
@@ -1742,6 +1742,16 @@ pub trait Assets: Textures {
     /// does, its pictures not kept in shape (`screen::stretch`).
     fn layout_is_mod(&self, _name: &str, _source: Source) -> bool {
         false
+    }
+    /// Where the standalone layout `name` is placed in the window, when its
+    /// file says (`layout_files::Dock`).
+    fn layout_dock(&self, name: &str) -> Option<layout_files::Dock> {
+        let (label, text) = layout_files::standalone_text(name)?.ok()?;
+        let tokens = layout_files::Tokens::read().ok()?;
+        match layout_files::parse(&label, &text, &tokens).ok()? {
+            layout_files::File::Standalone { root, .. } => root.dock,
+            layout_files::File::Override { .. } => None,
+        }
     }
 }
 

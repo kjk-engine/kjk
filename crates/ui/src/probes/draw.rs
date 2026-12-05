@@ -21,6 +21,7 @@ pub(super) fn rasters() -> Vec<Check> {
     let quarter = DrawList {
         size: (640.0, 480.0),
         fill: false,
+        left: false,
         wide: Vec::new(),
         sized: Vec::new(),
         marks: Vec::new(),
@@ -36,6 +37,7 @@ pub(super) fn rasters() -> Vec<Check> {
     let tinted = DrawList {
         size: (640.0, 480.0),
         fill: false,
+        left: false,
         wide: Vec::new(),
         sized: Vec::new(),
         marks: Vec::new(),
@@ -48,6 +50,7 @@ pub(super) fn rasters() -> Vec<Check> {
     let clipped = DrawList {
         size: (640.0, 480.0),
         fill: false,
+        left: false,
         wide: Vec::new(),
         sized: Vec::new(),
         marks: Vec::new(),
@@ -65,6 +68,7 @@ pub(super) fn rasters() -> Vec<Check> {
     let turned = |clip: Option<[f32; 4]>| DrawList {
         size: (640.0, 480.0),
         fill: false,
+        left: false,
         wide: Vec::new(),
         sized: Vec::new(),
         marks: Vec::new(),

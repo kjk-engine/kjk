@@ -19,6 +19,7 @@ pub mod feed;
 pub mod filter;
 pub mod floaty;
 pub mod galaxy_map;
+pub mod graphics;
 pub mod hud;
 pub mod join;
 pub mod journal;
@@ -178,6 +179,8 @@ pub const SCREENS: &[Registered] = &[
         boxed(resolution::Resolution::new(vm))
     })
     .stands_in(resolution::stand_in),
+    screen("options_graphics", |vm| boxed(graphics::Graphics::new(vm)))
+        .stands_in(resolution::stand_in),
     screen("main_menu", |_| boxed(main_menu::MainMenu)),
     screen("layout_test", |_| boxed(layout_test::LayoutTest::new())),
     screen("join", |_| boxed(join::Join::new())),
@@ -241,8 +244,6 @@ pub const SCREENS: &[Registered] = &[
     page("options_gameplay"),
     page("options_mouse"),
     page("options_controller"),
-    page("options_graphics"),
-    page("options_graphics_advanced"),
     page("options_interface"),
     page("options_sabers"),
     page("options_sound"),

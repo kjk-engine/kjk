@@ -3,12 +3,12 @@
 //! table of what its controls do: a check box, slider or stepped button
 //! bound to a setting, a button that opens another page, or greyed where
 //! the game has nothing behind it yet. A page can also be a
-//! list of option rows (`Line`). The feedback page and the graphics page are
-//! such lists. The controller's
-//! page is ours, on the graphics page's layout, opened from the gameplay
-//! page in its unused difficulty button's place. The Interface page is
-//! ours too, a list on the feedback page's layout opened from the Display
-//! section of the graphics page. The sabers' page is
+//! list of option rows (`Line`). The feedback page is such a list. The
+//! graphics menu is a screen of its own (`screens::graphics`). The
+//! controller's page is ours, on KOTOR 2's graphics page's layout, opened
+//! from the gameplay page in its unused difficulty button's place. The
+//! Interface page is ours too, a list on the feedback page's layout opened
+//! by a button of its own on the main options page. The sabers' page is
 //! ours as well, another list on the feedback page's layout, opened from
 //! the gameplay page in its unused "reverse" box's place. Its rows are the
 //! saber rules a session played here plays by (`docs/SABER-RULES.md`), the
@@ -81,8 +81,6 @@ struct Line {
 /// What a list's row is and does.
 #[derive(Clone, Copy)]
 enum LineKind {
-    /// A non-interactive section header label.
-    Section(&'static str),
     /// A check box. The setting `key` is `true` or `false`, and `default`
     /// while it holds neither. A row that is not `live` is an option kjk
     /// does not do yet. It is drawn greyed, shows `default`, and does not
@@ -112,7 +110,7 @@ enum Arrows {
 
 /// The values a stepped row goes through, in order.
 #[derive(Clone, Copy)]
-enum Values {
+pub(crate) enum Values {
     /// Each value with its words. An unset setting shows the first.
     Named(&'static [(&'static str, &'static str)]),
     /// Each value with its words, and the setting value used when unset
@@ -130,7 +128,7 @@ enum Values {
     Gamma,
 }
 
-const GAMMA_VALUES: [&str; 21] = [
+pub(crate) const GAMMA_VALUES: [&str; 21] = [
     "0.00", "0.05", "0.10", "0.15", "0.20", "0.25", "0.30", "0.35", "0.40", "0.45", "0.50", "0.55",
     "0.60", "0.65", "0.70", "0.75", "0.80", "0.85", "0.90", "0.95", "1.00",
 ];
@@ -171,7 +169,7 @@ fn choice_index(vm: &ViewModel, key: &str, choices: &[(&str, &str)], default: &s
 }
 
 impl Values {
-    fn count(self) -> usize {
+    pub(crate) fn count(self) -> usize {
         match self {
             Values::Named(choices) | Values::Choice(choices, _) => choices.len(),
             Values::Percents(percents, _) => percents.len(),
@@ -181,7 +179,7 @@ impl Values {
     }
 
     /// The value at `index`, as the setting holds it.
-    fn value(self, index: usize) -> &'static str {
+    pub(crate) fn value(self, index: usize) -> &'static str {
         match self {
             Values::Named(choices) | Values::Choice(choices, _) => choices[index].0,
             Values::Percents(percents, _) => percents[index],
@@ -191,16 +189,12 @@ impl Values {
     }
 
     /// `key`'s value as the row shows it.
-    fn shown(self, vm: &ViewModel, key: &str) -> String {
+    pub(crate) fn shown(self, vm: &ViewModel, key: &str) -> String {
         match self {
             Values::Named(choices) => choices[chosen(vm, key, choices)].1.to_string(),
-            Values::Choice(choices, default) => {
-                let (value, label) = choices[choice_index(vm, key, choices, default)];
-                match fsr_fallback(vm, key, value) {
-                    Some(fallback) => strings::fsr_failed_choice(label, antialias_label(fallback)),
-                    None => label.to_string(),
-                }
-            }
+            Values::Choice(choices, default) => choices[choice_index(vm, key, choices, default)]
+                .1
+                .to_string(),
             Values::Percents(percents, _) => strings::percent(percents[self.chosen(vm, key).0]),
             Values::Rates(_) => match frame_limit(setting(vm, key)) {
                 Some(rate) => strings::fps(&rate.to_string()),
@@ -215,7 +209,7 @@ impl Values {
     /// offered, as the saber rules have none without Movie Duels. A frame
     /// rate that is not listed sits just above the listed rate below it, so
     /// a step back comes to that listed rate.
-    fn stepped(self, vm: &ViewModel, key: &str, back: bool) -> Option<usize> {
+    pub(crate) fn stepped(self, vm: &ViewModel, key: &str, back: bool) -> Option<usize> {
         let count = self.count();
         let by = if back { count - 1 } else { 1 };
         let (at, listed) = self.chosen(vm, key);
@@ -232,7 +226,7 @@ impl Values {
     /// Where `key`'s value is among these values, and whether it is one of
     /// them. A frame rate that is not listed is placed at the highest listed
     /// rate below it.
-    fn chosen(self, vm: &ViewModel, key: &str) -> (usize, bool) {
+    pub(crate) fn chosen(self, vm: &ViewModel, key: &str) -> (usize, bool) {
         match self {
             Values::Named(choices) => (chosen(vm, key, choices), true),
             Values::Choice(choices, default) => (choice_index(vm, key, choices, default), true),
@@ -268,7 +262,7 @@ impl LineKind {
     fn key(self) -> Option<&'static str> {
         match self {
             LineKind::Check { key, .. } | LineKind::Step(key, ..) => Some(key),
-            LineKind::Section(_) | LineKind::Open(_) => None,
+            LineKind::Open(_) => None,
         }
     }
 
@@ -281,7 +275,7 @@ impl LineKind {
             LineKind::Step(key, values, _) => {
                 !vm.movie_duels && values.stepped(vm, key, false).is_none()
             }
-            LineKind::Section(_) | LineKind::Open(_) => false,
+            LineKind::Open(_) => false,
         }
     }
 
@@ -294,7 +288,7 @@ impl LineKind {
 }
 
 /// `key`'s value, empty while it is unset.
-fn setting<'a>(vm: &'a ViewModel, key: &str) -> &'a str {
+pub(crate) fn setting<'a>(vm: &'a ViewModel, key: &str) -> &'a str {
     vm.settings.get(key).map_or("", String::as_str)
 }
 
@@ -321,7 +315,7 @@ pub struct Page {
     /// The control with the focus (`Help`).
     focus: Option<String>,
     /// The row of the page's list last pointed at (`List`). It starts at
-    /// the first non-section row, as KOTOR 2 opens the page with it.
+    /// the first row, as KOTOR 2 opens the page with it.
     row: usize,
     /// The part of that row the pointer was last on: its minus arrow
     /// (`paint::ROW_MINUS`), its plus arrow, or the rest of it.
@@ -407,18 +401,18 @@ fn without_movie_duels(vm: &ViewModel, key: &str) -> bool {
 }
 
 /// The anti-aliasing setting (`game::temporal`).
-const ANTIALIAS: &str = "display.msaa";
+pub(crate) const ANTIALIAS: &str = "display.msaa";
 
 /// The shadows setting, and its value that needs a card that traces rays.
-const SHADOWS_KEY: &str = "display.shadows";
-const ULTRA: &str = "ultra";
+pub(crate) const SHADOWS_KEY: &str = "display.shadows";
+pub(crate) const ULTRA: &str = "ultra";
 
 /// The lighting setting, its value that needs the lighting download.
-const LIGHTING_KEY: &str = "display.lighting";
-const BAKED: &str = "baked";
+pub(crate) const LIGHTING_KEY: &str = "display.lighting";
+pub(crate) const BAKED: &str = "baked";
 
 /// The ambient occlusion setting (`game::ambient_occlusion`).
-const AO_KEY: &str = "display.ambient_occlusion";
+pub(crate) const AO_KEY: &str = "display.ambient_occlusion";
 
 /// The anisotropic filtering setting (`game::scene`).
 pub const ANISOTROPY_KEY: &str = "display.anisotropy";
@@ -443,7 +437,7 @@ fn movie_duels_offers(vm: &ViewModel, key: &str, value: &str) -> bool {
 /// installed for the game (`ViewModel::baked_lighting`). A
 /// choice of Movie Duels' own is offered with Movie Duels installed
 /// (`movie_duels_offers`).
-fn offered(vm: &ViewModel, key: &str, value: &str) -> bool {
+pub(crate) fn offered(vm: &ViewModel, key: &str, value: &str) -> bool {
     if key == ANTIALIAS {
         return vm.antialias.is_empty() || vm.antialias.iter().any(|offered| offered == value);
     }
@@ -454,23 +448,6 @@ fn offered(vm: &ViewModel, key: &str, value: &str) -> bool {
         return vm.baked_lighting;
     }
     movie_duels_offers(vm, key, value)
-}
-
-/// The choice that draws in place of `value` of `key`: TAA or kjk's own
-/// upscaler at FSR's size, when `value` is an FSR choice and FSR failed in
-/// this run (`ViewModel::fsr_failed`).
-fn fsr_fallback(vm: &ViewModel, key: &str, value: &str) -> Option<&'static str> {
-    if key != ANTIALIAS || !vm.fsr_failed {
-        return None;
-    }
-    match value {
-        "fsr_native" => Some("taa"),
-        "fsr_quality" => Some("taa_quality"),
-        "fsr_balanced" => Some("taa_balanced"),
-        "fsr_performance" => Some("taa_performance"),
-        "fsr_ultra_performance" => Some("taa_ultra_performance"),
-        _ => None,
-    }
 }
 
 /// The anti-aliasing row's words for the setting's value `value`: "TAA
@@ -513,163 +490,6 @@ const SAMPLES: &[(&str, &str)] = &[
         "fsr_ultra_performance",
         strings::ANTI_ALIASING_FSR_ULTRA_PERFORMANCE,
     ),
-];
-
-/// How far a pad's stick is pushed before it counts (a share of its
-/// reach; worn sticks drift further).
-/// Shadows: what casts them (`display.shadows`). Ultra is offered only on
-/// a card that traces rays (`offered`).
-const SHADOWS: &[(&str, &str)] = &[
-    ("off", strings::SHADOWS_OFF),
-    ("low", strings::SHADOWS_LOW),
-    ("high", strings::SHADOWS_HIGH),
-    (ULTRA, strings::SHADOWS_ULTRA),
-];
-
-/// Lighting: the original game's lighting, kjk's own with glow, or kjk's
-/// own with the baked lightmaps of the lighting download (`display.lighting`).
-/// Enhanced Lightmaps is offered only with the download (`offered`).
-const LIGHTING: &[(&str, &str)] = &[
-    ("classic", strings::LIGHTING_CLASSIC),
-    ("enhanced", strings::LIGHTING_ENHANCED),
-    (BAKED, strings::LIGHTING_BAKED),
-];
-
-/// Effects Quality: particles drawn at the frame's size, or at half its
-/// width and height (`display.effects`).
-const EFFECTS: &[(&str, &str)] = &[
-    ("low", strings::EFFECTS_LOW),
-    ("high", strings::EFFECTS_HIGH),
-];
-
-/// Ambient Occlusion: the room's light darkened where something stands
-/// close to a surface, under Enhanced lighting (`display.ambient_occlusion`).
-const AMBIENT_OCCLUSION: &[(&str, &str)] = &[
-    ("off", strings::AMBIENT_OCCLUSION_OFF),
-    ("low", strings::AMBIENT_OCCLUSION_LOW),
-    ("medium", strings::AMBIENT_OCCLUSION_MEDIUM),
-    ("high", strings::AMBIENT_OCCLUSION_HIGH),
-];
-
-const GRAPHICS_PRESETS: &[(&str, &str)] = &[
-    ("classic", strings::PRESET_CLASSIC),
-    ("low", strings::PRESET_LOW),
-    ("medium", strings::PRESET_MEDIUM),
-    ("high", strings::PRESET_HIGH),
-    ("ultra", strings::PRESET_ULTRA),
-    ("custom", strings::PRESET_CUSTOM),
-];
-
-const TONEMAPS: &[(&str, &str)] = &[
-    ("agx", strings::TONEMAP_AGX),
-    ("agx_punchy", strings::TONEMAP_AGX_PUNCHY),
-    ("aces", strings::TONEMAP_ACES),
-    ("rolloff", strings::TONEMAP_ROLLOFF),
-    ("off", strings::TONEMAP_OFF),
-];
-
-const BLOOMS: &[(&str, &str)] = &[
-    ("0.00", strings::BLOOM_OFF),
-    ("0.25", "25%"),
-    ("0.50", "50%"),
-    ("0.75", "75%"),
-    ("1.00", "100%"),
-    ("1.25", "125%"),
-    ("1.50", "150%"),
-    ("2.00", "200%"),
-];
-
-const EXPOSURE_BIASES: &[(&str, &str)] = &[
-    ("-1.0", "-1.0 EV"),
-    ("-0.9", "-0.9 EV"),
-    ("-0.8", "-0.8 EV"),
-    ("-0.7", "-0.7 EV"),
-    ("-0.6", "-0.6 EV"),
-    ("-0.5", "-0.5 EV"),
-    ("-0.4", "-0.4 EV"),
-    ("-0.3", "-0.3 EV"),
-    ("-0.2", "-0.2 EV"),
-    ("-0.1", "-0.1 EV"),
-    ("0.0", "0.0 EV"),
-    ("0.1", "+0.1 EV"),
-    ("0.2", "+0.2 EV"),
-    ("0.3", "+0.3 EV"),
-    ("0.4", "+0.4 EV"),
-    ("0.5", "+0.5 EV"),
-    ("0.6", "+0.6 EV"),
-    ("0.7", "+0.7 EV"),
-    ("0.8", "+0.8 EV"),
-    ("0.9", "+0.9 EV"),
-    ("1.0", "+1.0 EV"),
-];
-
-const PERCENT_25_150: &[(&str, &str)] = &[
-    ("0.25", "25%"),
-    ("0.50", "50%"),
-    ("0.75", "75%"),
-    ("1.00", "100%"),
-    ("1.25", "125%"),
-    ("1.50", "150%"),
-];
-
-const PERCENT_25_200: &[(&str, &str)] = &[
-    ("0.25", "25%"),
-    ("0.50", "50%"),
-    ("0.75", "75%"),
-    ("1.00", "100%"),
-    ("1.25", "125%"),
-    ("1.50", "150%"),
-    ("1.75", "175%"),
-    ("2.00", "200%"),
-];
-
-const RT_DIRECTS: &[(&str, &str)] = &[
-    ("off", strings::RT_DIRECT_OFF),
-    ("auto", strings::RT_DIRECT_AUTO),
-    ("all", strings::RT_DIRECT_ALL),
-];
-
-const WATERS: &[(&str, &str)] = &[
-    ("classic", strings::WATER_CLASSIC),
-    ("enhanced", strings::WATER_ENHANCED),
-];
-
-const SSRS: &[(&str, &str)] = &[
-    ("off", strings::SSR_OFF),
-    ("half", strings::SSR_HALF),
-    ("full", strings::SSR_FULL),
-];
-
-const VOLUMETRICS: &[(&str, &str)] = &[
-    ("off", strings::VOLUMETRICS_OFF),
-    ("low", strings::VOLUMETRICS_LOW),
-    ("high", strings::VOLUMETRICS_HIGH),
-];
-
-const OVERLAY_KEYS: &[(&str, &str)] = &[
-    ("off", strings::OVERLAY_OFF),
-    ("insert", strings::OVERLAY_INSERT),
-    ("home", strings::OVERLAY_HOME),
-    ("f11", strings::OVERLAY_F11),
-];
-
-/// Anisotropic Filtering: how many samples a texture seen at a shallow
-/// angle takes (`display.anisotropy`, `game::scene`).
-const ANISOTROPY: &[(&str, &str)] = &[
-    ("1", strings::ANISOTROPY_OFF),
-    ("2", strings::ANISOTROPY_2X),
-    ("4", strings::ANISOTROPY_4X),
-    ("8", strings::ANISOTROPY_8X),
-    ("16", strings::ANISOTROPY_16X),
-];
-
-/// Cloth Physics: which characters' robes and capes move with physics
-/// (`display.cloth`).
-const CLOTH: &[(&str, &str)] = &[
-    ("off", strings::CLOTH_OFF),
-    ("low", strings::CLOTH_LOW),
-    ("medium", strings::CLOTH_MEDIUM),
-    ("high", strings::CLOTH_HIGH),
 ];
 
 const DEAD_ZONES: &[(&str, &str)] = &[
@@ -762,10 +582,6 @@ pub fn frame_limit(value: &str) -> Option<u32> {
     value.trim().parse().ok().filter(|fps| *fps > 0)
 }
 
-/// The frame rate limits offered, from none up to the refresh rates of
-/// common screens.
-const FRAME_LIMITS: &[&str] = &["0", "30", "60", "90", "120", "144", "165", "240"];
-
 /// How a page changes its layout.
 enum Reshape {
     /// Copies of a button (`style`) stacked under a control (`after`).
@@ -801,7 +617,7 @@ const RESHAPED: [(&str, Reshape); 4] = [
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 11] = [
+const PAGES: [Spec; 10] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -894,19 +710,6 @@ const PAGES: [Spec; 11] = [
             ("CB_SHADOWS", Told(42453)),
             ("CB_GRASS", Told(42290)),
         ],
-    },
-    // Unified scrollable graphics options list (`GRAPHICS`).
-    Spec {
-        name: "options_graphics",
-        layout: "optfeedback",
-        roles: &[
-            ("LBL_TITLE", Text(strings::GRAPHICS)),
-            ("LB_OPTIONS", List(&GRAPHICS)),
-            ("BTN_DEFAULT", Defaults),
-            ("BTN_BACK", Back),
-        ],
-        first: "LB_OPTIONS",
-        help: &[],
     },
     // Ours, a list on the feedback page's layout: how the menus are drawn,
     // and kjk's own changes to KOTOR 2's interface (`INTERFACE`).
@@ -1076,205 +879,6 @@ const INTERFACE: [Line; 6] = [
 /// while unset.
 pub const SHARPENING: &str = "display.sharpening";
 
-/// Sharpening's steps (`display.sharpening`). 35% (0.35) is the default.
-const SHARPENINGS: &[(&str, &str)] = &[
-    ("0", strings::SHARPENING_OFF),
-    ("0.1", "10%"),
-    ("0.2", "20%"),
-    ("0.3", "30%"),
-    ("0.35", "35%"),
-    ("0.4", "40%"),
-    ("0.5", "50%"),
-    ("0.6", "60%"),
-    ("0.7", "70%"),
-    ("0.8", "80%"),
-    ("0.9", "90%"),
-    ("1", "100%"),
-];
-
-/// Unified Graphics page (`GRAPHICS`): 6 section headers + 33 option rows.
-const GRAPHICS: [Line; 39] = [
-    section(strings::SECTION_DISPLAY),
-    open_page(
-        strings::DISPLAY_RESOLUTION,
-        strings::DISPLAY_RESOLUTION_HELP,
-        "options_resolution",
-    ),
-    open_page(
-        strings::INTERFACE,
-        strings::INTERFACE_HELP,
-        "options_interface",
-    ),
-    ticked_on_by("display.vsync", strings::V_SYNC, strings::V_SYNC_HELP),
-    stepped(
-        strings::FRAME_LIMIT,
-        strings::FRAME_LIMIT_HELP,
-        FRAME_LIMIT,
-        Values::Rates(FRAME_LIMITS),
-    ),
-    stepped_with_arrows(
-        strings::GAMMA,
-        strings::GAMMA_HELP,
-        "display.gamma",
-        Values::Gamma,
-    ),
-    section(strings::SECTION_QUALITY_LIGHTING),
-    stepped(
-        strings::GRAPHICS_PRESET,
-        strings::GRAPHICS_PRESET_HELP,
-        "display.preset",
-        Values::Choice(GRAPHICS_PRESETS, "custom"),
-    ),
-    stepped(
-        strings::LIGHTING,
-        strings::LIGHTING_HELP,
-        LIGHTING_KEY,
-        Values::Choice(LIGHTING, "classic"),
-    ),
-    stepped(
-        strings::TONEMAP,
-        strings::TONEMAP_HELP,
-        "display.tonemap",
-        Values::Choice(TONEMAPS, "agx"),
-    ),
-    stepped_with_arrows(
-        strings::BLOOM,
-        strings::BLOOM_HELP,
-        "display.bloom",
-        Values::Choice(BLOOMS, "1.00"),
-    ),
-    stepped_with_arrows(
-        strings::EXPOSURE_BIAS,
-        strings::EXPOSURE_BIAS_HELP,
-        "display.exposure_bias",
-        Values::Choice(EXPOSURE_BIASES, "0.0"),
-    ),
-    section(strings::SECTION_AA_UPSCALING),
-    stepped(
-        strings::ANTI_ALIASING,
-        strings::ANTI_ALIASING_HELP,
-        ANTIALIAS,
-        Values::Choice(SAMPLES, "4"),
-    ),
-    stepped_with_arrows(
-        strings::SHARPENING,
-        strings::SHARPENING_HELP,
-        SHARPENING,
-        Values::Choice(SHARPENINGS, "0.35"),
-    ),
-    section(strings::SECTION_MATERIALS_RT),
-    ticked_on_by("display.pbr", strings::PBR, strings::PBR_HELP),
-    stepped_with_arrows(
-        strings::PBR_SPECULAR,
-        strings::PBR_SPECULAR_HELP,
-        "display.pbr_specular",
-        Values::Choice(PERCENT_25_150, "1.00"),
-    ),
-    stepped(
-        strings::SHADOWS,
-        strings::SHADOWS_HELP,
-        SHADOWS_KEY,
-        Values::Choice(SHADOWS, "high"),
-    ),
-    ticked_on_by(
-        "display.contact_shadows",
-        strings::CONTACT_SHADOWS,
-        strings::CONTACT_SHADOWS_HELP,
-    ),
-    stepped(
-        strings::AMBIENT_OCCLUSION,
-        strings::AMBIENT_OCCLUSION_HELP,
-        AO_KEY,
-        Values::Choice(AMBIENT_OCCLUSION, "off"),
-    ),
-    stepped_with_arrows(
-        strings::AO_STRENGTH,
-        strings::AO_STRENGTH_HELP,
-        "display.ao_strength",
-        Values::Choice(PERCENT_25_150, "1.00"),
-    ),
-    stepped(
-        strings::RT_DIRECT,
-        strings::RT_DIRECT_HELP,
-        "display.rt_direct",
-        Values::Choice(RT_DIRECTS, "off"),
-    ),
-    ticked_by("display.rt_gi", strings::RT_GI, strings::RT_GI_HELP),
-    stepped_with_arrows(
-        strings::RT_GI_STRENGTH,
-        strings::RT_GI_STRENGTH_HELP,
-        "display.rt_gi_strength",
-        Values::Choice(PERCENT_25_150, "1.00"),
-    ),
-    ticked_by(
-        "display.rt_reflections",
-        strings::RT_REFLECTIONS,
-        strings::RT_REFLECTIONS_HELP,
-    ),
-    section(strings::SECTION_WATER_EFFECTS),
-    stepped(
-        strings::MODERN_WATER,
-        strings::MODERN_WATER_HELP,
-        "display.water",
-        Values::Choice(WATERS, "enhanced"),
-    ),
-    stepped(
-        strings::SSR,
-        strings::SSR_HELP,
-        "display.ssr",
-        Values::Choice(SSRS, "off"),
-    ),
-    stepped_with_arrows(
-        strings::SSR_STRENGTH,
-        strings::SSR_STRENGTH_HELP,
-        "display.ssr_strength",
-        Values::Choice(PERCENT_25_150, "1.00"),
-    ),
-    stepped(
-        strings::VOLUMETRICS,
-        strings::VOLUMETRICS_HELP,
-        "display.volumetrics",
-        Values::Choice(VOLUMETRICS, "low"),
-    ),
-    stepped_with_arrows(
-        strings::VOLUMETRICS_STRENGTH,
-        strings::VOLUMETRICS_STRENGTH_HELP,
-        "display.volumetrics_strength",
-        Values::Choice(PERCENT_25_200, "1.00"),
-    ),
-    ticked_on_by(
-        "display.soft_particles",
-        strings::SOFT_PARTICLES,
-        strings::SOFT_PARTICLES_HELP,
-    ),
-    stepped(
-        strings::EFFECTS,
-        strings::EFFECTS_HELP,
-        "display.effects",
-        Values::Choice(EFFECTS, "high"),
-    ),
-    ticked_on_by("display.grass", strings::GRASS, strings::GRASS_HELP),
-    stepped(
-        strings::ANISOTROPY,
-        strings::ANISOTROPY_HELP,
-        ANISOTROPY_KEY,
-        Values::Choice(ANISOTROPY, "16"),
-    ),
-    stepped(
-        strings::CLOTH,
-        strings::CLOTH_HELP,
-        CLOTH_KEY,
-        Values::Choice(CLOTH, "medium"),
-    ),
-    section(strings::SECTION_EXTERNAL_TOOLS),
-    stepped(
-        strings::OVERLAY_KEY,
-        strings::OVERLAY_KEY_HELP,
-        "display.overlay_key",
-        Values::Choice(OVERLAY_KEYS, "off"),
-    ),
-];
-
 /// The key of "Join nearby conversations" (`game::dialogue_view`): `true`
 /// or `false`, true while unset.
 pub const JOIN_TALKS: &str = "game.join_talks";
@@ -1359,24 +963,6 @@ const SABERS: [Line; 10] = [
     ),
     ticked_on_by(JOIN_TALKS, strings::JOIN_TALKS, strings::JOIN_TALKS_HELP),
 ];
-
-/// A non-interactive section header row.
-const fn section(title: &'static str) -> Line {
-    Line {
-        name: Ours(title),
-        help: Ours(""),
-        kind: LineKind::Section(title),
-    }
-}
-
-/// A row that opens another options page.
-const fn open_page(name: &'static str, help: &'static str, screen: &'static str) -> Line {
-    Line {
-        name: Ours(name),
-        help: Ours(help),
-        kind: LineKind::Open(screen),
-    }
-}
 
 /// A stepped row of kjk's own, with its name and its help.
 const fn stepped(
@@ -1508,138 +1094,21 @@ pub fn page(name: &str, vm: &ViewModel) -> Option<Box<dyn Screen>> {
 
 /// The page `spec` describes, its settings as `vm` has them now.
 fn opened(spec: &'static Spec, _vm: &ViewModel) -> Box<dyn Screen> {
-    let row = spec
-        .roles
-        .iter()
-        .find_map(|(_, role)| match role {
-            List(lines) => lines
-                .iter()
-                .position(|line| !matches!(line.kind, LineKind::Section(_))),
-            _ => None,
-        })
-        .unwrap_or(0);
     Box::new(Page {
         spec,
         focus: None,
-        row,
+        row: 0,
         part: 0,
     })
 }
 
-fn classic_lighting(vm: &ViewModel) -> bool {
-    !matches!(setting(vm, LIGHTING_KEY), "enhanced" | BAKED)
-}
-
-/// Parses `display.msaa` the same way `game::temporal::Antialias::named` does:
-/// trims whitespace, maps case-insensitive `"off"` to `"1"`, and falls back to
-/// `"4"` for unknown values.
-fn antialias_value(vm: &ViewModel) -> &'static str {
-    let trimmed = setting(vm, ANTIALIAS).trim();
-    if trimmed.eq_ignore_ascii_case("off") {
-        return "1";
-    }
-    SAMPLES
-        .iter()
-        .find(|(value, _)| *value == trimmed)
-        .map_or("4", |(value, _)| *value)
-}
-
-/// Whether the anti-aliasing blends frames together: TAA, a TAA upscaling
-/// mode, DLAA or DLSS.
-fn temporal_antialiasing(vm: &ViewModel) -> bool {
-    !matches!(antialias_value(vm), "1" | "2" | "4")
-}
-
-/// Whether the world is drawn with one sample a pixel, as screen-space
-/// reflections, contact shadows and volumetrics need. Anti-aliasing at Off or
-/// a temporal mode draws it so, and 2x or 4x does not.
-fn single_sample(vm: &ViewModel) -> bool {
-    !matches!(antialias_value(vm), "2" | "4")
-}
-
-/// Whether ambient occlusion can run: Enhanced lighting and a temporal
-/// anti-aliasing mode.
-fn ao_can_run(vm: &ViewModel) -> bool {
-    !classic_lighting(vm) && temporal_antialiasing(vm)
-}
-
-/// Whether screen-space reflections and volumetrics can run: Enhanced
-/// lighting and one sample a pixel.
-fn screen_space_can_run(vm: &ViewModel) -> bool {
-    !classic_lighting(vm) && single_sample(vm)
-}
-
-/// Whether rays are traced: the card traces rays, the lighting is Enhanced,
-/// Shadows is at Ultra and the anti-aliasing is a temporal mode.
-fn rays_traced(vm: &ViewModel) -> bool {
-    vm.ultra_shadows
-        && !classic_lighting(vm)
-        && setting(vm, SHADOWS_KEY) == ULTRA
-        && temporal_antialiasing(vm)
-}
-
-fn ao_is_off(vm: &ViewModel) -> bool {
-    !matches!(
-        setting(vm, AO_KEY).trim().to_ascii_lowercase().as_str(),
-        "low" | "medium" | "high" | "on" | "1" | "true"
-    )
-}
-
-fn ssr_is_off(vm: &ViewModel) -> bool {
-    matches!(
-        setting(vm, "display.ssr")
-            .trim()
-            .to_ascii_lowercase()
-            .as_str(),
-        "off" | "0" | "false"
-    )
-}
-
-fn volumetrics_is_off(vm: &ViewModel) -> bool {
-    matches!(
-        setting(vm, "display.volumetrics")
-            .trim()
-            .to_ascii_lowercase()
-            .as_str(),
-        "off" | "0" | "false"
-    )
-}
-
-fn graphics_greyed(vm: &ViewModel, key: &str) -> bool {
-    let classic = classic_lighting(vm);
-    let ao = ao_can_run(vm);
-    let screen_space = screen_space_can_run(vm);
-    let rays = rays_traced(vm);
-    match key {
-        "display.tonemap"
-        | "display.bloom"
-        | "display.exposure_bias"
-        | "display.pbr"
-        | "display.water"
-        | "display.soft_particles" => classic,
-        "display.pbr_specular" => classic || !set_or(vm, "display.pbr", true),
-        SHARPENING => !temporal_antialiasing(vm),
-        AO_KEY => !ao,
-        "display.ao_strength" => !ao || ao_is_off(vm),
-        "display.contact_shadows" | "display.ssr" | "display.volumetrics" => !screen_space,
-        "display.effects" => screen_space,
-        "display.ssr_strength" => !screen_space || ssr_is_off(vm),
-        "display.volumetrics_strength" => !screen_space || volumetrics_is_off(vm),
-        "display.rt_direct" | "display.rt_gi" => !rays,
-        "display.rt_gi_strength" => !rays || !set_or(vm, "display.rt_gi", false),
-        "display.rt_reflections" => !rays || ssr_is_off(vm),
-        _ => false,
-    }
-}
-
 /// Whether `line` is currently greyed/disabled and cannot be changed.
 fn row_greyed(vm: &ViewModel, line: &Line) -> bool {
-    let base = match line.kind {
-        LineKind::Section(_) | LineKind::Open(_) => return false,
+    match line.kind {
+        LineKind::Open(_) => false,
         LineKind::Check { live: false, .. } => true,
         _ => line.kind.needs_movie_duels(vm) || line.kind.fixed(vm),
-    };
-    base || line.kind.key().is_some_and(|key| graphics_greyed(vm, key))
+    }
 }
 
 impl Page {
@@ -1668,9 +1137,6 @@ impl Page {
     /// while a session runs.
     fn help(&self, vm: &ViewModel) -> ControlState {
         if let Some(line) = self.list().and_then(|(_, lines)| lines.get(self.row)) {
-            if line.kind.key() == Some(LIGHTING_KEY) && vm.baked_lighting {
-                return Ours(strings::LIGHTING_BAKED_HELP).state(vm);
-            }
             // The hilts keep KOTOR's and JA's own: only Movie Duels' need it.
             let needs = (line.kind.key())
                 .filter(|key| without_movie_duels(vm, key))
@@ -1679,12 +1145,9 @@ impl Page {
                     true => strings::MOVIE_DUELS_HILTS,
                     false => strings::NEEDS_MOVIE_DUELS,
                 });
-            let ao_note = (line.kind.key() == Some(ANTIALIAS) && ao_can_run(vm) && !ao_is_off(vm))
-                .then_some(strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
             let needs = (line.kind.key())
                 .and_then(|key| session_note(vm, key))
-                .or(needs)
-                .or(ao_note);
+                .or(needs);
             return line.help.state_after(needs, vm);
         }
         let focus = self.focus.as_deref();
@@ -1796,7 +1259,7 @@ fn on(vm: &ViewModel, key: &str) -> bool {
 /// Whether the setting `key` is on. `true` and `false` say so. Any other
 /// value, or none, gives `default`. A value a running session keeps is the
 /// session's (`kept_by_session`).
-fn set_or(vm: &ViewModel, key: &str, default: bool) -> bool {
+pub(crate) fn set_or(vm: &ViewModel, key: &str, default: bool) -> bool {
     let value = kept_by_session(vm, key).or_else(|| vm.settings.get(key).map(String::as_str));
     match value {
         Some("true") => true,
@@ -1829,15 +1292,6 @@ fn list_rows(vm: &ViewModel, lines: &[Line]) -> ListView {
         },
     };
     let row = |line: &Line| match line.kind {
-        LineKind::Section(title) => Row {
-            section: true,
-            look: Look {
-                unmarked: true,
-                ..Look::default()
-            },
-            text: strings::bytes(title),
-            ..Row::default()
-        },
         LineKind::Check { .. } if line.kind.needs_movie_duels(vm) => Row {
             look: Look {
                 greyed: true,

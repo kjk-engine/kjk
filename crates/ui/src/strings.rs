@@ -313,6 +313,61 @@ pub const OVERLAY_HOME: &str = "Home";
 pub const OVERLAY_F11: &str = "F11";
 pub const OVERLAY_KEY_HELP: &str =
     "Key that manually releases the cursor for external overlays such as OptiScaler.";
+/// The graphics menu's tabs, its rows of kjk's own, and its buttons.
+pub const TAB_DISPLAY: &str = "Display";
+pub const TAB_QUALITY: &str = "Quality";
+pub const TAB_LIGHTING: &str = "Lighting and Effects";
+pub const WINDOW_MODE: &str = "Window Mode";
+pub const WINDOW_MODE_HELP: &str =
+    "Windowed, borderless or full screen. Choose the mode and the resolution, then press Apply.";
+pub const WINDOWED: &str = "Windowed";
+pub const BORDERLESS: &str = "Borderless";
+pub const FULL_SCREEN: &str = "Full Screen";
+pub const RESOLUTION: &str = "Resolution";
+pub const RESOLUTION_HELP: &str = "The size of the picture, in pixels. A borderless window always has the screen's own size. Choose the mode and the resolution, then press Apply.";
+pub const UPSCALING: &str = "Upscaling Quality";
+pub const UPSCALING_HELP: &str = "Native draws the game at the screen's own size.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer. Quality draws it the largest and Ultra Performance the smallest.";
+pub const UPSCALING_NATIVE: &str = "Native";
+pub const UPSCALING_QUALITY: &str = "Quality";
+pub const UPSCALING_BALANCED: &str = "Balanced";
+pub const UPSCALING_PERFORMANCE: &str = "Performance";
+pub const UPSCALING_ULTRA_PERFORMANCE: &str = "Ultra Performance";
+pub const ANTI_ALIASING_DLSS: &str = "DLSS";
+pub const ON: &str = "On";
+pub const OFF: &str = "Off";
+pub const DEFAULTS: &str = "Defaults";
+pub const APPLY: &str = "Apply";
+/// The button that shows the graphics menu on a page of its own, and the
+/// one that brings back the datapad over the game.
+pub const FULLSCREEN: &str = "Fullscreen";
+pub const VIEW_IN_GAME: &str = "View in Game";
+/// After the name of a row that cannot be changed now.
+pub const LOCKED: &str = "(locked)";
+/// Why a row of the graphics menu cannot be changed now.
+pub const NEEDS_ENHANCED: &str = "Needs Enhanced lighting.";
+pub const NEEDS_TEMPORAL: &str = "Needs TAA, DLAA or DLSS anti-aliasing.";
+pub const NEEDS_UPSCALER: &str = "Needs TAA or DLSS anti-aliasing.";
+pub const NEEDS_AO_RUN: &str = "Needs Enhanced lighting, and TAA, DLAA or DLSS anti-aliasing.";
+pub const NEEDS_AO_ON: &str = "Needs Ambient Occlusion turned on.";
+pub const NEEDS_PBR_ON: &str = "Needs PBR & Normal Maps turned on.";
+pub const NEEDS_SCREEN_SPACE: &str =
+    "Needs Enhanced lighting, and anti-aliasing set to Off, TAA, DLAA or DLSS.";
+pub const NEEDS_SSR_ON: &str = "Needs Screen-Space Reflections turned on.";
+pub const NEEDS_VOLUMETRICS_ON: &str = "Needs Volumetrics turned on.";
+pub const NEEDS_RAYS: &str =
+    "Needs Enhanced lighting, Ultra (RT) shadows, and TAA, DLAA or DLSS anti-aliasing.";
+pub const NEEDS_RT_GI_ON: &str = "Needs RT Global Illumination turned on.";
+pub const EFFECTS_FULL_SIZE: &str = "Has no effect with Enhanced lighting and anti-aliasing set to Off, TAA, DLAA or DLSS. Effects are then always drawn at full size.";
+/// What the graphics menu says of what the area being played has.
+pub const NO_WATER: &str = "There is no water in this area. Changes show in areas with water.";
+pub const NO_GRASS: &str = "There is no grass in this area. Changes show in areas with grass.";
+pub const VOLUMETRICS_SHOWN: &str = "Changes show where light falls through fog, smoke or dust.";
+pub const EFFECTS_SHOWN: &str = "Changes show on smoke, mist, sparks and other particle effects.";
+pub const SOFT_PARTICLES_SHOWN: &str =
+    "Changes show where smoke, sparks and flames meet walls, floors and characters.";
+/// What the graphics menu says of a setting judged by eye, opened from the
+/// main menu.
+pub const SEEN_IN_PLAY: &str = "Open this menu during play to see changes as you make them.";
 /// kjk's Interface page, which KOTOR 2's options do not have. These are
 /// its title, the names of its stepped rows and the words of their values,
 /// the names of its check boxes, and its descriptions.
