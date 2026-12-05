@@ -7,7 +7,7 @@ use fmt_odyssey::rim::write as rim_write;
 use fmt_odyssey::twoda::TwoDa;
 use record::{
     FieldOp, FieldValue, ModEntry, ModManifest, RecordDB, RecordError, RecordId, RecordPatch,
-    SolveError, SolvedMod, collect_rec_files, parse_record_toml, scan_static_conflicts,
+    SolveError, SolvedMod, parse_record_toml, scan_static_conflicts,
     solve_order, validate_patch_offline,
 };
 use vfs::resolver::{Resolver, TextureQuality};
@@ -1418,7 +1418,7 @@ CustomBox = { text = "Hi", extra = 1 }
             )],
         );
         std::os::unix::fs::symlink(&rec_dir, rec_dir.join("loop")).expect("symlink");
-        let files = collect_rec_files(&rec_dir, &rec_dir).expect("symlink loop guarded");
+        let files = record::collect_rec_files(&rec_dir, &rec_dir).expect("symlink loop guarded");
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].0, "01.rec.toml");
     }
