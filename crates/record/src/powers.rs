@@ -83,7 +83,14 @@ fn shape(entry: &dyn TableLike, display: &str, by: &str) -> Result<PowerShape, S
 /// path, full path)` pairs sorted by name. None when the mod has no
 /// `powers` folder.
 pub fn power_files(mod_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    let dir = mod_dir.join("powers");
+    toml_files(mod_dir, "powers")
+}
+
+/// The `.toml` files directly inside the folder `folder` of the mod folder
+/// `mod_dir`, as `(relative path, full path)` pairs sorted by name. None
+/// when the mod has no such folder.
+pub(crate) fn toml_files(mod_dir: &Path, folder: &str) -> Result<Vec<(String, PathBuf)>, String> {
+    let dir = mod_dir.join(folder);
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
@@ -99,7 +106,7 @@ pub fn power_files(mod_dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
         })
         .filter_map(|path| {
             let name = path.file_name()?.to_str()?.to_string();
-            Some((format!("powers/{name}"), path))
+            Some((format!("{folder}/{name}"), path))
         })
         .collect();
     files.sort();

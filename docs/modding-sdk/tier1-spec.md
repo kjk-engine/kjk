@@ -8,7 +8,9 @@ my_mod/
 ├── rules/*.toml            # Optional top-level rule overlays (sorted lexicographically; subfolders ignored)
 ├── records/*.rec.toml      # Optional record patches (k1/tsl only; sorted recursively)
 ├── powers/*.toml           # Optional power shapes for the mod's own spells.2da rows (k1/tsl only)
-└── override/...            # Optional loose override assets (k1/tsl)
+├── text/*.toml             # Optional talk-table lines that records name by text key (k1/tsl only)
+├── *.nss                   # Optional script sources, compiled when the profile loads (k1/tsl only)
+└── override/...            # Optional loose override assets and script sources (k1/tsl)
 ```
 
 Never place files directly into a game's install directory; point a profile's `[[layers]]` entry at the mod directory instead.
@@ -47,7 +49,7 @@ powers = false               # Informational metadata (checked by `kjk mod check
 
 Unknown keys in any section or unsupported `engine_api` / `tier` values fail validation (`kjk mod check` exit code `2`).
 
-`[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files. It also warns when `powers = true` with no `powers/*.toml` files, or when a mod has `powers/*.toml` files and does not set `powers = true`. Setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
+`[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files. It also warns when `powers = true` with no `powers/*.toml` files, or when a mod has `powers/*.toml` files and does not set `powers = true`. It also warns when `assets = false` and the mod has an `override/` folder, because the game reads that folder's files whatever the flag says. Setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
 
 ### Dependency Solver & Tie-Breaking
 
@@ -64,6 +66,21 @@ Dependencies (`requires.mods`, `order.after`, `order.before`, and `order.optiona
 ## 3. Rule Overlays (`rules/*.toml`)
 
 Top-level `.toml` files in `rules/` (sorted lexicographically; subdirectories under `rules/` are not loaded) use standard TOML tables or dotted keys targeting runtime rulebook fields (e.g. `[movement.ground]\nbase_speed = 300.0`). Every value is range-checked on load; invalid keys or out-of-range values fail `kjk mod check` with exit code `2`. Modified rules change the rulebook edition hash enforced when players join a co-op session.
+
+### A mod's own numbers (`mods.<mod id>.*`)
+
+A mod may define numbers of its own under `mods.<mod id>`, where `<mod id>` is the mod's own ID from `mod.toml`. The engine has no such rules, so no range check applies. Each value must be a number, and each key must use only lower-case letters, digits and `_`.
+
+```toml
+# rules/balance.toml of the mod `sith-bleed`
+[mods.sith-bleed]
+saber_bonus = 10
+```
+
+- A mod may define keys only under its own ID. A key under another mod's ID fails `kjk mod check` with exit code `2`, and fails the profile when it loads.
+- A profile's `rules_override` and a rule folder that is not a mod may not set `mods.*` keys.
+- The numbers are part of the rulebook edition hash, so co-op peers with different values refuse to join each other. A profile with no such numbers keeps the edition hash it had before.
+- The engine reads a value by the mod's ID and the key. No engine code reads a mod's numbers yet. The hooks of a later version will read them.
 
 Jedi Academy (`ja`) supports rule-overlay mods (`--template tier1-rules`) and does not support `records/*.rec.toml` patches or `tsl_patch` layers.
 
@@ -114,6 +131,7 @@ deleted = true
 | `field = { ref_row = "<table>:<label>" }` | Resolve post-merge 2DA row index | 2DA & GFF (incl. inside list tables) |
 | `field = { add = [...], remove = [...] }` | Add/remove matching GFF list structs | GFF lists |
 | `deleted = true` | Tombstone row (`****`, preserves other indices) or GFF | Both (disallowed alongside `[fields]`) |
+| `field = "@<mod id>.<key>"` | Number of a mod's own talk-table line (see section 6) | 2DA & GFF (a GFF `LocString` field becomes that line) |
 
 ### Merging & Provenance
 
@@ -162,7 +180,62 @@ An enemy who knows a mod row of the `dispel` shape may cast it at a target with 
 
 ---
 
-## 6. Legacy `tsl_patch` Layers & Save Survival
+## 6. Text Lines (`text/*.toml`, KOTOR 1 & TSL Only)
+
+A mod adds lines to the game's talk table in the top-level `.toml` files of its `text/` folder. Each file has one table, `[lines]`, of keys and texts:
+
+```toml
+# text/strings.toml
+[lines]
+name = "Force Bleed"
+description = "The Force tears open the target's wounds."
+```
+
+A record field names a line by its text key, `"@<mod id>.<key>"`:
+
+```toml
+# records/spells.rec.toml
+record = "tsl:2da/spells/SITH_BLEED"
+
+[fields]
+name = "@sith-bleed.name"
+spelldesc = "@sith-bleed.description"
+```
+
+### Rules
+
+- A key uses only lower-case letters, digits and `_`. A key that two of a mod's text files define fails the check.
+- A record may name another mod's line. Checking a single mod only warns about a text key it does not define, because another mod may define it. Checking a profile, or loading it, fails on a text key that no mod defines.
+- When the profile loads, the lines are added after the talk table's own lines. The mods' lines are numbered in the solved load order, and one mod's lines in the order of their keys. The same profile therefore numbers every line the same way on every machine.
+- The text is stored as bytes in the talk table's code page. A character that neither Windows-1252 nor Windows-1251 can write fails the check.
+- The line numbers and texts are part of the record digest, and so of the profile's digest. Co-op peers with different lines refuse to join each other.
+- No `dialog.tlk` is written. The lines are added to the talk table in memory.
+
+---
+
+## 7. Scripts (`*.nss`, KOTOR 1 & TSL Only)
+
+kjk compiles a mod folder's NWScript source when it loads the profile. It compiles the `.nss` files at the top of the mod folder and in `override/`, and in TSL also those one folder deeper in `override/`. A file without `main` or `StartingConditional` is an include, and only scripts that include it compile it. The mod needs no `.ncs` files, and the repository refuses them.
+
+- A script that does not compile stops the load. The error names the mod, the file and the line.
+- The compiled scripts are served from the profile's top layer, over every layer below. When two mods have a script of the same name, the mod later in the solved order wins.
+- The compiled scripts are part of the record digest, and so of the profile's digest.
+
+### Row numbers in scripts (`ROW_<TABLE>_<LABEL>`)
+
+A script names a row of a merged 2DA table as `ROW_<TABLE>_<LABEL>`. The compiler writes in the row's number after every mod's records are merged. The table and the label are matched without regard to case.
+
+```c
+// The poison.2da row SITH_BLEED and the effecticon.2da row SITH_BLEED.
+ApplyEffectToObject(DURATION_TYPE_PERMANENT, EffectPoison(ROW_POISON_SITH_BLEED), oTarget);
+effect eIcon = SetEffectIcon(EffectVisualEffect(VFX_PRO_AFFLICT), ROW_EFFECTICON_SITH_BLEED);
+```
+
+A name the script defines itself wins over a row name. A row name that matches no row fails to compile, as any unknown name does.
+
+---
+
+## 8. Legacy `tsl_patch` Layers & Save Survival
 
 In `profiles/<name>.toml`, existing TSLPatcher mods mount cleanly without touching the base install (`k1` and `tsl` only):
 
@@ -181,14 +254,17 @@ Saves persist `spells.2da` and `feat.2da` row-label maps (`power_labels`, `feat_
 
 ---
 
-## 7. Offline Validation vs Install-Time Checks
+## 9. Offline Validation vs Install-Time Checks
 
-`kjk mod check` runs **offline** without opening a game install folder. It verifies:
+`kjk mod check` runs **offline** for everything except scripts. It verifies:
 - `mod.toml` schema, normalized IDs, `engine_api`, `tier`, game key, and `[capabilities]` warnings.
 - Profile schema, layer paths (`mod_folder` and `tsl_patch` directories and `tslpatchdata`/INI presence), dependency solving, conflicts, and cycle detection.
-- Top-level `rules/*.toml` syntax and min/max range bounds.
+- Top-level `rules/*.toml` syntax and min/max range bounds, and that `mods.*` keys use the mod's own ID.
+- `text/*.toml` syntax, keys and characters, and that every text key in a record names a defined line.
 - `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, a label that no record patch and no first-party row defines, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label it does not define, because another mod may define it. Checking a profile fails.
 - `records/*.rec.toml` syntax, game key match, offline patch validity (rejecting 2DA `{ add/remove }` list ops, non-scalar 2DA edits, and GFF field labels over 16 bytes), and cross-mod static field conflicts.
+
+When it finds an install of the mod's game, `kjk mod check` also merges the records over the clean install and compiles every script, as loading the profile does. It warns about a `spells.2da` row whose `impactscript` names a script that no layer serves, because casting that power does nothing. Without an install it reports that the scripts were not compiled. Checking a single mod that names another mod's text lines does not compile its scripts, because the mod loads only with that other mod. A profile check ignores `tsl_patch` layers here.
 
 Opening the profile against an actual game install additionally checks install-dependent constraints:
 - Whether `{ ref_row = "<table>:<label>" }` targets resolve in the merged 2DA tables.
@@ -198,12 +274,13 @@ Opening the profile against an actual game install additionally checks install-d
 
 ---
 
-## 8. CLI Reference (`kjk mod`)
+## 10. CLI Reference (`kjk mod`)
 
 - `kjk mod new <dir> --template <tier1-rules|tier1-records|tier1-hybrid> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
   - Scaffolds a starter Tier-1 mod directory. Exits `2` if `<dir>` already exists and is non-empty, or if `--game ja` is passed with `tier1-records` or `tier1-hybrid`.
 - `kjk mod check <mod-or-profile> [--format <text|json> | --json] [--strict]`
-  - Validates a mod directory / `mod.toml` or a profile `.toml` offline.
+  - Validates a mod directory / `mod.toml` or a profile `.toml` offline, and compiles the mods' scripts when it finds an install of the game.
+  - The summary line counts the text lines and the compiled scripts, for example `2 text line(s), 1 script(s) compiled`. The JSON output has the fields `text_lines` and `scripts_compiled` (`null` when nothing was compiled).
   - Exit `0`: validation succeeded. Any non-fatal warnings (or non-strict record conflicts) are included in the output.
   - Exit `2`: validation failed due to a schema, rule, record, missing path, dependency, cycle, or I/O error — or due to a conflict/warning when `--strict` is set.
 - `kjk mod legacy-parity <source> --against <reference_dir> [--only-source] [--format <text|json> | --json]`

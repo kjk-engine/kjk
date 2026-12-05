@@ -1,6 +1,6 @@
 # Sith Bleed
 
-Sith Bleed is a sample mod for KOTOR 2. It adds one dark side Force power, Force Bleed. It is built only with what a Tier-1 mod has: a `mod.toml` manifest, record patches, a rule file and override files. It shows how far a mod gets with these today. `GAPS.md` lists what does not work yet and why.
+Sith Bleed is a sample mod for KOTOR 2. It adds one dark side Force power, Force Bleed. It is built only with what a Tier-1 mod has: a `mod.toml` manifest, record patches, text lines, a rule file and override files. It shows how far a mod gets with these today. `GAPS.md` lists what does not work yet and why.
 
 ## Force Bleed
 
@@ -10,7 +10,7 @@ The Force tears open the target's wounds. A target that fails a Fortitude save b
 
 Force Bleed uses 25 Force points. A Jedi or Sith of level 6 or higher who knows Force Wound may pick it at level-up.
 
-In this version the game shows Force Wound's name and description for Force Bleed, because a Tier-1 mod cannot add text to the game. Lightsaber hits on a bleeding target deal no extra damage yet. `GAPS.md` explains both.
+In this version lightsaber hits on a bleeding target deal no extra damage yet. The rule file defines the 10% bonus, but no engine code reads it. `GAPS.md` explains why.
 
 ## What the mod contains
 
@@ -18,8 +18,9 @@ In this version the game shows Force Wound's name and description for Force Blee
 |---|---|
 | `mod.toml` | The manifest. The mod's id is `sith-bleed` and it is for KOTOR 2 (`tsl`). |
 | `records/spells.rec.toml` | Three new table rows, each labelled `SITH_BLEED`. The `spells.2da` row is the power. Its columns are copied from Force Wound. The `poison.2da` row is the bleeding: 4 damage every second for 12 seconds. The `effecticon.2da` row is the icon a bleeding target shows. It reuses Force Plague's picture. |
-| `override/sith_bleed.nss` | The power's impact script. The target makes a Fortitude save. If the save fails, the script applies the poison row and the icon. |
-| `rules/balance.toml` | Empty. A rule file can only change rules the engine already has, so the power's numbers cannot live here. |
+| `text/strings.toml` | The power's name and description. The `spells.2da` row names them with the text keys `@sith-bleed.name` and `@sith-bleed.description`. |
+| `override/sith_bleed.nss` | The power's impact script. The target makes a Fortitude save. If the save fails, the script applies the poison row and the icon. kjk compiles it when it loads the mod. |
+| `rules/balance.toml` | The mod's own number `saber_bonus`, the lightsaber bonus in percent. The rule book keeps it as `mods.sith-bleed.saber_bonus`. |
 | `GAPS.md` | What does not work yet, where the engine decides it, and which later change fixes it. |
 
 ## Trying it
@@ -50,6 +51,6 @@ The probe group `kjk sim probes --only "sith bleed"` loads the mod over the clea
 
 ## Compiling the script
 
-The mod keeps only the script's source. kjk does not compile a mod's scripts when it loads the mod, and it has no command that compiles one script yet. Before the mod is used in the game, `sith_bleed.nss` must be compiled into `sith_bleed.ncs` in the same folder. The probe group compiles it with kjk's compiler into a temporary copy of the mod.
+The mod keeps only the script's source. kjk compiles `sith_bleed.nss` when it loads the profile, so the mod needs no `sith_bleed.ncs`. A script that does not compile stops the load, and the error names the file and the line. `kjk mod check` compiles the script too when it finds a KOTOR 2 install.
 
-The script names two row numbers: 13 for the poison row and 114 for the icon row. These are the numbers the rows get on a KOTOR 2 install with no other mod. Another mod that adds rows to `poison.2da` or `effecticon.2da` before this one moves them, and the script then applies the wrong rows.
+The script names the mod's rows as `ROW_POISON_SITH_BLEED` and `ROW_EFFECTICON_SITH_BLEED`. The compiler writes in the numbers the rows have in the merged tables. On a KOTOR 2 install with no other mod these are 13 and 114. Another mod that adds rows to `poison.2da` or `effecticon.2da` before this one moves the rows, and the script still applies the right ones.

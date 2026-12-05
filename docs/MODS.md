@@ -49,6 +49,45 @@ Such a mod lists its powers in a `powers` folder, as
 casts the game's own powers. When two mods make the same power act as
 different game powers, the mod loaded last decides.
 
+## Scripts, text and numbers in a mod made for kjk
+
+A mod made for kjk can ship its scripts as source code. kjk compiles every
+`.nss` file in the mod's folder and in its `override` folder when it loads
+the mod, so the mod needs no compiled `.ncs` files. When a script does not
+compile, kjk does not load the mod and names the file and the line.
+
+A script can name a row that a mod adds to a table by the row's label. For
+example, `ROW_POISON_SITH_BLEED` is the number of the row `SITH_BLEED` in
+`poison.2da`. kjk writes in the number the row has after every mod's rows
+are added, so a second mod that adds rows to the same table does not break
+the script.
+
+A mod can add its own text to the game. It lists the lines in a `text`
+folder, and its table rows name them:
+
+```toml
+# text/strings.toml
+[lines]
+name = "Force Bleed"
+
+# records/spells.rec.toml
+record = "tsl:2da/spells/SITH_BLEED"
+[fields]
+name = "@sith-bleed.name"
+```
+
+A mod can also keep numbers of its own in its rule files, under its own
+name:
+
+```toml
+# rules/balance.toml
+[mods.sith-bleed]
+saber_bonus = 10
+```
+
+The sample mod Sith Bleed in `samples/mods/sith-bleed` uses all three.
+`docs/modding-sdk/tier1-spec.md` describes the rules.
+
 ## KOTOR 2's powers and feats in a modded KOTOR 1
 
 kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are

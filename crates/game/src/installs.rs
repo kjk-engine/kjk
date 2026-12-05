@@ -383,8 +383,13 @@ fn materialize_profile_records(
     if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
         return Ok(None);
     }
-    let has_records = solved_mods.iter().any(|m| m.root.join("records").is_dir());
-    if !has_records {
+    let mut has_content = false;
+    for solved in solved_mods {
+        has_content |= solved.root.join("records").is_dir()
+            || solved.root.join("text").is_dir()
+            || !record::mod_scripts(&solved.root, game)?.is_empty();
+    }
+    if !has_content {
         return Ok(None);
     }
     let owned_pre;
@@ -745,6 +750,15 @@ impl Install {
                     .and_then(record::RecordDB::global_layer)
                 {
                     *base = base.with_layer(layer);
+                }
+                let lines: Vec<_> = self
+                    .record_db
+                    .iter()
+                    .flat_map(|db| db.talk_lines())
+                    .map(record::TalkLine::entry)
+                    .collect();
+                if !lines.is_empty() {
+                    base.talk = base.talk.adding(lines.into());
                 }
                 base.power_shapes = self.power_shapes.clone();
                 log_streams(self.game, &self.notes, base);

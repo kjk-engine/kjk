@@ -53,7 +53,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use fmt_odyssey::ResType;
 use fmt_odyssey::texture::{Texture, texture_txi};
-use fmt_odyssey::tlk::{LENT_FLAG, Tlk};
+use fmt_odyssey::tlk::{LENT_FLAG, Tlk, TlkEntry};
 use fmt_odyssey::twoda::TwoDa;
 use fmt_odyssey::txi::Txi;
 
@@ -407,6 +407,9 @@ pub struct TalkTable {
     /// Another game's talk table and the strrefs of the lines it lends
     /// this one (`Tlk::lent`).
     lent: Option<Arc<(TalkTable, Vec<u32>)>>,
+    /// The lines the profile's mods add, appended in this order after the
+    /// file's own lines (`Tlk::append`).
+    added: Option<Arc<[TlkEntry]>>,
 }
 
 impl TalkTable {
@@ -416,6 +419,19 @@ impl TalkTable {
             path: Some(path),
             read: Arc::default(),
             lent: None,
+            added: None,
+        }
+    }
+
+    /// This talk table (read anew) with `lines` appended after the file's
+    /// own lines. The first of them gets the strref that is the file's line
+    /// count.
+    pub fn adding(&self, lines: Arc<[TlkEntry]>) -> TalkTable {
+        TalkTable {
+            path: self.path.clone(),
+            read: Arc::default(),
+            lent: self.lent.clone(),
+            added: Some(lines),
         }
     }
 
@@ -429,6 +445,9 @@ impl TalkTable {
             .get_or_init(|| {
                 let bytes = std::fs::read(self.path.as_ref()?).ok()?;
                 let mut tlk = Tlk::parse(&bytes).ok()?;
+                for line in self.added.iter().flat_map(|added| added.iter()) {
+                    tlk.append(line.clone());
+                }
                 if let Some((from, strrefs)) = self.lent.as_deref()
                     && let Some(from) = from.get()
                 {
@@ -450,6 +469,7 @@ impl TalkTable {
             path: self.path.clone(),
             read: Arc::default(),
             lent: Some(Arc::new((from, strrefs))),
+            added: self.added.clone(),
         }
     }
 }
@@ -738,6 +758,7 @@ impl Resolver {
                 path: talk_path,
                 read: Arc::default(),
                 lent: None,
+                added: None,
             },
             lent: None,
             rows: Arc::default(),

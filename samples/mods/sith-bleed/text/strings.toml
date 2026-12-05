@@ -1,0 +1,10 @@
+# The lines Sith Bleed adds to the talk table. The spells.2da row names them
+# by their text keys, "@sith-bleed.name" and "@sith-bleed.description".
+[lines]
+name = "Force Bleed"
+description = """Dark Side Power
+Prerequisites:
+Character Level 6
+Wound
+
+This power opens the victim's wounds, inflicting 4 points of damage every second for the duration (12 seconds). While the victim bleeds, every lightsaber hit on it inflicts 10% more damage. A successful Fortitude save at DC 10 + half the attacking character's level + the attacking character's Wisdom modifier results in no effect."""

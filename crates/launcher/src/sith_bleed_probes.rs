@@ -15,7 +15,7 @@
 //!
 //! Without a KOTOR 2 install every check is skipped and says so.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use fmt_odyssey::ResType;
@@ -23,17 +23,20 @@ use kjk_game::profile::LoadedProfile;
 use sim::{SimId, Snapshot};
 use sim::combat::sheet::{Rows, Sheet};
 use sim::probe::{Checks, check};
+use vfs::Game;
 use vfs::resolver::Resolver;
-use vfs::{Discovery, Game};
 
 use crate::modules::ResolverSource;
 use crate::sample_mods::{
-    by_id, caster, copy_dir, saved_and_loaded, scene_start, scratch, spells_row, stepped, vitality, world,
+    by_id, caster, saved_and_loaded, scene_start, spells_row, stepped, vitality, world,
 };
 use crate::scenes::{Stage, seat0};
 
 /// The sample mod's folder in the repository.
 const MOD_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/mods/sith-bleed");
+
+/// The mod's ID.
+const MOD_ID: &str = "sith-bleed";
 
 /// The label of the mod's row in `spells.2da`, `poison.2da` and
 /// `effecticon.2da`.
@@ -45,18 +48,20 @@ const SCRIPT: &str = "sith_bleed";
 /// The first-party power the row needs (`prerequisites`).
 const WOUND: &str = "FORCE_POWER_WOUND";
 
-/// The rows the script names by number (`SITH_BLEED_POISON` and
-/// `SITH_BLEED_ICON` in `sith_bleed.nss`).
-const POISON_ROW: usize = 13;
-const ICON_ROW: u16 = 114;
+/// The rows the script names by their labels (`ROW_POISON_SITH_BLEED` and
+/// `ROW_EFFECTICON_SITH_BLEED` in `sith_bleed.nss`), as the merge numbers
+/// them on a clean KOTOR 2 install.
+const ROWS: [(&str, usize); 2] = [("ROW_POISON_SITH_BLEED", 13), ("ROW_EFFECTICON_SITH_BLEED", 114)];
+const POISON_ROW: usize = ROWS[0].1;
+const ICON_ROW: u16 = ROWS[1].1 as u16;
 
 /// The power's numbers: 4 damage (in hundredths of a point) every second
-/// for 12 seconds, and 10% more damage from a lightsaber hit while the
-/// target bleeds.
+/// for 12 seconds. The 10% more damage from a lightsaber hit while the
+/// target bleeds is the mod's rule `mods.sith-bleed.saber_bonus`.
 const DAMAGE: i32 = 400;
 const EVERY_MS: u64 = 1000;
 const FOR_MS: u64 = 12_000;
-const SABER_BONUS_PERCENT: i64 = 10;
+const SABER_BONUS: (&str, f64) = ("saber_bonus", 10.0);
 
 /// A KOTOR 2 module and the creature the power is cast at there.
 const STAGE: (&str, &str) = ("202tel", "guard");
@@ -70,16 +75,15 @@ const SCENE_MS: u64 = 16_000;
 const FAILS: i8 = -50;
 const PASSES: i8 = 100;
 
-/// The clean KOTOR 2 install with the built mod, the stage the power is cast
-/// on, and the mod's row number. `built` is the temporary copy of the mod
-/// with its compiled script, which the run deletes at its end.
+/// The clean KOTOR 2 install with the mod, the stage the power is cast on,
+/// the mod's row number, and the lightsaber bonus (percent) the mod's rule
+/// file defines.
 struct Bleed {
-    discovery: Discovery,
-    built: PathBuf,
     resolver: Resolver,
     stage: Stage,
     target: usize,
     row: u16,
+    saber_bonus: i64,
 }
 
 type Case = fn(&Bleed) -> Result<String, String>;
@@ -89,21 +93,10 @@ type Case = fn(&Bleed) -> Result<String, String>;
 const CASES: [(&str, Case, Option<&str>); 15] = [
     ("row", row, None),
     ("compiles", compiles, None),
-    (
-        "script",
-        script,
-        Some(
-            "nothing compiles a mod folder's .nss source, since the profile loader serves the \
-             folder's files as they are and only tsl_patch layers compile scripts (patcher::exec).",
-        ),
-    ),
+    ("script", script, None),
     ("menu", menu, None),
     ("level_up", level_up, None),
-    (
-        "name_and_icon",
-        name_and_icon,
-        Some("a Tier-1 mod cannot add talk-table lines, so the row can only name an existing line."),
-    ),
+    ("name_and_icon", name_and_icon, None),
     ("cast", cast, None),
     ("damage_over_time", damage_over_time, None),
     ("save", save, None),
@@ -132,7 +125,7 @@ const CASES: [(&str, Case, Option<&str>); 15] = [
 
 pub fn probes() -> Checks {
     let data = open();
-    let checks = CASES
+    CASES
         .iter()
         .map(|&(name, case, missing)| {
             let result = match &data {
@@ -145,43 +138,39 @@ pub fn probes() -> Checks {
             };
             (name, result)
         })
-        .collect();
-    if let Some(Ok(data)) = &data {
-        let _ = std::fs::remove_dir_all(&data.built);
-    }
-    checks
+        .collect()
 }
 
-/// A profile of the clean KOTOR 2 install with the mod folder `folder` on
-/// top (`sample_mods::profile`).
-fn profile(folder: &Path) -> Result<Arc<LoadedProfile>, String> {
-    crate::sample_mods::profile("sith-bleed-probe", &[("sith-bleed", folder)])
+/// A profile of the clean KOTOR 2 install with the mod's folder in the
+/// repository on top (`sample_mods::profile`).
+fn profile() -> Result<Arc<LoadedProfile>, String> {
+    crate::sample_mods::profile("sith-bleed-probe", &[(MOD_ID, Path::new(MOD_DIR))])
 }
 
-/// The resolver of the clean KOTOR 2 install with the mod folder `folder`.
-fn resolver(discovery: &Discovery, folder: &Path) -> Result<Resolver, String> {
-    crate::sample_mods::resolver(discovery, &*profile(folder)?)
-}
-
-/// The data every check reads, or `None` without a KOTOR 2 install.
+/// The data every check reads, or `None` without a KOTOR 2 install. The
+/// mod's rule file must define the lightsaber bonus.
 fn open() -> Option<Result<Bleed, String>> {
     let discovery = kjk_game::discover();
     discovery.get(Game::Kotor2)?;
     Some((|| {
-        let folder = build(&discovery)?;
-        let resolver = resolver(&discovery, &folder)?;
+        let loaded = profile()?;
+        let resolver = crate::sample_mods::resolver(&discovery, &loaded)?;
         let row = spells_row(&resolver, LABEL)?;
+        let (key, wanted) = SABER_BONUS;
+        let saber_bonus = loaded
+            .rules
+            .mod_number(MOD_ID, key)
+            .filter(|bonus| *bonus == wanted)
+            .ok_or(format!("the rule book has no mods.{MOD_ID}.{key} of {wanted}"))?;
         let (module, tag) = STAGE;
-        let loaded = profile(&folder)?;
         let stage = Stage::new_with_profile(&discovery, "tsl", module, &[tag.to_string()], Some(&loaded))?;
         let target = stage.creature(tag).ok_or(format!("no {tag} in {module}"))?;
         Ok(Bleed {
-            discovery,
-            built: folder,
             resolver,
             stage,
             target,
             row,
+            saber_bonus: saber_bonus as i64,
         })
     })())
 }
@@ -224,45 +213,42 @@ fn row(data: &Bleed) -> Result<String, String> {
     )
 }
 
-/// `sith_bleed.nss` compiled by kjk's compiler against the `nwscript.nss`
-/// that `resolver` serves.
-fn compiled(resolver: &Resolver) -> Result<Vec<u8>, String> {
-    let path = Path::new(MOD_DIR).join("override").join(format!("{SCRIPT}.nss"));
-    let source = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let nwscript = resolver.read("nwscript", ResType::NSS).ok_or("no nwscript.nss")?;
-    let catalog = script_ncs::catalog::Catalog::parse(&String::from_utf8_lossy(&nwscript))
-        .map_err(|e| format!("nwscript.nss: {e:?}"))?;
-    Ok(script_ncs::compile::compile(SCRIPT, &source, &|_| None, &catalog)
-        .map_err(|e| format!("{SCRIPT}.nss does not compile: {e}"))?
-        .write())
-}
-
-/// Builds the mod as its author would: a temporary copy of the mod's folder
-/// with `sith_bleed.ncs` compiled beside `sith_bleed.nss`. The repository
-/// keeps no compiled scripts, and kjk compiles none from a mod folder (the
-/// check `script`), so the probes load this copy.
-fn build(discovery: &Discovery) -> Result<PathBuf, String> {
-    let ncs = compiled(&resolver(discovery, Path::new(MOD_DIR))?)?;
-    let copy = scratch("sith-bleed");
-    copy_dir(Path::new(MOD_DIR), &copy).map_err(|e| format!("copying the mod: {e}"))?;
-    std::fs::write(copy.join("override").join(format!("{SCRIPT}.ncs")), ncs)
-        .map_err(|e| format!("writing the copy's {SCRIPT}.ncs: {e}"))?;
-    Ok(copy)
-}
-
-/// The built mod's resolver serves the compiled `sith_bleed.ncs`.
+/// The served `sith_bleed.ncs` is `sith_bleed.nss` with each row constant
+/// replaced by the row's number, as kjk's compiler compiles it against the
+/// `nwscript.nss` the install serves.
 fn compiles(data: &Bleed) -> Result<String, String> {
-    let served = data.resolver.find(SCRIPT, ResType::NCS).is_some();
-    let bytes = compiled(&data.resolver)?.len();
-    check(served, format!("{SCRIPT}.nss compiles to {bytes} bytes; the built mod serves {SCRIPT}.ncs {served}"))
+    let path = Path::new(MOD_DIR).join("override").join(format!("{SCRIPT}.nss"));
+    let mut source = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    for (name, row) in ROWS {
+        source = source.replace(name, &row.to_string());
+    }
+    let nwscript = data.resolver.read("nwscript", ResType::NSS).ok_or("no nwscript.nss")?;
+    let catalog = script_ncs::catalog::Catalog::parse(&fmt_odyssey::text::code_page(&nwscript))
+        .map_err(|e| e.to_string())?;
+    let wanted = script_ncs::compile::compile(SCRIPT, source.as_bytes(), &|_| None, &catalog)
+        .map_err(|e| format!("{SCRIPT}.nss with the row numbers does not compile: {e}"))?
+        .write();
+    let served = data.resolver.read(SCRIPT, ResType::NCS);
+    check(
+        served.as_ref() == Some(&wanted),
+        format!(
+            "the served {SCRIPT}.ncs has {:?} bytes; the script with the rows {ROWS:?} written in compiles to {} bytes",
+            served.as_ref().map(Vec::len),
+            wanted.len()
+        ),
+    )
 }
 
-/// The impact script runs from the `.nss` source alone. The mod's folder as
-/// the repository keeps it, with no compiled script, is loaded, and the
-/// resolver must still serve a compiled `sith_bleed.ncs`.
+/// The impact script runs from the `.nss` source alone. The mod's folder
+/// has no compiled script, and the resolver serves a compiled
+/// `sith_bleed.ncs` that kjk compiled when it loaded the profile.
 fn script(data: &Bleed) -> Result<String, String> {
-    let served = resolver(&data.discovery, Path::new(MOD_DIR))?.find(SCRIPT, ResType::NCS).is_some();
-    check(served, format!("a mod with only {SCRIPT}.nss is served a compiled {SCRIPT}.ncs {served}"))
+    let shipped = Path::new(MOD_DIR).join("override").join(format!("{SCRIPT}.ncs")).exists();
+    let layer = data.resolver.find(SCRIPT, ResType::NCS).map(|found| found.layer.name.clone());
+    check(
+        !shipped && layer.as_deref() == Some("records"),
+        format!("the mod ships {SCRIPT}.ncs {shipped}; the compiled script is served from the layer {layer:?}"),
+    )
 }
 
 /// The level's script library offers the row in the hostile Force power
@@ -523,7 +509,7 @@ fn saber_bonus(data: &Bleed) -> Result<String, String> {
     };
     let (with_bleed, without) = (hit(&before)?, hit(&clean)?);
     let more = with_bleed.first().zip(without.first()).is_some_and(|(with, without)| {
-        i64::from(*with) * 100 >= i64::from(*without) * (100 + SABER_BONUS_PERCENT) - 100
+        i64::from(*with) * 100 >= i64::from(*without) * (100 + data.saber_bonus) - 100
     });
     check(
         more && bleeding(&before) && !bleeding(&clean),

@@ -9,16 +9,16 @@ The probes load the mod as a `mod_folder` layer over the clean KOTOR 2 install. 
 | Check | Result | What it shows |
 |---|---|---|
 | `row` | Passes | The merged `spells.2da` has the row `SITH_BLEED` at row 282, after KOTOR 2's own 282 rows, with the mod's columns. Its prerequisite resolves to Force Wound's row 50. The mod's `poison.2da` row is 13 and its `effecticon.2da` row is 114. The map from install rows to the engine's rows stays the identity. |
-| `compiles` | Passes | `sith_bleed.nss` compiles with kjk's compiler against KOTOR 2's `nwscript.nss`. The probes load a temporary copy of the mod with the compiled `sith_bleed.ncs` beside the source, as the mod's author would build it, and that copy serves the script. |
-| `script` | Expected to fail | The mod's folder as the repository keeps it, with only `sith_bleed.nss`, is served no compiled script. Nothing compiles a mod folder's `.nss` source. |
+| `compiles` | Passes | The script that kjk compiled when it loaded the mod is the same as `sith_bleed.nss` compiled with the row numbers 13 and 114 written in place of `ROW_POISON_SITH_BLEED` and `ROW_EFFECTICON_SITH_BLEED`. |
+| `script` | Passes | The mod's folder as the repository keeps it has only `sith_bleed.nss`. The loaded profile serves `sith_bleed.ncs`, which kjk compiled from that source when it loaded the profile. |
 | `menu` | Passes | The level's script library offers the row in the hostile Force power menu with its impact script, so the row is a power only its script casts (`Power::Scripted`). |
 | `level_up` | Passes | Each of KOTOR 2's nine Force-using classes may pick the power at level 6 once the character knows Force Wound, and not before. |
-| `name_and_icon` | Expected to fail | The power is on the power wheel and its icon (`ip_plague`) is served. Its name and description are Force Wound's, because a Tier-1 mod cannot add talk-table lines. |
+| `name_and_icon` | Passes | The power is on the power wheel and its icon (`ip_plague`) is served. Its name is "Force Bleed" and its description is the mod's own, both from `text/strings.toml`. |
 | `cast` | Passes | A Jedi who selects the row and presses the power button spends 25 Force points and acts out the row's two cast animations. The recording replays. |
 | `damage_over_time` | Passes | A guard that fails the Fortitude save loses 4 vitality points every second, 12 times. |
 | `save` | Passes | A guard that passes the save loses no vitality and shows no icon, although the caster cast the power and spent 25 Force points. |
 | `status_icon` | Passes | While the guard bleeds, its snapshot has the effect icon row 114 for 12 seconds. The row is a bad icon with Force Plague's picture, which the install serves. |
-| `saber_bonus` | Expected to fail | A lightsaber hit deals 22.88 damage to the bleeding guard and 22.88 to the same guard with the bleed taken off, from the same snapshot and the same dice. The 10% bonus is missing. |
+| `saber_bonus` | Expected to fail | A lightsaber hit deals 22.88 damage to the bleeding guard and 22.88 to the same guard with the bleed taken off, from the same snapshot and the same dice. The rule book has the mod's number `mods.sith-bleed.saber_bonus` (10), but no engine code reads it, so the 10% bonus is missing. |
 | `enemy_casts` | Passes | An enemy Jedi who knows only the row casts it at the player 1.7 seconds into the fight, before the player bleeds. |
 | `enemy_waits` | Expected to fail | The same enemy casts the power again at 7.1, 12.5 and 18.7 seconds, each time while the player still bleeds from the cast before. |
 | `save_and_load` | Passes | A save made 4 seconds into the bleed is written to bytes, read back and loaded. The guard's vitality then falls exactly as in the game that was never saved, from 284 to 252. |
@@ -28,15 +28,13 @@ The overview predicted that the status icon and the enemy's cast would fail. Bot
 
 ## Gaps the probes found
 
-### The mod's script source is not compiled
+### The mod's script source was not compiled (closed)
 
-- **What is missing.** Nothing compiles a mod folder's `.nss` files. The profile loader serves a mod folder's files as they are (`vfs::resolver::Resolver::base_with_options` and `mod_root_folder`, and the `override` layer it builds). Only a `tsl_patch` layer compiles scripts, in `patcher::exec` (its `[CompileList]` handling calls `script_ncs::compile::compile`). The `kjk` command line has no command that compiles one script either (`kjk script` has `dis`, `check` and others, but no `compile`). The repository refuses compiled scripts (`cargo xtask publish-check` treats `.ncs` as game data), so the sample keeps only `sith_bleed.nss`. The probes compile it with `script_ncs::compile::compile` into a temporary copy of the mod.
-- **Which change closes it.** None of 2A.2b to 2A.2d plans it. The nearest is 2A.2b, which adds a loader for `powers/*.toml` in `crates/record` and checks for `kjk mod check`. Compiling a mod folder's `.nss` files when the profile opens, and a `kjk script compile` command, fit there or in a small loader change of their own.
+PR 2A.2f closed this gap. kjk now compiles a mod folder's `.nss` files when it loads the profile, and serves the compiled scripts from the profile's top layer. A script that does not compile stops the load with the file's name and the line.
 
-### A Tier-1 mod cannot add text
+### A Tier-1 mod could not add text (closed)
 
-- **What is missing.** A Tier-1 mod has no way to add talk-table lines. Its records can only name existing string references. A mod folder may include a whole `dialog.tlk`, which replaces the game's own (`Resolver::base_with_options`, `virtual_talk`), but that means shipping the game's entire text. Appending lines exists only for `tsl_patch` layers (`patcher::exec`, `ensure_tlk`). The sample's row names Force Wound's lines, 309 and 1249.
-- **Which change closes it.** None of 2A.2b to 2A.2d plans it. It is a Tier-1 record feature: a record kind for new talk-table lines, with a `ref_row`-like reference that a `name` or `spelldesc` cell can name.
+PR 2A.2f closed this gap. A mod adds talk-table lines in `text/*.toml`, and a record field names a line with a text key such as `@sith-bleed.name`. The sample's row now names its own two lines.
 
 ### No hook changes a lightsaber hit's damage
 
@@ -50,12 +48,12 @@ The overview predicted that the status icon and the enemy's cast would fail. Bot
 
 ## Gaps found outside the probes
 
-- **A rule file cannot define new numbers.** `rules::RuleBook::apply_toml` accepts only rules the engine already has. A `rules/balance.toml` with `[mods.sith_bleed]` and `damage_per_second = 4` fails `kjk mod check` with "unknown rule path `mods.sith_bleed.damage_per_second`". The sample's `rules/balance.toml` is therefore empty. The damage, the period and the duration are in the `poison.2da` row, and the 10% bonus has nowhere to live. The hooks of 2A.2c need a place for a mod's own numbers, so 2A.2c should add it.
-- **A script cannot learn the number of a mod's row.** `ref_row` resolves row numbers for records only. A script has no such reference, so `sith_bleed.nss` writes the numbers 13 and 114 into its code. A second mod that adds rows to `poison.2da` or `effecticon.2da` before this one moves them, and the script then applies the wrong rows. TSLPatcher solves this with tokens that its compiler fills in. 2A.2b resolves labels to numbers once at load for the power registry, and the same table could tell scripts their numbers.
+- **A rule file could not define new numbers (closed).** Since PR 2A.2f a mod's rule file may define its own numbers under `[mods.<mod id>]`. The sample sets `saber_bonus = 10`, and a hook reads it with `RuleBook::mod_number`. No hook reads it yet.
+- **A script could not learn the number of a mod's row (closed).** Since PR 2A.2f the compiler fills in each `ROW_<TABLE>_<LABEL>` name with the row's number in the merged table. `sith_bleed.nss` uses `ROW_POISON_SITH_BLEED` and `ROW_EFFECTICON_SITH_BLEED`, so a second mod that adds rows before this one no longer breaks it.
 - **The bleed is a poison.** The script applies its damage with `EffectPoison` and the mod's `poison.2da` row, because that is the effect function the game's own scripts use for damage over time. A character has one poison slot (`combat::items::Pack::poison`). A real poison and the bleed therefore replace each other. Poison immunity ends the bleed (`world::harm::hurt`, the call to `effects::end_poison`). The HUD's party portraits mark a bleeding member as poisoned (`kjk_game::character`, `poisoned: fighter.pack.poison.is_some()`). 2A.2c's `StatusEffect` hook is the place for a damage over time of its own.
 - **The impact script runs when the button is pressed.** The first dose hits 16 ms after the press, while the cast animations run for 1.5 seconds (`world::powers`, `scripted_power` calls `cast_at` at once and `cast_clips` only shows the animation). This is how kjk casts every scripted power, not only a mod's. It is noted here, not judged.
-- **`kjk mod new --template tier1-hybrid` writes a sample that changes the game.** Its `rules/balance.toml` sets `movement.ground.base_speed` to 300, and the rule book's value is 250, so every character runs 20% faster. Its record adds the row `kjk_hybrid_spark` with the name string reference 90011, which the mod cannot add. The template has no folder for override files or scripts.
-- **`kjk mod check` misses what makes a power fail in the game.** It passes the sample as the repository keeps it, with no `sith_bleed.ncs`, although the row's `impactscript` then names a script that no layer serves. It does not check string references against the talk table. It gave no warning with `assets = false` in `mod.toml` and files in `override/`. It cannot check numbers a script writes into its code.
+- **`kjk mod new --template tier1-hybrid` wrote a sample that changed the game (closed).** Since PR 2A.2f the template's rule file defines a number of its own under `mods.<mod id>` and changes no rule of the game. Its row names two text lines of its own.
+- **`kjk mod check` missed what makes a power fail in the game.** Since PR 2A.2f the check compiles every script when a KOTOR install is found, and warns when a `spells.2da` row names an impact script that no layer serves. It refuses a text key that no mod defines, and warns when `assets = false` and the mod has an `override/` folder. It still does not check string-reference numbers against the talk table.
 - **Effect icons show on party portraits.** The HUD builds effect icons for party members (`kjk_game::character::effect_icons`, drawn by `ui::screens::hud::effect_icons`). The `status_icon` check reads the target's snapshot, which those functions would draw from. Whether a display for the target shows an enemy's icons was not checked.
 
 ## Answers for the later plans

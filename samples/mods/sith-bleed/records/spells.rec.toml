@@ -1,15 +1,12 @@
 # Force Bleed. The columns are copied from Force Wound (FORCE_POWER_WOUND),
-# the first-party hostile power that is cast at one target.
-#
-# A Tier-1 mod cannot add lines to the talk table. The name and the
-# description therefore point at Force Wound's lines (309 and 1249). The
-# text this power should show is in README.md.
+# the first-party hostile power that is cast at one target. The name and the
+# description are the mod's own lines in text/strings.toml.
 [[records]]
 record = "tsl:2da/spells/SITH_BLEED"
 
 [records.fields]
-name = "309"
-spelldesc = "1249"
+name = "@sith-bleed.name"
+spelldesc = "@sith-bleed.description"
 forcepoints = "25"
 goodevil = "E"
 usertype = "1"

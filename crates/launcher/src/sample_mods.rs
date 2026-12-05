@@ -9,7 +9,6 @@ use std::sync::Arc;
 use kjk_game::profile::LoadedProfile;
 use sim::combat::sheet::{Rows, Sheet};
 use sim::{Seat, SimId, Snapshot, StepReason, TickInput, step};
-use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::Resolver;
 use vfs::{Discovery, Game};
 
@@ -23,30 +22,7 @@ pub(crate) const SAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../sam
 /// install's `override` folder and the Workshop are left out, so that other
 /// mods on this machine change nothing.
 pub(crate) fn profile(name: &str, folders: &[(&str, &Path)]) -> Result<Arc<LoadedProfile>, String> {
-    let layer = |name: &str, kind, path: Option<PathBuf>, enabled| ProfileLayer {
-        name: name.into(),
-        kind,
-        path,
-        namespace: None,
-        enabled,
-    };
-    let mut layers = vec![
-        layer("base", LayerKind::Install, None, true),
-        layer("override", LayerKind::Override, None, false),
-        layer("workshop", LayerKind::Workshop, None, false),
-    ];
-    layers.extend(
-        folders.iter().map(|(name, folder)| {
-            layer(name, LayerKind::ModFolder, Some(folder.to_path_buf()), true)
-        }),
-    );
-    let profile = Profile {
-        schema_version: Profile::SCHEMA_VERSION,
-        name: name.into(),
-        game: Game::Kotor2,
-        layers,
-        rules_override: None,
-    };
+    let profile = crate::cli_mod::clean_profile(Game::Kotor2, name, folders);
     Ok(Arc::new(LoadedProfile::from_profile(profile, None)?))
 }
 

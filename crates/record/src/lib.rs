@@ -1,6 +1,7 @@
 //! Tier-1 structured record database (`mod.toml` v0.1, `*.rec.toml`,
 //! topological load-order solving, field-level merging, and virtual VFS layers),
-//! and the power shapes mods declare (`powers/*.toml`).
+//! the power shapes mods declare (`powers/*.toml`), the talk-table lines
+//! they add (`text/*.toml`), and their scripts compiled at load (`.nss`).
 //!
 //! `record` depends strictly on `vfs` and never the reverse, keeping the
 //! workspace dependency graph acyclic.
@@ -10,7 +11,9 @@ mod id;
 mod manifest;
 mod patch;
 mod powers;
+mod scripts;
 mod solver;
+mod text;
 
 pub use db::{
     ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files,
@@ -24,4 +27,9 @@ pub use patch::{
     FieldOp, FieldValue, RecordPatch, parse_record_file, parse_record_toml, validate_patch_offline,
 };
 pub use powers::{PowerShape, mod_power_shapes, parse_power_toml, power_files};
+pub use scripts::{Compiler, ModScript, compile_mod_scripts, is_entry, mod_scripts, row_names};
 pub use solver::{ModEntry, SolveError, SolvedMod, SolvedOrder, solve_order};
+pub use text::{
+    TalkLine, TextLine, assign, mod_text_lines, parse_text_toml, patch_text_keys,
+    resolve_text_keys, text_files, text_key, unwritable, valid_key,
+};

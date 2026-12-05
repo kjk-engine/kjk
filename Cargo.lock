@@ -5436,6 +5436,7 @@ dependencies = [
  "blake3",
  "fmt_odyssey",
  "rules",
+ "script_ncs",
  "serde",
  "serde_json",
  "toml_edit",
