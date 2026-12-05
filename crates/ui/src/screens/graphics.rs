@@ -1123,8 +1123,8 @@ pub struct KeepSettings {
     asked: crate::screens::message::Message,
 }
 
-impl KeepSettings {
-    pub fn new() -> KeepSettings {
+impl Default for KeepSettings {
+    fn default() -> KeepSettings {
         KeepSettings {
             asked: crate::screens::message::Message::new(strings::KEEP_SETTINGS_ASK),
         }
@@ -1461,7 +1461,7 @@ impl Screen for Graphics {
                     let last = values.count().saturating_sub(1).max(1) as f32;
                     let words = self.shown(vm, row);
                     let width = self.widths.get(&words).copied().unwrap_or(0.0);
-                    let mut values_named = vec![("underlay", width + 2.0 * GAP)];
+                    let mut values_named = vec![("underlay", width + 2.0 * PAD)];
                     values_named.extend(centre(values, normal).map(|at| ("centre", at)));
                     ControlState {
                         value: Some(now as f32 / last),
@@ -1787,6 +1787,9 @@ impl Screen for Graphics {
             rows: boxed,
             ..Places::default()
         };
+        // The slider's value is centred on its squares, which take the top
+        // of the slider's height (`components::slider`).
+        let squares = (slider.height as f32 * 0.8).round() as i32;
         for copy in 0..COPIES {
             let top = row.top + copy as i32 * step;
             let middle = |tall: i32| top + (height - tall) / 2;
@@ -1845,9 +1848,9 @@ impl Screen for Graphics {
             place(
                 SLID.tag(copy),
                 round(value_left),
-                top,
+                middle(slider.height),
                 round(column),
-                height,
+                squares,
             );
             place(
                 SLIDERS.tag(copy),

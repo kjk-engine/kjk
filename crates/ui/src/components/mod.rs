@@ -14,7 +14,7 @@ use crate::paint::{ControlState, Painter};
 
 pub(crate) mod datapad;
 mod scroll;
-mod slider;
+pub(crate) mod slider;
 mod swatch;
 
 /// A kind of control that kjk adds to KOTOR's.

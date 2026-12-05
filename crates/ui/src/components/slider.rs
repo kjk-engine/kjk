@@ -59,13 +59,13 @@ const MARK_ALPHA: f32 = 0.45;
 /// alpha of an unlit square's outline and of a tick.
 const SQUARES: usize = 16;
 const GAP: f32 = 0.3;
-const SQUARE_DOWN: f32 = 0.8;
+pub(crate) const SQUARE_DOWN: f32 = 0.8;
 const UNLIT_ALPHA: f32 = 0.4;
 /// The alpha of a lit square's fill. Its outline is drawn whole. The fill is
 /// partial so that a value laid over the squares stays readable.
 const LIT_FILL: f32 = 0.42;
 /// The alpha of the dark plate drawn under a value laid over the squares.
-const UNDERLAY: f32 = 0.62;
+const UNDERLAY: f32 = 0.45;
 /// The thinnest a square's outline or a tick is drawn, in layout pixels, so it
 /// stays whole at 1080p.
 const MIN_LINE: f32 = 0.5;
@@ -219,7 +219,7 @@ impl Component for Slider {
             // them. A wider, fainter plate softens its ends.
             if let Some(width) = state.value_named("underlay") {
                 let width = width.clamp(0.0, w);
-                for (more, alpha) in [(3.0, UNDERLAY * 0.4), (0.0, UNDERLAY)] {
+                for (more, alpha) in [(2.0, UNDERLAY * 0.4), (0.0, UNDERLAY)] {
                     let rect = [
                         l + (w - width) / 2.0 - more,
                         t - 1.0,

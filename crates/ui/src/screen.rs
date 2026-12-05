@@ -30,8 +30,8 @@ use fmt_odyssey::gui::{Control, Gui, Kind, Rect};
 
 use crate::assets::Assets;
 use crate::draw::{
-    DrawList, MenuWidth, Quad, Sizing, SmallFonts, TextScale, Textures, fit, fit_at, image_aspect,
-    sized, window_to_layout,
+    DrawList, MenuWidth, Quad, Sizing, SmallFonts, TextScale, Textures, fit, fit_placed,
+    image_aspect, sized, window_to_layout,
 };
 use crate::edit::EditBox;
 use crate::input::{Key, UiInput};
@@ -376,6 +376,9 @@ struct Entry {
     /// Where its layout file places it in the window, when it says
     /// (`layout_files::Dock`).
     dock: Option<Dock>,
+    /// The share of the window's width it is centred on, for a popup over a
+    /// docked screen: that screen's middle. Set each step.
+    beside: Option<f32>,
     /// `gui` as drawn and hit this frame, with the controls the screen
     /// grows (`Screen::grown`) at their size now; none when it grows none.
     drawn: Option<Gui>,
@@ -1106,6 +1109,7 @@ impl Stack {
             stretched: None,
             stretch: (1.0, 1.0),
             dock: None,
+            beside: None,
             drawn: None,
             largest: BTreeMap::new(),
             focus: None,
@@ -1671,7 +1675,11 @@ impl Stack {
         let count = self.entries.len();
         let stepped = assets.sizing();
         let docked = self.docked();
+        let beside = self
+            .docked_width(input.window)
+            .map(|width| width / 2.0 / input.window.0.max(1.0));
         for (at, entry) in self.entries.iter_mut().enumerate() {
+            entry.beside = beside.filter(|_| docked.is_some_and(|docked| at > docked));
             // Under a docked screen the world shows, not the screens under it.
             if docked.is_some_and(|docked| at < docked) {
                 frame.layers.push(DrawList::default());
@@ -1697,6 +1705,7 @@ impl Stack {
             painter.pulse = pulse;
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
             out.left = entry.dock == Some(Dock::Left);
+            out.centre = entry.beside;
             // A menu narrower or shorter than the window has black bars
             // beside it, and nothing of it shows on them. Nor does anything
             // of a popup stretched in the same frame.
@@ -1809,7 +1818,7 @@ impl Entry {
     /// Where its layout's frame of `size` sits in a window of `window`
     /// pixels: its scale and its top left corner (`draw::fit_at`).
     fn placed(&self, window: (f32, f32), size: (f32, f32)) -> (f32, [f32; 2]) {
-        fit_at(window, size, self.dock == Some(Dock::Left))
+        fit_placed(window, size, self.dock == Some(Dock::Left), self.beside)
     }
 
     /// The frame its layout `gui` is drawn and hit in, in the layout's

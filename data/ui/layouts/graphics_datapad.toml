@@ -117,17 +117,17 @@ lit_by = "BTN_ROW#"
 tag = "LBL_DEC#"
 part = "portcust:BTN_ARRL"
 kind = "label"
-left = 448
-top = 137
-width = 19
-height = 19
+left = 451
+top = 139
+width = 14
+height = 14
 
 [[repeat.control]]
 tag = "LBL_VAL#"
 part = "optsound:LBL_MUSIC"
-left = 470
+left = 471
 top = 134
-width = 179
+width = 176
 height = 24
 text = ""
 align = "centre middle"
@@ -146,9 +146,9 @@ height = 23
 [[repeat.control]]
 tag = "LBL_SVAL#"
 part = "optsound:LBL_MUSIC"
-left = 470
+left = 471
 top = 132
-width = 179
+width = 176
 height = 24
 text = ""
 align = "centre middle"
@@ -157,10 +157,10 @@ align = "centre middle"
 tag = "LBL_INC#"
 part = "portcust:BTN_ARRR"
 kind = "label"
-left = 652
-top = 137
-width = 19
-height = 19
+left = 653
+top = 139
+width = 14
+height = 14
 
 # The description of the row with the focus, in a second outlined box.
 [[control]]
