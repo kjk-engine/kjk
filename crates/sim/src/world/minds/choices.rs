@@ -233,7 +233,7 @@ impl Chooser<'_> {
                 let own = pack.not_yet_taken(self.sheet, carried.row, self.now);
                 let left = carried.count.saturating_sub(own);
                 let used = items::use_of_with_rules(carried.row, self.book)?;
-                let grenade = used == items::Use::Grenade;
+                let grenade = used.thrown();
                 let unthrown = left.saturating_sub((self.untaken)(carried.row));
                 let spendable = choose::may_spend_with_rules(u32::from(unthrown), self.book);
                 let allowed = if self.companion {

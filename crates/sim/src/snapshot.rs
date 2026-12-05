@@ -2012,7 +2012,16 @@ impl Snapshot {
     /// the level rather than foretelling a creature hit.
     pub fn shootable_mines(
         &self,
+        level_and_instances: (&crate::Level, &crate::Instances),
+    ) -> Vec<collision::Body> {
+        self.shootable_mines_with_rules(level_and_instances, &rules::DEFAULTS)
+    }
+
+    /// [`shootable_mines`] reading a live [`rules::RuleBook`].
+    pub fn shootable_mines_with_rules(
+        &self,
         (level, instances): (&crate::Level, &crate::Instances),
+        book: &rules::RuleBook,
     ) -> Vec<collision::Body> {
         use crate::module::ObjectKind;
         use crate::script::{Holder, Hook};
@@ -2029,7 +2038,7 @@ impl Snapshot {
                 let row = table.get(usize::from(found.row));
                 crate::traps::shootable(state.trap, false, own, row).then_some(())?;
                 let middle = crate::traps::floor_middle(level, &facts.geometry, entity.position);
-                let (min, max) = crate::traps::shot_box(middle);
+                let (min, max) = crate::traps::shot_box_with_rules(middle, book);
                 Some(collision::Body {
                     entity: entity.id.0,
                     min,
@@ -2885,6 +2894,10 @@ pub struct Progress {
     /// (`State::party.available`), so the character and level-up screens know
     /// which companion column applies without tag matching.
     pub companions: std::collections::BTreeMap<u32, u8>,
+    /// Whether the first seat is switched to an unjoined object-added NPC
+    /// (`State::is_object_switch`, e.g. TSL's B-4D4 or Remote, excluding
+    /// template switches such as T3-M4 in TSL's prologue).
+    pub unjoined_switch: bool,
 }
 
 /// A line of feedback floating over an object (`DisplayFeedBackText`: a
@@ -3157,6 +3170,7 @@ impl Progress {
             out.u32(*id);
             out.u8(*npc);
         }
+        out.u8(u8::from(self.unjoined_switch));
     }
 
     fn decode(input: &mut Reader) -> Result<Progress, DecodeError> {
@@ -3227,6 +3241,9 @@ impl Progress {
                 companions.insert(id, input.u8()?);
             }
         }
+        let unjoined_switch = input
+            .since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05)
+            && input.u8()? != 0;
         Ok(Progress {
             journal,
             xp,
@@ -3236,6 +3253,7 @@ impl Progress {
             statuses,
             feedback,
             companions,
+            unjoined_switch,
         })
     }
 }
@@ -3775,12 +3793,17 @@ pub(crate) fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
 pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
     sheet.encode_as(out, versions);
     let player = versions.snapshot >= crate::since::snapshot::AI_CHOICES.1;
-    sheet.picks.encode_as(out, player);
+    let launcher =
+        versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1;
+    sheet.picks.encode_as(out, player, launcher);
     if versions.snapshot >= crate::since::snapshot::FEAT_ACTION_BAR.1 {
         sheet.bar.encode_as(out, versions);
     }
     if versions.snapshot >= crate::since::snapshot::FEAT_MISSING_FEATS.1 {
         out.u8(sheet.weapon_master_level);
+    }
+    if launcher {
+        out.u8(sheet.mastery);
     }
 }
 
@@ -3788,6 +3811,7 @@ pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::
 /// that part as empty.
 pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     let mut sheet = Sheet::decode(input)?;
+    let with_launcher = input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05);
     if input.since(crate::since::snapshot::FEAT_CYCLE) {
         let items = input.since(crate::since::snapshot::ITEM_CYCLE);
         sheet.picks = crate::combat::picks::Picks::decode(
@@ -3795,6 +3819,7 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
             items,
             input.since(crate::since::snapshot::FIX_FORCE_CYCLE),
             input.since(crate::since::snapshot::AI_CHOICES),
+            with_launcher,
         )?;
     }
     if input.since(crate::since::snapshot::FEAT_ACTION_BAR) {
@@ -3802,6 +3827,9 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     }
     if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
         sheet.weapon_master_level = input.u8()?;
+    }
+    if with_launcher {
+        sheet.mastery = input.u8()?;
     }
     Ok(sheet)
 }

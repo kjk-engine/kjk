@@ -77,6 +77,28 @@ source = "ours (the owner's call of 17 November 2026)"
 see = "sim::world::sabers::strike_block"
 applies = ["kind:creature", "kind:lightsaber"]
 
+[beasts.max_hit_distance_m]
+name = "Maximum Beast Strike Distance"
+type = "f32"
+value = 1.5
+unit = "m"
+range = [0.5, 5.0]
+summary = "A beast's strike reaches at most {creatures.beasts.max_hit_distance_m:bare} meters past its personal space."
+detail = "The appearance table gives large creatures such as rancors and terentateks an oversized hit distance. Capping the hit distance keeps those beasts from striking targets far beyond their claws."
+source = "ours (capping oversized appearance.2da hitdist values)"
+see = "sim::world::strikes::reach_with_rules"
+applies = ["kind:creature"]
+
+[beasts.front]
+name = "Beast Strike Arc"
+type = "f32"
+value = 0.5
+range = [-1.0, 1.0]
+summary = "A beast's strike hits only an opponent in front of the beast. The cosine of the angle between the beast's facing and the opponent must be at least {creatures.beasts.front:bare}."
+source = "ours"
+see = "sim::world::strikes::strikes"
+applies = ["kind:creature"]
+
 [fists]
 title = "Fists"
 summary = """

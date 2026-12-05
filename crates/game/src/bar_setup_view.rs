@@ -71,7 +71,13 @@ pub(crate) fn edit_of(edit: BarEdit) -> Option<sim::action::BarEdit> {
 
 /// The name the info box gives each kind of item, by `Shelf`. No line of
 /// either game names these kinds, so these are kjk's own words.
-const KIND_NAMES: [&str; 4] = ["Medpacs", "Stims", "Energy shields", "Grenades"];
+const KIND_NAMES: [&str; 5] = [
+    "Medpacs",
+    "Stims",
+    "Energy shields",
+    "Grenades",
+    "Wrist launcher",
+];
 
 /// What the info box says of a kind of item after the item's name, when the
 /// character carries two or more different items of the kind. It names the

@@ -192,9 +192,13 @@ impl Ran {
         let Some(host) = self.host(step) else {
             return Vec::new();
         };
-        let used = host.fighter.map_or([0; 4], |fighter| fighter.pack.used);
+        let used = host
+            .fighter
+            .map_or([0; crate::combat::items::KINDS], |fighter| {
+                fighter.pack.used
+            });
         host.sheet
-            .map_or([None; 4], |sheet| sheet.items)
+            .map_or([None; crate::combat::items::KINDS], |sheet| sheet.items)
             .iter()
             .zip(used)
             .filter_map(|(kind, used)| {
