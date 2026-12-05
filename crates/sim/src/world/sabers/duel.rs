@@ -245,7 +245,7 @@ impl Step<'_> {
         let Some(a) = blow.by.and_then(|by| self.find(by)) else {
             return;
         };
-        if !self.pair_rules(a, d).duel()
+        if !self.pair_rules(a, d).blade_exchange()
             || !self.men[a].f.alive()
             || !self.men[a].f.saber.current_move.bounce()
             || !self.aimed_at(d, a, swung)
@@ -277,7 +277,7 @@ impl Step<'_> {
                 };
                 if self.men[at].blade().is_some()
                     && self.foes(at, d)
-                    && self.pair_rules(at, d).duel()
+                    && self.pair_rules(at, d).blade_exchange()
                 {
                     out.push((at, !victim.f.alive()));
                 }
@@ -350,7 +350,7 @@ impl Step<'_> {
     /// `d`'s last camera turn points toward the side that the swing comes
     /// from. Without targeted blocks every perfect block is aimed.
     fn aimed_at(&self, d: usize, a: usize, mv: Move) -> bool {
-        if !self.targeted || !self.pair_rules(a, d).duel() {
+        if !self.targeted || !self.pair_rules(a, d).perfect_blocks() {
             return true;
         }
         let (me, them) = (&self.men[d], &self.men[a]);

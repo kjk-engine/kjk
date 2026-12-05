@@ -431,7 +431,7 @@ pub(super) fn fire(
         };
         // What each hand fires this step (a Power Blast both at once). A
         // special is paid from the bar it reads (`specials::Bar`).
-        let duel = scene.saber_rules(&talking.0, id.0, rules.0).duel();
+        let duel = scene.saber_rules(&talking.0, id.0, rules.0).block_points();
         let bar = specials::Bar::of_with_rules(&base, fighter, duel, rulebook);
         let mut pool = bar.pool;
         let fired: [Option<(specials::Shot, u8)>; 2] = if pair {

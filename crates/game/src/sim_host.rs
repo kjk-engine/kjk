@@ -1045,7 +1045,7 @@ impl Slowed {
                     .seen
                     .is_some_and(|(was, before)| was == id && before != at)
         });
-        if on && snapshot.saber_rules.duel() && blocked {
+        if on && snapshot.saber_rules.perfect_blocks() && blocked {
             self.until = now + f64::from(slow_motion::MS) / 1000.0;
         }
         self.seen = seen;
@@ -1765,7 +1765,7 @@ pub(crate) struct InHand {
 impl InHand {
     /// Under the duel rules, with a lightsaber or a melee blade in hand.
     fn blocks(self) -> bool {
-        self.rules.duel() && self.blade
+        self.rules.block_button() && self.blade
     }
 
     /// What the body `seat` moves holds in `last` (`Snapshot::body`: its own

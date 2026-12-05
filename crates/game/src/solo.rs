@@ -467,7 +467,7 @@ impl Solo {
         let stances = level
             .anims()
             .stances()
-            .filter(|sets| start.saber_rules.duel() && !sets.is_empty());
+            .filter(|sets| start.saber_rules.stance_sets() && !sets.is_empty());
         let mut credentials = credentials;
         if let Some(sets) = stances {
             credentials.games.push(net::handshake::GameFingerprint {

@@ -783,7 +783,7 @@ pub(super) fn think(
         // shut while the world is held.
         let opening: &dyn crate::walk::Ways = if in_party { &party_ways } else { &door_ways };
         let in_hand = held_with_rules(&me, fighter, rulebook);
-        let gun_target = rules.0.duel()
+        let gun_target = rules.0.paced_enemies()
             && target.is_some_and(|entry| matches!(entry.arms, pace::Arms::Gun { .. }));
         // A companion nobody drives or leads (`companion`).
         let leading = lent == Some(id.0);
@@ -822,7 +822,7 @@ pub(super) fn think(
             pain_until: fighter.pain_until,
             health: fighter.hp as f32 / 100.0,
             ally: in_party,
-            duel: rules.0.duel(),
+            duel: rules.0.paced_enemies(),
             points: i32::from(fighter.saber.duel.points),
             tier: pace::lifted_tier(
                 pace::found_tier(
@@ -1242,7 +1242,7 @@ pub(super) fn think(
                             rulebook,
                         ),
                         &entry,
-                        rules.0.duel() && unarmed && !beast && !kotor && grab_ready,
+                        rules.0.duel_kicks() && unarmed && !beast && !kotor && grab_ready,
                     ),
                 };
                 command = inside_exit_triggers(&level.0, ps, entry.ps.origin, command, rulebook);
@@ -1486,7 +1486,7 @@ pub(super) fn think(
             );
         // Under the Advanced rules a paced fighter starts a Force power only
         // between exchanges.
-        let spaced = paced_fight && saber_rules.duel();
+        let spaced = paced_fight && saber_rules.paced_enemies();
         // Whether its script's talent ends this step's choosing. A feat
         // that only chose a line or pressed the style button put no cast
         // into the command, so the chooser below still runs.
@@ -1606,7 +1606,7 @@ pub(super) fn think(
                                 &me,
                                 &fighter_now,
                                 gun_special,
-                                saber_rules.duel(),
+                                saber_rules.paced_enemies(),
                                 rulebook,
                             ) {
                                 Some(FeatUse::Cast(cast)) => {
@@ -1675,7 +1675,7 @@ pub(super) fn think(
                 own_choice,
                 spaced,
                 out_of_reach,
-                duel: saber_rules.duel(),
+                duel: saber_rules.paced_enemies(),
                 gun_special,
                 cost: &cost,
                 scripted: &scripted_row,
@@ -1704,7 +1704,13 @@ pub(super) fn think(
                 &mut command,
                 &mut feat_talents.0,
                 (id.0, &me, ps, entry, tag),
-                (now, dice, ready, talent_ends_step, saber_rules.duel()),
+                (
+                    now,
+                    dice,
+                    ready,
+                    talent_ends_step,
+                    saber_rules.paced_enemies(),
+                ),
                 gun_special,
                 rulebook,
             );
@@ -1790,7 +1796,7 @@ pub(super) fn think(
             command.buttons &= !super::scene::ROLLS;
             command.drop_attacks();
         }
-        if saber_rules.duel()
+        if saber_rules.paced_enemies()
             && Kit::of_with_rules(&me, rulebook)
                 .blade(fighter.hand)
                 .is_some()

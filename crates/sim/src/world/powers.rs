@@ -2651,7 +2651,7 @@ impl Cast<'_, '_> {
             fighter.fake_until = 0;
         }
         let over = fighter.effects.sum(Modifies::ForcePoints, now).max(0);
-        let duel = self.person(at).rules.duel();
+        let duel = self.person(at).rules.block_points();
         let fighter = &mut self.fighters[at];
         let has_outsiders = self.scene.people.iter().any(|person| !person.party);
         let fighting = if party && module.is_some() && has_outsiders {

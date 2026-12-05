@@ -762,7 +762,7 @@ pub(super) fn move_actors(
         // key kicks with the staff as the alternate attack does. A blaster's
         // aim and feat attack stay too, because they work under every
         // rule set.
-        if !rules.duel() {
+        if !rules.block_button() {
             command.holds &= !crate::input::holds::BLOCK;
         }
         // A creature its appearance gives no movement (`moverate` NOMOVE,
