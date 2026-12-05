@@ -106,6 +106,7 @@ crates/sim/src/combat/force.rs GESTURES  # enum order for the wire encoding
 crates/sim/src/combat/force.rs MIND_SPELLS  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs PARALYSIS  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs POISON  # IMMUNITY_TYPE_* script constant
+crates/sim/src/combat/force.rs STREAMS  # storage size of a fighter's slice streams (snapshot layout)
 crates/sim/src/combat/force.rs POWERS  # enum order for the wire encoding
 crates/sim/src/combat/force.rs PULL  # Command::force's id for JA's pull, beyond spells.2da's rows
 crates/sim/src/combat/force.rs SLEEP  # IMMUNITY_TYPE_* script constant
