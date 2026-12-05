@@ -1506,7 +1506,7 @@ pub fn transition_probes() -> Vec<(&'static str, Result<String, String>)> {
         Ok(module) => module.areas[0].clone(),
         Err(error) => return vec![("transition_builds", Err(format!("{error:?}")))],
     };
-    let leads: Vec<(&str, Option<(&str, &[u8])>)> = area
+    let leads: Vec<_> = area
         .instances
         .iter()
         .filter(|instance| instance.kind == Kind::Trigger)
