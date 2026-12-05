@@ -6,11 +6,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Only `bevy_ecs` and `blake3`. `cargo xtask publish-check` and the approved
-# test `phase2a1_sim_core` fail when this list grows (`docs/SIM.md`).
+# Only `bevy_ecs`, `blake3` and `mod_abi`. `cargo xtask publish-check` and
+# the approved test `phase2a1_sim_core` fail when this list grows
+# (`docs/SIM.md`).
 [dependencies]
 bevy_ecs.workspace = true
 blake3.workspace = true
+mod_abi.workspace = true
 
 [lints]
 workspace = true

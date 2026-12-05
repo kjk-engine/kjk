@@ -1,0 +1,93 @@
+name: wasm-determinism
+
+# The WASM mod host on Linux, Windows and macOS (docs/WASM.md). Each system
+# builds the test guests from source and runs the approved tests
+# `phase2a3_wasm_host` and `phase2a3_mod_abi_layout`. The test pins the
+# digest of the guests' outputs and fuel, so each system fails on its own
+# when its outputs differ. The last job also compares the three digest
+# files line by line. It runs only when the host, the value types, their
+# tests or this file change, because a macOS minute counts ten times on
+# GitHub's free plan.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/wasm_host/**"
+      - "crates/mod_abi/**"
+      - "crates/approved_tests/tests/phase2a3_*"
+      - ".github/workflows/wasm-determinism.yml"
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - "crates/wasm_host/**"
+      - "crates/mod_abi/**"
+      - "crates/approved_tests/tests/phase2a3_*"
+      - ".github/workflows/wasm-determinism.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: wasm-determinism-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # A missing wasm32-unknown-unknown target fails the test here instead of
+  # skipping it.
+  KJK_WASM_TESTS: required
+
+jobs:
+  host:
+    name: wasm host (${{ matrix.os }})
+    if: github.event.action != 'closed'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The order the pending bump files reached main numbers them.
+          fetch-depth: 0
+
+      # rust-toolchain.toml pins the version and lists the WASM target.
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-determinism
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The approved tests' crate builds the audio crate, whose sound
+      # output links ALSA on Linux.
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
+
+      - name: WASM host tests
+        env:
+          KJK_WASM_DIGESTS: ${{ runner.temp }}/digests-${{ matrix.os }}.txt
+        run: cargo test --release -p approved_tests --test phase2a3_wasm_host --test phase2a3_mod_abi_layout -- --nocapture
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.os }}
+          path: ${{ runner.temp }}/digests-${{ matrix.os }}.txt
+
+  compare:
+    name: equal digests on three systems
+    needs: host
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: digests
+
+      - name: Compare Linux with Windows and macOS
+        run: |
+          cat digests/digests-ubuntu-latest/digests-ubuntu-latest.txt
+          diff -u digests/digests-ubuntu-latest/digests-ubuntu-latest.txt digests/digests-windows-latest/digests-windows-latest.txt
+          diff -u digests/digests-ubuntu-latest/digests-ubuntu-latest.txt digests/digests-macos-latest/digests-macos-latest.txt

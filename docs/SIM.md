@@ -215,8 +215,9 @@ depending on `sim`. The crate holds these items:
 - The vector and angle functions (`sim_core::math`).
 - The entity ID `SimId` and the snapshot hash `SnapshotHash`.
 - The stage IDs `Stage` and `Phase` (`sim_core::stages`).
-- The mod hooks' traits, their flat values and the ordered hook list
-  (`sim_core::hooks`, see "Hooks" below).
+- The mod hooks' traits and the ordered hook list (`sim_core::hooks`, see
+  "Hooks" below). The hooks' flat values are in the crate `mod_abi`, which
+  `sim_core::hooks` re-exports.
 
 `sim` re-exports each of these items at its old path, so `sim::SimId`,
 `sim::math::scale` and `sim::rng::hashed` still work. Some code stays in
@@ -226,12 +227,14 @@ writes. The tick rate types in `rate.rs` read `rules::engine::tick`.
 `sim::math` re-exports `collision::trig` beside the functions of
 `sim_core::math`.
 
-`sim_core` may depend only on `bevy_ecs` and `blake3`. `cargo xtask
-publish-check` and the approved test `phase2a1_sim_core` read
+`sim_core` may depend only on `bevy_ecs`, `blake3` and `mod_abi`. `cargo
+xtask publish-check` and the approved test `phase2a1_sim_core` read
 `crates/sim_core/Cargo.toml` as text and fail when it names any other
-dependency. The rules audit (`rules::audit`) scans `crates/sim_core/src`
-as well as `crates/sim/src`, so a number the game plays by cannot hide in
-the core crate.
+dependency. `mod_abi` has no dependencies and builds without `std`, so that
+a WASM mod can depend on it (`docs/WASM.md`). The rules audit
+(`rules::audit`) scans `crates/sim_core/src` and `crates/mod_abi/src` as
+well as `crates/sim/src`, so a number the game plays by cannot hide in the
+core crates.
 
 ## Hooks
 A mod changes the fight through hooks. A hook is a plain function or a
@@ -274,11 +277,12 @@ either, and the enemy tactic site does not build its `AiView`. A world with no h
 hooks existed, and the replay corpus checks that.
 
 The values that cross into a hook are `#[repr(C)]` structs of plain
-numbers and fixed arrays, or slices of them. They refer to no ECS type, no
-`String` and no `Vec`, so that the mod host can copy them into a WASM
-module's memory. The kinds a hook writes back (`CmdKind`, the `modifies`
-of a status) are plain bytes, and the host refuses a byte it does not
-know.
+numbers and fixed arrays, or slices of them. They live in the crate
+`mod_abi`. They refer to no ECS type, no `String` and no `Vec`, so that the
+mod host (`wasm_host`, `docs/WASM.md`) can copy them into a WASM module's
+memory. The approved test `phase2a3_mod_abi_layout` pins their layout.
+The kinds a hook writes back (`CmdKind`, the `modifies` of a status) are
+plain bytes, and the host refuses a byte it does not know.
 
 ### Rules for hook authors
 - A hook must be deterministic. It may read only its arguments and the

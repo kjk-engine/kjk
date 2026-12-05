@@ -1,5 +1,6 @@
 //! The firewall of the sim's core crate (`docs/SIM.md`, section "The core
-//! crate"). `sim_core` may depend only on `bevy_ecs` and `blake3`.
+//! crate"). `sim_core` may depend only on `bevy_ecs`, `blake3` and
+//! `mod_abi`.
 //!
 //! The tests read `crates/sim_core/Cargo.toml` as text. They do not run
 //! `cargo metadata`, because a Cargo command started inside `cargo test`
@@ -8,23 +9,23 @@
 use rules::audit::{SIM_CORE_MANIFEST, foreign_core_dependencies};
 
 /// The real manifest of `sim_core` names no dependency other than
-/// `bevy_ecs` and `blake3`.
+/// `bevy_ecs`, `blake3` and `mod_abi`.
 #[test]
-fn sim_core_depends_only_on_bevy_ecs_and_blake3() {
+fn sim_core_depends_only_on_bevy_ecs_blake3_and_mod_abi() {
     let path = approved_tests::workspace().join(SIM_CORE_MANIFEST);
     let manifest = std::fs::read_to_string(&path).expect("sim_core's manifest is readable");
     assert_eq!(
         foreign_core_dependencies(&manifest),
         Vec::<String>::new(),
-        "sim_core may depend only on bevy_ecs and blake3"
+        "sim_core may depend only on bevy_ecs, blake3 and mod_abi"
     );
 }
 
 /// The check finds a foreign dependency in every form a manifest can write
-/// one, and lets the two allowed ones pass in each form.
+/// one, and lets the three allowed ones pass in each form.
 #[test]
 fn firewall_finds_a_dependency_in_every_table() {
-    const ALLOWED: &str = "[dependencies]\nbevy_ecs.workspace = true\nblake3 = \"1\"\n";
+    const ALLOWED: &str = "[dependencies]\nbevy_ecs.workspace = true\nblake3 = \"1\"\nmod_abi = { path = \"../mod_abi\" }\n";
     let cases = [
         ("[dependencies]\ncollision.workspace = true\n", "collision"),
         ("[dependencies]\nrules = { path = \"../rules\" }\n", "rules"),

@@ -161,8 +161,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     ))
 }
 
-/// Refuses a dependency of `sim_core` other than `bevy_ecs` and `blake3`,
-/// read from the staged text of its `Cargo.toml`.
+/// Refuses a dependency of `sim_core` other than `bevy_ecs`, `blake3` and
+/// `mod_abi`, read from the staged text of its `Cargo.toml`.
 fn sim_core_firewall(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
     let path = rules::audit::SIM_CORE_MANIFEST;
     let Some((_, content)) = files.iter().find(|(file, _)| file == path) else {
@@ -181,7 +181,7 @@ fn sim_core_firewall(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
             line: 0,
             what: format!(
                 "sim_core depends on `{name}`. It may depend only on {}.",
-                rules::audit::SIM_CORE_DEPENDENCIES.join(" and ")
+                rules::audit::SIM_CORE_DEPENDENCIES.join(", ")
             ),
         });
     }
