@@ -2232,9 +2232,10 @@ fn derive_pbr(base_rgb: vec3<f32>, texel_a: f32, rm_texel: vec4<f32>) -> PbrProp
         roughness = clamp(rm_texel.r, 0.05, 1.0);
         metalness = clamp(rm_texel.g, 0.0, 1.0);
         cavity = select(clamp(rm_texel.b, 0.1, 1.0), 1.0, rm_texel.b < 0.004);
-    } else if has_env && shiny > 0.02 {
-        roughness = mix(0.68, 0.16, sqrt(shiny));
-        metalness = smoothstep(0.15, 0.85, shiny) * 0.85;
+    } else if has_env && shiny > 0.04 {
+        let gloss = smoothstep(0.08, 0.92, shiny);
+        roughness = mix(0.76, 0.18, gloss * gloss);
+        metalness = smoothstep(0.25, 0.90, shiny) * 0.80;
     }
     var f0 = vec3<f32>(0.04);
     if metalness > 0.001 {
@@ -3544,40 +3545,66 @@ fn sample_lightmap_bicubic(
     let f1 = w3 / max(s1, vec2<f32>(1e-6));
     let t0 = (i - vec2<f32>(0.5) + f0) * inv_size;
     let t1 = (i + vec2<f32>(1.5) + f1) * inv_size;
-    // Edge-stopping bilateral corner weights suppress both unused black UV gutters
-    // and sharp seam ringing across tile boundaries. Accumulate one tap at a time
-    // with isotropic LOD to avoid holding four vec4 samples and gradient pairs live.
+    // Edge-stopping bilateral corner weights suppress unused black or chroma-key
+    // green UV gutters and sharp seam ringing across tile boundaries. Accumulate
+    // one tap at a time with isotropic LOD to avoid holding four vec4 samples live.
     let lod = select(0.0, 0.5 * log2(fp2), fp2 > 1.0);
     let c_lum = dot(center.rgb, LUMA);
     let inv_edge = -1.44269504 / max(c_lum * 0.45, 0.08);
     let lit_center = max3(center.rgb) > 0.02;
+    let center_g_dom = center.g - max(center.r, center.b);
+    let center_is_green = center_g_dom > 0.06 && center.g > max(center.r, center.b) * 1.35;
     var acc = vec4<f32>(0.0);
     var w_sum = 0.0;
     {
         let c = textureSampleLevel(lightmap_texture, lightmap_sampler, vec2<f32>(t0.x, t0.y), lod);
-        let w = s0.x * s0.y * exp2(abs(dot(c.rgb, LUMA) - c_lum) * inv_edge) * select(1.0, 0.0, lit_center && max3(c.rgb) < 0.001);
+        let c_g_dom = c.g - max(c.r, c.b);
+        let green_gutter = !center_is_green
+            && (c_g_dom > max(center_g_dom, 0.0) + 0.025 || c.g > max(c.r, c.b) * 1.25 + 0.02);
+        let bad_gutter = (lit_center && max3(c.rgb) < 0.001) || green_gutter;
+        let diff = max(abs(dot(c.rgb, LUMA) - c_lum), length(c.rgb - center.rgb) * 1.35);
+        let w = s0.x * s0.y * exp2(diff * inv_edge) * select(1.0, 0.0, bad_gutter);
         acc = acc + c * w;
         w_sum = w_sum + w;
     }
     {
         let c = textureSampleLevel(lightmap_texture, lightmap_sampler, vec2<f32>(t1.x, t0.y), lod);
-        let w = s1.x * s0.y * exp2(abs(dot(c.rgb, LUMA) - c_lum) * inv_edge) * select(1.0, 0.0, lit_center && max3(c.rgb) < 0.001);
+        let c_g_dom = c.g - max(c.r, c.b);
+        let green_gutter = !center_is_green
+            && (c_g_dom > max(center_g_dom, 0.0) + 0.025 || c.g > max(c.r, c.b) * 1.25 + 0.02);
+        let bad_gutter = (lit_center && max3(c.rgb) < 0.001) || green_gutter;
+        let diff = max(abs(dot(c.rgb, LUMA) - c_lum), length(c.rgb - center.rgb) * 1.35);
+        let w = s1.x * s0.y * exp2(diff * inv_edge) * select(1.0, 0.0, bad_gutter);
         acc = acc + c * w;
         w_sum = w_sum + w;
     }
     {
         let c = textureSampleLevel(lightmap_texture, lightmap_sampler, vec2<f32>(t0.x, t1.y), lod);
-        let w = s0.x * s1.y * exp2(abs(dot(c.rgb, LUMA) - c_lum) * inv_edge) * select(1.0, 0.0, lit_center && max3(c.rgb) < 0.001);
+        let c_g_dom = c.g - max(c.r, c.b);
+        let green_gutter = !center_is_green
+            && (c_g_dom > max(center_g_dom, 0.0) + 0.025 || c.g > max(c.r, c.b) * 1.25 + 0.02);
+        let bad_gutter = (lit_center && max3(c.rgb) < 0.001) || green_gutter;
+        let diff = max(abs(dot(c.rgb, LUMA) - c_lum), length(c.rgb - center.rgb) * 1.35);
+        let w = s0.x * s1.y * exp2(diff * inv_edge) * select(1.0, 0.0, bad_gutter);
         acc = acc + c * w;
         w_sum = w_sum + w;
     }
     {
         let c = textureSampleLevel(lightmap_texture, lightmap_sampler, vec2<f32>(t1.x, t1.y), lod);
-        let w = s1.x * s1.y * exp2(abs(dot(c.rgb, LUMA) - c_lum) * inv_edge) * select(1.0, 0.0, lit_center && max3(c.rgb) < 0.001);
+        let c_g_dom = c.g - max(c.r, c.b);
+        let green_gutter = !center_is_green
+            && (c_g_dom > max(center_g_dom, 0.0) + 0.025 || c.g > max(c.r, c.b) * 1.25 + 0.02);
+        let bad_gutter = (lit_center && max3(c.rgb) < 0.001) || green_gutter;
+        let diff = max(abs(dot(c.rgb, LUMA) - c_lum), length(c.rgb - center.rgb) * 1.35);
+        let w = s1.x * s1.y * exp2(diff * inv_edge) * select(1.0, 0.0, bad_gutter);
         acc = acc + c * w;
         w_sum = w_sum + w;
     }
-    let cubic = select(center, acc / max(w_sum, 1e-5), w_sum > 1e-4);
+    var cubic = select(center, acc / max(w_sum, 1e-5), w_sum > 1e-4);
+    if !center_is_green {
+        let max_g = max(cubic.r, cubic.b) + max(center_g_dom, 0.0);
+        cubic.g = min(cubic.g, max_g);
+    }
     let blend = 1.0 - smoothstep(0.85, 1.25, footprint);
     return mix(center, cubic, blend);
 }
@@ -4125,7 +4152,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     if baked_trial && (params.flags & PROBED) != 0u && (params.flags & ROOM) == 0u {
         let around = probe_light(mesh_owner(in.instance_index), vec3<f32>(0.0));
         if around.w > 0.5 {
-            dull = min(dimmed, GLOW_BY_ROOM * BAKED_GAIN * dot(around.rgb, LUMA));
+            dull = min(dimmed, max(GLOW_BY_ROOM * BAKED_GAIN * dot(around.rgb, LUMA), 0.22));
         }
     }
 }
@@ -5136,12 +5163,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             alpha = select(17.0, 1.0, water_foam > 0.48 || shore_foam > 0.48);
         } else if pbr_on && !is_room_emissive {
             var ssr_refl = 0.0;
-            if (params.flags & (ENVMAP | HAS_PBR_RM)) != 0u || pbr.shiny > 0.05 || pbr.metalness > 0.15 {
-                ssr_refl = clamp(max(pbr.shiny, pbr.metalness * 0.85), 0.12, 1.0);
-            } else if pbr.roughness < 0.36 {
-                ssr_refl = clamp((0.36 - pbr.roughness) * 1.45, 0.0, 0.36);
+            if (params.flags & HAS_PBR_RM) != 0u || pbr.shiny > 0.22 || pbr.metalness > 0.25 {
+                ssr_refl = clamp(max(pbr.shiny, pbr.metalness * 0.85), 0.0, 1.0);
+            } else if pbr.roughness < 0.34 {
+                ssr_refl = clamp((0.34 - pbr.roughness) * 1.45, 0.0, 0.36);
             }
-            if pbr.roughness < 0.36 && ssr_refl > 0.08 {
+            if pbr.roughness < 0.34 && ssr_refl > 0.14 {
                 let r_bin = u32(clamp(round((pbr.roughness / 0.52) * 15.0), 0.0, 15.0));
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, 15.0));
                 alpha = 2.0 + f32(r_bin * 16u + s_bin);

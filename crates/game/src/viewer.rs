@@ -1808,12 +1808,15 @@ fn baked_probes(
     }
 }
 
+const DEAD_KLM_FLOOR: f32 = 0.85;
+
 /// Where an area's load finds its stored lightmaps: the resolver, and the
 /// stored lightmaps that baked ones replaced (`baked_lightmaps`).
 #[derive(Clone, Copy)]
 struct Stored<'a> {
     resolver: &'a Resolver,
     lightmaps: &'a BTreeMap<String, TextureIr>,
+    dead_klms: &'a BTreeSet<String>,
 }
 
 /// The stored lightmaps that the probes and placeables of a bake's set read
@@ -1846,7 +1849,12 @@ impl<'a> StoredFills<'a> {
         texel: usize,
     ) -> Option<(Vec3, Option<f32>, Option<f32>)> {
         let fill = self.folder.fills.get(&map.name).copied();
-        let floor = self.folder.floors.get(&map.name).copied();
+        let floor = self.folder.floors.get(&map.name).copied().or_else(|| {
+            self.stored
+                .dead_klms
+                .contains(&map.name)
+                .then_some(DEAD_KLM_FLOOR)
+        });
         if fill.is_none() && floor.is_none() {
             return None;
         }
@@ -1854,6 +1862,7 @@ impl<'a> StoredFills<'a> {
         let Stored {
             resolver,
             lightmaps,
+            ..
         } = self.stored;
         let texels = self.texels.entry(map.name.clone()).or_insert_with(|| {
             // The rooms' lightmaps have loaded by now (`baked_lightmaps`).
@@ -2085,19 +2094,66 @@ fn add_stored_fill_klm(
     }
 }
 
+/// True when a decoded `.klm` lightmap has near-zero linear brightness while
+/// the vanilla stored lightmap it replaces has usable illumination.
+pub(crate) fn klm_is_dead(klm: &TextureIr, stored: &TextureIr) -> bool {
+    let Some(mip) = klm.mips.first() else {
+        return false;
+    };
+    let Some(pixels) =
+        asset_odyssey::lightmap::decode_rgba16f_f32(mip, klm.width as usize, klm.height as usize)
+    else {
+        return false;
+    };
+    if pixels.is_empty() {
+        return false;
+    }
+    let (mut sum_luma, mut lit_count) = (0.0f32, 0usize);
+    for &[r, g, b, _] in &pixels {
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        sum_luma += luma;
+        if luma > 0.01 {
+            lit_count += 1;
+        }
+    }
+    let klm_mean = sum_luma / pixels.len() as f32;
+    if klm_mean >= 0.003 || (lit_count as f32 / pixels.len() as f32) >= 0.02 {
+        return false;
+    }
+    let Some(texels) = crate::stored_fill::StoredTexels::of(stored) else {
+        return false;
+    };
+    let (w, h) = (klm.width.max(1) as usize, klm.height.max(1) as usize);
+    let (mut stored_sum, mut stored_max) = (0.0f32, 0.0f32);
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            let lin = texels.at(u, v).powf(crate::stored_fill::GAMMA);
+            let luma = 0.2126 * lin.x + 0.7152 * lin.y + 0.0722 * lin.z;
+            stored_sum += luma;
+            stored_max = stored_max.max(luma);
+        }
+    }
+    let stored_mean = stored_sum / (w * h) as f32;
+    stored_mean > (klm_mean * 8.0).max(0.002) && stored_max > 0.015
+}
+
 /// Puts each baked lightmap of the folders `used` in the place of the
 /// stored lightmap of its name in `textures` (`detail_baked`), and gives
-/// back the stored lightmaps it replaced, by name in lower case.
+/// back the stored lightmaps it replaced along with any dead-`.klm` lightmap
+/// names that fell back to stored floor, by name in lower case.
 /// `room_lightmaps` names, in lower case, the lightmaps that the area's
 /// room meshes draw.
 fn baked_lightmaps(
     used: &[Used],
     room_lightmaps: &BTreeSet<String>,
     textures: &mut BTreeMap<String, TextureIr>,
-) -> BTreeMap<String, TextureIr> {
+) -> (BTreeMap<String, TextureIr>, BTreeSet<String>) {
     let mut stored = BTreeMap::new();
+    let mut dead_klms = BTreeSet::new();
     if used.is_empty() {
-        return stored;
+        return (stored, dead_klms);
     }
     let entries: Vec<(String, TextureIr)> = textures
         .iter()
@@ -2107,19 +2163,23 @@ fn baked_lightmaps(
         .map(|(name, tex)| (name.clone(), tex.clone()))
         .collect();
     let decoded = par_map(&entries, |(name, tex)| {
-        let (baked, dir_path) = detail_baked(used, room_lightmaps, name, tex)?;
+        let (baked, dir_path, dead) = detail_baked_with_fill(used, room_lightmaps, name, tex)?;
         let baked = crate::scene::fit_to_gpu(&baked, Some(name)).unwrap_or(baked);
         let dir = dir_path.and_then(|path| {
             let dir_ir = load_dir_lightmap(path)?;
             Some(crate::scene::fit_to_gpu(&dir_ir, None).unwrap_or(dir_ir))
         });
-        Some((name.clone(), baked, dir))
+        Some((name.clone(), baked, dir, dead))
     });
     let mut dir_maps = Vec::new();
     for item in decoded.into_iter().flatten() {
-        let (name, baked, dir) = item;
+        let (name, baked, dir, dead) = item;
+        let key = name.to_ascii_lowercase();
         if let Some(slot) = textures.get_mut(&name) {
-            stored.insert(name.to_ascii_lowercase(), std::mem::replace(slot, baked));
+            stored.insert(key.clone(), std::mem::replace(slot, baked));
+            if dead {
+                dead_klms.insert(key);
+            }
             if let Some(dir_ir) = dir {
                 dir_maps.push((format!("{name}{DIR_LIGHTMAP_SUFFIX}"), dir_ir));
             }
@@ -2128,7 +2188,7 @@ fn baked_lightmaps(
     for (key, dir_ir) in dir_maps {
         textures.insert(key, dir_ir);
     }
-    stored
+    (stored, dead_klms)
 }
 
 fn load_dir_lightmap(path: &std::path::Path) -> Option<TextureIr> {
@@ -2228,12 +2288,23 @@ fn lightmap_source<'a>(
 /// The picture keeps the stored one's facts and has one level, because a
 /// smaller level would mix the light of faces that lie side by side on the
 /// lightmap.
+#[cfg(feature = "probes")]
 fn detail_baked<'a>(
     used: &'a [Used],
     room_lightmaps: &BTreeSet<String>,
     name: &str,
     texture: &TextureIr,
 ) -> Option<(TextureIr, Option<&'a std::path::PathBuf>)> {
+    let (baked, dir, _) = detail_baked_with_fill(used, room_lightmaps, name, texture)?;
+    Some((baked, dir))
+}
+
+fn detail_baked_with_fill<'a>(
+    used: &'a [Used],
+    room_lightmaps: &BTreeSet<String>,
+    name: &str,
+    texture: &TextureIr,
+) -> Option<(TextureIr, Option<&'a std::path::PathBuf>, bool)> {
     let key = name.to_ascii_lowercase();
     let (folder, source) = lightmap_source(used, room_lightmaps, &key)?;
     if texture.cube || texture.frames > 1 {
@@ -2247,7 +2318,11 @@ fn detail_baked<'a>(
         {
             Some(mut klm) => {
                 let fill = folder.fills.get(&key).copied();
-                let floor = folder.floors.get(&key).copied();
+                let mut floor = folder.floors.get(&key).copied();
+                let dead = fill.is_none() && floor.is_none() && klm_is_dead(&klm, texture);
+                if dead {
+                    floor = Some(DEAD_KLM_FLOOR);
+                }
                 if fill.is_some() || floor.is_some() {
                     add_stored_fill_klm(&mut klm, texture, fill, floor);
                 }
@@ -2257,6 +2332,7 @@ fn detail_baked<'a>(
                         ..klm
                     },
                     dir_path,
+                    dead,
                 ))
             }
             None => {
@@ -2303,6 +2379,7 @@ fn detail_baked<'a>(
                     ..texture.clone()
                 },
                 dir,
+                false,
             ))
         }
         Err(why) => {
@@ -3466,7 +3543,7 @@ pub fn module_scene(
         }
     }
     let lm_names = room_lightmaps(&rooms, &models);
-    let stored_lightmaps = baked_lightmaps(&used, &lm_names, &mut textures);
+    let (stored_lightmaps, dead_klms) = baked_lightmaps(&used, &lm_names, &mut textures);
     for (name, tex) in &mut textures {
         if lm_names.contains(&name.to_ascii_lowercase()) {
             tex.facts.clamp = true;
@@ -3476,6 +3553,7 @@ pub fn module_scene(
     let stored = Stored {
         resolver,
         lightmaps: &stored_lightmaps,
+        dead_klms: &dead_klms,
     };
     let baked = baked_probes((stored, &used), &rooms, area_baked);
     let mut probes = crate::light_probes::bake_cached(
@@ -4012,7 +4090,7 @@ impl CreatureLoad {
         }
         let mut held = [None; 2];
         for (slot, weapon, node, world) in weapons {
-            match cached(loaded, resolver, &weapon)? {
+            match load_weapon_model(loaded, resolver, &weapon)? {
                 Some(ir) => {
                     held[slot] = Some(models.len());
                     models.push(Placed {
@@ -4201,6 +4279,49 @@ pub fn hang_headgear(
     };
     models.push(placed);
     Ok(None)
+}
+
+/// Derives the default variation-1 model name (e.g. `w_hvyblstr_006` ->
+/// `w_hvyblstr_001`) when an equipped weapon model is missing or has no meshes.
+pub(crate) fn weapon_fallback_name(name: &str) -> Option<String> {
+    if name.len() <= 4 || name.to_ascii_lowercase().starts_with("g_w_null") {
+        return None;
+    }
+    let split = name.len() - 4;
+    let (prefix, suffix) = name.split_at(split);
+    if !suffix.starts_with('_') || !suffix[1..].bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if &suffix[1..] == "001" {
+        return None;
+    }
+    Some(format!("{prefix}_001"))
+}
+
+/// Loads a creature's equipped weapon model (`name`), falling back to variation
+/// `_001` when a variation model is missing or has zero meshes (such as K1's
+/// `w_hvyblstr_006` used by heavy blaster pistols).
+pub(crate) fn load_weapon_model(
+    loaded: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    name: &str,
+) -> Result<Option<ModelIr>, String> {
+    let explicit_null = name.to_ascii_lowercase().starts_with("g_w_null");
+    if let Some(ir) = cached(loaded, resolver, name)?
+        && (!ir.meshes.is_empty() || explicit_null)
+    {
+        return Ok(Some(ir));
+    }
+    let Some(fallback) = weapon_fallback_name(name) else {
+        return Ok(None);
+    };
+    warn!(
+        target: "viewer",
+        model = %name,
+        fallback = %fallback,
+        "equipped weapon model missing or has no meshes; falling back to default variation"
+    );
+    Ok(cached(loaded, resolver, &fallback)?.filter(|ir| !ir.meshes.is_empty()))
 }
 
 pub fn cached(

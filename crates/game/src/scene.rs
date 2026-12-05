@@ -1387,9 +1387,9 @@ const BLADE_LIGHT_WHITE: f32 = 0.08;
 /// spreads a glow of the blade's colour around it. This is our chosen
 /// value. The glow sprites around the core and the trail are drawn as they
 /// are. The sprites overlap, so their sum already passes white there.
-const BLADE_CORE_GLOW: f32 = 2.6;
+const BLADE_CORE_GLOW: f32 = 1.85;
 /// Outer saber sheath gamma-space boost (`<= 1.5` stays in `legacy_blend` for saturated skirt + bloom).
-const BLADE_GLOW: f32 = 1.35;
+const BLADE_GLOW: f32 = 1.22;
 
 /// Extra reach added to every light's radius: a light is a candidate while
 /// the camera is within its radius plus this, so it eases in before the
@@ -1489,8 +1489,13 @@ pub(crate) struct Spawner<'t> {
     pub walled: bool,
     /// The model the meshes spawned now are part of, for their tag
     /// (`owner_tag`). A head or a weapon hung on a body is part of the
-    /// body. `None` for a room, or for a model with no place in the scene.
+    /// body, including multi-hop attachments such as headgear on a head.
+    /// `None` for a room, or for a model with no place in the scene.
     pub owner: Option<usize>,
+    /// Root owner resolved for each spawned model index so multi-hop hooked
+    /// attachments (e.g. headgear hooked on a head hooked on a body) inherit
+    /// the body's owner tag and light probe slot.
+    owners: BTreeMap<usize, usize>,
     /// The model spawned now has a solid surface, opaque and not a room's,
     /// in an area with shadows. Such a placeable casts a shadow as a box
     /// (`shadows::ShadowBox`).
@@ -1598,6 +1603,7 @@ impl<'t> Spawner<'t> {
             room: None,
             walled: false,
             owner: None,
+            owners: BTreeMap::new(),
             solid: false,
             bakes: false,
             unowned: false,
@@ -1624,8 +1630,14 @@ impl<'t> Spawner<'t> {
             && !crate::fixed_bounds::root_bone_nodes(&placed.ir).is_empty())
         .then(|| local_bounds(placed))
         .flatten();
-        self.owner =
-            (!is_room && index != usize::MAX).then(|| placed.hook.map_or(index, |(body, _)| body));
+        self.owner = (!is_room && index != usize::MAX).then(|| {
+            let root = match placed.hook {
+                Some((parent, _)) => self.owners.get(&parent).copied().unwrap_or(parent),
+                None => index,
+            };
+            self.owners.insert(index, root);
+            root
+        });
         let model_root = commands
             .spawn((
                 transform,
@@ -3977,14 +3989,20 @@ struct Shipped {
 
 impl Shipped {
     /// Its mesh in world space for a blade `stretch` times its modelled
-    /// length, from `origin` along `dir` (the hilt's space), held by
-    /// `hilt`.
-    fn mesh(&self, hilt: &GlobalTransform, (origin, dir): (Vec3, Vec3), stretch: f32) -> Mesh {
+    /// Returns a vertex-transformed world-aligned blade mesh stretched to `stretch`
+    /// length, from `origin` along `dir` (the hilt's space), centered around
+    /// `center` in Bevy world space so the entity's transform holds its midpoint.
+    fn mesh(
+        &self,
+        hilt: &GlobalTransform,
+        (origin, dir): (Vec3, Vec3),
+        stretch: f32,
+        center: Vec3,
+    ) -> Mesh {
         let positions: Vec<[f32; 3]> = (self.positions.iter())
             .map(|&p| {
                 let along = (p - origin).dot(dir);
-                hilt.transform_point(p + dir * along * (stretch - 1.0))
-                    .to_array()
+                (hilt.transform_point(p + dir * along * (stretch - 1.0)) - center).to_array()
             })
             .collect();
         let normals: Vec<[f32; 3]> = (self.normals.iter())
@@ -4229,10 +4247,10 @@ pub(crate) fn shipped_lighting(
 /// halo of its planes, and looked dim next to the other blades. The added
 /// planes are drawn as they are, like the glow sprites of kjk's own blades.
 pub(crate) fn shipped_glow(surface: Surface) -> f32 {
-    if matches!(surface, Surface::Additive | Surface::AddOne) {
-        1.0
-    } else {
+    if matches!(surface, Surface::Opaque) {
         BLADE_CORE_GLOW
+    } else {
+        1.0
     }
 }
 
@@ -4398,11 +4416,12 @@ fn draw_blades(
     mut blades: Query<&mut Blade>,
     lives: Res<LiveBlades>,
     mut drawn: ResMut<DrawnBlades>,
-    transforms: Query<&GlobalTransform>,
+    transforms: Query<&GlobalTransform, Without<crate::legacy_blend::DynamicLegacyBounds>>,
     cameras: Query<&GlobalTransform, With<FlyCamera>>,
     mut stores: crate::model_fx::SprayStores,
     mut part_vis: Query<(
         &mut Visibility,
+        &mut Transform,
         &mut crate::legacy_blend::DynamicLegacyBounds,
     )>,
     (mut lights, mut facts): (ResMut<BladeLights>, ResMut<DumpFacts>),
@@ -4494,13 +4513,33 @@ fn draw_blades(
         if let Some((trail, core)) = trail {
             let empty = trail.is_none();
             if !(empty && blade.trail_empty) {
-                let trail = trail.unwrap_or(Quads::EMPTY);
-                let trail_bounds = if empty {
-                    crate::legacy_blend::DynamicLegacyBounds::Empty
+                let mut trail = trail.unwrap_or(Quads::EMPTY);
+                let mut core = core.unwrap_or(Quads::EMPTY);
+                let (trail_mid, trail_bounds) = if empty {
+                    (Vec3::ZERO, crate::legacy_blend::DynamicLegacyBounds::Empty)
+                } else if let Some(aabb) =
+                    crate::legacy_blend::aabb_from_positions(&trail.positions)
+                {
+                    let mid = Vec3::from(aabb.center);
+                    for p in &mut trail.positions {
+                        *p = (Vec3::from_array(*p) - mid).to_array();
+                    }
+                    for p in &mut core.positions {
+                        *p = (Vec3::from_array(*p) - mid).to_array();
+                    }
+                    (
+                        mid,
+                        crate::legacy_blend::DynamicLegacyBounds::Box(
+                            bevy::camera::primitives::Aabb {
+                                center: Vec3::ZERO.into(),
+                                half_extents: aabb.half_extents,
+                            },
+                        ),
+                    )
                 } else {
-                    crate::legacy_blend::aabb_from_positions(&trail.positions).map_or(
+                    (
+                        Vec3::ZERO,
                         crate::legacy_blend::DynamicLegacyBounds::Unbounded,
-                        crate::legacy_blend::DynamicLegacyBounds::Box,
                     )
                 };
                 let trail_vis = if empty {
@@ -4508,15 +4547,17 @@ fn draw_blades(
                 } else {
                     Visibility::Inherited
                 };
+                let trail_xf = Transform::from_translation(trail_mid);
                 for &entity in &blade.trail_entities {
-                    if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                    if let Ok((mut vis, mut xf, mut bounds)) = part_vis.get_mut(entity) {
                         vis.set_if_neq(trail_vis);
+                        xf.set_if_neq(trail_xf);
                         bounds.set_if_neq(trail_bounds);
                     }
                 }
                 blade.trail_quads.write(&trail, stores.assets());
                 if let Some(list) = &mut blade.trail_core {
-                    list.write(&core.unwrap_or(Quads::EMPTY), stores.assets());
+                    list.write(&core, stores.assets());
                 }
             }
             blade.trail_empty = empty;
@@ -4534,8 +4575,9 @@ fn draw_blades(
                     }
                 }
                 for &entity in &blade.glow_entities {
-                    if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                    if let Ok((mut vis, mut xf, mut bounds)) = part_vis.get_mut(entity) {
                         vis.set_if_neq(Visibility::Hidden);
+                        xf.set_if_neq(Transform::IDENTITY);
                         bounds.set_if_neq(crate::legacy_blend::DynamicLegacyBounds::Empty);
                     }
                 }
@@ -4546,16 +4588,19 @@ fn draw_blades(
         blade.glow_empty = false;
         let length = current * unit;
         let start = origin + dir * length;
+        let mid = (origin + start) * 0.5;
         let pad = Vec3::splat((blade.radius.max(6.0) * 1.5) * unit);
         let blade_bounds = crate::legacy_blend::DynamicLegacyBounds::Box(
             bevy::camera::primitives::Aabb::from_min_max(
-                origin.min(start) - pad,
-                origin.max(start) + pad,
+                (origin.min(start) - pad) - mid,
+                (origin.max(start) + pad) - mid,
             ),
         );
+        let blade_xf = Transform::from_translation(mid);
         for &entity in &blade.glow_entities {
-            if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+            if let Ok((mut vis, mut xf, mut bounds)) = part_vis.get_mut(entity) {
                 vis.set_if_neq(Visibility::Inherited);
+                xf.set_if_neq(blade_xf);
                 bounds.set_if_neq(blade_bounds);
             }
         }
@@ -4578,7 +4623,7 @@ fn draw_blades(
             let (meshes, ..) = stores.assets();
             for part in &blade.shipped {
                 if let Some(mut asset) = meshes.get_mut(&part.mesh) {
-                    *asset = part.mesh(hilt, (blade.origin, blade.dir), stretch);
+                    *asset = part.mesh(hilt, (blade.origin, blade.dir), stretch, mid);
                 }
             }
             continue;
@@ -4603,7 +4648,7 @@ fn draw_blades(
                 (-right + up, [0.0, 0.0]),
             ];
             for (corner, uv) in corners {
-                positions.push((centre + corner * r).to_array());
+                positions.push(((centre - mid) + corner * r).to_array());
                 uvs.push(uv);
             }
         };
@@ -4631,10 +4676,10 @@ fn draw_blades(
         let side = (start - eye).cross(end - eye).normalize_or_zero();
         let w = (blade.radius / 3.0 + flicker(seconds, salt + 2) * range) * fatter * unit;
         let core = vec![
-            (start + side * w).to_array(),
-            (start - side * w).to_array(),
-            (end - side * w).to_array(),
-            (end + side * w).to_array(),
+            ((start - mid) + side * w).to_array(),
+            ((start - mid) - side * w).to_array(),
+            ((end - mid) - side * w).to_array(),
+            ((end - mid) + side * w).to_array(),
         ];
         let core_uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let core = Quads {
@@ -4843,5 +4888,279 @@ pub(crate) fn background_geometry_probe() -> Result<String, String> {
     sim::probe::check(
         room_ok && obj_solid,
         format!("{room_diag} obj_solid={obj_solid}"),
+    )
+}
+
+/// Visual regression probes for scene spawning (#1010 multi-hop headgear owner
+/// tag resolution and dc1578531/gh998 centered blade bounds & opaque-only glow).
+#[cfg(feature = "probes")]
+pub fn visual_probes() -> sim::probe::Checks {
+    vec![
+        (
+            "two-hop hooked headgear resolves root body owner_tag",
+            headgear_owner_tag_probe(),
+        ),
+        (
+            "blade glow centers local vertices and gates shipped glow to opaque core",
+            blade_centering_and_glow_probe(),
+        ),
+        (
+            "empty creature weapon model falls back to variation 001",
+            creature_weapon_fallback_probe(),
+        ),
+        (
+            "dead baked klm with isolated hot outlier falls back to stored fill",
+            dead_klm_fallback_probe(),
+        ),
+    ]
+}
+
+#[cfg(feature = "probes")]
+fn headgear_owner_tag_probe() -> Result<String, String> {
+    use std::collections::BTreeMap;
+
+    use asset_odyssey::model::ModelIr;
+    use asset_odyssey::texture::TextureIr;
+    use bevy::ecs::system::SystemState;
+    use fmt_odyssey::mdl::{Face, Mesh as MdlMesh, Model, Node};
+    use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
+    use fmt_odyssey::txi::Txi;
+
+    let make_model = |name: &str| {
+        let mesh = MdlMesh {
+            bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            textures: ["dan_grass07".into(), "".into(), "".into(), "".into()],
+            diffuse: [1.0; 3],
+            ambient: [1.0; 3],
+            transparency_hint: 0,
+            render: true,
+            shadow: false,
+            lightmapped: false,
+            background: false,
+            beaming: false,
+            rotate_texture: false,
+            animate_uv: None,
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uv1: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            uv2: Vec::new(),
+            faces: vec![Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [0xffff; 3],
+                vertices: [0, 1, 2],
+            }],
+            indices: Vec::new(),
+            skin: None,
+            dangly: None,
+            aabb: None,
+            saber: false,
+        };
+        ModelIr::from_model(&Model {
+            name: name.into(),
+            classification: 0,
+            subclassification: 0,
+            affected_by_fog: true,
+            supermodel: None,
+            bounding_box: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            radius: 1.0,
+            animation_scale: 1.0,
+            root: Node {
+                flags: 0x0021,
+                number: 0,
+                name: format!("{name}_root"),
+                position: [0.0; 3],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                controllers: Vec::new(),
+                light: None,
+                reference: None,
+                emitter: None,
+                mesh: Some(mesh),
+                children: Vec::new(),
+                animated: false,
+            },
+            animations: Vec::new(),
+        })
+    };
+
+    let mut textures = BTreeMap::new();
+    let tex = TextureIr::from_texture(
+        &Texture {
+            format: PixelFormat::Rgb8,
+            layers: vec![vec![Mip {
+                width: 4,
+                height: 4,
+                data: vec![128; 48],
+            }]],
+            cube: false,
+            txi: Txi::default(),
+            bottom_up: true,
+            missing_mips: 0,
+            declared_size: None,
+            mips_stored: true,
+            header_key: None,
+        },
+        None,
+    )
+    .ok_or_else(|| "failed to build test TextureIr".to_string())?;
+    textures.insert("dan_grass07".to_string(), tex);
+
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<OdysseyMaterial>>();
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    world.init_resource::<Assets<ShaderBuffer>>();
+    world.init_resource::<crate::dangly::SwaySlots>();
+
+    let parent = world.spawn_empty().id();
+    let area = AreaLight::ambient([0.5; 3]);
+    let body = Placed::at(make_model("body"), [0.0; 3]);
+    let mut head = Placed::at(make_model("head"), [0.0; 3]);
+    head.hook = Some((0, 0));
+    let mut headgear = Placed::at(make_model("i_mask_010"), [0.0; 3]);
+    headgear.hook = Some((1, 0));
+
+    let mut state: SystemState<(Commands, ModelAssets)> = SystemState::new(&mut world);
+    {
+        let (mut commands, mut assets) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        let (images, mut stores) = assets.split();
+        let mut spawner = Spawner::new(&textures, area, images);
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&body, 0, false),
+            (parent, Transform::IDENTITY),
+        );
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&head, 1, false),
+            (parent, Transform::IDENTITY),
+        );
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&headgear, 2, false),
+            (parent, Transform::IDENTITY),
+        );
+    }
+    state.apply(&mut world);
+
+    let mut q = world.query::<&bevy::mesh::MeshTag>();
+    let expected = owner_tag(0).value;
+    let tags: Vec<u32> = q.iter(&world).map(|tag| tag.value).collect();
+    let all_root = tags.len() == 3 && tags.iter().all(|&tag| tag == expected);
+    sim::probe::check(all_root, format!("expected=0x{expected:x} tags={tags:?}"))
+}
+
+#[cfg(feature = "probes")]
+fn blade_centering_and_glow_probe() -> Result<String, String> {
+    let hilt = GlobalTransform::from_translation(Vec3::new(100.0, 25.0, -40.0));
+    let center = Vec3::new(100.0, 25.5, -40.0);
+    let shipped = Shipped {
+        mesh: Handle::default(),
+        positions: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+        normals: vec![Vec3::Z, Vec3::Z],
+        uvs: vec![[0.0, 0.0], [1.0, 1.0]],
+        indices: vec![],
+    };
+    let mesh = shipped.mesh(&hilt, (Vec3::ZERO, Vec3::Y), 1.0, center);
+    let positions = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|attr| attr.as_float3())
+        .ok_or_else(|| "missing position attribute".to_string())?;
+    let centered_ok = (Vec3::from_array(positions[0]) - Vec3::new(0.0, -0.5, 0.0)).length() < 1e-4
+        && (Vec3::from_array(positions[1]) - Vec3::new(0.0, 0.5, 0.0)).length() < 1e-4;
+    let opaque_glow = shipped_glow(Surface::Opaque);
+    let additive_glow = shipped_glow(Surface::Additive);
+    let glow_ok =
+        (opaque_glow - BLADE_CORE_GLOW).abs() < 1e-5 && (additive_glow - 1.0).abs() < 1e-5;
+    sim::probe::check(
+        centered_ok && glow_ok,
+        format!("pos={positions:?} opaque={opaque_glow} additive={additive_glow}"),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn creature_weapon_fallback_probe() -> Result<String, String> {
+    use std::collections::BTreeMap;
+
+    let name_ok = crate::viewer::weapon_fallback_name("w_hvyblstr_006").as_deref()
+        == Some("w_hvyblstr_001")
+        && crate::viewer::weapon_fallback_name("w_hvyblstr_001").is_none()
+        && crate::viewer::weapon_fallback_name("g_w_null").is_none();
+    let k1_status = match crate::k1_resolver() {
+        Some(resolver) => {
+            let mut cache = BTreeMap::new();
+            let loaded = crate::viewer::load_weapon_model(&mut cache, &resolver, "w_hvyblstr_006")?;
+            let ok = loaded.as_ref().is_some_and(|ir| !ir.meshes.is_empty());
+            if !ok {
+                return Err(format!(
+                    "K1 w_hvyblstr_006 fallback resolved={:?}",
+                    loaded.map(|ir| (ir.name, ir.meshes.len()))
+                ));
+            }
+            format!("k1_resolved={}", loaded.unwrap().name)
+        }
+        None => "no_k1_install".to_string(),
+    };
+    sim::probe::check(name_ok, k1_status)
+}
+
+#[cfg(feature = "probes")]
+fn dead_klm_fallback_probe() -> Result<String, String> {
+    use asset_odyssey::lightmap::pack_texel;
+    use asset_odyssey::texture::{Encoding, TextureIr};
+    use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
+    use fmt_odyssey::txi::Txi;
+
+    let stored = TextureIr::from_texture(
+        &Texture {
+            format: PixelFormat::Rgb8,
+            layers: vec![vec![Mip {
+                width: 8,
+                height: 8,
+                data: vec![48; 8 * 8 * 3],
+            }]],
+            cube: false,
+            txi: Txi::default(),
+            bottom_up: true,
+            missing_mips: 0,
+            declared_size: None,
+            mips_stored: true,
+            header_key: None,
+        },
+        None,
+    )
+    .ok_or_else(|| "failed to build stored TextureIr".to_string())?;
+
+    let mut klm_bytes = Vec::with_capacity(64 * 8);
+    klm_bytes.extend_from_slice(&pack_texel([0.052, 0.052, 0.052, 1.0]));
+    for _ in 1..64 {
+        klm_bytes.extend_from_slice(&pack_texel([0.0001, 0.0001, 0.0001, 1.0]));
+    }
+    let klm = TextureIr {
+        encoding: Encoding::Rgba16Float,
+        mips: vec![klm_bytes],
+        ..stored.clone()
+    };
+    let dead_outlier = crate::viewer::klm_is_dead(&klm, &stored);
+
+    let mut lit_bytes = Vec::with_capacity(64 * 8);
+    for _ in 0..64 {
+        lit_bytes.extend_from_slice(&pack_texel([0.05, 0.05, 0.05, 1.0]));
+    }
+    let lit_klm = TextureIr {
+        mips: vec![lit_bytes],
+        ..klm
+    };
+    let keep_lit = !crate::viewer::klm_is_dead(&lit_klm, &stored);
+    sim::probe::check(
+        dead_outlier && keep_lit,
+        format!("dead_outlier={dead_outlier} keep_lit={keep_lit}"),
     )
 }
