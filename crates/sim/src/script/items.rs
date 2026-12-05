@@ -349,6 +349,28 @@ impl State {
         ObjectId(id)
     }
 
+    /// Record a datapad template as previously carried by `PARTY`.
+    fn record_seen(&mut self, holder: u32, slot: Option<u8>, datapad: bool, template: &str) {
+        if datapad && holder == PARTY && slot.is_none() {
+            self.seen_templates.insert(template.to_ascii_lowercase());
+        }
+    }
+
+    /// Seed `seen_templates` from datapads currently carried by `PARTY`.
+    pub(crate) fn record_party_seen_templates(&mut self, catalog: &Catalog) {
+        let templates: Vec<String> = self
+            .items
+            .held_by(PARTY)
+            .filter(|(_, item)| item.slot.is_none())
+            .filter(|(_, item)| {
+                self.item_facts(catalog, &item.template)
+                    .is_some_and(|facts| facts.datapad)
+            })
+            .map(|(_, item)| item.template.to_ascii_lowercase())
+            .collect();
+        self.seen_templates.extend(templates);
+    }
+
     /// A new item of `facts`' template with `holder`, a stack of its own.
     fn new_item(
         &mut self,
@@ -359,6 +381,7 @@ impl State {
     ) -> ObjectId {
         let id = FIRST_ITEM + self.next_item;
         self.next_item += 1;
+        self.record_seen(holder, slot, facts.datapad, &facts.template);
         self.items.insert(
             id,
             Item {
@@ -437,15 +460,16 @@ impl State {
         let Some(adding) = self.items.get(&item).cloned() else {
             return;
         };
-        let most = self
-            .item_facts(catalog, &adding.template)
-            .map_or(1, |facts| facts.stacking);
+        let facts = self.item_facts(catalog, &adding.template);
+        let most = facts.map_or(1, |facts| facts.stacking);
+        let datapad = facts.is_some_and(|facts| facts.datapad);
         let (left, _) = self.fill_stacks(holder, kind_of(&adding), most, adding.stack, Some(item));
         if left == 0 {
             self.items.remove(&item);
         } else if let Some(mut moved) = self.items.get_mut(&item) {
             (moved.holder, moved.slot, moved.stack) = (holder, None, left);
         }
+        self.record_seen(holder, None, datapad, &adding.template);
     }
 
     /// `object`'s starting items (a module's first visit, or as it is
@@ -706,9 +730,11 @@ impl State {
             .ok_or(Notice::CannotUse)?;
         let carried = held.holder == holder(view, &self.party, who) && held.slot.is_none();
         let worn = held.holder == who.0 && held.slot.is_some();
+        let hands_locked = super::row_hands_locked(Some(library), view.appearance(who));
         let row = spell_for(library, facts, race, target == who)
             .filter(|_| (carried || worn) && facts.ready(worn))
             .filter(|row| target == who || within(library, *row, from, at))
+            .filter(|row| !(hands_locked && crate::combat::items::use_of(*row).is_some()))
             .ok_or(Notice::CannotUse)?;
         let pressed =
             target == who && crate::combat::items::use_of(row).is_some_and(|known| !known.thrown());
@@ -1053,8 +1079,16 @@ impl State {
     }
 
     /// Why `wearer` may not use `facts` (a proficiency it lacks, the
-    /// item's use limits), as `wear` refuses it; `None` when it may.
+    /// item's use limits, or a two-handed / double-bladed weapon when its off
+    /// hand is locked), as `wear` refuses it; `None` when it may.
     pub fn equip_refusal(facts: &ItemFacts, wearer: &Wearer) -> Option<Notice> {
+        if slots::locked(wearer.locked, slots::LEFT_WEAPON)
+            && facts.weapon.is_some_and(|w| {
+                !w.one_handed() || w.build & crate::combat::sheet::build::DOUBLE != 0
+            })
+        {
+            return Some(Notice::Line(properties::refusals::LOCKED_SLOT));
+        }
         if !passive::may_equip(&wearer.feats, &facts.needs) {
             return Some(Notice::Line(passive::NOT_PROFICIENT));
         }

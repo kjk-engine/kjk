@@ -656,10 +656,12 @@ enum RunRect {
 
 fn project_run_rect(
     clip_from_world: Mat4,
+    cam_world: Vec3,
     vp: [u32; 4],
     entities: &[MainEntity],
     bounds: &LegacyBounds,
 ) -> RunRect {
+    const NEAR_W: f32 = 1e-4;
     let vp_x = vp[0] as f32;
     let vp_y = vp[1] as f32;
     let vp_w = vp[2].saturating_sub(vp[0]) as f32;
@@ -679,35 +681,59 @@ fn project_run_rect(
             continue;
         };
         let clip_from_local = clip_from_world * world_from_local;
+        let mut clips = [Vec4::ZERO; 8];
         let mut behind = 0u32;
         let mut ent_min_x = f32::INFINITY;
         let mut ent_min_y = f32::INFINITY;
         let mut ent_max_x = f32::NEG_INFINITY;
         let mut ent_max_y = f32::NEG_INFINITY;
-        for sx in [-1.0_f32, 1.0] {
-            for sy in [-1.0_f32, 1.0] {
-                for sz in [-1.0_f32, 1.0] {
-                    let local = center + Vec3::new(sx * half.x, sy * half.y, sz * half.z);
-                    let clip = clip_from_local * local.extend(1.0);
-                    if clip.w <= 1e-4 {
-                        behind += 1;
-                    } else {
-                        let inv_w = 1.0 / clip.w;
-                        let px = vp_x + (clip.x * inv_w * 0.5 + 0.5) * vp_w;
-                        let py = vp_y + (0.5 - clip.y * inv_w * 0.5) * vp_h;
-                        ent_min_x = ent_min_x.min(px);
-                        ent_min_y = ent_min_y.min(py);
-                        ent_max_x = ent_max_x.max(px);
-                        ent_max_y = ent_max_y.max(py);
-                    }
-                }
+        let mut include_clip = |clip: Vec4| {
+            let inv_w = 1.0 / clip.w.max(NEAR_W);
+            let px = vp_x + (clip.x * inv_w * 0.5 + 0.5) * vp_w;
+            let py = vp_y + (0.5 - clip.y * inv_w * 0.5) * vp_h;
+            ent_min_x = ent_min_x.min(px);
+            ent_min_y = ent_min_y.min(py);
+            ent_max_x = ent_max_x.max(px);
+            ent_max_y = ent_max_y.max(py);
+        };
+        for (idx, clip) in clips.iter_mut().enumerate() {
+            let sx = if (idx & 1) != 0 { 1.0_f32 } else { -1.0 };
+            let sy = if (idx & 2) != 0 { 1.0_f32 } else { -1.0 };
+            let sz = if (idx & 4) != 0 { 1.0_f32 } else { -1.0 };
+            let local = center + Vec3::new(sx * half.x, sy * half.y, sz * half.z);
+            *clip = clip_from_local * local.extend(1.0);
+            if clip.w <= NEAR_W {
+                behind += 1;
+            } else {
+                include_clip(*clip);
             }
         }
         if behind == 8 {
             continue;
         }
         if behind > 0 {
-            return RunRect::Full;
+            let local_cam = if world_from_local == Mat4::IDENTITY {
+                cam_world
+            } else {
+                world_from_local.inverse().transform_point3(cam_world)
+            };
+            if (local_cam - center).abs().cmple(half).all() {
+                return RunRect::Full;
+            }
+            for axis in 0..3 {
+                let bit = 1usize << axis;
+                for i in 0..8 {
+                    if (i & bit) != 0 {
+                        continue;
+                    }
+                    let a = clips[i];
+                    let b = clips[i | bit];
+                    if (a.w > NEAR_W) != (b.w > NEAR_W) {
+                        let t = ((NEAR_W - a.w) / (b.w - a.w)).clamp(0.0, 1.0);
+                        include_clip(a.lerp(b, t));
+                    }
+                }
+            }
         }
         min_x = min_x.min(ent_min_x);
         min_y = min_y.min(ent_min_y);
@@ -855,6 +881,7 @@ fn draw_legacy_blend(
 
         let rect = project_run_rect(
             clip_from_world,
+            extracted.world_from_view.translation(),
             frame.bounds,
             &held.item_entities[run.range.clone()],
             &bounds,

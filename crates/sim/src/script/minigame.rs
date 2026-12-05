@@ -233,6 +233,7 @@ pub(super) fn call(
             "SetSphereRadius" => {
                 if let Some(mover) = thing(0).and_then(|n| course.movers.get_mut(n)) {
                     mover.radius = float(args, 1);
+                    mover.reach = 0.0;
                 }
             }
             "SetNumLoops" => {

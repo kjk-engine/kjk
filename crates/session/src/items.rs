@@ -253,6 +253,8 @@ fn read_facts(tables: &mut Tables, name: &str) -> Option<ItemFacts> {
             shield: item_type == Some(20),
             // `itemtype` 48: TSL's wrist launcher (base item 91).
             launcher: item_type == Some(48),
+            // `itemtype` 24: datapad.
+            datapad: item_type == Some(asset_odyssey::item::item_type::DATAPAD),
             force_item: item_type.map_or(0, force_item),
         }
         .made(),

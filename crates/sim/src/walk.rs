@@ -674,7 +674,7 @@ pub trait Ways {
 }
 
 /// `ways`, and whether the walk waits at a shut door: true for a script's
-/// move to an object (`script::actions::waits_at_doors`). Such a walk with
+/// move to an object (`script::actions::walks_to_doors`). Such a walk with
 /// no way past the doors as they stand plans through those that will not
 /// open for it (a locked door), walks up to the door and waits there, never
 /// passing it, and walks on once it opens. TSL's `ActionMoveToObject` keeps

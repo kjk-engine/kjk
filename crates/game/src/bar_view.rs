@@ -145,9 +145,19 @@ pub(crate) fn with_bar_of<R>(
     level: &sim::Level,
     run: impl FnOnce(&Means, &Rules) -> R,
 ) -> Option<R> {
-    let sheet = crate::cast::worn_sheet(snapshot, body, level);
+    let mut sheet = crate::cast::worn_sheet(snapshot, body, level);
     let fighter = body.fighter.as_ref()?;
     let library = level.scripts().map(|library| &**library);
+    let persona = match body.kind {
+        sim::Kind::Avatar(seat) => sim::persona::of(&snapshot.personas, seat),
+        _ => None,
+    };
+    let instances = sim::Instances::in_snapshot(level, snapshot);
+    let data = instances.of_entity(body);
+    let hands_locked = sim::script::body_hands_locked(library, fighter.look, data, persona);
+    if hands_locked {
+        sheet.items = Default::default();
+    }
     let mines =
         library.is_some_and(|library| sim::traps::party_has_kit(&snapshot.goods, library.items()));
     let devices = library.map_or(Vec::new(), |library| {

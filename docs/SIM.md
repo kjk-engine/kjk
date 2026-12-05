@@ -146,43 +146,44 @@ of the host.
 | 6 | `input.hold_talkers` | `hold_talkers` | InputResolve | |
 | 7 | `input.restrict_seats` | `restrict_seats` | InputResolve | |
 | 8 | `input.ready_grenades` | `ready_grenades` | InputResolve | |
-| 9 | `decide.faces` | `made_faces` | Decision | |
-| 10 | `decide.minds` | `minds::think` | Decision | Yes |
-| 11 | `pre.force` | `powers::force` | PreMotion | |
-| 12 | `pre.stances` | `stances::picks` | PreMotion | |
-| 13 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
-| 14 | `move.actors` | `move_actors` | Locomotion | |
-| 15 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
-| 16 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
-| 17 | `combat.fire` | `fire` | ActionCombat | |
-| 18 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
-| 19 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
-| 20 | `combat.grapples` | `grapples::grapples` | ActionCombat | Yes |
-| 21 | `combat.bolts` | `fly` | ActionCombat | |
-| 22 | `hit.hurt` | `hurt` | HitResolution | |
-| 23 | `hit.objects` | `objects::objects` | HitResolution | |
-| 24 | `hit.party_combat` | `party::combat` | HitResolution | |
-| 25 | `hit.falls` | `falls::falls` | HitResolution | Yes |
-| 26 | `world.interact` | `interact` | WorldInteract | |
-| 27 | `world.party_ready` | `party::ready` | WorldInteract | |
-| 28 | `world.containers` | `containers::containers` | WorldInteract | |
-| 29 | `world.locks` | `locks::locks` | WorldInteract | Yes |
-| 30 | `world.covert` | `covert::covert` | WorldInteract | Yes |
-| 31 | `world.wander` | `wander` | WorldInteract | |
-| 32 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
-| 33 | `post.integrate` | `integrate` | PostMotion | |
-| 34 | `post.explore` | `charting::explore` | PostMotion | Yes |
-| 35 | `post.expire` | `expire` | PostMotion | |
-| 36 | `post.history` | `history::remember` | PostMotion | Yes |
-| 37 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
-| 38 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
-| 39 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
-| 40 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
-| 41 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
-| 42 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
+| 9 | `input.opening_doors` | `tick_opening_doors` | InputResolve | |
+| 10 | `decide.faces` | `made_faces` | Decision | |
+| 11 | `decide.minds` | `minds::think` | Decision | Yes |
+| 12 | `pre.force` | `powers::force` | PreMotion | |
+| 13 | `pre.stances` | `stances::picks` | PreMotion | |
+| 14 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
+| 15 | `move.actors` | `move_actors` | Locomotion | |
+| 16 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
+| 17 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
+| 18 | `combat.fire` | `fire` | ActionCombat | |
+| 19 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
+| 20 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
+| 21 | `combat.grapples` | `grapples::grapples` | ActionCombat | Yes |
+| 22 | `combat.bolts` | `fly` | ActionCombat | |
+| 23 | `hit.hurt` | `hurt` | HitResolution | |
+| 24 | `hit.objects` | `objects::objects` | HitResolution | |
+| 25 | `hit.party_combat` | `party::combat` | HitResolution | |
+| 26 | `hit.falls` | `falls::falls` | HitResolution | Yes |
+| 27 | `world.interact` | `interact` | WorldInteract | |
+| 28 | `world.party_ready` | `party::ready` | WorldInteract | |
+| 29 | `world.containers` | `containers::containers` | WorldInteract | |
+| 30 | `world.locks` | `locks::locks` | WorldInteract | Yes |
+| 31 | `world.covert` | `covert::covert` | WorldInteract | Yes |
+| 32 | `world.wander` | `wander` | WorldInteract | |
+| 33 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
+| 34 | `post.integrate` | `integrate` | PostMotion | |
+| 35 | `post.explore` | `charting::explore` | PostMotion | Yes |
+| 36 | `post.expire` | `expire` | PostMotion | |
+| 37 | `post.history` | `history::remember` | PostMotion | Yes |
+| 38 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
+| 39 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
+| 40 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
+| 41 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
+| 42 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
+| 43 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
 
-Stages 2 to 42 run only while `party::running` is true. Stage 1 always
-runs. The condition `party::running` sits on the group of stages 2 to 42,
+Stages 2 to 43 run only while `party::running` is true. Stage 1 always
+runs. The condition `party::running` sits on the group of stages 2 to 43,
 so it is checked once per tick, after `party::breaks`. It must stay on the
 group. A script can pause the party in the middle of a tick, and a check
 before each system would then stop the systems after that script. The

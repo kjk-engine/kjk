@@ -2336,6 +2336,9 @@ fn compute_shading_normal(
 // At most this many fitted lights cast shadows at one fragment: the ones
 // that give it the most.
 const FITTED_CAST: u32 = 4u;
+// At `Shadows = Low`, trace at most two fitted lights per fragment while keeping
+// the real capsule occlusion loops.
+const FITTED_CAST_LOW: u32 = 2u;
 // A fitted light's source is this wide across its half (metres).
 const FITTED_SOURCE: f32 = 0.16;
 // The traced lights' shadows count for at most this many times their own
@@ -2517,14 +2520,17 @@ fn fitted_visibility(position: vec3<f32>, surface_normal: vec3<f32>, direction: 
 fn fitted_lights(
     position: vec3<f32>,
     normal: vec3<f32>,
+    spec_normal: vec3<f32>,
     surface_normal: vec3<f32>,
     has_normal: bool,
     room: u32,
     near: Near,
-    sunlit: f32,
+    shadow_sunlit: f32,
+    spec_sunlit: f32,
     wrap: f32,
     block_rooms: bool,
     do_spec: bool,
+    scale_spec_by_vis: bool,
     view_dir: vec3<f32>,
     roughness: f32,
     f0: vec3<f32>,
@@ -2549,6 +2555,7 @@ fn fitted_lights(
     trace_rooms = block_rooms && shadows.rays != 0u;
 }
     let casts = near.count != 0u || near.boxes != 0u || trace_rooms;
+    let cast_limit = select(FITTED_CAST, FITTED_CAST_LOW, shadows.low != 0u);
     // The lights that give the most: the way to each with how far it is,
     // and what it gives with how much that weighs.
     var ways: array<vec4<f32>, 4>;
@@ -2599,16 +2606,17 @@ fn fitted_lights(
         let window = 1.0 - edge * edge;
         let falloff = window * window / (1.0 + edge / (FIGHT_CORE * FIGHT_CORE));
         let colour = vec3<f32>(vec3<u32>(rest.x, rest.x >> 10u, rest.x >> 20u) & vec3<u32>(1023u));
-        let sun_mask = select(1.0, sunlit, radius >= SUN_RADIUS);
+        let sun_mask = select(1.0, shadow_sunlit, radius >= SUN_RADIUS);
         let given = colour * (falloff * facing * cone * sun_mask);
         sum = sum + given;
         if do_spec && has_normal {
-            spec_sum = spec_sum + colour * (falloff * cone * sun_mask) * ggx_spec(normal, view_dir, toward, roughness, f0);
+            let spec_sun_mask = select(1.0, spec_sunlit, radius >= SUN_RADIUS);
+            spec_sum = spec_sum + colour * (falloff * cone * spec_sun_mask) * ggx_spec(spec_normal, view_dir, toward, roughness, f0);
         }
         if casts {
             // It takes the place of the weakest of the lights kept.
             var weakest = 0u;
-            for (var k = 1u; k < FITTED_CAST; k++) {
+            for (var k = 1u; k < cast_limit; k++) {
                 if gives[k].w < gives[weakest].w {
                     weakest = k;
                 }
@@ -2624,7 +2632,7 @@ fn fitted_lights(
     if casts {
         var taken = vec3<f32>(0.0);
         var traced = 0.0;
-        for (var k = 0u; k < FITTED_CAST; k++) {
+        for (var k = 0u; k < cast_limit; k++) {
             if gives[k].w <= 0.0 {
                 continue;
             }
@@ -2639,7 +2647,7 @@ fn fitted_lights(
         lit = sum - taken * more;
     }
     let scale = FITTED_COLOUR_MOST / 1023.0;
-    let vis_ratio = select(1.0, saturate(dot(lit, LUMA) / max(dot(sum, LUMA), 1e-4)), casts);
+    let vis_ratio = select(1.0, saturate(dot(lit, LUMA) / max(dot(sum, LUMA), 1e-4)), casts && scale_spec_by_vis);
     return Fitted(max(lit, vec3<f32>(0.0)) * scale, sum * scale, max(spec_sum, vec3<f32>(0.0)) * (scale * vis_ratio));
 }
 }
@@ -3430,7 +3438,7 @@ fn water_modern_core(
     spec = spec + fight_highlights_pbr(in.world_position.xyz, w_normal, normal, v_dir, 0.10, f0, room, no_casters());
 @if(FITTED_LIGHTS) {
     if !is_opaque_water || cam_dist < 55.0 {
-        let water_fitted = fitted_lights(in.world_position.xyz, w_normal, normal, true, room, no_casters(), 0.0, 0.0, false, true, v_dir, 0.12, f0);
+        let water_fitted = fitted_lights(in.world_position.xyz, w_normal, w_normal, normal, true, room, no_casters(), 0.0, 0.0, 0.0, false, true, true, v_dir, 0.12, f0);
         spec = spec + water_fitted.spec * 0.75;
     }
 }
@@ -4387,7 +4395,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 @if(FITTED_LIGHTS) {
         // The area's light fittings light it as they light the rooms (only under fitted-light trials).
         if trial && !probed_bake {
-            let fitted_res = fitted_lights(position, fight_normal, surface_normal, has_normal, VIS_ROOMS, no_casters(), 1.0, COMBAT_WRAP, false, pbr_on && has_normal, view_dir, pbr.roughness, pbr.f0);
+            let fitted_res = fitted_lights(position, fight_normal, fight_normal, surface_normal, has_normal, VIS_ROOMS, no_casters(), 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
             fight = fight + fitted_res.lit * params.diffuse.rgb;
             if pbr_on {
                 pbr_spec = pbr_spec + fitted_res.spec;
@@ -4405,17 +4413,21 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             var direct_lin = vec3<f32>(0.0);
             var incident_direct = vec3<f32>(0.0);
 @if(FITTED_LIGHTS) {
+            let s_lit = select(1.0, 0.0, probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5);
             let fitted_res = fitted_lights(
                 position,
+                fight_normal,
                 fight_normal,
                 surface_normal,
                 has_normal,
                 model_room,
                 near,
-                select(1.0, 0.0, probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5),
+                s_lit,
+                s_lit,
                 0.0,
                 true,
                 pbr_on && has_normal,
+                true,
                 view_dir,
                 pbr.roughness,
                 pbr.f0,
@@ -4578,32 +4590,42 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 @if(FITTED_LIGHTS) {
         let surf_normal = select(vec3<f32>(0.0), fitted_normal, has_normal);
         if trial && !baked_room {
-            let fitted_res = fitted_lights(in.world_position.xyz, spec_normal, surf_normal, has_normal, room, near, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, view_dir, pbr.roughness, pbr.f0);
+            let fitted_res = fitted_lights(in.world_position.xyz, spec_normal, spec_normal, surf_normal, has_normal, room, near, 1.0, 1.0, COMBAT_WRAP, false, pbr_on && has_normal, true, view_dir, pbr.roughness, pbr.f0);
             fight = fight + fitted_res.lit * unshadowed;
             if pbr_on && !is_room_emissive {
                 pbr_spec = pbr_spec + fitted_res.spec * unshadowed;
             }
         } else if baked_room {
-            if near.count != 0u {
+            let do_shadow = near.count != 0u;
+            let base_baked_lin = decode_22(min(baked, vec3<f32>(1.0)) * unshadowed)
+                + baked_linear_hdr * unshadowed;
+            let want_spec = pbr_on && has_normal && !is_room_emissive
+                && dot(base_baked_lin, LUMA) * 1.6 > 0.01;
+            if do_shadow || want_spec {
                 // The bake holds the fittings' light and static placeables' shadows,
                 // so only dynamic character casters shadow the fitted lights here.
-                let room_sunlit = select(0.0, lightmap_texel.a, probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5);
-                let given = fitted_lights(in.world_position.xyz, fitted_normal, surf_normal, has_normal, room, characters_only(near), room_sunlit, COMBAT_WRAP, false, false, view_dir, pbr.roughness, pbr.f0);
-                // Where no fitting reaches, nothing is blocked.
-                let whole = dot(given.whole, LUMA);
-                if whole > 1e-4 {
-                    let share = saturate(dot(given.lit, LUMA) / whole);
-                    fitted_kept = mix(FITTED_BOUNCE, 1.0, share);
+                let room_sunlit = select(0.0, lightmap_texel.a, do_shadow && probe_list.sun_way.w > 0.5 && probe_list.sun_curve.w < 0.5);
+                var room_near = no_casters();
+                if do_shadow {
+                    room_near = characters_only(near);
                 }
-                lighting = lighting * fitted_kept;
-            }
-            if pbr_on && has_normal && !is_room_emissive {
-                let baked_ext_lin = decode_22(min(baked, vec3<f32>(1.0)) * (unshadowed * fitted_kept))
-                    + baked_linear_hdr * (unshadowed * fitted_kept);
-                let room_spec_vis = clamp(dot(baked_ext_lin, LUMA) * 1.6, 0.0, 1.35);
-                if room_spec_vis > 0.01 {
-                    let room_spec = fitted_lights(in.world_position.xyz, spec_normal, surf_normal, has_normal, room, no_casters(), 0.0, COMBAT_WRAP, false, true, view_dir, pbr.roughness, pbr.f0).spec;
-                    pbr_spec = pbr_spec + room_spec * room_spec_vis;
+                let given = fitted_lights(in.world_position.xyz, fitted_normal, spec_normal, surf_normal, has_normal, room, room_near, room_sunlit, 0.0, COMBAT_WRAP, false, want_spec, false, view_dir, pbr.roughness, pbr.f0);
+                if do_shadow {
+                    // Where no fitting reaches, nothing is blocked.
+                    let whole = dot(given.whole, LUMA);
+                    if whole > 1e-4 {
+                        let share = saturate(dot(given.lit, LUMA) / whole);
+                        fitted_kept = mix(FITTED_BOUNCE, 1.0, share);
+                    }
+                    lighting = lighting * fitted_kept;
+                }
+                if want_spec {
+                    let baked_ext_lin = decode_22(min(baked, vec3<f32>(1.0)) * (unshadowed * fitted_kept))
+                        + baked_linear_hdr * (unshadowed * fitted_kept);
+                    let room_spec_vis = clamp(dot(baked_ext_lin, LUMA) * 1.6, 0.0, 1.35);
+                    if room_spec_vis > 0.01 {
+                        pbr_spec = pbr_spec + given.spec * room_spec_vis;
+                    }
                 }
             }
         }
@@ -4878,7 +4900,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 rt_dom = vec3<f32>(0.0);
 @if(FITTED_LIGHTS) {
                 let fb_room = mesh_room(in.instance_index);
-                let fb_res = fitted_lights(in.world_position.xyz, geom_normal, geom_normal, raw_has_normal, fb_room, near, 1.0, 0.0, true, false, view_dir, pbr.roughness, pbr.f0);
+                let fb_res = fitted_lights(in.world_position.xyz, geom_normal, geom_normal, geom_normal, raw_has_normal, fb_room, near, 1.0, 1.0, 0.0, true, false, true, view_dir, pbr.roughness, pbr.f0);
                 rt_irrad = rt_irrad + fb_res.lit;
 }
                 if probe_list.sun_way.w > 0.5 {

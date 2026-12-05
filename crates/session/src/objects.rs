@@ -191,6 +191,7 @@ fn object(instance: &Instance, talk: Option<&Tlk>, tsl: bool) -> ObjectData {
         state,
         // Read with the module's walkmeshes, after (`crate::doors`).
         ways: Ways::One,
+        open_ms: 0,
         scripts: instance.scripts.clone(),
         conversation: instance.conversation.clone(),
         // Read with the module's files, after (`crate::sheets`).

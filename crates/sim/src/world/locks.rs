@@ -349,7 +349,9 @@ pub(super) fn locks(
         locks.unlocked.push((id.0, by));
         dropped.push(at);
         if facts.kind == ObjectKind::Door {
-            object.state.open_by_other(facts.opening(Some(picker.at)));
+            object
+                .state
+                .open_by_other(facts.opening(Some(picker.at)), facts.open_ms);
             opened.0.push((id.0, Some(by), scripts::Opening::Opened));
         } else if facts.container {
             containers::hold(id.0, &mut object.state, picker.seat, by, &mut opened);

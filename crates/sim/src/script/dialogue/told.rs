@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// The non-silent player reply last chosen and applied immediately
+/// (`Step::pick`), carried on snapshots so clients log player dialogue lines
+/// chronologically in single-player even when the reply ends the talk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedReply {
+    pub seq: u32,
+    pub id: u32,
+    pub dialog: String,
+    pub reply: u32,
+    pub by: ObjectId,
+}
+
 /// The conversations, barks and custom tokens as everyone sees them: what
 /// a snapshot carries for views and for holding a talking player still.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -9,6 +21,7 @@ pub struct Told {
     pub conversations: Vec<Conversation>,
     pub barks: Vec<Bark>,
     pub tokens: BTreeMap<i32, String>,
+    pub picked: Option<PickedReply>,
 }
 
 impl Told {
@@ -38,15 +51,20 @@ impl Told {
 
     pub(crate) fn encode(&self, out: &mut Writer) {
         encode_told(out, &self.conversations, &self.barks, &self.tokens);
+        encode_picked(out, self.picked.as_ref());
     }
 
     /// As a snapshot carries it.
     pub(crate) fn decode(input: &mut Reader) -> Result<Told, DecodeError> {
-        Told::decode_since(
+        let mut told = Told::decode_since(
             input,
             crate::since::snapshot::REEL_NOTES,
             crate::since::snapshot::FEAT_COOP_SHARED_TALK,
-        )
+        )?;
+        if input.since(crate::since::snapshot::PERAGUS_TELOS_2026_12_04) {
+            told.picked = decode_picked(input)?;
+        }
+        Ok(told)
     }
 
     /// As bytes carry it whose format gained `Conversation::clip_from_ms`
@@ -289,4 +307,31 @@ pub(super) fn encode_told(
         out.u32(*n as u32);
         out.string(value);
     }
+}
+
+pub(super) fn encode_picked(out: &mut Writer, picked: Option<&PickedReply>) {
+    match picked {
+        None => out.u8(0),
+        Some(picked) => {
+            out.u8(1);
+            out.u32(picked.seq);
+            out.u32(picked.id);
+            out.string(&picked.dialog);
+            out.u32(picked.reply);
+            out.u32(picked.by.0);
+        }
+    }
+}
+
+pub(super) fn decode_picked(input: &mut Reader) -> Result<Option<PickedReply>, DecodeError> {
+    if input.u8()? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(PickedReply {
+        seq: input.u32()?,
+        id: input.u32()?,
+        dialog: input.string()?,
+        reply: input.u32()?,
+        by: ObjectId(input.u32()?),
+    }))
 }

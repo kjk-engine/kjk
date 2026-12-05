@@ -574,6 +574,9 @@ pub struct ObjectState {
     /// (`ChangeToStandardFaction`), so views on snapshots see it without
     /// reading script state; `None` keeps its template's `faction`.
     pub faction: Option<u8>,
+    /// Remaining duration (ms) of a door's opening animation after
+    /// transitioning from closed to open; counts down to 0 each running step.
+    pub opening_ms: u16,
 }
 
 /// `ObjectState::trap`'s bits.
@@ -611,11 +614,34 @@ impl ObjectState {
         hidden: false,
         player_closed: false,
         faction: None,
+        opening_ms: 0,
     };
+
+    fn start_opening(&mut self, open_ms: u16) {
+        // Only hold opening collision/visibility for doors that actually have an
+        // `opening1` clip duration (`open_ms > 0`); doors with `open_ms == 0`
+        // have no opening clip and open immediately.
+        self.opening_ms = open_ms;
+    }
+
+    /// Whether an opening door still blocks collision and visibility until
+    /// `DOOR_CLEAR_FRACTION` of its opening duration has elapsed.
+    pub fn blocking_opening(&self, open_ms: u16) -> bool {
+        if self.state == 0 || self.opening_ms == 0 || open_ms == 0 {
+            return false;
+        }
+        let clear_remaining = ((1.0 - rules::interaction::using::DOOR_CLEAR_FRACTION)
+            * f32::from(open_ms))
+        .round() as u16;
+        self.opening_ms > clear_remaining
+    }
 
     /// A door opened to `state` by anything but a player's use. The door
     /// forgets that a player closed it.
-    pub fn open_by_other(&mut self, state: u8) {
+    pub fn open_by_other(&mut self, state: u8, open_ms: u16) {
+        if self.state == 0 && state != 0 {
+            self.start_opening(open_ms);
+        }
         self.state = state;
         self.player_closed = false;
     }
@@ -623,12 +649,16 @@ impl ObjectState {
     /// A door a player closes.
     pub(crate) fn close_by_player(&mut self) {
         self.state = 0;
+        self.opening_ms = 0;
         self.player_closed = true;
     }
 
     /// A door a player opens: whether it opens quietly, which it does when
     /// a player closed it last.
-    pub(crate) fn reopen_by_player(&mut self, state: u8) -> bool {
+    pub(crate) fn reopen_by_player(&mut self, state: u8, open_ms: u16) -> bool {
+        if self.state == 0 && state != 0 {
+            self.start_opening(open_ms);
+        }
         self.state = state;
         std::mem::take(&mut self.player_closed)
     }
@@ -1016,6 +1046,18 @@ impl Fade {
         } else {
             self.from * (1.0 - done)
         }
+    }
+
+    /// Opacity threshold at which a fade holds the screen completely black.
+    const FULL_BLACK: f32 = 0.99;
+
+    /// Whether this fade currently holds the screen black (actively fading
+    /// out, or paused before fading in from full black).
+    pub fn holds_black(&self, now_ms: u64) -> bool {
+        self.out
+            || (self.wait_ms > 0
+                && now_ms < self.start_ms + u64::from(self.wait_ms)
+                && self.from >= Self::FULL_BLACK)
     }
 
     /// Whether the screen is clear at `now_ms` and stays so: a fade in run
@@ -3717,6 +3759,7 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
                 }
                 None => out.u8(0),
             }
+            out.u16(object.opening_ms);
         }
         None => out.u8(0),
     }
@@ -3912,6 +3955,11 @@ fn decode_entity(
                 }
             } else {
                 None
+            },
+            opening_ms: if input.since(crate::since::snapshot::PERAGUS_TELOS_2026_12_04) {
+                input.u16()?
+            } else {
+                0
             },
         }),
         _ => return Err(input.invalid("object flag", at)),

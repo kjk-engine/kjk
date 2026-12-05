@@ -370,8 +370,8 @@ pub(super) fn hidden_foes(base: &Snapshot) -> sim::probe::Checks {
 pub(super) fn gains() -> sim::probe::Checks {
     let (foe, other) = (sim::SimId(1), sim::SimId(2));
     let after = |d: f32, then: (sim::SimId, f32), seen: bool| {
-        let (gain, _) = gaining(None, (foe, d), seen, 0);
-        gaining(gain, then, seen, 30_000).1
+        let (gain, _) = gaining(None, (foe, d), melee_m().1, seen, 0);
+        gaining(gain, then, melee_m().1, seen, 30_000).1
     };
     let cases = [
         after(23.0, (foe, 23.0), true),
@@ -783,7 +783,9 @@ pub(super) fn picks() -> sim::probe::Checks {
                 ..Chase::default()
             };
             let foes = if at_hand { with_hand.clone() } else { apart.clone() };
-            let picked = chase.pick([0.0; 3], foes, |(id, _)| Some(*id) != unfit).map(|(id, _)| id);
+            let picked = chase
+                .pick([0.0; 3], melee_m().1, foes, |(id, _)| Some(*id) != unfit)
+                .map(|(id, _)| id);
             let detail = format!("fought {fought:?}, left out {unfit:?}: picked {picked:?}");
             (name, if picked == Some(expected) { Ok(detail) } else { Err(detail) })
         })

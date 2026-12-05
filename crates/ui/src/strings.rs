@@ -168,6 +168,7 @@ pub const PRESET_HIGH: &str = "High";
 pub const PRESET_ULTRA: &str = "Ultra";
 pub const PRESET_CUSTOM: &str = "Custom";
 pub const ANTI_ALIASING_HELP: &str = "Smooths jagged edges.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer.";
+pub const ANTI_ALIASING_AO_ACTIVE_NOTE: &str = "Ambient Occlusion is active with this Anti-Aliasing mode. On slower graphics cards, set Ambient Occlusion to Off if upscaling does not improve frame rate.";
 pub const V_SYNC: &str = "V-Sync";
 pub const V_SYNC_HELP: &str =
     "Synchronizes frames with your display refresh rate to prevent tearing.";

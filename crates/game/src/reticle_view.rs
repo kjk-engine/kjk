@@ -57,9 +57,10 @@ pub fn of(own: &EntityState, objects: &Instances, own_ms: f64, fov: f32) -> Opti
     if blaster == Blaster::Disruptor && shooting.steadying {
         return None;
     }
+    let cone = sim::combat::bloom::shot_cone(&ps, &shooting, blaster, now);
     Some(ReticleView {
         family: family_of(blaster),
-        cone: sim::combat::bloom::shot_cone(&ps, &shooting, blaster, now),
+        cone,
         fov,
     })
 }

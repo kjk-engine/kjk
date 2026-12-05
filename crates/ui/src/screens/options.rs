@@ -1641,9 +1641,12 @@ impl Page {
                     true => strings::MOVIE_DUELS_HILTS,
                     false => strings::NEEDS_MOVIE_DUELS,
                 });
+            let ao_note = (line.kind.key() == Some(ANTIALIAS) && ao_can_run(vm) && !ao_is_off(vm))
+                .then_some(strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
             let needs = (line.kind.key())
                 .and_then(|key| session_note(vm, key))
-                .or(needs);
+                .or(needs)
+                .or(ao_note);
             return line.help.state_after(needs, vm);
         }
         let focus = self.focus.as_deref();

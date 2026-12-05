@@ -113,6 +113,8 @@ stages! {
     InputRestrictSeats => ("input.restrict_seats", InputResolve, false),
     /// `ready_grenades`.
     InputReadyGrenades => ("input.ready_grenades", InputResolve, false),
+    /// `tick_opening_doors`.
+    InputOpeningDoors => ("input.opening_doors", InputResolve, false),
     /// `made_faces`.
     DecideFaces => ("decide.faces", Decision, false),
     /// `minds::think`.

@@ -71,6 +71,8 @@ pub struct Arms<'a> {
     pub keyed: bool,
     /// Sorted by entity number.
     pub others: &'a [Other],
+    /// Whether `entity` (from `others`) is seen as hostile by this actor.
+    pub is_hostile: &'a dyn Fn(u32) -> bool,
     pub rng: &'a mut SimRng,
     /// A creature's enemy's eye (units), where its swings from ready aim.
     pub enemy: Option<math::Vec3>,

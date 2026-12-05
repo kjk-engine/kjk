@@ -223,6 +223,40 @@ pub fn shot_cone_with_rules(
     cone_with_rules(base, bloom, stance_with_rules(ps, shooting, book), book)
 }
 
+/// `(pellet_cone, aim_sway)` in degrees for a shot with `shards` bolts and
+/// intrinsic `base_spread`. Single-bolt weapons expand their shot cone
+/// directly (`aim_sway == 0`). Multi-pellet weapons (shotgun / flechette)
+/// narrow their pellet cone with aim and crouch (`stance.aiming`,
+/// `stance.crouched`) and turn any extra spread from hip fire, movement,
+/// jumping or bloom into aim-center sway instead.
+pub fn shot_spread_and_sway_with_rules(
+    ps: &MotionState,
+    shooting: &Shooting,
+    blaster: Blaster,
+    shards: u8,
+    base_spread: f32,
+    now: u64,
+    book: &rules::RuleBook,
+) -> (f32, f32) {
+    let stance = stance_with_rules(ps, shooting, book);
+    let bloom = settled(shooting, &tune_with_rules(blaster, book), now);
+    let total = cone_with_rules(
+        crate::combat::weapons::primary_with_rules(blaster, book).spread,
+        bloom,
+        stance,
+        book,
+    );
+    if shards > 1 {
+        let [_, aiming, crouched] = book.weapons.bloom.stance;
+        let by = |on: bool, factor: f32| if on { factor } else { 1.0 };
+        let pellet_cone = base_spread * by(stance.aiming, aiming) * by(stance.crouched, crouched);
+        let sway = (total - pellet_cone).max(0.0);
+        (pellet_cone, sway)
+    } else {
+        (total, 0.0)
+    }
+}
+
 /// A point inside a disc of `radius`, evenly over its area.
 pub fn disc(rng: &mut SimRng, radius: f32) -> [f32; 2] {
     let (sin, cos) = math::sin_cos_deg(rng.unit() * 360.0);

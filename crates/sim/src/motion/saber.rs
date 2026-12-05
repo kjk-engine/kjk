@@ -361,6 +361,7 @@ impl Move<'_, '_> {
             .binary_search_by_key(&entity, |other| other.entity)
             .ok()
             .map(|i| arms.others[i])
+            .filter(|other| (arms.is_hostile)(other.entity))
     }
 
     /// The body leaps along the flat view at `forward` with `up` (units/s).

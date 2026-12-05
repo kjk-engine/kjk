@@ -356,7 +356,10 @@ pub(super) fn use_object(
             if let Some(link) = facts.exit().filter(|_| !locked) {
                 Outcome::Leave(link.clone())
             } else if object.state.state == 0 && object.state.opens(facts.opens) {
-                let opening = if object.state.reopen_by_player(facts.opening(Some(from))) {
+                let opening = if object
+                    .state
+                    .reopen_by_player(facts.opening(Some(from)), facts.open_ms)
+                {
                     scripts::Opening::Reopened
                 } else {
                     scripts::Opening::Opened
@@ -420,6 +423,7 @@ pub(super) fn use_object(
 pub(crate) mod probes;
 #[cfg(feature = "probes")]
 pub use probes::{
-    Choosing, Walked, action_point_sight_probes, paralyzed_talker_probes, probes, script_probes,
-    security_walk_probes, walk_and_choose_from, walk_probes,
+    Choosing, Walked, action_point_sight_probes, companion_door_walk_during_held_probes,
+    door_opening_blocks_probes, key_required_unlock_action_probes, paralyzed_talker_probes, probes,
+    script_probes, security_walk_probes, walk_and_choose_from, walk_probes,
 };
