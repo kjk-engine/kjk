@@ -103,6 +103,9 @@ use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
 use asset_odyssey::sound::Group;
 
+#[cfg(feature = "probes")]
+pub mod probes;
+
 /// A character's middle, head and hand over its feet (metres) where its
 /// model has no node for them [verify].
 const IMPACT_M: f32 = 1.0;
@@ -485,6 +488,9 @@ struct Live {
     until: Option<u64>,
     lasting: bool,
     source: Option<SimId>,
+    /// The node of its row it stands on. A row names at most one model
+    /// for each node.
+    node: Node,
     frames: u32,
     kept: Kept,
     glows: bool,
@@ -1796,6 +1802,7 @@ fn spawn(
                 } else {
                     None
                 },
+                node,
                 frames: 0,
                 kept: asked.kept,
                 glows: asked.glows,
@@ -2105,19 +2112,23 @@ fn draw(
             crate::material::lamp_kind(ambient_only, dynamic_type)
         }
     };
-    let shown = |live: &&Live| live.frames >= HIDDEN_FRAMES;
-    let first = first_copies(
-        view.live
-            .iter()
-            .filter(shown)
-            .map(|live| live.kept.map(|kept| (kept, live.source))),
-    );
-    let lights: Vec<&Live> = view
+    let lamps: Vec<Lamp> = view
         .live
         .iter()
-        .filter(shown)
-        .zip(first)
-        .filter_map(|(live, first)| first.then_some(live))
+        .map(|live| Lamp {
+            shown: live.frames >= HIDDEN_FRAMES,
+            key: live.kept.map(|kept| LightKey {
+                kept,
+                node: live.node,
+                lasting: live.lasting,
+                source: live.source,
+            }),
+            glowing: live.glows && live.spawned.glow().is_some(),
+        })
+        .collect();
+    let lights: Vec<&Live> = lit_copies(&lamps)
+        .into_iter()
+        .map(|index| &view.live[index])
         .collect();
     let lit: Vec<crate::material::GpuLight> = {
         let transforms = posing.p0();
@@ -2379,29 +2390,53 @@ fn body_node(
         })
 }
 
-/// Which of the effects keyed by `keys` are the first copy of their key,
-/// in order. A key is the character and row the sim keeps a lasting effect
-/// as, with a beam's source. An effect with no key is always first.
+/// What a light of a lasting effect is shared by. That is the character
+/// and row the sim keeps the effect as, the node of the row's model, and a
+/// beam's source. A row's start models last and its end models do not, so
+/// an end model never shares the light of a start model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LightKey {
+    kept: (SimId, u16),
+    node: Node,
+    lasting: bool,
+    source: Option<SimId>,
+}
+
+/// What `lit_copies` reads of one model of an effect in play. `shown` is
+/// false while the model is still hidden after it was spawned
+/// (`HIDDEN_FRAMES`). `key` is None for an effect the sim does not keep.
+/// `glowing` is true when its particles give a glow this frame.
+#[derive(Debug, Clone, Copy)]
+struct Lamp {
+    shown: bool,
+    key: Option<LightKey>,
+    glowing: bool,
+}
+
+/// The places in `lamps` of the models whose lights are drawn, in order.
+/// A hidden model gives no light. A model with no key always gives its
+/// light. Of the shown models that share a key, only one gives a light.
+/// It is the first one that glows, or the first one when none glows.
 ///
 /// A script that applies a lasting effect again stacks one more copy on its
 /// object, as the original game does. TSL's damaged HK-47 takes a new sparks
 /// effect at the end of each conversation. Each copy's particles start from
-/// their own seed, so their glows can differ, and only the first copy lights.
-fn first_copies(keys: impl Iterator<Item = Option<((SimId, u16), Option<SimId>)>>) -> Vec<bool> {
-    let mut seen = Vec::new();
-    keys.map(|key| match key {
-        Some(key) if seen.contains(&key) => false,
-        Some(key) => {
-            seen.push(key);
-            true
+/// their own seed, so their glows can differ.
+fn lit_copies(lamps: &[Lamp]) -> Vec<usize> {
+    let mut chosen: Vec<(Option<LightKey>, usize)> = Vec::new();
+    for (index, lamp) in lamps.iter().enumerate().filter(|(_, lamp)| lamp.shown) {
+        let Some(key) = lamp.key else {
+            chosen.push((None, index));
+            continue;
+        };
+        match chosen.iter_mut().find(|(kept, _)| *kept == Some(key)) {
+            Some((_, first)) if lamp.glowing && !lamps[*first].glowing => *first = index,
+            Some(_) => {}
+            None => chosen.push((Some(key), index)),
         }
-        None => true,
-    })
-    .collect()
+    }
+    chosen.into_iter().map(|(_, index)| index).collect()
 }
-
-#[cfg(feature = "probes")]
-pub mod probes;
 
 /// A visual's glow (`fx_model::Spawned::glow`: its colour and how much of
 /// it there is) at `at` (Bevy's space) as a fight's light (`GLOW_*`).

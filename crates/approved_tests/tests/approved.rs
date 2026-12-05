@@ -1003,10 +1003,12 @@ fn capsule_shadows() {
 /// The lights of lasting script effects (`kjk::probes::stacked_effect_lights`),
 /// on effects made in the test. Eleven copies of one effect stacked on a
 /// creature, as eleven conversations leave the damaged HK-47's sparks in
-/// TSL's Ebon Hawk, give one light. Two different effects on one creature
-/// keep a light each, and so do effects with no key. Needs `--features rig`;
-/// no installs. (proposed 2026-12-05 for
-/// https://github.com/kjk-engine/kjk/issues/1025)
+/// TSL's Ebon Hawk, give one light for each of the effect's models. Two
+/// different effects on one creature keep a light each, and so do effects
+/// with no key. An effect's end model keeps its own light. A hidden copy
+/// gives no light, and a copy that glows is preferred to one that does not.
+/// Needs `--features rig`. It reads no installs. (proposed 2026-12-05 for
+/// https://github.com/kjk-engine/kjk/issues/1025, approved on 2026-12-05)
 #[test]
 fn stacked_effect_lights() {
     #[cfg(not(feature = "rig"))]
@@ -1015,7 +1017,7 @@ fn stacked_effect_lights() {
     probed(
         "stacked effect lights",
         &kjk::probes::stacked_effect_lights(),
-        2,
+        6,
     );
 }
 
