@@ -5595,16 +5595,25 @@ impl Engine<'_> {
                 [int(args, 2), int(args, 3)],
             ),
             // TSL's, its item creation not disabled: the workbench
-            // (`script::workbench`), of the character given, else the
-            // player; upgrading too unless disabled; the table a script
-            // names, else the bench's own.
+            // (`script::workbench`); upgrading too unless disabled; the
+            // table a script names, else the bench's own. Its maker is the
+            // character the player controls, as TSL's panel reads
+            // `GetPlayerCreature()` and not the creature the script gives
+            // (the benches' scripts give `GetFirstPC()`): the body standing
+            // in the conversation that opens it, a guest's own, else the
+            // party's leader. The breakdown yield then uses the maker's
+            // Repair too, where TSL's uses the given creature's.
             ShowUpgradeScreen | ShowChemicalUpgradeScreen
                 if bound == ShowChemicalUpgradeScreen || (args.len() > 1 && int(args, 2) == 0) =>
             {
                 let lab = bound == ShowChemicalUpgradeScreen;
                 let given = object(args, usize::from(!lab));
-                let maker = Some(given)
-                    .filter(|given| *given != ObjectId::INVALID)
+                let talk = &self.state.talk;
+                let maker = talk
+                    .user
+                    .filter(|user| talk.current.is_some() && self.view.seat_of(*user).is_some())
+                    .or_else(|| self.leading())
+                    .or(Some(given).filter(|given| *given != ObjectId::INVALID))
                     .or_else(|| self.main_characters().first().copied())
                     .unwrap_or(ObjectId::INVALID);
                 let list = match lab {

@@ -7,7 +7,11 @@
 //! (`G_I_DRDREPEQP001`, the "Repair Kit" the tutorial asks for), which is
 //! then made: the components spent, the kit carried. A second check makes
 //! sure T3-M4 starts the prologue with nothing in his hands, on his sheet
-//! as well as among his items. Skipped without TSL.
+//! as well as among his items. A third check opens the Ebon Hawk's bench
+//! (`k_workbench_bd`, 003ebo) while Bao-Dur leads the party. He must be
+//! its maker, as TSL's panel reads the character the player controls. An
+//! item that his skills reach and the main character's do not must then
+//! be made. Skipped without TSL.
 
 use std::sync::Arc;
 
@@ -30,6 +34,7 @@ pub fn probes() -> Checks {
     vec![
         ("tsl: the prologue's workbench breaks down and makes a repair kit", run(&discovery)),
         ("tsl: T3-M4 starts the prologue with empty hands", t3_unarmed(&discovery)),
+        ("tsl: the workbench uses the leading companion's skills", led(&discovery)),
     ]
 }
 
@@ -158,6 +163,113 @@ fn run(discovery: &vfs::Discovery) -> Result<String, String> {
         format!(
             "bench {opened:?}; blasters broken down for {yields:?} components; the kit's price \
              {price} of {before}, {left} left, kits carried {kits:?}, told {told:?}"
+        ),
+    )
+}
+
+/// A party member's total in skill `skill` as the bench reads it.
+fn rank(snapshot: &sim::Snapshot, library: &sim::script::Library, id: u32, skill: u8) -> Option<u8> {
+    let entity = snapshot.get(sim::SimId(id))?;
+    let (sheet, fighter) = (entity.sheet?, entity.fighter.as_ref()?);
+    let now = sim::combat::effects::sheet_now(sheet, fighter, snapshot.time_ms);
+    Some(sim::script::workbench::total(Some(library), &sheet, &now, skill))
+}
+
+/// Bao-Dur joins a main character without Repair and leads the party.
+/// The bench `k_workbench_bd` opens gives `GetFirstPC()`, the main
+/// character, yet the bench must be Bao-Dur's. An item that his skills
+/// reach and the main character's do not must be made.
+fn led(discovery: &vfs::Discovery) -> Result<String, String> {
+    let anims = Arc::new(sim::motion::AnimTable::stand_in());
+    let installer = Installer::new(discovery, Game::Kotor2, anims)?;
+    let run = Run {
+        seconds: 1,
+        skills: vec![(usize::from(sim::inventory::workshop::REPAIR), 0)],
+        party: vec!["p_baodur".into()],
+        ..Run::default()
+    };
+    let mut world = play(&installer, "003ebo", &run)?.world;
+    let main = crate::cast::me(&world.snapshot(), sim::Seat(0)).ok_or("no main character")?;
+    // The module's enter script, run in the step `--party` picks him in,
+    // takes the party apart; he is picked again on the screen after it.
+    let npc = *world
+        .script_state()
+        .party
+        .available
+        .keys()
+        .next()
+        .ok_or("Bao-Dur is not available")?;
+    let mut state = world.script_state().clone();
+    state.party.selection = Some(sim::script::party::Selection::in_play());
+    world.set_script_state(state);
+    step(&mut world, Some(Action::ChooseParty(Some([npc, u8::MAX]))));
+    let bao_dur = world
+        .script_state()
+        .party
+        .creatures()
+        .next()
+        .ok_or("Bao-Dur did not join")?;
+    step(&mut world, Some(Action::Lead(sim::SimId(bao_dur))));
+    let mut state = world.script_state().clone();
+    state.components = 5000;
+    world.set_script_state(state);
+    crate::by_hand::queue_scripts(&mut world, &["k_workbench_bd".into()])?;
+    let opened = (0..4)
+        .flat_map(|_| step(&mut world, None))
+        .find_map(|notice| match notice {
+            Notice::Show(Screen::Workbench(bench)) => Some(bench),
+            _ => None,
+        })
+        .ok_or("k_workbench_bd opened no workbench")?;
+    let library = world.level().scripts().cloned().ok_or("no scripts")?;
+    let snapshot = world.snapshot();
+    let ranks = |skill| {
+        Some((
+            rank(&snapshot, &library, main.0, skill)?,
+            rank(&snapshot, &library, bao_dur, skill)?,
+        ))
+    };
+    let shop = library.workshop();
+    let (row, recipe, (mine, his)) = shop
+        .table(&opened.list)
+        .ok_or(format!("{}: no such table", opened.list))?
+        .iter()
+        .enumerate()
+        .filter(|(_, recipe)| recipe.level == 0 && recipe.align == 0)
+        .find_map(|(row, recipe)| {
+            let (mine, his) = ranks(recipe.base_skill)?;
+            (recipe.open(his) && !recipe.open(mine)).then_some((row, recipe, (mine, his)))
+        })
+        .ok_or("no item Bao-Dur's skills reach and the main character's do not")?;
+    let bench = Workbench {
+        list: opened.list.clone(),
+        lab: opened.lab,
+        maker: opened.maker,
+    };
+    let held = |world: &sim::SimWorld| {
+        world
+            .script_state()
+            .items
+            .values()
+            .filter(|item| item.template == recipe.template && item.holder == sim::inventory::PARTY)
+            .count()
+    };
+    let before = held(&world);
+    let told = step(
+        &mut world,
+        Some(Action::Create {
+            bench,
+            row: row as u16,
+        }),
+    );
+    let made = held(&world) - before;
+    check(
+        opened.maker == bao_dur && made == 1,
+        format!(
+            "bench {opened:?} with Bao-Dur {bao_dur} leading and the main character {}; {} needs \
+             {} in skill {}, the main character has {mine} and Bao-Dur {his}; made {made}, told \
+             {told:?}",
+            main.0, recipe.template, recipe.skill, recipe.base_skill
         ),
     )
 }

@@ -313,7 +313,11 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   components. `kjk gui screen tsl workbench` (`chemical`) draws them for a
   stand-in maker; `kjk sim probes --only "tsl workbench"` opens the
   prologue's bench with its own script and makes the tutorial's repair
-  kit; UI probe `bench_screens`. Item names leave out TSL's sort keys in
+  kit. It also opens the Ebon Hawk's bench while Bao-Dur leads the party
+  and makes an item only his skills reach. The maker is the character the
+  player controls, as TSL's panel reads `GetPlayerCreature()`: the body
+  standing in the bench's conversation, else the party's leader, and not
+  the main character the benches' scripts pass. UI probe `bench_screens`. Item names leave out TSL's sort keys in
   braces (`{cr 02}Crystal, Rubat`, `fmt_odyssey::tlk::unbraced`, as
   conversations' lines do; UI probe `item_names_unbraced`), and so do
   objects' names wherever a screen shows one (the target label, a
