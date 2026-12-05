@@ -21,9 +21,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fmt_odyssey::text::CodePage;
-use fmt_odyssey::tlk::{TEXT_PRESENT, TlkEntry};
+use fmt_odyssey::tlk::{LENT_FLAG, TEXT_PRESENT, TlkEntry};
 use toml_edit::DocumentMut;
 
+use crate::id::RecordId;
 use crate::patch::{FieldOp, FieldValue, RecordPatch};
 use crate::powers::toml_files;
 
@@ -157,12 +158,24 @@ pub fn unwritable(text: &str) -> Option<char> {
 
 /// Numbers `lines`, given in load order and by key within each mod, from
 /// `first` on, and writes each text in the code page `page`. A character
-/// the code page cannot write is an error.
+/// the code page cannot write is an error. So is a number of `LENT_FLAG`
+/// or more, because the talk table reads such a number as a line lent by
+/// the other game (`fmt_odyssey::tlk::LENT_FLAG`).
 pub fn assign(lines: &[TextLine], first: u32, page: CodePage) -> Result<Vec<TalkLine>, String> {
     lines
         .iter()
-        .zip(first..)
-        .map(|(line, strref)| {
+        .enumerate()
+        .map(|(at, line)| {
+            let strref = u32::try_from(at)
+                .ok()
+                .and_then(|at| first.checked_add(at))
+                .filter(|strref| *strref < LENT_FLAG)
+                .ok_or_else(|| {
+                    format!(
+                        "{}: the line `{}` would be line {first} + {at} of the talk table, which holds at most {LENT_FLAG} lines",
+                        line.by, line.key
+                    )
+                })?;
             let text = line
                 .text
                 .chars()
@@ -185,45 +198,103 @@ pub fn assign(lines: &[TextLine], first: u32, page: CodePage) -> Result<Vec<Talk
         .collect()
 }
 
-/// Calls `found` with each string value of `patch` and replaces the value
-/// with the number `found` returns, if it returns one.
-fn each_string(
-    patch: &mut RecordPatch,
-    found: &mut dyn FnMut(&str) -> Result<Option<i64>, String>,
-) -> Result<(), String> {
-    fn visit(
-        value: &mut FieldValue,
-        found: &mut dyn FnMut(&str) -> Result<Option<i64>, String>,
-    ) -> Result<(), String> {
+/// The numbers of the mods' lines, by mod ID and key.
+#[derive(Clone, Debug, Default)]
+pub struct LineNumbers(BTreeMap<String, BTreeMap<String, u32>>);
+
+impl LineNumbers {
+    pub fn of(lines: &[TalkLine]) -> LineNumbers {
+        let mut numbers = LineNumbers::default();
+        for line in lines {
+            (numbers.0.entry(line.by.clone()).or_default()).insert(line.key.clone(), line.strref);
+        }
+        numbers
+    }
+
+    /// The number of the line `key` of the mod `by`.
+    pub fn get(&self, by: &str, key: &str) -> Option<u32> {
+        self.0.get(by)?.get(key).copied()
+    }
+}
+
+/// Where a string stands in a record, which says what a text key there
+/// becomes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// A 2DA cell. A text key becomes the line's number.
+    Cell,
+    /// A GFF field. A text key becomes a localized string that names the
+    /// line (`{ strref = <number> }`).
+    Field,
+    /// The `strref` of a localized string's table. A text key becomes the
+    /// line's number.
+    Strref,
+    /// The `text` of a localized string's table, which is the text itself.
+    /// A text key there is not one.
+    Text,
+}
+
+/// What `each_text_key` calls with a text key, its mod ID and its key: the
+/// line's number, or `None` to leave the key as it is.
+type Found<'a> = dyn FnMut(&str, &str, &str) -> Result<Option<u32>, String> + 'a;
+
+/// Calls `found` with each text key of `patch` where a text key may stand,
+/// and puts what `found` returns, a line's number, in its place. A text key
+/// may stand in a 2DA cell, in a GFF field (also inside a struct or a
+/// list), and as the `strref` of a localized string. The `text` of a
+/// localized string is never a text key.
+fn each_text_key(patch: &mut RecordPatch, found: &mut Found) -> Result<(), String> {
+    fn visit(value: &mut FieldValue, place: Place, found: &mut Found) -> Result<(), String> {
         match value {
-            FieldValue::Str(text) => {
-                if let Some(number) = found(text)? {
-                    *value = FieldValue::Int(number);
+            FieldValue::Str(text) if place != Place::Text => {
+                let Some((id, key)) = text_key(text) else {
+                    return Ok(());
+                };
+                let Some(strref) = found(text, id, key)? else {
+                    return Ok(());
+                };
+                let number = FieldValue::Int(i64::from(strref));
+                *value = match place {
+                    Place::Field => FieldValue::Table(BTreeMap::from([("strref".into(), number)])),
+                    _ => number,
+                };
+            }
+            FieldValue::Table(map)
+                if place == Place::Field && crate::db::is_locstring_table(map) =>
+            {
+                for (name, item) in map.iter_mut() {
+                    let place = if name == "strref" {
+                        Place::Strref
+                    } else {
+                        Place::Text
+                    };
+                    visit(item, place, found)?;
                 }
             }
-            FieldValue::Array(items) => {
-                for item in items {
-                    visit(item, found)?;
-                }
-            }
-            FieldValue::Table(map) => {
+            FieldValue::Table(map) if place == Place::Field => {
                 for item in map.values_mut() {
-                    visit(item, found)?;
+                    visit(item, Place::Field, found)?;
                 }
             }
-            FieldValue::Bool(_)
-            | FieldValue::Int(_)
-            | FieldValue::Float(_)
-            | FieldValue::RefRow { .. } => {}
+            FieldValue::Array(items) if place == Place::Field => {
+                for item in items {
+                    visit(item, Place::Field, found)?;
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
+    let place = match patch.record {
+        RecordId::TwoDa { .. } => Place::Cell,
+        RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } => Place::Field,
+    };
     for op in patch.fields.values_mut() {
         match op {
-            FieldOp::Set(set) => visit(set, found)?,
+            FieldOp::Set(set) => visit(set, place, found)?,
             FieldOp::ListMut { add, remove } => {
                 for item in add.iter_mut().chain(remove.iter_mut()) {
-                    visit(item, found)?;
+                    visit(item, place, found)?;
                 }
             }
             FieldOp::Clear => {}
@@ -236,28 +307,20 @@ fn each_string(
 pub fn patch_text_keys(patch: &RecordPatch) -> Vec<(String, String)> {
     let mut keys = Vec::new();
     let mut copy = patch.clone();
-    let _ = each_string(&mut copy, &mut |text| {
-        if let Some((id, key)) = text_key(text) {
-            keys.push((id.to_string(), key.to_string()));
-        }
+    let _ = each_text_key(&mut copy, &mut |_, id, key| {
+        keys.push((id.to_string(), key.to_string()));
         Ok(None)
     });
     keys
 }
 
 /// Replaces each text key in `patch` with the number of its line in
-/// `lines`. A text key that no line has is an error.
-pub fn resolve_text_keys(patch: &mut RecordPatch, lines: &[TalkLine]) -> Result<(), String> {
-    each_string(patch, &mut |text| {
-        let Some((id, key)) = text_key(text) else {
-            return Ok(None);
-        };
-        lines
-            .iter()
-            .find(|line| line.by == id && line.key == key)
-            .map(|line| Some(i64::from(line.strref)))
-            .ok_or_else(|| {
-                format!("the text key `{text}` names a line that no mod's text files define")
-            })
+/// `numbers`: in a 2DA cell the number, and in a GFF field a localized
+/// string that names the line. A text key that no line has is an error.
+pub fn resolve_text_keys(patch: &mut RecordPatch, numbers: &LineNumbers) -> Result<(), String> {
+    each_text_key(patch, &mut |text, id, key| {
+        numbers.get(id, key).map(Some).ok_or_else(|| {
+            format!("the text key `{text}` names a line that no mod's text files define")
+        })
     })
 }

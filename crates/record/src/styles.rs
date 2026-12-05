@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, Item, TableLike};
 pub use vfs::profile::SaberStyle;
 
+use crate::ModManifest;
 use crate::powers::toml_files;
 
 /// The keys of one `[[style]]` entry.
@@ -143,8 +144,11 @@ fn style(entry: &dyn TableLike, display: &str, by: &str) -> Result<SaberStyle, S
             .map(|value| {
                 value
                     .as_str()
+                    .filter(|name| !name.trim().is_empty())
                     .map(str::to_string)
-                    .ok_or_else(|| format!("{display}: `who.{key}` must be a list of strings"))
+                    .ok_or_else(|| {
+                        format!("{display}: `who.{key}` must be a list of non-empty strings")
+                    })
             })
             .collect()
     };
@@ -183,6 +187,19 @@ fn listed(names: &[&str]) -> String {
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
         None => String::new(),
     }
+}
+
+/// Refuses the `styles/*.toml` files `files` of a mod for Jedi Academy,
+/// whose stance sets no mod style can reach. A mod for KOTOR 1 or KOTOR 2,
+/// and a mod with no style files, passes.
+pub fn styles_allowed(manifest: &ModManifest, files: &[(String, PathBuf)]) -> Result<(), String> {
+    if manifest.game == vfs::Game::JediAcademy && !files.is_empty() {
+        return Err(format!(
+            "{}: Jedi Academy (`ja`) mods do not support `styles/*.toml` lightsaber styles",
+            manifest.id
+        ));
+    }
+    Ok(())
 }
 
 /// The `styles/*.toml` files of the mod folder `mod_dir`, as `(relative

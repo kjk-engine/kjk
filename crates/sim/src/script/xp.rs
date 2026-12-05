@@ -305,6 +305,9 @@ pub const PC_LEVEL: &str = "G_PC_LEVEL";
 /// Read by the quest rewards and random loot (`a_give_quest_ls`,
 /// `k_inc_treas_k2`).
 pub(crate) fn tell_pc_level(library: &Library, view: &View, state: &mut State) {
+    if state.is_object_switch() {
+        return;
+    }
     let declared = super::engine::declared(view.module, PC_LEVEL, crate::module::Global::Number);
     let level = view
         .party
@@ -377,6 +380,17 @@ impl State {
         } else if let Some(stashed) = self.xp.get(&SWITCHED_OUT).copied() {
             self.xp.insert(PARTY, stashed);
         }
+    }
+
+    /// Whether the first seat is currently switched to an unjoined NPC added
+    /// by `AddAvailableNPCByObject` (such as B-4D4 or Remote), which keeps its
+    /// own XP pool instead of levelling from the Exile's party. Template
+    /// switches (such as T3-M4 in TSL's prologue) do not set `own_npc_xp_holder`
+    /// and may still level normally.
+    pub fn is_object_switch(&self) -> bool {
+        self.party.switched.is_some_and(|npc| {
+            !self.party.members.contains(&npc) && self.xp.contains_key(&own_npc_xp_holder(npc))
+        })
     }
 
     /// `holder`'s XP.

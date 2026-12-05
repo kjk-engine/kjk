@@ -32,6 +32,31 @@ pub struct Option_ {
     /// The choice's effect is already running on the character it would
     /// strengthen.
     pub running: bool,
+    /// The choice damages its target and heals the caster
+    /// (`heals_caster`).
+    pub heals_caster: bool,
+}
+
+/// Whether power `row` is used on enemies: it disables or damages
+/// (`kind_of_with_rules`). A first-party row is known by its number. A
+/// mod's own row (`rules::rows::spells::K2_ROWS` or past it) is read from
+/// its `spells.2da` facts (`facts`). Other rows are not read from their
+/// facts, as before mods had rows of their own.
+pub fn used_on_foes(row: u16, facts: Option<SpellFacts>, book: &rules::RuleBook) -> bool {
+    let facts = facts.filter(|_| row >= rules::rows::spells::K2_ROWS);
+    let kind = kind_of_with_rules(row, facts, book).map(|(kind, _)| kind);
+    matches!(kind, Some(Kind::Disable | Kind::Damage | Kind::AreaDamage))
+}
+
+/// Whether power `row` damages its target and heals the caster. Drain Life
+/// and Death Field do so by their impact scripts. A mod's row of the drain
+/// shape (`shapes`) with no impact script (`scripted` is false) does so by
+/// the engine's own drain, which heals the caster by what it drains.
+pub fn heals_caster(row: u16, shapes: &crate::combat::force::Shapes, scripted: bool) -> bool {
+    use crate::combat::force::Power;
+    use crate::combat::spells::{FORCE_POWER_DEATH_FIELD, FORCE_POWER_DRAIN_LIFE};
+    let own_drain = matches!(shapes.of_mod_row(row), Some((Power::Drain, _))) && !scripted;
+    matches!(row, FORCE_POWER_DRAIN_LIFE | FORCE_POWER_DEATH_FIELD) || own_drain
 }
 
 /// What the character sees of its target.
@@ -286,8 +311,11 @@ pub fn score_with_why_with_rules(
     if item && scene.companion {
         return None;
     }
+    // An option that cannot work now (`refusal`) scores nothing.
+    if refusal(option, scene).is_some() {
+        return None;
+    }
     match option.kind {
-        Kind::Heal | Kind::Buff if !fits_own_body(option, scene) => None,
         // Revitalize is offered only when a party member has fallen. A
         // fallen character has no hit points left.
         Kind::Heal if raises_the_fallen(option.choice) => {
@@ -306,7 +334,7 @@ pub fn score_with_why_with_rules(
         }
         Kind::Buff => {
             let reason = reason_of_with_rules(option.choice, book);
-            if in_time_with_rules(reason, scene, book) && fits(reason, scene) && !option.running {
+            if in_time_with_rules(reason, scene, book) && fits(reason, scene) {
                 let score = if reason == Reason::Always {
                     scores.plain_buff
                 } else {
@@ -325,19 +353,6 @@ pub fn score_with_why_with_rules(
                 return (scene.own_blade && !target.in_reach && !target.disabled)
                     .then_some((scores.far_damage, ChoiceWhy::OutOfReach));
             }
-            // Throw Lightsaber is used only when the target is outside melee
-            // reach, rather than point-blank where a swing reaches.
-            if matches!(
-                option.choice,
-                Choice::Power(row) if crate::combat::saber::throw::is_throw(row)
-            ) && target.in_reach
-            {
-                return None;
-            }
-            // A choice that works only on droids is wasted on a living target.
-            if option.droids_only && !target.droid {
-                return None;
-            }
             let enemies = u32::from(target.hostiles_near) + 1;
             let cluster_score = if enemies > choices.cluster_targets {
                 scores.cluster_large
@@ -353,19 +368,12 @@ pub fn score_with_why_with_rules(
                     Some((scores.melee_damage, ChoiceWhy::InReach))
                 }
             };
-            // A disable that is not made for droids does not work on a droid.
-            let disable_allowed = !target.disabled && (option.droids_only || !target.droid);
             if matches!(option.choice, Choice::Grenade(_)) {
-                if !worth_a_grenade_with_rules(scene, target, book) {
-                    return None;
-                }
-                return match option.kind {
-                    Kind::Disable if !disable_allowed => None,
-                    _ => Some((cluster_score, ChoiceWhy::Cluster)),
-                };
+                return worth_a_grenade_with_rules(scene, target, book)
+                    .then_some((cluster_score, ChoiceWhy::Cluster));
             }
             let base = match option.kind {
-                Kind::Disable => disable_allowed.then_some((scores.disable, ChoiceWhy::Disable)),
+                Kind::Disable => Some((scores.disable, ChoiceWhy::Disable)),
                 Kind::Damage => single_damage(),
                 // Area Force powers (Force Storm, Death Field, Force Scream,
                 // Destroy Droid) have no friendly fire, so they do not avoid
@@ -379,16 +387,9 @@ pub fn score_with_why_with_rules(
                 }
                 Kind::Heal | Kind::Buff => None,
             };
-            // Drain Life and Death Field also heal the caster, so a hurt
-            // caster scores them at least as high as a self-heal.
-            if matches!(
-                option.choice,
-                Choice::Power(
-                    crate::combat::spells::FORCE_POWER_DRAIN_LIFE
-                        | crate::combat::spells::FORCE_POWER_DEATH_FIELD
-                )
-            ) && scene.own_health < choices.heal_below
-            {
+            // A power that also heals the caster (`heals_caster`) scores at
+            // least as high as a self-heal for a hurt caster.
+            if option.heals_caster && scene.own_health < choices.heal_below {
                 let drain_heal = heal_score_with_rules(scene.own_health, book);
                 return match base {
                     Some((score, why)) if score >= drain_heal => Some((score, why)),
@@ -485,6 +486,106 @@ fn fits_own_body(option: &Option_, scene: &Scene) -> bool {
     } else {
         !(heal_item && scene.own_droid)
     }
+}
+
+/// Why an option cannot work now (`refusal` and `bid_refusal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The option is used on an enemy, and the character has no target.
+    NoTarget,
+    /// The option works only on droids, and the target is not a droid.
+    OnlyDroids,
+    /// The option is a disable that is not made for droids, and the target
+    /// is a droid.
+    NotOnDroids,
+    /// The option is a disable, and the target is already stunned, knocked
+    /// down or slowed.
+    Disabled,
+    /// The option throws the character's lightsaber, and the target stands
+    /// within the reach of its weapon.
+    ThrowInReach,
+    /// The option is a buff whose effect already runs on the character.
+    Running,
+    /// The option is a heal or a buff that does nothing for the
+    /// character's body (`fits_own_body`).
+    WrongBody,
+    /// The option is a heal, and no character it would heal is hurt.
+    NobodyHurt,
+    /// The bid's score is below the threshold (`ai.choices.threshold`).
+    BelowThreshold,
+}
+
+/// Why `option` cannot work in `scene`, if it cannot. The engine's own
+/// scoring gives such an option no score (`score_with_why_with_rules`).
+pub fn refusal(option: &Option_, scene: &Scene) -> Option<Refusal> {
+    let throw = matches!(
+        option.choice,
+        Choice::Power(row) if crate::combat::saber::throw::is_throw(row)
+    );
+    match option.kind {
+        Kind::Heal | Kind::Buff if !fits_own_body(option, scene) => Some(Refusal::WrongBody),
+        Kind::Buff if option.running => Some(Refusal::Running),
+        Kind::Heal | Kind::Buff => None,
+        Kind::Disable | Kind::Damage | Kind::AreaDamage => {
+            let Some(target) = scene.target.as_ref() else {
+                return Some(Refusal::NoTarget);
+            };
+            let disable = option.kind == Kind::Disable;
+            [
+                (throw && target.in_reach, Refusal::ThrowInReach),
+                (option.droids_only && !target.droid, Refusal::OnlyDroids),
+                (disable && target.disabled, Refusal::Disabled),
+                (
+                    disable && !option.droids_only && target.droid,
+                    Refusal::NotOnDroids,
+                ),
+            ]
+            .into_iter()
+            .find_map(|(refused, why)| refused.then_some(why))
+        }
+    }
+}
+
+/// Why an enemy tactic hook's bid of `bid_permille` for `option` is
+/// refused in `scene`, if it is. A bid is refused for every reason the
+/// engine's own choice is (`refusal`). It is also refused when its score is
+/// below the threshold, and when it is a heal and no character it would
+/// heal is hurt. The caller passes a scene whose `lowest_ally_health` counts
+/// only the characters a healing power works on, so a heal is refused when
+/// only droids are hurt. Revitalize is never refused as a heal that finds
+/// nobody hurt, because the chooser lists it only when a member of its
+/// party has fallen.
+pub fn bid_refusal(
+    option: &Option_,
+    scene: &Scene,
+    bid_permille: u32,
+    book: &rules::RuleBook,
+) -> Option<Refusal> {
+    if bid_permille < permille(book.ai.choices.threshold) {
+        return Some(Refusal::BelowThreshold);
+    }
+    let health = match option.choice {
+        Choice::Item(_) => scene.own_health,
+        _ => scene.lowest_ally_health,
+    };
+    let unhurt = option.kind == Kind::Heal && !raises_the_fallen(option.choice) && health >= 1.0;
+    refusal(option, scene).or(unhurt.then_some(Refusal::NobodyHurt))
+}
+
+/// A score from 0 to 1 in thousandths, rounded to the nearest.
+pub fn permille(score: f32) -> u32 {
+    (score.clamp(0.0, 1.0) * 1000.0).round() as u32
+}
+
+/// Whether a bid replaces the engine's own choice. Each side is whether it
+/// heals and its score in thousandths. A heal comes before every option of
+/// another kind, as in `ranked_with_rules`. So a bid that does not heal
+/// never replaces a heal the engine chose, and a heal bid replaces any
+/// other choice. Between two heals, or two options that are not heals, the
+/// bid must score higher than the engine's choice. A bid always replaces
+/// no choice.
+pub fn bid_wins(bid: (bool, u32), own: Option<(bool, u32)>) -> bool {
+    own.is_none_or(|own| bid > own)
 }
 
 /// A heal's score for a character at `health`. It is 0 at or above the
@@ -601,10 +702,13 @@ pub struct Mark {
 }
 
 /// The power rows (`Lasting::spell`) of the lasting effects running on a
-/// character, in slot order. An effect that no power applied is left out.
+/// character, in the order of their first slots. Each row is listed once,
+/// however many lasting effects it applied, with the moment the last of
+/// them ends. An effect that no power applied is left out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunningSpells {
     rows: [u16; crate::combat::effects::LASTING_SLOTS],
+    until: [u64; crate::combat::effects::LASTING_SLOTS],
     len: u8,
 }
 
@@ -612,6 +716,7 @@ impl Default for RunningSpells {
     fn default() -> Self {
         RunningSpells {
             rows: [0; crate::combat::effects::LASTING_SLOTS],
+            until: [0; crate::combat::effects::LASTING_SLOTS],
             len: 0,
         }
     }
@@ -621,17 +726,53 @@ impl RunningSpells {
     /// The rows of the lasting effects running on `effects` at `now`.
     pub fn of(effects: &crate::combat::effects::Effects, now: u64) -> RunningSpells {
         let mut spells = RunningSpells::default();
-        let rows = effects.running(now).map(|lasting| lasting.spell);
-        for row in rows.filter(|&row| row != u16::MAX) {
-            spells.rows[usize::from(spells.len)] = row;
-            spells.len += 1;
+        let running = effects
+            .running(now)
+            .filter(|lasting| lasting.spell != u16::MAX);
+        for lasting in running {
+            spells.add(lasting.spell, lasting.until);
         }
         spells
     }
 
-    /// The rows, in slot order.
+    /// Lists `row` until `until`, or moves the end of a listed `row` to
+    /// `until` when that is later.
+    fn add(&mut self, row: u16, until: u64) {
+        let len = usize::from(self.len);
+        match self.rows[..len].iter().position(|&listed| listed == row) {
+            Some(at) => self.until[at] = self.until[at].max(until),
+            None if len < self.rows.len() => {
+                (self.rows[len], self.until[len]) = (row, until);
+                self.len += 1;
+            }
+            None => {}
+        }
+    }
+
+    /// The rows, in the order of their first slots.
     pub fn rows(&self) -> &[u16] {
         &self.rows[..usize::from(self.len)]
+    }
+
+    /// When the last effect of each row ends, in the order of `rows`.
+    pub fn ends(&self) -> &[u64] {
+        &self.until[..usize::from(self.len)]
+    }
+
+    /// The rows with an effect that still runs after `at`.
+    pub fn running_after(&self, at: u64) -> RunningSpells {
+        let mut after = RunningSpells::default();
+        for (&row, &until) in self.rows().iter().zip(self.ends()) {
+            if until > at {
+                after.add(row, until);
+            }
+        }
+        after
+    }
+
+    /// Whether no row is listed.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
     }
 }
 
@@ -639,8 +780,25 @@ impl RunningSpells {
 /// it: a lasting effect of `row` already runs on the target, from any
 /// caster. The chooser asks it of a hostile power that only its script
 /// casts (`world::minds::choices`).
+///
+/// An enemy tactic hook may renew such a power shortly before it ends. The
+/// chooser then lists the power with a mark whose running rows leave out
+/// the rows that end within `hooks::RENEW_WITHIN_MS` (`renewable`). Only a
+/// bid may choose a power listed that way, and the engine's own choice
+/// still asks `repeats` of the true mark.
 pub fn repeats(row: u16, mark: &Mark) -> bool {
     mark.running.rows().contains(&row)
+}
+
+/// `mark` as an enemy tactic hook's bid sees it at `now`: the rows whose
+/// last effect ends within `hooks::RENEW_WITHIN_MS` no longer count as
+/// running (`repeats`).
+pub fn renewable(mark: Mark, now: u64) -> Mark {
+    let renew_from = now.saturating_add(crate::hooks::RENEW_WITHIN_MS);
+    Mark {
+        running: mark.running.running_after(renew_from),
+        ..mark
+    }
 }
 
 /// Whether power `row` would do anything to a target with `mark`. Force

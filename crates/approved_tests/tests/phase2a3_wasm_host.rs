@@ -1,5 +1,8 @@
 //! The WASM mod host (`wasm_host`, `docs/WASM.md`). These tests need no
-//! game data.
+//! game data. They build only with the cargo feature `wasm` of
+//! `approved_tests`, which the workflow `wasm-determinism` passes
+//! (`cargo test --release -p approved_tests --features wasm --test
+//! phase2a3_wasm_host`).
 //!
 //! The test guests are Rust source in `crates/wasm_host/guests`. The tests
 //! build them with `cargo build --release --target wasm32-unknown-unknown`
@@ -18,17 +21,18 @@ use std::time::Instant;
 
 use sim_core::hooks::wasm::{
     EXPORT_DAMAGE, EXPORT_INIT, EXPORT_IO, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS,
-    EXPORT_TACTIC, IMPORT_MODULE, IMPORT_SIN_COS_DEG,
+    EXPORT_TACTIC, IMPORT_MODULE, IMPORT_SIN_COS_DEG, MOST_STATUS_ENTRIES,
 };
 use sim_core::hooks::{
     AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmds, LastingView,
-    MoveActor, MoveMod, NO_ID, SourceKind, StatDelta, TacticBids,
+    MoveActor, MoveMod, NO_ID, SourceKind, StatDelta, StatusEntry, TacticBids, status,
 };
 use sim_core::hooks::{AiTactic, DamageHook, PowerEffect, SaberMove, StatusEffect};
 use wasm_encoder::{
-    CodeSection, ConstExpr, ElementSection, Elements, EntityType, ExportKind, ExportSection,
-    Function, FunctionSection, GlobalSection, GlobalType, ImportSection, MemArg, MemArgTarget,
-    MemorySection, MemoryType, Module, RefType, TableSection, TableType, TypeSection, ValType,
+    CodeSection, ConstExpr, DataSection, ElementSection, Elements, EntityType, ExportKind,
+    ExportSection, Function, FunctionSection, GlobalSection, GlobalType, HeapType, ImportSection,
+    MemArg, MemArgTarget, MemorySection, MemoryType, Module, RefType, TableSection, TableType,
+    TypeSection, ValType,
 };
 use wasm_host::{
     CALL_FUEL, Guest, GuestHandle, Host, ModFault, WasmAiTactic, WasmDamageHook, WasmPowerEffect,
@@ -100,6 +104,27 @@ fn lasting(spell: u16, amount: i16, third: u32) -> LastingView {
     }
 }
 
+fn entry(bearer: u32, slot: LastingView) -> StatusEntry {
+    StatusEntry {
+        slot,
+        bearer,
+        reserved: 0,
+    }
+}
+
+/// Runs `hook` once on `entries` in a step of `dt_ms` that ends at
+/// `now_ms`, and returns the entries and the deltas it wrote.
+fn tick_all(
+    hook: &impl StatusEffect,
+    now_ms: u64,
+    dt_ms: u32,
+    mut entries: Vec<StatusEntry>,
+) -> (Vec<StatusEntry>, Vec<StatDelta>) {
+    let mut out = vec![StatDelta::default(); entries.len()];
+    hook.tick_all(now_ms, dt_ms, &mut entries, &mut out);
+    (entries, out)
+}
+
 fn cast(row: u16, at: [f32; 3], caught: &[u32]) -> CastCtx {
     let mut ctx = CastCtx {
         now_ms: 12_345,
@@ -114,6 +139,9 @@ fn cast(row: u16, at: [f32; 3], caught: &[u32]) -> CastCtx {
     ctx
 }
 
+/// A view of the characters `seen`: each one's ID, distance, vitality, foe
+/// mark and power rows. The `n`th row has `250 * n` milliseconds left. A foe
+/// is slowed, and an ally has Valor.
 fn ai_view(seen: &[(u32, f32, u16, u8, &[u16])]) -> AiView {
     let mut view = AiView {
         now_ms: 5_000,
@@ -128,17 +156,28 @@ fn ai_view(seen: &[(u32, f32, u16, u8, &[u16])]) -> AiView {
             distance_m: *distance_m,
             vitality_permille: *vitality_permille,
             spell_count: spells.len() as u16,
+            statuses: if *foe == 1 {
+                status::SLOWED
+            } else {
+                status::VALOR
+            },
             foe: *foe,
             ..AiSeen::default()
         };
         slot.spells[..spells.len()].copy_from_slice(spells);
+        for (at, left) in slot.spells_left_ms[..spells.len()].iter_mut().enumerate() {
+            *left = 250 * (at as u32 + 1);
+        }
     }
     view
 }
 
 /// Each hook of the doubling guest changes its output as the guest's source
-/// says, through the hook traits a `HookList` would call. (proposed
-/// 2026-12-05, awaiting approval)
+/// says, through the hook traits a `HookList` would call. The host lowers a
+/// damage factor above 4 times and a bid's score above 1000 after the call,
+/// and it does not read back what the guest wrote into a status entry's
+/// bearer and reserved number. (proposed 2026-12-05, changed 2026-12-06,
+/// awaiting approval)
 #[test]
 fn doubler_runs_every_hook() {
     let host = host();
@@ -167,19 +206,50 @@ fn doubler_runs_every_hook() {
         acc.scale_permille, 4000,
         "a second hit doubles the factor again"
     );
+    damage.on_damage(&damage_ctx(700), &[], &mut acc);
+    assert_eq!(
+        acc.scale_permille, 4000,
+        "the host lowers a factor of 8 times to 4 times after the call"
+    );
 
     let status = WasmStatusEffect::new(&handle).expect("the status hook");
-    let mut slot = lasting(9, 300, 25);
-    let mut delta = StatDelta::default();
-    status.tick(&mut slot, 40, &mut delta);
-    assert_eq!(slot.amount, 600);
-    assert_eq!(
-        delta,
-        StatDelta {
-            vitality: -80,
-            force_points: 25
-        }
+    let (entries, deltas) = tick_all(
+        &status,
+        123_456,
+        40,
+        vec![entry(4, lasting(9, 300, 25)), entry(6, lasting(4, -7, 1))],
     );
+    assert_eq!(
+        entries,
+        [
+            entry(
+                4,
+                LastingView {
+                    amount: 600,
+                    third: 23_456,
+                    ..lasting(9, 300, 25)
+                }
+            ),
+            entry(
+                6,
+                LastingView {
+                    amount: -14,
+                    third: 23_456,
+                    ..lasting(4, -7, 1)
+                }
+            ),
+        ],
+        "the guest's bearer and reserved number are not read back"
+    );
+    let delta = |vitality, force_points| StatDelta {
+        vitality,
+        force_points,
+    };
+    assert_eq!(deltas, [delta(-80, 29), delta(-80, 7)]);
+    let mut one = entry(4, lasting(9, 300, 25));
+    let mut out = StatDelta::default();
+    status.tick(&mut one, 123_456, 40, &mut out);
+    assert_eq!((one, out), (entries[0], deltas[0]), "one entry alone");
 
     let power = WasmPowerEffect::new(&handle).expect("the power hook");
     let mut cmds = EffectCmds::default();
@@ -204,7 +274,11 @@ fn doubler_runs_every_hook() {
         .iter()
         .map(|bid| (bid.row, bid.score_permille, bid.tag))
         .collect();
-    assert_eq!(made, [(17, 800, 5)]);
+    assert_eq!(
+        made,
+        [(17, 1000, 5 | status::SLOWED << 8)],
+        "the host lowers the score of 1050 to 1000"
+    );
 
     let saber = WasmSaberMove::new(&handle).expect("the lightsaber move hook");
     let mut factors = MoveMod::default();
@@ -225,6 +299,34 @@ fn doubler_runs_every_hook() {
             block_cost_permille: 1044,
         }
     );
+    assert_eq!(handle.faults(), 0);
+}
+
+/// A step with more than `MOST_STATUS_ENTRIES` (85) entries is split into
+/// calls of at most 85 entries, in order. Every entry is ticked once, with
+/// the same result as alone. (proposed 2026-12-06, awaiting approval)
+#[test]
+fn status_hook_runs_in_batches() {
+    assert_eq!(MOST_STATUS_ENTRIES, 85);
+    let host = host();
+    let Some(handle) = load(&host, "doubler") else {
+        return;
+    };
+    let hook = WasmStatusEffect::new(&handle).expect("the status hook");
+    let count = 2 * MOST_STATUS_ENTRIES + 30;
+    let entries: Vec<StatusEntry> = (0..count as u32)
+        .map(|at| entry(at / 3, lasting(at as u16, at as i16, 1000 + at)))
+        .collect();
+    let (batched, deltas) = tick_all(&hook, 77_000, 8, entries.clone());
+    for (at, entry) in entries.into_iter().enumerate() {
+        let alone = tick_all(&hook, 77_000, 8, vec![entry]);
+        assert_eq!(
+            (batched[at], deltas[at]),
+            (alone.0[0], alone.1[0]),
+            "entry {at}"
+        );
+        assert_eq!(batched[at].slot.amount, 2 * entry.slot.amount);
+    }
     assert_eq!(handle.faults(), 0);
 }
 
@@ -251,8 +353,9 @@ fn hidden_counter_is_reset_before_every_call() {
 
 /// A guest that loops forever runs out of fuel after `CALL_FUEL` units on
 /// every run, its output is discarded, and the fault names the mod. A guest
-/// that returns a status other than 0 has its output discarded too.
-/// (proposed 2026-12-05, awaiting approval)
+/// that returns a status other than 0 has its output discarded too, from
+/// its lightsaber move hook and from its status hook with three entries.
+/// (proposed 2026-12-05, changed 2026-12-06, awaiting approval)
 #[test]
 fn looping_guest_runs_out_of_fuel() {
     let host = host();
@@ -285,47 +388,80 @@ fn looping_guest_runs_out_of_fuel() {
         handle.last_fault(),
         Some(ModFault::BadOutput { mod_id, why }) if mod_id == "spin" && why.contains("returned 3")
     ));
-    assert_eq!(handle.faults(), 3);
+    let status = WasmStatusEffect::new(&handle).expect("the status hook");
+    let before = vec![entry(4, lasting(9, 300, 25)); 3];
+    let (entries, deltas) = tick_all(&status, 1_000, 8, before.clone());
+    assert_eq!(entries, before, "the entries are left as they were");
+    assert_eq!(deltas, [StatDelta::default(); 3], "the deltas stay 0");
+    assert_eq!(handle.faults(), 4);
     assert!(
         WasmPowerEffect::new(&handle).is_err(),
         "the guest has no power hook"
     );
 }
 
+/// What the hook function of an adversarial module does.
+#[derive(Clone, Copy, PartialEq)]
+enum Body {
+    /// Adds 1 to the global and to the memory's first word, and writes the
+    /// result of table slot 0 called with their sum as the damage factor.
+    Fair,
+    /// Does what `Fair` does, and then grows the memory by one page.
+    GrowMemory,
+    /// Does what `Fair` does, and then puts slot 1's function into slot 0.
+    SetTable,
+    /// Grows the table by 10,000,000 slots.
+    GrowTable,
+    /// Runs `unreachable`, which traps.
+    Trap,
+    /// Writes 0xFFFF_FFFF as the length of its output's list.
+    LongList,
+}
+
+/// A passive segment that an adversarial module has.
+#[derive(Clone, Copy)]
+enum Passive {
+    Data,
+    Element,
+}
+
 /// What an adversarial module built with `wasm-encoder` looks like.
 #[derive(Clone, Copy)]
 struct Adversary {
     export_global: bool,
-    export_table: bool,
     /// An import of a function `() -> i32`.
     import: Option<(&'static str, &'static str)>,
     memory_max: Option<u64>,
-    /// The type index of `kjk_on_damage`. Type 2 is the right one.
+    tables: u32,
+    table_max: Option<u64>,
+    /// The type index of the hook function. Type 2 is the right one.
     hook_type: u32,
+    /// The name the hook function is exported as.
+    hook: &'static str,
+    body: Body,
+    passive: Option<Passive>,
     init: bool,
-    /// Whether `kjk_on_damage` grows the memory by one page.
-    grow: bool,
 }
 
 const FAIR: Adversary = Adversary {
     export_global: true,
-    export_table: true,
     import: None,
-    memory_max: Some(1),
+    memory_max: Some(2),
+    tables: 1,
+    table_max: Some(2),
     hook_type: 2,
+    hook: EXPORT_DAMAGE,
+    body: Body::Fair,
+    passive: None,
     init: true,
-    grow: false,
 };
 
-/// A module with a mutable global, a table of two functions and a memory of
-/// one page. `init_post_load` sets the global to 10 and the memory's first
-/// word to 5. Each call of `kjk_on_damage` adds 1 to both, calls table slot
-/// 0 with their sum, writes the result as the damage factor, and then puts
-/// slot 1's function into slot 0. Slot 0 adds 1 and slot 1 multiplies by 3
-/// and adds 7. With every reset the factor is 16 on every call. Without the
-/// reset of the global and the table, the second call makes 55. With `grow`,
-/// each call also grows the memory by one page, so the host makes a new
-/// instance before the next call.
+/// A module with a mutable global, a table of two functions that it does
+/// not export, and a memory of one page. `init_post_load` sets the global
+/// to 10 and the memory's first word to 5. Slot 0 of the table adds 1, and
+/// slot 1 multiplies by 3 and adds 7. With the `Fair` body each call makes
+/// the factor 16 when the host resets the global and the memory before
+/// every call. Without the reset, the second call makes 18.
 fn adversary(shape: Adversary) -> Vec<u8> {
     let mut module = Module::new();
     let mut types = TypeSection::new();
@@ -350,13 +486,15 @@ fn adversary(shape: Adversary) -> Vec<u8> {
     let [add_one, times_three, init, io, hook] = [0, 1, 2, 3, 4].map(|at| at + imported);
 
     let mut tables = TableSection::new();
-    tables.table(TableType {
-        element_type: RefType::FUNCREF,
-        table64: false,
-        minimum: 2,
-        maximum: Some(2),
-        shared: false,
-    });
+    for _ in 0..shape.tables {
+        tables.table(TableType {
+            element_type: RefType::FUNCREF,
+            table64: false,
+            minimum: 2,
+            maximum: shape.table_max,
+            shared: false,
+        });
+    }
     module.section(&tables);
     let mut memories = MemorySection::new();
     memories.memory(MemoryType {
@@ -384,21 +522,18 @@ fn adversary(shape: Adversary) -> Vec<u8> {
         exports.export(EXPORT_INIT, ExportKind::Func, init);
     }
     exports.export(EXPORT_IO, ExportKind::Func, io);
-    exports.export(EXPORT_DAMAGE, ExportKind::Func, hook);
+    exports.export(shape.hook, ExportKind::Func, hook);
     if shape.export_global {
         exports.export("leak", ExportKind::Global, 0);
     }
-    if shape.export_table {
-        exports.export("table", ExportKind::Table, 0);
-    }
     module.section(&exports);
 
+    let slots = || Elements::Functions(std::borrow::Cow::Owned(vec![add_one, times_three]));
     let mut elements = ElementSection::new();
-    elements.active(
-        Some(0),
-        &ConstExpr::i32_const(0),
-        Elements::Functions(std::borrow::Cow::Owned(vec![add_one, times_three])),
-    );
+    elements.active(Some(0), &ConstExpr::i32_const(0), slots());
+    if let Some(Passive::Element) = shape.passive {
+        elements.passive(slots());
+    }
     module.section(&elements);
 
     let word = MemArg {
@@ -433,59 +568,96 @@ fn adversary(shape: Adversary) -> Vec<u8> {
     f.instructions().i32_const(1024).end();
     code.function(&f);
     let mut f = Function::new([(1, ValType::I32)]);
-    let mut hook_body = f.instructions();
-    if shape.hook_type == 2 {
-        hook_body
-            // The global and the memory's first word, each 1 higher.
-            .global_get(0)
-            .i32_const(1)
-            .i32_add()
-            .global_set(0)
-            .i32_const(0)
-            .i32_const(0)
-            .i32_load(word)
-            .i32_const(1)
-            .i32_add()
-            .i32_store(word)
-            // Slot 0 called with their sum before they rose.
-            .global_get(0)
-            .i32_const(0)
-            .i32_load(word)
-            .i32_add()
-            .i32_const(2)
-            .i32_sub()
-            .i32_const(0)
-            .call_indirect(0, 3)
-            .local_set(4)
-            // Slot 1's function put into slot 0.
-            .i32_const(0)
-            .i32_const(1)
-            .table_get(0)
-            .table_set(0);
-        if shape.grow {
-            hook_body.i32_const(1).memory_grow(0).drop();
+    let mut body = f.instructions();
+    match shape.body {
+        _ if shape.hook_type != 2 => {
+            body.i32_const(0);
         }
-        hook_body
+        Body::Fair | Body::GrowMemory | Body::SetTable => {
+            body
+                // The global and the memory's first word, each 1 higher.
+                .global_get(0)
+                .i32_const(1)
+                .i32_add()
+                .global_set(0)
+                .i32_const(0)
+                .i32_const(0)
+                .i32_load(word)
+                .i32_const(1)
+                .i32_add()
+                .i32_store(word)
+                // Slot 0 called with their sum before they rose.
+                .global_get(0)
+                .i32_const(0)
+                .i32_load(word)
+                .i32_add()
+                .i32_const(2)
+                .i32_sub()
+                .i32_const(0)
+                .call_indirect(0, 3)
+                .local_set(4);
+            if shape.body == Body::SetTable {
+                body.i32_const(0).i32_const(1).table_get(0).table_set(0);
+            }
+            if shape.body == Body::GrowMemory {
+                body.i32_const(1).memory_grow(0).drop();
+            }
             // The result written as the damage factor.
-            .local_get(2)
-            .local_get(4)
-            .i32_store(word)
-            .i32_const(0)
-            .end();
-    } else {
-        hook_body.i32_const(0).end();
+            body.local_get(2).local_get(4).i32_store(word).i32_const(0);
+        }
+        Body::GrowTable => {
+            body.ref_null(HeapType::FUNC)
+                .i32_const(10_000_000)
+                .table_grow(0)
+                .drop()
+                .i32_const(0);
+        }
+        Body::Trap => {
+            body.unreachable();
+        }
+        Body::LongList => {
+            body.local_get(2).i32_const(-1).i32_store(word).i32_const(0);
+        }
     }
+    body.end();
     code.function(&f);
     module.section(&code);
+
+    if let Some(Passive::Data) = shape.passive {
+        let mut data = DataSection::new();
+        data.passive([1, 2, 3]);
+        module.section(&data);
+    }
     module.finish()
 }
 
-/// The modules that try to keep state where the host would not reset it
-/// are refused, and the same module with its global and its table exported
-/// is reset before every call. So is the module that also grows its memory
-/// on every call. (proposed 2026-12-05, awaiting approval)
+/// The guest of `shape`, validated and loaded without a cache.
+fn load_adversary(host: &Host, shape: Adversary) -> GuestHandle {
+    let validated = validate("bad", &adversary(shape)).expect("the module is valid");
+    GuestHandle::new(Guest::load(host, &validated).expect("it loads"))
+}
+
+/// The damage factors of four calls of `handle`'s damage hook.
+fn four_factors(handle: &GuestHandle) -> Vec<u32> {
+    let hook = WasmDamageHook::new(handle).expect("the damage hook");
+    (0..4)
+        .map(|_| {
+            let mut acc = DamageMod::default();
+            hook.on_damage(&damage_ctx(100), &[], &mut acc);
+            acc.scale_permille
+        })
+        .collect()
+}
+
+/// A module that tries to keep state where the host would not reset it,
+/// in an unexported mutable global or a passive segment, is refused. So is
+/// a module with two tables, with a table that declares no maximum or one
+/// above 16,384 slots, or with an instruction that changes a table. The
+/// fair module, whose table is not exported, is reset before every call
+/// and makes the factor 16 four times. (proposed 2026-12-05, awaiting
+/// approval)
 #[test]
-fn globals_and_tables_are_refused_or_reset() {
+fn globals_tables_and_segments_are_refused_or_reset() {
     let refused = [
         (
             "an unexported mutable global",
@@ -496,12 +668,57 @@ fn globals_and_tables_are_refused_or_reset() {
             "mutable global 0 is not exported",
         ),
         (
-            "an unexported table",
+            "a passive data segment",
             Adversary {
-                export_table: false,
+                passive: Some(Passive::Data),
                 ..FAIR
             },
-            "table 0 is not exported",
+            "data segment 0 is passive",
+        ),
+        (
+            "a passive element segment",
+            Adversary {
+                passive: Some(Passive::Element),
+                ..FAIR
+            },
+            "element segment 1 is passive",
+        ),
+        (
+            "two tables",
+            Adversary { tables: 2, ..FAIR },
+            "it has 2 tables",
+        ),
+        (
+            "a table without a maximum",
+            Adversary {
+                table_max: None,
+                ..FAIR
+            },
+            "table 0 declares no maximum",
+        ),
+        (
+            "a table of 16,385 slots",
+            Adversary {
+                table_max: Some(16_385),
+                ..FAIR
+            },
+            "may grow to 16385 slots",
+        ),
+        (
+            "a hook that sets a table slot",
+            Adversary {
+                body: Body::SetTable,
+                ..FAIR
+            },
+            "the instruction `table.set`",
+        ),
+        (
+            "a hook that grows a table",
+            Adversary {
+                body: Body::GrowTable,
+                ..FAIR
+            },
+            "the instruction `table.grow`",
         ),
     ];
     for (what, shape, why) in refused {
@@ -509,26 +726,59 @@ fn globals_and_tables_are_refused_or_reset() {
     }
 
     let host = host();
-    let growing = Adversary {
-        grow: true,
-        memory_max: Some(2),
-        ..FAIR
-    };
-    for shape in [FAIR, growing] {
-        let validated = validate("fair", &adversary(shape)).expect("the fair module is valid");
-        let handle = GuestHandle::new(Guest::load(&host, &validated).expect("it loads"));
-        let hook = WasmDamageHook::new(&handle).expect("the damage hook");
-        let factors: Vec<u32> = (0..4)
-            .map(|_| {
-                let mut acc = DamageMod::default();
-                hook.on_damage(&damage_ctx(100), &[], &mut acc);
-                acc.scale_permille
-            })
-            .collect();
-        assert_eq!(factors, [16; 4], "growing the memory: {}", shape.grow);
-        assert_eq!(handle.faults(), 0, "{:?}", handle.last_fault());
+    let handle = load_adversary(&host, FAIR);
+    assert_eq!(four_factors(&handle), [16; 4]);
+    assert_eq!(handle.faults(), 0, "{:?}", handle.last_fault());
+    assert_eq!(handle.with(|guest| guest.image_bytes()), 65_536);
+}
+
+/// A hook that grows its memory traps, even though the memory's maximum
+/// would allow it. The output of each call is discarded, the memory keeps
+/// its size, and the guest is never started again. A hook that runs
+/// `unreachable` traps too. A hook that writes a list longer than its limit
+/// makes a `BadOutput` fault, and its output is discarded. (proposed
+/// 2026-12-06, awaiting approval)
+#[test]
+fn growth_traps_and_bad_lists_are_faults() {
+    let host = host();
+    for (body, why) in [
+        (Body::GrowMemory, "grew its memory during a hook call"),
+        (Body::Trap, "unreachable"),
+    ] {
+        let handle = load_adversary(&host, Adversary { body, ..FAIR });
+        assert_eq!(
+            four_factors(&handle),
+            [DamageMod::default().scale_permille; 4],
+            "the outputs are discarded"
+        );
+        assert_eq!(handle.faults(), 4);
+        match handle.last_fault() {
+            Some(ModFault::Trap { mod_id, why: said }) => {
+                assert_eq!(mod_id, "bad");
+                assert!(said.contains(why), "the trap says {said}");
+            }
+            other => panic!("expected a trap, got {other:?}"),
+        }
         assert_eq!(handle.with(|guest| guest.image_bytes()), 65_536);
     }
+
+    let handle = load_adversary(
+        &host,
+        Adversary {
+            body: Body::LongList,
+            hook: EXPORT_POWER,
+            ..FAIR
+        },
+    );
+    let mut cmds = EffectCmds::default();
+    WasmPowerEffect::new(&handle)
+        .expect("the power hook")
+        .apply(&cast(21, [0.0; 3], &[]), &mut cmds);
+    assert_eq!(cmds, EffectCmds::default(), "the output is discarded");
+    assert!(matches!(
+        handle.last_fault(),
+        Some(ModFault::BadOutput { why, .. }) if why.contains("longer than its limit")
+    ));
 }
 
 /// `validate` refuses `bytes` with an `Invalid` fault whose reason has
@@ -639,11 +889,23 @@ fn pinned_outputs(host: &Host) -> Option<String> {
             }
         }
         if let Ok(hook) = WasmStatusEffect::new(&handle) {
-            for (amount, third, dt_ms) in [(300, 25, 40), (i16::MAX, u32::MAX, 0), (-7, 1, 1000)] {
-                let mut slot = lasting(9, amount, third);
-                let mut delta = StatDelta::default();
-                hook.tick(&mut slot, dt_ms, &mut delta);
-                line(&mut out, name, EXPORT_STATUS, &(slot, delta), fuel());
+            let steps = [
+                (40, 8, vec![(300, 25), (i16::MAX, u32::MAX), (-7, 1)]),
+                (u64::MAX, 0, vec![(1, 0)]),
+                (
+                    1_000,
+                    1000,
+                    (0..90).map(|at| (at as i16 - 45, at)).collect(),
+                ),
+            ];
+            for (now_ms, dt_ms, slots) in steps {
+                let entries = slots
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, (amount, third))| entry(at as u32, lasting(9, amount, third)))
+                    .collect();
+                let written = tick_all(&hook, now_ms, dt_ms, entries);
+                line(&mut out, name, EXPORT_STATUS, &written, fuel());
             }
         }
         if let Ok(hook) = WasmPowerEffect::new(&handle) {
@@ -651,6 +913,16 @@ fn pinned_outputs(host: &Host) -> Option<String> {
                 cast(21, [1.0, 2.0, 3.0], &[7, 8]),
                 cast(0, [-0.5, 1e-3, 1e6], &[]),
                 cast(359, [f32::MAX, -f32::MAX, f32::MIN_POSITIVE], &[NO_ID; 16]),
+                // Inputs that are not finite, for the trig imports. One NaN
+                // has the sign bit and a payload, which an x86 and an ARM
+                // processor would carry through differently.
+                cast(0, [f32::NAN, 1.0, f32::INFINITY], &[]),
+                cast(90, [f32::INFINITY, f32::NEG_INFINITY, f32::NAN], &[]),
+                cast(
+                    7,
+                    [1.0, f32::from_bits(0xFFC0_0001), f32::NEG_INFINITY],
+                    &[],
+                ),
             ];
             for ctx in casts {
                 let mut cmds = EffectCmds::default();
@@ -705,8 +977,8 @@ fn digest(text: &str) -> String {
 /// awaiting approval)
 #[test]
 fn outputs_have_the_pinned_digest() {
-    const OUTPUTS: &str = "c3c9183fa0b06d4aa2cb4d837adbd55a1e9ee31ef066be82105cc442511e22e7";
-    const BINARIES: &str = "4099e0d9cec80ddc4c3128ce839fa5b216109382d95cac46de6dec44299ba5dd";
+    const OUTPUTS: &str = "aa33cbd07e22c0274cea49ced5cd95799adb58dc573a225854e4cdb69c2c60f9";
+    const BINARIES: &str = "5371ccdb11ad8787e8e6b484d4032b7b15bc16f654db0e6f4f7aad55dd638940";
     let host = host();
     let Some(outputs) = pinned_outputs(&host) else {
         return;
@@ -735,7 +1007,9 @@ fn outputs_have_the_pinned_digest() {
 
 /// A module loaded twice through the compiled-module cache is compiled
 /// once and read from the cache the second time, and both loads make the
-/// same outputs. (proposed 2026-12-05, awaiting approval)
+/// same outputs. A cached file whose bytes were changed, or cut short, is
+/// never loaded. The module is compiled again, the file is replaced, and
+/// the outputs are the same. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn compiled_modules_are_cached() {
     let Some(bytes) = guest_bytes("doubler") else {
@@ -746,21 +1020,38 @@ fn compiled_modules_are_cached() {
     let cache = store::Store::at(&root);
     let host = Host::with_cache(Some(cache.clone())).expect("the WASM engine");
     let validated = validate("doubler", &bytes).expect("valid");
-    let key = Host::cache_key(&validated);
-    let path = cache.path(wasm_host::CACHE_KIND, &key);
+    let path = cache.path(wasm_host::CACHE_KIND, &host.cache_key(&validated));
     assert!(!path.exists());
-    let factors: Vec<MoveMod> = (0..2)
-        .map(|_| {
-            let handle = GuestHandle::new(Guest::load(&host, &validated).expect("it loads"));
-            assert!(path.is_file(), "the compiled module is in the cache");
-            let mut factors = MoveMod::default();
-            WasmSaberMove::new(&handle)
-                .expect("the hook")
-                .eval_move(&MoveActor::default(), &mut factors);
-            factors
-        })
-        .collect();
-    assert_eq!(factors[0], factors[1]);
+    let factors = || {
+        let handle = GuestHandle::new(Guest::load(&host, &validated).expect("it loads"));
+        assert!(path.is_file(), "the compiled module is in the cache");
+        let mut factors = MoveMod::default();
+        WasmSaberMove::new(&handle)
+            .expect("the hook")
+            .eval_move(&MoveActor::default(), &mut factors);
+        factors
+    };
+    let first = factors();
+    let written = std::fs::read(&path).expect("the cached file");
+    assert_eq!(factors(), first, "read from the cache");
+    assert_eq!(std::fs::read(&path).expect("the cached file"), written);
+
+    let mut flipped = written.clone();
+    let middle = flipped.len() / 2;
+    flipped[middle] ^= 0x40;
+    for (what, corrupt) in [
+        ("a changed byte", flipped),
+        ("a file cut short", written[..written.len() / 3].to_vec()),
+        ("an empty file", Vec::new()),
+    ] {
+        std::fs::write(&path, &corrupt).expect("the corrupt file is written");
+        assert_eq!(factors(), first, "{what}");
+        assert_eq!(
+            std::fs::read(&path).expect("the cached file"),
+            written,
+            "{what}: the file is compiled again and replaced"
+        );
+    }
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -777,8 +1068,12 @@ fn wasmtime_version_is_the_locked_one() {
     assert!(lock.contains(&entry), "Cargo.lock has {entry:?}");
 }
 
-/// Prints what one call of the doubling guest's damage hook takes,
-/// with the reset of its image, over 20 000 calls. Nothing is asserted.
+/// Prints what one call of the doubling guest's damage hook takes, with
+/// the reset of its image. The test times 7 rounds of 20,000 calls and
+/// prints the median round's time of one call. It also times 7 rounds of
+/// 2,000 steps of the status hook with 160 entries, which the host passes
+/// in 2 guest calls, and prints the median time of one step, of one guest
+/// call and of one entry. Nothing is asserted.
 #[test]
 fn one_call_takes() {
     let host = host();
@@ -787,13 +1082,47 @@ fn one_call_takes() {
     };
     let hook = WasmDamageHook::new(&handle).expect("the damage hook");
     let calls = 20_000;
-    let started = Instant::now();
-    for _ in 0..calls {
-        let mut acc = DamageMod::default();
-        hook.on_damage(&damage_ctx(700), &[lasting(9, 3, 0)], &mut acc);
-        std::hint::black_box(acc);
-    }
-    let each = started.elapsed() / calls;
+    let mut rounds: Vec<_> = (0..7)
+        .map(|_| {
+            let started = Instant::now();
+            for _ in 0..calls {
+                let mut acc = DamageMod::default();
+                hook.on_damage(&damage_ctx(700), &[lasting(9, 3, 0)], &mut acc);
+                std::hint::black_box(acc);
+            }
+            started.elapsed() / calls
+        })
+        .collect();
+    rounds.sort();
     let image = handle.with(|guest| guest.image_bytes());
-    eprintln!("one damage hook call with the reset of a {image}-byte image took {each:?}");
+    eprintln!(
+        "one damage hook call with the reset of a {image}-byte image took {:?} (median of 7 rounds)",
+        rounds[3]
+    );
+
+    let status = WasmStatusEffect::new(&handle).expect("the status hook");
+    const ENTRIES: usize = 160;
+    let steps = 2_000;
+    let mut entries = vec![entry(3, lasting(9, 3, 0)); ENTRIES];
+    let mut out = vec![StatDelta::default(); ENTRIES];
+    let mut rounds: Vec<_> = (0..7)
+        .map(|_| {
+            let started = Instant::now();
+            for _ in 0..steps {
+                out.fill(StatDelta::default());
+                status.tick_all(40_000, 8, &mut entries, &mut out);
+                std::hint::black_box(&out);
+            }
+            started.elapsed() / steps
+        })
+        .collect();
+    rounds.sort();
+    let calls = ENTRIES.div_ceil(MOST_STATUS_ENTRIES) as u32;
+    eprintln!(
+        "one batched status step of {ENTRIES} entries ({calls} guest calls) took {:?}, \
+         {:?} per guest call and {:?} per entry (median of 7 rounds)",
+        rounds[3],
+        rounds[3] / calls,
+        rounds[3] / ENTRIES as u32
+    );
 }

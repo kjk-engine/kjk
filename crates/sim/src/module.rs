@@ -290,6 +290,8 @@ pub struct ObjectData {
     pub state: u8,
     /// Which ways a door opens (`opening`); `One` for the rest.
     pub ways: Ways,
+    /// How long a door's `opening1` clip runs (ms); 0 when none or not a door.
+    pub open_ms: u16,
     /// Its event scripts (hook, script resref), from the template and the
     /// instance: recorded for the script VM (I16), not run.
     pub scripts: Vec<(String, String)>,
@@ -844,6 +846,10 @@ impl ObjectData {
             out.u32(self.drawn.len() as u32);
             self.drawn.iter().for_each(|drawn| drawn.encode(out));
         }
+        if self.open_ms != 0 {
+            out.string("open ms");
+            out.u16(self.open_ms);
+        }
     }
 }
 
@@ -899,6 +905,7 @@ impl ObjectData {
             opens: Opens::Never,
             state: 0,
             ways: Ways::One,
+            open_ms: 0,
             scripts: Vec::new(),
             conversation: String::new(),
             sheet: None,
@@ -1235,8 +1242,21 @@ impl ForceRules {
         party: bool,
         rating: i32,
     ) -> i32 {
+        self.cost_with_rules(row, base, caster, party, rating, &rules::DEFAULTS)
+    }
+
+    /// [`ForceRules::cost`] reading a live [`rules::RuleBook`].
+    pub fn cost_with_rules(
+        &self,
+        row: u16,
+        base: u16,
+        caster: &crate::combat::Sheet,
+        party: bool,
+        rating: i32,
+        book: &rules::RuleBook,
+    ) -> i32 {
         use crate::combat::sheet::{Ability, Side};
-        use rules::world::force_costs;
+        let force_costs = &book.world.force_costs;
         let mut cost = i32::from(base);
         if cost == 0 {
             return 0;
@@ -1253,18 +1273,18 @@ impl ForceRules {
                 .unwrap_or(1.0);
             let charisma = caster.modifier(Ability::Charisma);
             if factor > 1.0 && charisma > 0 {
-                factor = (factor + charisma as f32 * -force_costs::CHARISMA_EASE).max(1.0);
+                factor = (factor + charisma as f32 * -force_costs.charisma_ease).max(1.0);
             }
             cost = (cost as f32 * factor) as i32;
         }
         match caster.good_evil {
-            good if good >= force_costs::LIGHT_AT_LEAST => {
-                cost -= rating / force_costs::RATING_DIVISOR
+            good if good >= force_costs.light_at_least => {
+                cost -= rating / force_costs.rating_divisor
             }
-            evil if evil < force_costs::DARK_UNDER => cost += rating / force_costs::RATING_DIVISOR,
+            evil if evil < force_costs.dark_under => cost += rating / force_costs.rating_divisor,
             _ => {}
         }
-        crate::combat::forms::cost(caster, cost.max(1))
+        crate::combat::forms::cost_with_rules(caster, cost.max(1), book)
     }
 }
 
@@ -1340,18 +1360,32 @@ impl ModuleData {
         at: [f32; 3],
         shapes: &crate::combat::force::Shapes,
     ) -> Option<i32> {
+        self.power_cost_with_rules(row, caster, party, at, shapes, &rules::DEFAULTS)
+    }
+
+    /// [`ModuleData::power_cost`] reading a live [`rules::RuleBook`].
+    pub fn power_cost_with_rules(
+        &self,
+        row: u16,
+        caster: &crate::combat::Sheet,
+        party: bool,
+        at: [f32; 3],
+        shapes: &crate::combat::force::Shapes,
+        book: &rules::RuleBook,
+    ) -> Option<i32> {
         let mut base = *self.force_costs.get(usize::from(row))?;
         if matches!(
             shapes.of_row(row),
             Some((crate::combat::force::Power::Heal, _))
         ) {
-            base = (f32::from(base) * rules::force::heal::COST_TIMES).round() as u16;
+            base = (f32::from(base) * book.force.heal.cost_times).round() as u16;
         }
         Some(if self.force.adjust.is_empty() {
             i32::from(base)
         } else {
             let rating = self.force.rating(at);
-            self.force.cost(row, base, caster, party, rating)
+            self.force
+                .cost_with_rules(row, base, caster, party, rating, book)
         })
     }
 

@@ -552,6 +552,17 @@ impl Workbench {
     }
 }
 
+/// The bench a shown screen (`notice::Bench`) is, as its buttons send it.
+impl From<&crate::notice::Bench> for Workbench {
+    fn from(shown: &crate::notice::Bench) -> Workbench {
+        Workbench {
+            list: shown.list.clone(),
+            lab: shown.lab,
+            maker: shown.maker,
+        }
+    }
+}
+
 /// What a Use does to its object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {

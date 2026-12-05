@@ -40,14 +40,14 @@ party, or during a friendly-fire duel. Any other character counts as in
 combat while targeting, engaging or chasing a foe, and for
 {combat.timing.combat_ms:s} after the character's last attack and after the
 last attack against the character.
-A Force Jump
-and a toggled power, such as Force Speed or Force Armor, do not stop
-regeneration. Force points stop regenerating while the character uses
-lightning or a grip power, makes a lightsaber special attack or has a
-thrown lightsaber in the air. A drain power does not stop regeneration in
-this way. Each drain strike pauses it instead, as described under Drain
-Life. Out of combat, the next point returns one full regeneration interval
-after a pause ends. A power that the character keeps going by keeping its
+Force points do not regenerate during a Force Jump, nor while a toggled
+power such as Force Speed, Force Armor, Force Immunity, Affect Mind,
+Fury or Force Sight is active. Force points stop regenerating while the
+character uses lightning or a grip power, makes a lightsaber special
+attack or has a thrown lightsaber in the air. A drain power does not stop
+regeneration in this way. Each drain strike pauses it instead, as described
+under Drain Life. Out of combat, the next point returns one full
+regeneration interval after a pause ends. A power that the character keeps going by keeping its
 key pressed costs its Force points once for the first
 {force.channel.run_ms:s}. After that, it costs the same amount again over
 every {force.channel.impact_every_ms:s} when the power's script runs, or
@@ -157,11 +157,19 @@ Shock, Force Lightning, Force Storm, Drain Life, Death Field and Drain
 Force run the power's own script when it is available, and the script sets
 the damage. When the power's script runs, it strikes at once and then
 once every {force.channel.impact_every_ms:s} for as long as the key stays
-pressed; it costs its Force points once for the first
+pressed. It costs its Force points once for the first
 {force.channel.run_ms:s}, and the same amount again over every
-{force.channel.impact_every_ms:s} it continues. When the script does not
-run, the power strikes once every {force.channel.tick_ms:s} while it is
-active, and costs its Force points again for every second it continues.
+{force.channel.impact_every_ms:s} it continues. Each strike rolls the
+target's resistance, saving throw and damage once. The target's damage
+resistance and energy shield then reduce the damage once. What is left
+is dealt in equal parts, one every {force.channel.stream_every_ms:s},
+over the next {force.channel.impact_every_ms:s}. The healing that Drain
+Life and Death Field give the Jedi, and the Force points that the drain
+powers take and give, are dealt out in the same way. The target receives
+every part of a strike even when the Jedi lets go of the key early. When
+the script does not run, the power strikes once every
+{force.channel.tick_ms:s} while it is active, and costs its Force points
+again for every second it continues.
 """
 applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORCE_POWER_FORCE_STORM", "spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DEATH_FIELD", "spell:FORCE_POWER_DRAIN_FORCE", "spell:FORCE_POWER_IMPROVED_DRAIN_FORCE", "spell:FORCE_POWER_MASTER_DRAIN_FORCE"]
 
@@ -205,6 +213,22 @@ range = [50, 5000]
 summary = "When the power's script runs, a held lightning or drain power strikes immediately and then once every {force.channel.impact_every_ms:s} while kept going."
 source = "ours (Force rebalance pacing with continuous JA channeling)"
 see = "sim::world::powers::Cast::run"
+applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORCE_POWER_FORCE_STORM", "spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DEATH_FIELD", "spell:FORCE_POWER_DRAIN_FORCE", "spell:FORCE_POWER_IMPROVED_DRAIN_FORCE", "spell:FORCE_POWER_MASTER_DRAIN_FORCE"]
+
+[channel.stream_every_ms]
+name = "Strike Part Interval"
+type = "u64"
+value = 250
+unit = "ms"
+range = [10, 2000]
+summary = """
+When the power's script runs, the damage of each strike is dealt in equal
+parts, one every {force.channel.stream_every_ms:s}, over
+{force.channel.impact_every_ms:s}. The healing and Force points of drain
+powers are dealt out in the same way.
+"""
+source = "ours (a continuous beam over KOTOR's rolls)"
+see = "sim::world::harm::hurt"
 applies = ["spell:FORCE_POWER_SHOCK", "spell:FORCE_POWER_LIGHTNING", "spell:FORCE_POWER_FORCE_STORM", "spell:FORCE_POWER_DRAIN_LIFE", "spell:FORCE_POWER_DEATH_FIELD", "spell:FORCE_POWER_DRAIN_FORCE", "spell:FORCE_POWER_IMPROVED_DRAIN_FORCE", "spell:FORCE_POWER_MASTER_DRAIN_FORCE"]
 
 [channel.delay_ms]
@@ -1047,11 +1071,11 @@ applies = ["spell:FORCE_POWER_CURE", "spell:FORCE_POWER_HEAL", "spell:FORCE_POWE
 [heal.cost_times]
 name = "Healing Cost Multiplier"
 type = "f32"
-value = 2.0
+value = 1.0
 unit = "×"
 range = [1.0, 5.0]
 summary = "Cure, Heal and Master Heal cost {force.heal.cost_times:bare} times the Force points their descriptions list, before alignment and room adjustments."
-source = "the owner's decision, 2026-11-30"
+source = "KOTOR spells.2da (the owner's decision, 2026-12-05)"
 see = "sim::module::ModuleData::power_cost"
 applies = ["spell:FORCE_POWER_CURE", "spell:FORCE_POWER_HEAL", "spell:FORCE_POWER_MASTER_HEAL"]
 

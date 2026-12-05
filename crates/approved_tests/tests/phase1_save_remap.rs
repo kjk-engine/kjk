@@ -123,6 +123,7 @@ fn save_remaps_powers_and_feats_across_mod_reordering() {
             stealth_unit: false,
             shield: false,
             launcher: false,
+            datapad: false,
             force_item: 0,
         },
     );

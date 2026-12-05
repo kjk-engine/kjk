@@ -38,6 +38,19 @@ impl Step<'_> {
             let player = self.player(c);
             let listener = self.listener_for(node, player, c, player);
             self.says(at, player, listener);
+            let seq = self
+                .state
+                .talk
+                .picked
+                .as_ref()
+                .map_or(1, |last| last.seq.wrapping_add(1).max(1));
+            self.state.talk.picked = Some(PickedReply {
+                seq,
+                id,
+                dialog: dialog.clone(),
+                reply,
+                by: player,
+            });
         }
         self.progress(node);
         self.node_fade(&node.fade);

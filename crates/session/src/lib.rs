@@ -25,6 +25,7 @@ mod library;
 pub mod links;
 pub mod lobby;
 mod minigame;
+pub mod mod_hooks;
 pub use minigame::probes as minigame_probes;
 mod objects;
 mod pazaak;
@@ -47,7 +48,7 @@ use sim::{Announcement, InstallError, Level, Mismatch, SimWorld, WorldConfig};
 
 pub use items::item_catalog;
 pub use library::{
-    clip_names, clip_probes, gather_probes, health_regeneration, regeneration,
+    clip_names, clip_probes, gather_probes, health_regeneration, mod_power_shapes, regeneration,
     voice_resolution_probes,
 };
 pub use objects::{lock as lock_facts, module_data};

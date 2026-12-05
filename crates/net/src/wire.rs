@@ -731,6 +731,26 @@ impl Credentials {
         Ok(())
     }
 
+    /// Removes the group list of the game with the most groups, so a
+    /// `Connect` that is too long for one datagram can fit. The game's
+    /// digest stays, so the host still refuses data that differs. Its
+    /// refusal only stops naming the groups that differ. Returns false
+    /// when no game has groups left to remove.
+    pub fn drop_largest_groups(&mut self) -> bool {
+        let largest = self
+            .games
+            .iter_mut()
+            .filter(|game| !game.groups.is_empty())
+            .max_by_key(|game| game.groups.len());
+        match largest {
+            Some(game) => {
+                game.groups.clear();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Reads credentials, refusing anything over the limits.
     pub fn decode(input: &mut Reader<'_>) -> Result<Credentials, WireError> {
         let build = input.text("build")?;
@@ -786,6 +806,9 @@ impl Credentials {
             let theirs = here.games.iter().find(|other| other.game == game.game);
             let differ = match theirs {
                 Some(theirs) if theirs.digest == game.digest => continue,
+                // The client removed its groups to fit one datagram
+                // (`drop_largest_groups`), so there is nothing to compare.
+                Some(theirs) if theirs.groups.is_empty() => Vec::new(),
                 Some(theirs) => {
                     let mut names: Vec<String> = game
                         .groups

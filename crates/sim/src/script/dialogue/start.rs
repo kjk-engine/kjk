@@ -133,10 +133,13 @@ impl Step<'_> {
             && !says_nothing(library, node)
             && node.wait_flags == 0
             && node.fade.kind == 0
-            && replies.len() == 1
-            && {
-                let reply = &dlg.replies[replies[0] as usize];
-                says_nothing(library, reply) && reply.links.is_empty()
+            && match replies.as_slice() {
+                [] => true,
+                [first] => {
+                    let reply = &dlg.replies[*first as usize];
+                    says_nothing(library, reply) && reply.links.is_empty()
+                }
+                _ => false,
             };
         if start.bark || one_liner {
             self.progress(node);
@@ -160,9 +163,14 @@ impl Step<'_> {
             // reply's too, taken as it ends; a bark (`SpeakOneLiner…`) only
             // speaks.
             if one_liner && !start.bark {
-                let reply = &dlg.replies[replies[0] as usize];
-                for call in [&node.script, &node.script2, &reply.script, &reply.script2] {
+                for call in [&node.script, &node.script2] {
                     self.call(call, id, start.owner, start.pc);
+                }
+                if let Some(&first) = replies.first() {
+                    let reply = &dlg.replies[first as usize];
+                    for call in [&reply.script, &reply.script2] {
+                        self.call(call, id, start.owner, start.pc);
+                    }
                 }
                 let heard = (false, Heard::Owner);
                 self.finish(id, (start.owner, start.pc), &start.dialog, heard);

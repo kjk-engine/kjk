@@ -40,9 +40,13 @@ edit = { path = "crates/edit" }
 game = { path = "crates/game" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
+replay_corpus = { path = "crates/replay_corpus" }
 glam = "0.33.2"
 ragdoll = { path = "crates/ragdoll" }
+loose = { path = "crates/loose" }
+loose_wear = { path = "crates/loose_wear" }
 rapier3d = "0.36"
+wide = "1.7"
 # The view's mixer: a device through cpal, or captured offline; JA's sounds
 # are WAV (PCM) and MP3, movies' MP3 or FLAC. `cpal-realtime` (on in kira's
 # defaults) asks every platform to run the thread that fills the device at
@@ -79,8 +83,16 @@ console = { path = "crates/console" }
 commands = { path = "crates/commands" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# A Rust parser for `approved_tests::sim_areas`. Bevy's derive macros already
+# build all three, so the lock file gains no crate.
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+quote = { version = "1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
 tracing-chrome = "0.7"
+# The logs of the crates outside the game, which Bevy's own logger shows.
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 clap = { version = "4.6.7", features = ["derive"] }
 bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_window",
@@ -152,14 +164,18 @@ incremental = true
 
 # What players get (docs/RELEASE.md): `cargo build --profile dist -p
 # launcher --no-default-features`. Built once, so no incremental state;
-# fat LTO in one codegen unit, no symbols: 67 MB where thin LTO made 99 MB
-# (28 and 33 MB packed), for 16.5 minutes of build where thin took 7.5
-# (macOS arm64, 2026-10-27). Fat LTO is the owner's choice (2026-11-13):
-# the fastest kjk, though its last step runs on one core and took 29.5
-# minutes of the Windows release build of v0.18.1.
+# fat LTO in one codegen unit at opt-level 3 with symbols stripped.
 [profile.dist]
 inherits = "release"
 incremental = false
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# The save editor (`kjk-save-editor`): an egui form app that does not need
+# single-threaded fat LTO; thin LTO across 16 CGUs cuts its build from
+# 15-19 min to ~2-5 min.
+[profile.dist-editor]
+inherits = "dist"
+lto = "thin"
+codegen-units = 16

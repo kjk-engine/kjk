@@ -1394,6 +1394,7 @@ fn party_regenerates() -> Result<String, String> {
 }
 
 pub mod fixes;
+pub mod shapes;
 
 pub fn probes() -> Checks {
     let mut checks = rebalance::probes();

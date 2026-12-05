@@ -76,8 +76,8 @@ pub struct SceneContent(pub Box<LoadedScene>);
 /// `camera` commands agree on it.
 #[derive(Component)]
 pub(crate) struct FlyCamera {
-    yaw: f32,
-    pitch: f32,
+    pub(crate) yaw: f32,
+    pub(crate) pitch: f32,
 }
 
 /// A module room's root entity: index into `LoadedScene::rooms`.
@@ -405,6 +405,7 @@ impl Plugin for ScenePlugin {
                 crate::rt_gi::RtGiPlugin,
                 crate::rt_direct::RtDirectPlugin,
                 crate::fixed_bounds::FixedBoundsPlugin,
+                crate::loose_view::LooseViewPlugin,
             ))
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
@@ -437,6 +438,7 @@ impl Plugin for ScenePlugin {
             .add_systems(
                 Update,
                 (
+                    crate::loose_view::orbit,
                     apply_camera_request,
                     fly,
                     cull_rooms.in_set(RoomsCulled).before(console::ConsoleQueue),
@@ -499,16 +501,11 @@ pub(crate) fn game_to_bevy() -> Quat {
 }
 
 pub(crate) fn to_mat4(m: &Matrix) -> Mat4 {
-    Mat4::from_cols_array_2d(&[
-        [m[0][0], m[1][0], m[2][0], m[3][0]],
-        [m[0][1], m[1][1], m[2][1], m[3][1]],
-        [m[0][2], m[1][2], m[2][2], m[3][2]],
-        [m[0][3], m[1][3], m[2][3], m[3][3]],
-    ])
+    loose_wear::skin::to_mat4(m)
 }
 
 /// A camera transform in Bevy space from a game-space pose.
-fn camera_transform(pose: &CameraPose) -> Transform {
+pub(crate) fn camera_transform(pose: &CameraPose) -> Transform {
     let (yaw, pitch) = (pose.yaw.to_radians(), pose.pitch.to_radians());
     let direction = Vec3::new(
         yaw.cos() * pitch.cos(),
@@ -1026,11 +1023,17 @@ pub(crate) fn fly_axes(yaw: f32, pitch: f32) -> (Vec3, Vec3) {
     (forward, Vec3::new(yaw.sin(), -yaw.cos(), 0.0))
 }
 
+type FlyCameraOwners<'w> = (
+    Option<Res<'w, crate::play_view::View>>,
+    Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    Option<Res<'w, crate::minigame_view::MinigameView>>,
+);
+
 /// WASD to move, Q/E down and up, Shift faster, right mouse button to look.
 /// In walk mode (`walk`) the mouse also looks while the game holds the
 /// cursor, and nothing moves while a screen is open (a bug report's box
 /// takes typing).
-fn fly(
+pub(crate) fn fly(
     time: Res<Time>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
@@ -1039,8 +1042,19 @@ fn fly(
         Option<Res<crate::ui_view::UiOpen>>,
         Query<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     ),
+    (play, photo, minigame): FlyCameraOwners<'_>,
     mut cameras: Query<(&mut Transform, &mut FlyCamera)>,
 ) {
+    if play.is_some_and(|view| !view.is_fixed())
+        || photo
+            .as_deref()
+            .is_some_and(crate::photo_mode::PhotoMode::is_on)
+        || minigame
+            .as_deref()
+            .is_some_and(crate::minigame_view::MinigameView::is_drawn)
+    {
+        return;
+    }
     let (Some(keys), Some(buttons), Some(motion)) = (keys, buttons, motion) else {
         return;
     };
@@ -1053,7 +1067,8 @@ fn fly(
             .iter()
             .any(|cursor| cursor.grab_mode != bevy::window::CursorGrabMode::None);
     for (mut transform, mut fly) in &mut cameras {
-        if buttons.pressed(MouseButton::Right) || grabbed {
+        let turned = (buttons.pressed(MouseButton::Right) || grabbed) && motion.delta != Vec2::ZERO;
+        if turned {
             fly.yaw -= motion.delta.x * 0.15;
             let most = crate::sim_host::pitch_limit();
             fly.pitch = (fly.pitch - motion.delta.y * 0.15).clamp(-most, most);
@@ -1071,6 +1086,9 @@ fn fly(
             if keys.pressed(key) {
                 step += direction;
             }
+        }
+        if !turned && step == Vec3::ZERO {
+            continue;
         }
         let speed = if keys.pressed(KeyCode::ShiftLeft) {
             20.0
@@ -1390,9 +1408,9 @@ const BLADE_LIGHT_WHITE: f32 = 0.08;
 /// spreads a glow of the blade's colour around it. This is our chosen
 /// value. The glow sprites around the core and the trail are drawn as they
 /// are. The sprites overlap, so their sum already passes white there.
-const BLADE_CORE_GLOW: f32 = 2.6;
+const BLADE_CORE_GLOW: f32 = 1.85;
 /// Outer saber sheath gamma-space boost (`<= 1.5` stays in `legacy_blend` for saturated skirt + bloom).
-const BLADE_GLOW: f32 = 1.35;
+const BLADE_GLOW: f32 = 1.22;
 
 /// Extra reach added to every light's radius: a light is a candidate while
 /// the camera is within its radius plus this, so it eases in before the
@@ -1492,8 +1510,13 @@ pub(crate) struct Spawner<'t> {
     pub walled: bool,
     /// The model the meshes spawned now are part of, for their tag
     /// (`owner_tag`). A head or a weapon hung on a body is part of the
-    /// body. `None` for a room, or for a model with no place in the scene.
+    /// body, including multi-hop attachments such as headgear on a head.
+    /// `None` for a room, or for a model with no place in the scene.
     pub owner: Option<usize>,
+    /// Root owner resolved for each spawned model index so multi-hop hooked
+    /// attachments (e.g. headgear hooked on a head hooked on a body) inherit
+    /// the body's owner tag and light probe slot.
+    owners: BTreeMap<usize, usize>,
     /// The model spawned now has a solid surface, opaque and not a room's,
     /// in an area with shadows. Such a placeable casts a shadow as a box
     /// (`shadows::ShadowBox`).
@@ -1601,6 +1624,7 @@ impl<'t> Spawner<'t> {
             room: None,
             walled: false,
             owner: None,
+            owners: BTreeMap::new(),
             solid: false,
             bakes: false,
             unowned: false,
@@ -1627,8 +1651,14 @@ impl<'t> Spawner<'t> {
             && !crate::fixed_bounds::root_bone_nodes(&placed.ir).is_empty())
         .then(|| local_bounds(placed))
         .flatten();
-        self.owner =
-            (!is_room && index != usize::MAX).then(|| placed.hook.map_or(index, |(body, _)| body));
+        self.owner = (!is_room && index != usize::MAX).then(|| {
+            let root = match placed.hook {
+                Some((parent, _)) => self.owners.get(&parent).copied().unwrap_or(parent),
+                None => index,
+            };
+            self.owners.insert(index, root);
+            root
+        });
         let model_root = commands
             .spawn((
                 transform,
@@ -3702,10 +3732,11 @@ pub(crate) fn animator(
 fn animate(
     time: Res<Time>,
     held: Res<AnimationTime>,
+    slow: Option<Res<crate::loose_view::Slow>>,
     animators: Query<&Animator>,
     mut transforms: Query<&mut Transform>,
 ) {
-    let seconds = animation_seconds(&time, &held);
+    let seconds = animation_seconds(&time, &held) / slow.map_or(1.0, |slow| slow.0.max(0.01));
     for animator in &animators {
         animator.pose(seconds % animator.clip.length, &mut transforms);
     }
@@ -3978,15 +4009,20 @@ struct Shipped {
 }
 
 impl Shipped {
-    /// Its mesh in world space for a blade `stretch` times its modelled
-    /// length, from `origin` along `dir` (the hilt's space), held by
-    /// `hilt`.
-    fn mesh(&self, hilt: &GlobalTransform, (origin, dir): (Vec3, Vec3), stretch: f32) -> Mesh {
+    /// Returns a vertex-transformed world-aligned blade mesh stretched to `stretch`
+    /// length, from `origin` along `dir` (the hilt's space), centered around
+    /// `center` in Bevy world space so the entity's transform holds its midpoint.
+    fn mesh(
+        &self,
+        hilt: &GlobalTransform,
+        (origin, dir): (Vec3, Vec3),
+        stretch: f32,
+        center: Vec3,
+    ) -> Mesh {
         let positions: Vec<[f32; 3]> = (self.positions.iter())
             .map(|&p| {
                 let along = (p - origin).dot(dir);
-                hilt.transform_point(p + dir * along * (stretch - 1.0))
-                    .to_array()
+                (hilt.transform_point(p + dir * along * (stretch - 1.0)) - center).to_array()
             })
             .collect();
         let normals: Vec<[f32; 3]> = (self.normals.iter())
@@ -4008,6 +4044,49 @@ impl Shipped {
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
         mesh.insert_indices(Indices::U32(self.indices.clone()));
         mesh
+    }
+
+    /// Updates `asset` in-place when its position and normal buffers already match
+    /// this shipped blade part, falling back to [`Self::mesh`] on first build or resize.
+    fn write_mesh(
+        &self,
+        asset: &mut Mesh,
+        hilt: &GlobalTransform,
+        (origin, dir): (Vec3, Vec3),
+        stretch: f32,
+        center: Vec3,
+    ) {
+        let same_layout = matches!(
+            asset.attribute(Mesh::ATTRIBUTE_POSITION),
+            Some(VertexAttributeValues::Float32x3(v)) if v.len() == self.positions.len()
+        ) && matches!(
+            asset.attribute(Mesh::ATTRIBUTE_NORMAL),
+            Some(VertexAttributeValues::Float32x3(v)) if v.len() == self.normals.len()
+        );
+        if !same_layout {
+            *asset = self.mesh(hilt, (origin, dir), stretch, center);
+            return;
+        }
+        if let Some(VertexAttributeValues::Float32x3(positions)) =
+            asset.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+        {
+            for (dst, &p) in positions.iter_mut().zip(&self.positions) {
+                let along = (p - origin).dot(dir);
+                *dst =
+                    (hilt.transform_point(p + dir * along * (stretch - 1.0)) - center).to_array();
+            }
+        }
+        if let Some(VertexAttributeValues::Float32x3(normals)) =
+            asset.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+        {
+            for (dst, &n) in normals.iter_mut().zip(&self.normals) {
+                *dst = hilt
+                    .affine()
+                    .transform_vector3(n)
+                    .normalize_or_zero()
+                    .to_array();
+            }
+        }
     }
 }
 
@@ -4188,16 +4267,35 @@ pub(crate) fn shipped_odyssey_material(
     facts: &asset_odyssey::texture::TextureFacts,
     area: &crate::material::AreaLight,
 ) -> OdysseyMaterial {
-    let surface = material::surface(
+    let mut blade_facts = facts.clone();
+    // Shipped blade materials never bind an envmap, so a blade texture's
+    // alpha is always coverage rather than an envmap mask (`OpaqueEnvMasked`).
+    blade_facts.envmap = None;
+    if blade_facts.blending == asset_odyssey::texture::Blending::Default
+        && blade_facts
+            .odd_blending
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("additive"))
+    {
+        blade_facts.blending = asset_odyssey::texture::Blending::Additive;
+    }
+    let raw_surface = material::surface(
         (part.transparency_hint, false),
         part.alpha,
-        (Some(facts), &[facts]),
+        (Some(&blade_facts), &[&blade_facts]),
     );
-    let lighting = shipped_lighting(part, facts);
+    // Crossed alpha-blended blade planes must not write depth or bypass
+    // `legacy_blend` (unlike opaque character skin/foliage `OpaqueAlpha`).
+    let surface = match raw_surface {
+        Surface::OpaqueAlpha => Surface::Blend,
+        other => other,
+    };
+    let has_alpha = (blade_facts.alpha && blade_facts.alpha_mean != Some(1.0)) || part.alpha < 1.0;
+    let lighting = shipped_lighting(part, &blade_facts);
     OdysseyMaterial::new(Vec4::ONE, image, None, None, surface, &lighting, area)
-        .opaque_texture(!facts.alpha)
-        .culled(!facts.decal)
-        .glowing(shipped_glow(surface))
+        .opaque_texture(!blade_facts.alpha)
+        .culled(!blade_facts.decal)
+        .glowing(shipped_glow(surface, has_alpha))
         .unlit_unshadowed()
 }
 
@@ -4224,17 +4322,18 @@ pub(crate) fn shipped_lighting(
 }
 
 /// How many times as bright one mesh of a blade a mod ships is drawn under
-/// Enhanced lighting (`BLADE_CORE_GLOW`). A mesh the blade's texture covers
-/// whole, such as the Schematic Lightsaber Mod's 3D core, is drawn like
-/// kjk's own blade core. It passes white, and bloom spreads a glow of the
-/// blade's colour around it. Without this, the mod's blade had only the faint
-/// halo of its planes, and looked dim next to the other blades. The added
-/// planes are drawn as they are, like the glow sprites of kjk's own blades.
-pub(crate) fn shipped_glow(surface: Surface) -> f32 {
-    if matches!(surface, Surface::Additive | Surface::AddOne) {
-        1.0
-    } else {
+/// Enhanced lighting (`BLADE_CORE_GLOW`). Solid meshes without translucent
+/// alpha coverage (whether `Surface::Opaque` or a `decal 1` `Surface::Blend`
+/// 3D core like the Schematic Lightsaber Mod) receive `BLADE_CORE_GLOW` so
+/// bloom spreads a colour halo around them. Additive planes and feathered
+/// translucent alpha planes (`has_alpha`) stay at `1.0` so they composite in
+/// gamma space through `legacy_blend` without `HDR_GLOW` blowing out faint
+/// outer alpha texels into white slabs.
+pub(crate) fn shipped_glow(surface: Surface, has_alpha: bool) -> f32 {
+    if !has_alpha && !matches!(surface, Surface::Additive | Surface::AddOne) {
         BLADE_CORE_GLOW
+    } else {
+        1.0
     }
 }
 
@@ -4400,18 +4499,28 @@ fn draw_blades(
     mut blades: Query<&mut Blade>,
     lives: Res<LiveBlades>,
     mut drawn: ResMut<DrawnBlades>,
-    transforms: Query<&GlobalTransform>,
+    transforms: Query<&GlobalTransform, Without<crate::legacy_blend::DynamicLegacyBounds>>,
     cameras: Query<&GlobalTransform, With<FlyCamera>>,
     mut stores: crate::model_fx::SprayStores,
-    mut part_vis: Query<(
-        &mut Visibility,
-        &mut crate::legacy_blend::DynamicLegacyBounds,
-    )>,
+    mut part_vis: Query<
+        (
+            &mut Visibility,
+            &mut Transform,
+            &mut GlobalTransform,
+            &mut crate::legacy_blend::DynamicLegacyBounds,
+        ),
+        Without<FlyCamera>,
+    >,
     (mut lights, mut facts): (ResMut<BladeLights>, ResMut<DumpFacts>),
 ) {
     let Ok(camera) = cameras.single() else {
         return;
     };
+    let dump = facts.wanted();
+    if blades.is_empty() && drawn.0.is_empty() && lives.0.is_empty() && lights.0.is_empty() && !dump
+    {
+        return;
+    }
     let mut lit = Vec::new();
     drawn.0.clear();
     drawn.0.resize(lives.0.len(), None);
@@ -4427,7 +4536,6 @@ fn draw_blades(
             .map(|x| (x * 1000.0).round() / 1000.0)
     };
     let mut ends = Vec::new();
-    let dump = facts.wanted();
 
     for (place, mut blade) in blades.iter_mut().enumerate() {
         let salt = place as u32 * 16;
@@ -4496,13 +4604,33 @@ fn draw_blades(
         if let Some((trail, core)) = trail {
             let empty = trail.is_none();
             if !(empty && blade.trail_empty) {
-                let trail = trail.unwrap_or(Quads::EMPTY);
-                let trail_bounds = if empty {
-                    crate::legacy_blend::DynamicLegacyBounds::Empty
+                let mut trail = trail.unwrap_or(Quads::EMPTY);
+                let mut core = core.unwrap_or(Quads::EMPTY);
+                let (trail_mid, trail_bounds) = if empty {
+                    (Vec3::ZERO, crate::legacy_blend::DynamicLegacyBounds::Empty)
+                } else if let Some(aabb) =
+                    crate::legacy_blend::aabb_from_positions(&trail.positions)
+                {
+                    let mid = Vec3::from(aabb.center);
+                    for p in &mut trail.positions {
+                        *p = (Vec3::from_array(*p) - mid).to_array();
+                    }
+                    for p in &mut core.positions {
+                        *p = (Vec3::from_array(*p) - mid).to_array();
+                    }
+                    (
+                        mid,
+                        crate::legacy_blend::DynamicLegacyBounds::Box(
+                            bevy::camera::primitives::Aabb {
+                                center: Vec3::ZERO.into(),
+                                half_extents: aabb.half_extents,
+                            },
+                        ),
+                    )
                 } else {
-                    crate::legacy_blend::aabb_from_positions(&trail.positions).map_or(
+                    (
+                        Vec3::ZERO,
                         crate::legacy_blend::DynamicLegacyBounds::Unbounded,
-                        crate::legacy_blend::DynamicLegacyBounds::Box,
                     )
                 };
                 let trail_vis = if empty {
@@ -4510,15 +4638,19 @@ fn draw_blades(
                 } else {
                     Visibility::Inherited
                 };
+                let trail_xf = Transform::from_translation(trail_mid);
+                let trail_gxf = GlobalTransform::from_translation(trail_mid);
                 for &entity in &blade.trail_entities {
-                    if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                    if let Ok((mut vis, mut xf, mut gxf, mut bounds)) = part_vis.get_mut(entity) {
                         vis.set_if_neq(trail_vis);
+                        xf.set_if_neq(trail_xf);
+                        gxf.set_if_neq(trail_gxf);
                         bounds.set_if_neq(trail_bounds);
                     }
                 }
                 blade.trail_quads.write(&trail, stores.assets());
                 if let Some(list) = &mut blade.trail_core {
-                    list.write(&core.unwrap_or(Quads::EMPTY), stores.assets());
+                    list.write(&core, stores.assets());
                 }
             }
             blade.trail_empty = empty;
@@ -4536,8 +4668,10 @@ fn draw_blades(
                     }
                 }
                 for &entity in &blade.glow_entities {
-                    if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+                    if let Ok((mut vis, mut xf, mut gxf, mut bounds)) = part_vis.get_mut(entity) {
                         vis.set_if_neq(Visibility::Hidden);
+                        xf.set_if_neq(Transform::IDENTITY);
+                        gxf.set_if_neq(GlobalTransform::IDENTITY);
                         bounds.set_if_neq(crate::legacy_blend::DynamicLegacyBounds::Empty);
                     }
                 }
@@ -4548,16 +4682,21 @@ fn draw_blades(
         blade.glow_empty = false;
         let length = current * unit;
         let start = origin + dir * length;
+        let mid = (origin + start) * 0.5;
         let pad = Vec3::splat((blade.radius.max(6.0) * 1.5) * unit);
         let blade_bounds = crate::legacy_blend::DynamicLegacyBounds::Box(
             bevy::camera::primitives::Aabb::from_min_max(
-                origin.min(start) - pad,
-                origin.max(start) + pad,
+                (origin.min(start) - pad) - mid,
+                (origin.max(start) + pad) - mid,
             ),
         );
+        let blade_xf = Transform::from_translation(mid);
+        let blade_gxf = GlobalTransform::from_translation(mid);
         for &entity in &blade.glow_entities {
-            if let Ok((mut vis, mut bounds)) = part_vis.get_mut(entity) {
+            if let Ok((mut vis, mut xf, mut gxf, mut bounds)) = part_vis.get_mut(entity) {
                 vis.set_if_neq(Visibility::Inherited);
+                xf.set_if_neq(blade_xf);
+                gxf.set_if_neq(blade_gxf);
                 bounds.set_if_neq(blade_bounds);
             }
         }
@@ -4580,7 +4719,7 @@ fn draw_blades(
             let (meshes, ..) = stores.assets();
             for part in &blade.shipped {
                 if let Some(mut asset) = meshes.get_mut(&part.mesh) {
-                    *asset = part.mesh(hilt, (blade.origin, blade.dir), stretch);
+                    part.write_mesh(&mut asset, hilt, (blade.origin, blade.dir), stretch, mid);
                 }
             }
             continue;
@@ -4605,7 +4744,7 @@ fn draw_blades(
                 (-right + up, [0.0, 0.0]),
             ];
             for (corner, uv) in corners {
-                positions.push((centre + corner * r).to_array());
+                positions.push(((centre - mid) + corner * r).to_array());
                 uvs.push(uv);
             }
         };
@@ -4633,10 +4772,10 @@ fn draw_blades(
         let side = (start - eye).cross(end - eye).normalize_or_zero();
         let w = (blade.radius / 3.0 + flicker(seconds, salt + 2) * range) * fatter * unit;
         let core = vec![
-            (start + side * w).to_array(),
-            (start - side * w).to_array(),
-            (end - side * w).to_array(),
-            (end + side * w).to_array(),
+            ((start - mid) + side * w).to_array(),
+            ((start - mid) - side * w).to_array(),
+            ((end - mid) - side * w).to_array(),
+            ((end - mid) + side * w).to_array(),
         ];
         let core_uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let core = Quads {
@@ -4845,5 +4984,372 @@ pub(crate) fn background_geometry_probe() -> Result<String, String> {
     sim::probe::check(
         room_ok && obj_solid,
         format!("{room_diag} obj_solid={obj_solid}"),
+    )
+}
+
+/// Visual regression probes for scene spawning (#1010 multi-hop headgear owner
+/// tag resolution and dc1578531/gh998 centered blade bounds & opaque-only glow).
+#[cfg(feature = "probes")]
+pub fn visual_probes() -> sim::probe::Checks {
+    vec![
+        (
+            "two-hop hooked headgear resolves root body owner_tag",
+            headgear_owner_tag_probe(),
+        ),
+        (
+            "blade glow centers local vertices and gates shipped glow to opaque core",
+            blade_centering_and_glow_probe(),
+        ),
+        (
+            "empty creature weapon model falls back to variation 001",
+            creature_weapon_fallback_probe(),
+        ),
+        (
+            "dead baked klm with isolated hot outlier falls back to stored fill",
+            dead_klm_fallback_probe(),
+        ),
+    ]
+}
+
+#[cfg(feature = "probes")]
+fn headgear_owner_tag_probe() -> Result<String, String> {
+    use std::collections::BTreeMap;
+
+    use asset_odyssey::model::ModelIr;
+    use asset_odyssey::texture::TextureIr;
+    use bevy::ecs::system::SystemState;
+    use fmt_odyssey::mdl::{Face, Mesh as MdlMesh, Model, Node};
+    use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
+    use fmt_odyssey::txi::Txi;
+
+    let make_model = |name: &str| {
+        let mesh = MdlMesh {
+            bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            textures: ["dan_grass07".into(), "".into(), "".into(), "".into()],
+            diffuse: [1.0; 3],
+            ambient: [1.0; 3],
+            transparency_hint: 0,
+            render: true,
+            shadow: false,
+            lightmapped: false,
+            background: false,
+            beaming: false,
+            rotate_texture: false,
+            animate_uv: None,
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]; 3],
+            uv1: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+            uv2: Vec::new(),
+            faces: vec![Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [0xffff; 3],
+                vertices: [0, 1, 2],
+            }],
+            indices: Vec::new(),
+            skin: None,
+            dangly: None,
+            aabb: None,
+            saber: false,
+        };
+        ModelIr::from_model(&Model {
+            name: name.into(),
+            classification: 0,
+            subclassification: 0,
+            affected_by_fog: true,
+            supermodel: None,
+            bounding_box: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            radius: 1.0,
+            animation_scale: 1.0,
+            root: Node {
+                flags: 0x0021,
+                number: 0,
+                name: format!("{name}_root"),
+                position: [0.0; 3],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                controllers: Vec::new(),
+                light: None,
+                reference: None,
+                emitter: None,
+                mesh: Some(mesh),
+                children: Vec::new(),
+                animated: false,
+            },
+            animations: Vec::new(),
+        })
+    };
+
+    let mut textures = BTreeMap::new();
+    let tex = TextureIr::from_texture(
+        &Texture {
+            format: PixelFormat::Rgb8,
+            layers: vec![vec![Mip {
+                width: 4,
+                height: 4,
+                data: vec![128; 48],
+            }]],
+            cube: false,
+            txi: Txi::default(),
+            bottom_up: true,
+            missing_mips: 0,
+            declared_size: None,
+            mips_stored: true,
+            header_key: None,
+        },
+        None,
+    )
+    .ok_or_else(|| "failed to build test TextureIr".to_string())?;
+    textures.insert("dan_grass07".to_string(), tex);
+
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<OdysseyMaterial>>();
+    world.init_resource::<Assets<Image>>();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    world.init_resource::<Assets<ShaderBuffer>>();
+    world.init_resource::<crate::dangly::SwaySlots>();
+
+    let parent = world.spawn_empty().id();
+    let area = AreaLight::ambient([0.5; 3]);
+    let body = Placed::at(make_model("body"), [0.0; 3]);
+    let mut head = Placed::at(make_model("head"), [0.0; 3]);
+    head.hook = Some((0, 0));
+    let mut headgear = Placed::at(make_model("i_mask_010"), [0.0; 3]);
+    headgear.hook = Some((1, 0));
+
+    let mut state: SystemState<(Commands, ModelAssets)> = SystemState::new(&mut world);
+    {
+        let (mut commands, mut assets) = state
+            .get_mut(&mut world)
+            .map_err(|e| format!("system state: {e:?}"))?;
+        let (images, mut stores) = assets.split();
+        let mut spawner = Spawner::new(&textures, area, images);
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&body, 0, false),
+            (parent, Transform::IDENTITY),
+        );
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&head, 1, false),
+            (parent, Transform::IDENTITY),
+        );
+        let _ = spawner.model(
+            &mut commands,
+            &mut stores,
+            (&headgear, 2, false),
+            (parent, Transform::IDENTITY),
+        );
+    }
+    state.apply(&mut world);
+
+    let mut q = world.query::<&bevy::mesh::MeshTag>();
+    let expected = owner_tag(0).value;
+    let tags: Vec<u32> = q.iter(&world).map(|tag| tag.value).collect();
+    let all_root = tags.len() == 3 && tags.iter().all(|&tag| tag == expected);
+    sim::probe::check(all_root, format!("expected=0x{expected:x} tags={tags:?}"))
+}
+
+#[cfg(feature = "probes")]
+fn blade_centering_and_glow_probe() -> Result<String, String> {
+    let hilt = GlobalTransform::from_translation(Vec3::new(100.0, 25.0, -40.0));
+    let center = Vec3::new(100.0, 25.5, -40.0);
+    let shipped = Shipped {
+        mesh: Handle::default(),
+        positions: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)],
+        normals: vec![Vec3::Z, Vec3::Z],
+        uvs: vec![[0.0, 0.0], [1.0, 1.0]],
+        indices: vec![],
+    };
+    let mut mesh = shipped.mesh(&hilt, (Vec3::ZERO, Vec3::Y), 1.0, center);
+    shipped.write_mesh(&mut mesh, &hilt, (Vec3::ZERO, Vec3::Y), 1.0, center);
+    let positions = mesh
+        .attribute(Mesh::ATTRIBUTE_POSITION)
+        .and_then(|attr| attr.as_float3())
+        .ok_or_else(|| "missing position attribute".to_string())?;
+    let centered_ok = (Vec3::from_array(positions[0]) - Vec3::new(0.0, -0.5, 0.0)).length() < 1e-4
+        && (Vec3::from_array(positions[1]) - Vec3::new(0.0, 0.5, 0.0)).length() < 1e-4;
+    let opaque_glow = shipped_glow(Surface::Opaque, false);
+    let additive_glow = shipped_glow(Surface::Additive, true);
+    let part = asset_odyssey::model::MeshIr {
+        node: 0,
+        positions: vec![],
+        normals: vec![],
+        uv1: vec![],
+        uv2: vec![],
+        indices: vec![],
+        texture: Some("w_lsabcr_probe".to_string()),
+        lightmap: None,
+        transparency_hint: 0,
+        skinned: false,
+        shadow: false,
+        self_illum: [0.0; 3],
+        alpha: 1.0,
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        uv_scroll: None,
+        skin: None,
+        dangly: None,
+        referenced: false,
+    };
+    let area = crate::material::AreaLight::ambient([0.2; 3]);
+    let cases = [
+        (
+            "solid_opaque_core",
+            TextureFacts::default(),
+            Surface::Opaque,
+            BLADE_CORE_GLOW,
+        ),
+        (
+            "solid_decal_core",
+            TextureFacts {
+                decal: true,
+                alpha: false,
+                ..Default::default()
+            },
+            Surface::Blend,
+            BLADE_CORE_GLOW,
+        ),
+        (
+            "feathered_decal_plane",
+            TextureFacts {
+                decal: true,
+                alpha: true,
+                ..Default::default()
+            },
+            Surface::Blend,
+            1.0,
+        ),
+        (
+            "feathered_non_decal_plane",
+            TextureFacts {
+                decal: false,
+                alpha: true,
+                ..Default::default()
+            },
+            Surface::Blend,
+            1.0,
+        ),
+        (
+            "feathered_envmap_plane",
+            TextureFacts {
+                decal: false,
+                alpha: true,
+                envmap: Some("cm_baremetal".to_string()),
+                ..Default::default()
+            },
+            Surface::Blend,
+            1.0,
+        ),
+        (
+            "case_variant_additive_plane",
+            TextureFacts {
+                odd_blending: Some("Additive".to_string()),
+                alpha: true,
+                ..Default::default()
+            },
+            Surface::Additive,
+            1.0,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, facts, wanted_surface, wanted_glow) in &cases {
+        let mat = shipped_odyssey_material(None, &part, facts, &area);
+        if mat.surface != *wanted_surface || (mat.params.glow.x - *wanted_glow).abs() >= 1e-5 {
+            wrong.push(format!(
+                "{name}: got ({:?}, {}), wanted ({:?}, {})",
+                mat.surface, mat.params.glow.x, wanted_surface, wanted_glow
+            ));
+        }
+    }
+    let glow_ok = (opaque_glow - BLADE_CORE_GLOW).abs() < 1e-5
+        && (additive_glow - 1.0).abs() < 1e-5
+        && wrong.is_empty();
+    sim::probe::check(
+        centered_ok && glow_ok,
+        format!("pos={positions:?} opaque={opaque_glow} additive={additive_glow} wrong={wrong:?}"),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn creature_weapon_fallback_probe() -> Result<String, String> {
+    use std::collections::BTreeMap;
+
+    let name_ok = crate::viewer::weapon_fallback_name("w_hvyblstr_006").as_deref()
+        == Some("w_hvyblstr_001")
+        && crate::viewer::weapon_fallback_name("w_hvyblstr_001").is_none()
+        && crate::viewer::weapon_fallback_name("g_w_null").is_none();
+    let k1_status = match crate::k1_resolver() {
+        Some(resolver) => {
+            let mut cache = BTreeMap::new();
+            let loaded = crate::viewer::load_weapon_model(&mut cache, &resolver, "w_hvyblstr_006")?;
+            let ok = loaded.as_ref().is_some_and(|ir| !ir.meshes.is_empty());
+            if !ok {
+                return Err(format!(
+                    "K1 w_hvyblstr_006 fallback resolved={:?}",
+                    loaded.map(|ir| (ir.name, ir.meshes.len()))
+                ));
+            }
+            format!("k1_resolved={}", loaded.unwrap().name)
+        }
+        None => "no_k1_install".to_string(),
+    };
+    sim::probe::check(name_ok, k1_status)
+}
+
+#[cfg(feature = "probes")]
+fn dead_klm_fallback_probe() -> Result<String, String> {
+    use asset_odyssey::lightmap::pack_texel;
+    use asset_odyssey::texture::{Encoding, TextureIr};
+    use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
+    use fmt_odyssey::txi::Txi;
+
+    let stored = TextureIr::from_texture(
+        &Texture {
+            format: PixelFormat::Rgb8,
+            layers: vec![vec![Mip {
+                width: 8,
+                height: 8,
+                data: vec![48; 8 * 8 * 3],
+            }]],
+            cube: false,
+            txi: Txi::default(),
+            bottom_up: true,
+            missing_mips: 0,
+            declared_size: None,
+            mips_stored: true,
+            header_key: None,
+        },
+        None,
+    )
+    .ok_or_else(|| "failed to build stored TextureIr".to_string())?;
+
+    let mut klm_bytes = Vec::with_capacity(64 * 8);
+    klm_bytes.extend_from_slice(&pack_texel([0.052, 0.052, 0.052, 1.0]));
+    for _ in 1..64 {
+        klm_bytes.extend_from_slice(&pack_texel([0.0001, 0.0001, 0.0001, 1.0]));
+    }
+    let klm = TextureIr {
+        encoding: Encoding::Rgba16Float,
+        mips: vec![klm_bytes],
+        ..stored.clone()
+    };
+    let dead_outlier = crate::viewer::klm_is_dead(&klm, &stored);
+
+    let mut lit_bytes = Vec::with_capacity(64 * 8);
+    for _ in 0..64 {
+        lit_bytes.extend_from_slice(&pack_texel([0.05, 0.05, 0.05, 1.0]));
+    }
+    let lit_klm = TextureIr {
+        mips: vec![lit_bytes],
+        ..klm
+    };
+    let keep_lit = !crate::viewer::klm_is_dead(&lit_klm, &stored);
+    sim::probe::check(
+        dead_outlier && keep_lit,
+        format!("dead_outlier={dead_outlier} keep_lit={keep_lit}"),
     )
 }

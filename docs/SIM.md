@@ -118,14 +118,19 @@ shared replays run between Windows, Linux and macOS machines.
 ## Stages
 Every system in the tick's schedule (`build_schedule()` in
 `crates/sim/src/world/state.rs`) belongs to one named stage. A stage is a
-variant of `sim::Stage`, which is `sim_core::Stage`. Each stage has a
-stable ID, such as `combat.sabers`, and belongs to one of ten phases
-(`sim::Phase`). Tests, tools and later mod hooks use the ID to refer to one
-system.
+variant of `sim::Stage`. Each stage has a stable ID, such as
+`combat.sabers`, and belongs to one of the phases in `sim::Phase`. Tests,
+tools and later mod hooks use the ID to refer to one system. `Stage` is a
+plain enum. A crate can name a stage without depending on `bevy_ecs`. The
+variants are declared in tick order, so the derived order of two stages is
+their order in the tick. `Stage::from_id` finds a stage by its ID.
 
-The labels do not change the order or the conditions of the systems. Each
-system receives `.in_set(Stage::X)` in the place where the tuple names it.
-Every tuple, every `.chain()` and every `.run_if(...)` stays as it was.
+The labels do not change the order of the systems. Each system is added
+with `staged(system, Stage::X)` in the place where the tuple names it. The
+function `staged` puts the system in the set `StageSet(Stage::X)`, which is
+private to `sim`. It also adds the condition `on_authority` when
+`Stage::X.authority_only()` is true. No system receives `on_authority` in
+any other way, so the table and the schedule cannot differ.
 
 The table below lists the stages in the order the tick runs them. "Authority
 only" means that a client skips the system on the steps it predicts ahead
@@ -141,68 +146,80 @@ of the host.
 | 6 | `input.hold_talkers` | `hold_talkers` | InputResolve | |
 | 7 | `input.restrict_seats` | `restrict_seats` | InputResolve | |
 | 8 | `input.ready_grenades` | `ready_grenades` | InputResolve | |
-| 9 | `decide.faces` | `made_faces` | Decision | |
-| 10 | `decide.minds` | `minds::think` | Decision | Yes |
-| 11 | `pre.force` | `powers::force` | PreMotion | |
-| 12 | `pre.stances` | `stances::picks` | PreMotion | |
-| 13 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
-| 14 | `move.actors` | `move_actors` | Locomotion | |
-| 15 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
-| 16 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
-| 17 | `combat.fire` | `fire` | ActionCombat | |
-| 18 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
-| 19 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
-| 20 | `combat.grapples` | `grapples::grapples` | ActionCombat | |
-| 21 | `combat.bolts` | `fly` | ActionCombat | |
-| 22 | `hit.hurt` | `hurt` | HitResolution | |
-| 23 | `hit.objects` | `objects::objects` | HitResolution | |
-| 24 | `hit.party_combat` | `party::combat` | HitResolution | |
-| 25 | `hit.falls` | `falls::falls` | HitResolution | Yes |
-| 26 | `world.interact` | `interact` | WorldInteract | |
-| 27 | `world.party_ready` | `party::ready` | WorldInteract | |
-| 28 | `world.containers` | `containers::containers` | WorldInteract | |
-| 29 | `world.locks` | `locks::locks` | WorldInteract | Yes |
-| 30 | `world.covert` | `covert::covert` | WorldInteract | Yes |
-| 31 | `world.wander` | `wander` | WorldInteract | |
-| 32 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
-| 33 | `post.integrate` | `integrate` | PostMotion | |
-| 34 | `post.explore` | `charting::explore` | PostMotion | Yes |
-| 35 | `post.expire` | `expire` | PostMotion | |
-| 36 | `post.history` | `history::remember` | PostMotion | Yes |
-| 37 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
-| 38 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
-| 39 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
-| 40 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
-| 41 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
-| 42 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
+| 9 | `input.opening_doors` | `tick_opening_doors` | InputResolve | |
+| 10 | `decide.faces` | `made_faces` | Decision | |
+| 11 | `decide.minds` | `minds::think` | Decision | Yes |
+| 12 | `pre.force` | `powers::force` | PreMotion | |
+| 13 | `pre.stances` | `stances::picks` | PreMotion | |
+| 14 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
+| 15 | `move.actors` | `move_actors` | Locomotion | |
+| 16 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
+| 17 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
+| 18 | `combat.fire` | `fire` | ActionCombat | |
+| 19 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
+| 20 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
+| 21 | `combat.grapples` | `grapples::grapples` | ActionCombat | Yes |
+| 22 | `combat.bolts` | `fly` | ActionCombat | |
+| 23 | `hit.hurt` | `hurt` | HitResolution | |
+| 24 | `hit.objects` | `objects::objects` | HitResolution | |
+| 25 | `hit.party_combat` | `party::combat` | HitResolution | |
+| 26 | `hit.falls` | `falls::falls` | HitResolution | Yes |
+| 27 | `world.interact` | `interact` | WorldInteract | |
+| 28 | `world.party_ready` | `party::ready` | WorldInteract | |
+| 29 | `world.containers` | `containers::containers` | WorldInteract | |
+| 30 | `world.locks` | `locks::locks` | WorldInteract | Yes |
+| 31 | `world.covert` | `covert::covert` | WorldInteract | Yes |
+| 32 | `world.wander` | `wander` | WorldInteract | |
+| 33 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
+| 34 | `post.integrate` | `integrate` | PostMotion | |
+| 35 | `post.explore` | `charting::explore` | PostMotion | Yes |
+| 36 | `post.expire` | `expire` | PostMotion | |
+| 37 | `post.history` | `history::remember` | PostMotion | Yes |
+| 38 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
+| 39 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
+| 40 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
+| 41 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
+| 42 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
+| 43 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
 
-Stages 2 to 42 run only while `party::running` is true. Stage 1 always
-runs. The condition `party::running` sits on the group of stages 2 to 42,
+Stages 2 to 43 run only while `party::running` is true. Stage 1 always
+runs. The condition `party::running` sits on the group of stages 2 to 43,
 so it is checked once per tick, after `party::breaks`. It must stay on the
 group. A script can pause the party in the middle of a tick, and a check
 before each system would then stop the systems after that script. The
-condition `on_authority` on the group of stages 37 to 41 is also checked
-once, before `scripts::scripts`.
+condition `on_authority` is checked before each authority-only system. The
+step's reason does not change during a tick, so every check in one tick has
+the same result.
 
-The spec names an eleventh phase, SnapshotPack. It is `world.snapshot()` in
-`step()`, which runs after the schedule and has no system.
+The last phase, `Phase::SnapshotPack`, is `world.snapshot()` in `step()`. It
+runs after the schedule and has no system, so no stage belongs to it.
 
 To add a system to the tick:
 1. Choose its position in the tuple in `build_schedule()` and add it there
-   with `.in_set(Stage::X)`.
+   with `staged(system, Stage::X)`. Do not add `.run_if(on_authority)`.
 2. Add a row for `Stage::X` to the `stages!` table in
-   `crates/sim_core/src/stages.rs`, at the same position. The row names the
+   `crates/sim/src/world/stages.rs`, at the same position. The row names the
    ID, the phase and whether the system runs only on the authority.
-3. Add the ID at the same position in the pinned list of the approved test
-   `stage_ids_are_pinned` (`crates/approved_tests/tests/phase2a1_stages.rs`).
+3. Add a row at the same position in the list `PINNED` of the approved
+   tests (`crates/approved_tests/tests/phase2a1_stages.rs`). The row names the
+   ID, the phase, the system and whether it runs only on the authority.
 4. Add the row to the table above.
 
 The approved test `stage_order_matches_table` builds the real schedule and
 checks that its stages run in the order of `Stage::ALL`. The test
-`every_system_has_one_stage` fails when a system has no stage or more than
-one. Do not order stages with `configure_sets(...).before(...)`. An ordering
-between sets can add a point where queued commands are applied, and that
-can change what the sim computes.
+`stages_are_pinned` checks each stage's ID, phase and authority flag
+against `PINNED`. The test `built_schedule_matches_stages` reads the built
+schedule. It fails when a system has no stage or more than one, when a
+system's name differs from `PINNED`, when a system runs under `on_authority`
+and its stage is not authority only or the other way round, and when a
+system other than the first does not run under `party::running`.
+
+The built schedule also has 5 points where `bevy_ecs` applies the commands
+that systems queued. They are not systems of the game. The same test pins
+the stages they follow, in the list `SYNCS_AFTER`. Do not order stages with
+`configure_sets(...).before(...)`. An ordering between sets can add a point
+where queued commands are applied, and that can change what the sim
+computes.
 
 ## The core crate
 `sim_core` holds the code that would be the same in a game that is not
@@ -214,10 +231,12 @@ depending on `sim`. The crate holds these items:
 - The random number generator `SimRng` and its helpers (`sim_core::rng`).
 - The vector and angle functions (`sim_core::math`).
 - The entity ID `SimId` and the snapshot hash `SnapshotHash`.
-- The stage IDs `Stage` and `Phase` (`sim_core::stages`).
 - The mod hooks' traits and the ordered hook list (`sim_core::hooks`, see
   "Hooks" below). The hooks' flat values are in the crate `mod_abi`, which
   `sim_core::hooks` re-exports.
+
+The stages `Stage` and `Phase` stay in `sim`, because their variants name
+the systems of KOTOR's tick.
 
 `sim` re-exports each of these items at its old path, so `sim::SimId`,
 `sim::math::scale` and `sim::rng::hashed` still work. Some code stays in
@@ -227,14 +246,22 @@ writes. The tick rate types in `rate.rs` read `rules::engine::tick`.
 `sim::math` re-exports `collision::trig` beside the functions of
 `sim_core::math`.
 
-`sim_core` may depend only on `bevy_ecs`, `blake3` and `mod_abi`. `cargo
-xtask publish-check` and the approved test `phase2a1_sim_core` read
-`crates/sim_core/Cargo.toml` as text and fail when it names any other
-dependency. `mod_abi` has no dependencies and builds without `std`, so that
-a WASM mod can depend on it (`docs/WASM.md`). The rules audit
-(`rules::audit`) scans `crates/sim_core/src` and `crates/mod_abi/src` as
-well as `crates/sim/src`, so a number the game plays by cannot hide in the
-core crates.
+`sim_core` depends only on `mod_abi`, and `mod_abi` has no dependencies.
+`mod_abi` builds without `std`, so that a WASM mod can depend on it
+(`docs/WASM.md`). The small functions of both crates are marked
+`#[inline]`, because the release build has no link-time optimisation and
+`sim` calls them across the crate boundary on every tick.
+
+The table `rules::audit::FIREWALLS` lists each crate whose dependencies are
+checked, with the dependencies it may name. `cargo xtask publish-check` and
+the approved test `phase2a1_sim_core` parse the crate's `Cargo.toml` as
+TOML. They fail when any dependency table names a crate that the line does
+not allow. A dependency table at the top of the manifest and one inside a
+`target` table both count. A dependency renamed with a `package` key counts
+by its real name, also when the rename is in the workspace's own
+`Cargo.toml`. The rules audit (`rules::audit`) scans `crates/sim_core/src`
+and `crates/mod_abi/src` as well as `crates/sim/src`, so a number the game
+plays by cannot hide in the core crates.
 
 ## Hooks
 A mod changes the fight through hooks. A hook is a plain function or a
@@ -244,11 +271,11 @@ list (`HookList`) for each kind.
 
 | Kind | Signature | Where it runs | What it may change |
 |---|---|---|---|
-| `DamageHook` | `on_damage(ev: &DamageCtx, target_effects: &[LastingView], acc: &mut DamageMod)` | `combat::damage::assess_with_rules`, on each hit that is not refused, after the first-party multipliers have made the damage final. `world::harm::hurt` passes the target's running lasting effects. `world::objects::objects` passes none, because a door or a placeable has no effects. | The damage, scaled by a factor between 0 and 4 times. One lasting effect to put on the target, which `hurt` puts on when the blow was not parried and the target still stands. |
-| `StatusEffect` | `tick(slot: &mut LastingView, dt_ms: u32, out: &mut StatDelta)` | `world::harm::hurt`, once a step, on each running lasting effect of each living character, just before the effects are settled (`combat::effects::settle`). | The slot's `amount`, `of`, third integer and end. The bearer's vitality and Force points, at most 100 points each way a step, never below 1 vitality point and never past the bearer's sheet's most. |
-| `PowerEffect` | `apply(ctx: &CastCtx, out: &mut EffectCmds)` | `world::scripts::scripts`, on each cast of the step, after every cast's impact script has run. A power that the engine casts by its shape sends a cast there when its row has an impact script, so the hook then runs after the shape too. A row with no impact script runs no power hook. | At most 8 commands: deal damage, add a lasting effect, remove a lasting effect by its ID, and push. A command may name only the caster, the character aimed at and the characters the cast caught. The commands become effects in the scripts' list of applied effects, so the next step's `hurt` applies them as it applies a script's. |
-| `SaberMove` | `eval_move(actor: &MoveActor, out: &mut MoveMod)` | `hooks::MoveSite::eval`, at three places. `motion::saber` runs it when a character starts a lightsaber move, and a start or an attack is held for `swing_time_permille` thousandths of its time. `world::sabers` runs it when a blow is dealt, and the blow's cadence, which its damage follows, is scaled by `damage_permille`. `world::sabers::duel` runs it when a block spends block points, and the cost is scaled by `block_cost_permille`. `MoveActor` has the character's ID, the move's number, the stance set's number and the base style's number. | The three factors of `MoveMod`, in thousandths. Each starts at 1000, and the site holds each between 500 and 2000 after every entry has run. |
-| `AiTactic` | `score(view: &AiView, out: &mut TacticBids)` | `world::minds::run_chooser`, each time a character chooses a power, an item or a grenade of its own. `AiView` has the chooser's ID, its target's ID, and up to 16 living foes and allies it sees, nearest first. Each has its ID, its distance in metres, its vitality in thousandths of its most, and up to 8 power rows of the lasting effects running on it. | At most 8 bids, each a power row, a score in thousandths and a tag. A bid counts only when the chooser can cast its row at its target now. The highest bid wins. Of bids with the same score, the bid from the mod with the lowest load index wins, then the bid with the lowest tag, then the bid made first. The winning bid replaces the first-party choice when its score is higher than the first-party choice's score in thousandths. A first-party choice scores at most 1000, so a bid above 1000 always wins. |
+| `DamageHook` | `on_damage(ev: &DamageCtx, target_effects: &[LastingView], acc: &mut DamageMod)` | `combat::damage::assess_with_rules`, on each hit that is not refused and is not the story's death (`EffectDeath`), after the first-party multipliers have made the damage final. `world::harm::hurt` passes the target's running lasting effects. `world::objects::objects` passes none, because a door or a placeable has no effects. | The damage, scaled by a factor between 0 and 4 times. The host lowers the factor to 4 times after each hook. One lasting effect of a kind mods may use to put on the target, which `hurt` puts on when the blow was not parried and the target still stands. |
+| `StatusEffect` | `tick_all(now_ms: u64, dt_ms: u32, entries: &mut [StatusEntry], out: &mut [StatDelta])`, or the provided per-entry `tick(entry: &mut StatusEntry, now_ms: u64, dt_ms: u32, out: &mut StatDelta)` | `world::harm::hurt`, once a step, just before the effects are settled (`combat::effects::settle`). Each hook is called once with every running lasting effect of every living character, in the order of the characters' IDs and then of the slots. Each entry has the bearer's ID. | The slot's `amount`, `of`, third integer and end, kept only for the kinds mods may use. The bearer's vitality and Force points, at most 100 points each way a step for all its effects and all hooks together, never below 1 vitality point and never past the most of the bearer's sheet with its effects (`sheet_now`). |
+| `PowerEffect` | `apply(ctx: &CastCtx, out: &mut EffectCmds)` | `world::scripts::scripts`, on each cast of the step, after every cast's impact script has run. A power that the engine casts by its shape sends a cast there when its row has an impact script, so the hook then runs after the shape too. A mod's row that a mod gave a shape (`powers/*.toml`) and no impact script, such as the sample Storm Bolt, sends its cast to the power hooks alone, once when the cast is paid. For a held power that is the step the channel starts. Its cast names the characters the power reached in that step, and the first of them, or the grip's victim, is the character aimed at. A first-party row with no impact script runs no power hook. The casts of items, such as medkits, stims and grenades, run no power hook, because no Force power menu offers their rows. | At most 8 commands for each hook, in a list of its own: deal damage of a type 0 to 12 or untyped, add a lasting effect of a kind mods may use, remove a lasting effect by its ID, and push. A command may name only the caster, the character aimed at and the characters the cast caught. The commands become effects in the scripts' list of applied effects, so the next step's `hurt` applies them as it applies a script's. |
+| `SaberMove` | `eval_move(actor: &MoveActor, out: &mut MoveMod)` | `hooks::MoveSite::eval`, at three places. `motion::saber` runs it when a character starts a lightsaber move, and a start or an attack is held for `swing_time_permille` thousandths of its time. `world::sabers` runs it when a blow is dealt, and the blow's cadence, which its damage follows, is scaled by `damage_permille`. `world::sabers::duel` runs it for the blocker when a lightsaber blow meets a blade. The exchange (`duel::exchange::resolve_with_rules`) scales the block's cost by `block_cost_permille` before it decides whether the block is a parry or an empty block. A block of at least 1 point still costs at least 1 point. Blocks of blaster bolts and of beasts' attacks are not scaled. `MoveActor` has the character's ID, the move's number, the stance set's number and the base style's number. | The three factors of `MoveMod`, in thousandths. Each starts at 1000. The site holds each between 500 and 2000 after each entry, before the next entry runs. |
+| `AiTactic` | `score(view: &AiView, out: &mut TacticBids)` | `world::minds::run_chooser`, each time a character chooses a power, an item or a grenade of its own, when the character could cast at least one power now. A character with no such power runs no tactic hook. `AiView` has the chooser's ID, its target's ID, and up to 16 characters: the chooser itself first, then the living foes and allies it sees, nearest first. A foe or an ally counts as seen when it stands within the chooser's sight range, the chooser has a line of sight to it, and the chooser spots it if it is in stealth mode. These are the rules the chooser uses to pick its own foes. Each character has its ID, its distance in metres, its vitality in thousandths of its most, up to 8 power rows of the lasting effects running on it, and the milliseconds left of each row's last effect. Each row is listed once, however many lasting effects it applied. A bit of `hooks::status` is set for each of the engine's own effects on it: Valor, Energy Resistance, Slow, a stun, a knock-down, Burst of Speed, Force Armor and Force Absorb. | At most 8 bids, each a power row, a score in thousandths and a tag. A score above 1000 counts as 1000, which is the highest score the engine's own choices reach. A bid counts only when the chooser can cast its row at its target now, and when the engine's own checks do not refuse it (`choose::bid_refusal`). The engine refuses a power used on enemies when the chooser has no target, a droids-only power at a target that is not a droid, a disable that is not made for droids at a droid, a disable at a target that is already stunned, knocked down or slowed, and Throw Lightsaber at a target within the reach of the chooser's weapon. It refuses a buff that already runs, a heal or a buff that does nothing for the chooser's body, a heal when no living character it would heal is hurt, and a bid that scores below `ai.choices.threshold`. The highest bid wins. Of bids with the same score, the bid from the mod with the lowest load index wins, then the bid with the lowest tag, then the bid made first. A heal comes before every other kind of choice, as it does in the engine's own ranking. So a winning bid that is not a heal never replaces a heal the engine chose, and a heal bid replaces any other choice. Otherwise the winning bid replaces the engine's choice when its score is higher than that choice's score in thousandths. The engine never casts a power that only its script casts while a lasting effect of that power runs on the target (`choose::repeats`). A bid may cast such a power again once every lasting effect of it on the target ends within 1000 ms (`hooks::RENEW_WITHIN_MS`). |
 
 A list runs its hooks in the order of their `HookKey`: the priority
 first, lowest first, then the mod's load index, then the entry ID. The
@@ -289,6 +316,8 @@ mod host (`wasm_host`, `docs/WASM.md`) can copy them into a WASM module's
 memory. The approved test `phase2a3_mod_abi_layout` pins their layout.
 The kinds a hook writes back (`CmdKind`, the `modifies` of a status) are
 plain bytes, and the host refuses a byte it does not know.
+
+A mod may use these kinds of lasting effect (`sim::hooks::MOD_MODIFIES`): Ability, Defence, Save, Attack, Damage, Resistance, Damage Immunity, Speed, Skill, Force Resistance, Force points, vitality, the effect icon and concealment. The host refuses every other kind, such as Faction, a KOTOR state and Fury, because those change parts of a character that only the engine may set. A mod's effect adds between 0 and 100 Force points or vitality points. The host refuses a lasting effect with a duration of 0.
 
 ### Rules for hook authors
 - A hook must be deterministic. It may read only its arguments and the
@@ -340,18 +369,32 @@ counter does not see it.
 
 The approved test `sim_area_edges` counts how many files of each area refer
 to each other area. A file counts once for each other area it refers to.
-It counts the paths that start with `crate::` or `super::`, in `use` lines
-and in code. It leaves out comments, the text of strings, and every item
-marked `#[cfg(feature = "probes")]`. A name imported from the crate root,
-such as `crate::Command`, counts as a reference to `shared`. On the day the
-test was added the counts were these:
+The counter reads each file with the Rust parser `syn`. It first removes
+every item, statement, struct field, enum variant, match arm and list
+element marked `#[cfg(feature = "probes")]`. A mark in any other place
+fails the test, because the counter cannot remove it. Comments and the
+text of strings are never read as paths.
+
+The counter then reads the paths in `use` lines, in code and in the bodies
+of macros. A path counts when it starts with `crate`, `super` or `self`,
+with a child module of the file's module, or with a name that the module
+imports with `use`. The counter follows each imported name to the module it
+comes from. For example, `lib.rs` has the line `pub use world::party;`, so
+the path `crate::party::Party` counts as a reference to `world/party.rs`,
+which is in `world_kotor`. The modules that a path passes through count
+too. `crate::motion::HALF_WIDTH` therefore counts as a reference to
+`motion`, although `motion` imports the constant from the crate
+`collision`. A path that names the crate root and then a name that
+`lib.rs` neither declares nor imports fails the test.
+
+On 2026-12-05 the counts were these:
 
 | From \ to | combat | move_ja | world_kotor | shared |
 |---|---|---|---|---|
-| combat | - | 28 | 16 | 48 |
+| combat | - | 28 | 17 | 48 |
 | move_ja | 9 | - | 3 | 12 |
 | world_kotor | 43 | 16 | - | 70 |
-| shared | 12 | 6 | 14 | - |
+| shared | 14 | 6 | 16 | - |
 
 `data/sim-area-edges.json` pins the six counts between `combat`,
 `move_ja` and `world_kotor`. A reference into `shared` or out of it is not
@@ -362,9 +405,11 @@ is below its pin. The author then lowers the pin, so that the pin is always
 the real count. The long-term direction is for `move_ja` to refer to no
 other area.
 
-A glob import such as `use super::*;` hides which names a file uses, so the
-counter cannot see them. The same file lists the files that contain
-`use super::*;`, and no other file may contain one.
+A glob import of a module of the crate, such as `use super::*;`,
+`use crate::world::*;` or `pub use {firing::*, level::*};`, hides which
+names a file uses, so the counter cannot see them. The same file lists the
+24 files that have such an import, and no other file may have one. A glob
+import of an enum's variants or of another crate is allowed.
 
 To write both JSON files again after a change, run the test. When it fails,
 it prints the counts of today in the form of `data/sim-area-edges.json`.
@@ -523,7 +568,7 @@ kjk sim determinism [--ticks 10000] [--hz N] [--seed N] [--pilot N] [--expect HA
 kjk sim probes [--only GROUP,CASE]   # groups: the list in crates/launcher/src/sim_probes.rs (containers, falls, party, dual pistols, …)
 kjk sim record run.kjkr [--ticks N]  ;  kjk sim replay run.kjkr
 kjk sim save s.kjkv --ticks 5000 --then 5000  ;  kjk sim load s.kjkv --then 5000
-kjk sim rates [--hz 20,40,60,125] [--entities 8,256,2048]   # use --release
+kjk sim rates [--hz 20,40,60,125] [--entities 8,256,2048] [--rounds 5]   # use --release; 1 s warm-up, the median of the rounds
 kjk sim skeleton [--saber single_1]   # blades vs Ghoul2 and the renderer (SKELETON-SIM.md)
 kjk sim view [--replay file] [--headless --cmds 'wait 3s; dump; quit']
 kjk play …   # the player on a stage (docs/MOVEMENT.md); same host

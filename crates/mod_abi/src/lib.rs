@@ -32,8 +32,8 @@ pub const UNTYPED: u8 = u8::MAX;
 /// thousandths. A factor of 4000 is 4 times the damage.
 pub const MOST_SCALE_PERMILLE: u32 = 4000;
 
-/// The most vitality or Force points that one status hook may add or take
-/// in one step, in hundredths of a point.
+/// The most vitality or Force points that the status hooks together may add
+/// to or take from one character in one step, in hundredths of a point.
 pub const MOST_STAT_DELTA: i32 = 10_000;
 
 /// The most targets a cast names to a power hook. A cast that caught more
@@ -48,8 +48,9 @@ pub const MOST_EFFECT_CMDS: usize = 8;
 pub const MOST_AI_SEEN: usize = 16;
 
 /// The most power rows of running lasting effects that an enemy tactic hook
-/// sees on one character. A character with more lists only the first ones,
-/// in slot order.
+/// sees on one character. Each row counts once, however many lasting
+/// effects it applied. A character with more rows lists only the first
+/// ones, in slot order.
 pub const MOST_AI_SPELLS: usize = 8;
 
 /// The most bids one enemy tactic hook may make for one choice.
@@ -62,6 +63,33 @@ pub const LEAST_MOVE_PERMILLE: u32 = 500;
 /// The largest factor a lightsaber move hook may set, in thousandths. A
 /// factor of 2000 is twice the base style's number.
 pub const MOST_MOVE_PERMILLE: u32 = 2000;
+
+/// The highest score a bid may have, in thousandths. The engine's own
+/// choices score from 0 to 1000 on the same scale. A higher score is
+/// lowered to this one after each hook has run.
+pub const MOST_BID_PERMILLE: u32 = 1000;
+
+/// How long before its end a lasting effect of a power may be renewed by a
+/// bid, in milliseconds. The engine's own choices never cast a power that
+/// only its script casts while a lasting effect of that power runs on the
+/// target. A bid may cast it again once every lasting effect of that power
+/// on the target ends within this time.
+pub const RENEW_WITHIN_MS: u64 = 1000;
+
+/// The bits of `AiSeen::statuses`: the engine's own effects that run on a
+/// character. Valor, Energy Resistance, Slow (or Affliction or Plague),
+/// a stun, a knock-down, Burst of Speed, Force Armor (Protect) and
+/// Force Absorb.
+pub mod status {
+    pub const VALOR: u16 = 1 << 0;
+    pub const RESIST: u16 = 1 << 1;
+    pub const SLOWED: u16 = 1 << 2;
+    pub const STUNNED: u16 = 1 << 3;
+    pub const FLOORED: u16 = 1 << 4;
+    pub const SPEED: u16 = 1 << 5;
+    pub const PROTECT: u16 = 1 << 6;
+    pub const ABSORB: u16 = 1 << 7;
+}
 
 /// What dealt a hit.
 #[repr(u8)]
@@ -142,8 +170,9 @@ pub struct StatusRequest {
 
 /// What the damage hooks of one hit change. All hooks of the hit fill in the
 /// same value, one after the other. `scale_permille` starts at 1000, which
-/// leaves the damage as it is. The host holds it between 0 and
-/// `MOST_SCALE_PERMILLE`. A later hook's status request replaces an
+/// leaves the damage as it is. After each hook the host lowers it to
+/// `MOST_SCALE_PERMILLE` if it is higher, so the next hook starts from a
+/// factor of at most 4 times. A later hook's status request replaces an
 /// earlier hook's.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +182,7 @@ pub struct DamageMod {
 }
 
 impl Default for DamageMod {
+    #[inline]
     fn default() -> Self {
         DamageMod {
             scale_permille: 1000,
@@ -164,11 +194,13 @@ impl Default for DamageMod {
 impl DamageMod {
     /// Multiplies the damage by `percent` percent. A hook that adds 10%
     /// calls it with 110.
+    #[inline]
     pub fn scale_percent(&mut self, percent: u32) {
         self.scale_permille = self.scale_permille.saturating_mul(percent) / 100;
     }
 
     /// Asks for `status` to be put on the target.
+    #[inline]
     pub fn request(&mut self, status: StatusRequest) {
         self.status = StatusRequest {
             wanted: 1,
@@ -176,23 +208,39 @@ impl DamageMod {
         };
     }
 
+    /// The same value with its factor lowered to `MOST_SCALE_PERMILLE` if it
+    /// is higher. The host calls it after each hook.
+    #[inline]
+    pub fn bounded(self) -> DamageMod {
+        DamageMod {
+            scale_permille: self.scale_permille.min(MOST_SCALE_PERMILLE),
+            ..self
+        }
+    }
+
     /// `damage` (hundredths) scaled by the factor, held between 0 and
     /// `MOST_SCALE_PERMILLE`.
+    #[inline]
     pub fn scaled(&self, damage: i32) -> i32 {
         let scale = i64::from(self.scale_permille.min(MOST_SCALE_PERMILLE));
         i32::try_from(i64::from(damage) * scale / 1000).unwrap_or(i32::MAX)
     }
 
     /// The status the hooks asked for, if any.
+    #[inline]
     pub fn status(&self) -> Option<StatusRequest> {
         (self.status.wanted == 1).then_some(self.status)
     }
 }
 
-/// What a status hook adds to its bearer in one step, in hundredths of a
-/// point. The host holds each between `-MOST_STAT_DELTA` and
-/// `MOST_STAT_DELTA`, never takes the bearer below 1 vitality point, and
-/// never raises it past its most.
+/// What a status hook adds to the bearer of one lasting effect in one step,
+/// in hundredths of a point. The host adds up what every hook wrote for
+/// every lasting effect of one bearer. It holds that sum between
+/// `-MOST_STAT_DELTA` and `MOST_STAT_DELTA`. It never takes the bearer below
+/// 1 vitality point or 0 Force points, and never raises either past the
+/// bearer's most at that moment.
+///
+/// The layout is 8 bytes: `vitality` at byte 0 and `force_points` at byte 4.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct StatDelta {
@@ -202,6 +250,7 @@ pub struct StatDelta {
 
 impl StatDelta {
     /// The change held within `MOST_STAT_DELTA` each way.
+    #[inline]
     pub fn bounded(self) -> StatDelta {
         let within = |points: i32| points.clamp(-MOST_STAT_DELTA, MOST_STAT_DELTA);
         StatDelta {
@@ -209,7 +258,42 @@ impl StatDelta {
             force_points: within(self.force_points),
         }
     }
+
+    /// The two changes added together, each saturating at the ends of
+    /// `i32`.
+    #[inline]
+    pub fn plus(self, other: StatDelta) -> StatDelta {
+        StatDelta {
+            vitality: self.vitality.saturating_add(other.vitality),
+            force_points: self.force_points.saturating_add(other.force_points),
+        }
+    }
 }
+
+/// One lasting effect running on one character, as a status hook sees it
+/// in a step. `bearer` is the ID of the character it runs on, and `slot` is
+/// the effect. `reserved` is always 0.
+///
+/// The host gives a hook every running lasting effect of the step in one
+/// slice. The slice lists the characters in the sim's own order, and the
+/// effects of each character in the order of its lasting slots. All the
+/// entries of one character stand next to each other.
+///
+/// The layout is 40 bytes with an alignment of 8. `slot` takes bytes 0 to
+/// 31: `until` at 0, `by` at 8, `id` at 12, `third` at 16, `spell` at 20,
+/// `amount` at 22, `modifies` at 24, `of` at 25, and 6 bytes of padding.
+/// `bearer` is at byte 32 and `reserved` at byte 36.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StatusEntry {
+    pub slot: LastingView,
+    pub bearer: u32,
+    pub reserved: u32,
+}
+
+const _: () = assert!(size_of::<LastingView>() == 32 && align_of::<LastingView>() == 8);
+const _: () = assert!(size_of::<StatusEntry>() == 40 && align_of::<StatusEntry>() == 8);
+const _: () = assert!(size_of::<StatDelta>() == 8 && align_of::<StatDelta>() == 4);
 
 /// One cast of a Force power, as a power hook sees it. `row` is the power's
 /// row. `target` is the character aimed at, or `NO_ID`. The first
@@ -229,12 +313,14 @@ pub struct CastCtx {
 
 impl CastCtx {
     /// The characters the power caught.
+    #[inline]
     pub fn caught(&self) -> &[u32] {
         &self.caught[..usize::from(self.caught_count).min(MOST_CAST_TARGETS)]
     }
 
     /// Whether a power hook may name `who`: the caster, the character aimed
     /// at, or one the power caught.
+    #[inline]
     pub fn names(&self, who: u32) -> bool {
         who != NO_ID && (who == self.caster || who == self.target || self.caught().contains(&who))
     }
@@ -245,9 +331,13 @@ impl CastCtx {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CmdKind {
     /// Deals `amount` whole points of the damage type `damage_type` to `who`.
+    /// The damage type is a row of the game's damage types, 0 to 12, or
+    /// `UNTYPED`. The host refuses a command with any other damage type.
     Damage = 1,
     /// Puts a lasting effect on `who`: what it changes (`modifies`), by
-    /// `amount`, of `of`, for `duration_ms`.
+    /// `amount`, of `of`, for `duration_ms`. The host refuses a kind of
+    /// effect that mods may not use, and a duration of 0 (`sim::hooks`
+    /// lists the kinds mods may use and the limits on their amounts).
     AddLasting = 2,
     /// Takes the lasting effect of ID `id` off `who`.
     RemoveLasting = 3,
@@ -257,6 +347,7 @@ pub enum CmdKind {
 
 impl CmdKind {
     /// The kind a command's byte names, or `None` for an unknown byte.
+    #[inline]
     pub fn of(byte: u8) -> Option<CmdKind> {
         [
             CmdKind::Damage,
@@ -287,6 +378,7 @@ pub struct EffectCmd {
 
 impl EffectCmd {
     /// A command of `kind` on `who`.
+    #[inline]
     pub fn new(kind: CmdKind, who: u32) -> EffectCmd {
         EffectCmd {
             who,
@@ -307,6 +399,7 @@ pub struct EffectCmds {
 
 impl EffectCmds {
     /// Adds `cmd`. Returns false, and adds nothing, when the list is full.
+    #[inline]
     pub fn push(&mut self, cmd: EffectCmd) -> bool {
         let at = self.len as usize;
         if at >= MOST_EFFECT_CMDS {
@@ -318,16 +411,20 @@ impl EffectCmds {
     }
 
     /// The commands given.
+    #[inline]
     pub fn given(&self) -> &[EffectCmd] {
         &self.cmds[..(self.len as usize).min(MOST_EFFECT_CMDS)]
     }
 }
 
 /// One character an enemy tactic hook sees. `foe` is 1 for a hostile and 0
-/// for an ally. `distance_m` is how far it stands from the chooser (metres).
-/// `vitality_permille` is its vitality as thousandths of its most. The first
-/// `spell_count` entries of `spells` are the power rows of the lasting
-/// effects running on it.
+/// for an ally or the chooser itself. `distance_m` is how far it stands from
+/// the chooser (metres). `vitality_permille` is its vitality as thousandths
+/// of its most. The first `spell_count` entries of `spells` are the power
+/// rows of the lasting effects running on it, each row once. The same entry
+/// of `spells_left_ms` is how long the last of that row's effects still
+/// runs, in milliseconds. `statuses` has a bit of `status` set for each of
+/// the engine's own effects that runs on it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AiSeen {
@@ -336,11 +433,14 @@ pub struct AiSeen {
     pub vitality_permille: u16,
     pub spell_count: u16,
     pub spells: [u16; MOST_AI_SPELLS],
+    pub spells_left_ms: [u32; MOST_AI_SPELLS],
+    pub statuses: u16,
     pub foe: u8,
 }
 
 impl AiSeen {
     /// The power rows of the lasting effects running on it.
+    #[inline]
     pub fn spells(&self) -> &[u16] {
         &self.spells[..usize::from(self.spell_count).min(MOST_AI_SPELLS)]
     }
@@ -348,8 +448,12 @@ impl AiSeen {
 
 /// What an enemy tactic hook sees when a character chooses a power. `me` is
 /// the chooser's ID and `target` the ID of the character it fights, or
-/// `NO_ID`. The first `seen_count` entries of `seen` are the living foes and
-/// allies it sees, nearest first.
+/// `NO_ID`. The first `seen_count` entries of `seen` are the chooser itself
+/// and the living foes and allies it sees, nearest first, so the chooser
+/// comes first. A foe or an ally counts as seen when it stands within the
+/// chooser's sight range, the chooser has a line of sight to it, and the
+/// chooser spots it if it is in stealth mode. These are the rules the
+/// chooser uses to pick its own foes.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AiView {
@@ -362,14 +466,16 @@ pub struct AiView {
 
 impl AiView {
     /// The characters it sees.
+    #[inline]
     pub fn seen(&self) -> &[AiSeen] {
         &self.seen[..(self.seen_count as usize).min(MOST_AI_SEEN)]
     }
 }
 
 /// One bid of an enemy tactic hook: cast the power of row `row` at the
-/// chooser's target, with a score in thousandths. `tag` is a number the mod
-/// picks to tell its own bids apart, and it breaks ties.
+/// chooser's target, with a score in thousandths. A score above
+/// `MOST_BID_PERMILLE` counts as `MOST_BID_PERMILLE`. `tag` is a number the
+/// mod picks to tell its own bids apart, and it breaks ties.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TacticBid {
@@ -389,6 +495,7 @@ pub struct TacticBids {
 
 impl TacticBids {
     /// Adds `bid`. Returns false, and adds nothing, when the list is full.
+    #[inline]
     pub fn push(&mut self, bid: TacticBid) -> bool {
         let at = self.len as usize;
         if at >= MOST_TACTIC_BIDS {
@@ -400,8 +507,18 @@ impl TacticBids {
     }
 
     /// The bids made.
+    #[inline]
     pub fn given(&self) -> &[TacticBid] {
         &self.bids[..(self.len as usize).min(MOST_TACTIC_BIDS)]
+    }
+
+    /// The same bids, each score lowered to at most `MOST_BID_PERMILLE`.
+    #[inline]
+    pub fn bounded(mut self) -> TacticBids {
+        for bid in &mut self.bids {
+            bid.score_permille = bid.score_permille.min(MOST_BID_PERMILLE);
+        }
+        self
     }
 }
 
@@ -436,6 +553,7 @@ pub struct MoveMod {
 }
 
 impl Default for MoveMod {
+    #[inline]
     fn default() -> Self {
         MoveMod {
             damage_permille: 1000,
@@ -448,6 +566,7 @@ impl Default for MoveMod {
 impl MoveMod {
     /// Each factor held between `LEAST_MOVE_PERMILLE` and
     /// `MOST_MOVE_PERMILLE`.
+    #[inline]
     pub fn bounded(self) -> MoveMod {
         let within = |permille: u32| permille.clamp(LEAST_MOVE_PERMILLE, MOST_MOVE_PERMILLE);
         MoveMod {
@@ -459,6 +578,7 @@ impl MoveMod {
 
     /// Multiplies each factor by the matching factor of `other`, in
     /// thousandths.
+    #[inline]
     pub fn scale_by(&mut self, other: MoveMod) {
         let times =
             |a: u32, b: u32| (u64::from(a) * u64::from(b) / 1000).min(u64::from(u32::MAX)) as u32;
@@ -469,11 +589,13 @@ impl MoveMod {
 
     /// Whether every factor is 1000, so that the move plays as the base
     /// style's.
+    #[inline]
     pub fn is_plain(&self) -> bool {
         *self == MoveMod::default()
     }
 
     /// `amount` scaled by `permille` thousandths, rounded toward zero.
+    #[inline]
     pub fn apply(amount: i64, permille: u32) -> i64 {
         amount.saturating_mul(i64::from(permille)) / 1000
     }

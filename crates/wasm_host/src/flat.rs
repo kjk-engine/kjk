@@ -8,10 +8,11 @@
 
 use std::mem::{offset_of, size_of};
 
+use mod_abi::wasm::StatusStep;
 use mod_abi::{
     AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
     LastingView, MOST_EFFECT_CMDS, MOST_TACTIC_BIDS, MoveActor, MoveMod, SourceKind, StatDelta,
-    StatusRequest, TacticBid, TacticBids,
+    StatusEntry, StatusRequest, TacticBid, TacticBids,
 };
 
 /// A value the host writes into a guest's memory.
@@ -29,10 +30,14 @@ pub(crate) trait Take: Sized {
 }
 
 /// A value a hook fills in. `valid` is false when the guest wrote something
-/// the host refuses.
+/// the host refuses. `settled` is the value held within the hook's bounds,
+/// which the host keeps after a call that succeeded.
 pub(crate) trait Output: Put + Take {
     fn valid(&self) -> bool {
         true
+    }
+    fn settled(self) -> Self {
+        self
     }
 }
 
@@ -171,7 +176,17 @@ macro_rules! flat {
 
 flat!(put DamageCtx { now_ms, attacker, target, damage, source, delivery, damage_type });
 flat!(put CastCtx { now_ms, at, caster, target, caught, row, caught_count });
-flat!(put AiSeen { id, distance_m, vitality_permille, spell_count, spells, foe });
+flat!(put AiSeen {
+    id,
+    distance_m,
+    vitality_permille,
+    spell_count,
+    spells,
+    spells_left_ms,
+    statuses,
+    foe
+});
+flat!(put StatusStep { now_ms, dt_ms, count });
 flat!(put AiView { now_ms, me, target, seen_count, seen });
 flat!(put MoveActor { id, saber_move, stance_set, style });
 flat!(LastingView {
@@ -223,9 +238,32 @@ flat!(MoveMod {
     block_cost_permille
 });
 
-impl Output for DamageMod {}
-impl Output for MoveMod {}
-impl Output for (LastingView, StatDelta) {}
+/// The host writes an entry's slot and bearer. `reserved` stays 0 whatever
+/// the entry holds.
+impl Put for StatusEntry {
+    fn size(&self) -> usize {
+        size_of::<StatusEntry>()
+    }
+    fn put(&self, out: &mut [u8]) {
+        let slot = offset_of!(StatusEntry, slot);
+        self.slot
+            .put(&mut out[slot..slot + size_of::<LastingView>()]);
+        let bearer = offset_of!(StatusEntry, bearer);
+        self.bearer.put(&mut out[bearer..bearer + 4]);
+    }
+}
+
+impl Output for DamageMod {
+    fn settled(self) -> Self {
+        self.bounded()
+    }
+}
+
+impl Output for MoveMod {
+    fn settled(self) -> Self {
+        self.bounded()
+    }
+}
 
 impl Output for EffectCmds {
     fn valid(&self) -> bool {
@@ -236,5 +274,8 @@ impl Output for EffectCmds {
 impl Output for TacticBids {
     fn valid(&self) -> bool {
         self.len as usize <= MOST_TACTIC_BIDS
+    }
+    fn settled(self) -> Self {
+        self.bounded()
     }
 }

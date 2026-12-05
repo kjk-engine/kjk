@@ -30,7 +30,6 @@ use crate::combat::saber::{Blocked, Change, Kit, Move, Style, Thrown, kick, move
 use crate::combat::sheet::flags;
 use crate::combat::{Fighter, Sheet};
 use crate::combat::{mind, pace};
-use crate::hooks::MoveMod;
 use crate::math::{self, Vec3};
 use crate::motion::{self, MotionState};
 use crate::rng::SimRng;
@@ -420,6 +419,11 @@ impl Step<'_> {
             lunge: duel::lunge_or_spin(mv) || state.charging,
             super_break: power::final_break_won(man.ps.torso.anim),
             guard,
+            block_cost_permille: if defending {
+                self.block_cost_permille(at)
+            } else {
+                exchange::PLAIN_BLOCK_COST
+            },
         }
     }
 
@@ -433,21 +437,29 @@ impl Step<'_> {
             return turned;
         }
         let from = self.men[a].ps.origin;
-        // A creature whose guard is not up yet lets the blow on, and the
-        // verdict stays open: the next contact finds its guard up, or not.
-        // A swing that has hurt it while its guard was down is a hit: it is
-        // not judged again once the guard is up.
-        if self.guard_down(d, Some(a)) {
-            return false;
-        }
         if self.men[a].f.swing.has_hurt(victim) {
             self.men[a].f.swing.pass(victim, point, self.now);
             return false;
         }
+        // A creature whose guard is not up yet lets the blow on without a
+        // parry, while a met blade-on-blade swing still drains the attacker.
+        let swung = self.men[a].f.saber.current_move;
+        if self.guard_down(d, Some(a)) {
+            if !met {
+                return false;
+            }
+            let stops = self.duel_meet(a, d, point, true, Guard::None, swung);
+            let swing = &mut self.men[a].f.swing;
+            if stops {
+                swing.turn(victim, point, self.now);
+            } else {
+                swing.pass(victim, point, self.now);
+            }
+            return stops;
+        }
         // A creature parries every swing its block can pay for, as a player
         // does: the sheets are counted once, in what the block costs
         // (`duel_odds`), so no attack roll decides whether its guard holds.
-        let swung = self.men[a].f.saber.current_move;
         let guard = self.duel_guard_when(d, from, Some((a, swung)), false);
         let stops = (met || guard != Guard::None) && self.duel_meet(a, d, point, met, guard, swung);
         let swing = &mut self.men[a].f.swing;
@@ -585,20 +597,21 @@ impl Step<'_> {
         x.stopped
     }
 
-    /// The block points `cost` (below zero) that `d`'s block spends, scaled
-    /// by a mod style or a move hook (`hooks::MoveSite`).
-    fn block_cost(&self, d: usize, cost: i32) -> i32 {
+    /// The factor, in thousandths, by which a mod style or a lightsaber
+    /// move hook scales what `d`'s block spends (`hooks::MoveSite`). The
+    /// exchange applies it to a block's cost only (`exchange::Side`).
+    fn block_cost_permille(&self, d: usize) -> u32 {
         let man = &self.men[d];
-        let moves = self.moves.eval(
-            man.id,
-            Some(man.style()),
-            man.f.stance_set,
-            man.f.saber.current_move,
-        );
-        match moves {
-            Some(moves) => MoveMod::apply(i64::from(cost), moves.block_cost_permille) as i32,
-            None => cost,
-        }
+        self.moves
+            .eval(
+                man.id,
+                Some(man.style()),
+                man.f.stance_set,
+                man.f.saber.current_move,
+            )
+            .map_or(exchange::PLAIN_BLOCK_COST, |moves| {
+                moves.block_cost_permille
+            })
     }
 
     /// An exchange's costs, gains, perfect block, wear and moves.
@@ -607,12 +620,8 @@ impl Step<'_> {
         let book = self.book;
         for (i, at) in [a, d].into_iter().enumerate() {
             let cap = self.men[at].cap(book);
-            let change = match i {
-                1 if x.points[i] < 0 => self.block_cost(d, x.points[i]),
-                _ => x.points[i],
-            };
             let man = &mut self.men[at];
-            meter::change(&mut man.f, change, cap);
+            meter::change(&mut man.f, x.points[i], cap);
         }
         if x.perfect {
             // One press of attack makes at most one perfect block, so the

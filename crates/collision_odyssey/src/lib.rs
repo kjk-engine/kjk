@@ -808,6 +808,7 @@ pub fn build_area(
                 &mut stats.placeable_skipped,
             );
             shape = placeable_shape(drawn, &walk_level, surfaces, (pose.sin, pose.cos));
+            drop_footprintless_base(footprint.is_empty(), &mut shape);
             stats.placeable_clutter += shape.left_out;
         }
         let mut shape_triangles = 0;
@@ -1295,6 +1296,28 @@ fn floor_clutter(walkmesh: &Level, surfaces: &Surfaces, corners: &[[f32; 3]; 3])
     let flat_on_floor = normal(corners).is_some_and(|n| n[2] >= FLAT)
         && corners.iter().all(|c| (c[2] - floor).abs() <= SAME_SURFACE);
     floor.is_finite() && over_hole <= floor + step && !flat_on_floor
+}
+
+/// Placeables whose PWK leaves no non-walkable footprint (`footprint.is_empty()`,
+/// e.g. prone corpses lying on the floor) and whose kept geometry consists
+/// solely of low base triangles (`<= STEP_HEIGHT`) act as floor clutter so a
+/// walker steps smoothly across them instead of snagging or popping.
+pub fn drop_footprintless_base(footprint_empty: bool, shape: &mut Shape) {
+    if !footprint_empty || shape.solid.is_empty() {
+        return;
+    }
+    let step = collision::player::STEP_HEIGHT * collision::UNIT;
+    let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (corners, _, _) in &shape.solid {
+        for c in corners {
+            low = low.min(c[2]);
+            high = high.max(c[2]);
+        }
+    }
+    if shape.solid.iter().all(|(_, _, base)| *base) || high - low <= step {
+        shape.left_out += shape.solid.len();
+        shape.solid.clear();
+    }
 }
 
 /// A placeable's drawn triangles as they go into the level

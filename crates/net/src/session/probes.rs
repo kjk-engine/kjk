@@ -1797,6 +1797,47 @@ fn held_actions(probes: &mut crate::probes::Probes) {
     );
 }
 
+/// An install the host abandons, as it does when the module fails to load,
+/// leaves the world as it was. The host's own player then switches the
+/// party's leader, and the host takes that action at once. Before, the
+/// client went on holding every action as if it had not loaded the world,
+/// and the main character could not switch characters or open doors.
+fn abandoned_install_actions(probes: &mut crate::probes::Probes) {
+    let ground = pinned::proving_ground();
+    let arena = Level::arena();
+    let at = Peer::Local(1);
+    let (mut server, _) = one_seat();
+    server.in_process(at);
+    let mut now = NetTime(0);
+    let client = Client::connect(credentials("own"), HOST, 5, now, ClientConfig::default());
+    let taken = client.ok().map(|mut client| {
+        client.in_process();
+        let levels = (&arena, &ground);
+        exchange((&mut server, &mut client, at), &mut now, levels, 20);
+        server.installing(InstallRequest {
+            game: "kjk".into(),
+            module: GROUND.into(),
+            arrival: String::new(),
+            seats: 1,
+            players: 1,
+        });
+        exchange((&mut server, &mut client, at), &mut now, levels, 5);
+        server.abandon_install(now);
+        exchange((&mut server, &mut client, at), &mut now, levels, 5);
+        client.act(sim::action::Action::SetLeader(1));
+        exchange((&mut server, &mut client, at), &mut now, levels, 5);
+        (server.actions().into_iter())
+            .map(|(_, action)| action)
+            .collect::<Vec<_>>()
+    });
+    probes.check(
+        "actions: taken again after an abandoned install",
+        "the host's own player's leader switch, made after the host abandoned an install, reaches the host",
+        taken.as_ref() == Some(&vec![sim::action::Action::SetLeader(1)]),
+        format!("{taken:?}"),
+    );
+}
+
 /// A host of one seat, its world stepped once.
 fn one_seat() -> (Server, Snapshot) {
     host_of(1)
@@ -2081,6 +2122,7 @@ pub fn seat_probes() -> crate::probes::Probes {
         format!("{taken:?}"),
     );
     held_actions(&mut probes);
+    abandoned_install_actions(&mut probes);
 
     // A slow player still builds the level it joined in when the host
     // installs the next one.

@@ -182,8 +182,14 @@ fn old_snapshot() -> Result<String, String> {
     // The new fields' bytes past the old layout: a `None` save's flag and
     // blank, the next roll, the rolls, the recent count and its end.
     let tail = 1 + 1 + 4 + 8 + 1 + 1 + 8;
-    let bytes = old.0;
-    let bytes = &bytes[..bytes.len() - tail];
+    let mut bytes = old.0;
+    bytes.truncate(bytes.len() - tail);
+    // The channel's row, which the old layout lacks too: after the Force
+    // points' times, the toggles' four ends and four levels, the channel's
+    // flag, its power and its level.
+    let row_at = 8 + 4 + 2 + 4 * 8 + 4 + 1 + 1 + 1;
+    bytes.drain(row_at..row_at + 2);
+    let bytes = &bytes[..];
     let since = crate::since::snapshot::FEAT_STUN_SAVES;
     let versions = Versions {
         snapshot: since.1 - 1,

@@ -9,8 +9,12 @@ description = "The owner-approved test scenarios, and nothing else (docs/TESTS.m
 
 # The scenarios are the layers' probes (their `probes` feature).
 [dependencies]
+asset_ja.workspace = true
 asset_odyssey.workspace = true
 blake3.workspace = true
+# `debug` makes `bevy_ecs` keep the systems' names, which the test
+# `phase2a1_stages` pins.
+bevy_ecs = { workspace = true, features = ["debug"] }
 audio = { workspace = true, features = ["probes"] }
 bink = { workspace = true, features = ["probes"] }
 bumps.workspace = true
@@ -18,15 +22,22 @@ collision = { workspace = true, features = ["probes"] }
 commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
 fmt_odyssey.workspace = true
+loose = { workspace = true, features = ["probes"] }
 net = { workspace = true, features = ["probes"] }
 original_find.workspace = true
 patcher.workspace = true
 ragdoll = { workspace = true, features = ["probes"] }
 record.workspace = true
+# `replay_corpus_*`: the replay corpus's tool, without kjk or game data.
+replay_corpus.workspace = true
 rules.workspace = true
 saves = { workspace = true, features = ["probes"] }
 script_ncs = { workspace = true, features = ["probes"] }
 serde_json.workspace = true
+# `sim_area_*`: the counter reads the sim's files with a Rust parser.
+proc-macro2.workspace = true
+quote.workspace = true
+syn.workspace = true
 session.workspace = true
 store.workspace = true
 sim = { workspace = true, features = ["probes"] }
@@ -34,9 +45,11 @@ sim_core.workspace = true
 ui = { workspace = true, features = ["probes"] }
 vfs = { workspace = true, features = ["probes"] }
 # The WASM mod host and the adversarial modules its test builds
-# (`phase2a3_wasm_host`).
-wasm_host.workspace = true
-wasm-encoder = "=0.263.0"
+# (`phase2a3_wasm_host`), and a profile's WASM mods (`phase2a3_wasm_mods`,
+# `session/wasm-mods`): only with `--features wasm`, which the workflow
+# `wasm-determinism` passes. The `ci` tests job leaves Wasmtime out.
+wasm_host = { workspace = true, optional = true }
+wasm-encoder = { version = "=0.263.0", optional = true }
 # The rig's timelines live in kjk's library and the weapon holdings in the
 # game's, both of which build Bevy: only with `--features rig`
 # (timeline_jolt_ceilings, weapon_holdings), never in CI.
@@ -50,6 +63,15 @@ save_editor = { workspace = true, features = ["probes"], optional = true }
 [features]
 rig = ["dep:launcher", "dep:game"]
 editor = ["dep:edit", "dep:save_editor"]
+wasm = ["dep:wasm_host", "dep:wasm-encoder", "session/wasm-mods"]
+
+[[test]]
+name = "phase2a3_wasm_host"
+required-features = ["wasm"]
+
+[[test]]
+name = "phase2a3_wasm_mods"
+required-features = ["wasm"]
 
 [lints]
 workspace = true

@@ -9,12 +9,13 @@
 //!
 //! The level's script library holds the table (`ModStyles`), and its digest
 //! covers it. When a level is given its library, each style receives a
-//! stance set of its own (`world::level::bind_styles`), and the table is bound to
+//! stance set of its own (`ModStyles::bind`), and the table is bound to
 //! those sets' numbers (`Bound`). The lightsaber move hooks then run the
 //! bound styles as their own entries (`hooks::MoveSite`), in the same order
 //! as hooks that code registers.
 
 use crate::hooks::{HookKey, MoveActor, MoveMod};
+use crate::skeleton::{StanceRow, StanceSets};
 
 use super::Style;
 
@@ -113,6 +114,52 @@ impl ModStyles {
             hasher.update(&style.key.mod_index.to_le_bytes());
             hasher.update(&style.key.entry.to_le_bytes());
         }
+    }
+
+    /// `sets` with a stance set for each style whose skeleton's set it has,
+    /// and the styles bound to the numbers of their sets. Each style's set
+    /// is a copy of its skeleton's set under the style's own name
+    /// (`ModStyle::set_name`), added after the other sets, so no other set's
+    /// number changes. Each style's row comes before the table's own rows, a
+    /// later style's row first, so a character that a style names takes the
+    /// style's set. A style whose skeleton names no set of `sets`, or that
+    /// finds no room for its set, is left unbound. A style whose set `sets`
+    /// already has is bound to that set, and neither its set nor its row is
+    /// added again, so binding the result a second time changes nothing.
+    pub fn bind(&self, sets: &StanceSets) -> (StanceSets, Vec<Bound>) {
+        let mut added = Vec::new();
+        let mut rows = Vec::new();
+        let mut bound = Vec::new();
+        for style in &self.styles {
+            let name = style.set_name();
+            let set = match sets.number_of(&name) {
+                Some(set) => set,
+                None => {
+                    let Some(copy) = sets.copy_of(&style.skeleton, name) else {
+                        continue;
+                    };
+                    let Ok(set) = u8::try_from(sets.len() + added.len() + 1) else {
+                        continue;
+                    };
+                    added.push(copy);
+                    rows.push(StanceRow {
+                        templates: style.who.templates.clone(),
+                        tags: style.who.tags.clone(),
+                        player: style.who.player,
+                        set,
+                    });
+                    set
+                }
+            };
+            bound.push(Bound {
+                key: style.key,
+                set,
+                style: style.base as u8,
+                moves: style.moves.bounded(),
+            });
+        }
+        rows.reverse();
+        (sets.with_more(added, rows), bound)
     }
 }
 

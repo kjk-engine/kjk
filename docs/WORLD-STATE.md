@@ -573,7 +573,8 @@ off its item creation screens, `docs/UI.md`; reone has none):
   success and used up on a failure (owner, 2026-10-09: as K1). A door
   unlocked opens; a container stays shut until used. KOTOR's AI asks `GetIsDoorActionPossible` and
   `DoDoorAction` to unlock: only a lock the creature's own Security
-  reaches taking 20 (`ActionUnlockObject` is the scripts' and unchecked).
+  reaches taking 20 (`ActionUnlockObject` is the scripts', checking only
+  that `KeyRequired` is not set).
 - **The user says** its sound set's lines, heard by every player at it
   (`SOUND.md`, "Sound-set lines"): begun (slot 22: Carth's "On it.", the
   male player's "No problem."), then failed (23: "Damn!", "Didn't work.")

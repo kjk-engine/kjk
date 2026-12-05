@@ -147,10 +147,18 @@ impl Gait {
         }
     }
 
-    /// At `ms`, `wanted` plays (none: JA's pose), the body moving so.
+    /// At `ms`, `wanted` plays (none: JA's pose), the body moving so, pushing
+    /// any authored `snd_Footstep` events passed this frame into `heard`.
     /// `catch_up`: unarmed characters smooth root yaw back to `motion.legs`
     /// after gait weights reach zero.
-    pub fn follow(&mut self, wanted: Option<usize>, motion: Motion, catch_up: bool, ms: f64) {
+    pub fn follow(
+        &mut self,
+        wanted: Option<usize>,
+        motion: Motion,
+        catch_up: bool,
+        ms: f64,
+        heard: &mut Vec<crate::clip_events::Heard>,
+    ) {
         let seconds = self
             .last_ms
             .map_or(0.0, |last| ((ms - last) / 1000.0) as f32);
@@ -182,6 +190,14 @@ impl Gait {
             && self
                 .facing
                 .is_some_and(|f| wrap(motion.legs - f).abs() > CATCH_UP_DEG);
+        let dominant = wanted
+            .filter(|&clip| clip == WALK || clip == RUN)
+            .or_else(|| {
+                [WALK, RUN]
+                    .into_iter()
+                    .filter(|&clip| self.clips[clip].is_some() && self.weights[clip] >= 0.5)
+                    .max_by(|&a, &b| self.weights[a].total_cmp(&self.weights[b]))
+            });
         for (clip, at) in self.at.iter_mut().enumerate() {
             let Some(animator) = &self.clips[clip] else {
                 continue;
@@ -191,8 +207,32 @@ impl Gait {
                 PAUSE => seconds,
                 _ => by_stride(motion.speed, seconds, self.strides[clip - 1], length),
             };
+            let before = *at;
             *at = (*at + advance).rem_euclid(length);
+            if Some(clip) == dominant && motion.speed > MOVING && advance > 0.0 {
+                heard.extend(
+                    crate::model_fx::passed(animator.clip(), before, *at)
+                        .filter_map(crate::clip_events::Heard::of)
+                        .filter(|event| *event == crate::clip_events::Heard::Footstep),
+                );
+            }
         }
+    }
+
+    /// Whether the dominant active locomotion clip carries authored `snd_Footstep`
+    /// events so `ambience` should use `ClipSteps` instead of `FootTracker`.
+    pub fn has_step_events(&self) -> bool {
+        let dominant = [WALK, RUN]
+            .into_iter()
+            .filter(|&clip| self.clips[clip].is_some() && self.weights[clip] > 0.0)
+            .max_by(|&a, &b| self.weights[a].total_cmp(&self.weights[b]));
+        dominant.is_some_and(|clip| {
+            self.clips[clip].as_ref().is_some_and(|animator| {
+                animator.clip().events.iter().any(|(_, name)| {
+                    crate::clip_events::Heard::of(name) == Some(crate::clip_events::Heard::Footstep)
+                })
+            })
+        })
     }
 
     /// Where the body faces (game degrees) while a clip shows or catches up.

@@ -348,9 +348,14 @@ impl Recording {
                 .and_then(|()| self.check_profile(level))
                 .map_err(|error| failed(self.start.tick, error))?;
         }
-        let mut world =
-            SimWorld::from_snapshot_with_rules(&self.start, level.clone(), rules.clone())
-                .map_err(|error| failed(self.start.tick, error.to_string()))?;
+        // The companions' kept templates the level lacks, as an install and
+        // a save's load add them (`install::with_party_templates`). Without
+        // them, a recording that starts in a module whose scripts lack a
+        // companion's template (HK-47 on the Star Forge) made the companion
+        // another way and diverged.
+        let level = crate::install::with_party_templates(level.clone(), &self.script.party);
+        let mut world = SimWorld::from_snapshot_with_rules(&self.start, level, rules.clone())
+            .map_err(|error| failed(self.start.tick, error.to_string()))?;
         world.set_script_state(self.script.clone());
         let mut checkpoints = self.checkpoints.iter().peekable();
         let mut installs = self.installs.iter().peekable();

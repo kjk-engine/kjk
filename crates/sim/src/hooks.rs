@@ -64,13 +64,15 @@ impl Hooks {
 
 /// The mods of a profile, as a level carries them (`Level::with_mods`). The
 /// game makes one when it opens an install with a mod profile
-/// (`kjk_game::mod_hooks::hooks_of`), and every world built in a level that
+/// (`session::mod_hooks::hooks_of`), and every world built in a level that
 /// carries it starts with the hooks it makes. A world built from a snapshot,
 /// a save, a recording or a level change therefore has the profile's hooks
 /// with no other step.
 pub trait ModHooks: Send + Sync {
     /// The hooks of the profile's mods for one world. Each hook's key has
-    /// its mod's position in the profile's load order as `mod_index`.
+    /// its mod's position in the profile's load order as `mod_index`. Each
+    /// call makes hooks of their own, so two worlds never share a hook's
+    /// state, its lock or its faults.
     fn hooks(&self) -> Hooks;
 
     /// The digest of the profile, which co-op peers compare and a recording
@@ -111,8 +113,9 @@ impl MoveSite<'_> {
     /// What the hooks and the styles make of the move `saber_move` of the
     /// character `id`, who fights in `style` and stands in stance set
     /// `stance_set`. The entries run in the order of their keys, and each
-    /// scales the same value. The result is held within the bounds of
-    /// `MoveMod::bounded`. None when the move plays as the base style's.
+    /// scales the same value. The value is held within the bounds of
+    /// `MoveMod::bounded` after every entry, before the next one runs. None
+    /// when the move plays as the base style's.
     pub fn eval(
         &self,
         id: crate::snapshot::SimId,
@@ -134,13 +137,15 @@ impl MoveSite<'_> {
         for (key, hook) in self.hooks.keyed() {
             while let Some(style) = styles.next_if(|style| style.key < key) {
                 style.eval(&actor, &mut out);
+                out = out.bounded();
             }
             hook.eval_move(&actor, &mut out);
+            out = out.bounded();
         }
         for style in styles {
             style.eval(&actor, &mut out);
+            out = out.bounded();
         }
-        let out = out.bounded();
         (!out.is_plain()).then_some(out)
     }
 }
@@ -172,10 +177,18 @@ impl DamageSite<'static> {
 }
 
 impl DamageSite<'_> {
+    /// Whether the hooks run on `blow`. They run when the list has a hook,
+    /// on every blow except the story's death (`EffectDeath`), so that no
+    /// mod can stop a death the story needs.
+    #[inline]
+    pub(crate) fn runs_on(&self, blow: &Blow) -> bool {
+        !self.hooks.is_empty() && !blow.source.is_death()
+    }
+
     /// Runs the damage hooks on `blow`, whose final damage is `damage`
     /// (hundredths) of the type row `damage_type`. Returns the damage the
-    /// hooks leave and the status they ask for. The caller asks
-    /// `hooks.is_empty()` first.
+    /// hooks leave and the status they ask for. The caller asks `runs_on`
+    /// first.
     pub(crate) fn run(
         &self,
         blow: &Blow,
@@ -198,6 +211,7 @@ impl DamageSite<'_> {
         let mut acc = DamageMod::default();
         for hook in self.hooks.iter() {
             hook.on_damage(&ev, &views[..count], &mut acc);
+            acc = acc.bounded();
         }
         (acc.scaled(damage), acc.status())
     }
@@ -240,25 +254,81 @@ fn running_views(effects: &Effects, now: u64, into: &mut [LastingView; LASTING_S
     count
 }
 
+/// The kinds of lasting effect a mod may put on a character, through a
+/// damage hook's status request or a power hook's `AddLasting`, and change
+/// through a status hook. They are the plain numbers that the character's
+/// sheet adds up, the Force points and vitality over the most, and the
+/// effect icon. Every other kind is refused, because it changes a
+/// character's faction, a KOTOR state that immunities and feats must be able
+/// to refuse, Fury's kill count, or another part of the character that only
+/// the engine may set.
+pub const MOD_MODIFIES: [Modifies; 14] = [
+    Modifies::Ability,
+    Modifies::Defence,
+    Modifies::Save,
+    Modifies::Attack,
+    Modifies::Damage,
+    Modifies::Resistance,
+    Modifies::DamageImmunity,
+    Modifies::Speed,
+    Modifies::Skill,
+    Modifies::ForceResistance,
+    Modifies::ForcePoints,
+    Modifies::Vitality,
+    Modifies::Icon,
+    Modifies::Concealment,
+];
+
+/// The most Force points or vitality points that one lasting effect of a
+/// mod may add over a character's most, in whole points.
+pub const MOST_TEMPORARY_POINTS: i16 = 100;
+
+/// The amount a mod's lasting effect of the kind `modifies` keeps when a
+/// mod asks for `amount`, or `None` when mods may not use the kind. Force
+/// points and vitality are held between 0 and `MOST_TEMPORARY_POINTS`. The
+/// other kinds are held within `i16`.
+pub fn mod_amount(modifies: Modifies, amount: i32) -> Option<i16> {
+    if !MOD_MODIFIES.contains(&modifies) {
+        return None;
+    }
+    let (least, most) = match modifies {
+        Modifies::ForcePoints | Modifies::Vitality => (0, MOST_TEMPORARY_POINTS),
+        _ => (i16::MIN, i16::MAX),
+    };
+    Some(amount.clamp(i32::from(least), i32::from(most)) as i16)
+}
+
+/// The kind and amount of a lasting effect a mod asks for: the kind's byte
+/// `modifies`, `amount` and `duration_ms`. Returns `None` for a kind mods
+/// may not use, an unknown byte, or a duration of 0.
+pub fn mod_lasting(modifies: u8, amount: i32, duration_ms: u32) -> Option<(Modifies, i16)> {
+    let modifies = Modifies::of_index(modifies).filter(|_| duration_ms > 0)?;
+    Some((modifies, mod_amount(modifies, amount)?))
+}
+
 /// Puts the status a damage hook asked for on `fighter`, applied by `by`
 /// at `now`. Its ID is the next of the scripts' effect IDs (`next_effect`),
-/// so a script can find and remove it. A request whose `modifies` names no
-/// kind of effect is dropped.
-pub(crate) fn put_status(
+/// so a script can find and remove it. A request that `mod_lasting` refuses
+/// is dropped.
+pub fn put_status(
     fighter: &mut Fighter,
     status: StatusRequest,
     by: SimId,
     next_effect: &mut u32,
     now: u64,
 ) {
-    let Some(modifies) = Modifies::of_index(status.modifies) else {
+    let Some((modifies, amount)) = mod_lasting(
+        status.modifies,
+        i32::from(status.amount),
+        status.duration_ms,
+    ) else {
         return;
     };
     let id = *next_effect;
     *next_effect = next_effect.wrapping_add(1);
     let lasting = Lasting {
         modifies,
-        amount: status.amount,
+        amount,
         of: status.of,
         until: now.saturating_add(u64::from(status.duration_ms)),
         spell: status.spell,
@@ -270,49 +340,122 @@ pub(crate) fn put_status(
     effects::add(fighter, lasting, now);
 }
 
-/// Runs the status hooks `hooks` on each lasting effect running on
-/// `fighter` at `now`, in slot order, in a step `dt_ms` long. Each hook may
-/// change the slot's amount, `of`, third integer and end. What the hooks add
-/// to vitality and Force points is applied after all slots: never past the
-/// most (`most`: vitality and Force points, whole points), and never below
-/// 1 vitality point or 0 Force points. A dead character is left alone.
-pub(crate) fn tick_status(
-    hooks: &HookList<dyn StatusEffect>,
-    fighter: &mut Fighter,
-    most: (u16, u16),
-    (now, dt_ms): (u64, u32),
-) {
-    if !fighter.alive() {
-        return;
-    }
-    let mut delta = StatDelta::default();
-    for lasting in fighter.effects.lasting.iter_mut().flatten() {
-        if lasting.until <= now {
-            continue;
+/// The running lasting effects of one step, gathered for the status hooks.
+/// The host gathers the characters in the sim's order (`gather`), runs every
+/// hook once on all of them (`run`), and then settles each character that
+/// had an entry (`settle`).
+#[derive(Default)]
+pub struct StatusBatch {
+    entries: Vec<StatusEntry>,
+    /// For each entry, the bearer's index in the host's list and the
+    /// effect's lasting slot.
+    places: Vec<(usize, usize)>,
+}
+
+/// What the status hooks did to one bearer in one step. `bearer` is its
+/// index in the host's list. `delta` is the sum of what every hook wrote
+/// for its entries, held within `MOST_STAT_DELTA` each way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ticked {
+    pub bearer: usize,
+    pub delta: StatDelta,
+    entries: std::ops::Range<usize>,
+}
+
+impl StatusBatch {
+    /// Adds the lasting effects running on `fighter` at `now`, in slot
+    /// order. `bearer` is the fighter's index in the host's list and `id`
+    /// its ID. The host calls this in the order of its list. A dead
+    /// character adds nothing.
+    pub fn gather(&mut self, bearer: usize, id: SimId, fighter: &Fighter, now: u64) {
+        if !fighter.alive() {
+            return;
         }
-        let mut slot = view(lasting);
+        for (slot, lasting) in fighter.effects.lasting.iter().enumerate() {
+            if let Some(lasting) = lasting.as_ref().filter(|lasting| lasting.until > now) {
+                self.entries.push(StatusEntry {
+                    slot: view(lasting),
+                    bearer: id.0,
+                    reserved: 0,
+                });
+                self.places.push((bearer, slot));
+            }
+        }
+    }
+
+    /// The entries gathered, as the hooks see them.
+    pub fn entries(&self) -> &[StatusEntry] {
+        &self.entries
+    }
+
+    /// Runs each hook of `hooks` once on every entry, in the order of the
+    /// list, in a step `dt_ms` long that ends at `now`. Returns each bearer
+    /// with at least one entry, in the order they were gathered.
+    pub fn run(&mut self, hooks: &HookList<dyn StatusEffect>, now: u64, dt_ms: u32) -> Vec<Ticked> {
+        let mut out = vec![StatDelta::default(); self.entries.len()];
+        let mut total = out.clone();
         for hook in hooks.iter() {
-            let mut out = StatDelta::default();
-            hook.tick(&mut slot, dt_ms, &mut out);
-            let out = out.bounded();
-            delta.vitality = delta.vitality.saturating_add(out.vitality);
-            delta.force_points = delta.force_points.saturating_add(out.force_points);
+            out.fill(StatDelta::default());
+            hook.tick_all(now, dt_ms, &mut self.entries, &mut out);
+            for (sum, added) in total.iter_mut().zip(&out) {
+                *sum = sum.plus(added.bounded());
+            }
         }
-        lasting.amount = slot.amount;
-        lasting.of = slot.of;
-        lasting.third = slot.third;
-        lasting.until = slot.until;
+        let mut ticked: Vec<Ticked> = Vec::new();
+        for (at, (&(bearer, _), added)) in self.places.iter().zip(&total).enumerate() {
+            match ticked.last_mut() {
+                Some(last) if last.bearer == bearer => {
+                    last.delta = last.delta.plus(*added);
+                    last.entries.end = at + 1;
+                }
+                _ => ticked.push(Ticked {
+                    bearer,
+                    delta: *added,
+                    entries: at..at + 1,
+                }),
+            }
+        }
+        for one in &mut ticked {
+            one.delta = one.delta.bounded();
+        }
+        ticked
     }
-    let (most_hp, most_fp) = (i32::from(most.0) * 100, i32::from(most.1) * 100);
-    let moved = |now: i32, by: i32, most: i32, least: i32| {
-        if by > 0 {
-            now.saturating_add(by).min(most.max(now))
-        } else {
-            now.saturating_add(by).max(least.min(now))
+
+    /// Writes what the hooks changed back to the lasting slots of
+    /// `fighter`, the bearer of `ticked`, and moves its vitality and Force
+    /// points by `ticked.delta`. Only a slot of a kind that mods may use
+    /// (`MOD_MODIFIES`) takes the changes, and a changed amount is held as
+    /// `mod_amount` holds it. The points never pass the most (`most`:
+    /// vitality and Force points, whole points, of the bearer's sheet at
+    /// this moment), and never fall below 1 vitality point or 0 Force
+    /// points. Points already past those ends are not moved further past.
+    pub fn settle(&self, ticked: &Ticked, fighter: &mut Fighter, most: (u16, u16)) {
+        let range = ticked.entries.clone();
+        for (entry, &(_, slot)) in self.entries[range.clone()].iter().zip(&self.places[range]) {
+            let Some(lasting) = fighter.effects.lasting[slot].as_mut() else {
+                continue;
+            };
+            let Some(amount) = mod_amount(lasting.modifies, i32::from(entry.slot.amount)) else {
+                continue;
+            };
+            if entry.slot.amount != lasting.amount {
+                lasting.amount = amount;
+            }
+            lasting.of = entry.slot.of;
+            lasting.third = entry.slot.third;
+            lasting.until = entry.slot.until;
         }
-    };
-    fighter.hp = moved(fighter.hp, delta.vitality, most_hp, 100);
-    fighter.fp = moved(fighter.fp, delta.force_points, most_fp, 0);
+        let (most_hp, most_fp) = (i32::from(most.0) * 100, i32::from(most.1) * 100);
+        let moved = |now: i32, by: i32, most: i32, least: i32| {
+            if by > 0 {
+                now.saturating_add(by).min(most.max(now))
+            } else {
+                now.saturating_add(by).max(least.min(now))
+            }
+        };
+        fighter.hp = moved(fighter.hp, ticked.delta.vitality, most_hp, 100);
+        fighter.fp = moved(fighter.fp, ticked.delta.force_points, most_fp, 0);
+    }
 }
 
 /// What a power hook sees of `cast`, at `now`.
@@ -332,87 +475,102 @@ fn cast_ctx(cast: &Cast, now: u64) -> CastCtx {
     }
 }
 
+/// The effect a power hook's command `cmd` asks for and its end, or `None`
+/// for a command the host refuses: an unknown kind, a damage type outside
+/// the game's 13 rows that is not `UNTYPED`, or a lasting effect that
+/// `mod_lasting` refuses. A removal is not an effect and gives `None` too.
+fn cmd_effect(cmd: &EffectCmd, now: u64) -> Option<(Effect, Option<u64>)> {
+    match CmdKind::of(cmd.kind)? {
+        CmdKind::Damage => {
+            let typed = usize::from(cmd.damage_type) < crate::combat::sheet::DAMAGE_TYPES;
+            if !typed && cmd.damage_type != UNTYPED {
+                return None;
+            }
+            let kind = if typed { 1u16 << cmd.damage_type } else { 0 };
+            let amount = cmd.amount.clamp(0, i32::from(u16::MAX)) as u16;
+            Some((Effect::Damage { amount, kind }, None))
+        }
+        CmdKind::AddLasting => {
+            let (modifies, amount) = mod_lasting(cmd.modifies, cmd.amount, cmd.duration_ms)?;
+            let modifier = Effect::Modifier {
+                modifies,
+                amount,
+                of: cmd.of,
+            };
+            Some((
+                modifier,
+                Some(now.saturating_add(u64::from(cmd.duration_ms))),
+            ))
+        }
+        CmdKind::RemoveLasting => None,
+        CmdKind::Push => Some((Effect::Pushed { from: None }, None)),
+    }
+}
+
 /// Runs the power hooks `hooks` on each of `casts`, whose impact scripts
-/// have run, at `now`. Each command becomes an effect for the next step's
-/// pipeline, as a script's effect does (`State::applied`), or a removal
-/// (`State::removed`). A command that names a character the cast does not
-/// name, or that has an unknown kind, is dropped.
-pub(crate) fn run_power(
+/// have run, at `now`. A cast of a row for which `is_power` is false runs no
+/// hook: the casts of items, such as medkits, stims and grenades, are not
+/// Force powers. Each hook fills in its own `EffectCmds`, and its commands
+/// are taken before the next hook runs. Each command becomes an effect for
+/// the next step's pipeline, as a script's effect does (`State::applied`),
+/// or a removal (`State::removed`). A command that names a character the
+/// cast does not name, or that `cmd_effect` refuses, is dropped.
+pub fn run_power(
     hooks: &HookList<dyn PowerEffect>,
     casts: &[Cast],
+    is_power: impl Fn(u16) -> bool,
     state: &mut crate::script::State,
     now: u64,
 ) {
-    for cast in casts {
+    for cast in casts.iter().filter(|cast| is_power(cast.row)) {
         let ctx = cast_ctx(cast, now);
-        let mut out = EffectCmds::default();
         for hook in hooks.iter() {
+            let mut out = EffectCmds::default();
             hook.apply(&ctx, &mut out);
-        }
-        for cmd in out.given().iter().filter(|cmd| ctx.names(cmd.who)) {
-            let Some(kind) = CmdKind::of(cmd.kind) else {
-                continue;
-            };
-            let (effect, until) = match kind {
-                CmdKind::Damage => {
-                    let kind = 1u16.checked_shl(u32::from(cmd.damage_type)).unwrap_or(0);
-                    let amount = cmd.amount.clamp(0, i32::from(u16::MAX)) as u16;
-                    (Effect::Damage { amount, kind }, None)
-                }
-                CmdKind::AddLasting => {
-                    let Some(modifies) = Modifies::of_index(cmd.modifies) else {
-                        continue;
-                    };
-                    let amount = cmd.amount.clamp(i32::from(i16::MIN), i32::from(i16::MAX));
-                    let of = cmd.of;
-                    let modifier = Effect::Modifier {
-                        modifies,
-                        amount: amount as i16,
-                        of,
-                    };
-                    (
-                        modifier,
-                        Some(now.saturating_add(u64::from(cmd.duration_ms))),
-                    )
-                }
-                CmdKind::RemoveLasting => {
+            for cmd in out.given().iter().filter(|cmd| ctx.names(cmd.who)) {
+                if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
                     let after = state.applied.len() as u32;
                     state.removed.push((cmd.who, Some(cmd.id), after));
                     continue;
                 }
-                CmdKind::Push => (Effect::Pushed { from: None }, None),
-            };
-            let id = state.next_effect;
-            state.next_effect = state.next_effect.wrapping_add(1);
-            state.applied.push(Applied {
-                target: ObjectId(cmd.who),
-                by: cast.caster,
-                effect,
-                until,
-                spell: cast.row,
-                id,
-                at: None,
-                save: None,
-                laid: false,
-            });
+                let Some((effect, until)) = cmd_effect(cmd, now) else {
+                    continue;
+                };
+                let id = state.next_effect;
+                state.next_effect = state.next_effect.wrapping_add(1);
+                state.applied.push(Applied {
+                    target: ObjectId(cmd.who),
+                    by: cast.caster,
+                    effect,
+                    until,
+                    spell: cast.row,
+                    id,
+                    at: None,
+                    save: None,
+                    laid: false,
+                });
+            }
         }
     }
 }
 
 /// The winning bid of the enemy tactic hooks `hooks` on `view`, of the bids
-/// whose row `castable` accepts. The highest score wins. Of bids with the
-/// same score, the one from the mod with the lowest load index wins, then
-/// the one with the lowest tag, then the one made first.
-pub(crate) fn best_bid(
+/// that `accepts` accepts. Each hook's scores are lowered to at most
+/// `MOST_BID_PERMILLE` as soon as the hook has run, before `accepts` sees
+/// them. The highest score wins. Of bids with the same score, the one from
+/// the mod with the lowest load index wins, then the one with the lowest
+/// tag, then the one made first.
+pub fn best_bid(
     hooks: &HookList<dyn AiTactic>,
     view: &AiView,
-    castable: &dyn Fn(u16) -> bool,
+    accepts: &dyn Fn(&TacticBid) -> bool,
 ) -> Option<TacticBid> {
     let mut best: Option<(TacticBid, u32)> = None;
     for (key, hook) in hooks.keyed() {
         let mut out = TacticBids::default();
         hook.score(view, &mut out);
-        for bid in out.given().iter().filter(|bid| castable(bid.row)) {
+        let out = out.bounded();
+        for bid in out.given().iter().filter(|bid| accepts(bid)) {
             let rank = |(bid, mod_index): (TacticBid, u32)| {
                 (bid.score_permille, Reverse(mod_index), Reverse(bid.tag))
             };
