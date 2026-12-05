@@ -1,0 +1,7 @@
+# Storm Bolt casts as Force Lightning at level 2: a beam held with the
+# power button, with Force Lightning's reach, animation and damage, and the
+# enemy AI uses it as it uses Force Lightning.
+[[power]]
+row = "STORM_BOLT"
+shape = "lightning"
+level = 2

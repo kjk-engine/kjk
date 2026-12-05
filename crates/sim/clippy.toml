@@ -6,7 +6,12 @@
 # between C libraries in their last bits, so they are refused here.
 # `collision::trig` is the portable trigonometry; `sqrt` and `+ - * /` are
 # exact on every platform.
+#
+# `force::of_row` knows only the first-party rows. A mod's row has a shape
+# too, so the sim reads every row through `force::Shapes::of_row`, the one
+# caller of `of_row`.
 disallowed-methods = [
+  { path = "sim::combat::force::of_row", reason = "a mod's row has a shape too; use force::Shapes::of_row" },
   "std::option::Option::unwrap_or_default",
   "std::result::Result::unwrap_or_default",
   { path = "f32::sin", reason = "platform libm; use collision::trig" },
