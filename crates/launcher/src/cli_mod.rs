@@ -450,7 +450,7 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
-    let wasm_hooks = match crate::cli_mod_wasm::mods_checked(&mods) {
+    let wasm_hooks = match crate::cli_mod_wasm::mods_checked(&mods, &book) {
         Ok(hooks) => hooks,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
@@ -822,7 +822,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
-    let wasm_hooks = match crate::cli_mod_wasm::mods_checked(&mods) {
+    let wasm_hooks = match crate::cli_mod_wasm::mods_checked(&mods, &loaded.rules) {
         Ok(hooks) => hooks,
         Err(err) => return check_error(path, "profile", format, &err),
     };
@@ -999,8 +999,10 @@ impl ScriptCheck {
 /// of `profile`'s game with the profile's mod folders over it, as loading
 /// the profile does, and reports each `spells.2da` row of `patches` whose
 /// impact script no layer then serves. A script that does not compile is
-/// an error. Without an install of the game nothing is checked. The
-/// profile's `tsl_patch` layers are not run.
+/// an error, and so is a row of a mod's `[wasm].rows` that the merged
+/// tables do not have (`record::WasmSection::rows_checked`). Without an install
+/// of the game nothing is checked. The profile's `tsl_patch` layers are not
+/// run.
 fn scripts_checked(
     profile: &Profile,
     base_dir: Option<&Path>,
@@ -1009,6 +1011,7 @@ fn scripts_checked(
 ) -> Result<ScriptCheck, String> {
     let game = profile.game;
     let impact = impact_scripts(patches);
+    let rows = crate::cli_mod_wasm::with_rows(mods);
     let mut scripts = 0;
     for solved in mods {
         scripts += record::mod_scripts(&solved.root, game)?.len();
@@ -1018,7 +1021,7 @@ fn scripts_checked(
         not_compiled: "",
         warnings: Vec::new(),
     };
-    if game == Game::JediAcademy || (scripts == 0 && impact.is_empty()) {
+    if game == Game::JediAcademy || (scripts == 0 && impact.is_empty() && rows.is_empty()) {
         return Ok(check);
     }
     let discovery = kjk_game::discover();
@@ -1038,6 +1041,10 @@ fn scripts_checked(
         None => base.clone(),
     };
     check.compiled = Some(db.scripts().count());
+    let find = |table: &str, label: &str| merged.two_da(table)?.find("label", label);
+    for (id, section) in rows {
+        section.rows_checked(id, &find)?;
+    }
     for (by, label, script) in impact {
         if merged.find(&script, ResType::NCS).is_none() {
             check.warnings.push(format!(

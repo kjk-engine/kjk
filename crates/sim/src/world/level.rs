@@ -179,6 +179,17 @@ impl Level {
         self.mods.as_ref()
     }
 
+    /// Whether this level and `other` were built with the same mods: both
+    /// with none, or both with the one loaded profile (the same
+    /// `with_mods` value, not only an equal digest).
+    pub fn same_mods(&self, other: &Level) -> bool {
+        match (&self.mods, &other.mods) {
+            (None, None) => true,
+            (Some(mine), Some(theirs)) => std::ptr::addr_eq(Arc::as_ptr(mine), Arc::as_ptr(theirs)),
+            _ => false,
+        }
+    }
+
     /// The digest of the profile the level was built with, or `None` when
     /// it was built without one.
     pub fn profile_digest(&self) -> Option<[u8; 32]> {

@@ -312,18 +312,27 @@ impl Recording {
         levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
         watch: &mut dyn FnMut(&Snapshot),
     ) -> Result<Snapshot, Divergence> {
-        self.play_checked(level, levels, watch, true)
+        self.play_checked(
+            level,
+            levels,
+            watch,
+            true,
+            &std::sync::Arc::new(rules::RuleBook::defaults()),
+        )
     }
 
     /// The same; with `check_data` false the levels' data need not be what
     /// the recording was made with (another edition, a mod): it steps on,
-    /// and says where it diverged.
+    /// and says where it diverged. The world plays by `rules`, the rule book
+    /// of the mod profile the levels were built with (`RuleBook::defaults`
+    /// without one), in every module it goes to.
     pub fn play_checked(
         &self,
         level: &Level,
         levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
         watch: &mut dyn FnMut(&Snapshot),
         check_data: bool,
+        rules: &std::sync::Arc<rules::RuleBook>,
     ) -> Result<Snapshot, Divergence> {
         let failed = |tick: u64, reason: String| Divergence {
             tick,
@@ -339,8 +348,9 @@ impl Recording {
                 .and_then(|()| self.check_profile(level))
                 .map_err(|error| failed(self.start.tick, error))?;
         }
-        let mut world = SimWorld::from_snapshot(&self.start, level.clone())
-            .map_err(|error| failed(self.start.tick, error.to_string()))?;
+        let mut world =
+            SimWorld::from_snapshot_with_rules(&self.start, level.clone(), rules.clone())
+                .map_err(|error| failed(self.start.tick, error.to_string()))?;
         world.set_script_state(self.script.clone());
         let mut checkpoints = self.checkpoints.iter().peekable();
         let mut installs = self.installs.iter().peekable();

@@ -293,7 +293,7 @@ impl SimWorld {
     /// Replaces the world's mod hooks (`crate::hooks`), outside any step. A
     /// world starts with the hooks of its level's mods (`Level::with_mods`),
     /// or with none. `restore_from` keeps the hooks it has, unless it moves
-    /// the world to another level that has mods.
+    /// the world to a level built with other mods.
     pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
         self.world.insert_resource(hooks);
     }
@@ -303,6 +303,11 @@ impl SimWorld {
         self.world.resource::<crate::hooks::Hooks>()
     }
 
+    /// The runtime [`rules::RuleBook`] bound to this world, shared.
+    pub fn rule_book(&self) -> Arc<rules::RuleBook> {
+        Arc::clone(&self.world.resource::<super::RuleBookRes>().0)
+    }
+
     /// The runtime [`rules::RuleBook`] bound to this world.
     pub fn rules(&self) -> &rules::RuleBook {
         &self.world.resource::<super::RuleBookRes>().0
@@ -310,10 +315,19 @@ impl SimWorld {
 
     /// Rebuilds the world in place from `snapshot` in `level`, reusing the
     /// allocated ECS `World`, compiled `Schedule`, and query state.
+    ///
+    /// The world's hooks change exactly when the level's mods change. When
+    /// `level` was built with other mods than the world's current level
+    /// (`Level::same_mods`), the world takes the hooks of `level`'s mods, or
+    /// no hooks when `level` has no mods. When both levels have the same
+    /// mods, or both have none, the world keeps the hooks it has, including
+    /// hooks a caller set with `set_hooks`.
     pub fn restore_from(&mut self, snapshot: &Snapshot, level: &Level) -> Result<(), InstallError> {
         let instances = validate_snapshot(snapshot, level)?;
-        let same_level = self.world.resource::<Static>().0.id() == level.id()
-            && Arc::ptr_eq(&self.world.resource::<Static>().0.placed, &level.placed);
+        let current = &self.world.resource::<Static>().0;
+        let same_mods = current.same_mods(level);
+        let same_level =
+            current.id() == level.id() && Arc::ptr_eq(&current.placed, &level.placed) && same_mods;
         let preserve_faces = same_level
             && Arc::ptr_eq(
                 self.world.resource::<Module>().instances.made_shared(),
@@ -321,9 +335,12 @@ impl SimWorld {
             );
         if !same_level {
             *self.world.resource_mut::<Static>() = Static(level.clone());
-            if let Some(mods) = level.mods() {
-                self.world.insert_resource(mods.hooks());
-            }
+        }
+        if !same_mods {
+            let hooks = level
+                .mods()
+                .map_or_else(Default::default, |mods| mods.hooks());
+            self.world.insert_resource::<crate::hooks::Hooks>(hooks);
         }
         if !preserve_faces {
             *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();

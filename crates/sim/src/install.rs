@@ -220,7 +220,8 @@ impl SimWorld {
         let empty = crate::inventory::Catalog::new([]);
         let catalog = |level: &Level| level.scripts().map(|library| library.items().clone());
         let (last, next_catalog) = (catalog(self.level()), catalog(&level));
-        let next = SimWorld::from_snapshot(&after, level)?;
+        // The world in the next module plays by the same rule book.
+        let next = SimWorld::from_snapshot_with_rules(&after, level, self.rule_book())?;
         // Every companion standing in the module left is kept by the party
         // table as it stands (TSL's executable does so at a module change).
         let objects = crate::Instances::in_snapshot(self.level(), &before);

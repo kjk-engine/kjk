@@ -269,7 +269,11 @@ pub fn replay(
         .ok()
         .map(|path| (path, Vec::with_capacity(recording.ticks.len())));
     let mut stepped = Instant::now();
-    let result = recording.play_watched(
+    let rules = profile.as_ref().map_or_else(
+        || std::sync::Arc::new(rules::RuleBook::defaults()),
+        |loaded| std::sync::Arc::clone(&loaded.rules),
+    );
+    let result = recording.play_checked(
         &level,
         &mut |announcement| {
             installers
@@ -283,6 +287,8 @@ pub fn replay(
             watch_seats(&mut seats, snapshot);
             stepped = Instant::now();
         },
+        true,
+        &rules,
     );
     if let Some((path, times)) = &times {
         let lines: String = times

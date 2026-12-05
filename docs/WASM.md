@@ -136,7 +136,9 @@ the mod's own rule numbers that `rules` names, in that order, as the rule
 book has them after every rule file of the profile is read
 (`mods.<mod id>.<name>`). Then come the row numbers of the labels that
 `rows` names, in that order, each in the merged table after every mod's
-rows are added. A rule or a label that is not there is NaN.
+rows are added. A rule or a label that is not there is NaN, and
+`kjk mod check` fails on it, so a typo in `rules` or `rows` does not reach a
+player.
 
 The first hook call overwrites the buffer, so a mod copies the numbers it
 needs into its own statics in `init_post_load`. The host saves the image
@@ -239,19 +241,43 @@ with only one of them is refused.
 
 When the game opens an install with a mod profile
 (`kjk_game::installs::Install`), it reads each WASM mod's module
-(`kjk_game::mod_hooks::wasm_mods`). The first level the install plans loads
-the modules (`mod_hooks::hooks_of`): it validates each one, checks that it
-exports every hook function its section lists, and loads it with its init
-numbers. The result, a `ProfileMods`, implements `sim::hooks::ModHooks`,
-and `Installer::prepare_with` puts it on every level it plans
-(`sim::Level::with_mods`).
+(`kjk_game::mod_hooks::wasm_mods`, with `record::read_wasm_module`). The
+module's path, after links are followed, must be inside the mod's folder,
+and the file may be at most 8 MiB (`record::MOST_WASM_BYTES`). The game
+checks the size before it reads more than that. The manifest refuses a
+module path with a `\` or a `:` (a drive letter) on every system. The first
+level the install plans loads the modules (`mod_hooks::hooks_of`): it
+validates each one, checks that it exports every hook function its section
+lists, and loads it with its init numbers. The result, a `ProfileMods`,
+implements `sim::hooks::ModHooks`, and `Installer::prepare_with` puts it on
+every level it plans (`sim::Level::with_mods`). A load that fails is not
+kept, so the next level the install plans tries again.
+
+The game keeps each opened install for the rest of the process. The key of
+an install opened with a profile has the profile's text, the profile's rule
+book, and a stamp of the path, size and modification time of every file in
+the profile's folders and its mods' folders (`vfs::profile::folders_stamp`).
+When a mod's module is rebuilt in place, the stamp changes, so the next open
+reads the mod again and serves the new module.
 
 `SimWorld::from_snapshot_with_rules` gives a world built in such a level
 the hooks of the level's mods. Every world of a level is built through it:
-a new game, a loaded save, a level change (`restore_from` takes the new
-level's hooks), a co-op host's world and a co-op client's world, and every
-replay (`Recording::play` and its variants, and `kjk sim replay`). A level
-without mods gives a world no hooks, as before.
+a new game, a loaded save, a level change, a co-op host's world and a
+co-op client's world, and every replay (`Recording::play` and its variants,
+and `kjk sim replay`). A level without mods gives a world no hooks, as
+before.
+
+`SimWorld::restore_from` changes a world's hooks exactly when the level's
+mods change. When the new level was built with other mods than the world's
+level (`Level::same_mods`, which compares the loaded profile, not only its
+digest), the world takes the new level's hooks, or no hooks when the new
+level has no mods. When both levels have the same mods, or both have none,
+the world keeps its hooks, also hooks set with `SimWorld::set_hooks`.
+
+A replay plays by the rule book of the profile its levels were built with
+(`Recording::play_checked` takes it, and `kjk sim replay --profile` passes
+the profile's). A module change (`SimWorld::install`) keeps the world's rule
+book.
 
 Each hook's key (`HookKey`) is the priority its `[wasm.hooks]` entry
 names, the mod's position in the profile's load order as `mod_index`, and
@@ -264,10 +290,18 @@ them.
 - The profile's digest (`ProfileMount::content_digest`) hashes every file
   in each mod's folder, so it includes each module's bytes. Co-op peers
   compare it as the world group `profile`.
-- Each WASM mod's module is also a world group of its own, `wasm/<mod id>`,
-  with the BLAKE3 hash of the module's bytes. When two peers have different
-  builds of one mod, the refusal names the mod: "The WASM module of the mod
-  sith-bleed differs".
+- The WASM modules of all the profile's mods are also one world group,
+  `wasm`. Its digest hashes each WASM mod's ID and the BLAKE3 hash of its
+  module's bytes, in load order. When two peers have different builds of a
+  mod, the refusal says "The WASM code of the profile's mods differs". It
+  does not name the mod, so it never names the wrong one, and twelve WASM
+  mods take one of the 8 groups a game may have. When the 8 groups are full,
+  game folders make room under the group `more/data` ("other game data"),
+  and the groups `kotor2-lent`, `profile` and `wasm` always keep their own
+  places.
+- A mod's ID is at most 64 bytes long (`record::MOST_MOD_ID_BYTES`), so that
+  an ID with a group prefix fits in a co-op refusal (96 bytes) and in a join
+  request (128 bytes).
 - A recording names the digest of the profile its level was built with
   (`Recording::profile`). The file has it as an extra part after the
   installs, which starts with the tag `PROF`. A recording made without a
@@ -282,13 +316,16 @@ them.
 
 `kjk mod build <folder>` builds the Rust crate in the mod's `wasm` folder
 with `cargo build --release --target wasm32-unknown-unknown`, into a folder
-outside the mod's folder, and copies the module to the file `[wasm].module`
-names. It then checks the module and prints its size and BLAKE3 hash. The
-crate needs the link options of the section "What a mod's module must be",
-in its own `.cargo/config.toml`.
+outside the mod's folder. It checks the module before it writes it, so a
+module that fails the check is not written. It then writes the module to
+the file `[wasm].module` names, makes the folders on the way, and prints
+the module's size and BLAKE3 hash. The crate needs the link options of the
+section "What a mod's module must be", in its own `.cargo/config.toml`.
 
 `kjk mod check <folder>` checks the module with `wasm_host::validate` and
-checks that it exports every hook function the section lists. When the
+checks that it exports every hook function the section lists. Each key of
+`rules` must be a number the mod's rule files set. Each label of `rows`
+must be in the merged table when a game install is found. When the
 module's file is not there but the mod has a `wasm` crate, it builds the
 crate outside the mod's folder and checks the result. The repository keeps
 only the source of the sample's module, so the check of the sample builds

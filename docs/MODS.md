@@ -281,7 +281,9 @@ with other mods cannot join.
 
 A mod with a WebAssembly module must have the same module on both
 computers, byte for byte. A computer with another build of the module
-cannot join, and the message names the mod whose module differs. A replay
+cannot join. The message says that the WASM code of the profile's mods
+differs. It does not name the mod, so check every mod with a WebAssembly
+module. A replay
 of a recording also needs the profile the recording was made with.
 `kjk sim replay --profile <file>` replays a recording with a profile.
 

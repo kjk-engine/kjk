@@ -49,8 +49,9 @@ pub fn unsupported(id: &str) -> String {
 }
 
 /// The WASM mods of `solved`, the mods of a profile in load order, each with
-/// its module's digest. A mod whose module file cannot be read is refused,
-/// and so is every WASM mod when this build cannot run them.
+/// its module's digest. A mod whose module file cannot be read is refused
+/// (`record::read_wasm_module`), and so is every WASM mod when this build
+/// cannot run them.
 pub fn wasm_mods(solved: &[record::SolvedMod]) -> Result<Vec<WasmMod>, String> {
     let mut mods = Vec::new();
     for (load_index, solved) in (0u32..).zip(solved) {
@@ -62,12 +63,7 @@ pub fn wasm_mods(solved: &[record::SolvedMod]) -> Result<Vec<WasmMod>, String> {
             return Err(unsupported(id));
         }
         let module = solved.root.join(&section.module);
-        let bytes = std::fs::read(&module).map_err(|error| {
-            format!(
-                "The mod {id} names the WASM module {}, which cannot be read ({error}). Build it with `kjk mod build`.",
-                module.display()
-            )
-        })?;
+        let bytes = record::read_wasm_module(id, &solved.root, section)?;
         mods.push(WasmMod {
             id: id.clone(),
             load_index,
