@@ -264,6 +264,17 @@ mod check {
         }
     }
 
+    /// Makes the copy's module crate in `folder` name `mod_abi` by its full
+    /// path, because the sample names it relative to the repository.
+    fn point_at_mod_abi(folder: &Path) {
+        let manifest = folder.join("wasm/Cargo.toml");
+        let text = std::fs::read_to_string(&manifest).expect("the module crate's manifest");
+        let mod_abi = approved_tests::workspace().join("crates/mod_abi");
+        let mod_abi = mod_abi.canonicalize().expect("the crate mod_abi");
+        let text = text.replace("../../../../crates/mod_abi", &mod_abi.to_string_lossy());
+        std::fs::write(&manifest, text).expect("the module crate's manifest");
+    }
+
     /// A change to the sample: a name, the files written (`None` removes
     /// one), whether the check is strict, whether it needs a KOTOR 2
     /// install, and the words of the refusal (`None` for a mod it passes).
@@ -275,7 +286,7 @@ mod check {
         Option<&'static str>,
     );
 
-    const CASES: [Case; 9] = [
+    const CASES: [Case; 12] = [
         ("sample", &[], true, false, None),
         (
             "rule of another mod",
@@ -354,14 +365,53 @@ mod check {
             true,
             Some("which no layer serves"),
         ),
+        (
+            "module not WebAssembly",
+            &[("sith_bleed.wasm", Some("not a module"))],
+            false,
+            false,
+            Some("the WASM module of mod sith-bleed was refused"),
+        ),
+        (
+            "hook the module does not export",
+            &[(
+                "mod.toml",
+                Some(
+                    "[mod]\nid = \"sith-bleed\"\nname = \"Sith Bleed\"\nversion = \"0.1.0\"\ngame = \"tsl\"\nengine_api = \"0.1\"\n\n[capabilities]\nrules = true\nrecords = true\nassets = true\nwasm = true\n\n[wasm]\nmodule = \"sith_bleed.wasm\"\n\n[wasm.hooks]\nkjk_tick = 0\n",
+                ),
+            )],
+            false,
+            false,
+            Some("lists the hook function `kjk_tick`"),
+        ),
+        (
+            "no module and no crate",
+            &[("wasm/Cargo.toml", None)],
+            false,
+            false,
+            Some("has no `wasm/` crate to build it from"),
+        ),
     ];
 
     /// `kjk mod check` passes the sample Sith Bleed with `--strict`, and
     /// refuses each change in `CASES`. The checks that compile scripts are
-    /// left out without a KOTOR 2 install. (proposed 2026-12-05, awaiting
+    /// left out without a KOTOR 2 install. Without the Rust target
+    /// `wasm32-unknown-unknown` the sample's module cannot be built, and the
+    /// test is skipped. (proposed 2026-12-05, awaiting
     /// approval)
     #[test]
     fn mod_check_scripts_text_rules() {
+        // The sample's WASM module is built from its `wasm/` crate when the
+        // check runs (`kjk mod build`).
+        if let Err(why) = kjk::cli_mod_wasm::target_ready(&sample().join("wasm")) {
+            assert_ne!(
+                std::env::var("KJK_WASM_TESTS").as_deref(),
+                Ok("required"),
+                "{why}"
+            );
+            println!("skipped: {why}");
+            return;
+        }
         let installed = kjk_game::discover().get(vfs::Game::Kotor2).is_some();
         let scratch = std::env::temp_dir().join(format!("kjk-mod-loader-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
@@ -372,6 +422,7 @@ mod check {
             }
             let folder = scratch.join(name.replace(' ', "-"));
             copy(&sample(), &folder);
+            point_at_mod_abi(&folder);
             for (path, text) in files {
                 let path = folder.join(path);
                 match text {

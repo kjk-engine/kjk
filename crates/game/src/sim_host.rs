@@ -1275,7 +1275,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
                     Recorder::new(
                         rate.hz(),
                         last.clone(),
-                        world.level().id(),
+                        world.level(),
                         RECORD_EVERY,
                         world.stance_ids(),
                     )
@@ -1881,7 +1881,7 @@ impl Authority {
                 Recorder::new(
                     self.setup.rate.hz(),
                     after.clone(),
-                    self.world.level().id(),
+                    self.world.level(),
                     RECORD_EVERY,
                     self.world.stance_ids(),
                 )

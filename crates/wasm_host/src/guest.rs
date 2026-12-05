@@ -1,6 +1,8 @@
 //! One loaded WASM module, reset to the same image before every call.
 
-use mod_abi::wasm::{EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, IO_BYTES, output_offset};
+use mod_abi::wasm::{
+    EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, IO_BYTES, output_offset, put_init_numbers,
+};
 use wasmtime::{
     Extern, Global, InstancePre, Memory, Mutability, Ref, Store, Table, Trap, TypedFunc, Val,
 };
@@ -54,6 +56,7 @@ pub struct Guest {
     mod_id: String,
     pre: InstancePre<()>,
     hook_names: Vec<&'static str>,
+    numbers: Vec<f64>,
     live: Live,
     image: Image,
     dirty: bool,
@@ -61,20 +64,33 @@ pub struct Guest {
 }
 
 impl Guest {
-    /// Loads `validated` with `host`'s engine: compiles it (through the
-    /// cache), instantiates it, runs `init_post_load` once with `INIT_FUEL`,
-    /// asks `io_buffer` for the I/O buffer, and saves the image.
+    /// Loads `validated` with `host`'s engine and no init numbers
+    /// (`load_with`).
     pub fn load(host: &Host, validated: &Validated) -> Result<Guest, ModFault> {
+        Guest::load_with(host, validated, &[])
+    }
+
+    /// Loads `validated` with `host`'s engine: compiles it (through the
+    /// cache), instantiates it, asks `io_buffer` for the I/O buffer, writes
+    /// `numbers` there as the init numbers (`mod_abi::wasm::put_init_numbers`),
+    /// runs `init_post_load` once with `INIT_FUEL`, and saves the image.
+    /// Numbers past `mod_abi::wasm::MOST_INIT_NUMBERS` are left out.
+    pub fn load_with(
+        host: &Host,
+        validated: &Validated,
+        numbers: &[f64],
+    ) -> Result<Guest, ModFault> {
         let module = host.compile(validated)?;
         let pre = host
             .linker
             .instantiate_pre(&module)
             .map_err(|error| ModFault::invalid(&validated.mod_id, error))?;
-        let (live, image) = start(&validated.mod_id, &pre, &validated.hooks)?;
+        let (live, image) = start(&validated.mod_id, &pre, &validated.hooks, numbers)?;
         Ok(Guest {
             mod_id: validated.mod_id.clone(),
             pre,
             hook_names: validated.hooks.clone(),
+            numbers: numbers.to_vec(),
             live,
             image,
             dirty: false,
@@ -182,7 +198,7 @@ impl Guest {
                 .zip(&self.image.tables)
                 .any(|(table, slots)| table.size(&live.store) != slots.len() as u64);
         if grown {
-            let (live, image) = start(&self.mod_id, &self.pre, &self.hook_names)?;
+            let (live, image) = start(&self.mod_id, &self.pre, &self.hook_names, &self.numbers)?;
             self.live = live;
             self.image = image;
         } else {
@@ -207,11 +223,13 @@ impl Guest {
     }
 }
 
-/// A new instance of the module, with `init_post_load` run, and its image.
+/// A new instance of the module, with `numbers` written as the init numbers
+/// and `init_post_load` run, and its image.
 fn start(
     mod_id: &str,
     pre: &InstancePre<()>,
     hook_names: &[&'static str],
+    numbers: &[f64],
 ) -> Result<(Live, Image), ModFault> {
     let invalid = |why: String| ModFault::invalid(mod_id, why);
     let mut store = Store::new(pre.module().engine(), ());
@@ -220,11 +238,6 @@ fn start(
         .map_err(|error| invalid(error.to_string()))?;
     let instance = pre
         .instantiate(&mut store)
-        .map_err(|error| trap(mod_id, error))?;
-    let init = instance
-        .get_typed_func::<(), ()>(&mut store, EXPORT_INIT)
-        .map_err(|error| invalid(error.to_string()))?;
-    init.call(&mut store, ())
         .map_err(|error| trap(mod_id, error))?;
     let io = instance
         .get_typed_func::<(), i32>(&mut store, EXPORT_IO)
@@ -238,6 +251,12 @@ fn start(
             "`{EXPORT_IO}` returned {io}, which is not a multiple of 8 with {IO_BYTES} bytes of memory after it"
         )));
     }
+    put_init_numbers(&mut memory.data_mut(&mut store)[io..io + IO_BYTES], numbers);
+    let init = instance
+        .get_typed_func::<(), ()>(&mut store, EXPORT_INIT)
+        .map_err(|error| invalid(error.to_string()))?;
+    init.call(&mut store, ())
+        .map_err(|error| trap(mod_id, error))?;
     let mut hooks = Vec::new();
     for name in hook_names {
         let func = instance

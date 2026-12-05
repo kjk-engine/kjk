@@ -5757,6 +5757,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "fmt_odyssey",
+ "mod_abi",
  "rules",
  "script_ncs",
  "serde",

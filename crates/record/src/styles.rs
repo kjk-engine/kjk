@@ -171,6 +171,7 @@ fn style(entry: &dyn TableLike, display: &str, by: &str) -> Result<SaberStyle, S
         templates,
         tags,
         by: by.to_string(),
+        load_index: 0,
     })
 }
 

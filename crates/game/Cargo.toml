@@ -87,7 +87,9 @@ windows-sys = { version = "0.61.2", features = [
 
 [features]
 # WASM mods (`wasm_host`, docs/WASM.md): the only way Wasmtime enters the
-# game's build. Off by default, because nothing loads a WASM mod yet.
+# game's build. `launcher` turns it on by default and for the players'
+# build. Without it the game refuses a profile with a WASM mod
+# (`mod_hooks::unsupported`).
 wasm-mods = ["dep:wasm_host"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]

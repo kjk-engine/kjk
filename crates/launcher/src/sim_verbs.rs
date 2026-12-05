@@ -172,7 +172,7 @@ pub fn record(setup: &Setup, ticks: u64, file: &Path) -> ExitCode {
     let mut recorder = Recorder::new(
         setup.rate.hz(),
         run.last.clone(),
-        Level::arena().id(),
+        &Level::arena(),
         RECORD_EVERY,
         run.world.stance_ids(),
     );
@@ -205,8 +205,14 @@ pub fn record(setup: &Setup, ticks: u64, file: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Plays a recording back and compares it with the hashes it carries.
-pub fn replay(discovery: &vfs::Discovery, file: &Path) -> ExitCode {
+/// Plays a recording back and compares it with the hashes it carries. Its
+/// levels are built with `profile`, and a recording made with another mod
+/// profile is refused (`Recording::check_profile`).
+pub fn replay(
+    discovery: &vfs::Discovery,
+    file: &Path,
+    profile: Option<std::sync::Arc<kjk_game::profile::LoadedProfile>>,
+) -> ExitCode {
     let recording = match std::fs::read(file)
         .map_err(|error| error.to_string())
         .and_then(|bytes| Recording::from_file(&bytes).map_err(|error| error.to_string()))
@@ -220,14 +226,14 @@ pub fn replay(discovery: &vfs::Discovery, file: &Path) -> ExitCode {
     let started = Instant::now();
     // A recording made in a module replays in it, and in each module it
     // went to, planned here from its announcement.
-    let mut installers = Installers::default();
+    let mut installers = Installers::with_profile(profile.clone());
     let staged = std::env::var("KJK_REPLAY_STAGE").ok().map(|name| {
         let hostile: Vec<String> = std::env::var("KJK_REPLAY_HOSTILE")
             .map(|h| h.split(',').filter(|s| !s.is_empty()).map(String::from).collect())
             .unwrap_or(Vec::new());
         let anims = std::sync::Arc::new(kjk_game::stage::anims(discovery).0);
         let players = recording.start.place.as_ref().map_or(1, |place| place.players);
-        kjk_game::stage::Stage::named(
+        kjk_game::stage::Stage::named_with_profile(
             discovery,
             &name,
             None,
@@ -235,6 +241,7 @@ pub fn replay(discovery: &vfs::Discovery, file: &Path) -> ExitCode {
             true,
             recording.start.seats(),
             players,
+            profile.as_deref(),
         )
         .map(|stage| stage.with_factions(&hostile, &[]).level)
     });

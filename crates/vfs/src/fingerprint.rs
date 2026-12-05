@@ -294,6 +294,8 @@ impl Fingerprint {
 pub const LENT_GROUP: &str = crate::lent::LENT;
 /// The world group of active virtual profile mod overlays (`crate::profile`).
 pub const PROFILE_GROUP: &str = "profile";
+/// The start of the world group of a WASM mod's module: `wasm/<mod id>`.
+pub const WASM_GROUP: &str = "wasm/";
 
 impl WorldData {
     fn with_group(mut self, group: &str, extra: Option<[u8; 32]>) -> WorldData {
@@ -328,6 +330,15 @@ impl WorldData {
     /// the `"profile"` group so mismatched virtual mod layers fail handshake.
     pub fn with_profile(self, profile: Option<[u8; 32]>) -> WorldData {
         self.with_group(PROFILE_GROUP, profile)
+    }
+
+    /// This world with the WASM modules of a profile's mods, each a mod's ID
+    /// and the digest of its module's bytes. Each is a group of its own,
+    /// `wasm/<id>`, so a refusal names the mod whose module differs.
+    pub fn with_wasm_mods(self, mods: &[(String, [u8; 32])]) -> WorldData {
+        mods.iter().fold(self, |world, (id, digest)| {
+            world.with_group(&format!("{WASM_GROUP}{id}"), Some(*digest))
+        })
     }
 }
 

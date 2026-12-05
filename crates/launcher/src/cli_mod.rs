@@ -137,6 +137,12 @@ pub enum ModCommand {
         #[arg(long)]
         strict: bool,
     },
+    /// Build a mod's WASM module from the Rust crate in its `wasm/` folder
+    /// and copy it to the file `[wasm].module` names.
+    Build {
+        /// The mod's folder.
+        dir: PathBuf,
+    },
     /// Compare a virtual/patched mod directory semantically against a legacy reference folder.
     LegacyParity {
         /// Materialized virtual overlay or patched source directory.
@@ -178,6 +184,10 @@ pub(crate) fn run(cmd: ModCommand) -> ExitCode {
             let (code, text) = exec_check(&path, effective, strict);
             (code, effective == OutputFormat::Json, text)
         }
+        ModCommand::Build { dir } => match crate::cli_mod_wasm::build(&dir) {
+            Ok(text) => (ExitCode::SUCCESS, false, text),
+            Err(text) => (ExitCode::from(2), false, text),
+        },
         ModCommand::LegacyParity {
             source,
             against,
@@ -440,6 +450,10 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let wasm_hooks = match crate::cli_mod_wasm::mods_checked(&mods) {
+        Ok(hooks) => hooks,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
     let (text_count, foreign_text) = match text_checked(&mods, &all_patches, true) {
         Ok((count, found)) => {
             let foreign = !found.is_empty();
@@ -508,13 +522,14 @@ fn check_single_mod(
             "record_patches": record_count,
             "power_shapes": power_count,
             "saber_styles": style_count,
+            "wasm_hooks": wasm_hooks,
             "text_lines": text_count,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} text line(s), {}, {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
@@ -527,6 +542,7 @@ fn check_single_mod(
             rec_files.len(),
             power_count,
             style_count,
+            wasm_hooks.len(),
             text_count,
             scripts.said(manifest.game),
             warnings.len(),
@@ -806,6 +822,10 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let wasm_hooks = match crate::cli_mod_wasm::mods_checked(&mods) {
+        Ok(hooks) => hooks,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
     let text_count = match text_checked(&mods, &patches, false) {
         Ok((count, found)) => {
             warnings.extend(found);
@@ -853,6 +873,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             "conflicts": conflicts,
             "power_shapes": power_count,
             "saber_styles": style_count,
+            "wasm_hooks": wasm_hooks,
             "text_lines": text_count,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
@@ -860,7 +881,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} text line(s), {}, {} warning(s)",
+            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -871,6 +892,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             conflicts.len(),
             power_count,
             style_count,
+            wasm_hooks.len(),
             text_count,
             scripts.said(loaded.profile.game),
             warnings.len(),

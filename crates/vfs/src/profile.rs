@@ -105,12 +105,16 @@ pub struct SaberStyle {
     pub tags: Vec<String>,
     /// The id of the mod that declares it.
     pub by: String,
+    /// The position of that mod in the profile's load order. It orders the
+    /// style among the mods' hooks (`sim::hooks::HookKey::mod_index`).
+    pub load_index: u32,
 }
 
 impl SaberStyle {
     /// The style as a row: the ID, the base style, the skeleton, the three
     /// multipliers (damage, swing time, block cost), whether a player's
-    /// character takes it, its templates, its tags and the declaring mod.
+    /// character takes it, its templates, its tags, and the declaring mod
+    /// with its position in the load order.
     pub fn row(&self) -> StyleRow {
         (
             self.id.clone(),
@@ -124,7 +128,7 @@ impl SaberStyle {
             self.player,
             self.templates.clone(),
             self.tags.clone(),
-            self.by.clone(),
+            (self.by.clone(), self.load_index),
         )
     }
 }
@@ -138,7 +142,7 @@ pub type StyleRow = (
     bool,
     Vec<String>,
     Vec<String>,
-    String,
+    (String, u32),
 );
 
 /// Serializable mod-staging profile (`profiles/<name>.toml`).

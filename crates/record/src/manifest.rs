@@ -23,6 +23,37 @@ pub struct ModCapabilities {
     pub powers: bool,
     /// The mod declares lightsaber styles in `styles/*.toml`.
     pub styles: bool,
+    /// The mod has a WebAssembly module with hooks (`[wasm]`).
+    pub wasm: bool,
+}
+
+/// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
+pub const WASM_HOOKS: [&str; 5] = [
+    mod_abi::wasm::EXPORT_DAMAGE,
+    mod_abi::wasm::EXPORT_STATUS,
+    mod_abi::wasm::EXPORT_POWER,
+    mod_abi::wasm::EXPORT_TACTIC,
+    mod_abi::wasm::EXPORT_SABER_MOVE,
+];
+
+/// The most numbers that `[wasm].rules` and `[wasm].rows` may list together.
+pub const MOST_WASM_NUMBERS: usize = mod_abi::wasm::MOST_INIT_NUMBERS;
+
+/// A mod's `[wasm]` section: its WebAssembly module and the hooks it offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WasmSection {
+    /// The module's file, relative to the mod's folder. It ends in `.wasm`
+    /// and stays inside the folder.
+    pub module: String,
+    /// The hook functions the module exports, each with its priority, in the
+    /// order of `WASM_HOOKS`. A lower priority runs first.
+    pub hooks: Vec<(String, i32)>,
+    /// The keys of the mod's rule numbers (`mods.<id>.<key>`) that the host
+    /// passes to `init_post_load`, in this order.
+    pub rules: Vec<String>,
+    /// The rows that the host passes to `init_post_load` after the rules, in
+    /// this order, each as a table and a label (`spells.SITH_BLEED`).
+    pub rows: Vec<(String, String)>,
 }
 
 /// Parsed Tier-1 `mod.toml` manifest (`engine_api = "0.1"`).
@@ -42,6 +73,8 @@ pub struct ModManifest {
     pub before: Vec<String>,
     pub optional_after: Vec<String>,
     pub capabilities: ModCapabilities,
+    /// The mod's `[wasm]` section, if it has one.
+    pub wasm: Option<WasmSection>,
 }
 
 impl ModManifest {
@@ -52,7 +85,7 @@ impl ModManifest {
             .map_err(|err| format!("invalid mod.toml syntax: {err}"))?;
 
         for (key, _) in doc.iter() {
-            if !matches!(key, "mod" | "requires" | "order" | "capabilities") {
+            if !matches!(key, "mod" | "requires" | "order" | "capabilities" | "wasm") {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
         }
@@ -174,12 +207,32 @@ impl ModManifest {
                         "tsl_patch" => caps.tsl_patch = b,
                         "powers" => caps.powers = b,
                         "styles" => caps.styles = b,
+                        "wasm" => caps.wasm = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
                 caps
             }
         };
+
+        let wasm = match doc.get("wasm") {
+            None => None,
+            Some(item) => Some(wasm_section(item)?),
+        };
+        match (capabilities.wasm, wasm.is_some()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.wasm = true` but no `[wasm]` section".to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has a `[wasm]` section but `capabilities.wasm` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
 
         Ok(ModManifest {
             id,
@@ -196,6 +249,7 @@ impl ModManifest {
             before,
             optional_after,
             capabilities,
+            wasm,
         })
     }
 
@@ -227,6 +281,72 @@ pub fn validate_mod_id(raw: &str) -> Result<String, String> {
         ));
     }
     Ok(id)
+}
+
+/// Reads and checks a `[wasm]` section.
+fn wasm_section(item: &Item) -> Result<WasmSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[wasm]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(key, "module" | "hooks" | "rules" | "rows") {
+            return Err(format!("unknown key `{key}` in `[wasm]`"));
+        }
+    }
+    let module = required_str(tbl, "module", "[wasm]")?;
+    let inside = Path::new(&module)
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    if !inside || !module.ends_with(".wasm") {
+        return Err(format!(
+            "mod.toml `[wasm].module` {module:?} must be a `.wasm` file inside the mod's folder"
+        ));
+    }
+    let hooks_tbl = tbl
+        .get("hooks")
+        .and_then(Item::as_table_like)
+        .ok_or_else(|| "mod.toml `[wasm.hooks]` must be a table of hook functions".to_string())?;
+    let mut hooks = Vec::new();
+    for (key, val) in hooks_tbl.iter() {
+        if !WASM_HOOKS.contains(&key) {
+            return Err(format!(
+                "unknown hook function `{key}` in `[wasm.hooks]`. The hook functions are {}",
+                WASM_HOOKS.join(", ")
+            ));
+        }
+        let priority = val
+            .as_integer()
+            .and_then(|raw| i32::try_from(raw).ok())
+            .ok_or_else(|| format!("mod.toml `[wasm.hooks].{key}` must be an integer priority"))?;
+        hooks.push((key.to_string(), priority));
+    }
+    if hooks.is_empty() {
+        return Err("mod.toml `[wasm.hooks]` lists no hook function".to_string());
+    }
+    hooks.sort_by_key(|(name, _)| WASM_HOOKS.iter().position(|hook| hook == name));
+    let rules = optional_str_array(tbl, "rules", "[wasm]", false)?;
+    let mut rows = Vec::new();
+    for row in optional_str_array(tbl, "rows", "[wasm]", false)? {
+        let (table, label) = row
+            .split_once('.')
+            .filter(|(table, label)| !table.is_empty() && !label.is_empty())
+            .ok_or_else(|| {
+                format!("mod.toml `[wasm].rows` entry {row:?} must be a table and a label, as `spells.SITH_BLEED`")
+            })?;
+        rows.push((table.to_ascii_lowercase(), label.to_string()));
+    }
+    if rules.len() + rows.len() > MOST_WASM_NUMBERS {
+        return Err(format!(
+            "mod.toml `[wasm]` lists {} rules and rows, and the host passes at most {MOST_WASM_NUMBERS}",
+            rules.len() + rows.len()
+        ));
+    }
+    Ok(WasmSection {
+        module,
+        hooks,
+        rules,
+        rows,
+    })
 }
 
 fn validate_id_list(items: Vec<String>) -> Result<Vec<String>, String> {

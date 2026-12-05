@@ -87,7 +87,7 @@ pub trait Source: Sync {
 /// skeleton, its three multipliers in thousandths (damage, swing time,
 /// block cost), whether a player's character takes it, the templates and
 /// tags of the characters who take it, and the ID of the mod that declares
-/// it.
+/// it with that mod's position in the profile's load order.
 pub type StyleRow = (
     String,
     String,
@@ -96,7 +96,7 @@ pub type StyleRow = (
     bool,
     Vec<String>,
     Vec<String>,
-    String,
+    (String, u32),
 );
 
 #[derive(Debug, Clone, PartialEq)]

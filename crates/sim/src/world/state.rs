@@ -254,7 +254,12 @@ impl SimWorld {
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
         world.insert_resource(super::RuleBookRes(rules));
-        world.init_resource::<crate::hooks::Hooks>();
+        match level.mods() {
+            Some(mods) => world.insert_resource(mods.hooks()),
+            None => {
+                world.init_resource::<crate::hooks::Hooks>();
+            }
+        }
         populate_resources(&mut world, snapshot, &level, &instances);
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
@@ -285,10 +290,10 @@ impl SimWorld {
         self.world.insert_resource(super::RuleBookRes(rules));
     }
 
-    /// Replaces the world's mod hooks (`crate::hooks`). The host calls this
-    /// when it loads a level, after it builds the world from a snapshot or a
-    /// save, and never during a step. A world starts with no hooks, and
-    /// `restore_from` keeps the hooks it has.
+    /// Replaces the world's mod hooks (`crate::hooks`), outside any step. A
+    /// world starts with the hooks of its level's mods (`Level::with_mods`),
+    /// or with none. `restore_from` keeps the hooks it has, unless it moves
+    /// the world to another level that has mods.
     pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
         self.world.insert_resource(hooks);
     }
@@ -316,6 +321,9 @@ impl SimWorld {
             );
         if !same_level {
             *self.world.resource_mut::<Static>() = Static(level.clone());
+            if let Some(mods) = level.mods() {
+                self.world.insert_resource(mods.hooks());
+            }
         }
         if !preserve_faces {
             *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();

@@ -40,6 +40,10 @@ pub struct Level {
     /// The mod styles of its scripts' library, each bound to the number of
     /// its own stance set (`bind_styles`). Empty without mod styles.
     pub(super) styles: Arc<[crate::combat::saber::styles::Bound]>,
+    /// The mods of the profile the level was built with (`with_mods`). Not
+    /// in its digest: a recording or a save compares the profile's digest
+    /// on its own (`Recording::profile`).
+    pub(super) mods: Option<Arc<dyn crate::hooks::ModHooks>>,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -159,8 +163,26 @@ impl Level {
             arena: None,
             companions: Arc::default(),
             styles: Arc::new([]),
+            mods: None,
             digests: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// This level with the mods of the profile it was built with. Every
+    /// world built in it starts with the hooks `mods` makes.
+    pub fn with_mods(self, mods: Option<Arc<dyn crate::hooks::ModHooks>>) -> Level {
+        Level { mods, ..self }
+    }
+
+    /// The mods of the profile the level was built with (`with_mods`).
+    pub fn mods(&self) -> Option<&Arc<dyn crate::hooks::ModHooks>> {
+        self.mods.as_ref()
+    }
+
+    /// The digest of the profile the level was built with, or `None` when
+    /// it was built without one.
+    pub fn profile_digest(&self) -> Option<[u8; 32]> {
+        self.mods.as_ref().map(|mods| mods.digest())
     }
 
     /// This level with `companions`, the party table's kept templates

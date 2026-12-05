@@ -23,7 +23,8 @@ pub use db::{
 };
 pub use id::{RecordId, gff_file_type, is_gff_restype};
 pub use manifest::{
-    ModCapabilities, ModManifest, SUPPORTED_ENGINE_API, SUPPORTED_TIER, validate_mod_id,
+    MOST_WASM_NUMBERS, ModCapabilities, ModManifest, SUPPORTED_ENGINE_API, SUPPORTED_TIER,
+    WASM_HOOKS, WasmSection, validate_mod_id,
 };
 pub use patch::{
     FieldOp, FieldValue, RecordPatch, parse_record_file, parse_record_toml, validate_patch_offline,
