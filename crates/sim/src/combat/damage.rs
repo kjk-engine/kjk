@@ -156,6 +156,71 @@ pub enum Source {
     Death,
 }
 
+/// What each kind of blow does. Code outside this module asks these
+/// questions and does not match on the variants, so that a new kind of blow
+/// needs an answer here and nowhere else.
+impl Source {
+    /// Whether the blow is a weapon's attack: a blade's, a gun's, fists' or a
+    /// beast's claws. Only such a blow can be a sneak attack, roll its
+    /// weapon's on-hit properties, report an attack result to the attacker's
+    /// AI and count a kill for Fury.
+    pub fn is_weapon_like(&self) -> bool {
+        matches!(self, Source::Weapon { .. })
+    }
+
+    /// The weapon of a weapon's attack, and `None` for any other blow.
+    pub fn weapon(&self) -> Option<Weapon> {
+        match self {
+            Source::Weapon { weapon, .. } => Some(*weapon),
+            _ => None,
+        }
+    }
+
+    /// Whether a damage shield on the target strikes back at the attacker.
+    /// Only a weapon's attack makes a shield strike back.
+    pub fn triggers_shields(&self) -> bool {
+        self.is_weapon_like()
+    }
+
+    /// Whether the blow is another character's attack: a weapon's attack or
+    /// a grenade's blast. Such a blow breaks a mind trick even when it deals
+    /// no damage, and it bashes doors and placeables.
+    pub fn is_attack(&self) -> bool {
+        matches!(self, Source::Weapon { .. } | Source::Blast { .. })
+    }
+
+    /// Whether the blow is a grenade's blast.
+    pub fn is_blast(&self) -> bool {
+        matches!(self, Source::Blast { .. })
+    }
+
+    /// Whether the blow is a script's effect: its `EffectDamage` or its
+    /// `EffectDeath`. A script's effect hurts any door or placeable that can
+    /// break.
+    pub fn is_scripted(&self) -> bool {
+        matches!(self, Source::Script { .. } | Source::Death)
+    }
+
+    /// Whether the blow is the story's death, a script's `EffectDeath`.
+    pub fn is_death(&self) -> bool {
+        matches!(self, Source::Death)
+    }
+
+    /// Whether the story stages the blow: a script's own staged
+    /// `EffectDamage` or its `EffectDeath`. A death by such a blow plays the
+    /// dying clip where the body stands.
+    pub fn stages_death(&self) -> bool {
+        matches!(self, Source::Script { staged: true, .. } | Source::Death)
+    }
+
+    /// Whether the options' damage multipliers scale the blow. They scale
+    /// every blow except one the story stages, so that a scene plays out as
+    /// written.
+    pub fn scales_difficulty(&self) -> bool {
+        !self.stages_death()
+    }
+}
+
 /// One hit to resolve.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blow {
