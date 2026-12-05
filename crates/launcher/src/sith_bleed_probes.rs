@@ -1568,8 +1568,7 @@ fn co_op_builds(data: &Bleed) -> Ran {
     let why = refused
         .as_ref()
         .err()
-        .map(ToString::to_string)
-        .unwrap_or_default();
+        .map_or_else(|| "no refusal".to_string(), ToString::to_string);
     Ok(check(
         same.is_ok() && why.contains("WASM code of the profile's mods"),
         format!(
@@ -1597,7 +1596,7 @@ fn replay_profile(data: &Bleed) -> Ran {
         .play(&without)
         .err()
         .and_then(|divergence| divergence.reason)
-        .unwrap_or_default();
+        .unwrap_or_else(|| "no refusal".to_string());
     Ok(check(
         named && replays && refused.contains("Replay it with the profile it was made with"),
         format!(
