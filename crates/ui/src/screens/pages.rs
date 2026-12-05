@@ -931,7 +931,8 @@ impl Page for Character {
                 Some(_) => ControlState::default(),
                 None => hidden(),
             },
-            "BTN_LEVELUP" | "BTN_AUTO" | "LBL_FORCEMASTERY" | "BTN_3DCHAR" => hidden(),
+            "LBL_FORCEMASTERY" => me.mastery.as_deref().map(text).unwrap_or_else(hidden),
+            "BTN_LEVELUP" | "BTN_AUTO" | "BTN_3DCHAR" => hidden(),
             "LBL_3DCHAR" => ControlState {
                 scene: Some(SceneView::Member {
                     nth: vm.viewed,

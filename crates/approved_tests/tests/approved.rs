@@ -453,6 +453,18 @@ fn photo_camera() {
     probed("photo camera", &kjk_game::photo_mode::camera_probes(), 18);
 }
 
+/// Report capture and `camera.txt` (`kjk_game::report::probes`): `camera.txt`
+/// records the live `SceneCamera` pose across all four yaw quadrants and
+/// positive/negative pitch without `scene::fly` overwriting it with stale
+/// `FlyCamera` angles. Needs `--features rig`; no installs.
+#[test]
+fn report_camera() {
+    #[cfg(not(feature = "rig"))]
+    println!("report_camera skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("report", &kjk_game::report::probes(), 13);
+}
+
 /// Both blades of a double-bladed lightsaber whose blade nodes share one
 /// name (`kjk_game::weapons::blade_probes`). Lightsaber Hilt Variety names
 /// all eight blade nodes of its double-bladed hilts `plane239`, and kjk
@@ -5824,8 +5836,8 @@ fn unthrowable_grenades_forgotten() {
     const FRAG: u16 = 87;
     const ROCKET: u16 = 185;
     let carried = |row: u16| Carried { row, count: 1 };
-    let items = [Some(carried(FRAG)), Some(carried(ROCKET)), None, None];
-    let only_rockets = [Some(carried(ROCKET)), None, None, None];
+    let items = [Some(carried(FRAG)), Some(carried(ROCKET)), None, None, None];
+    let only_rockets = [Some(carried(ROCKET)), None, None, None, None];
     let rows = [
         ("a rocket, no launcher", ROCKET, items, false, None),
         ("a frag, none carried", FRAG, only_rockets, true, None),

@@ -381,6 +381,16 @@ fn world_from_screen(frame_uv: vec2<f32>, depth_val: f32) -> vec3<f32> {
     return world_h.xyz / (max(abs(world_h.w), 1e-6) * w_sign);
 }
 
+fn ssr_miss(src: vec4<f32>, half_mode: bool) -> vec4<f32> {
+    if half_mode {
+        return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u));
+    }
+    if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+}
+
 fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mode: bool) -> vec4<f32> {
     let tex_size_i = vec2<i32>(textureDimensions(scene_tex));
     let pixel_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), tex_size_i - vec2<i32>(1));
@@ -412,6 +422,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let packed = u32(max(round(src.a - 2.0), 0.0));
     let r_bin = min(packed >> 4u, 15u);
     let s_bin = min(packed & 15u, 15u);
+    if s_bin == 0u {
+        return ssr_miss(src, half_mode);
+    }
     let roughness = (f32(r_bin) / 15.0) * 0.52;
     let refl_str = f32(s_bin) / 15.0;
 
@@ -452,6 +465,18 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     if is_water_ssr {
         refl_dir.y = max(refl_dir.y, 0.012);
         refl_dir = select(vec3<f32>(0.0, 1.0, 0.0), normalize(refl_dir), dot(refl_dir, refl_dir) > 1e-8);
+    }
+
+    let cam_fade = select(1.0, 1.0 - smoothstep(85.0, 145.0, cam_dist), is_water_ssr);
+    let rough_fade = 1.0 - smoothstep(0.06, 0.58, roughness);
+    let ndotv = max(dot(surf_n, view_dir), 0.0);
+    let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
+    let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
+    let str_scale = clamp(select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0), 0.0, 2.0);
+    let max_weight = fresnel * refl_str * rough_fade * cam_fade * str_scale;
+    let weight_fade = select(smoothstep(0.010, 0.025, max_weight), 1.0, is_water_ssr);
+    if !is_water_ssr && max_weight < 0.010 {
+        return ssr_miss(src, half_mode);
     }
 
     // Reject reflections pointing predominantly back into the camera off grazing walls cleanly,
@@ -614,15 +639,13 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let edge_u = smoothstep(0.0, 0.10, min(hit_uv.x, 1.0 - hit_uv.x));
     let edge_v = smoothstep(0.0, 0.12, min(hit_uv.y, 1.0 - hit_uv.y));
     let dist_fade = 1.0 - smoothstep(max_dist * 0.55, max_dist, hi_t);
-    let cam_fade = select(1.0, 1.0 - smoothstep(85.0, 145.0, cam_dist), is_water_ssr);
-    let rough_fade = 1.0 - smoothstep(0.06, 0.58, roughness);
     let thick_fade = 1.0 - smoothstep(best_thick * 0.45, best_thick, best_delta);
-    let ndotv = max(dot(surf_n, view_dir), 0.0);
-    let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
-    let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let max_w = select(0.78, 0.82, is_water_ssr);
-    let str_scale = clamp(select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0), 0.0, 2.0);
-    let weight = clamp(fresnel * refl_str * rough_fade * edge_u * edge_v * dist_fade * cam_fade * back_fade * thick_fade * str_scale, 0.0, max_w * max(str_scale, 1.0));
+    let weight = clamp(
+        max_weight * edge_u * edge_v * dist_fade * back_fade * thick_fade * weight_fade,
+        0.0,
+        max_w * max(str_scale, 1.0),
+    );
 
     let refl = sanitize_hdr(hit_col * weight);
     let atten_base = select(0.42, 0.65, is_water_ssr);

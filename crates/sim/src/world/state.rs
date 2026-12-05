@@ -262,7 +262,15 @@ impl SimWorld {
         let away = switch::leaves_area_with_rules(game, &world.resource::<super::RuleBookRes>().0);
         for entity in &snapshot.entities {
             let mut spawned = world.spawn(Id(entity.id));
-            sync_entity(&mut spawned, entity, &instances, &driving, tsl, away);
+            sync_entity(
+                &mut spawned,
+                entity,
+                &instances,
+                &snapshot.progress.careers,
+                &driving,
+                tsl,
+                away,
+            );
         }
         let schedule = build_schedule();
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
@@ -371,7 +379,15 @@ impl SimWorld {
                 }
                 None => self.world.spawn(Id(entity.id)),
             };
-            sync_entity(&mut em, entity, &instances, &driving, tsl, away);
+            sync_entity(
+                &mut em,
+                entity,
+                &instances,
+                &snapshot.progress.careers,
+                &driving,
+                tsl,
+                away,
+            );
         }
         Ok(())
     }
@@ -653,6 +669,7 @@ fn sync_entity(
     em: &mut bevy_ecs::world::EntityWorldMut<'_>,
     entity: &EntityState,
     instances: &Instances,
+    careers: &std::collections::BTreeMap<u32, crate::levels::Career>,
     driving: &[Seat],
     tsl: bool,
     away: bool,
@@ -665,6 +682,12 @@ fn sync_entity(
             let mut sheet = entity.sheet.unwrap_or_else(Sheet::dev_soldier);
             if tsl {
                 sheet.flags |= flags::TSL;
+            }
+            sheet.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
+            if sheet.mastery & !crate::combat::sheet::mastery::ELIGIBLE == 0
+                && let Some(career) = careers.get(&entity.id.0)
+            {
+                sheet.mastery = crate::combat::sheet::mastery::with_classes(sheet.mastery, career);
             }
             let fighter = entity.fighter.unwrap_or_else(|| Fighter::of(&sheet));
             em.insert((Player(player), Fighting(fighter), PlayerSheet(sheet)));
@@ -728,7 +751,24 @@ fn sync_entity(
             } else {
                 em.remove::<(Player, Fighting, Avatar)>();
             }
-            if let Some(sheet) = entity.sheet {
+            if let Some(mut sheet) = entity.sheet {
+                if kind == ObjectKind::Creature
+                    && entity.fighter.is_some_and(|f| f.mind.leader.is_some())
+                    && tsl
+                {
+                    sheet.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
+                }
+                if sheet.mastery & !crate::combat::sheet::mastery::ELIGIBLE == 0 {
+                    if let Some(career) = careers.get(&entity.id.0) {
+                        sheet.mastery =
+                            crate::combat::sheet::mastery::with_classes(sheet.mastery, career);
+                    } else if let Some(facts) = instances.facts(index) {
+                        sheet.mastery = crate::combat::sheet::mastery::with_classes(
+                            sheet.mastery,
+                            &facts.classes,
+                        );
+                    }
+                }
                 em.insert(PlayerSheet(sheet));
             } else {
                 em.remove::<PlayerSheet>();

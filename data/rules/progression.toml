@@ -492,3 +492,85 @@ summary = "A Sith Lord or a Jedi Master multiplies the pull on party members by 
 source = "TSL's executable's steps"
 see = "sim::script::influence::by_level"
 applies = ["class:SithLord", "class:JediMaster", "feat:DARK_SIDE_CORRUPTION", "feat:LIGHT_SIDE_ENLIGHTENMENT"]
+
+[mastery]
+title = "Alignment Mastery"
+summary = """
+A Jedi or Sith class whose alignment reaches full Light Side
+({progression.mastery.light_min:bare}) or full Dark Side
+({progression.mastery.dark_max:bare}) gains a class mastery bonus while at
+extreme alignment. In KOTOR 1 this bonus applies to the player character
+only. In KOTOR 2 it applies to both the player character and companions,
+and a base class's mastery stacks with its prestige class's mastery.
+"""
+detail = """
+Full Light Side grants +{progression.mastery.ability_bonus:bare} Strength
+for Guardians (and Weapon Masters or Marauders),
++{progression.mastery.ability_bonus:bare} Constitution for Sentinels (and
+Watchmen or Assassins), and +{progression.mastery.ability_bonus:bare}
+Charisma (KOTOR 1) or Wisdom (KOTOR 2) for Consulars (and Jedi Masters or
+Sith Lords).
+
+Full Dark Side grants +{progression.mastery.guardian_dark_dice:bare}d{progression.mastery.guardian_dark_die:bare}
+weapon damage on every armed attack (melee weapons, lightsabers, and
+blasters, excluding unarmed strikes) for Guardians, Weapon Masters, and
+Marauders. For Sentinels, Watchmen, and Assassins, full Dark Side grants
+poison immunity in KOTOR 1 or +{progression.mastery.ability_bonus:bare}
+Dexterity in KOTOR 2. For Consulars, Jedi Masters, and Sith Lords, full
+Dark Side grants +{progression.mastery.consular_dark_fp:bare} maximum
+Force points.
+"""
+
+[mastery.light_min]
+name = "Light Mastery Threshold"
+type = "u8"
+value = 100
+range = [50, 100]
+summary = "Alignment must be at least {progression.mastery.light_min:bare} to gain Light Side mastery."
+source = "both games' alignment mastery threshold"
+see = "sim::combat::sheet::Sheet::mastery_side_with_rules"
+
+[mastery.dark_max]
+name = "Dark Mastery Threshold"
+type = "u8"
+value = 0
+range = [0, 50]
+summary = "Alignment must be at most {progression.mastery.dark_max:bare} to gain Dark Side mastery."
+source = "both games' alignment mastery threshold"
+see = "sim::combat::sheet::Sheet::mastery_side_with_rules"
+
+[mastery.ability_bonus]
+name = "Mastery Ability Bonus"
+type = "u8"
+value = 3
+range = [1, 20]
+summary = "Class mastery ability bonuses grant +{progression.mastery.ability_bonus:bare} to the class's attribute per eligible class."
+source = "Both games' class mastery rules"
+see = "sim::combat::sheet::Sheet::mastery_abilities_with_rules"
+
+[mastery.guardian_dark_dice]
+name = "Dark Guardian Damage Dice"
+type = "u8"
+value = 1
+range = [0, 10]
+summary = "Dark Side Guardian, Weapon Master, or Marauder mastery adds {progression.mastery.guardian_dark_dice:bare}d{progression.mastery.guardian_dark_die:bare} weapon damage per eligible class on every armed attack (excluding unarmed strikes)."
+source = "Both games' class mastery rules"
+see = "sim::combat::damage::weapon_roll_with_rules"
+
+[mastery.guardian_dark_die]
+name = "Dark Guardian Damage Die"
+type = "u8"
+value = 8
+range = [2, 20]
+summary = "Dark Side Guardian, Weapon Master, or Marauder mastery uses a d{progression.mastery.guardian_dark_die:bare} die."
+source = "Both games' class mastery rules"
+see = "sim::combat::damage::weapon_roll_with_rules"
+
+[mastery.consular_dark_fp]
+name = "Dark Consular Force Bonus"
+type = "i32"
+value = 50
+range = [0, 500]
+summary = "Dark Side Consular, Jedi Master, or Sith Lord mastery adds +{progression.mastery.consular_dark_fp:bare} maximum Force points per eligible class."
+source = "Both games' class mastery rules"
+see = "sim::combat::sheet::Sheet::force_points_with_rules"

@@ -456,7 +456,7 @@ fn wielders(view: Res<View>, mut wielders: ResMut<crate::blade_fx::Wielders>) {
 }
 
 #[derive(Resource)]
-struct View {
+pub(crate) struct View {
     cast: Cast,
     level: sim::Level,
     camera_mode: CameraMode,
@@ -1381,6 +1381,11 @@ impl View {
         if !self.fixed && own_camera {
             self.third_person(self.render_ms, frame_ms);
         }
+    }
+
+    /// Whether a `camera` command or walk mode holds the camera (`fixed`).
+    pub(crate) fn is_fixed(&self) -> bool {
+        self.fixed
     }
 
     /// Starts over in a new world, in a new scene or the same one: the
