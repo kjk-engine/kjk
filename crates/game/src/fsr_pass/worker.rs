@@ -12,6 +12,11 @@
 //! and the numbers of the dispatch. The thread records FSR's passes into a
 //! new command encoder and answers with the command buffer on the dispatch
 //! channel.
+//!
+//! A panic while the thread makes a context or records a frame becomes the
+//! error of its answer, and the thread goes on. The naga version kjk had
+//! when FSR came in panicked on Vulkan while it converted one of FSR's
+//! shaders, and the thread then stopped with no answer.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -178,7 +183,11 @@ fn run(
                 if let Some(mut old) = live.take() {
                     old.context.destroy();
                 }
-                let made = create(&backend, &interface, key);
+                let made = crate::crash::catch_panic(|| create(&backend, &interface, key))
+                    .map_err(|panic| {
+                        format!("FSR {} panicked while it made its context: {panic}", version())
+                    })
+                    .and_then(|made| made);
                 let reply = match made {
                     Ok(made) => {
                         live = Some(made);
@@ -190,8 +199,14 @@ fn run(
             }
             Request::Dispatch(frame) => {
                 let reply = match live.as_mut() {
-                    Some(live) if live.key == frame.key => {
-                        dispatch(device, &backend, live, *frame)
+                    Some(made) if made.key == frame.key => {
+                        let recorded =
+                            crate::crash::catch_panic(|| dispatch(device, &backend, made, *frame));
+                        recorded.unwrap_or_else(|panic| {
+                            // A context that panicked is not trusted again.
+                            live = None;
+                            Err(format!("FSR {} panicked while it recorded a frame: {panic}", version()))
+                        })
                     }
                     _ => Err("no context for this frame's sizes".into()),
                 };
@@ -204,6 +219,12 @@ fn run(
     if let Some(mut old) = live.take() {
         old.context.destroy();
     }
+}
+
+/// Whether every context fails (`KJK_FSR_FAIL=1`), to test what the player
+/// sees when FSR fails.
+fn forced_failure() -> bool {
+    std::env::var("KJK_FSR_FAIL").is_ok_and(|value| value.trim() == "1")
 }
 
 fn fp16_off() -> bool {
@@ -228,6 +249,9 @@ fn create(
     interface: &FfxInterfaceRef,
     key: ContextKey,
 ) -> Result<Live, String> {
+    if forced_failure() {
+        panic!("KJK_FSR_FAIL=1 makes every FSR context fail");
+    }
     let started = Instant::now();
     let (mut context, shared_bytes) = if version() == 2 {
         (create_fsr2(interface, key)?, 0)
