@@ -176,9 +176,10 @@ impl LockOn {
         self.locked.is_some()
     }
 
-    /// The object number of the enemy locked onto.
+    /// The object number of the enemy locked onto, once this frame's checks
+    /// have found it still an enemy (`LockOn::point` is set only then).
     pub(crate) fn object(&self) -> Option<u32> {
-        self.locked.map(|locked| locked.object)
+        self.point.and(self.locked).map(|locked| locked.object)
     }
 
     fn release(&mut self) {
@@ -227,9 +228,13 @@ pub(crate) fn points(candidate: &Candidate, facing: f32) -> Vec<(Part, [f32; 3])
 }
 
 /// The enemies of the player whose body is `me` in `snapshot`, as targets
-/// (`sim::target::candidates`): living creatures that may be targeted and
-/// are hostile to the player's faction by the standings as scripts left
-/// them. Each comes with its id and the way it faces (degrees).
+/// (`sim::target::candidates`). An enemy is a living creature that may be
+/// targeted, is not of the party, and is hostile to the player's faction by
+/// the standings as scripts left them. Doors, placeables, traps, corpses,
+/// downed players and friendly or neutral characters are never enemies.
+/// Each comes with its id and the way it faces (degrees). Only these can
+/// be locked onto, stepped to or flicked to, and a locked enemy that
+/// stops being one here lets go of the lock that frame.
 fn foes(
     level: &sim::Level,
     snapshot: &sim::Snapshot,
@@ -252,7 +257,9 @@ fn foes(
                 return None;
             }
             let fighter = entity.fighter.as_ref()?;
-            if !fighter.alive() || fighter.hidden {
+            // A party member is never an enemy, whatever its faction says
+            // (a companion under a script's or a power's hostile faction).
+            if !fighter.alive() || fighter.hidden || sim::party_member(entity) {
                 return None;
             }
             let facts = instances.of_entity(entity)?;
