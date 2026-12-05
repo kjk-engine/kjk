@@ -368,6 +368,14 @@ pub const SOFT_PARTICLES_SHOWN: &str =
 /// What the graphics menu says of a setting judged by eye, opened from the
 /// main menu.
 pub const SEEN_IN_PLAY: &str = "Open this menu during play to see changes as you make them.";
+/// The box that asks whether to keep a graphics change that slowed the
+/// game down, its buttons, and the graphics menu's note once the change
+/// went back.
+pub const KEEP_SETTINGS_ASK: &str = "Keep these settings? The game runs at less than half its frame rate since the last change. Without an answer, the settings go back to how they were in 15 seconds.";
+pub const KEEP: &str = "Keep";
+pub const UNDO: &str = "Undo";
+pub const GRAPHICS_REVERTED: &str =
+    "The last change went back, because the game ran at less than half its frame rate with it.";
 /// kjk's Interface page, which KOTOR 2's options do not have. These are
 /// its title, the names of its stepped rows and the words of their values,
 /// the names of its check boxes, and its descriptions.

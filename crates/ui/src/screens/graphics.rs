@@ -56,7 +56,11 @@ const DATAPAD_SHAPE: f32 = 1.5;
 const TABS: [(&str, &str, &str); 3] = [
     ("BTN_TAB0", strings::TAB_DISPLAY, "options_graphics_display"),
     ("BTN_TAB1", strings::TAB_QUALITY, "options_graphics_quality"),
-    ("BTN_TAB2", strings::TAB_LIGHTING, "options_graphics_lighting"),
+    (
+        "BTN_TAB2",
+        strings::TAB_LIGHTING,
+        "options_graphics_lighting",
+    ),
 ];
 
 /// The row copies of the layouts and their parts.
@@ -544,7 +548,13 @@ const TIERS: [&str; 5] = [
     strings::UPSCALING_PERFORMANCE,
     strings::UPSCALING_ULTRA_PERFORMANCE,
 ];
-const TIER_NAMES: [&str; 5] = ["", "_quality", "_balanced", "_performance", "_ultra_performance"];
+const TIER_NAMES: [&str; 5] = [
+    "",
+    "_quality",
+    "_balanced",
+    "_performance",
+    "_ultra_performance",
+];
 
 /// The value of `display.msaa` as the game reads it (`game::temporal`):
 /// `off` is `1`, and anything unknown is `4`.
@@ -565,7 +575,12 @@ fn antialias(vm: &ViewModel) -> &str {
 /// The method and the tier `display.msaa`'s `value` is. Every value maps
 /// onto exactly one pair. A method with no tiers has tier 0.
 fn method_and_tier(value: &str) -> (usize, usize) {
-    let tier = |rest: &str| TIER_NAMES.iter().position(|tier| *tier == rest).unwrap_or(0);
+    let tier = |rest: &str| {
+        TIER_NAMES
+            .iter()
+            .position(|tier| *tier == rest)
+            .unwrap_or(0)
+    };
     match value {
         "1" => (OFF, 0),
         "2" => (1, 0),
@@ -641,10 +656,7 @@ fn screen_space_can_run(vm: &ViewModel) -> bool {
 /// Whether rays are traced: the card traces rays, the lighting is
 /// Enhanced, Shadows is at Ultra and the anti-aliasing is temporal.
 fn rays_traced(vm: &ViewModel) -> bool {
-    vm.ultra_shadows
-        && !classic_lighting(vm)
-        && setting(vm, SHADOWS_KEY) == ULTRA
-        && temporal(vm)
+    vm.ultra_shadows && !classic_lighting(vm) && setting(vm, SHADOWS_KEY) == ULTRA && temporal(vm)
 }
 
 /// Whether the setting `key` is one of `off`, `0` and `false`.
@@ -674,8 +686,12 @@ fn lock(vm: &ViewModel, row: &Row) -> Option<&'static str> {
             .or(needs(!turned_off(vm, AO_KEY, true), strings::NEEDS_AO_ON)),
         ("display.effects", _) => needs(!screen_space, strings::EFFECTS_FULL_SIZE),
         (
-            "display.tonemap" | "display.bloom" | "display.exposure_bias" | "display.pbr"
-            | "display.water" | "display.soft_particles",
+            "display.tonemap"
+            | "display.bloom"
+            | "display.exposure_bias"
+            | "display.pbr"
+            | "display.water"
+            | "display.soft_particles",
             _,
         ) => needs(enhanced, strings::NEEDS_ENHANCED),
         ("display.pbr_specular", _) => needs(enhanced, strings::NEEDS_ENHANCED).or(needs(
@@ -685,9 +701,10 @@ fn lock(vm: &ViewModel, row: &Row) -> Option<&'static str> {
         ("display.ssr" | "display.contact_shadows" | "display.volumetrics", _) => {
             needs(screen_space, strings::NEEDS_SCREEN_SPACE)
         }
-        ("display.ssr_strength", _) => needs(screen_space, strings::NEEDS_SCREEN_SPACE).or(
-            needs(!turned_off(vm, "display.ssr", true), strings::NEEDS_SSR_ON),
-        ),
+        ("display.ssr_strength", _) => needs(screen_space, strings::NEEDS_SCREEN_SPACE).or(needs(
+            !turned_off(vm, "display.ssr", true),
+            strings::NEEDS_SSR_ON,
+        )),
         ("display.volumetrics_strength", _) => {
             needs(screen_space, strings::NEEDS_SCREEN_SPACE).or(needs(
                 !turned_off(vm, "display.volumetrics", false),
@@ -875,7 +892,11 @@ impl Graphics {
             Kind::Method => METHODS[method_and_tier(antialias(vm)).0].to_string(),
             Kind::Tier => {
                 let (method, tier) = method_and_tier(antialias(vm));
-                let tier = if method == TAA || method == DLSS { tier } else { 0 };
+                let tier = if method == TAA || method == DLSS {
+                    tier
+                } else {
+                    0
+                };
                 TIERS[tier].to_string()
             }
         }
@@ -968,7 +989,9 @@ impl Graphics {
                         .filter(|next| *next < modes.len())
                         .or(wraps.then_some(0))
                 };
-                let Some(mode) = next.and_then(|next| modes.get(next)).filter(|_| modes.len() > 1)
+                let Some(mode) = next
+                    .and_then(|next| modes.get(next))
+                    .filter(|_| modes.len() > 1)
                 else {
                     return false;
                 };
@@ -1035,6 +1058,9 @@ impl Graphics {
             return String::new();
         };
         let mut parts: Vec<String> = Vec::new();
+        if vm.graphics_reverted {
+            parts.push(strings::GRAPHICS_REVERTED.into());
+        }
         parts.extend(lock(vm, row).map(str::to_string));
         let area = vm.area_has.filter(|_| self.view != View::PageFromMenu);
         match row.key {
@@ -1084,6 +1110,77 @@ impl PartialEq for Kind {
     }
 }
 
+/// The box that asks whether to keep a graphics change (`KeepSettings`).
+pub const KEEP_SETTINGS: &str = "keep_graphics";
+
+/// The box the game opens over the graphics menu when the frame rate falls
+/// to less than half after a change: "Keep these settings?", in KOTOR's
+/// confirmation box. Keep keeps the change. Undo, Back or the end of the
+/// countdown puts the settings back as they were, and the Undo button counts
+/// the seconds left down from 15. The game closes the box once it has the
+/// answer.
+pub struct KeepSettings {
+    asked: crate::screens::message::Message,
+}
+
+impl KeepSettings {
+    pub fn new() -> KeepSettings {
+        KeepSettings {
+            asked: crate::screens::message::Message::new(strings::KEEP_SETTINGS_ASK),
+        }
+    }
+}
+
+impl Screen for KeepSettings {
+    fn id(&self) -> ScreenId {
+        ScreenId(KEEP_SETTINGS)
+    }
+
+    fn layout(&self) -> &str {
+        "confirm"
+    }
+
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        let words = |words: String| ControlState {
+            text: Some(strings::bytes(&words)),
+            ..ControlState::default()
+        };
+        match control.tag.as_str() {
+            "BTN_OK" => words(strings::KEEP.into()),
+            "BTN_CANCEL" => words(match vm.keep_graphics {
+                Some(left) => format!("{} ({})", strings::UNDO, left.ceil().max(0.0) as u32),
+                None => strings::UNDO.into(),
+            }),
+            _ => self.asked.state(control, vm),
+        }
+    }
+
+    fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
+        match tag {
+            "BTN_OK" => out.push(Intent::KeepGraphics(true)),
+            "BTN_CANCEL" => out.push(Intent::KeepGraphics(false)),
+            _ => {}
+        }
+    }
+
+    fn first_focus(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+
+    fn fit_drawn(&mut self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+        self.asked.fit_drawn(gui, textures, source);
+    }
+}
+
+/// The box as the game opens it, with 12 seconds left.
+pub fn keep_stand_in(
+    _: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.keep_graphics = Some(12.0);
+    Ok(())
+}
+
 /// The window sizes a display offers, as the game reads them, for the
 /// catalogue's stories.
 pub fn stand_in(
@@ -1095,13 +1192,19 @@ pub fn stand_in(
 }
 
 /// The rows of tab `tab`, without the ray-traced ones unless `rays`.
+/// The settings the graphics menu's rows change, on every tab.
+pub fn keys() -> impl Iterator<Item = &'static str> {
+    (0..TABS.len()).flat_map(|tab| rows_of(tab, true).into_iter().map(|row| row.key))
+}
+
 fn rows_of(tab: usize, rays: bool) -> Vec<&'static Row> {
     PAGES[tab].iter().filter(|row| rays || !row.rays).collect()
 }
 
 /// Every value a row may show, for the widest of them (`fit_drawn`).
 fn every_value(row: &Row) -> Vec<String> {
-    let named = |choices: &[(&str, &str)]| choices.iter().map(|(_, name)| name.to_string()).collect();
+    let named =
+        |choices: &[(&str, &str)]| choices.iter().map(|(_, name)| name.to_string()).collect();
     match row.kind {
         Kind::Step(Values::Choice(choices, _) | Values::Named(choices))
         | Kind::Slide(Values::Choice(choices, _) | Values::Named(choices), _) => named(choices),
@@ -1114,9 +1217,10 @@ fn every_value(row: &Row) -> Vec<String> {
             .collect(),
         Kind::Step(values) | Kind::Slide(values, _) => match values {
             Values::Gamma => (0..21).map(|step| format!("{}%", 50 + step * 5)).collect(),
-            Values::Percents(percents, _) => {
-                percents.iter().map(|percent| strings::percent(percent)).collect()
-            }
+            Values::Percents(percents, _) => percents
+                .iter()
+                .map(|percent| strings::percent(percent))
+                .collect(),
             _ => Vec::new(),
         },
         Kind::Toggle(_) => vec![strings::ON.into(), strings::OFF.into()],
@@ -1179,7 +1283,11 @@ fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
                 .fold(0.0_f32, f32::max)
         })
         .collect();
-    if extents.iter().zip(&needed).all(|(extent, need)| extent.width as f32 >= *need) {
+    if extents
+        .iter()
+        .zip(&needed)
+        .all(|(extent, need)| extent.width as f32 >= *need)
+    {
         return;
     }
     let (left, right) = (back.left as f32, (view.left + view.width) as f32);
@@ -1320,7 +1428,10 @@ impl Screen for Graphics {
             } else {
                 row.name.to_string()
             };
-            ControlState { look, ..text(&name) }
+            ControlState {
+                look,
+                ..text(&name)
+            }
         };
         match PARTS[part].tag {
             "BTN_ROW#" => ControlState {
@@ -1433,7 +1544,8 @@ impl Screen for Graphics {
         let share = |rect: &Rect| (x - rect.left as f32) / rect.width.max(1) as f32;
         if let Some(copy) = self.dragging {
             if pointer.moved
-                && let (Some(rect), Some((at, _))) = (self.places.sliders.get(copy), self.row_of(copy))
+                && let (Some(rect), Some((at, _))) =
+                    (self.places.sliders.get(copy), self.row_of(copy))
             {
                 self.slide_to(at, share(rect), vm, out);
             }
@@ -1468,7 +1580,8 @@ impl Screen for Graphics {
                 self.took_click = true;
                 return;
             }
-            if slider && let Some(rect) = self.places.sliders.get(copy).filter(|rect| inside(rect)) {
+            if slider && let Some(rect) = self.places.sliders.get(copy).filter(|rect| inside(rect))
+            {
                 self.row = at;
                 self.slide_to(at, share(rect), vm, out);
                 self.dragging = Some(copy);
@@ -1550,8 +1663,7 @@ impl Screen for Graphics {
         let font_of = |gui: &Gui, tag: &str| {
             gui.find(tag)
                 .and_then(|control| control.text.as_ref())
-                .map(|text| text.font.clone())
-                .unwrap_or_default()
+                .map_or_else(String::new, |text| text.font.clone())
         };
         let Some((_, names)) = textures.font(source, &font_of(gui, "LBL_NAME0")) else {
             return;
@@ -1560,7 +1672,9 @@ impl Screen for Graphics {
             return;
         };
         let pitch = names.line_height().max(values.line_height());
-        let every: Vec<&Row> = (0..TABS.len()).flat_map(|tab| rows_of(tab, self.rays)).collect();
+        let every: Vec<&Row> = (0..TABS.len())
+            .flat_map(|tab| rows_of(tab, self.rays))
+            .collect();
         let widest_value = every
             .iter()
             .flat_map(|row| every_value(row))
@@ -1577,7 +1691,10 @@ impl Screen for Graphics {
             .collect();
         // The rows scroll when the longest tab has more rows than fit at
         // the layout's height, and then leave room for the scroll bar.
-        let most = (0..TABS.len()).map(|tab| rows_of(tab, self.rays).len()).max().unwrap_or(0);
+        let most = (0..TABS.len())
+            .map(|tab| rows_of(tab, self.rays).len())
+            .max()
+            .unwrap_or(0);
         let bar_width = gui
             .find(ROW_BOX)
             .and_then(|boxed| boxed.scrollbar.as_ref())
@@ -1590,7 +1707,11 @@ impl Screen for Graphics {
         let names_of: Vec<(String, f32)> = every
             .iter()
             .map(|row| {
-                let indent = if row.sub { (sub.left - name.left) as f32 } else { 0.0 };
+                let indent = if row.sub {
+                    (sub.left - name.left) as f32
+                } else {
+                    0.0
+                };
                 (format!("{} {}", row.name, strings::LOCKED), indent)
             })
             .collect();
@@ -1611,7 +1732,9 @@ impl Screen for Graphics {
             let valued = values_of
                 .iter()
                 .map(|words| lines(&values, words, column - 2.0 * GAP));
-            named.chain(valued).try_fold(1, |most, lines| Some(most.max(lines?)))
+            named
+                .chain(valued)
+                .try_fold(1, |most, lines| Some(most.max(lines?)))
         };
         // The column of values the layout's width where that fits, or as
         // wide as the widest value; else the width that needs the fewest
@@ -1630,12 +1753,16 @@ impl Screen for Graphics {
                 }
                 column += 1.0;
             }
-            best.map_or((2, preferred.min(span / 2.0)), |(lines, column, _)| (lines, column))
+            best.map_or((2, preferred.min(span / 2.0)), |(lines, column, _)| {
+                (lines, column)
+            })
         };
         let fit = |reserve: f32| (right - reserve, 0.0);
         let layout_for = |reserve: f32| {
             let (lines, column) = choose(reserve);
-            let height = (row.height as f32).max(lines as f32 * pitch + 2.0 * PAD).ceil() as i32;
+            let height = (row.height as f32)
+                .max(lines as f32 * pitch + 2.0 * PAD)
+                .ceil() as i32;
             let step = step.max(height + (step - row.height).max(1));
             let room_down = (boxed.top + boxed.height) - row.top - (row.top - boxed.top).max(0);
             let shown = ((room_down + step - height) / step).max(1) as usize;
@@ -1652,7 +1779,8 @@ impl Screen for Graphics {
         let plus_left = right - arrow;
         let value_left = plus_left - GAP - column;
         let minus_left = value_left - GAP - arrow;
-        let slider_width = (slider.width as f32).min(column - 2.0 * (slider.left - value.left) as f32);
+        let slider_width =
+            (slider.width as f32).min(column - 2.0 * (slider.left - value.left) as f32);
         let slider_left = value_left + (column - slider_width) / 2.0;
         let round = |at: f32| at.round() as i32;
         let mut places = Places {
@@ -1672,14 +1800,62 @@ impl Screen for Graphics {
                     };
                 }
             };
-            place(ROWS.tag(copy), row.left, top, round(right) + margin - row.left, height);
-            place(NAMES.tag(copy), name.left, top, round(minus_left - GAP) - name.left, height);
-            place(SUBS.tag(copy), sub.left, top, round(minus_left - GAP) - sub.left, height);
-            place(MINUS.tag(copy), round(minus_left), middle(minus.height), minus.width, minus.height);
-            place(PLUS.tag(copy), round(plus_left), middle(plus.height), plus.width, plus.height);
-            place(VALUES.tag(copy), round(value_left), top, round(column), height);
-            place(SLID.tag(copy), round(value_left), top, round(column), height);
-            place(SLIDERS.tag(copy), round(slider_left), middle(slider.height), round(slider_width), slider.height);
+            place(
+                ROWS.tag(copy),
+                row.left,
+                top,
+                round(right) + margin - row.left,
+                height,
+            );
+            place(
+                NAMES.tag(copy),
+                name.left,
+                top,
+                round(minus_left - GAP) - name.left,
+                height,
+            );
+            place(
+                SUBS.tag(copy),
+                sub.left,
+                top,
+                round(minus_left - GAP) - sub.left,
+                height,
+            );
+            place(
+                MINUS.tag(copy),
+                round(minus_left),
+                middle(minus.height),
+                minus.width,
+                minus.height,
+            );
+            place(
+                PLUS.tag(copy),
+                round(plus_left),
+                middle(plus.height),
+                plus.width,
+                plus.height,
+            );
+            place(
+                VALUES.tag(copy),
+                round(value_left),
+                top,
+                round(column),
+                height,
+            );
+            place(
+                SLID.tag(copy),
+                round(value_left),
+                top,
+                round(column),
+                height,
+            );
+            place(
+                SLIDERS.tag(copy),
+                round(slider_left),
+                middle(slider.height),
+                round(slider_width),
+                slider.height,
+            );
             places.minus.push(Rect {
                 left: round(minus_left) - 2,
                 top,

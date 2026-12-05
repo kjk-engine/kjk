@@ -304,7 +304,7 @@ impl Plugin for DisplayPlugin {
         app.init_resource::<Display>()
             .init_resource::<Trial>()
             .init_resource::<ScreenModes>()
-            .add_systems(Update, (alt_enter, offer))
+            .add_systems(Update, (alt_enter, offer, area_has))
             .add_systems(
                 PostUpdate,
                 cameras_in_step.before(bevy::camera::CameraUpdateSystems),
@@ -1175,6 +1175,29 @@ pub(crate) fn choices(monitor: &Monitor, window: &Window, exclusive: bool) -> Ve
         .into_iter()
         .map(|size| choice(DisplayMode::Fullscreen, Some(size)));
     windows.chain([borderless]).chain(fullscreen).collect()
+}
+
+/// Whether the area being played has water that Modern Water draws and
+/// grass, for the graphics menu's descriptions. Nothing outside an area.
+fn area_has(
+    ui: Option<ResMut<Ui>>,
+    scene: Option<Res<crate::scene::SceneContent>>,
+    materials: Option<Res<crate::scene::AnimatedMaterials>>,
+) {
+    let Some(mut ui) = ui else {
+        return;
+    };
+    let has = scene.map(|scene| ui::vm::AreaHas {
+        water: materials.is_some_and(|materials| materials.has_modern_water()),
+        grass: scene
+            .0
+            .grass
+            .as_ref()
+            .is_some_and(|grass| !grass.patches.is_empty()),
+    });
+    if ui.vm.area_has != has {
+        ui.vm.area_has = has;
+    }
 }
 
 /// The resolution page's choices, for the screen the window is on now. Also

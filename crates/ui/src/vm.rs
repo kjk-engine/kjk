@@ -1665,6 +1665,13 @@ pub struct ViewModel {
     /// What the area being played has of what some graphics settings show
     /// on, for the graphics menu's descriptions. None outside play.
     pub area_has: Option<AreaHas>,
+    /// The seconds left before a graphics change that slowed the game down
+    /// goes back, while the game asks whether to keep it. None otherwise.
+    pub keep_graphics: Option<f32>,
+    /// The last graphics change went back, because it slowed the game down
+    /// and the player did not keep it. The graphics menu says so until the
+    /// next change.
+    pub graphics_reverted: bool,
     pub session: SessionView,
     /// The saved games found, the latest first.
     pub saves: Vec<SaveView>,

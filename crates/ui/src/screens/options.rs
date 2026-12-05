@@ -97,7 +97,9 @@ enum LineKind {
     /// has KOTOR 2's minus and plus arrows at its ends, and a click on one
     /// steps back or on.
     Step(&'static str, Values, Arrows),
-    /// A row that opens another page.
+    /// A row that opens another page. Only the probes' sample page has
+    /// one now (`SAMPLE`).
+    #[cfg_attr(not(feature = "probes"), allow(dead_code))]
     Open(&'static str),
 }
 
@@ -633,7 +635,10 @@ const PAGES: [Spec; 10] = [
             ("BTN_FEEDBACK", Open("options_feedback")),
             ("BTN_GRAPHICS", Open("options_graphics")),
             ("BTN_SOUND", Open("options_sound")),
-            (INTERFACE_BUTTON, OpenAs("options_interface", strings::INTERFACE)),
+            (
+                INTERFACE_BUTTON,
+                OpenAs("options_interface", strings::INTERFACE),
+            ),
             ("BTN_AUTOPAUSE", Sandbox(strings::DEBUG)),
             ("BTN_BACK", Back),
         ],

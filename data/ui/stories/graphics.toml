@@ -61,3 +61,7 @@ steps = ["set display.text_scale 150", "set display.lighting classic", "press BT
 name = "Page, largest text"
 screen = "options_graphics"
 steps = ["set display.text_scale 150", "set display.lighting classic", "press BTN_TAB2"]
+
+[[story]]
+name = "Keep these settings"
+screen = "keep_graphics"

@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::camera::{
-    ClearColorConfig, OrthographicProjection, Projection, RenderTarget, ScalingMode,
+    ClearColorConfig, OrthographicProjection, Projection, RenderTarget, ScalingMode, SubCameraView,
 };
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
@@ -492,6 +492,7 @@ impl Plugin for UiViewPlugin {
             UiMaterialPlugin,
             UiCompositePlugin,
             crate::gui_scene::GuiScenePlugin,
+            crate::graphics_guard::GraphicsGuardPlugin,
         ))
         .insert_resource(Ui::new(stack, assets, vm, headless))
         .init_resource::<crate::progress::SummaryHold>()
@@ -516,6 +517,7 @@ impl Plugin for UiViewPlugin {
                 sync_switch,
                 rest_screens,
                 rest_scene,
+                shift_scene,
             )
                 .chain()
                 .in_set(Stepped)
@@ -1641,23 +1643,133 @@ fn rest_screens(
     }
 }
 
+/// How often the world behind a docked menu is drawn again, in seconds, and
+/// for how many frames each time. The last of those frames is kept as the
+/// still the window shows until the next time. The game is paused under the
+/// menu, so the frames before are still the world's history, and the
+/// temporal anti-aliasing keeps them.
+const WORLD_REFRESH: f32 = 0.25;
+const WORLD_FRAMES: u8 = 3;
+
+/// The world behind a docked menu, between the times it is drawn.
+#[derive(Default)]
+struct WorldRest {
+    resting: bool,
+    since: f32,
+    frames: u8,
+    /// The settings and the window the world was last drawn with. A change
+    /// to either draws it again at once.
+    settings: std::collections::BTreeMap<String, String>,
+    window: (f32, f32),
+}
+
 /// The 3D world's scene camera rests while an opaque full-screen menu covers
-/// the entire viewport (and pipeline warm-up is not running).
+/// the entire viewport (and pipeline warm-up is not running). Behind a menu
+/// docked to the window's edge, the world shows but is drawn only a few
+/// times a second and after a setting or the window changes, and the window
+/// shows the last of it as a still in between (`UiComposite::show_still`).
+#[allow(clippy::too_many_arguments)]
 fn rest_scene(
     ui: Res<Ui>,
+    time: Res<Time>,
     scene_hold: Option<Res<crate::lifecycle_view::SceneHold>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
+    mut composites: Query<&mut crate::ui_composite::UiComposite>,
+    mut rest: Local<WorldRest>,
 ) {
-    let hide = ui.stack.covers_world() && !scene_hold.is_some_and(|hold| hold.0);
-    let active = !hide;
+    let held = scene_hold.is_some_and(|hold| hold.0);
+    let docked = !held && ui.stack.docked_width(ui.floating.window).is_some();
+    let (active, keep, still) = if docked {
+        rest.since += time.delta_secs();
+        let changed =
+            !rest.resting || rest.settings != ui.vm.settings || rest.window != ui.floating.window;
+        if changed || rest.since >= WORLD_REFRESH {
+            rest.since = 0.0;
+            rest.frames = WORLD_FRAMES;
+            rest.settings.clone_from(&ui.vm.settings);
+            rest.window = ui.floating.window;
+        }
+        rest.resting = true;
+        let drawn = rest.frames > 0;
+        rest.frames = rest.frames.saturating_sub(1);
+        (drawn, drawn && rest.frames == 0, !drawn)
+    } else {
+        rest.resting = false;
+        rest.frames = 0;
+        (!(ui.stack.covers_world() && !held), false, false)
+    };
     for mut camera in &mut cameras {
         if camera.is_active != active {
-            if active && let Some(cut) = temporal_cut.as_deref_mut() {
+            if active
+                && !docked
+                && let Some(cut) = temporal_cut.as_deref_mut()
+            {
                 cut.0 = true;
             }
             camera.is_active = active;
         }
+    }
+    for mut composite in &mut composites {
+        if composite.keep_world != keep || composite.show_still != still {
+            composite.keep_world = keep;
+            composite.show_still = still;
+        }
+    }
+}
+
+/// Whether a menu is docked to the window's edge with the world drawn
+/// beside it (`rest_scene`).
+pub(crate) fn world_docked(ui: &Ui) -> bool {
+    ui.stack.docked_width(ui.floating.window).is_some()
+}
+
+/// A scene camera whose view `shift_scene` moved aside.
+#[derive(Component)]
+struct Shifted;
+
+/// The scene camera's view moved right by half the width of a menu docked
+/// to the window's left edge, so that what it centres on, the main
+/// character, stands in the middle of the part of the window left open.
+/// The camera keeps its place and its field of view. It draws the window's
+/// part of a wider view, whose centre is the open part's centre. A camera
+/// whose view another system sets is left alone.
+fn shift_scene(
+    mut commands: Commands,
+    ui: Res<Ui>,
+    mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
+    mut cameras: Query<(Entity, &mut Camera, Has<Shifted>), crate::lifecycle_view::SceneCamera>,
+) {
+    let window = ui.floating.window;
+    let docked = ui.stack.docked_width(window).filter(|width| *width > 0.0);
+    for (entity, mut camera, shifted) in &mut cameras {
+        if camera.sub_camera_view.is_some() && !shifted {
+            continue;
+        }
+        let wanted = docked.map(|docked| {
+            let scale = 1000.0 / window.1.max(1.0);
+            let size = UVec2::new(
+                (window.0 * scale).round() as u32,
+                (window.1 * scale).round() as u32,
+            );
+            SubCameraView {
+                full_size: UVec2::new(((window.0 + docked) * scale).round() as u32, size.y),
+                offset: Vec2::ZERO,
+                size,
+            }
+        });
+        if camera.sub_camera_view == wanted {
+            continue;
+        }
+        if let Some(cut) = temporal_cut.as_deref_mut() {
+            cut.0 = true;
+        }
+        if wanted.is_some() {
+            commands.entity(entity).insert(Shifted);
+        } else {
+            commands.entity(entity).remove::<Shifted>();
+        }
+        camera.sub_camera_view = wanted;
     }
 }
 

@@ -2675,7 +2675,7 @@ impl Settings {
 }
 
 /// The screens' setting changes, applied, saved and shown back.
-fn apply(
+pub(crate) fn apply(
     (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
     mut settings: ResMut<Settings>,
     (mut keys, mut mouse): (ResMut<KeyMap>, ResMut<MouseFeel>),
