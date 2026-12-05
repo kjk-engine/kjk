@@ -1000,6 +1000,27 @@ fn capsule_shadows() {
     probed("capsule shadows", &kjk::probes::capsule_shadows(), 9);
 }
 
+/// The lights of lasting script effects (`kjk::probes::stacked_effect_lights`),
+/// on effects made in the test. Eleven copies of one effect stacked on a
+/// creature, as eleven conversations leave the damaged HK-47's sparks in
+/// TSL's Ebon Hawk, give one light for each of the effect's models. Two
+/// different effects on one creature keep a light each, and so do effects
+/// with no key. An effect's end model keeps its own light. A hidden copy
+/// gives no light, and a copy that glows is preferred to one that does not.
+/// Needs `--features rig`. It reads no installs. (proposed 2026-12-05 for
+/// https://github.com/kjk-engine/kjk/issues/1025, approved on 2026-12-05)
+#[test]
+fn stacked_effect_lights() {
+    #[cfg(not(feature = "rig"))]
+    println!("stacked_effect_lights skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "stacked effect lights",
+        &kjk::probes::stacked_effect_lights(),
+        6,
+    );
+}
+
 /// A lighting bake's fingerprint (`kjk_game::bake_fingerprint::probes`),
 /// on fingerprints made here. A fingerprint written as the text of its
 /// file reads back the same. The same fingerprint lets the game take the
@@ -4187,6 +4208,22 @@ fn creatures_without_a_template() {
         "creatures without a template",
         &asset_odyssey::module::placement_probes(),
         2,
+    );
+}
+
+/// A trigger leads to the module it names only when its `Type` is 1 (an
+/// area transition), or when it has no `Type`. Any other trigger runs its
+/// `OnEnter`, as both executables do. No installs. The bug was KOTOR 1
+/// Restoration's conversation triggers in the Vulkar base, which were
+/// taken for exits (https://github.com/kjk-engine/kjk/issues/1054).
+/// The test was proposed on 2026-12-05, and David approved it on
+/// 2026-12-05.
+#[test]
+fn triggers_lead_out_by_type() {
+    probed(
+        "triggers lead out by type",
+        &asset_odyssey::module::transition_probes(),
+        1,
     );
 }
 
@@ -8030,11 +8067,18 @@ fn minigame_coop() {
 /// A swoop's sideways motion and hits as both executables have them
 /// (`sim::minigame::swoop_probes`, docs/MINIGAMES.md): the drift after a
 /// second of full and half steering, the walls (K1 keeps the drift, TSL
-/// stops a fast one), a pad's reach counting the swoop's height, a buoy met
-/// only by the swoop's middle; no install.
+/// stops a fast one), a pad's reach counting the swoop's height, an accel
+/// pad met over its drawn width (QUIRKS.md Q-0766), a buoy met only by the
+/// swoop's middle; no install. The accel pad check was added on 2026-12-05
+/// for https://github.com/kjk-engine/kjk/issues/1052 and approved by David
+/// on 2026-12-05. Two more accel pad checks were proposed on 2026-12-05
+/// and await approval. `accel_pad_sphere_set_by_script` checks that a
+/// script that sets a pad's sphere turns the pad's reach off.
+/// `accel_pad_old_snapshot` checks that a snapshot from before the accel
+/// pad reach reads every reach as 0.
 #[test]
 fn minigame_swoop() {
-    probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 7);
+    probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 10);
 }
 
 /// The galaxy map and the game's end: `sim::galaxy::probes`, on the
@@ -8231,7 +8275,11 @@ fn net_checks(probes: net::probes::Probes) -> Vec<(String, Result<String, String
 /// challenges and never accepts times out with the host heard. The check
 /// "actions: held until the host hears the player loaded" was added on
 /// 2026-11-26. A real client holds an action made before the host heard it
-/// loaded the world the action names, and sends it right after.
+/// loaded the world the action names, and sends it right after. The check
+/// "actions: taken again after an abandoned install" was proposed on
+/// 2026-12-05 for https://github.com/kjk-engine/kjk/issues/1054 and
+/// approved by David on 2026-12-05. An action made after the host abandons
+/// an install, as it does when the module fails to load, reaches the host.
 #[test]
 fn net_core() {
     for (name, run) in net::probes::groups() {

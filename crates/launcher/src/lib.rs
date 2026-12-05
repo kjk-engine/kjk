@@ -188,13 +188,14 @@ use kjk_game::{
 };
 #[cfg(feature = "probes")]
 use kjk_game::{
-    acting, alignment_look, cast, character, dangly, fight_rooms, grass, material, minigame_bot,
-    model_fx, net_feel, own_fx, pazaak_view, shadows, sim_host, skeleton, sound, stage, transcript,
-    weapons, weather,
+    acting, alignment_look, cast, character, dangly, fight_rooms, grass, light_probes, material,
+    minigame_bot, model_fx, net_feel, own_fx, pazaak_view, script_fx, shadows, sim_host, skeleton,
+    sound, stage, transcript, weapons, weather,
 };
 
-// The game's light probes, which the bake reads (`detail_bake`).
-#[cfg(feature = "editor_tools")]
+// The game's light probes, which the bake reads (`detail_bake`). With the
+// verbs (`probes`), the list above names them.
+#[cfg(all(feature = "editor_tools", not(feature = "probes")))]
 use kjk_game::light_probes;
 
 // What the verbs share with `kjk play` (they take the root's names).
