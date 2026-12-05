@@ -1110,6 +1110,80 @@ fn centre(values: Values, normal: Option<&str>) -> Option<f32> {
     (share > 0.0 && share < 1.0).then_some(share)
 }
 
+/// The buttons along the bottom, left to right, and the longest words each
+/// may show.
+const BUTTONS: [(&str, &[&str]); 4] = [
+    ("BTN_BACK", &[strings::BACK]),
+    ("BTN_DEFAULT", &[strings::DEFAULTS]),
+    ("BTN_APPLY", &[strings::APPLY]),
+    ("BTN_VIEW", &[strings::FULLSCREEN, strings::VIEW_IN_GAME]),
+];
+
+/// The buttons along the bottom made as wide as their words where the
+/// layout's are narrower. Back keeps its left edge and the view button its
+/// right edge, and the gaps between the buttons shrink first. Where the
+/// words are still too wide, the buttons share the width by their words'
+/// widths.
+fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+    let extents: Vec<Rect> = BUTTONS
+        .iter()
+        .filter_map(|(tag, _)| gui.find(tag).map(|control| control.extent))
+        .collect();
+    let [back, defaults, _, view] = extents[..] else {
+        return;
+    };
+    let Some(font) = gui
+        .find("BTN_BACK")
+        .and_then(|control| control.text.as_ref())
+        .and_then(|text| textures.font(source, &text.font))
+        .map(|(_, font)| font)
+    else {
+        return;
+    };
+    // Room for the frame's corners each side of the words.
+    let room = 3.0 * GAP;
+    let needed: Vec<f32> = BUTTONS
+        .iter()
+        .map(|(_, words)| {
+            words
+                .iter()
+                .map(|words| font.measure(words.as_bytes()) + room)
+                .fold(0.0_f32, f32::max)
+        })
+        .collect();
+    if extents.iter().zip(&needed).all(|(extent, need)| extent.width as f32 >= *need) {
+        return;
+    }
+    let (left, right) = (back.left as f32, (view.left + view.width) as f32);
+    let gap = ((defaults.left - back.left - back.width) as f32).max(GAP);
+    let mut widths: Vec<f32> = (extents.iter().zip(&needed))
+        .map(|(extent, need)| need.max(extent.width as f32))
+        .collect();
+    let gap = if widths.iter().sum::<f32>() + 3.0 * gap > right - left {
+        GAP
+    } else {
+        gap
+    };
+    let total: f32 = widths.iter().sum::<f32>() + 3.0 * gap;
+    if total > right - left {
+        let share = (right - left - 3.0 * gap) / widths.iter().sum::<f32>();
+        widths = widths.iter().map(|width| width * share).collect();
+    }
+    let mut at = left;
+    for (place, ((tag, _), width)) in BUTTONS.iter().zip(&widths).enumerate() {
+        let start = if place == 3 { right - width } else { at };
+        at = start + width + gap;
+        if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag) {
+            control.extent = Rect {
+                left: start.round() as i32,
+                top: back.top,
+                width: width.round() as i32,
+                height: back.height,
+            };
+        }
+    }
+}
+
 /// The gap, in layout pixels, between a row's name and its minus arrow,
 /// between an arrow and the value, and around a value's dark plate.
 const GAP: f32 = 6.0;
@@ -1485,44 +1559,68 @@ impl Screen for Graphics {
         // layout has it.
         let margin = (row.left + row.width - (plus.left + plus.width)).max(0);
         let arrow = minus.width as f32;
-        let wanted = widest_value + 2.0 * GAP;
-        let column = (value.width as f32).max(wanted);
-        let fit = |reserve: f32| {
-            let right = right - reserve;
-            let plus_left = right - arrow;
-            let value_left = plus_left - GAP - column;
-            let minus_left = value_left - GAP - arrow;
-            let room = minus_left - GAP - name.left as f32;
-            (right, room)
+        let names_of: Vec<(String, f32)> = every
+            .iter()
+            .map(|row| {
+                let indent = if row.sub { (sub.left - name.left) as f32 } else { 0.0 };
+                (format!("{} {}", row.name, strings::LOCKED), indent)
+            })
+            .collect();
+        let values_of: Vec<String> = every.iter().flat_map(|row| every_value(row)).collect();
+        // How many lines the longest words take in a width, with no word
+        // broken; none when a word is wider than the width.
+        let lines = |font: &asset_odyssey::font::Font, words: &str, width: f32| {
+            let whole = words
+                .split(' ')
+                .all(|word| font.measure(word.as_bytes()) <= width);
+            whole.then(|| crate::paint::wrap(font, words.as_bytes(), width).len())
         };
-        let lines_for = |room: f32| {
-            let need = every
+        let most_lines = |column: f32, reserve: f32| {
+            let room = right - reserve - 2.0 * arrow - 3.0 * GAP - column - name.left as f32;
+            let named = names_of
                 .iter()
-                .map(|row| {
-                    let indent = if row.sub { (sub.left - name.left) as f32 } else { 0.0 };
-                    let words = format!("{} {}", row.name, strings::LOCKED);
-                    names.measure(words.as_bytes()) + indent
-                })
-                .fold(0.0_f32, f32::max);
-            if need <= room { 1.0 } else { 2.0 }
+                .map(|(words, indent)| lines(&names, words, room - indent));
+            let valued = values_of
+                .iter()
+                .map(|words| lines(&values, words, column - 2.0 * GAP));
+            named.chain(valued).try_fold(1, |most, lines| Some(most.max(lines?)))
         };
+        // The column of values the layout's width where that fits, or as
+        // wide as the widest value; else the width that needs the fewest
+        // lines in each row, nearest to that.
+        let preferred = (value.width as f32).max(widest_value + 2.0 * GAP);
+        let choose = |reserve: f32| {
+            let span = right - reserve - 2.0 * arrow - 3.0 * GAP - name.left as f32;
+            let mut best: Option<(usize, f32, f32)> = None;
+            let mut column = 2.0 * GAP + arrow;
+            while column < span {
+                if let Some(lines) = most_lines(column, reserve) {
+                    let off = (column - preferred).abs();
+                    if best.is_none_or(|(most, _, nearest)| (lines, off) < (most, nearest)) {
+                        best = Some((lines, column, off));
+                    }
+                }
+                column += 1.0;
+            }
+            best.map_or((2, preferred.min(span / 2.0)), |(lines, column, _)| (lines, column))
+        };
+        let fit = |reserve: f32| (right - reserve, 0.0);
         let layout_for = |reserve: f32| {
-            let (_, room) = fit(reserve);
-            let lines = lines_for(room);
-            let height = (row.height as f32).max(lines * pitch + 2.0 * PAD).ceil() as i32;
+            let (lines, column) = choose(reserve);
+            let height = (row.height as f32).max(lines as f32 * pitch + 2.0 * PAD).ceil() as i32;
             let step = step.max(height + (step - row.height).max(1));
             let room_down = (boxed.top + boxed.height) - row.top - (row.top - boxed.top).max(0);
             let shown = ((room_down + step - height) / step).max(1) as usize;
-            (height, step, shown)
+            (height, step, shown, column)
         };
-        let (mut height, mut step, mut shown) = layout_for(0.0);
+        let (mut height, mut step, mut shown, mut column) = layout_for(0.0);
         let mut reserve = 0.0;
         if most > shown && bar_width > 0 {
             reserve = bar_width as f32 + GAP;
-            (height, step, shown) = layout_for(reserve);
+            (height, step, shown, column) = layout_for(reserve);
         }
         let shown = shown.min(COPIES);
-        let (right, _) = fit(reserve);
+        let (right, _): (f32, f32) = fit(reserve);
         let plus_left = right - arrow;
         let value_left = plus_left - GAP - column;
         let minus_left = value_left - GAP - arrow;
@@ -1584,6 +1682,7 @@ impl Screen for Graphics {
         self.shown = shown;
         self.places = places;
         self.scroll(0);
+        fit_buttons(gui, textures, source);
     }
 
     fn takes_focus(&self, tag: &str, _vm: &ViewModel) -> bool {
