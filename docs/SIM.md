@@ -119,12 +119,18 @@ shared replays run between Windows, Linux and macOS machines.
 Every system in the tick's schedule (`build_schedule()` in
 `crates/sim/src/world/state.rs`) belongs to one named stage. A stage is a
 variant of `sim::Stage`. Each stage has a stable ID, such as
-`combat.sabers`, and belongs to one of ten phases (`sim::Phase`). Tests,
-tools and later mod hooks use the ID to refer to one system.
+`combat.sabers`, and belongs to one of the phases in `sim::Phase`. Tests,
+tools and later mod hooks use the ID to refer to one system. `Stage` is a
+plain enum. A crate can name a stage without depending on `bevy_ecs`. The
+variants are declared in tick order, so the derived order of two stages is
+their order in the tick. `Stage::from_id` finds a stage by its ID.
 
-The labels do not change the order or the conditions of the systems. Each
-system receives `.in_set(Stage::X)` in the place where the tuple names it.
-Every tuple, every `.chain()` and every `.run_if(...)` stays as it was.
+The labels do not change the order of the systems. Each system is added
+with `staged(system, Stage::X)` in the place where the tuple names it. The
+function `staged` puts the system in the set `StageSet(Stage::X)`, which is
+private to `sim`. It also adds the condition `on_authority` when
+`Stage::X.authority_only()` is true. No system receives `on_authority` in
+any other way, so the table and the schedule cannot differ.
 
 The table below lists the stages in the order the tick runs them. "Authority
 only" means that a client skips the system on the steps it predicts ahead
@@ -151,7 +157,7 @@ of the host.
 | 17 | `combat.fire` | `fire` | ActionCombat | |
 | 18 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
 | 19 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
-| 20 | `combat.grapples` | `grapples::grapples` | ActionCombat | |
+| 20 | `combat.grapples` | `grapples::grapples` | ActionCombat | Yes |
 | 21 | `combat.bolts` | `fly` | ActionCombat | |
 | 22 | `hit.hurt` | `hurt` | HitResolution | |
 | 23 | `hit.objects` | `objects::objects` | HitResolution | |
@@ -180,28 +186,39 @@ runs. The condition `party::running` sits on the group of stages 2 to 42,
 so it is checked once per tick, after `party::breaks`. It must stay on the
 group. A script can pause the party in the middle of a tick, and a check
 before each system would then stop the systems after that script. The
-condition `on_authority` on the group of stages 37 to 41 is also checked
-once, before `scripts::scripts`.
+condition `on_authority` is checked before each authority-only system. The
+step's reason does not change during a tick, so every check in one tick has
+the same result.
 
-The spec names an eleventh phase, SnapshotPack. It is `world.snapshot()` in
-`step()`, which runs after the schedule and has no system.
+The last phase, `Phase::SnapshotPack`, is `world.snapshot()` in `step()`. It
+runs after the schedule and has no system, so no stage belongs to it.
 
 To add a system to the tick:
 1. Choose its position in the tuple in `build_schedule()` and add it there
-   with `.in_set(Stage::X)`.
+   with `staged(system, Stage::X)`. Do not add `.run_if(on_authority)`.
 2. Add a row for `Stage::X` to the `stages!` table in
    `crates/sim/src/world/stages.rs`, at the same position. The row names the
    ID, the phase and whether the system runs only on the authority.
-3. Add the ID at the same position in the pinned list of the approved test
-   `stage_ids_are_pinned` (`crates/approved_tests/tests/phase2a1_stages.rs`).
+3. Add a row at the same position in the list `PINNED` of the approved
+   tests (`crates/approved_tests/tests/phase2a1_stages.rs`). The row names the
+   ID, the phase, the system and whether it runs only on the authority.
 4. Add the row to the table above.
 
 The approved test `stage_order_matches_table` builds the real schedule and
 checks that its stages run in the order of `Stage::ALL`. The test
-`every_system_has_one_stage` fails when a system has no stage or more than
-one. Do not order stages with `configure_sets(...).before(...)`. An ordering
-between sets can add a point where queued commands are applied, and that
-can change what the sim computes.
+`stages_are_pinned` checks each stage's ID, phase and authority flag
+against `PINNED`. The test `built_schedule_matches_stages` reads the built
+schedule. It fails when a system has no stage or more than one, when a
+system's name differs from `PINNED`, when a system runs under `on_authority`
+and its stage is not authority only or the other way round, and when a
+system other than the first does not run under `party::running`.
+
+The built schedule also has 5 points where `bevy_ecs` applies the commands
+that systems queued. They are not systems of the game. The same test pins
+the stages they follow, in the list `SYNCS_AFTER`. Do not order stages with
+`configure_sets(...).before(...)`. An ordering between sets can add a point
+where queued commands are applied, and that can change what the sim
+computes.
 
 ## Cross-platform check
 The approved test `sim_determinism` (docs/TESTS.md) runs the same run as
