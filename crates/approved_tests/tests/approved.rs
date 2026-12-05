@@ -175,6 +175,45 @@ fn ragdoll_physics() {
     );
 }
 
+/// `loose::probes` on rigs made there (docs/RAGDOLLS.md, "Robes and
+/// capes"): the solver of robes and capes through a spin, a flip, hanging
+/// upside down, a hard stop and a teleport, on a chain and on a tree, and
+/// a chain kept out of capsules that move through it. Four probes hold the
+/// faults that once left a robe flared or bunched in play: a capsule over a
+/// pinned root, a point outside its maximum distance, a turn of the placed
+/// node that the bones undo, and a spin of the trunk inside a still
+/// skeleton. One more checks that a target can hang straight down, and
+/// one that a chain leans along a wind and hangs straight without one,
+/// one that the wind's gusts keep it moving, one that they change
+/// smoothly while the wind turns, and one that a blast of air throws it.
+/// Another hangs a strip of hair on the strand solver through a spin and
+/// a flip. It
+/// prints what one body's solve costs on this machine and
+/// does not judge it.
+#[test]
+fn loose_parts() {
+    let probes = loose::probes::all();
+    for probe in &probes {
+        println!(
+            "{} {}: {} ({})",
+            if probe.pass { "ok  " } else { "FAIL" },
+            probe.name,
+            probe.expect,
+            probe.measured
+        );
+    }
+    let cost = loose::probes::cost(2400);
+    println!(
+        "cost: {} points and {} capsules, {:.1} ns per point per substep, {:.1} µs per body per frame at 60 frames a second",
+        cost.points, cost.capsules, cost.per_point_substep_ns, cost.per_body_frame_us
+    );
+    assert_eq!(probes.len(), 28);
+    assert!(
+        probes.iter().all(|probe| probe.pass),
+        "loose part probes failed"
+    );
+}
+
 /// `kjk move measure` with the stand-in animation lengths: JA's numbers
 /// (docs/MOVEMENT.md).
 #[test]
@@ -5787,8 +5826,8 @@ fn unthrowable_grenades_forgotten() {
     const FRAG: u16 = 87;
     const ROCKET: u16 = 185;
     let carried = |row: u16| Carried { row, count: 1 };
-    let items = [Some(carried(FRAG)), Some(carried(ROCKET)), None, None];
-    let only_rockets = [Some(carried(ROCKET)), None, None, None];
+    let items = [Some(carried(FRAG)), Some(carried(ROCKET)), None, None, None];
+    let only_rockets = [Some(carried(ROCKET)), None, None, None, None];
     let rows = [
         ("a rocket, no launcher", ROCKET, items, false, None),
         ("a frag, none carried", FRAG, only_rockets, true, None),
@@ -5988,18 +6027,21 @@ fn real_mods() {
 
 /// Force Bleed, the sample mod in `samples/mods/sith-bleed`
 /// (`kjk::probes::sith_bleed`, `kjk sim probes --only "sith bleed"`): its
-/// rows merged, its compiled script up to date, its menu, level-up, cast, damage over time, save, status
-/// icon, an enemy's cast, a save and load and a co-op client's copy of the
-/// bleeding target. The checks the engine cannot pass yet are marked as
-/// expected to fail, each with the missing piece (`samples/mods/sith-bleed/GAPS.md`).
-/// Without a KOTOR 2 install every check is skipped and says so. Needs
-/// `--features rig`. (proposed 2026-12-05, awaiting approval)
+/// rows merged, its compiled script up to date, its menu, level-up and
+/// level-up chart, its place on the power wheel and its icon, cast, damage
+/// over time, save, status icon, an enemy's cast, a save and load and a
+/// co-op client's copy of the bleeding target. The checks the engine cannot
+/// pass yet are marked as expected to fail, each with the missing piece
+/// (`samples/mods/sith-bleed/GAPS.md`). A marked check asserts only that
+/// piece, and a marked check that cannot reach its assertion fails. Without
+/// a KOTOR 2 install every check is skipped and says so. Needs `--features
+/// rig`. (proposed 2026-12-05, amended 2026-12-05, awaiting approval)
 #[test]
 fn sith_bleed() {
     #[cfg(not(feature = "rig"))]
     println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("sith bleed", &kjk::probes::sith_bleed(), 15);
+    probed("sith bleed", &kjk::probes::sith_bleed(), 18);
 }
 
 /// Storm Bolt, the sample mod in `samples/mods/storm-bolt`
@@ -8069,7 +8111,11 @@ fn pazaak() {
 /// was proposed on 2026-11-17. A double weapon counts as its own balanced
 /// off-hand weapon, so Master Two-Weapon Fighting leaves 0 to hit on the
 /// main end and -2 on the off end. A quarterstaff counts as a double
-/// weapon, so an untrained character takes -4 and -10.
+/// weapon, so an untrained character takes -4 and -10. The `power_chart`
+/// check was amended on 2026-12-05 (awaiting approval). A mod's power that
+/// needs only Force Wound, as Force Choke does, begins a row of its own on
+/// the power chart, and Force Choke stays between Force Wound and Force
+/// Kill.
 #[test]
 fn feats() {
     probed("feats", &sim::feats::probes(), 20);
@@ -10971,6 +11017,592 @@ fn lent_powers_deduplicate_master_force_barrier_by_display_name() {
         relinked.as_deref(),
         Some(k1_master_row.to_string().as_str())
     );
+}
+
+/// The loose bones of every character model of both games
+/// (`asset_ja::loose`): the trees of bones that move a robe skirt, a cape,
+/// a hood, a sleeve or a flap, their roots and anchors, the kind of
+/// garment, the tip length of each last bone, and the links between
+/// neighbouring strands. The list is read from every model of each
+/// install, the module archives included, and must match `LOOSE_K1` and
+/// `LOOSE_K2` word for word. Every point has finite values, every root is
+/// pinned and every other point is free, and a hood is held at least 5
+/// times tighter than a cape. A game that is not installed is skipped.
+/// (proposed 2026-11-19)
+#[test]
+fn loose_bones() {
+    use asset_ja::loose;
+    use asset_odyssey::model::ModelIr;
+
+    let discovery = discovery();
+    for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
+        let Some(install) = discovery.get(game) else {
+            println!("{}: no install, skipped", game.key());
+            continue;
+        };
+        let index = vfs::DirIndex::of_install(install).expect("the install indexes");
+        let base = vfs::resolver::Resolver::base(game, &index, vfs::resolver::TextureQuality::High)
+            .expect("the install opens");
+        let (rigs, flourishes) = loose_parts::rigs(&base, &index);
+        let listing = loose_parts::listing(&rigs);
+        println!("{} loose bones:\n{listing}", game.key());
+        for name in ["pmbim", "n_darthrevan", "p_kreiabb", "n_darthnihilus"] {
+            if let Some((ir, rig)) = rigs.get(name) {
+                println!("{name} physics:\n{}", loose_parts::physics(ir, rig));
+            }
+        }
+        let bodies: Vec<&(ModelIr, loose::Rig)> = rigs
+            .iter()
+            .filter(|(name, _)| !loose_parts::menu(name))
+            .map(|(_, rig)| rig)
+            .collect();
+        println!(
+            "{}: {} character models with loose bones, {} trees, {} points, {} links (and {} menu scenes)",
+            game.key(),
+            bodies.len(),
+            bodies.iter().map(|(_, rig)| rig.trees.len()).sum::<usize>(),
+            bodies
+                .iter()
+                .flat_map(|(_, rig)| &rig.trees)
+                .map(|tree| tree.points.len())
+                .sum::<usize>(),
+            bodies.iter().map(|(_, rig)| rig.links.len()).sum::<usize>(),
+            rigs.len() - bodies.len(),
+        );
+        for (name, (_, rig)) in &rigs {
+            loose_parts::check_values(name, rig);
+        }
+        let flourishes: Vec<&str> = flourishes
+            .iter()
+            .map(String::as_str)
+            .filter(|flourish| !loose_parts::menu(flourish.split(' ').next().unwrap_or("")))
+            .collect();
+        let expected = match game {
+            vfs::Game::Kotor1 => &[][..],
+            _ => &loose_parts::FLOURISHES_K2[..],
+        };
+        assert_eq!(
+            flourishes,
+            expected,
+            "{}: the clips that pull a hood up or down are the only flourishes",
+            game.key()
+        );
+        let expected = match game {
+            vfs::Game::Kotor1 => loose_parts::LOOSE_K1,
+            _ => loose_parts::LOOSE_K2,
+        };
+        let differ: Vec<String> = listing
+            .lines()
+            .zip(expected.lines())
+            .filter(|(got, want)| got != want)
+            .map(|(got, want)| format!("got {got:?}, approved {want:?}"))
+            .take(10)
+            .collect();
+        assert!(
+            differ.is_empty() && listing.lines().count() == expected.lines().count(),
+            "{}: the loose bones differ from the approved list ({} lines against {}): {differ:#?}",
+            game.key(),
+            listing.lines().count(),
+            expected.lines().count()
+        );
+    }
+    let (hood, cape) = (
+        loose::physics::defaults(loose::Kind::Hood),
+        loose::physics::defaults(loose::Kind::Cape),
+    );
+    assert!(hood.max_distance * 5.0 <= cape.max_distance);
+    assert!(hood.drive * 5.0 <= cape.drive);
+    assert!(hood.bend * 5.0 <= cape.bend);
+    assert!(hood.inertia * 5.0 <= cape.inertia);
+}
+
+mod loose_parts {
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    use asset_ja::loose::{self, Rig};
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::mdl::Model;
+    use vfs::resolver::Resolver;
+
+    fn parse(mdl: &[u8], mdx: &[u8]) -> Option<ModelIr> {
+        Model::parse(mdl, mdx)
+            .ok()
+            .map(|model| ModelIr::from_model(&model))
+    }
+
+    /// The MDL and MDX bytes of `name` as the game reads them. A model
+    /// without an MDX reads as one with an empty MDX.
+    fn bytes(base: &Resolver, name: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+        let mdl = base.find(name, ResType::MDL)?.location.read().ok()?;
+        let mdx = base
+            .find(name, ResType::MDX)
+            .and_then(|found| found.location.read().ok())
+            .unwrap_or_else(Vec::new);
+        Some((mdl, mdx))
+    }
+
+    /// Every model's rig, with the clips of its supermodels, and the
+    /// flourishes among those clips, as "model clip".
+    pub fn rigs(
+        base: &Resolver,
+        index: &vfs::DirIndex,
+    ) -> (BTreeMap<String, (ModelIr, Rig)>, BTreeSet<String>) {
+        let mut models: BTreeMap<String, (Vec<u8>, Vec<u8>)> = BTreeMap::new();
+        for layer in base.every_layer(index).iter() {
+            for ((name, restype), location) in &layer.resources {
+                let name = name.to_ascii_lowercase();
+                if *restype != ResType::MDL || models.contains_key(&name) {
+                    continue;
+                }
+                let read = bytes(base, &name).or_else(|| {
+                    let mdx = layer
+                        .resources
+                        .get(&(name.clone(), ResType::MDX))
+                        .and_then(|found| found.read().ok())
+                        .unwrap_or_else(Vec::new);
+                    Some((location.read().ok()?, mdx))
+                });
+                let Some((mdl, mdx)) = read else { continue };
+                let humanoid = Model::node_names(&mdl).is_ok_and(|names| {
+                    asset_ja::rig::humanoid_names(names.iter().map(String::as_str))
+                });
+                if humanoid {
+                    models.insert(name, (mdl, mdx));
+                }
+            }
+        }
+        let mut supermodels: HashMap<String, Option<ModelIr>> = HashMap::new();
+        let mut out = BTreeMap::new();
+        let mut flourishes = BTreeSet::new();
+        for (name, (mdl, mdx)) in models {
+            let Some(ir) = parse(&mdl, &mdx) else {
+                continue;
+            };
+            if loose::rig(&ir, &[]).trees.is_empty() {
+                continue;
+            }
+            let mut chain = Vec::new();
+            let mut next = ir.supermodel.clone();
+            while let Some(up) = next.map(|n| n.to_ascii_lowercase()) {
+                if up == "null" || up.is_empty() || chain.contains(&up) || chain.len() > 8 {
+                    break;
+                }
+                let model = supermodels
+                    .entry(up.clone())
+                    .or_insert_with(|| bytes(base, &up).and_then(|(mdl, mdx)| parse(&mdl, &mdx)));
+                next = model.as_ref().and_then(|m| m.supermodel.clone());
+                chain.push(up);
+            }
+            let clips: Vec<_> = std::iter::once(&ir)
+                .chain(chain.iter().filter_map(|up| supermodels[up].as_ref()))
+                .flat_map(|model| model.animations.iter())
+                .collect();
+            let rig = loose::rig(&ir, &clips);
+            flourishes.extend(
+                (clips.iter())
+                    .filter(|clip| rig.flourish(&ir, clip))
+                    .map(|clip| format!("{name} {}", clip.name.to_ascii_lowercase())),
+            );
+            out.insert(name, (ir, rig));
+        }
+        (out, flourishes)
+    }
+
+    /// The flourishes of KOTOR 2, by model and clip: the clips that pull a
+    /// hood up or down. `p_kreia1hstunt01` is a cutscene copy of Kreia's
+    /// body that plays the same two clips.
+    pub const FLOURISHES_K2: [&str; 16] = [
+        "p_handmaidenbb offhood",
+        "p_handmaidenbb onhood",
+        "p_handmaidenbd offhood",
+        "p_handmaidenbd onhood",
+        "p_kreia1hbb offhood",
+        "p_kreia1hbb onhood",
+        "p_kreia1hstunt01 offhood",
+        "p_kreia1hstunt01 onhood",
+        "p_kreiabb offhood",
+        "p_kreiabb onhood",
+        "p_kreiaevil02 cut001w",
+        "p_kreiaevil02 cut002wl",
+        "p_kreiaevil02 cut003w",
+        "p_kreiaevil02 cut004w",
+        "p_kreiaevilbb offhood",
+        "p_kreiaevilbb onhood",
+    ];
+
+    /// The main menus' scenes, which hold copies of the characters.
+    pub fn menu(name: &str) -> bool {
+        name == "3dgui" || name.starts_with("mainmenu")
+    }
+
+    /// Every value a finite number of at least 0 in its range, and every
+    /// place finite. Each root is pinned and still, and every other point is
+    /// free and comes after its parent. Each link joins two points that
+    /// exist. The flat numbering and the list of bones agree with the trees.
+    pub fn check_values(name: &str, rig: &Rig) {
+        for tree in &rig.trees {
+            for (index, point) in tree.points.iter().enumerate() {
+                let p = &point.physics;
+                let values = [
+                    p.freedom,
+                    p.max_distance,
+                    p.stretch,
+                    p.bend,
+                    p.drive.unwrap_or(0.0),
+                    p.damping,
+                    p.inertia,
+                    p.radius,
+                    point.along,
+                ];
+                assert!(
+                    values.iter().all(|v| v.is_finite() && *v >= 0.0)
+                        && p.freedom <= 1.0
+                        && p.inertia <= 1.0,
+                    "{name}: a value out of its range: {point:?}"
+                );
+                assert!(
+                    point
+                        .offset
+                        .iter()
+                        .chain(&point.rest)
+                        .all(|v| v.is_finite()),
+                    "{name}: a place that is not finite: {point:?}"
+                );
+                match point.parent {
+                    None => assert!(
+                        index == 0 && p.freedom == 0.0 && p.max_distance == 0.0,
+                        "{name}: a root that is not pinned"
+                    ),
+                    Some(parent) => assert!(
+                        parent < index && p.freedom > 0.0 && p.max_distance > 0.0,
+                        "{name}: a free point that is pinned, or before its parent"
+                    ),
+                }
+            }
+        }
+        let points: usize = rig.trees.iter().map(|tree| tree.points.len()).sum();
+        for link in &rig.links {
+            for (tree, point) in [link.a, link.b] {
+                assert!(
+                    rig.trees.get(tree).is_some_and(|t| point < t.points.len()),
+                    "{name}: a link to no point"
+                );
+            }
+            assert!(
+                rig.flat(link.a) != rig.flat(link.b) && rig.flat(link.b) < points,
+                "{name}: {link:?}"
+            );
+        }
+        let joints = rig
+            .trees
+            .iter()
+            .flat_map(|tree| &tree.points)
+            .filter(|point| !point.tip)
+            .count();
+        assert_eq!(rig.bones().len(), joints, "{name}: the list of bones");
+    }
+
+    pub fn listing(rigs: &BTreeMap<String, (ModelIr, Rig)>) -> String {
+        rigs.iter()
+            .map(|(name, (ir, rig))| format!("{name}\n{}", rig.describe(ir)))
+            .collect()
+    }
+
+    /// Each point's values, one line each.
+    pub fn physics(ir: &ModelIr, rig: &Rig) -> String {
+        let mut text = String::new();
+        for tree in &rig.trees {
+            for point in &tree.points {
+                let p = &point.physics;
+                text += &format!(
+                    "  {:<6} {:<14} {:<4} along {:.2} m, max {:.2} m, freedom {:.2}, bend {:.0e}, drive {:.0e}, damping {:.1}, inertia {:.2}, radius {:.3}\n",
+                    tree.kind.name().split(' ').next().unwrap_or(""),
+                    ir.nodes[point.node].name,
+                    if point.tip { "tip" } else { "" },
+                    point.along,
+                    p.max_distance,
+                    p.freedom,
+                    p.bend,
+                    p.drive.unwrap_or(0.0),
+                    p.damping,
+                    p.inertia,
+                    p.radius,
+                );
+            }
+        }
+        text
+    }
+
+    /// The approved list for KOTOR 1 (`Rig::describe` of each model).
+    pub const LOOSE_K1: &str = "\
+3dgui
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (52 cm)
+m40ab_c03_char01
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (25 cm)
+m40ad_c01_char01
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (25 cm)
+m44ac_c01_char01
+  flap from lthigh_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (10 cm)
+  flap from rthigh_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (10 cm)
+  robe skirt from pelvis_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (10 cm)
+  robe skirt from pelvis_g: bflap01_g > bflap02_g > bflap03_g > bflap04_g > bflap05_g (10 cm)
+  flap from torsoupr_g: lshldr01_g > lshldr02_g > lshldr03_g (15 cm)
+  flap from torsoupr_g: rshldr01_g > rshldr02_g > rshldr03_g (15 cm)
+  links: near lshldr01_g~rshldr01_g x3
+mainmenu
+  robe skirt from pelvis_g: fflap01_g > fflap02_g > fflap03_g > fflap04_g (21 cm)
+  robe skirt from pelvis_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (25 cm)
+  robe skirt from pelvis_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (27 cm)
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (51 cm)
+  links: near fflap01_g~lflap01_g x5, near fflap01_g~rflap01_g x5
+mainmenu_model
+  robe skirt from pelvis_g: fflap01_g > fflap02_g > fflap03_g > fflap04_g (22 cm)
+  robe skirt from pelvis_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (25 cm)
+  robe skirt from pelvis_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (27 cm)
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (52 cm)
+  links: near fflap01_g~lflap01_g x5, near fflap01_g~rflap01_g x5
+n_darthmalak
+  robe skirt from pelvis_g: cloth_15_g > [cloth_16_g > cloth_18_g (40 cm) | cloth_26_g > cloth_27_g (40 cm)]
+  robe skirt from pelvis_g: cloth_9_g > [cloth_10_g > cloth_11_g > cloth_17_g (40 cm) | cloth_20_g > cloth_21_g > cloth_22_g (43 cm)]
+  robe skirt from pelvis_g: cloth_12_g > [cloth_23_g > cloth_24_g > cloth_25_g (38 cm) | cloth_13_g > cloth_14_g > cloth_19_g (35 cm)]
+  cape from torsoupr_g: cloth_1_g > [cloth_2_g > cloth_4_g > cloth_6_g (60 cm) | cloth_3_g > cloth_5_g > cloth_7_g > cloth_8_g (35 cm)]
+  links: branch cloth_10_g|cloth_20_g x1, branch cloth_16_g|cloth_26_g x1, branch cloth_23_g|cloth_13_g x1, branch cloth_2_g|cloth_3_g x1, root cloth_12_g x4, root cloth_15_g x3, root cloth_1_g x5, root cloth_9_g x4
+n_darthmalak02
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (49 cm)
+n_darthmalak03
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (49 cm)
+n_darthrevan
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  hood from head_g: hoodl_g (6 cm)
+  hood from head_g: hood_g (11 cm)
+  hood from head_g: hoodr_g (9 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+  links: near hoodl_g~hood_g x1
+n_darthrevanf
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+n_darthrevanm
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+n_mandalorian
+  other from rbicep_g: rshldrplate_g (18 cm)
+  other from lbicep_g: lshldrplate_g (26 cm)
+p_bastilabb02
+  flap from lthigh_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (12 cm)
+  flap from rthigh_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (12 cm)
+  robe skirt from pelvis_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (10 cm)
+  robe skirt from pelvis_g: bflap01_g > bflap02_g > bflap03_g > bflap04_g > bflap05_g (10 cm)
+  flap from torsoupr_g: lshldr01_g > lshldr02_g > lshldr03_g (10 cm)
+  flap from torsoupr_g: rshldr01_g > rshldr02_g > rshldr03_g (10 cm)
+  links: near lshldr01_g~rshldr01_g x3
+";
+
+    /// The approved list for KOTOR 2.
+    pub const LOOSE_K2: &str = "\
+3dgui
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (52 cm)
+mainmenu
+  robe skirt from pelvis_g: fflap01_g > fflap02_g > fflap03_g > fflap04_g (21 cm)
+  robe skirt from pelvis_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (25 cm)
+  robe skirt from pelvis_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (27 cm)
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (51 cm)
+  links: near fflap01_g~lflap01_g x5, near fflap01_g~rflap01_g x5
+mainmenu03
+  cape from torsoupr_g: lcape01 > lcape02 > lcape03 > lcape04 (46 cm)
+  cape from torsoupr_g: rcape01 > rcape02 > rcape03 > rcape04 (40 cm)
+  cape from torsoupr_g: mcape01 > mcape02 > mcape03 > mcape04 (43 cm)
+  links: skin lcape01~mcape01 x4, skin rcape01~mcape01 x4
+mainmenu04
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+mainmenu06
+  cape from torsoupr_g: lcape01 > lcape02 > lcape03 > lcape04 (46 cm)
+  cape from torsoupr_g: rcape01 > rcape02 > rcape03 > rcape04 (40 cm)
+  cape from torsoupr_g: mcape01 > mcape02 > mcape03 > mcape04 (43 cm)
+  links: skin lcape01~mcape01 x4, skin rcape01~mcape01 x4
+mainmenu_model
+  robe skirt from pelvis_g: fflap01_g > fflap02_g > fflap03_g > fflap04_g (22 cm)
+  robe skirt from pelvis_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (25 cm)
+  robe skirt from pelvis_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (27 cm)
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (52 cm)
+  links: near fflap01_g~lflap01_g x5, near fflap01_g~rflap01_g x5
+n_darkjhif
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (33 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (40 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (40 cm)
+  links: skin mrobe1_g~lrobe1_g x3, skin mrobe1_g~rrobe1_g x3
+n_darkjhim
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (42 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (43 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (40 cm)
+  links: skin lrobe1_g~mrobe1_g x3, skin rrobe1_g~mrobe1_g x3
+n_darthmalak
+  robe skirt from pelvis_g: cloth_15_g > [cloth_16_g > cloth_18_g (40 cm) | cloth_26_g > cloth_27_g (40 cm)]
+  robe skirt from pelvis_g: cloth_9_g > [cloth_10_g > cloth_11_g > cloth_17_g (40 cm) | cloth_20_g > cloth_21_g > cloth_22_g (43 cm)]
+  robe skirt from pelvis_g: cloth_12_g > [cloth_23_g > cloth_24_g > cloth_25_g (38 cm) | cloth_13_g > cloth_14_g > cloth_19_g (35 cm)]
+  cape from torsoupr_g: cloth_1_g > [cloth_2_g > cloth_4_g > cloth_6_g (60 cm) | cloth_3_g > cloth_5_g > cloth_7_g > cloth_8_g (35 cm)]
+  links: branch cloth_10_g|cloth_20_g x1, branch cloth_16_g|cloth_26_g x1, branch cloth_23_g|cloth_13_g x1, branch cloth_2_g|cloth_3_g x1, root cloth_12_g x4, root cloth_15_g x3, root cloth_1_g x5, root cloth_9_g x4
+n_darthmalak02
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (49 cm)
+n_darthmalak03
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (49 cm)
+n_darthnihilus
+  cape from torsoupr_g: lcape01 > lcape02 > lcape03 > lcape04 (46 cm)
+  cape from torsoupr_g: rcape01 > rcape02 > rcape03 > rcape04 (40 cm)
+  cape from torsoupr_g: mcape01 > mcape02 > mcape03 > mcape04 (43 cm)
+  links: skin lcape01~mcape01 x4, skin rcape01~mcape01 x4
+n_darthrevan
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  hood from head_g: hoodl_g (6 cm)
+  hood from head_g: hood_g (11 cm)
+  hood from head_g: hoodr_g (9 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+  links: near hoodl_g~hood_g x1
+n_darthrevanf
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+n_darthrevanm
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+n_jedirobem
+  robe skirt from pelvis_g: mrobe1_g > mrobe2_g > mrobe3_g (32 cm)
+  robe skirt from pelvis_g: lrobe1_g > lrobe2_g > lrobe3_g (33 cm)
+  robe skirt from pelvis_g: rrobe1_g > rrobe2_g > rrobe3_g (36 cm)
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (23 cm)
+  sleeve from rforearm_g: rsleeve1_g (22 cm)
+  sleeve from lforearm_g: lsleeve1_g (22 cm)
+  links: skin lrobe1_g~frobe1_g x3, skin mrobe1_g~lrobe1_g x3, skin mrobe1_g~rrobe1_g x3, skin rrobe1_g~frobe1_g x3
+n_mandalorian
+  other from rbicep_g: rshldrplate_g (18 cm)
+  other from lbicep_g: lshldrplate_g (26 cm)
+n_talia
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (29 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (8 cm)
+p_atrisbb
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (7 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (7 cm)
+p_handmaidenbb
+  hood from head_g: mhood_g > mfhood_g (16 cm)
+  hood from head_g: rhood_g (21 cm)
+  hood from head_g: lhood_g (21 cm)
+  links: skin mhood_g~lhood_g x2, skin mhood_g~rhood_g x2
+p_handmaidenbd
+  hood from head_g: mhood_g > mfhood_g (16 cm)
+  hood from head_g: rhood_g (21 cm)
+  hood from head_g: lhood_g (21 cm)
+  links: skin mhood_g~lhood_g x2, skin mhood_g~rhood_g x2
+p_kreia1hbb
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near lhood_g~rhood_g x1, near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreia1hstunt01
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreiabb
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreiaevil02
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreiaevil0hbb
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreiaevilbb
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreiastunt
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: rhood_g (10 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near rhood_g~mhood_g x2
+pfbim
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (24 cm)
+  sleeve from rforearm_g: rsleeve1_g (7 cm)
+  sleeve from lforearm_g: lsleeve1_g (15 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (43 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (46 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (46 cm)
+  links: skin mrobe1_g~lrobe1_g x3, skin mrobe1_g~rrobe1_g x3, around frobe1_g~lrobe1_g x3, around frobe1_g~rrobe1_g x3
+pfbl
+  robe skirt from torso_g: mrobe1_g > mrobe2_g (20 cm)
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (17 cm)
+pfbmm
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (5 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (8 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (8 cm)
+  links: skin mrobe1_g~lrobe1_g x3, skin mrobe1_g~rrobe1_g x3
+pfbnm
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (27 cm)
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (8 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (8 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (33 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (37 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (38 cm)
+  links: skin mrobe1_g~lrobe1_g x3, skin mrobe1_g~rrobe1_g x3, around frobe1_g~lrobe1_g x3, around frobe1_g~rrobe1_g x3
+pmbim
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (20 cm)
+  sleeve from rforearm_g: rsleeve1_g (21 cm)
+  sleeve from lforearm_g: lsleeve1_g (21 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (38 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (41 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (41 cm)
+  links: skin lrobe1_g~mrobe1_g x3, skin rrobe1_g~mrobe1_g x3, around frobe1_g~lrobe1_g x3, around frobe1_g~rrobe1_g x3
+pmbmm
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (6 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (7 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (5 cm)
+  links: skin lrobe1_g~mrobe1_g x3, skin rrobe1_g~mrobe1_g x3
+pmbnm
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (23 cm)
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (13 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (13 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (39 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (41 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (41 cm)
+  links: skin lrobe1_g~mrobe1_g x3, skin rrobe1_g~mrobe1_g x3, around frobe1_g~lrobe1_g x3, around frobe1_g~rrobe1_g x3
+";
 }
 
 #[test]

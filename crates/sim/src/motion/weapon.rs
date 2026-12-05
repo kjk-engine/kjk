@@ -1084,7 +1084,7 @@ impl Move<'_, '_> {
             self.lower_weapon(arms);
         }
         let change = arms.fighter.saber.change;
-        if arms.fighter.weapon_wait_ms > 0 {
+        if arms.fighter.weapon_wait_ms > 0 || arms.fighter.shooting.off_ms > 0 {
             if change == Change::None && ready.is_none() {
                 self.torso_follows_legs();
             }

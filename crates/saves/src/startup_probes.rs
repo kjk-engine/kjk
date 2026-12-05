@@ -49,6 +49,7 @@ fn played() -> Played {
         module: "end_m01aa".into(),
         saved: 1_794_317_848,
         won: None,
+        ..Played::default()
     }
 }
 

@@ -59,35 +59,43 @@ impl std::error::Error for DecodeError {}
 pub struct Writer(pub Vec<u8>);
 
 impl Writer {
+    #[inline]
     pub fn u8(&mut self, value: u8) {
         self.0.push(value);
     }
 
+    #[inline]
     pub fn i8(&mut self, value: i8) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
+    #[inline]
     pub fn u16(&mut self, value: u16) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
+    #[inline]
     pub fn u32(&mut self, value: u32) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
+    #[inline]
     pub fn u64(&mut self, value: u64) {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
+    #[inline]
     pub fn f32(&mut self, value: f32) {
         self.u32(value.to_bits());
     }
 
+    #[inline]
     pub fn bytes(&mut self, bytes: &[u8]) {
         self.0.extend_from_slice(bytes);
     }
 
     /// A length (u32) and the bytes.
+    #[inline]
     pub fn section(&mut self, bytes: &[u8]) {
         self.u32(u32::try_from(bytes.len()).expect("sections stay under 4 GB"));
         self.bytes(bytes);
@@ -145,6 +153,7 @@ impl<'a> ByteReader<'a> {
         Ok(found)
     }
 
+    #[inline]
     pub fn take(&mut self, len: usize) -> Result<&'a [u8], DecodeError> {
         let end = self.at.checked_add(len).ok_or(DecodeError::Truncated {
             format: self.format,
@@ -160,35 +169,43 @@ impl<'a> ByteReader<'a> {
         Ok(slice)
     }
 
+    #[inline]
     pub fn u8(&mut self) -> Result<u8, DecodeError> {
         Ok(self.take(1)?[0])
     }
 
+    #[inline]
     pub fn i8(&mut self) -> Result<i8, DecodeError> {
         Ok(i8::from_le_bytes([self.u8()?]))
     }
 
+    #[inline]
     pub fn u16(&mut self) -> Result<u16, DecodeError> {
         Ok(u16::from_le_bytes(self.array()?))
     }
 
+    #[inline]
     pub fn u32(&mut self) -> Result<u32, DecodeError> {
         Ok(u32::from_le_bytes(self.array()?))
     }
 
+    #[inline]
     pub fn u64(&mut self) -> Result<u64, DecodeError> {
         Ok(u64::from_le_bytes(self.array()?))
     }
 
+    #[inline]
     pub fn f32(&mut self) -> Result<f32, DecodeError> {
         Ok(f32::from_bits(self.u32()?))
     }
 
+    #[inline]
     pub fn array<const N: usize>(&mut self) -> Result<[u8; N], DecodeError> {
         Ok(self.take(N)?.try_into().expect("take of N"))
     }
 
     /// A length (u32) and that many bytes.
+    #[inline]
     pub fn section(&mut self) -> Result<&'a [u8], DecodeError> {
         let len = self.u32()? as usize;
         self.take(len)
@@ -202,6 +219,7 @@ impl<'a> ByteReader<'a> {
     }
 
     /// Where the next field starts, for errors.
+    #[inline]
     pub fn at(&self) -> usize {
         self.at
     }

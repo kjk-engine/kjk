@@ -26,8 +26,8 @@ use vfs::Discovery;
 
 use crate::cli_mod::{OutputFormat, exec_check};
 use crate::sample_mods::{
-    SAMPLES, by_id, caster, copy_dir, row_cost, saved_and_loaded, scene_start, scratch, spells_row,
-    stepped, vitality, world, write_files,
+    SAMPLES, Scratch, by_id, caster, copy_dir, row_cost, saved_and_loaded, scene_start, scratch,
+    spells_row, stepped, vitality, world, write_files,
 };
 use crate::scenes::{Stage, seat0};
 
@@ -66,7 +66,9 @@ const PLAIN_LIGHTNING: [(&str, &str); 2] = [
 /// the power is cast on, and the two rows.
 struct Registry {
     discovery: Discovery,
-    scratch: PathBuf,
+    /// The folder of the probes' own layers and copies, deleted when the
+    /// data is dropped.
+    scratch: Scratch,
     stage: Stage,
     target: usize,
     row: u16,
@@ -87,7 +89,7 @@ const CASES: [(&str, Case); 7] = [
 
 pub fn probes() -> Checks {
     let data = open();
-    let checks = CASES
+    CASES
         .iter()
         .map(|&(name, case)| {
             let result = match &data {
@@ -97,11 +99,7 @@ pub fn probes() -> Checks {
             };
             (name, result)
         })
-        .collect();
-    if let Some(Ok(data)) = &data {
-        let _ = std::fs::remove_dir_all(&data.scratch);
-    }
-    checks
+        .collect()
 }
 
 /// The sample mod's folder in the repository.
@@ -137,7 +135,7 @@ fn open() -> Option<Result<Registry, String>> {
     discovery.get(vfs::Game::Kotor2)?;
     Some((|| {
         let scratch = scratch("power-registry");
-        let (stage, row, lightning) = self::stage(&discovery, &scratch, &mod_dir())?;
+        let (stage, row, lightning) = self::stage(&discovery, scratch.path(), &mod_dir())?;
         let (module, tag) = STAGE;
         let target = stage.creature(tag).ok_or(format!("no {tag} in {module}"))?;
         Ok(Registry {
@@ -413,10 +411,10 @@ fn save_and_load(data: &Registry) -> Result<String, String> {
 /// the mod that has no `powers` folder. Co-op peers compare this digest, so
 /// two machines whose mods shape rows differently do not join.
 fn digest(data: &Registry) -> Result<String, String> {
-    let copy = data.scratch.join("storm-bolt-without-powers");
+    let copy = data.scratch.path().join("storm-bolt-without-powers");
     copy_dir(&mod_dir(), &copy).map_err(|e| format!("copying the mod: {e}"))?;
     std::fs::remove_dir_all(copy.join("powers")).map_err(|e| format!("removing powers: {e}"))?;
-    let (without, ..) = stage(&data.discovery, &data.scratch.join("without"), &copy)?;
+    let (without, ..) = stage(&data.discovery, &data.scratch.path().join("without"), &copy)?;
     let shapes = |stage: &Stage| {
         stage
             .level
@@ -511,6 +509,7 @@ fn mod_check(data: &Registry) -> Result<String, String> {
     for (name, text, strict, refusal) in FILES {
         let folder = data
             .scratch
+            .path()
             .join(format!("check-{}", name.replace(' ', "-")));
         copy_dir(&mod_dir(), &folder).map_err(|e| format!("copying the mod: {e}"))?;
         write_files(&folder, &[("powers/storm-bolt.toml", text)])?;
@@ -523,7 +522,7 @@ fn mod_check(data: &Registry) -> Result<String, String> {
             wrong.push(format!("{name}: {out}"));
         }
     }
-    let second = data.scratch.join("storm-bolt-3");
+    let second = data.scratch.path().join("storm-bolt-3");
     write_files(
         &second,
         &[
@@ -538,7 +537,7 @@ fn mod_check(data: &Registry) -> Result<String, String> {
             ),
         ],
     )?;
-    let profile = data.scratch.join("conflict.toml");
+    let profile = data.scratch.path().join("conflict.toml");
     let layers = format!(
         "name = \"conflict\"\ngame = \"tsl\"\n\n[[layers]]\nname = \"base\"\nkind = \"install\"\n\n\
          [[layers]]\nname = \"storm-bolt\"\nkind = \"mod_folder\"\npath = {:?}\n\n\

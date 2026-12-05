@@ -622,7 +622,7 @@ pub(super) fn think(
         let shapes = crate::combat::force::Shapes::of(library);
         let cost = |row: u16| {
             module
-                .power_cost(row, &me_now, party, place, shapes)
+                .power_cost_with_rules(row, &me_now, party, place, shapes, rulebook)
                 .map(|cost| cost * 100)
         };
         // The powers only their impact scripts cast (`force::scripted`).
@@ -664,8 +664,10 @@ pub(super) fn think(
         ) && fighter.weapon_wait_ms <= 0;
         let close = match facts.and_then(|facts| facts.strike) {
             _ if !closes_in => mind::Attack::Swing,
-            Some(strike) => mind::Attack::Blow(super::strikes::strike_reach(&strike, space)),
-            None => mind::Attack::Blow(super::strikes::punch_reach(space)),
+            Some(strike) => mind::Attack::Blow(super::strikes::strike_reach_with_rules(
+                &strike, space, rulebook,
+            )),
+            None => mind::Attack::Blow(super::strikes::punch_reach_with_rules(space, rulebook)),
         };
         let eye = mind::eye(ps);
         let distance = |other: &MotionState| math::length(math::sub(other.origin, ps.origin));
@@ -1504,7 +1506,8 @@ pub(super) fn think(
                 // round.
                 Use::Power(row)
                     if grenade_target.is_some()
-                        && items::use_of_with_rules(row, rulebook) == Some(items::Use::Grenade)
+                        && items::use_of_with_rules(row, rulebook)
+                            .is_some_and(items::Use::thrown)
                         && fighter.pack.left_of(&me.items, row).is_some() =>
                 {
                     let (at_pos, aim_pos) = grenade_target.expect("checked above");

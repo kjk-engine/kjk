@@ -1041,7 +1041,13 @@ pub fn worn_with_rules(
     book: &rules::RuleBook,
 ) {
     let gear = &sheet.gear;
-    fighter.effects.worn_immune = gear.immune;
+    let immune = gear.immune
+        | if sheet.mastery_poison_immune_with_rules(book) {
+            1 << crate::combat::force::crowd::immunity::POISON
+        } else {
+            0
+        };
+    fighter.effects.worn_immune = immune;
     // A Constitution lost takes the hit points over the maximum with it.
     fighter.hp = fighter.hp.min(i32::from(sheet.max_hp) * 100);
     let light = super::gear::traits::LIGHT;
@@ -1423,6 +1429,13 @@ pub fn sheet_now_with_rules(
     }
     if effects.sum(Modifies::AssuredHit, now) > 0 {
         sheet.flags |= super::sheet::flags::ASSURED_HIT;
+    }
+    let mastery_abs = sheet.mastery_abilities_with_rules(book);
+    for (score, add) in sheet.abilities.iter_mut().zip(mastery_abs) {
+        *score = score.saturating_add(add);
+    }
+    if sheet.mastery_poison_immune_with_rules(book) {
+        sheet.gear.immune |= 1 << crate::combat::force::crowd::immunity::POISON;
     }
     capped(&worn, &mut sheet);
     // Fury's kills add to its weapons' damage past the caps (TSL's damage

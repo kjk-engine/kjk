@@ -40,9 +40,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::Core3d;
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::prelude::*;
+use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
@@ -519,10 +521,18 @@ impl QueryGpu {
     }
 }
 
+type RoomQueryView<'w> = (
+    &'w ExtractedView,
+    &'w ExtractedCamera,
+    &'w ViewDepthStencilTexture,
+    &'w Msaa,
+    Option<&'w MainPassResolutionOverride>,
+);
+
 /// Draws each asked room's box against the opaque depth inside its own
 /// occlusion query, then copies the answers where the CPU can read them.
 fn query_rooms(
-    view: ViewQuery<(&ExtractedView, &ViewDepthStencilTexture, &Msaa), With<QueryView>>,
+    view: ViewQuery<RoomQueryView<'_>, With<QueryView>>,
     boxes: Res<QueryBoxes>,
     mut gpu: ResMut<QueryGpu>,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
@@ -531,7 +541,8 @@ fn query_rooms(
     if boxes.boxes.is_empty() {
         return;
     }
-    let (extracted, depth, msaa) = view.into_inner();
+    let (extracted, camera, depth, msaa, resolution) = view.into_inner();
+    let viewport = Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution);
     let Some(index) = gpu.free_slot(&device) else {
         return;
     };
@@ -573,6 +584,16 @@ fn query_rooms(
             occlusion_query_set: Some(&slot.set),
             multiview_mask: None,
         });
+        if let Some(vp) = &viewport {
+            pass.set_viewport(
+                vp.physical_position.x as f32,
+                vp.physical_position.y as f32,
+                vp.physical_size.x as f32,
+                vp.physical_size.y as f32,
+                vp.depth.start,
+                vp.depth.end,
+            );
+        }
         pass.set_pipeline(&pipeline);
         pass.set_vertex_buffer(0, *slot.vertices.slice(..));
         let per_box = BOX_TRIANGLES.len() as u32;

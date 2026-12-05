@@ -4,15 +4,15 @@
 //!   plus half a point for each point of its Wisdom modifier
 //!   (`force::combat_rate`), and out of combat its pool refills in 15
 //!   seconds;
-//! - toggled powers no longer stop regeneration, and a power it paid for
-//!   stops it for 1 second (`ForceState::cast_pause_until`);
+//! - toggled powers and Force Jump pause regeneration while active, and a
+//!   power paid for stops it for 1 second (`ForceState::cast_pause_until`);
 //! - a character without the Force refills its Stamina tick for tick the
 //!   same in combat as out of it, in 15 seconds;
 //! - a Jedi level adds the Force die plus the Wisdom and Charisma
 //!   modifiers to the pool (`Sheet::force_points`);
 //! - a lightsaber special counts a Force pool as at most 40 points
 //!   (`Kit::charged_pool`), and Stamina whole;
-//! - Cure, Heal and Master Heal cost twice their listed Force points;
+//! - Cure, Heal and Master Heal use their listed Force points;
 //! - a party member in a module stays on in-combat regeneration while a
 //!   hostile foe fights near the party even past `COMBAT_MS`, and switches
 //!   to out-of-combat refill as soon as the foe falls.
@@ -149,13 +149,16 @@ fn refills_out_of_combat() -> Result<String, String> {
 type Toggle = fn(&mut ForceState);
 
 /// A running Force Speed, Force Armor, Force Immunity, Affect Mind, Fury or
-/// Force Sight leaves regeneration in combat at its rate.
-fn toggles_regenerate() -> Result<String, String> {
+/// Force Sight pauses Force point regeneration in combat (0 gained while active).
+fn toggles_pause_regeneration() -> Result<String, String> {
     let toggles: [(&str, Toggle); 6] = [
         ("speed", |force| force.speed_until = u64::MAX),
         ("armor", |force| force.protect_until = u64::MAX),
         ("immunity", |force| force.absorb_until = u64::MAX),
-        ("mind", |force| force.trick_until = u64::MAX),
+        ("mind", |force| {
+            force.trick_until = u64::MAX;
+            force.tricked = 1;
+        }),
         ("fury", |force| force.rage_until = u64::MAX),
         ("sight", |force| force.sight_until = u64::MAX),
     ];
@@ -165,8 +168,8 @@ fn toggles_regenerate() -> Result<String, String> {
         seen.push((name, gained.last().copied().unwrap_or(0)));
     }
     check(
-        seen.iter().all(|(_, fp)| *fp == 400),
-        format!("after 2 s {seen:?}, want 400 each"),
+        seen.iter().all(|(_, fp)| *fp == 0),
+        format!("after 2 s {seen:?}, want 0 each while toggled"),
     )
 }
 
@@ -286,29 +289,33 @@ fn kata_cost() -> Result<String, String> {
     check(seen == want, format!("kata {seen:?}, want {want:?}"))
 }
 
-/// Cure, Heal and Master Heal cost twice their listed Force points, while
-/// other powers keep their listed cost.
-fn heal_cost_doubled() -> Result<String, String> {
+/// Cure, Heal and Master Heal use their listed Force points (`cost_times = 1.0`),
+/// matching other powers, before alignment and room adjustments.
+fn heal_uses_listed_cost() -> Result<String, String> {
     use crate::combat::spells::{
         FORCE_POWER_CURE, FORCE_POWER_FORCE_BARRIER, FORCE_POWER_HEAL, FORCE_POWER_MASTER_HEAL,
     };
     let ground = crate::determinism::proving_ground();
     let mut module = (**ground.module().ok_or("no module")?).clone();
-    let rows = [
-        FORCE_POWER_CURE,
-        FORCE_POWER_HEAL,
-        FORCE_POWER_MASTER_HEAL,
-        FORCE_POWER_FORCE_BARRIER,
+    let cases = [
+        (FORCE_POWER_CURE, 30),
+        (FORCE_POWER_HEAL, 30),
+        (FORCE_POWER_MASTER_HEAL, 25),
+        (FORCE_POWER_FORCE_BARRIER, 20),
     ];
-    let max_row = rows.into_iter().map(usize::from).max().unwrap_or(0);
+    let max_row = cases
+        .into_iter()
+        .map(|(r, _)| usize::from(r))
+        .max()
+        .unwrap_or(0);
     module.force_costs = vec![0; max_row + 1];
-    for row in rows {
-        module.force_costs[usize::from(row)] = 20;
+    for (row, cost) in cases {
+        module.force_costs[usize::from(row)] = cost;
     }
     let caster = Sheet::dev_jedi();
-    let got: Vec<Option<i32>> = rows
+    let got: Vec<Option<i32>> = cases
         .into_iter()
-        .map(|row| {
+        .map(|(row, _)| {
             module.power_cost(
                 row,
                 &caster,
@@ -318,7 +325,7 @@ fn heal_cost_doubled() -> Result<String, String> {
             )
         })
         .collect();
-    let want = vec![Some(40), Some(40), Some(40), Some(20)];
+    let want = vec![Some(30), Some(30), Some(25), Some(20)];
     check(got == want, format!("costs {got:?}, want {want:?}"))
 }
 
@@ -426,12 +433,12 @@ pub fn probes() -> Checks {
         ("master_in_combat", in_combat(jedi(20, 18, 10, 200), 300)),
         ("low_wisdom_in_combat", in_combat(jedi(5, 6, 10, 40), 100)),
         ("refills_out_of_combat", refills_out_of_combat()),
-        ("toggles_regenerate", toggles_regenerate()),
+        ("toggles_pause_regeneration", toggles_pause_regeneration()),
         ("pause_after_power", pause_after_power()),
         ("stamina_unchanged", stamina_unchanged()),
         ("pool_per_level", pool_per_level()),
         ("kata_cost", kata_cost()),
-        ("heal_cost_doubled", heal_cost_doubled()),
+        ("heal_uses_listed_cost", heal_uses_listed_cost()),
         (
             "party_combat_state_gates_refill",
             party_combat_state_gates_refill(),

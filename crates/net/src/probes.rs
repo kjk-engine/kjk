@@ -1515,6 +1515,36 @@ pub fn handshake() -> Probes {
             && Client::new(NetTime(0), me, 1, too_many, None).is_err(),
         format!("longest Deny {:?} B", longest.map(|bytes| bytes.len())),
     );
+    // Credentials at every limit are far longer than one datagram. The
+    // client removes group lists until they fit, and the host still
+    // refuses a different digest without naming groups.
+    let game = |at: usize| GameFingerprint {
+        game: format!("{at}").repeat(MAX_TEXT),
+        digest: [at as u8; 32],
+        groups: vec![("g".repeat(MAX_TEXT), [0; 32]); MAX_GROUPS],
+    };
+    let largest = Credentials {
+        build: "b".repeat(MAX_TEXT),
+        name: "n".repeat(MAX_TEXT),
+        reconnect: Some(u64::MAX),
+        games: (0..MAX_GAMES).map(game).collect(),
+    };
+    let trimmed = Credentials {
+        games: vec![GameFingerprint {
+            digest: [99; 32],
+            groups: Vec::new(),
+            ..host.games[0].clone()
+        }],
+        ..host.clone()
+    };
+    let trimmed_refusal = Credentials::check(&host, &trimmed);
+    probes.check(
+        "handshake: groups removed to fit",
+        "credentials at every limit join with their group lists removed, and a host refuses different data from such a client without naming groups",
+        Client::new(NetTime(0), me, 1, largest, Some(JoinKey::new("blue milk"))).is_ok()
+            && matches!(&trimmed_refusal, Err(Refusal::GameData { groups, .. }) if groups.is_empty()),
+        format!("refusal {trimmed_refusal:?}"),
+    );
     probes.check(
         "handshake: no amplification",
         "no reply of the server in this probe is larger than the request it answers",

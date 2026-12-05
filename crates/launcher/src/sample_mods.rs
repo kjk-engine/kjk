@@ -65,12 +65,28 @@ pub(crate) fn spells_row(resolver: &Resolver, label: &str) -> Result<u16, String
     u16::try_from(row).map_err(|_| format!("{label} at row {row}"))
 }
 
+/// A scratch folder. Dropping it deletes the folder, so the folder is gone
+/// even when a probe group fails after making it.
+pub(crate) struct Scratch(PathBuf);
+
+impl Scratch {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// An empty scratch folder named `name` and this process's id, in the
 /// system's temporary folder.
-pub(crate) fn scratch(name: &str) -> PathBuf {
+pub(crate) fn scratch(name: &str) -> Scratch {
     let folder = std::env::temp_dir().join(format!("kjk-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
-    folder
+    Scratch(folder)
 }
 
 /// Copies the folder `from` to `to`, with every file under it.

@@ -55,6 +55,8 @@ pub struct BarUse {
     pub force: Option<u16>,
     /// The button bits the slot in use holds down (`sim::input::buttons`).
     pub buttons: u16,
+    /// The hold bits the slot in use holds down (`sim::holds`).
+    pub holds: u8,
     /// The actions the slot in use sends this frame.
     pub actions: Vec<Action>,
     /// The slot in use, from 0, whether or not the character can use what
@@ -310,7 +312,10 @@ pub fn slot_use(
                 out.actions.push(Action::Grenade(GrenadeOrder::Toggle));
             }
         }
-        Content::Item(shelf) => out.buttons = shelf.button(),
+        Content::Item(shelf) => {
+            out.buttons = shelf.button();
+            out.holds = shelf.holds();
+        }
         // The sim lays a mine and turns stealth on or off as its button
         // goes down (`world::covert`), so the button is held with the key.
         Content::Mine => {
@@ -1053,10 +1058,11 @@ pub mod probes {
     }
 
     /// The bar setup screen's description of Stun and of Stasis goes on
-    /// with the rulebook's lines, as the abilities page's does. The line on
-    /// the longest a stun lasts is among them, so the player reads the time
-    /// the game plays by beside the time KOTOR's own description gives
-    /// (Discord report, 2026-11-17). Needs KOTOR's install.
+    /// with the rulebook's lines, as the abilities page's does. The
+    /// paragraph on stuns and holds (`force.crowd`), which says the longest a
+    /// hold lasts, is among them, so the player reads the time the game plays
+    /// by beside the time KOTOR's own description gives (Discord report,
+    /// 2026-11-17). Needs KOTOR's install.
     fn rulebook_in_descriptions() -> Result<String, String> {
         use sim::combat::spells::{FORCE_POWER_STASIS as STASIS, FORCE_POWER_STUN as STUN};
         let discovery = crate::discover();
@@ -1064,7 +1070,7 @@ pub mod probes {
             return check(true, "k1: no install".into());
         };
         let longest = rules::applying("spell:FORCE_POWER_STUN")
-            .find(|entry| entry.path == "force.crowd.hold_ms")
+            .find(|entry| entry.path == "force.crowd")
             .map(|entry| {
                 entry
                     .summary
@@ -1072,7 +1078,7 @@ pub mod probes {
                     .collect::<Vec<_>>()
                     .join(" ")
             })
-            .ok_or("the rulebook has no maximum stun time for Stun")?;
+            .ok_or("the rulebook has no paragraph on how long Stun holds")?;
         let stack = ui::screen::Stack::new(ui::screens::open);
         let mut gui = crate::ui_view::Ui::new(stack, Some(assets), Default::default(), true);
         let (sheet, _) = soldier();
@@ -1082,10 +1088,12 @@ pub mod probes {
             mine: None,
             devices: &[],
         };
+        // The description is in the talk table's encoding, as the game's
+        // fonts draw it (the paragraph's "90°" one byte there).
+        let quoted = crate::rulebook_text::game_bytes(&longest);
         let quotes = [STUN, STASIS].map(|row| {
             let told = crate::hud::bar_description(&mut gui, Content::Power(row), &sheet, stock);
-            told.windows(longest.len())
-                .any(|part| part == longest.as_bytes())
+            told.windows(quoted.len()).any(|part| part == quoted)
         });
         check(
             quotes == [true, true],
@@ -1105,6 +1113,7 @@ pub mod probes {
         BarUse {
             force,
             buttons,
+            holds: 0,
             actions,
             held: None,
             // A mine being laid keeps the character still.
@@ -1275,7 +1284,7 @@ pub mod probes {
             ),
         ];
         // Grenades are readied by their press (the cases above). Every
-        // other kind of item holds its button down while the key is held.
+        // other kind of item holds its buttons or hold bits down while held.
         cases.extend(
             Shelf::ALL
                 .into_iter()
@@ -1288,7 +1297,10 @@ pub mod probes {
                         false,
                         true,
                         None,
-                        uses(None, shelf.button(), vec![]),
+                        BarUse {
+                            holds: shelf.holds(),
+                            ..uses(None, shelf.button(), vec![])
+                        },
                     )
                 }),
         );
@@ -1311,13 +1323,14 @@ pub mod probes {
     }
 
     /// Every kind of content.
-    const CONTENTS: [(Content, bool); 9] = [
+    const CONTENTS: [(Content, bool); 10] = [
         (Content::Power(PUSH), true),
         (Content::Power(HEAL), false),
         (Content::Item(Shelf::Medpac), false),
         (Content::Item(Shelf::Stim), false),
         (Content::Item(Shelf::Shield), false),
         (Content::Item(Shelf::Grenade), false),
+        (Content::Item(Shelf::Launcher), false),
         (Content::Mine, false),
         (Content::Stealth, false),
         (Content::Feat(FeatLine::PowerAttack), false),
