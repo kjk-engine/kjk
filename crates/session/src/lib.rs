@@ -358,16 +358,22 @@ impl AreaCache {
         // the area is built for, and its table changes, are the book's.
         let edition = rules::EDITION.to_le_bytes();
         let collision = [request.collision.code()];
+        // A level editor project changes the area: its bakes are its own.
+        let project = level_edit::active::digest(&request.game, &request.module);
+        let mut parts: Vec<&[u8]> = vec![
+            &bakes.world,
+            request.game.as_bytes(),
+            request.module.as_bytes(),
+            &clearance,
+            &edition,
+            &collision,
+        ];
+        if let Some(project) = &project {
+            parts.push(project);
+        }
         let key = store::Key::of(
             &format!("{AREA_FORMAT}/{}", collision_odyssey::BUILDER),
-            &[
-                &bakes.world,
-                request.game.as_bytes(),
-                request.module.as_bytes(),
-                &clearance,
-                &edition,
-                &collision,
-            ],
+            &parts,
         );
         let kind = format!("bake/{}/{AREA_FORMAT}", request.game);
         let area = bakes
@@ -748,7 +754,7 @@ pub fn plan_with(
                 .with_placeables(placeables)
                 .with_waypoints(waypoints)
                 .with_stores(stores)
-                .with_quests(journal::quests(source))
+                .with_quests(journal::quests(source, &request.game))
                 .with_experience(journal::experience(source))
                 .with_classes(classes::classes(source))
                 .with_workshop(workshop::workshop(source));
@@ -834,6 +840,8 @@ fn build_area(
 ) -> Result<Area, PlanError> {
     let clip = collision_odyssey::built_in_clip(&request.game, &request.module)
         .map_err(PlanError::Data)?;
+    // A level editor project's boxes and solid props (`level_edit`).
+    let clip = level_edit::active::clip_for(&request.game, &request.module, clip);
     let surfaces = collision_odyssey::Surfaces::read(source).ok_or(PlanError::NoSurfaces)?;
     let loader = collision_odyssey::Loader { source };
     let built = collision_odyssey::build_area(
@@ -844,19 +852,38 @@ fn build_area(
         &request.collision.options(),
     );
     progress(PLAN_COLLISION);
-    let walkable = built.nav_faces();
-    let mut nav = collision::nav::NavMesh::build_with_walk_radius(
-        &walkable,
-        sim::walk::CLEARANCE * collision::UNIT,
-        rules::walking::walkmesh::RADIUS_M,
-    );
+    // A level editor project's changes to the navigation mesh.
+    let walkable = level_edit::active::nav_faces(&request.game, &request.module, built.nav_faces());
+    let radius = sim::walk::CLEARANCE * collision::UNIT;
+    let walk_radius = rules::walking::walkmesh::RADIUS_M;
+    // Rooms cut from a Jedi Academy level have floors that meet as that
+    // level's do, and are joined as its are.
+    let rooms = area.rooms.iter().map(|room| room.model.as_str());
+    let ja = level_edit::ja_rooms::holds_made(&request.game, rooms);
+    let mut nav = if ja {
+        asset_ja::level_collision::joined_nav(&walkable, &built.level, radius, walk_radius)
+    } else {
+        collision::nav::NavMesh::build_with_walk_radius(&walkable, radius, walk_radius)
+    };
     progress(PLAN_NAV);
-    nav.mark(&built.level);
-    nav.compute_clearance(&|idx| {
+    let is_placeable = |idx: u32| {
         area.instances
             .get(idx as usize)
             .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
-    });
+    };
+    if ja {
+        asset_ja::level_collision::mark_joined(&mut nav, &built.level);
+        asset_ja::level_collision::clearance_joined(&mut nav, &is_placeable);
+    } else {
+        nav.mark(&built.level);
+        nav.compute_clearance(&is_placeable);
+    }
+    // Its links between floors. One over no floor, or between floors
+    // joined already, is left out; the level editor says why.
+    let _ = nav.add_links(&level_edit::active::nav_links(
+        &request.game,
+        &request.module,
+    ));
     Ok(Area {
         collision: Arc::new(built.level),
         nav: Arc::new(nav),

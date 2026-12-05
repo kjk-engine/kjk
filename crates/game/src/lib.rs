@@ -109,6 +109,7 @@ mod hud;
 pub mod import_verbs;
 pub mod installs;
 mod ja_footsteps;
+pub mod lamps;
 mod landing_fx;
 pub mod launch_times;
 pub mod leader_view;
@@ -175,6 +176,7 @@ pub mod rt_gi;
 mod rulebook_text;
 pub mod splash;
 pub mod ssr;
+pub mod sun;
 pub mod volumetrics;
 pub mod water_sdf;
 pub mod water_spectrum;
@@ -191,6 +193,7 @@ pub mod story_watch;
 pub mod held_probes;
 pub mod particle_light;
 mod particle_surfaces;
+pub mod project_props;
 pub mod ray_structures;
 mod remote_view;
 pub mod render_facts;
@@ -215,6 +218,8 @@ pub mod settings;
 pub mod setup;
 pub use settings::{key_bindings, key_rows};
 pub use warmup::LATE_PIPELINE;
+pub mod ambient_fx;
+pub mod ja_made;
 mod severing;
 pub mod shader_checks;
 pub(crate) mod shader_data;
@@ -230,6 +235,7 @@ mod sim_view;
 pub mod sim_worker;
 pub mod skeleton;
 mod skin_once;
+mod sky_box;
 pub mod solo;
 #[cfg(feature = "probes")]
 pub use solo::reload_probes as solo_reload_probes;
@@ -620,7 +626,7 @@ pub fn world_data_with_profile(
                     started.elapsed().as_secs_f64()
                 );
             }
-            let world = opened.world(&print);
+            let world = opened.compared(&print);
             Ok(net::handshake::GameFingerprint {
                 game: game.key().to_string(),
                 digest: world.digest,
@@ -799,6 +805,10 @@ pub fn k1_open(
 pub fn k1_resolver() -> Option<vfs::resolver::Resolver> {
     k1_index().and_then(|index| k1_open(&index, None).ok())
 }
+
+/// The commit this game was built from (`stamp.rs`), for programs built on
+/// it (the level editor's projects say which kjk wrote them).
+pub const GIT_SHA: &str = env!("KJK_GIT_SHA");
 
 /// The installs this machine has. Variables come from the environment first,
 /// then the folders the player chose in the setup (`setup`, kept in the

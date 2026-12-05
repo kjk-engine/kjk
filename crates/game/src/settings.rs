@@ -2054,6 +2054,9 @@ impl Settings {
 
     /// The original game's lighting, or kjk's own with glow (the options'
     /// Lighting), for the area drawn now (`lighting_bakes::chosen`).
+    ///
+    /// `KJK_LIGHTING` (`rolloff::forced`, `kjk --lighting`) lights the run
+    /// as it says in place of the options, without changing them.
     pub fn lighting(&self) -> crate::rolloff::LightingMode {
         self.lighting_for(crate::lighting_bakes::chosen())
     }
@@ -2067,6 +2070,9 @@ impl Settings {
     fn lighting_for(&self, lightmaps: bool) -> crate::rolloff::LightingMode {
         if lightmaps {
             return crate::rolloff::LightingMode::Baked;
+        }
+        if let Some(forced) = crate::rolloff::forced() {
+            return crate::rolloff::LightingMode::named(forced);
         }
         let value = self.values.get("display.lighting");
         crate::rolloff::LightingMode::named(value.map_or("classic", String::as_str))

@@ -1368,6 +1368,59 @@ fn next_corner_index_profile(
     (0..corners.len()).find(|&index| !done(index))
 }
 
+/// A standing character's origin (units) where its feet are at `feet`
+/// (metres), as a route's corners are.
+fn origin_at(feet: Vec3) -> Vec3 {
+    let [x, y, z] = math::scale(feet, 1.0 / UNIT);
+    [x, y, z - motion::SOLE_Z]
+}
+
+/// How near (units, seen from above) where a link leaves a walker jumps.
+const TAKE_OFF: f32 = rules::walking::route::TAKE_OFF;
+
+/// Whether a walker at `at` (its origin) stands on the floor a link leaves
+/// from at `leave` (an origin too): no more than `floor_below_m` over it
+/// and `floor_above_m` under it (`book`), as far as a character finds its
+/// floor.
+/// Seen from above alone, a walker on a storey right under where a link
+/// leaves stood there too, and jumped from the wrong floor.
+fn on_floor_of(at: Vec3, leave: Vec3, book: &rules::RuleBook) -> bool {
+    let over = (at[2] - leave[2]) * UNIT;
+    let searches = &book.walking.searches;
+    (-searches.floor_above_m..=searches.floor_below_m).contains(&over)
+}
+
+/// The link a walker at `at` (its origin) crosses making for `corner`: one
+/// whose landing is `corner` (exactly: the walk makes for a link's landing
+/// only as `across_link` gives it), with where it leaves within
+/// `TAKE_OFF`. Its kind, and where it leaves (an origin). The walker may
+/// be in the air over it by now, so its height is not asked here.
+fn crossing(level: &Level, at: Vec3, corner: Vec3) -> Option<(collision::nav::LinkKind, Vec3)> {
+    let nav = level.nav()?;
+    let same = |a: Vec3, b: Vec3| (0..3).all(|axis| a[axis].to_bits() == b[axis].to_bits());
+    nav.links.iter().find_map(|link| {
+        let ways = [(link.from, link.to), (link.to, link.from)];
+        let take = if link.kind == collision::nav::LinkKind::Jump {
+            2
+        } else {
+            1
+        };
+        ways.into_iter().take(take).find_map(|(leave, land)| {
+            let leave = origin_at(leave);
+            (same(origin_at(land), corner) && math::flat_distance(leave, at) <= TAKE_OFF)
+                .then_some((link.kind, leave))
+        })
+    })
+}
+
+/// Whether `walker` is crossing a link (a jump or a drop) from where
+/// `player` stands: the steps it takes then may go off the floor.
+pub fn crossing_link(level: &Level, walker: &Walker, player: &MotionState) -> bool {
+    walker
+        .waypoint
+        .is_some_and(|corner| crossing(level, player.origin, corner).is_some())
+}
+
 /// The command that runs `player` at `corner`, looking level at it.
 pub fn toward(player: &MotionState, corner: Vec3) -> Command {
     let (_, yaw) = mind::aim(player.origin, corner);
@@ -2026,6 +2079,16 @@ impl Walker {
         if !kotor_escalating && now_ms < self.aside_until_ms {
             command.right = if self.stalls % 4 == 1 { 127 } else { -127 };
         }
+        // A link's jump: from the ground where it leaves, as a player
+        // jumps (a drop's walker only walks off), and from the link's own
+        // floor (`on_floor_of`).
+        if player.ground.is_some()
+            && crossing(level, player.origin, corner).is_some_and(|(kind, leave)| {
+                kind == collision::nav::LinkKind::Jump && on_floor_of(player.origin, leave, book)
+            })
+        {
+            command.up = i8::MAX;
+        }
         command
     }
 
@@ -2110,19 +2173,93 @@ impl Walker {
                 self.route_left_mm = 0;
                 true
             } else {
-                self.waypoint = back.filter(|_| under.is_none());
-                self.next = None;
-                self.route_left_mm = 0;
-                false
+                self.off_route(
+                    level,
+                    at,
+                    (active_state, walled),
+                    skip,
+                    profile,
+                    (back, under),
+                    book,
+                )
             }
         } else {
-            self.waypoint = back.filter(|_| under.is_none());
-            self.next = None;
-            self.route_left_mm = 0;
-            false
+            self.off_route(
+                level,
+                at,
+                (state, walled),
+                skip,
+                profile,
+                (back, under),
+                book,
+            )
         };
         self.best = f32::MAX;
         has_route
+    }
+
+    /// The waypoint where no way leads on foot: across a project's link
+    /// between floors (`across_link`), else back onto the mesh (`back`,
+    /// unless the walker stands on it, `under`). Whether a link leads on.
+    #[allow(clippy::too_many_arguments)]
+    fn off_route(
+        &mut self,
+        level: &Level,
+        at: Vec3,
+        (state, walled): (&dyn Fn(u32) -> ObjectState, &dyn Fn(u32) -> bool),
+        skip: bool,
+        profile: collision::nav::NavProfile,
+        (back, under): (Option<Vec3>, Option<Vec3>),
+        book: &rules::RuleBook,
+    ) -> bool {
+        let link = self.across_link(level, at, state, walled, skip, profile, book);
+        self.waypoint = link.or(back.filter(|_| under.is_none()));
+        self.next = None;
+        self.route_left_mm = 0;
+        link.is_some()
+    }
+
+    /// Where no way leads on foot, the way by a project's links between
+    /// floors (`collision::nav::NavMesh::first_link`): the next corner to
+    /// where the first link leaves, or, standing there, its landing. `None`
+    /// on a level without links, so every other walk is as it was. The
+    /// links join the `JaBox` islands. The way to where a link leaves is
+    /// found with the walker's own `profile`.
+    #[allow(clippy::too_many_arguments)]
+    fn across_link(
+        &self,
+        level: &Level,
+        at: Vec3,
+        state: &dyn Fn(u32) -> ObjectState,
+        walled: &dyn Fn(u32) -> bool,
+        skip: bool,
+        profile: collision::nav::NavProfile,
+        book: &rules::RuleBook,
+    ) -> Option<Vec3> {
+        let nav = level.nav()?;
+        if nav.links.is_empty() {
+            return None;
+        }
+        let (below, above) = (
+            book.walking.searches.floor_below_m,
+            book.walking.searches.floor_above_m,
+        );
+        let here = nav.island_at(soles(at), below, above)?;
+        let there = nav.island_at(soles(self.goal), below, above)?;
+        let (leave, land) = nav.first_link(here, there)?;
+        let (leave, land) = (origin_at(leave), origin_at(land));
+        // Standing where the link leaves, on its floor (`on_floor_of`). A
+        // walker under it, on a lower storey of the same island, walks up
+        // to it first.
+        if math::flat_distance(leave, at) <= REACHED && on_floor_of(at, leave, book) {
+            return Some(land);
+        }
+        let corners =
+            route_round_profile_with_rules(level, at, leave, state, walled, profile, book)?;
+        next_corner_index_profile(
+            level, &corners, at, skip, false, state, walled, profile, book,
+        )
+        .map(|index| corners[index])
     }
 
     /// After a stall, a body standing in the way to the corner (`bodies`:

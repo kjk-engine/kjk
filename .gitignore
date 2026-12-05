@@ -9,6 +9,8 @@
 /design/promo/
 /.claude/launch.json
 THIRD-PARTY-LICENSES.html
+
+# Python's compiled files, made when the level editor's benchmarks import each other.
 __pycache__/
 
 # Proprietary NVIDIA NGX / DLSS / Streamline binaries (do not commit or redistribute)
