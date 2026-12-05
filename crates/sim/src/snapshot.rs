@@ -3782,6 +3782,9 @@ pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::
     if versions.snapshot >= crate::since::snapshot::FEAT_MISSING_FEATS.1 {
         out.u8(sheet.weapon_master_level);
     }
+    if versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1 {
+        out.u8(sheet.mastery);
+    }
 }
 
 /// Reads what `encode_sheet` wrote. A snapshot older than a part reads
@@ -3802,6 +3805,9 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     }
     if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
         sheet.weapon_master_level = input.u8()?;
+    }
+    if input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
+        sheet.mastery = input.u8()?;
     }
     Ok(sheet)
 }

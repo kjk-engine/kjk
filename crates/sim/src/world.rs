@@ -1076,9 +1076,10 @@ impl SimWorld {
             .find(|(_, avatar, ..)| avatar.0 == seat)
             .map(|(id, _, sheet, fighting)| (id.0, sheet, fighting))
             .ok_or(format!("seat {} has no character", seat.0))?;
-        let (made, career, unspent) =
+        let (mut made, career, unspent) =
             crate::creation::sheet(&classes, creation, sheet.0.faction)
                 .map_err(|refused| format!("creation refused: {refused:?}"))?;
+        made.mastery = crate::combat::sheet::mastery::of_classes(&career, true);
         sheet.0 = made;
         fighting.0 = Fighter::of(&made);
         fighting.0.stance_set = stance;
@@ -1187,6 +1188,7 @@ impl SimWorld {
         made.bonus_fp = was.bonus_fp;
         made.save_bonus = was.save_bonus;
         made.weapon_master_level = was.weapon_master_level;
+        made.mastery = was.mastery;
         sheet.0 = crate::inventory::dress(made, worn.iter().map(|(slot, facts)| (*slot, facts)));
         fighting.0 = Fighter::of(&sheet.0);
         self.set_script_state(state);

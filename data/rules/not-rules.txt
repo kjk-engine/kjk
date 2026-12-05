@@ -228,6 +228,13 @@ crates/sim/src/combat/sheet.rs DEMOLITIONS  # skills.2da row
 crates/sim/src/combat/sheet.rs DOUBLE  # a bit flag
 crates/sim/src/combat/sheet.rs DROID  # a sheet flag bit; racialtypes.2da row
 crates/sim/src/combat/sheet.rs DROID_INTERFACE  # feat.2da row
+crates/sim/src/combat/sheet.rs ELIGIBLE  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs GUARDIAN  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs CONSULAR  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs SENTINEL  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs WARRIOR_PRESTIGE  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs MYSTIC_PRESTIGE  # a sheet mastery bit
+crates/sim/src/combat/sheet.rs SHADOW_PRESTIGE  # a sheet mastery bit
 crates/sim/src/combat/sheet.rs DROID_TRICK  # feat.2da row
 crates/sim/src/combat/sheet.rs DUAL_STRIKE  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs DUELING  # feat.2da row(s)

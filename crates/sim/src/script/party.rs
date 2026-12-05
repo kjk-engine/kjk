@@ -459,6 +459,7 @@ impl Party {
                     kept.sheet.picks.encode(out);
                     kept.sheet.bar.encode(out);
                     out.u8(kept.sheet.weapon_master_level);
+                    out.u8(kept.sheet.mastery);
                     out.u32(kept.hp as u32);
                     out.u32(kept.fp as u32);
                     out.u8(u8::from(kept.worn.is_some()));
@@ -538,6 +539,9 @@ impl Party {
                         }
                         if input.since(crate::since::save::FEAT_MISSING_FEATS) {
                             sheet.weapon_master_level = input.u8()?;
+                        }
+                        if input.since(crate::since::save::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
+                            sheet.mastery = input.u8()?;
                         }
                         sheet
                     },

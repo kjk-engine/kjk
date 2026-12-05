@@ -594,6 +594,7 @@ fn rules() -> Checks {
         shield_breaker(),
         companion_abilities(),
         dialogue_feats(),
+        alignment_mastery(),
     ]
 }
 
@@ -2560,4 +2561,93 @@ fn dialogue_feats() -> (&'static str, Result<String, String>) {
             (Some("0".into()), Some("0".into())),
         ]);
     ("dialogue_feats", check(ok, format!("{res:?}")))
+}
+
+/// Alignment mastery: extreme light (100) and extreme dark (0) grant each
+/// Jedi or Sith class its mastery bonus dynamically, PC-only in KOTOR 1 and
+/// stacked with prestige classes (plus eligible for companions) in KOTOR 2.
+fn alignment_mastery() -> (&'static str, Result<String, String>) {
+    use crate::combat::Fighter;
+    use crate::combat::effects::sheet_now;
+    use crate::combat::force::crowd::immunity;
+    use crate::combat::sheet::{Ability, flags, mastery};
+
+    let sword = weapon(5, feats::PROFICIENCY_MELEE);
+    let make = |tsl: bool, good_evil: u8, classes: &[(u8, u8)], eligible: bool| {
+        let mut sheet = Sheet {
+            level: 14,
+            abilities: [10; 6],
+            max_fp: 40,
+            good_evil,
+            flags: if tsl { flags::TSL } else { 0 },
+            mastery: mastery::of_classes(classes, eligible),
+            weapons: [Some(sword), None],
+            ..Sheet::commoner()
+        };
+        let fighter = Fighter::of(&sheet);
+        sheet = sheet_now(sheet, &fighter, 0);
+        sheet
+    };
+
+    // K1 Dark Side Guardian (`Orzo Sordana`: Longsword 1d8 + 3 base damage = 1-11 -> 2-19).
+    let longsword = Weapon {
+        dice: 1,
+        die: 8,
+        damage_bonus: 3,
+        ..sword
+    };
+    let ds_guardian = Sheet {
+        abilities: [10; 6],
+        good_evil: 0,
+        mastery: mastery::of_classes(&[(1, 5), (3, 9)], true),
+        weapons: [Some(longsword), None],
+        ..Sheet::commoner()
+    };
+    let ds_range = damage::damage_range(&ds_guardian, &longsword);
+    let off_max = Sheet {
+        good_evil: 1,
+        ..ds_guardian
+    };
+    let near_ds_range = damage::damage_range(&off_max, &longsword);
+
+    // K1 Light Side Guardian (+3 STR), K1 DS Sentinel (Poison Immunity), K1 DS Consular (+50 FP).
+    let k1_ls_guard = make(false, 100, &[(3, 5)], true);
+    let k1_ds_sent = make(false, 0, &[(5, 5)], true);
+    let k1_ds_cons = make(false, 0, &[(4, 5)], true);
+    let k1_cons_base = make(false, 50, &[(4, 5)], true);
+    let k1_comp_ds = make(false, 0, &[(3, 5)], false);
+
+    // K2 stacked base + prestige (Guardian + Weapon Master DS = +2d8, LS = +6 STR; Sentinel DS = +3 DEX; companion eligible).
+    let k2_ds_stack = make(true, 0, &[(3, 15), (11, 3)], true);
+    let k2_ls_stack = make(true, 100, &[(3, 15), (11, 3)], true);
+    let k2_comp_ds_sent = make(true, 0, &[(5, 10)], true);
+
+    let k2_ds_range = damage::damage_range(&k2_ds_stack, &longsword);
+    let poison_ok = k1_ds_sent.gear.immune_to(immunity::POISON);
+    let fp_diff = i32::from(k1_ds_cons.force_points()) - i32::from(k1_cons_base.force_points());
+    let k1_comp_dice = k1_comp_ds.mastery_damage_dice_with_rules(&rules::DEFAULTS);
+
+    let ok = ds_range == (5, 19)
+        && near_ds_range == (4, 11)
+        && k1_ls_guard.abilities[Ability::Strength as usize] == 13
+        && poison_ok
+        && fp_diff == 50
+        && k1_comp_dice == 0
+        && k2_ds_range == (6, 27)
+        && k2_ls_stack.abilities[Ability::Strength as usize] == 16
+        && k2_comp_ds_sent.abilities[Ability::Dexterity as usize] == 13;
+    (
+        "alignment_mastery",
+        check(
+            ok,
+            format!(
+                "k1 ds guard {ds_range:?} (at ge=1 {near_ds_range:?}), ls str {}, sent poison {poison_ok}, \
+                 cons +fp {fp_diff}, k1 comp dice {k1_comp_dice}, k2 ds stack {k2_ds_range:?}, \
+                 k2 ls str {}, k2 comp dex {}",
+                k1_ls_guard.abilities[Ability::Strength as usize],
+                k2_ls_stack.abilities[Ability::Strength as usize],
+                k2_comp_ds_sent.abilities[Ability::Dexterity as usize],
+            ),
+        ),
+    )
 }
