@@ -1,8 +1,9 @@
 //! What keeps the book whole (the approved test `rulebook`, `cargo xtask
 //! rulebook`): every rule read by the code, and no number the sim plays by
-//! kept outside the book. A literal constant in `crates/sim` is either a
-//! rule's alias or listed in `data/rules/not-rules.txt` with why it is no
-//! rule (a table's row, a bit flag, a format's version).
+//! kept outside the book. A literal constant in `crates/sim` or
+//! `crates/sim_core` is either a rule's alias or listed in
+//! `data/rules/not-rules.txt` with why it is no rule (a table's row, a bit
+//! flag, a format's version).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -11,8 +12,16 @@ use crate::{BOOK, Kind};
 
 /// Where the sim's sources are, below the workspace root.
 pub const SIM: &str = "crates/sim/src";
+/// Where the sources of the sim's core crate are, below the workspace root.
+pub const SIM_CORE: &str = "crates/sim_core/src";
 /// The constants that are no rules, below the workspace root.
 pub const NOT_RULES: &str = "data/rules/not-rules.txt";
+/// The manifest of the sim's core crate, below the workspace root.
+pub const SIM_CORE_MANIFEST: &str = "crates/sim_core/Cargo.toml";
+/// The only crates `sim_core` may depend on. The mod host and `sim` both
+/// build on `sim_core`, so a dependency on a game crate would tie the mod
+/// host to the game (`docs/SIM.md`, section "The core crate").
+pub const SIM_CORE_DEPENDENCIES: [&str; 2] = ["bevy_ecs", "blake3"];
 
 /// A literal constant: its file (from the workspace root) and its name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,11 +63,14 @@ fn is_probe(file: &str) -> bool {
     file.contains("probes")
 }
 
-/// The constants `crates/sim` writes as a literal number (or an array or
-/// tuple of them), its probes left out.
+/// The constants `crates/sim` and `crates/sim_core` write as a literal
+/// number (or an array or tuple of them), their probes left out.
 pub fn literal_constants(root: &Path) -> Vec<Literal> {
     let mut out = Vec::new();
-    for path in sources(&root.join(SIM)) {
+    for path in [SIM, SIM_CORE]
+        .iter()
+        .flat_map(|dir| sources(&root.join(dir)))
+    {
         let file = path
             .strip_prefix(root)
             .unwrap_or(&path)
@@ -230,5 +242,30 @@ pub fn problems(root: &Path) -> Vec<String> {
             "{NOT_RULES}: `{key}` names no literal constant now"
         ));
     }
+    out
+}
+
+/// The dependencies that the text of `sim_core`'s `Cargo.toml` names and
+/// that are not in `SIM_CORE_DEPENDENCIES`. Every dependency table counts:
+/// `[dependencies]`, `[build-dependencies]`, `[dev-dependencies]`, the
+/// tables of one target, and a table for one dependency such as
+/// `[dependencies.name]`.
+pub fn foreign_core_dependencies(manifest: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_table = false;
+    for line in manifest.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            let header = line.trim_matches(|c| c == '[' || c == ']').trim();
+            in_table = header.ends_with("dependencies");
+            if let Some((_, name)) = header.split_once("dependencies.") {
+                out.push(name.trim_matches('"').to_string());
+            }
+        } else if in_table && !line.is_empty() {
+            let name = line.split(['=', '.']).next().unwrap_or("");
+            out.push(name.trim().trim_matches('"').to_string());
+        }
+    }
+    out.retain(|name| !SIM_CORE_DEPENDENCIES.contains(&name.as_str()));
     out
 }

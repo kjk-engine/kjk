@@ -209,6 +209,7 @@ mod movement;
 #[cfg(feature = "probes")]
 pub mod push_probes;
 mod shut_in;
+mod stages;
 pub(crate) mod state;
 #[cfg(feature = "probes")]
 pub mod step_down_probes;
@@ -218,6 +219,9 @@ pub(crate) use movement::*;
 #[cfg(feature = "probes")]
 pub(crate) use sabers::parries_held;
 pub use sabers::seen_cuts;
+pub use stages::{Phase, Stage};
+#[cfg(feature = "probes")]
+pub use stages::{ScheduledSystem, scheduled_systems, stage_order};
 use {bolts::*, harm::*, state::*};
 pub use {firing::*, interaction::*, level::*};
 

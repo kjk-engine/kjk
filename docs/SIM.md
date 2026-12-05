@@ -115,6 +115,184 @@ shared replays run between Windows, Linux and macOS machines.
   origin, with ramps, a door the pilot opens (brushes per door state) and
   a trigger that asks for a transition.
 
+## Stages
+Every system in the tick's schedule (`build_schedule()` in
+`crates/sim/src/world/state.rs`) belongs to one named stage. A stage is a
+variant of `sim::Stage`, which is `sim_core::Stage`. Each stage has a
+stable ID, such as `combat.sabers`, and belongs to one of ten phases
+(`sim::Phase`). Tests, tools and later mod hooks use the ID to refer to one
+system.
+
+The labels do not change the order or the conditions of the systems. Each
+system receives `.in_set(Stage::X)` in the place where the tuple names it.
+Every tuple, every `.chain()` and every `.run_if(...)` stays as it was.
+
+The table below lists the stages in the order the tick runs them. "Authority
+only" means that a client skips the system on the steps it predicts ahead
+of the host.
+
+| # | Stage ID | System | Phase | Authority only |
+|---|---|---|---|---|
+| 1 | `session.breaks` | `party::breaks` | SessionGate | |
+| 2 | `input.drivers` | `drivers::assign` | InputResolve | Yes |
+| 3 | `input.minigame` | `minigame::steer` | InputResolve | |
+| 4 | `input.scene_hold` | `scene::hold` | InputResolve | |
+| 5 | `input.remote_launch` | `remote::launch` | InputResolve | Yes |
+| 6 | `input.hold_talkers` | `hold_talkers` | InputResolve | |
+| 7 | `input.restrict_seats` | `restrict_seats` | InputResolve | |
+| 8 | `input.ready_grenades` | `ready_grenades` | InputResolve | |
+| 9 | `decide.faces` | `made_faces` | Decision | |
+| 10 | `decide.minds` | `minds::think` | Decision | Yes |
+| 11 | `pre.force` | `powers::force` | PreMotion | |
+| 12 | `pre.stances` | `stances::picks` | PreMotion | |
+| 13 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
+| 14 | `move.actors` | `move_actors` | Locomotion | |
+| 15 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
+| 16 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
+| 17 | `combat.fire` | `fire` | ActionCombat | |
+| 18 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
+| 19 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
+| 20 | `combat.grapples` | `grapples::grapples` | ActionCombat | |
+| 21 | `combat.bolts` | `fly` | ActionCombat | |
+| 22 | `hit.hurt` | `hurt` | HitResolution | |
+| 23 | `hit.objects` | `objects::objects` | HitResolution | |
+| 24 | `hit.party_combat` | `party::combat` | HitResolution | |
+| 25 | `hit.falls` | `falls::falls` | HitResolution | Yes |
+| 26 | `world.interact` | `interact` | WorldInteract | |
+| 27 | `world.party_ready` | `party::ready` | WorldInteract | |
+| 28 | `world.containers` | `containers::containers` | WorldInteract | |
+| 29 | `world.locks` | `locks::locks` | WorldInteract | Yes |
+| 30 | `world.covert` | `covert::covert` | WorldInteract | Yes |
+| 31 | `world.wander` | `wander` | WorldInteract | |
+| 32 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
+| 33 | `post.integrate` | `integrate` | PostMotion | |
+| 34 | `post.explore` | `charting::explore` | PostMotion | Yes |
+| 35 | `post.expire` | `expire` | PostMotion | |
+| 36 | `post.history` | `history::remember` | PostMotion | Yes |
+| 37 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
+| 38 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
+| 39 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
+| 40 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
+| 41 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
+| 42 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
+
+Stages 2 to 42 run only while `party::running` is true. Stage 1 always
+runs. The condition `party::running` sits on the group of stages 2 to 42,
+so it is checked once per tick, after `party::breaks`. It must stay on the
+group. A script can pause the party in the middle of a tick, and a check
+before each system would then stop the systems after that script. The
+condition `on_authority` on the group of stages 37 to 41 is also checked
+once, before `scripts::scripts`.
+
+The spec names an eleventh phase, SnapshotPack. It is `world.snapshot()` in
+`step()`, which runs after the schedule and has no system.
+
+To add a system to the tick:
+1. Choose its position in the tuple in `build_schedule()` and add it there
+   with `.in_set(Stage::X)`.
+2. Add a row for `Stage::X` to the `stages!` table in
+   `crates/sim_core/src/stages.rs`, at the same position. The row names the
+   ID, the phase and whether the system runs only on the authority.
+3. Add the ID at the same position in the pinned list of the approved test
+   `stage_ids_are_pinned` (`crates/approved_tests/tests/phase2a1_stages.rs`).
+4. Add the row to the table above.
+
+The approved test `stage_order_matches_table` builds the real schedule and
+checks that its stages run in the order of `Stage::ALL`. The test
+`every_system_has_one_stage` fails when a system has no stage or more than
+one. Do not order stages with `configure_sets(...).before(...)`. An ordering
+between sets can add a point where queued commands are applied, and that
+can change what the sim computes.
+
+## The core crate
+`sim_core` holds the code that would be the same in a game that is not
+KOTOR. It knows nothing of KOTOR or Jedi Academy. The mod host will depend
+on it, and so does `sim`, so both use the same types without the mod host
+depending on `sim`. The crate holds these items:
+- The byte form, which is `DecodeError`, `Writer` and `ByteReader`
+  (`sim_core::wire`).
+- The random number generator `SimRng` and its helpers (`sim_core::rng`).
+- The vector and angle functions (`sim_core::math`).
+- The entity ID `SimId` and the snapshot hash `SnapshotHash`.
+- The stage IDs `Stage` and `Phase` (`sim_core::stages`).
+
+`sim` re-exports each of these items at its old path, so `sim::SimId`,
+`sim::math::scale` and `sim::rng::hashed` still work. Some code stays in
+`sim` although it looks generic. `sim::wire::Reader` wraps a `ByteReader`
+and adds the versions of the stored formats, which `sim`'s build script
+writes. The tick rate types in `rate.rs` read `rules::engine::tick`.
+`sim::math` re-exports `collision::trig` beside the functions of
+`sim_core::math`.
+
+`sim_core` may depend only on `bevy_ecs` and `blake3`. `cargo xtask
+publish-check` and the approved test `phase2a1_sim_core` read
+`crates/sim_core/Cargo.toml` as text and fail when it names any other
+dependency. The rules audit (`rules::audit`) scans `crates/sim_core/src`
+as well as `crates/sim/src`, so a number the game plays by cannot hide in
+the core crate.
+
+## Areas
+The files of `crates/sim/src` belong to four areas. `data/sim-areas.json`
+lists the files of each area.
+- `combat` is the combat rules. It contains `combat/` and these systems of
+  `world/`: `sabers`, `strikes`, `grapples`, `powers`, `firing`, `bolts`,
+  `harm`, `feat_styles`, `stances`, `minds` and `falls`.
+- `move_ja` is the movement and animation taken from Jedi Academy. It contains
+  `motion/`, `moves.rs`, `walk.rs`, `skeleton/` and `world/movement.rs`.
+- `world_kotor` is the game of KOTOR around the fights. It contains the
+  scripts, modules, items, pazaak, minigames, traps, stealth, levels and
+  the world systems that serve them. The combat arena and the console's
+  cheats (`world/arena.rs`, `world/arena/edits.rs` and `world/cheats.rs`)
+  are here too, because they make creatures from KOTOR's templates.
+- `shared` is the crate root, the world itself (`world.rs`,
+  `world/state.rs`, `world/level.rs` and `world/stages.rs`), the snapshot,
+  the save and replay formats, the input and the other small modules that
+  every area uses.
+
+A file is a probe file when a part of its path is `probes` or ends with
+`_probes`. The files that `data/sim-areas.json` lists under `probes` are
+probe files too. They are `trace/`, `measure.rs`, `scaling.rs`, `probe.rs`
+and four modules that `sim` compiles only with the `probes` feature. Probe
+files have no area, because a check may reach anywhere.
+
+`sim_core` has no areas. Everything in it is shared, and it cannot refer
+to `sim` at all. A path to `sim_core` is a path to another crate, so the
+counter does not see it.
+
+The approved test `sim_area_edges` counts how many files of each area refer
+to each other area. A file counts once for each other area it refers to.
+It counts the paths that start with `crate::` or `super::`, in `use` lines
+and in code. It leaves out comments, the text of strings, and every item
+marked `#[cfg(feature = "probes")]`. A name imported from the crate root,
+such as `crate::Command`, counts as a reference to `shared`. On the day the
+test was added the counts were these:
+
+| From \ to | combat | move_ja | world_kotor | shared |
+|---|---|---|---|---|
+| combat | - | 28 | 16 | 48 |
+| move_ja | 9 | - | 3 | 12 |
+| world_kotor | 43 | 16 | - | 70 |
+| shared | 12 | 6 | 14 | - |
+
+`data/sim-area-edges.json` pins the six counts between `combat`,
+`move_ja` and `world_kotor`. A reference into `shared` or out of it is not
+pinned. The test fails when a count is above its pin. A new reference from
+one area to another needs a reason in the pull request description, and
+the pull request raises the pin by hand. The test also fails when a count
+is below its pin. The author then lowers the pin, so that the pin is always
+the real count. The long-term direction is for `move_ja` to refer to no
+other area.
+
+A glob import such as `use super::*;` hides which names a file uses, so the
+counter cannot see them. The same file lists the files that contain
+`use super::*;`, and no other file may contain one.
+
+To write both JSON files again after a change, run the test. When it fails,
+it prints the counts of today in the form of `data/sim-area-edges.json`.
+A new file gets an area by an entry in `data/sim-areas.json`. An entry that
+ends with `/` names a module and every module under it. Any other entry
+names one module. `lib` is the crate root.
+
 ## Cross-platform check
 The approved test `sim_determinism` (docs/TESTS.md) runs the same run as
 `kjk sim determinism` and requires its final hash to be the one pinned in
@@ -127,8 +305,8 @@ determinism bug. Locally, `kjk sim determinism --expect <hash>` checks it.
 
 That run builds no level from the games' data, so the code that does is
 guarded by clippy instead: every crate that decides sim state or a level's
-digest (`sim`, `collision`, `collision_odyssey`, `session`, `script_ncs`,
-`asset_odyssey`, `fmt_odyssey`) has a `clippy.toml` refusing the
+digest (`sim`, `sim_core`, `collision`, `collision_odyssey`, `session`,
+`script_ncs`, `asset_odyssey`, `fmt_odyssey`) has a `clippy.toml` refusing the
 platform's `sin`, `cos`, `tan`, `acos`, `atan2`, `hypot`, `powf`, `exp` and
 `ln`, which round their last bits differently between C libraries. A
 level built with them had another digest on Windows than on macOS, and

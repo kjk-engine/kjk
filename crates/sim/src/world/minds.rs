@@ -618,13 +618,14 @@ pub(super) fn think(
         // adjustments, `ModuleData::power_cost`).
         let party = super::in_party(avatar, fighter);
         let place = crate::math::scale(ps.origin, collision::UNIT);
+        let library = level.0.scripts().map(|library| &**library);
+        let shapes = crate::combat::force::Shapes::of(library);
         let cost = |row: u16| {
             module
-                .power_cost(row, &me_now, party, place)
+                .power_cost(row, &me_now, party, place, shapes)
                 .map(|cost| cost * 100)
         };
         // The powers only their impact scripts cast (`force::scripted`).
-        let library = level.0.scripts().map(|library| &**library);
         let scripted_row = |row: u16| {
             library
                 .filter(|library| crate::combat::force::scripted(Some(library), row))
@@ -842,7 +843,7 @@ pub(super) fn think(
             can_jump: !facts.is_some_and(|facts| facts.strike.is_some()),
             has_force: me.max_fp > 0,
             gunner: matches!(in_hand.delivery, Delivery::Blaster(_)),
-            push: ai::push_cast_with_rules(&me, fighter, &cost, now, rulebook),
+            push: ai::push_cast_with_rules(&me, fighter, &cost, (now, shapes), rulebook),
             aware: true,
             locked: fighter.saber.lock.is_some(),
             ducked: ps.ducked(),
@@ -1552,7 +1553,7 @@ pub(super) fn think(
                         .and_then(|on| seen.binary_search_by_key(&on, |entry| entry.id).ok())
                         .is_none_or(|at| {
                             distance(&seen[at].ps)
-                                <= ai::power_reach_with_rules(row, &scripted_row, rulebook)
+                                <= ai::power_reach_with_rules(row, &scripted_row, shapes, rulebook)
                         });
                     // Its script chooses a refused power again next round.
                     let cast = (near
@@ -1568,7 +1569,7 @@ pub(super) fn think(
                             &me,
                             &fighter_now,
                             &cost,
-                            &scripted_row,
+                            (&scripted_row, shapes),
                             rulebook,
                         )
                     })
@@ -2116,6 +2117,7 @@ fn run_chooser(
     let me_id = ctx.own.id;
     let distance = |other: &MotionState| math::length(math::sub(other.origin, ctx.ps.origin));
     let spell_facts = |row: u16| ctx.library.and_then(|library| library.spell_facts(row));
+    let shapes = crate::combat::force::Shapes::of(ctx.library);
     // Its side: the party for a party member, else its faction outside the party.
     let side =
         |entry: &Seen| entry.party == ctx.in_party && (ctx.in_party || entry.faction == ctx.mine);
@@ -2147,6 +2149,7 @@ fn run_chooser(
         },
         cost: ctx.cost,
         scripted: ctx.scripted,
+        shapes,
         spell_facts: &spell_facts,
         prerequisites: ctx.library.map(|library| &library.classes().prerequisites),
         fallen: ctx
@@ -2170,7 +2173,7 @@ fn run_chooser(
             (ctx.ps.origin, own_health),
             ctx.seen,
             &ally,
-            ctx.book,
+            (shapes, ctx.book),
         ),
         own_droid: ctx.sheet.flags & crate::combat::sheet::flags::DROID != 0,
         own_blade: !held_with_rules(ctx.sheet, &fighter_now, ctx.book)
@@ -2185,6 +2188,7 @@ fn run_chooser(
                         || entry.target == Some(me_id)
                         || ctx.target.is_some_and(|aimed| aimed.id == entry.id))
             },
+            shapes,
             ctx.book,
         ),
         target: ctx.target.map(|entry| {

@@ -425,6 +425,7 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
                 lent: None,
                 rows: Default::default(),
                 overlay_dirs: Vec::new(),
+                power_shapes: Default::default(),
             };
             own.layers.retain(|layer| !layer.resources.is_empty());
             add(&own, &format!("{module}/"));

@@ -323,7 +323,7 @@ impl Run {
 /// The key that uses `row`: its own button for a held power, else the
 /// power button with the row selected.
 fn key(row: u16) -> Command {
-    let button = match crate::combat::force::of_row(row) {
+    let button = match crate::combat::force::Shapes::none().of_row(row) {
         Some((Power::Lightning, _)) => buttons::FORCE_LIGHTNING,
         Some((Power::Drain, _)) => buttons::FORCE_DRAIN,
         Some((Power::Grip, _)) => buttons::FORCE_GRIP,
