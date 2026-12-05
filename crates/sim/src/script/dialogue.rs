@@ -482,6 +482,9 @@ pub struct Talk {
     /// conversations (not saved: within a step).
     pub(crate) hurt: Vec<ObjectId>,
     pub(crate) released: Vec<(ObjectId, Release)>,
+    /// The non-silent reply last chosen via `Step::pick` (mirrored into
+    /// `Told::picked` for live dialog logging; transient, not saved).
+    pub picked: Option<PickedReply>,
 }
 
 /// Why a seat let go of the body it drove (`world::drivers`), for the
@@ -957,6 +960,7 @@ impl Talk {
             conversations: self.conversations.clone(),
             barks: self.barks.clone(),
             tokens: self.tokens.clone(),
+            picked: self.picked.clone(),
         }
     }
 

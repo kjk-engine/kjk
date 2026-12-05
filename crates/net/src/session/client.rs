@@ -407,6 +407,11 @@ struct Install {
     before: Option<Snapshot>,
     announced: Option<(u16, sim::Announcement)>,
     level: Option<Level>,
+    /// Whether the host had heard this client loaded the world the install
+    /// leaves. That world goes on if the host abandons the install. A new
+    /// level sent while the install runs (`Message::Level`) replaces that
+    /// world, so it clears this too.
+    told_loaded: bool,
 }
 
 /// Prediction and presentation, once loaded.
@@ -1322,6 +1327,9 @@ impl Client {
                 session.wanted = Some(request.clone());
                 session.play = None;
                 session.told_loaded = false;
+                if let Some(install) = &mut session.install {
+                    install.told_loaded = false;
+                }
                 session.last_idle_cmd = None;
                 session.idle_cmds = 0;
                 self.events.push_back(ClientEvent::NeedLevel(request));
@@ -1342,10 +1350,18 @@ impl Client {
                 session.running = false;
                 session.was_held = false;
                 session.starting_rebase = false;
+                // An install that starts before the last one ended finds
+                // `told_loaded` already cleared, so it keeps the last one's.
+                let told_loaded = session.told_loaded
+                    || session
+                        .install
+                        .as_ref()
+                        .is_some_and(|prev| prev.told_loaded);
                 session.install = Some(Install {
                     before,
                     announced: None,
                     level: None,
+                    told_loaded,
                 });
                 // The actions held name the world this install leaves.
                 session.told_loaded = false;
@@ -1398,12 +1414,11 @@ impl Client {
             }
             Message::Resume { tick } => {
                 // Resumed with no announcement: the host abandoned it.
-                if session
+                if let Some(install) = session
                     .install
-                    .as_ref()
-                    .is_some_and(|install| install.announced.is_none())
+                    .take_if(|install| install.announced.is_none())
                 {
-                    session.install = None;
+                    session.told_loaded |= install.told_loaded;
                 }
                 session.running = true;
                 session.starting_rebase = false;

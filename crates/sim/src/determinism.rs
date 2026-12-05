@@ -294,6 +294,7 @@ pub fn proving_ground_named(name: &str) -> Level {
         opens: Opens::Never,
         state: 0,
         ways: crate::module::Ways::One,
+        open_ms: 0,
         scripts: Vec::new(),
         conversation: String::new(),
         sheet: None,

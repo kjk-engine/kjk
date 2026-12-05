@@ -749,12 +749,22 @@ fn facing_off_holding(
     scripted: bool,
     weapon: Option<Weapon>,
 ) -> Result<(super::super::SimWorld, [SimId; 2]), String> {
+    facing_off_weapons(foe, apart, scripted, [weapon, None])
+}
+
+/// `facing_off`, the player holding `weapons` (`[main, off]`).
+fn facing_off_weapons(
+    foe: crate::module::ObjectData,
+    apart: f32,
+    scripted: bool,
+    weapons: [Option<Weapon>; 2],
+) -> Result<(super::super::SimWorld, [SimId; 2]), String> {
     use crate::combat::Sheet;
     use crate::combat::sheet::factions::{HOSTILE_1, PLAYER};
 
     let player_sheet = Sheet {
         max_hp: 200,
-        weapons: [weapon, None],
+        weapons,
         ..Sheet::dev_soldier()
     };
     let (mut world, foe_at) = world_with(vec![foe], [PLAYER, HOSTILE_1], scripted, player_sheet)?;
@@ -2260,4 +2270,156 @@ fn leader_draws() -> Result<[Result<String, String>; 2], String> {
         format!("the companion no longer led, 10 s on: {led_later:?}"),
     );
     Ok([draws, switched])
+}
+
+/// An off-hand stun baton paired with a main-hand stun baton or melee blade
+/// delivers its off-hand `damage::Second` attack on swings (`G1`).
+pub fn dual_wield_baton_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::combat::Sheet;
+    use crate::combat::sheet::feats::PROFICIENCY_MELEE;
+
+    let strong_off_baton = Weapon::plain(
+        1,
+        20,
+        6,
+        (1, 2),
+        damage_types::BLUDGEONING,
+        [PROFICIENCY_MELEE; 3],
+    );
+    let main_blade = Weapon::plain(
+        5,
+        1,
+        4,
+        (1, 2),
+        damage_types::SLASHING,
+        [PROFICIENCY_MELEE; 3],
+    );
+
+    let run_pair = |weapons: [Option<Weapon>; 2]| -> Result<String, String> {
+        use crate::combat::sheet::factions::{HOSTILE_1, PLAYER};
+        use crate::module::{Placement, Repute};
+        use crate::{Guests, WorldConfig};
+
+        let foe = creature(
+            "punching_bag",
+            -2.5,
+            crate::determinism::TURN_DEGREES + 180.0,
+            Sheet {
+                faction: HOSTILE_1,
+                max_hp: 500,
+                ..Sheet::commoner()
+            },
+            &[],
+        );
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+        let foe_at = data.placements.len() as u32;
+        data.placements.push(Placement::Own(foe));
+        data.repute = Repute::at_war([PLAYER, HOSTILE_1]);
+        let anims = crate::trace::duels::duel_anims_full()?;
+        let level = crate::Level::new("proving_ground", ground.collision().clone(), anims)
+            .with_module(data);
+        let player_sheet = Sheet {
+            max_hp: 200,
+            weapons,
+            ..Sheet::dev_soldier()
+        };
+        let mut world = super::super::SimWorld::new(
+            WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: [0.0; 3],
+                yaw: 0.0,
+                sheet: player_sheet,
+                guests: Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|error| error.to_string())?;
+        let first = world.snapshot();
+        let foe_id = first
+            .entities
+            .iter()
+            .find(|entity| matches!(entity.kind, crate::Kind::Object(_, i) if i == foe_at))
+            .map(|entity| entity.id)
+            .ok_or("no foe")?;
+        let player_id = first
+            .body(crate::Seat(0))
+            .map(|body| body.id)
+            .ok_or("no player")?;
+        let back = math::sub(
+            crate::determinism::ground_point(0.0, 0.0, 0.0),
+            crate::determinism::ground_point(1.0, 0.0, 0.0),
+        );
+        let mut players = world.world.query::<(&Id, &mut Player)>();
+        let foe_origin = players
+            .iter(&world.world)
+            .find(|(id, _)| id.0 == foe_id)
+            .map(|(_, player)| player.0.origin)
+            .ok_or("the foe has no body")?;
+        for (id, mut player) in players.iter_mut(&mut world.world) {
+            if id.0 == player_id {
+                player.0.origin = math::mad(foe_origin, 1.0 / UNIT, back);
+                player.0.view_offset = [0; 3];
+                player.0.view = [0.0, crate::determinism::TURN_DEGREES, 0.0];
+            }
+        }
+        let mut fighters = world.world.query::<(&Id, &mut Fighting)>();
+        for (id, mut fighting) in fighters.iter_mut(&mut world.world) {
+            if id.0 == player_id {
+                fighting.0.saber.on = true;
+            }
+        }
+        let hp_and_pos = |snap: &crate::Snapshot| {
+            let foe_hp = snap.get(foe_id).and_then(|e| e.fighter).map(|f| f.hp);
+            let positions = [
+                snap.get(player_id).map(|e| e.position),
+                snap.get(foe_id).map(|e| e.position),
+            ];
+            (foe_hp, positions)
+        };
+        let mut last = world.snapshot();
+        let (mut prev_hp, mut positions) = hp_and_pos(&last);
+        let mut max_drop = 0i32;
+        for tick in 1..=600u64 {
+            last = if tick % 20 == 0 {
+                crate::step(
+                    &mut world,
+                    tick,
+                    &crate::TickInput::default(),
+                    STEP_MS as u32,
+                    crate::StepReason::Authority,
+                )
+            } else {
+                attack_step(&mut world, tick, positions)
+            };
+            let (hp, next_pos) = hp_and_pos(&last);
+            if let (Some(before), Some(now)) = (prev_hp, hp) {
+                max_drop = max_drop.max(before.saturating_sub(now));
+            }
+            prev_hp = hp;
+            positions = next_pos;
+            if max_drop >= 1000 {
+                break;
+            }
+        }
+        crate::probe::check(
+            max_drop >= 1000,
+            format!(
+                "max single-swing HP drop on foe = {max_drop} (expect >= 1000 from 20d6 off-hand baton)"
+            ),
+        )
+    };
+
+    vec![
+        (
+            "baton_plus_baton_offhand_hits",
+            run_pair([Some(stun_baton()), Some(strong_off_baton)]),
+        ),
+        (
+            "blade_plus_baton_offhand_hits",
+            run_pair([Some(main_blade), Some(strong_off_baton)]),
+        ),
+    ]
 }

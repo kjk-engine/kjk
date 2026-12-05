@@ -170,6 +170,8 @@ pub struct CharacterView {
     pub saves: [i32; 3],
     /// Good and evil, 0 (dark) to 100 (light); 50 is neutral.
     pub alignment: u8,
+    /// Active alignment mastery summary for `LBL_FORCEMASTERY`, when earned.
+    pub mastery: Option<String>,
     /// Right hand, left hand.
     pub weapons: [Option<Entry>; 2],
     /// Damage range ("3-8") and attack bonus, by hand. A hand that shows

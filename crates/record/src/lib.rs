@@ -30,6 +30,6 @@ pub use powers::{PowerShape, mod_power_shapes, parse_power_toml, power_files};
 pub use scripts::{Compiler, ModScript, compile_mod_scripts, is_entry, mod_scripts, row_names};
 pub use solver::{ModEntry, SolveError, SolvedMod, SolvedOrder, solve_order};
 pub use text::{
-    TalkLine, TextLine, assign, mod_text_lines, parse_text_toml, patch_text_keys,
+    LineNumbers, TalkLine, TextLine, assign, mod_text_lines, parse_text_toml, patch_text_keys,
     resolve_text_keys, text_files, text_key, unwritable, valid_key,
 };

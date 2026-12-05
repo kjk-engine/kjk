@@ -54,6 +54,7 @@ pub const SHADERS: &[(&str, &str)] = &[
         "ambient_occlusion.wesl",
         include_str!("ambient_occlusion.wesl"),
     ),
+    ("cloth.wesl", include_str!("cloth.wesl")),
     ("dangly.wesl", include_str!("dangly.wesl")),
     ("effects_quality.wesl", include_str!("effects_quality.wesl")),
     ("exposure.wesl", include_str!("exposure.wesl")),
@@ -136,6 +137,8 @@ const CLAMPED: &[(&str, &[&str])] = &[
             "fitted[",
         ],
     ),
+    ("skin_once.wesl", &["sway["]),
+    ("cloth.wesl", &["sway["]),
 ];
 
 /// The reads of `CLAMPED` whose index does not start with `min(`, as

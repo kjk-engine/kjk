@@ -124,6 +124,11 @@ impl Chooser<'_> {
                     kind,
                     droids_only,
                     running: self.row_running(row),
+                    heals_caster: choose::heals_caster(
+                        row,
+                        self.shapes,
+                        (self.scripted)(row).is_some(),
+                    ),
                 };
                 Some((option, cast))
             })
@@ -152,6 +157,7 @@ impl Chooser<'_> {
                         kind: Kind::Damage,
                         droids_only: false,
                         running: false,
+                        heals_caster: false,
                     },
                     cast,
                 ));
@@ -244,7 +250,7 @@ impl Chooser<'_> {
                 let own = pack.not_yet_taken(self.sheet, carried.row, self.now);
                 let left = carried.count.saturating_sub(own);
                 let used = items::use_of_with_rules(carried.row, self.book)?;
-                let grenade = used == items::Use::Grenade;
+                let grenade = used.thrown();
                 let unthrown = left.saturating_sub((self.untaken)(carried.row));
                 let spendable = choose::may_spend_with_rules(u32::from(unthrown), self.book);
                 let allowed = if self.companion {
@@ -282,6 +288,7 @@ impl Chooser<'_> {
                         items::Use::Shield { .. } => pack.shield.is_some(),
                         _ => false,
                     },
+                    heals_caster: false,
                 };
                 Some((option, cast))
             })
@@ -394,12 +401,15 @@ pub(super) fn lowest_ally_health(
 }
 
 /// What the hostiles in its fight fight with (`choose::Foes`). `in_fight`
-/// says whether a creature it sees is a living hostile in its fight, and
-/// `shapes` which power each row casts as.
+/// says whether a creature it sees is a living hostile in its fight,
+/// `shapes` which power each row casts as, and `spell_facts` the
+/// `spells.2da` facts of a row. A hostile fights with the Force when it
+/// knows a first-party power used on enemies, or a mod's own row
+/// (`rules::rows::spells::K2_ROWS` or past it) whose facts make it one.
 pub(super) fn foes(
     seen: &[Seen],
     in_fight: &dyn Fn(&Seen) -> bool,
-    shapes: &Shapes,
+    (shapes, spell_facts): (&Shapes, &dyn Fn(u16) -> Option<choose::SpellFacts>),
     book: &rules::RuleBook,
 ) -> Foes {
     use crate::combat::effects::RESIST_TYPES;
@@ -412,10 +422,7 @@ pub(super) fn foes(
         .fold(0u16, |types, row| types | type_bit(*row));
     let knows = |entry: &Seen, power: &dyn Fn(u16) -> bool| entry.sheet.powers.rows().any(power);
     let lightning = |row: u16| matches!(shapes.of_row(row), Some((Power::Lightning, _)));
-    let at_foes = |row: u16| {
-        let kind = choose::kind_of_with_rules(row, None, book).map(|(kind, _)| kind);
-        matches!(kind, Some(Kind::Disable | Kind::Damage | Kind::AreaDamage))
-    };
+    let at_foes = |row: u16| choose::used_on_foes(row, spell_facts(row), book);
     (seen.iter().filter(|entry| in_fight(entry))).fold(Foes::default(), |foes, entry| Foes {
         energy: foes.energy || entry.damage & resisted != 0 || knows(entry, &lightning),
         physical: foes.physical

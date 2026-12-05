@@ -121,8 +121,8 @@ pub struct Seen {
     lit: Vec<&'static str>,
     lit_until: f64,
     up: Vec<Up>,
-    /// The party's items last seen (by id), to tell a datapad picked up.
-    carried: Option<std::collections::BTreeSet<u32>>,
+    /// Lowercased templates of datapads already toasted or already held on load.
+    seen_datapads: std::collections::BTreeSet<String>,
 }
 
 /// A summary up: what it shows, when it came up, how long it stays (s),
@@ -243,34 +243,6 @@ fn excerpt(words: &[u8]) -> Vec<u8> {
         .rposition(|&byte| byte == b' ')
         .unwrap_or(EXCERPT);
     [flat[..cut].trim_ascii_end(), b"..."].concat()
-}
-
-/// The datapads among the party's items new since last seen (item id and
-/// template), and the party's items now.
-fn new_datapads(
-    snapshot: &sim::Snapshot,
-    before: Option<&std::collections::BTreeSet<u32>>,
-    ui: &mut Ui,
-) -> (Vec<(u32, String)>, std::collections::BTreeSet<u32>) {
-    let carried: Vec<(u32, String)> = snapshot
-        .goods
-        .carried(sim::inventory::PARTY)
-        .map(|(id, item)| (id, item.template.clone()))
-        .collect();
-    let picked = before.map_or(Vec::new(), |before| {
-        carried
-            .iter()
-            .filter(|(id, _)| !before.contains(id))
-            .filter(|(_, template)| {
-                ui.assets
-                    .as_mut()
-                    .and_then(|assets| assets.item(template))
-                    .is_some_and(|look| look.kind == ui::vm::ItemKind::Datapad)
-            })
-            .cloned()
-            .collect()
-    });
-    (picked, carried.into_iter().map(|(id, _)| id).collect())
 }
 
 /// A picked-up datapad's box: its icon, and its name over the start of
@@ -455,7 +427,21 @@ pub(crate) fn marks(
     if !went_on {
         seen.journal = None;
         seen.status_ms = None;
-        seen.carried = None;
+        seen.seen_datapads = snapshot.goods.seen_templates.clone();
+        // On the very first tick of a legacy save before `seed_seen_datapads`
+        // runs, also record any datapad currently carried by the party.
+        for (_, item) in snapshot.goods.carried(sim::inventory::PARTY) {
+            let template = item.template.to_ascii_lowercase();
+            if !seen.seen_datapads.contains(&template)
+                && ui
+                    .assets
+                    .as_mut()
+                    .and_then(|assets| assets.item(&template))
+                    .is_some_and(|look| look.kind == ui::vm::ItemKind::Datapad)
+            {
+                seen.seen_datapads.insert(template);
+            }
+        }
     }
     for kind in told.statuses.drain(..) {
         seen.gathering.add(&kind);
@@ -575,8 +561,20 @@ pub(crate) fn marks(
     }
     // A datapad picked up: a box of its own at once, over a conversation
     // or a screen too (the loot screen it was taken from).
-    let (mut picked, carried) = new_datapads(snapshot, seen.carried.as_ref(), ui);
-    seen.carried = Some(carried);
+    let mut picked: Vec<(u32, String)> = snapshot
+        .goods
+        .seen_templates
+        .iter()
+        .filter(|template| seen.seen_datapads.insert((*template).clone()))
+        .map(|template| {
+            let item_id = snapshot
+                .goods
+                .carried(sim::inventory::PARTY)
+                .find(|(_, item)| item.template.eq_ignore_ascii_case(template))
+                .map_or(u32::MAX, |(id, _)| id);
+            (item_id, template.clone())
+        })
+        .collect();
     // The console's datapads have no item: an id no item has.
     picked.extend(told.datapads.drain(..).map(|template| (u32::MAX, template)));
     for (item, template) in picked {

@@ -256,10 +256,19 @@ fn chains() -> &'static BTreeMap<u16, [Option<u16>; 2]> {
 }
 
 /// The item kinds, in the order the wheel lists them.
-const SHELVES: [Shelf; 4] = [Shelf::Medpac, Shelf::Grenade, Shelf::Stim, Shelf::Shield];
+const SHELVES: [Shelf; 5] = [
+    Shelf::Medpac,
+    Shelf::Grenade,
+    Shelf::Launcher,
+    Shelf::Stim,
+    Shelf::Shield,
+];
 
 /// Whether `sheet` carries at least one item of kind `shelf`.
 fn carries(sheet: &Sheet, shelf: Shelf) -> bool {
+    if shelf == Shelf::Launcher && !sheet.gear.has(super::gear::traits::WRIST_LAUNCHER) {
+        return false;
+    }
     sheet
         .items
         .iter()
@@ -376,6 +385,11 @@ fn holds_devices(versions: crate::wire::Versions) -> bool {
     versions.snapshot >= crate::since::snapshot::FIX_SONIC_EMITTER_BAR.1
 }
 
+/// Whether a snapshot of `versions` holds wrist launcher slots on the bar.
+fn holds_launcher(versions: crate::wire::Versions) -> bool {
+    versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1
+}
+
 impl Content {
     /// Its bytes: a tag (1 to 6, by kind) and a value (the power's or the
     /// device's row, the item kind's or feat line's place in its list, or
@@ -409,13 +423,15 @@ impl Content {
     /// among the others, where the item kinds come first, then mines, the
     /// feat lines and stealth mode.
     fn bit(self) -> Bit {
-        const MINE: u16 = Shelf::ALL.len() as u16;
-        // Keep `Stealth` at bit `MINE + 1 + 6` (its pre-ShieldBreaker place)
-        // so older saves keep their seen-bar stealth bit intact.
+        // Keep `MINE` at bit 4 (its pre-Launcher place) and `STEALTH` at
+        // bit `4 + 1 + 6` (its pre-ShieldBreaker place) so older saves keep
+        // their seen-bar bits intact.
+        const MINE: u16 = 4;
         const STEALTH: u16 = MINE + 1 + 6;
         match self {
             Content::Power(row) => Bit::Power(row),
             Content::Device(row) => Bit::Device(row),
+            Content::Item(Shelf::Launcher) => Bit::Other(STEALTH + 2),
             Content::Item(shelf) => Bit::Other(shelf as u16),
             Content::Mine => Bit::Other(MINE),
             Content::Feat(FeatLine::ShieldBreaker) => Bit::Other(STEALTH + 1),
@@ -460,10 +476,17 @@ impl Contents {
     }
 
     /// Writes the set as a snapshot of `versions` holds it. A snapshot
-    /// older than devices on the bar holds no devices.
+    /// older than devices on the bar holds no devices, and one older than
+    /// the wrist launcher clears its bit.
     fn encode_as(&self, out: &mut Writer, versions: crate::wire::Versions) {
         write_rows(&self.powers, out);
-        write_rows(&self.others, out);
+        let mut others = self.others;
+        if !holds_launcher(versions)
+            && let Bit::Other(bit) = Content::Item(Shelf::Launcher).bit()
+        {
+            others.remove(bit);
+        }
+        write_rows(&others, out);
         if holds_devices(versions) {
             write_rows(&self.devices, out);
         }
@@ -716,8 +739,12 @@ impl Bar {
         // A snapshot older than devices on the bar holds a device's slot
         // as an empty one.
         let devices = holds_devices(versions);
+        let launcher = holds_launcher(versions);
         for slot in &self.slots[..stored] {
-            let slot = slot.filter(|content| devices || !matches!(content, Content::Device(_)));
+            let slot = slot.filter(|content| {
+                (devices || !matches!(content, Content::Device(_)))
+                    && (launcher || !matches!(content, Content::Item(Shelf::Launcher)))
+            });
             match slot.map(Content::code) {
                 None => out.u8(EMPTY),
                 Some((tag, value)) => {

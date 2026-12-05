@@ -534,6 +534,14 @@ pub fn weapon_roll_with_rules(
         roll += dice(unarmed, book.feats.unarmed_specialist.die, die);
         let echani = passive::echani_strike_dice_with_rules(&sheet.feats, weapon, book);
         roll += dice(echani, book.feats.echani_strike.die, die);
+        if weapon.delivery != Delivery::Unarmed {
+            let mastery_dice = sheet.mastery_damage_dice_with_rules(book);
+            roll += dice(
+                mastery_dice,
+                book.progression.mastery.guardian_dark_die,
+                die,
+            );
+        }
     }
     roll.max(book.combat.damage.least_roll)
 }

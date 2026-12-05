@@ -7,9 +7,11 @@
 // mesh whose texture's alpha is its coverage (`CUT`) casts where the alpha
 // is half or more, as the old shadow maps' shader had it. A danglymesh
 // (`DANGLY`) reads where its vertices sway now from the sway list
-// (`dangly::SWAY`), not from its mesh.
+// (`dangly::SWAY`), not from its mesh. So does each vertex of a skinned mesh
+// that is cloth (`CLOTH`, `loose_parts::drape`), whose slot holds its place in the
+// world.
 
-import kjk::sway::{SwayVertex, last_slot};
+import kjk::sway::{SwayVertex, last_slot, NO_SLOT};
 
 struct Draw {
     // Its tile. A tile has two of `joints`, at twice its number. The first
@@ -53,7 +55,7 @@ struct Vertex {
     @if(BAKED) @location(4) place_1: vec3<f32>,
     @if(BAKED) @location(5) place_2: vec3<f32>,
     @if(BAKED) @location(6) place_3: vec3<f32>,
-    @if(DANGLY) @location(7) slot: u32,
+    @if(DANGLY || CLOTH) @location(7) slot: u32,
 }
 
 @vertex
@@ -82,7 +84,13 @@ fn vertex(in: Vertex) -> Out {
         + in.joint_weights.y * joints[min(s + in.joint_indices.y, last)]
         + in.joint_weights.z * joints[min(s + in.joint_indices.z, last)]
         + in.joint_weights.w * joints[min(s + in.joint_indices.w, last)];
-    let world = skin * vec4<f32>(in.position, 1.0);
+    var world = skin * vec4<f32>(in.position, 1.0);
+@if(CLOTH) {
+    if in.slot != NO_SLOT {
+        let now = sway[min(in.slot, last_slot(arrayLength(&sway)))].now;
+        world = vec4<f32>(now[0], now[1], now[2], 1.0);
+    }
+}
 } @else {
 @if(DANGLY) {
     let now = sway[min(in.slot, last_slot(arrayLength(&sway)))].now;

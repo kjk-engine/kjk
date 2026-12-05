@@ -431,6 +431,16 @@ summary = "For one round after a burst, inflicts {feats.specials.rapid_shot.pena
 source = "the feats' descriptions"
 see = "sim::combat::specials::Special::exposure"
 
+[specials.rapid_shot.min_cadence_ms]
+name = "Rapid Shot Minimum Cadence"
+type = "u32"
+value = 350
+unit = "ms"
+range = [50, 2000]
+summary = "Each shot of a Rapid Shot burst counts at least {feats.specials.rapid_shot.min_cadence_ms:s} of attack time when scaling damage and setting burst recovery. Repeating blasters fire faster than {feats.specials.rapid_shot.min_cadence_ms:s} per shot, so this floor raises their Rapid Shot damage per bolt and burst recovery to match a blaster rifle."
+source = "ours (matching Blaster Rifle refire rate for heavy weapon Rapid Shot)"
+see = "sim::combat::specials::pull"
+
 [specials.sniper_shot]
 title = "Sniper Shot"
 summary = """
@@ -493,6 +503,16 @@ range = [-20, 0]
 summary = "Inflicts {feats.specials.sniper_shot.defence_penalty:bare} Defense for one round after firing."
 source = "the feats' descriptions"
 see = "sim::combat::specials::Special::exposure"
+
+[specials.sniper_shot.min_cadence_ms]
+name = "Sniper Shot Minimum Cadence"
+type = "u32"
+value = 350
+unit = "ms"
+range = [50, 2000]
+summary = "A steadied Sniper Shot counts at least {feats.specials.sniper_shot.min_cadence_ms:s} of attack time when scaling damage. Repeating blasters fire faster than {feats.specials.sniper_shot.min_cadence_ms:s} per shot, so this floor raises their Sniper Shot damage to match a blaster rifle."
+source = "ours (matching Blaster Rifle cadence floor for Sniper Shot)"
+see = "sim::combat::specials::pull"
 
 [sneak_attack]
 title = "Sneak Attack"

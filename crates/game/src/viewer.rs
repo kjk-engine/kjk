@@ -315,6 +315,8 @@ pub struct LoadedScene {
     /// (`fitted_lights::level`), whichever lightmap the rooms show. Empty
     /// for an area that shows no bake.
     pub stored_lightmaps: BTreeMap<String, TextureIr>,
+    /// What a viewer draws over the first model to show its loose parts.
+    pub loose: Option<crate::loose_view::Loose>,
     /// The fitted lights GPU grid and volumetric lights prebuilt off the main thread.
     pub fitted_lights: Option<crate::fitted_lights::Prebuilt>,
     /// The area water SDF texture and params prebuilt off the main thread.
@@ -510,6 +512,9 @@ pub struct CreatureClips {
     /// A creature model (type S or L, `creature::creature_model`): its own
     /// `c…` names, and no wield's ready stance in a fight.
     pub creature: bool,
+    /// The solver of a humanoid body's robe skirts and capes, where the
+    /// solver moves them (`loose_parts::worn`).
+    pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
 }
 
 /// Effects the scene draws each frame, facing the camera: JA's FX
@@ -1803,12 +1808,15 @@ fn baked_probes(
     }
 }
 
+const DEAD_KLM_FLOOR: f32 = 0.85;
+
 /// Where an area's load finds its stored lightmaps: the resolver, and the
 /// stored lightmaps that baked ones replaced (`baked_lightmaps`).
 #[derive(Clone, Copy)]
 struct Stored<'a> {
     resolver: &'a Resolver,
     lightmaps: &'a BTreeMap<String, TextureIr>,
+    dead_klms: &'a BTreeSet<String>,
 }
 
 /// The stored lightmaps that the probes and placeables of a bake's set read
@@ -1841,7 +1849,12 @@ impl<'a> StoredFills<'a> {
         texel: usize,
     ) -> Option<(Vec3, Option<f32>, Option<f32>)> {
         let fill = self.folder.fills.get(&map.name).copied();
-        let floor = self.folder.floors.get(&map.name).copied();
+        let floor = self.folder.floors.get(&map.name).copied().or_else(|| {
+            self.stored
+                .dead_klms
+                .contains(&map.name)
+                .then_some(DEAD_KLM_FLOOR)
+        });
         if fill.is_none() && floor.is_none() {
             return None;
         }
@@ -1849,6 +1862,7 @@ impl<'a> StoredFills<'a> {
         let Stored {
             resolver,
             lightmaps,
+            ..
         } = self.stored;
         let texels = self.texels.entry(map.name.clone()).or_insert_with(|| {
             // The rooms' lightmaps have loaded by now (`baked_lightmaps`).
@@ -2080,19 +2094,72 @@ fn add_stored_fill_klm(
     }
 }
 
+/// True when a decoded `.klm` lightmap has near-zero linear brightness while
+/// the vanilla stored lightmap it replaces has usable illumination.
+pub(crate) fn klm_is_dead(klm: &TextureIr, stored: &TextureIr) -> bool {
+    let Some(mip) = klm.mips.first() else {
+        return false;
+    };
+    let Some(total) = (klm.width as usize).checked_mul(klm.height as usize) else {
+        return false;
+    };
+    let Some(byte_len) = total.checked_mul(8) else {
+        return false;
+    };
+    if total == 0 || mip.len() < byte_len {
+        return false;
+    }
+    let luma_limit = 0.003 * total as f32;
+    let lit_limit = ((total as f32) * 0.02).ceil() as usize;
+    let (mut sum_luma, mut lit_count) = (0.0f32, 0usize);
+    for px in mip[..byte_len].as_chunks::<8>().0 {
+        let r = asset_odyssey::lightmap::f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+        let g = asset_odyssey::lightmap::f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
+        let b = asset_odyssey::lightmap::f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
+        let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).max(0.0);
+        sum_luma += luma;
+        if luma > 0.01 {
+            lit_count += 1;
+        }
+        if sum_luma >= luma_limit || lit_count >= lit_limit {
+            return false;
+        }
+    }
+    let klm_mean = sum_luma / total as f32;
+    let Some(texels) = crate::stored_fill::StoredTexels::of(stored) else {
+        return false;
+    };
+    let (w, h) = (stored.width.max(1) as usize, stored.height.max(1) as usize);
+    let (mut stored_sum, mut stored_max) = (0.0f32, 0.0f32);
+    for y in 0..h {
+        let v = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32;
+            let lin = texels.at(u, v).powf(crate::stored_fill::GAMMA);
+            let luma = 0.2126 * lin.x + 0.7152 * lin.y + 0.0722 * lin.z;
+            stored_sum += luma;
+            stored_max = stored_max.max(luma);
+        }
+    }
+    let stored_mean = stored_sum / (w * h) as f32;
+    stored_mean > (klm_mean * 8.0).max(0.002) && stored_max > 0.015
+}
+
 /// Puts each baked lightmap of the folders `used` in the place of the
 /// stored lightmap of its name in `textures` (`detail_baked`), and gives
-/// back the stored lightmaps it replaced, by name in lower case.
+/// back the stored lightmaps it replaced along with any dead-`.klm` lightmap
+/// names that fell back to stored floor, by name in lower case.
 /// `room_lightmaps` names, in lower case, the lightmaps that the area's
 /// room meshes draw.
 fn baked_lightmaps(
     used: &[Used],
     room_lightmaps: &BTreeSet<String>,
     textures: &mut BTreeMap<String, TextureIr>,
-) -> BTreeMap<String, TextureIr> {
+) -> (BTreeMap<String, TextureIr>, BTreeSet<String>) {
     let mut stored = BTreeMap::new();
+    let mut dead_klms = BTreeSet::new();
     if used.is_empty() {
-        return stored;
+        return (stored, dead_klms);
     }
     let entries: Vec<(String, TextureIr)> = textures
         .iter()
@@ -2102,19 +2169,23 @@ fn baked_lightmaps(
         .map(|(name, tex)| (name.clone(), tex.clone()))
         .collect();
     let decoded = par_map(&entries, |(name, tex)| {
-        let (baked, dir_path) = detail_baked(used, room_lightmaps, name, tex)?;
+        let (baked, dir_path, dead) = detail_baked_with_fill(used, room_lightmaps, name, tex)?;
         let baked = crate::scene::fit_to_gpu(&baked, Some(name)).unwrap_or(baked);
         let dir = dir_path.and_then(|path| {
             let dir_ir = load_dir_lightmap(path)?;
             Some(crate::scene::fit_to_gpu(&dir_ir, None).unwrap_or(dir_ir))
         });
-        Some((name.clone(), baked, dir))
+        Some((name.clone(), baked, dir, dead))
     });
     let mut dir_maps = Vec::new();
     for item in decoded.into_iter().flatten() {
-        let (name, baked, dir) = item;
+        let (name, baked, dir, dead) = item;
+        let key = name.to_ascii_lowercase();
         if let Some(slot) = textures.get_mut(&name) {
-            stored.insert(name.to_ascii_lowercase(), std::mem::replace(slot, baked));
+            stored.insert(key.clone(), std::mem::replace(slot, baked));
+            if dead {
+                dead_klms.insert(key);
+            }
             if let Some(dir_ir) = dir {
                 dir_maps.push((format!("{name}{DIR_LIGHTMAP_SUFFIX}"), dir_ir));
             }
@@ -2123,7 +2194,7 @@ fn baked_lightmaps(
     for (key, dir_ir) in dir_maps {
         textures.insert(key, dir_ir);
     }
-    stored
+    (stored, dead_klms)
 }
 
 fn load_dir_lightmap(path: &std::path::Path) -> Option<TextureIr> {
@@ -2223,12 +2294,23 @@ fn lightmap_source<'a>(
 /// The picture keeps the stored one's facts and has one level, because a
 /// smaller level would mix the light of faces that lie side by side on the
 /// lightmap.
+#[cfg(feature = "probes")]
 fn detail_baked<'a>(
     used: &'a [Used],
     room_lightmaps: &BTreeSet<String>,
     name: &str,
     texture: &TextureIr,
 ) -> Option<(TextureIr, Option<&'a std::path::PathBuf>)> {
+    let (baked, dir, _) = detail_baked_with_fill(used, room_lightmaps, name, texture)?;
+    Some((baked, dir))
+}
+
+fn detail_baked_with_fill<'a>(
+    used: &'a [Used],
+    room_lightmaps: &BTreeSet<String>,
+    name: &str,
+    texture: &TextureIr,
+) -> Option<(TextureIr, Option<&'a std::path::PathBuf>, bool)> {
     let key = name.to_ascii_lowercase();
     let (folder, source) = lightmap_source(used, room_lightmaps, &key)?;
     if texture.cube || texture.frames > 1 {
@@ -2242,7 +2324,11 @@ fn detail_baked<'a>(
         {
             Some(mut klm) => {
                 let fill = folder.fills.get(&key).copied();
-                let floor = folder.floors.get(&key).copied();
+                let mut floor = folder.floors.get(&key).copied();
+                let dead = fill.is_none() && floor.is_none() && klm_is_dead(&klm, texture);
+                if dead {
+                    floor = Some(DEAD_KLM_FLOOR);
+                }
                 if fill.is_some() || floor.is_some() {
                     add_stored_fill_klm(&mut klm, texture, fill, floor);
                 }
@@ -2252,6 +2338,7 @@ fn detail_baked<'a>(
                         ..klm
                     },
                     dir_path,
+                    dead,
                 ))
             }
             None => {
@@ -2298,6 +2385,7 @@ fn detail_baked<'a>(
                     ..texture.clone()
                 },
                 dir,
+                false,
             ))
         }
         Err(why) => {
@@ -2756,9 +2844,44 @@ pub fn load_model(
     name: &str,
     module: Option<&str>,
 ) -> Result<LoadedScene, String> {
+    load_model_playing(discovery, game, name, module, None, None)
+}
+
+/// `load_model`, with one clip looping on it: the clip's name, and the
+/// model whose chain holds it (the viewed model's own when none). What is
+/// drawn over the model is `loose` (`loose_view`).
+pub fn load_model_playing(
+    discovery: &Discovery,
+    game: &str,
+    name: &str,
+    module: Option<&str>,
+    clip_name: Option<(&str, Option<&str>)>,
+    loose: Option<crate::loose_view::Loose>,
+) -> Result<LoadedScene, String> {
     let game = game_of(game)?;
     let resolver = resolver(discovery, game, module)?;
+    crate::loose_parts::solve_in_viewer(loose.as_ref());
     let ir = model(&resolver, name)?.ok_or(format!("{name}.mdl: not found"))?;
+    let playing = match clip_name {
+        Some((wanted, from)) => {
+            let holder = match from {
+                Some(from) => model(&resolver, from)?.ok_or(format!("{from}.mdl: not found"))?,
+                None => ir.clone(),
+            };
+            let holder_name = from.unwrap_or(name);
+            let found = find_clip(&resolver, game, &holder, wanted)?.ok_or_else(|| {
+                let names: Vec<&str> = holder.animations.iter().map(|a| a.name.as_str()).collect();
+                format!(
+                    "{wanted}: in no model of {holder_name}'s chain. {holder_name} itself has {} clips: {}",
+                    names.len(),
+                    names.join(", ")
+                )
+            })?;
+            Some(found)
+        }
+        None => None,
+    };
+    let loose = crate::loose_parts::viewed(loose.as_ref(), &mut BTreeMap::new(), &resolver, &ir)?;
     let models = vec![Placed {
         ir,
         offset: [0.0; 3],
@@ -2767,7 +2890,7 @@ pub fn load_model(
         attach: None,
         hook: None,
         hook_local: None,
-        clip: None,
+        clip: playing,
         envmap: None,
     }];
     let (textures, missing) = textures(&resolver, &models);
@@ -2802,8 +2925,24 @@ pub fn load_model(
         instance_models: BTreeMap::new(),
         creature_views: Vec::new(),
         arms: BTreeMap::new(),
+        loose,
         ..LoadedScene::default()
     })
+}
+
+/// The clip named `wanted` (in any letter case) of `ir` or its supermodels.
+pub fn find_clip(
+    resolver: &Resolver,
+    game: Game,
+    ir: &ModelIr,
+    wanted: &str,
+) -> Result<Option<Arc<AnimationIr>>, String> {
+    let mut cache = BTreeMap::new();
+    if let Some(found) = clip(&mut cache, resolver, game, ir, wanted)? {
+        return Ok(Some(found));
+    }
+    let lower = wanted.to_ascii_lowercase();
+    clip(&mut cache, resolver, game, ir, &lower)
 }
 
 pub struct ResolverSource<'a>(pub &'a Resolver);
@@ -3414,7 +3553,7 @@ pub fn module_scene(
         }
     }
     let lm_names = room_lightmaps(&rooms, &models);
-    let stored_lightmaps = baked_lightmaps(&used, &lm_names, &mut textures);
+    let (stored_lightmaps, dead_klms) = baked_lightmaps(&used, &lm_names, &mut textures);
     for (name, tex) in &mut textures {
         if lm_names.contains(&name.to_ascii_lowercase()) {
             tex.facts.clamp = true;
@@ -3424,6 +3563,7 @@ pub fn module_scene(
     let stored = Stored {
         resolver,
         lightmaps: &stored_lightmaps,
+        dead_klms: &dead_klms,
     };
     let baked = baked_probes((stored, &used), &rooms, area_baked);
     let mut probes = crate::light_probes::bake_cached(
@@ -3442,6 +3582,7 @@ pub fn module_scene(
     laps.lap("light probes");
     missing.extend(creatures.missing_body_textures.iter().cloned());
     let mut scene = LoadedScene {
+        loose: None,
         probes: Arc::new(probes),
         lightmaps,
         baked: area_baked,
@@ -3598,6 +3739,8 @@ pub(crate) struct CreatureLoad {
     /// and the creature clip's name), looked up once.
     named: BTreeMap<(String, bool, &'static str), Option<Arc<AnimationIr>>>,
     acted: BTreeMap<String, Vec<(u16, Arc<AnimationIr>)>>,
+    /// The robe and cape solvers made for the bodies (`loose_parts::worn`).
+    loose: crate::loose_parts::Wearables,
     /// Each body's emitters (`None`: it has none), read once.
     emitters: BTreeMap<String, Option<OwnFx>>,
     /// Death lines' clips by sound, read once (`None`: not in the install).
@@ -3881,6 +4024,11 @@ impl CreatureLoad {
                 acted,
                 strides,
                 creature: creature_type,
+                loose: crate::loose_parts::worn(
+                    (loaded, &mut self.loose),
+                    resolver,
+                    (&body, look.head.as_deref()),
+                )?,
                 ..CreatureClips::default()
             }
         } else {
@@ -3894,6 +4042,7 @@ impl CreatureLoad {
                 acted,
                 strides,
                 creature: creature_type,
+                loose: None,
             }
         };
         let body_index = models.len();
@@ -3951,7 +4100,7 @@ impl CreatureLoad {
         }
         let mut held = [None; 2];
         for (slot, weapon, node, world) in weapons {
-            match cached(loaded, resolver, &weapon)? {
+            match load_weapon_model(loaded, resolver, &weapon)? {
                 Some(ir) => {
                     held[slot] = Some(models.len());
                     models.push(Placed {
@@ -4140,6 +4289,49 @@ pub fn hang_headgear(
     };
     models.push(placed);
     Ok(None)
+}
+
+/// Derives the default variation-1 model name (e.g. `w_hvyblstr_006` ->
+/// `w_hvyblstr_001`) when an equipped weapon model is missing or has no meshes.
+pub(crate) fn weapon_fallback_name(name: &str) -> Option<String> {
+    if name.len() <= 4 || name.to_ascii_lowercase().starts_with("g_w_null") {
+        return None;
+    }
+    let split = name.len() - 4;
+    let (prefix, suffix) = name.split_at(split);
+    if !suffix.starts_with('_') || !suffix[1..].bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if &suffix[1..] == "001" {
+        return None;
+    }
+    Some(format!("{prefix}_001"))
+}
+
+/// Loads a creature's equipped weapon model (`name`), falling back to variation
+/// `_001` when a variation model is missing or has zero meshes (such as K1's
+/// `w_hvyblstr_006` used by heavy blaster pistols).
+pub(crate) fn load_weapon_model(
+    loaded: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    name: &str,
+) -> Result<Option<ModelIr>, String> {
+    let explicit_null = name.to_ascii_lowercase().starts_with("g_w_null");
+    if let Some(ir) = cached(loaded, resolver, name)?
+        && (!ir.meshes.is_empty() || explicit_null)
+    {
+        return Ok(Some(ir));
+    }
+    let Some(fallback) = weapon_fallback_name(name) else {
+        return Ok(None);
+    };
+    warn!(
+        target: "viewer",
+        model = %name,
+        fallback = %fallback,
+        "equipped weapon model missing or has no meshes; falling back to default variation"
+    );
+    Ok(cached(loaded, resolver, &fallback)?.filter(|ir| !ir.meshes.is_empty()))
 }
 
 pub fn cached(
@@ -4400,6 +4592,26 @@ fn creature_clip_in(
         return Ok(Some(found));
     }
     clip_in(cache, resolver, game, model, shared)
+}
+
+/// Every clip of `model`'s supermodel chain, its own first. A supermodel
+/// that does not load ends the chain.
+pub(crate) fn chain_clips(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    model: &ModelIr,
+) -> Result<Vec<AnimationIr>, String> {
+    let mut clips = model.animations.clone();
+    let mut seen = vec![model.name.to_ascii_lowercase()];
+    let mut next = next_supermodel(model, &mut seen);
+    while let Some(super_name) = next {
+        let Some(parent) = read_into(cache, resolver, &super_name)? else {
+            break;
+        };
+        clips.extend(parent.animations.iter().cloned());
+        next = next_supermodel(parent, &mut seen);
+    }
+    Ok(clips)
 }
 
 /// The first supermodel in a model's chain that does not load, if any.

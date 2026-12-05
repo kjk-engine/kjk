@@ -216,10 +216,13 @@ pub struct OwnBolt {
     pub fate: Fate,
     /// Where its head was last drawn (units).
     pub head: Vec3,
+    /// Distance over which the bolt converges onto its true flight line (units),
+    /// fixed when the bolt spawns so close-range shots never jump mid-flight.
+    pub converge: f32,
 }
 
 impl OwnBolt {
-    pub fn new(tick: u64, missile: &Missile) -> Option<OwnBolt> {
+    pub fn new(tick: u64, missile: &Missile, converge: f32) -> Option<OwnBolt> {
         if !matches!(missile.weapon.delivery, Delivery::Blaster(_)) {
             return None;
         }
@@ -233,6 +236,7 @@ impl OwnBolt {
             fired: missile.from_ms as f64,
             fate: Fate::Flying,
             head: base,
+            converge,
         })
     }
 
@@ -369,6 +373,7 @@ impl OwnBolt {
 pub struct Handover {
     pub offset: Vec3,
     pub since: f32,
+    pub converge: f32,
 }
 
 impl Handover {

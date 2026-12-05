@@ -713,6 +713,7 @@ impl Classes {
             .iter()
             .find(|(class, _)| *class == JEDI_WEAPON_MASTER)
             .map_or(0, |(_, levels)| *levels);
+        out.mastery = crate::combat::sheet::mastery::with_classes(out.mastery, to);
         out
     }
 
@@ -797,6 +798,7 @@ impl Classes {
             .iter()
             .find(|(class, _)| *class == JEDI_WEAPON_MASTER)
             .map_or(0, |(_, levels)| *levels);
+        out.mastery = crate::combat::sheet::mastery::with_classes(out.mastery, &swapped);
         Some((out, swapped))
     }
 
@@ -1182,6 +1184,7 @@ impl Classes {
         if choices.class == JEDI_WEAPON_MASTER {
             grown.weapon_master_level = offer.class_level;
         }
+        grown.mastery = crate::combat::sheet::mastery::with_classes(grown.mastery, &career);
         if self.granted_powers {
             for power in granted_powers(&career) {
                 grown.powers.insert(power);
@@ -1461,10 +1464,18 @@ fn learn_picks(
     Ok(())
 }
 
-/// A chart's row from `first`: after it the last of `rows` needing only it,
-/// then the first needing it and another, each `open`. The third power may
-/// list `first` as either of its two needs: Plague lists Affliction before
-/// Slow, and Master Energy Resistance lists Improved Energy Resistance first.
+/// A chart's row that begins with `first`. Every power in the row is
+/// `open`. The third power is the first of `rows` that needs `first` and
+/// another power. The third power may list `first` as either of its two
+/// needs. Plague lists Affliction before Slow, and Master Energy Resistance
+/// lists Improved Energy Resistance first.
+///
+/// The second power is the last of `rows` that needs only `first` and that
+/// the third power needs too. When there is no such power, the second is
+/// the last of `rows` that needs only `first`. This keeps a mod's row that
+/// needs only Force Wound (row 282, after Force Choke's row 9) from taking
+/// Force Choke's place before Force Kill, which needs both. The mod's row
+/// then begins a row of its own.
 fn chain(
     first: u16,
     rows: &[u16],
@@ -1473,13 +1484,16 @@ fn chain(
 ) -> [Option<u16>; 3] {
     let (needs, open) = (&needs, &open);
     let open_rows = rows.iter().copied().filter(move |&row| open(row));
-    let second = open_rows
-        .clone()
-        .rfind(|&row| needs(row) == [Some(first), None]);
     let third = open_rows.clone().find(|&row| {
         let need = needs(row);
         need[1].is_some() && need.contains(&Some(first))
     });
+    let seconds = open_rows.filter(|&row| needs(row) == [Some(first), None]);
+    let leads_on = |row: u16| third.is_some_and(|third| needs(third).contains(&Some(row)));
+    let second = seconds
+        .clone()
+        .rfind(|&row| leads_on(row))
+        .or_else(|| seconds.last());
     [Some(first), second, third]
 }
 
