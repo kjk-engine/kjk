@@ -519,6 +519,25 @@ pub fn low_health_vignette(settings: &std::collections::BTreeMap<String, String>
 /// round what the player may use or talk to. It is off unless set.
 pub const ENEMY_RETICLE: &str = "display.enemy_reticle";
 
+/// The setting of kjk's Reticle option "Enemy reticle style": `vanilla`
+/// (the games' combat reticle, also while unset), `glow` (a thin red glow
+/// round the enemy's outline in the reticle's place, `game::target_glow`) or `dot` (the crosshair's dot on the enemy's chest,
+/// with a thin white glow round the dot). It sets how the interaction
+/// reticle round a hostile target is drawn, whether "Interaction reticle on
+/// enemies" or lock-on shows it.
+pub const ENEMY_RETICLE_STYLE: &str = "display.enemy_reticle_style";
+
+/// The enemy reticle's style in `settings` (`ENEMY_RETICLE_STYLE`).
+pub fn enemy_reticle_style(
+    settings: &std::collections::BTreeMap<String, String>,
+) -> crate::vm::ReticleStyle {
+    match settings.get(ENEMY_RETICLE_STYLE).map(String::as_str) {
+        Some("glow") => crate::vm::ReticleStyle::Glow,
+        Some("dot") => crate::vm::ReticleStyle::Dot,
+        _ => crate::vm::ReticleStyle::Vanilla,
+    }
+}
+
 /// The setting of kjk's Reticle option "Interaction reticle on
 /// non-enemies": `false` takes the reticle away from every target that is
 /// not hostile (a door, a container, a corpse, a character the player may
@@ -574,22 +593,10 @@ pub fn interaction_stepping(settings: &std::collections::BTreeMap<String, String
 /// (`vanilla_reticle`), as the reticle is the games' own.
 pub const VANILLA_RETICLE: &str = "display.vanilla_reticle";
 
-/// The setting of kjk's Reticle option "Vanilla Reticle Appearance With
-/// Enemies": `false` draws a thin red glow round the outline of a hostile
-/// target in the combat reticle's place. It is on unless the setting says
-/// `false` (`vanilla_enemy_reticle`).
-pub const VANILLA_ENEMY_RETICLE: &str = "display.vanilla_enemy_reticle";
-
 /// Whether "Vanilla Reticle Appearance With Non-enemies" is on in
 /// `settings`: on unless its setting says `false`.
 pub fn vanilla_reticle(settings: &std::collections::BTreeMap<String, String>) -> bool {
     settings.get(VANILLA_RETICLE).map(String::as_str) != Some("false")
-}
-
-/// Whether "Vanilla Reticle Appearance With Enemies" is on in `settings`:
-/// on unless its setting says `false`.
-pub fn vanilla_enemy_reticle(settings: &std::collections::BTreeMap<String, String>) -> bool {
-    settings.get(VANILLA_ENEMY_RETICLE).map(String::as_str) != Some("false")
 }
 
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is

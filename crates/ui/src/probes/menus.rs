@@ -2776,11 +2776,10 @@ pub(super) fn interface_options() -> Vec<Check> {
 /// setting the other way, and Default puts the page back.
 pub(super) fn reticle_options() -> Vec<Check> {
     use crate::draw::{
-        ENEMY_OFFSCREEN_ARROW, ENEMY_RETICLE, INTERACT_RETICLE, INTERACTION_STEPPING,
-        OFFSCREEN_ARROW, RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE,
-        RETICLE_GRENADE, RETICLE_MELEE, RETICLES, VANILLA_ENEMY_RETICLE, VANILLA_RETICLE,
-        interact_reticle, interaction_stepping, kjk_option, offscreen_arrow, reticle_on,
-        vanilla_enemy_reticle, vanilla_reticle,
+        ENEMY_OFFSCREEN_ARROW, ENEMY_RETICLE, ENEMY_RETICLE_STYLE, INTERACT_RETICLE,
+        INTERACTION_STEPPING, OFFSCREEN_ARROW, RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS,
+        RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, RETICLES, VANILLA_RETICLE, interact_reticle,
+        interaction_stepping, kjk_option, offscreen_arrow, reticle_on, vanilla_reticle,
     };
     let mut assets = Fake::new();
     assets.layouts.insert("optfeedback", option_list_layout());
@@ -2799,7 +2798,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         (crate::strings::VANILLA_RETICLE, true),
         (crate::strings::OFFSCREEN_ARROW, true),
         (crate::strings::ENEMY_RETICLE, false),
-        (crate::strings::VANILLA_ENEMY_RETICLE, true),
+        (crate::strings::ENEMY_RETICLE_STYLE, false),
         (crate::strings::ENEMY_OFFSCREEN_ARROW, false),
         (crate::strings::RETICLE_AWAY, false),
         (crate::strings::RETICLE_MELEE, false),
@@ -2809,6 +2808,13 @@ pub(super) fn reticle_options() -> Vec<Check> {
         (crate::strings::RETICLE_GRENADE, true),
     ]
     .map(|(words, checked)| (words.to_string(), checked));
+    // The style row shows its value after its name, Vanilla while unset.
+    let mut rows = rows;
+    rows[2].0 = format!(
+        "{}: {}",
+        crate::strings::ENEMY_RETICLE_STYLE,
+        crate::strings::ENEMY_RETICLE_VANILLA
+    );
     let unset = std::collections::BTreeMap::new();
     let read: Vec<bool> = RETICLES
         .iter()
@@ -2821,7 +2827,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         kjk_option(&unset, ENEMY_RETICLE),
         kjk_option(&unset, ENEMY_OFFSCREEN_ARROW),
     );
-    let vanilla = (vanilla_reticle(&unset), vanilla_enemy_reticle(&unset));
+    let vanilla = vanilla_reticle(&unset);
     let mut activated = Vec::new();
     for row in 0..rows.len() {
         if row > 0 {
@@ -2836,7 +2842,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         (VANILLA_RETICLE, "false"),
         (OFFSCREEN_ARROW, "false"),
         (ENEMY_RETICLE, "true"),
-        (VANILLA_ENEMY_RETICLE, "false"),
+        (ENEMY_RETICLE_STYLE, "glow"),
         (ENEMY_OFFSCREEN_ARROW, "true"),
         (RETICLE_AWAY, "true"),
         (RETICLE_MELEE, "true"),
@@ -2901,8 +2907,8 @@ pub(super) fn reticle_options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("both reticles keep the games' look while unset: {vanilla:?}"),
-                vanilla == (true, true),
+                &format!("the non-enemy reticle keeps the games' look while unset: {vanilla:?}"),
+                vanilla,
             )
         })
         .and_then(|()| {

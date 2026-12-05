@@ -373,6 +373,7 @@ pub fn run(options: RunOptions) -> AppExit {
             (
                 crate::target_view::TargetViewPlugin,
                 crate::target_glow::TargetGlowPlugin,
+                crate::lock_on::LockOnPlugin,
             ),
             (
                 crate::bark_view::BarkViewPlugin,

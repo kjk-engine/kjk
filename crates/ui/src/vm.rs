@@ -1024,6 +1024,25 @@ pub struct TargetPoint {
 pub struct TargetReticle {
     pub at: [f32; 2],
     pub tall: f32,
+    /// How the reticle is drawn. A target that is not hostile always takes
+    /// `ReticleStyle::Vanilla`. A hostile one takes the Reticle option
+    /// "Enemy reticle style" (`draw::ENEMY_RETICLE_STYLE`).
+    pub style: ReticleStyle,
+}
+
+/// How the interaction reticle round a hostile target is drawn
+/// (`screens::hud::interaction_reticle`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReticleStyle {
+    /// The games' own combat reticle: four red arrows pointing in.
+    #[default]
+    Vanilla,
+    /// A thin white glow round the enemy's outline. Its look is merged from
+    /// another branch. Until then it is drawn as `Vanilla`.
+    Glow,
+    /// The crosshair's dot, in its size and colour, on the target's chest,
+    /// with a thin white glow round the dot alone.
+    Dot,
 }
 
 /// The way to a target that is off the screen, as the off-screen arrow

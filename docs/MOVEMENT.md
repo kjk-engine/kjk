@@ -277,16 +277,32 @@ walker going round a body it overlapped stopped and started step by step). `moti
   parallel to the view: `Command::aim` carries the offset, so shots land
   on the crosshair.
 - Zoom (`=` / `-`; the wheel while the orbit key is held; a pad's right
-  stick pushed up or down while R3 is held) steps the range 10 units; one
+  stick pushed up or down while the orbit's chord is held) steps the range 10 units; one
   step in at the nearest goes into the own eyes, one out of them comes back
   at the nearest.
-- Orbit (held Left Alt; a pad's R3 held; only while the third-person
-  camera has the view): the mouse or the stick turns the
+- Orbit (held Left Alt; a pad has no chord for it by default; only while
+  the third-person camera has the view): the mouse or the stick turns the
   camera around the character (pitch ±60° over the view), not the
   character, which keeps facing and moving as before; no crosshair, the
   command's aim on JA's line. Let go, the camera swings back behind in
-  about a sixth of a second (Movie Duels' meditation orbit). R3 tapped
-  without turning is Saber style, on its release. `ui camera orbit YAW
+  about a sixth of a second (Movie Duels' meditation orbit). Where a
+  player binds Saber style to the orbit's chord, that chord tapped
+  without turning is Saber style, on its release. Saber style and the
+  orbit lost the right stick's click to Lock-On in key layout 10.
+- Lock-On (the middle mouse button; a pad's right stick click;
+  `lock_on`): the camera locks onto the enemy nearest the middle of the
+  screen, up to 25 metres away and in sight, and follows it with some
+  give. The mouse and the right stick do not turn the camera while
+  locked on. The character always faces forward, whatever Always Face
+  Forward says. Swap to previous and next interaction (and the mouse
+  wheel) step to the next enemy left or right. A flick of the right
+  stick steps to the enemy that way on the screen. A creature 2.6 metres
+  tall or taller has four lock points (head, torso, both legs), each
+  stepped to on its own. The lock lets go when the enemy dies or cannot
+  be targeted, stands more than 30 metres away, or stays out of sight
+  for 1.5 seconds. A blaster in hand cannot lock on and lets go. Pressed
+  with no enemy to lock onto, the camera comes back behind the
+  character, level. `ui camera orbit YAW
   PITCH` / `ui camera orbit off` / `ui camera zoom N` do the same from a
   run's commands, `ui set camera.KEY VALUE` sets an option.
 - Smoothed by default, `--quirks` to see them: Q-0016 (camera pulled into

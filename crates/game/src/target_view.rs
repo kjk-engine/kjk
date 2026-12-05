@@ -93,6 +93,10 @@ pub struct Targeted {
     /// The target when it is a creature: `project` centres the reticle on
     /// its drawn body (`body_middle`) in the pick volume's place.
     creature: Option<sim::SimId>,
+    /// The middle of the target's torso when it is a creature (the game's
+    /// space, metres, `lock_on::torso`): the Dot style of the enemy reticle
+    /// is centred there.
+    chest: Option<[f32; 3]>,
     /// The object Swap to previous or next interaction stepped to past the
     /// target's first or last interaction (`sim::target::stepping`), and
     /// what the view picked then. It stays the target until the view picks
@@ -785,11 +789,12 @@ pub(crate) fn project(
         Query<&GlobalTransform>,
     ),
     mut ui: ResMut<Ui>,
-    (mut facts, dump_due, presented, own): (
+    (mut facts, dump_due, presented, own, lock): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
+        Option<Res<crate::lock_on::LockOn>>,
     ),
     (mut last, mut arrow_state, actions): (
         Local<Option<ui::vm::TargetPoint>>,
@@ -812,12 +817,17 @@ pub(crate) fn project(
     // on non-enemies" and "on enemies".
     let arrow_foes = ui::draw::kjk_option(&ui.vm.settings, ui::draw::ENEMY_OFFSCREEN_ARROW);
     let arrow_others = ui::draw::offscreen_arrow(&ui.vm.settings);
-    // The Reticle options "Vanilla Reticle Appearance With Enemies" and
-    // "Vanilla Reticle Appearance With Non-enemies". While one is off, a
-    // target of its kind has a glow round its outline in the reticle's place
-    // (`target_glow`).
-    let vanilla_foes = ui::draw::vanilla_enemy_reticle(&ui.vm.settings);
+    // The Reticle option "Vanilla Reticle Appearance With Non-enemies".
+    // While it is off, such a target has a glow round its outline in the
+    // reticle's place (`target_glow`).
     let vanilla_others = ui::draw::vanilla_reticle(&ui.vm.settings);
+    let style = ui::draw::enemy_reticle_style(&ui.vm.settings);
+    // The enemy locked onto has the reticle, whatever "Interaction reticle
+    // on enemies" says, centred on the lock point (`lock_on`).
+    let lock_point = lock
+        .as_deref()
+        .filter(|lock| lock.object().is_some() && lock.object() == targeted.object)
+        .and_then(|lock| lock.point);
     let Some(target) = ui.vm.target.as_mut() else {
         *last = None;
         *arrow_state = ArrowState::default();
@@ -837,7 +847,11 @@ pub(crate) fn project(
     // The reticle marks what may be used or talked to, while
     // "Interaction reticle on non-enemies" is on (it is unless set off).
     // A foe has one only while "Interaction reticle on enemies" is on.
-    let shown = if target.hostile { on_foes } else { on_others };
+    let shown = if target.hostile {
+        on_foes || lock_point.is_some()
+    } else {
+        on_others
+    };
     // The reticle is centred on the target's drawn model: a creature's
     // body (`body_middle`), a Hutt's on its middle and a child's on its
     // own, and a door's or placeable's model (`object_middle`), a
@@ -880,23 +894,42 @@ pub(crate) fn project(
             .flatten()
             .map(Turning::new);
     }
+    // A foe's reticle is drawn in the style of "Enemy reticle style". The
+    // Dot style is centred on the torso, and the lock on its lock point.
+    let style = if target.hostile {
+        style
+    } else {
+        ui::vm::ReticleStyle::Vanilla
+    };
+    // The games' own look, or a glow round the target's outline in the
+    // reticle's place (`target_glow`): "Vanilla Reticle Appearance With
+    // Non-enemies" for a target that is not hostile, and the Glow style of
+    // "Enemy reticle style" for a foe.
     let vanilla = if target.hostile {
-        vanilla_foes
+        style != ui::vm::ReticleStyle::Glow
     } else {
         vanilla_others
     };
+    let reticle_body = body.map(|(middle, width)| {
+        let dot = (style == ui::vm::ReticleStyle::Dot)
+            .then_some(targeted.chest)
+            .flatten();
+        (lock_point.or(dot).unwrap_or(middle), width)
+    });
     target.reticle = targeted
         .object
-        .and(body)
+        .and(reticle_body)
         .filter(|_| shown && vanilla)
-        .and_then(|body| reticle_on_screen(body, &cameras));
-    // The off-screen arrow, while the target's reticle option and its arrow
-    // option are both on.
-    let arrow_on = if target.hostile {
-        on_foes && arrow_foes
-    } else {
-        on_others && arrow_others
-    };
+        .and_then(|body| reticle_on_screen(body, &cameras))
+        .map(|reticle| ui::vm::TargetReticle { style, ..reticle });
+    // The off-screen arrow, while the target has a reticle or a glow and its
+    // arrow option is on.
+    let arrow_on = shown
+        && if target.hostile {
+            arrow_foes
+        } else {
+            arrow_others
+        };
     let arrow_body = targeted.object.and(body).filter(|_| arrow_on);
     if arrow_state.object != targeted.object {
         *arrow_state = ArrowState {
@@ -944,6 +977,8 @@ pub(crate) fn project(
                 "arrow": target.arrow.map(|arrow| arrow.toward),
                 "off_by": arrow_state.off_by,
                 "hostile": target.hostile,
+                "glow": glow.0.map(|(_, hostile)| if hostile { "enemy" } else { "other" }),
+                "locked": lock_point.is_some(),
                 "look_turn": look_turn.0.map(|turning| serde_json::json!({
                     "total": [turning.total.x, turning.total.y],
                     "span_ms": turning.span_ms,
@@ -1159,6 +1194,7 @@ fn reticle_on_screen(
     Some(ui::vm::TargetReticle {
         at: [(ndc.x + 1.0) / 2.0, (1.0 - ndc.y) / 2.0],
         tall: (top.y - ndc.y).abs() / 2.0,
+        ..ui::vm::TargetReticle::default()
     })
 }
 
@@ -1385,15 +1421,20 @@ fn target(
     ),
     time: Res<Time<Real>>,
     mut targeted: ResMut<Targeted>,
-    (mut facts, dump_due, pinned, doors, look_turn): (
+    (mut facts, dump_due, pinned, doors, look_turn, lock): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
         Res<Pinned>,
         Res<crate::sim_host::PresentedDoors>,
         Res<LookTurn>,
+        Option<Res<crate::lock_on::LockOn>>,
     ),
     (mut made, mut spread): (Local<sim::walk::MadeWalls>, Local<Option<f32>>),
 ) {
+    // Locked on, the target is the enemy locked onto (`lock_on`), and the
+    // step keys and the mouse wheel step from enemy to enemy there, not
+    // through the target's interactions.
+    let locked = lock.as_deref().and_then(crate::lock_on::LockOn::object);
     // Swap to previous and next interaction (the comma and the period, the
     // D-pad's left and right by default) turn it as the mouse wheel does.
     let cycled = actions.as_ref().map_or(0, |actions| {
@@ -1410,7 +1451,11 @@ fn target(
         .is_some_and(|actions| actions.held(crate::settings::Action::Orbit));
     let taken = picking.is_some_and(|picking| picking.holding())
         || power_wheel.is_some_and(|power_wheel| power_wheel.open);
-    let turned = if orbiting || taken { 0.0 } else { turned };
+    let turned = if orbiting || taken || locked.is_some() {
+        0.0
+    } else {
+        turned
+    };
     let pressed = std::mem::take(&mut acted.0)
         || actions
             .as_ref()
@@ -1426,7 +1471,9 @@ fn target(
     // character uses (`play_view::Hands`): with the weapons away, a melee
     // weapon, a blaster, a Force power under way or a grenade.
     let hands = aim.1;
-    let reticle = ui::draw::reticle_on(&ui.vm.settings, hands.setting());
+    // Locked on, the crosshair and the blaster's reticle are hidden, whatever
+    // the Reticle page says. The interaction reticle on the enemy stays.
+    let reticle = ui::draw::reticle_on(&ui.vm.settings, hands.setting()) && locked.is_none();
     ui.vm.crosshair = looking.is_some();
     ui.vm.dot_hidden = !reticle;
     // With a blaster in hand the crosshair is its reticle, its spread eased
@@ -1571,7 +1618,9 @@ fn target(
                             && candidate.flat_distance(feet) <= sim::target::RANGE
                     })
             });
-            targeted.stepped.map(|stepped| stepped.object).or(natural)
+            locked
+                .or(targeted.stepped.map(|stepped| stepped.object))
+                .or(natural)
         }
     };
     let instances = sim::Instances::in_snapshot(level, snapshot);
@@ -1898,6 +1947,9 @@ fn target(
     targeted.creature = entity_of(index)
         .filter(|entity| entity.fighter.is_some())
         .map(|entity| entity.id);
+    targeted.chest = candidate
+        .filter(|_| targeted.creature.is_some())
+        .map(crate::lock_on::torso);
     targeted.menu_model =
         entity_of(index).and_then(|entity| menu_model(entity, instances.of_entity(entity), level));
     // The worn items' icons and names, by id.

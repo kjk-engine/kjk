@@ -1954,6 +1954,7 @@ fn view_keys(
     ui: Option<ResMut<crate::ui_view::Ui>>,
     mut settings: Option<ResMut<crate::settings::Settings>>,
     mut view: ResMut<View>,
+    lock: Option<Res<crate::lock_on::LockOn>>,
 ) {
     if let Some(tune) = tune.as_deref().filter(|_| view.tuned) {
         view.tune = *tune;
@@ -1963,7 +1964,10 @@ fn view_keys(
         // The character stands while the camera turns around it only with
         // its weapons put away, the player's options standing and Always
         // Face Forward off: the melee and guns cameras always face forward.
-        orbit.may_stand = view.following && view.tuned && view.holstered && !view.tune.face_forward;
+        // Locked on, the character always faces forward too, whatever Always
+        // Face Forward says (`lock_on`).
+        let face_forward = view.tune.face_forward || crate::lock_on::on(lock.as_deref());
+        orbit.may_stand = view.following && view.tuned && view.holstered && !face_forward;
         view.orbit = [orbit.yaw, orbit.pitch];
         view.loose = orbit.may_stand;
         // A turn just handed to the character: the camera holds its heading

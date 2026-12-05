@@ -56,6 +56,7 @@ const GROUPS: &[Group] = &[
     ("phase6 rt", phase6_rt_probes),
     ("visual settings", kjk_game::visual_settings::probes),
     ("item_keys", kjk_game::pick_view::probes),
+    ("lock-on", kjk_game::lock_on::probes),
     ("action_bar", kjk_game::bar_view::probes::probes),
     ("power_wheel", kjk_game::wheel_view::probes::probes),
     ("bindings", kjk_game::settings::binding_probes),

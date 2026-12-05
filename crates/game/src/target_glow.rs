@@ -1,7 +1,8 @@
 //! The glow round the target, drawn in the interaction reticle's place
-//! while the Reticle options "Vanilla Reticle Appearance With Non-enemies"
-//! or "Vanilla Reticle Appearance With Enemies" are off
-//! (`ui::draw::vanilla_reticle`, `ui::draw::vanilla_enemy_reticle`).
+//! while the Reticle option "Vanilla Reticle Appearance With Non-enemies"
+//! is off for a target that is not hostile (`ui::draw::vanilla_reticle`),
+//! or "Enemy reticle style" is Glow for a hostile one
+//! (`ui::draw::enemy_reticle_style`).
 //!
 //! The glow is not a light. It is painted over the world on the screen, as
 //! the low health vignette is (`ui_composite.wgsl`). It works in three steps:

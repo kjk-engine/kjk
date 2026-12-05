@@ -20,10 +20,10 @@
 use fmt_odyssey::gui::Control;
 
 use crate::draw::{
-    CORNER_NOTICES, ENEMY_OFFSCREEN_ARROW, ENEMY_RETICLE, IMAGE_ASPECT, INTERACT_RETICLE,
-    INTERACTION_STEPPING, MenuWidth, OFFSCREEN_ARROW, RETICLE_AWAY, RETICLE_BLASTER,
-    RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, SmallFonts, TARGET_TOP,
-    TextScale, Textures, VANILLA_ENEMY_RETICLE, VANILLA_RETICLE,
+    CORNER_NOTICES, ENEMY_OFFSCREEN_ARROW, ENEMY_RETICLE, ENEMY_RETICLE_STYLE, IMAGE_ASPECT,
+    INTERACT_RETICLE, INTERACTION_STEPPING, MenuWidth, OFFSCREEN_ARROW, RETICLE_AWAY,
+    RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE,
+    SmallFonts, TARGET_TOP, TextScale, Textures, VANILLA_RETICLE,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -752,6 +752,14 @@ const MENU_WIDTHS: &[(&str, &str)] = &[
     ("4x3", strings::MENU_WIDTH_4X3),
 ];
 
+/// How the interaction reticle round a hostile target is drawn
+/// (`draw::ENEMY_RETICLE_STYLE`). An unset setting shows the first.
+const ENEMY_RETICLE_STYLES: &[(&str, &str)] = &[
+    ("vanilla", strings::ENEMY_RETICLE_VANILLA),
+    ("glow", strings::ENEMY_RETICLE_GLOW),
+    ("dot", strings::ENEMY_RETICLE_DOT),
+];
+
 /// Which of each font's sheets the text is read from (`SmallFonts`).
 const TEXT_SIZES: &[(&str, &str)] = &[
     ("auto", strings::TEXT_SIZE_AUTO),
@@ -1294,7 +1302,9 @@ const INTERFACE: [Line; 6] = [
 /// unset). Next come the interaction reticle round a target that is not
 /// hostile (on while unset), whether it keeps the games' look (on while
 /// unset) and the off-screen arrow for one (on while unset). Then come the
-/// same three for a hostile target (off, on and off while unset). The
+/// interaction reticle round a hostile target (off while unset), how it is
+/// drawn (`ENEMY_RETICLE_STYLES`, Vanilla while unset) and the off-screen
+/// arrow for one (off while unset). The
 /// last rows say whether the crosshair shows with the weapons away, a melee
 /// weapon, a blaster, a blaster aimed down its sights, a Force power under
 /// way and a grenade (`draw::RETICLES`, whose defaults these rows show
@@ -1325,10 +1335,11 @@ const RETICLES: [Line; 13] = [
         strings::ENEMY_RETICLE,
         strings::ENEMY_RETICLE_HELP,
     ),
-    ticked_on_by(
-        VANILLA_ENEMY_RETICLE,
-        strings::VANILLA_ENEMY_RETICLE,
-        strings::VANILLA_ENEMY_RETICLE_HELP,
+    stepped(
+        strings::ENEMY_RETICLE_STYLE,
+        strings::ENEMY_RETICLE_STYLE_HELP,
+        ENEMY_RETICLE_STYLE,
+        Values::Named(ENEMY_RETICLE_STYLES),
     ),
     ticked_by(
         ENEMY_OFFSCREEN_ARROW,

@@ -125,6 +125,9 @@ pub enum Action {
     Orbit,
     /// The camera's shoulder to the other side.
     SwapShoulder,
+    /// Lock the camera onto the enemy nearest the middle of the screen, or
+    /// let go of the one locked onto (`lock_on`).
+    LockOn,
     /// Hide the HUD, or show it again (`ui_view::Ui::hud_hidden`). It has
     /// no key until the player binds one.
     HideInterface,
@@ -169,7 +172,7 @@ pub(crate) const UNBOUND: &str = "none";
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 65] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 66] = [
     (
         Action::Forward,
         "forward",
@@ -555,6 +558,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 65] = [
         Action::SwapShoulder,
         "swap_shoulder",
         "Swap camera shoulder",
+        None,
+        false,
+    ),
+    (
+        Action::LockOn,
+        "lock_on",
+        "Lock-On",
         Some(Input::Mouse(MouseButton::Middle)),
         false,
     ),
@@ -1035,7 +1045,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 77] = [
+const DEFAULTS: [(&str, &str); 76] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1098,7 +1108,6 @@ const DEFAULTS: [(&str, &str); 77] = [
     (ui::draw::ENEMY_RETICLE, "false"),
     (ui::draw::ENEMY_OFFSCREEN_ARROW, "false"),
     (ui::draw::VANILLA_RETICLE, "true"),
-    (ui::draw::VANILLA_ENEMY_RETICLE, "true"),
     (AUTOSAVE, "true"),
     (
         ui::screens::options::CHEATS,
@@ -1253,10 +1262,17 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// Layout 9 added Swap to previous interaction and Swap to next interaction
 /// (`ADDED_9`), on the comma and the period and on the D-pad's left and
 /// right, which had turned the target's interaction without a binding.
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "9");
+/// Layout 10 added Lock-On (`ADDED_10`), on the middle mouse button and the
+/// right stick's click. Swap camera shoulder lost the middle mouse button,
+/// and Saber style and the camera's orbit lost the right stick's click. All
+/// three have no default binding now.
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "10");
 
 /// The settings' names of the actions layout 9 added.
 const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
+
+/// The settings' names of the actions layout 10 added.
+const ADDED_10: [&str; 1] = ["lock_on"];
 
 /// The settings' names of the action bar slots that layout 6 added.
 const ADDED_SLOTS: [&str; 4] = ["bar_7", "bar_8", "bar_9", "bar_10"];
@@ -1394,7 +1410,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::VANILLA_RETICLE,
             ui::draw::OFFSCREEN_ARROW,
             ui::draw::ENEMY_RETICLE,
-            ui::draw::VANILLA_ENEMY_RETICLE,
+            ui::draw::ENEMY_RETICLE_STYLE,
             ui::draw::ENEMY_OFFSCREEN_ARROW,
             ui::draw::RETICLE_AWAY,
             ui::draw::RETICLE_MELEE,
@@ -2501,6 +2517,7 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
         (saved < 7 && (ADDED_7.contains(&name) || name == MERGED_8.0))
             || (saved < 8 && ADDED_SLOTS.contains(&name))
             || (saved < 9 && ADDED_9.contains(&name))
+            || (saved < 10 && ADDED_10.contains(&name))
     };
     place_defaults(read, placed, &["key.", "pad."]);
     read.insert(key.into(), layout.into());

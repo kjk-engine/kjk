@@ -67,8 +67,8 @@ use crate::screen::{is_picture, stretched};
 use crate::screens::tab::hidden;
 use crate::skin::Source;
 use crate::vm::{
-    Bar, BarSlot, BlockReticleView, Busy, HudView, KeyLabel, MemberView, MinimapView, Swing,
-    TargetArrow, TargetReticle, TargetView, ViewModel,
+    Bar, BarSlot, BlockReticleView, Busy, HudView, KeyLabel, MemberView, MinimapView, ReticleStyle,
+    Swing, TargetArrow, TargetReticle, TargetView, ViewModel,
 };
 // The side of an enemy that a swing comes from or that the crosshair is on.
 use crate::vm::Side as EnemySide;
@@ -973,6 +973,92 @@ pub fn arrow_clear_of(arrow: Quad, edges: &[[f32; 4]], frame: (i32, i32)) -> Qua
         spin: out_y.atan2(out_x),
         ..arrow
     }
+}
+
+/// How far out the thin white glow of the enemy reticle's Dot style
+/// reaches past the dot, in pixels at a 1080-high layout
+/// (`styled_reticle`).
+pub const RETICLE_GLOW_REACH: f32 = 2.0;
+
+/// The colour of that glow: white, mostly see-through.
+const RETICLE_GLOW: [f32; 4] = [1.0, 1.0, 1.0, 0.45];
+
+/// The reticle round a hostile target in the style `reticle.style` asks for
+/// (`vm::ReticleStyle`), in a layout `frame` (width, height) big. `pixel` is
+/// one of the display's physical pixels in layout pixels, and `tint` the
+/// interface colour.
+///
+/// - Vanilla is the games' combat reticle alone (`interaction_reticle`).
+/// - Glow has no reticle: the game paints a red glow round the enemy's
+///   outline in its place (`game::target_glow`) and gives no reticle.
+///   One given anyway is drawn as Vanilla.
+/// - Dot is the crosshair's dot (`dot_at`: `DOT_RADIUS`, the interface
+///   colour, its dark edge) centred on `reticle.at`, which the game puts on
+///   the target's chest. A thin white ring `RETICLE_GLOW_REACH` wide lies
+///   round the dot's dark edge. Nothing is drawn round the enemy itself.
+pub fn styled_reticle(
+    frame: (i32, i32),
+    reticle: TargetReticle,
+    (texture, additive): (TextureId, bool),
+    pixel: f32,
+    tint: [f32; 3],
+) -> Vec<Quad> {
+    let height = frame.1 as f32;
+    let scale = height / 1080.0;
+    match reticle.style {
+        // The game draws the Glow style as a glow round the enemy instead
+        // (`game::target_glow`), so this only meets it by mistake.
+        ReticleStyle::Vanilla | ReticleStyle::Glow => {
+            vec![interaction_reticle(frame, reticle, texture, additive)]
+        }
+        ReticleStyle::Dot => {
+            let middle = [reticle.at[0] * frame.0 as f32, reticle.at[1] * height];
+            let whole = |layout: f32| (layout * scale / pixel).round().max(1.0);
+            // The dot's outer edge (`dot_at`), and the glow's ring round it.
+            let edge = whole(DOT_RADIUS) + whole(1.0);
+            let mut quads = ring(
+                middle,
+                (edge, edge + whole(RETICLE_GLOW_REACH)),
+                pixel,
+                RETICLE_GLOW,
+            );
+            quads.extend(dot_at(middle, height, DOT_RADIUS, pixel, tint));
+            quads
+        }
+    }
+}
+
+/// A ring around `middle` in `color`, from `inner` to `outer` physical
+/// pixels out (whole numbers). `pixel` is one physical pixel in layout
+/// pixels. It is built from rows one physical pixel high, as `disc` builds
+/// a circle. A row that crosses the hole is two pieces, one each side of
+/// it, so the ring covers nothing inside `inner`.
+fn ring(middle: [f32; 2], (inner, outer): (f32, f32), pixel: f32, color: [f32; 4]) -> Vec<Quad> {
+    let half_of = |radius: f32, y: f32| (radius * radius - y * y).max(0.0).sqrt().round();
+    (0..(2.0 * outer) as usize)
+        .flat_map(|row| {
+            let y = row as f32 + 0.5 - outer;
+            let top = middle[1] + (y - 0.5) * pixel;
+            let out = half_of(outer, y);
+            let hole = if y.abs() < inner {
+                half_of(inner, y)
+            } else {
+                0.0
+            };
+            let piece = |from: f32, to: f32| {
+                Quad::solid(
+                    [middle[0] + from * pixel, top, (to - from) * pixel, pixel],
+                    color,
+                )
+            };
+            if hole <= 0.0 {
+                vec![piece(-out, out)]
+            } else {
+                vec![piece(-out, -hole), piece(hole, out)]
+            }
+        })
+        .filter(|quad| quad.rect[2] > 0.0)
+        .collect()
 }
 
 /// A filled circle around `middle` in `color`, `radius` physical pixels in

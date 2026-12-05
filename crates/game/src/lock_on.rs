@@ -1,0 +1,892 @@
+//! Lock-on: the camera kept on one enemy, as in a third-person action game
+//! (owner, 2026-12-05).
+//!
+//! The Lock-On key (the middle mouse button and the right stick's click by
+//! default) locks the camera onto the enemy nearest the middle of the
+//! screen. Pressing it again lets go. While locked on:
+//!
+//! - The camera follows the enemy, so the player never has to turn it. The
+//!   view turns toward the enemy's lock point with some give
+//!   (`follow`): the enemy may drift a few degrees off the middle of the
+//!   screen before the view catches up, and it drifts back to the middle
+//!   slowly. The mouse and the right stick do not turn the view, and the
+//!   camera's orbit key does nothing (`camera_tune::steer`).
+//! - The character always faces where the camera looks, as with Always
+//!   Face Forward on, whatever that option says (`play_view`).
+//! - The enemy has the interaction reticle, in the style of the Reticle
+//!   option "Enemy reticle style", whatever "Interaction reticle on
+//!   enemies" says (`target_view::project`). The crosshair and the
+//!   blaster's reticle are hidden, whatever the Reticle page says
+//!   (`target_view::target`).
+//! - Swap to previous and next interaction (and the mouse wheel) step to
+//!   the enemy to the left or the right, as the interaction stepping does.
+//!   Only enemies are stepped to: doors, containers and friendly
+//!   characters are not. A flick of the right stick steps to the enemy
+//!   that lies that way on the screen from the one locked onto (`flicked`).
+//!
+//! A large creature (`LARGE_M` tall or taller) has four lock points: its
+//! head, its torso, and its left and right legs. Each is stepped to on its
+//! own. Every other enemy has its torso alone (`points`).
+//!
+//! The lock lets go by itself when the enemy dies or can no longer be
+//! targeted, when it stands more than `BREAK_SHARE` times `MAX_LOCK_M`
+//! away, or when no line of sight reaches it for `UNSEEN_MS`. A blaster in
+//! hand lets go too, and cannot lock on. A conversation or a movie lets
+//! go.
+//!
+//! Locking on with no enemy in reach turns the camera back behind the
+//! character, level, as the character faces (`recentre`).
+
+use bevy::input::mouse::MouseWheel;
+use bevy::prelude::*;
+use console::{DumpDue, DumpFacts};
+use sim::module::ObjectKind;
+use sim::target::Candidate;
+
+use crate::play_view::Hands;
+use crate::settings::Action;
+use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
+
+/// The farthest an enemy can be locked onto, in metres.
+pub(crate) const MAX_LOCK_M: f32 = 25.0;
+
+/// The lock lets go once the enemy stands farther away than this many times
+/// `MAX_LOCK_M`. The margin keeps an enemy at the edge of the range from
+/// being locked and let go again and again.
+const BREAK_SHARE: f32 = 1.2;
+
+/// The widest angle off the camera's line (degrees) at which an enemy can
+/// be locked onto when lock-on starts.
+const CONE_DEG: f32 = 50.0;
+
+/// How much nearness counts when lock-on picks its first enemy, beside how
+/// near the middle of the screen it is (`score`). An enemy twice as far
+/// away scores as an enemy this share of `CONE_DEG` further off the
+/// middle.
+const NEAR_WEIGHT: f32 = 0.35;
+
+/// How long (ms) the lock holds an enemy that no line of sight reaches.
+const UNSEEN_MS: f32 = 1500.0;
+
+/// The right stick counts as flicked once it is pushed this far (0 to 1)
+/// after resting under `FLICK_REST`.
+const FLICK_ON: f32 = 0.7;
+
+/// The right stick must come back under this push (0 to 1) before it can
+/// flick again.
+const FLICK_REST: f32 = 0.3;
+
+/// The least time (ms) between two flicks that step.
+const FLICK_COOLDOWN_MS: f32 = 200.0;
+
+/// How far off the flick's direction (degrees, on the screen) an enemy may
+/// lie and still be stepped to.
+const FLICK_CONE_DEG: f32 = 45.0;
+
+/// The give of the camera, in degrees: how far the enemy may drift across
+/// the screen, and up or down it, before the view turns to catch up.
+const GIVE_YAW_DEG: f32 = 6.0;
+const GIVE_PITCH_DEG: f32 = 4.0;
+
+/// How fast the view catches up with an enemy past the give: this share of
+/// what is past the give each second, eased (`follow`).
+const CATCH_RATE: f32 = 7.0;
+
+/// How fast the view drifts back onto an enemy inside the give: this share
+/// of the way each second, eased.
+const DRIFT_RATE: f32 = 0.6;
+
+/// How far up the view tilts (degrees) for an enemy right in front of the
+/// player, so that a tall enemy close by stays on the screen. The tilt
+/// shrinks to nothing at `LIFT_RANGE_M`.
+const LIFT_DEG: f32 = 12.0;
+const LIFT_RANGE_M: f32 = 6.0;
+
+/// A creature this tall or taller (metres) has four lock points
+/// (`points`).
+const LARGE_M: f32 = 2.6;
+
+/// How high up its body (a share of its height) each lock point is: the
+/// torso (upper chest, centre of mass), the head of a large creature and
+/// its legs.
+const TORSO_SHARE: f32 = 0.6;
+const HEAD_SHARE: f32 = 0.88;
+const LEGS_SHARE: f32 = 0.22;
+
+/// How far out to each side a large creature's leg points stand, as a
+/// share of its reach.
+const LEGS_APART: f32 = 0.45;
+
+/// How long (ms) the camera takes to come back behind the character when
+/// lock-on finds no enemy (`recentre`).
+const RECENTRE_MS: f32 = 250.0;
+
+/// A part of an enemy that the lock can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Part {
+    Torso,
+    Head,
+    LeftLeg,
+    RightLeg,
+}
+
+/// A lock point: an enemy (its object number and its id) and one of its
+/// parts, at `at` (the game's space, metres).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Point {
+    pub object: u32,
+    pub id: sim::SimId,
+    pub part: Part,
+    pub at: [f32; 3],
+}
+
+/// The enemy and the part the lock holds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Locked {
+    id: sim::SimId,
+    object: u32,
+    part: Part,
+}
+
+/// The lock, while the player is locked on, and what it asks of the view.
+#[derive(Resource, Default)]
+pub struct LockOn {
+    locked: Option<Locked>,
+    /// Where the view should look this frame while locked on (degrees:
+    /// pitch down, yaw), which `sim_host::PlayerInput::read` turns it
+    /// toward with the camera's give (`follow`).
+    pub(crate) aim: Option<Vec2>,
+    /// The lock point this frame (the game's space, metres), which the
+    /// reticle is centred on (`target_view::project`).
+    pub(crate) point: Option<[f32; 3]>,
+    /// How long (ms) no line of sight has reached the lock point.
+    unseen_ms: f32,
+    /// The right stick has rested since its last flick.
+    flick_armed: bool,
+    /// How long (ms) until the right stick may flick again.
+    flick_wait_ms: f32,
+    /// How long (ms) the camera still has to come back behind the
+    /// character (`recentre`).
+    recentre_ms: f32,
+}
+
+impl LockOn {
+    /// Whether the player is locked on.
+    pub fn on(&self) -> bool {
+        self.locked.is_some()
+    }
+
+    /// The object number of the enemy locked onto, once this frame's checks
+    /// have found it still an enemy (`LockOn::point` is set only then).
+    pub(crate) fn object(&self) -> Option<u32> {
+        self.point.and(self.locked).map(|locked| locked.object)
+    }
+
+    fn release(&mut self) {
+        self.locked = None;
+        self.aim = None;
+        self.point = None;
+        self.unseen_ms = 0.0;
+    }
+}
+
+/// Whether the player is locked on (`LockOn::on`), for systems that may
+/// run without the resource.
+pub(crate) fn on(lock: Option<&LockOn>) -> bool {
+    lock.is_some_and(LockOn::on)
+}
+
+/// The middle of a creature's torso (the game's space, metres): the point
+/// the lock and the Dot style of the enemy reticle are centred on.
+pub(crate) fn torso(candidate: &Candidate) -> [f32; 3] {
+    candidate.up(TORSO_SHARE)
+}
+
+/// `candidate`'s lock points, with the creature facing `facing` degrees.
+/// A creature `LARGE_M` tall or taller has its head, its torso and its two
+/// legs. Any other has its torso alone.
+pub(crate) fn points(candidate: &Candidate, facing: f32) -> Vec<(Part, [f32; 3])> {
+    let mut points = vec![(Part::Torso, torso(candidate))];
+    if candidate.height >= LARGE_M {
+        let (sin, cos) = facing.to_radians().sin_cos();
+        // To the creature's own right, across the floor.
+        let right = [sin, -cos];
+        let legs = candidate.up(LEGS_SHARE);
+        let apart = candidate.radius * LEGS_APART;
+        let leg = |side: f32| {
+            [
+                legs[0] + right[0] * apart * side,
+                legs[1] + right[1] * apart * side,
+                legs[2],
+            ]
+        };
+        points.push((Part::Head, candidate.up(HEAD_SHARE)));
+        points.push((Part::LeftLeg, leg(-1.0)));
+        points.push((Part::RightLeg, leg(1.0)));
+    }
+    points
+}
+
+/// The enemies of the player whose body is `me` in `snapshot`, as targets
+/// (`sim::target::candidates`). An enemy is a living creature that may be
+/// targeted, is not of the party, and is hostile to the player's faction by
+/// the standings as scripts left them. Doors, placeables, traps, corpses,
+/// downed players and friendly or neutral characters are never enemies.
+/// Each comes with its id and the way it faces (degrees). Only these can
+/// be locked onto, stepped to or flicked to, and a locked enemy that
+/// stops being one here lets go of the lock that frame.
+fn foes(
+    level: &sim::Level,
+    snapshot: &sim::Snapshot,
+    me: sim::SimId,
+) -> Vec<(Candidate, sim::SimId, f32)> {
+    let instances = sim::Instances::in_snapshot(level, snapshot);
+    let hostile = |faction: u8| {
+        level.module().is_some_and(|module| {
+            snapshot
+                .standings(module)
+                .hostile(faction, sim::combat::sheet::factions::PLAYER)
+        })
+    };
+    sim::target::candidates(level, snapshot, Some(me))
+        .into_iter()
+        .filter(|candidate| candidate.kind == ObjectKind::Creature)
+        .filter_map(|candidate| {
+            let entity = sim::target::entity(snapshot, candidate.index)?;
+            if sim::target::revivable(entity) {
+                return None;
+            }
+            let fighter = entity.fighter.as_ref()?;
+            // A party member is never an enemy, whatever its faction says
+            // (a companion under a script's or a power's hostile faction).
+            if !fighter.alive() || fighter.hidden || sim::party_member(entity) {
+                return None;
+            }
+            let facts = instances.of_entity(entity)?;
+            let sheet = entity.sheet.or(facts.sheet)?;
+            if !hostile(fighter.faction.unwrap_or(sheet.faction)) {
+                return None;
+            }
+            let facing = entity.player.as_ref().map_or(0.0, |player| player.view[1]);
+            Some((candidate, entity.id, facing))
+        })
+        .collect()
+}
+
+/// Every lock point of `foes`.
+fn all_points(foes: &[(Candidate, sim::SimId, f32)]) -> Vec<Point> {
+    foes.iter()
+        .flat_map(|(candidate, id, facing)| {
+            points(candidate, *facing)
+                .into_iter()
+                .map(|(part, at)| Point {
+                    object: candidate.index,
+                    id: *id,
+                    part,
+                    at,
+                })
+        })
+        .collect()
+}
+
+/// The camera as the scene drew it last: where it stands and the way it
+/// looks (the game's space, metres), its place in Bevy's space, and the
+/// camera itself, for points on the screen.
+struct Eye<'a> {
+    from: Vec3,
+    forward: Vec3,
+    place: &'a GlobalTransform,
+    camera: &'a Camera,
+}
+
+impl Eye<'_> {
+    /// Where `at` (the game's space, metres) is on the screen: x to the
+    /// right and y up, from -1 to 1 across the window's height (the width
+    /// scaled to match, so that directions on the screen keep their
+    /// angles). None behind the camera.
+    fn on_screen(&self, at: [f32; 3]) -> Option<Vec2> {
+        let bevy = crate::scene::game_to_bevy() * Vec3::from_array(at);
+        if self.place.affine().inverse().transform_point3(bevy).z > 0.0 {
+            return None;
+        }
+        let ndc = self.camera.world_to_ndc(self.place, bevy)?;
+        let aspect = self
+            .camera
+            .logical_viewport_size()
+            .map_or(1.0, |size| size.x / size.y.max(1.0));
+        Some(Vec2::new(ndc.x * aspect, ndc.y))
+    }
+
+    /// The angle (degrees) between the camera's line and the way to `at`.
+    fn off_line(&self, at: [f32; 3]) -> f32 {
+        let to = Vec3::from_array(at) - self.from;
+        to.normalize_or_zero()
+            .dot(self.forward)
+            .clamp(-1.0, 1.0)
+            .acos()
+            .to_degrees()
+    }
+}
+
+/// How well `point` suits as the first enemy locked onto: lower is better.
+/// It is mostly how far off the middle of the screen the point lies, and
+/// partly how far away it stands (`NEAR_WEIGHT`).
+fn score(off_line_deg: f32, distance_m: f32) -> f32 {
+    off_line_deg / CONE_DEG + NEAR_WEIGHT * distance_m / MAX_LOCK_M
+}
+
+/// The lock point nearest the middle of the screen, from `seen` (the points
+/// in range and in sight), each with how far off the camera's line it lies
+/// (degrees) and how far it stands from the player (metres). Points wider
+/// than `CONE_DEG` off the line are left out.
+fn acquire(seen: &[(Point, f32, f32)]) -> Option<Point> {
+    seen.iter()
+        .filter(|(_, off, _)| *off <= CONE_DEG)
+        .min_by(|a, b| score(a.1, a.2).total_cmp(&score(b.1, b.2)))
+        .map(|(point, ..)| *point)
+}
+
+/// The lock point that a step from `current` goes to: `step` places on (to
+/// the right) or back (to the left) in `order`, round again past either
+/// end. `order` holds the points left to right as the camera sees them.
+fn stepped(order: &[Point], current: Locked, step: i32) -> Option<Point> {
+    let at = order
+        .iter()
+        .position(|point| point.id == current.id && point.part == current.part)?;
+    let count = order.len() as i32;
+    let next = (at as i32 + step).rem_euclid(count) as usize;
+    (next != at).then(|| order[next])
+}
+
+/// The lock point that a flick of the right stick the way `toward` (x to
+/// the right, y up) goes to from the one at `from` on the screen: of
+/// `others` (each with its place on the screen), the one whose way from
+/// `from` lies nearest the flick's, within `FLICK_CONE_DEG` of it. Of
+/// points about as well aligned, the nearer wins.
+fn flicked(from: Vec2, toward: Vec2, others: &[(Point, Vec2)]) -> Option<Point> {
+    let toward = toward.normalize_or_zero();
+    others
+        .iter()
+        .filter_map(|(point, at)| {
+            let way = *at - from;
+            let length = way.length();
+            if length <= f32::EPSILON {
+                return None;
+            }
+            let off = (way / length)
+                .dot(toward)
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees();
+            (off <= FLICK_CONE_DEG).then_some((*point, off / FLICK_CONE_DEG + length))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(point, _)| point)
+}
+
+/// The turn (degrees: x to the right, y down, as `sim_host::Look::turn`
+/// takes them) that brings a view at `view` (pitch down, yaw) toward `aim`
+/// in `seconds`, with the camera's give. Past the give (`GIVE_YAW_DEG`,
+/// `GIVE_PITCH_DEG`), the view catches up quickly (`CATCH_RATE`). Inside
+/// it, it drifts back onto the enemy slowly (`DRIFT_RATE`). Both ease out
+/// as they near.
+pub(crate) fn follow(view: Vec2, aim: Vec2, seconds: f32) -> Vec2 {
+    let eased = |rate: f32| 1.0 - (-rate * seconds).exp();
+    let along = |off: f32, give: f32| {
+        let past = off.signum() * (off.abs() - give).max(0.0);
+        past * eased(CATCH_RATE) + (off - past) * eased(DRIFT_RATE)
+    };
+    let yaw = sim::combat::mind::turn(aim.y, view.y);
+    let pitch = aim.x - view.x;
+    Vec2::new(-along(yaw, GIVE_YAW_DEG), along(pitch, GIVE_PITCH_DEG))
+}
+
+/// How far up (degrees) the view tilts for an enemy `distance_m` away
+/// (`LIFT_DEG`).
+fn lift(distance_m: f32) -> f32 {
+    LIFT_DEG * (1.0 - distance_m / LIFT_RANGE_M).clamp(0.0, 1.0)
+}
+
+/// Whether a line of sight reaches `at` (the game's space, metres) from
+/// the camera or from the player's eyes, past nothing solid but object
+/// `object` itself (`sim::target::in_sight_near`). Both are tried, so the
+/// camera pushed against a wall does not lose an enemy the player sees.
+fn in_sight(
+    level: &sim::Level,
+    states: Option<&[u8]>,
+    (camera, eyes): ([f32; 3], [f32; 3]),
+    at: [f32; 3],
+    object: u32,
+) -> bool {
+    [camera, eyes]
+        .into_iter()
+        .any(|from| sim::target::in_sight_near(level, states, from, at, object))
+}
+
+/// The input lock-on reads.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct LockInput<'w, 's> {
+    actions: Option<Res<'w, crate::pad::Actions>>,
+    wheel: MessageReader<'w, 's, MouseWheel>,
+    ui: Option<Res<'w, crate::ui_view::Ui>>,
+    replies: Option<Res<'w, crate::dialogue_view::ReplyInput>>,
+    showing: Option<Res<'w, crate::movie_view::Showing>>,
+    picking: Option<Res<'w, crate::pick_view::Picking>>,
+    power_wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
+    aim: Option<Res<'w, crate::play_view::Aim>>,
+    time: Res<'w, Time<Real>>,
+}
+
+/// The world lock-on reads.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct LockWorld<'w, 's> {
+    presented: Option<Res<'w, PresentedSnapshot>>,
+    own: Option<Res<'w, OwnSeat>>,
+    swap: Option<Res<'w, SceneSwap>>,
+    doors: Option<Res<'w, crate::sim_host::PresentedDoors>>,
+    cameras: Query<
+        'w,
+        's,
+        (&'static GlobalTransform, &'static Camera),
+        crate::lifecycle_view::SceneCamera,
+    >,
+}
+
+/// Each frame, before the camera and the player's command: the Lock-On key
+/// locks on or lets go; the lock is kept or let go (see the module's
+/// documentation); the step keys, the mouse wheel and the right stick's
+/// flicks step; and the view's aim at the lock point is worked out
+/// (`LockOn::aim`).
+#[allow(clippy::too_many_arguments)]
+fn steer(
+    mut input: LockInput,
+    world: LockWorld,
+    mut lock: ResMut<LockOn>,
+    mut orbit: Option<ResMut<crate::camera_tune::Orbit>>,
+    mut look_turn: Option<ResMut<crate::target_view::LookTurn>>,
+    (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
+) {
+    let dt_ms = input.time.delta_secs() * 1000.0;
+    let wheel = crate::pick_view::turned(&mut input.wheel);
+    lock.aim = None;
+    lock.point = None;
+    lock.flick_wait_ms = (lock.flick_wait_ms - dt_ms).max(0.0);
+    recentre(&mut lock, orbit.as_deref_mut(), dt_ms);
+    // A conversation or a movie lets go. A screen keeps the lock, but
+    // nothing is pressed meanwhile.
+    let talking = input
+        .replies
+        .as_deref()
+        .is_some_and(|replies| replies.active)
+        || input.showing.as_deref().is_some_and(|showing| showing.0);
+    let busy = crate::pick_view::busy(
+        input.ui.as_deref(),
+        input.replies.as_deref(),
+        input.showing.as_deref(),
+    );
+    let actions = input.actions.as_deref().filter(|_| !busy);
+    let pressed = |action| actions.is_some_and(|actions| actions.pressed(action));
+    // A blaster in hand cannot lock on.
+    let gun = input
+        .aim
+        .as_deref()
+        .is_some_and(|aim| matches!(aim.1, Hands::Blaster | Hands::BlasterAds));
+    let toggled = pressed(Action::LockOn);
+    if talking || gun || (toggled && lock.on()) {
+        lock.release();
+        if toggled || talking {
+            note(&mut facts, &dump_due, &lock);
+            return;
+        }
+    }
+    let (Some(presented), Some(own), Some(swap)) = (
+        world.presented.as_deref(),
+        world.own.as_deref(),
+        world.swap.as_deref(),
+    ) else {
+        lock.release();
+        return;
+    };
+    let snapshot = presented.0.current();
+    let level = &swap.level;
+    let Some((me, ps)) = snapshot
+        .standing(own.0)
+        .and_then(|entity| Some((entity, entity.player?)))
+    else {
+        lock.release();
+        note(&mut facts, &dump_due, &lock);
+        return;
+    };
+    let Ok((place, camera)) = world.cameras.single() else {
+        return;
+    };
+    let to_game = crate::scene::game_to_bevy().inverse();
+    let eye = Eye {
+        from: to_game * place.translation(),
+        forward: (to_game * *place.forward()).normalize_or_zero(),
+        place,
+        camera,
+    };
+    let feet = sim::math::scale(
+        [
+            ps.origin[0],
+            ps.origin[1],
+            ps.origin[2] + sim::motion::SOLE_Z,
+        ],
+        collision::UNIT,
+    );
+    let eyes = [feet[0], feet[1], feet[2] + sim::target::EYES];
+    let states = world
+        .doors
+        .as_deref()
+        .zip(world.swap.as_ref())
+        .and_then(|(doors, swap)| doors.of(&presented.0, swap));
+    let foes = foes(level, snapshot, me.id);
+    let points = all_points(&foes);
+    let away = |at: [f32; 3]| sim::math::length(sim::math::sub(at, feet));
+    let sight = |point: &Point| {
+        in_sight(
+            level,
+            states.as_deref(),
+            (eye.from.to_array(), eyes),
+            point.at,
+            point.object,
+        )
+    };
+    if toggled && !gun && !lock.on() {
+        let seen: Vec<(Point, f32, f32)> = points
+            .iter()
+            .filter(|point| away(point.at) <= MAX_LOCK_M)
+            .filter(|point| sight(point))
+            .map(|point| (*point, eye.off_line(point.at), away(point.at)))
+            .collect();
+        match acquire(&seen) {
+            Some(point) => {
+                lock.locked = Some(Locked {
+                    id: point.id,
+                    object: point.object,
+                    part: point.part,
+                });
+                lock.unseen_ms = 0.0;
+                lock.flick_armed = false;
+                lock.recentre_ms = 0.0;
+            }
+            None => {
+                // Nothing to lock onto: the camera comes back behind the
+                // character, level.
+                lock.recentre_ms = RECENTRE_MS;
+                if let Some(look_turn) = look_turn.as_deref_mut() {
+                    look_turn.0 = Some(crate::target_view::Turning {
+                        total: Vec2::new(0.0, -ps.view[0]),
+                        span_ms: RECENTRE_MS,
+                        done_ms: 0.0,
+                    });
+                }
+            }
+        }
+    }
+    let Some(locked) = lock.locked else {
+        note(&mut facts, &dump_due, &lock);
+        return;
+    };
+    // The enemy as the lock holds it now: still a foe, still in range.
+    let Some(point) = points
+        .iter()
+        .find(|point| point.id == locked.id && point.part == locked.part)
+        .or_else(|| points.iter().find(|point| point.id == locked.id))
+        .copied()
+        .filter(|point| away(point.at) <= MAX_LOCK_M * BREAK_SHARE)
+    else {
+        lock.release();
+        note(&mut facts, &dump_due, &lock);
+        return;
+    };
+    lock.unseen_ms = if sight(&point) {
+        0.0
+    } else {
+        lock.unseen_ms + dt_ms
+    };
+    if lock.unseen_ms > UNSEEN_MS {
+        lock.release();
+        note(&mut facts, &dump_due, &lock);
+        return;
+    }
+    let mut point = point;
+    // Steps and flicks, to the other lock points in range and in sight.
+    let others: Vec<Point> = points
+        .iter()
+        .filter(|other| away(other.at) <= MAX_LOCK_M)
+        .filter(|other| (other.id, other.part) == (point.id, point.part) || sight(other))
+        .copied()
+        .collect();
+    let cycled = i32::from(pressed(Action::NextInteraction))
+        - i32::from(pressed(Action::PreviousInteraction));
+    // The wheel up goes back, as on the target's actions (`target_view`),
+    // unless an item key or the power wheel has it, or the camera's orbit
+    // key zooms with it.
+    let wheel_free = !input
+        .picking
+        .as_deref()
+        .is_some_and(|picking| picking.holding())
+        && !input.power_wheel.as_deref().is_some_and(|wheel| wheel.open)
+        && !actions.is_some_and(|actions| actions.held(Action::Orbit));
+    let wheeled = if wheel_free && actions.is_some() {
+        -(wheel.signum() as i32)
+    } else {
+        0
+    };
+    let step = (cycled + wheeled).signum();
+    let current = Locked {
+        id: point.id,
+        object: point.object,
+        part: point.part,
+    };
+    let mut moved = None;
+    if step != 0 {
+        // Left to right as the camera sees them, by their bearing from its
+        // line across the floor; the higher first where two share one.
+        let mut order: Vec<(f32, Point)> = others
+            .iter()
+            .map(|other| {
+                let to = Vec3::from_array(other.at) - eye.from;
+                let ahead = Vec2::new(eye.forward.x, eye.forward.y).normalize_or_zero();
+                let right = Vec2::new(ahead.y, -ahead.x);
+                let flat = Vec2::new(to.x, to.y);
+                (flat.dot(right).atan2(flat.dot(ahead)), *other)
+            })
+            .collect();
+        order.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then(b.1.at[2].total_cmp(&a.1.at[2]))
+                .then(a.1.object.cmp(&b.1.object))
+        });
+        let order: Vec<Point> = order.into_iter().map(|(_, point)| point).collect();
+        moved = stepped(&order, current, step);
+    }
+    // A flick of the right stick (a pad's alone): the stick pushed far
+    // after resting, once each `FLICK_COOLDOWN_MS` at most.
+    let stick = actions.map_or(Vec2::ZERO, |actions| actions.aim);
+    if stick.length() < FLICK_REST {
+        lock.flick_armed = true;
+    }
+    if moved.is_none()
+        && lock.flick_armed
+        && lock.flick_wait_ms <= 0.0
+        && stick.length() >= FLICK_ON
+    {
+        lock.flick_armed = false;
+        lock.flick_wait_ms = FLICK_COOLDOWN_MS;
+        if let Some(from) = eye.on_screen(point.at) {
+            let placed: Vec<(Point, Vec2)> = others
+                .iter()
+                .filter(|other| (other.id, other.part) != (point.id, point.part))
+                .filter_map(|other| Some((*other, eye.on_screen(other.at)?)))
+                .collect();
+            moved = flicked(from, stick, &placed);
+        }
+    }
+    if let Some(next) = moved {
+        point = next;
+        lock.locked = Some(Locked {
+            id: next.id,
+            object: next.object,
+            part: next.part,
+        });
+        lock.unseen_ms = 0.0;
+    }
+    // The view's aim: from the crosshair (the line the camera looks along,
+    // `sim::combat::mind::crosshair`) to the lock point, tilted up for an
+    // enemy close by (`lift`).
+    let target = sim::math::scale(point.at, 1.0 / collision::UNIT);
+    let (pitch, yaw) = sim::combat::mind::aim(sim::combat::mind::crosshair(&ps), target);
+    lock.aim = Some(Vec2::new(pitch - lift(away(point.at)), yaw));
+    lock.point = Some(point.at);
+    note(&mut facts, &dump_due, &lock);
+}
+
+/// The camera coming back behind the character after lock-on found no
+/// enemy: the orbit's turn round the character eases out over
+/// `RECENTRE_MS`. The pitch levels through `LookTurn`, which turns the view,
+/// or the orbit while the character stands.
+fn recentre(lock: &mut LockOn, orbit: Option<&mut crate::camera_tune::Orbit>, dt_ms: f32) {
+    if lock.recentre_ms <= 0.0 {
+        return;
+    }
+    let share = (dt_ms / lock.recentre_ms).min(1.0);
+    lock.recentre_ms = (lock.recentre_ms - dt_ms).max(0.0);
+    if let Some(orbit) = orbit {
+        orbit.yaw -= orbit.yaw * share;
+    }
+}
+
+/// The dumps' `lock_on`: the enemy and part locked onto, and where.
+fn note(facts: &mut DumpFacts, dump_due: &DumpDue, lock: &LockOn) {
+    if !dump_due.0 {
+        return;
+    }
+    facts.0.insert(
+        "lock_on".into(),
+        serde_json::json!({
+            "on": lock.on(),
+            "object": lock.object(),
+            "part": lock.locked.map(|locked| format!("{:?}", locked.part)),
+            "point": lock.point,
+            "aim": lock.aim.map(|aim| [aim.x, aim.y]),
+        }),
+    );
+}
+
+pub struct LockOnPlugin;
+
+impl Plugin for LockOnPlugin {
+    fn build(&self, app: &mut App) {
+        // After the actions are read and the run's commands are in them, and
+        // before the camera reads the orbit key (`camera_tune::steer`) and
+        // the player's command is made (`sim_host`).
+        app.init_resource::<LockOn>().add_systems(
+            PreUpdate,
+            steer
+                .after(crate::pad::Sampled)
+                .after(crate::pick_view::Picked)
+                .before(crate::camera_tune::steer),
+        );
+    }
+}
+
+/// Lock-on's rules, no window (`kjk sim probes`, group "lock-on").
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    probes::all()
+}
+
+#[cfg(feature = "probes")]
+mod probes {
+    use super::*;
+    use sim::probe::{Checks, check};
+
+    pub(super) fn all() -> Checks {
+        vec![
+            ("lock_on_follow_give", follow_give()),
+            ("lock_on_acquire_middle", acquire_middle()),
+            ("lock_on_step_wraps", step_wraps()),
+            ("lock_on_flick_direction", flick_direction()),
+            ("lock_on_large_points", large_points()),
+        ]
+    }
+
+    fn point(object: u32, part: Part) -> Point {
+        Point {
+            object,
+            id: sim::SimId(object),
+            part,
+            at: [0.0; 3],
+        }
+    }
+
+    /// Inside the give the view drifts slowly; past it, it catches up
+    /// quickly; and the turn is the right way round (an aim to the left, a
+    /// higher yaw, turns the view left: x below 0).
+    fn follow_give() -> Result<String, String> {
+        let second = 1.0 / 60.0;
+        let inside = follow(Vec2::ZERO, Vec2::new(0.0, GIVE_YAW_DEG * 0.5), second);
+        let past = follow(Vec2::ZERO, Vec2::new(0.0, GIVE_YAW_DEG * 4.0), second);
+        let down = follow(Vec2::ZERO, Vec2::new(GIVE_PITCH_DEG * 4.0, 0.0), second);
+        check(
+            inside.x < 0.0
+                && past.x < 0.0
+                && past.x.abs() > inside.x.abs() * 10.0
+                && down.y > 0.0
+                && down.x == 0.0,
+            format!("inside {inside:?}, past {past:?}, down {down:?}"),
+        )
+    }
+
+    /// The first enemy locked onto is the one nearest the middle of the
+    /// screen; nearness breaks a near tie; one outside the cone is never
+    /// picked.
+    fn acquire_middle() -> Result<String, String> {
+        let middle = acquire(&[
+            (point(1, Part::Torso), 20.0, 5.0),
+            (point(2, Part::Torso), 3.0, 20.0),
+        ]);
+        let near = acquire(&[
+            (point(1, Part::Torso), 5.0, 20.0),
+            (point(2, Part::Torso), 6.0, 3.0),
+        ]);
+        let wide = acquire(&[(point(1, Part::Torso), CONE_DEG + 1.0, 2.0)]);
+        check(
+            middle.map(|p| p.object) == Some(2)
+                && near.map(|p| p.object) == Some(2)
+                && wide.is_none(),
+            format!("middle {middle:?}, near {near:?}, wide {wide:?}"),
+        )
+    }
+
+    /// A step on from the last point goes round to the first, a step back
+    /// from the first to the last, and a lone point stays.
+    fn step_wraps() -> Result<String, String> {
+        let order = [
+            point(1, Part::Torso),
+            point(2, Part::Torso),
+            point(3, Part::Torso),
+        ];
+        let at = |object| Locked {
+            id: sim::SimId(object),
+            object,
+            part: Part::Torso,
+        };
+        let on = stepped(&order, at(3), 1).map(|p| p.object);
+        let back = stepped(&order, at(1), -1).map(|p| p.object);
+        let alone = stepped(&order[..1], at(1), 1);
+        check(
+            on == Some(1) && back == Some(3) && alone.is_none(),
+            format!("on {on:?}, back {back:?}, alone {alone:?}"),
+        )
+    }
+
+    /// A flick right picks the point to the right, not the one above or to
+    /// the left; a flick up picks the one above.
+    fn flick_direction() -> Result<String, String> {
+        let placed = [
+            (point(1, Part::Torso), Vec2::new(0.5, 0.05)),
+            (point(2, Part::Head), Vec2::new(0.0, 0.6)),
+            (point(3, Part::Torso), Vec2::new(-0.4, 0.0)),
+        ];
+        let right = flicked(Vec2::ZERO, Vec2::new(1.0, 0.0), &placed).map(|p| p.object);
+        let up = flicked(Vec2::ZERO, Vec2::new(0.1, 1.0), &placed).map(|p| p.object);
+        let down = flicked(Vec2::ZERO, Vec2::new(0.0, -1.0), &placed);
+        check(
+            right == Some(1) && up == Some(2) && down.is_none(),
+            format!("right {right:?}, up {up:?}, down {down:?}"),
+        )
+    }
+
+    /// A creature `LARGE_M` tall has four lock points, its legs either
+    /// side of it; a person has its torso alone.
+    fn large_points() -> Result<String, String> {
+        let body = |height: f32| Candidate {
+            index: 1,
+            kind: ObjectKind::Creature,
+            feet: [0.0; 3],
+            radius: 1.0,
+            height,
+            ahead: false,
+            points: [None; 2],
+            drawn: None,
+        };
+        let person = points(&body(1.8), 0.0);
+        let large = points(&body(LARGE_M + 1.0), 0.0);
+        let legs: Vec<[f32; 3]> = large
+            .iter()
+            .filter(|(part, _)| matches!(part, Part::LeftLeg | Part::RightLeg))
+            .map(|(_, at)| *at)
+            .collect();
+        check(
+            person.len() == 1
+                && large.len() == 4
+                && legs.len() == 2
+                && (legs[0][1] - legs[1][1]).abs() > 0.5,
+            format!("person {person:?}, large {large:?}"),
+        )
+    }
+}
