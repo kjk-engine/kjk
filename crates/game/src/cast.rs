@@ -5156,16 +5156,25 @@ fn gun_aim(
         };
     let frame_ms = figure.aim_ms.map_or(0.0, |was| (ms - was).max(0.0)) as f32;
     figure.aim_ms = Some(ms);
-    let (target, ease_ms) = if holding {
-        (1.0, AIM_EASE_MS)
+    let shots = up.then(|| hand_shots(figure, pair).last);
+    let shooting = shots.is_some_and(|shots| {
+        shots
+            .iter()
+            .flatten()
+            .any(|shot| (0.0..SHOT_AIM_MS).contains(&(ms - shot)))
+    });
+    let (target, ease_ms) = if holding || shooting {
+        (
+            1.0,
+            if shooting {
+                AIM_EASE_MS.min(35.0)
+            } else {
+                AIM_EASE_MS
+            },
+        )
     } else {
         (0.0, HOLSTER_BLEND_MS / 3.0)
     };
-    let shots = hand_shots(figure, pair).last;
-    let shooting = shots
-        .iter()
-        .flatten()
-        .any(|shot| (0.0..SHOT_AIM_MS).contains(&(ms - shot)));
     let firing = firing_of(figure, wielded, (at.alive, eye.is_some()), ms);
     let raised = figure.raise_share(ms);
     let mut ps = at.state;
@@ -5180,9 +5189,6 @@ fn gun_aim(
     for (hand, gun) in guns.into_iter().enumerate() {
         let aim = &mut figure.aim[hand];
         *aim += (target - *aim) * (1.0 - (-frame_ms / ease_ms).exp());
-        if up && shooting {
-            *aim = 1.0;
-        }
         if let Some(drawn) = moving {
             *aim = drawn.aim;
         }
@@ -6670,11 +6676,11 @@ impl Clips {
                 .into_iter()
                 .find(|&clip| self.clip(clip).is_some())
         };
-        // Standing in a fight, a body that is not a creature model holds its
-        // wield's ready stance (reone's pause in combat, `g<wield>r1`).
+        // Standing in a fight, a body that has a bound ready stance for its
+        // wield holds it (`g<wield>r1`); models without one fall back to PAUSE.
         let ready = READY_AT + usize::from(figure.breath.wield);
         let clip = if speed < STILL_SPEED {
-            match armed && at.fighter.is_some() && !self.creature {
+            match armed && at.fighter.is_some() {
                 true => either(ready, PAUSE),
                 false => either(PAUSE, PAUSE),
             }

@@ -169,23 +169,23 @@ fn bloom(intensity: f32, tonemap: crate::visual_settings::TonemapMode) -> Bloom 
     );
     if classic_curve {
         Bloom {
-            intensity: intensity * 0.72,
-            low_frequency_boost: 0.15,
+            intensity: intensity * 0.55,
+            low_frequency_boost: 0.10,
             composite_mode: BloomCompositeMode::Additive,
             prefilter: BloomPrefilter {
-                threshold: 1.15,
-                threshold_softness: 0.01,
+                threshold: 1.35,
+                threshold_softness: 0.02,
             },
             ..Bloom::OLD_SCHOOL
         }
     } else {
         Bloom {
-            intensity,
-            low_frequency_boost: 0.32,
+            intensity: intensity * 0.78,
+            low_frequency_boost: 0.20,
             composite_mode: BloomCompositeMode::Additive,
             prefilter: BloomPrefilter {
-                threshold: 1.08,
-                threshold_softness: 0.05,
+                threshold: 1.25,
+                threshold_softness: 0.04,
             },
             ..Bloom::OLD_SCHOOL
         }

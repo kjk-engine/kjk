@@ -361,6 +361,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
             .iter()
             .find(|(class, _)| *class == crate::levels::JEDI_WEAPON_MASTER)
             .map_or(0, |(_, levels)| *levels);
+        sheet.mastery = crate::combat::sheet::mastery::with_classes(sheet.mastery, &classes);
     }
     let gender = input.u8()?;
     let subrace = input.u8()?;

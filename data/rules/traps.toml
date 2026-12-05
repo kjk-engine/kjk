@@ -393,19 +393,19 @@ applies = ["kind:mine", "baseitem:Trap_Kit"]
 
 [shooting.radius_m]
 name = "Mine Width for Bolts"
-value = 0.75
+value = 1.5
 unit = "m"
-range = [0.05, 1.5]
+range = [0.05, 3.0]
 summary = "A bolt sets off a mine when it passes within {traps.shooting.radius_m:bare} meters of the mine's center, measured along each floor axis."
-source = "ours (half the radius of a detected mine's dome, so aiming inside the mine's body sets it off reliably)"
+source = "ours (radius of a detected mine's dome, so aiming inside the mine's body sets it off reliably)"
 see = "sim::traps::shot_box"
 applies = ["kind:mine", "baseitem:Trap_Kit"]
 
 [shooting.height_m]
 name = "Mine Height for Bolts"
-value = 0.45
+value = 0.9
 unit = "m"
-range = [0.05, 1.0]
+range = [0.05, 1.5]
 summary = "A bolt sets off a mine when it passes no higher than {traps.shooting.height_m:bare} meters above the mine."
 source = "ours"
 see = "sim::traps::shot_box"

@@ -1006,10 +1006,17 @@ impl ForceState {
     }
 
     /// Whether regeneration stops now: for `CAST_PAUSE_MS` after a power
-    /// was paid for, and while a channel other than drain runs. Toggled
-    /// powers and a Force Jump do not stop it.
+    /// was paid for, while a toggled buff or Force Jump is active, or while
+    /// a channel other than drain runs.
     pub fn pausing(&self, now: u64) -> bool {
         self.cast_pause_until > now
+            || self.speed_until > now
+            || self.protect_until > now
+            || self.absorb_until > now
+            || self.trick_until > now
+            || self.rage_until > now
+            || self.sight_until > now
+            || self.jumping
             || self
                 .channel
                 .is_some_and(|channel| channel.power != Power::Drain)

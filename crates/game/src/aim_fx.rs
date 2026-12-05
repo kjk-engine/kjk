@@ -102,7 +102,7 @@ fn draw(
     let sight_world = || {
         gathered.get_or_init(|| {
             let states = doors.of(&presented.0, &swap);
-            let bodies: Vec<collision::Body> = current
+            let mut bodies: Vec<collision::Body> = current
                 .entities
                 .iter()
                 .filter(|e| e.fighter.is_some_and(|f| f.alive()))
@@ -111,6 +111,7 @@ fn draw(
                     Some(sim::body(e.id, &ps, sim::bulk_of(objects.of_entity(e))))
                 })
                 .collect();
+            bodies.extend(current.shootable_mines((&swap.level, &objects)));
             (states, bodies)
         })
     };

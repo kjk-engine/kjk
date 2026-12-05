@@ -133,6 +133,8 @@ mod made;
 mod map_view;
 pub mod material;
 mod menu_figure;
+#[cfg(feature = "probes")]
+pub use menu_figure::probes as menu_figure_probes;
 mod merchant;
 mod message_log;
 #[cfg(feature = "probes")]

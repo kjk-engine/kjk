@@ -414,7 +414,10 @@ fn shooting_rules() -> Vec<(&'static str, Result<String, String>)> {
     all.push((
         "shot_box_over_middle",
         check(
-            min == [10.0 - r, -2.0 - r, 1.0] && max == [10.0 + r, -2.0 + r, 1.0 + SHOT_HEIGHT_M],
+            SHOT_RADIUS_M == 1.5
+                && SHOT_HEIGHT_M == 0.9
+                && min == [10.0 - r, -2.0 - r, 1.0]
+                && max == [10.0 + r, -2.0 + r, 1.0 + SHOT_HEIGHT_M],
             format!("{min:?} to {max:?}"),
         ),
     ));
