@@ -88,6 +88,11 @@ pub const ANTI_ALIASING_DLSS_QUALITY: &str = "DLSS Quality";
 pub const ANTI_ALIASING_DLSS_BALANCED: &str = "DLSS Balanced";
 pub const ANTI_ALIASING_DLSS_PERFORMANCE: &str = "DLSS Performance";
 pub const ANTI_ALIASING_DLSS_ULTRA_PERFORMANCE: &str = "DLSS Ultra Performance";
+pub const ANTI_ALIASING_FSR_NATIVE: &str = "FSR Native";
+pub const ANTI_ALIASING_FSR_QUALITY: &str = "FSR Quality";
+pub const ANTI_ALIASING_FSR_BALANCED: &str = "FSR Balanced";
+pub const ANTI_ALIASING_FSR_PERFORMANCE: &str = "FSR Performance";
+pub const ANTI_ALIASING_FSR_ULTRA_PERFORMANCE: &str = "FSR Ultra Performance";
 /// kjk's combat page, which KOTOR 2's options do not have. These are the
 /// gameplay page's button that opens it, its title, the names of its rows
 /// and the words of their values. A stepped row shows its name and its

@@ -475,6 +475,14 @@ const SAMPLES: &[(&str, &str)] = &[
         "dlss_ultra_performance",
         strings::ANTI_ALIASING_DLSS_ULTRA_PERFORMANCE,
     ),
+    ("fsr_native", strings::ANTI_ALIASING_FSR_NATIVE),
+    ("fsr_quality", strings::ANTI_ALIASING_FSR_QUALITY),
+    ("fsr_balanced", strings::ANTI_ALIASING_FSR_BALANCED),
+    ("fsr_performance", strings::ANTI_ALIASING_FSR_PERFORMANCE),
+    (
+        "fsr_ultra_performance",
+        strings::ANTI_ALIASING_FSR_ULTRA_PERFORMANCE,
+    ),
 ];
 
 /// How far a pad's stick is pushed before it counts (a share of its

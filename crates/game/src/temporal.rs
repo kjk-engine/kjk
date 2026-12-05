@@ -252,14 +252,14 @@ pub fn chosen(display: &Display) -> Antialias {
     std::env::var("KJK_AA").map_or(display.antialias, |name| Antialias::named(&name))
 }
 
-/// The choices this machine offers: DLSS's where its card and build have it.
-/// FSR's are not offered yet. A run can still ask for them with `KJK_AA`.
+/// The choices this machine offers: DLSS's where its card and build have it,
+/// and FSR's in a build with the `fsr` feature.
 pub fn offered(dlss: bool) -> Vec<String> {
     CHOICES
         .iter()
         .filter(|(choice, _)| match choice {
             Antialias::Upscale(Upscaler::Dlss, _) => dlss,
-            Antialias::Upscale(Upscaler::Fsr, _) => false,
+            Antialias::Upscale(Upscaler::Fsr, _) => cfg!(feature = "fsr"),
             _ => true,
         })
         .map(|(_, value)| value.to_string())
