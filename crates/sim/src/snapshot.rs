@@ -11,6 +11,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use script_ncs::vm::ObjectId;
+pub use sim_core::{SimId, SnapshotHash};
 
 use crate::combat::fighter::Life;
 use crate::combat::{Fighter, Missile, Sheet};
@@ -510,11 +511,6 @@ pub(crate) const PRERELEASES: &[crate::wire::Prerelease] = &[
         early: &[crate::wire::Early::FirstPacing],
     },
 ];
-
-/// An entity's identity in the sim, stable across save, load and replay.
-/// Handed out in order and never reused, so ordering by it is canonical.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SimId(pub u32);
 
 /// What an entity is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1692,30 +1688,6 @@ pub struct Kept {
     pub seat: Seat,
     pub npc: u8,
     pub at_ms: u64,
-}
-
-/// BLAKE3 of a snapshot's encoding but the stash's bytes, which the
-/// stash's digest in its tail stands for: equal hashes mean equal states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SnapshotHash(pub [u8; 32]);
-
-impl SnapshotHash {
-    /// The first 8 bytes in hex, enough to tell runs apart in a report.
-    pub fn short(&self) -> String {
-        self.0[..8]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-}
-
-impl fmt::Display for SnapshotHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
 }
 
 impl Snapshot {
