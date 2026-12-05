@@ -106,7 +106,8 @@ pub(crate) struct HostArgs {
     saber_rules: Option<sim::combat::saber::SaberRules>,
     /// Open the co-op lobby on the save `--load` names, as the menu's Host
     /// does, and start the game once this many guests are in it and Ready
-    /// (`kjk join --lobby-script`). Three seats; guests play companions
+    /// (`kjk join --lobby-script`). The session has the lobby's four seats
+    /// (`session::lobby::LOBBY_SEATS`), and guests play companions.
     #[arg(long)]
     lobby: Option<usize>,
     /// Headless zero-GPU server duration in seconds (used with `--headless`)
@@ -149,15 +150,13 @@ fn guests_on(stage: &str) -> sim::Guests {
     }
 }
 
-/// The seats a host has unless told: KOTOR's party of three (I30 P1) when
-/// guests take its companions, a seat without a guest having no body; two
-/// when every seat stands as a player of its own from the start (the duel
-/// floor, the course), so none stands idle.
+/// The seats a host has unless told (`session::lobby::seats_for`): KOTOR's
+/// party of three (I30 P1) when guests take its companions, a seat without
+/// a guest having no body; two when every seat stands as a player of its
+/// own from the start (the duel floor, the course), so none stands idle;
+/// four when every player brings a character of their own.
 fn seats_for(guests: sim::Guests) -> u8 {
-    match guests {
-        sim::Guests::Avatars => 2,
-        sim::Guests::Companions => 3,
-    }
+    session::lobby::seats_for(guests)
 }
 
 /// `kjk host`: the stage for `seats` players, listening for them.
@@ -255,6 +254,7 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         },
         password: args.password.as_deref(),
         made: None,
+        pcs: None,
         steam: args.steam,
         // The log has it; stdout says only the end (`hashed … files`).
         status: &|_| {},
@@ -284,7 +284,7 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
                 host_session(
                     &discovery,
                     HostSpec {
-                        seats: session::lobby::SLOTS as u8,
+                        seats: session::lobby::LOBBY_SEATS,
                         guests: sim::Guests::Companions,
                         save: started.save.as_ref(),
                         made: started.character.as_ref(),

@@ -195,8 +195,16 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
             who,
             edit: crate::bar_setup_view::edit_of(edit)?,
         },
-        // Resolved against `ActiveModInputs` in `send` (requires profile context).
-        GameAction::ModInput { .. } => return None,
+        GameAction::ClaimPc(slot) => Action::ClaimPc { slot },
+        GameAction::PickMulticlass { who, class } => Action::PickMulticlass {
+            who: sim::SimId(who),
+            class,
+        },
+        GameAction::WarpToLeader => Action::WarpToLeader,
+        // Resolved against `ActiveModInputs`, `Ui::assets`, or the snapshot in `send`.
+        GameAction::ModInput { .. }
+        | GameAction::CreateCharacter(_)
+        | GameAction::PlayCompanion => return None,
     })
 }
 
@@ -229,10 +237,10 @@ pub fn resolve_mod_input_action(
 
 /// The screens' game intents, to the host; a take is pending until seen.
 fn send(
-    presented: Option<Res<PresentedSnapshot>>,
+    (presented, own): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
     mod_inputs: Option<Res<crate::settings::ActiveModInputs>>,
-    mut intents: ResMut<UiIntents>,
-    mut outgoing: ResMut<Outgoing>,
+    mut ui: ResMut<Ui>,
+    (mut intents, mut outgoing): (ResMut<UiIntents>, ResMut<Outgoing>),
     mut pending: ResMut<Pending>,
     (mut closing, mut leaving): (ResMut<Closing>, ResMut<crate::merchant::Leaving>),
     mut given: ResMut<Given>,
@@ -253,6 +261,8 @@ fn send(
             held.unwrap_or(count).saturating_sub(count)
         }),
     };
+    let seat = own.map_or(sim::Seat(0), |s| s.0);
+    let mut refused = Vec::new();
     intents.0.retain(|intent| match intent {
         Intent::Game(GameAction::ModInput { mod_id, input_id }) => {
             if let Some(inputs) = mod_inputs.as_deref() {
@@ -269,6 +279,30 @@ fn send(
                     "ignoring UI on_press mod input (no active mod inputs)"
                 );
             }
+            false
+        }
+        Intent::Game(GameAction::CreateCharacter(desc)) => {
+            let portraits = (ui.assets.as_mut())
+                .and_then(|assets| assets.table("portraits"))
+                .map(|table| session::portraits::Portraits::of(&table));
+            // The same check as the host's (`co_pcs::check`), so the player
+            // hears at once why a character cannot be made. Without the
+            // portrait table nothing can be checked, and the host would
+            // refuse it with the same words.
+            match portraits.map(|portraits| crate::co_pcs::creation(&portraits, seat, desc)) {
+                Some(Ok(creation)) => outgoing.0.push(Action::CreateCharacter {
+                    creation: Box::new(creation),
+                }),
+                Some(Err(why)) => refused.push(why.to_string()),
+                None => refused.push(crate::co_pcs::NO_PORTRAITS.to_string()),
+            }
+            false
+        }
+        Intent::Game(GameAction::PlayCompanion) => {
+            let taken = (presented.as_ref()).and_then(|presented| {
+                crate::leader_view::takes_companion(presented.0.current(), seat)
+            });
+            outgoing.0.extend(taken);
             false
         }
         Intent::Game(game) => {
@@ -293,6 +327,7 @@ fn send(
         }
         _ => true,
     });
+    ui.vm.feedback.extend(refused);
 }
 
 /// The open container as the screens show it, and the window opened or
@@ -698,6 +733,11 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         Notice::Explosion(explosion) => format!("[mine of row {} exploded]", explosion.row),
         Notice::Cheat(outcome) => cheat_words(*outcome).into(),
         Notice::Mod(m) => format!("[mod {} notice {}]", m.mod_index, m.tag),
+        Notice::PcRefused(why) => why.to_string(),
+        Notice::PcTakenBack => format!(
+            "The player whose character you played came back and plays it again. {}",
+            crate::co_pcs::CHOOSE_AGAIN
+        ),
     }
 }
 

@@ -746,8 +746,8 @@ fn checkpoint_save(game: Game, path: &str) -> Result<String, String> {
 fn saved_lobby(discovery: &Discovery, id: String) -> Result<ui::vm::LobbyView, String> {
     let chosen = crate::lobby_host::choose(discovery, Some(id), None, None)?;
     let mut lobby = crate::lobby_host::lobby_of(&chosen);
-    lobby.join("Mia".into());
-    lobby.join("Kalle".into());
+    lobby.join("Mia".into(), session::lobby::probes::player(0));
+    lobby.join("Kalle".into(), session::lobby::probes::player(1));
     outln!("lobby facts {}", lobby_facts(&chosen, &lobby));
     Ok(ui::vm::LobbyView {
         address: "192.168.1.20 : 7777".into(),
@@ -958,8 +958,8 @@ fn stand_in_lobby(
     let current = [roster[2].0, roster[0].0];
     let mut lobby = Lobby::new("Host".into(), "ja".into(), Collision::Limited);
     lobby.reset(summary, companions, &current);
-    lobby.join("Mia".into());
-    lobby.join("Kalle".into());
+    lobby.join("Mia".into(), session::lobby::probes::player(0));
+    lobby.join("Kalle".into(), session::lobby::probes::player(1));
     lobby.choose(hero, session::lobby::Pick::Hero, true);
     lobby.ready(2, true);
     for slot in lobby.slots.iter_mut().skip(1).flatten() {

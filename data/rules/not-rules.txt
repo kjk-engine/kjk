@@ -1011,3 +1011,13 @@ crates/mod_abi/src/wasm.rs RPC_ERR_INVALID_BUFFER  # ABI v6 service_call status 
 crates/mod_abi/src/wasm.rs RPC_ERR_READ_ONLY  # ABI v6 service_call status code for illegal mutation inside read-only service
 crates/mod_abi/src/wasm.rs RPC_ERR_PROVIDER_FAULT  # ABI v6 service_call status code for trapped/faulted provider
 crates/mod_abi/src/wasm.rs RPC_ERR_OUT_OF_FUEL  # ABI v6 service_call status code for exhausted fuel budget
+crates/sim/src/action.rs CLAIM_PC  # a player action's wire tag
+crates/sim/src/action.rs CREATE_CHARACTER  # a player action's wire tag
+crates/sim/src/action.rs PICK_MULTICLASS  # a player action's wire tag
+crates/sim/src/action.rs WARP_TO_LEADER  # a player action's wire tag
+crates/sim/src/action.rs HOST  # a host order's wire tag
+crates/sim/src/world.rs MAX_PARTY_PCS  # the most custom Co-PCs in a co-op party roster
+crates/sim/src/snapshot.rs DOINGS  # a roster entry's states in wire order, a list
+crates/sim/src/snapshot.rs PLAYER_NAME_BYTES  # the longest player name a roster keeps, a buffer's size
+crates/sim/src/creation.rs K1_STARTING  # classes.2da rows: the classes K1's creation screen offers
+crates/sim/src/creation.rs TSL_STARTING  # classes.2da rows: the classes TSL's creation screen offers

@@ -193,6 +193,21 @@ pub enum GameAction {
         mod_id: String,
         input_id: String,
     },
+    /// A guest of a multi-PC session makes a character of their own.
+    CreateCharacter(CharacterDesc),
+    /// A guest plays the parked character in this slot (1 to 3): their
+    /// own, or one borrowed from a player who is not there.
+    ClaimPc(u8),
+    /// A PC picks their K1 Jedi or TSL Prestige multiclass.
+    PickMulticlass {
+        who: u32,
+        class: u8,
+    },
+    /// A guest's character goes to stand beside the first seat's body.
+    WarpToLeader,
+    /// A guest takes the first companion no player plays, as their leader
+    /// key would (`Action::Play`).
+    PlayCompanion,
 }
 
 /// What a slot of the action bar can hold, as the setup screen names it to
@@ -299,25 +314,35 @@ impl GuiSound {
     }
 }
 
-/// What a player does in the co-op lobby. The host's game decides each one.
 /// What a player chooses in the lobby: the main character (the story's
-/// character, whose player answers its dialogue), or the companion with
-/// this party number.
+/// character, whose player answers its dialogue), a companion, an existing
+/// saved Co-PC slot, or creating/playing a new custom Co-PC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LobbyPick {
     Hero,
     Companion(u8),
+    CustomPc(u8),
+    NewPc,
 }
 
-/// A guest's game sends `Choose` and `Ready` to the host.
+/// A guest's game sends `Choose`, `Ready`, `SubmitCharacter`, and `Creating`
+/// to the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LobbyIntent {
-    /// A player chooses the main character or a companion. A choice of a
-    /// character another player plays asks to swap with them.
+    /// A player chooses the main character, a companion, or a Co-PC.
     Choose(LobbyPick),
+    /// The player clicked Create / Edit Character in the lobby.
+    CreateCharacter,
+    /// The player finished character creation inside the lobby.
+    SubmitCharacter(CharacterDesc),
+    /// The player entered or exited character creation inside the lobby.
+    Creating(bool),
     /// The host puts the companion with this party number in a free
     /// companion place, or takes it out again.
     Fill(u8),
+    /// The host retires the saved character in this slot for good, once
+    /// the confirmation box asked (`retire_confirm`).
+    Retire(u8),
     /// A guest sets their Ready mark.
     Ready(bool),
     /// The host chooses the saber rules, by their settings value.

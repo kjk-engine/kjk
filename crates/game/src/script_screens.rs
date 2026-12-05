@@ -59,6 +59,7 @@ impl Plugin for ScriptScreensPlugin {
                 Update,
                 (
                     crate::ui_view::fall.before(crate::character::Viewed),
+                    crate::ui_view::own_character_prompt.before(crate::ui_view::fall),
                     open.after(crate::character::Viewed)
                         .before(crate::ui_view::Stepped),
                 ),
@@ -200,6 +201,9 @@ pub(crate) fn level_up(me: &CharacterView, made: &Made) -> LevelUpView {
         skills: me.own_skills,
         unspent: me.unspent,
         picks,
+        pending_tier: 0,
+        pc_slot: None,
+        multiclass_options: Vec::new(),
     }
 }
 
@@ -396,7 +400,7 @@ fn open(
         let seat = own.as_ref().map_or(sim::Seat(0), |own| own.0);
         let fill = crate::dialogue_view::Fill {
             told: &snapshot.talk,
-            pc: sim::persona::of(&snapshot.personas, seat),
+            pc: sim::persona::of_seat(snapshot, seat),
         };
         let bar = swap
             .as_ref()

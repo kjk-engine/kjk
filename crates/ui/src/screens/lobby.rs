@@ -50,6 +50,10 @@ use crate::vm::{
     LobbyView, ViewModel,
 };
 
+/// The box that asks the host before a saved character is retired
+/// (`RetireConfirm`).
+pub const RETIRE_ASK: &str = "retire_confirm";
+
 /// The most companions the row shows: twelve, all of KOTOR 2's. The game
 /// itself never recruits both Hanharr and Mira, nor both the Disciple and
 /// the Handmaiden, so it has ten at most. A mod can recruit all twelve. The
@@ -60,7 +64,7 @@ const COMPANIONS: usize = 12;
 /// The row's places: the main character and the companions.
 const ROW: usize = COMPANIONS + 1;
 /// The player slots.
-const SLOTS: usize = 3;
+const SLOTS: usize = 4;
 /// KOTOR 2's small dialogue font, for the rows under the portraits and the
 /// panels' text.
 const SMALL: &str = "dialogfont10x10";
@@ -89,8 +93,8 @@ const HEADS: [(&str, &str, [i32; 4]); 3] = [
 /// of their portraits. They are the screen's main part: larger than the
 /// companions' portraits.
 const SLOT_TOP: i32 = 160;
-const SLOT_PITCH: i32 = 64;
-const SLOT_PORTRAIT: i32 = 56;
+const SLOT_PITCH: i32 = 48;
+const SLOT_PORTRAIT: i32 = 42;
 /// The companions' row: its left, the pitch between portraits, the top of
 /// the portraits, and their side.
 const ROW_LEFT: i32 = 78;
@@ -130,23 +134,32 @@ const UNUSED: [&str; 8] = [
 /// and its font and alignment.
 type Copied = (&'static str, String, [i32; 4], Option<(&'static str, i32)>);
 
-/// A place in the Companions row: the story's character, or a companion.
+/// A place in the Companions row: the story's character, a saved Co-PC, or
+/// a companion.
 #[derive(Clone, Copy)]
 enum Entry<'a> {
     Hero(&'a LobbyHeroView),
+    Pc(&'a crate::vm::LobbyPcView),
     Companion(&'a LobbyCompanionView),
 }
 
 /// The row's place `at`: the story's character first, when the lobby has
-/// a save, then the companions.
+/// a save, then saved Co-PCs (if any), then the companions.
 fn entry(lobby: &LobbyView, at: usize) -> Option<Entry<'_>> {
     let first = usize::from(lobby.hero.is_some());
-    match (at, &lobby.hero) {
-        (0, Some(hero)) => Some(Entry::Hero(hero)),
-        _ => (lobby.companions.get(at.checked_sub(first)?))
-            .filter(|_| at < ROW)
-            .map(Entry::Companion),
+    if first == 1 && at == 0 {
+        return lobby.hero.as_ref().map(Entry::Hero);
     }
+    let after_hero = at.checked_sub(first)?;
+    if let Some(pc) = lobby.pcs.get(after_hero) {
+        return (at < ROW).then_some(Entry::Pc(pc));
+    }
+    let companion_at = after_hero.checked_sub(lobby.pcs.len())?;
+    lobby
+        .companions
+        .get(companion_at)
+        .filter(|_| at < ROW)
+        .map(Entry::Companion)
 }
 
 pub struct Lobby {
@@ -187,7 +200,7 @@ impl Default for Lobby {
 /// shaped again only when a longer row narrows its spacing.
 fn places(lobby: Option<&LobbyView>) -> usize {
     let needed = lobby.map_or(0, |lobby| {
-        usize::from(lobby.hero.is_some()) + lobby.companions.len()
+        usize::from(lobby.hero.is_some()) + lobby.pcs.len() + lobby.companions.len()
     });
     needed.clamp(ROW_FULL, ROW)
 }
@@ -297,11 +310,13 @@ impl Lobby {
 
     /// What choosing the row's `entry` does for the viewing player: the
     /// main character or a companion another player has is a swap; for the
-    /// host, a free companion is put in the party.
+    /// host, a free companion is put in the party. In a lobby of the
+    /// players' own characters the main character is the host's alone.
     fn choose(lobby: &LobbyView, entry: Entry) -> Option<LobbyIntent> {
         let companion = match entry {
-            Entry::Hero(hero) if hero.slot == lobby.own_slot => return None,
+            Entry::Hero(hero) if hero.slot == lobby.own_slot || lobby.multi_pc => return None,
             Entry::Hero(_) => return Some(LobbyIntent::Choose(LobbyPick::Hero)),
+            Entry::Pc(pc) => return Lobby::choose_pc(lobby, pc),
             Entry::Companion(companion) => companion,
         };
         let npc = companion.npc;
@@ -315,15 +330,34 @@ impl Lobby {
         }
     }
 
+    /// What a guest's choosing the saved character `pc` does: the guest
+    /// plays it when nobody plays it and it is their own, or its own player
+    /// is not in the lobby. The host's choice of one is `retires`.
+    fn choose_pc(lobby: &LobbyView, pc: &crate::vm::LobbyPcView) -> Option<LobbyIntent> {
+        let free = pc.state == LobbyCompanionState::Free;
+        (lobby.own_slot > 0 && free && (pc.own || !pc.owner_here))
+            .then_some(LobbyIntent::Choose(LobbyPick::CustomPc(pc.slot)))
+    }
+
+    /// The saved character the host's choice of `entry` asks to retire:
+    /// one nobody plays.
+    fn retires(lobby: &LobbyView, entry: Entry) -> Option<u8> {
+        match entry {
+            Entry::Pc(pc) if lobby.host && pc.state == LobbyCompanionState::Free => Some(pc.slot),
+            _ => None,
+        }
+    }
+
     /// The label under a place's portrait: who has the character. A
     /// companion the story took away has none: KOTOR 2's empty portrait says
     /// so, and the description strip says it in full.
     fn label(entry: Entry) -> Vec<u8> {
-        let companion = match entry {
+        let state = match entry {
             Entry::Hero(hero) => return strings::bytes(&hero.player),
-            Entry::Companion(companion) => companion,
+            Entry::Pc(pc) => &pc.state,
+            Entry::Companion(companion) => &companion.state,
         };
-        match &companion.state {
+        match state {
             LobbyCompanionState::Free => strings::bytes(strings::LOBBY_FREE),
             LobbyCompanionState::Played { player, .. } => strings::bytes(player),
             LobbyCompanionState::WithParty => strings::bytes(strings::LOBBY_WITH_PARTY),
@@ -339,6 +373,17 @@ impl Lobby {
                 return match hero.slot == lobby.own_slot {
                     true => strings::lobby_hero_own(&name),
                     false => strings::lobby_hero(&name, &hero.player),
+                };
+            }
+            Entry::Pc(pc) => {
+                let name = fmt_odyssey::code_page(&pc.name);
+                return match &pc.state {
+                    LobbyCompanionState::Played { player, .. } => {
+                        strings::lobby_played(&name, player)
+                    }
+                    _ if lobby.host => strings::lobby_retire(&name, &pc.owner),
+                    _ if pc.owner_here && !pc.own => strings::lobby_theirs(&name, &pc.owner),
+                    _ => strings::lobby_free(&name),
                 };
             }
             Entry::Companion(companion) => companion,
@@ -389,6 +434,7 @@ impl Lobby {
             LobbySlotState::Host => strings::LOBBY_HOST,
             LobbySlotState::Choosing => strings::LOBBY_CHOOSING,
             LobbySlotState::Ready => strings::LOBBY_READY,
+            LobbySlotState::Creating => strings::LOBBY_CREATING,
             LobbySlotState::Connecting => strings::LOBBY_CONNECTING,
         };
         let state = match slot.delay_ms.filter(|ms| *ms > 0) {
@@ -444,6 +490,7 @@ impl Lobby {
         };
         let (name, portrait, away) = match entry {
             Entry::Hero(hero) => (&hero.name, &hero.portrait, false),
+            Entry::Pc(pc) => (&pc.name, &pc.portrait, false),
             // One the story took away shows KOTOR 2's own "no companion"
             // art (`LBL_NAn`, `uibit_no_npc_p`) in place of the portrait, as
             // its party selection screen shows a companion who is not
@@ -528,7 +575,7 @@ impl Screen for Lobby {
                 (
                     "LBL_NPC_NAME",
                     format!("LBL_SLOT{slot}"),
-                    [150, top + 9, 242, 44],
+                    [136, top + 4, 256, 38],
                     small,
                 ),
             ]);
@@ -548,6 +595,7 @@ impl Screen for Lobby {
             ),
             ("LBL_NPC_NAME", "LBL_DESC".into(), [86, 456, 628, 42], small),
             ("BTN_BACK", "BTN_INVITE".into(), [0, 516, 0, 28], None),
+            ("BTN_ACCEPT", "BTN_CREATE".into(), [82, 344, 314, 24], None),
         ]);
         // The settings' rows, one under another.
         for (at, tag) in SETTINGS.iter().enumerate() {
@@ -651,12 +699,28 @@ impl Screen for Lobby {
             "BTN_BACK" => text(strings::LOBBY_LEAVE),
             "BTN_INVITE" if lobby.host && lobby.steam => text(strings::LOBBY_INVITE),
             "BTN_ACCEPT" if lobby.host => text(strings::LOBBY_CHANGE_SAVE),
-            "BTN_DONE" if lobby.host => text(strings::LOBBY_START),
+            // A guest with no character made and no place left for one
+            // sees why, and cannot open the creation screen for nothing.
+            "BTN_CREATE" if !lobby.host && lobby.no_room && !lobby.own_has_character => {
+                ControlState {
+                    disabled: true,
+                    ..text(strings::LOBBY_NO_ROOM)
+                }
+            }
+            "BTN_CREATE" if lobby.is_new_game || !lobby.host => text(if lobby.own_has_character {
+                strings::LOBBY_EDIT_CHAR
+            } else {
+                strings::LOBBY_CREATE_CHAR
+            }),
+            "BTN_DONE" if lobby.host => ControlState {
+                disabled: !lobby.can_start,
+                ..text(strings::LOBBY_START)
+            },
             "BTN_DONE" => ControlState {
                 selected: ready,
                 ..text(strings::LOBBY_READY)
             },
-            "LBL_ADDRESS" | "BTN_INVITE" | "BTN_ACCEPT" => hidden(),
+            "LBL_ADDRESS" | "BTN_INVITE" | "BTN_ACCEPT" | "BTN_CREATE" => hidden(),
             _ => ControlState::default(),
         }
     }
@@ -668,11 +732,14 @@ impl Screen for Lobby {
         let host = lobby.host;
         let intent = match tag {
             "BTN_BACK" => Some(LobbyIntent::Leave),
-            "BTN_DONE" if host => Some(LobbyIntent::Start),
+            "BTN_DONE" if host && lobby.can_start => Some(LobbyIntent::Start),
+            "BTN_DONE" if host => None,
             "BTN_DONE" => {
                 let ready = Lobby::own(lobby).is_some_and(|own| own.state == LobbySlotState::Ready);
                 Some(LobbyIntent::Ready(!ready))
             }
+            "BTN_CREATE" if !host && lobby.no_room && !lobby.own_has_character => None,
+            "BTN_CREATE" if lobby.is_new_game || !host => Some(LobbyIntent::CreateCharacter),
             "BTN_ACCEPT" if host => Some(LobbyIntent::ChangeSave),
             "BTN_INVITE" if host && lobby.steam => Some(LobbyIntent::Invite),
             "BTN_SABER" if host => next(super::options::SABER_RULES, &lobby.saber_rules)
@@ -682,8 +749,16 @@ impl Screen for Lobby {
             "BTN_REPLIES" if host => Some(LobbyIntent::ShowReplies(!lobby.show_replies)),
             "BTN_CHEATS" if host => next(super::options::CHEAT_RULES, &lobby.cheats)
                 .map(|rule| LobbyIntent::Cheats(rule.into())),
-            tag => (index(tag, "BTN_NPC").and_then(|at| entry(lobby, at)))
-                .and_then(|entry| Lobby::choose(lobby, entry)),
+            tag => {
+                let Some(entry) = index(tag, "BTN_NPC").and_then(|at| entry(lobby, at)) else {
+                    return;
+                };
+                if let Some(slot) = Lobby::retires(lobby, entry) {
+                    out.push(Intent::OpenFor(RETIRE_ASK, slot.to_string()));
+                    return;
+                }
+                Lobby::choose(lobby, entry)
+            }
         };
         out.extend(intent.map(Intent::Lobby));
     }
@@ -748,4 +823,66 @@ pub fn stand_in(
 ) -> Result<(), String> {
     vm.lobby = Some(source.lobby(&crate::catalogue::Lobby::Host)?);
     Ok(())
+}
+
+/// The host's box before a saved character is retired for good
+/// (`retire_confirm:<slot>`, `confirm`): it says that the character leaves
+/// the game and that its worn items go to the party's inventory. Retire
+/// retires it (`LobbyIntent::Retire`), Cancel or Back closes the box.
+pub struct RetireConfirm {
+    slot: u8,
+    asked: crate::screens::message::Message,
+}
+
+impl RetireConfirm {
+    /// The box for the saved character in `slot` of `vm`'s lobby, if it
+    /// lists one.
+    pub fn new(slot: &str, vm: &ViewModel) -> Option<RetireConfirm> {
+        let slot: u8 = slot.parse().ok()?;
+        let pc = (vm.lobby.as_ref()?.pcs.iter()).find(|pc| pc.slot == slot)?;
+        let name = fmt_odyssey::code_page(&pc.name);
+        Some(RetireConfirm {
+            slot,
+            asked: crate::screens::message::Message::new(&strings::retire_ask(&name)),
+        })
+    }
+}
+
+impl Screen for RetireConfirm {
+    fn id(&self) -> ScreenId {
+        ScreenId(RETIRE_ASK)
+    }
+
+    fn layout(&self) -> &str {
+        "confirm"
+    }
+
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        match control.tag.as_str() {
+            "BTN_OK" => text(strings::RETIRE),
+            "BTN_CANCEL" => text(strings::CANCEL),
+            _ => self.asked.state(control, vm),
+        }
+    }
+
+    fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
+        match tag {
+            "BTN_OK" => out.extend([Intent::Lobby(LobbyIntent::Retire(self.slot)), Intent::Close]),
+            "BTN_CANCEL" => out.push(Intent::Close),
+            _ => {}
+        }
+    }
+
+    fn first_focus(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+
+    fn fit_drawn(
+        &mut self,
+        gui: &mut Gui,
+        textures: &mut dyn crate::draw::Textures,
+        source: crate::skin::Source,
+    ) {
+        self.asked.fit_drawn(gui, textures, source);
+    }
 }

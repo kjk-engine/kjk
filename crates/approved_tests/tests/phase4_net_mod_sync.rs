@@ -57,6 +57,7 @@ fn base_creds(name: &str, build: &str, rules_edition: u64, sync_capable: bool) -
         name: name.to_string(),
         reconnect: None,
         client_mods: ClientModsSummary::default(),
+        player: 0,
     }
 }
 
@@ -82,7 +83,7 @@ fn pack_test_mod(
 
 #[test]
 fn protocol_v19_credentials_and_refusals_round_trip() {
-    assert_eq!(PROTOCOL_VERSION, 19);
+    const { assert!(PROTOCOL_VERSION >= 19) };
 
     let creds = base_creds("guest", "abc123def", 0xDEAD_BEEF_CAFE_0001, true);
     let mut buf = Vec::new();

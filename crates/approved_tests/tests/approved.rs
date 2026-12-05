@@ -10130,6 +10130,7 @@ fn stance_sets_coop() {
         name: "player".to_string(),
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
+        player: 0,
     };
     let refused = Err(Refusal::GameData {
         game: STANCE_GAME.to_string(),

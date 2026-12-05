@@ -4,8 +4,8 @@
     "combat -> world_kotor": 17,
     "move_ja -> combat": 9,
     "move_ja -> world_kotor": 3,
-    "world_kotor -> combat": 43,
-    "world_kotor -> move_ja": 16
+    "world_kotor -> combat": 44,
+    "world_kotor -> move_ja": 17
   },
   "glob_imports": [
     "combat/force.rs",

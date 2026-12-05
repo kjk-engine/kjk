@@ -410,6 +410,7 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
             })
             .or(kit.then_some(persona::Made::Kit)),
         profile,
+        pcs: None,
     };
     runtime::open_screens(installs::game_of_module_for(
         &discover(),

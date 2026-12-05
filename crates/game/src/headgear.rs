@@ -42,7 +42,8 @@ pub type SeatLook = (
     asset_odyssey::creature::Aligned,
 );
 
-/// Seat `seat`'s look in `snapshot` (`sim::persona::dressed`), its headgear
+/// The look in `snapshot` of the player character in slot `seat`
+/// (`sim::persona::dressed_slot`), its headgear
 /// none while `hidden` says its choice is set, dressed for its character's
 /// alignment in KOTOR 2 (`tsl`) or KOTOR.
 pub fn seat_look(
@@ -50,7 +51,10 @@ pub fn seat_look(
     (seat, tsl): (sim::Seat, bool),
     hidden: Hidden,
 ) -> Option<SeatLook> {
-    let (appearance, armour) = sim::persona::dressed(snapshot, seat)?;
+    // The view's bodies are kept by player character slot
+    // (`Kind::Avatar(Seat(slot))`), whichever seat plays each: outside a
+    // multi-PC session a seat's slot is its own number.
+    let (appearance, armour) = sim::persona::dressed_slot(snapshot, seat.0)?;
     let own = snapshot
         .entities
         .iter()

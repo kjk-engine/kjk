@@ -298,6 +298,17 @@ pub struct SimSetup {
     pub mod_inputs: session::mod_hooks::ModInputs,
     /// Loaded mod profile for mounting client-side `[view_wasm]` guests and UI overlays.
     pub view_profile: Option<Arc<crate::profile::LoadedProfile>>,
+    pub pcs: PcSetup,
+}
+
+/// The players' own characters as a run starts (`co_pcs`): what each
+/// player is to be told of the lobby's choices the world refused, and the
+/// game's player portraits, which each new character a guest sends is
+/// checked against.
+#[derive(Default)]
+pub struct PcSetup {
+    pub told: crate::co_pcs::Told,
+    pub portraits: Option<session::portraits::Portraits>,
 }
 
 /// The network role of a run (`kjk play`, `kjk host`, `kjk join`).
@@ -1054,6 +1065,12 @@ struct Authority {
     show_replies: Option<bool>,
     slowed: Slowed,
     view_clock: ViewClock,
+    /// The players are to be seated in the world again (`co_pcs::reseat`):
+    /// one joined, left or moved seat, or a save was loaded.
+    reseat: bool,
+    /// What players are still to be told about their own characters: each
+    /// is told once a player sits in the seat it is for.
+    told: crate::co_pcs::Told,
 }
 
 #[derive(Default)]
@@ -1298,6 +1315,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             rules: rulebook,
             mod_inputs,
             view_profile,
+            pcs,
         } = setup;
         app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
         app.insert_resource(LiveRules(Arc::clone(&rulebook)));
@@ -1453,6 +1471,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             rulebook,
         )
         .map_err(|error| format!("the session: {error}"))?;
+        solo.set_portraits(pcs.portraits);
         let mut states = States::default();
         states.0.insert("world".into(), true);
         states.0.insert("loading".into(), false);
@@ -1515,6 +1534,8 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             show_replies,
             slowed: Slowed::default(),
             view_clock,
+            reseat: true,
+            told: pcs.told,
         });
     }
     Ok(())
@@ -2781,6 +2802,7 @@ fn probe_host_clock_offset(
         rules: Arc::new(rules::RuleBook::defaults()),
         mod_inputs: session::mod_hooks::ModInputs::default(),
         view_profile: None,
+        pcs: PcSetup::default(),
     };
     install(app.world_mut(), setup)?;
     app.add_systems(Update, advance);
@@ -3280,7 +3302,10 @@ fn advance(
     let behind = authority.is_checked_in() && authority.in_flight() > 0;
     authority.pacing.framed(behind, initial_ingest.stepped);
     let saturated = authority.pacing.saturated();
-    if (request.pending.is_some() || reload.0.is_some()) && !authority.world.home() {
+    authority.reseat |= authority.solo.take_seats_changed();
+    if (request.pending.is_some() || reload.0.is_some() || authority.reseat)
+        && !authority.world.home()
+    {
         authority.come_home(
             &mut presented,
             &mut authority_snapshot,
@@ -3292,6 +3317,31 @@ fn advance(
             &mut frame_step_us,
             &mut held_up,
         );
+    }
+    // The players seated in the world again: one joined, left or moved
+    // seat, or a save was loaded (`co_pcs::reseat`). The orders go in the
+    // next tick the host steps, so a recording replays them. While one is
+    // still to be stepped, the world's table is not yet what it will be,
+    // and the host waits for it. A replay's ticks carry their own orders.
+    let live = matches!(authority.source, Source::Live { .. });
+    if authority.reseat && authority.world.home() && !authority.solo.orders_pending() {
+        if live {
+            let (seats, players) = (authority.last.seats(), authority.solo.players());
+            for order in crate::co_pcs::reseat(&authority.world, seats, &players) {
+                authority.solo.order(order);
+            }
+        }
+        authority.reseat = false;
+    }
+    // What players are still to be told about their own characters, once
+    // someone sits in the seat each is for.
+    let owed = std::mem::take(&mut authority.told);
+    for (seat, why) in owed {
+        if authority.solo.occupied(seat) {
+            authority.solo.record_notice(seat, &why);
+        } else {
+            authority.told.push((seat, why));
+        }
     }
     // A `module` command's install.
     if let Some((module, arrival)) = request.pending.take() {
@@ -3386,6 +3436,9 @@ fn advance(
                         world.set_hints(hints);
                     }
                     authority.world = WorldSlot::new(world);
+                    // A load forgets who sat where: the players are seated
+                    // again below, never by the save's seats.
+                    authority.reseat = true;
                     info!(target: "saves", tick, "reloaded");
                     first
                 }

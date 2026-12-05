@@ -1263,7 +1263,7 @@ fn show(
                 &fighter,
                 bar,
                 (
-                    sim::persona::of(&snapshot.personas, own.0),
+                    sim::persona::of_seat(snapshot, own.0),
                     made.as_deref(),
                     template.as_deref(),
                 ),

@@ -227,6 +227,9 @@ pub struct Conversation {
     /// The reply a player took, shown to the other players before it runs
     /// (`Step::choose`), if one is shown now.
     pub chosen: Option<Chosen>,
+    /// The character (Story Protagonist or Guest Co-PC) who initiated or
+    /// currently anchors persuasion/dialogue attribute/skill/feat/spell checks.
+    pub initiator: ObjectId,
 }
 
 /// A reply taken and shown before it runs (`Conversation::chosen`). While
@@ -630,6 +633,7 @@ impl Default for Conversation {
             lock_head: Vec::new(),
             clip_from_ms: 0,
             chosen: None,
+            initiator: ObjectId::INVALID,
         }
     }
 }
@@ -1021,6 +1025,7 @@ impl Talk {
             input,
             crate::since::save::REEL_NOTES,
             crate::since::save::FEAT_COOP_SHARED_TALK,
+            crate::since::save::FEAT_MULTI_PC_COOP,
         )?;
         let mut talk = Talk {
             conversations: told.conversations,
@@ -1460,12 +1465,13 @@ impl Step<'_> {
             return None;
         }
         // Another conversation's, should this one run within its script,
-        // goes on after it. Its user is its listener. A conversation that
-        // is starting or ending is not among the conversations, so its user
+        // goes on after it. Its user is its initiator (Story Protagonist or
+        // the Guest Co-PC / driver whose talk started/answered it). A conversation
+        // that is starting or ending is not among the conversations, so its user
         // is the one `begin` or `end` set.
         let talk = &mut self.state.talk;
         let user = (talk.index(id))
-            .map(|at| talk.conversations[at].listener)
+            .map(|at| talk.conversations[at].initiator)
             .or(talk.user);
         let before = (
             talk.running.replace(pc),
@@ -1583,7 +1589,7 @@ impl Step<'_> {
         self.out.video_effect = Some(None);
         // Its end script's store opens for whoever asked, as its nodes' do.
         self.state.talk.ending = Some(c.asker);
-        let user = self.state.talk.user.replace(c.listener);
+        let user = self.state.talk.user.replace(c.initiator);
         self.finish(id, (c.owner, c.pc), &c.dialog, (aborted, Heard::Area), true);
         (self.state.talk.ending, self.state.talk.user) = (None, user);
         if !aborted {

@@ -144,6 +144,9 @@ struct Scene<'a> {
     /// authority (I25, C18): its aimed powers find their target there.
     views: Vec<Option<Targets>>,
     hostile_placeables: Vec<HostilePlaceable>,
+    /// A TSL formal duel is fought (`Party::forfeit`): only the first
+    /// seat's body fights the duelist (`harm::duel_spares`).
+    duel: bool,
 }
 
 impl Scene<'_> {
@@ -166,14 +169,23 @@ impl Scene<'_> {
         matches!(self.relation(a, b), Relation::Itself | Relation::Party)
     }
 
-    /// Whether `a` and `b` are hostile by faction.
+    /// Whether `a` and `b` are hostile by faction, and `a` may fight `b`
+    /// (`spared`).
     fn hostile(&self, a: usize, b: usize) -> bool {
-        self.relation(a, b) == Relation::Hostile
+        !self.spared(a, b) && self.relation(a, b) == Relation::Hostile
     }
 
-    /// Whether a power that friendly fire governs may take `b` from `a`.
+    /// Whether a power that friendly fire governs may take `b` from `a`,
+    /// and `a` may fight `b` (`spared`).
     fn harms(&self, a: usize, b: usize) -> bool {
-        !self.level.friendly_fire().spares(self.relation(a, b))
+        !self.spared(a, b) && !self.level.friendly_fire().spares(self.relation(a, b))
+    }
+
+    /// Whether a TSL formal duel keeps `a`'s powers off `b`
+    /// (`harm::duel_spares`).
+    fn spared(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (&self.people[a], &self.people[b]);
+        self.duel && super::harm::duel_spares((a.party, a.seat), b.party)
     }
 
     /// Nothing of the level between two points (units).
@@ -469,6 +481,7 @@ pub(super) fn force(
                 (person.id, &person.ps, bulk, fighter.alive(), person.party)
             }),
         ),
+        duel: scripts.state.party.forfeit != 0,
         views: people
             .iter()
             .map(|person| {

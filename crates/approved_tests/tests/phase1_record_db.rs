@@ -1558,6 +1558,7 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
         name: name.to_string(),
         reconnect: None,
         client_mods: net::handshake::ClientModsSummary::default(),
+        player: 0,
     };
 
     let host_peer = net::Peer::Local(0);
