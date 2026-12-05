@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `0d09aa383b823bc4`.
+Edition `0c02739a4e869f4e`.
 
 ## Contents
 
@@ -5496,11 +5496,19 @@ Shock, Force Lightning, Force Storm, Drain Life, Death Field and Drain
 Force run the power's own script when it is available, and the script sets
 the damage. When the power's script runs, it strikes at once and then
 once every 2 seconds for as long as the key stays
-pressed; it costs its Force points once for the first
+pressed. It costs its Force points once for the first
 0.5 seconds, and the same amount again over every
-2 seconds it continues. When the script does not
-run, the power strikes once every 0.05 seconds while it is
-active, and costs its Force points again for every second it continues.
+2 seconds it continues. Each strike rolls the
+target's resistance, saving throw and damage once. The target's damage
+resistance and energy shield then reduce the damage once. What is left
+is dealt in equal parts, one every 0.25 seconds,
+over the next 2 seconds. The healing that Drain
+Life and Death Field give the Jedi, and the Force points that the drain
+powers take and give, are dealt out in the same way. The target receives
+every part of a strike even when the Jedi lets go of the key early. When
+the script does not run, the power strikes once every
+0.05 seconds while it is active, and costs its Force points
+again for every second it continues.
 
 <a id="force-channel-tick-ms"></a>**Strike Interval** = **0.05 seconds** (`50 ms`) · `force.channel.tick_ms`
 
@@ -5526,6 +5534,15 @@ ends after this time.
 When the power's script runs, a held lightning or drain power strikes immediately and then once every 2 seconds while kept going.
 
 <sub>Source: ours (Force rebalance pacing with continuous JA channeling). Code: `sim::world::powers::Cast::run`.</sub>
+
+<a id="force-channel-stream-every-ms"></a>**Strike Part Interval** = **0.25 seconds** (`250 ms`) · `force.channel.stream_every_ms`
+
+When the power's script runs, the damage of each strike is dealt in equal
+parts, one every 0.25 seconds, over
+2 seconds. The healing and Force points of drain
+powers are dealt out in the same way.
+
+<sub>Source: ours (a continuous beam over KOTOR's rolls). Code: `sim::world::harm::hurt`.</sub>
 
 <a id="force-channel-delay-ms"></a>**Lightning and Drain Delay** = **3 seconds / 1.5 seconds** (`3000 / 1500 ms`) · `force.channel.delay_ms`
 

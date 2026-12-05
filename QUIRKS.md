@@ -2622,11 +2622,18 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   50 ms if no target is yet caught) and then once every
   `force.channel.impact_every_ms` (2 seconds), paying its listed cost
   once for the first 0.5 seconds and the same amount again over each
-  `impact_every_ms` it continues. Where no script runs, the power keeps
-  Jedi Academy's per-second held drain and 50 ms strikes.
-- Ours:       `sim::world::powers::Cast::run`, `sim::combat::force::channel_cost`
+  `impact_every_ms` it continues. Each strike's script rolls once, and
+  the target's guards reduce its damage once. What is left is dealt in
+  equal parts, one every `force.channel.stream_every_ms` (250 ms), over
+  the next 2 seconds, so the beam hurts its target continuously. Drain
+  Life's and Death Field's healing and the drain powers' Force points are
+  dealt out the same way. Where no script runs, the power keeps Jedi
+  Academy's per-second held drain and 50 ms strikes.
+- Ours:       `sim::world::powers::Cast::run`, `sim::combat::force::channel_cost`,
+  `sim::world::harm::hurt`, `sim::combat::force::ForceState::stream`
 - Evidence:   `kjk sim probes --only "tsl force"`, the
-  `lightning_and_drain_strike_once` check.
+  `lightning_and_drain_strike_once` and
+  `lightning_and_drain_strikes_streamed` checks.
 
 ### Q-0751 — A scripted grip is charged once
 
