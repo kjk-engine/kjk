@@ -2866,8 +2866,10 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   3.8 m above the pads and the two spheres reach 4 m, so the swoop had to
   pass within about 1.25 m of a pad's centre line. The pad is drawn 8.16 m
   wide. A swoop that crossed the drawn pad 1.5 to 4 m off its middle got
-  no boost. On Tatooine and Manaan the swoop had to pass within about
-  3 m, and on Nar Shaddaa and Onderon within about 3.1 to 3.8 m. One
+  no boost. On Nar Shaddaa and Onderon the swoop had to pass within
+  about 3.1 to 3.8 m. On Taris, Tatooine and Manaan the main character's
+  sphere is 3 m, so the old reach already went past the pad's edge, and
+  this change leaves those tracks as they were. One
   Onderon pad sits 4.6 m below the swoop's track and could not be met at
   all. A Nexus mod widens the pads for this reason
   (https://nexusmods.com/kotor/mods/1196).
