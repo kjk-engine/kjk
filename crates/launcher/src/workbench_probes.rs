@@ -83,19 +83,36 @@ fn t3_unarmed(discovery: &vfs::Discovery) -> Result<String, String> {
 
 /// Seat 0 stepped once with `action`, if any: what it was told.
 fn step(world: &mut sim::SimWorld, action: Option<Action>) -> Vec<Notice> {
+    step_with_reply(world, 0, action).1
+}
+
+/// Seat 0 stepped once with `reply` held and `action`, if any: the world
+/// after the step, and what seat 0 was told.
+fn step_with_reply(
+    world: &mut sim::SimWorld,
+    reply: u8,
+    action: Option<Action>,
+) -> (sim::Snapshot, Vec<Notice>) {
     let mut input = sim::TickInput::default();
-    input.insert(sim::Seat(0), sim::Command::default());
+    input.insert(
+        sim::Seat(0),
+        sim::Command {
+            reply,
+            ..sim::Command::default()
+        },
+    );
     if let Some(action) = action {
         input.act(sim::Seat(0), action);
     }
     let tick = world.tick() + 1;
     let rate = sim::TickRate::default();
-    sim::step(world, tick, &input, rate.msec(tick), sim::StepReason::Authority);
-    world
+    let snapshot = sim::step(world, tick, &input, rate.msec(tick), sim::StepReason::Authority);
+    let told = world
         .take_notices()
         .into_iter()
         .map(|(_, notice)| notice)
-        .collect()
+        .collect();
+    (snapshot, told)
 }
 
 /// Seat 0's character uses the area's workbench, as a player's click does,
@@ -119,8 +136,6 @@ fn use_bench(world: &mut sim::SimWorld) -> Result<(Bench, Option<u32>), String> 
                 .then_some((index, object.position))
         })
         .ok_or("no workbench in the area")?;
-    // Seat 0's character stands a metre from the bench on its own side,
-    // facing it.
     let me = crate::cast::me(&snapshot, sim::Seat(0)).ok_or("no character for seat 0")?;
     let here = snapshot
         .get(sim::SimId(me.0))
@@ -148,33 +163,11 @@ fn use_bench(world: &mut sim::SimWorld) -> Result<(Bench, Option<u32>), String> 
     });
     let (mut reply, mut listener) = (0, None);
     for _ in 0..30 * sim::TICK_HZ {
-        let mut input = sim::TickInput::default();
-        input.insert(
-            sim::Seat(0),
-            sim::Command {
-                reply,
-                ..sim::Command::default()
-            },
-        );
-        if let Some(action) = action.take() {
-            input.act(sim::Seat(0), action);
-        }
-        let tick = world.tick() + 1;
-        let rate = sim::TickRate::default();
-        let snapshot = sim::step(
-            world,
-            tick,
-            &input,
-            rate.msec(tick),
-            sim::StepReason::Authority,
-        );
-        let shown = world
-            .take_notices()
-            .into_iter()
-            .find_map(|(_, notice)| match notice {
-                Notice::Show(Screen::Workbench(bench)) => Some(bench),
-                _ => None,
-            });
+        let (snapshot, told) = step_with_reply(world, reply, action.take());
+        let shown = told.into_iter().find_map(|notice| match notice {
+            Notice::Show(Screen::Workbench(bench)) => Some(bench),
+            _ => None,
+        });
         if let Some(opened) = shown {
             return Ok((opened, listener));
         }

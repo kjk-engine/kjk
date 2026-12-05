@@ -4213,9 +4213,10 @@ fn creatures_without_a_template() {
 
 /// A trigger leads to the module it names only when its `Type` is 1 (an
 /// area transition), or when it has no `Type`. Any other trigger runs its
-/// `OnEnter`, as both executables do. No installs. Issue 1054 was KOTOR 1
-/// Restoration's conversation triggers in the Vulkar base, taken for exits
-/// (proposed 2026-12-05).
+/// `OnEnter`, as both executables do. No installs. The bug was KOTOR 1
+/// Restoration's conversation triggers in the Vulkar base, which were
+/// taken for exits (https://github.com/kjk-engine/kjk/issues/1054).
+/// Proposed on 2026-12-05 and approved by David on 2026-12-05.
 #[test]
 fn triggers_lead_out_by_type() {
     probed(
@@ -8056,7 +8057,9 @@ fn minigame_coop() {
 /// second of full and half steering, the walls (K1 keeps the drift, TSL
 /// stops a fast one), a pad's reach counting the swoop's height, an accel
 /// pad met over its drawn width (QUIRKS.md Q-0766), a buoy met only by the
-/// swoop's middle; no install.
+/// swoop's middle; no install. The accel pad check was added on 2026-12-05
+/// for https://github.com/kjk-engine/kjk/issues/1052 and approved by David
+/// on 2026-12-05.
 #[test]
 fn minigame_swoop() {
     probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 8);
@@ -8258,9 +8261,9 @@ fn net_checks(probes: net::probes::Probes) -> Vec<(String, Result<String, String
 /// 2026-11-26. A real client holds an action made before the host heard it
 /// loaded the world the action names, and sends it right after. The check
 /// "actions: taken again after an abandoned install" was proposed on
-/// 2026-12-05 (issue 1054) and awaits approval. An action made after the
-/// host abandons an install, as it does when the module fails to load,
-/// reaches the host.
+/// 2026-12-05 for https://github.com/kjk-engine/kjk/issues/1054 and
+/// approved by David on 2026-12-05. An action made after the host abandons
+/// an install, as it does when the module fails to load, reaches the host.
 #[test]
 fn net_core() {
     for (name, run) in net::probes::groups() {
