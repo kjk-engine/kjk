@@ -104,8 +104,10 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         out = aces(linear);
     } else if params.x == 3u {
         out = roll_off(encode_22(linear));
-    } else {
+    } else if params.x == 4u {
         out = encode_22(linear);
+    } else {
+        out = linear;
     }
     let valid_out = (out >= vec3<f32>(0.0)) & (out < vec3<f32>(1e20));
     return vec4<f32>(select(vec3<f32>(0.0), clamp(out, vec3<f32>(0.0), vec3<f32>(1.0)), valid_out), drawn.a);

@@ -1,0 +1,68 @@
+{
+  "scenes": [
+    {
+      "id": "whip_180_peragus",
+      "game": "tsl",
+      "module": "101per",
+      "category": "occlusion_whip",
+      "description": "Rapid 180-degree camera yaw inside multi-room Peragus medical/corridor complex across 30/60/120 FPS timesteps",
+      "checks": ["zero_pop_in_cluster", "room_query_lag_and_cut"]
+    },
+    {
+      "id": "corner_peek_taris",
+      "game": "k1",
+      "module": "tar_m02aa",
+      "category": "occlusion_corner_peek",
+      "description": "Fast lateral strafe past a solid corridor corner into an occluded room already inside frustum",
+      "checks": ["zero_pop_in_cluster", "predicted_reveal"]
+    },
+    {
+      "id": "open_area_dune_sea",
+      "game": "k1",
+      "module": "tat_m18aa",
+      "category": "open_area_bypass",
+      "description": "Wide-open desert terrain + blowing sand particles; verifies occlusion auto-bypass and particle overdraw",
+      "checks": ["occlusion_bypass_active", "overdraw_budget", "zero_perf_regression"]
+    },
+    {
+      "id": "offscreen_shadow_anchorhead",
+      "game": "k1",
+      "module": "tat_m17aa",
+      "category": "shadow_frustum_preservation",
+      "description": "Low twin suns behind camera with NPCs and placeables behind the eye casting shadows into visible view",
+      "checks": ["zero_missing_shadows", "offscreen_caster_retained"]
+    },
+    {
+      "id": "water_reflection_manaan",
+      "game": "k1",
+      "module": "manm26aa",
+      "category": "reflection_preservation",
+      "description": "Exterior Manaan water courtyard verifying SSR/RT reflections and shadow-casting pillars",
+      "checks": ["zero_missing_reflections", "zero_missing_shadows"]
+    },
+    {
+      "id": "crowded_cantina_idle",
+      "game": "k1",
+      "module": "tar_m03ae",
+      "category": "shadow_tile_caching",
+      "description": "Crowded cantina with 1 moving character and many idle NPCs to validate sticky Layer 0 shadow tile reuse",
+      "checks": ["l0_tiles_reused_majority", "zero_visual_delta"]
+    },
+    {
+      "id": "dead_end_telos_feet",
+      "game": "tsl",
+      "module": "232tel",
+      "category": "grounding_and_lights",
+      "description": "Close-up of characters' feet and small props under 222 local lights and dead-end walls",
+      "checks": ["contact_shadow_msaa_and_taa", "tile_reach_no_regression"]
+    },
+    {
+      "id": "foliage_distance_dantooine",
+      "game": "k1",
+      "module": "danm14aa",
+      "category": "foliage_overdraw_and_mips",
+      "description": "Grass and foliage cards evaluated at near/mid/far distances during camera pan",
+      "checks": ["temporal_shimmer_ratio", "overdraw_budget", "distant_coverage"]
+    }
+  ]
+}

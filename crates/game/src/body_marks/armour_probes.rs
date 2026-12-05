@@ -65,6 +65,8 @@ fn rest_meshes(models: &[Placed], meshes: &mut Assets<Mesh>) -> (Vec<Posed>, Vec
                     .iter()
                     .map(|&p| world.transform_point3(Vec3::from_array(p)))
                     .collect(),
+                source_bound: None,
+                follow_bones: false,
                 head_mesh: placed.attach.is_some(),
                 head_vertex: vec![false; part.positions.len()],
             });

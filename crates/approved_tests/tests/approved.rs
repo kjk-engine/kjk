@@ -997,7 +997,7 @@ fn capsule_shadows() {
     #[cfg(not(feature = "rig"))]
     println!("capsule_shadows skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("capsule shadows", &kjk::probes::capsule_shadows(), 9);
+    probed("capsule shadows", &kjk::probes::capsule_shadows(), 13);
 }
 
 /// The lights of lasting script effects (`kjk::probes::stacked_effect_lights`),

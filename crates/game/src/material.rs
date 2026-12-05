@@ -243,6 +243,19 @@ pub fn soft_particles_enabled() -> bool {
     *ENABLED.get_or_init(|| phase5_enabled() && env_enabled("KJK_SOFT_PARTICLES"))
 }
 
+/// Overdraw heatmap debug mode (`KJK_OVERDRAW_DEBUG`):
+/// - `0` (default): off
+/// - `1`: count all fragment draws into additive RGB buckets (R=opaque/cutout, G=OpaqueAlpha/grass, B=blended)
+/// - `2`: count only non-opaque surfaces (G/B), while opaque surfaces still write depth and output 0
+pub(crate) fn overdraw_debug() -> u32 {
+    static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("KJK_OVERDRAW_DEBUG").as_deref() {
+        Ok("1" | "on") => 1,
+        Ok("2") => 2,
+        _ => 0,
+    })
+}
+
 /// Master Phase 6 HW RT toggle (`KJK_RT=off` or `KJK_PHASE6=off` disables all Phase 6 RT passes).
 pub fn phase6_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -3331,8 +3344,41 @@ impl Material for OdysseyMaterial {
             if use_rays {
                 fragment.shader_defs.push("RAY_QUERIES".into());
             }
-            for target in fragment.targets.iter_mut().flatten() {
-                target.blend = key.blend;
+            let overdraw = overdraw_debug();
+            if overdraw != 0 {
+                let replace_alpha = bevy::render::render_resource::BlendComponent {
+                    src_factor: bevy::render::render_resource::BlendFactor::One,
+                    dst_factor: bevy::render::render_resource::BlendFactor::Zero,
+                    operation: bevy::render::render_resource::BlendOperation::Add,
+                };
+                let additive = BlendState {
+                    color: bevy::render::render_resource::BlendComponent {
+                        src_factor: bevy::render::render_resource::BlendFactor::One,
+                        dst_factor: bevy::render::render_resource::BlendFactor::One,
+                        operation: bevy::render::render_resource::BlendOperation::Add,
+                    },
+                    alpha: replace_alpha,
+                };
+                for target in fragment.targets.iter_mut().flatten() {
+                    target.blend = Some(additive);
+                }
+                fragment.shader_defs.push("OVERDRAW_DEBUG".into());
+                if overdraw == 2 {
+                    fragment
+                        .shader_defs
+                        .push("OVERDRAW_TRANSPARENT_ONLY".into());
+                }
+                if key.blend.is_none() {
+                    fragment.shader_defs.push("OVERDRAW_CH_OPAQUE".into());
+                } else if key.depth_write {
+                    fragment.shader_defs.push("OVERDRAW_CH_CUTOUT".into());
+                } else {
+                    fragment.shader_defs.push("OVERDRAW_CH_BLEND".into());
+                }
+            } else {
+                for target in fragment.targets.iter_mut().flatten() {
+                    target.blend = key.blend;
+                }
             }
             // The fitted lights and their trials, only while the area drawn
             // may show them (`fitted_lights::in_shaders`). An emitter's
