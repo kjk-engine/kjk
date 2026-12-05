@@ -230,7 +230,9 @@ depending on `sim`. The crate holds these items:
 - The random number generator `SimRng` and its helpers (`sim_core::rng`).
 - The vector and angle functions (`sim_core::math`).
 - The entity ID `SimId` and the snapshot hash `SnapshotHash`.
-- The stage IDs `Stage` and `Phase` (`sim_core::stages`).
+
+The stages `Stage` and `Phase` stay in `sim`, because their variants name
+the systems of KOTOR's tick.
 
 `sim` re-exports each of these items at its old path, so `sim::SimId`,
 `sim::math::scale` and `sim::rng::hashed` still work. Some code stays in
@@ -240,10 +242,18 @@ writes. The tick rate types in `rate.rs` read `rules::engine::tick`.
 `sim::math` re-exports `collision::trig` beside the functions of
 `sim_core::math`.
 
-`sim_core` may depend only on `bevy_ecs` and `blake3`. `cargo xtask
-publish-check` and the approved test `phase2a1_sim_core` read
-`crates/sim_core/Cargo.toml` as text and fail when it names any other
-dependency. The rules audit (`rules::audit`) scans `crates/sim_core/src`
+`sim_core` has no dependencies. Its small functions are marked
+`#[inline]`, because the release build has no link-time optimisation and
+`sim` calls them across the crate boundary on every tick.
+
+The table `rules::audit::FIREWALLS` lists each crate whose dependencies are
+checked, with the dependencies it may name. `cargo xtask publish-check` and
+the approved test `phase2a1_sim_core` parse the crate's `Cargo.toml` as
+TOML. They fail when any dependency table names a crate that the line does
+not allow. A dependency table at the top of the manifest and one inside a
+`target` table both count. A dependency renamed with a `package` key counts
+by its real name, also when the rename is in the workspace's own
+`Cargo.toml`. The rules audit (`rules::audit`) scans `crates/sim_core/src`
 as well as `crates/sim/src`, so a number the game plays by cannot hide in
 the core crate.
 

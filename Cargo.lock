@@ -290,6 +290,7 @@ dependencies = [
  "serde_json",
  "session",
  "sim",
+ "sim_core",
  "store",
  "ui",
  "vfs",
@@ -5938,10 +5939,6 @@ dependencies = [
 [[package]]
 name = "sim_core"
 version = "0.0.0"
-dependencies = [
- "bevy_ecs",
- "blake3",
-]
 
 [[package]]
 name = "simba"
