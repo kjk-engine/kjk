@@ -1505,6 +1505,290 @@ pub(crate) struct Tally {
     unweighted_skins: Vec<String>,
     surfaces: BTreeMap<&'static str, usize>,
     envmaps: BTreeMap<&'static str, usize>,
+    /// Static room sub-meshes folded into merged buckets, and the resulting merged draw count.
+    pub room_parts_merged: usize,
+    pub room_merged_draws: usize,
+    /// Static placeable sub-meshes folded into merged buckets, and the resulting merged draw count.
+    pub prop_parts_merged: usize,
+    pub prop_merged_draws: usize,
+    /// Immutable meshes reused from `Spawner::mesh_cache` across identical instances.
+    pub mesh_cache_hits: usize,
+    /// Dead static `NodeIr` entities skipped on pure-static unreferenced rooms.
+    pub room_nodes_pruned: usize,
+}
+
+/// Content-addressed key for deduplicating immutable `Mesh` assets across identical instances.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct MeshCacheKey {
+    digest: [u8; 16],
+    verts: u32,
+    indices: u32,
+    flags: u8,
+}
+
+/// Merge bucket key for static rigid sub-meshes within a room or placeable model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct StaticMergeKey {
+    material: AssetId<OdysseyMaterial>,
+    has_normals: bool,
+    ray_room: bool,
+    usage_bits: u8,
+    cell_xy: (i32, i32),
+}
+
+struct PendingStaticPart {
+    part_index: usize,
+    node: usize,
+    material: Handle<OdysseyMaterial>,
+    usage: RenderAssetUsages,
+    has_vertex_light: bool,
+    ray_room: bool,
+    positions: Vec<[f32; 3]>,
+    normals: Option<Vec<[f32; 3]>>,
+    uv1: Vec<[f32; 2]>,
+    uv2: Vec<[f32; 2]>,
+    colors: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+}
+
+/// Marks every node index in `placed` referenced by any animation track or controller setting
+/// (in `placed.clip` or `placed.ir.animations`), plus all of their descendants.
+fn dynamic_nodes(placed: &Placed) -> Vec<bool> {
+    let n = placed.ir.nodes.len();
+    let mut dynamic = vec![false; n];
+    let mark_clip = |clip: &asset_odyssey::anim::AnimationIr, dynamic: &mut [bool]| {
+        for (idx, node) in placed.ir.nodes.iter().enumerate() {
+            let hit = clip
+                .tracks
+                .iter()
+                .any(|t| t.node.eq_ignore_ascii_case(&node.name))
+                || clip
+                    .settings
+                    .iter()
+                    .any(|s| s.node.eq_ignore_ascii_case(&node.name));
+            if hit {
+                dynamic[idx] = true;
+            }
+        }
+    };
+    if let Some(clip) = &placed.clip {
+        mark_clip(clip, &mut dynamic);
+    }
+    for clip in &placed.ir.animations {
+        mark_clip(clip, &mut dynamic);
+    }
+    // Propagate to descendants (fixed-point handles out-of-order parent indices).
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (idx, node) in placed.ir.nodes.iter().enumerate() {
+            if !dynamic[idx]
+                && let Some(parent) = node.parent
+                && dynamic.get(parent).copied().unwrap_or(false)
+            {
+                dynamic[idx] = true;
+                changed = true;
+            }
+        }
+    }
+    dynamic
+}
+
+fn node_parent(
+    model_root: Entity,
+    nodes: &[Entity],
+    rest_xforms: &[Mat4],
+    node: usize,
+) -> (Entity, Transform) {
+    if let Some(&entity) = nodes.get(node) {
+        (entity, Transform::IDENTITY)
+    } else {
+        let m = rest_xforms.get(node).copied().unwrap_or(Mat4::IDENTITY);
+        (model_root, Transform::from_matrix(m))
+    }
+}
+
+/// Rest-pose model-local `Mat4` for every node in `nodes`, matching the ECS `Transform` hierarchy.
+fn node_rest_transforms(nodes: &[asset_odyssey::model::NodeIr]) -> Vec<Mat4> {
+    let n = nodes.len();
+    let mut resolved: Vec<Option<Mat4>> = vec![None; n];
+    fn compute(
+        idx: usize,
+        nodes: &[asset_odyssey::model::NodeIr],
+        resolved: &mut [Option<Mat4>],
+        depth: usize,
+    ) -> Mat4 {
+        if let Some(m) = resolved[idx] {
+            return m;
+        }
+        let node = &nodes[idx];
+        let [x, y, z, w] = node.rotation;
+        let local = Transform::from_translation(Vec3::from_array(node.translation))
+            .with_rotation(Quat::from_xyzw(x, y, z, w))
+            .to_matrix();
+        let m = match node.parent {
+            Some(p) if p < nodes.len() && p != idx && depth < nodes.len() => {
+                compute(p, nodes, resolved, depth + 1) * local
+            }
+            _ => local,
+        };
+        resolved[idx] = Some(m);
+        m
+    }
+    for idx in 0..n {
+        let _ = compute(idx, nodes, &mut resolved, 0);
+    }
+    resolved
+        .into_iter()
+        .map(|m| m.unwrap_or(Mat4::IDENTITY))
+        .collect()
+}
+
+fn mesh_cache_key(
+    mesh: &Mesh,
+    usage: RenderAssetUsages,
+    whole_skin: bool,
+    split_head: bool,
+) -> MeshCacheKey {
+    let mut hasher = blake3::Hasher::new();
+    let mut flags =
+        (usage.bits() & 0x0f) | (u8::from(whole_skin) << 4) | (u8::from(split_head) << 5);
+    let mut verts = 0u32;
+    for (id, attr) in [
+        (0u8, Mesh::ATTRIBUTE_POSITION),
+        (1u8, Mesh::ATTRIBUTE_NORMAL),
+        (2u8, Mesh::ATTRIBUTE_UV_0),
+        (3u8, Mesh::ATTRIBUTE_UV_1),
+        (4u8, Mesh::ATTRIBUTE_COLOR),
+        (5u8, Mesh::ATTRIBUTE_JOINT_INDEX),
+        (6u8, Mesh::ATTRIBUTE_JOINT_WEIGHT),
+    ] {
+        if let Some(values) = mesh.attribute(attr) {
+            if id == 1 {
+                flags |= 1 << 6;
+            }
+            if id == 5 {
+                flags |= 1 << 7;
+            }
+            hasher.update(&[id]);
+            let bytes = values.get_bytes();
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+            if id == 0 {
+                verts = values.len() as u32;
+            }
+        }
+    }
+    let mut indices = 0u32;
+    if let Some(idx) = mesh.indices() {
+        indices = idx.len() as u32;
+        hasher.update(&(indices as u64).to_le_bytes());
+        match idx {
+            Indices::U16(v) => {
+                hasher.update(&[16]);
+                for &x in v {
+                    hasher.update(&x.to_le_bytes());
+                }
+            }
+            Indices::U32(v) => {
+                hasher.update(&[32]);
+                for &x in v {
+                    hasher.update(&x.to_le_bytes());
+                }
+            }
+        }
+    }
+    let full = hasher.finalize();
+    let mut digest = [0u8; 16];
+    digest.copy_from_slice(&full.as_bytes()[..16]);
+    MeshCacheKey {
+        digest,
+        verts,
+        indices,
+        flags,
+    }
+}
+
+fn single_static_mesh(p: &PendingStaticPart) -> Mesh {
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, p.usage);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, p.positions.clone());
+    if let Some(normals) = &p.normals {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.clone());
+    }
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, p.uv1.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, p.uv2.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, p.colors.clone());
+    mesh.insert_indices(Indices::U32(p.indices.clone()));
+    mesh
+}
+
+/// Concatenates static rigid sub-meshes into a single `Mesh` in `model_root` space,
+/// transforming positions and normals cleanly and flipping winding on mirrored transforms.
+fn merge_static_parts(parts: &[PendingStaticPart], rest_xforms: &[Mat4]) -> Mesh {
+    let total_verts: usize = parts.iter().map(|p| p.positions.len()).sum();
+    let total_indices: usize = parts.iter().map(|p| p.indices.len()).sum();
+    let has_normals = parts.first().is_some_and(|p| p.normals.is_some());
+    let usage = parts
+        .first()
+        .map_or(RenderAssetUsages::RENDER_WORLD, |p| p.usage);
+
+    let mut positions = Vec::with_capacity(total_verts);
+    let mut normals = has_normals.then(|| Vec::with_capacity(total_verts));
+    let mut uv1 = Vec::with_capacity(total_verts);
+    let mut uv2 = Vec::with_capacity(total_verts);
+    let mut colors = Vec::with_capacity(total_verts);
+    let mut indices = Vec::with_capacity(total_indices);
+
+    for p in parts {
+        let base = positions.len() as u32;
+        let m = rest_xforms.get(p.node).copied().unwrap_or(Mat4::IDENTITY);
+        let flip = m.determinant() < 0.0;
+        let m3 = Mat3::from_mat4(m);
+        let n_mat = if m3.determinant().abs() > 1e-8 {
+            m3.inverse().transpose()
+        } else {
+            m3
+        };
+        for &pos in &p.positions {
+            positions.push(m.transform_point3(Vec3::from_array(pos)).to_array());
+        }
+        if let (Some(dst_n), Some(src_n)) = (&mut normals, &p.normals) {
+            for &n in src_n {
+                dst_n.push(
+                    n_mat
+                        .mul_vec3(Vec3::from_array(n))
+                        .normalize_or_zero()
+                        .to_array(),
+                );
+            }
+        }
+        uv1.extend_from_slice(&p.uv1);
+        uv2.extend_from_slice(&p.uv2);
+        colors.extend_from_slice(&p.colors);
+        if flip {
+            for tri in p.indices.chunks_exact(3) {
+                indices.push(base + tri[0]);
+                indices.push(base + tri[2]);
+                indices.push(base + tri[1]);
+            }
+            for &rem in p.indices.chunks_exact(3).remainder() {
+                indices.push(base + rem);
+            }
+        } else {
+            indices.extend(p.indices.iter().map(|&i| base + i));
+        }
+    }
+
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    if let Some(normals) = normals {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+    }
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv1);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv2);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    mesh.insert_indices(Indices::U32(indices));
+    mesh
 }
 
 /// Turns placed models into Bevy entities, meshes and materials: a scene's
@@ -1567,6 +1851,12 @@ pub(crate) struct Spawner<'t> {
     /// (`placeable_light`). Each of its meshes with light for every vertex
     /// takes it as its vertex colour.
     pub vertex_light: Option<std::sync::Arc<crate::placeable_light::BakedPlaceable>>,
+    /// Whether rigid static sub-meshes of this non-room model may merge intra-model.
+    pub merge_prop: bool,
+    /// Whether external systems (`own_fx`, hooked children) reference this room's `SceneModel.nodes`.
+    pub room_referenced: bool,
+    /// Deduplicated immutable `Mesh` assets shared across identical instances (`(handle, whole_skin_bounds)`).
+    mesh_cache: std::collections::HashMap<MeshCacheKey, (Handle<Mesh>, bool)>,
     rest_box: Option<(Vec3, Vec3)>,
 }
 
@@ -1878,6 +2168,9 @@ impl<'t> Spawner<'t> {
             bakes: false,
             unowned: false,
             vertex_light: None,
+            merge_prop: false,
+            room_referenced: false,
+            mesh_cache: std::collections::HashMap::new(),
             rest_box: None,
         };
         spawner.prepare_enhanced(enhanced, images);
@@ -1924,6 +2217,41 @@ impl<'t> Spawner<'t> {
         self.cache.len()
     }
 
+    /// Uploads `mesh` or reuses an identical immutable mesh from `self.mesh_cache` so Bevy's
+    /// binned render phases can hardware-instance identical props and models.
+    fn add_cached_mesh(
+        &mut self,
+        stores: &mut Stores,
+        mut mesh: Mesh,
+        usage: RenderAssetUsages,
+        whole_skin: bool,
+        split_head: bool,
+        cacheable: bool,
+    ) -> (Handle<Mesh>, bool) {
+        if cacheable && material::share_meshes_enabled() {
+            let key = mesh_cache_key(&mesh, usage, whole_skin, split_head);
+            if let Some((handle, culled)) = self.mesh_cache.get(&key) {
+                self.tally.mesh_cache_hits += 1;
+                return (handle.clone(), *culled);
+            }
+            let culled = if whole_skin {
+                mesh.generate_skinned_mesh_bounds().is_ok()
+            } else {
+                false
+            };
+            let handle = stores.meshes.add(mesh);
+            self.mesh_cache.insert(key, (handle.clone(), culled));
+            (handle, culled)
+        } else {
+            let culled = if whole_skin {
+                mesh.generate_skinned_mesh_bounds().is_ok()
+            } else {
+                false
+            };
+            (stores.meshes.add(mesh), culled)
+        }
+    }
+
     /// One model (`index` in its scene; `is_room` lit as a room) under
     /// `parent` at `transform`: its root, carrying `SceneModel`, and one
     /// entity per node in the model's hierarchy, so bones can move.
@@ -1954,30 +2282,54 @@ impl<'t> Spawner<'t> {
             ))
             .id();
         commands.entity(parent).add_child(model_root);
+        let room_merge = is_room && self.room.is_some() && material::merge_rooms_enabled();
+        let prop_merge = !is_room
+            && self.merge_prop
+            && !self.bakes
+            && placed.hook.is_none()
+            && placed.ir.supermodel.is_none()
+            && !material::is_weapon_model(&placed.ir.name)
+            && material::merge_props_enabled()
+            && !placed.ir.meshes.iter().any(|mesh| mesh.skin.is_some());
+        let prune_nodes = is_room
+            && self.room.is_some()
+            && !self.room_referenced
+            && material::prune_room_nodes_enabled()
+            && placed.clip.is_none()
+            && placed.ir.animations.is_empty()
+            && placed.ir.emitters.is_empty()
+            && !placed.ir.meshes.iter().any(|mesh| mesh.skin.is_some());
         // Spawned first and parented after: a GLA may list a bone before
-        // its parent.
-        let nodes: Vec<Entity> = placed
-            .ir
-            .nodes
-            .iter()
-            .map(|node| {
-                let [x, y, z, w] = node.rotation;
-                commands
-                    .spawn((
-                        Transform::from_translation(Vec3::from_array(node.translation))
-                            .with_rotation(Quat::from_xyzw(x, y, z, w)),
-                        Visibility::default(),
-                    ))
-                    .id()
-            })
-            .collect();
-        for (node, &entity) in placed.ir.nodes.iter().zip(&nodes) {
-            let parent = node
-                .parent
-                .and_then(|parent| nodes.get(parent).copied())
-                .unwrap_or(model_root);
-            commands.entity(parent).add_child(entity);
-        }
+        // its parent. Pure-static unreferenced rooms omit intermediate node
+        // entities and parent meshes directly to `model_root`.
+        let nodes: Vec<Entity> = if prune_nodes {
+            self.tally.room_nodes_pruned += placed.ir.nodes.len();
+            Vec::new()
+        } else {
+            let nodes: Vec<Entity> = placed
+                .ir
+                .nodes
+                .iter()
+                .map(|node| {
+                    let [x, y, z, w] = node.rotation;
+                    commands
+                        .spawn((
+                            Transform::from_translation(Vec3::from_array(node.translation))
+                                .with_rotation(Quat::from_xyzw(x, y, z, w)),
+                            Visibility::default(),
+                        ))
+                        .id()
+                })
+                .collect();
+            for (node, &entity) in placed.ir.nodes.iter().zip(&nodes) {
+                let parent = node
+                    .parent
+                    .and_then(|parent| nodes.get(parent).copied())
+                    .unwrap_or(model_root);
+                commands.entity(parent).add_child(entity);
+            }
+            nodes
+        };
         commands.entity(model_root).insert(SceneModel {
             index,
             nodes: nodes.clone(),
@@ -1994,13 +2346,24 @@ impl<'t> Spawner<'t> {
             commands.entity(model_root).insert(animator);
             self.tally.animated += 1;
         }
+        let dyn_nodes = if room_merge || prop_merge {
+            dynamic_nodes(placed)
+        } else {
+            Vec::new()
+        };
+        let rest_xforms = if room_merge || prop_merge || prune_nodes {
+            node_rest_transforms(&placed.ir.nodes)
+        } else {
+            Vec::new()
+        };
+        let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
-        for (index, part) in placed.ir.meshes.iter().enumerate() {
+        for (part_index, part) in placed.ir.meshes.iter().enumerate() {
             // The mesh's baked light, where the bake gave every vertex one.
             // The bake lit the mesh with its long triangles split
             // (`placeable_light::subdivide`), and the game draws it so.
             let light = (self.vertex_light.as_ref())
-                .and_then(|light| light.meshes.get(index)?.clone())
+                .and_then(|light| light.meshes.get(part_index)?.clone())
                 .filter(|_| !is_room);
             let divided = light
                 .as_ref()
@@ -2014,17 +2377,109 @@ impl<'t> Spawner<'t> {
                 (Some(_), Some(divided)) => divided,
                 _ => part,
             };
-            for (entity, mesh, material, skinned) in
-                self.mesh(commands, stores, (placed, part, is_room), &nodes, light)
-            {
+            let merge_ctx = if room_merge || prop_merge {
+                Some((
+                    part_index,
+                    dyn_nodes.as_slice(),
+                    rest_xforms.as_slice(),
+                    room_merge,
+                    &mut pending_merges,
+                ))
+            } else {
+                None
+            };
+            for (entity, mesh, material, skinned) in self.mesh(
+                commands,
+                stores,
+                (placed, part, is_room),
+                (model_root, &nodes, &rest_xforms),
+                light,
+                merge_ctx,
+            ) {
                 parts.push(crate::shadow_tiles::SpawnedPart {
-                    part: index,
+                    part: part_index,
                     entity,
                     mesh,
                     material,
                     skinned,
                 });
             }
+        }
+        for (key, mut bucket) in pending_merges {
+            if bucket.is_empty() {
+                continue;
+            }
+            let (parent_entity, local_xform, material, mesh, part_index, ray_room) =
+                if bucket.len() == 1 {
+                    let single = bucket.pop().expect("non-empty bucket");
+                    let built = single_static_mesh(&single);
+                    let (mesh, _) = self.add_cached_mesh(
+                        stores,
+                        built,
+                        single.usage,
+                        false,
+                        false,
+                        !single.has_vertex_light,
+                    );
+                    let (parent_entity, local_xform) =
+                        node_parent(model_root, &nodes, &rest_xforms, single.node);
+                    (
+                        parent_entity,
+                        local_xform,
+                        single.material,
+                        mesh,
+                        single.part_index,
+                        single.ray_room,
+                    )
+                } else {
+                    let count = bucket.len();
+                    let material = bucket[0].material.clone();
+                    let usage = bucket[0].usage;
+                    let part_index = bucket[0].part_index;
+                    let cacheable = bucket.iter().all(|p| !p.has_vertex_light);
+                    let merged = merge_static_parts(&bucket, &rest_xforms);
+                    let (mesh, _) =
+                        self.add_cached_mesh(stores, merged, usage, false, false, cacheable);
+                    if room_merge {
+                        self.tally.room_parts_merged += count;
+                        self.tally.room_merged_draws += 1;
+                    } else {
+                        self.tally.prop_parts_merged += count;
+                        self.tally.prop_merged_draws += 1;
+                    }
+                    (
+                        model_root,
+                        Transform::IDENTITY,
+                        material,
+                        mesh,
+                        part_index,
+                        key.ray_room,
+                    )
+                };
+            let mesh_id = mesh.id();
+            let child = commands
+                .spawn((Mesh3d(mesh), MeshMaterial3d(material.clone()), local_xform))
+                .id();
+            if let Some(room) = self.room {
+                commands.entity(child).insert(room_tag(room));
+                if ray_room {
+                    commands
+                        .entity(child)
+                        .insert(crate::ray_structures::RayRoom(room));
+                }
+            } else if let Some(owner) = self.owner {
+                commands.entity(child).insert(owner_tag(owner));
+            } else if self.unowned {
+                commands.entity(child).insert(crate::light_probes::Unowned);
+            }
+            commands.entity(parent_entity).add_child(child);
+            parts.push(crate::shadow_tiles::SpawnedPart {
+                part: part_index,
+                entity: child,
+                mesh: mesh_id,
+                material,
+                skinned: false,
+            });
         }
         if self.bakes && self.owner.is_some() && self.area.shadowed {
             crate::shadow_tiles::bake(
@@ -2090,13 +2545,21 @@ impl<'t> Spawner<'t> {
     /// entity, mesh asset id, material handle and whether it has a skin (usually
     /// one mesh, or two when a mixed head+body skinned mesh is split for
     /// first-person hiding).
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     fn mesh(
         &mut self,
         commands: &mut Commands,
         stores: &mut Stores,
         (placed, part, is_room): (&Placed, &asset_odyssey::model::MeshIr, bool),
-        nodes: &[Entity],
+        (model_root, nodes, rest_xforms): (Entity, &[Entity], &[Mat4]),
         light: Option<Vec<[f32; 3]>>,
+        merge_ctx: Option<(
+            usize,
+            &[bool],
+            &[Mat4],
+            bool,
+            &mut BTreeMap<StaticMergeKey, Vec<PendingStaticPart>>,
+        )>,
     ) -> Vec<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
         let tally = &mut self.tally;
         let textures = &self.textures;
@@ -2527,6 +2990,83 @@ impl<'t> Spawner<'t> {
             skin.vertex_joints.len() == part.positions.len()
                 && skin.vertex_weights.len() == part.positions.len()
         });
+        if let Some((part_index, dyn_nodes, rest_xforms, is_room_merge, buckets)) = merge_ctx
+            && !dyn_nodes.get(part.node).copied().unwrap_or(true)
+            && skinned.is_none()
+            && part.dangly.is_none()
+            && whole.is_none()
+            && part.alpha >= 1.0
+            && water.is_none()
+            && !mode_swapped_water
+            && material::writes_depth(surface)
+            && surface != Surface::OpaqueAlpha
+            && !part.positions.is_empty()
+            && !part.indices.is_empty()
+            && (!is_room_merge || light.is_none())
+        {
+            let count = part.positions.len();
+            let cell_xy = if is_room_merge {
+                let cell_m = material::merge_cell_meters();
+                if cell_m > 0.0 {
+                    let m = rest_xforms
+                        .get(part.node)
+                        .copied()
+                        .unwrap_or(Mat4::IDENTITY);
+                    let mut sum = Vec3::ZERO;
+                    for &p in &part.positions {
+                        sum += m.transform_point3(Vec3::from_array(p));
+                    }
+                    let c = sum / count as f32;
+                    ((c.x / cell_m).floor() as i32, (c.y / cell_m).floor() as i32)
+                } else {
+                    (0, 0)
+                }
+            } else {
+                (0, 0)
+            };
+            let has_normals = part.normals.len() == count;
+            let ray_room = self.room.is_some() && self.walled && surface != Surface::Cutout;
+            let colors = if let Some(light) = &light {
+                tally.vertex_lit += 1;
+                light.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]).collect()
+            } else {
+                vec![[1.0f32; 4]; count]
+            };
+            let key = StaticMergeKey {
+                material: material.id(),
+                has_normals,
+                ray_room,
+                usage_bits: usage.bits(),
+                cell_xy,
+            };
+            buckets.entry(key).or_default().push(PendingStaticPart {
+                part_index,
+                node: part.node,
+                material: material.clone(),
+                usage,
+                has_vertex_light: light.is_some(),
+                ray_room,
+                positions: part.positions.clone(),
+                normals: has_normals.then(|| part.normals.clone()),
+                uv1: if part.uv1.len() == count {
+                    part.uv1.clone()
+                } else {
+                    vec![[0.0f32; 2]; count]
+                },
+                uv2: if lightmap.is_some() {
+                    part.uv2.clone()
+                } else {
+                    vec![[0.0f32; 2]; count]
+                },
+                colors,
+                indices: part.indices.clone(),
+            });
+            if self.area.shadowed && !is_room && surface.is_opaque() {
+                self.solid = true;
+            }
+            tally.drawn += 1;
+            return Vec::new();
+        }
         // A room's see-through surfaces are sorted among everything else
         // see-through by where each piece of them stands, not by the middle
         // of the whole mesh: one mesh carries every light panel of a room's
@@ -2537,19 +3077,21 @@ impl<'t> Spawner<'t> {
         {
             let pieces = see_through_pieces(&part.positions, &part.indices);
             if pieces.len() > 1 {
+                let (parent_entity, local_xform) =
+                    node_parent(model_root, nodes, rest_xforms, part.node);
                 for piece in &pieces {
                     let mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
                     let child = commands
                         .spawn((
                             Mesh3d(stores.meshes.add(mesh)),
                             MeshMaterial3d(material.clone()),
-                            Transform::IDENTITY,
+                            local_xform,
                         ))
                         .id();
                     if let Some(room) = self.room {
                         commands.entity(child).insert(room_tag(room));
                     }
-                    commands.entity(nodes[part.node]).add_child(child);
+                    commands.entity(parent_entity).add_child(child);
                 }
                 tally.drawn += 1;
                 tally.split[0] += 1;
@@ -2614,12 +3156,8 @@ impl<'t> Spawner<'t> {
             None => vec![(base_mesh, false)],
         };
         let mut out = Vec::with_capacity(sub_meshes.len());
+        let cacheable_base = part.dangly.is_none() && light.is_none();
         for (mut mesh, is_split_head) in sub_meshes {
-            let culled = if whole_skin {
-                mesh.generate_skinned_mesh_bounds().is_ok()
-            } else {
-                false
-            };
             // A skinned danglymesh is left at rest, since the dangly shaders do not
             // skin. The model reader never makes one (`fmt_odyssey::mdl::NODE_TYPES`).
             let mut slotted = part
@@ -2627,17 +3165,22 @@ impl<'t> Spawner<'t> {
                 .as_ref()
                 .filter(|_| skinned.is_none())
                 .and_then(|_| crate::dangly::slot(&mut mesh, stores.sway));
-            let mesh = stores.meshes.add(mesh);
+            let (mesh, culled) = self.add_cached_mesh(
+                stores,
+                mesh,
+                usage,
+                whole_skin,
+                is_split_head,
+                cacheable_base && slotted.is_none(),
+            );
             if let Some(slotted) = &mut slotted {
                 stores.sway.hold(mesh.id(), slotted);
             }
             let spawned = (mesh.id(), material.clone());
+            let (parent_entity, local_xform) =
+                node_parent(model_root, nodes, rest_xforms, part.node);
             let child = commands
-                .spawn((
-                    Mesh3d(mesh),
-                    MeshMaterial3d(material.clone()),
-                    Transform::IDENTITY,
-                ))
+                .spawn((Mesh3d(mesh), MeshMaterial3d(material.clone()), local_xform))
                 .id();
             if is_split_head {
                 commands
@@ -2679,7 +3222,7 @@ impl<'t> Spawner<'t> {
                         .entity(child)
                         .insert((bounds, bevy::camera::visibility::NoAutoAabb));
                 }
-                tally.dangly += 1;
+                self.tally.dangly += 1;
             }
             if let (Some(skin), Some(binds)) = (skinned, &shared_binds) {
                 commands.entity(child).insert(SkinnedMesh {
@@ -2713,10 +3256,10 @@ impl<'t> Spawner<'t> {
             if self.area.shadowed && !is_room && surface.is_opaque() {
                 self.solid = true;
             }
-            commands.entity(nodes[part.node]).add_child(child);
+            commands.entity(parent_entity).add_child(child);
             out.push((child, spawned.0, spawned.1, skinned.is_some()));
         }
-        tally.drawn += 1;
+        self.tally.drawn += 1;
         out
     }
 
@@ -3183,6 +3726,12 @@ pub(crate) fn spawn_scene(
         .copied()
         .filter(|model| !doors.contains(model))
         .collect();
+    let referenced_models: BTreeSet<usize> = loaded
+        .own_fx
+        .iter()
+        .map(|fx| fx.model)
+        .chain(loaded.models.iter().filter_map(|p| p.hook.map(|(m, _)| m)))
+        .collect();
     let mut boxes = crate::shadows::BoxTally::default();
     for (index, placed) in loaded.models.iter().enumerate() {
         let room = loaded
@@ -3197,6 +3746,8 @@ pub(crate) fn spawn_scene(
         });
         spawner.solid = false;
         spawner.bakes = !is_room && !placeables.contains(&index) && !doors.contains(&index);
+        spawner.merge_prop = !is_room && placeables.contains(&index) && !doors.contains(&index);
+        spawner.room_referenced = referenced_models.contains(&index);
         spawner.vertex_light = loaded.probes.placeables.get(&index).cloned();
         let (model_root, nodes) = spawner.placed(
             &mut commands,
@@ -3227,6 +3778,8 @@ pub(crate) fn spawn_scene(
     }
     spawner.room = None;
     spawner.walled = false;
+    spawner.merge_prop = false;
+    spawner.room_referenced = false;
     spawner.vertex_light = None;
     let tally = &spawner.tally;
     let refused: Vec<String> = loaded
@@ -3298,6 +3851,14 @@ pub(crate) fn spawn_scene(
             "dangly_meshes": tally.dangly,
             "vertex_lit_meshes": tally.vertex_lit,
             "see_through_split": { "meshes": tally.split[0], "pieces": tally.split[1] },
+            "batching": {
+                "room_parts_merged": tally.room_parts_merged,
+                "room_merged_draws": tally.room_merged_draws,
+                "prop_parts_merged": tally.prop_parts_merged,
+                "prop_merged_draws": tally.prop_merged_draws,
+                "mesh_cache_hits": tally.mesh_cache_hits,
+                "room_nodes_pruned": tally.room_nodes_pruned,
+            },
             "animated": tally.animated,
             "missing_clips": loaded.missing_clips,
             "creature_notes": loaded.creature_notes,

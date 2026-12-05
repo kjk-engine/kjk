@@ -357,6 +357,47 @@ pub fn rt_reflections_enabled() -> bool {
     *ENABLED.get_or_init(|| phase6_enabled() && env_enabled("KJK_RT_REFLECTIONS"))
 }
 
+/// Whether static room sub-meshes sharing a material and spatial cell are merged at spawn
+/// (`KJK_MERGE_ROOMS=off` disables).
+pub(crate) fn merge_rooms_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_MERGE_ROOMS"))
+}
+
+/// Whether rigid static placeable sub-meshes sharing a material inside one model are merged
+/// at spawn (`KJK_MERGE_PROPS=off` disables).
+pub(crate) fn merge_props_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_MERGE_PROPS"))
+}
+
+/// Whether identical immutable meshes are deduplicated across instances for hardware instancing
+/// (`KJK_SHARE_MESHES=off` disables).
+pub(crate) fn share_meshes_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_SHARE_MESHES"))
+}
+
+/// Horizontal game-XY cell size in metres for static room mesh merging (`KJK_MERGE_CELL_M`,
+/// default `0.0` which merges the whole room per material since rooms are already VIS-culled).
+pub(crate) fn merge_cell_meters() -> f32 {
+    static CELL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *CELL.get_or_init(|| {
+        std::env::var("KJK_MERGE_CELL_M")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+    })
+}
+
+/// Whether intermediate static `NodeIr` entities are omitted on pure-static unreferenced rooms
+/// (`KJK_PRUNE_ROOM_NODES=off` disables).
+pub(crate) fn prune_room_nodes_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_PRUNE_ROOM_NODES"))
+}
+
 /// The alpha a punch-through texel must be above to be drawn. Both games'
 /// executables draw a texture whose TXI says `blending punchthrough` with
 /// the alpha test "greater than 0.35", and every other texture with
@@ -738,9 +779,16 @@ impl AreaLight {
 impl Lighting {
     /// For the material cache.
     pub fn bits(&self) -> [u32; 11] {
-        let [a, b, c] = self.self_illum.map(f32::to_bits);
-        let [d, e, f] = self.ambient.map(f32::to_bits);
-        let [g, h, i] = self.diffuse.map(f32::to_bits);
+        let norm = |v: f32| {
+            if v == 0.0 {
+                0.0f32.to_bits()
+            } else {
+                v.to_bits()
+            }
+        };
+        let [a, b, c] = self.self_illum.map(norm);
+        let [d, e, f] = self.ambient.map(norm);
+        let [g, h, i] = self.diffuse.map(norm);
         [
             a,
             b,
@@ -751,7 +799,7 @@ impl Lighting {
             g,
             h,
             i,
-            self.alpha.to_bits(),
+            norm(self.alpha),
             u32::from(self.is_static)
                 | (u32::from(self.is_room) << 1)
                 | (u32::from(self.fogged) << 2)
