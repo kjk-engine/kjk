@@ -5597,12 +5597,14 @@ impl Engine<'_> {
             // TSL's, its item creation not disabled: the workbench
             // (`script::workbench`); upgrading too unless disabled; the
             // table a script names, else the bench's own. Its maker is the
-            // character the player controls, as TSL's panel reads
-            // `GetPlayerCreature()` and not the creature the script gives
-            // (the benches' scripts give `GetFirstPC()`): the body standing
-            // in the conversation that opens it, a guest's own, else the
-            // party's leader. The breakdown yield then uses the maker's
-            // Repair too, where TSL's uses the given creature's.
+            // character the player controls, because TSL's panel reads
+            // `GetPlayerCreature()`. The benches' scripts pass
+            // `GetFirstPC()`, which is the main character even while a
+            // companion leads. Inside the conversation that opens the
+            // bench, the maker is the body standing in it, so a guest's
+            // companion uses its own skills. Outside one, it is the
+            // party's leader. TSL takes the breakdown yield from the
+            // creature the script passes, and kjk takes it from the maker.
             ShowUpgradeScreen | ShowChemicalUpgradeScreen
                 if bound == ShowChemicalUpgradeScreen || (args.len() > 1 && int(args, 2) == 0) =>
             {
