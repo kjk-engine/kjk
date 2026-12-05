@@ -75,6 +75,7 @@ impl<H: ?Sized> HookList<H> {
     }
 
     /// How many hooks the list has.
+    #[inline]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -193,6 +194,7 @@ pub struct DamageMod {
 }
 
 impl Default for DamageMod {
+    #[inline]
     fn default() -> Self {
         DamageMod {
             scale_permille: 1000,
@@ -204,11 +206,13 @@ impl Default for DamageMod {
 impl DamageMod {
     /// Multiplies the damage by `percent` percent. A hook that adds 10%
     /// calls it with 110.
+    #[inline]
     pub fn scale_percent(&mut self, percent: u32) {
         self.scale_permille = self.scale_permille.saturating_mul(percent) / 100;
     }
 
     /// Asks for `status` to be put on the target.
+    #[inline]
     pub fn request(&mut self, status: StatusRequest) {
         self.status = StatusRequest {
             wanted: 1,
@@ -228,12 +232,14 @@ impl DamageMod {
 
     /// `damage` (hundredths) scaled by the factor, held between 0 and
     /// `MOST_SCALE_PERMILLE`.
+    #[inline]
     pub fn scaled(&self, damage: i32) -> i32 {
         let scale = i64::from(self.scale_permille.min(MOST_SCALE_PERMILLE));
         i32::try_from(i64::from(damage) * scale / 1000).unwrap_or(i32::MAX)
     }
 
     /// The status the hooks asked for, if any.
+    #[inline]
     pub fn status(&self) -> Option<StatusRequest> {
         (self.status.wanted == 1).then_some(self.status)
     }
@@ -319,12 +325,14 @@ pub struct CastCtx {
 
 impl CastCtx {
     /// The characters the power caught.
+    #[inline]
     pub fn caught(&self) -> &[u32] {
         &self.caught[..usize::from(self.caught_count).min(MOST_CAST_TARGETS)]
     }
 
     /// Whether a power hook may name `who`: the caster, the character aimed
     /// at, or one the power caught.
+    #[inline]
     pub fn names(&self, who: u32) -> bool {
         who != NO_ID && (who == self.caster || who == self.target || self.caught().contains(&who))
     }
@@ -351,6 +359,7 @@ pub enum CmdKind {
 
 impl CmdKind {
     /// The kind a command's byte names, or `None` for an unknown byte.
+    #[inline]
     pub fn of(byte: u8) -> Option<CmdKind> {
         [
             CmdKind::Damage,
@@ -381,6 +390,7 @@ pub struct EffectCmd {
 
 impl EffectCmd {
     /// A command of `kind` on `who`.
+    #[inline]
     pub fn new(kind: CmdKind, who: u32) -> EffectCmd {
         EffectCmd {
             who,
@@ -401,6 +411,7 @@ pub struct EffectCmds {
 
 impl EffectCmds {
     /// Adds `cmd`. Returns false, and adds nothing, when the list is full.
+    #[inline]
     pub fn push(&mut self, cmd: EffectCmd) -> bool {
         let at = self.len as usize;
         if at >= MOST_EFFECT_CMDS {
@@ -412,6 +423,7 @@ impl EffectCmds {
     }
 
     /// The commands given.
+    #[inline]
     pub fn given(&self) -> &[EffectCmd] {
         &self.cmds[..(self.len as usize).min(MOST_EFFECT_CMDS)]
     }

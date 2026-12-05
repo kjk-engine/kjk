@@ -1001,7 +1001,9 @@ fn lost_with(data: &Bleed, hooks: Hooks) -> Result<i32, String> {
 }
 
 /// A hook list with one hook of the kind `insert` adds.
-fn one_hook(insert: impl FnOnce(&mut Hooks, HookKey) -> Result<(), HookKey>) -> Result<Hooks, String> {
+fn one_hook(
+    insert: impl FnOnce(&mut Hooks, HookKey) -> Result<(), HookKey>,
+) -> Result<Hooks, String> {
     let mut hooks = Hooks::default();
     let key = HookKey {
         priority: 0,

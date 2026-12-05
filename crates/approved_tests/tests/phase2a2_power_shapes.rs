@@ -39,10 +39,11 @@ fn passes(group: &str, checks: &sim::probe::Checks, count: usize) {
 /// The sim's checks of a mod's power shapes on the proving ground
 /// (`kjk sim probes --only "power shapes"`). A channel keeps the row it
 /// started with, and a creature's script leaves a shaped mod row to the
-/// engine's chooser.
+/// engine's chooser. A power hook runs once when a channel of a shaped mod
+/// row with no impact script starts, and never for Force Lightning.
 #[test]
 fn power_shapes_on_the_proving_ground() {
-    passes("power shapes", &sim::force_probes::shapes::probes(), 2);
+    passes("power shapes", &sim::force_probes::shapes::probes(), 3);
 }
 
 /// The table of shapes (`Shapes::from_rows`). Each case is the entries a

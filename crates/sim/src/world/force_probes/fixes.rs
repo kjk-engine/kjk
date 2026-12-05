@@ -272,7 +272,7 @@ impl Ground {
         Ok(ground)
     }
 
-    fn foe(&self) -> Result<SimId, String> {
+    pub(super) fn foe(&self) -> Result<SimId, String> {
         self.foe.ok_or_else(|| "no foe".to_string())
     }
 
@@ -356,7 +356,7 @@ pub(super) fn jedi(pool: u16, powers: &[u16]) -> Sheet {
 /// A neutral creature of `pool` Force points who knows no power and holds
 /// no weapon (it neither fights nor casts), with Reflex `reflex` before
 /// abilities and Force resistance `resist` from its items.
-fn target(pool: u16, reflex: i8, resist: u8) -> Sheet {
+pub(super) fn target(pool: u16, reflex: i8, resist: u8) -> Sheet {
     let mut sheet = Sheet::dev_soldier();
     sheet.faction = factions::NEUTRAL;
     sheet.abilities = [10; 6];

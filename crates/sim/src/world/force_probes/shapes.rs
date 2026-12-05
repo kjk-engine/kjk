@@ -12,10 +12,17 @@
 //! - A creature's script leaves a hostile mod row with a shape to the
 //!   engine's chooser, as it leaves the first-party powers
 //!   (`script::chooser_casts`).
+//! - A power hook runs once when a Jedi starts channeling the mod's row at
+//!   the foe, and the cast it sees aims at the foe. It never runs for Force
+//!   Lightning, a first-party row with no impact script.
 
-use super::fixes::{Ground, jedi};
+use std::sync::{Arc, Mutex};
+
+use super::fixes::{Ground, jedi, target};
 use crate::combat::force::{Power, Shapes};
+use crate::combat::sheet::{Sheet, factions};
 use crate::combat::spells::FORCE_POWER_LIGHTNING;
+use crate::hooks::{CastCtx, EffectCmds, HookKey};
 use crate::input::{Command, buttons};
 use crate::probe::{Checks, check};
 use crate::script::{Talent, Talents};
@@ -138,9 +145,65 @@ fn chooser_takes_shaped_rows() -> Result<String, String> {
     )
 }
 
+/// The casts (row and the character aimed at) that a test power hook saw
+/// while a Jedi who knows only `row` held the power button at the foe for
+/// `HOLD_MS`, and the foe's ID.
+fn hooked_casts(row: u16) -> Result<(Vec<(u16, u32)>, u32), String> {
+    // The mod's row is hostile, so it is cast only at a hostile.
+    let foe_sheet = Sheet {
+        faction: factions::HOSTILE_1,
+        ..target(100, 0, 0)
+    };
+    let mut ground = Ground::with(jedi(200, &[row]), Some(foe_sheet), &COSTS, Some(library()))?;
+    let foe = ground.foe()?;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    let hook = move |ctx: &CastCtx, _: &mut EffectCmds| {
+        if let Ok(mut log) = log.lock() {
+            log.push((ctx.row, ctx.target));
+        }
+    };
+    let mut hooks = crate::hooks::Hooks::default();
+    let key = HookKey {
+        priority: 0,
+        mod_index: 0,
+        entry: 0,
+    };
+    hooks
+        .power
+        .insert(key, Box::new(hook))
+        .map_err(|key| format!("two hooks at {key:?}"))?;
+    ground.world.set_hooks(hooks);
+    for _ in 0..HOLD_MS / 8 {
+        ground.step(chosen(row));
+    }
+    ground.step(Command::default());
+    let seen = seen
+        .lock()
+        .map_err(|_| "the hook's log was poisoned")?
+        .clone();
+    Ok((seen, foe.0))
+}
+
+/// A power hook runs for a mod's row that has a shape and no impact script,
+/// once, when the channel starts, aimed at the foe. It runs for no cast of
+/// Force Lightning, a first-party row with no impact script.
+fn power_hook_on_shaped_row() -> Result<String, String> {
+    let (shaped, foe) = hooked_casts(MOD_ROW)?;
+    let (lightning, _) = hooked_casts(FORCE_POWER_LIGHTNING)?;
+    check(
+        shaped == [(MOD_ROW, foe)] && lightning.is_empty(),
+        format!(
+            "the hook saw {shaped:?} for the mod's row and {lightning:?} for Force Lightning. \
+             The foe is {foe}."
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     vec![
         ("channel_keeps_its_row", channel_keeps_its_row()),
         ("chooser_takes_shaped_rows", chooser_takes_shaped_rows()),
+        ("power_hook_on_shaped_row", power_hook_on_shaped_row()),
     ]
 }

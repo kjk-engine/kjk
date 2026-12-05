@@ -355,6 +355,7 @@ pub(super) fn force(
     mut hits: ResMut<Hits>,
     mut spells: ResMut<super::scripts::SpellsAt>,
     mut casts: ResMut<super::scripts::Casts>,
+    mut shaped: ResMut<super::scripts::ShapedCasts>,
     mut ordered: ResMut<super::scripts::Ordered>,
     mut let_go: ResMut<super::scripts::LetGo>,
     scripts: Res<super::scripts::Scripts>,
@@ -378,6 +379,7 @@ pub(super) fn force(
 ) {
     spells.0.clear();
     casts.0.clear();
+    shaped.0.clear();
     ordered.0.clear();
     let_go.0.clear();
     let mut actors: Vec<_> = actors.iter_mut().collect();
@@ -487,6 +489,8 @@ pub(super) fn force(
         hits: &mut hits.0,
         spells: &mut spells.0,
         casts: &mut casts.0,
+        shaped: &mut shaped.0,
+        payments: 0,
         ordered: &mut ordered.0,
         let_go: &mut let_go.0,
         deferred: &scripts.state.delayed,
@@ -635,6 +639,12 @@ struct Cast<'a, 'b> {
     /// The casts whose impact scripts decide them (C10), and the library
     /// that has those scripts.
     casts: &'a mut Vec<crate::script::Cast>,
+    /// The casts of mod rows with a shape and no impact script
+    /// (`scripts::ShapedCasts`), for the power hooks.
+    shaped: &'a mut Vec<crate::script::Cast>,
+    /// How many times a caster paid for a power this step (`pay`). A press
+    /// that changes it cast its power.
+    payments: u32,
     /// The party members whose players ordered a power
     /// (`scripts::Ordered`).
     ordered: &'a mut Vec<SimId>,
@@ -716,6 +726,7 @@ impl Cast<'_, '_> {
         if paid && cost > 0 {
             fighter.force.cast_pause_until = self.now + self.book.force.pool.cast_pause_ms;
         }
+        self.payments += u32::from(paid);
         paid
     }
 
@@ -754,8 +765,20 @@ impl Cast<'_, '_> {
         if !self.authority {
             return;
         }
+        let cast = self.cast_of(at, target, caught);
+        self.casts.push(cast);
+    }
+
+    /// `at`'s cast of the power it uses now, at `target` (id and position in
+    /// JA units) catching `caught` (ids).
+    fn cast_of(
+        &self,
+        at: usize,
+        target: Option<(SimId, Vec3)>,
+        caught: &[SimId],
+    ) -> crate::script::Cast {
         let where_at = target.map_or(self.person(at).ps.origin, |(_, pos)| pos);
-        self.casts.push(crate::script::Cast {
+        crate::script::Cast {
             caster: script_ncs::vm::ObjectId(self.person(at).id.0),
             row: self.row,
             target: target.map_or(script_ncs::vm::ObjectId::INVALID, |(id, _)| {
@@ -767,7 +790,43 @@ impl Cast<'_, '_> {
                 .map(|id| script_ncs::vm::ObjectId(id.0))
                 .collect(),
             rolled: Vec::new(),
+        }
+    }
+
+    /// Records `at`'s cast of the power it uses now (`row`) for the power
+    /// hooks (`scripts::ShapedCasts`), when a mod gave the row a shape and
+    /// the row has no impact script (authority only). A first-party row and
+    /// a scripted row are never recorded here. The cast catches the
+    /// characters and placeables the power reached since `reached_from` (an
+    /// index into `spells`). Its target is `aimed`, else the first of them,
+    /// else none.
+    fn shaped_cast(&mut self, at: usize, reached_from: usize, aimed: Option<SimId>) {
+        if !self.authority || self.shapes().of_mod_row(self.row).is_none() || self.scripted() {
+            return;
+        }
+        let me = self.person(at).id;
+        let mut caught: Vec<SimId> = Vec::new();
+        for spell in &self.spells[reached_from..] {
+            if spell.caster == me && spell.row == self.row && !caught.contains(&spell.target) {
+                caught.push(spell.target);
+            }
+        }
+        let target = aimed.or(caught.first().copied()).map(|id| {
+            let person = self.scene.find(id).map(|them| self.person(them).ps.origin);
+            let placeable = || {
+                (self.scene.hostile_placeables.iter())
+                    .find(|placeable| placeable.id == id)
+                    .map(|placeable| placeable.pos)
+            };
+            (
+                id,
+                person
+                    .or_else(placeable)
+                    .unwrap_or(self.person(at).ps.origin),
+            )
         });
+        let cast = self.cast_of(at, target, &caught);
+        self.shaped.push(cast);
     }
 
     /// `at`'s cast of the power it uses now, at `target` (the one aimed
@@ -884,6 +943,7 @@ impl Cast<'_, '_> {
                     _ => force::best(&powers, power, shapes).unwrap_or((0, 1)),
                 };
                 self.row = row;
+                let reached_from = self.spells.len();
                 if holding(power) && self.start(at, power, row, level) {
                     if let Some(channel) = self.fighters[at]
                         .force
@@ -892,6 +952,8 @@ impl Cast<'_, '_> {
                     {
                         self.run(at, channel, true);
                     }
+                    let aimed = self.fighters[at].force.channel.and_then(|c| c.target);
+                    self.shaped_cast(at, reached_from, aimed);
                     break;
                 }
             }
@@ -900,7 +962,11 @@ impl Cast<'_, '_> {
             && let Some((power, level, row)) = chosen
         {
             self.row = row;
+            let (reached_from, payments) = (self.spells.len(), self.payments);
             self.press(at, power, level, row);
+            if self.payments != payments {
+                self.shaped_cast(at, reached_from, None);
+            }
         }
     }
 

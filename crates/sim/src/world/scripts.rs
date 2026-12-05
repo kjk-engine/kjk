@@ -141,6 +141,13 @@ pub(crate) struct SpellsAt(pub Vec<SpellAt>);
 #[derive(Resource, Default)]
 pub(crate) struct Casts(pub Vec<script::Cast>);
 
+/// The powers cast this step whose rows a mod gave a shape
+/// (`powers/*.toml`) and no impact script. No script runs for them, so only
+/// the power hooks read them (`crate::hooks::run_power`). A first-party row
+/// is never one of them. Authority only.
+#[derive(Resource, Default)]
+pub(crate) struct ShapedCasts(pub Vec<script::Cast>);
+
 /// The scripted grips let go this step while their impact's deferred code
 /// still waited (caster, `spells.2da` row, victim): that code goes with
 /// them, so a choke's damage is the grip's while it holds (K1's choke, kill
@@ -541,11 +548,12 @@ pub(super) fn scripts(
         Res<LetGo>,
         ResMut<super::traps::Shot>,
     ),
-    (area, mut cheats, rulebook, hooks): (
+    (area, mut cheats, rulebook, hooks, shaped): (
         Res<super::Module>,
         ResMut<super::CheatState>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
+        Res<ShapedCasts>,
     ),
     mut next_id: ResMut<super::NextId>,
     mut streams: ResMut<Streams>,
@@ -1894,6 +1902,11 @@ pub(super) fn scripts(
         scripts.state.goals.clear();
         move_meter.swap_into(&mut scripts.report);
         move_meter.finish(&mut scripts.report, &scripts.state);
+    }
+    // The power hooks on the casts of mod rows that have a shape and no
+    // impact script. Each such row is a Force power, since its shape is one.
+    if !hooks.power.is_empty() && !shaped.0.is_empty() {
+        crate::hooks::run_power(&hooks.power, &shaped.0, |_| true, &mut scripts.state, now);
     }
     // A co-op race leaves once its runs have finished, or the first long
     // enough ago (M10).
