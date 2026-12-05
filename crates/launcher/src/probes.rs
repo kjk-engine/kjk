@@ -7,7 +7,8 @@
 //! (`kept_companion_drawn`); and a creature the scene cannot draw named
 //! with the reason (`undrawn_creature_named`); and the rooms a fight's light reaches
 //! (`fight_light_rooms`); and what the capsule shadows send the shader
-//! (`capsule_shadows`); and a character's look by its alignment
+//! (`capsule_shadows`); and the lights of stacked script effects
+//! (`stacked_effect_lights`); and a character's look by its alignment
 //! (`alignment_looks`); and the light probes' bake and lookups
 //! (`light_probes`), which no approved test runs yet. The last are the
 //! sets that `kjk lighting pack` takes into the lighting download
@@ -33,6 +34,7 @@ pub use crate::real_mods_probes::probes as real_mods;
 pub use crate::rows_by_label_probes::probes as rows_by_label;
 pub use crate::scene::camera_room_probes::probes as camera_rooms;
 pub use crate::script_feat_probes::probes as script_feats;
+pub use crate::script_fx::probes::probes as stacked_effect_lights;
 pub use crate::shadows::probes::probes as capsule_shadows;
 pub use crate::viewer::kept_probes::probes as kept_companion;
 pub use crate::viewer::undrawn_probes::probes as undrawn_creature;

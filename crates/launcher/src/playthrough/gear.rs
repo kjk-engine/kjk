@@ -237,11 +237,7 @@ pub(super) fn creation(world: &sim::SimWorld, bench: &sim::notice::Bench, templa
         .position(|recipe| recipe.template.eq_ignore_ascii_case(template))
         .ok_or(format!("craft: {} does not make {template}", bench.list))?;
     Ok(Action::Create {
-        bench: sim::action::Workbench {
-            list: bench.list.clone(),
-            lab: bench.lab,
-            maker: bench.maker,
-        },
+        bench: bench.into(),
         row: u16::try_from(row).map_err(|_| format!("craft: row {row}"))?,
     })
 }
