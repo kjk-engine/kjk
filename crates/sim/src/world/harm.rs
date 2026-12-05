@@ -2,7 +2,7 @@
 //! settle.
 
 use super::*;
-use crate::combat::force::{HoldKind, HoldSave};
+use crate::combat::force::{Flow, HoldKind, HoldSave};
 
 /// The step's hits, in order, through the damage pipeline
 /// (`combat::damage`: `assess`, then `apply`), on the authority and in
@@ -76,6 +76,17 @@ pub(super) fn hurt(
     // the lasting effects taken off.
     use crate::script::effects::Effect as ScriptEffect;
     let now = clock.time_ms;
+    // A lightning or drain power's impact script rolls once a strike; what
+    // it deals is dealt out in slices over the strike interval
+    // (`force.channel.stream_every_ms`).
+    let channel_rules = &rulebook.force.channel;
+    let every = channel_rules.stream_every_ms.max(1);
+    let slices = (channel_rules.impact_every_ms / every).clamp(1, u64::from(u8::MAX)) as u8;
+    let pace = (now, every);
+    // The step's hits whose damage is dealt in slices once assessed, and
+    // the slices of earlier strikes due now (already assessed).
+    let mut streamed = Vec::new();
+    let mut sliced: Vec<(usize, i32)> = Vec::new();
     module.visuals.retain(|visual| visual.kept(now));
     let removed = std::mem::take(&mut scripts.state.removed);
     let remove = |actors: &mut Vec<_>, from: u32, to: u32| {
@@ -104,6 +115,11 @@ pub(super) fn hurt(
         scripts.report.took.push(applied.took(now));
         let (target, by) = (SimId(applied.target.0), SimId(applied.by.0));
         let at = find(&actors, target);
+        let channelled = applied.cast()
+            && matches!(
+                force::of_row(applied.spell),
+                Some((force::Power::Lightning | force::Power::Drain, _))
+            );
         // A poison decides its link (`EffectLinkEffects`): kept off where
         // it lands (Knight Valor and up, the improved resistance, a
         // Fortitude save against its DC: Affliction's average poison, DC
@@ -228,12 +244,27 @@ pub(super) fn hurt(
                 }
                 // The story's death (I30 P13): a party member's too.
                 ScriptEffect::Death => source = Some(Source::Death),
-                ScriptEffect::Heal(amount) => heals.push((target, i32::from(*amount) * 100)),
+                ScriptEffect::Heal(amount) => {
+                    let centi = i32::from(*amount) * 100;
+                    let centi = match at.filter(|_| channelled) {
+                        Some(at) => {
+                            let force = &mut actors[at].5.0.force;
+                            force.stream(by, Flow::Heal, centi, slices, pace)
+                        }
+                        None => centi,
+                    };
+                    heals.push((target, centi));
+                }
                 ScriptEffect::HealForcePoints(amount) | ScriptEffect::DamageForcePoints(amount) => {
                     let gain = matches!(leaf, ScriptEffect::HealForcePoints(_));
                     let delta = i32::from(*amount) * 100 * if gain { 1 } else { -1 };
                     if let Some(at) = at {
                         let (.., object, sheet, _, fighting) = &mut actors[at];
+                        let delta = if channelled {
+                            fighting.0.force.stream(by, Flow::Pool, delta, slices, pace)
+                        } else {
+                            delta
+                        };
                         let worn = sheet_of(*sheet, *object);
                         let most = i32::from(
                             effects::sheet_now_with_rules(worn, &fighting.0, now, rulebook)
@@ -525,6 +556,9 @@ pub(super) fn hurt(
                 _ => {}
             }
             if let Some(source) = source {
+                if channelled && matches!(source, Source::Script { .. }) {
+                    streamed.push(hits.len());
+                }
                 hits.push(Hit {
                     attacker: by,
                     target,
@@ -605,6 +639,45 @@ pub(super) fn hurt(
             &mut states_ended.0,
             (now, clock.tick),
         );
+    }
+    // The slices of earlier lightning and drain strikes due now: damage
+    // as hits already assessed, healing with the others', Force points
+    // within each one's pool. The dead take no more of theirs.
+    for (id, _, object, sheet, _, fighting) in actors.iter_mut() {
+        let fighter = &mut fighting.0;
+        if !fighter.alive() {
+            fighter.force.streams = Default::default();
+            continue;
+        }
+        for (by, flow, slice) in fighter.force.due_slices(now, every) {
+            match flow {
+                Flow::Hurt(damage_type) => {
+                    sliced.push((hits.len(), slice));
+                    hits.push(Hit {
+                        attacker: by,
+                        target: id.0,
+                        source: Source::Script {
+                            damage: 0,
+                            damage_type,
+                            cast: true,
+                            shot: None,
+                            staged: false,
+                        },
+                        point: None,
+                        direction: None,
+                    });
+                }
+                Flow::Heal => heals.push((id.0, slice)),
+                Flow::Pool => {
+                    let worn = sheet_of(*sheet, *object);
+                    let most = i32::from(
+                        effects::sheet_now_with_rules(worn, fighter, now, rulebook)
+                            .pool_with_rules(rulebook),
+                    ) * 100;
+                    fighter.fp = (fighter.fp + slice).clamp(0, most);
+                }
+            }
+        }
     }
     // Heals from others, up to each one's maximum.
     for (target, centi) in heals {
@@ -698,7 +771,14 @@ pub(super) fn hurt(
     // rest.
     let mut next = 0;
     while let Some(&hit) = hits.get(next) {
+        let index = next;
         next += 1;
+        // A slice of a strike assessed earlier: its damage as it was dealt
+        // out, past the target's guards already.
+        let slice = sliced
+            .iter()
+            .find(|(at, _)| *at == index)
+            .map(|(_, damage)| *damage);
         // One that found no character may have found a door or a
         // placeable (`objects`).
         let Some(at) = find(&actors, hit.target) else {
@@ -920,15 +1000,24 @@ pub(super) fn hurt(
                 defending.gear.immune |= 1 << kind;
             }
         }
-        let assessed = damage::assess_with_rules(
-            &blow,
-            attacker.map(|by| &who[by].0),
-            &defending,
-            level.0.friendly_fire,
-            level.0.game(),
-            &mut streams.authority,
-            rulebook,
-        );
+        let assessed = match (slice, hit.source) {
+            (Some(damage), Source::Script { damage_type, .. }) => damage::Assessed {
+                outcome: crate::combat::Outcome::Hit,
+                damage,
+                push: None,
+                saved: false,
+                damage_type,
+            },
+            _ => damage::assess_with_rules(
+                &blow,
+                attacker.map(|by| &who[by].0),
+                &defending,
+                level.0.friendly_fire,
+                level.0.game(),
+                &mut streams.authority,
+                rulebook,
+            ),
+        };
         let surprised = fighting.0.target.is_none();
         // A hit makes anyone aware at once.
         fighting.0.mind.aware_at = fighting.0.mind.aware_at.min(clock.time_ms);
@@ -971,8 +1060,9 @@ pub(super) fn hurt(
             }
         }
         let parried = assessed.outcome == crate::combat::Outcome::Parried;
-        // Nothing stands between the story and its death.
-        if !death {
+        // Nothing stands between the story and its death, nor between a
+        // slice and its target: its strike met the guards whole.
+        if !death && slice.is_none() {
             // The options' damage multipliers come first. A blow the story
             // stages keeps its number, so a scene plays out as written.
             if !matches!(hit.source, Source::Script { staged: true, .. }) {
@@ -1094,6 +1184,19 @@ pub(super) fn hurt(
         };
         if struck.contains(&gear::Struck::Death) {
             assessed.damage = assessed.damage.max(fighting.0.hp);
+        }
+        // A lightning or drain strike's first slice now, the rest later.
+        if streamed.contains(&index)
+            && assessed.damage > 0
+            && assessed.outcome != crate::combat::Outcome::Refused
+        {
+            assessed.damage = fighting.0.force.stream(
+                hit.attacker,
+                Flow::Hurt(assessed.damage_type),
+                assessed.damage,
+                slices,
+                pace,
+            );
         }
         let resolved = damage::apply(
             &blow,
