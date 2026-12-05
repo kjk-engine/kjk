@@ -246,7 +246,7 @@ fn save_and_load(data: &Styled) -> Result<String, String> {
 /// The style files `kjk mod check` is given: a name, the text of
 /// `styles/form-zero.toml`, and the words its refusal must contain (`None`
 /// for a file it passes with `--strict`).
-const FILES: [(&str, &str, Option<&str>); 10] = [
+const FILES: [(&str, &str, Option<&str>); 12] = [
     (
         "sample",
         "[[style]]\nid = \"form_zero\"\nbase = \"medium\"\nskeleton = \"_humanoid_kotor\"\n\
@@ -307,6 +307,18 @@ const FILES: [(&str, &str, Option<&str>); 10] = [
         "[[style]]\nid = \"form_zero\"\nbase = \"medium\"\nskeleton = \"_humanoid_kotor\"\n\
          who = { class = \"jedi\" }\n",
         Some("unknown key `class` in `who`"),
+    ),
+    (
+        "empty template",
+        "[[style]]\nid = \"form_zero\"\nbase = \"medium\"\nskeleton = \"_humanoid_kotor\"\n\
+         who = { templates = [\"\"] }\n",
+        Some("`who.templates` must be a list of non-empty strings"),
+    ),
+    (
+        "blank tag",
+        "[[style]]\nid = \"form_zero\"\nbase = \"medium\"\nskeleton = \"_humanoid_kotor\"\n\
+         who = { player = true, tags = [\"  \"] }\n",
+        Some("`who.tags` must be a list of non-empty strings"),
     ),
 ];
 

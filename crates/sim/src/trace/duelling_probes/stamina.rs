@@ -7,7 +7,7 @@
 use super::super::duels::play;
 use crate::Seat;
 use crate::combat::Fighter;
-use crate::combat::saber::duel::exchange::{Guard, Side, Took, resolve};
+use crate::combat::saber::duel::exchange::{Guard, PLAIN_BLOCK_COST, Side, Took, resolve};
 use crate::combat::saber::duel::tap::{self, Tapped};
 use crate::module::ObjectKind;
 use crate::probe::{Checks, check};
@@ -203,6 +203,7 @@ pub(super) fn side(points: i32, guard: Guard) -> Side {
         lunge: false,
         super_break: false,
         guard,
+        block_cost_permille: PLAIN_BLOCK_COST,
     }
 }
 

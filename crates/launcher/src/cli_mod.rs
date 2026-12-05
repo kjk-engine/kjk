@@ -11,7 +11,7 @@ use kjk_game::profile::LoadedProfile;
 use record::{
     FieldOp, FieldValue, ModManifest, PowerShape, RecordId, RecordPatch, SaberStyle,
     collect_rec_files, mod_power_shapes, mod_saber_styles, parse_record_file, power_files,
-    scan_static_conflicts, style_files, validate_mod_id, validate_patch_offline,
+    scan_static_conflicts, style_files, styles_allowed, validate_mod_id, validate_patch_offline,
 };
 use rules::RuleBook;
 use serde_json::json;
@@ -659,7 +659,8 @@ fn capability_mismatch(
 /// Checks the lightsaber styles (`styles/*.toml`) of `mods`, each a
 /// manifest and its folder, in load order. Returns how many styles there
 /// are and the warnings, or the first error. A file whose form is wrong is
-/// an error (`record::parse_style_toml`). Two declarations of one style ID
+/// an error (`record::parse_style_toml`), and so is a style file on a mod
+/// for Jedi Academy (`record::styles_allowed`). Two declarations of one style ID
 /// are a warning: the later mod in the load order wins. Where this machine
 /// has Movie Duels' skeletons (`stance_sets::offered_folders`), a skeleton
 /// that names none of them is a warning, because the style then takes
@@ -670,6 +671,7 @@ fn styles_checked(mods: &[(&ModManifest, &Path)]) -> Result<(usize, Vec<String>)
     let mut styles: Vec<SaberStyle> = Vec::new();
     for (manifest, dir) in mods {
         let files = style_files(dir)?;
+        styles_allowed(manifest, &files)?;
         let declared = mod_saber_styles(dir, &manifest.id)?;
         let claimed = manifest.capabilities.styles;
         warnings.extend(capability_mismatch(&manifest.id, "styles", claimed, &files));

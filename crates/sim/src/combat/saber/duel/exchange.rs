@@ -77,6 +77,25 @@ pub struct Side {
     /// Its swing is a lock's super break won.
     pub super_break: bool,
     pub guard: Guard,
+    /// The factor, in thousandths, by which a mod style or a lightsaber
+    /// move hook scales what a block of this side spends
+    /// (`hooks::MoveSite`). Only the blocking side's is read, in
+    /// `Deal::blocker_pays`. `PLAIN_BLOCK_COST` leaves the cost as it is.
+    pub block_cost_permille: u32,
+}
+
+/// The block cost factor that leaves a block's cost as it is.
+pub const PLAIN_BLOCK_COST: u32 = 1000;
+
+/// A block's `cost` scaled by `permille` thousandths, rounded toward zero.
+/// A cost of at least 1 point stays at least 1 point, so no scaled block is
+/// free. A cost of 0 or less is left as it is.
+pub fn scaled_block_cost(cost: i32, permille: u32) -> i32 {
+    if cost <= 0 || permille == PLAIN_BLOCK_COST {
+        return cost;
+    }
+    let scaled = i64::from(cost) * i64::from(permille) / 1000;
+    scaled.clamp(1, i64::from(i32::MAX)) as i32
 }
 
 impl Side {
@@ -347,7 +366,8 @@ struct Deal<'a> {
 
 impl Deal<'_> {
     /// The blocker pays for the block: `base` raised by the attacker's
-    /// chance and its critical hit (`blocked_cost`). A block that would
+    /// chance and its critical hit (`blocked_cost`), then scaled by the
+    /// blocker's block cost factor (`scaled_block_cost`). A block that would
     /// take it under 0 points is an empty block: the blow is still stopped,
     /// and the blocker is knocked down by a heavy swing, disarmed by a
     /// critical hit and staggered by any other. It is left with
@@ -355,6 +375,7 @@ impl Deal<'_> {
     /// next swing does not do the same again.
     fn blocker_pays(&mut self, base: i32) -> Guarded {
         let cost = blocked_cost_with_rules(base, self.a.chance, self.a.critical, self.book);
+        let cost = scaled_block_cost(cost, self.d.block_cost_permille);
         if self.d.points - cost < 0 {
             self.x.took[1] = match (self.a.critical, self.a.heavy) {
                 (true, _) => Took::Disarm,

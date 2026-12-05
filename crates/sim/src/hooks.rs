@@ -94,8 +94,9 @@ impl MoveSite<'_> {
     /// What the hooks and the styles make of the move `saber_move` of the
     /// character `id`, who fights in `style` and stands in stance set
     /// `stance_set`. The entries run in the order of their keys, and each
-    /// scales the same value. The result is held within the bounds of
-    /// `MoveMod::bounded`. None when the move plays as the base style's.
+    /// scales the same value. The value is held within the bounds of
+    /// `MoveMod::bounded` after every entry, before the next one runs. None
+    /// when the move plays as the base style's.
     pub fn eval(
         &self,
         id: crate::snapshot::SimId,
@@ -117,13 +118,15 @@ impl MoveSite<'_> {
         for (key, hook) in self.hooks.keyed() {
             while let Some(style) = styles.next_if(|style| style.key < key) {
                 style.eval(&actor, &mut out);
+                out = out.bounded();
             }
             hook.eval_move(&actor, &mut out);
+            out = out.bounded();
         }
         for style in styles {
             style.eval(&actor, &mut out);
+            out = out.bounded();
         }
-        let out = out.bounded();
         (!out.is_plain()).then_some(out)
     }
 }

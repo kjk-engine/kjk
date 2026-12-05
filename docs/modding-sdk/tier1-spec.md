@@ -210,15 +210,16 @@ The sample mod `samples/mods/form-zero` declares this style.
 | `skeleton` | The stance set the style copies. The style's set has the same animations as the skeleton's set. |
 | `damage_permille` | The damage of each blow, in thousandths of the base style's damage. The engine scales the blow's cadence, which the damage follows. |
 | `swing_time_permille` | The time of each swing, in thousandths of the base style's time. It applies to the start that winds a swing up and to the attack itself. |
-| `block_cost_permille` | The block points each block spends, in thousandths of the base style's cost. It applies under the Advanced rules, where a block spends block points. |
-| `who` | The characters who start in the style's set: `player = true` for a player's own character, `templates` for creatures by template, and `tags` for creatures by tag. A name may hold `*` for any run of characters, as in `data/duel_stances.toml`. |
+| `block_cost_permille` | The block points each block of a lightsaber blow spends, in thousandths of the base style's cost. It applies under the Advanced rules, where a block spends block points. The scaled cost decides the block. A block whose scaled cost is more than the blocker's block points is an empty block. A block that costs at least 1 point still costs at least 1 point. The factor does not change the block points a blaster bolt or a beast's attack takes from a block. It also does not change the points a character loses to an unblockable blow, to a blow at a character who does not guard, or to two swings that meet. |
+| `who` | The characters who start in the style's set: `player = true` for a player's own character, `templates` for creatures by template, and `tags` for creatures by tag. A name may hold `*` for any run of characters, as in `data/duel_stances.toml`. An empty name, or a name of only spaces, is refused. Without `player = true` the style never applies to a player's own character, even when a template or a tag would match it. |
 
 ### Rules
 
 - A style takes effect only under the Advanced combat rules and only where Movie Duels' skeletons are installed, because stance sets come from Movie Duels. Without them no character stands in the style's set.
 - Each style's set is added after the sets that exist, so no other set changes its number. Each style's `who` row comes before the rows of `data/duel_stances.toml`, and a later style's row comes before an earlier one's.
 - A style cannot give the base style new moves or new animations. The key `sequences` is refused. A style changes only the three numbers above.
-- The engine holds each multiplier between 500 and 2000 thousandths, also after code hooks have changed it.
+- The engine holds each multiplier between 500 and 2000 thousandths. It does this after each style and each code hook has run, before the next one runs.
+- A mod for Jedi Academy (`game = "ja"`) cannot declare styles. `kjk mod check` refuses its `styles/*.toml` files.
 - When two mods declare a style with the same ID, the mod later in the solved order wins. `kjk mod check` on the profile warns about it, and fails with `--strict`.
 - The styles are part of the level's script library digest. Co-op peers whose mods declare different styles refuse to join each other.
 - A style changes no snapshot byte. A save stores the names of the stance sets, so a character keeps the style's set across a load with the same mods.
@@ -306,7 +307,7 @@ Saves persist `spells.2da` and `feat.2da` row-label maps (`power_labels`, `feat_
 - Profile schema, layer paths (`mod_folder` and `tsl_patch` directories and `tslpatchdata`/INI presence), dependency solving, conflicts, and cycle detection.
 - Top-level `rules/*.toml` syntax and min/max range bounds, and that `mods.*` keys use the mod's own ID.
 - `text/*.toml` syntax, keys and characters, and that every text key in a record names a defined line.
-- `styles/*.toml` syntax, keys, IDs, base styles, multiplier ranges and `who` rows. It warns about a style ID that two mods declare. Where Movie Duels is installed, it warns about a skeleton that names none of its skeletons.
+- `styles/*.toml` syntax, keys, IDs, base styles, multiplier ranges and `who` rows. It refuses an empty or blank name in `who.templates` or `who.tags`, and any style file on a mod for Jedi Academy. It warns about a style ID that two mods declare. Where Movie Duels is installed, it warns about a skeleton that names none of its skeletons.
 - `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, a label that no record patch and no first-party row defines, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label it does not define, because another mod may define it. Checking a profile fails.
 - `records/*.rec.toml` syntax, game key match, offline patch validity (rejecting 2DA `{ add/remove }` list ops, non-scalar 2DA edits, and GFF field labels over 16 bytes), and cross-mod static field conflicts.
 
