@@ -445,6 +445,8 @@ fn save(level: &Level) -> Result<(Save, Before), String> {
         snapshot: world.snapshot(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     let numbered = |number: u32| {
         save.snapshot

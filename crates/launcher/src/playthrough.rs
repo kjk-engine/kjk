@@ -1422,6 +1422,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         snapshot: last.clone(),
                         script: world.script_state().clone(),
                         stances: world.stance_ids(),
+                        power_labels: world.power_labels(),
+                        feat_labels: world.feat_labels(),
                     };
                     // Whole or not at all: a chain starts the route after
                     // it as soon as the file is there.

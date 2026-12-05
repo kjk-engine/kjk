@@ -1525,7 +1525,7 @@ fn corners(quad: &Quad, layer: &DrawList, size: Vec2) -> Option<[([f32; 2], [f32
 }
 
 /// A texture with its mipmaps (each half the last, averaged), so a screen
-/// drawn smaller than its layout reads them (`ui.wgsl`). The levels larger
+/// drawn smaller than its layout reads them (`ui.wesl`). The levels larger
 /// than the GPU takes are left out, as the scene's textures are reduced
 /// (`scene::fit_to_gpu`).
 fn upload(assets: &GuiAssets, id: TextureId, images: &mut Assets<Image>) -> Option<Handle<Image>> {

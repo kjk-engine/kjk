@@ -52,7 +52,7 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::{CachedTexture, TextureCache};
-use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthTexture, ViewTarget};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget};
 use bevy::render::{Extract, ExtractSchedule, RenderApp, RenderStartup};
 use bevy::shader::ShaderDefVal;
 
@@ -62,6 +62,7 @@ const TARGET_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 /// Marks a single-sample linear HDR scene camera that routes legacy
 /// non-depth-writing transparents through the two-texture composite pass.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct LinearLegacyBlend;
 
 /// Optional tight local-space bounds for dynamic `NoFrustumCulling` meshes
@@ -98,7 +99,7 @@ pub(crate) struct LegacyBlendPlugin;
 
 impl Plugin for LegacyBlendPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "legacy_blend.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "legacy_blend.wesl", crate::shader_checks::wesl);
         app.add_plugins(ExtractComponentPlugin::<LinearLegacyBlend>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -190,7 +191,6 @@ fn mrt_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescrip
     let fragment = original.fragment.as_ref()?;
     let sid = fragment.shader.id();
     let known_shader = sid == crate::material::SHADER.id()
-        || sid == crate::material::RAYS_SHADER.id()
         || sid == crate::glow_shell::SHADER.id()
         || sid == crate::shell::SHADER.id();
     if !known_shader {
@@ -732,7 +732,7 @@ type DrawnView = (
     &'static ExtractedView,
     &'static ExtractedCamera,
     &'static ViewTarget,
-    &'static ViewDepthTexture,
+    &'static ViewDepthStencilTexture,
     Option<&'static MainPassResolutionOverride>,
 );
 

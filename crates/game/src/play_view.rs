@@ -514,6 +514,8 @@ struct View {
     stunt_clips: std::sync::Mutex<StuntClips>,
     /// How far each participant's stunt clip was heard (`stage_stunts`).
     stunts_heard: StuntsHeard,
+    /// The staged line shown last frame (`staged_line`).
+    staged: Option<(String, u32, u64)>,
     /// The module's creatures gone from the world, their bodies hidden.
     departed: BTreeSet<u32>,
 }
@@ -649,6 +651,7 @@ const TRACED: [&str; 11] = [
 
 impl Plugin for PlayViewPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(crate::loose_parts::LoosePartsPlugin);
         // Empty until a session is installed; the sounds read them meanwhile.
         app.init_resource::<Guns>()
             .init_resource::<crate::headgear::TalkHides>()
@@ -839,6 +842,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             keyed: Vec::new(),
             stunt_clips: std::sync::Mutex::default(),
             stunts_heard: StuntsHeard::default(),
+            staged: None,
             departed: BTreeSet::new(),
             dialog_shot: std::sync::Mutex::default(),
             sides: std::sync::Mutex::default(),
@@ -1728,6 +1732,7 @@ fn draw(
         (mut body_clips, mut staged_models, mut posed_feet),
         mut steps,
         doors,
+        mut loose,
     ): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
@@ -1741,6 +1746,7 @@ fn draw(
         ),
         ResMut<crate::ambience::ClipSteps>,
         Res<crate::sim_host::PresentedDoors>,
+        ResMut<crate::loose_parts::Solving>,
     ),
     mut commands: Commands,
 ) {
@@ -1856,6 +1862,7 @@ fn draw(
         let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
             .walking(redress.gait)
             .with_acted(redress.acted)
+            .wearing(redress.loose)
             .with_head_arc_v(redress.head_arc_v);
         let rig = Arc::new(rig);
         let id = newest.own(seat).map(|entity| entity.id);
@@ -2069,6 +2076,19 @@ fn draw(
     // stunts too.
     view.cast
         .hang_hilts(ms, &mut transforms, &globals, root.iter().next());
+    // A cutscene's next staged line is a cut, which puts every robe back on
+    // its target.
+    let line = staged_line(view);
+    loose.posed(
+        (
+            std::mem::take(&mut view.cast.worn),
+            &view.history,
+            own.as_ref(),
+        ),
+        line != view.staged,
+        camera.map(|_| crate::loose_parts::Seen { eye, sees }),
+    );
+    view.staged = line;
     // What KOTOR's clips' own events bring as drawn (`clip_events`): the
     // scripts' and rounds' clips, and a cutscene's stunts.
     let mut heard = view.cast.heard();
@@ -2131,6 +2151,7 @@ fn draw(
 
     let soles = cast::soles(at.origin);
     taken_shot.soles = soles;
+    let camera_soles = side_camera_on_foe(&view.history, ms, (view.me, at.origin)).unwrap_or(soles);
     // The pose is made from where the body is drawn, lowered for its feet
     // (`foot_plant`).
     let drawn_soles = soles - Vec3::Z * view.me.map_or(0.0, |me| view.cast.lowered_by(me));
@@ -2295,7 +2316,7 @@ fn draw(
     let (shot, aimed) = place_camera(
         view,
         (photo, talk, first),
-        (soles, fov, shaken),
+        (camera_soles, fov, shaken),
         &mut transforms,
         &mut cameras,
     );
@@ -4316,6 +4337,15 @@ fn stage_stunts(
     heard
 }
 
+/// The staged line `seat`'s screen shows (`stage_stunts`): its
+/// conversation, its entry and when it showed.
+fn staged_line(view: &View) -> Option<(String, u32, u64)> {
+    let talk = talk_shown(view, view.cast.seat)?;
+    let dlg = view.level.scripts()?.dialogue(&talk.dialog)?;
+    dlg.staged()
+        .then(|| (talk.dialog.clone(), talk.entry, talk.shown_ms))
+}
+
 /// Where a staged line's stunt stands: its clip, the time into it, and its
 /// `cutscenedummy`'s place and turn.
 struct StuntMark {
@@ -4576,6 +4606,49 @@ fn framed_fov(camera: &ThirdPerson, tune: &crate::camera_tune::CameraTune) -> f3
     framing.vertical_fov(FOV_DEGREES)
 }
 
+/// Where `--camera side` stands, from `KJK_SIDE_CAM="yaw,distance,height,
+/// pitch,fov"`: the yaw in degrees around the player from the side, the
+/// distance and the height above the player's soles in metres, the pitch
+/// and the field of view in degrees. The camera still follows the player.
+/// It is a recording aid, so that a robe can be watched from behind.
+fn side_camera() -> Option<[f32; 5]> {
+    static SIDE: std::sync::OnceLock<Option<[f32; 5]>> = std::sync::OnceLock::new();
+    *SIDE.get_or_init(|| {
+        let given: Vec<f32> = std::env::var("KJK_SIDE_CAM")
+            .ok()?
+            .split(',')
+            .filter_map(|word| word.trim().parse().ok())
+            .collect();
+        given.try_into().ok()
+    })
+}
+
+/// With `KJK_SIDE_CAM_FOE` set, the soles of the living character nearest
+/// the watched one (`me` at `origin`), a foe or a party member, whom the
+/// fixed cameras (side, arc and flank) then follow instead. It is a
+/// recording aid, so that a foe's robe can be watched close while the main
+/// character casts at it.
+fn side_camera_on_foe(
+    history: &[Arc<Snapshot>],
+    ms: f64,
+    (me, origin): (Option<SimId>, [f32; 3]),
+) -> Option<Vec3> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("KJK_SIDE_CAM_FOE").is_some()) {
+        return None;
+    }
+    let newest = history.last()?;
+    let apart = |at: [f32; 3]| {
+        let d: [f32; 3] = std::array::from_fn(|i| at[i] - origin[i]);
+        sim::math::dot(d, d)
+    };
+    let foe = (newest.entities.iter())
+        .filter(|e| e.fighter.is_some() && Some(e.id) != me)
+        .filter_map(|e| cast::blended(history, e.id, ms).filter(|b| b.alive))
+        .min_by(|a, b| apart(a.origin).total_cmp(&apart(b.origin)))?;
+    Some(cast::soles(foe.origin))
+}
+
 /// Where the camera stands, how it is turned and how wide it sees (degrees
 /// up and down, `fov` unless a conversation's shot says otherwise), and the
 /// line the player aims along from it. The `photo` camera's shot comes
@@ -4615,11 +4688,25 @@ fn camera_shot(
             }
             (from, camera.looking(), fov)
         }
-        (None, None, CameraMode::Side(distance)) => (
-            [soles.x + distance, soles.y, soles.z + 1.5],
-            [14.0, 180.0, 0.0],
-            fov,
-        ),
+        (None, None, CameraMode::Side(distance)) => match side_camera() {
+            Some([yaw, away, height, pitch, fov]) => {
+                let turn = yaw.to_radians();
+                (
+                    [
+                        soles.x + away * turn.cos(),
+                        soles.y + away * turn.sin(),
+                        soles.z + height,
+                    ],
+                    [pitch, yaw + 180.0, 0.0],
+                    fov,
+                )
+            }
+            None => (
+                [soles.x + distance, soles.y, soles.z + 1.5],
+                [14.0, 180.0, 0.0],
+                fov,
+            ),
+        },
         (None, None, CameraMode::Arc(distance)) => {
             ([soles.x + distance, soles.y, 1.1], [4.0, 180.0, 0.0], fov)
         }

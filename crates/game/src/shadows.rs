@@ -4,7 +4,7 @@
 //! (`play_view::cast_shadows`). This module sends them to the GPU each
 //! frame, with one bounding sphere per character.
 //!
-//! `odyssey.wgsl` traces a cone from each fragment toward each light of the
+//! `odyssey.wesl` traces a cone from each fragment toward each light of the
 //! light list, against the capsules of the characters near the fragment.
 //! The cone is as wide as the light's source, so a shadow's edge widens
 //! with its distance from the character. Every light of the list can cast,
@@ -17,7 +17,7 @@
 //! the lightmap. The estimate comes from the light's colour, falloff and
 //! facing, as fixed-function lighting would light a character there. A
 //! shadow never takes more than the lightmap holds, and never takes the
-//! room below its fill light (`odyssey.wgsl`'s `room_shadow`).
+//! room below its fill light (`odyssey.wesl`'s `room_shadow`).
 //!
 //! No shadow is cast through a wall. Each character casts only from the
 //! lights that see it past the level's walls and floors (`Sight`). A fight's
@@ -37,12 +37,12 @@ use crate::material::{AreaLights, GpuLight, LIGHT_COMBAT};
 /// The shadows' list, which every Odyssey material reads.
 pub const AREA_SHADOWS: Handle<ShaderBuffer> = uuid_handle!("3c8f1d27-94b6-4e0a-b5d3-6a2e7f90c41b");
 
-/// The most characters that cast at once (`odyssey.wgsl`'s `CASTERS`). The
+/// The most characters that cast at once (`odyssey.wesl`'s `CASTERS`). The
 /// ones nearest the camera cast.
 pub const CASTERS: usize = 32;
 
 /// The most capsules all the casting characters have together
-/// (`odyssey.wgsl`'s `CAPSULES`). A humanoid has 15 and a beast at most 20.
+/// (`odyssey.wesl`'s `CAPSULES`). A humanoid has 15 and a beast at most 20.
 pub const CAPSULES: usize = 512;
 
 /// A light this wide (metres) is the area's sun. It is far off and over all
@@ -62,11 +62,11 @@ const SIGHT_BELOW_TOP: f32 = 0.6;
 /// written when a placeable appears, moves or goes, not every frame.
 pub const AREA_BOXES: Handle<ShaderBuffer> = uuid_handle!("8a41c6e2-5d73-4f19-a0b8-2e7c93d16f54");
 
-/// The most placeables an area has boxes for (`odyssey.wgsl`'s `BoxList`).
+/// The most placeables an area has boxes for (`odyssey.wesl`'s `BoxList`).
 pub const BOXES: usize = 256;
 
 /// The most boxes traced in a frame, the ones nearest the camera
-/// (`odyssey.wgsl`'s `NEAR_BOXES`).
+/// (`odyssey.wesl`'s `NEAR_BOXES`).
 pub const NEAR_BOXES: usize = 64;
 
 /// A placeable whose box is no longer than this on its longest side
@@ -113,7 +113,7 @@ const FILL_GRID: usize = 16;
 pub(crate) const OWNER_TAG: u32 = 1 << 31;
 
 /// How far past a character's sphere its shadow is traced (metres,
-/// `odyssey.wgsl`'s `SHADOW_REACH`), and past a box's (`BOX_REACH`).
+/// `odyssey.wesl`'s `SHADOW_REACH`), and past a box's (`BOX_REACH`).
 const SHADOW_REACH: f32 = 6.0;
 const BOX_REACH: f32 = 3.0;
 
@@ -190,7 +190,7 @@ pub struct GpuTile {
     pub depth: Vec4,
 }
 
-/// The most tiles drawn in a frame (`odyssey.wgsl`'s `ShadowList::tiles`).
+/// The most tiles drawn in a frame (`odyssey.wesl`'s `ShadowList::tiles`).
 pub const TILES: usize = 64;
 
 /// The most characters with tiles, the ones nearest the camera. The rest
@@ -242,7 +242,7 @@ pub struct CasterSlots(pub Vec<usize>);
 #[derive(Resource, Default, PartialEq)]
 pub struct KeptPlan(pub Vec<PlannedTile>);
 
-/// The most kept tiles (`odyssey.wgsl`'s `BoxList::tiles`).
+/// The most kept tiles (`odyssey.wesl`'s `BoxList::tiles`).
 pub const KEPT_TILES: usize = 256;
 
 /// The most lamps with a kept tile of one placeable: the ones that light
@@ -261,11 +261,11 @@ const KEPT_TEXELS: f32 = 128.0;
 const LEAST_KEPT: u32 = 64;
 const MOST_KEPT: u32 = 256;
 
-/// `GpuBox::tiles.z` when the box itself casts (`odyssey.wgsl`'s
+/// `GpuBox::tiles.z` when the box itself casts (`odyssey.wesl`'s
 /// `BOX_CASTS`).
 const BOX_CASTS: u32 = 1;
 /// Set in `GpuBox::tiles.z` when the box casts as the rounded shape that
-/// fits in it (`odyssey.wgsl`'s `BOX_ROUND`, `BOXY_FILL`).
+/// fits in it (`odyssey.wesl`'s `BOX_ROUND`, `BOXY_FILL`).
 const BOX_ROUND: u32 = 2;
 
 /// A capsule as the shader reads it. It is the segment from `a` to `b`
@@ -462,7 +462,7 @@ struct Boxes {
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 pub struct ShadowList {
     /// 1 shows the rooms' shadows alone (`KJK_SHADOW_DEBUG`), for checking
-    /// them. 2 shows how they are made (`odyssey.wgsl`'s `room_shadow`). 3
+    /// them. 2 shows how they are made (`odyssey.wesl`'s `room_shadow`). 3
     /// shows the shadow tiles' atlas over the rooms. 5 shows the
     /// acceleration structures of the characters, placeables and doors
     /// while they are traced, under Ultra (`ray_structures`). 6 shows the
@@ -480,7 +480,7 @@ pub struct ShadowList {
     pub low: u32,
     /// 1 under Shadows at Ultra: each light's shadow is one ray toward it,
     /// traced against the scene's acceleration structures
-    /// (`odyssey.wgsl`'s `ray_visibility`, `ray_structures`).
+    /// (`odyssey.wesl`'s `ray_visibility`, `ray_structures`).
     pub rays: u32,
     /// A sphere holding every caster's reach (`SHADOW_REACH`), and one
     /// holding every near box's reach (`BOX_REACH`). A point outside both
@@ -838,11 +838,17 @@ impl Plugin for ShadowsPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&AREA_SHADOWS, ShaderBuffer::from(ShadowList::default()));
+            .insert(
+                &AREA_SHADOWS,
+                crate::shader_data::buffer_of(&ShadowList::default()),
+            );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&AREA_BOXES, ShaderBuffer::from(BoxList::default()));
+            .insert(
+                &AREA_BOXES,
+                crate::shader_data::buffer_of(&BoxList::default()),
+            );
         app.init_resource::<RoomSurfaces>()
             .init_resource::<ShadowSettings>()
             .init_resource::<Casters>()
@@ -941,7 +947,7 @@ fn outside_box(b: &GpuBox, at: Vec3) -> f32 {
 }
 
 /// The point of `light` nearest `to`: on its line for a bolt in flight,
-/// else the light itself (`odyssey.wgsl`'s `fight_point`).
+/// else the light itself (`odyssey.wesl`'s `fight_point`).
 fn light_point(light: &GpuLight, to: Vec3) -> Vec3 {
     let at = light.position_radius.truncate();
     let half = light.way.w;
@@ -1093,9 +1099,9 @@ fn tile_view(
     };
     if is_sun(light) {
         let eye = centre + to_light * radius * 2.0;
-        let view = Mat4::look_at_rh(eye, centre, up);
+        let view = glam::camera::rh::view::look_at_mat4(eye, centre, up);
         let projection =
-            Mat4::orthographic_rh(-radius, radius, -radius, radius, radius, radius * 3.0);
+            bevy::math::proj::orthographic(-radius, radius, -radius, radius, radius, radius * 3.0);
         return Some((
             projection * view,
             TileShape {
@@ -1116,8 +1122,8 @@ fn tile_view(
         return None;
     };
     let far = distance + radius;
-    let view = Mat4::look_at_rh(at, centre, up);
-    let projection = Mat4::perspective_rh(half * 2.0, 1.0, near, far);
+    let view = glam::camera::rh::view::look_at_mat4(at, centre, up);
+    let projection = bevy::math::proj::perspective(half * 2.0, 1.0, near, far);
     Some((
         projection * view,
         TileShape {
@@ -1317,7 +1323,7 @@ fn place_boxes(
         *slot = *gpu;
     }
     if let Some(mut buffer) = buffers.get_mut(&AREA_BOXES) {
-        buffer.set_data(*list);
+        crate::shader_data::set(&mut buffer, &*list);
     }
     boxes.shown = now;
     boxes.placed = placed_now;
@@ -1758,7 +1764,7 @@ fn upload(
     if **last != *list
         && let Some(mut buffer) = buffers.get_mut(&AREA_SHADOWS)
     {
-        buffer.set_data(*list);
+        crate::shader_data::set(&mut buffer, &*list);
         *last = list;
     }
     if facts.wanted() {

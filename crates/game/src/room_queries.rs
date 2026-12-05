@@ -53,7 +53,7 @@ use bevy::render::render_resource::{
     VertexFormat, VertexStepMode,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture};
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthStencilTexture};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 
 /// How far each room's box is grown, in metres, so a room an opening
@@ -142,9 +142,10 @@ pub(crate) fn corners(low: Vec3, high: Vec3) -> [Vec3; 8] {
 
 /// Marks the scene camera, whose view the rooms are asked about from.
 #[derive(Component, Clone, ExtractComponent)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct QueryView;
 
-fn mark_view(add: On<Add, crate::scene::FlyCamera>, mut commands: Commands) {
+fn mark_view(add: On<Add<crate::scene::FlyCamera>>, mut commands: Commands) {
     commands.entity(add.entity).insert(QueryView);
 }
 
@@ -438,7 +439,7 @@ impl QueryGpu {
                 module: shader,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
-                buffers: &[RawVertexBufferLayout {
+                buffers: &[Some(RawVertexBufferLayout {
                     array_stride: 16,
                     step_mode: VertexStepMode::Vertex,
                     attributes: &[VertexAttribute {
@@ -446,7 +447,7 @@ impl QueryGpu {
                         offset: 0,
                         shader_location: 0,
                     }],
-                }],
+                })],
             },
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleList,
@@ -521,7 +522,7 @@ impl QueryGpu {
 /// Draws each asked room's box against the opaque depth inside its own
 /// occlusion query, then copies the answers where the CPU can read them.
 fn query_rooms(
-    view: ViewQuery<(&ExtractedView, &ViewDepthTexture, &Msaa), With<QueryView>>,
+    view: ViewQuery<(&ExtractedView, &ViewDepthStencilTexture, &Msaa), With<QueryView>>,
     boxes: Res<QueryBoxes>,
     mut gpu: ResMut<QueryGpu>,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
@@ -548,7 +549,7 @@ fn query_rooms(
             }
         }
     }
-    let format = depth.texture.format();
+    let format = depth.texture().format();
     let pipeline = gpu.pipeline(&device, msaa.samples(), format).clone();
     let slot = &mut gpu.slots[index];
     queue.write_buffer(&slot.vertices, 0, &gpu.bytes);
@@ -561,7 +562,7 @@ fn query_rooms(
             label: Some("room_queries"),
             color_attachments: &[],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                view: depth.view(),
+                view: depth.attachment.depth_stencil_views().attachment_view(),
                 depth_ops: Some(Operations {
                     load: LoadOp::Load,
                     store: StoreOp::Store,
@@ -612,19 +613,20 @@ fn map_answers(gpu: Res<QueryGpu>, answers: Res<Answers>) {
             .slice(..bytes)
             .map_async(MapMode::Read, move |result| {
                 if result.is_ok() {
-                    let visible = {
-                        let data = read.slice(..bytes).get_mapped_range();
+                    let visible = read.slice(..bytes).get_mapped_range().ok().map(|data| {
                         (data.as_chunks::<8>().0.iter())
                             .map(|answer| answer.iter().any(|byte| *byte != 0))
                             .collect()
-                    };
-                    read.unmap();
-                    answers.push(Answer {
-                        scene,
-                        frame,
-                        rooms,
-                        visible,
                     });
+                    read.unmap();
+                    if let Some(visible) = visible {
+                        answers.push(Answer {
+                            scene,
+                            frame,
+                            rooms,
+                            visible,
+                        });
+                    }
                 }
                 state.store(FREE, Ordering::Release);
             });

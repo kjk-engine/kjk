@@ -309,6 +309,7 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
 /// modulation (xyz) and saturation (w), the noise's strength (x) and the
 /// frame's seed (y).
 #[derive(Component, ExtractComponent, Clone, Copy, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct VideoGrade {
     tint: Vec4,
     noise: Vec4,
@@ -318,7 +319,7 @@ pub struct VideoEffectPlugin;
 
 impl Plugin for VideoEffectPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "video_effect.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "video_effect.wesl", crate::shader_checks::wesl);
         app.add_plugins(ExtractComponentPlugin::<VideoGrade>::default())
             .add_systems(
                 Update,

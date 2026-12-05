@@ -58,6 +58,8 @@ pub(super) fn write(
         snapshot: world.snapshot(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     let written = Story::of(&save, &level);
     let meta = Meta {

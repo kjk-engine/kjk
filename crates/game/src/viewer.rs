@@ -315,6 +315,8 @@ pub struct LoadedScene {
     /// (`fitted_lights::level`), whichever lightmap the rooms show. Empty
     /// for an area that shows no bake.
     pub stored_lightmaps: BTreeMap<String, TextureIr>,
+    /// What a viewer draws over the first model to show its loose parts.
+    pub loose: Option<crate::loose_view::Loose>,
     /// The fitted lights GPU grid and volumetric lights prebuilt off the main thread.
     pub fitted_lights: Option<crate::fitted_lights::Prebuilt>,
     /// The area water SDF texture and params prebuilt off the main thread.
@@ -510,6 +512,9 @@ pub struct CreatureClips {
     /// A creature model (type S or L, `creature::creature_model`): its own
     /// `c…` names, and no wield's ready stance in a fight.
     pub creature: bool,
+    /// The solver of a humanoid body's robe skirts and capes, where the
+    /// solver moves them (`loose_parts::worn`).
+    pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
 }
 
 /// Effects the scene draws each frame, facing the camera: JA's FX
@@ -2756,9 +2761,44 @@ pub fn load_model(
     name: &str,
     module: Option<&str>,
 ) -> Result<LoadedScene, String> {
+    load_model_playing(discovery, game, name, module, None, None)
+}
+
+/// `load_model`, with one clip looping on it: the clip's name, and the
+/// model whose chain holds it (the viewed model's own when none). What is
+/// drawn over the model is `loose` (`loose_view`).
+pub fn load_model_playing(
+    discovery: &Discovery,
+    game: &str,
+    name: &str,
+    module: Option<&str>,
+    clip_name: Option<(&str, Option<&str>)>,
+    loose: Option<crate::loose_view::Loose>,
+) -> Result<LoadedScene, String> {
     let game = game_of(game)?;
     let resolver = resolver(discovery, game, module)?;
+    crate::loose_parts::solve_in_viewer(loose.as_ref());
     let ir = model(&resolver, name)?.ok_or(format!("{name}.mdl: not found"))?;
+    let playing = match clip_name {
+        Some((wanted, from)) => {
+            let holder = match from {
+                Some(from) => model(&resolver, from)?.ok_or(format!("{from}.mdl: not found"))?,
+                None => ir.clone(),
+            };
+            let holder_name = from.unwrap_or(name);
+            let found = find_clip(&resolver, game, &holder, wanted)?.ok_or_else(|| {
+                let names: Vec<&str> = holder.animations.iter().map(|a| a.name.as_str()).collect();
+                format!(
+                    "{wanted}: in no model of {holder_name}'s chain. {holder_name} itself has {} clips: {}",
+                    names.len(),
+                    names.join(", ")
+                )
+            })?;
+            Some(found)
+        }
+        None => None,
+    };
+    let loose = crate::loose_parts::viewed(loose.as_ref(), &mut BTreeMap::new(), &resolver, &ir)?;
     let models = vec![Placed {
         ir,
         offset: [0.0; 3],
@@ -2767,7 +2807,7 @@ pub fn load_model(
         attach: None,
         hook: None,
         hook_local: None,
-        clip: None,
+        clip: playing,
         envmap: None,
     }];
     let (textures, missing) = textures(&resolver, &models);
@@ -2802,8 +2842,24 @@ pub fn load_model(
         instance_models: BTreeMap::new(),
         creature_views: Vec::new(),
         arms: BTreeMap::new(),
+        loose,
         ..LoadedScene::default()
     })
+}
+
+/// The clip named `wanted` (in any letter case) of `ir` or its supermodels.
+pub fn find_clip(
+    resolver: &Resolver,
+    game: Game,
+    ir: &ModelIr,
+    wanted: &str,
+) -> Result<Option<Arc<AnimationIr>>, String> {
+    let mut cache = BTreeMap::new();
+    if let Some(found) = clip(&mut cache, resolver, game, ir, wanted)? {
+        return Ok(Some(found));
+    }
+    let lower = wanted.to_ascii_lowercase();
+    clip(&mut cache, resolver, game, ir, &lower)
 }
 
 pub struct ResolverSource<'a>(pub &'a Resolver);
@@ -3438,6 +3494,7 @@ pub fn module_scene(
     laps.lap("light probes");
     missing.extend(creatures.missing_body_textures.iter().cloned());
     let mut scene = LoadedScene {
+        loose: None,
         probes: Arc::new(probes),
         lightmaps,
         baked: area_baked,
@@ -3594,6 +3651,8 @@ pub(crate) struct CreatureLoad {
     /// and the creature clip's name), looked up once.
     named: BTreeMap<(String, bool, &'static str), Option<Arc<AnimationIr>>>,
     acted: BTreeMap<String, Vec<(u16, Arc<AnimationIr>)>>,
+    /// The robe and cape solvers made for the bodies (`loose_parts::worn`).
+    loose: crate::loose_parts::Wearables,
     /// Each body's emitters (`None`: it has none), read once.
     emitters: BTreeMap<String, Option<OwnFx>>,
     /// Death lines' clips by sound, read once (`None`: not in the install).
@@ -3877,6 +3936,11 @@ impl CreatureLoad {
                 acted,
                 strides,
                 creature: creature_type,
+                loose: crate::loose_parts::worn(
+                    (loaded, &mut self.loose),
+                    resolver,
+                    (&body, look.head.as_deref()),
+                )?,
                 ..CreatureClips::default()
             }
         } else {
@@ -3890,6 +3954,7 @@ impl CreatureLoad {
                 acted,
                 strides,
                 creature: creature_type,
+                loose: None,
             }
         };
         let body_index = models.len();
@@ -4396,6 +4461,26 @@ fn creature_clip_in(
         return Ok(Some(found));
     }
     clip_in(cache, resolver, game, model, shared)
+}
+
+/// Every clip of `model`'s supermodel chain, its own first. A supermodel
+/// that does not load ends the chain.
+pub(crate) fn chain_clips(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    model: &ModelIr,
+) -> Result<Vec<AnimationIr>, String> {
+    let mut clips = model.animations.clone();
+    let mut seen = vec![model.name.to_ascii_lowercase()];
+    let mut next = next_supermodel(model, &mut seen);
+    while let Some(super_name) = next {
+        let Some(parent) = read_into(cache, resolver, &super_name)? else {
+            break;
+        };
+        clips.extend(parent.animations.iter().cloned());
+        next = next_supermodel(parent, &mut seen);
+    }
+    Ok(clips)
 }
 
 /// The first supermodel in a model's chain that does not load, if any.

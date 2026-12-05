@@ -19,8 +19,11 @@ use bevy::camera::CompositingSpace;
 use bevy::ecs::system::NonSendMarker;
 use bevy::input::gamepad::GamepadButton;
 use bevy::input_focus::AutoFocus;
+use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextCursorStyle};
+use bevy::ui::Pressed;
+use bevy::ui_widgets::{Button, TextInput};
 use vfs::{Discovery, Game, Source};
 
 use crate::settings::{Settings, install_key};
@@ -116,6 +119,7 @@ impl Plugin for SetupPlugin {
         app.add_plugins(crate::pad::SticksPlugin)
             .insert_resource(ClearColor(BACKGROUND))
             .insert_resource(setup)
+            .add_systems(PreUpdate, scripted_input.before(bevy::input::InputSystems))
             .add_systems(
                 Update,
                 (pointer, navigate, act, follow, build, paint).chain(),
@@ -248,6 +252,7 @@ fn text(value: impl Into<String>, size: f32, color: Color) -> impl Bundle {
 fn button(act: Act, label: &str) -> impl Bundle {
     (
         Button,
+        Hovered::default(),
         act,
         Node {
             padding: UiRect::axes(px(18), px(9)),
@@ -436,6 +441,8 @@ fn game_row(page: &mut ChildSpawnerCommands, setup: &Setup, game: Game, name: &s
                     border_radius: BorderRadius::all(px(4)),
                     ..default()
                 },
+                // Bevy 0.20 edits the text only with the text input widget.
+                TextInput,
                 EditableText::new(current),
                 TextLayout::no_wrap(),
                 TextFont::from_font_size(17.0),
@@ -529,16 +536,19 @@ fn footer(page: &mut ChildSpawnerCommands, setup: &Setup) {
 }
 
 /// Mouse: a button hovered takes the focus; pressed, it acts.
-fn pointer(mut setup: ResMut<Setup>, buttons: Query<(&Interaction, &Act), Changed<Interaction>>) {
-    for (interaction, act) in &buttons {
-        match interaction {
-            Interaction::Pressed => setup.pending.push(*act),
-            Interaction::Hovered => {
-                if let Some(at) = setup.acts().iter().position(|known| known == act) {
-                    setup.focus = at;
-                }
-            }
-            Interaction::None => {}
+fn pointer(
+    mut setup: ResMut<Setup>,
+    pressed: Query<&Act, Added<Pressed>>,
+    hovered: Query<(&Hovered, &Act), Changed<Hovered>>,
+) {
+    for act in &pressed {
+        setup.pending.push(*act);
+    }
+    for (hovered, act) in &hovered {
+        if hovered.get()
+            && let Some(at) = setup.acts().iter().position(|known| known == act)
+        {
+            setup.focus = at;
         }
     }
 }
@@ -768,17 +778,151 @@ fn import(sender: &Sender<Step>) -> Result<(), String> {
 /// The buttons painted for the focus and the pointer.
 fn paint(
     setup: Res<Setup>,
-    mut buttons: Query<(&Act, &Interaction, &mut BackgroundColor, &mut BorderColor)>,
+    mut buttons: Query<(&Act, Has<Pressed>, &mut BackgroundColor, &mut BorderColor)>,
 ) {
     let acts = setup.acts();
     let focused = acts.get(setup.focus).copied();
-    for (act, interaction, mut background, mut border) in &mut buttons {
+    for (act, pressed, mut background, mut border) in &mut buttons {
         let focus = Some(*act) == focused;
         *border = BorderColor::all(if focus { ACCENT } else { EDGE });
-        background.0 = match interaction {
-            Interaction::Pressed => ACCENT.darker(0.35),
-            _ if focus => PANEL.lighter(0.06),
-            _ => PANEL,
+        background.0 = if pressed {
+            ACCENT.darker(0.35)
+        } else if focus {
+            PANEL.lighter(0.06)
+        } else {
+            PANEL
         };
+    }
+}
+
+/// A headless run's `ui setup …` requests, as a person's keys and gamepad
+/// would send them: `ui setup type WORDS`, `ui setup key NAME` (Enter,
+/// Escape, Tab, Backspace or Paste), `ui setup pad connect` and
+/// `ui setup pad BUTTON` (South, East, DPadUp or DPadDown). A key goes to
+/// the focused text field as Bevy sends it there in a window, and to the
+/// keyboard's state. A key or button is let go one frame later.
+#[allow(clippy::too_many_arguments)]
+fn scripted_input(
+    headless: Res<crate::scene::Headless>,
+    requests: Option<ResMut<console::UiRequests>>,
+    focus: Res<bevy::input_focus::InputFocus>,
+    mut keyboard: MessageWriter<bevy::input::keyboard::KeyboardInput>,
+    mut pads: MessageWriter<bevy::input::gamepad::RawGamepadEvent>,
+    mut connections: MessageWriter<bevy::input::gamepad::GamepadConnectionEvent>,
+    mut commands: Commands,
+    mut held: Local<(
+        Vec<bevy::input::keyboard::KeyboardInput>,
+        Vec<GamepadButton>,
+    )>,
+    mut pad: Local<Option<Entity>>,
+) {
+    use bevy::input::ButtonState;
+    use bevy::input::gamepad::{
+        GamepadConnection, GamepadConnectionEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
+    };
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKeyCode};
+    use bevy::input_focus::FocusedInput;
+    let Some(mut requests) = requests.filter(|_| headless.0) else {
+        return;
+    };
+    let mut send = |input: KeyboardInput, commands: &mut Commands| {
+        if let Some(field) = focus.get() {
+            commands.trigger(FocusedInput::new(field, input.clone(), Entity::PLACEHOLDER));
+        }
+        keyboard.write(input);
+    };
+    let (keys, buttons) = &mut *held;
+    for mut input in keys.drain(..) {
+        input.state = ButtonState::Released;
+        send(input, &mut commands);
+    }
+    for button in buttons.drain(..) {
+        if let Some(pad) = *pad {
+            pads.write(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
+                pad, button, 0.0,
+            )));
+        }
+    }
+    let mut ours = Vec::new();
+    requests.0.retain(|words| {
+        let mine = words.first().is_some_and(|word| word == "setup");
+        if mine {
+            ours.push(words[1..].to_vec());
+        }
+        !mine
+    });
+    let press = |key_code, logical_key, text: Option<String>| KeyboardInput {
+        key_code,
+        logical_key,
+        state: ButtonState::Pressed,
+        text: text.map(Into::into),
+        repeat: false,
+        window: Entity::PLACEHOLDER,
+    };
+    for words in ours {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let mut pressed = Vec::new();
+        match words.as_slice() {
+            ["type", typed @ ..] => {
+                for letter in typed.join(" ").chars() {
+                    pressed.push(press(
+                        KeyCode::Unidentified(NativeKeyCode::Unidentified),
+                        Key::Character(letter.to_string().into()),
+                        Some(letter.to_string()),
+                    ));
+                }
+            }
+            ["key", name] => {
+                let (code, key) = match *name {
+                    "Enter" => (KeyCode::Enter, Key::Enter),
+                    "Escape" => (KeyCode::Escape, Key::Escape),
+                    "Tab" => (KeyCode::Tab, Key::Tab),
+                    "Backspace" => (KeyCode::Backspace, Key::Backspace),
+                    "Paste" => (KeyCode::Paste, Key::Paste),
+                    _ => {
+                        warn!(target: "setup", name, "no such scripted key");
+                        continue;
+                    }
+                };
+                pressed.push(press(code, key, None));
+            }
+            ["pad", "connect"] => {
+                let entity = commands.spawn_empty().id();
+                connections.write(GamepadConnectionEvent::new(
+                    entity,
+                    GamepadConnection::Connected {
+                        name: "scripted".into(),
+                        vendor_id: None,
+                        product_id: None,
+                    },
+                ));
+                *pad = Some(entity);
+            }
+            ["pad", name] => {
+                let button = match *name {
+                    "South" => GamepadButton::South,
+                    "East" => GamepadButton::East,
+                    "DPadUp" => GamepadButton::DPadUp,
+                    "DPadDown" => GamepadButton::DPadDown,
+                    _ => {
+                        warn!(target: "setup", name, "no such scripted button");
+                        continue;
+                    }
+                };
+                let Some(pad) = *pad else {
+                    warn!(target: "setup", "ui setup pad connect comes first");
+                    continue;
+                };
+                pads.write(RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
+                    pad, button, 1.0,
+                )));
+                buttons.push(button);
+            }
+            _ => warn!(target: "setup", ?words, "no such scripted input"),
+        }
+        for input in pressed {
+            send(input.clone(), &mut commands);
+            keys.push(input);
+        }
     }
 }

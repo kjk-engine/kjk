@@ -5,7 +5,7 @@
 //! which has no temporal blur to offset. `temporal::apply` puts `Sharpen` on
 //! the scene camera and takes it off again.
 //!
-//! The pass (`sharpen.wgsl`) is contrast adaptive. A pixel is sharpened
+//! The pass (`sharpen.wesl`) is contrast adaptive. A pixel is sharpened
 //! against its four neighbours by less where they already differ a lot, so a
 //! hard edge does not get a halo. Bevy's `ContrastAdaptiveSharpening` is not
 //! used, for three reasons. Bevy's pass runs among the post-processing
@@ -68,6 +68,7 @@ pub fn strength(display: &Display) -> f32 {
 /// On the scene camera under a temporal choice: how strongly its resolved
 /// frame is sharpened, from 0 (not at all) to 1.
 #[derive(Component, ExtractComponent, Clone, Copy, Debug, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct Sharpen {
     pub strength: f32,
 }
@@ -84,7 +85,7 @@ pub struct SharpenPlugin;
 
 impl Plugin for SharpenPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "sharpen.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "sharpen.wesl", crate::shader_checks::wesl);
         app.add_plugins(ExtractComponentPlugin::<Sharpen>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

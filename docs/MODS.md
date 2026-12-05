@@ -162,8 +162,4 @@ with other mods cannot join.
 
 ## Saves
 
-A kjk save names powers and feats by their place in kjk's own numbering.
-When you install or remove a mod that adds powers or feats, a save made
-before may name other powers or feats than the ones the character had.
-Saves made before kjk's version of 17 November 2026 on a game with such
-mods installed may do the same.
+A kjk save records the campaign's power and feat table labels alongside each character's known powers, feats, active Force form, action bar slots, item-use picks, worn gear bonuses, companions, and carried items. When you add, reorder, or remove a mod that changes powers or feats and load an earlier save, kjk matches each saved power and feat back to its new row by table label instead of letting your character's powers shift. Any power or feat whose mod was removed is cleared cleanly and logged in `kjk.log`. Saves written before this update have no label table attached and continue to load using their saved row numbers.

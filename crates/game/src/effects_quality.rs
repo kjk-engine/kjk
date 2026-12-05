@@ -5,7 +5,7 @@
 //!
 //! At Low they are drawn into a texture half the frame's width and half its
 //! height, a quarter of its pixels, and that texture is then laid over the
-//! frame (`effects_quality.wgsl`). Smoke and mist are large quads drawn over
+//! frame (`effects_quality.wesl`). Smoke and mist are large quads drawn over
 //! one another many times: the main menu's cover each pixel of the view
 //! about 75 times. On a weak GPU the time goes into blending those pixels,
 //! not into the number of particles, so drawing a quarter of the pixels
@@ -65,7 +65,7 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::{CachedTexture, TextureCache};
-use bevy::render::view::{ExtractedView, ViewDepthTexture, ViewTarget};
+use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
 use bevy::shader::ShaderDefVal;
 
 use crate::material::EMITTERS_LAST;
@@ -112,6 +112,7 @@ impl EffectsQuality {
 
 /// On a 3D camera whose particles are drawn at half size.
 #[derive(Component, ExtractComponent, Clone, Copy)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct HalfSizeParticles;
 
 pub struct EffectsQualityPlugin;
@@ -121,8 +122,8 @@ impl Plugin for EffectsQualityPlugin {
         load_internal_asset!(
             app,
             SHADER,
-            "effects_quality.wgsl",
-            crate::shader_checks::wgsl
+            "effects_quality.wesl",
+            crate::shader_checks::wesl
         );
         app.init_resource::<EffectsQuality>()
             .add_plugins(ExtractComponentPlugin::<HalfSizeParticles>::default())
@@ -244,7 +245,7 @@ fn level_particle_facts(
                     made.particles.id() != crate::material::NO_PARTICLES.id() && !made.listed_quads
                 })
                 .and_then(|made| buffers.get(&made.particles))
-                .and_then(|buffer| buffer.data.as_deref())
+                .and_then(crate::shader_data::bytes)
             else {
                 continue;
             };
@@ -466,6 +467,7 @@ fn make_passes(
         layout: vec![downsample_layout.clone()],
         vertex: fullscreen.to_vertex_state(),
         fragment: Some(FragmentState {
+            constants: Vec::new(),
             shader: SHADER,
             shader_defs: defs.clone(),
             entry_point: Some("downsample".into()),
@@ -486,6 +488,7 @@ fn make_passes(
         layout: vec![composite_layout.clone()],
         vertex: fullscreen.to_vertex_state(),
         fragment: Some(FragmentState {
+            constants: Vec::new(),
             shader: SHADER,
             shader_defs: defs,
             entry_point: Some("composite".into()),
@@ -671,7 +674,7 @@ fn hold_back(
 type DrawnView = (
     &'static ExtractedCamera,
     &'static ViewTarget,
-    &'static ViewDepthTexture,
+    &'static ViewDepthStencilTexture,
     Option<&'static MainPassResolutionOverride>,
 );
 
@@ -716,7 +719,7 @@ fn draw_half_size(
     let bindings = device.create_bind_group(
         "half_size_depth",
         &cache.get_bind_group_layout(&frame.passes.downsample_layout),
-        &BindGroupEntries::single(depth.view()),
+        &BindGroupEntries::single(crate::prepasses::depth_view(depth)),
     );
     {
         let mut pass = ctx
@@ -744,7 +747,7 @@ fn draw_half_size(
         "half_size_composite",
         &cache.get_bind_group_layout(&frame.passes.composite_layout),
         &BindGroupEntries::sequential((
-            depth.view(),
+            crate::prepasses::depth_view(depth),
             &frame.colour.default_view,
             &frame.depth.default_view,
         )),
