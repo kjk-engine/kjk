@@ -22,6 +22,8 @@ original_find.workspace = true
 patcher.workspace = true
 ragdoll = { workspace = true, features = ["probes"] }
 record.workspace = true
+# `replay_corpus_*`: the replay corpus's tool, without kjk or game data.
+replay_corpus.workspace = true
 rules.workspace = true
 saves = { workspace = true, features = ["probes"] }
 script_ncs = { workspace = true, features = ["probes"] }
