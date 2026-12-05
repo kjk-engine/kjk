@@ -4,8 +4,8 @@
 
 use std::ops::{Deref, DerefMut};
 
-pub use sim_core::wire::DecodeError;
 use sim_core::wire::ByteReader;
+pub use sim_core::wire::DecodeError;
 pub(crate) use sim_core::wire::Writer;
 
 /// An optional value at a fixed width: a flag, then the value, or `blank`

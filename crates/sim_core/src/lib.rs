@@ -5,6 +5,13 @@
 //! and `blake3`. `docs/SIM.md` (section "The core crate") says what belongs
 //! here.
 
+mod hash;
+mod id;
 pub mod math;
 pub mod rng;
 pub mod wire;
+
+pub use hash::SnapshotHash;
+pub use id::SimId;
+pub use rng::SimRng;
+pub use wire::DecodeError;

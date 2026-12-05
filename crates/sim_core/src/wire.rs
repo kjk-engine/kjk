@@ -122,7 +122,12 @@ impl<'a> ByteReader<'a> {
 
     /// The 4-byte signature, then a u32 version from `oldest` to `current`.
     /// The result is the version found.
-    pub fn check(&mut self, magic: &[u8; 4], oldest: u32, current: u32) -> Result<u32, DecodeError> {
+    pub fn check(
+        &mut self,
+        magic: &[u8; 4],
+        oldest: u32,
+        current: u32,
+    ) -> Result<u32, DecodeError> {
         let found: [u8; 4] = self.take(4)?.try_into().expect("take of 4");
         if &found != magic {
             return Err(DecodeError::Signature {
