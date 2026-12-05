@@ -1,6 +1,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# Crates of others that kjk builds with a change. They are listed in
+# third_party/README.md and are not part of the workspace.
+exclude = ["third_party/*"]
 
 [workspace.package]
 edition = "2024"
@@ -167,3 +170,7 @@ strip = true
 inherits = "dist"
 lto = "thin"
 codegen-units = 16
+
+# sp-fidelity 0.3.4, carried in third_party/ (third_party/README.md).
+[patch.crates-io]
+sp-fidelity = { path = "third_party/sp-fidelity" }
