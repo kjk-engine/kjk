@@ -29,8 +29,11 @@ pub struct TextureFacts {
     pub alpha: bool,
     /// Every texel of the first level is completely transparent (`alpha == 0`).
     pub all_transparent: bool,
-    /// `true` when mip 0 has `<= 2%` mid-alpha texels (`16..=239`) and both clear (`< 16`) and
-    /// solid (`>= 240`) populations, so `OpaqueAlpha` can safely become `Cutout` in Enhanced mode.
+    /// Whether the first level's alpha is close to on or off. A texel is clear when its alpha is
+    /// below 16, solid when it is 240 or more, and in between otherwise. The texture counts as
+    /// binary when it has at least one clear texel and one solid texel, and at most 2% of its
+    /// texels are in between. Enhanced lighting can then draw an `OpaqueAlpha` surface with this
+    /// texture as a `Cutout` without changing how it looks.
     pub binary_alpha: bool,
     pub blending: Blending,
     pub decal: bool,
@@ -429,8 +432,11 @@ impl TextureIr {
         }
     }
 
-    /// Rescales mip `>= 1` alpha in place (`mips` and `frame_mips`) so distant cutout coverage at
-    /// `cutoff` (`0.35`) matches mip 0, leaving mip 0 untouched and BC3 blocks in place (1:1 VRAM).
+    /// Scales up the alpha of every level after the first, in `mips` and in each flip-book frame.
+    /// The scale is chosen per level so that the share of texels above `cutoff` matches the first
+    /// level. Without it, a thin cut-out such as a fence thins out and vanishes at a distance.
+    /// The first level is not changed. BC3 blocks are rewritten in place, so the texture takes the
+    /// same memory as before.
     pub fn rescale_alpha_mips_for_coverage(&mut self, cutoff: f32, max_scale: f32) {
         if !self.can_rescale_alpha_mips() {
             return;
@@ -473,8 +479,9 @@ pub fn decode_bc3_alpha_block(block: &[u8; 8]) -> [u8; 16] {
     out
 }
 
-/// Rewrites one 8-byte BC3 alpha sub-block in place under `scale` while preventing invalid
-/// 8-value (`a0 > a1`) to 6-value (`a0 <= a1`) endpoint mode flips.
+/// Returns one 8-byte BC3 alpha sub-block with both endpoints multiplied by `scale`. A block in
+/// the 8-value mode (`a0 > a1`) stays in that mode. If it switched to the 6-value mode, index 6
+/// would read as alpha 0 and punch holes in the texture.
 pub fn rewrite_bc3_alpha_block(block: &[u8; 8], scale: f32) -> [u8; 8] {
     let a0 = block[0];
     let a1 = block[1];
@@ -527,7 +534,7 @@ fn is_binary_alpha(encoding: Encoding, width: u32, height: u32, mip0: &[u8]) -> 
             if mip0.len() < w * h * 4 {
                 return false;
             }
-            for px in mip0[..w * h * 4].chunks_exact(4) {
+            for px in mip0[..w * h * 4].as_chunks::<4>().0 {
                 tally(px[3]);
             }
         }
@@ -580,7 +587,7 @@ fn mip_coverage(
     match encoding {
         Encoding::Rgba8 => {
             let count = (width * height).min(data.len() / 4);
-            for px in data[..count * 4].chunks_exact(4) {
+            for px in data[..count * 4].as_chunks::<4>().0 {
                 let scaled = (f32::from(px[3]) * scale).round().clamp(0.0, 255.0) as u8;
                 covered += usize::from(scaled > thresh);
                 total += 1;
@@ -639,7 +646,10 @@ fn rescale_chain(
     if chain.len() <= 1 {
         return;
     }
-    let thresh = (cutoff * 255.0).ceil().clamp(0.0, 254.0) as u8;
+    // The shader keeps a texel whose alpha is above `cutoff`. A texel counts
+    // as covered here when its 8-bit alpha is above this threshold, so the
+    // threshold is the largest 8-bit alpha the shader cuts (89 for 0.35).
+    let thresh = (cutoff * 255.0).floor().clamp(0.0, 254.0) as u8;
     let target = mip_coverage(encoding, &chain[0], width, height, thresh, 1.0);
     if target <= 0.0 || target >= 1.0 {
         return;
@@ -669,27 +679,29 @@ fn rescale_chain(
                     lo = mid;
                 }
             }
-            let cov_lo = mip_coverage(encoding, data, mw, mh, thresh, lo);
-            let cov_best = mip_coverage(encoding, data, mw, mh, thresh, best);
-            if (cov_lo - target).abs() < (cov_best - target).abs() {
-                lo
-            } else {
-                best
-            }
+            // The smallest scale found that reaches the first level's
+            // coverage. A scale below it would leave less coverage, and a
+            // fence one texel wide would then vanish at a distance.
+            best
         };
         if chosen <= 1.0 + 1e-4 {
             continue;
         }
         match encoding {
             Encoding::Rgba8 => {
-                for px in data.chunks_exact_mut(4) {
+                for px in data.as_chunks_mut::<4>().0 {
                     px[3] = (f32::from(px[3]) * chosen).round().clamp(0.0, 255.0) as u8;
                 }
             }
             Encoding::Bc3 => {
                 let blocks_x = mw.div_ceil(4);
                 let blocks_y = mh.div_ceil(4);
-                for block in data.chunks_exact_mut(16).take(blocks_x * blocks_y) {
+                for block in data
+                    .as_chunks_mut::<16>()
+                    .0
+                    .iter_mut()
+                    .take(blocks_x * blocks_y)
+                {
                     let alpha_block: [u8; 8] = block[..8].try_into().expect("8-byte alpha block");
                     let rewritten = rewrite_bc3_alpha_block(&alpha_block, chosen);
                     block[..8].copy_from_slice(&rewritten);

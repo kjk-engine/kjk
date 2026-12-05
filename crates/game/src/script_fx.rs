@@ -1901,6 +1901,20 @@ fn set_phase(live: &mut Live, now_ms: f64) {
     }
 }
 
+/// The scene camera with what particle trimming reads from it
+/// (`model_fx::quad_view`): its projection, its viewport and its mip bias.
+type SceneCameraView<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static Projection>,
+        Option<&'static Camera>,
+        Option<&'static bevy::render::camera::MipBias>,
+    ),
+    SceneCamera,
+>;
+
 /// Poses each effect where its character is and by its clips, puts a
 /// beam's ends on its target, holds the lasting ones' sounds, and draws
 /// their emitters; one done (ended, its clips over, its particles gone, or
@@ -1910,18 +1924,7 @@ fn draw(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
-    (cameras, globals): (
-        Query<
-            (
-                Entity,
-                Option<&Projection>,
-                Option<&Camera>,
-                Option<&bevy::render::camera::MipBias>,
-            ),
-            SceneCamera,
-        >,
-        Query<&GlobalTransform>,
-    ),
+    (cameras, globals): (SceneCameraView, Query<&GlobalTransform>),
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
     (mut loops, mut carried, ambience): (
         ResMut<Loops>,

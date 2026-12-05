@@ -269,31 +269,40 @@ pub(crate) fn overdraw_scale() -> u32 {
     })
 }
 
-/// Whether Phase 2 binary-alpha `OpaqueAlpha -> Cutout` promotion is enabled in Enhanced mode (`KJK_BINARY_CUTOUT=off` disables).
+/// Whether Enhanced lighting draws an `OpaqueAlpha` surface as a `Cutout` when its texture's
+/// alpha is close to on or off (`TextureFacts::binary_alpha`). It is on unless
+/// `KJK_BINARY_CUTOUT=off` is set.
 pub(crate) fn binary_cutout_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_BINARY_CUTOUT"))
 }
 
-/// Whether Phase 2 Enhanced 0.35-cutoff coverage-preserving cutout mips are enabled (`KJK_ALPHA_MIP_COVERAGE=off` disables).
+/// Whether Enhanced lighting gives cut-out textures rescaled mip levels, so that thin cut-outs
+/// keep the same coverage at a distance (`TextureIr::rescale_alpha_mips_for_coverage`). It is
+/// on unless `KJK_ALPHA_MIP_COVERAGE=off` is set.
 pub(crate) fn alpha_mip_coverage_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_ALPHA_MIP_COVERAGE"))
 }
 
-/// Whether Phase 2 coarsest-mip 4-vertex particle quad trimming is enabled (`KJK_PARTICLE_TRIM=off` disables).
+/// Whether particle quads are shrunk to the part of their sprite that has visible texels, and
+/// particles that are fully faded or have no size are left out. It is on unless
+/// `KJK_PARTICLE_TRIM=off` is set.
 pub(crate) fn particle_trim_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_PARTICLE_TRIM"))
 }
 
-/// Whether transparent zero-alpha / zero-RGB fragment `discard` optimization is enabled (`KJK_BLEND_DISCARD=off` disables).
+/// Whether blended surfaces skip pixels that would not change the image. An alpha-blended
+/// surface skips pixels with alpha 0, and an additive surface skips black pixels. It is on
+/// unless `KJK_BLEND_DISCARD=off` is set.
 pub(crate) fn blend_discard_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_BLEND_DISCARD"))
 }
 
-/// Whether Enhanced MSAA Alpha-to-Coverage for `Surface::Cutout` is enabled (`KJK_A2C=off` disables).
+/// Whether Enhanced lighting with MSAA draws `Cutout` surfaces with alpha to coverage, which
+/// smooths their edges. It is on unless `KJK_A2C=off` is set.
 pub(crate) fn a2c_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| env_enabled("KJK_A2C"))

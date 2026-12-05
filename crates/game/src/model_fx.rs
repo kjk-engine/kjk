@@ -330,7 +330,7 @@ impl TrimTable {
             if cw < 4 || ch < 4 || mip_bytes.len() < mw * mh * 4 {
                 break;
             }
-            for cell_idx in 0..cell_count {
+            for (cell_idx, cell) in cells.iter_mut().enumerate() {
                 let col = cell_idx % gx;
                 let row = cell_idx / gx;
                 let x_start = col * cw;
@@ -354,7 +354,7 @@ impl TrimTable {
                     }
                 }
                 let rect = if any {
-                    cells[cell_idx].empty = false;
+                    cell.empty = false;
                     let px0 = min_x.saturating_sub(1);
                     let py0 = min_y.saturating_sub(1);
                     let px1 = (max_x + 2).min(cw);
@@ -368,16 +368,16 @@ impl TrimTable {
                 } else if level == 0 {
                     // Empty on mip 0 means empty unless a coarser level turns active.
                     TrimRect::FULL
-                } else if let Some(&prev) = cells[cell_idx].mip_rects.last() {
+                } else if let Some(&prev) = cell.mip_rects.last() {
                     prev
                 } else {
                     TrimRect::FULL
                 };
-                let mono = match cells[cell_idx].mip_rects.last() {
-                    Some(&prev) if !cells[cell_idx].empty => prev.union(rect),
+                let mono = match cell.mip_rects.last() {
+                    Some(&prev) if !cell.empty => prev.union(rect),
                     _ => rect,
                 };
-                cells[cell_idx].mip_rects.push(mono);
+                cell.mip_rects.push(mono);
             }
         }
         if cells.iter().all(|c| c.mip_rects.is_empty()) {
@@ -443,17 +443,23 @@ fn trim_for(
     grid: [u32; 2],
     blend: Blend,
 ) -> Option<Arc<TrimTable>> {
+    use std::hash::{Hash, Hasher};
     let ir = texture?;
-    static CACHE: OnceLock<
-        Mutex<HashMap<(String, u32, u32, [u32; 2], u8), Option<Arc<TrimTable>>>>,
-    > = OnceLock::new();
+    type Key = (String, u32, u32, [u32; 2], u8, u64);
+    static CACHE: OnceLock<Mutex<HashMap<Key, Option<Arc<TrimTable>>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    // Another module may ship a different texture under the same name and
+    // size, so the key also holds a hash of the texture's first level.
+    let mut content = std::collections::hash_map::DefaultHasher::new();
+    std::mem::discriminant(&ir.encoding).hash(&mut content);
+    ir.mips.first().hash(&mut content);
     let key = (
         name.to_ascii_lowercase(),
         ir.width,
         ir.height,
         grid.map(|g| g.max(1)),
         trim_blend_key(blend),
+        content.finish(),
     );
     if let Ok(guard) = cache.lock()
         && let Some(hit) = guard.get(&key)
@@ -1504,6 +1510,7 @@ impl Particles {
 
     /// The quads to draw (game space) into `out`: `space` the emitter's
     /// transform, `right` and `up` the camera's (game space).
+    #[allow(clippy::too_many_arguments)]
     pub fn quads(
         &self,
         emitter: &Emitter,
@@ -1549,7 +1556,7 @@ impl Particles {
             let size = values.three([emit::SIZE_START, emit::SIZE_MID, emit::SIZE_END], f)
                 * self.grown(emitter)
                 / 2.0;
-            if size <= 1e-4 || rgba[3] <= 0.0 {
+            if can_trim && (size <= 1e-4 || rgba[3] <= 0.0) {
                 continue;
             }
             // At its frames a second, round its run (the asteroids

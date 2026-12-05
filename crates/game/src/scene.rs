@@ -465,6 +465,7 @@ impl Plugin for ScenePlugin {
                 // material mode changes must touch materials before asset extraction.
                 (
                     sync_lighting_mode_materials,
+                    build_cutouts,
                     (retire_blades, draw_blades).chain().in_set(BladesDrawn),
                 )
                     .after(bevy::transform::TransformSystems::Propagate)
@@ -1185,23 +1186,23 @@ pub(crate) fn flipbook_images(
     texture: &TextureIr,
     images: &mut Assets<Image>,
 ) -> Option<(Vec<Handle<Image>>, f32)> {
-    let (_, fps) = texture.facts.cycle?;
-    (texture.frame_mips.len() > 1 && fps > 0.0).then(|| {
-        let handles = texture
-            .frame_mips
-            .iter()
-            .map(|mips| {
-                let frame = TextureIr {
-                    mips: mips.clone(),
-                    frame_mips: Vec::new(),
-                    faces: Vec::new(),
-                    facts: texture.facts.clone(),
-                    ..*texture
-                };
-                images.add(material_image(&frame))
-            })
-            .collect();
-        (handles, fps)
+    let (_, fps) = flipbook_rate(texture)?;
+    let handles = texture
+        .frame_mips
+        .iter()
+        .map(|mips| images.add(frame_image(texture, mips)))
+        .collect();
+    Some((handles, fps))
+}
+
+/// The image of one of a flip-book texture's frames, its levels `mips`.
+fn frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
+    material_image(&TextureIr {
+        mips: mips.to_vec(),
+        frame_mips: Vec::new(),
+        faces: Vec::new(),
+        facts: texture.facts.clone(),
+        ..*texture
     })
 }
 
@@ -1351,16 +1352,9 @@ impl AnimatedMaterials {
         if let Some((_, frames, fps)) = flips.cloned() {
             self.flipbooks.push((copy.id(), frames, fps));
         }
-        if let Some(entry) = self
-            .mode_swapped
-            .iter()
-            .find(|e| e.id == from.id())
-            .cloned()
-        {
-            let mut cloned = entry;
-            cloned.id = copy.id();
-            self.mode_swapped.push(cloned);
-        }
+        // The copy takes no `mode_swapped` entry. A lighting mode change
+        // replaces a swapped material with `from`'s variant, which would undo
+        // what made the copy (`faded_additive`, `show_look`).
     }
 
     /// Drops the entries of materials that are gone.
@@ -1510,10 +1504,8 @@ pub(crate) struct Spawner<'t> {
     /// True when `irs` belongs to `SceneContent` (area meshes can look up stock
     /// textures in `SceneContent` lazily instead of storing a fallback `Arc`).
     in_scene_textures: bool,
-    /// Enhanced `0.35` coverage-rescaled cutout images & flip-books (populated only when Enhanced).
-    cutouts: BTreeMap<&'t str, (Handle<Image>, Option<(Vec<Handle<Image>>, f32)>)>,
-    /// Unique cutout texture bytes rescaled in this spawn (diagnostics / load telemetry).
-    cutout_mip_bytes: usize,
+    /// The cut-out textures' images with rescaled mips (`Cutouts`).
+    cutouts: Cutouts<'t>,
     /// The stored lightmaps that baked ones replace in `irs`
     /// (`LoadedScene::stored_lightmaps`). Empty but for an area's scene.
     stored: &'t BTreeMap<String, TextureIr>,
@@ -1576,7 +1568,24 @@ pub(crate) struct Spawner<'t> {
 /// next character that needs it uploads it again. A new area starts with an
 /// empty one, since another module may ship a texture of the same name.
 #[derive(Default)]
-pub struct SharedImages(std::sync::Mutex<BTreeMap<(String, u8), AssetId<Image>>>);
+pub struct SharedImages {
+    /// Each image by its texture's name, its variant (`0` for the stock
+    /// texture, `1` for the cut-out one with rescaled mips) and its frame
+    /// (`0` for the texture itself, `n` for flip-book frame `n - 1`).
+    images: std::sync::Mutex<BTreeMap<ImageKey, AssetId<Image>>>,
+    /// One copy of each stock texture that a cut-out material keeps for a
+    /// change of lighting mode (`ModeSwapped::rescaled_diffuse`).
+    textures: std::sync::Mutex<BTreeMap<String, std::sync::Weak<TextureIr>>>,
+    /// Cut-out images that spawns reserved and a material uses. The
+    /// `build_cutouts` system builds them before the frame is drawn.
+    cutout_jobs: std::sync::Mutex<Vec<(Arc<TextureIr>, VariantImages)>>,
+}
+
+/// A texture's name, its variant and its frame (`SharedImages::images`).
+type ImageKey = (String, u8, u16);
+
+/// A texture's image and, for a flip-book, each frame's image and the rate.
+type VariantImages = (Handle<Image>, Option<(Vec<Handle<Image>>, f32)>);
 
 impl SharedImages {
     /// The stock (`variant = 0`) image of texture `name`: the one uploaded before when it is
@@ -1585,8 +1594,8 @@ impl SharedImages {
         self.image_variant(name, 0, || Cow::Borrowed(texture), images)
     }
 
-    /// The image of texture `(name, variant)` (`0` = stock mips, `1` = Enhanced cutout-rescaled):
-    /// reuses an existing loaded handle or invokes `build` to upload once.
+    /// The image of texture `name` in `variant`. It is the image uploaded before when that one
+    /// is still loaded. Otherwise `build` makes the texture and it is uploaded now.
     pub(crate) fn image_variant<'a>(
         &self,
         name: &str,
@@ -1594,23 +1603,196 @@ impl SharedImages {
         build: impl FnOnce() -> Cow<'a, TextureIr>,
         images: &mut Assets<Image>,
     ) -> Handle<Image> {
-        let mut known = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (name.to_string(), variant);
-        if let Some(handle) = known.get(&key).and_then(|id| images.get_strong_handle(*id)) {
+        let key = (name.to_string(), variant, 0);
+        if let Some(handle) = self.loaded(&key, images) {
             return handle;
         }
-        let built = build();
-        let handle = images.add(material_image(&built));
-        known.insert(key, handle.id());
+        let handle = images.add(material_image(&build()));
+        self.remember(key, handle.id());
         handle
+    }
+
+    fn known(&self) -> std::sync::MutexGuard<'_, BTreeMap<ImageKey, AssetId<Image>>> {
+        self.images
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The image of `key` when it is still loaded.
+    fn loaded(&self, key: &ImageKey, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+        let id = *self.known().get(key)?;
+        images.get_strong_handle(id)
+    }
+
+    fn remember(&self, key: ImageKey, id: AssetId<Image>) {
+        self.known().insert(key, id);
+    }
+
+    /// One shared copy of the stock texture `name`. Every material that keeps it holds the same
+    /// copy, and the copy goes when the last of them does.
+    fn texture(&self, name: &str, texture: &TextureIr) -> Arc<TextureIr> {
+        let mut known = self
+            .textures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(kept) = known.get(name).and_then(std::sync::Weak::upgrade) {
+            return kept;
+        }
+        let kept = Arc::new(texture.clone());
+        known.insert(name.to_string(), Arc::downgrade(&kept));
+        kept
+    }
+
+    fn queue_cutout(&self, texture: Arc<TextureIr>, handles: VariantImages) {
+        self.cutout_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((texture, handles));
+    }
+}
+
+/// A flip-book texture's frame count and rate, as `flipbook_images` reads
+/// them. None for a texture of one frame.
+fn flipbook_rate(texture: &TextureIr) -> Option<(usize, f32)> {
+    let (_, fps) = texture.facts.cycle?;
+    (texture.frame_mips.len() > 1 && fps > 0.0).then_some((texture.frame_mips.len(), fps))
+}
+
+/// The images of texture `name` in `variant`, and of its flip-book frames.
+/// Each one still loaded in `shared` is taken from there. Each other one is
+/// only reserved, and the second value is true. `fill_variant` builds those.
+fn reserve_variant(
+    shared: Option<&SharedImages>,
+    (name, texture): (&str, &TextureIr),
+    variant: u8,
+    images: &mut Assets<Image>,
+) -> (VariantImages, bool) {
+    let mut pending = false;
+    let mut take = |frame: u16| {
+        let key = (name.to_string(), variant, frame);
+        if let Some(handle) = shared.and_then(|shared| shared.loaded(&key, images)) {
+            return handle;
+        }
+        pending = true;
+        let handle = images.reserve_handle();
+        if let Some(shared) = shared {
+            shared.remember(key, handle.id());
+        }
+        handle
+    };
+    let base = take(0);
+    let frames = flipbook_rate(texture)
+        .map(|(count, fps)| ((1..=count as u16).map(&mut take).collect(), fps));
+    ((base, frames), pending)
+}
+
+/// Uploads `texture` into each image of `handles` that is not loaded yet.
+/// With `rescale`, the texture's mips are rescaled for cut-outs first
+/// (`rescaled_cutout_ir`). Nothing is rescaled when every image is loaded.
+fn fill_variant(
+    texture: &TextureIr,
+    rescale: bool,
+    (base, frames): &VariantImages,
+    images: &mut Assets<Image>,
+) {
+    let frames = frames
+        .as_ref()
+        .map_or(&[][..], |(frames, _)| frames.as_slice());
+    if images.contains(base.id()) && frames.iter().all(|frame| images.contains(frame.id())) {
+        return;
+    }
+    let texture = match rescale {
+        true => Cow::Owned(rescaled_cutout_ir(texture)),
+        false => Cow::Borrowed(texture),
+    };
+    if !images.contains(base.id()) {
+        let _ = images.insert(base.id(), material_image(&texture));
+    }
+    for (frame, mips) in frames.iter().zip(&texture.frame_mips) {
+        if !images.contains(frame.id()) {
+            let _ = images.insert(frame.id(), frame_image(&texture, mips));
+        }
+    }
+}
+
+/// Builds the cut-out images that spawns of this frame reserved and use
+/// (`Cutouts::use_texture`), before the frame is drawn.
+fn build_cutouts(scene: Option<Res<SceneContent>>, mut images: ResMut<Assets<Image>>) {
+    let Some(scene) = scene else { return };
+    let jobs = std::mem::take(
+        &mut *scene
+            .0
+            .images
+            .cutout_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for (texture, handles) in jobs {
+        fill_variant(&texture, true, &handles, &mut images);
     }
 }
 
 /// No stored lightmap, for a scene that shows no bake.
 static NO_STORED: BTreeMap<String, TextureIr> = BTreeMap::new();
+
+/// The cut-out textures of one spawn whose mips are rescaled for Enhanced
+/// lighting (`rescaled_cutout_ir`). They are found only under Enhanced
+/// lighting (`Spawner::prepare_enhanced`).
+#[derive(Default)]
+struct Cutouts<'t> {
+    /// The images of each cut-out texture and of its flip-book frames. An
+    /// image that was not loaded yet is only reserved here. It is built once
+    /// a material uses it (`use_texture`).
+    images: BTreeMap<&'t str, VariantImages>,
+    /// The cut-out textures whose images are reserved and not built yet.
+    pending: BTreeSet<&'t str>,
+    /// The cut-out textures that a material of this spawn uses.
+    used: BTreeSet<&'t str>,
+    /// One copy of each stock texture that a cut-out material keeps for a
+    /// change of lighting mode (`stock_texture`).
+    stock: BTreeMap<&'t str, Arc<TextureIr>>,
+    /// The bytes of the cut-out textures that materials of this spawn use
+    /// (the `cutout_mips` fact).
+    bytes: usize,
+}
+
+impl<'t> Cutouts<'t> {
+    /// Notes that a material uses the cut-out images of texture `name`. If
+    /// they are only reserved, they are queued for `build_cutouts`.
+    fn use_texture(
+        &mut self,
+        name: &'t str,
+        (irs, shared): (&'t BTreeMap<String, TextureIr>, Option<&SharedImages>),
+    ) {
+        if !self.images.contains_key(name) || !self.used.insert(name) {
+            return;
+        }
+        if let Some(texture) = irs.get(name) {
+            self.bytes += texture.mips_byte_size();
+        }
+        if self.pending.remove(name)
+            && let Some(shared) = shared
+            && let Some(texture) = self.stock_texture(name, (irs, Some(shared)))
+        {
+            shared.queue_cutout(texture, self.images[name].clone());
+        }
+    }
+
+    /// One copy of the stock texture `name` for this spawn. It is shared with
+    /// every other spawn of the area when there are shared images.
+    fn stock_texture(
+        &mut self,
+        name: &'t str,
+        (irs, shared): (&'t BTreeMap<String, TextureIr>, Option<&SharedImages>),
+    ) -> Option<Arc<TextureIr>> {
+        let texture = irs.get(name)?;
+        let kept = self.stock.entry(name).or_insert_with(|| match shared {
+            Some(shared) => shared.texture(name, texture),
+            None => Arc::new(texture.clone()),
+        });
+        Some(kept.clone())
+    }
+}
 
 fn rescaled_cutout_ir(texture: &TextureIr) -> TextureIr {
     let mut rescaled = texture.clone();
@@ -1664,8 +1846,7 @@ impl<'t> Spawner<'t> {
             irs: textures,
             shared,
             in_scene_textures: false,
-            cutouts: BTreeMap::new(),
-            cutout_mip_bytes: 0,
+            cutouts: Cutouts::default(),
             stored: &NO_STORED,
             frames,
             area,
@@ -1689,13 +1870,17 @@ impl<'t> Spawner<'t> {
         spawner
     }
 
-    /// Sets lighting mode on `Spawner` and prepares `0.35`-rescaled cutout mip chains (only
-    /// when Enhanced and `KJK_ALPHA_MIP_COVERAGE` is active).
+    /// Sets the Spawner's lighting mode. Under Enhanced lighting, unless
+    /// `KJK_ALPHA_MIP_COVERAGE=off` is set, it also finds the images for each
+    /// cut-out texture with rescaled mips (`cutouts`). An image still loaded
+    /// in the shared images is taken from there. Any other one is only
+    /// reserved, and `Cutouts::use_texture` has it built when a material uses it. A
+    /// Spawner without shared images builds its cut-out images now, because
+    /// no system would build them later.
     pub(crate) fn prepare_enhanced(&mut self, enhanced: bool, images: &mut Assets<Image>) {
         self.enhanced = enhanced;
         if !enhanced || !material::alpha_mip_coverage_enabled() {
-            self.cutouts.clear();
-            self.cutout_mip_bytes = 0;
+            self.cutouts = Cutouts::default();
             return;
         }
         for (name, texture) in self.irs {
@@ -1704,18 +1889,20 @@ impl<'t> Spawner<'t> {
                 || (material::binary_cutout_enabled() && texture.facts.binary_alpha);
             if !candidate
                 || !texture.can_rescale_alpha_mips()
-                || self.cutouts.contains_key(name.as_str())
+                || self.cutouts.images.contains_key(name.as_str())
             {
                 continue;
             }
-            let rescaled = rescaled_cutout_ir(texture);
-            let handle = match self.shared {
-                Some(shared) => shared.image_variant(name, 1, || Cow::Borrowed(&rescaled), images),
-                None => images.add(material_image(&rescaled)),
-            };
-            let rescaled_fb = flipbook_images(&rescaled, images);
-            self.cutout_mip_bytes += rescaled.mips_byte_size();
-            self.cutouts.insert(name.as_str(), (handle, rescaled_fb));
+            let (handles, pending) = reserve_variant(self.shared, (name, texture), 1, images);
+            if pending {
+                match self.shared {
+                    Some(_) => {
+                        self.cutouts.pending.insert(name.as_str());
+                    }
+                    None => fill_variant(texture, true, &handles, images),
+                }
+            }
+            self.cutouts.images.insert(name.as_str(), handles);
         }
     }
 
@@ -2099,6 +2286,12 @@ impl<'t> Spawner<'t> {
             OdysseyMaterial,
             OdysseyMaterial,
         )> = None;
+        if self.enhanced
+            && (surface == Surface::Cutout || whole == Some(Surface::Cutout))
+            && let Some(name) = texture
+        {
+            self.cutouts.use_texture(name, (self.irs, self.shared));
+        }
         let material = self
             .cache
             .entry((
@@ -2116,6 +2309,7 @@ impl<'t> Spawner<'t> {
                 let handle = |name: Option<&str>| name.and_then(|name| textures.get(name).cloned());
                 let cutout_diffuse = texture.and_then(|name| {
                     self.cutouts
+                        .images
                         .get(name)
                         .map(|(cut_handle, _)| cut_handle.clone())
                 });
@@ -2254,7 +2448,7 @@ impl<'t> Spawner<'t> {
             })
             .clone();
         let active_cutout_fb = (self.enhanced && surface == Surface::Cutout)
-            .then(|| texture.and_then(|name| self.cutouts.get(name)?.1.clone()))
+            .then(|| texture.and_then(|name| self.cutouts.images.get(name)?.1.clone()))
             .flatten();
         if let Some((mat_handle, classic_mat, enhanced_mat)) = new_mode_swapped {
             let classic_flipbook = if enhanced_cutout_can_rescale && self.enhanced {
@@ -2275,9 +2469,10 @@ impl<'t> Spawner<'t> {
             };
             let rescaled_diffuse = if enhanced_cutout_can_rescale {
                 texture.map(|name| {
-                    let fallback = (!self.in_scene_textures)
-                        .then(|| self.irs.get(name).map(|ir| Arc::new(ir.clone())))
-                        .flatten();
+                    let fallback = match self.in_scene_textures {
+                        true => None,
+                        false => self.cutouts.stock_texture(name, (self.irs, self.shared)),
+                    };
                     (name.to_string(), fallback)
                 })
             } else {
@@ -3182,8 +3377,8 @@ pub(crate) fn spawn_scene(
     facts.0.insert(
         "cutout_mips".into(),
         serde_json::json!({
-            "textures": spawner.cutouts.len(),
-            "bytes": spawner.cutout_mip_bytes,
+            "textures": spawner.cutouts.used.len(),
+            "bytes": spawner.cutouts.bytes,
         }),
     );
     let mut animated = AnimatedMaterials::default();
@@ -3810,7 +4005,7 @@ fn sync_lighting_mode_materials(
     if let Some((was_enhanced, _)) = prev
         && was_enhanced != enhanced
     {
-        let mut built_ir: BTreeMap<String, TextureIr> = BTreeMap::new();
+        let shared = scene.as_ref().map(|scene| &scene.0.images);
         for entry in &mut moving.mode_swapped {
             if let Some((ref name, ref fallback)) = entry.rescaled_diffuse {
                 let stock = scene
@@ -3818,39 +4013,12 @@ fn sync_lighting_mode_materials(
                     .and_then(|s| s.0.textures.get(name))
                     .or(fallback.as_deref());
                 if let Some(stock) = stock {
-                    let variant = u8::from(enhanced);
-                    let handle = if enhanced {
-                        let ir = built_ir
-                            .entry(name.clone())
-                            .or_insert_with(|| rescaled_cutout_ir(stock));
-                        match scene.as_ref() {
-                            Some(s) => s.0.images.image_variant(
-                                name,
-                                variant,
-                                || Cow::Borrowed(ir),
-                                &mut images,
-                            ),
-                            None => images.add(material_image(ir)),
-                        }
-                    } else {
-                        match scene.as_ref() {
-                            Some(s) => s.0.images.image_variant(
-                                name,
-                                variant,
-                                || Cow::Borrowed(stock),
-                                &mut images,
-                            ),
-                            None => images.add(material_image(stock)),
-                        }
-                    };
-                    let fb = if enhanced {
-                        let ir = built_ir
-                            .entry(name.clone())
-                            .or_insert_with(|| rescaled_cutout_ir(stock));
-                        flipbook_images(ir, &mut images)
-                    } else {
-                        flipbook_images(stock, &mut images)
-                    };
+                    // The shared images give each texture's images once, so
+                    // a texture is rescaled once however many materials use it.
+                    let (handles, _) =
+                        reserve_variant(shared, (name, stock), u8::from(enhanced), &mut images);
+                    fill_variant(stock, enhanced, &handles, &mut images);
+                    let (handle, fb) = handles;
                     if enhanced {
                         entry.enhanced.base = Some(handle);
                         entry.classic.base = None;
@@ -6158,7 +6326,7 @@ fn thin_fence_distant_coverage_probe() -> Result<String, String> {
     }
     let stock_mips = made_mips(rgba, 16, 16);
     let cov = |mip: &[u8]| {
-        let hits = mip.chunks_exact(4).filter(|p| p[3] > 89).count();
+        let hits = mip.as_chunks::<4>().0.iter().filter(|p| p[3] > 89).count();
         hits as f32 / (mip.len() / 4) as f32
     };
     let stock_m2 = cov(&stock_mips[2]);
@@ -6282,7 +6450,7 @@ fn flipbook_cutout_rescaled_all_frames_probe() -> Result<String, String> {
         frame_mips: vec![m0, m1],
     };
     ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
-    let cov = |mip: &[u8]| mip.chunks_exact(4).filter(|p| p[3] > 89).count();
+    let cov = |mip: &[u8]| mip.as_chunks::<4>().0.iter().filter(|p| p[3] > 89).count();
     let ok = cov(&ir.frame_mips[0][2]) > 0
         && cov(&ir.frame_mips[1][2]) > 0
         && ir.frame_mips[0] == ir.frame_mips[1];
