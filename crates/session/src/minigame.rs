@@ -20,6 +20,13 @@ const TRACK_CLIP: &str = "track";
 /// An obstacle's half size across the ground when its model has no
 /// `hitbump` mesh (metres) [verify].
 const OBSTACLE_EXTENT: f32 = 2.0;
+/// The accel pads' models: K1's races', then TSL's.
+const ACCEL_PADS: [&str; 2] = ["mgf_accelpad01", "mgf_acpad"];
+/// How far across the ground from the main character's track an accel pad
+/// may sit and still be on the course (metres). The races' pads sit within
+/// 23 m of it; Tatooine's and Manaan's unused ninth pads sit 1.6 km and
+/// more away.
+const PAD_NEAR: f32 = 50.0;
 
 fn model(source: &dyn Source, name: &str) -> Option<Model> {
     let mdl = source.read(name, ResType::MDL)?;
@@ -277,6 +284,60 @@ fn bump(source: &dyn Source, name: &str, place: [f32; 3]) -> ([f32; 3], [f32; 3]
     }
 }
 
+/// How near the main character's middle meets accel pad `pad` (QUIRKS.md
+/// Q-0766): anywhere over its drawn width, at the height the main
+/// character's track passes over the pad. 0 for a follower that is not an
+/// accel pad.
+fn pad_reach(source: &dyn Source, player: &Follower, pad: &Follower) -> f32 {
+    let Some((name, _)) = pad.models.iter().find(|(model, _)| {
+        ACCEL_PADS
+            .iter()
+            .any(|accel| accel.eq_ignore_ascii_case(model))
+    }) else {
+        return 0.0;
+    };
+    let Some(model) = model(source, name).filter(|_| pad.trigger) else {
+        return 0.0;
+    };
+    let half_width = model
+        .nodes()
+        .into_iter()
+        .filter_map(|node| {
+            let mesh = node.mesh.as_ref().filter(|mesh| mesh.render)?;
+            let x = node.position[0];
+            Some((mesh.bounds[0] + x).abs().max((mesh.bounds[3] + x).abs()))
+        })
+        .fold(0.0, f32::max);
+    match passing(&player.path, pad.path.at(0.0)) {
+        Some((across, height)) if across <= PAD_NEAR && height > 0.0 => {
+            (half_width * half_width + height * height).sqrt()
+        }
+        _ => 0.0,
+    }
+}
+
+/// Where track `path` passes nearest `at` seen from above, between its
+/// position keys: how far from `at` across the ground, and how high above it.
+fn passing(path: &Path, at: [f32; 3]) -> Option<(f32, f32)> {
+    let point = |offset: [f32; 3]| [0, 1, 2].map(|i| path.origin[i] + offset[i]);
+    path.positions
+        .windows(2)
+        .map(|keys| {
+            let (a, b) = (point(keys[0].1), point(keys[1].1));
+            let way = [b[0] - a[0], b[1] - a[1]];
+            let length = way[0] * way[0] + way[1] * way[1];
+            let t = if length > f32::EPSILON {
+                (((at[0] - a[0]) * way[0] + (at[1] - a[1]) * way[1]) / length).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let near = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
+            let (x, y) = (near[0] - at[0], near[1] - at[1]);
+            ((x * x + y * y).sqrt(), near[2] - at[2])
+        })
+        .min_by(|x, y| x.0.total_cmp(&y.0))
+}
+
 /// A node's rest transform in its model's space (row-major, as `NodeIr`
 /// keeps it), applied to `point`.
 fn apply(world: &[[f32; 4]; 4], point: [f32; 3]) -> [f32; 3] {
@@ -372,6 +433,7 @@ fn follower(source: &dyn Source, ir: &FollowerIr, game: &MiniGameIr) -> Follower
         path,
         loops: ir.num_loops,
         radius: ir.sphere_radius,
+        reach: 0.0,
         invince_ms: ms(ir.invince_period),
         hp: ir.hit_points,
         max_hp: ir.max_hps,
@@ -411,6 +473,16 @@ pub fn rules(source: &dyn Source, ir: &MiniGameIr, per_player_hp: f32) -> Rules 
         Some(([x, y], flip)) => ([axis(x, 2), axis(y, 0)], flip),
         None => ([2, 0], [false; 2]),
     };
+    let player = follower(source, &ir.player, ir);
+    let enemies = ir
+        .enemies
+        .iter()
+        .map(|enemy| {
+            let mut enemy = follower(source, enemy, ir);
+            enemy.reach = pad_reach(source, &player, &enemy);
+            enemy
+        })
+        .collect();
     Rules {
         kind: if ir.kind == 2 {
             Kind::Turret
@@ -426,12 +498,8 @@ pub fn rules(source: &dyn Source, ir: &MiniGameIr, per_player_hp: f32) -> Rules 
         music: ir.music.clone(),
         mouse,
         flip,
-        player: follower(source, &ir.player, ir),
-        enemies: ir
-            .enemies
-            .iter()
-            .map(|enemy| follower(source, enemy, ir))
-            .collect(),
+        player,
+        enemies,
         obstacles: ir
             .obstacles
             .iter()

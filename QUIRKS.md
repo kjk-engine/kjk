@@ -2854,3 +2854,39 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `202TEL_Samhan_Gone = 1`; running `dendis.dlg` under vanilla data matches
   the retail fallback to entry 6 and entry 7, while `KJK_WORKSHOP=on`
   (TSLRCM) routes to entry 10.
+
+### Q-0766 — Accel pads boost a swoop anywhere over their drawn width
+
+- Reference:  K1 and TSL (the swoop races' follower hit check, two spheres
+  of the area file's `Sphere_Radius` on the main character's swoop and on
+  the pad)
+- Behaviour:  A pad gave its boost only when the swoop's sphere and the
+  pad's sphere touched. Both spheres sit on the tracks' hooks, and the
+  main character's hook rides above the pad's. On Telos the swoop rides
+  3.8 m above the pads and the two spheres reach 4 m, so the swoop had to
+  pass within about 1.25 m of a pad's centre line. The pad is drawn 8.16 m
+  wide. A swoop that crossed the drawn pad 1.5 to 4 m off its middle got
+  no boost. On Tatooine and Manaan the swoop had to pass within about
+  3 m, and on Nar Shaddaa and Onderon within about 3.1 to 3.8 m. One
+  Onderon pad sits 4.6 m below the swoop's track and could not be met at
+  all. A Nexus mod widens the pads for this reason
+  (https://nexusmods.com/kotor/mods/1196).
+- Expected:   a swoop whose middle crosses any part of the drawn pad gets
+  the boost.
+- Status:     fixed (approved by David on 2026-12-05). An accel pad
+  (`mgf_accelpad01` in K1, `mgf_acpad` in TSL) reaches the hypotenuse of
+  its drawn half width (4.08 m in both games) and of the height at which
+  the main character's track passes over it, when that is more than the
+  two spheres. The swoop is then met anywhere over the pad's width at its
+  normal height. Taris keeps the original reach, because its 3 m spheres
+  already reach 5.66 m to the side. A pad more than 50 m across the ground
+  from the main character's track keeps the original reach. Tatooine's and
+  Manaan's unused ninth pads, parked 1.6 km and more away, are such pads.
+  A jump high over a pad still misses it, and mines, other followers and
+  obstacles are unchanged.
+- Ours:       `session::minigame::pad_reach`, `sim::minigame::Follower::reach`,
+  `sim::minigame::Course::touch`
+- Evidence:   `kjk sim probes --only "minigame swoop"`
+  (`accel_pad_met_over_its_width`). The reporter's Telos flight of
+  https://github.com/kjk-engine/kjk/issues/1052 met 14 of 23 pads. Along
+  the same flight, 20 of the 23 pads fall within the new reach.

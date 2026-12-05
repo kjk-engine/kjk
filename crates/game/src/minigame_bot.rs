@@ -193,14 +193,17 @@ pub fn race(rules: &Rules, course: &Course, gear: i32, now_ms: u64) -> Command {
     let state = (mover.offset[0], mover.drift[0]);
     let offset_of = |x: f32| x - centre;
     // The pads ahead, nearest first: the stretch across the track where the
-    // swoop touches each (within their two radii, the swoop's height above
-    // the pad counting too), and how far down the track it lies.
+    // swoop touches each (within their two radii, or an accel pad's reach,
+    // the swoop's height above the pad counting too), and how far down the
+    // track it lies.
     let mut pads: Vec<(f32, f32, f32)> = (1..rules.followers())
         .filter(|&n| rules.enemies[n - 1].trigger && course.movers[n].alive)
-        .filter_map(|n| Some((frame(course.position(rules, n)?), course.movers[n].radius)))
+        .filter_map(|n| {
+            let touch = (mover.radius + course.movers[n].radius).max(rules.enemies[n - 1].reach);
+            Some((frame(course.position(rules, n)?), touch))
+        })
         .filter(|(there, _)| there[1] > at[1] && there[1] < at[1] + reach(PAD_AHEAD_M, PAD_AHEAD_S))
-        .map(|(there, radius)| {
-            let touch = mover.radius + radius;
+        .map(|(there, touch)| {
             let rise = at[2] - there[2];
             let side = ((touch * touch - rise * rise).max(0.0).sqrt() - PAD_ROOM_M).max(0.0);
             (walls(there[0] - side), walls(there[0] + side), there[1])

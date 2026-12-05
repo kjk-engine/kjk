@@ -61,7 +61,9 @@ under "TSL's rules". Pazaak is no module but a conversation's game:
     death (gone); one with none left takes no more hits while its death
     hook runs;
   - the player newly touching a trigger enemy (a pad: the two ways of the
-    step coming within their radii, heights counting) raises its
+    step coming within their radii, heights counting; an accel pad's reach
+    covers its drawn width at the height the player's track passes over it,
+    QUIRKS.md Q-0766) raises its
     `OnHitFollower`, then the pad's own (each hearing the other as its last
     follower hit); an obstacle (where the player's middle passes into its
     `hitbump` box; both executables trace the step's way) the obstacle's

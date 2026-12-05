@@ -8054,11 +8054,12 @@ fn minigame_coop() {
 /// A swoop's sideways motion and hits as both executables have them
 /// (`sim::minigame::swoop_probes`, docs/MINIGAMES.md): the drift after a
 /// second of full and half steering, the walls (K1 keeps the drift, TSL
-/// stops a fast one), a pad's reach counting the swoop's height, a buoy met
-/// only by the swoop's middle; no install.
+/// stops a fast one), a pad's reach counting the swoop's height, an accel
+/// pad met over its drawn width (QUIRKS.md Q-0766), a buoy met only by the
+/// swoop's middle; no install.
 #[test]
 fn minigame_swoop() {
-    probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 7);
+    probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 8);
 }
 
 /// The galaxy map and the game's end: `sim::galaxy::probes`, on the

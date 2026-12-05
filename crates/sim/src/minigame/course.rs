@@ -1331,8 +1331,9 @@ impl Course {
     /// sphere on a pad's or an obstacle's box (heights left out [verify]);
     /// a TSL race (`Rules::tsl`) as its executable does, along the ways
     /// they came this step (`before`): a pad where the two spheres' ways
-    /// come within their radii, an obstacle where the player's middle
-    /// passes into its box (a jump clears them).
+    /// come within their radii (an accel pad's `reach` if more: QUIRKS.md
+    /// Q-0766), an obstacle where the player's middle passes into its box
+    /// (a jump clears them).
     fn touch(&mut self, rules: &Rules, before: &[Option<Vec3>], raised: &mut Vec<Raised>) {
         let Some(player) = self.position(rules, 0) else {
             return;
@@ -1355,7 +1356,7 @@ impl Course {
                 if !mover.alive || !rules.enemies[n - 1].trigger {
                     continue;
                 }
-                let reach = radius + mover.radius;
+                let reach = (radius + mover.radius).max(rules.enemies[n - 1].reach);
                 self.position(rules, n).is_some_and(|there| {
                     let then = before.get(n).copied().flatten().unwrap_or(there);
                     closest_between((was, player), (then, there)) < reach
