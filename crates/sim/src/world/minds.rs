@@ -349,7 +349,7 @@ pub(super) fn think(
                     crate::script::actions::Action::RandomWalk { .. }
                 )
             });
-        let waits_at_shut = crate::script::actions::waits_at_doors(actions);
+        let waits_at_shut = crate::script::actions::walks_to_doors(actions, false);
         let mind = &fighting.0.mind;
         if (
             mind.steered,
@@ -608,7 +608,8 @@ pub(super) fn think(
         if let Some(walker) = mind.walker.as_mut().filter(|_| held_still) {
             walker.pause_stall(now);
         }
-        let waits = crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
+        let waits =
+            crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), false);
         let ways = crate::walk::ThroughShut(&party_ways, waits);
         let player_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
             .iter()
@@ -705,7 +706,7 @@ pub(super) fn think(
         let shapes = crate::combat::force::Shapes::of(library);
         let cost = |row: u16| {
             module
-                .power_cost(row, &me_now, party, place, shapes)
+                .power_cost_with_rules(row, &me_now, party, place, shapes, rulebook)
                 .map(|cost| cost * 100)
         };
         // The powers only their impact scripts cast (`force::scripted`).
@@ -747,8 +748,10 @@ pub(super) fn think(
         ) && fighter.weapon_wait_ms <= 0;
         let close = match facts.and_then(|facts| facts.strike) {
             _ if !closes_in => mind::Attack::Swing,
-            Some(strike) => mind::Attack::Blow(super::strikes::strike_reach(&strike, space)),
-            None => mind::Attack::Blow(super::strikes::punch_reach(space)),
+            Some(strike) => mind::Attack::Blow(super::strikes::strike_reach_with_rules(
+                &strike, space, rulebook,
+            )),
+            None => mind::Attack::Blow(super::strikes::punch_reach_with_rules(space, rulebook)),
         };
         let eye = mind::eye(ps);
         let distance = |other: &MotionState| math::length(math::sub(other.origin, ps.origin));
@@ -859,9 +862,16 @@ pub(super) fn think(
         let spotted = fighter.target.is_none() && fighter.combat_until <= now;
         fighter.target = target.map(|entry| entry.id);
         let in_party = super::in_party(avatar, fighter);
+        let opens_held = avatar.is_none()
+            && crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), true);
         // The doors as this mind's walks may meet them: a party member's
-        // shut while the world is held.
-        let opening: &dyn crate::walk::Ways = if in_party { &party_ways } else { &door_ways };
+        // shut while the world is held (S4), unless a companion is following
+        // a scripted `ActionMoveToObject` or `ActionOpenDoor`.
+        let opening: &dyn crate::walk::Ways = if in_party && !opens_held {
+            &party_ways
+        } else {
+            &door_ways
+        };
         let in_hand = held_with_rules(&me, fighter, rulebook);
         let gun_target = rules.0.duel()
             && target.is_some_and(|entry| matches!(entry.arms, pace::Arms::Gun { .. }));
@@ -923,7 +933,7 @@ pub(super) fn think(
                         cap,
                     )
                 }),
-            knows_push: me.powers.has(crate::combat::spells::FORCE_POWER_FORCE_PUSH),
+            knows_push: shapes.knows_as(&me.powers, crate::combat::spells::FORCE_POWER_FORCE_PUSH),
             can_jump: !facts.is_some_and(|facts| facts.strike.is_some()),
             has_force: me.max_fp > 0,
             gunner: matches!(in_hand.delivery, Delivery::Blaster(_)),
@@ -1135,8 +1145,10 @@ pub(super) fn think(
         let mut out_of_reach = false;
         let mut command = match mind.task {
             _ if let Some(goal) = scripted => {
-                let waits =
-                    crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
+                let waits = crate::script::actions::walks_to_doors(
+                    scripts.state.actions.get(&id.0.0),
+                    false,
+                );
                 let ways = crate::walk::ThroughShut(opening, waits);
                 let leader =
                     avatar.is_some_and(|a| a.0 == super::LEADER_SEAT) || lent == Some(id.0);
@@ -1588,7 +1600,8 @@ pub(super) fn think(
                 // round.
                 Use::Power(row)
                     if grenade_target.is_some()
-                        && items::use_of_with_rules(row, rulebook) == Some(items::Use::Grenade)
+                        && items::use_of_with_rules(row, rulebook)
+                            .is_some_and(items::Use::thrown)
                         && fighter.pack.left_of(&me.items, row).is_some() =>
                 {
                     let (at_pos, aim_pos) = grenade_target.expect("checked above");
@@ -2377,7 +2390,7 @@ fn run_chooser(
                         || entry.target == Some(me_id)
                         || ctx.target.is_some_and(|aimed| aimed.id == entry.id))
             },
-            shapes,
+            (shapes, &spell_facts),
             ctx.book,
         ),
         target: ctx.target.map(|entry| {

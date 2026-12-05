@@ -48,7 +48,7 @@ use audio::Channel;
 use bevy::prelude::*;
 use collision::{Contents, Extents};
 use sim::buttons;
-use sim::combat::force::{ForceState, Gesture, Power, of_row};
+use sim::combat::force::{ForceState, Gesture, Power, Shapes};
 use sim::combat::{Missile, Outcome, grenades};
 use sim::{EntityState, SimId, Snapshot};
 
@@ -225,8 +225,9 @@ fn sound(
             .iter()
             .filter_map(|e| Some((e.id, e.fighter.as_ref()?.force.channel?.power)))
             .collect();
+        let shapes = Shapes::of(swap.level.scripts().map(|library| &**library));
         for entity in &snapshot.entities {
-            changes(powers, entity, snapshot, &channels, &mut cues.0);
+            changes(powers, entity, (snapshot, shapes), &channels, &mut cues.0);
         }
         grenades(
             powers,
@@ -311,11 +312,12 @@ fn started(until: u64, before: u64, now: u64) -> bool {
     until > now && before <= now && until != before
 }
 
-/// What changed for one character since its last snapshot.
+/// What changed for one character since its last snapshot. `shapes` are
+/// the level's mod power shapes, so that a mod's heal sounds as Heal does.
 fn changes(
     powers: &mut Powers,
     entity: &EntityState,
-    snapshot: &Snapshot,
+    (snapshot, shapes): (&Snapshot, &Shapes),
     channels: &BTreeMap<SimId, Power>,
     cues: &mut Vec<Cue>,
 ) {
@@ -421,7 +423,9 @@ fn changes(
     // bar pays for more than powers (a saber's or a blaster's special, a
     // throw, protect's absorbing), so its fall alone is no heal.
     let pressed = force.held & !was.held & buttons::FORCE_POWER != 0;
-    let healing = of_row(f.last_command.force).is_some_and(|(power, _)| power == Power::Heal);
+    let healing = shapes
+        .of_row(f.last_command.force)
+        .is_some_and(|(power, _)| power == Power::Heal);
     if f.fp < before.fp && pressed && healing && !cast {
         cues.push(on(entity, ja("heal.wav"), Channel::Item, ms));
     }

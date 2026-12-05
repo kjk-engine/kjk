@@ -51,6 +51,10 @@ pub(super) fn probes() -> Checks {
             "npc_heavy_parry_drains_and_holds_refill",
             npc_heavy_parry_drains_and_holds_refill(),
         ),
+        (
+            "player_and_npc_melee_stamina_parity",
+            player_and_npc_melee_stamina_parity(),
+        ),
     ]
 }
 
@@ -560,6 +564,85 @@ pub(in crate::trace) fn npc_heavy_parry_drains_and_holds_refill() -> Result<Stri
         format!(
             "heavy blow vs NPC guard moved Stamina {} (player held {}), in-world 70 -> {lowest}, after {hold_ticks} idle ticks {ended}",
             npc_x.points[1], player_x.points[1]
+        ),
+    )
+}
+
+/// An NPC swinging or caught with its guard down suffers the same Stamina
+/// outcome as a player in the exchange resolver, and a tired attacking NPC
+/// drops its passive guard mid-swing while a fresh NPC continues guarding
+/// during plain attacks per `docs/SABER-RULES.md` §10.
+pub(in crate::trace) fn player_and_npc_melee_stamina_parity() -> Result<String, String> {
+    let att = Side {
+        attacking: true,
+        ..side(100, Guard::None)
+    };
+    let npc_swing = Side {
+        npc: true,
+        attacking: true,
+        ..side(80, Guard::Npc)
+    };
+    let player_swing = Side {
+        attacking: true,
+        ..side(80, Guard::None)
+    };
+    let npc_x = resolve(&att, &npc_swing, true);
+    let player_x = resolve(&att, &player_swing, true);
+
+    let text = "scenario probe\nrules advanced\nseed 7\n\
+         fighter 0 medium x=0 defence=2 tiers=2 fp=100 hp=40000\n\
+         creature medium x=45 yaw=180 defence=2 tiers=2 hp=40000\n\
+         begin\ntick 1 b0=attack\ntick 60\nduel c0 points=80\n\
+         tick 150 b0=attack\n";
+    let frames = play(text)?;
+    let lowest = creature_fighters(&frames)
+        .iter()
+        .skip(SETTLED)
+        .map(|f| i32::from(f.saber.duel.points))
+        .min()
+        .unwrap_or(80);
+
+    // When a creature is tired (points=10) and swinging, its passive guard
+    // drops mid-swing (`!(mv.attack() && saber.duel.tired())`).
+    let tired_text = "scenario probe\nrules advanced\nseed 7\n\
+         fighter 0 medium x=0 defence=2 tiers=2 fp=100 hp=40000\n\
+         creature medium x=45 yaw=180 defence=2 tiers=2 hp=40000\n\
+         begin\ntick 1 b0=attack\ntick 60\nduel c0 points=10\n\
+         tick 150 b0=attack\n";
+    tap::listen();
+    let tired_res = play(tired_text);
+    let tired_parries: Vec<u64> = tap::take()
+        .into_iter()
+        .filter_map(|tapped| match tapped {
+            Tapped::Exchange {
+                tick,
+                guard: Guard::Npc,
+                stopped: true,
+                ..
+            } => Some(tick),
+            _ => None,
+        })
+        .collect();
+    tap::stop();
+    let tired_frames = tired_res?;
+    let tired_mid_swing_parry = tired_parries.iter().any(|&t| {
+        tired_frames
+            .iter()
+            .find(|fr| fr.tick == t)
+            .and_then(|fr| {
+                fr.entities
+                    .iter()
+                    .find(|e| e.kind == Kind::Object(ObjectKind::Creature, 0))
+                    .and_then(|e| e.fighter)
+            })
+            .is_some_and(|f| f.saber.current_move.attack())
+    });
+
+    check(
+        npc_x.points == player_x.points && lowest < 80 && !tired_mid_swing_parry,
+        format!(
+            "both-swing points npc={:?} player={:?}, creature min stamina={lowest}, tired mid-swing parries={tired_mid_swing_parry} ({tired_parries:?})",
+            npc_x.points, player_x.points
         ),
     )
 }

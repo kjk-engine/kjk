@@ -534,6 +534,14 @@ pub fn weapon_roll_with_rules(
         roll += dice(unarmed, book.feats.unarmed_specialist.die, die);
         let echani = passive::echani_strike_dice_with_rules(&sheet.feats, weapon, book);
         roll += dice(echani, book.feats.echani_strike.die, die);
+        if weapon.delivery != Delivery::Unarmed {
+            let mastery_dice = sheet.mastery_damage_dice_with_rules(book);
+            roll += dice(
+                mastery_dice,
+                book.progression.mastery.guardian_dark_die,
+                die,
+            );
+        }
     }
     roll.max(book.combat.damage.least_roll)
 }
@@ -933,7 +941,8 @@ pub fn assess(
 }
 
 /// [`assess`] reading a live [`rules::RuleBook`], with the damage hooks of
-/// `hooked` run on the final damage of a hit that is not refused.
+/// `hooked` run on the final damage of a hit that is not refused. The hooks
+/// never run on the story's death (`Source::Death`).
 #[allow(clippy::too_many_arguments)]
 pub fn assess_with_rules(
     blow: &Blow,
@@ -1098,10 +1107,10 @@ pub fn assess_with_rules(
         damage
     };
     let damage = i32::try_from(damage).unwrap_or(i32::MAX);
-    let (damage, status) = if hooked.hooks.is_empty() || outcome == Outcome::Refused {
-        (damage, None)
-    } else {
+    let (damage, status) = if hooked.runs_on(blow) && outcome != Outcome::Refused {
         hooked.run(blow, damage, damage_type)
+    } else {
+        (damage, None)
     };
     Assessed {
         outcome,

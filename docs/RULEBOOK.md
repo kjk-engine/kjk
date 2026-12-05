@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `f15d1d4b7bdd21b1`.
+Edition `0d09aa383b823bc4`.
 
 ## Contents
 
@@ -246,6 +246,7 @@ Edition `f15d1d4b7bdd21b1`.
   - [Character Creation](#progression-creation)
   - [Party Size](#progression-party)
   - [Influence](#progression-influence)
+  - [Alignment Mastery](#progression-mastery)
 - [The World](#world)
   - [Heartbeat](#world-timings)
   - [Factions](#world-factions)
@@ -2199,6 +2200,12 @@ For one round after a burst, inflicts -4 (Rapid Shot), -2 (Improved), or -1 (Mas
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::specials::Special::exposure`.</sub>
 
+<a id="feats-specials-rapid-shot-min-cadence-ms"></a>**Rapid Shot Minimum Cadence** = **0.35 seconds** (`350 ms`) · `feats.specials.rapid_shot.min_cadence_ms`
+
+Each shot of a Rapid Shot burst counts at least 0.35 seconds of attack time when scaling damage and setting burst recovery. Repeating blasters fire faster than 0.35 seconds per shot, so this floor raises their Rapid Shot damage per bolt and burst recovery to match a blaster rifle.
+
+<sub>Source: ours (matching Blaster Rifle refire rate for heavy weapon Rapid Shot). Code: `sim::combat::specials::pull`.</sub>
+
 #### <a id="feats-specials-sniper-shot"></a>Sniper Shot
 
 Hold [Saber throw/kata/ranged feat] for
@@ -2246,6 +2253,12 @@ The owner asked on 2 November 2026 for Sniper Shot to be much more accurate. Wit
 Inflicts -5 Defense for one round after firing.
 
 <sub>Source: the feats' descriptions. Code: `sim::combat::specials::Special::exposure`.</sub>
+
+<a id="feats-specials-sniper-shot-min-cadence-ms"></a>**Sniper Shot Minimum Cadence** = **0.35 seconds** (`350 ms`) · `feats.specials.sniper_shot.min_cadence_ms`
+
+A steadied Sniper Shot counts at least 0.35 seconds of attack time when scaling damage. Repeating blasters fire faster than 0.35 seconds per shot, so this floor raises their Sniper Shot damage to match a blaster rifle.
+
+<sub>Source: ours (matching Blaster Rifle cadence floor for Sniper Shot). Code: `sim::combat::specials::pull`.</sub>
 
 ### <a id="feats-sneak-attack"></a>Sneak Attack
 
@@ -3093,7 +3106,7 @@ included. Each grenade also has its own secondary effect. A character who
 makes a successful Reflex save takes half damage.
 
 A roll of 20 on the save always succeeds, and a roll of 1 always fails. A
-stun, paralysis or entanglement lasts at most 3 seconds. After
+stun, paralysis or entanglement lasts at most 30 seconds. After
 it ends, the character is immune to these effects for
 1 second. Enemies sometimes throw grenades at targets
 between 4 and 12 meters away.
@@ -3221,11 +3234,11 @@ Deals 20 piercing damage.
 
 ### <a id="grenades-stun"></a>Concussion Grenade
 
-Deals no damage. Stuns targets on a failed Reflex save (DC 15) for up to 3 seconds.
+Deals no damage. Stuns targets on a failed Reflex save (DC 15) for up to 9 seconds.
 
 <a id="grenades-stun-hold-ms"></a>**Stun Duration** = **9 seconds** (`9000 ms`) · `grenades.stun.hold_ms`
 
-Stuns for 9 seconds (capped at 3 seconds).
+Stuns for 9 seconds (capped at 30 seconds).
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
@@ -3291,17 +3304,17 @@ Dexterity loss lasts 30 seconds.
 
 ### <a id="grenades-adhesive"></a>Adhesive Grenade
 
-Deals no damage. Entangles everyone in the blast for up to 3 seconds (no save).
+Deals no damage. Entangles everyone in the blast for up to 15 seconds (no save).
 
 <a id="grenades-adhesive-hold-ms"></a>**Entangle Duration** = **15 seconds** (`15000 ms`) · `grenades.adhesive.hold_ms`
 
-Entangles for 15 seconds (capped at 3 seconds).
+Entangles for 15 seconds (capped at 30 seconds).
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
 ### <a id="grenades-cryoban"></a>CryoBan Grenade
 
-Deals 20 cold damage and paralyzes for up to 3 seconds (Reflex save DC 15 for half damage and no paralysis).
+Deals 20 cold damage and paralyzes for up to 6 seconds (Reflex save DC 15 for half damage and no paralysis).
 
 <a id="grenades-cryoban-points"></a>**Damage** = **20 points** · `grenades.cryoban.points`
 
@@ -3311,7 +3324,7 @@ Deals 20 cold damage.
 
 <a id="grenades-cryoban-hold-ms"></a>**Paralysis Duration** = **6 seconds** (`6000 ms`) · `grenades.cryoban.hold_ms`
 
-Paralyzes for 6 seconds (capped at 3 seconds).
+Paralyzes for 6 seconds (capped at 30 seconds).
 
 <sub>Source: the item's description. Code: `sim::combat::grenades::effect`.</sub>
 
@@ -5405,14 +5418,14 @@ party, or during a friendly-fire duel. Any other character counts as in
 combat while targeting, engaging or chasing a foe, and for
 8 seconds after the character's last attack and after the
 last attack against the character.
-A Force Jump
-and a toggled power, such as Force Speed or Force Armor, do not stop
-regeneration. Force points stop regenerating while the character uses
-lightning or a grip power, makes a lightsaber special attack or has a
-thrown lightsaber in the air. A drain power does not stop regeneration in
-this way. Each drain strike pauses it instead, as described under Drain
-Life. Out of combat, the next point returns one full regeneration interval
-after a pause ends. A power that the character keeps going by keeping its
+Force points do not regenerate during a Force Jump, nor while a toggled
+power such as Force Speed, Force Armor, Force Immunity, Affect Mind,
+Fury or Force Sight is active. Force points stop regenerating while the
+character uses lightning or a grip power, makes a lightsaber special
+attack or has a thrown lightsaber in the air. A drain power does not stop
+regeneration in this way. Each drain strike pauses it instead, as described
+under Drain Life. Out of combat, the next point returns one full
+regeneration interval after a pause ends. A power that the character keeps going by keeping its
 key pressed costs its Force points once for the first
 0.5 seconds. After that, it costs the same amount again over
 every 2 seconds when the power's script runs, or
@@ -6073,17 +6086,17 @@ Heals you and every wounded party member within 6.5 meters
 Heal). Restores 50% of max Vitality if 1 character
 is healed, 33% if 2 are healed, or
 25% if 3 or more are healed. Each use costs
-2 times the Force points its description lists,
+1 times the Force points its description lists,
 before alignment and room adjustments. Costs no Force points if no one in
 range is wounded.
 
 When the power's script runs, the script sets the amount healed.
 
-<a id="force-heal-cost-times"></a>**Healing Cost Multiplier** = **×2** · `force.heal.cost_times`
+<a id="force-heal-cost-times"></a>**Healing Cost Multiplier** = **×1** · `force.heal.cost_times`
 
-Cure, Heal and Master Heal cost 2 times the Force points their descriptions list, before alignment and room adjustments.
+Cure, Heal and Master Heal cost 1 times the Force points their descriptions list, before alignment and room adjustments.
 
-<sub>Source: the owner's decision, 2026-11-30. Code: `sim::module::ModuleData::power_cost`.</sub>
+<sub>Source: KOTOR spells.2da (the owner's decision, 2026-12-05). Code: `sim::module::ModuleData::power_cost`.</sub>
 
 <a id="force-heal-reach"></a>**Heal Range** = **6.5 meters / 9.8 meters / 13 meters** (`256 / 384 / 512 units`) · `force.heal.reach`
 
@@ -9962,15 +9975,15 @@ mines. A mine with a story script of its own, a disabled mine and a mine set
 on a lock cannot be shot. Neither original game lets a weapon set off a
 mine. KOTOR 2's droid powers set off a found mine in the same way.
 
-<a id="traps-shooting-radius-m"></a>**Mine Width for Bolts** = **0.75 m** · `traps.shooting.radius_m`
+<a id="traps-shooting-radius-m"></a>**Mine Width for Bolts** = **1.5 m** · `traps.shooting.radius_m`
 
-A bolt sets off a mine when it passes within 0.75 meters of the mine's center, measured along each floor axis.
+A bolt sets off a mine when it passes within 1.5 meters of the mine's center, measured along each floor axis.
 
-<sub>Source: ours (half the radius of a detected mine's dome, so aiming inside the mine's body sets it off reliably). Code: `sim::traps::shot_box`.</sub>
+<sub>Source: ours (radius of a detected mine's dome, so aiming inside the mine's body sets it off reliably). Code: `sim::traps::shot_box`.</sub>
 
-<a id="traps-shooting-height-m"></a>**Mine Height for Bolts** = **0.45 m** · `traps.shooting.height_m`
+<a id="traps-shooting-height-m"></a>**Mine Height for Bolts** = **0.9 m** · `traps.shooting.height_m`
 
-A bolt sets off a mine when it passes no higher than 0.45 meters above the mine.
+A bolt sets off a mine when it passes no higher than 0.9 meters above the mine.
 
 <sub>Source: ours. Code: `sim::traps::shot_box`.</sub>
 
@@ -10137,6 +10150,12 @@ A character can use a target up to 2.5 meters above or below it.
 
 <sub>Source: ours. Code: `sim::world::uses::may_use`.</sub>
 
+<a id="interaction-using-door-clear-fraction"></a>**Door Clear Fraction** = **0.75** · `interaction.using.door_clear_fraction`
+
+Fraction (0.75) of a door's opening animation that elapses before its closed collision and line of sight clear.
+
+<sub>Source: ours. Code: `sim::snapshot::ObjectState::blocking_opening`.</sub>
+
 ### <a id="interaction-bashing"></a>Bashing
 
 A locked door or container can be broken open by attacking it with a
@@ -10209,6 +10228,20 @@ Stamina.
 Each point by which the beast's Strength modifier is higher than the blocker's adds 1 Stamina to the block. A critical hit takes 2 times as much Stamina.
 
 <sub>Source: ours (the owner's call of 17 November 2026). Code: `sim::world::sabers::strike_block`.</sub>
+
+<a id="creatures-beasts-max-hit-distance-m"></a>**Maximum Beast Strike Distance** = **1.5 m** · `creatures.beasts.max_hit_distance_m`
+
+A beast's strike reaches at most 1.5 meters past its personal space.
+
+The appearance table gives large creatures such as rancors and terentateks an oversized hit distance. Capping the hit distance keeps those beasts from striking targets far beyond their claws.
+
+<sub>Source: ours (capping oversized appearance.2da hitdist values). Code: `sim::world::strikes::reach_with_rules`.</sub>
+
+<a id="creatures-beasts-front"></a>**Beast Strike Arc** = **0.5** · `creatures.beasts.front`
+
+A beast's strike hits only an opponent in front of the beast. The cosine of the angle between the beast's facing and the opponent must be at least 0.5.
+
+<sub>Source: ours. Code: `sim::world::strikes::strikes`.</sub>
 
 ### <a id="creatures-fists"></a>Fists
 
@@ -10712,6 +10745,67 @@ to the first step **×1.2** · to the second **×1.4** · to the third **×1.6**
 A Sith Lord or a Jedi Master multiplies the pull on party members by ×1.2 / ×1.4 / ×1.6 / ×1.8 / ×2, from the lowest class levels to the highest.
 
 <sub>Source: TSL's executable's steps. Code: `sim::script::influence::by_level`.</sub>
+
+### <a id="progression-mastery"></a>Alignment Mastery
+
+A Jedi or Sith class whose alignment reaches full Light Side
+(100) or full Dark Side
+(0) gains a class mastery bonus while at
+extreme alignment. In KOTOR 1 this bonus applies to the player character
+only. In KOTOR 2 it applies to both the player character and companions,
+and a base class's mastery stacks with its prestige class's mastery.
+
+Full Light Side grants +3 Strength
+for Guardians (and Weapon Masters or Marauders),
++3 Constitution for Sentinels (and
+Watchmen or Assassins), and +3
+Charisma (KOTOR 1) or Wisdom (KOTOR 2) for Consulars (and Jedi Masters or
+Sith Lords).
+
+Full Dark Side grants +1d8
+weapon damage on every armed attack (melee weapons, lightsabers, and
+blasters, excluding unarmed strikes) for Guardians, Weapon Masters, and
+Marauders. For Sentinels, Watchmen, and Assassins, full Dark Side grants
+poison immunity in KOTOR 1 or +3
+Dexterity in KOTOR 2. For Consulars, Jedi Masters, and Sith Lords, full
+Dark Side grants +50 maximum
+Force points.
+
+<a id="progression-mastery-light-min"></a>**Light Mastery Threshold** = **100** · `progression.mastery.light_min`
+
+Alignment must be at least 100 to gain Light Side mastery.
+
+<sub>Source: both games' alignment mastery threshold. Code: `sim::combat::sheet::Sheet::mastery_side_with_rules`.</sub>
+
+<a id="progression-mastery-dark-max"></a>**Dark Mastery Threshold** = **0** · `progression.mastery.dark_max`
+
+Alignment must be at most 0 to gain Dark Side mastery.
+
+<sub>Source: both games' alignment mastery threshold. Code: `sim::combat::sheet::Sheet::mastery_side_with_rules`.</sub>
+
+<a id="progression-mastery-ability-bonus"></a>**Mastery Ability Bonus** = **3** · `progression.mastery.ability_bonus`
+
+Class mastery ability bonuses grant +3 to the class's attribute per eligible class.
+
+<sub>Source: Both games' class mastery rules. Code: `sim::combat::sheet::Sheet::mastery_abilities_with_rules`.</sub>
+
+<a id="progression-mastery-guardian-dark-dice"></a>**Dark Guardian Damage Dice** = **1** · `progression.mastery.guardian_dark_dice`
+
+Dark Side Guardian, Weapon Master, or Marauder mastery adds 1d8 weapon damage per eligible class on every armed attack (excluding unarmed strikes).
+
+<sub>Source: Both games' class mastery rules. Code: `sim::combat::damage::weapon_roll_with_rules`.</sub>
+
+<a id="progression-mastery-guardian-dark-die"></a>**Dark Guardian Damage Die** = **8** · `progression.mastery.guardian_dark_die`
+
+Dark Side Guardian, Weapon Master, or Marauder mastery uses a d8 die.
+
+<sub>Source: Both games' class mastery rules. Code: `sim::combat::damage::weapon_roll_with_rules`.</sub>
+
+<a id="progression-mastery-consular-dark-fp"></a>**Dark Consular Force Bonus** = **50** · `progression.mastery.consular_dark_fp`
+
+Dark Side Consular, Jedi Master, or Sith Lord mastery adds +50 maximum Force points per eligible class.
+
+<sub>Source: Both games' class mastery rules. Code: `sim::combat::sheet::Sheet::force_points_with_rules`.</sub>
 
 ## <a id="world"></a>The World
 

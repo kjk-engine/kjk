@@ -33,6 +33,7 @@ impl SimRng {
         rng
     }
 
+    #[inline]
     pub fn next_u32(&mut self) -> u32 {
         let old = self.state;
         self.state = old.wrapping_mul(MULTIPLIER).wrapping_add(self.stream);
@@ -41,6 +42,7 @@ impl SimRng {
     }
 
     /// Uniform in `0..bound` without modulo bias; `bound` is at least 1.
+    #[inline]
     pub fn below(&mut self, bound: u32) -> u32 {
         assert!(bound > 0, "below(0) has no values");
         // Reject the low values that would make some results more likely.
@@ -54,15 +56,18 @@ impl SimRng {
     }
 
     /// Uniform in `[0, 1)`, from 24 bits, so every value is exact in f32.
+    #[inline]
     pub fn unit(&mut self) -> f32 {
         (self.next_u32() >> 8) as f32 * (1.0 / 16_777_216.0)
     }
 
     /// Uniform in `[low, high)`.
+    #[inline]
     pub fn range(&mut self, low: f32, high: f32) -> f32 {
         low + (high - low) * self.unit()
     }
 
+    #[inline]
     pub fn encode(&self, out: &mut Writer) {
         out.u64(self.state);
         out.u64(self.stream);
@@ -82,6 +87,7 @@ impl SimRng {
 }
 
 /// SplitMix64's step: the golden ratio's 64 bits on, then `mix64`.
+#[inline]
 fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(GOLDEN_64);
     mix64(*state)
@@ -91,6 +97,7 @@ fn splitmix64(state: &mut u64) -> u64 {
 pub const GOLDEN_64: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// SplitMix64's finaliser: every bit of `z` spread over every bit out.
+#[inline]
 pub fn mix64(mut z: u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -101,6 +108,7 @@ pub fn mix64(mut z: u64) -> u64 {
 /// a time window's number, an entity and a salt, the same on every machine
 /// and drawing nothing (minds' aim, swings and choices: what prediction
 /// may repeat).
+#[inline]
 pub fn hashed(window: u64, id: u32, salt: u64) -> f32 {
     let z = window
         .wrapping_mul(GOLDEN_64)

@@ -202,7 +202,7 @@ fn gaps(fired: &[Fired]) -> Vec<u64> {
 
 pub fn probes() -> Checks {
     type Case = fn() -> Result<String, String>;
-    let cases: [(&'static str, Case); 18] = [
+    let cases: [(&'static str, Case); 20] = [
         ("pair_hands_alternate", alternate),
         ("pair_hands_to_hit", to_hit),
         ("pair_two_weapon_ranks", ranks),
@@ -221,6 +221,11 @@ pub fn probes() -> Checks {
         ("pair_holster_draw_plain", holster_draw),
         ("pair_holster_draw_burst", holster_burst),
         ("pair_state_round_trip", round_trip),
+        ("repeater_rapid_and_sniper_shot_scaling", repeater_specials),
+        (
+            "pair_offhand_keeps_attack_torso",
+            offhand_keeps_attack_torso,
+        ),
     ];
     cases.into_iter().map(|(name, run)| (name, run())).collect()
 }
@@ -792,4 +797,113 @@ fn holster_burst() -> Result<String, String> {
         );
     }
     check(!failed, out)
+}
+
+/// A heavy repeating blaster (`base_item = 24`, `refire_ms = 100`,
+/// `pace_ms = 80`) scales its Rapid Shot burst bolts and Sniper Shot to at
+/// least `min_cadence_ms` (`350 ms`) instead of leaving them at basic-spray
+/// `80 ms`, while a blaster pistol (`800 ms`) is unchanged.
+fn repeater_specials() -> Result<String, String> {
+    use crate::combat::bar::FeatLine;
+    use crate::combat::picks::Picks;
+    use crate::combat::sheet::{Blaster, Delivery, Weapon, damage_types};
+    let repeater = Weapon {
+        delivery: Delivery::Blaster(Blaster::Repeater),
+        ..Weapon::plain(
+            24,
+            2,
+            8,
+            (1, 2),
+            damage_types::ENERGY,
+            [
+                feats::PROFICIENCY_BLASTER,
+                feats::WEAPON_FOCUS_BLASTER,
+                feats::WEAPON_SPEC_BLASTER,
+            ],
+        )
+    };
+    let mut rapid_sheet = Sheet {
+        weapons: [Some(repeater), None],
+        feats: feats::RAPID_SHOT
+            .iter()
+            .fold(Sheet::dev_soldier().feats, |r, f| r.with(*f)),
+        ..Sheet::dev_soldier()
+    };
+    Picks::set(&mut rapid_sheet, 0, FeatLine::RapidShot);
+    let mut r_range = Range::new(rapid_sheet)?;
+    r_range.run(200, idle());
+    r_range.run(MSEC, feat());
+    r_range.run(600, idle());
+    let rapid_cadences: Vec<u32> = r_range.fired.iter().map(|f| f.cadence).collect();
+    let rapid_floor = rules::feats::specials::rapid_shot::MIN_CADENCE_MS;
+
+    let mut sniper_sheet = Sheet {
+        weapons: [Some(repeater), None],
+        feats: feats::SNIPER_SHOT
+            .iter()
+            .fold(Sheet::dev_soldier().feats, |r, f| r.with(*f)),
+        ..Sheet::dev_soldier()
+    };
+    Picks::set(&mut sniper_sheet, 0, FeatLine::SniperShot);
+    let mut s_range = Range::new(sniper_sheet)?;
+    s_range.run(200, idle());
+    s_range.run(600, feat());
+    s_range.run(200, idle());
+    let sniper_cadence = s_range.fired.first().map(|f| f.cadence);
+    let sniper_floor = rules::feats::specials::sniper_shot::MIN_CADENCE_MS;
+
+    let mut pistol_sheet = Sheet {
+        weapons: [Sheet::dev_soldier().weapons[0], None],
+        feats: feats::RAPID_SHOT
+            .iter()
+            .fold(Sheet::dev_soldier().feats, |r, f| r.with(*f)),
+        ..Sheet::dev_soldier()
+    };
+    Picks::set(&mut pistol_sheet, 0, FeatLine::RapidShot);
+    let mut p_range = Range::new(pistol_sheet)?;
+    p_range.run(200, idle());
+    p_range.run(MSEC, feat());
+    p_range.run(600, idle());
+    let pistol_cadence = p_range.fired.first().map(|f| f.cadence);
+
+    let ok = rapid_cadences.len() == 4
+        && rapid_cadences.iter().all(|&c| c == rapid_floor)
+        && sniper_cadence == Some(sniper_floor)
+        && pistol_cadence == Some(800);
+    check(
+        ok,
+        format!(
+            "repeater rapid {rapid_cadences:?}, sniper {sniper_cadence:?}, pistol {pistol_cadence:?}"
+        ),
+    )
+}
+
+/// While dual pistols wind down after an offhand shot, an active offhand shot
+/// timer (`shooting.off_ms > 0`) keeps `BOTH_ATTACK2` instead of prematurely
+/// overwriting torso to `TORSO_WEAPONREADY2` when the main-hand timer hits zero first.
+fn offhand_keeps_attack_torso() -> Result<String, String> {
+    let mut range = Range::new(pair())?;
+    range.run(200, idle());
+    while range.fired.len() < 2 {
+        range.run(MSEC, firing());
+    }
+    let mut off_ticks = 0u32;
+    let mut kept_attack = 0u32;
+    for _ in 0..120 {
+        range.run(MSEC, idle());
+        if let Some(me) = range.last.as_ref().and_then(|s| s.own(Seat(0)))
+            && let (Some(f), Some(ps)) = (me.fighter.as_ref(), me.player.as_ref())
+            && f.weapon_wait_ms <= 0
+            && f.shooting.off_ms > 0
+        {
+            off_ticks += 1;
+            if ps.torso.anim == crate::motion::Anim::BOTH_ATTACK2 {
+                kept_attack += 1;
+            }
+        }
+    }
+    check(
+        off_ticks > 0 && kept_attack == off_ticks,
+        format!("off_ticks={off_ticks} kept_attack={kept_attack}"),
+    )
 }

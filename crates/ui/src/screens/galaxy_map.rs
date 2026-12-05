@@ -77,9 +77,11 @@ impl GalaxyMap {
             .find(|planet| Some(planet.row) == self.chosen)
     }
 
-    /// The host may travel to the chosen planet.
+    /// The host may travel to the chosen planet (never the planet already occupied).
     fn travels(&self, galaxy: &GalaxyView) -> bool {
-        galaxy.host && self.chosen(galaxy).is_some_and(|planet| planet.selectable)
+        galaxy.host
+            && self.chosen != galaxy.current
+            && self.chosen(galaxy).is_some_and(|planet| planet.selectable)
     }
 }
 

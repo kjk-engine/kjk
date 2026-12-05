@@ -20,7 +20,7 @@ use crate::patch::{
 };
 use crate::scripts::compile_mod_scripts;
 use crate::solver::SolvedMod;
-use crate::text::{TalkLine, assign, mod_text_lines, resolve_text_keys};
+use crate::text::{LineNumbers, TalkLine, assign, mod_text_lines, resolve_text_keys};
 use fmt_odyssey::text::CodePage;
 
 const MAX_REC_DIR_DEPTH: usize = 32;
@@ -317,6 +317,7 @@ impl RecordDB {
         mods: &[SolvedMod],
     ) -> Result<Self, RecordError> {
         let talk_lines = mods_talk_lines(base, mods)?;
+        let numbers = LineNumbers::of(&talk_lines);
         let mut loaded: Vec<(String, Vec<RecordPatch>)> = Vec::new();
         for m in mods {
             let records_dir = m.root.join("records");
@@ -330,7 +331,7 @@ impl RecordDB {
                 let mut parsed =
                     parse_record_file(&full_path, &display).map_err(RecordError::Parse)?;
                 for patch in &mut parsed {
-                    resolve_text_keys(patch, &talk_lines).map_err(|detail| {
+                    resolve_text_keys(patch, &numbers).map_err(|detail| {
                         invalid_patch(&m.manifest.id, &patch.source_file, &patch.record, detail)
                     })?;
                 }
@@ -1434,6 +1435,13 @@ fn update_existing_gff_value(
             *dst = u32::try_from(*i).map_err(|_| format!("`{label}` out of strref range: {i}"))?;
             Ok(())
         }
+        (GffValue::StrRef(dst), FieldValue::Table(map))
+            if map.len() == 1 && map.contains_key("strref") =>
+        {
+            let table = table_to_locstring(map, label)?;
+            *dst = table.strref;
+            Ok(())
+        }
         (GffValue::Float(bits), FieldValue::Float(f)) => {
             *bits = (*f as f32).to_bits();
             Ok(())
@@ -1477,6 +1485,15 @@ fn update_existing_gff_value(
                 set_struct_field(child, k, v)?;
             }
             Ok(())
+        }
+        (slot, FieldValue::Table(map))
+            if map.contains_key("strref")
+                && is_locstring_table(map)
+                && !matches!(slot, GffValue::Struct(_)) =>
+        {
+            Err(format!(
+                "`{label}` is not a localized string or a string reference, so it cannot name a talk-table line"
+            ))
         }
         (slot, other) => {
             *slot = new_gff_value(other, label)?;
@@ -1523,7 +1540,7 @@ fn new_gff_value(val: &FieldValue, label: &str) -> Result<GffValue, String> {
     }
 }
 
-fn is_locstring_table(map: &BTreeMap<String, FieldValue>) -> bool {
+pub(crate) fn is_locstring_table(map: &BTreeMap<String, FieldValue>) -> bool {
     !map.is_empty() && map.keys().all(|k| matches!(k.as_str(), "strref" | "text"))
 }
 

@@ -388,7 +388,9 @@ fn break_open(
 ) -> bool {
     state.lock = lock::UNLOCKED;
     match facts.kind {
-        ObjectKind::Door if state.state == 0 => state.open_by_other(facts.opening(from)),
+        ObjectKind::Door if state.state == 0 => {
+            state.open_by_other(facts.opening(from), facts.open_ms)
+        }
         ObjectKind::Placeable if facts.container && !death => state.state = look::OPEN,
         ObjectKind::Placeable => state.state = look::DEAD,
         _ => {}

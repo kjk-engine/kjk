@@ -31,6 +31,11 @@ pub fn probes() -> Checks {
         ("crashed_run_forgotten_in_play", forgotten()),
         ("issue_form_filled_in", filled_in()),
         ("screenshot_key", screenshot_key()),
+        ("camera_pose_round_trip", camera_pose_round_trip()),
+        (
+            "camera_capture_tracks_scene_camera",
+            camera_capture_tracks_scene_camera(),
+        ),
     ];
     let _ = std::fs::remove_dir_all(&root);
     checks
@@ -50,6 +55,8 @@ fn filled_in() -> Result<String, String> {
         "template=bug.md",
         "&title=Sword%20shows%20as%20a%20pistol%20%26%20more&",
         "%2A%2Akjk%20version%3A%2A%2A%200.1.0%20%28abc%29",
+        "%3E%20%5B%21WARNING%5D",
+        "NO%20ZIP%20YET",
         "-%20%5B%20%5D%20I%20dragged%20and%20dropped%20the%20report%20zip",
     ];
     let long = issue_url(&"é".repeat(9000), "v", &me);
@@ -367,4 +374,105 @@ fn screenshot_key() -> Result<String, String> {
             && wrong.is_empty(),
         format!("bound to {print:?}; kept over a screen and a conversation {kept:?}; {wrong:?}"),
     )
+}
+
+fn camera_pose_round_trip() -> Result<String, String> {
+    let cases = [
+        ([-12.5, 4.25, 3.8], -150.0_f32, -35.0_f32, 70.0_f32),
+        ([55.63, 50.05, 3.90], -45.0, 0.0, 65.0),
+        ([48.54, 18.97, 4.03], 35.0, 25.0, 75.0),
+        ([0.0, 0.0, 1.8], 135.0, -17.0, 80.0),
+    ];
+    let mut bad = Vec::new();
+    for (position, yaw, pitch, fov) in cases {
+        let pose = console::CameraPose {
+            position,
+            yaw,
+            pitch,
+            fov: Some(fov),
+        };
+        let xf = crate::scene::camera_transform(&pose);
+        let back = crate::walk::pose(&xf);
+        let line = camera_line(
+            &xf,
+            &Projection::Perspective(PerspectiveProjection {
+                fov: fov.to_radians(),
+                ..default()
+            }),
+        );
+        let expected_line = format!(
+            "camera {:.2} {:.2} {:.2} {yaw:.1} {pitch:.1} {fov:.0}\n",
+            position[0], position[1], position[2]
+        );
+        let ok = (0..3).all(|i| (back.position[i] - position[i]).abs() < 1e-3)
+            && (back.yaw - yaw).abs() < 0.05
+            && (back.pitch - pitch).abs() < 0.05
+            && line == expected_line;
+        if !ok {
+            bad.push(format!(
+                "got {back:?} line={line:?}, expected {expected_line:?}"
+            ));
+        }
+    }
+    check(bad.is_empty(), format!("{bad:?}"))
+}
+
+fn camera_capture_tracks_scene_camera() -> Result<String, String> {
+    use bevy::input::mouse::AccumulatedMouseMotion;
+    let mut app = App::new();
+    app.init_resource::<Time>()
+        .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
+        .init_resource::<AccumulatedMouseMotion>()
+        .add_systems(Update, crate::scene::fly);
+
+    let first = console::CameraPose {
+        position: [55.63, 50.05, 3.90],
+        yaw: 61.0,
+        pitch: -17.0,
+        fov: Some(70.0),
+    };
+    let second = console::CameraPose {
+        position: [48.54, 18.97, 4.03],
+        yaw: -90.0,
+        pitch: 12.0,
+        fov: Some(70.0),
+    };
+    let cam = app
+        .world_mut()
+        .spawn((
+            Camera3d::default(),
+            crate::scene::camera_transform(&first),
+            Projection::Perspective(PerspectiveProjection {
+                fov: 70.0_f32.to_radians(),
+                ..default()
+            }),
+            crate::scene::FlyCamera {
+                yaw: -118.8,
+                pitch: -17.0,
+            },
+        ))
+        .id();
+
+    // Stepping `fly` with no input leaves the placed `SceneCamera` untouched
+    // rather than overwriting it with stale `FlyCamera` angles.
+    app.update();
+    let capture = |world: &mut World| -> Option<String> {
+        let mut q =
+            world.query_filtered::<(&Transform, &Projection), crate::lifecycle_view::SceneCamera>();
+        let (xf, proj) = q.iter(world).next()?;
+        Some(camera_line(xf, proj))
+    };
+    let cap1 = capture(app.world_mut());
+
+    // Place a second camera orientation (simulating play updating the camera).
+    *app.world_mut().get_mut::<Transform>(cam).expect("cam") =
+        crate::scene::camera_transform(&second);
+    app.update();
+    let cap2 = capture(app.world_mut());
+
+    let ok = cap1.as_deref() == Some("camera 55.63 50.05 3.90 61.0 -17.0 70\n")
+        && cap2.as_deref() == Some("camera 48.54 18.97 4.03 -90.0 12.0 70\n")
+        && cap1 != cap2;
+    check(ok, format!("cap1={cap1:?} cap2={cap2:?}"))
 }

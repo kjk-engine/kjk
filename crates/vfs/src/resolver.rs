@@ -423,13 +423,26 @@ impl TalkTable {
         }
     }
 
-    /// This talk table (read anew) with `lines` appended after the file's
-    /// own lines. The first of them gets the strref that is the file's line
-    /// count.
+    /// This talk table with `lines` appended after the file's own lines.
+    /// The first of them gets the strref that is the file's line count.
+    /// When this table already read the file and has no lines added or
+    /// lent, the new table starts from a copy of what it read, so the file
+    /// is not read and parsed a second time. Otherwise it is read anew.
     pub fn adding(&self, lines: Arc<[TlkEntry]>) -> TalkTable {
+        let read: Arc<OnceLock<Option<Arc<Tlk>>>> = Arc::default();
+        if self.lent.is_none()
+            && self.added.is_none()
+            && let Some(Some(tlk)) = self.read.get()
+        {
+            let mut tlk = Tlk::clone(tlk);
+            for line in lines.iter() {
+                tlk.append(line.clone());
+            }
+            let _ = read.set(Some(Arc::new(tlk)));
+        }
         TalkTable {
             path: self.path.clone(),
-            read: Arc::default(),
+            read,
             lent: self.lent.clone(),
             added: Some(lines),
         }

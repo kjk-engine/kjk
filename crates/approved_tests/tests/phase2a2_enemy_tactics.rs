@@ -20,6 +20,7 @@ fn power(row: u16, kind: Kind) -> Option_ {
         kind,
         droids_only: false,
         running: false,
+        heals_caster: false,
     }
 }
 

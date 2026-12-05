@@ -305,3 +305,66 @@ fn holstered() -> Result<String, String> {
         format!("bloomed {bloomed:?}, first shot drawn again {after:?}"),
     )
 }
+
+/// While jumping, a multi-pellet shotgun's pellet cone stays fixed at
+/// `weapons::primary(Blaster::Sonic).spread` around its swayed center
+/// (`bloom::shot_spread_and_sway_with_rules`) rather than ballooning to the
+/// full airborne `shot_cone`.
+pub fn airborne_shotgun_spread_probes() -> Checks {
+    let mut range = match Range::new(armed(Blaster::Sonic, false), Blaster::Sonic) {
+        Ok(range) => range,
+        Err(why) => return vec![("airborne_shotgun_stage", Err(why))],
+    };
+    let jump_fire = Command {
+        up: 127,
+        buttons: buttons::ATTACK,
+        ..pressing(0)
+    };
+    let mut air_volleys: Vec<Vec<Vec3>> = Vec::new();
+    let mut last_from: Option<u64> = None;
+    for _ in 0..80 {
+        let tick = range.world.tick() + 1;
+        let mut input = TickInput::default();
+        input.insert(Seat(0), jump_fire);
+        let snapshot = crate::step(&mut range.world, tick, &input, MSEC, StepReason::Authority);
+        let Some(me) = snapshot.body(Seat(0)) else {
+            continue;
+        };
+        let Some(ps) = me.player else {
+            continue;
+        };
+        if ps.ground.is_some() {
+            continue;
+        }
+        let now = snapshot.time_ms;
+        let dirs: Vec<Vec3> = snapshot
+            .entities
+            .iter()
+            .filter_map(|e| e.missile)
+            .filter(|m| m.owner == me.id && m.from_ms == now)
+            .map(|m| m.velocity)
+            .collect();
+        if dirs.len() > 1 && last_from != Some(now) {
+            last_from = Some(now);
+            air_volleys.push(dirs);
+        }
+    }
+    let fixed = weapons::primary(Blaster::Sonic).spread;
+    let max_from_center = air_volleys
+        .iter()
+        .flat_map(|v| {
+            let center = v[0];
+            v[1..].iter().map(move |dir| between(center, *dir))
+        })
+        .fold(0.0f32, f32::max);
+    vec![(
+        "airborne_shotgun_pellets_stay_within_fixed_spread",
+        check(
+            !air_volleys.is_empty() && max_from_center <= fixed + SLACK,
+            format!(
+                "airborne volleys={}, max_from_center={max_from_center:.2}°, fixed_spread={fixed:.2}°",
+                air_volleys.len()
+            ),
+        ),
+    )]
+}

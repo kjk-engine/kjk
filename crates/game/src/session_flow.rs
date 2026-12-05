@@ -345,13 +345,17 @@ fn prepare(intent: SessionIntent, player: bool) -> Receiver<Progress> {
                 let inexact = |why: &str| offer(&id, why);
                 read(save).inspect_err(|why| inexact(why)).and_then(|save| {
                     let stage = new_game(campaign);
-                    if save.is_none() {
+                    let globals = if save.is_none() {
                         status(format!("Loading {stage}"));
-                    }
+                        crate::menu_figure::new_game_globals(campaign)
+                    } else {
+                        Vec::new()
+                    };
                     let options = play::Options {
                         save: save.as_ref(),
                         inexact: Some(&inexact),
                         made: character.as_ref().map(crate::persona::Made::Desc),
+                        globals: &globals,
                         ..solo_options(stage)?
                     };
                     play::load(&discovery, &options)
@@ -458,6 +462,11 @@ pub(crate) fn host_from_lobby(
             let _ = sender.send(Progress::Status(text));
         };
         status(ui::strings::LOBBY_LOADING_HOST.to_string());
+        let globals = if save.is_none() {
+            crate::menu_figure::new_game_globals(Some(game))
+        } else {
+            Vec::new()
+        };
         let result = crate::netem_conditions(None).and_then(|conditions| {
             crate::host_session(
                 &discovery,
@@ -476,7 +485,10 @@ pub(crate) fn host_from_lobby(
                     aim: None,
                     sim_blades: false,
                     save: save.as_ref(),
-                    party: crate::ByHandParty::default(),
+                    party: crate::ByHandParty {
+                        globals: &globals,
+                        ..crate::ByHandParty::default()
+                    },
                     password: None,
                     made: character.as_ref(),
                     steam: true,
