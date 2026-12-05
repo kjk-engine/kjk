@@ -595,6 +595,7 @@ fn rules() -> Checks {
         companion_abilities(),
         dialogue_feats(),
         alignment_mastery(),
+        tsl_created_character_unarmed_dueling(),
     ]
 }
 
@@ -2650,4 +2651,117 @@ fn alignment_mastery() -> (&'static str, Result<String, String>) {
             ),
         ),
     )
+}
+
+/// Creating a character in a TSL module preserves `flags::TSL`, and
+/// Dueling adds its attack and defense bonuses while unarmed (both on the
+/// sheet and in live unarmed combat hits).
+fn tsl_created_character_unarmed_dueling() -> (&'static str, Result<String, String>) {
+    use crate::combat::sheet::flags;
+    use crate::creation::Creation;
+    use crate::levels::{Choices, Classes};
+    use crate::module::{ObjectData, ObjectKind, Placement, Repute};
+    use crate::persona::Persona;
+    use crate::{Guests, StepReason, TickInput, WorldConfig};
+
+    let run = || -> Result<String, String> {
+        let mut classes = Classes::default();
+        classes.classes.push(class(&[feats::DUELING[0]], &[]));
+        classes.classes[0].hit_die = 10;
+        let library = crate::probe::library("", Vec::<(&str, _)>::new()).with_classes(classes);
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("no ground")?).clone();
+        data.game = "tsl".into();
+        data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+        data.entry.position = crate::determinism::ground_point(-4.0, 0.0, 0.0);
+        data.placements.push(Placement::Own(ObjectData {
+            kind: ObjectKind::Creature,
+            tag: "dummy".into(),
+            sheet: Some(Sheet {
+                faction: factions::HOSTILE_1,
+                abilities: [10; 6],
+                defence: 10,
+                max_hp: 200,
+                ..Sheet::commoner()
+            }),
+            ..ObjectData::unknown(
+                "dummy",
+                crate::determinism::ground_point(-4.0, 1.0, 0.0),
+                180.0,
+            )
+        }));
+        let level = ground.with_module(data).with_scripts(library);
+        let mut world = SimWorld::new(
+            WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: [0.0; 3],
+                yaw: 0.0,
+                sheet: Sheet::commoner(),
+                guests: Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|e| e.to_string())?;
+        world.create(&Creation {
+            persona: Persona {
+                seat: crate::Seat(0),
+                appearance: 0,
+                gender: 0,
+                portrait: 0,
+                name: "Exile".into(),
+            },
+            abilities: [10, 10, 10, 10, 10, 10],
+            choices: Choices {
+                class: 0,
+                feats: vec![feats::DUELING[0]],
+                ..Choices::default()
+            },
+        })?;
+        let snap0 = world.snapshot();
+        let me = snap0.own(crate::Seat(0)).ok_or("no pc")?;
+        let pc = me.sheet.ok_or("no pc sheet")?;
+        let has_tsl = pc.flags & flags::TSL != 0;
+        let hand_atk = damage::in_hand(&pc, 0).attack_bonus;
+        let def_bonus = pc.defence() - i32::from(pc.defence);
+        let dummy = snap0
+            .entities
+            .iter()
+            .find(|e| e.id != me.id && e.fighter.is_some())
+            .ok_or("no dummy")?;
+        let yaw = (dummy.position[1] - me.position[1])
+            .atan2(dummy.position[0] - me.position[0])
+            .to_degrees();
+        let cmd = crate::Command {
+            angles: [0, crate::math::degrees_to_short(yaw), 0],
+            buttons: crate::input::buttons::ATTACK,
+            ..crate::Command::default()
+        };
+        let mut struck = false;
+        for tick in 1..=200u64 {
+            let mut input = TickInput::default();
+            input.insert(crate::Seat(0), cmd);
+            let snap = crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+            if let Some(d) = snap
+                .entities
+                .iter()
+                .find(|e| e.id == dummy.id)
+                .and_then(|e| e.fighter)
+                && d.hp < 200 * 100
+            {
+                struck = true;
+                break;
+            }
+        }
+        let detail = format!(
+            "has_tsl {has_tsl}, hand_atk {hand_atk}, def_bonus {def_bonus}, struck {struck}"
+        );
+        if has_tsl && hand_atk == 1 && def_bonus == 1 && struck {
+            Ok(detail)
+        } else {
+            Err(detail)
+        }
+    };
+    ("tsl_created_character_unarmed_dueling", run())
 }

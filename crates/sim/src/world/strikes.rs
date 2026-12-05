@@ -367,20 +367,31 @@ pub(super) fn strikes(
             (Some(strike), _) => (strike, personal_space),
             (None, Some(swing)) => (
                 Strike {
-                    weapon: Some(in_hand),
+                    weapon: Some(crate::combat::damage::in_hand_with_rules(
+                        &sheet,
+                        fighter.hand,
+                        book,
+                    )),
                     ..fists(swing.hit_ms, book)
                 },
                 humanoid_space_with_rules(personal_space, book),
             ),
             (None, None) => (
-                fists(
-                    punch_hit_ms_with_rules(
-                        anims,
-                        punch(fighter.saber.chain.wrapping_add(1)),
+                Strike {
+                    weapon: Some(crate::combat::damage::in_hand_with_rules(
+                        &sheet,
+                        fighter.hand,
                         book,
-                    ),
-                    book,
-                ),
+                    )),
+                    ..fists(
+                        punch_hit_ms_with_rules(
+                            anims,
+                            punch(fighter.saber.chain.wrapping_add(1)),
+                            book,
+                        ),
+                        book,
+                    )
+                },
                 humanoid_space_with_rules(personal_space, book),
             ),
         };

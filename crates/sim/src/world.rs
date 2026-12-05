@@ -1067,6 +1067,7 @@ impl SimWorld {
             .filter(|classes| !classes.classes.is_empty())
             .ok_or("no classes in this level")?;
         // The made character starts in the stance set its table row gives.
+        let tsl = self.level().game() == crate::combat::passive::Game::Tsl;
         let stance = stances::made_with(self.saber_rules(), self.level(), stances::SEAT);
         let mut players = self
             .world
@@ -1079,6 +1080,9 @@ impl SimWorld {
         let (mut made, career, unspent) =
             crate::creation::sheet(&classes, creation, sheet.0.faction)
                 .map_err(|refused| format!("creation refused: {refused:?}"))?;
+        if tsl {
+            made.flags |= crate::combat::sheet::flags::TSL;
+        }
         made.mastery = crate::combat::sheet::mastery::of_classes(&career, true);
         sheet.0 = made;
         fighting.0 = Fighter::of(&made);
