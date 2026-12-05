@@ -9,7 +9,6 @@
 //! install.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use net::handshake::Refusal;
@@ -29,16 +28,7 @@ const ROW: u16 = 282;
 /// The sample mod's module, built once per run, or `None` where it cannot be
 /// built.
 fn sith_bleed_bytes() -> Option<Vec<u8>> {
-    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    let dir = BUILT
-        .get_or_init(|| {
-            approved_tests::build_wasm(
-                &approved_tests::workspace().join("samples/mods/sith-bleed/wasm"),
-                &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wasm-mods"),
-            )
-        })
-        .as_ref()?;
-    Some(std::fs::read(dir.join("sith_bleed.wasm")).expect("the built module"))
+    approved_tests::sith_bleed_module(env!("CARGO_TARGET_TMPDIR"))
 }
 
 /// The module loaded with the init numbers `numbers`.
@@ -50,13 +40,7 @@ fn loaded(host: &Host, bytes: &[u8], numbers: &[f64]) -> GuestHandle {
 
 /// The native copy of the hook, as `sith_bleed_probes` registers it.
 fn native(bonus: u32, row: u16) -> impl DamageHook {
-    move |ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod| {
-        if ev.delivery == DeliveryKind::Lightsaber
-            && effects.iter().any(|lasting| lasting.spell == row)
-        {
-            acc.scale_percent(100 + bonus);
-        }
-    }
+    approved_tests::sith_bleed_native(bonus, row)
 }
 
 /// A hit's inputs: how it was struck, its damage, the power rows of the

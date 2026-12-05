@@ -195,6 +195,15 @@ impl ModHooks for ProfileMods {
     fn digest(&self) -> [u8; 32] {
         self.digest
     }
+
+    /// Checks each WASM mod's time in the step against
+    /// `wasm_host::STEP_ALLOWANCE`, and warns in the log when it took longer.
+    fn stepped(&self) {
+        #[cfg(feature = "wasm-mods")]
+        for guest in &self.guests {
+            guest.handle.end_step();
+        }
+    }
 }
 
 /// Puts the adapter of `handle`'s hook function `export` into its list of

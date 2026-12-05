@@ -1098,6 +1098,80 @@ fn co_op_builds(data: &Bleed) -> Result<String, String> {
     )
 }
 
+/// The ticks a rewind of `timing` steps again.
+const REWIND: u64 = 50;
+
+/// The step time of the lightsaber scene (`kjk sim rates --sith-bleed`, the
+/// findings in `docs/wasm-host-findings.md`): with no hooks, with the
+/// native copy of Sith Bleed's damage hook, and with the mod's WASM module
+/// as the profile loaded it. Each case runs `runs` times
+/// (`sim::timing::time`). The native case also counts the damage hook's
+/// calls with a second hook that does nothing else. The result is a
+/// Markdown table, or why the scene cannot be timed here.
+pub fn timing(runs: usize) -> Result<String, String> {
+    let data = match open() {
+        Err(Skip(why)) => return Err(format!("{why}: the lightsaber scene is not timed")),
+        Ok(data) => data?,
+    };
+    let stage = &data.stage;
+    let start = start_with(&data, caster(data.row), FAILS, |_| {})?;
+    let me = seat0(&start);
+    let (row, target) = (data.row, data.target);
+    let input = |last: &Snapshot| {
+        let mut input = sim::TickInput::default();
+        input.insert(sim::Seat(0), crate::scenes::aim(last, me, target, saber_press(row)(last.time_ms - start.time_ms)));
+        input
+    };
+    let make = || world(stage, &start).expect("the stage's world");
+    let calls = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let counted = |order: &[&str]| {
+        let mut hooks = damage_hooks(&data, order).expect("the stage's hooks");
+        let calls = calls.clone();
+        let count = move |_: &DamageCtx, _: &[LastingView], _: &mut DamageMod| {
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        };
+        let key = HookKey { priority: 0, mod_index: 1, entry: 0 };
+        hooks.damage.insert(key, Box::new(count)).expect("one hook at the counter's key");
+        hooks
+    };
+    damage_hooks(&data, &[MOD_ID])?;
+    let none = Hooks::default;
+    let native = || counted(&[NATIVE_ID]);
+    let wasm = || damage_hooks(&data, &[MOD_ID]).expect("the module's hook");
+    let cases = [
+        sim::timing::Case { name: "no hooks", hooks: &none },
+        sim::timing::Case { name: "native Sith Bleed damage hook", hooks: &native },
+        sim::timing::Case { name: "WASM Sith Bleed damage hook", hooks: &wasm },
+    ];
+    let ticks = SCENE_MS * u64::from(stage.rate.hz()) / 1000;
+    let scene = sim::timing::Scene {
+        level: &stage.level,
+        start: &start,
+        world: &make,
+        rate: stage.rate,
+        input: &input,
+        ticks,
+        rewind: REWIND,
+    };
+    let timed = sim::timing::time(&scene, &cases, runs);
+    if timed[1].end != timed[2].end || timed[0].end == timed[1].end {
+        return Err(format!("the end hashes differ from what the probe `native_and_wasm` finds: {timed:?}"));
+    }
+    let characters = start.entities.iter().filter(|entity| entity.fighter.is_some()).count();
+    // A rewind's steps are predictions, which run no damage hook.
+    let steps = runs as u64 * ticks;
+    Ok(format!(
+        "### Sith Bleed's lightsaber scene ({}, {} Hz, {ticks} ticks a run, median of {runs} runs)\n\n{}{}\n\
+         The damage hook ran {:.3} times in a step of the authority ({} calls in {steps} steps).\n",
+        std::env::consts::OS,
+        stage.rate.hz(),
+        sim::timing::header(REWIND),
+        sim::timing::rows(characters, &timed),
+        calls.load(std::sync::atomic::Ordering::Relaxed) as f64 / steps as f64,
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+    ))
+}
+
 /// A recording of a scene on the stage names the profile's digest, and it
 /// still does after it is written to bytes and read back. It replays in the
 /// level built with the profile. A level built without the profile refuses
@@ -1113,6 +1187,16 @@ fn replay_profile(data: &Bleed) -> Result<String, String> {
     let replays = read.play(level).is_ok_and(|end| end.hash() == read.end);
     let without = level.clone().with_mods(None);
     let refused = read.play(&without).err().and_then(|divergence| divergence.reason).unwrap_or_else(String::new);
+    // For a check of `kjk sim replay --profile` by hand: the recording and
+    // the profile it was made with, written to the folder that
+    // `KJK_SITH_BLEED_EXPORT` names.
+    if let Ok(folder) = std::env::var("KJK_SITH_BLEED_EXPORT") {
+        let folder = Path::new(&folder);
+        std::fs::create_dir_all(folder)
+            .and_then(|()| std::fs::write(folder.join("sith-bleed.kjkr"), run.recording.encode()))
+            .and_then(|()| std::fs::write(folder.join("sith-bleed.toml"), data.loaded.profile.to_toml()))
+            .map_err(|error| format!("{}: {error}", folder.display()))?;
+    }
     check(
         named && replays && refused.contains("Replay it with the profile it was made with"),
         format!("the recording names the profile {named}, replays {replays}; without the profile: \"{refused}\""),

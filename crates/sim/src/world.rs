@@ -1506,6 +1506,9 @@ impl SimWorld {
         }
         self.world.resource_mut::<Inputs>().0 = input.clone();
         self.schedule.run(&mut self.world);
+        if let Some(mods) = self.level().mods() {
+            mods.stepped();
+        }
     }
 }
 

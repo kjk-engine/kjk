@@ -2534,6 +2534,11 @@ pub(crate) enum SimVerb {
         /// Sim time per measurement, seconds
         #[arg(long, default_value_t = 10)]
         seconds: u64,
+        /// Also time Sith Bleed's lightsaber scene with no hooks, the
+        /// native hook and the mod's WASM module, in this many runs (needs
+        /// a KOTOR 2 install and the Rust target wasm32-unknown-unknown)
+        #[arg(long)]
+        sith_bleed: Option<usize>,
     },
     /// The sim's skeleton against the renderer's Ghoul2 player over saber
     /// moves (hand bolt, blade tip), its determinism hash, and a bolt's
@@ -2702,6 +2707,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
             hz,
             entities,
             seconds,
+            sith_bleed,
         } => {
             let rates: Option<Vec<sim::TickRate>> = hz
                 .split(',')
@@ -2711,11 +2717,22 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                 .split(',')
                 .map(|part| part.trim().parse().ok())
                 .collect();
-            match (rates, counts) {
+            let code = match (rates, counts) {
                 (Some(rates), Some(counts)) => sim_verbs::rates(&rates, &counts, seconds, 7),
                 _ => {
                     eprintln!("--hz and --entities take comma-separated numbers");
-                    ExitCode::from(2)
+                    return ExitCode::from(2);
+                }
+            };
+            match sith_bleed.map(sith_bleed_probes::timing) {
+                None => code,
+                Some(Ok(table)) => {
+                    println!("{table}");
+                    code
+                }
+                Some(Err(why)) => {
+                    eprintln!("{why}");
+                    ExitCode::FAILURE
                 }
             }
         }

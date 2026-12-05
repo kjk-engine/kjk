@@ -277,6 +277,16 @@ snapshot or a save, and a level's mods are not part of its digest. A world
 built from a snapshot, a save or a recording gets its hooks from the level
 it is built in.
 
+After every step, `SimWorld` calls `ModHooks::stepped` on its level's mods.
+The game uses it to warn in the log when a WASM mod's calls took longer
+than its allowance in that step (`docs/WASM.md`, section "The time a mod
+may take in one step"). The call returns nothing, and nothing it does
+reaches the world.
+
+A prediction step skips `world::harm::hurt`, which runs the status and the
+damage hooks. A client's rewind therefore runs neither kind of hook
+(`docs/wasm-host-findings.md`).
+
 With every list empty, each hook site asks `HookList::is_empty` once and
 does nothing else. The site does not build the slice of lasting effects
 either, and the enemy tactic site does not build its `AiView`. A world with no hooks therefore steps bit for bit as it did before

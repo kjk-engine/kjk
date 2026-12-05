@@ -76,6 +76,11 @@ pub trait ModHooks: Send + Sync {
     /// The digest of the profile, which co-op peers compare and a recording
     /// keeps (`Recording::profile`).
     fn digest(&self) -> [u8; 32];
+
+    /// Called after every step of a world built in a level that has these
+    /// mods. The game uses it to warn in the log when a mod's hooks took too
+    /// long in the step. Nothing it does reaches the world.
+    fn stepped(&self) {}
 }
 
 /// The empty lightsaber move list, for a site that runs no hooks.

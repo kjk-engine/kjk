@@ -180,6 +180,25 @@ loops forever stops after about 45 microseconds on an Apple M-series Mac.
 Because the count is in WebAssembly instructions, a call that runs out of
 fuel runs out at the same instruction on every peer.
 
+## The time a mod may take in one step
+
+Each `GuestHandle` adds up how long its guest's calls take on the
+machine's clock. After every step of a world whose level has the profile's
+mods, the sim calls `ModHooks::stepped`, and the game's `ProfileMods`
+calls `GuestHandle::end_step` for each WASM mod. When the mod's calls in
+that step took longer than `STEP_ALLOWANCE`, the step is counted
+(`GuestHandle::steps_over`). The first such step of a mod prints this
+warning to standard error:
+
+```text
+The WASM mod <id> took <n> microseconds in one step, and a mod may take <limit> microseconds in one step. The game may run slowly while this mod is loaded. Later steps over the limit are counted and not printed.
+```
+
+The clock's readings go only into the warning and the count. They never
+reach a hook's output, the sim's state or a snapshot's hash, so two peers
+with machines of different speeds still step alike. The reasons for the
+limit are in `docs/wasm-host-findings.md`.
+
 ## Faults
 
 `ModFault` has four variants, and each names the mod's ID:

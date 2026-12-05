@@ -116,6 +116,54 @@ pub fn build_wasm(folder: &std::path::Path, target_dir: &std::path::Path) -> Opt
     Some(target_dir.join("wasm32-unknown-unknown/release"))
 }
 
+/// The bytes of the test guest `name` from `crates/wasm_host/guests`, or
+/// `None` where the guests cannot be built (`build_wasm`). The guests are
+/// built once per test binary into `scratch`, the binary's
+/// `CARGO_TARGET_TMPDIR`.
+pub fn test_guest(scratch: &str, name: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("crates/wasm_host/guests"),
+                &PathBuf::from(scratch).join("wasm-guests"),
+            )
+        })
+        .as_ref()?;
+    Some(std::fs::read(dir.join(format!("{name}.wasm"))).expect("a built guest"))
+}
+
+/// The module of the sample mod Sith Bleed, built from
+/// `samples/mods/sith-bleed/wasm` once per test binary into `scratch`, the
+/// binary's `CARGO_TARGET_TMPDIR`, or `None` where it cannot be built
+/// (`build_wasm`).
+pub fn sith_bleed_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/sith-bleed/wasm"),
+                &PathBuf::from(scratch).join("wasm-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(std::fs::read(dir.join("sith_bleed.wasm")).expect("the built module"))
+}
+
+/// The native copy of Sith Bleed's damage hook, as the probe group `sith
+/// bleed` registers it: a lightsaber hit on a target with a running lasting
+/// effect of the power row `row` deals `bonus` percent more damage.
+pub fn sith_bleed_native(bonus: u32, row: u16) -> impl sim_core::hooks::DamageHook {
+    use sim_core::hooks::{DamageCtx, DamageMod, DeliveryKind, LastingView};
+    move |ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod| {
+        if ev.delivery == DeliveryKind::Lightsaber
+            && effects.iter().any(|lasting| lasting.spell == row)
+        {
+            acc.scale_percent(100 + bonus);
+        }
+    }
+}
+
 /// The pinned sim hash (`bumps/SIM_HASH`).
 pub fn pinned_hash() -> Result<String, String> {
     bumps::pinned_hash(&workspace())

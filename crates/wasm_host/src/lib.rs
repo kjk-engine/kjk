@@ -27,7 +27,8 @@ mod host;
 mod validate;
 
 pub use adapters::{
-    GuestHandle, WasmAiTactic, WasmDamageHook, WasmPowerEffect, WasmSaberMove, WasmStatusEffect,
+    GuestHandle, STEP_ALLOWANCE, WasmAiTactic, WasmDamageHook, WasmPowerEffect, WasmSaberMove,
+    WasmStatusEffect,
 };
 pub use fault::ModFault;
 pub use guest::{CALL_FUEL, Guest, INIT_FUEL};
