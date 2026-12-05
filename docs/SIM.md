@@ -118,9 +118,10 @@ shared replays run between Windows, Linux and macOS machines.
 ## Stages
 Every system in the tick's schedule (`build_schedule()` in
 `crates/sim/src/world/state.rs`) belongs to one named stage. A stage is a
-variant of `sim::Stage`. Each stage has a stable ID, such as
-`combat.sabers`, and belongs to one of ten phases (`sim::Phase`). Tests,
-tools and later mod hooks use the ID to refer to one system.
+variant of `sim::Stage`, which is `sim_core::Stage`. Each stage has a
+stable ID, such as `combat.sabers`, and belongs to one of ten phases
+(`sim::Phase`). Tests, tools and later mod hooks use the ID to refer to one
+system.
 
 The labels do not change the order or the conditions of the systems. Each
 system receives `.in_set(Stage::X)` in the place where the tuple names it.
@@ -190,7 +191,7 @@ To add a system to the tick:
 1. Choose its position in the tuple in `build_schedule()` and add it there
    with `.in_set(Stage::X)`.
 2. Add a row for `Stage::X` to the `stages!` table in
-   `crates/sim/src/world/stages.rs`, at the same position. The row names the
+   `crates/sim_core/src/stages.rs`, at the same position. The row names the
    ID, the phase and whether the system runs only on the authority.
 3. Add the ID at the same position in the pinned list of the approved test
    `stage_ids_are_pinned` (`crates/approved_tests/tests/phase2a1_stages.rs`).
@@ -202,6 +203,33 @@ checks that its stages run in the order of `Stage::ALL`. The test
 one. Do not order stages with `configure_sets(...).before(...)`. An ordering
 between sets can add a point where queued commands are applied, and that
 can change what the sim computes.
+
+## The core crate
+`sim_core` holds the code that would be the same in a game that is not
+KOTOR. It knows nothing of KOTOR or Jedi Academy. The mod host will depend
+on it, and so does `sim`, so both use the same types without the mod host
+depending on `sim`. The crate holds these items:
+- The byte form, which is `DecodeError`, `Writer` and `ByteReader`
+  (`sim_core::wire`).
+- The random number generator `SimRng` and its helpers (`sim_core::rng`).
+- The vector and angle functions (`sim_core::math`).
+- The entity ID `SimId` and the snapshot hash `SnapshotHash`.
+- The stage IDs `Stage` and `Phase` (`sim_core::stages`).
+
+`sim` re-exports each of these items at its old path, so `sim::SimId`,
+`sim::math::scale` and `sim::rng::hashed` still work. Some code stays in
+`sim` although it looks generic. `sim::wire::Reader` wraps a `ByteReader`
+and adds the versions of the stored formats, which `sim`'s build script
+writes. The tick rate types in `rate.rs` read `rules::engine::tick`.
+`sim::math` re-exports `collision::trig` beside the functions of
+`sim_core::math`.
+
+`sim_core` may depend only on `bevy_ecs` and `blake3`. `cargo xtask
+publish-check` and the approved test `phase2a1_sim_core` read
+`crates/sim_core/Cargo.toml` as text and fail when it names any other
+dependency. The rules audit (`rules::audit`) scans `crates/sim_core/src`
+as well as `crates/sim/src`, so a number the game plays by cannot hide in
+the core crate.
 
 ## Cross-platform check
 The approved test `sim_determinism` (docs/TESTS.md) runs the same run as
@@ -215,8 +243,8 @@ determinism bug. Locally, `kjk sim determinism --expect <hash>` checks it.
 
 That run builds no level from the games' data, so the code that does is
 guarded by clippy instead: every crate that decides sim state or a level's
-digest (`sim`, `collision`, `collision_odyssey`, `session`, `script_ncs`,
-`asset_odyssey`, `fmt_odyssey`) has a `clippy.toml` refusing the
+digest (`sim`, `sim_core`, `collision`, `collision_odyssey`, `session`,
+`script_ncs`, `asset_odyssey`, `fmt_odyssey`) has a `clippy.toml` refusing the
 platform's `sin`, `cos`, `tan`, `acos`, `atan2`, `hypot`, `powf`, `exp` and
 `ln`, which round their last bits differently between C libraries. A
 level built with them had another digest on Windows than on macOS, and

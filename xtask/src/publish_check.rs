@@ -141,6 +141,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
+    sim_core_firewall(&files, &mut findings);
+
     if findings.is_empty() {
         println!(
             "publish-check: {} files in the index, no findings",
@@ -157,6 +159,32 @@ pub fn run(args: &[String]) -> Result<(), String> {
         findings.len(),
         files.len()
     ))
+}
+
+/// Refuses a dependency of `sim_core` other than `bevy_ecs` and `blake3`,
+/// read from the staged text of its `Cargo.toml`.
+fn sim_core_firewall(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
+    let path = rules::audit::SIM_CORE_MANIFEST;
+    let Some((_, content)) = files.iter().find(|(file, _)| file == path) else {
+        findings.push(Finding {
+            path: path.to_string(),
+            line: 0,
+            what: "the manifest of sim_core is missing, so its dependencies cannot be checked"
+                .to_string(),
+        });
+        return;
+    };
+    let manifest = String::from_utf8_lossy(content);
+    for name in rules::audit::foreign_core_dependencies(&manifest) {
+        findings.push(Finding {
+            path: path.to_string(),
+            line: 0,
+            what: format!(
+                "sim_core depends on `{name}`. It may depend only on {}.",
+                rules::audit::SIM_CORE_DEPENDENCIES.join(" and ")
+            ),
+        });
+    }
 }
 
 /// `cargo xtask email-hash`: each line of stdin, an address, as the hash
