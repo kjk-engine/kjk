@@ -31,7 +31,7 @@ pub fn parse_power_toml(text: &str, display: &str, by: &str) -> Result<Vec<Power
         .map_err(|err| format!("{display}: invalid TOML: {err}"))?;
     if let Some((key, _)) = doc.iter().find(|(key, _)| *key != "power") {
         return Err(format!(
-            "{display}: unknown top-level key `{key}`; only `[[power]]` entries are allowed"
+            "{display}: unknown top-level key `{key}`. Only `[[power]]` entries are allowed"
         ));
     }
     let Some(entries) = doc.get("power") else {
@@ -51,7 +51,7 @@ pub fn parse_power_toml(text: &str, display: &str, by: &str) -> Result<Vec<Power
 fn shape(entry: &dyn TableLike, display: &str, by: &str) -> Result<PowerShape, String> {
     if let Some((key, _)) = entry.iter().find(|(key, _)| !KEYS.contains(key)) {
         return Err(format!(
-            "{display}: unknown key `{key}`; the keys are `row`, `shape` and `level`"
+            "{display}: unknown key `{key}`. The keys are `row`, `shape` and `level`"
         ));
     }
     let text = |key: &str| {

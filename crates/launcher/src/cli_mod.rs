@@ -541,7 +541,7 @@ fn powers_checked(
         let what = format!("{}: power `{}`", shape.by, shape.row);
         let power = force::shape_named(&shape.shape).ok_or_else(|| {
             format!(
-                "{what}: unknown shape `{}`; the shapes are {}",
+                "{what}: unknown shape `{}`. The shapes are {}",
                 shape.shape,
                 names.join(", ")
             )
@@ -559,7 +559,7 @@ fn powers_checked(
         let shaped = first_party.and_then(|&(_, row)| force::of_row(row));
         if let Some((power, level)) = shaped {
             return Err(format!(
-                "{what}: `{label}` is a first-party row that already casts as `{}` at level {level}; a mod cannot change it",
+                "{what}: `{label}` is a first-party row that already casts as `{}` at level {level}, and a mod cannot change it",
                 force::shape_name(power)
             ));
         }
@@ -568,7 +568,7 @@ fn powers_checked(
                 format!("{what}: no record and no first-party row defines the label `{label}`");
             match alone {
                 true => warnings.push(format!(
-                    "{missing}; another mod in the load order must define it"
+                    "{missing}. Another mod in the load order must define it"
                 )),
                 false => return Err(missing),
             }
@@ -578,7 +578,7 @@ fn powers_checked(
             .find(|later| later.row.eq_ignore_ascii_case(&label))
         {
             warnings.push(format!(
-                "power `{label}` is declared by {} and by {}; the later declaration, by {}, wins",
+                "power `{label}` is declared by {} and by {}. The later declaration, by {}, wins",
                 shape.by, later.by, later.by
             ));
         }
