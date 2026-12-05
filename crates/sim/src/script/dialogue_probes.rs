@@ -367,6 +367,7 @@ fn told() -> Told {
             },
         ],
         tokens: BTreeMap::from([(0, "Revan".to_string())]),
+        picked: None,
     }
 }
 

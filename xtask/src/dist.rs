@@ -177,53 +177,37 @@ pub fn run(args: &[String]) -> Result<(), String> {
         licences.push((third_party_licenses(&root, program, features, &page)?, page));
     }
     if !skip_build {
+        let base_flags = existing_rustflags();
         let remaps = remaps(&root);
-        // One cargo run each: the editor's crates and features never touch
-        // kjk's build. Both run at once, each in a build folder of its own
-        // (one folder takes one cargo run at a time): fat LTO optimises kjk
-        // on one core for most of its build, and the editor builds on the
-        // other cores meanwhile.
-        let mut builds = Vec::new();
+        // One cargo run each in the shared target folder: the editor's crates
+        // and features never touch kjk's build. Built sequentially so kjk's
+        // fat LTO gets all of the machine's RAM (critical on 7 GB macOS CI
+        // runners) instead of fighting a concurrent editor LTO, and without a
+        // duplicate `target/editor` folder bloating the CI cache.
         for (program, features) in programs {
             // kjk laid out by where a profile says its time goes (`cargo
             // xtask pgo`); a function changed since the profile was made is
             // built as without one, unwarned.
-            let mut flags = remaps.clone();
+            let mut flags = base_flags.clone();
+            flags.extend(remaps.iter().cloned());
             if let Some(profile) = profile.as_ref().filter(|_| program.package == KJK.package) {
                 flags.push(format!("-Cprofile-use={}", profile.display()));
                 flags.push("-Cllvm-args=-no-pgo-warn-mismatch".to_string());
             }
-            let build = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+            let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
                 .current_dir(&root)
                 .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"))
-                .args(["build", "--profile", "dist", "-p", program.package])
-                .arg("--target-dir")
-                .arg(build_dir(&root, &program))
+                .args(["build", "--profile", program.profile, "-p", program.package])
                 .args(features)
-                .spawn()
-                .map_err(|error| format!("cargo build: {error}"))?;
-            builds.push((program, build));
-        }
-        // Both are waited for before a failure is reported, so neither is
-        // left running.
-        let mut failed = Vec::new();
-        for (program, mut build) in builds {
-            let status = build
-                .wait()
+                .status()
                 .map_err(|error| format!("cargo build: {error}"))?;
             if !status.success() {
-                failed.push(program.package);
+                return Err(format!("dist: the build of {} failed", program.package));
             }
-        }
-        if !failed.is_empty() {
-            return Err(format!(
-                "dist: the build of {} failed",
-                failed.join(" and ")
-            ));
         }
     }
     let built = |program: &Program| {
-        let built = build_dir(&root, program).join("dist").join(program.file());
+        let built = target_dir(&root).join(program.profile).join(program.file());
         if built.is_file() {
             Ok(built)
         } else {
@@ -341,6 +325,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
 struct Program {
     /// Its binary's name, without `.exe`.
     binary: &'static str,
+    /// Its Cargo profile (`dist` for kjk, `dist-editor` for the save editor).
+    profile: &'static str,
     /// Its package, and its crate's manifest (which `cargo about` reads).
     package: &'static str,
     manifest: &'static str,
@@ -365,6 +351,7 @@ impl Program {
 
 const KJK: Program = Program {
     binary: "kjk",
+    profile: "dist",
     package: "launcher",
     manifest: "crates/launcher/Cargo.toml",
     licences: "THIRD-PARTY-LICENSES.html",
@@ -376,6 +363,7 @@ const KJK: Program = Program {
 
 const EDITOR: Program = Program {
     binary: "kjk-save-editor",
+    profile: "dist-editor",
     package: "save_editor",
     manifest: "crates/save_editor/Cargo.toml",
     licences: "THIRD-PARTY-LICENSES-save-editor.html",
@@ -517,19 +505,22 @@ fn notices(guide: &str) -> Option<String> {
     Some(text)
 }
 
-pub(crate) fn target_dir(root: &Path) -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from)
+/// Caller-supplied rustflags (`CARGO_ENCODED_RUSTFLAGS` takes precedence over
+/// `RUSTFLAGS`, matching Cargo) so CI or local linker overrides are preserved.
+fn existing_rustflags() -> Vec<String> {
+    if let Ok(encoded) = std::env::var("CARGO_ENCODED_RUSTFLAGS")
+        && !encoded.is_empty()
+    {
+        return encoded.split('\u{1f}').map(String::from).collect();
+    }
+    if let Ok(plain) = std::env::var("RUSTFLAGS") {
+        return plain.split_whitespace().map(String::from).collect();
+    }
+    Vec::new()
 }
 
-/// Where cargo builds `program`: kjk in the target folder, the editor in a
-/// folder of its own inside it, so both build at once.
-fn build_dir(root: &Path, program: &Program) -> PathBuf {
-    let target = target_dir(root);
-    if program.package == EDITOR.package {
-        target.join("editor")
-    } else {
-        target
-    }
+pub(crate) fn target_dir(root: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from)
 }
 
 /// The version: the last release tag (`v…`) and the commits since (`git

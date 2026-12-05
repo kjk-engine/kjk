@@ -731,6 +731,26 @@ impl Credentials {
         Ok(())
     }
 
+    /// Removes the group list of the game with the most groups, so a
+    /// `Connect` that is too long for one datagram can fit. The game's
+    /// digest stays, so the host still refuses data that differs. Its
+    /// refusal only stops naming the groups that differ. Returns false
+    /// when no game has groups left to remove.
+    pub fn drop_largest_groups(&mut self) -> bool {
+        let largest = self
+            .games
+            .iter_mut()
+            .filter(|game| !game.groups.is_empty())
+            .max_by_key(|game| game.groups.len());
+        match largest {
+            Some(game) => {
+                game.groups.clear();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Reads credentials, refusing anything over the limits.
     pub fn decode(input: &mut Reader<'_>) -> Result<Credentials, WireError> {
         let build = input.text("build")?;
@@ -786,6 +806,9 @@ impl Credentials {
             let theirs = here.games.iter().find(|other| other.game == game.game);
             let differ = match theirs {
                 Some(theirs) if theirs.digest == game.digest => continue,
+                // The client removed its groups to fit one datagram
+                // (`drop_largest_groups`), so there is nothing to compare.
+                Some(theirs) if theirs.groups.is_empty() => Vec::new(),
                 Some(theirs) => {
                     let mut names: Vec<String> = game
                         .groups
@@ -1071,15 +1094,16 @@ impl fmt::Display for Refusal {
                 // A group is a folder, a file at the data's root, a Steam
                 // Workshop item (`workshop/<id>`, the items past the groups
                 // a handshake carries in `workshop/later`), the mod profile
-                // (`profile`) or a mod's WASM module (`wasm/<mod id>`).
+                // (`profile`), the WASM modules of the profile's mods
+                // (`wasm`), or the folders that did not fit in the groups
+                // (`more/data`).
                 let named: Vec<String> = groups
                     .iter()
                     .map(|group| match group.strip_prefix("workshop/") {
                         Some("later") => "later Steam Workshop items".to_string(),
                         Some(id) => format!("Steam Workshop item {id}"),
-                        None if let Some(id) = group.strip_prefix("wasm/") => {
-                            format!("WASM module of the mod {id}")
-                        }
+                        None if group == "wasm" => "WASM code of the profile's mods".to_string(),
+                        None if group == "more/data" => "other game data".to_string(),
                         None if group == "profile" => "mod profile".to_string(),
                         None if group.contains('.') => group.clone(),
                         None => format!("{group} folder"),

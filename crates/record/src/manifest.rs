@@ -36,6 +36,46 @@ pub const WASM_HOOKS: [&str; 5] = [
     mod_abi::wasm::EXPORT_SABER_MOVE,
 ];
 
+/// The largest `.wasm` module a mod may have, in bytes (8 MiB). The game
+/// refuses a larger file before it reads it (`read_wasm_module`).
+pub const MOST_WASM_BYTES: u64 = 8 * 1024 * 1024;
+
+/// The bytes of the module that `section` names in the mod folder `root`.
+/// The module's real path, after links are followed, must be inside the
+/// real path of `root`, and the file may be at most `MOST_WASM_BYTES`
+/// long. `id` is the mod's ID, for the words of a refusal.
+pub fn read_wasm_module(id: &str, root: &Path, section: &WasmSection) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+    let named = root.join(&section.module);
+    let cannot = |error: std::io::Error| {
+        format!(
+            "The mod {id} names the WASM module {}, which cannot be read ({error}). Build it with `kjk mod build`.",
+            named.display()
+        )
+    };
+    let folder = root.canonicalize().map_err(cannot)?;
+    let module = named.canonicalize().map_err(cannot)?;
+    if !module.starts_with(&folder) {
+        return Err(format!(
+            "The mod {id} names the WASM module {}, which is a link to {}, outside the mod's folder.",
+            named.display(),
+            module.display()
+        ));
+    }
+    let file = fs::File::open(&module).map_err(cannot)?;
+    let mut bytes = Vec::new();
+    file.take(MOST_WASM_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(cannot)?;
+    if bytes.len() as u64 > MOST_WASM_BYTES {
+        return Err(format!(
+            "The mod {id} names the WASM module {}, which is larger than {MOST_WASM_BYTES} bytes.",
+            named.display()
+        ));
+    }
+    Ok(bytes)
+}
+
 /// The most numbers that `[wasm].rules` and `[wasm].rows` may list together.
 pub const MOST_WASM_NUMBERS: usize = mod_abi::wasm::MOST_INIT_NUMBERS;
 
@@ -54,6 +94,44 @@ pub struct WasmSection {
     /// The rows that the host passes to `init_post_load` after the rules, in
     /// this order, each as a table and a label (`spells.SITH_BLEED`).
     pub rows: Vec<(String, String)>,
+}
+
+impl WasmSection {
+    /// Each key of `rules` is a number that the rule files of the mod `id`
+    /// set in `book` (`mods.<id>.<key>`). A key that is not there would
+    /// reach the module as NaN, so the first one is refused.
+    pub fn rules_checked(&self, id: &str, book: &rules::RuleBook) -> Result<(), String> {
+        match self
+            .rules
+            .iter()
+            .find(|key| book.mod_number(id, key).is_none())
+        {
+            Some(key) => Err(format!(
+                "{id}: `[wasm].rules` lists the rule `{key}`, and no rule file of the mod sets the number `mods.{id}.{key}`. The module would get NaN for it."
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// Each row of `rows` of the mod `id` is in the game's merged tables, as
+    /// `find` looks it up by its table and its label. A row that is not
+    /// there would reach the module as NaN, so the first one is refused.
+    pub fn rows_checked(
+        &self,
+        id: &str,
+        find: &dyn Fn(&str, &str) -> Option<usize>,
+    ) -> Result<(), String> {
+        match self
+            .rows
+            .iter()
+            .find(|(table, label)| find(table, label).is_none())
+        {
+            Some((table, label)) => Err(format!(
+                "{id}: `[wasm].rows` lists the row `{table}.{label}`, and the table {table}.2da has no row with the label {label} with this profile's mods. The module would get NaN for it."
+            )),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Parsed Tier-1 `mod.toml` manifest (`engine_api = "0.1"`).
@@ -261,11 +339,24 @@ impl ModManifest {
     }
 }
 
-/// Validates and lowercases a mod identifier (`[a-z0-9._-]`).
+/// The longest mod ID, in bytes. A mod's ID can reach co-op messages,
+/// whose texts are at most 128 bytes (`net::wire::MAX_TEXT`), and a refusal
+/// of a peer's game data, whose group names are at most 96 bytes. With 64
+/// bytes, an ID and a prefix such as `wasm/` fit in both.
+pub const MOST_MOD_ID_BYTES: usize = 64;
+
+/// Validates and lowercases a mod identifier (`[a-z0-9._-]`, at most
+/// `MOST_MOD_ID_BYTES` bytes).
 pub fn validate_mod_id(raw: &str) -> Result<String, String> {
     let id = raw.trim().to_ascii_lowercase();
     if id.is_empty() {
         return Err("mod id must be non-empty".to_string());
+    }
+    if id.len() > MOST_MOD_ID_BYTES {
+        return Err(format!(
+            "mod id {raw:?} is {} bytes long, and a mod id may be at most {MOST_MOD_ID_BYTES} bytes",
+            id.len()
+        ));
     }
     if id.starts_with('.') || id.ends_with('.') || id.starts_with('-') || id.ends_with('-') {
         return Err(format!(
@@ -294,9 +385,12 @@ fn wasm_section(item: &Item) -> Result<WasmSection, String> {
         }
     }
     let module = required_str(tbl, "module", "[wasm]")?;
-    let inside = Path::new(&module)
-        .components()
-        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    // A backslash or a colon (a drive letter, `C:`) means another folder on
+    // Windows, so the path is refused on every system.
+    let inside = !module.contains(['\\', ':'])
+        && Path::new(&module)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
     if !inside || !module.ends_with(".wasm") {
         return Err(format!(
             "mod.toml `[wasm].module` {module:?} must be a `.wasm` file inside the mod's folder"

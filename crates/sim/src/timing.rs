@@ -6,27 +6,50 @@
 //! Each case runs in a world of its own from the same start snapshot with
 //! the same inputs. A run steps every case once, and the next run steps
 //! them in the reverse order, so that a slow moment of the machine falls on
-//! every case alike. After its steps, each case rewinds: its world goes back
-//! to the snapshot `rewind` ticks before the end, and steps those ticks
-//! again as a prediction. A prediction skips `world::harm::hurt`, where the
-//! status and damage hooks run, so a rewind runs no hook. The figures are
-//! the medians over the runs.
+//! every case alike. A run first steps `WARM_UP_SECONDS` of sim time
+//! untimed, then times `Scene::ticks` steps. After its steps, each case
+//! rewinds: its world goes back to the snapshot `rewind` ticks before the
+//! end, and steps those ticks again as a prediction. The figures are the
+//! medians over the runs.
 //!
-//! The clock is read only around whole steps, never inside one, so the
-//! timing changes nothing in the worlds it measures.
+//! Only the step itself is timed (`SimWorld::advance_only`). The snapshot
+//! a scene's input reads, the snapshot kept for the rewind and the end
+//! hash are made outside the timed part. The clock is read only around
+//! whole steps, never inside one, so the timing changes nothing in the
+//! worlds it measures.
+//!
+//! A prediction runs four of the five hook sites not at all: the status
+//! and damage hooks (`world::harm::hurt` and `world::objects` return at
+//! once), the power hook (`scripts::scripts` runs only on the authority)
+//! and the enemy tactic hook (`minds::think` runs only on the authority).
+//! The lightsaber move hook runs in a prediction too, in `move_actors` and
+//! `sabers::sabers`. The scenes here register no lightsaber move hook.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::hooks::Hooks;
 use crate::input::TickInput;
 use crate::rate::TickRate;
 use crate::snapshot::{Snapshot, SnapshotHash};
-use crate::world::{Level, SimWorld, StepReason, step};
+use crate::world::{Level, SimWorld, StepReason};
+
+/// The sim time each run steps untimed before its timed steps, as
+/// `kjk sim rates` does, so that the world's first ticks (its scripts and
+/// caches starting) are not timed.
+pub const WARM_UP_SECONDS: u64 = 1;
 
 /// One case: its name, and the hooks each of its worlds gets.
 pub struct Case<'a> {
     pub name: &'a str,
     pub hooks: &'a dyn Fn() -> Hooks,
+}
+
+/// Where a scene's input for the next tick comes from.
+pub enum Input<'a> {
+    /// From the tick's number alone. No snapshot is made during the steps.
+    ByTick(&'a dyn Fn(u64) -> TickInput),
+    /// From the snapshot of the last tick, made untimed before each step.
+    BySnapshot(&'a dyn Fn(&Snapshot) -> TickInput),
 }
 
 /// What is timed: the start, the level, the inputs and how long.
@@ -37,9 +60,9 @@ pub struct Scene<'a> {
     /// replaced by each case's.
     pub world: &'a dyn Fn() -> SimWorld,
     pub rate: TickRate,
-    /// The input of the tick after `last`.
-    pub input: &'a dyn Fn(&Snapshot) -> TickInput,
-    /// The ticks each run steps.
+    /// The input of each tick.
+    pub input: Input<'a>,
+    /// The ticks each run times, after the warm-up.
     pub ticks: u64,
     /// The ticks a rewind steps again.
     pub rewind: u64,
@@ -49,7 +72,7 @@ pub struct Scene<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Timed {
     pub name: String,
-    /// Microseconds per step, a step and its snapshot.
+    /// Microseconds per step, the step alone.
     pub step_us: f64,
     /// Microseconds per rewind: the restore and `Scene::rewind` steps.
     pub rewind_us: f64,
@@ -64,46 +87,61 @@ struct Run {
     end: SnapshotHash,
 }
 
+/// Steps `world` from `tick - 1` to `tick` with `input`, as `step` does
+/// but with no snapshot, and returns how long the step took.
+fn timed_step(
+    world: &mut SimWorld,
+    tick: u64,
+    input: &TickInput,
+    rate: TickRate,
+    reason: StepReason,
+) -> Duration {
+    let started = Instant::now();
+    world.advance_only(tick, input, rate.msec(tick), reason);
+    started.elapsed()
+}
+
 /// Steps `scene` once with `hooks`, then rewinds once.
 fn run(scene: &Scene, hooks: Hooks) -> Run {
     let mut world = (scene.world)();
     world.set_hooks(hooks);
-    let mut last = scene.start.clone();
-    let rewind_from = scene.ticks.saturating_sub(scene.rewind);
-    let mut kept = last.clone();
+    let warm = u64::from(scene.rate.hz()) * WARM_UP_SECONDS;
+    let rewind_from = warm + scene.ticks.saturating_sub(scene.rewind);
+    let mut kept = None;
     let mut inputs = Vec::with_capacity(scene.ticks as usize);
-    let started = Instant::now();
-    for done in 0..scene.ticks {
+    let mut stepping = Duration::ZERO;
+    let mut last = scene.start.clone();
+    let first = scene.start.tick + 1;
+    for done in 0..warm + scene.ticks {
+        let tick = first + done;
         if done == rewind_from {
-            kept = last.clone();
+            kept = Some(world.snapshot());
         }
-        let tick = last.tick + 1;
-        let input = (scene.input)(&last);
-        last = step(
-            &mut world,
-            tick,
-            &input,
-            scene.rate.msec(tick),
-            StepReason::Authority,
-        );
+        let input = match &scene.input {
+            Input::ByTick(input) => input(tick),
+            Input::BySnapshot(input) => {
+                if done > 0 {
+                    last = world.snapshot();
+                }
+                input(&last)
+            }
+        };
+        let took = timed_step(&mut world, tick, &input, scene.rate, StepReason::Authority);
+        if done >= warm {
+            stepping += took;
+        }
         inputs.push(input);
     }
-    let step_us = started.elapsed().as_secs_f64() * 1e6 / scene.ticks.max(1) as f64;
-    let end = last.hash();
+    let step_us = stepping.as_secs_f64() * 1e6 / scene.ticks.max(1) as f64;
+    let end = world.snapshot().hash();
+    let kept = kept.unwrap_or_else(|| world.snapshot());
     let started = Instant::now();
     world
         .restore_from(&kept, scene.level)
         .unwrap_or_else(|error| panic!("the rewind's snapshot: {error}"));
-    let mut again = kept;
-    for input in &inputs[rewind_from as usize..] {
-        let tick = again.tick + 1;
-        again = step(
-            &mut world,
-            tick,
-            input,
-            scene.rate.msec(tick),
-            StepReason::Predict,
-        );
+    for (at, input) in inputs.iter().enumerate().skip(rewind_from as usize) {
+        let tick = first + at as u64;
+        world.advance_only(tick, input, scene.rate.msec(tick), StepReason::Predict);
     }
     let rewind_us = started.elapsed().as_secs_f64() * 1e6;
     Run {
@@ -262,12 +300,12 @@ pub fn median(values: &mut [f64]) -> f64 {
 }
 
 /// Times each of `cases` on `scene` in `runs` runs, alternating the order
-/// of the cases from one run to the next. A case whose end hash differs
-/// between two of its runs panics, because its hooks then made the world
-/// differ.
+/// of the cases from one run to the next. A `runs` of 0 counts as 1. A case
+/// whose end hash differs between two of its runs panics, because its hooks
+/// then made the world differ.
 pub fn time(scene: &Scene, cases: &[Case], runs: usize) -> Vec<Timed> {
     let mut measured: Vec<Vec<Run>> = cases.iter().map(|_| Vec::new()).collect();
-    for round in 0..runs {
+    for round in 0..runs.max(1) {
         let order: Vec<usize> = if round % 2 == 0 {
             (0..cases.len()).collect()
         } else {

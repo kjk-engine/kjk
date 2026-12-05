@@ -62,6 +62,7 @@ impl Plugin for RemoteViewPlugin {
         app.init_resource::<RemoteView>().add_systems(
             PostUpdate,
             draw.run_if(resource_exists::<PresentedSnapshot>)
+                .in_set(crate::loose_parts::PosesBones)
                 .after(crate::play_view::Drawn)
                 .before(bevy::transform::TransformSystems::Propagate),
         );

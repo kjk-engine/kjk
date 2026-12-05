@@ -322,7 +322,7 @@ fn replay_text(
     let level = if ignore_data {
         installers.level(discovery, id, place, seats)
     } else {
-        installers.level_named(discovery, id, place, seats)
+        installers.recording_level(discovery, &recording)
     }
     .map_err(|error| format!("{name}: refused: {error} (--ignore-data replays it anyway)"))?;
     let result = recording.play_checked(
@@ -334,6 +334,7 @@ fn replay_text(
         },
         &mut |_| {},
         !ignore_data,
+        &std::sync::Arc::new(rules::RuleBook::defaults()),
     );
     let (first, last) = span(&recording);
     let matched = match &result {

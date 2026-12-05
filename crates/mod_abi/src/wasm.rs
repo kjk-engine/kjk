@@ -16,14 +16,20 @@
 //! What each hook receives and fills in:
 //! - `kjk_on_damage`: the input is a `DamageCtx` followed by the target's
 //!   running effects as `LastingView`s. The output is a `DamageMod`.
-//! - `kjk_tick`: the input is `dt_ms` as a `u32`. The output is the slot's
-//!   `LastingView` followed by a `StatDelta`.
+//! - `kjk_tick`: the input is a `StatusStep`, which names the step and the
+//!   number of entries `count`. The output is `count` `StatusEntry`s
+//!   followed by `count` `StatDelta`s, all zero. One call covers at most
+//!   `MOST_STATUS_ENTRIES` entries. The host calls the hook several times
+//!   in one step when the step has more entries. `status_call` reads the
+//!   call's values for a Rust mod.
 //! - `kjk_apply`: the input is a `CastCtx`. The output is an `EffectCmds`.
 //! - `kjk_score`: the input is an `AiView`. The output is a `TacticBids`.
 //! - `kjk_eval_move`: the input is a `MoveActor`. The output is a `MoveMod`.
 //!
 //! The output starts at the first multiple of 8 bytes after the end of the
 //! input.
+
+use crate::{StatDelta, StatusEntry};
 
 /// The module that a mod's imports name.
 pub const IMPORT_MODULE: &str = "kjk";
@@ -38,7 +44,8 @@ pub const IMPORT_SIN_COS_DEG: &str = "sin_cos_deg";
 pub const IMPORT_SIN_COS: &str = "sin_cos";
 
 /// The import `atan2_deg(y: f32, x: f32) -> f32`
-/// (`collision::trig::atan2_deg`).
+/// (`collision::trig::atan2_deg`). When `y` or `x` is infinite or NaN the
+/// result is 0, as `sin_cos_deg` treats such an angle as 0.
 pub const IMPORT_ATAN2_DEG: &str = "atan2_deg";
 
 /// The exported memory.
@@ -68,9 +75,72 @@ pub const EXPORT_TACTIC: &str = "kjk_score";
 /// The lightsaber move hook's function.
 pub const EXPORT_SABER_MOVE: &str = "kjk_eval_move";
 
-/// The size of a mod's I/O buffer in bytes. The inputs and the output of
-/// the largest hook call take less than 1,000 bytes.
+/// The size of a mod's I/O buffer in bytes. A call of the enemy tactic hook
+/// takes 1,116 bytes, and a call of the status hook with
+/// `MOST_STATUS_ENTRIES` entries takes 4,096 bytes.
 pub const IO_BYTES: usize = 4096;
+
+/// The input of one call of the status hook `kjk_tick`. The step is `dt_ms`
+/// long and ends at `now_ms`. `count` is the number of entries in the
+/// call's output, at most `MOST_STATUS_ENTRIES`.
+///
+/// The layout is 16 bytes with an alignment of 8: `now_ms` at byte 0,
+/// `dt_ms` at byte 8 and `count` at byte 12.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StatusStep {
+    pub now_ms: u64,
+    pub dt_ms: u32,
+    pub count: u32,
+}
+
+/// The most entries one call of the status hook covers: 85. The call's
+/// input and output then fit the I/O buffer. The host splits a step with
+/// more entries into calls of at most this many, in order, with the same
+/// `now_ms` and `dt_ms`.
+pub const MOST_STATUS_ENTRIES: usize =
+    (IO_BYTES - size_of::<StatusStep>()) / (size_of::<StatusEntry>() + size_of::<StatDelta>());
+
+/// The values of one call of the status hook, as `status_call` reads them.
+/// `entries[i]` is one running lasting effect and `out[i]` is what the hook
+/// adds to its bearer. The hook may change the slot of each entry and must
+/// leave `bearer` and `reserved` alone. The host ignores what the hook
+/// writes there.
+pub struct StatusCall<'a> {
+    pub now_ms: u64,
+    pub dt_ms: u32,
+    pub entries: &'a mut [StatusEntry],
+    pub out: &'a mut [StatDelta],
+}
+
+/// The values of a call of `kjk_tick`, from the hook function's `input`
+/// and `output` arguments. A count above `MOST_STATUS_ENTRIES` is read as
+/// `MOST_STATUS_ENTRIES`.
+///
+/// # Safety
+/// `input` and `output` must be the addresses the host passed to
+/// `kjk_tick`, and nothing else may refer to the output while the result
+/// lives.
+pub unsafe fn status_call<'a>(input: *const u8, output: *mut u8) -> StatusCall<'a> {
+    // SAFETY: the host writes a `StatusStep` at `input`, aligned to 8.
+    let step = unsafe { input.cast::<StatusStep>().read() };
+    let count = (step.count as usize).min(MOST_STATUS_ENTRIES);
+    let deltas = count * size_of::<StatusEntry>();
+    // SAFETY: the host writes `count` entries at `output`, aligned to 8, and
+    // `count` deltas right after them.
+    let (entries, out) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(output.cast::<StatusEntry>(), count),
+            core::slice::from_raw_parts_mut(output.add(deltas).cast::<StatDelta>(), count),
+        )
+    };
+    StatusCall {
+        now_ms: step.now_ms,
+        dt_ms: step.dt_ms,
+        entries,
+        out,
+    }
+}
 
 /// The offset of a hook's output from the start of its input, for an
 /// input of `input_len` bytes.

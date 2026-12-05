@@ -1313,10 +1313,64 @@ void DelayCommand(float fSeconds, action aActionToDelay);
         ],
     });
 
+    let first_plain_dlg = Dlg::read(&GffStruct {
+        id: 0,
+        fields: vec![
+            GffField {
+                label: b"StartingList".to_vec(),
+                value: GffValue::List(vec![GffStruct {
+                    id: 0,
+                    fields: vec![GffField {
+                        label: b"Index".to_vec(),
+                        value: GffValue::Dword(0),
+                    }],
+                }]),
+            },
+            GffField {
+                label: b"EntryList".to_vec(),
+                value: GffValue::List(vec![GffStruct {
+                    id: 0,
+                    fields: vec![
+                        GffField {
+                            label: b"Text".to_vec(),
+                            value: GffValue::LocString(LocString {
+                                strref: u32::MAX,
+                                strings: vec![(0, b"Holding the world.".to_vec())],
+                            }),
+                        },
+                        GffField {
+                            label: b"RepliesList".to_vec(),
+                            value: GffValue::List(vec![GffStruct {
+                                id: 0,
+                                fields: vec![GffField {
+                                    label: b"Index".to_vec(),
+                                    value: GffValue::Dword(0),
+                                }],
+                            }]),
+                        },
+                    ],
+                }]),
+            },
+            GffField {
+                label: b"ReplyList".to_vec(),
+                value: GffValue::List(vec![GffStruct {
+                    id: 0,
+                    fields: vec![GffField {
+                        label: b"Text".to_vec(),
+                        value: GffValue::LocString(LocString {
+                            strref: u32::MAX,
+                            strings: vec![(0, b"Hold.".to_vec())],
+                        }),
+                    }],
+                }]),
+            },
+        ],
+    });
+
     let dialogues = BTreeMap::from([
         ("first_assign".into(), dlg_of(b"", b"probe_chain_assign")),
         ("first_delay".into(), dlg_of(b"", b"probe_chain_delay")),
-        ("first_plain".into(), dlg_of(b"Holding the world.", b"")),
+        ("first_plain".into(), first_plain_dlg),
         ("second".into(), dlg_of(b"Second.", b"probe_second")),
         ("self_loop".into(), self_loop_dlg),
     ]);
@@ -1510,4 +1564,337 @@ void DelayCommand(float fSeconds, action aActionToDelay);
             },
         ),
     ]
+}
+
+/// Backwards saber slash (`BOTH_ATTACK_BACK`) ignores non-hostile bodies
+/// behind the player and still triggers on hostiles behind the player.
+pub fn back_attack_hostile_only_probes() -> Checks {
+    use crate::combat::sheet::factions;
+    use crate::input::buttons;
+    use crate::motion::Anim;
+
+    let attempt = |faction: u8| -> Result<(bool, String), String> {
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("no module")?).clone();
+        let entry = data.entry.position;
+        let (sin, cos) = crate::math::sin_cos_deg(data.entry.yaw);
+        let behind = [entry[0] - cos, entry[1] - sin, entry[2]];
+        data.repute = crate::module::Repute {
+            rows: vec![vec![100, 0, 100], vec![0, 100, 50], vec![100, 50, 100]],
+        };
+        data.placements.push(Placement::Own(ObjectData {
+            sheet: Some(Sheet {
+                faction,
+                ..Sheet::dev_soldier()
+            }),
+            faction,
+            ..ObjectData::bare(ObjectKind::Creature, "behind", behind)
+        }));
+        let mut world = SimWorld::new(
+            crate::WorldConfig {
+                sheet: Sheet::dev_jedi(),
+                ..crate::WorldConfig::one_seat()
+            },
+            ground.with_module(data),
+        )
+        .map_err(|e| e.to_string())?;
+        {
+            let mut q = world
+                .world
+                .query::<(Option<&super::Avatar>, &mut Fighting)>();
+            for (avatar, mut fighting) in q.iter_mut(&mut world.world) {
+                if avatar.is_some() {
+                    fighting.0.sheath = crate::combat::Sheath::Drawn;
+                    fighting.0.saber.on = true;
+                    fighting.0.saber.style = Some(crate::combat::saber::Style::Medium);
+                }
+            }
+        }
+        let mut triggered = false;
+        let mut diag = String::new();
+        for step in 1..=25u64 {
+            let mut input = TickInput::default();
+            input.insert(
+                Seat(0),
+                Command {
+                    angles: crate::moves::view_angles(0.0, 0.0),
+                    forward: -127,
+                    buttons: buttons::ATTACK,
+                    ..Command::default()
+                },
+            );
+            let snap = crate::step(&mut world, step, &input, MSEC, StepReason::Authority);
+            if let Some(me) = snap.body(Seat(0))
+                && let (Some(ps), Some(f)) = (me.player, me.fighter.as_ref())
+            {
+                if step == 1 {
+                    diag = format!(
+                        "view1={:.1}, pos={:.2?}, behind={:.2?}, legs={:?}, torso={:?}, move={:?}, on={}, style={:?}",
+                        ps.view[1],
+                        ps.origin,
+                        behind,
+                        ps.legs.anim,
+                        ps.torso.anim,
+                        f.saber.current_move,
+                        f.saber.on,
+                        f.saber.style,
+                    );
+                }
+                if matches!(
+                    ps.legs.anim,
+                    Anim::BOTH_ATTACK_BACK | Anim::BOTH_A2_STABBACK1
+                ) || matches!(
+                    ps.torso.anim,
+                    Anim::BOTH_ATTACK_BACK | Anim::BOTH_A2_STABBACK1
+                ) || matches!(
+                    f.saber.current_move,
+                    crate::combat::saber::Move::A_BACK
+                        | crate::combat::saber::Move::A_BACKSTAB
+                        | crate::combat::saber::Move::A_BACK_CR
+                ) {
+                    triggered = true;
+                }
+            }
+        }
+        Ok((triggered, diag))
+    };
+
+    let friendly = attempt(factions::FRIENDLY_1);
+    let hostile = attempt(factions::HOSTILE_1);
+    vec![(
+        "back_attack_ignores_friendly_and_hits_hostile",
+        match (friendly, hostile) {
+            (Ok((friendly, fdiag)), Ok((hostile, hdiag))) => check(
+                !friendly && hostile,
+                format!("friendly={friendly} ({fdiag}), hostile={hostile} ({hdiag})"),
+            ),
+            (Err(e), _) | (_, Err(e)) => Err(e),
+        },
+    )]
+}
+
+/// During a blackout gap (`fade.alpha >= 0.99`, even when `fade.out == false`,
+/// e.g. `wait_ms` of `SetGlobalFadeIn`), held attack buttons do not start
+/// an attack; clearing the fade restores normal attacking.
+pub fn blackout_holds_attack_probes() -> Checks {
+    use crate::input::buttons;
+    use crate::snapshot::Fade;
+
+    let ground = crate::determinism::proving_ground();
+    let mut world = match SimWorld::new(
+        crate::WorldConfig {
+            sheet: Sheet::dev_jedi(),
+            ..crate::WorldConfig::one_seat()
+        },
+        ground,
+    ) {
+        Ok(world) => world,
+        Err(e) => return vec![("blackout_stage", Err(e.to_string()))],
+    };
+    let baseline_snap = crate::step(
+        &mut world,
+        1,
+        &TickInput::default(),
+        MSEC,
+        StepReason::Authority,
+    );
+    let baseline = baseline_snap
+        .body(Seat(0))
+        .and_then(|e| e.player)
+        .map(|ps| ps.torso.anim);
+
+    let level_fade = Fade::level_load(0);
+    world.world.resource_mut::<super::Module>().fade = Some(Fade {
+        wait_ms: 5000,
+        length_ms: 1000,
+        out: false,
+        ..level_fade
+    });
+
+    let attack_cmd = Command {
+        buttons: buttons::ATTACK,
+        ..Command::default()
+    };
+    let swung = |snap: &Snapshot| {
+        snap.body(Seat(0))
+            .and_then(|e| e.player)
+            .is_some_and(|ps| Some(ps.torso.anim) != baseline)
+    };
+
+    let mut attacked_in_blackout = false;
+    for step in 2..=20u64 {
+        let mut input = TickInput::default();
+        input.insert(Seat(0), attack_cmd);
+        let snap = crate::step(&mut world, step, &input, MSEC, StepReason::Authority);
+        if swung(&snap) {
+            attacked_in_blackout = true;
+        }
+    }
+
+    world.world.resource_mut::<super::Module>().fade = Some(level_fade.cleared(0));
+    let mut attacked_after_clear = false;
+    for step in 21..=40u64 {
+        let mut input = TickInput::default();
+        input.insert(Seat(0), attack_cmd);
+        let snap = crate::step(&mut world, step, &input, MSEC, StepReason::Authority);
+        if swung(&snap) {
+            attacked_after_clear = true;
+        }
+    }
+
+    vec![(
+        "blackout_gap_blocks_attack_until_clear",
+        check(
+            !attacked_in_blackout && attacked_after_clear,
+            format!(
+                "attacked_in_blackout={attacked_in_blackout}, attacked_after_clear={attacked_after_clear}"
+            ),
+        ),
+    )]
+}
+
+/// A single-player reply pick records `Told::picked` (even when it immediately
+/// ends the conversation) and round-trips through snapshot wire encoding, while a
+/// silent reply leaves `picked` empty.
+pub fn single_player_pick_records_reply_probes() -> Checks {
+    let make =
+        |dialog: &str| -> Result<(Option<crate::script::dialogue::PickedReply>, bool), String> {
+            let owner =
+                ObjectData::creature("owner", "owner", by_entry(1.5, 0.0), Sheet::commoner());
+            let lib = if dialog == "probe_silent_reply" {
+                let mut silent_dlg = talking(0, "");
+                silent_dlg.replies[0].text.strref = u32::MAX;
+                silent_dlg.replies[0].text.strings.clear();
+                let mut extra = BTreeMap::new();
+                extra.insert("probe_silent_reply".to_string(), silent_dlg);
+                crate::probe::library::<&str>(CATALOG, []).with_dialogues(extra, BTreeMap::new())
+            } else {
+                library()
+            };
+            let (mut world, first) = world_with(vec![owner], None, lib)?;
+            let owner = id_of(&mut world, first)?;
+            let mut tick = 1;
+            let mut still = TickInput::default();
+            still.insert(Seat(0), Command::default());
+            let player = step(&mut world, tick, &still)
+                .body(Seat(0))
+                .map(|entity| entity.id.0)
+                .ok_or("no player")?;
+            let mut state = world.script_state().clone();
+            state.talk.asked.push(Start {
+                owner: ObjectId(owner),
+                pc: ObjectId(player),
+                asker: ObjectId(player),
+                dialog: dialog.into(),
+                bark: false,
+                cue: None,
+                after_talk: None,
+            });
+            world.set_script_state(state);
+            tick += 1;
+            let mut last = step(&mut world, tick, &still);
+            for _ in 0..ANSWER_STEPS {
+                if last
+                    .talk
+                    .conversations
+                    .first()
+                    .is_some_and(|c| c.until_ms == u64::MAX && !c.replies.is_empty())
+                {
+                    break;
+                }
+                tick += 1;
+                last = step(&mut world, tick, &still);
+            }
+            let mut pick_cmd = TickInput::default();
+            pick_cmd.insert(
+                Seat(0),
+                Command {
+                    reply: answer(0, Pick::Reply(0)),
+                    ..Command::default()
+                },
+            );
+            tick += 1;
+            let after = step(&mut world, tick, &pick_cmd);
+            let picked = after.talk.picked.clone();
+            let mut out = crate::wire::Writer::default();
+            after.talk.encode(&mut out);
+            let decoded = crate::script::dialogue::Told::decode(&mut crate::wire::Reader::new(
+                "told", &out.0,
+            ))
+            .ok();
+            let round_trip = decoded.as_ref().is_some_and(|t| t.picked == picked);
+            Ok((picked, round_trip))
+        };
+
+    let res = (make("probe_talk"), make("probe_silent_reply"));
+    vec![match res {
+        (Ok((Some(picked), true)), Ok((None, true))) => (
+            "single_player_pick_records_reply",
+            check(
+                picked.seq == 1 && picked.dialog == "probe_talk",
+                format!("picked={picked:?}"),
+            ),
+        ),
+        other => (
+            "single_player_pick_records_reply",
+            Err(format!("{other:?}")),
+        ),
+    }]
+}
+
+/// T3 probe: a non-staged DLG entry with zero replies speaks as a bark without
+/// entering conversation mode, and still executes its entry and end scripts.
+pub fn zero_reply_dlg_barks_without_entering_conversation_probes() -> Checks {
+    let run = || -> Result<(usize, usize, Vec<String>), String> {
+        let mut dlg = talking(0, "");
+        dlg.entries[0].links.clear();
+        dlg.replies.clear();
+        dlg.entries[0].script.script = "probe_tell_tag".into();
+        let mut extra = BTreeMap::new();
+        extra.insert("probe_zero_reply".to_string(), dlg);
+        let lib = crate::probe::library(CATALOG, [("probe_tell_tag", tells_tag())])
+            .with_dialogues(extra, BTreeMap::new());
+        let mut owner =
+            ObjectData::creature("citizen", "citizen", by_entry(1.5, 0.0), Sheet::commoner());
+        owner.scripts = vec![("ScriptEndDialogu".into(), "probe_tell_tag".into())];
+        let (mut world, first) = world_with(vec![owner], None, lib)?;
+        let owner_id = id_of(&mut world, first)?;
+        let mut tick = 1u64;
+        let still = TickInput::default();
+        let player = step(&mut world, tick, &still)
+            .body(Seat(0))
+            .map(|e| e.id.0)
+            .ok_or("no player")?;
+        let mut st = world.script_state().clone();
+        st.talk.asked.push(Start {
+            owner: ObjectId(owner_id),
+            pc: ObjectId(player),
+            asker: ObjectId(player),
+            dialog: "probe_zero_reply".into(),
+            bark: false,
+            cue: None,
+            after_talk: None,
+        });
+        world.set_script_state(st);
+        tick += 1;
+        let snap = step(&mut world, tick, &still);
+        let mut said = Vec::new();
+        told(&mut world, &mut said);
+        Ok((snap.talk.conversations.len(), snap.talk.barks.len(), said))
+    };
+    vec![match run() {
+        Ok((convs, barks, said)) => (
+            "zero_reply_dlg_barks_without_entering_conversation",
+            check(
+                convs == 0
+                    && barks == 1
+                    && said == vec!["citizen".to_string(), "citizen".to_string()],
+                format!("convs={convs}, barks={barks}, said={said:?}"),
+            ),
+        ),
+        Err(why) => (
+            "zero_reply_dlg_barks_without_entering_conversation",
+            Err(why),
+        ),
+    }]
 }

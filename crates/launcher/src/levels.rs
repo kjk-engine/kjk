@@ -95,12 +95,43 @@ impl Installers {
         place: Option<&sim::Place>,
         seats: u8,
     ) -> Result<Level, String> {
-        let level = match place {
-            Some(place) => level_of_place(&*self.get(discovery, &place.game)?, place, seats)?,
-            None => self.level(discovery, id, None, seats)?,
-        };
+        let level = self.named_unchecked(discovery, id, place, seats)?;
         id.check(&level).map_err(|error| error.to_string())?;
         Ok(level)
+    }
+
+    /// The level `recording` starts in, built as `level_named` builds it.
+    /// It is refused unless the recording may play in it
+    /// (`Recording::check_level`). The mod profile is checked before the
+    /// level's data, so a recording made with other mods is refused with
+    /// the profile's message.
+    pub(crate) fn recording_level(
+        &mut self,
+        discovery: &vfs::Discovery,
+        recording: &sim::Recording,
+    ) -> Result<Level, String> {
+        let level = self.named_unchecked(
+            discovery,
+            &recording.level,
+            recording.start.place.as_ref(),
+            recording.start.seats(),
+        )?;
+        recording.check_level(&level)?;
+        Ok(level)
+    }
+
+    /// `level_named` before its check.
+    fn named_unchecked(
+        &mut self,
+        discovery: &vfs::Discovery,
+        id: &sim::LevelId,
+        place: Option<&sim::Place>,
+        seats: u8,
+    ) -> Result<Level, String> {
+        match place {
+            Some(place) => level_of_place(&*self.get(discovery, &place.game)?, place, seats),
+            None => self.level(discovery, id, None, seats),
+        }
     }
 
     /// The same, unchecked: the level this machine's data makes of it,

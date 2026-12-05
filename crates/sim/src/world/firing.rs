@@ -110,7 +110,7 @@ pub(super) fn fire(
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, avatar, ..)| (avatar.is_none(), avatar.map(|a| a.0), id.0));
     for (id, avatar, object, sheet, mut player, mut fighting) in actors {
-        if clock.reason == StepReason::Predict && avatar.is_none() {
+        if clock.reason == StepReason::Predict && !super::played(id.0, avatar, lent) {
             continue;
         }
         let fighter = &mut fighting.0;
@@ -232,14 +232,29 @@ pub(super) fn fire(
         {
             stow_grenade(fighter, items::Readied::Off, false);
         }
-        if let Some((carried, strength)) = grenades::pull_with_rules(
+        let firing_launcher =
+            launcher && fighter.alive() && fighter.last_command.holds & holds::LAUNCHER != 0;
+        let shot = grenades::pull_with_rules(
             &mut fighter.pack,
             (&usable, sheet.picks.item(items::Shelf::Grenade)),
             fighter.weapon_wait_ms,
             throwing,
             clock.time_ms,
             rulebook,
-        ) {
+        )
+        .map(|(carried, strength)| (carried, strength, scene_throw))
+        .or_else(|| {
+            if !firing_launcher || fighter.weapon_wait_ms > 0 {
+                return None;
+            }
+            let (at, carried) =
+                fighter
+                    .pack
+                    .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
+            fighter.pack.spend(at, carried.row, clock.time_ms);
+            Some((carried, 1.0, false))
+        });
+        if let Some((carried, strength, scene_throw)) = shot {
             if authority {
                 spent.0.push((id.0, carried.row));
             }
@@ -332,12 +347,17 @@ pub(super) fn fire(
         let weapon = held_with_rules(&sheet, fighter, rulebook);
         // The grenade button takes over from the trigger: a gun's timer
         // runs out (a blade's runs in its own step) and the charge begins.
-        let readying = throwing
+        let readying = (throwing
             && !fighter.pack.charge_off
             && fighter
                 .pack
                 .next(&usable, |u| u == items::Use::Grenade)
-                .is_some();
+                .is_some())
+            || (firing_launcher
+                && fighter
+                    .pack
+                    .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)
+                    .is_some());
         if readying || fighter.pack.charging_from.is_some() {
             if weapon.delivery.ranged() {
                 weapons::count_down(&mut fighter.weapon_wait_ms, clock.msec);
@@ -523,13 +543,10 @@ pub(super) fn fire(
             let muzzle = hand_muzzle(ps, spec.muzzle, if pair { hand } else { 0 });
             let share = (1000 / u16::from(spec.shards.max(1))).max(1);
             // A player's shot meets the others as it saw them (I25, C18).
-            let view = match avatar {
-                Some(avatar) if clock.reason != StepReason::Predict => history.view_tick(
-                    clock.tick,
-                    inputs.0.view_lag(avatar.0),
-                    clock.msec,
-                    rulebook,
-                ),
+            let view = match super::keyed_by(avatar.map(|a| a.0), id.0, lent) {
+                Some(seat) if clock.reason != StepReason::Predict => {
+                    history.view_tick(clock.tick, inputs.0.view_lag(seat), clock.msec, rulebook)
+                }
                 _ => None,
             };
             let rewound = view.map(|tick| history.targets_at(tick, level.0.friendly_fire));
@@ -548,27 +565,46 @@ pub(super) fn fire(
             // A Sniper Shot flies with no spread and no kick. The bloom
             // still grows after it.
             let steadied = matches!(shot.special, Some(specials::Special::SniperShot(_)));
-            let (kick, cone) = if creature {
+            let (kick, cone, aim_sway) = if creature {
                 if duel {
                     fighter.shooting.fired_at = now;
                 }
-                ([0.0; 2], spec.spread)
+                ([0.0; 2], spec.spread, 0.0)
             } else {
                 let kick = bloom::kick_at_with_rules(&step_shooting, now, rulebook);
-                let cone = bloom::shot_cone_with_rules(ps, &step_shooting, blaster, now, rulebook);
+                let (cone, aim_sway) = bloom::shot_spread_and_sway_with_rules(
+                    ps,
+                    &step_shooting,
+                    blaster,
+                    spec.shards,
+                    spec.spread,
+                    now,
+                    rulebook,
+                );
                 let tune = bloom::tune_with_rules(blaster, rulebook);
                 let mut side =
                     SimRng::new(clock.tick, u64::from(id.0.0) << 8 | 0x40 | u64::from(hand));
                 let side = side.range(-tune.kick_side, tune.kick_side);
                 bloom::on_shot_with_rules(&mut fighter.shooting, &tune, now, side, rulebook);
-                (kick, cone)
+                (kick, cone, aim_sway)
             };
-            let (kick, cone) = if steadied {
-                ([0.0; 2], 0.0)
+            let (kick, cone, aim_sway) = if steadied {
+                ([0.0; 2], 0.0, 0.0)
             } else {
-                (kick, cone)
+                (kick, cone, aim_sway)
             };
-            let aim_view = [ps.view[0] + kick[0], ps.view[1] + kick[1], ps.view[2]];
+            let sway = if aim_sway > 0.0 {
+                let mut sway_rng =
+                    SimRng::new(clock.tick, u64::from(id.0.0) << 8 | 0x20 | u64::from(hand));
+                bloom::disc(&mut sway_rng, aim_sway)
+            } else {
+                [0.0; 2]
+            };
+            let aim_view = [
+                ps.view[0] + kick[0] + sway[0],
+                ps.view[1] + kick[1] + sway[1],
+                ps.view[2],
+            ];
             let (forward, ..) = math::angle_vectors(aim_view);
             let solid_targets = shot_targets(
                 &bodies,

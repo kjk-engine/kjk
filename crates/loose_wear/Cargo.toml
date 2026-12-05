@@ -1,0 +1,34 @@
+[package]
+name = "loose_wear"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The robe and cape solvers set up for a body model and stepped on its skeleton, and their replay on records of play with the counts of what goes wrong."
+
+# The game is not a dependency, so a change to the solver rebuilds the
+# replay (`loose-replay`) in seconds.
+[dependencies]
+loose.workspace = true
+ragdoll.workspace = true
+asset_odyssey.workspace = true
+asset_ja.workspace = true
+fmt_odyssey.workspace = true
+vfs.workspace = true
+glam.workspace = true
+serde_json.workspace = true
+image.workspace = true
+clap.workspace = true
+tracing.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+# The warnings of the model setup, such as a tuning name not understood,
+# printed by `loose-replay`.
+tracing-subscriber.workspace = true
+
+[[bin]]
+name = "loose-replay"
+path = "src/bin/loose-replay.rs"
+
+[lints]
+workspace = true

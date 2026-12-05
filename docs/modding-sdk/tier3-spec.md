@@ -71,7 +71,11 @@ A mod is a Tier-3 mod because it has a `[wasm]` section. `[mod].tier` stays 1 or
 
 `capabilities.wasm = true` and the `[wasm]` section go together. A manifest
 with one and not the other is refused. `rules` and `rows` together may name
-at most 64 numbers.
+at most 64 numbers. `module` is a path inside the mod's folder that ends in
+`.wasm`. A path with `..`, a `\` or a `:` (a drive letter such as `C:`) is
+refused on every system. The module file may be at most 8 MiB, and the game
+does not read a module whose real path, after links are followed, is
+outside the mod's folder. A mod's ID is at most 64 bytes long.
 
 ## The order of hooks
 
@@ -92,7 +96,8 @@ same position.
 The host writes the numbers that `rules` and `rows` name into the module's
 I/O buffer before it runs the module's `init_post_load`. The rule numbers
 come first, in the order of `rules`, then the row numbers, in the order of
-`rows`. A rule or a row that is not there is NaN. `docs/WASM.md`, section
+`rows`. A rule or a row that is not there is NaN, and `kjk mod check`
+fails on it. `docs/WASM.md`, section
 "Init numbers", gives the layout.
 
 The module copies the numbers into its own statics in `init_post_load`.
@@ -107,7 +112,8 @@ it in `rows` instead of writing the number into its code.
 ## Building and checking
 
 ```sh
-# Build the module from wasm/ and copy it to the file [wasm].module names.
+# Build the module from wasm/, check it, and write it to the file
+# [wasm].module names.
 kjk mod build ./mods/sith-bleed
 
 # Check the manifest, the rules, the records and the module.
@@ -117,19 +123,24 @@ kjk mod check ./mods/sith-bleed --strict
 `kjk mod build` needs Rust and its target `wasm32-unknown-unknown`
 (`rustup target add wasm32-unknown-unknown`). It builds into a folder
 outside the mod's folder, so that the build's files do not become part of
-the mod. It prints the module's size and its BLAKE3 hash.
+the mod. It checks the module before it writes it, so a module that fails
+the check is not written. It makes the folders of a module path such as
+`out/bleed.wasm`. It prints the module's size and its BLAKE3 hash.
 
 `kjk mod check` validates the module and checks that it exports every
-function `[wasm.hooks]` lists. When the module's file is not there and the
+function `[wasm.hooks]` lists. Each key of `rules` must be a number that the
+mod's rule files set, and each label of `rows` must be in the merged table
+when a game install is found. When the module's file is not there and the
 mod has a `wasm/` crate, the check builds the crate outside the mod's
 folder and checks the result.
 
 ## What the game compares
 
 - Two co-op peers must have the same bytes of every module. The profile's
-  digest includes every file of each mod's folder, and each module is also
-  compared on its own. A peer with another build of a mod's module cannot
-  join, and the message names the mod.
+  digest includes every file of each mod's folder, and the modules of all
+  the mods are also compared together. A peer with another build of a mod's
+  module cannot join. The message says that the WASM code of the profile's
+  mods differs, and it does not name the mod.
 - A recording names the digest of the profile it was made with. A replay
   needs a level built with the same profile. `kjk sim replay --profile
   <file>` replays with a profile.

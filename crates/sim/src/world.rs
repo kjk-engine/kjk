@@ -83,7 +83,7 @@ pub use history::REWIND_MS;
 pub(crate) mod covert;
 mod minds;
 #[cfg(feature = "probes")]
-pub use minds::{battle_ring_probes, probes as minds_probes};
+pub use minds::{battle_ring_probes, probes as minds_probes, tactic_probes};
 #[cfg(feature = "probes")]
 #[allow(
     clippy::disallowed_methods,
@@ -1071,6 +1071,7 @@ impl SimWorld {
             .filter(|classes| !classes.classes.is_empty())
             .ok_or("no classes in this level")?;
         // The made character starts in the stance set its table row gives.
+        let tsl = self.level().game() == crate::combat::passive::Game::Tsl;
         let stance = stances::made_with(self.saber_rules(), self.level(), stances::SEAT);
         let mut players = self
             .world
@@ -1080,9 +1081,13 @@ impl SimWorld {
             .find(|(_, avatar, ..)| avatar.0 == seat)
             .map(|(id, _, sheet, fighting)| (id.0, sheet, fighting))
             .ok_or(format!("seat {} has no character", seat.0))?;
-        let (made, career, unspent) =
+        let (mut made, career, unspent) =
             crate::creation::sheet(&classes, creation, sheet.0.faction)
                 .map_err(|refused| format!("creation refused: {refused:?}"))?;
+        if tsl {
+            made.flags |= crate::combat::sheet::flags::TSL;
+        }
+        made.mastery = crate::combat::sheet::mastery::of_classes(&career, true);
         sheet.0 = made;
         fighting.0 = Fighter::of(&made);
         fighting.0.stance_set = stance;
@@ -1191,6 +1196,7 @@ impl SimWorld {
         made.bonus_fp = was.bonus_fp;
         made.save_bonus = was.save_bonus;
         made.weapon_master_level = was.weapon_master_level;
+        made.mastery = was.mastery;
         sheet.0 = crate::inventory::dress(made, worn.iter().map(|(slot, facts)| (*slot, facts)));
         fighting.0 = Fighter::of(&sheet.0);
         self.set_script_state(state);
@@ -1506,9 +1512,6 @@ impl SimWorld {
         }
         self.world.resource_mut::<Inputs>().0 = input.clone();
         self.schedule.run(&mut self.world);
-        if let Some(mods) = self.level().mods() {
-            mods.stepped();
-        }
     }
 }
 

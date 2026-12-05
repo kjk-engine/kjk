@@ -67,7 +67,9 @@ under "TSL's rules". Pazaak is no module but a conversation's game:
     `hitbump` box; both executables trace the step's way) the obstacle's
     own `OnHitFollower` if it has one, else the player's `OnHitObstacle`
     (both executables: one or the other); K1's `DoBumping` is 0, nothing
-    bumps;
+    bumps. An accel pad is also met within its own reach. The reach covers
+    the pad's drawn width at the height where the main character's track
+    passes over the pad (QUIRKS.md Q-0766);
   - each live follower's `OnHeartbeat` runs every tick (the swoop's timer
     and finish line, the turret's compass), objects' `OnCreate` once.
 - **A conversation takes the controls and the screen.** One the scripts

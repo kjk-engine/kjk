@@ -1,5 +1,7 @@
-//! WASM mods in mod profiles (`docs/WASM.md`, `docs/MODS.md`). These tests
-//! need no game data.
+//! WASM mods in mod profiles, run in Wasmtime (`docs/WASM.md`,
+//! `docs/MODS.md`). These tests need no game data. They are built only with
+//! the cargo feature `wasm` of `approved_tests`, and the workflow
+//! `wasm-determinism` runs them on Linux, Windows and macOS.
 //!
 //! Sith Bleed's lightsaber damage hook is Rust source in
 //! `samples/mods/sith-bleed/wasm`. The test builds it with
@@ -7,19 +9,30 @@
 //! target `wasm32-unknown-unknown` is not installed. The probe group
 //! `sith bleed` loads the same module through a real profile on a KOTOR 2
 //! install.
+//!
+//! The other four hooks run end to end with the test guest `doubler` of
+//! `crates/wasm_host/guests`, which offers all five hooks. A mod folder on
+//! disk names it in its `[wasm]` section. The profile's loader
+//! (`session::mod_hooks`) reads the folder and compiles the module, a level
+//! carries the result, and a world built in that level runs the module's
+//! hooks where the sim runs hooks. Each hook's result is compared with the
+//! result of a native Rust copy of the guest's code.
 
 use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use net::handshake::Refusal;
-use record::ModManifest;
-use sim::combat::Sheet;
-use sim::hooks::{Hooks, ModHooks};
-use sim::{
-    Level, Recorder, Recording, SimWorld, StepReason, TickInput, TickRate, WorldConfig, step,
+use script_ncs::vm::ObjectId;
+use sim::combat::effects::{Lasting, Modifies};
+use sim::combat::saber::{Move, Style};
+use sim::hooks::{
+    AiSeen, AiTactic, AiView, CastCtx, CmdKind, DamageCtx, DamageHook, DamageMod, DeliveryKind,
+    EffectCmd, EffectCmds, HookKey, HookList, Hooks, LastingView, ModHooks, MoveActor, MoveMod,
+    MoveSite, PowerEffect, SaberMove, SourceKind, StatDelta, StatusEffect, StatusEntry, TacticBid,
+    TacticBids, best_bid, run_power,
 };
-use sim_core::hooks::wasm::{MOST_INIT_NUMBERS, init_numbers, put_init_numbers};
-use sim_core::hooks::{DamageCtx, DamageHook, DamageMod, DeliveryKind, LastingView, SourceKind};
+use sim::script::{Cast, State};
+use sim::{Level, SimWorld, Snapshot, StepReason, TickInput, step};
 use wasm_host::{Guest, GuestHandle, Host, WasmDamageHook, validate};
 
 /// The power's row of Sith Bleed on a clean KOTOR 2 install.
@@ -101,6 +114,9 @@ fn outputs(host: &Host, bytes: &[u8]) -> String {
             let (mut from_wasm, mut from_native) = (start, start);
             wasm.on_damage(&ctx, &effects, &mut from_wasm);
             native.on_damage(&ctx, &effects, &mut from_native);
+            // The host bounds a module's answer as the sim bounds every
+            // hook's answer (`DamageMod::bounded`).
+            from_native = from_native.bounded();
             assert_eq!(
                 from_wasm, from_native,
                 "numbers {numbers:?}, hit {delivery:?} {damage} {spells:?} {before}"
@@ -131,7 +147,7 @@ fn outputs(host: &Host, bytes: &[u8]) -> String {
 /// (proposed 2026-12-05, awaiting approval)
 #[test]
 fn sith_bleed_module_matches_the_native_hook() {
-    const OUTPUTS: &str = "ec0c39c4471f97628f373e9029ff68cde6871634d99955abf2ac6f5238e23154";
+    const OUTPUTS: &str = "cca3983a2eff7f5f6374af3f3441dd268fa1948655ccdfd322a76b7da7763148";
     const BINARY: &str = "b728861efd7ba893ea7edd69a6c3b422b3bb5fbe116a775e36b8f3428699cd8c";
     let Some(bytes) = sith_bleed_bytes() else {
         return;
@@ -160,248 +176,366 @@ fn sith_bleed_module_matches_the_native_hook() {
     );
 }
 
-/// The init numbers a host writes at the start of a module's I/O buffer
-/// read back the same, NaN included, and past `MOST_INIT_NUMBERS` the rest
-/// are left out. (proposed 2026-12-05, awaiting approval)
-#[test]
-fn init_numbers_read_back() {
-    let many: Vec<f64> = (0..MOST_INIT_NUMBERS + 3).map(|n| n as f64 * 0.5).collect();
-    let cases: [&[f64]; 4] = [&[], &[10.0, 282.0], &[f64::NAN, -0.0, f64::INFINITY], &many];
-    for numbers in cases {
-        let mut buffer = [0xAB; sim_core::hooks::wasm::IO_BYTES];
-        put_init_numbers(&mut buffer, numbers);
-        let read: Vec<u64> = init_numbers(&buffer).map(f64::to_bits).collect();
-        let kept: Vec<u64> = numbers
-            .iter()
-            .take(MOST_INIT_NUMBERS)
-            .map(|n| n.to_bits())
-            .collect();
-        assert_eq!(read, kept, "{} numbers", numbers.len());
-    }
-    assert_eq!(record::MOST_WASM_NUMBERS, MOST_INIT_NUMBERS);
+/// The bytes of the test guest `doubler`, built once per run, or `None`
+/// where it cannot be built.
+fn doubler_bytes() -> Option<Vec<u8>> {
+    approved_tests::test_guest(env!("CARGO_TARGET_TMPDIR"), "doubler")
 }
 
-/// The start of every `mod.toml` in `WASM_SECTIONS`.
-const HEAD: &str = "[mod]\nid = \"sith-bleed\"\nname = \"Sith Bleed\"\nversion = \"0.1.0\"\ngame = \"tsl\"\nengine_api = \"0.1\"\n\n";
+/// The manifest of the mod folder that names `doubler` as its module, with
+/// all five hooks at priority 0.
+const DOUBLER_MANIFEST: &str = "[mod]\nid = \"doubler\"\nname = \"Doubler\"\nversion = \"0.1.0\"\ngame = \"tsl\"\nengine_api = \"0.1\"\n\n[capabilities]\nwasm = true\n\n[wasm]\nmodule = \"doubler.wasm\"\n\n[wasm.hooks]\nkjk_on_damage = 0\nkjk_tick = 0\nkjk_apply = 0\nkjk_score = 0\nkjk_eval_move = 0\n";
 
-/// A `mod.toml` after `HEAD`, and the words of its refusal (`None` for one
-/// that reads).
-const WASM_SECTIONS: [(&str, Option<&str>); 12] = [
-    (
-        "[capabilities]\nwasm = true\n[wasm]\nmodule = \"bleed.wasm\"\nrules = [\"saber_bonus\"]\nrows = [\"Spells.SITH_BLEED\"]\n[wasm.hooks]\nkjk_tick = 5\nkjk_on_damage = -1\n",
-        None,
-    ),
-    ("[capabilities]\nwasm = true\n", Some("no `[wasm]` section")),
-    (
-        "[wasm]\nmodule = \"bleed.wasm\"\n[wasm.hooks]\nkjk_on_damage = 0\n",
-        Some("`capabilities.wasm` is not true"),
-    ),
-    (
-        "[capabilities]\nwasm = true\n[wasm]\nmodule = \"../bleed.wasm\"\n[wasm.hooks]\nkjk_on_damage = 0\n",
-        Some("inside the mod's folder"),
-    ),
-    (
-        "[capabilities]\nwasm = true\n[wasm]\nmodule = \"/bleed.wasm\"\n[wasm.hooks]\nkjk_on_damage = 0\n",
-        Some("inside the mod's folder"),
-    ),
-    (
-        "[capabilities]\nwasm = true\n[wasm]\nmodule = \"bleed.dll\"\n[wasm.hooks]\nkjk_on_damage = 0\n",
-        Some("must be a `.wasm` file"),
-    ),
-    (
-        "[capabilities]\nwasm = true\n[wasm]\nmodule = \"bleed.wasm\"\n",
-        Some("must be a table of hook functions"),
-    ),
-    (
-        "[capabilities]\nwasm = true\n[wasm]\nmodule = \"bleed.wasm\"\n[wasm.hooks]\n",
-        Some("lists no hook function"),
-    ),
-    (
-        "[capabilities]\nwasm = true\n[wasm]\nmodule = \"bleed.wasm\"\n[wasm.hooks]\nkjk_on_hit = 0\n",
-        Some("unknown hook function `kjk_on_hit`"),
-    ),
-    (
-        "[capabilities]\nwasm = true\n[wasm]\nmodule = \"bleed.wasm\"\n[wasm.hooks]\nkjk_on_damage = \"first\"\n",
-        Some("must be an integer priority"),
-    ),
-    (
-        "[capabilities]\nwasm = true\n[wasm]\nmodule = \"bleed.wasm\"\nrows = [\"SITH_BLEED\"]\n[wasm.hooks]\nkjk_on_damage = 0\n",
-        Some("must be a table and a label"),
-    ),
-    (
-        "[capabilities]\nwasm = true\n[wasm]\nmodule = \"bleed.wasm\"\nfile = \"x\"\n[wasm.hooks]\nkjk_on_damage = 0\n",
-        Some("unknown key `file`"),
-    ),
-];
+/// The doubler's mod folder in the scratch folder `folder`, loaded as a
+/// profile's loader loads it (`session::mod_hooks`): the manifest read, the
+/// module file read inside the folder, the module checked against its
+/// `[wasm.hooks]`, and compiled. The level is the arena with those mods.
+fn doubler_level(folder: &Path, bytes: &[u8]) -> Level {
+    let _ = std::fs::remove_dir_all(folder);
+    std::fs::create_dir_all(folder).expect("the mod's folder");
+    std::fs::write(folder.join("mod.toml"), DOUBLER_MANIFEST).expect("the manifest");
+    std::fs::write(folder.join("doubler.wasm"), bytes).expect("the module");
+    let manifest = record::ModManifest::from_toml(DOUBLER_MANIFEST).expect("the manifest reads");
+    let solved = record::SolvedMod {
+        manifest,
+        root: folder.to_path_buf(),
+        profile_index: Some(0),
+    };
+    let mods = session::mod_hooks::wasm_mods(&[solved]).expect("the module reads");
+    let loaded =
+        session::mod_hooks::hooks_of(&rules::RuleBook::defaults(), &mods, &|_, _| None, [7; 32])
+            .expect("the module loads");
+    assert_eq!(loaded.wasm_count(), 1);
+    Level::arena().with_mods(Some(Arc::new(loaded) as Arc<dyn ModHooks>))
+}
 
-/// A `mod.toml`'s `[wasm]` section reads, with its hooks in the order of
-/// `record::WASM_HOOKS` and its rows' tables in lower case. Each mistake in
-/// `WASM_SECTIONS` is refused with words that name it. (proposed
-/// 2026-12-05, awaiting approval)
-#[test]
-fn wasm_sections_are_read_or_refused() {
-    for (body, refusal) in WASM_SECTIONS {
-        let read = ModManifest::from_toml(&format!("{HEAD}{body}"));
-        match refusal {
-            None => {
-                let wasm = read
-                    .expect("the manifest reads")
-                    .wasm
-                    .expect("a `[wasm]` section");
-                assert_eq!(wasm.module, "bleed.wasm");
-                assert_eq!(
-                    wasm.hooks,
-                    [
-                        ("kjk_on_damage".to_string(), -1),
-                        ("kjk_tick".to_string(), 5)
-                    ]
-                );
-                assert_eq!(wasm.rules, ["saber_bonus"]);
-                assert_eq!(
-                    wasm.rows,
-                    [("spells".to_string(), "SITH_BLEED".to_string())]
-                );
-            }
-            Some(words) => {
-                let why = read.err().unwrap_or_else(|| panic!("{body} reads"));
-                assert!(why.contains(words), "{body}: {why}");
-            }
+/// The key every hook of the doubler's mod has: priority 0 from
+/// `[wasm.hooks]`, load index 0, entry 0.
+const KEY: HookKey = HookKey {
+    priority: 0,
+    mod_index: 0,
+    entry: 0,
+};
+
+/// A native copy of the doubler's status hook (`kjk_tick`).
+struct NativeTick;
+
+impl StatusEffect for NativeTick {
+    fn tick_all(
+        &self,
+        now_ms: u64,
+        dt_ms: u32,
+        entries: &mut [StatusEntry],
+        out: &mut [StatDelta],
+    ) {
+        for (entry, delta) in entries.iter_mut().zip(out) {
+            let slot = &mut entry.slot;
+            slot.amount = slot.amount.saturating_mul(2);
+            delta.vitality -= 2 * dt_ms as i32;
+            delta.force_points += (slot.third as i32).wrapping_add(entry.bearer as i32);
+            slot.third = (now_ms % 100_000) as u32;
         }
     }
 }
 
-/// A level's mods with no hooks and the profile digest `0`.
-struct Profiled([u8; 32]);
-
-impl ModHooks for Profiled {
-    fn hooks(&self) -> Hooks {
-        Hooks::default()
-    }
-
-    fn digest(&self) -> [u8; 32] {
-        self.0
+/// A native copy of the doubler's power hook (`kjk_apply`).
+fn native_apply(ctx: &CastCtx, cmds: &mut EffectCmds) {
+    for who in ctx.caught() {
+        cmds.push(EffectCmd {
+            amount: 2 * i32::from(ctx.row),
+            damage_type: 1,
+            ..EffectCmd::new(CmdKind::Damage, *who)
+        });
     }
 }
 
-/// The arena, built with the profile of digest `digest`, or without one.
-fn arena(digest: Option<u8>) -> Level {
-    Level::arena().with_mods(digest.map(|byte| Arc::new(Profiled([byte; 32])) as Arc<dyn ModHooks>))
+/// A native copy of the doubler's enemy tactic hook (`kjk_score`).
+fn native_score(view: &AiView, bids: &mut TacticBids) {
+    for seen in view.seen().iter().filter(|seen| seen.foe == 1) {
+        if let Some(row) = seen.spells().first() {
+            bids.push(TacticBid {
+                score_permille: 2 * u32::from(seen.vitality_permille) + seen.spells_left_ms[0],
+                row: *row,
+                tag: seen.id as u16 | seen.statuses << 8,
+            });
+        }
+    }
 }
 
-/// 30 ticks of the arena built with the profile `digest`, recorded.
-fn recorded(digest: Option<u8>) -> Recording {
-    let level = arena(digest);
-    let cfg = WorldConfig {
-        seed: 7,
-        seats: 1,
-        wanderers: 0,
-        spawn: [0.0; 3],
-        yaw: 90.0,
-        sheet: Sheet::dev_soldier(),
-        guests: sim::Guests::Avatars,
-    };
-    let mut world = SimWorld::new(cfg, level.clone()).expect("the arena");
-    let rate = TickRate::default();
-    let start = world.snapshot();
-    let mut recorder = Recorder::new(rate.hz(), start.clone(), &level, 10, world.stance_ids());
-    let input = TickInput::default();
-    let mut last = start;
-    for tick in last.tick + 1..=last.tick + 30 {
+/// A native copy of the doubler's lightsaber move hook (`kjk_eval_move`).
+fn native_move(actor: &MoveActor, factors: &mut MoveMod) {
+    factors.damage_permille *= 2;
+    factors.swing_time_permille = 900 + 10 * u32::from(actor.style) + u32::from(actor.stance_set);
+    factors.block_cost_permille += u32::from(actor.saber_move);
+}
+
+/// The hook list with only `hook`, at the doubler's key.
+fn listed<T: ?Sized>(hook: Box<T>) -> HookList<T> {
+    let mut list = HookList::new();
+    assert!(list.insert(KEY, hook).is_ok());
+    list
+}
+
+/// `snapshot` with a running lasting effect of row 282 put on the first
+/// four characters that fight: an Ability bonus of 2, an Ability bonus of
+/// 3 and a Defence bonus of 1, one for each character in turn.
+fn with_effects(mut snapshot: Snapshot) -> Snapshot {
+    let now = snapshot.time_ms;
+    let kinds = [
+        (Modifies::Ability, 2),
+        (Modifies::Ability, 3),
+        (Modifies::Defence, 1),
+    ];
+    let fighters = snapshot
+        .entities
+        .iter_mut()
+        .filter_map(|entity| entity.fighter.as_mut().map(|fighter| (entity.id, fighter)))
+        .take(4);
+    for (at, (id, fighter)) in fighters.enumerate() {
+        let (modifies, amount) = kinds[at % kinds.len()];
+        fighter.effects.lasting[0] = Some(Lasting {
+            modifies,
+            amount,
+            of: 1,
+            until: now + 60_000,
+            spell: 282,
+            by: id.0,
+            id: 900 + at as u32,
+            at: now,
+            third: 0,
+        });
+    }
+    snapshot
+}
+
+/// Steps `world` from `start` for `ticks` ticks with no input, and returns
+/// the last snapshot.
+fn stepped(world: &mut SimWorld, start: &Snapshot, ticks: u64) -> Snapshot {
+    let rate = sim::TickRate::default();
+    let mut last = start.clone();
+    for tick in start.tick + 1..=start.tick + ticks {
         last = step(
-            &mut world,
+            world,
             tick,
-            &input,
+            &TickInput::default(),
             rate.msec(tick),
             StepReason::Authority,
         );
-        recorder.record(rate.msec(tick), &input, &last);
     }
-    recorder.finish(&last)
+    last
 }
 
-/// The profile a recording was made with, the profile of the level it is
-/// replayed in, and the words of the refusal (`None` when it replays).
-const REPLAYS: [(Option<u8>, Option<u8>, Option<&str>); 5] = [
-    (None, None, None),
-    (Some(1), Some(1), None),
-    (Some(1), Some(2), Some("made with the mod profile 0101")),
-    (
-        Some(1),
-        None,
-        Some("this level was built with no mod profile"),
-    ),
-    (None, Some(2), Some("made with no mod profile")),
-];
-
-/// A recording names the digest of the profile its level was built with,
-/// and still does after it is written and read back. A recording made
-/// without a profile is written as it was before profiles were recorded:
-/// the same bytes as one whose profile is not known. A replay in a level
-/// built with another profile, or without the recording's, stops before
-/// the first step and says why. (proposed 2026-12-05, awaiting approval)
+/// The status hook `kjk_tick` of a module that a mod profile loaded runs in
+/// every step of a world built in the profile's level. Four characters with
+/// a running lasting effect step for one second. The world ends exactly as a
+/// world with a native copy of the hook ends, and not as a world with no
+/// hooks. Every lasting effect's amount and third number changed, and the
+/// characters lost vitality. A second world built in the same level gets
+/// guests of its own and ends the same, also when the two step at the same
+/// time on two threads. (proposed 2026-12-06, awaiting approval)
 #[test]
-fn recordings_name_their_profile() {
-    for (made, played, refusal) in REPLAYS {
-        let recording = recorded(made);
-        let bytes = recording.encode();
-        let read = Recording::decode(&bytes).expect("the recording reads back");
-        assert_eq!(read.profile, Some(made.map(|byte| [byte; 32])), "{made:?}");
-        if made.is_none() {
-            let unknown = Recording {
-                profile: None,
-                ..recording.clone()
-            };
-            assert_eq!(
-                unknown.encode(),
-                bytes,
-                "a recording without a profile has the old bytes"
-            );
+fn profile_status_hook_runs_in_steps() {
+    let Some(bytes) = doubler_bytes() else {
+        return;
+    };
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wasm-mods-doubler-tick");
+    let level = doubler_level(&folder, &bytes);
+    let setup = sim::determinism::Setup::pinned();
+    let mut world = SimWorld::new(setup.world, level.clone()).expect("the arena");
+    assert_eq!(world.hooks().status.keys().collect::<Vec<_>>(), [KEY]);
+    let start = with_effects(world.snapshot());
+    world.restore_from(&start, &level).expect("the same arena");
+    let mut native = SimWorld::from_snapshot(&start, Level::arena()).expect("the arena");
+    native.set_hooks(Hooks {
+        status: listed(Box::new(NativeTick) as Box<dyn StatusEffect>),
+        ..Hooks::default()
+    });
+    let mut bare = SimWorld::from_snapshot(&start, Level::arena()).expect("the arena");
+    const TICKS: u64 = 125;
+    let second = {
+        let (start, level) = (start.clone(), level.clone());
+        std::thread::spawn(move || {
+            let mut world = SimWorld::from_snapshot(&start, level).expect("the arena");
+            stepped(&mut world, &start, TICKS).hash()
+        })
+    };
+    let wasm = stepped(&mut world, &start, TICKS);
+    let native = stepped(&mut native, &start, TICKS);
+    let bare = stepped(&mut bare, &start, TICKS);
+    assert_eq!(wasm.hash(), native.hash(), "the module and the native copy");
+    assert_ne!(wasm.hash(), bare.hash(), "the module and no hooks");
+    assert_eq!(
+        second.join().expect("the second world"),
+        wasm.hash(),
+        "a second world"
+    );
+    let effects = |snapshot: &Snapshot| -> Vec<(i16, u32, i32)> {
+        snapshot
+            .entities
+            .iter()
+            .filter_map(|entity| entity.fighter.as_ref())
+            .filter_map(|fighter| {
+                fighter.effects.lasting[0].map(|slot| (slot.amount, slot.third, fighter.hp))
+            })
+            .collect()
+    };
+    let (before, after) = (effects(&start), effects(&wasm));
+    assert_eq!(before.len(), 4);
+    assert_eq!(after.len(), 4);
+    for ((amount, third, hp), (amount_after, third_after, hp_after)) in
+        before.into_iter().zip(after)
+    {
+        assert!(
+            amount_after != amount && third_after != third && hp_after < hp,
+            "{amount} {third} {hp} -> {amount_after} {third_after} {hp_after}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The casts the power hooks see: row 282 by character 1 at character 2,
+/// which caught characters 3 and 4, and row 9 by character 5 at character
+/// 6, which caught character 6.
+fn casts() -> Vec<Cast> {
+    let cast = |row: u16, caster: u32, target: u32, caught: &[u32]| Cast {
+        caster: ObjectId(caster),
+        row,
+        target: ObjectId(target),
+        at: [0.0; 3],
+        caught: caught.iter().map(|id| ObjectId(*id)).collect(),
+        rolled: Vec::new(),
+    };
+    vec![cast(282, 1, 2, &[3, 4]), cast(9, 5, 6, &[6])]
+}
+
+/// What `run_power` makes of `hooks` on `casts()` at 4,000 ms: the effects
+/// applied, each with its target, its caster, its end and its row.
+fn applied(hooks: &HookList<dyn PowerEffect>) -> String {
+    let mut state = State::default();
+    run_power(hooks, &casts(), |_| true, &mut state, 4_000);
+    format!(
+        "{:?}",
+        state
+            .applied
+            .iter()
+            .map(|applied| (
+                applied.target.0,
+                applied.by.0,
+                applied.effect.clone(),
+                applied.until,
+                applied.spell
+            ))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// A view of a chooser (character 1) that sees itself, an ally and three
+/// foes. Two foes have running power rows, 282 and 9.
+fn view() -> AiView {
+    let seen = |id: u32, foe: u8, vitality_permille: u16, spells: &[(u16, u32)]| {
+        let mut one = AiSeen {
+            id,
+            distance_m: id as f32,
+            vitality_permille,
+            foe,
+            statuses: id as u16,
+            ..AiSeen::default()
+        };
+        for (at, (row, left)) in spells.iter().enumerate() {
+            one.spells[at] = *row;
+            one.spells_left_ms[at] = *left;
         }
-        let replayed = read.play(&arena(played));
-        match refusal {
-            None => assert_eq!(
-                replayed.map(|end| end.hash()),
-                Ok(read.end),
-                "{made:?} in {played:?}"
-            ),
-            Some(words) => {
-                let why = replayed
-                    .err()
-                    .and_then(|divergence| divergence.reason)
-                    .unwrap_or_else(String::new);
-                assert!(why.contains(words), "{made:?} in {played:?}: {why}");
+        one.spell_count = spells.len() as u16;
+        one
+    };
+    let mut view = AiView {
+        now_ms: 9_000,
+        me: 1,
+        target: 4,
+        ..AiView::default()
+    };
+    let all = [
+        seen(1, 0, 1000, &[]),
+        seen(2, 0, 400, &[(282, 100)]),
+        seen(3, 1, 300, &[(282, 250), (9, 10)]),
+        seen(4, 1, 100, &[(9, 700)]),
+        seen(5, 1, 900, &[]),
+    ];
+    view.seen[..all.len()].copy_from_slice(&all);
+    view.seen_count = all.len() as u32;
+    view
+}
+
+/// The power hook `kjk_apply`, the enemy tactic hook `kjk_score` and the
+/// lightsaber move hook `kjk_eval_move` of a module that a mod profile
+/// loaded are in the hook lists of a world built in the profile's level, at
+/// the key its `[wasm.hooks]` gives. The sim's own code that runs each kind
+/// of hook (`run_power`, `best_bid`, `MoveSite::eval`) makes the same of the
+/// world's hooks as of a native copy of the guest's code. The power hook
+/// deals damage to the characters each cast caught, the best bid is the
+/// one for the foe with row 9 left for 700 ms, and every lightsaber move of
+/// every style and stance set 0 to 3 gets the guest's factors.
+/// (proposed 2026-12-06, awaiting approval)
+#[test]
+fn profile_power_tactic_and_move_hooks_run() {
+    let Some(bytes) = doubler_bytes() else {
+        return;
+    };
+    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wasm-mods-doubler-others");
+    let level = doubler_level(&folder, &bytes);
+    let world = SimWorld::new(sim::determinism::Setup::pinned().world, level).expect("the arena");
+    let hooks = world.hooks();
+    for keys in [
+        hooks.power.keys().collect::<Vec<_>>(),
+        hooks.tactic.keys().collect(),
+        hooks.saber_move.keys().collect(),
+        hooks.damage.keys().collect(),
+    ] {
+        assert_eq!(keys, [KEY]);
+    }
+
+    let native = listed(Box::new(native_apply) as Box<dyn PowerEffect>);
+    let from_module = applied(&hooks.power);
+    assert_eq!(from_module, applied(&native));
+    assert_eq!(from_module.matches("564").count(), 2, "{from_module}");
+
+    let native = listed(Box::new(native_score) as Box<dyn AiTactic>);
+    let any = |_: &TacticBid| true;
+    let bid = best_bid(&hooks.tactic, &view(), &any);
+    assert_eq!(bid, best_bid(&native, &view(), &any));
+    assert_eq!(bid.map(|bid| (bid.row, bid.score_permille)), Some((9, 900)));
+
+    let native = listed(Box::new(native_move) as Box<dyn SaberMove>);
+    let sites = [
+        MoveSite {
+            hooks: &hooks.saber_move,
+            styles: &[],
+        },
+        MoveSite {
+            hooks: &native,
+            styles: &[],
+        },
+    ];
+    let styles = [
+        None,
+        Some(Style::Fast),
+        Some(Style::Medium),
+        Some(Style::Strong),
+        Some(Style::Dual),
+        Some(Style::Staff),
+    ];
+    let mut moves = 0;
+    for &saber_move in Move::ALL {
+        for style in styles {
+            for stance_set in 0..4 {
+                let [module, native] =
+                    sites.map(|site| site.eval(sim::SimId(3), style, stance_set, saber_move));
+                assert_eq!(module, native, "{saber_move:?} {style:?} {stance_set}");
+                assert!(module.is_some_and(|factors| factors.damage_permille == 2000));
+                moves += 1;
             }
         }
     }
-}
-
-/// Groups of a refusal of a peer's game data, and the sentence that names
-/// them.
-const REFUSALS: [(&[&str], &str); 3] = [
-    (
-        &["wasm/sith-bleed"],
-        "The WASM module of the mod sith-bleed differs.",
-    ),
-    (
-        &["profile", "wasm/sith-bleed"],
-        "The mod profile and WASM module of the mod sith-bleed differ.",
-    ),
-    (
-        &["Override", "wasm/a", "wasm/b"],
-        "The Override folder, WASM module of the mod a and WASM module of the mod b differ.",
-    ),
-];
-
-/// A co-op host's refusal of a peer whose WASM modules differ names each
-/// mod whose module differs. (proposed 2026-12-05, awaiting approval)
-#[test]
-fn refusals_name_the_mods_module() {
-    for (groups, sentence) in REFUSALS {
-        let refusal = Refusal::GameData {
-            game: "tsl".to_string(),
-            groups: groups.iter().map(ToString::to_string).collect(),
-        };
-        let text = refusal.to_string();
-        assert!(text.contains(sentence), "{groups:?}: {text}");
-    }
+    assert!(moves > 100, "{moves} moves");
+    let _ = std::fs::remove_dir_all(&folder);
 }

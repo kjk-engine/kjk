@@ -106,9 +106,26 @@ fn wasm_manifest(dir: &Path) -> Result<(ModManifest, WasmSection), String> {
     Ok((manifest, section))
 }
 
+/// The bytes of the module cargo built at `built`, refused when the file is
+/// larger than `record::MOST_WASM_BYTES`.
+fn built_bytes(built: &Path) -> Result<Vec<u8>, String> {
+    let size = std::fs::metadata(built)
+        .map_err(|error| format!("{}: {error}", built.display()))?
+        .len();
+    if size > record::MOST_WASM_BYTES {
+        return Err(format!(
+            "the built module {} is {size} bytes long, and a mod's module may be at most {} bytes",
+            built.display(),
+            record::MOST_WASM_BYTES
+        ));
+    }
+    std::fs::read(built).map_err(|error| format!("{}: {error}", built.display()))
+}
+
 /// `kjk mod build <dir>`: builds the module of the mod in `dir` from its
-/// `wasm/` folder and copies it to the file `[wasm].module` names. Returns
-/// what it did.
+/// `wasm/` folder, checks it, and writes it to the file `[wasm].module`
+/// names, making the folders on the way. A module that fails the check is
+/// not written. Returns what it did.
 pub fn build(dir: &Path) -> Result<String, String> {
     let (manifest, section) = wasm_manifest(dir)?;
     let source = dir.join(SOURCE);
@@ -120,16 +137,26 @@ pub fn build(dir: &Path) -> Result<String, String> {
         ));
     }
     let built = cargo_build(&source, &target_dir(&manifest.id))?;
-    let module = dir.join(&section.module);
-    std::fs::copy(&built, &module).map_err(|error| {
-        format!(
-            "copying {} to {}: {error}",
-            built.display(),
-            module.display()
-        )
-    })?;
-    let bytes = std::fs::read(&module).map_err(|error| format!("{}: {error}", module.display()))?;
+    let bytes = built_bytes(&built)?;
     let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, &section)?;
+    let module = dir.join(&section.module);
+    let written = |error: std::io::Error| format!("writing {}: {error}", module.display());
+    if let Some(folder) = module.parent() {
+        std::fs::create_dir_all(folder).map_err(written)?;
+        // A link among the module's folders could lead outside the mod.
+        let inside = folder
+            .canonicalize()
+            .and_then(|real| Ok(real.starts_with(dir.canonicalize()?)))
+            .map_err(written)?;
+        if !inside {
+            return Err(format!(
+                "{}: the folder of {} is a link to a place outside the mod's folder",
+                manifest.id,
+                module.display()
+            ));
+        }
+    }
+    std::fs::write(&module, &bytes).map_err(written)?;
     Ok(format!(
         "built {} ({} bytes, BLAKE3 {}), which exports {}",
         module.display(),
@@ -150,8 +177,7 @@ pub fn module_bytes(
 ) -> Result<(Vec<u8>, &'static str), String> {
     let module = dir.join(&section.module);
     if module.is_file() {
-        let bytes =
-            std::fs::read(&module).map_err(|error| format!("{}: {error}", module.display()))?;
+        let bytes = record::read_wasm_module(&manifest.id, dir, section)?;
         return Ok((bytes, "the module file"));
     }
     let source = dir.join(SOURCE);
@@ -168,26 +194,32 @@ pub fn module_bytes(
             manifest.id
         )
     })?;
-    let bytes = std::fs::read(&built).map_err(|error| format!("{}: {error}", built.display()))?;
+    let bytes = built_bytes(&built)?;
     Ok((
         bytes,
         "the module built from `wasm/`, because the module file is not built",
     ))
 }
 
-/// The check of a mod's `[wasm]` section in `kjk mod check`: the module is
-/// valid (`wasm_host::validate`) and exports every hook function that
-/// `[wasm.hooks]` lists. Returns the hook functions and which module was
-/// checked.
+/// The check of a mod's `[wasm]` section in `kjk mod check`: each rule key
+/// of `[wasm].rules` is a number that the mod's rule files set in `book`
+/// (`mods.<id>.<key>`), the module is valid (`wasm_host::validate`), and it
+/// exports every hook function that `[wasm.hooks]` lists. Returns the hook
+/// functions and which module was checked. The rows of `[wasm].rows` need
+/// the game's tables, so `kjk mod check` checks them with the install
+/// (`WasmSection::rows_checked`).
 pub fn checked(
     manifest: &ModManifest,
     dir: &Path,
+    book: &rules::RuleBook,
 ) -> Result<Option<(Vec<String>, &'static str)>, String> {
     let Some(section) = &manifest.wasm else {
         return Ok(None);
     };
+    let id = &manifest.id;
+    section.rules_checked(id, book)?;
     if !kjk_game::mod_hooks::WASM_MODS {
-        return Err(kjk_game::mod_hooks::unsupported(&manifest.id));
+        return Err(kjk_game::mod_hooks::unsupported(id));
     }
     let (bytes, which) = module_bytes(manifest, dir, section)?;
     let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, section)?;
@@ -195,12 +227,15 @@ pub fn checked(
 }
 
 /// The check of the `[wasm]` sections of `mods`, each a manifest and its
-/// folder (`checked`). Returns the hook functions of all of them, each as
-/// the mod's ID and the function's name.
-pub fn mods_checked(mods: &[(&ModManifest, &Path)]) -> Result<Vec<String>, String> {
+/// folder (`checked`), with the rule numbers of `book`. Returns the hook
+/// functions of all of them, each as the mod's ID and the function's name.
+pub fn mods_checked(
+    mods: &[(&ModManifest, &Path)],
+    book: &rules::RuleBook,
+) -> Result<Vec<String>, String> {
     let mut hooks = Vec::new();
     for (manifest, dir) in mods {
-        if let Some((exported, _)) = checked(manifest, dir)? {
+        if let Some((exported, _)) = checked(manifest, dir, book)? {
             hooks.extend(
                 exported
                     .iter()
@@ -209,4 +244,12 @@ pub fn mods_checked(mods: &[(&ModManifest, &Path)]) -> Result<Vec<String>, Strin
         }
     }
     Ok(hooks)
+}
+
+/// The `[wasm]` sections of `mods` that list rows, each with its mod's ID.
+pub fn with_rows(mods: &[record::SolvedMod]) -> Vec<(&str, &WasmSection)> {
+    mods.iter()
+        .filter_map(|solved| Some((solved.manifest.id.as_str(), solved.manifest.wasm.as_ref()?)))
+        .filter(|(_, section)| !section.rows.is_empty())
+        .collect()
 }

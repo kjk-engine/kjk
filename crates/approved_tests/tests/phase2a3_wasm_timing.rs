@@ -21,22 +21,18 @@
 //! time. Without `KJK_WASM_TIMING` each scene runs one short
 //! run as that check. With `KJK_WASM_TIMING` set to a file, each runs the
 //! full measurement, prints its table and appends the table to the file.
-//! The workflow sets the file to the job's summary.
+//! The workflow sets the file to the job's summary. The hook's calls are
+//! counted in a run of their own, so that the timed native hook does no
+//! more than the guest does.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
 
 use sim::determinism::pilot;
-use sim::hooks::{
-    DamageCtx, DamageHook, DamageMod, DeliveryKind, HookKey, Hooks, LastingView, SourceKind,
-    StatDelta,
-};
-use sim::timing::{Case, Scene, crowd, header, rows, time};
-use sim::{SimWorld, Snapshot, TickRate};
-use wasm_host::{
-    Guest, GuestHandle, Host, STEP_ALLOWANCE, WasmDamageHook, WasmStatusEffect, validate,
-};
+use sim::hooks::{DamageCtx, DamageHook, DamageMod, HookKey, Hooks, LastingView, StatDelta};
+use sim::timing::{Case, Input, Scene, WARM_UP_SECONDS, crowd, header, rows, time};
+use sim::{SimWorld, TickRate};
+use wasm_host::{Guest, GuestHandle, Host, WasmDamageHook, WasmStatusEffect, validate};
 
 /// The character counts measured: the 4 players and the creatures.
 const COUNTS: [u32; 2] = [40, 160];
@@ -100,12 +96,12 @@ fn guest(name: &str) -> Option<GuestHandle> {
 }
 
 /// The three cases of a scene: no hooks, the native hook, and the guest.
-/// `native` counts its calls in its argument.
+/// `native` counts its calls in its argument when it has one.
 struct Hooked<'a> {
     title: &'a str,
     fight: bool,
     row: u16,
-    native: &'a dyn Fn(Arc<AtomicU64>) -> Hooks,
+    native: &'a dyn Fn(Option<Arc<AtomicU64>>) -> Hooks,
     wasm: &'a dyn Fn() -> Hooks,
     handle: &'a GuestHandle,
 }
@@ -128,20 +124,19 @@ fn measure(hooked: &Hooked) {
     let mut calls_per_step = Vec::new();
     for count in COUNTS {
         let (level, start) = crowd(count, hooked.fight, hooked.row);
-        let input = |last: &Snapshot| pilot(PILOT, last.tick + 1, 4);
+        let input = |tick: u64| pilot(PILOT, tick, 4);
         let world = || SimWorld::from_snapshot(&start, level.clone()).expect("the crowd's world");
         let scene = Scene {
             level: &level,
             start: &start,
             world: &world,
             rate,
-            input: &input,
+            input: Input::ByTick(&input),
             ticks,
             rewind: REWIND,
         };
-        let calls = Arc::new(AtomicU64::new(0));
         let none = Hooks::default;
-        let native = || (hooked.native)(calls.clone());
+        let native = || (hooked.native)(None);
         let cases = [
             Case {
                 name: "no hooks",
@@ -159,8 +154,15 @@ fn measure(hooked: &Hooked) {
         let timed = time(&scene, &cases, runs);
         // A rewind's steps are predictions, and a prediction runs neither
         // kind of hook (`world::harm::hurt` returns at once), so only the
-        // authority's steps are counted.
-        let steps = runs as u64 * ticks;
+        // authority's steps, the warm-up's included, are counted.
+        let calls = Arc::new(AtomicU64::new(0));
+        let counted = || (hooked.native)(Some(calls.clone()));
+        let counting = [Case {
+            name: "native hook, counted",
+            hooks: &counted,
+        }];
+        let check = time(&scene, &counting, 1);
+        let steps = u64::from(rate.hz()) * WARM_UP_SECONDS + ticks;
         let made = calls.load(Ordering::Relaxed);
         let calls = format!(
             "{count} characters: {:.2} hook calls in a step of the authority",
@@ -170,6 +172,10 @@ fn measure(hooked: &Hooked) {
         assert_eq!(
             timed[1].end, timed[2].end,
             "{calls}: the native hook and the guest end alike"
+        );
+        assert_eq!(
+            timed[1].end, check[0].end,
+            "{calls}: counting the calls changes nothing"
         );
         let handle = hooked.handle;
         assert_eq!(
@@ -204,9 +210,11 @@ fn status_hook_step_time() {
     let Some(handle) = guest("tally") else {
         return;
     };
-    let native = |calls: Arc<AtomicU64>| {
+    let native = |calls: Option<Arc<AtomicU64>>| {
         let tally = move |slot: &mut LastingView, dt_ms: u32, _: &mut StatDelta| {
-            calls.fetch_add(1, Ordering::Relaxed);
+            if let Some(calls) = &calls {
+                calls.fetch_add(1, Ordering::Relaxed);
+            }
             slot.third = slot.third.wrapping_add(dt_ms);
         };
         one_hook(Some(Box::new(tally)), None)
@@ -240,13 +248,18 @@ fn sith_bleed_fight_step_time() {
         &bytes,
         &[f64::from(BLEED_BONUS), f64::from(BLEED_ROW)],
     );
-    let native = |calls: Arc<AtomicU64>| {
+    let native = |calls: Option<Arc<AtomicU64>>| {
         let bleed = approved_tests::sith_bleed_native(BLEED_BONUS, BLEED_ROW);
-        let counted = move |ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod| {
-            calls.fetch_add(1, Ordering::Relaxed);
-            bleed.on_damage(ev, effects, acc);
+        let hook: Box<dyn DamageHook> = match calls {
+            None => Box::new(bleed),
+            Some(calls) => Box::new(
+                move |ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    bleed.on_damage(ev, effects, acc);
+                },
+            ),
         };
-        one_hook(None, Some(Box::new(counted)))
+        one_hook(None, Some(hook))
     };
     let wasm = || {
         let hook = WasmDamageHook::new(&handle).expect("the module exports `kjk_on_damage`");
@@ -260,42 +273,4 @@ fn sith_bleed_fight_step_time() {
         wasm: &wasm,
         handle: &handle,
     });
-}
-
-/// A step in which a mod's calls take longer than `STEP_ALLOWANCE` is
-/// counted once, and a step with one call is not. The looping guest's calls
-/// each run until their fuel runs out. A slow step calls it until its calls
-/// have taken twice the allowance on the test's own clock. The count changes no
-/// output: every call of the looping guest leaves its output as it was.
-/// (proposed 2026-12-05, awaiting approval)
-#[test]
-fn slow_steps_are_counted() {
-    let Some(handle) = guest("spin") else {
-        return;
-    };
-    let hook = WasmDamageHook::new(&handle).expect("the looping guest's damage hook");
-    let ctx = DamageCtx {
-        now_ms: 40_000,
-        attacker: 3,
-        target: 4,
-        damage: 100,
-        source: SourceKind::Weapon,
-        delivery: DeliveryKind::Lightsaber,
-        damage_type: 1,
-    };
-    let call = || {
-        let mut acc = DamageMod::default();
-        let started = Instant::now();
-        hook.on_damage(&ctx, &[], &mut acc);
-        assert_eq!(acc, DamageMod::default(), "the output is left as it was");
-        started.elapsed()
-    };
-    for (slow, over) in [(true, 1), (false, 1), (true, 2)] {
-        let mut took = call();
-        while slow && took <= 2 * STEP_ALLOWANCE {
-            took += call();
-        }
-        handle.end_step();
-        assert_eq!(handle.steps_over(), over, "after a slow step: {slow}");
-    }
 }

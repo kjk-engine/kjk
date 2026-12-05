@@ -106,6 +106,13 @@ pub struct MinigameView {
     flying: Vec<sim::minigame::Bullet>,
 }
 
+impl MinigameView {
+    /// Whether the minigame view currently owns the scene camera.
+    pub(crate) fn is_drawn(&self) -> bool {
+        matches!(self.state, State::Drawn(_))
+    }
+}
+
 /// A session's minigame view, its models read from `installer`.
 pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
     world.insert_resource(MinigameView {

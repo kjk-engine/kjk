@@ -808,6 +808,53 @@ impl ProfileMount {
     }
 }
 
+/// A digest of the path, size and modification time of every file under
+/// each of `folders`, each folder once, in path order. A file written again
+/// in place changes it, and reading it opens no file. A folder reached
+/// through a link is not entered.
+pub fn folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
+    let folders: std::collections::BTreeSet<&Path> = folders.into_iter().collect();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-folders-stamp-v1\n");
+    for folder in folders {
+        hasher.update(folder.as_os_str().as_encoded_bytes());
+        hasher.update(b"\n");
+        stamp_folder(&mut hasher, folder);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// Adds the path, size and modification time of each file under `dir` to
+/// `hasher`, in name order (`folders_stamp`).
+fn stamp_folder(hasher: &mut blake3::Hasher, dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        hasher.update(b"unreadable\n");
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
+        let Ok(link) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if link.is_dir() {
+            stamp_folder(hasher, &path);
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        hasher.update(path.as_os_str().as_encoded_bytes());
+        hasher.update(&meta.len().to_le_bytes());
+        hasher.update(&modified.to_le_bytes());
+    }
+}
+
 fn resolve_layer_path(base_dir: Option<&Path>, raw: &Path) -> PathBuf {
     if raw.is_absolute() {
         raw.to_path_buf()

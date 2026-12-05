@@ -287,6 +287,17 @@ impl Recording {
         ))
     }
 
+    /// Whether the recording may play in `level`. Three checks run in this
+    /// order: the mod profile (`check_profile`), the level's data
+    /// (`LevelId::check`) and the stance sets (`check_stances`). The profile
+    /// is checked first, because a mod changes the level's data too, and
+    /// only the profile's message names the fix.
+    pub fn check_level(&self, level: &Level) -> Result<(), String> {
+        self.check_profile(level)?;
+        self.level.check(level).map_err(|error| error.to_string())?;
+        self.check_stances(level).map_err(|error| error.to_string())
+    }
+
     /// Steps the recording from its start in `level`; the final snapshot,
     /// or where it diverged. A recording that installs modules needs
     /// `play_with`.
@@ -312,18 +323,27 @@ impl Recording {
         levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
         watch: &mut dyn FnMut(&Snapshot),
     ) -> Result<Snapshot, Divergence> {
-        self.play_checked(level, levels, watch, true)
+        self.play_checked(
+            level,
+            levels,
+            watch,
+            true,
+            &std::sync::Arc::new(rules::RuleBook::defaults()),
+        )
     }
 
     /// The same; with `check_data` false the levels' data need not be what
     /// the recording was made with (another edition, a mod): it steps on,
-    /// and says where it diverged.
+    /// and says where it diverged. The world plays by `rules`, the rule book
+    /// of the mod profile the levels were built with (`RuleBook::defaults`
+    /// without one), in every module it goes to.
     pub fn play_checked(
         &self,
         level: &Level,
         levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
         watch: &mut dyn FnMut(&Snapshot),
         check_data: bool,
+        rules: &std::sync::Arc<rules::RuleBook>,
     ) -> Result<Snapshot, Divergence> {
         let failed = |tick: u64, reason: String| Divergence {
             tick,
@@ -332,18 +352,16 @@ impl Recording {
             reason: Some(reason),
         };
         if check_data {
-            // The profile is checked first. A mod changes the level's data
-            // too, and the profile's message names the fix.
-            self.check_profile(level)
-                .and_then(|()| {
-                    self.level
-                        .check(level)
-                        .and_then(|()| self.check_stances(level))
-                        .map_err(|error| error.to_string())
-                })
+            self.check_level(level)
                 .map_err(|error| failed(self.start.tick, error))?;
         }
-        let mut world = SimWorld::from_snapshot(&self.start, level.clone())
+        // The companions' kept templates the level lacks, as an install and
+        // a save's load add them (`install::with_party_templates`). Without
+        // them, a recording that starts in a module whose scripts lack a
+        // companion's template (HK-47 on the Star Forge) made the companion
+        // another way and diverged.
+        let level = crate::install::with_party_templates(level.clone(), &self.script.party);
+        let mut world = SimWorld::from_snapshot_with_rules(&self.start, level, rules.clone())
             .map_err(|error| failed(self.start.tick, error.to_string()))?;
         world.set_script_state(self.script.clone());
         let mut checkpoints = self.checkpoints.iter().peekable();

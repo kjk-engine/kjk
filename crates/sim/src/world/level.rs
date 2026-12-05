@@ -38,7 +38,7 @@ pub struct Level {
     /// (`with_companions`): not the module's, so not in its digest.
     pub(super) companions: Arc<BTreeMap<String, Arc<ObjectData>>>,
     /// The mod styles of its scripts' library, each bound to the number of
-    /// its own stance set (`bind_styles`). Empty without mod styles.
+    /// its own stance set (`ModStyles::bind`). Empty without mod styles.
     pub(super) styles: Arc<[crate::combat::saber::styles::Bound]>,
     /// The mods of the profile the level was built with (`with_mods`). Not
     /// in its digest: a recording or a save compares the profile's digest
@@ -179,6 +179,17 @@ impl Level {
         self.mods.as_ref()
     }
 
+    /// Whether this level and `other` were built with the same mods: both
+    /// with none, or both with the one loaded profile (the same
+    /// `with_mods` value, not only an equal digest).
+    pub fn same_mods(&self, other: &Level) -> bool {
+        match (&self.mods, &other.mods) {
+            (None, None) => true,
+            (Some(mine), Some(theirs)) => std::ptr::addr_eq(Arc::as_ptr(mine), Arc::as_ptr(theirs)),
+            _ => false,
+        }
+    }
+
     /// The digest of the profile the level was built with, or `None` when
     /// it was built without one.
     pub fn profile_digest(&self) -> Option<[u8; 32]> {
@@ -244,14 +255,15 @@ impl Level {
 
     /// This level with the mod styles `styles`. Each style receives a
     /// stance set of its own in the level's animation table, and the level
-    /// keeps the styles bound to those sets (`bind_styles`, `styles`). A
-    /// level without stance sets binds no style. The level's digest covers
+    /// keeps the styles bound to those sets (`ModStyles::bind`, `styles`). A
+    /// level without stance sets binds no style. A level given the same
+    /// styles twice is the same as a level given them once. The level's digest covers
     /// the styles only through its script library (`Library::with_styles`).
     pub fn with_styles(self, styles: &crate::combat::saber::styles::ModStyles) -> Level {
         let Some(sets) = self.anims.stances().filter(|_| !styles.is_empty()) else {
             return self;
         };
-        let (sets, bound) = bind_styles(styles, sets);
+        let (sets, bound) = styles.bind(sets);
         let anims = (*self.anims).clone().with_stances(Arc::new(sets));
         Level {
             anims: Arc::new(anims),
@@ -616,6 +628,7 @@ impl Level {
                 (Kind::Object(_, index), Some(mut object)) => {
                     if object.state != collision::GONE {
                         object.state = 1;
+                        object.opening_ms = 0;
                     }
                     Some((index, object))
                 }
@@ -641,13 +654,13 @@ impl Level {
             };
             // A placeable's walkmesh stands in every look it takes (open,
             // on, an animloop): only one gone from play lets bodies by.
-            let placeable = self
-                .placed
-                .get(index as usize)
-                .is_some_and(|facts| facts.kind == ObjectKind::Placeable);
+            let placed = self.placed.get(index as usize);
+            let placeable = placed.is_some_and(|facts| facts.kind == ObjectKind::Placeable);
+            let blocking =
+                !placeable && object.blocking_opening(placed.map_or(0, |facts| facts.open_ms));
             states[slot] = match object.state {
                 collision::GONE => collision::GONE,
-                _ if placeable => 0,
+                _ if placeable || blocking => 0,
                 state => state,
             };
         }
@@ -969,47 +982,4 @@ fn standing_box() -> Extents {
         mins: [-half, -half, crate::motion::SOLE_Z * UNIT],
         maxs: [half, half, crate::motion::STAND_HEIGHT * UNIT],
     }
-}
-
-/// `sets` with a stance set for each style of `styles` whose skeleton's set
-/// it has, and the styles bound to the numbers of their sets. Each style's
-/// set is a copy of its skeleton's set under the style's own name
-/// (`ModStyle::set_name`), added after the other sets, so no other set's
-/// number changes. Each style's row comes before the table's own rows, a
-/// later style's row first, so a character that a style names takes the
-/// style's set. A style whose skeleton names no set of `sets`, or that
-/// finds no room for its set, is left unbound.
-pub(crate) fn bind_styles(
-    styles: &crate::combat::saber::styles::ModStyles,
-    sets: &crate::skeleton::StanceSets,
-) -> (
-    crate::skeleton::StanceSets,
-    Vec<crate::combat::saber::styles::Bound>,
-) {
-    let mut added = Vec::new();
-    let mut rows = Vec::new();
-    let mut bound = Vec::new();
-    for style in styles.styles() {
-        let Some(copy) = sets.copy_of(&style.skeleton, style.set_name()) else {
-            continue;
-        };
-        let Ok(set) = u8::try_from(sets.len() + added.len() + 1) else {
-            continue;
-        };
-        added.push(copy);
-        rows.push(crate::skeleton::StanceRow {
-            templates: style.who.templates.clone(),
-            tags: style.who.tags.clone(),
-            player: style.who.player,
-            set,
-        });
-        bound.push(crate::combat::saber::styles::Bound {
-            key: style.key,
-            set,
-            style: style.base as u8,
-            moves: style.moves.bounded(),
-        });
-    }
-    rows.reverse();
-    (sets.with_more(added, rows), bound)
 }

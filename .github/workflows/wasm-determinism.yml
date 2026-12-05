@@ -8,11 +8,16 @@ name: wasm-determinism
 # summary. The tests pin the digests of the modules' bytes
 # and of the outputs and fuel of fixed calls, so each system fails on its
 # own when its outputs differ. The last job also compares the digest files
-# of the three systems line by line. It runs only when the host, the value
-# types, their tests, Sith Bleed's module or this file change, because a
-# macOS minute counts ten times on GitHub's free plan. The runners have no
-# game data, so the probe group `sith bleed`, which needs a KOTOR 2
-# install, does not run here.
+# of the three systems line by line. The tests `phase2a3_wasm_host` and
+# `phase2a3_wasm_mods` need the cargo feature `wasm` of `approved_tests`,
+# so the `ci` workflow's tests job does not build Wasmtime and does not run
+# them. This workflow is where they run. It runs only when the host, the
+# value types, the hook traits, the code that loads a profile's modules,
+# their tests, the test crate's manifest, Sith Bleed's module, the trig
+# functions the host imports, the Rust version, the locked crate versions or
+# this file change, because a macOS minute counts ten times on GitHub's free
+# plan. The runners have no game data, so the probe group `sith bleed`,
+# which needs a KOTOR 2 install, does not run here.
 on:
   push:
     branches: [main]
@@ -22,6 +27,12 @@ on:
       - "crates/mod_abi/**"
       - "crates/approved_tests/tests/phase2a3_*"
       - "crates/sim/src/timing.rs"
+      - "crates/approved_tests/Cargo.toml"
+      - "crates/sim_core/**"
+      - "crates/session/src/mod_hooks.rs"
+      - "crates/collision/src/trig.rs"
+      - "rust-toolchain.toml"
+      - "Cargo.lock"
       - ".github/workflows/wasm-determinism.yml"
   pull_request:
     types: [opened, synchronize, reopened, closed]
@@ -31,6 +42,12 @@ on:
       - "crates/mod_abi/**"
       - "crates/approved_tests/tests/phase2a3_*"
       - "crates/sim/src/timing.rs"
+      - "crates/approved_tests/Cargo.toml"
+      - "crates/sim_core/**"
+      - "crates/session/src/mod_hooks.rs"
+      - "crates/collision/src/trig.rs"
+      - "rust-toolchain.toml"
+      - "Cargo.lock"
       - ".github/workflows/wasm-determinism.yml"
   workflow_dispatch:
 
@@ -82,7 +99,7 @@ jobs:
           KJK_WASM_MOD_DIGESTS: ${{ runner.temp }}/digests/sith-bleed.txt
         run: |
           mkdir -p "${{ runner.temp }}/digests"
-          cargo test --release -p approved_tests --test phase2a3_wasm_host --test phase2a3_wasm_mods --test phase2a3_mod_abi_layout --test phase2a3_wasm_timing -- --nocapture
+          cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host --test phase2a3_wasm_mods --test phase2a3_mod_abi_layout --test phase2a3_wasm_timing -- --nocapture
 
       # The step time of the proving ground with 40 and 160 characters, with
       # no hooks, a native hook and a WASM guest: a status hook on every
@@ -96,7 +113,7 @@ jobs:
         env:
           KJK_WASM_TIMING: ${{ runner.temp }}/timing.md
         run: |
-          cargo test --release -p approved_tests --test phase2a3_wasm_timing step_time -- --nocapture --test-threads=1
+          cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_timing step_time -- --nocapture --test-threads=1
           cat "$KJK_WASM_TIMING" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4

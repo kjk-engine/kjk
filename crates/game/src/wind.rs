@@ -23,6 +23,8 @@
 
 use asset_odyssey::msvc_rand::MsvcRand;
 use bevy::prelude::*;
+use bevy::transform::TransformSystems;
+use console::AnimationTime;
 
 use crate::scene::SceneContent;
 
@@ -49,10 +51,12 @@ pub struct WindPlugin;
 
 impl Plugin for WindPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Wind>().add_systems(
-            Update,
-            blow_in.run_if(resource_exists_and_changed::<SceneContent>),
-        );
+        app.init_resource::<Wind>()
+            .add_systems(
+                Update,
+                blow_in.run_if(resource_exists_and_changed::<SceneContent>),
+            )
+            .add_systems(PostUpdate, blow.before(TransformSystems::Propagate));
     }
 }
 
@@ -159,6 +163,24 @@ fn noise(rand: &mut MsvcRand) -> Field {
         width /= 2;
     }
     field
+}
+
+/// The wind's clock on by the frame's game time. A held clock (`anim`,
+/// `record`) steps it by what it moved, and a frozen one not at all, as the
+/// danglymeshes' sway does (`dangly`).
+fn blow(
+    time: Res<Time>,
+    (held, mut last_held): (Res<AnimationTime>, Local<Option<f32>>),
+    mut wind: ResMut<Wind>,
+) {
+    let dt = match (held.0, std::mem::replace(&mut *last_held, held.0)) {
+        (Some(now), Some(last)) => now - last,
+        (Some(_), None) => 0.0,
+        (None, _) => time.delta_secs(),
+    };
+    if dt > 0.0 {
+        wind.tick(dt);
+    }
 }
 
 /// A new scene's wind, from its ARE.

@@ -138,8 +138,9 @@ fn skip_data(recording: &Recording, level: &Level) -> Result<String, String> {
     other.level.digest[0] ^= 1;
     let none =
         &mut |announcement: &Announcement| Err(format!("no level for {}", announcement.module));
-    let checked = other.play_checked(level, none, &mut |_| {}, true);
-    let skipped = other.play_checked(level, none, &mut |_| {}, false);
+    let defaults = std::sync::Arc::new(rules::RuleBook::defaults());
+    let checked = other.play_checked(level, none, &mut |_| {}, true, &defaults);
+    let skipped = other.play_checked(level, none, &mut |_| {}, false, &defaults);
     check(
         checked.is_err() && skipped.is_ok(),
         format!("checked {:?}, skipped {:?}", checked.is_ok(), skipped.err()),

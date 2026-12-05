@@ -48,6 +48,9 @@ module 306nar
 say Actually, I'm looking for enough juma juice # the bartender: a
 say [Persuade] A hundred credits is a lot for a flask # hundred haggled
 say That's more like it. Here's the credits. # down to fifty
+to WP_TWIN2_ROLL     # into the cantina on the west side, clear of tr_domoconv
+to WP_TWIN2_CANTINA_2
+to WP_ATTON_CANTINA1 # in front of the bar
 use Bartender
 talk
 say What's going on here? # Vogga's domo: his dancer gone, the Handmaiden

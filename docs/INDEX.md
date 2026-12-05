@@ -56,7 +56,7 @@ area you touch.
 | [`UI-GUIDELINES.md`](UI-GUIDELINES.md) | the principles that keep a screen feeling like KOTOR, the five sizes and three distances screens are checked at, and the numbered rules the lint and the reviews use | before changing how a screen looks or works |
 | [`VFS.md`](VFS.md) | finding installs, archive formats, KOTOR and JA precedence, `ls`/`extract`/`check`, the fingerprint | a resource resolves to the wrong file, a game is not found |
 | [`WASM.md`](WASM.md) | WASM mods: the value types' crate `mod_abi`, the host crate `wasm_host`, what a mod's module must be, the hook functions and their bytes, the reset before each call, fuel, faults, the compiled-module cache, the test guests and the three-system workflow | touching `mod_abi` or `wasm_host`, or writing a WASM mod |
-| [`wasm-host-findings.md`](wasm-host-findings.md) | how much time WASM hooks add to the sim's step on this Mac and on the three CI runners, the answer to the 5% rule for moving first-party code into a guest, the `dist` comparison of Phase 2A, and the fuel and step-time limits for mods | changing the WASM host's limits, or asking whether a subsystem should run as a guest |
+| [`wasm-host-findings.md`](wasm-host-findings.md) | how much time WASM hooks add to the sim's step on this Mac and on the three CI runners, the answer to the 5% rule for moving first-party code into a guest, the `dist` comparison of Phase 2A, and the fuel limit for mods | changing the WASM host's limits, or asking whether a subsystem should run as a guest |
 
 Living maps outside `docs/`:
 
