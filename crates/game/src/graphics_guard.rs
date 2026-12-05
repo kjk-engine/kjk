@@ -17,13 +17,22 @@ use ui::screens::graphics::{KEEP_SETTINGS, keys};
 use crate::ui_view::{Ui, UiIntents, world_docked};
 
 /// How many times longer a frame that draws the world must take after a
-/// change than before it for the game to ask.
+/// change than before it for the game to ask. `KJK_KEEP_ASK_AT` sets
+/// another, for a test run on a machine no setting slows down.
 const SLOWER: f32 = 2.0;
+
+fn slower() -> f32 {
+    std::env::var("KJK_KEEP_ASK_AT")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|at| *at > 0.0)
+        .unwrap_or(SLOWER)
+}
 /// The seconds after a change before its frames are timed, while the
 /// shaders it needs are built.
 const SETTLE: f32 = 1.0;
 /// How many frames that draw the world are timed before a change, and after.
-const FRAMES: usize = 12;
+const FRAMES: usize = 30;
 /// The seconds the box waits for an answer.
 const ASK_FOR: f32 = 15.0;
 
@@ -31,14 +40,23 @@ pub struct GraphicsGuardPlugin;
 
 impl Plugin for GraphicsGuardPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Guard>().add_systems(
-            Update,
-            guard
-                .after(crate::ui_view::Stepped)
-                .before(crate::settings::apply),
-        );
+        app.init_resource::<Guard>()
+            .init_resource::<Measuring>()
+            .add_systems(
+                Update,
+                guard
+                    .after(crate::ui_view::Stepped)
+                    .before(crate::settings::apply),
+            );
     }
 }
+
+/// The guard is timing the world, which is then drawn in every frame
+/// (`ui_view::rest_scene`). Drawn only a few frames at a time, the world's
+/// frames would queue on the GPU and never hold the next frame back, so
+/// their times would not show what the world costs.
+#[derive(Resource, Default, PartialEq)]
+pub(crate) struct Measuring(pub bool);
 
 #[derive(Resource, Default)]
 struct Guard {
@@ -72,6 +90,7 @@ fn guard(
     ui: Option<ResMut<Ui>>,
     mut intents: ResMut<UiIntents>,
     mut guard: ResMut<Guard>,
+    mut measuring: ResMut<Measuring>,
     cameras: Query<&Camera, crate::lifecycle_view::SceneCamera>,
 ) {
     let Some(mut ui) = ui else {
@@ -96,6 +115,7 @@ fn guard(
     });
     if !docked {
         *guard = Guard::default();
+        measuring.set_if_neq(Measuring(false));
         if ui.vm.graphics_reverted {
             ui.vm.graphics_reverted = false;
         }
@@ -145,11 +165,10 @@ fn guard(
                     change.times.push(time);
                 }
             }
-            None => {
+            None if guard.usual.len() < FRAMES => {
                 guard.usual.push(time);
-                let over = guard.usual.len().saturating_sub(FRAMES);
-                guard.usual.drain(..over);
             }
+            None => {}
         }
     } else if let Some(change) = guard.change.as_mut() {
         change.since += dt;
@@ -158,8 +177,15 @@ fn guard(
         && let Some(change) = guard.change.as_ref()
         && change.times.len() >= FRAMES
     {
-        let slow = guard.usual.len() >= FRAMES / 2
-            && median(&change.times) >= SLOWER * median(&guard.usual);
+        let (before, after) = (median(&guard.usual), median(&change.times));
+        let slow = guard.usual.len() >= FRAMES / 2 && after >= slower() * before;
+        info!(
+            target: "graphics_guard",
+            "a frame drawing the world took {:.1} ms before the change and {:.1} ms after it{}",
+            before * 1000.0,
+            after * 1000.0,
+            if slow { ": asking to keep it" } else { "" }
+        );
         if slow {
             guard.asking = Some(ASK_FOR);
         } else {
@@ -167,6 +193,8 @@ fn guard(
             guard.change = None;
         }
     }
+    let timing = guard.asking.is_none() && (guard.change.is_some() || guard.usual.len() < FRAMES);
+    measuring.set_if_neq(Measuring(timing));
     if ui.vm.keep_graphics != guard.asking {
         ui.vm.keep_graphics = guard.asking;
     }
