@@ -25,8 +25,9 @@
 //!   `ActionOpenDoor`), anything else runs its `OnUsed` with the object
 //!   using it as its last user;
 //! - **lock** (`ActionUnlockObject`, `ActionLockObject`): walks to within
-//!   `DOOR_REACH` of the door or placeable, then unlocks or locks it, with
-//!   no check (the scripts decide), its `OnUnlock` or `OnLock` running;
+//!   `DOOR_REACH` of the door or placeable, then unlocks or locks it unless
+//!   `KeyRequired` is set (which both actions reject, leaving `SetLocked` for
+//!   scripts), its `OnUnlock` or `OnLock` running;
 //! - **attack** (`ActionAttack`; I22 C14): an intent on a target to the
 //!   end of the object's combat round (`State::rounds`; one `ROUND_MS`
 //!   before its first), done early when the target dies or is gone; meanwhile the object's mind fights that target (`Intent`,
@@ -330,38 +331,25 @@ pub struct Queued {
     pub started_ms: Option<u64>,
 }
 
-/// Whether the script move first in `queue` waits at a door that will not
-/// open for its walk (`walk::ThroughShut`): a move to an object, not a
-/// forced one. TSL's `ActionMoveToObject` keeps its move going until the
-/// mover is in range, and a forced move jumps at its timeout instead.
-pub fn waits_at_doors(queue: Option<&Vec<Queued>>) -> bool {
+/// Whether the script action first in `queue` walks to/through doors during
+/// a scene (`ActionMoveToObject` or `ActionOpenDoor`/`ActionCloseDoor`).
+/// When `include_forced` is `false`, timed forced moves (`force_ms.is_some()`)
+/// are excluded because they jump on timeout rather than waiting at shut
+/// doors (`walk::ThroughShut`). Plain `ActionMoveToLocation` (`Target::Point`)
+/// is always excluded so held companions stop short of shut doors (`party_waits_for_door`,
+/// `door_goal_ends`), while `ActionMoveToObject` and `ActionOpenDoor` let
+/// companions walk up to or open unlocked doors along their path during held
+/// scenes (`101per` `a_sithspawn`, `106per` `a_openhintdoor`).
+pub fn walks_to_doors(queue: Option<&Vec<Queued>>, include_forced: bool) -> bool {
     queue.and_then(|queue| queue.first()).is_some_and(|queued| {
         matches!(
             queued.action,
             Action::Move {
                 to: Target::Object(_),
-                force_ms: None,
+                force_ms,
                 ..
-            } | Action::Door { .. }
-        )
-    })
-}
-
-/// Whether the script action first in `queue` lets a held companion open
-/// unlocked closed doors along its way: `ActionMoveToObject` (as `101per`'s
-/// `a_sithspawn` sends Kreia down the corridor through closed unlocked
-/// `PeragusDoor1`) or an explicit `ActionOpenDoor`. Plain
-/// `ActionMoveToLocation` (`Target::Point`) keeps S4's rule and waits at
-/// shut doors (`party_waits_for_door`, `door_goal_ends`).
-pub fn opens_held_doors(queue: Option<&Vec<Queued>>) -> bool {
-    queue.and_then(|queue| queue.first()).is_some_and(|queued| {
-        matches!(
-            queued.action,
-            Action::Move {
-                to: Target::Object(_),
-                ..
-            } | Action::Door { .. }
-        )
+            } if include_forced || force_ms.is_none()
+        ) || matches!(queued.action, Action::Door { .. })
     })
 }
 

@@ -368,9 +368,12 @@ pub struct State {
     /// started: `EndGame(FALSE)` ends the game to the main menu once credits
     /// roll, while any other `EndGame` loses the game (`Snapshot::lost`).
     pub credits_started: bool,
-    /// Lowercased item templates previously carried by the party (`PARTY`),
+    /// Lowercased datapad templates previously carried by the party (`PARTY`),
     /// persisted across module transitions and saves for UI preview toasts.
     pub seen_templates: BTreeSet<String>,
+    /// True after decoding an older save before `seen_templates` existed so
+    /// the next step with an item catalog seeds carried datapads (not saved).
+    pub(crate) seed_seen_datapads: bool,
 }
 
 /// Where the loading screen's hints stand, as the games save them. Each
@@ -1186,6 +1189,7 @@ impl State {
             out.string(template);
         }
         out.u8(self.galaxy.current.unwrap_or(u8::MAX));
+        out.u8(u8::from(self.seed_seen_datapads));
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1548,8 +1552,9 @@ impl State {
                 state.seen_templates.insert(input.string()?);
             }
             state.galaxy.current = Some(input.u8()?).filter(|p| *p != u8::MAX);
+            state.seed_seen_datapads = input.u8()? != 0;
         } else {
-            state.record_party_seen_templates();
+            state.seed_seen_datapads = true;
         }
         Ok(state)
     }

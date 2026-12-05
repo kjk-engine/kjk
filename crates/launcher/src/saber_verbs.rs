@@ -135,12 +135,14 @@ impl<'a> Duel<'a> {
         let fp_before = self.fighter.fp;
         self.now += u64::from(MSEC);
         let world = Bodies::new(self.world, &bodies);
+        let is_hostile = |_: u32| true;
         let mut arms = Arms {
             fighter: &mut self.fighter,
             kit: &self.kit,
             player: true,
             keyed: true,
             others: &others,
+            is_hostile: &is_hostile,
             rng: &mut self.rng,
             enemy: None,
             at_rest: false,
@@ -266,11 +268,7 @@ impl<'a> Duel<'a> {
                 max: metres([at[0] + half, at[1] + half, at[2] + top]),
                 contents: Contents::BODY,
             },
-            other: Other {
-                entity,
-                legs,
-                hostile: true,
-            },
+            other: Other { entity, legs },
         });
     }
 

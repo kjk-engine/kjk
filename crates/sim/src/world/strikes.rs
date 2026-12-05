@@ -449,9 +449,32 @@ pub(super) fn strikes(
                     level.0.game(),
                     book,
                 );
-                weapon.damage_bonus = weapon
-                    .damage_bonus
-                    .saturating_add(items::stim_damage(&fighter.pack));
+                let stim = items::stim_damage(&fighter.pack);
+                weapon.damage_bonus = weapon.damage_bonus.saturating_add(stim);
+                let second = baton.and_then(|_| {
+                    let off = sheet.weapons[1].filter(|w| {
+                        matches!(
+                            w.delivery,
+                            Delivery::Baton | Delivery::Melee | Delivery::Saber(_)
+                        )
+                    })?;
+                    let mut off_weapon = kit.carry_with_rules(
+                        line,
+                        crate::combat::damage::in_hand_with_rules(&sheet, 1, book),
+                        level.0.game(),
+                        book,
+                    );
+                    // Preserve off-hand base weapon damage if `in_hand` didn't drop anything;
+                    // `in_hand_with_rules(&sheet, 1, book)` uses `off` with off-hand attack penalties.
+                    let _ = off;
+                    off_weapon.damage_bonus = off_weapon.damage_bonus.saturating_add(stim);
+                    Some(crate::combat::damage::Second {
+                        weapon: off_weapon,
+                        share: crate::combat::saber::Style::Dual
+                            .second_attack_with_rules(book)
+                            .unwrap_or(1000),
+                    })
+                });
                 let mut direction = math::sub(foe.origin, ps.origin);
                 direction[2] = 0.0;
                 math::normalize(&mut direction);
@@ -467,7 +490,7 @@ pub(super) fn strikes(
                         },
                         share: 1000,
                         area: false,
-                        second: None,
+                        second,
                         sure: false,
                     },
                     // Its chest, on the striker's side.
@@ -661,6 +684,6 @@ fn in_front(
 mod probes;
 #[cfg(feature = "probes")]
 pub use probes::{
-    baton_probes, blade_taken_probes, bystander_probes, fist_probes, hold_probes, probes,
-    sheath_probes,
+    baton_probes, blade_taken_probes, bystander_probes, dual_wield_baton_probes, fist_probes,
+    hold_probes, probes, sheath_probes,
 };

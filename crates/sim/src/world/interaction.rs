@@ -90,8 +90,9 @@ pub(super) fn interact(
     let unclickable = |kind: ObjectKind, verb: Verb| {
         no_clicks && (kind == ObjectKind::Placeable || verb == Verb::Talk)
     };
+    let is_avatar = |by: SimId| players.iter().any(|(id, ..)| id.0 == by);
     let party_body = |by: SimId| {
-        players.iter().any(|(id, ..)| id.0 == by)
+        is_avatar(by)
             || creatures
                 .iter()
                 .any(|(id, _, fighting)| id.0 == by && fighting.0.mind.leader.is_some())
@@ -126,10 +127,9 @@ pub(super) fn interact(
     // too, its link a player's use's, `walk::passable`), as its opener, away
     // from it; a party member not while the world is held.
     for &(by, entity) in &bumped.0 {
-        if held
-            && party_body(by)
-            && !crate::script::actions::opens_held_doors(scripts.state.actions.get(&by.0))
-        {
+        let opens_held = !is_avatar(by)
+            && crate::script::actions::walks_to_doors(scripts.state.actions.get(&by.0), true);
+        if held && party_body(by) && !opens_held {
             continue;
         }
         if let Some(at) = find(&objects, entity) {

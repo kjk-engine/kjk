@@ -348,12 +348,14 @@ impl Rig {
                 }
             },
             Some(fight) => {
+                let is_hostile = |_: u32| true;
                 let mut arms = Arms {
                     fighter: &mut fight.fighter,
                     kit: &fight.kit,
                     player: fight.player,
                     keyed: fight.player,
                     others: &fight.others,
+                    is_hostile: &is_hostile,
                     rng: &mut fight.rng,
                     enemy: fight.enemy,
                     at_rest: false,
@@ -450,11 +452,7 @@ impl Rig {
             "other" => {
                 let (entity, legs) = (int(word(0)?)?, anim(word(1)?)?);
                 let fight = self.fight()?;
-                fight.others.push(Other {
-                    entity,
-                    legs,
-                    hostile: true,
-                });
+                fight.others.push(Other { entity, legs });
                 fight.others.sort_by_key(|other| other.entity);
             }
             "enemy" => {

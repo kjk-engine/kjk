@@ -7,10 +7,8 @@ impl Step<'_> {
     /// user (`Talk::user`) until it is among the conversations.
     pub(super) fn begin(&mut self, start: Start) {
         let before = self.state.talk.user.take();
-        let before_dialog = self.state.talk.opening_dialog.replace(start.dialog.clone());
         self.open(start);
         self.state.talk.user = before;
-        self.state.talk.opening_dialog = before_dialog;
     }
 
     fn open(&mut self, start: Start) {

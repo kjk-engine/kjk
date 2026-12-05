@@ -411,6 +411,10 @@ pub fn scripted_attack_damaged_during_held_probes() -> Checks {
             )];
         }
     };
+    data.repute = crate::module::Repute::at_war([
+        crate::combat::sheet::factions::PLAYER,
+        crate::combat::sheet::factions::HOSTILE_1,
+    ]);
     let entry = data.entry.position;
     data.placements.push(Placement::Own(ObjectData {
         sheet: Some(Sheet {
@@ -426,7 +430,10 @@ pub fn scripted_attack_damaged_during_held_probes() -> Checks {
         )
     }));
     data.placements.push(Placement::Own(ObjectData {
-        sheet: Some(Sheet::dev_soldier()),
+        sheet: Some(Sheet {
+            faction: crate::combat::sheet::factions::HOSTILE_1,
+            ..Sheet::dev_soldier()
+        }),
         template: "holo_shooter".to_string(),
         ..ObjectData::bare(
             ObjectKind::Creature,
@@ -513,6 +520,8 @@ pub fn scripted_attack_damaged_during_held_probes() -> Checks {
     let _ = set_held(&mut world, false);
     let _ = run(&mut world, "probe_held_clear", WAIT_STEPS);
     let _ = set_held(&mut world, true);
+    // 2a. An unscripted `Intent` alone (e.g. generic combat AI without an active
+    // scripted `Action::Attack`) does not fire staged `OnDamaged` during held scenes.
     let mut state = world.script_state().clone();
     state.intents.insert(
         shooter.0,
@@ -540,13 +549,50 @@ pub fn scripted_attack_damaged_during_held_probes() -> Checks {
     for _ in 0..4 {
         snap = step(&mut world);
     }
+    let intent_only_held = super::power_cycle_probes::token(&snap, SEEN);
+
+    // 2b. Queueing an explicit scripted `Action::Attack` fires staged `OnDamaged`
+    // immediately while the world is held (`105per` Coorta hololog).
+    let mut state = world.script_state().clone();
+    state.actions.insert(
+        shooter.0,
+        vec![crate::script::actions::Queued {
+            action: crate::script::actions::Action::Attack {
+                target: ObjectId(target.0),
+                passive: false,
+            },
+            started_ms: Some(snap.time_ms),
+        }],
+    );
+    world.set_script_state(state);
+    world.world.resource_mut::<Hits>().0.push(Hit {
+        attacker: shooter,
+        target,
+        source: Source::Weapon {
+            weapon,
+            cadence_ms: 1500,
+            share: 1000,
+            area: false,
+            second: None,
+            sure: true,
+        },
+        point: None,
+        direction: None,
+    });
+    for _ in 0..4 {
+        snap = step(&mut world);
+    }
     let scripted_during_held = super::power_cycle_probes::token(&snap, SEEN);
 
     vec![(
         "scripted_attack_damaged_during_held",
         check(
-            unscripted_held == CLEARED && scripted_during_held == "1",
-            format!("unscripted={unscripted_held}, scripted={scripted_during_held}"),
+            unscripted_held == CLEARED
+                && intent_only_held == CLEARED
+                && scripted_during_held == "1",
+            format!(
+                "unscripted={unscripted_held}, intent_only={intent_only_held}, scripted={scripted_during_held}"
+            ),
         ),
     )]
 }

@@ -111,18 +111,20 @@ pub(crate) const SUITED: u32 = 42346;
 /// JA's jump, crouch and roll, which KOTOR has none of, go too. Its weapon
 /// goes away (`move_actors`). Its actions are refused by the scripts' step
 /// (`seats::refused`).
+/// Whether `module` is currently blacked out by a screen fade (actively
+/// fading out or paused at full black waiting to fade in, excluding arrival
+/// fade-ins so module-entry arrival scenes keep their input rules).
+pub(super) fn screen_blacked_out(module: &Module, now_ms: u64) -> bool {
+    module.world_fade_in != crate::snapshot::WorldFadeIn::AfterArrival
+        && module.fade.is_some_and(|fade| fade.holds_black(now_ms))
+}
+
 pub(super) fn restrict_seats(
     (module, clock, scripts): (Res<Module>, Res<Clock>, Res<scripts::Scripts>),
     mut inputs: ResMut<Inputs>,
     avatars: Query<&Avatar>,
 ) {
-    let blacked_out = module.world_fade_in != crate::snapshot::WorldFadeIn::AfterArrival
-        && module.fade.is_some_and(|fade| {
-            fade.out
-                || (fade.wait_ms > 0
-                    && clock.time_ms < fade.start_ms + u64::from(fade.wait_ms)
-                    && fade.from >= 0.99)
-        });
+    let blacked_out = screen_blacked_out(&module, clock.time_ms);
     if !scripts.state.party.restrict && !blacked_out {
         return;
     }
@@ -202,7 +204,7 @@ pub(crate) fn stow_grenade(
 /// (`Pack::redraw`). The firing step puts the grenade away after its throw
 /// and when the body has no grenade left (`firing::fire`).
 pub(super) fn ready_grenades(
-    clock: Res<Clock>,
+    (module, clock): (Res<Module>, Res<Clock>),
     (mut inputs, mut holster_keys): (ResMut<Inputs>, ResMut<GrenadeHolsterKeys>),
     (level, personas, scripts): (Res<Static>, Res<Personas>, Res<scripts::Scripts>),
     (held, remotes): (Res<scene::Held>, Res<remote::Remotes>),
@@ -212,6 +214,7 @@ pub(super) fn ready_grenades(
     use crate::combat::items::Readied;
     let lent = lent(&scripts.state.party);
     let library = level.0.scripts();
+    let blacked_out = screen_blacked_out(&module, clock.time_ms);
     holster_keys.0.clear();
     // A seat flying the remote droid steers the droid, not its body.
     let flying = |seat: Seat| remotes.0.iter().any(|remote| remote.seat == seat);
@@ -225,21 +228,19 @@ pub(super) fn ready_grenades(
             stow_grenade(fighter, Readied::Off, true);
             continue;
         };
-        let hands_locked = library.is_some_and(|library| {
-            let persona = avatar.and_then(|avatar| crate::persona::of(&personas.0, avatar.0));
-            crate::script::body_row(
-                fighter.look,
-                object.and_then(|object| object.facts.as_deref()),
-                persona,
-            )
-            .is_some_and(|row| crate::inventory::slots::hands_locked(library.locked_slots(row)))
-        });
+        let hands_locked = crate::script::body_hands_locked(
+            library.map(|v| &**v),
+            fighter.look,
+            object.and_then(|object| object.facts.as_deref()),
+            avatar.and_then(|avatar| crate::persona::of(&personas.0, avatar.0)),
+        );
         let raw = command.buttons;
         let pressed = raw & !fighter.last_command.buttons;
         let mut ready = None;
         let mut away = !fighter.alive()
             || held.world
             || scripts.state.party.restrict
+            || blacked_out
             || hands_locked
             || pressed & OTHER_USES != 0;
         // The player asked for the weapon holstered: it stays so.
@@ -331,7 +332,7 @@ pub(super) fn ready_grenades(
 /// of what re-stepping costs (the authority moves everyone).
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
-    clock: Res<Clock>,
+    (module, clock): (Res<Module>, Res<Clock>),
     (inputs, grenade_keys): (Res<Inputs>, Res<GrenadeHolsterKeys>),
     level: Res<Static>,
     (mut bumped, mut sent, mut move_meter): (
@@ -422,13 +423,15 @@ pub(super) fn move_actors(
     // do not shove it along: a Sith thug's on Korriban, run through by the
     // player, was pushed 7 m and its remains stood far from where it fell.
     let lying = &props;
-    let mut others: Vec<(u32, crate::motion::Anim)> = actors
+    let mut others: Vec<motion::Other> = actors
         .iter()
         .filter(|(.., fighting)| fighting.0.alive())
-        .map(|(id, _, _, _, player, _)| (id.0.0 | BODY, player.0.legs.anim))
+        .map(|(id, _, _, _, player, _)| motion::Other {
+            entity: id.0.0 | BODY,
+            legs: player.0.legs.anim,
+        })
         .collect();
-    others.sort_by_key(|(entity, _)| *entity);
-    let mut actor_others: Vec<motion::Other> = Vec::with_capacity(others.len());
+    others.sort_by_key(|other| other.entity);
     // Each living character's eye, by id: a creature's swings aim at its
     // enemy's.
     let mut eyes: Vec<(SimId, [f32; 3])> = actors
@@ -644,7 +647,7 @@ pub(super) fn move_actors(
                 .strikes
                 .iter()
                 .any(|strike| strike.by.0 == id.0.0);
-        let restricted = scripts.state.party.restrict;
+        let restricted = scripts.state.party.restrict || screen_blacked_out(&module, clock.time_ms);
         // Its seat's draw or holster key puts its weapon away when it is out
         // (`Sheath::Holstering`) and draws it when it is away
         // (`Sheath::Drawn`). Its weapon step plays either. The key draws
@@ -960,7 +963,7 @@ pub(super) fn move_actors(
         let allow_stage2 = fighting.0.mind.moving && !fighting.0.mind.wandering && !in_combat;
         let mind_waits = fighting.0.mind.waits_at_shut;
         let opens_held = avatar.is_none()
-            && crate::script::actions::opens_held_doors(scripts.state.actions.get(&id.0.0));
+            && crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), true);
         let stepped = kotor.and_then(|rates| {
             let multiplier = crate::combat::effects::kotor_multiplier_with_rules(
                 &fighting.0,
@@ -991,7 +994,10 @@ pub(super) fn move_actors(
             // A script's move to an object waits at a door that will not
             // open for it (`walk::ThroughShut`).
             let waits = mind_waits
-                || crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
+                || crate::script::actions::walks_to_doors(
+                    scripts.state.actions.get(&id.0.0),
+                    false,
+                );
             let ways = walk::ThroughShut(&walled, waits);
             let ctx = walk::KotorStepCtx {
                 now_ms: clock.time_ms,
@@ -1028,25 +1034,20 @@ pub(super) fn move_actors(
             .map(|at| eyes[at].1);
         let move_before = fighting.0.saber.current_move;
         let mine_other = side_of(id.0, avatar, &fighting.0, &sheet_of(sheet, object));
-        actor_others.clear();
-        actor_others.extend(others.iter().map(|&(entity, legs)| {
+        let is_hostile = |entity: u32| {
             let who = SimId(entity & !BODY);
-            let hostile = side(who).is_some_and(|their_side| {
+            side(who).is_some_and(|their_side| {
                 crate::module::relation(standing, mine_other, their_side) == Relation::Hostile
                     || (duels && mine_other.party && their_side.party)
-            });
-            motion::Other {
-                entity,
-                legs,
-                hostile,
-            }
-        }));
+            })
+        };
         let mut arms = motion::Arms {
             fighter: &mut fighting.0,
             kit: &kit,
             player: avatar.is_some() || (rules.duel() && leads.is_some()),
             keyed: seat.is_some(),
-            others: &actor_others,
+            others: &others,
+            is_hostile: &is_hostile,
             rng: &mut rolls,
             enemy,
             at_rest,
@@ -1473,8 +1474,10 @@ pub(super) fn move_actors(
                     doors: &doors,
                     walled: &made_faces.0,
                 };
-                let waits =
-                    crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
+                let waits = crate::script::actions::walks_to_doors(
+                    scripts.state.actions.get(&id.0.0),
+                    false,
+                );
                 let ways = walk::ThroughShut(&walled, waits);
                 let route_mm = walk::without_replans(|| {
                     walk::route_ways_walkmesh_with_rules(
@@ -1573,8 +1576,8 @@ pub(super) fn move_actors(
                 bodies[at] = blocking(id.0, &player.0, placed_object, rulebook);
             }
         }
-        if let Ok(at) = others.binary_search_by_key(&own, |(entity, _)| *entity) {
-            others[at].1 = player.0.legs.anim;
+        if let Ok(at) = others.binary_search_by_key(&own, |other| other.entity) {
+            others[at].legs = player.0.legs.anim;
         }
         // Swinging shows a mind-tricking character again, as firing does
         // (JA's saber attack event).

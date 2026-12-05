@@ -139,6 +139,7 @@ impl Plugin for AmbiencePlugin {
             .init_resource::<HeardAt>()
             .init_resource::<crate::made::Exploded>()
             .init_resource::<ClipSteps>()
+            .init_resource::<ClipStepWalkers>()
             .init_resource::<PosedFeet>()
             .add_systems(
                 PostUpdate,
@@ -217,23 +218,34 @@ fn menu(
     looped(ambience, &mut beds, menu_music(game, chargen));
 }
 
-/// Posed `[left, right]` foot lifts (metres above rest sole) per living
+/// Posed `[left, right]` foot lifts (normalized by leg length) per living
 /// humanoid, updated each frame by `play_view` after `cast.draw`.
 #[derive(Resource, Default)]
 pub struct PosedFeet(pub BTreeMap<sim::SimId, [f32; 2]>);
 
-const FOOT_LIFT_M: f32 = 0.08;
-const FOOT_PLANT_M: f32 = 0.035;
+/// Living walkers whose active locomotion clip drives footsteps via authored
+/// `snd_Footstep` events (`ClipSteps`), suppressing `FootTracker` / `footstep_cycle`.
+#[derive(Resource, Default)]
+pub struct ClipStepWalkers(pub BTreeSet<sim::SimId>);
+
+/// Leg-length-normalized lift/plant thresholds for fallback foot tracking:
+/// lifts past ~5.5% of leg length (~4.7 cm on a human) arm a step, and trigger
+/// at sole contact (~1.2% leg length, ~1.0 cm) or local minimum on landing (<=4.5%).
+const FOOT_LIFT_RATIO: f32 = 0.055;
+const FOOT_PLANT_RATIO: f32 = 0.012;
+const FOOT_LOCAL_MIN_RATIO: f32 = 0.045;
 const FOOT_COOLDOWN_MS: f64 = 160.0;
 
 #[derive(Debug, Clone, Copy, Default)]
 struct FootState {
     lifted: bool,
+    prev_lift: f32,
     last_ms: f64,
 }
 
-/// Triggers footsteps when posed `lfoot_g` / `rfoot_g` lift past `FOOT_LIFT_M`
-/// and plant back below `FOOT_PLANT_M`, with per-foot hysteresis and cooldown.
+/// Triggers footsteps when posed `lfoot_g` / `rfoot_g` lift past `FOOT_LIFT_RATIO`
+/// and touch down (`<= FOOT_PLANT_RATIO` or local minimum below `FOOT_LOCAL_MIN_RATIO`),
+/// with per-foot hysteresis and cooldown.
 #[derive(Default)]
 struct FootTracker {
     feet: BTreeMap<(u32, usize), FootState>,
@@ -248,6 +260,7 @@ impl FootTracker {
         for side in 0..2 {
             if let Some(state) = self.feet.get_mut(&(id, side)) {
                 state.lifted = false;
+                state.prev_lift = 0.0;
             }
         }
     }
@@ -256,15 +269,19 @@ impl FootTracker {
         let mut planted = false;
         for (side, lift) in lifts.into_iter().enumerate() {
             let state = self.feet.entry((id, side)).or_default();
-            if lift >= FOOT_LIFT_M {
+            if lift >= FOOT_LIFT_RATIO {
                 state.lifted = true;
-            } else if state.lifted && lift <= FOOT_PLANT_M {
+            } else if state.lifted
+                && (lift <= FOOT_PLANT_RATIO
+                    || (lift <= FOOT_LOCAL_MIN_RATIO && lift >= state.prev_lift))
+            {
                 state.lifted = false;
                 if state.last_ms == 0.0 || now_ms - state.last_ms >= FOOT_COOLDOWN_MS {
                     state.last_ms = now_ms;
                     planted = true;
                 }
             }
+            state.prev_lift = lift;
         }
         planted
     }
@@ -933,7 +950,11 @@ fn play(
         ResMut<Cues>,
         ResMut<Forget>,
     ),
-    (mut clip_steps, posed_feet): (ResMut<ClipSteps>, Option<Res<PosedFeet>>),
+    (mut clip_steps, posed_feet, clip_step_walkers): (
+        ResMut<ClipSteps>,
+        Option<Res<PosedFeet>>,
+        Option<Res<ClipStepWalkers>>,
+    ),
     mut added: ResMut<Added>,
     sounding: Res<Sounding>,
     (mut heard, mut heard_at): (ResMut<Heard>, ResMut<HeardAt>),
@@ -1106,7 +1127,12 @@ fn play(
             ambience,
             (&swap.level, &instances),
             current,
-            (asked, &landed, posed_feet.as_deref()),
+            StepPoseContext {
+                clip_steps: asked,
+                landed: &landed,
+                posed_feet: posed_feet.as_deref(),
+                clip_step_walkers: clip_step_walkers.as_deref(),
+            },
             (&mut loops, &mut cues),
         );
     }
@@ -1691,6 +1717,13 @@ fn emit(
     true
 }
 
+struct StepPoseContext<'a> {
+    clip_steps: Vec<(sim::SimId, Vec3)>,
+    landed: &'a BTreeSet<sim::SimId>,
+    posed_feet: Option<&'a PosedFeet>,
+    clip_step_walkers: Option<&'a ClipStepWalkers>,
+}
+
 /// Every character's footsteps this frame (and a rolling droid's sound):
 /// the sim's walk's, and those its KOTOR clips' own events ask for
 /// (`clip_steps`, by whom and where, units) where the walk steps nothing,
@@ -1701,13 +1734,15 @@ fn footsteps(
     ambience: &mut Ambience,
     (level, instances): (&sim::Level, &Instances),
     current: &Snapshot,
-    (clip_steps, landed, posed_feet): (
-        Vec<(sim::SimId, Vec3)>,
-        &BTreeSet<sim::SimId>,
-        Option<&PosedFeet>,
-    ),
+    step_context: StepPoseContext<'_>,
     (loops, cues): (&mut Loops, &mut Cues),
 ) {
+    let StepPoseContext {
+        clip_steps,
+        landed,
+        posed_feet,
+        clip_step_walkers,
+    } = step_context;
     let Some((area, tables)) = &ambience.area else {
         return;
     };
@@ -1782,7 +1817,9 @@ fn footsteps(
         // foot lifts (`PosedFeet`), trigger directly on left/right foot plant
         // so audio stays synchronized with animation (e.g. Advanced Rules).
         let ducked = player.ducked() || player.flags & sim::motion::motion_flags::ROLLING != 0;
-        if !moving || ducked {
+        let uses_clip_events =
+            clip_step_walkers.is_some_and(|walkers| walkers.0.contains(&entity.id));
+        if !moving || ducked || uses_clip_events {
             ambience.foot_tracker.reset(entity.id.0);
             continue;
         }
@@ -1802,8 +1839,10 @@ fn footsteps(
         let Some(entity) = current.get(id) else {
             continue;
         };
-        let standing = entity.player.as_ref().is_some_and(|player| !moving(player));
-        if let Some(steps) = steps_of(entity).filter(|steps| standing && steps.rolling.is_none()) {
+        let ducked = entity.player.as_ref().is_some_and(|player| {
+            player.ducked() || player.flags & sim::motion::motion_flags::ROLLING != 0
+        });
+        if let Some(steps) = steps_of(entity).filter(|steps| !ducked && steps.rolling.is_none()) {
             stepped.push((entity, steps, origin));
         }
     }
@@ -2027,32 +2066,32 @@ pub(crate) fn non_positional_everywhere_probe() -> Result<String, String> {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::FootTracker;
-
-    #[test]
-    fn foot_tracker_alternates_with_hysteresis_and_cooldown() {
-        let mut tracker = FootTracker::default();
-        // Rest: no step.
-        assert!(!tracker.step(1, [0.0, 0.0], 100.0));
-        // Left lifts above threshold, then jitters near plant threshold without dropping below: no step.
-        assert!(!tracker.step(1, [0.10, 0.0], 150.0));
-        assert!(!tracker.step(1, [0.05, 0.0], 200.0));
-        // Left plants below 0.035m: fires step.
-        assert!(tracker.step(1, [0.02, 0.0], 250.0));
-        // Jittering near 0.02..0.05m does not double-fire.
-        assert!(!tracker.step(1, [0.05, 0.0], 300.0));
-        assert!(!tracker.step(1, [0.01, 0.0], 320.0));
-        // Right lifts and plants too soon (< 160ms cooldown from its own first? right hasn't planted yet -> fires!).
-        assert!(!tracker.step(1, [0.01, 0.12], 350.0));
-        assert!(tracker.step(1, [0.01, 0.02], 400.0));
-        // Same foot (right) lifting and planting within 160ms cooldown is ignored.
-        assert!(!tracker.step(1, [0.01, 0.10], 450.0));
-        assert!(!tracker.step(1, [0.01, 0.02], 500.0));
-        // Resetting clears lifted state when actor stops.
-        assert!(!tracker.step(1, [0.11, 0.0], 550.0));
+#[cfg(feature = "probes")]
+pub(crate) fn foot_tracker_probe() -> Result<String, String> {
+    let mut tracker = FootTracker::default();
+    let rest = !tracker.step(1, [0.0, 0.0], 100.0);
+    let lift_without_plant =
+        !tracker.step(1, [0.10, 0.0], 150.0) && !tracker.step(1, [0.05, 0.0], 200.0);
+    let left_plant = tracker.step(1, [0.01, 0.0], 250.0);
+    let no_double = !tracker.step(1, [0.05, 0.0], 300.0) && !tracker.step(1, [0.005, 0.0], 320.0);
+    let right_local_min = !tracker.step(1, [0.005, 0.12], 350.0)
+        && !tracker.step(1, [0.005, 0.04], 380.0)
+        && tracker.step(1, [0.005, 0.042], 400.0);
+    let cooldown =
+        !tracker.step(1, [0.005, 0.10], 450.0) && !tracker.step(1, [0.005, 0.005], 500.0);
+    let reset_clears = !tracker.step(1, [0.11, 0.0], 550.0) && {
         tracker.reset(1);
-        assert!(!tracker.step(1, [0.01, 0.0], 800.0));
-    }
+        !tracker.step(1, [0.005, 0.0], 800.0)
+    };
+    sim::probe::check(
+        rest && lift_without_plant
+            && left_plant
+            && no_double
+            && right_local_min
+            && cooldown
+            && reset_clears,
+        format!(
+            "rest={rest}, lift={lift_without_plant}, left={left_plant}, no_double={no_double}, right={right_local_min}, cooldown={cooldown}, reset={reset_clears}"
+        ),
+    )
 }

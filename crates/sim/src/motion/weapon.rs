@@ -71,6 +71,8 @@ pub struct Arms<'a> {
     pub keyed: bool,
     /// Sorted by entity number.
     pub others: &'a [Other],
+    /// Whether `entity` (from `others`) is seen as hostile by this actor.
+    pub is_hostile: &'a dyn Fn(u32) -> bool,
     pub rng: &'a mut SimRng,
     /// A creature's enemy's eye (units), where its swings from ready aim.
     pub enemy: Option<math::Vec3>,
@@ -91,13 +93,11 @@ pub struct Arms<'a> {
 }
 
 /// Another character, as a saber move's check meets it: its body's entity
-/// number in traces, what its legs play, and whether the attacker sees it as
-/// hostile.
+/// number in traces and what its legs play.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Other {
     pub entity: u32,
     pub legs: Anim,
-    pub hostile: bool,
 }
 
 /// Whether a creature's flinch leaves it be: it spins, flips (not a

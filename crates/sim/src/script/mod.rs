@@ -647,6 +647,26 @@ pub fn body_row(
         .or(persona.map(|persona| persona.appearance))
 }
 
+/// Whether `row` (an `appearance.2da` row) has both weapon hands locked in
+/// `equipslotslocked` and thus cannot equip weapons, throw grenades, or use
+/// hand-operated consumables.
+pub fn row_hands_locked(library: Option<&Library>, row: Option<u16>) -> bool {
+    library.zip(row).is_some_and(|(library, row)| {
+        crate::inventory::slots::hands_locked(library.locked_slots(row))
+    })
+}
+
+/// Whether a creature's body (`look`, `facts`, `persona`) has both weapon
+/// hands locked in `appearance.2da` (`equipslotslocked`).
+pub fn body_hands_locked(
+    library: Option<&Library>,
+    look: crate::combat::Look,
+    facts: Option<&crate::module::ObjectData>,
+    persona: Option<&crate::persona::Persona>,
+) -> bool {
+    row_hands_locked(library, body_row(look, facts, persona))
+}
+
 /// The key of `weapondischarge.2da`'s rows every body shares
 /// (`Library::discharge`), beside those of one `appearance.2da` row.
 pub const ANY_BODY: u16 = u16::MAX;
@@ -3668,16 +3688,9 @@ impl Step<'_> {
             // after it (`a_start_kreend`) [verify in the exe].
             let dead = thing.character.is_some() && thing.dead();
             let player = thing.kind.is_none() && unmanned != Some(who);
-            // A player's legs are its seat's, unless a world-holding conversation
-            // or a conversation the character is part of holds them for scripted walks.
-            let legs_free = player
-                && !self.view.held
-                && !self
-                    .state
-                    .talk
-                    .conversations
-                    .iter()
-                    .any(|c| c.pc == who || c.owner == who || c.speaker == who);
+            // A player's legs are its seat's, but in a conversation (a
+            // cinematic's) a script walks it.
+            let legs_free = player && !self.state.talk.conversations.iter().any(|c| c.pc == who);
             // A character in a grapple finisher, holding or held, starts its
             // queued actions only when the finisher lets it go
             // (`world::grapples`): an animation or a conversation a script

@@ -211,6 +211,8 @@ pub struct ItemFacts {
     /// `Wrist_Launcher`): worn, grenades are fired and rockets and darts
     /// usable (`gear::traits::WRIST_LAUNCHER`).
     pub launcher: bool,
+    /// A datapad (`baseitems.2da` `itemtype` 24).
+    pub datapad: bool,
     /// The bit it sets, worn in any slot, in the mask that Force powers are
     /// checked against (`Gear::force_items`): its base item's `itemtype`
     /// as both games' executables read it (`session::items`). 0 for an
@@ -554,6 +556,7 @@ impl ItemFacts {
             stealth_unit: false,
             shield: false,
             launcher: false,
+            datapad: false,
             force_item: 0,
         }
     }
@@ -1220,16 +1223,12 @@ pub fn dress<'a>(sheet: Sheet, worn: impl IntoIterator<Item = (u8, &'a ItemFacts
 
 /// Whether `left` may be held in the off hand with `right` in the main
 /// hand (KOTOR's pairing; the equip screen offers only these): both
-/// one-handed, not double-bladed, not a stun baton / plasma torch
-/// (`Delivery::Baton`), and both melee or both ranged. No saber beside a
-/// pistol, nothing beside a two-handed weapon or stun baton.
+/// one-handed, not double-bladed, and both melee or both ranged. No saber
+/// beside a pistol, nothing beside a two-handed weapon.
 pub fn pairs(right: &Weapon, left: &Weapon) -> bool {
-    use crate::combat::Delivery;
     use crate::combat::sheet::build;
     let single = |weapon: &Weapon| {
-        weapon.build & build::ONE_HANDED != 0
-            && weapon.build & build::DOUBLE == 0
-            && weapon.delivery != Delivery::Baton
+        weapon.build & build::ONE_HANDED != 0 && weapon.build & build::DOUBLE == 0
     };
     single(right) && single(left) && right.delivery.ranged() == left.delivery.ranged()
 }

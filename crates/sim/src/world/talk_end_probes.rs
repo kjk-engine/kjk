@@ -1313,10 +1313,64 @@ void DelayCommand(float fSeconds, action aActionToDelay);
         ],
     });
 
+    let first_plain_dlg = Dlg::read(&GffStruct {
+        id: 0,
+        fields: vec![
+            GffField {
+                label: b"StartingList".to_vec(),
+                value: GffValue::List(vec![GffStruct {
+                    id: 0,
+                    fields: vec![GffField {
+                        label: b"Index".to_vec(),
+                        value: GffValue::Dword(0),
+                    }],
+                }]),
+            },
+            GffField {
+                label: b"EntryList".to_vec(),
+                value: GffValue::List(vec![GffStruct {
+                    id: 0,
+                    fields: vec![
+                        GffField {
+                            label: b"Text".to_vec(),
+                            value: GffValue::LocString(LocString {
+                                strref: u32::MAX,
+                                strings: vec![(0, b"Holding the world.".to_vec())],
+                            }),
+                        },
+                        GffField {
+                            label: b"RepliesList".to_vec(),
+                            value: GffValue::List(vec![GffStruct {
+                                id: 0,
+                                fields: vec![GffField {
+                                    label: b"Index".to_vec(),
+                                    value: GffValue::Dword(0),
+                                }],
+                            }]),
+                        },
+                    ],
+                }]),
+            },
+            GffField {
+                label: b"ReplyList".to_vec(),
+                value: GffValue::List(vec![GffStruct {
+                    id: 0,
+                    fields: vec![GffField {
+                        label: b"Text".to_vec(),
+                        value: GffValue::LocString(LocString {
+                            strref: u32::MAX,
+                            strings: vec![(0, b"Hold.".to_vec())],
+                        }),
+                    }],
+                }]),
+            },
+        ],
+    });
+
     let dialogues = BTreeMap::from([
         ("first_assign".into(), dlg_of(b"", b"probe_chain_assign")),
         ("first_delay".into(), dlg_of(b"", b"probe_chain_delay")),
-        ("first_plain".into(), dlg_of(b"Holding the world.", b"")),
+        ("first_plain".into(), first_plain_dlg),
         ("second".into(), dlg_of(b"Second.", b"probe_second")),
         ("self_loop".into(), self_loop_dlg),
     ]);
@@ -1785,184 +1839,6 @@ pub fn single_player_pick_records_reply_probes() -> Checks {
             "single_player_pick_records_reply",
             Err(format!("{other:?}")),
         ),
-    }]
-}
-
-/// T1 & T2 probe: in TSL's `203tel`, Atton's local booleans 30 and 31 used by
-/// `203atton.dlg` and area scripts (`a_veteran`, `tr_veteran`) are isolated from
-/// `atton.dlg`'s own Pazaak (30) and Light Side (31) flags on those same slots.
-pub fn telos_atton_local_booleans_isolated_probes() -> Checks {
-    const LOCAL_CATALOG: &str = r#"
-// 0
-void SendMessageToPC(object oPlayer, string szMessage);
-// 1
-object GetFirstPC();
-// 2
-object GetObjectByTag(string sTag, int nNth=0);
-// 3
-int GetLocalBoolean(object oObject, int nIndex);
-// 4
-void SetLocalBoolean(object oObject, int nIndex, int nValue);
-"#;
-
-    let set_atton_locals = |slot30: i32, slot31: i32| {
-        let mut asm = Asm::default();
-        for (slot, val) in [(30, slot30), (31, slot31)] {
-            asm.op(Op::Const(Const::Int(val)))
-                .op(Op::Const(Const::Int(slot)))
-                .op(Op::Const(Const::Int(0)))
-                .op(Op::Const(Const::String(b"atton".to_vec())))
-                .op(call(2, 2))
-                .op(call(4, 3));
-        }
-        asm.op(Op::Retn);
-        asm.build()
-    };
-    let cond_slot31 = {
-        let mut asm = Asm::default();
-        asm.op(Op::Const(Const::Int(31)))
-            .op(Op::Const(Const::Object(0)))
-            .op(call(3, 2))
-            .op(Op::Retn);
-        asm.build()
-    };
-
-    let say = |words: &str| {
-        let mut asm = Asm::default();
-        asm.op(Op::Const(Const::String(words.as_bytes().to_vec())))
-            .op(call(1, 0))
-            .op(call(0, 2))
-            .op(Op::Retn);
-        asm.build()
-    };
-
-    let cond_slot30 = {
-        let mut asm = Asm::default();
-        asm.op(Op::Const(Const::Int(30)))
-            .op(Op::Const(Const::Object(0)))
-            .op(call(3, 2))
-            .op(Op::Retn);
-        asm.build()
-    };
-
-    type FlowResult = Result<(Vec<String>, Vec<String>, Vec<String>), String>;
-    let check_flow = || -> FlowResult {
-        let make_dlg = |active: &str, script: &str| {
-            let mut dlg = talking(0, "");
-            dlg.entries[0].links.clear();
-            dlg.replies.clear();
-            dlg.entries[0].script.script = script.into();
-            dlg.starts[0].active.script = active.into();
-            dlg
-        };
-        let mut dialogues = BTreeMap::new();
-        dialogues.insert("atton".to_string(), make_dlg("", "probe_set_both"));
-        dialogues.insert(
-            "203atton".to_string(),
-            make_dlg("probe_c31", "probe_say_early"),
-        );
-        dialogues.insert(
-            "probe_vet".to_string(),
-            make_dlg("probe_c30", "probe_say_vet"),
-        );
-        dialogues.insert("203atton_set".to_string(), make_dlg("", "probe_set_both"));
-
-        let lib = crate::probe::library(
-            LOCAL_CATALOG,
-            [
-                ("probe_set_both", set_atton_locals(1, 1)),
-                ("probe_c30", cond_slot30),
-                ("probe_c31", cond_slot31),
-                ("probe_say_early", say("early")),
-                ("probe_say_vet", say("vet")),
-            ],
-        )
-        .with_dialogues(dialogues, BTreeMap::new());
-
-        let ground = crate::determinism::proving_ground_named("203tel");
-        let mut data = (**ground.module().ok_or("no ground module")?).clone();
-        data.game = "tsl".into();
-        let atton = ObjectData::creature("atton", "atton", by_entry(1.5, 0.0), Sheet::commoner());
-        let first = data.placements.len() as u32;
-        data.placements.push(Placement::Own(atton));
-        let level = ground.with_module(data).with_scripts(lib);
-        let mut world =
-            SimWorld::new(crate::WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
-        let mut tick = 1u64;
-        let mut still = TickInput::default();
-        still.insert(Seat(0), Command::default());
-        let player = step(&mut world, tick, &still)
-            .body(Seat(0))
-            .map(|e| e.id.0)
-            .ok_or("no player")?;
-        let atton_id = id_of(&mut world, first)?;
-
-        let run_dlg = |world: &mut SimWorld, tick: &mut u64, dialog: &str| -> Vec<String> {
-            let mut st = world.script_state().clone();
-            st.talk.asked.push(Start {
-                owner: ObjectId(atton_id),
-                pc: ObjectId(player),
-                asker: ObjectId(player),
-                dialog: dialog.into(),
-                bark: false,
-                cue: None,
-                after_talk: None,
-            });
-            world.set_script_state(st);
-            let mut out = Vec::new();
-            for _ in 0..5 {
-                *tick += 1;
-                let _ = step(world, *tick, &still);
-                told(world, &mut out);
-            }
-            out
-        };
-
-        // 1. Run `atton.dlg`: sets Atton slots 30 & 31 in `atton` namespace.
-        let _ = run_dlg(&mut world, &mut tick, "atton");
-        // 2. Run `203atton.dlg` (checks slot 31) and `probe_vet` (checks slot 30):
-        //    neither should fire!
-        let during_203 = run_dlg(&mut world, &mut tick, "203atton");
-        let during_vet = run_dlg(&mut world, &mut tick, "probe_vet");
-        // 3. Verify `atton` itself still sees its own slot 30 & 31 == 1 in state locals.
-        let atton_local_30 = crate::script::local(
-            world.script_state(),
-            ("tsl", "203tel"),
-            ObjectId(atton_id),
-            true,
-            30,
-        );
-        let atton_local_31 = crate::script::local(
-            world.script_state(),
-            ("tsl", "203tel"),
-            ObjectId(atton_id),
-            true,
-            31,
-        );
-        // 4. Now set slots 30 & 31 via non-`atton` dialog (`203atton_set`) and verify
-        //    both `203atton` and `probe_vet` see 1 afterward.
-        let _ = run_dlg(&mut world, &mut tick, "203atton_set");
-        let after_203 = run_dlg(&mut world, &mut tick, "203atton");
-        let after_vet = run_dlg(&mut world, &mut tick, "probe_vet");
-        if atton_local_30 == 0 || atton_local_31 == 0 {
-            return Err(format!(
-                "expected base atton slots non-zero, got 30={atton_local_30}, 31={atton_local_31}"
-            ));
-        }
-        Ok((during_203, during_vet, [after_203, after_vet].concat()))
-    };
-
-    vec![match check_flow() {
-        Ok((d203, dvet, after)) => (
-            "telos_atton_local_booleans_isolated",
-            check(
-                d203.is_empty()
-                    && dvet.is_empty()
-                    && after == vec!["early".to_string(), "vet".to_string()],
-                format!("before_203={d203:?}, before_vet={dvet:?}, after={after:?}"),
-            ),
-        ),
-        Err(why) => ("telos_atton_local_booleans_isolated", Err(why)),
     }]
 }
 

@@ -21,7 +21,7 @@ use audio::{
 };
 use bevy::prelude::*;
 use console::{AudioMarks, DumpDue, DumpFacts, GameClock, RunFolder};
-use sim::{Seat, SimId};
+use sim::{Seat, SimId, Snapshot};
 use store::{Key, Store};
 use vfs::resolver::Resolver;
 
@@ -96,7 +96,7 @@ fn occluded(level: &sim::Level, doors: Option<&[u8]>, from_m: [f32; 3], to_m: [f
     if dist <= OCCLUSION_SKIN_M {
         return false;
     }
-    level.with(doors, |world| {
+    level.with_unremembered(doors, |world| {
         let trace = world.trace(
             from_m,
             to_m,
@@ -105,6 +105,17 @@ fn occluded(level: &sim::Level, doors: Option<&[u8]>, from_m: [f32; 3], to_m: [f
         );
         trace.fraction < 1.0 && (1.0 - trace.fraction) * dist > OCCLUSION_SKIN_M
     })
+}
+
+/// Occlusion trace target in metres for `cue`: entity-attached cues trace to
+/// the entity's chest height (above soles) so stairs and low curbs do not muffle
+/// companion footsteps, while distance and panning still use `cue.at`.
+fn occlusion_target_m(current: Option<&Snapshot>, cue: &Cue) -> [f32; 3] {
+    if let Some(entity) = cue.entity.and_then(|id| current.and_then(|s| s.get(id))) {
+        let p = entity.position;
+        return [p[0], p[1], p[2] + 0.35];
+    }
+    (cue.at * UNIT).to_array()
 }
 
 /// The sounds the views ask for, decoded once, by name, and those that
@@ -710,7 +721,7 @@ fn mix(
             &swap.as_ref().expect("checked").level,
             doors.as_deref(),
             listener_eye_m.expect("checked"),
-            (cue.at * UNIT).to_array(),
+            occlusion_target_m(current, &cue),
         );
         let sound = Sound {
             clip: clip.clone(),
@@ -834,47 +845,35 @@ mod probes;
 #[cfg(feature = "probes")]
 pub use probes::pause_probes;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[cfg(feature = "probes")]
+pub(crate) fn occlusion_probe() -> Result<String, String> {
+    let level = sim::determinism::proving_ground();
+    let left = sim::determinism::ground_point(-2.0, 0.0, 1.0);
+    let right = sim::determinism::ground_point(2.0, 0.0, 1.0);
+    let beside_wall = sim::determinism::ground_point(0.05, 3.0, 1.0);
 
-    #[test]
-    fn occlusion_respects_wall_and_door_states() {
-        let level = sim::determinism::proving_ground();
-        let left = sim::determinism::ground_point(-2.0, 0.0, 1.0);
-        let right = sim::determinism::ground_point(2.0, 0.0, 1.0);
-        let beside_wall = sim::determinism::ground_point(0.05, 3.0, 1.0);
+    let mut world =
+        sim::SimWorld::new(sim::WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
+    let shut = world.snapshot();
+    let shut_states = world.level().states_in(&shut);
+    let open_states = world.level().states_open_in(&shut);
 
-        let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level).unwrap();
-        let shut = world.snapshot();
-        let shut_states = world.level().states_in(&shut);
-        let open_states = world.level().states_open_in(&shut);
+    let shut_blocked = occluded(world.level(), shut_states.as_deref(), left, right);
+    let open_clear = !occluded(world.level(), open_states.as_deref(), left, right);
+    let side_clear = !occluded(world.level(), shut_states.as_deref(), left, beside_wall);
 
-        assert!(occluded(world.level(), shut_states.as_deref(), left, right));
-        assert!(!occluded(
-            world.level(),
-            open_states.as_deref(),
-            left,
-            right
-        ));
-        assert!(!occluded(
-            world.level(),
-            shut_states.as_deref(),
-            left,
-            beside_wall
-        ));
-    }
+    let mut tracker = HoldOcclusion::default();
+    let key = HoldOcclusion::key("loop", Vec3::new(1.0, 2.0, 3.0));
+    let start_ok = (tracker.step(key.clone(), false, 0.0) - 1.0).abs() < 1e-6;
+    let half = tracker.step(key.clone(), true, OCCLUSION_RAMP_MS / 2.0);
+    let half_ok = (half - 0.625).abs() < 1e-4;
+    let full = tracker.step(key, true, OCCLUSION_RAMP_MS / 2.0);
+    let full_ok = (full - MUFFLED).abs() < 1e-6;
 
-    #[test]
-    fn hold_occlusion_ramps_over_300ms() {
-        let mut tracker = HoldOcclusion::default();
-        let key = HoldOcclusion::key("loop", Vec3::new(1.0, 2.0, 3.0));
-        // Starts directly at initial state without pop-in.
-        assert!((tracker.step(key.clone(), false, 0.0) - 1.0).abs() < 1e-6);
-        // Ramps linearly to MUFFLED over OCCLUSION_RAMP_MS.
-        let half = tracker.step(key.clone(), true, OCCLUSION_RAMP_MS / 2.0);
-        assert!((half - 0.625).abs() < 1e-4, "half={half}");
-        let full = tracker.step(key, true, OCCLUSION_RAMP_MS / 2.0);
-        assert!((full - MUFFLED).abs() < 1e-6, "full={full}");
-    }
+    sim::probe::check(
+        shut_blocked && open_clear && side_clear && start_ok && half_ok && full_ok,
+        format!(
+            "shut={shut_blocked}, open={open_clear}, side={side_clear}, ramp=({start_ok},{half:.3},{full:.3})"
+        ),
+    )
 }

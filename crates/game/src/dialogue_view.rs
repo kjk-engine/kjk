@@ -817,6 +817,13 @@ pub(crate) fn computer(swap: &SceneSwap, talk: &Conversation) -> bool {
         .is_some_and(|dlg| dlg.kind == fmt_odyssey::dlg::Kind::Computer)
 }
 
+#[derive(Default)]
+struct LoggedPick {
+    generation: Option<u32>,
+    seq: u32,
+    chosen_reply: Option<(u32, u32)>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show(
     screen: Option<ResMut<Screen>>,
@@ -833,12 +840,18 @@ fn show(
     ),
     (input, watching, map): (Res<ReplyInput>, Res<Watching>, Prompts),
     mut logged: Local<Option<(u32, u32, bool)>>,
-    mut logged_pick: Local<(u32, Option<(u32, u32)>)>,
+    mut logged_pick: Local<LoggedPick>,
 ) {
     let (Some(mut screen), Some(own), Some(swap)) = (screen, own, swap) else {
         return;
     };
     let snapshot = authority_or_presented(authority.as_deref(), &presented);
+    if logged_pick.generation != Some(swap.generation) {
+        logged_pick.generation = Some(swap.generation);
+        logged_pick.seq = snapshot.talk.picked.as_ref().map_or(0, |picked| picked.seq);
+        logged_pick.chosen_reply = None;
+        *logged = None;
+    }
     let talk = shown(snapshot, own.0, watching.0);
     let leaves = talk.and_then(|talk| snapshot.may_leave(own.0, talk));
     let objects = sim::Instances::in_snapshot(&swap.level, snapshot);
@@ -918,10 +931,11 @@ fn show(
         // skip `talk.chosen`, and may end the conversation on the same tick)
         // before logging the NPC's next entry so chronological order holds.
         match &snapshot.talk.picked {
-            None => logged_pick.0 = 0,
-            Some(picked) if picked.seq != logged_pick.0 => {
-                logged_pick.0 = picked.seq;
-                let from_chosen = logged_pick.1.take() == Some((picked.id, picked.reply));
+            None => logged_pick.seq = 0,
+            Some(picked) if picked.seq != logged_pick.seq => {
+                logged_pick.seq = picked.seq;
+                let from_chosen =
+                    logged_pick.chosen_reply.take() == Some((picked.id, picked.reply));
                 if !from_chosen
                     && let Some(dlg) = swap
                         .level
@@ -950,7 +964,7 @@ fn show(
             {
                 *logged = Some((talk.id, talk.entry, talk.chosen.is_some()));
                 if talk.chosen.is_some() {
-                    logged_pick.1 = talk
+                    logged_pick.chosen_reply = talk
                         .chosen
                         .and_then(|chosen| talk.replies.get(usize::from(chosen.nth)))
                         .map(|reply| (talk.id, *reply));

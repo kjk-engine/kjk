@@ -504,6 +504,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         hints: _,
         credits_started: _,
         seen_templates: _,
+        seed_seen_datapads: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,

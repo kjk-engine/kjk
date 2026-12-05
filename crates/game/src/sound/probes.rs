@@ -49,6 +49,15 @@ pub fn pause_probes() -> Checks {
             "non_positional_sound_object_everywhere",
             crate::ambience::non_positional_everywhere_probe(),
         ),
+        ("occlusion_walls_doors_and_ramp", super::occlusion_probe()),
+        (
+            "foot_tracker_hysteresis_and_cooldown",
+            crate::ambience::foot_tracker_probe(),
+        ),
+        (
+            "death_pose_overrides_horrified_hold",
+            crate::cast::death_pose_overrides_horrified_hold_probe(),
+        ),
     ]
 }
 

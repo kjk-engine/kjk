@@ -152,11 +152,7 @@ pub(crate) fn with_bar_of<R>(
     };
     let instances = sim::Instances::in_snapshot(level, snapshot);
     let data = instances.of_entity(body);
-    let hands_locked = sim::script::body_row(fighter.look, data, persona)
-        .zip(library)
-        .is_some_and(|(row, library)| {
-            sim::inventory::slots::hands_locked(library.locked_slots(row))
-        });
+    let hands_locked = sim::script::body_hands_locked(library, fighter.look, data, persona);
     if hands_locked {
         sheet.items = Default::default();
     }

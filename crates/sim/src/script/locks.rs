@@ -158,6 +158,12 @@ impl Step<'_> {
         // Both lock and unlock actions fail on a lock that only its key
         // opens (`KeyRequired`). Any other lock is locked or unlocked,
         // whether or not its template lets it be locked again (`Lockable`).
+        // Both executables were read for `CSWSObject::AIActionLockObject` on
+        // 2026-11-13 (K1's Mac build and TSL's): the action reads the lock's
+        // key-required flag and close lock DC, and never `Lockable`. TSL's
+        // `CSWSObject::AIActionUnlockObject` was directly verified to check
+        // `KeyRequired` unconditionally before self-target or Security checks
+        // and return without clearing `Locked`, identical to `AIActionLockObject`.
         // Davik's hangar door is not lockable and needs no key, so the scene
         // with Davik and Calo locks it behind the party (`k_ptar_expstartd`),
         // and its `OnOpen` cannot start the scene again. Slusk's office door
@@ -165,7 +171,7 @@ impl Step<'_> {
         // `SetLocked` and `a_luxaslusk`'s `ActionLockObject` leaves it
         // unlocked. And on the Prologue Ebon Hawk (`001ebo`), both airlock
         // doors need a key (`KeyName == ""`), so `seccon`'s `a_open_door` /
-        // `a_lock_door` keep them locked when shut and prevent opening both
+        // `a_lock_door` leave them `Locked` when shut and prevent opening both
         // manually.
         let key_only = (self.view.facts(object))
             .and_then(|facts| facts.lock.as_ref())

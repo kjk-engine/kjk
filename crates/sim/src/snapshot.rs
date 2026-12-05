@@ -622,26 +622,20 @@ impl ObjectState {
     };
 
     fn start_opening(&mut self, open_ms: u16) {
-        self.opening_ms = if open_ms > 0 {
-            open_ms
-        } else {
-            rules::interaction::using::DOOR_OPEN_MS
-        };
+        // Only hold opening collision/visibility for doors that actually have an
+        // `opening1` clip duration (`open_ms > 0`); doors with `open_ms == 0`
+        // have no opening clip and open immediately.
+        self.opening_ms = open_ms;
     }
 
     /// Whether an opening door still blocks collision and visibility until
     /// `DOOR_CLEAR_FRACTION` of its opening duration has elapsed.
     pub fn blocking_opening(&self, open_ms: u16) -> bool {
-        if self.state == 0 || self.opening_ms == 0 {
+        if self.state == 0 || self.opening_ms == 0 || open_ms == 0 {
             return false;
         }
-        let total = if open_ms > 0 {
-            open_ms
-        } else {
-            rules::interaction::using::DOOR_OPEN_MS
-        };
         let clear_remaining = ((1.0 - rules::interaction::using::DOOR_CLEAR_FRACTION)
-            * f32::from(total))
+            * f32::from(open_ms))
         .round() as u16;
         self.opening_ms > clear_remaining
     }
@@ -1056,6 +1050,18 @@ impl Fade {
         } else {
             self.from * (1.0 - done)
         }
+    }
+
+    /// Opacity threshold at which a fade holds the screen completely black.
+    const FULL_BLACK: f32 = 0.99;
+
+    /// Whether this fade currently holds the screen black (actively fading
+    /// out, or paused before fading in from full black).
+    pub fn holds_black(&self, now_ms: u64) -> bool {
+        self.out
+            || (self.wait_ms > 0
+                && now_ms < self.start_ms + u64::from(self.wait_ms)
+                && self.from >= Self::FULL_BLACK)
     }
 
     /// Whether the screen is clear at `now_ms` and stays so: a fade in run

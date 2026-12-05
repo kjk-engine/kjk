@@ -3611,6 +3611,9 @@ pub fn door_opening_blocks_probes() -> Vec<(&'static str, Result<String, String>
     let mut data = (**ground.module().unwrap()).clone();
     data.entry.position = spawn;
     data.entry.yaw = TURN_DEGREES;
+    if let Some(crate::module::Placement::Own(door_obj)) = data.placements.get_mut(GATE as usize) {
+        door_obj.open_ms = 1000;
+    }
     let level = ground.clone().with_module(data);
     let mut world = match super::super::SimWorld::new(
         WorldConfig {

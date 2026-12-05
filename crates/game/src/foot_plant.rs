@@ -109,6 +109,9 @@ struct Leg {
     foot: usize,
     /// Metres, the model's space at rest.
     sole: f32,
+    /// Rest distance between thigh and ankle (metres, clamped to `>= 0.2`) for
+    /// size-independent lift ratios.
+    leg_length: f32,
     /// The foot's turn in the model's space at rest.
     foot_rest: Quat,
 }
@@ -151,12 +154,14 @@ impl Legs {
             }
             above.reverse();
             let ankle = model(foot);
+            let hip = model(thigh);
             Some(Leg {
                 above,
                 thigh,
                 shin,
                 foot,
                 sole: ankle.translation.z.max(0.0),
+                leg_length: hip.translation.distance(ankle.translation).max(0.2),
                 foot_rest: ankle.rotation,
             })
         };
@@ -441,10 +446,20 @@ impl Feet {
                 .all(|foot| foot.share < SETTLED && foot.up.angle_between(Vec3::Z) < SETTLED)
     }
 
-    /// The last unbent clip lifts (`[left, right]` metres over rest sole),
+    /// Clears cached planting result when planting did not run this frame.
+    pub(crate) fn clear_last(&mut self) {
+        self.last = None;
+    }
+
+    /// The last unbent clip lifts (`[left, right]` normalized by leg length),
     /// if planted this frame.
-    pub fn clip_lifts(&self) -> Option<[f32; 2]> {
-        self.last.map(|planted| planted.clip_lifts)
+    pub fn clip_lifts(&self, legs: &Legs) -> Option<[f32; 2]> {
+        self.last.map(|planted| {
+            [
+                planted.clip_lifts[0] / legs.sides[0].leg_length,
+                planted.clip_lifts[1] / legs.sides[1].leg_length,
+            ]
+        })
     }
 
     /// Plants the feet of the body `legs` (its nodes `nodes`) at `ms`, its
@@ -618,7 +633,7 @@ impl Feet {
     }
 }
 
-/// Reads the posed `[left, right]` foot lifts (metres above rest sole) from
+/// Reads the posed `[left, right]` foot lifts (normalized by leg length) from
 /// unbent humanoid leg transforms when `Feet::plant` was not run.
 pub(crate) fn legs_clip_lifts<T: Transforms>(
     legs: &Legs,
@@ -632,7 +647,7 @@ pub(crate) fn legs_clip_lifts<T: Transforms>(
     let mut lifts = [0.0f32; 2];
     for (side, leg) in legs.sides.iter().enumerate() {
         let chain = Chain::read(leg, nodes, transforms)?;
-        lifts[side] = chain.ankle.translation.dot(model_up) - leg.sole;
+        lifts[side] = (chain.ankle.translation.dot(model_up) - leg.sole) / leg.leg_length;
     }
     Some(lifts)
 }

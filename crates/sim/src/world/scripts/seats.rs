@@ -11,7 +11,7 @@ pub(super) fn seat_actions(
     state: &mut State,
     library: &script::Library,
     view: &View,
-    inputs: &crate::input::TickInput,
+    (inputs, blacked_out): (&crate::input::TickInput, bool),
     party: &[(crate::input::Seat, ObjectId)],
     notices: &mut Vec<(Option<ObjectId>, crate::notice::Notice)>,
     out: &mut Out,
@@ -27,6 +27,11 @@ pub(super) fn seat_actions(
         let Some(&(_, player)) = party.iter().find(|(of, _)| of == seat) else {
             continue;
         };
+        if blacked_out
+            && (refused(state, catalog, action) || matches!(action, Action::UseItem { .. }))
+        {
+            continue;
+        }
         if state.party.restrict && refused(state, catalog, action) {
             notices.push((
                 Some(player),

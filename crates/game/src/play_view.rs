@@ -1729,7 +1729,7 @@ fn draw(
         mut cues,
         mut cuts,
         mut hooks,
-        (mut body_clips, mut staged_models, mut posed_feet),
+        (mut body_clips, mut staged_models, mut posed_feet, mut clip_step_walkers),
         mut steps,
         doors,
         mut loose,
@@ -1743,6 +1743,7 @@ fn draw(
             Option<ResMut<crate::own_fx::BodyClips>>,
             Option<ResMut<crate::own_fx::StagedModels>>,
             Option<ResMut<crate::ambience::PosedFeet>>,
+            Option<ResMut<crate::ambience::ClipStepWalkers>>,
         ),
         ResMut<crate::ambience::ClipSteps>,
         Res<crate::sim_host::PresentedDoors>,
@@ -2061,6 +2062,9 @@ fn draw(
     }
     if let Some(posed_feet) = &mut posed_feet {
         posed_feet.0 = std::mem::take(&mut view.cast.posed_feet);
+    }
+    if let Some(clip_step_walkers) = &mut clip_step_walkers {
+        clip_step_walkers.0 = std::mem::take(&mut view.cast.clip_step_walkers);
     }
     if let Some(staged_models) = &mut staged_models {
         staged_models.0.clear();

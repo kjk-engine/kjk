@@ -1641,12 +1641,16 @@ fn rest_screens(
 fn rest_scene(
     ui: Res<Ui>,
     scene_hold: Option<Res<crate::lifecycle_view::SceneHold>>,
+    mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
 ) {
     let hide = ui.stack.covers_world() && !scene_hold.is_some_and(|hold| hold.0);
     let active = !hide;
     for mut camera in &mut cameras {
         if camera.is_active != active {
+            if active && let Some(cut) = temporal_cut.as_deref_mut() {
+                cut.0 = true;
+            }
             camera.is_active = active;
         }
     }

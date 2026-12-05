@@ -226,8 +226,9 @@ pub fn shot_cone_with_rules(
 /// `(pellet_cone, aim_sway)` in degrees for a shot with `shards` bolts and
 /// intrinsic `base_spread`. Single-bolt weapons expand their shot cone
 /// directly (`aim_sway == 0`). Multi-pellet weapons (shotgun / flechette)
-/// keep their pellet cone fixed at `base_spread` and apply airborne /
-/// movement / bloom widening as aim-center sway instead.
+/// narrow their pellet cone with aim and crouch (`stance.aiming`,
+/// `stance.crouched`) and turn any extra spread from hip fire, movement,
+/// jumping or bloom into aim-center sway instead.
 pub fn shot_spread_and_sway_with_rules(
     ps: &MotionState,
     shooting: &Shooting,
@@ -237,10 +238,20 @@ pub fn shot_spread_and_sway_with_rules(
     now: u64,
     book: &rules::RuleBook,
 ) -> (f32, f32) {
-    let total = shot_cone_with_rules(ps, shooting, blaster, now, book);
+    let stance = stance_with_rules(ps, shooting, book);
+    let bloom = settled(shooting, &tune_with_rules(blaster, book), now);
+    let total = cone_with_rules(
+        crate::combat::weapons::primary_with_rules(blaster, book).spread,
+        bloom,
+        stance,
+        book,
+    );
     if shards > 1 {
-        let sway = (total - base_spread).max(0.0);
-        (base_spread, sway)
+        let [_, aiming, crouched] = book.weapons.bloom.stance;
+        let by = |on: bool, factor: f32| if on { factor } else { 1.0 };
+        let pellet_cone = base_spread * by(stance.aiming, aiming) * by(stance.crouched, crouched);
+        let sway = (total - pellet_cone).max(0.0);
+        (pellet_cone, sway)
     } else {
         (total, 0.0)
     }

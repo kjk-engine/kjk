@@ -801,15 +801,16 @@ fn weapon_rules_checks() -> Checks {
 
     vec![
         (
-            "baton_not_paired_offhand",
+            "baton_paired_offhand",
             check(
-                !super::pairs(&blade, &baton)
-                    && !super::pairs(&baton, &blade)
-                    && !super::pairs(&baton, &baton),
+                super::pairs(&blade, &baton)
+                    && super::pairs(&baton, &blade)
+                    && super::pairs(&baton, &baton),
                 format!(
-                    "blade+baton={}, baton+blade={}",
+                    "blade+baton={}, baton+blade={}, baton+baton={}",
                     super::pairs(&blade, &baton),
-                    super::pairs(&baton, &blade)
+                    super::pairs(&baton, &blade),
+                    super::pairs(&baton, &baton)
                 ),
             ),
         ),
@@ -857,16 +858,25 @@ pub fn probes() -> Checks {
 pub fn seen_templates_probes() -> Checks {
     let datapad = ItemFacts {
         stacking: 1,
+        datapad: true,
         ..crate::world::containers::plain("g_i_datapad001")
     }
     .made();
-    let catalog = Catalog::new([datapad]);
+    let blaster = ItemFacts {
+        stacking: 1,
+        ..crate::world::containers::plain("g_w_blstrpstl001")
+    }
+    .made();
+    let catalog = Catalog::new([datapad, blaster]);
     let mut state = crate::script::State::default();
     let made = state.make_item(&catalog, "G_I_Datapad001", PARTY, 1, None);
+    let _gun = state.make_item(&catalog, "g_w_blstrpstl001", PARTY, 1, None);
     let item_id = made.expect("datapad made").0;
-    let recorded = state.seen_templates.contains("g_i_datapad001");
+    let recorded = state.seen_templates.contains("g_i_datapad001")
+        && !state.seen_templates.contains("g_w_blstrpstl001");
     state.use_one(item_id);
-    let kept_after_loss = state.items.is_empty() && state.seen_templates.contains("g_i_datapad001");
+    let kept_after_loss =
+        !state.items.contains_key(&item_id) && state.seen_templates.contains("g_i_datapad001");
 
     let goods = state.goods(&[], std::iter::empty(), &[], &[], "202tel");
     let mut out = Writer::default();

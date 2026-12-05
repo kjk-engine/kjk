@@ -148,10 +148,26 @@ pub(super) const WEDGED_STALLS: u8 = 3;
 const NO_GAIN_MS: u64 = 30_000;
 const GAIN_M: f32 = 0.5;
 
+/// Effective melee swing reach for the active weapon (`sim::player_punch_reach_m()`
+/// when unarmed, otherwise `melee_m().1`).
+pub(super) fn swing_reach_m(me: &sim::EntityState) -> f32 {
+    let punching = me.sheet.is_some_and(|sheet| {
+        matches!(
+            sheet.main_weapon().delivery,
+            sim::combat::sheet::Delivery::Unarmed
+        )
+    });
+    if punching {
+        sim::player_punch_reach_m()
+    } else {
+        melee_m().1
+    }
+}
+
 /// The chase's ground on foe `id`, `d` metres off at `now` (and whether
 /// `seen`), after `gain` (`Chase::gain`): whether it is lost, gaining no
-/// ground for `NO_GAIN_MS` out of a blade's swing (or while unseen, behind a
-/// wall or closed door, even within a blade's swing), as one whose walk
+/// ground for `NO_GAIN_MS` out of a swing's reach (`swing_m`, or while unseen,
+/// behind a wall or closed door, even within swing reach), as one whose walk
 /// stalled on and on. A walk wedged at a step, making for one corner then
 /// another, starts its stalls afresh at each (Telos's restoration zone: the
 /// mercenaries by the mined entrance, 23 m up the ramp, chased for 100 s
@@ -159,11 +175,12 @@ const GAIN_M: f32 = 0.5;
 pub(super) fn gaining(
     gain: Option<(sim::SimId, f32, u64)>,
     (id, d): (sim::SimId, f32),
+    swing_m: f32,
     seen: bool,
     now: u64,
 ) -> (Option<(sim::SimId, f32, u64)>, bool) {
     let gain = match gain {
-        Some((foe, best, since)) if foe == id && (!seen || d > melee_m().1) && d >= best - GAIN_M => {
+        Some((foe, best, since)) if foe == id && (!seen || d > swing_m) && d >= best - GAIN_M => {
             (foe, best, since)
         }
         _ => (id, d, now),
@@ -179,18 +196,19 @@ impl Chase {
     /// each turn planned the walk to them anew, its stalls forgotten before
     /// one stepped aside the free way, and the player stood pressed against
     /// a door's jamb for good.)
-    /// Not one kept out of a blade's swing while another that fits stands
-    /// within it of the player at `me`: that one is struck first, as a
+    /// Not one kept out of swing reach (`swing_m`) while another that fits
+    /// stands within it of the player at `me`: that one is struck first, as a
     /// player turns on what claws at them (Malachor's surface: a storm beast
     /// at 0.8 m attacked the player for 116 s while the walk made for
     /// another 17 m off, stalled against the first).
     pub(super) fn pick(
         &self,
         me: [f32; 3],
+        swing_m: f32,
         foes: Vec<(sim::SimId, [f32; 3])>,
         mut fits: impl FnMut(&(sim::SimId, [f32; 3])) -> bool,
     ) -> Option<(sim::SimId, [f32; 3])> {
-        let at_hand = |(_, at): &(sim::SimId, [f32; 3])| flat(*at, me) <= melee_m().1;
+        let at_hand = |(_, at): &(sim::SimId, [f32; 3])| flat(*at, me) <= swing_m;
         let kept = self
             .foe
             .and_then(|id| foes.iter().find(|(foe, _)| *foe == id).copied())
@@ -260,7 +278,7 @@ impl Chase {
         // shooting from past the dormitories' wreckage, its way blocked):
         // shot from here, a gun taken up for it, as a player would.
         let (floor, routable) = reach.ways(here, player, (id, at), now);
-        let (gain, stuck) = gaining(self.gain, (id, d), seen, now);
+        let (gain, stuck) = gaining(self.gain, (id, d), swing_reach_m(me), seen, now);
         self.gain = gain;
         if stuck || walker.as_ref().is_some_and(|w| w.stalls > LOST_STALLS) {
             self.lost.insert(id);
