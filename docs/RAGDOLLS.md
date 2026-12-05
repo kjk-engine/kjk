@@ -231,3 +231,352 @@ deterministic and costs the sim nothing. Rapier, 120 steps a second.
 chest of the nearest creature with that tag (the living first, then the
 body): scripted fights hit, and the camera stays on the fall. Approved
 test: `ragdoll_physics` (docs/TESTS.md).
+
+## Seeing the loose parts (`game::loose_view`)
+
+`kjk view` and `kjk rig` can draw the capsules and the loose bones of a
+body over it, so that a person can check them by eye. The flags are the
+same in both. They draw over the first model of the scene, which is the
+body.
+
+- `--capsules` draws the 14 capsules of `Template::fit` as wire frames.
+  Each capsule is fixed to its node, so it follows the animated skeleton
+  every frame. The right arm is cyan, the left arm blue, the right leg
+  yellow, the left leg orange, the head pink and the trunk white.
+- `--ghost 0.4` draws the body's surfaces at that opacity and a little
+  brighter, so that the capsules and bones can be seen through a robe.
+  `--ghost 0` hides the body.
+- `--marks` puts a red dot on each garment vertex that starts inside a
+  capsule when the body stands at rest. The dots move with the vertices.
+  A garment vertex is one that a loose bone of the finder moves most, or
+  one in the
+  `legs` mesh of KOTOR 1's Jedi robes (`pmbj…`, `pfbj…`), which holds the
+  whole robe. The run's log and its dump (`loose_view`) give the counts
+  and the depth of the deepest vertex.
+- `--bones` draws the points that the loose bone finder gives the body
+  (see "The loose bones" below). Each point is joined to its parent by a
+  line, and the root is joined to the node it hangs from. A joint has a
+  large square and a tip a small one. The colour gives the kind of
+  garment. It is orange for a cape, cyan for a robe skirt, green for a
+  flap, pink for a hood, violet for a sleeve and white for the rest. The
+  links between neighbouring chains are thin grey lines. The run's log
+  lists the trees and the links.
+- `--sim` moves the body's robe skirts and capes with the robe and cape
+  solver, as the game does (see "Robes and capes in play" below). It uses
+  the loose bone finder, its physics values and the clips of the model's
+  supermodel chain. The solver collides with the body's capsules and a
+  floor at the model's feet. It follows the clip's time, so a `record`
+  gives the same robe every run. The run's log names the bones it moves,
+  and its dump (`loose_sim`) gives the substeps, the resets and the
+  solver's milliseconds per frame.
+- The camera orbits the body and follows its pelvis. The left mouse button
+  turns it and the wheel zooms. `--angle` sets the first angle in degrees
+  from the front, `--zoom` sets how much closer than the whole-body
+  framing it starts, and a `camera` command in `--cmds` takes the camera
+  from it.
+
+`kjk rig` takes `--game tsl` for KOTOR 2 bodies and `--head none` for a
+body that has a head of its own, such as Malak's. `kjk view` takes
+`--clip NAME` to play one clip of the model in a loop, `--clip-from
+MODEL` when another model holds the clip (a cutscene's stunt model holds
+the clips of a character that another model draws), and `--slow 0.4` to
+play it at 40% of its speed. A `record` command steps held time, so a slow
+clip records slowly too.
+
+The capsules are only fitted to humanoid skeletons. `--marks` and
+`--capsules` do nothing for a beast or a droid, and say so in the log.
+
+## The loose bones (`asset_ja::loose`)
+
+A loose bone is a bone that exists only to move a garment, such as a robe
+skirt, a cape, a hood, a sleeve or a flap. The robe and cape physics of
+https://github.com/kjk-engine/roadmap/issues/5 moves these bones and
+nothing else. `asset_ja::loose::rig` finds them in a model and turns them
+into points for the solver. The approved test `loose_bones` lists them for
+every model of both games.
+
+### The rule
+
+A node is a loose bone when the model passes the humanoid test, when the
+node is not one of the nodes that the Jedi Academy retarget moves, and when
+it carries garment vertices. Carrying means that a skin weights at least one
+vertex 0.25 or more to it, or that the node is a rigid mesh in a chain of
+rigid meshes. No mapped node may lie below it. The first mapped node above
+it is its anchor. The loose bones form trees, and the anchor decides which
+trees are kept.
+
+- A tree on the trunk (the pelvis, the belly or the upper chest) needs at
+  least two bones. Every garment on the trunk in both games has 2 to 27
+  bones. The only bone that hangs alone from the trunk is `breastbone`,
+  which moves the chest's own skin in 10 KOTOR 1 and 29 KOTOR 2 bodies.
+- A tree on a collar, a bicep, a forearm, a thigh or a shin is always kept.
+  These are the sleeves, Revan's robe sides, Bastila's thigh flaps and the
+  Mandalorian's shoulder plates.
+- A tree on the neck or the head is kept only when its root is a hood bone
+  of a reviewed list (`HOODS`). The data cannot tell a hood from the face,
+  because both hang from the head and move skin that the head also moves.
+  The list holds Revan's `hood_g`, `hoodl_g` and `hoodr_g`, and the
+  `lhood_g`, `mhood_g` and `rhood_g` of Kreia and the Handmaiden.
+- A tree on a hand or a foot is never kept. The fingers and toes hang
+  there.
+
+One model is left out by name (`NOT_BODIES`). `pmbtest` is a test body
+left in both games, and its `lforearm` is a second forearm bone.
+
+The rule leaves out these parts on purpose.
+
+- The face bones of head models, the Rodian's antennae and the Trandoshan's
+  eyelids. They are body parts.
+- The Jawa's `toque_g`. It is the point of the Jawa's hood, so it is a
+  garment in the story, but it moves the vertices that make the Jawa's whole
+  visible head. It must follow the head, so it stays out.
+- The garments of skeletons that fail the humanoid test: the flaps of the
+  Rakata and the Ithorian. They need a skeleton map of their own.
+- A rigid mesh that hangs alone, or one that hangs from a skinned bone,
+  such as Talia's `frontflappiece`. It rides on its parent.
+- The KOTOR 1 Jedi robes. Their skirts are part of the legs mesh and have
+  no bones.
+
+### Kinds of garment
+
+The kind comes from the anchor and the shape of the tree. A tree on the
+head is a hood, and a tree on a forearm is a sleeve. A tree on a collar or
+a bicep is "other", which is the Mandalorian's armour. A tree on a thigh or
+a shin is a flap. A tree on the upper chest is a cape when its longest
+chain is at least 0.5 m long, and a flap otherwise. A tree on the pelvis or
+the belly is a robe skirt when the model has two or more such trees, and a
+flap otherwise.
+
+### Points and links
+
+Each loose bone gives a point at its joint. Each last bone also gives a tip
+point. A chain's tip continues the chain's last segment. The tip of a bone
+that hangs alone points at the middle of the vertices it carries. The tip's
+length is the distance to the farthest vertex that the bone carries with a
+weight of 0.5 or more. It is longer when a vertex of weight 0.25 or more
+reaches farther along the tip's direction. It is held between 5 cm and
+60 cm. The skin's own inverse bind matrices are used, never the rest pose's.
+The root of each tree is pinned to its animated parent.
+
+Two strands (a strand is the path from a root to one tip) of the same kind
+are linked when they share a root, when at least 10 vertices are weighted
+0.2 or more to both, or when they hang close together on the same side of
+the pelvis. The children of a bone with several children are also linked,
+so that the branch keeps its spread. A robe skirt strand that none of these
+rules links is linked to the strand next to it on each side around the
+pelvis, when that strand hangs at most 150 degrees away. The front piece of
+a KOTOR 2 robe shares no skin with the back chains, and its neighbours on
+each side hang 113 to 129 degrees from it, so it is linked to them. A front
+piece and a back piece with nothing between them, as on `pfbl` and Talia's
+body, hang about 180 degrees apart, across the legs, and stay unlinked.
+
+### Physics values
+
+The games' bones carry no physics values. Each kind of garment has one set
+of defaults (`asset_ja::loose::physics::DEFAULTS`), and the model's data
+adjusts them for each point. All the numbers to tune are in that file. They
+are starting values, to be tuned by watching the `robe_acrobatics` bench
+scene.
+
+A cape is the freest kind. It may swing the farthest and feels the most
+of a spin or a flip. A robe skirt is a little calmer, so that its hem does
+not wrap over the head in a flip. A flap and a sleeve are calmer still. A
+hood is the stiffest cloth, so it stays on the head during a flip. Armour,
+such as the Mandalorian's shoulder plates, barely moves. The doc comment
+of `DEFAULTS` gives the reason for each value. The approved test
+`loose_bones` checks that a hood is held at least 5 times tighter than a
+cape.
+
+A robe skirt's target and a cape's target do not hang in the rest pose.
+Each free point's bone is turned part of the way from its rest pose toward
+straight down: 60% of the way on a robe skirt and 50% on a cape. The rest
+pose holds a KOTOR 2 robe's back chains 31 to 33 degrees back from straight
+down, which looked like a stiff A-line. The turned target leaves them about
+13 degrees back, and the legs' capsules hold the robe off the legs. In a
+handstand the target then falls part of the way toward the head. A robe
+skirt has a damping of 6 per second and a cape of 4, which gives both a
+damping ratio of about 0.3. A swing dies out in about half a second.
+
+The data adjusts the defaults in four ways.
+
+- A point may stray from its target pose by the kind's share of its rest
+  distance from the root along the chain, up to the kind's limit. A hem
+  point strays far, and a point near the shoulder does not. A robe skirt's
+  and a cape's points may stray 1.4 times that distance, so a hem can
+  swing a quarter turn away from its target in a flip or a spin.
+- The bending and the pull to the target are 4 times stiffer at the root
+  than at the tips. They soften along the chain.
+- A point that carries more skin than the mean point of its tree is
+  heavier, so it moves less freely. Its freedom, which is its inverse mass,
+  is held between 0.5 and 1.
+- The old hand-keyed clips show how far the artists let each part move. For
+  each bone, the finder takes the largest turn from the hang pose in each clip
+  that keys it, and then the median over those clips. A point may stray at
+  least as far as those turns move it, up to the kind's limit. The KOTOR 2
+  robe bones turn 40 to 70 degrees in a typical clip, Revan's cape 19 to 29
+  degrees, and the KOTOR 1 cutscene capes 5 to 15 degrees.
+
+## Robes and capes (`loose`)
+
+The crate `loose` moves robe skirts, capes and other loose parts, for
+https://github.com/kjk-engine/roadmap/issues/5. It runs in the view only,
+like the ragdolls. The game runs it on robe skirts and capes (see "Robes
+and capes in play" below), and so does the viewers' `--sim` option.
+
+- The solver moves points with XPBD. A point is the joint of a loose bone,
+  or the tip after the last bone of a chain. The points form trees, not
+  only chains, because KOTOR 1 Malak's cape forks. Each root is pinned to
+  the animated node it hangs on.
+- Its input is a `Rig`, made once per body model. Each point names its
+  skeleton node, or the joint it is the tip of. Each point has its own
+  values. They are its freedom (its inverse mass), its maximum distance
+  from its target pose, its stretch and bend compliance, an optional pull
+  toward its target, its damping, its inertia, the garment's thickness
+  around it, and the nodes its skin reaches. The rig also lists links
+  between points of neighbouring chains.
+- The solver also takes the skeleton at rest, and the body's capsules.
+  Each frame it takes the game time, the model's place in the world and
+  each node's animated frame. It walks the skeleton itself and gives back
+  the new turns of the loose bones.
+- Each point is kept at its rest length from its parent, near its rest
+  distance from its grandparent (the bend), within its tether to the
+  pinned root above it, and within its maximum distance of its target. Two
+  children of one point keep their rest distance, so that one turn of
+  their bone can aim at both.
+- The solve happens in the space of the pelvis, the skeleton's anchor. A
+  point feels only a share of the pelvis's movement through the world, set
+  by its inertia. Each substep limits how far that movement can move a
+  point (5 cm) and turn it (15 degrees). A pelvis that moves more than 5 m
+  in one frame has teleported, and every point goes back to its target
+  pose. The pelvis is the anchor because a Jedi Academy move keeps the
+  facing in the bones, not in the node the cast places in the world. Solved
+  in that node's space, the points felt a whole spin at about 900 degrees a
+  second. When a KOTOR clip took over, that node turned 160 to 165 degrees
+  in one frame while the bones turned back, and the robe swung round the
+  body. The pelvis turns the same way in the world in both cases.
+- The solver steps by the game time it is given. A frame takes as many
+  substeps as 240 a second need, at least one and at most 32, and they
+  share the frame's time evenly. A frame of 1/60 s therefore takes 4
+  substeps of 1/240 s. A point's speed is its move over the substep
+  before, scaled to the next one's length. Two recordings of the same scene
+  give the same robe. One pass over the constraints is made in each
+  substep. The constraints keep no multiplier between passes, so a second
+  pass would stiffen them without saying so.
+- After the solve, each bone turns to point at its child's solved place,
+  from the top of each tree down. A bone with several children aims at all
+  of them at once. It keeps the twist the animation gave it, and its
+  translation does not change.
+- The body is the 14 capsules of `Template::fit`, posed every frame from
+  the animated skeleton and moved evenly across the substeps. Each point
+  meets every part of the body. A skirt thrown over the head in a flip
+  passed through the head when the points met only the parts near the
+  robe's waist.
+- A point that a capsule, a backstop or the floor pushes out keeps none of
+  its speed out of that surface beyond the surface's own speed. A push of
+  15 cm in one substep would otherwise leave it a false speed of 36 m/s.
+  Its speed along the surface, against the surface's own, loses at most
+  0.3 times the depth of the push in a substep, so a moving leg carries
+  the cloth that rests on it. The friction does not depend on the rate of
+  the substeps. A point that the first pass over its capsules moved goes
+  over them a second time, so that a point pushed from one leg into the
+  other comes out of both. The damping is exponential in the substep's
+  length.
+- Each point keeps from a capsule's axis the capsule's radius plus the
+  garment's thickness, or its rest distance from the axis less 0.5 cm,
+  whichever is smaller. A point that starts inside a capsule therefore
+  stays where it started.
+- The bones between the points meet the same capsules, each with a radius
+  found the same way from its rest place. Without this, two points can
+  stay outside a leg while the bone between them cuts through it. In the
+  probes, a cape that wrapped round the trunk in a flip stayed locked with
+  one bone stretched to twice its length. Neither end of a bone moves
+  farther than the depth of the contact. A contact next to a pinned root
+  once threw the free end by the depth divided by its tiny share of the
+  bone, up to 130 m in one substep. Such a contact is now only partly
+  cleared, and the free point's own capsule test does the rest.
+- A point that hangs from a pinned root ends each substep at its bone's
+  length from the root, so a push from a capsule only turns its bone. It is
+  pushed out and put back at its length up to three more times, so it ends
+  outside a capsule next to the root.
+- Each free point keeps at least half its rest distance from the bones of
+  every other tree of its garment. The trees of a garment are those that
+  links join, directly or through other trees. A point keeps away only from
+  the bones beside it, at most 1.5 times as far at rest as that tree's
+  nearest bone. Without this, two chains of a robe passed through each
+  other, and an upside down robe gathered its hem into one point. The test
+  is made once a frame, in the frame's last substep. Two chains cannot pass
+  through each other in one frame, and in every substep the test doubled
+  the solver's time on a robe of 10 chains.
+- The pelvis, the belly and the chest are a backstop. A point more than
+  half a radius deep in one of them, on the far side from its target, is
+  put back on its target's side. A point that a fast move took into the
+  body is therefore never pushed out through the wrong side. A backstop
+  that kept every point on its target's side of the trunk held an upside
+  down cape up against the body, so the backstop acts only on points deep
+  inside.
+- The floor is a plane at a height in the world. Walls are not tested.
+- A free point moves at most 8 cm in one substep. This stops it passing
+  through a thin capsule in a fast kick. The tethers and the maximum
+  distance come after this limit, so a point outside either comes back at
+  once. When the limit came last, a point that was outside crawled back at
+  8 cm a substep and held a panel of the robe out for seconds.
+
+The approved test `loose_parts` runs the solver through a spin, a flip,
+hanging upside down, a hard stop and a teleport, on a chain and on a tree,
+and checks kicks and swings through capsules. Four more probes hold the
+faults that once left a robe flared or bunched in play. A capsule over a
+pinned root must not throw the point below it. A point outside its maximum
+distance must come back within one substep. A turn of the placed node that
+the bones undo must not swing the points. A spin of the trunk inside a
+still skeleton must be felt only by the inertia share. A probe checks that
+a target with a hang of 1 hangs straight down under a leaning body. Three
+probes hang a skirt of eight linked chains around the legs while a leg
+kicks through it, while the body hangs upside down and while it flips. No
+two points of different chains may come nearer than 35% of their rest
+distance. The test prints the cost of one body of 32 points.
+
+## Robes and capes in play (`game::loose_parts`)
+
+The game moves the robe skirts and capes of every body it poses with the
+solver above. This is step L5 of
+https://github.com/kjk-engine/roadmap/issues/5. Hoods, sleeves, flaps and
+armour still play their clips' keys. The kinds the solver moves are listed
+in one place, `SIMULATED`.
+
+- The loose bone finder reads each body model once, when the model is
+  loaded, with every clip of the model's supermodel chain. Every body that
+  wears the model therefore gets the same values, in play and in the
+  viewers. The finder's trees of the moved kinds become the solver's
+  input, and the finder already gives each point's values in the solver's
+  terms.
+- The solver works on top of the models and never changes a model or a
+  clip as they are read. The clips still key the moved bones. The solver
+  reads each moved bone at its rest pose under its animated parent
+  instead, and that pose turned part of the way toward straight down is
+  the bone's target. The solver's turns are blended over the clips' turns
+  by the body's weight, so a body that the solver does not move plays its
+  clips as the original game does.
+- A flourish is a clip that turns a hood bone 90 degrees or more from its
+  rest pose. In both games these are the clips that pull a hood up or
+  down: `onhood` and `offhood` of Kreia and the Handmaiden, and four
+  cutscene clips of `p_kreiaevil02`. No other clip turns a hood more than
+  33 degrees. The solver does not move hoods yet, so the flourishes play
+  their keys.
+- The cast lists the bodies it posed this frame. One system runs after
+  every system that writes bone transforms and before Bevy propagates
+  them. It steps the solver of each listed body by the game time of its
+  pose, and writes the new turns of the loose bones. From 8 bodies on, the
+  bodies are solved in parallel. The skinning and the shadows see the new
+  turns in the same frame.
+- A body the cast did not pose is left alone, such as a far body or a
+  corpse lying still. A falling body is posed while its ragdoll falls, so
+  its robe falls with it toward its rest pose. Once the body lies still,
+  the robe keeps its last shape.
+- A body's points go back to their target pose when the body was not
+  posed the frame before, when its model changes, when it moves more than
+  5 m in one frame, and when a cutscene cuts to its next staged line. A
+  camera cut inside one staged line does not reset them.
+- The floor is the walkmesh height last found under the body.
+- `KJK_LOOSE=off` turns the solver off for the run, and the clips play
+  their keys on every loose bone, as before. The bench reports the
+  solver's time and work as `loose` (`docs/RUN.md`).

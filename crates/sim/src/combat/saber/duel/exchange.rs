@@ -562,7 +562,7 @@ pub fn resolve_with_rules(a: &Side, d: &Side, met: bool, book: &rules::RuleBook)
     let unguarded = d.guard == Guard::None || (a.lunge && tired_with_rules(d.points, book));
     if a.unblockable {
         deal.unblockable();
-    } else if met && d.attacking && d.guard != Guard::Npc {
+    } else if met && d.attacking {
         deal.both_swing();
     } else if a.super_break && !unguarded {
         deal.x.points[0] -= book.duel.block.blocked;

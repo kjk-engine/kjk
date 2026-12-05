@@ -656,20 +656,22 @@ pub fn pull_with_rules(
                     return None;
                 }
                 shooting.burst -= 1;
-                let gap = book.feats.specials.rapid_shot.gap_ms.min(refire_ms);
+                let rapid = &book.feats.specials.rapid_shot;
+                let floor = rapid.min_cadence_ms;
+                let effective_refire = refire_ms.max(floor);
+                let gap = rapid.gap_ms.min(refire_ms);
                 let wait = if shooting.burst > 0 {
                     gap
                 } else {
                     // From the first shot the gun waits one of its own
-                    // refires in all (with nothing left to wait, ready on
-                    // the next step).
+                    // refires (or the cadence floor) in all.
                     let shots = u32::from(special.burst_with_rules(book));
-                    refire_ms.saturating_sub((shots - 1) * gap)
+                    effective_refire.saturating_sub((shots - 1) * gap)
                 };
                 *timer_ms += wait as i32;
                 return Some(Shot {
                     special: Some(special),
-                    cadence_ms: pace_ms,
+                    cadence_ms: pace_ms.max(floor),
                 });
             }
         }
@@ -719,7 +721,7 @@ pub fn pull_with_rules(
                 shooting.expose_with_rules(special, now, book);
                 return Some(Shot {
                     special: Some(special),
-                    cadence_ms: pace_ms,
+                    cadence_ms: pace_ms.max(book.feats.specials.sniper_shot.min_cadence_ms),
                 });
             }
             // The press pays nothing, and it may come while the gun is still

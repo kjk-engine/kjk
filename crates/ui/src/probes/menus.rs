@@ -2062,7 +2062,7 @@ pub(super) fn options() -> Vec<Check> {
 /// shadows, ambient occlusion, anisotropy, gamma, frame rate limit, sharpening,
 /// section skipping, contextual greying, and the screen resolution's list.
 pub(super) fn display_options() -> Vec<Check> {
-    use crate::screens::options::{FRAME_LIMIT, SHARPENING};
+    use crate::screens::options::{CLOTH_KEY, FRAME_LIMIT, SHARPENING};
     use crate::vm::DisplayChoice;
     let mut assets = Fake::new();
     assets.layouts.insert(
@@ -2255,6 +2255,8 @@ pub(super) fn display_options() -> Vec<Check> {
             14,
             Key::Right,
         ) == vec![setting(SHARPENING, "0.4")];
+    let cloth_shown = row_text(&graphics, &vm, 36);
+    let cloth_to_high = on_row(&vm, 36, Key::Right);
 
     // Section navigation + pointer hover/click on section row 0 must skip sections.
     let mut nav = opened("options_graphics", &mut assets, &vm);
@@ -2531,6 +2533,13 @@ pub(super) fn display_options() -> Vec<Check> {
                         "Classic greys Enhanced rows, and each anti-aliasing greys the passes it stops: {classic_greyed} {requirements_greyed:?}"
                     ),
                     classic_greyed && requirements_greyed.iter().all(|ok| *ok),
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("Cloth Physics defaults to Medium and steps to High: {cloth_shown:?} {cloth_to_high:?}"),
+                    cloth_shown.as_deref() == Some("Cloth Physics: Medium")
+                        && cloth_to_high == vec![setting(CLOTH_KEY, "high")],
                 )
             })
             .and_then(|()| {

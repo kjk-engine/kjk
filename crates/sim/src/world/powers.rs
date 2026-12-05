@@ -679,7 +679,7 @@ impl Cast<'_, '_> {
         let person = self.person(at);
         let place = scale(person.ps.origin, collision::UNIT);
         module
-            .power_cost(row, &person.sheet, person.party, place)
+            .power_cost_with_rules(row, &person.sheet, person.party, place, self.book)
             .map(|cost| cost * 100)
     }
 

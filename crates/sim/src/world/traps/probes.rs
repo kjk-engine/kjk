@@ -2812,6 +2812,10 @@ pub(crate) fn shooting() -> Vec<(&'static str, Result<String, String>)> {
         "shot_disruptor_and_lag_compensated_explode",
         shot_disruptor_and_lag(&middle),
     ));
+    out.push((
+        "shot_mine_dome_edge_and_lent_predict",
+        shot_mine_dome_edge_and_lent_predict(&middle),
+    ));
     out
 }
 
@@ -2985,5 +2989,105 @@ fn shot_disruptor_and_lag(middle: &[f32; 3]) -> Result<String, String> {
     check(
         disruptor.1 && disruptor.2 == 0 && lagged.1 && lagged.2 == 0,
         format!("disruptor {disruptor:?}, 80 ms lag-compensated pistol at 1.6 m {lagged:?}"),
+    )
+}
+
+/// Aiming at the outer 1.1 m edge of a detected mine's 1.5 m dome detonates it,
+/// and a switched (`lent`) companion predicts its shot on `StepReason::Predict`.
+fn shot_mine_dome_edge_and_lent_predict(middle: &[f32; 3]) -> Result<String, String> {
+    use crate::combat::mind;
+    use crate::input::{Seat, buttons, holds};
+    use crate::world::{Fighting, Id, Player};
+
+    // 1) Aim 1.1 m to the side of the mine's centre (outside the old 0.75 m box).
+    let mut world = world_shaped("probe_shot", Sheet::dev_soldier(), 1, 15, |_| {})?;
+    mark(&mut world, MINE, trap::PARTY_SEES);
+    let stand = floor_at([-3.6, -2.0]);
+    let target = floor_at(MINE_AT);
+    let edge_u = [target[0], target[1] + 1.1, target[2] + 0.1].map(|m| m / collision::UNIT);
+    let player = (world.snapshot().entities.iter())
+        .find(|e| matches!(e.kind, crate::Kind::Avatar(_)))
+        .map(|e| e.id)
+        .ok_or("no player")?;
+    let mut aimed = crate::input::Command::default();
+    {
+        let mut bodies = world.world.query::<(&Id, &mut Player, &mut Fighting)>();
+        for (id, mut ps, mut f) in bodies.iter_mut(&mut world.world) {
+            if id.0 == player {
+                ps.0.origin = [
+                    stand[0] / collision::UNIT,
+                    stand[1] / collision::UNIT,
+                    stand[2] / collision::UNIT - crate::motion::SOLE_Z,
+                ];
+                let (pitch, yaw) = mind::aim(mind::crosshair(&ps.0), edge_u);
+                aimed = mind::looking(&ps.0, pitch, yaw);
+                aimed.holds = holds::AIM;
+                f.0.sheath = crate::combat::Sheath::Drawn;
+            }
+        }
+    }
+    for _ in 0..40 {
+        let mut input = TickInput::default();
+        input.insert(Seat(0), aimed);
+        let tick = world.tick() + 1;
+        crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+        let _ = world.take_notices();
+    }
+    let mut fire = TickInput::default();
+    let mut shot_cmd = aimed;
+    shot_cmd.buttons = buttons::ATTACK;
+    fire.insert(Seat(0), shot_cmd);
+    let tick = world.tick() + 1;
+    crate::step(&mut world, tick, &fire, 8, StepReason::Authority);
+    let mut notices = world.take_notices();
+    for _ in 0..15 {
+        let mut input = TickInput::default();
+        input.insert(Seat(0), aimed);
+        let tick = world.tick() + 1;
+        crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+        notices.extend(world.take_notices());
+    }
+    let boom = explosions(&notices);
+    let edge_hit = boom == [(3, *middle)] && trap_bits(&world.snapshot(), MINE).is_none();
+
+    // 2) Switched (`lent`) companion predicts its shot on `StepReason::Predict`.
+    let (mut lent_world, companion) =
+        led_world_with(Sheet::dev_soldier(), Sheet::dev_soldier(), None)?;
+    let companion_id = (lent_world.snapshot().entities.iter())
+        .find(|e| e.kind == crate::Kind::Object(ObjectKind::Creature, companion))
+        .map(|e| e.id)
+        .ok_or("no companion entity")?;
+    {
+        let mut bodies = lent_world.world.query::<(&Id, &mut Fighting)>();
+        for (id, mut f) in bodies.iter_mut(&mut lent_world.world) {
+            if id.0 == companion_id {
+                f.0.sheath = crate::combat::Sheath::Drawn;
+            }
+        }
+    }
+    let mut predict_input = TickInput::default();
+    predict_input.insert(
+        Seat(0),
+        crate::input::Command {
+            buttons: buttons::ATTACK,
+            ..crate::input::Command::default()
+        },
+    );
+    let next_tick = lent_world.tick() + 1;
+    let predicted = crate::step(
+        &mut lent_world,
+        next_tick,
+        &predict_input,
+        8,
+        StepReason::Predict,
+    );
+    let lent_predicted = predicted
+        .entities
+        .iter()
+        .filter_map(|e| e.missile)
+        .any(|m| m.owner == companion_id);
+    check(
+        edge_hit && lent_predicted,
+        format!("edge_hit {edge_hit} ({boom:?}), lent_predicted {lent_predicted}"),
     )
 }

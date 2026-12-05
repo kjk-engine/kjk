@@ -444,7 +444,7 @@ fn round_trip() -> Result<String, String> {
     Picks::next(&mut sheet, 0);
     let mut out = Writer::default();
     sheet.picks.encode(&mut out);
-    let got = Picks::decode(&mut Reader::new("picks", &out.0), true, true, true)
+    let got = Picks::decode(&mut Reader::new("picks", &out.0), true, true, true, true)
         .map_err(|e| format!("{e:?}"))?;
     let action = Action::NextFeat { hand: 1 };
     let back = Action::from_bytes(&action.to_bytes());
@@ -531,11 +531,11 @@ fn steered() -> Result<String, String> {
     let marked = picked(dual(&BLADE_LINES));
     let mut out = Writer::default();
     marked.picks.encode(&mut out);
-    let back = Picks::decode(&mut Reader::new("picks", &out.0), true, true, true);
+    let back = Picks::decode(&mut Reader::new("picks", &out.0), true, true, true, true);
     let mut old = Writer::default();
-    marked.picks.encode_as(&mut old, false);
+    marked.picks.encode_as(&mut old, false, false);
     let mut unmarked = marked;
-    unmarked.picks = Picks::decode(&mut Reader::new("picks", &old.0), true, true, false)
+    unmarked.picks = Picks::decode(&mut Reader::new("picks", &old.0), true, true, false, false)
         .map_err(|e| format!("{e:?}"))?;
     if back != Ok(marked.picks) {
         wrong.push(format!("read back {back:?}"));

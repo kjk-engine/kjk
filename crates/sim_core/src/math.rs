@@ -6,27 +6,33 @@
 
 pub type Vec3 = [f32; 3];
 
+#[inline]
 pub fn dot(a: Vec3, b: Vec3) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+#[inline]
 pub fn add(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
+#[inline]
 pub fn sub(a: Vec3, b: Vec3) -> Vec3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+#[inline]
 pub fn scale(a: Vec3, s: f32) -> Vec3 {
     [a[0] * s, a[1] * s, a[2] * s]
 }
 
 /// `a + b * s` (`VectorMA`), rounded after the product as two operations.
+#[inline]
 pub fn mad(a: Vec3, s: f32, b: Vec3) -> Vec3 {
     [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s]
 }
 
+#[inline]
 pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
     [
         a[1] * b[2] - a[2] * b[1],
@@ -35,6 +41,7 @@ pub fn cross(a: Vec3, b: Vec3) -> Vec3 {
     ]
 }
 
+#[inline]
 pub fn length(a: Vec3) -> f32 {
     dot(a, a).sqrt()
 }
@@ -45,6 +52,7 @@ pub fn length(a: Vec3) -> f32 {
 /// thing comes to rest instead. It comes to rest when the surface is rated
 /// above `floor` (0 for a wall, 1 for a level floor) and the bounced speed is
 /// below `rest_speed`.
+#[inline]
 pub fn bounce(
     velocity: Vec3,
     normal: Vec3,
@@ -59,17 +67,20 @@ pub fn bounce(
 }
 
 /// `a`'s length seen from above (its x and y).
+#[inline]
 pub fn flat_length(a: Vec3) -> f32 {
     (a[0] * a[0] + a[1] * a[1]).sqrt()
 }
 
 /// How far apart `a` and `b` are seen from above: across the floor.
+#[inline]
 pub fn flat_distance(a: Vec3, b: Vec3) -> f32 {
     flat_length(sub(a, b))
 }
 
 /// Scales `a` to unit length in place and returns its length; a zero
 /// vector stays zero (`VectorNormalize`: one reciprocal, three products).
+#[inline]
 pub fn normalize(a: &mut Vec3) -> f32 {
     let length = length(*a);
     if length != 0.0 {
@@ -80,11 +91,13 @@ pub fn normalize(a: &mut Vec3) -> f32 {
 }
 
 /// A JA short angle (65 536 to the turn) in degrees (`SHORT2ANGLE`).
+#[inline]
 pub fn short_to_degrees(short: i16) -> f32 {
     f32::from(short) * (360.0 / 65_536.0)
 }
 
 /// Degrees to a JA short angle, truncated and wrapped (`ANGLE2SHORT`).
+#[inline]
 pub fn degrees_to_short(degrees: f32) -> i16 {
     ((degrees * 65_536.0 / 360.0) as i32 & 0xffff) as u16 as i16
 }

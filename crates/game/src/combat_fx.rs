@@ -72,7 +72,7 @@ use std::sync::Arc;
 use asset_ja::fx::{self, Rng, Spawned};
 use asset_odyssey::texture::TextureIr;
 use bevy::prelude::*;
-use collision::{Contents, Extents};
+use collision::{Bodies, CollisionWorld as _, Contents, Extents};
 use console::DumpFacts;
 use sim::combat::specials::Special;
 use sim::combat::{Delivery, Event, Missile, Outcome, mind, weapons};
@@ -785,12 +785,21 @@ fn draw(
     }
     for (tick, missile) in std::mem::take(&mut fire.bolts) {
         let known = |b: &OwnBolt| b.tick == tick && b.is(&missile, 0.0);
-        if own_now.is_some()
+        if let (Some(me), Some(_)) = (me, own_now)
             && !drawn.own_bolts.iter().any(known)
-            && let Some(bolt) = OwnBolt::new(tick, &missile)
         {
-            drawn.own_bolts.push(bolt);
-            drawn.own[0] += 1;
+            let converge = own_bolt_converge(
+                Vec3::from_array(missile.base),
+                Vec3::from_array(missile.velocity),
+                me,
+                &swap.level,
+                states.as_deref(),
+                &fire.bodies,
+            );
+            if let Some(bolt) = OwnBolt::new(tick, &missile, converge) {
+                drawn.own_bolts.push(bolt);
+                drawn.own[0] += 1;
+            }
         }
     }
     for snapshot in &presented.1 {
@@ -952,6 +961,10 @@ fn draw(
             fired: missile.from_ms as f32,
             until: f32::INFINITY,
             launch: launched(drawn, missile.owner, missile.from_ms),
+            converge: drawn
+                .handovers
+                .get(&entity.id)
+                .map_or(CONVERGE, |handover| handover.converge),
         };
         let key = host_key(entity.id);
         if let Some(shown) = path.shown(key, model, now) {
@@ -983,6 +996,7 @@ fn draw(
                     _ => f32::INFINITY,
                 },
                 launch: launched(drawn, me, own.fired as u64),
+                converge: own.converge,
             };
             let key = own_key(me, own.tick);
             if let Some(shown) = path.shown(key, model, own_now as f32) {
@@ -1093,25 +1107,29 @@ fn draw(
 
 /// A bolt's way: from `base` (units) at `fired` (ms) at `velocity`
 /// (units per second), stopped at `until`; drawn leaving the gun, `launch`
-/// off its way at first, closing over its first `CONVERGE` units.
+/// off its way at first, closing over `converge` units.
 struct Path {
     base: Vec3,
     velocity: Vec3,
     fired: f32,
     until: f32,
     launch: Vec3,
+    converge: f32,
 }
 
 /// Where a bolt from `base` (units) at `velocity` (units per second),
 /// leaving the gun `launch` off its way, is drawn `t` ms after it was
 /// fired, and its way as drawn there (a unit vector, toward where it will be
 /// a frame on). It is drawn off its way by all of `launch` at first and by
-/// none once `CONVERGE` units out, in step with the way flown. So it flies
-/// straight from the muzzle to its way there, along the barrel aimed at that
-/// point (`cast::gun_aim`).
-pub(crate) fn drawn_line((base, velocity, launch): (Vec3, Vec3, Vec3), t: f32) -> (Vec3, Vec3) {
+/// none once `converge` units out, in step with the way flown.
+fn drawn_line_over(
+    (base, velocity, launch): (Vec3, Vec3, Vec3),
+    converge: f32,
+    t: f32,
+) -> (Vec3, Vec3) {
     let at = |t: f32| {
-        let off = launch * (1.0 - velocity.length() * t / 1000.0 / CONVERGE).clamp(0.0, 1.0);
+        let off =
+            launch * (1.0 - velocity.length() * t / 1000.0 / converge.max(1.0)).clamp(0.0, 1.0);
         base + velocity * (t / 1000.0) + off
     };
     let (here, next) = (at(t), at(t + FRAME_MS));
@@ -1119,6 +1137,11 @@ pub(crate) fn drawn_line((base, velocity, launch): (Vec3, Vec3, Vec3), t: f32) -
         here,
         (next - here).normalize_or(velocity.normalize_or(Vec3::Y)),
     )
+}
+
+/// [`drawn_line_over`] closing over the default `CONVERGE` units.
+pub(crate) fn drawn_line((base, velocity, launch): (Vec3, Vec3, Vec3), t: f32) -> (Vec3, Vec3) {
+    drawn_line_over((base, velocity, launch), CONVERGE, t)
 }
 
 impl Path {
@@ -1129,7 +1152,7 @@ impl Path {
             return None;
         }
         let t = now - self.fired;
-        let (at, way) = drawn_line((self.base, self.velocity, self.launch), t);
+        let (at, way) = drawn_line_over((self.base, self.velocity, self.launch), self.converge, t);
         let speed = self.velocity.length() * UNIT / 1000.0;
         Some(BoltShown {
             key,
@@ -1392,6 +1415,7 @@ fn take_over(
     let handover = Handover {
         offset: own.at(own_now) - host,
         since: now,
+        converge: own.converge,
     };
     // The copy leaves the gun as the own bolt did.
     if let Some(&launch) = drawn.launches.get(&(missile.owner, own.fired as u64)) {
@@ -1413,6 +1437,32 @@ fn take_over(
     drawn.handovers.insert(id, handover);
     drawn.own[1] += 1;
     Some(handover.offset)
+}
+
+/// Distance over which a newly fired own bolt converges onto its true flight
+/// line (units): clamped to the first hit along its path so close-range shots
+/// meet their target smoothly without jumping mid-flight.
+fn own_bolt_converge(
+    base: Vec3,
+    velocity: Vec3,
+    me: SimId,
+    level: &sim::Level,
+    doors: Option<&[u8]>,
+    bodies: &[collision::Body],
+) -> f32 {
+    let Some(way) = velocity.try_normalize() else {
+        return CONVERGE;
+    };
+    let to = base + way * CONVERGE;
+    let trace = level.with_unremembered(doors, |world| {
+        Bodies::new(world, bodies).skipping(me.0 | sim::BODY).trace(
+            (base * UNIT).to_array(),
+            (to * UNIT).to_array(),
+            &Extents::POINT,
+            sim::SHOT,
+        )
+    });
+    (trace.fraction * CONVERGE).clamp(1.0, CONVERGE)
 }
 
 /// The own bolts fly to own time: each stops at the first wall or body it

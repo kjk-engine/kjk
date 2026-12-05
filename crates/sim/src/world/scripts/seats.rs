@@ -188,7 +188,10 @@ pub(super) fn seat_actions(
                     continue;
                 };
                 out.changes.push(Change::Sheet { who: body, sheet });
-                if shelf == crate::combat::items::Shelf::Grenade {
+                if matches!(
+                    shelf,
+                    crate::combat::items::Shelf::Grenade | crate::combat::items::Shelf::Launcher
+                ) {
                     out.changes.push(Change::DropCharge { who: body });
                 }
                 Ok(())

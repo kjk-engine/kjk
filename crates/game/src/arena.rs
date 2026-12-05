@@ -384,7 +384,10 @@ pub fn gear(library: &sim::script::Library) -> Vec<(String, u16)> {
                 .spell
                 .and_then(|spell| use_of(spell.row))
                 .map(|of| of.shelf());
-            let used = matches!(shelf, Some(Shelf::Grenade | Shelf::Medpac | Shelf::Stim));
+            let used = matches!(
+                shelf,
+                Some(Shelf::Grenade | Shelf::Launcher | Shelf::Medpac | Shelf::Stim)
+            );
             let gun = item.weapon.is_some_and(|weapon| weapon.delivery.ranged());
             let pistol = gun && fits(LEFT_WEAPON);
             let count = if item.slots == 0 && (used || item.trap.is_some()) {
