@@ -3,6 +3,7 @@
   "probes": [
     "trace/",
     "measure",
+    "timing",
     "scaling",
     "probe",
     "combat/saber/duel/tap",
