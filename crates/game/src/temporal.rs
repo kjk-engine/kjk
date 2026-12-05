@@ -63,7 +63,7 @@ use bevy::render::render_resource::{
 use bevy::shader::ShaderRef;
 
 use crate::display::Display;
-use crate::fsr_pass::Fsr;
+use crate::fsr_pass::{Fsr, FsrNow, FsrStarting, FsrStatus};
 use crate::lifecycle_view::OverlayCamera;
 use crate::prepasses::{DerivedPrepasses, Need, PrepassNeeds};
 use crate::sharpen::Sharpen;
@@ -292,6 +292,9 @@ pub struct Temporal {
     pub used: Antialias,
     /// The card and the build have DLSS.
     pub dlss: bool,
+    /// FSR at this size was asked for, and its context is being made. The
+    /// camera draws with `used` until then (`FsrStarting`).
+    pub fsr_starting: Option<Scale>,
 }
 
 impl Default for Temporal {
@@ -300,6 +303,7 @@ impl Default for Temporal {
             asked: Antialias::Msaa(4),
             used: Antialias::Msaa(4),
             dlss: false,
+            fsr_starting: None,
         }
     }
 }
@@ -457,26 +461,58 @@ fn choose(world: &mut World) {
             .unwrap_or_else(Display::default),
     );
     let dlss = dlss_supported(world);
-    let fsr = cfg!(feature = "fsr");
-    let used = match asked {
-        Antialias::Upscale(Upscaler::Dlss, Scale::Full) if !dlss => Antialias::Taa,
-        Antialias::Upscale(Upscaler::Dlss, scale) if !dlss => {
-            Antialias::Upscale(Upscaler::Taa, scale)
-        }
-        Antialias::Upscale(Upscaler::Fsr, Scale::Full) if !fsr => Antialias::Taa,
-        Antialias::Upscale(Upscaler::Fsr, scale) if !fsr => {
-            Antialias::Upscale(Upscaler::Taa, scale)
-        }
-        other => other,
+    // A build without FSR has no status, and it treats FSR as failed.
+    let status = world
+        .get_resource::<FsrStatus>()
+        .filter(|_| cfg!(feature = "fsr"))
+        .cloned();
+    let before = world.resource::<Temporal>().asked;
+    if let Some(status) = &status
+        && is_fsr(asked)
+        && !is_fsr(before)
+    {
+        status.retry();
+    }
+    let fsr = status.as_ref().map_or(FsrNow::Failed, FsrStatus::now);
+    let (used, fsr_starting) = match asked {
+        Antialias::Upscale(Upscaler::Dlss, scale) if !dlss => (own_upscaler(scale), None),
+        Antialias::Upscale(Upscaler::Fsr, scale) => match fsr {
+            FsrNow::Ready => (asked, None),
+            FsrNow::Starting => (own_upscaler(scale), Some(scale)),
+            FsrNow::Failed => (own_upscaler(scale), None),
+        },
+        other => (other, None),
     };
-    let now = Temporal { asked, used, dlss };
+    let now = Temporal {
+        asked,
+        used,
+        dlss,
+        fsr_starting,
+    };
     let mut temporal = world.resource_mut::<Temporal>();
     if *temporal != now {
-        if asked != used {
+        // In a build with FSR, FSR that is starting is not missing, and a
+        // failed FSR logs its own warning (`fsr_pass`).
+        let missing = asked != used && !(is_fsr(asked) && status.is_some());
+        if missing {
             warn!(target: "display", ?asked, ?used, "the upscaler asked for is not available here, so TAA draws instead");
         }
         info!(target: "display", ?used, "anti-aliasing");
         *temporal = now;
+    }
+}
+
+/// Whether the choice is FSR's.
+fn is_fsr(choice: Antialias) -> bool {
+    matches!(choice, Antialias::Upscale(Upscaler::Fsr, _))
+}
+
+/// What draws in place of an upscaler the run cannot use: kjk's own
+/// upscaler at the same size, or TAA at the window's size.
+pub fn own_upscaler(scale: Scale) -> Antialias {
+    match scale {
+        Scale::Full => Antialias::Taa,
+        scale => Antialias::Upscale(Upscaler::Taa, scale),
     }
 }
 
@@ -520,6 +556,7 @@ fn apply(
         Has<TemporalJitter>,
         Option<&Upscale>,
         Option<&Fsr>,
+        Option<&FsrStarting>,
         Option<&Sharpen>,
     )>,
     mut commands: Commands,
@@ -539,7 +576,9 @@ fn apply(
         needs.declare(reader, Need::TEMPORAL);
     }
     let dlss = matches!(used, Antialias::Upscale(Upscaler::Dlss, _));
-    let fsr = matches!(used, Antialias::Upscale(Upscaler::Fsr, _));
+    // While FSR starts, the camera keeps FSR's texture, so nothing changes
+    // but the resolve once FSR is ready.
+    let fsr = is_fsr(used) || temporal.fsr_starting.is_some();
     // A run without the options (a viewer) has Classic lighting.
     let hdr = dlss || fsr || lighting.is_some_and(|lighting| lighting.enhanced());
     // Leaving DLSS takes two frames. Bevy clears its DLSS state from a
@@ -551,7 +590,7 @@ fn apply(
     // new choice.
     if !dlss {
         let mut leaving = false;
-        for (entity, .., dlss_on, _, _, _, _, _) in &cameras {
+        for (entity, .., dlss_on, _, _, _, _, _, _) in &cameras {
             if dlss_on.is_some() {
                 remove_dlss(&mut commands.entity(entity));
                 leaving = true;
@@ -586,6 +625,7 @@ fn apply(
         has_jitter,
         upscale,
         fsr_on,
+        starting,
         sharpened,
     ) in &mut cameras
     {
@@ -672,6 +712,16 @@ fn apply(
             }
             (None, None) => {}
         }
+        match (temporal.fsr_starting, starting) {
+            (Some(scale), Some(had)) if had.0 == scale => {}
+            (Some(scale), _) => {
+                camera.insert(FsrStarting(scale));
+            }
+            (None, Some(_)) => {
+                camera.remove::<FsrStarting>();
+            }
+            (None, None) => {}
+        }
         match (sharpen, sharpened) {
             (Some(sharpen), Some(had)) if *had == sharpen => {}
             (Some(sharpen), _) => {
@@ -709,7 +759,7 @@ pub(crate) fn apply_initial_to_camera(
 ) -> (Msaa, bool) {
     let used = temporal.used;
     let dlss = matches!(used, Antialias::Upscale(Upscaler::Dlss, _));
-    let fsr = matches!(used, Antialias::Upscale(Upscaler::Fsr, _));
+    let fsr = is_fsr(used) || temporal.fsr_starting.is_some();
     let hdr = dlss || fsr || lighting.is_some_and(|lighting| lighting.enhanced());
     let msaa = used.msaa();
     let usages = if dlss || fsr {
@@ -744,6 +794,9 @@ pub(crate) fn apply_initial_to_camera(
             TemporalJitter::default(),
             scale.mip_bias(),
         ));
+    }
+    if let Some(scale) = temporal.fsr_starting {
+        camera.insert(FsrStarting(scale));
     }
     if let Some(sharpen) = crate::sharpen::wanted(used, display.unwrap_or(&Display::default())) {
         camera.insert(sharpen);
