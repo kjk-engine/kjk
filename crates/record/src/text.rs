@@ -243,15 +243,8 @@ type Found<'a> = dyn FnMut(&str, &str, &str) -> Result<Option<u32>, String> + 'a
 /// may stand in a 2DA cell, in a GFF field (also inside a struct or a
 /// list), and as the `strref` of a localized string. The `text` of a
 /// localized string is never a text key.
-fn each_text_key(
-    patch: &mut RecordPatch,
-    found: &mut Found,
-) -> Result<(), String> {
-    fn visit(
-        value: &mut FieldValue,
-        place: Place,
-        found: &mut Found,
-    ) -> Result<(), String> {
+fn each_text_key(patch: &mut RecordPatch, found: &mut Found) -> Result<(), String> {
+    fn visit(value: &mut FieldValue, place: Place, found: &mut Found) -> Result<(), String> {
         match value {
             FieldValue::Str(text) if place != Place::Text => {
                 let Some((id, key)) = text_key(text) else {
