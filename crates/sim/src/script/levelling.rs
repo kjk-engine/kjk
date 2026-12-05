@@ -127,7 +127,9 @@ impl Step<'_> {
                 "level {}, career {career:?}, class {}",
                 sheet.level, choices.class
             );
-            let taken = match classes.may_level(sheet.level, xp) {
+            let unjoined_switch = self.state.party.is_unjoined_switch()
+                && self.state.party.switched_body() == Some(who.0);
+            let taken = match !unjoined_switch && classes.may_level(sheet.level, xp) {
                 true => classes.taken_for(&sheet, &career, &choices, banked, npc),
                 false => Err(crate::levels::Refusal::Experience),
             };

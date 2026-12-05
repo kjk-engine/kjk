@@ -2118,11 +2118,13 @@ fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed)
         .iter()
         .filter_map(|(&npc, slot)| Some((slot.object?, npc)))
         .collect();
+    let unjoined_switch = state.party.is_unjoined_switch();
     let differs = current.xp != xp
         || current.journal != state.journal
         || current.careers != state.careers
         || current.unspent != state.unspent
-        || current.companions != companions;
+        || current.companions != companions
+        || current.unjoined_switch != unjoined_switch;
     if !expired && !differs {
         return;
     }
@@ -2144,6 +2146,7 @@ fn show_progress(state: &State, now_ms: u64, progressed: &mut super::Progressed)
         shown.careers.clone_from(&state.careers);
         shown.unspent.clone_from(&state.unspent);
         shown.companions = companions;
+        shown.unjoined_switch = unjoined_switch;
     }
 }
 

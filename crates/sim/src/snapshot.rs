@@ -2894,6 +2894,9 @@ pub struct Progress {
     /// (`State::party.available`), so the character and level-up screens know
     /// which companion column applies without tag matching.
     pub companions: std::collections::BTreeMap<u32, u8>,
+    /// Whether the first seat is switched to an NPC who is not a joined party
+    /// member (`Party::is_unjoined_switch`, e.g. TSL's B-4D4 or Remote).
+    pub unjoined_switch: bool,
 }
 
 /// A line of feedback floating over an object (`DisplayFeedBackText`: a
@@ -3166,6 +3169,7 @@ impl Progress {
             out.u32(*id);
             out.u8(*npc);
         }
+        out.u8(u8::from(self.unjoined_switch));
     }
 
     fn decode(input: &mut Reader) -> Result<Progress, DecodeError> {
@@ -3236,6 +3240,9 @@ impl Progress {
                 companions.insert(id, input.u8()?);
             }
         }
+        let unjoined_switch = input
+            .since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05)
+            && input.u8()? != 0;
         Ok(Progress {
             journal,
             xp,
@@ -3245,6 +3252,7 @@ impl Progress {
             statuses,
             feedback,
             companions,
+            unjoined_switch,
         })
     }
 }

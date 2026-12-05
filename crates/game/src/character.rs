@@ -883,6 +883,7 @@ fn members(
         let dresses =
             at == 0 || (own == sim::Seat(0) && fighter.mind.driver.is_none_or(|seat| seat == own));
         let may_level = dresses
+            && !(at == 0 && snapshot.progress.unjoined_switch)
             && level
                 .and_then(|level| level.scripts())
                 .is_some_and(|library| {

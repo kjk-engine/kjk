@@ -305,6 +305,9 @@ pub const PC_LEVEL: &str = "G_PC_LEVEL";
 /// Read by the quest rewards and random loot (`a_give_quest_ls`,
 /// `k_inc_treas_k2`).
 pub(crate) fn tell_pc_level(library: &Library, view: &View, state: &mut State) {
+    if state.party.is_unjoined_switch() {
+        return;
+    }
     let declared = super::engine::declared(view.module, PC_LEVEL, crate::module::Global::Number);
     let level = view
         .party

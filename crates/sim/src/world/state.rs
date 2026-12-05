@@ -418,13 +418,17 @@ impl SimWorld {
         );
         let talk = self.world.resource::<Talking>().0.clone();
         let goods = self.world.resource::<Holding>().0.clone();
-        let progress = self.world.resource::<Progressed>().0.clone();
+        let mut progress = self.world.resource::<Progressed>().0.clone();
         let personas = self.world.resource::<Personas>().0.clone();
         let minigame = self.world.resource::<minigame::Minigame>().0.clone();
         let pazaak = self.world.resource::<Tabled>().0.clone();
         let lost = self.world.resource::<falls::Lost>().0;
         let kept = self.world.resource::<drivers::Kept>().0.clone();
         let script_state = &self.world.resource::<scripts::Scripts>().state;
+        let unjoined_switch = script_state.party.is_unjoined_switch();
+        if progress.unjoined_switch != unjoined_switch {
+            std::sync::Arc::make_mut(&mut progress).unjoined_switch = unjoined_switch;
+        }
         let leading = lent(&script_state.party);
         let solo = script_state.party.solo;
         let puppets = script_state
