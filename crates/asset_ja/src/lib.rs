@@ -32,6 +32,7 @@ pub mod level;
 pub mod level_collision;
 pub mod level_rooms;
 pub mod light_grid;
+pub mod loose;
 pub mod movers;
 mod playback;
 pub mod rig;

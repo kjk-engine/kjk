@@ -26,6 +26,7 @@ on:
     # compiler change, and saves the caches then.
     branches: [main]
     paths:
+      - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
       - .github/workflows/release.yml
@@ -41,7 +42,7 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
 
 env:
   # Each job builds once: the release profile's incremental cache
@@ -101,18 +102,53 @@ jobs:
         with:
           tool: cargo-about@0.9.3
 
+      # Standard macOS runners (macos-15) only have 7 GB RAM: fat LTO exceeds
+      # physical RAM and thrashes swap for 63-119 min. Thin LTO across 16 CGUs
+      # stays in RAM and drops macOS to ~22 min warm (~40 min cold), while
+      # Windows, Linux, and local Mac builds keep fat LTO.
+      - name: Use thin LTO on macOS runner
+        if: runner.os == 'macOS'
+        run: |
+          echo "CARGO_PROFILE_DIST_LTO=thin" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_DIST_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+
+      # Exclude workspace and cargo folders from Windows Defender real-time
+      # scanning before restoring the cache and building.
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      # lld-link is significantly faster than MSVC link.exe for large Rust binaries.
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
+
       # The dependencies as built last time (about 9 minutes of a Windows
       # build). Main and hand runs save them; a tag's run only reads.
+      # `shared-key` versions the cache when `[profile.dist]` changes (since
+      # rust-cache does not hash the root Cargo.toml).
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: dist-fat-v3
           save-if: ${{ github.ref_type != 'tag' }}
 
       # The cache brings back what is left of the folder of the package
       # that was built when the cache was saved (its name has that build's
       # version). The check below takes the first package folder it finds,
-      # so only this build's may be there.
+      # so only this build's may be there. Also purge any legacy target/editor.
       - name: no package from the cache
-        run: rm -rf target/packages
+        run: rm -rf target/packages target/editor
 
       # The dist profile's build (the icon on macOS), the crates' licences,
       # packed. PowerShell, so Windows packs with its own tar (zips), not
@@ -220,6 +256,33 @@ jobs:
         with:
           tool: cargo-about@0.9.3
 
+      # As in the player's package: a macOS runner has 7 GB of RAM, which a
+      # fat LTO link of Bevy does not fit in. This job runs two such links.
+      - name: Use thin LTO on macOS runner
+        if: runner.os == 'macOS'
+        run: |
+          echo "CARGO_PROFILE_DIST_LTO=thin" >> "$GITHUB_ENV"
+          echo "CARGO_PROFILE_DIST_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
+
       # The dependencies as built last time, in `target/sdk`. Main
       # and hand runs save them; a tag's run only reads.
       - uses: Swatinem/rust-cache@v2
@@ -310,6 +373,30 @@ jobs:
       - name: Linux packages
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
+
+      - name: Windows Defender exclusions
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-MpPreference -ExclusionPath "${{ github.workspace }}", "$env:USERPROFILE\.cargo", "$env:USERPROFILE\.rustup"
+
+      - name: Use lld-link on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $lld = Get-Command lld-link -ErrorAction SilentlyContinue
+          if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if ($lld) {
+            "RUSTFLAGS=-Clinker=lld-link" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+            Write-Host "Using lld-link: $lld"
+          }
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: sim
+          save-if: ${{ github.ref_type != 'tag' }}
 
       - name: sim determinism
         run: cargo test --release -p approved_tests --test approved sim_determinism

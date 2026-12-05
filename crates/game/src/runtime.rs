@@ -364,7 +364,7 @@ pub fn run(options: RunOptions) -> AppExit {
             ),
             crate::body_marks::BodyMarksPlugin,
             crate::shot_fx::ShotFxPlugin,
-            crate::power_fx::PowerFxPlugin,
+            (crate::power_fx::PowerFxPlugin, crate::blasts::BlastsPlugin),
             crate::force_view::ForceViewPlugin,
             crate::lifecycle_view::LifecycleViewPlugin,
             crate::fade_view::FadeViewPlugin,

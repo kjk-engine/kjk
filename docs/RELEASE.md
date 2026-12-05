@@ -37,7 +37,7 @@ as Valve's test app 480), so Steam co-op is for builds made from source
 
 The save editor (`kjk-save-editor`, `crates/save_editor`) opens a kjk save
 and changes it. `dist` builds it from the same commit in a cargo run of its
-own, in `target/editor`, so `kjk` is built the same with or without it.
+own, so `kjk` is built the same with or without it.
 `THIRD-PARTY-LICENSES-save-editor.html` lists the licences of the crates
 the save editor is built from. `THIRD-PARTY-LICENSES.html` lists `kjk`'s.
 
