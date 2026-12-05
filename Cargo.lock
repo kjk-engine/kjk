@@ -280,6 +280,8 @@ dependencies = [
  "net",
  "original_find",
  "patcher",
+ "proc-macro2",
+ "quote",
  "ragdoll",
  "record",
  "replay_corpus",
@@ -292,6 +294,7 @@ dependencies = [
  "sim",
  "sim_core",
  "store",
+ "syn 2.0.119",
  "ui",
  "vfs",
 ]

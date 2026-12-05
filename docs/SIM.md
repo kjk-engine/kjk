@@ -287,18 +287,32 @@ counter does not see it.
 
 The approved test `sim_area_edges` counts how many files of each area refer
 to each other area. A file counts once for each other area it refers to.
-It counts the paths that start with `crate::` or `super::`, in `use` lines
-and in code. It leaves out comments, the text of strings, and every item
-marked `#[cfg(feature = "probes")]`. A name imported from the crate root,
-such as `crate::Command`, counts as a reference to `shared`. On the day the
-test was added the counts were these:
+The counter reads each file with the Rust parser `syn`. It first removes
+every item, statement, struct field, enum variant, match arm and list
+element marked `#[cfg(feature = "probes")]`. A mark in any other place
+fails the test, because the counter cannot remove it. Comments and the
+text of strings are never read as paths.
+
+The counter then reads the paths in `use` lines, in code and in the bodies
+of macros. A path counts when it starts with `crate`, `super` or `self`,
+with a child module of the file's module, or with a name that the module
+imports with `use`. The counter follows each imported name to the module it
+comes from. For example, `lib.rs` has the line `pub use world::party;`, so
+the path `crate::party::Party` counts as a reference to `world/party.rs`,
+which is in `world_kotor`. The modules that a path passes through count
+too. `crate::motion::HALF_WIDTH` therefore counts as a reference to
+`motion`, although `motion` imports the constant from the crate
+`collision`. A path that names the crate root and then a name that
+`lib.rs` neither declares nor imports fails the test.
+
+On 2026-12-05 the counts were these:
 
 | From \ to | combat | move_ja | world_kotor | shared |
 |---|---|---|---|---|
-| combat | - | 28 | 16 | 48 |
+| combat | - | 28 | 17 | 48 |
 | move_ja | 9 | - | 3 | 12 |
 | world_kotor | 43 | 16 | - | 70 |
-| shared | 12 | 6 | 14 | - |
+| shared | 14 | 6 | 16 | - |
 
 `data/sim-area-edges.json` pins the six counts between `combat`,
 `move_ja` and `world_kotor`. A reference into `shared` or out of it is not
@@ -309,9 +323,11 @@ is below its pin. The author then lowers the pin, so that the pin is always
 the real count. The long-term direction is for `move_ja` to refer to no
 other area.
 
-A glob import such as `use super::*;` hides which names a file uses, so the
-counter cannot see them. The same file lists the files that contain
-`use super::*;`, and no other file may contain one.
+A glob import of a module of the crate, such as `use super::*;`,
+`use crate::world::*;` or `pub use {firing::*, level::*};`, hides which
+names a file uses, so the counter cannot see them. The same file lists the
+24 files that have such an import, and no other file may have one. A glob
+import of an enum's variants or of another crate is allowed.
 
 To write both JSON files again after a change, run the test. When it fails,
 it prints the counts of today in the form of `data/sim-area-edges.json`.
