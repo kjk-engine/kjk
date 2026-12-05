@@ -231,6 +231,68 @@ dependency. The rules audit (`rules::audit`) scans `crates/sim_core/src`
 as well as `crates/sim/src`, so a number the game plays by cannot hide in
 the core crate.
 
+## Areas
+The files of `crates/sim/src` belong to four areas. `data/sim-areas.json`
+lists the files of each area.
+- `combat` is the combat rules. It contains `combat/` and these systems of
+  `world/`: `sabers`, `strikes`, `grapples`, `powers`, `firing`, `bolts`,
+  `harm`, `feat_styles`, `stances`, `minds` and `falls`.
+- `move_ja` is the movement and animation taken from Jedi Academy. It contains
+  `motion/`, `moves.rs`, `walk.rs`, `skeleton/` and `world/movement.rs`.
+- `world_kotor` is the game of KOTOR around the fights. It contains the
+  scripts, modules, items, pazaak, minigames, traps, stealth, levels and
+  the world systems that serve them. The combat arena and the console's
+  cheats (`world/arena.rs`, `world/arena/edits.rs` and `world/cheats.rs`)
+  are here too, because they make creatures from KOTOR's templates.
+- `shared` is the crate root, the world itself (`world.rs`,
+  `world/state.rs`, `world/level.rs` and `world/stages.rs`), the snapshot,
+  the save and replay formats, the input and the other small modules that
+  every area uses.
+
+A file is a probe file when a part of its path is `probes` or ends with
+`_probes`. The files that `data/sim-areas.json` lists under `probes` are
+probe files too. They are `trace/`, `measure.rs`, `scaling.rs`, `probe.rs`
+and four modules that `sim` compiles only with the `probes` feature. Probe
+files have no area, because a check may reach anywhere.
+
+`sim_core` has no areas. Everything in it is shared, and it cannot refer
+to `sim` at all. A path to `sim_core` is a path to another crate, so the
+counter does not see it.
+
+The approved test `sim_area_edges` counts how many files of each area refer
+to each other area. A file counts once for each other area it refers to.
+It counts the paths that start with `crate::` or `super::`, in `use` lines
+and in code. It leaves out comments, the text of strings, and every item
+marked `#[cfg(feature = "probes")]`. A name imported from the crate root,
+such as `crate::Command`, counts as a reference to `shared`. On the day the
+test was added the counts were these:
+
+| From \ to | combat | move_ja | world_kotor | shared |
+|---|---|---|---|---|
+| combat | - | 28 | 16 | 48 |
+| move_ja | 9 | - | 3 | 12 |
+| world_kotor | 43 | 16 | - | 70 |
+| shared | 12 | 6 | 14 | - |
+
+`data/sim-area-edges.json` pins the six counts between `combat`,
+`move_ja` and `world_kotor`. A reference into `shared` or out of it is not
+pinned. The test fails when a count is above its pin. A new reference from
+one area to another needs a reason in the pull request description, and
+the pull request raises the pin by hand. The test also fails when a count
+is below its pin. The author then lowers the pin, so that the pin is always
+the real count. The long-term direction is for `move_ja` to refer to no
+other area.
+
+A glob import such as `use super::*;` hides which names a file uses, so the
+counter cannot see them. The same file lists the files that contain
+`use super::*;`, and no other file may contain one.
+
+To write both JSON files again after a change, run the test. When it fails,
+it prints the counts of today in the form of `data/sim-area-edges.json`.
+A new file gets an area by an entry in `data/sim-areas.json`. An entry that
+ends with `/` names a module and every module under it. Any other entry
+names one module. `lib` is the crate root.
+
 ## Cross-platform check
 The approved test `sim_determinism` (docs/TESTS.md) runs the same run as
 `kjk sim determinism` and requires its final hash to be the one pinned in
