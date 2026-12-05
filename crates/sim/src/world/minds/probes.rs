@@ -76,6 +76,11 @@ pub fn probes() -> crate::probe::Checks {
                 "gunner_spot_fallback_when_target_near_doorway",
                 gunner_spot_fallback_when_target_near_doorway(),
             ),
+            ("rancor_small_reach_is_capped", rancor_small_reach_is_capped()),
+            (
+                "beast_strike_requires_facing_arc",
+                beast_strike_requires_facing_arc(),
+            ),
         ])
         .collect()
 }
@@ -867,4 +872,136 @@ fn gunner_spot_fallback_when_target_near_doorway() -> Result<String, String> {
         spot[0] * UNIT,
         spot[1] * UNIT
     ))
+}
+
+/// A wild rancor (`perspace = 1.0`, `hitdist = 7.0`) has its strike reach
+/// capped by `creatures.beasts.max_hit_distance_m` (`1.5 m`) so it reaches
+/// `~2.88 m` rather than `8.38 m`, while a normal beast (`hitdist = 1.0`)
+/// is unchanged.
+fn rancor_small_reach_is_capped() -> Result<String, String> {
+    let rancor = crate::module::Strike {
+        hit_distance: 7.0,
+        ..crate::module::Strike::BLANK
+    };
+    let normal = crate::module::Strike {
+        hit_distance: 1.0,
+        ..crate::module::Strike::BLANK
+    };
+    let rancor_m = crate::world::strikes::strike_reach(&rancor, 1.0) * UNIT;
+    let normal_m = crate::world::strikes::strike_reach(&normal, 0.6) * UNIT;
+    let max_m = 1.0 + rules::creatures::beasts::MAX_HIT_DISTANCE_M + crate::motion::HALF_WIDTH * UNIT;
+    let ok = (rancor_m - max_m).abs() < 0.01
+        && rancor_m < 3.0
+        && (normal_m - (1.6 + crate::motion::HALF_WIDTH * UNIT)).abs() < 0.01;
+    let detail = format!("rancor_small {rancor_m:.2} m (cap {max_m:.2} m), kath_hound {normal_m:.2} m");
+    if ok { Ok(detail) } else { Err(detail) }
+}
+
+/// A beast's strike (`Strike`) hits when the target is inside its capped
+/// reach and forward arc, misses when the target stands beyond the capped
+/// reach (`5.0 m` < old `8.38 m`), and misses when the target moves behind
+/// the beast before the hit moment.
+fn beast_strike_requires_facing_arc() -> Result<String, String> {
+    use crate::combat::Sheet;
+    use crate::combat::sheet::{Delivery, Weapon, damage_types, factions};
+    use crate::module::{ObjectData, ObjectKind, Placement, Repute, Strike};
+    use crate::{Guests, StepReason, TickInput, WorldConfig};
+
+    let claw = Weapon {
+        base_item: 83,
+        delivery: Delivery::Melee,
+        dice: 2,
+        die: 6,
+        damage_types: damage_types::SLASHING,
+        proficiency: None,
+        focus: None,
+        specialization: None,
+        ..Weapon::UNARMED
+    };
+    let strike = Strike {
+        weapon: Some(claw),
+        hit_distance: 7.0,
+        hit_ms: 400,
+    };
+    let floor_at = |x: f32, y: f32| crate::determinism::ground_point(x, y, 0.0);
+    let run_case = |player_x: f32, move_behind: bool| -> Result<(i32, i32), String> {
+        let beast = ObjectData {
+            kind: ObjectKind::Creature,
+            tag: "rancor".into(),
+            personal_space: 1.0,
+            strike: Some(strike),
+            sheet: Some(Sheet {
+                abilities: [18, 10, 14, 4, 10, 6],
+                faction: factions::HOSTILE_1,
+                max_hp: 200,
+                ..Sheet::commoner()
+            }),
+            ..ObjectData::unknown("rancor", floor_at(0.0, 0.0), 0.0)
+        };
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("no ground module")?).clone();
+        data.placements.push(Placement::Own(beast));
+        data.repute = Repute::at_war([factions::HOSTILE_1, factions::PLAYER]);
+        let level = ground.with_module(data);
+        let mut world = crate::world::SimWorld::new(
+            WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: floor_at(player_x, 0.0),
+                yaw: 180.0,
+                sheet: Sheet {
+                    faction: factions::PLAYER,
+                    max_hp: 200,
+                    ..Sheet::commoner()
+                },
+                guests: Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|e| e.to_string())?;
+        let beast_id = world
+            .snapshot()
+            .entities
+            .iter()
+            .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Creature, _)))
+            .map(|e| e.id)
+            .ok_or("no beast entity")?;
+        // Lock the beast's target onto the player and prevent walking so we
+        // isolate reach and facing arc at the exact test distances.
+        {
+            let mut q = world.world.query::<(&crate::world::Id, &mut crate::world::Player, &mut crate::world::Fighting)>();
+            for (id, _, mut f) in q.iter_mut(&mut world.world) {
+                if id.0 == beast_id {
+                    f.0.target = Some(crate::SimId(1));
+                }
+            }
+        }
+        let mut snap = world.snapshot();
+        let start_hp = snap.entities.iter().find(|e| e.id == crate::SimId(1)).and_then(|e| e.fighter).map_or(0, |f| f.hp);
+        for tick in 1..=90u64 {
+            // Keep beast facing +X and attacking.
+            {
+                let mut q = world.world.query::<(&crate::world::Id, &mut crate::world::Player, &mut crate::world::Fighting)>();
+                for (id, mut p, mut f) in q.iter_mut(&mut world.world) {
+                    if id.0 == beast_id {
+                        p.0.view[1] = 0.0;
+                        p.0.origin = [0.0, 0.0, p.0.origin[2]];
+                        f.0.last_command.buttons = crate::input::buttons::ATTACK;
+                    } else if move_behind && tick == 10 {
+                        p.0.origin = [-2.0 / UNIT, 0.0, p.0.origin[2]];
+                    }
+                }
+            }
+            snap = crate::step(&mut world, tick, &TickInput::default(), 8, StepReason::Authority);
+        }
+        let end_hp = snap.entities.iter().find(|e| e.id == crate::SimId(1)).and_then(|e| e.fighter).map_or(0, |f| f.hp);
+        Ok((start_hp, end_hp))
+    };
+    let (s_in, e_in) = run_case(2.0, false)?;
+    let (s_far, e_far) = run_case(5.0, false)?;
+    let (s_back, e_back) = run_case(2.0, true)?;
+    let ok = e_in < s_in && e_far == s_far && e_back == s_back;
+    let detail = format!("at 2m: {s_in}->{e_in}, at 5m: {s_far}->{e_far}, behind: {s_back}->{e_back}");
+    if ok { Ok(detail) } else { Err(detail) }
 }

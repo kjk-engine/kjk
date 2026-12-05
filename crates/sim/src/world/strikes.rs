@@ -89,16 +89,32 @@ use crate::motion::{self, Anim, AnimTable};
 use crate::snapshot::SimId;
 
 /// How far `strike`'s blows reach from the striker's centre to the
-/// target's (units): its personal space and `hitdist` (metres), and the
-/// target's body.
-fn reach(strike: &Strike, personal_space: f32) -> f32 {
-    (personal_space + strike.hit_distance) / UNIT + motion::HALF_WIDTH
+/// target's (units): its personal space and `hitdist` (metres, capped at
+/// `creatures.beasts.max_hit_distance_m`), and the target's body.
+pub(super) fn reach_with_rules(
+    strike: &Strike,
+    personal_space: f32,
+    book: &rules::RuleBook,
+) -> f32 {
+    let hit = strike
+        .hit_distance
+        .min(book.creatures.beasts.max_hit_distance_m);
+    (personal_space + hit) / UNIT + motion::HALF_WIDTH
 }
 
 /// How far a beast's `strike` reaches (units, as `reach`), from its
 /// personal space (metres).
 pub(super) fn strike_reach(strike: &Strike, personal_space: f32) -> f32 {
-    reach(strike, personal_space)
+    strike_reach_with_rules(strike, personal_space, &rules::DEFAULTS)
+}
+
+/// [`strike_reach`] reading a live [`rules::RuleBook`].
+pub(super) fn strike_reach_with_rules(
+    strike: &Strike,
+    personal_space: f32,
+    book: &rules::RuleBook,
+) -> f32 {
+    reach_with_rules(strike, personal_space, book)
 }
 
 /// How far a humanoid's punch reaches (units, as `reach`), from its
@@ -109,9 +125,10 @@ pub(super) fn punch_reach(personal_space: f32) -> f32 {
 
 /// [`punch_reach`] reading a live [`rules::RuleBook`].
 pub(super) fn punch_reach_with_rules(personal_space: f32, book: &rules::RuleBook) -> f32 {
-    reach(
+    reach_with_rules(
         &fists(0, book),
         humanoid_space_with_rules(personal_space, book),
+        book,
     )
 }
 
@@ -368,7 +385,7 @@ pub(super) fn strikes(
             ),
         };
         let ps = &player.0;
-        let reach = reach(&strike, space);
+        let reach = reach_with_rules(&strike, space, book);
         // Across the floor, as a mind closes in, to the body where it is met
         // (`met_round`); not a floor away.
         let within = |body: &Standing| {
@@ -420,7 +437,14 @@ pub(super) fn strikes(
             };
             let foe = match beast {
                 _ if !landing || held_up => None,
-                Some(_) => target,
+                Some(_) => target.filter(|body| {
+                    let front = book.creatures.beasts.front;
+                    let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
+                    let ([cx, cy], _) = body.round;
+                    let mut way = [cx - ps.origin[0], cy - ps.origin[1], 0.0];
+                    let apart = math::normalize(&mut way);
+                    apart == 0.0 || math::dot(way, forward) >= front
+                }),
                 None => {
                     let party = in_party(avatar, fighter) || lent == Some(id.0);
                     let apart = level.0.friendly_fire == FriendlyFire::Off && party;

@@ -663,8 +663,10 @@ pub(super) fn think(
         ) && fighter.weapon_wait_ms <= 0;
         let close = match facts.and_then(|facts| facts.strike) {
             _ if !closes_in => mind::Attack::Swing,
-            Some(strike) => mind::Attack::Blow(super::strikes::strike_reach(&strike, space)),
-            None => mind::Attack::Blow(super::strikes::punch_reach(space)),
+            Some(strike) => {
+                mind::Attack::Blow(super::strikes::strike_reach_with_rules(&strike, space, rulebook))
+            }
+            None => mind::Attack::Blow(super::strikes::punch_reach_with_rules(space, rulebook)),
         };
         let eye = mind::eye(ps);
         let distance = |other: &MotionState| math::length(math::sub(other.origin, ps.origin));
