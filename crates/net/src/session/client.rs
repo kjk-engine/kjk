@@ -408,7 +408,9 @@ struct Install {
     announced: Option<(u16, sim::Announcement)>,
     level: Option<Level>,
     /// Whether the host had heard this client loaded the world the install
-    /// leaves. That world goes on if the host abandons the install.
+    /// leaves. That world goes on if the host abandons the install. A new
+    /// level sent while the install runs (`Message::Level`) replaces that
+    /// world, so it clears this too.
     told_loaded: bool,
 }
 
@@ -1325,6 +1327,9 @@ impl Client {
                 session.wanted = Some(request.clone());
                 session.play = None;
                 session.told_loaded = false;
+                if let Some(install) = &mut session.install {
+                    install.told_loaded = false;
+                }
                 session.last_idle_cmd = None;
                 session.idle_cmds = 0;
                 self.events.push_back(ClientEvent::NeedLevel(request));
