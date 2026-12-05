@@ -14,6 +14,19 @@ pub fn failed<const N: usize>(names: [&'static str; N], why: String) -> Checks {
     names.map(|name| (name, Err(why.clone()))).into()
 }
 
+/// A check that is expected to fail because the engine lacks `missing`.
+/// Its failure is reported as a pass that says "expected to fail" and names
+/// what is missing. Its pass is reported as a failure, so that the change
+/// which adds the missing piece must also remove the marker.
+pub fn expected_failure(missing: &str, result: Result<String, String>) -> Result<String, String> {
+    match result {
+        Err(saw) => Ok(format!("expected to fail: {missing} Saw: {saw}")),
+        Ok(saw) => Err(format!(
+            "passed, but it is marked as expected to fail ({missing}). Remove the marker. Saw: {saw}"
+        )),
+    }
+}
+
 /// A script library for a probe: `catalog`'s routines (as `nwscript.nss`
 /// declares them, each after its `// N`) and `scripts` by name, with no
 /// talents.

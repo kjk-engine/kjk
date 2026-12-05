@@ -145,7 +145,10 @@ impl Engine<'_> {
     /// lacks.
     pub(super) fn power_cost(&self, who: ObjectId, c: &Character, row: u16) -> Option<i32> {
         let at = self.position(who).unwrap_or([0.0; 3]);
-        self.view.module.power_cost(row, &c.sheet, c.party, at)
+        let shapes = self.library.shapes();
+        self.view
+            .module
+            .power_cost(row, &c.sheet, c.party, at, shapes)
     }
 
     /// A skill's rank as the module's game's `GetSkillRank` reads it

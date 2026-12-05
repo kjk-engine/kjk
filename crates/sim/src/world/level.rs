@@ -37,6 +37,9 @@ pub struct Level {
     /// The party table's companions' templates its scripts lack, by name
     /// (`with_companions`): not the module's, so not in its digest.
     pub(super) companions: Arc<BTreeMap<String, Arc<ObjectData>>>,
+    /// The mod styles of its scripts' library, each bound to the number of
+    /// its own stance set (`bind_styles`). Empty without mod styles.
+    pub(super) styles: Arc<[crate::combat::saber::styles::Bound]>,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -155,6 +158,7 @@ impl Level {
             minigame: None,
             arena: None,
             companions: Arc::default(),
+            styles: Arc::new([]),
             digests: Arc::new(OnceLock::new()),
         }
     }
@@ -204,13 +208,39 @@ impl Level {
     }
 
     /// This level with its module's compiled scripts (its own, or another
-    /// level's shared).
+    /// level's shared), and with the mod styles of the library
+    /// (`with_styles`).
     pub fn with_scripts(self, scripts: impl Into<Arc<crate::script::Library>>) -> Level {
+        let scripts: Arc<crate::script::Library> = scripts.into();
+        let level = self.with_styles(scripts.styles());
         Level {
-            scripts: Some(scripts.into()),
+            scripts: Some(scripts),
             digests: Arc::new(OnceLock::new()),
+            ..level
+        }
+    }
+
+    /// This level with the mod styles `styles`. Each style receives a
+    /// stance set of its own in the level's animation table, and the level
+    /// keeps the styles bound to those sets (`bind_styles`, `styles`). A
+    /// level without stance sets binds no style. The level's digest covers
+    /// the styles only through its script library (`Library::with_styles`).
+    pub fn with_styles(self, styles: &crate::combat::saber::styles::ModStyles) -> Level {
+        let Some(sets) = self.anims.stances().filter(|_| !styles.is_empty()) else {
+            return self;
+        };
+        let (sets, bound) = bind_styles(styles, sets);
+        let anims = (*self.anims).clone().with_stances(Arc::new(sets));
+        Level {
+            anims: Arc::new(anims),
+            styles: bound.into(),
             ..self
         }
+    }
+
+    /// The mod styles bound to their stance sets (`with_scripts`).
+    pub fn styles(&self) -> &[crate::combat::saber::styles::Bound] {
+        &self.styles
     }
 
     /// This level with `globals` declared in its module's catalogue
@@ -917,4 +947,47 @@ fn standing_box() -> Extents {
         mins: [-half, -half, crate::motion::SOLE_Z * UNIT],
         maxs: [half, half, crate::motion::STAND_HEIGHT * UNIT],
     }
+}
+
+/// `sets` with a stance set for each style of `styles` whose skeleton's set
+/// it has, and the styles bound to the numbers of their sets. Each style's
+/// set is a copy of its skeleton's set under the style's own name
+/// (`ModStyle::set_name`), added after the other sets, so no other set's
+/// number changes. Each style's row comes before the table's own rows, a
+/// later style's row first, so a character that a style names takes the
+/// style's set. A style whose skeleton names no set of `sets`, or that
+/// finds no room for its set, is left unbound.
+pub(crate) fn bind_styles(
+    styles: &crate::combat::saber::styles::ModStyles,
+    sets: &crate::skeleton::StanceSets,
+) -> (
+    crate::skeleton::StanceSets,
+    Vec<crate::combat::saber::styles::Bound>,
+) {
+    let mut added = Vec::new();
+    let mut rows = Vec::new();
+    let mut bound = Vec::new();
+    for style in styles.styles() {
+        let Some(copy) = sets.copy_of(&style.skeleton, style.set_name()) else {
+            continue;
+        };
+        let Ok(set) = u8::try_from(sets.len() + added.len() + 1) else {
+            continue;
+        };
+        added.push(copy);
+        rows.push(crate::skeleton::StanceRow {
+            templates: style.who.templates.clone(),
+            tags: style.who.tags.clone(),
+            player: style.who.player,
+            set,
+        });
+        bound.push(crate::combat::saber::styles::Bound {
+            key: style.key,
+            set,
+            style: style.base as u8,
+            moves: style.moves.bounded(),
+        });
+    }
+    rows.reverse();
+    (sets.with_more(added, rows), bound)
 }

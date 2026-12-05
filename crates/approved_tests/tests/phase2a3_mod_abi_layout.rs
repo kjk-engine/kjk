@@ -1,0 +1,80 @@
+//! The layout of the hooks' flat values (`mod_abi`, `docs/WASM.md`). A WASM
+//! mod reads and writes these structs in its own memory, so their sizes,
+//! alignments and field offsets are part of the mod interface. A change to
+//! any number here breaks every built mod. The types are `mod_abi`'s, read
+//! through their re-export in `sim_core::hooks`. These tests need no game
+//! data.
+
+use std::mem::{align_of, offset_of, size_of};
+
+use sim_core::hooks::{
+    AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
+    LastingView, MoveActor, MoveMod, SourceKind, StatDelta, StatusRequest, TacticBid, TacticBids,
+};
+
+/// One value type: its name, its size and alignment in bytes, and the
+/// offset of each field, as the type has them and as they are pinned.
+struct Layout {
+    name: &'static str,
+    actual: (usize, usize, Vec<(&'static str, usize)>),
+    pinned: (usize, usize, Vec<(&'static str, usize)>),
+}
+
+/// A `Layout` row: the type, its pinned size and alignment, and each field
+/// with its pinned offset.
+macro_rules! layout {
+    ($ty:ty, $size:expr, $align:expr, [$($field:ident: $offset:expr),* $(,)?]) => {
+        Layout {
+            name: stringify!($ty),
+            actual: (
+                size_of::<$ty>(),
+                align_of::<$ty>(),
+                vec![$((stringify!($field), offset_of!($ty, $field))),*],
+            ),
+            pinned: ($size, $align, vec![$((stringify!($field), $offset)),*]),
+        }
+    };
+}
+
+/// Every value type that crosses into a hook has the pinned size,
+/// alignment and field offsets. (proposed 2026-12-05, awaiting approval)
+#[test]
+fn value_types_keep_their_layout() {
+    let rows = [
+        layout!(SourceKind, 1, 1, []),
+        layout!(DeliveryKind, 1, 1, []),
+        layout!(LastingView, 32, 8, [
+            until: 0, by: 8, id: 12, third: 16, spell: 20, amount: 22, modifies: 24, of: 25,
+        ]),
+        layout!(DamageCtx, 24, 8, [
+            now_ms: 0, attacker: 8, target: 12, damage: 16, source: 20, delivery: 21,
+            damage_type: 22,
+        ]),
+        layout!(StatusRequest, 12, 4, [
+            duration_ms: 0, spell: 4, amount: 6, modifies: 8, of: 9, wanted: 10,
+        ]),
+        layout!(DamageMod, 16, 4, [scale_permille: 0, status: 4]),
+        layout!(StatDelta, 8, 4, [vitality: 0, force_points: 4]),
+        layout!(CastCtx, 96, 8, [
+            now_ms: 0, at: 8, caster: 20, target: 24, caught: 28, row: 92, caught_count: 94,
+        ]),
+        layout!(EffectCmd, 20, 4, [
+            who: 0, amount: 4, duration_ms: 8, id: 12, kind: 16, modifies: 17, of: 18,
+            damage_type: 19,
+        ]),
+        layout!(EffectCmds, 164, 4, [len: 0, cmds: 4]),
+        layout!(AiSeen, 32, 4, [
+            id: 0, distance_m: 4, vitality_permille: 8, spell_count: 10, spells: 12, foe: 28,
+        ]),
+        layout!(AiView, 536, 8, [now_ms: 0, me: 8, target: 12, seen_count: 16, seen: 20]),
+        layout!(TacticBid, 8, 4, [score_permille: 0, row: 4, tag: 6]),
+        layout!(TacticBids, 68, 4, [len: 0, bids: 4]),
+        layout!(MoveActor, 8, 4, [id: 0, saber_move: 4, stance_set: 6, style: 7]),
+        layout!(MoveMod, 12, 4, [
+            damage_permille: 0, swing_time_permille: 4, block_cost_permille: 8,
+        ]),
+    ];
+    for row in rows {
+        assert_eq!(row.actual, row.pinned, "the layout of {}", row.name);
+    }
+}

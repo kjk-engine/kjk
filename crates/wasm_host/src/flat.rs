@@ -1,0 +1,240 @@
+//! The bytes of the hooks' flat values, as a guest reads and writes them.
+//!
+//! The host writes each value field by field, little-endian, at the field's
+//! offset, into bytes that start as zero. A padding byte is therefore
+//! always 0, and a guest that reads one reads the same byte on every peer.
+//! Copying the struct's memory whole would copy padding bytes whose content
+//! Rust does not define.
+
+use std::mem::{offset_of, size_of};
+
+use mod_abi::{
+    AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
+    LastingView, MOST_EFFECT_CMDS, MOST_TACTIC_BIDS, MoveActor, MoveMod, SourceKind, StatDelta,
+    StatusRequest, TacticBid, TacticBids,
+};
+
+/// A value the host writes into a guest's memory.
+pub(crate) trait Put {
+    /// The number of bytes the value takes.
+    fn size(&self) -> usize;
+    /// Writes the value into `out`, which is `size()` bytes long and all 0.
+    fn put(&self, out: &mut [u8]);
+}
+
+/// A value the host reads back from a guest's memory.
+pub(crate) trait Take: Sized {
+    /// The value whose bytes start `bytes`.
+    fn take(bytes: &[u8]) -> Self;
+}
+
+/// A value a hook fills in. `valid` is false when the guest wrote something
+/// the host refuses.
+pub(crate) trait Output: Put + Take {
+    fn valid(&self) -> bool {
+        true
+    }
+}
+
+macro_rules! numbers {
+    ($($ty:ty),*) => {$(
+        impl Put for $ty {
+            fn size(&self) -> usize {
+                size_of::<$ty>()
+            }
+            fn put(&self, out: &mut [u8]) {
+                out.copy_from_slice(&self.to_le_bytes());
+            }
+        }
+        impl Take for $ty {
+            fn take(bytes: &[u8]) -> Self {
+                let mut own = [0; size_of::<$ty>()];
+                own.copy_from_slice(&bytes[..size_of::<$ty>()]);
+                <$ty>::from_le_bytes(own)
+            }
+        }
+    )*};
+}
+
+numbers!(u8, u16, i16, u32, i32, u64, f32);
+
+impl Put for SourceKind {
+    fn size(&self) -> usize {
+        1
+    }
+    fn put(&self, out: &mut [u8]) {
+        out[0] = *self as u8;
+    }
+}
+
+impl Put for DeliveryKind {
+    fn size(&self) -> usize {
+        1
+    }
+    fn put(&self, out: &mut [u8]) {
+        out[0] = *self as u8;
+    }
+}
+
+impl<T: Put> Put for [T] {
+    fn size(&self) -> usize {
+        self.iter().map(Put::size).sum()
+    }
+    fn put(&self, out: &mut [u8]) {
+        let mut at = 0;
+        for item in self {
+            let size = item.size();
+            item.put(&mut out[at..at + size]);
+            at += size;
+        }
+    }
+}
+
+impl<T: Put, const N: usize> Put for [T; N] {
+    fn size(&self) -> usize {
+        self.as_slice().size()
+    }
+    fn put(&self, out: &mut [u8]) {
+        self.as_slice().put(out);
+    }
+}
+
+impl<T: Take + Copy + Default, const N: usize> Take for [T; N] {
+    fn take(bytes: &[u8]) -> Self {
+        let mut out = [T::default(); N];
+        let size = size_of::<T>();
+        for (at, item) in out.iter_mut().enumerate() {
+            *item = T::take(&bytes[at * size..]);
+        }
+        out
+    }
+}
+
+impl<T: Put + ?Sized> Put for &T {
+    fn size(&self) -> usize {
+        (**self).size()
+    }
+    fn put(&self, out: &mut [u8]) {
+        (**self).put(out);
+    }
+}
+
+/// Two values one after the other. The size of the first is a multiple of
+/// the alignment of the second in every pair the hooks use, so the second
+/// starts where the guest's `#[repr(C)]` view expects it.
+impl<A: Put, B: Put> Put for (A, B) {
+    fn size(&self) -> usize {
+        self.0.size() + self.1.size()
+    }
+    fn put(&self, out: &mut [u8]) {
+        let (first, second) = out.split_at_mut(self.0.size());
+        self.0.put(first);
+        self.1.put(second);
+    }
+}
+
+impl<A: Take, B: Take> Take for (A, B) {
+    fn take(bytes: &[u8]) -> Self {
+        let first = A::take(bytes);
+        (first, B::take(&bytes[size_of::<A>()..]))
+    }
+}
+
+/// `Put` for a struct, field by field at each field's offset, and `Take`
+/// as well for a struct the guest fills in.
+macro_rules! flat {
+    (put $ty:ident { $($field:ident),* }) => {
+        impl Put for $ty {
+            fn size(&self) -> usize {
+                size_of::<$ty>()
+            }
+            fn put(&self, out: &mut [u8]) {
+                $(
+                    let at = offset_of!($ty, $field);
+                    let size = self.$field.size();
+                    self.$field.put(&mut out[at..at + size]);
+                )*
+            }
+        }
+    };
+    ($ty:ident { $($field:ident),* }) => {
+        flat!(put $ty { $($field),* });
+        impl Take for $ty {
+            fn take(bytes: &[u8]) -> Self {
+                $ty {
+                    $($field: Take::take(&bytes[offset_of!($ty, $field)..]),)*
+                }
+            }
+        }
+    };
+}
+
+flat!(put DamageCtx { now_ms, attacker, target, damage, source, delivery, damage_type });
+flat!(put CastCtx { now_ms, at, caster, target, caught, row, caught_count });
+flat!(put AiSeen { id, distance_m, vitality_permille, spell_count, spells, foe });
+flat!(put AiView { now_ms, me, target, seen_count, seen });
+flat!(put MoveActor { id, saber_move, stance_set, style });
+flat!(LastingView {
+    until,
+    by,
+    id,
+    third,
+    spell,
+    amount,
+    modifies,
+    of
+});
+flat!(StatusRequest {
+    duration_ms,
+    spell,
+    amount,
+    modifies,
+    of,
+    wanted
+});
+flat!(DamageMod {
+    scale_permille,
+    status
+});
+flat!(StatDelta {
+    vitality,
+    force_points
+});
+flat!(EffectCmd {
+    who,
+    amount,
+    duration_ms,
+    id,
+    kind,
+    modifies,
+    of,
+    damage_type
+});
+flat!(EffectCmds { len, cmds });
+flat!(TacticBid {
+    score_permille,
+    row,
+    tag
+});
+flat!(TacticBids { len, bids });
+flat!(MoveMod {
+    damage_permille,
+    swing_time_permille,
+    block_cost_permille
+});
+
+impl Output for DamageMod {}
+impl Output for MoveMod {}
+impl Output for (LastingView, StatDelta) {}
+
+impl Output for EffectCmds {
+    fn valid(&self) -> bool {
+        self.len as usize <= MOST_EFFECT_CMDS
+    }
+}
+
+impl Output for TacticBids {
+    fn valid(&self) -> bool {
+        self.len as usize <= MOST_TACTIC_BIDS
+    }
+}

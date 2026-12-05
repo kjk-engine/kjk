@@ -176,6 +176,142 @@ pub fn of_row(row: u16) -> Option<(Power, u8)> {
     })
 }
 
+/// The shape names a mod's `powers/*.toml` file uses, one for each `Power`.
+pub const SHAPE_NAMES: &[(&str, Power)] = &[
+    ("push", Power::Push),
+    ("pull", Power::Pull),
+    ("lightning", Power::Lightning),
+    ("drain", Power::Drain),
+    ("grip", Power::Grip),
+    ("speed", Power::Speed),
+    ("heal", Power::Heal),
+    ("protect", Power::Protect),
+    ("absorb", Power::Absorb),
+    ("mind_trick", Power::MindTrick),
+    ("stun", Power::Stun),
+    ("rage", Power::Rage),
+    ("sight", Power::Sight),
+    ("valor", Power::Valor),
+    ("resist", Power::Resist),
+    ("slow", Power::Slow),
+    ("dispel", Power::Dispel),
+];
+
+/// The power that the shape name `name` stands for (`SHAPE_NAMES`).
+pub fn shape_named(name: &str) -> Option<Power> {
+    SHAPE_NAMES
+        .iter()
+        .find(|(named, _)| *named == name)
+        .map(|&(_, power)| power)
+}
+
+/// The shape name of `power` (`SHAPE_NAMES`).
+pub fn shape_name(power: Power) -> &'static str {
+    SHAPE_NAMES
+        .iter()
+        .find(|(_, named)| *named == power)
+        .map_or("scripted", |&(name, _)| name)
+}
+
+/// Why a mod's own `spells.2da` row cannot take the shape of `power`, or
+/// `None` when it can. The engine reads facts of specific first-party rows
+/// for the shapes it refuses, so a mod row would not cast as the
+/// first-party rows of that shape do.
+pub fn refusal(power: Power) -> Option<&'static str> {
+    Some(match power {
+        Power::Pull => "Force Pull is cast from Force Push's row and has no row of its own",
+        Power::Stun => {
+            "the crowd control shape chooses its effect, reach and splash by the first-party row"
+        }
+        Power::MindTrick => {
+            "the mind trick shape runs an impact script only for the droid rows and KOTOR 2's own rows, which it finds by their row numbers"
+        }
+        Power::Speed | Power::Protect | Power::Absorb => {
+            "the engine matches the lasting effects of a toggled power to its toggle by the first-party rows alone"
+        }
+        Power::Scripted => "a row with no shape is already cast by its impact script",
+        _ => return None,
+    })
+}
+
+/// The shapes that mods give their own `spells.2da` rows: the row, the
+/// power it casts as and the level it casts at. The level's script library
+/// keeps the table (`Library::shapes`), built from the mods' `powers/*.toml`
+/// files. A row that `of_row` maps keeps its first-party shape, so a mod
+/// cannot change a first-party power.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shapes {
+    /// Sorted by row, with one entry for each row.
+    rows: Vec<(u16, Power, u8)>,
+}
+
+/// The table with no mod rows.
+static NO_SHAPES: Shapes = Shapes::new();
+
+impl Shapes {
+    /// The table with no mod rows.
+    pub const fn new() -> Shapes {
+        Shapes { rows: Vec::new() }
+    }
+
+    /// The table with no mod rows, for a caller with no script library.
+    pub fn none() -> &'static Shapes {
+        &NO_SHAPES
+    }
+
+    /// The table of `library`, or the table with no mod rows without one.
+    pub fn of(library: Option<&crate::script::Library>) -> &Shapes {
+        library.map_or(Shapes::none(), crate::script::Library::shapes)
+    }
+
+    /// The table of `rows`, each a row, a power and a level. A later entry
+    /// for a row replaces an earlier one, as a later mod's record replaces
+    /// an earlier mod's. A row that `of_row` maps, a shape that `refusal`
+    /// refuses and a level outside 1 to 3 are left out.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the table falls back to the first-party shapes"
+    )]
+    pub fn from_rows(rows: impl IntoIterator<Item = (u16, Power, u8)>) -> Shapes {
+        let mut kept: Vec<(u16, Power, u8)> = Vec::new();
+        for (row, power, level) in rows {
+            if of_row(row).is_some() || refusal(power).is_some() || !(1..=3).contains(&level) {
+                continue;
+            }
+            kept.retain(|&(old, ..)| old != row);
+            kept.push((row, power, level));
+        }
+        kept.sort_by_key(|&(row, ..)| row);
+        Shapes { rows: kept }
+    }
+
+    /// The power and level that row `row` casts as: its first-party shape
+    /// (`of_row`), else the shape a mod gave it.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the table falls back to the first-party shapes"
+    )]
+    pub fn of_row(&self, row: u16) -> Option<(Power, u8)> {
+        of_row(row).or_else(|| {
+            let at = self
+                .rows
+                .binary_search_by_key(&row, |&(row, ..)| row)
+                .ok()?;
+            let (_, power, level) = self.rows[at];
+            Some((power, level))
+        })
+    }
+
+    /// The mod rows, sorted by row.
+    pub fn rows(&self) -> &[(u16, Power, u8)] {
+        &self.rows
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
 /// Whether `power` is cast on the caster or the caster's side rather than
 /// on an enemy: the heals, speed, protection, absorption, valor, energy
 /// resistance, rage and sight. Push, pull, lightning, drain, grip, mind
@@ -421,8 +557,9 @@ pub mod crowd {
 }
 
 /// The character's best row of `power`'s chain, and its level (push's for
-/// pull); `None` if it knows none.
-pub fn best(powers: &Powers, power: Power) -> Option<(u16, u8)> {
+/// pull); `None` if it knows none. `shapes` says which power each row casts
+/// as.
+pub fn best(powers: &Powers, power: Power, shapes: &Shapes) -> Option<(u16, u8)> {
     let chain = if power == Power::Pull {
         Power::Push
     } else {
@@ -430,27 +567,28 @@ pub fn best(powers: &Powers, power: Power) -> Option<(u16, u8)> {
     };
     (0..Powers::ROWS)
         .filter(|row| powers.has(*row))
-        .filter_map(|row| of_row(row).map(|(known, level)| (row, known, level)))
+        .filter_map(|row| shapes.of_row(row).map(|(known, level)| (row, known, level)))
         .filter(|(_, known, _)| *known == chain)
         .max_by_key(|(_, _, level)| *level)
         .map(|(row, _, level)| (row, level))
 }
 
 /// The row of `power`'s chain at `level` the character knows, else its best
-/// (a channel keeps its level, not its row: the row it runs as).
-pub fn row_at(powers: &Powers, power: Power, level: u8) -> Option<u16> {
+/// (a channel keeps its level, not its row: the row it runs as). Of two
+/// known rows with the same shape and level, the lower row is the one.
+pub fn row_at(powers: &Powers, power: Power, level: u8, shapes: &Shapes) -> Option<u16> {
     (0..Powers::ROWS)
-        .find(|&row| powers.has(row) && of_row(row) == Some((power, level)))
-        .or_else(|| best(powers, power).map(|(row, _)| row))
+        .find(|&row| powers.has(row) && shapes.of_row(row) == Some((power, level)))
+        .or_else(|| best(powers, power, shapes).map(|(row, _)| row))
 }
 
 /// Whether `row` is a power only its impact script casts
 /// (`Power::Scripted`): a row a Force power menu of the game offers
-/// (`Library::offered`) that JA has no shape for (`of_row`), other than the
+/// (`Library::offered`) that has no shape (`Shapes::of_row`), other than the
 /// saber throw. Its impact script finds whom it reaches by its own shapes
 /// (`GetFirstObjectInShape`), as both games' do.
 pub fn scripted(library: Option<&crate::script::Library>, row: u16) -> bool {
-    of_row(row).is_none()
+    Shapes::of(library).of_row(row).is_none()
         && library.is_some_and(|library| library.offered(row) != Menu::None)
         && !crate::combat::saber::throw::is_throw(row)
 }
@@ -504,20 +642,22 @@ pub fn selected(
     exact: bool,
     library: Option<&crate::script::Library>,
 ) -> Option<(Power, u8, u16)> {
+    let shapes = Shapes::of(library);
     if selected == PULL {
-        return best(powers, Power::Pull).map(|(_, level)| (Power::Pull, level, data_row(PULL)));
+        return best(powers, Power::Pull, shapes)
+            .map(|(_, level)| (Power::Pull, level, data_row(PULL)));
     }
     let row = selected;
     if !powers.has(row) {
         return None;
     }
-    let Some((power, level)) = of_row(row) else {
+    let Some((power, level)) = shapes.of_row(row) else {
         return scripted(library, row).then_some((Power::Scripted, 1, row));
     };
     match power {
         Power::Stun => Some((Power::Stun, 1, row)),
         _ if exact => Some((power, level, row)),
-        _ => best(powers, power).map(|(row, level)| (power, level, row)),
+        _ => best(powers, power, shapes).map(|(row, level)| (power, level, row)),
     }
 }
 
@@ -587,7 +727,7 @@ pub fn choices(powers: &Powers, library: Option<&crate::script::Library>) -> Vec
             selected(powers, row, true, library).map(|(power, level, _)| (power, level, row))
         })
         .collect();
-    if best(powers, Power::Push).is_some() {
+    if best(powers, Power::Push, Shapes::of(library)).is_some() {
         rows.push((Power::Pull, 1, PULL));
     }
     rows.sort();

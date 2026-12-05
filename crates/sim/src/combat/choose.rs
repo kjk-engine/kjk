@@ -410,22 +410,22 @@ pub fn raises_the_fallen(choice: Choice) -> bool {
 
 /// Whether the character knows a higher rank of the line of power `row`.
 /// A rank is higher when it lists `row` as a prerequisite in `spells.2da`
-/// (`prerequisites`). `knows` says whether the character knows a row.
+/// (`prerequisites`). `knows` says whether the character knows a row, and
+/// `shapes` which power each row casts as.
 ///
-/// When `force::of_row` puts both rows on the same line, `force::best`
-/// already orders them, and the higher row does not count here. So the
-/// chooser leaves out a lower rank of a line that `force::of_row` does not
-/// map, such as Force Barrier, Battle Meditation, Force Body and
-/// Revitalize. It also leaves out a rank that a row outside its mapped line
-/// needs. Master Energy Resistance is such a row. It needs Resist Energy 1
-/// and 2, and `force::of_row` does not map it.
+/// When `shapes` puts both rows on the same line, `force::best` already
+/// orders them, and the higher row does not count here. So the chooser
+/// leaves out a lower rank of a line that has no shape, such as Force
+/// Barrier, Battle Meditation, Force Body and Revitalize. It also leaves out
+/// a rank that a row outside its line needs. Master Energy Resistance is
+/// such a row. It needs Resist Energy 1 and 2, and it has no shape.
 pub fn outranked(
     row: u16,
     knows: impl Fn(u16) -> bool,
     prerequisites: &BTreeMap<u16, [Option<u16>; 2]>,
+    shapes: &crate::combat::force::Shapes,
 ) -> bool {
-    use crate::combat::force;
-    let line = |row: u16| force::of_row(row).map(|(power, _)| power);
+    let line = |row: u16| shapes.of_row(row).map(|(power, _)| power);
     let same_line = |higher: u16| line(higher).is_some() && line(higher) == line(row);
     prerequisites
         .iter()
@@ -433,21 +433,22 @@ pub fn outranked(
 }
 
 /// Whether `row` is the highest rank of its line among the `powers` a
-/// character knows. For a row that `force::of_row` maps, its level must be
-/// the best of its mapped line (`force::best`). For every row, the
-/// character must know no higher rank that needs it (`outranked`), where
-/// the prerequisites of `spells.2da` are loaded.
+/// character knows. For a row that has a shape (`shapes`), its level must
+/// be the best of its line (`force::best`). For every row, the character
+/// must know no higher rank that needs it (`outranked`), where the
+/// prerequisites of `spells.2da` are loaded.
 pub fn highest_known(
     row: u16,
     powers: &crate::combat::sheet::Powers,
     prerequisites: Option<&BTreeMap<u16, [Option<u16>; 2]>>,
+    shapes: &crate::combat::force::Shapes,
 ) -> bool {
     use crate::combat::force;
-    let best_of_line = force::of_row(row).is_none_or(|(power, level)| {
-        force::best(powers, power).is_some_and(|(_, best)| best == level)
+    let best_of_line = shapes.of_row(row).is_none_or(|(power, level)| {
+        force::best(powers, power, shapes).is_some_and(|(_, best)| best == level)
     });
     let knows = |row: u16| powers.has(row);
-    best_of_line && !prerequisites.is_some_and(|needs| outranked(row, knows, needs))
+    best_of_line && !prerequisites.is_some_and(|needs| outranked(row, knows, needs, shapes))
 }
 
 /// Whether an effect that power `spell` applied shows that power `row`
@@ -595,6 +596,51 @@ pub struct Mark {
     /// The target's body is a creature model's, such as a kath hound's or
     /// a rancor's.
     pub beast: bool,
+    /// The power rows of the lasting effects running on the target.
+    pub running: RunningSpells,
+}
+
+/// The power rows (`Lasting::spell`) of the lasting effects running on a
+/// character, in slot order. An effect that no power applied is left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunningSpells {
+    rows: [u16; crate::combat::effects::LASTING_SLOTS],
+    len: u8,
+}
+
+impl Default for RunningSpells {
+    fn default() -> Self {
+        RunningSpells {
+            rows: [0; crate::combat::effects::LASTING_SLOTS],
+            len: 0,
+        }
+    }
+}
+
+impl RunningSpells {
+    /// The rows of the lasting effects running on `effects` at `now`.
+    pub fn of(effects: &crate::combat::effects::Effects, now: u64) -> RunningSpells {
+        let mut spells = RunningSpells::default();
+        let rows = effects.running(now).map(|lasting| lasting.spell);
+        for row in rows.filter(|&row| row != u16::MAX) {
+            spells.rows[usize::from(spells.len)] = row;
+            spells.len += 1;
+        }
+        spells
+    }
+
+    /// The rows, in slot order.
+    pub fn rows(&self) -> &[u16] {
+        &self.rows[..usize::from(self.len)]
+    }
+}
+
+/// Whether casting the power `row` at a target with `mark` would only repeat
+/// it: a lasting effect of `row` already runs on the target, from any
+/// caster. The chooser asks it of a hostile power that only its script
+/// casts (`world::minds::choices`).
+pub fn repeats(row: u16, mark: &Mark) -> bool {
+    mark.running.rows().contains(&row)
 }
 
 /// Whether power `row` would do anything to a target with `mark`. Force
@@ -623,17 +669,22 @@ pub fn does_something(row: u16, mark: Mark) -> bool {
 }
 
 /// Whether a character at `own_health` (a part of its maximum hit points,
-/// from 0 to 1) is wise to use power `row` on itself. A character uses
-/// Rage only while it has at least `ai.choices.rage_above` of its hit
-/// points left. Every other row is wise.
-pub fn wise_for(row: u16, own_health: f32) -> bool {
-    wise_for_with_rules(row, own_health, &rules::DEFAULTS)
+/// from 0 to 1) is wise to use power `row` on itself. A character uses a
+/// row of the Rage shape (`shapes`) only while it has at least
+/// `ai.choices.rage_above` of its hit points left. Every other row is wise.
+pub fn wise_for(row: u16, own_health: f32, shapes: &crate::combat::force::Shapes) -> bool {
+    wise_for_with_rules(row, own_health, shapes, &rules::DEFAULTS)
 }
 
 /// [`wise_for`] reading a live [`rules::RuleBook`].
-pub fn wise_for_with_rules(row: u16, own_health: f32, book: &rules::RuleBook) -> bool {
-    use crate::combat::force::{self, Power};
-    !matches!(force::of_row(row), Some((Power::Rage, _)))
+pub fn wise_for_with_rules(
+    row: u16,
+    own_health: f32,
+    shapes: &crate::combat::force::Shapes,
+    book: &rules::RuleBook,
+) -> bool {
+    use crate::combat::force::Power;
+    !matches!(shapes.of_row(row), Some((Power::Rage, _)))
         || own_health >= book.ai.choices.rage_above
 }
 

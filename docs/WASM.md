@@ -1,0 +1,222 @@
+# WASM mods (`wasm_host`, `mod_abi`)
+
+A WASM mod is a WebAssembly module that offers one or more of the five
+hooks of `sim_core::hooks` (`docs/SIM.md`, section "Hooks"). The base game
+stays native Rust. WebAssembly is only for mods. The crate `wasm_host`
+loads and runs such a module in Wasmtime, and its adapters put the module's
+hooks into a `HookList` beside native hooks.
+
+Nothing in the game loads a WASM mod yet. The game reaches `wasm_host` only
+through its cargo feature `wasm-mods`, which is off by default. Without the
+feature, Wasmtime is not part of the game's build.
+
+## The crates
+
+- `mod_abi` contains the flat `#[repr(C)]` values the hooks take and fill in,
+  their bounds such as `MOST_EFFECT_CMDS`, and the names and sizes of the
+  WASM interface (`mod_abi::wasm`). It has no dependencies and builds
+  without `std`, so a mod depends on it and on nothing else of kjk.
+  `sim_core::hooks` re-exports all of it, so `sim::hooks::DamageCtx` is
+  `mod_abi::DamageCtx`.
+- `wasm_host` depends on `mod_abi`, `sim_core` (for the hook traits),
+  `collision` (for the trig functions), `store` (for the compiled-module
+  cache), `blake3`, `wasmtime` and `wasmparser`. It does not depend on
+  `sim`, and `sim` does not depend on it.
+
+The approved test `phase2a3_mod_abi_layout` pins the size, the alignment
+and every field offset of each value type. Every field is an integer or a
+float of fixed size, so a struct has the same layout on `wasm32` as on a
+64-bit host. A change to a pinned number breaks every built mod.
+
+## Wasmtime
+
+The workspace pins Wasmtime 51.0.1 exactly, with the cargo features
+`cranelift` and `runtime` and nothing else. There is no component model, no
+WASI, no pooling allocator and no cache of Wasmtime's own. `wasmparser` is
+pinned to 0.263.0, the version Wasmtime 51 reads modules with.
+
+A newer Wasmtime may compile or count fuel differently. After an update,
+the three-system workflow (below) must pass again with equal digests, and
+`wasm_host::WASMTIME_VERSION` must name the new version, because the cache
+key uses it. The approved test checks that constant against `Cargo.lock`.
+
+The engine (`Host::with_cache`) is configured like this:
+- Fuel is on.
+- NaN canonicalization is on. A float operation that makes a NaN makes the
+  bits `0x7FC00000` on every processor. Without it, an x86 processor makes
+  `0xFFC00000` for 0 divided by 0, and an ARM processor makes `0x7FC00000`.
+- Every WebAssembly feature outside `wasm_host::FEATURES` is off.
+  `FEATURES` is WebAssembly 2.0 without SIMD.
+- `memory_init_cow` is off, so a memory is filled by copying.
+- Cranelift compiles every module.
+
+## What a mod's module must be
+
+`wasm_host::validate` checks a module's bytes and refuses it, with
+`ModFault::Invalid`, when any of these is true:
+- It is not valid WebAssembly with the features of `FEATURES`. Threads,
+  atomics, shared memory, relaxed SIMD, SIMD, 64-bit memory, several
+  memories, exceptions and garbage-collected types are therefore refused.
+- It imports anything other than the three trig functions below, or imports
+  one of them with another type. A module that imports a clock, a random
+  number, WASI or a memory is refused.
+- It has a mutable global that it does not export, or a table that it does
+  not export. The host could not reset either between calls.
+- It does not have exactly one memory, exported as `memory`, that is not
+  shared, is 32-bit, and declares a maximum of at most 256 pages (16 MiB).
+- It does not export `init_post_load: [] -> []` and
+  `io_buffer: [] -> [i32]`.
+- It exports a hook function with a type other than
+  `[i32, i32, i32, i32] -> [i32]`.
+
+A Rust mod meets these rules with these link options for
+`wasm32-unknown-unknown`, which `crates/wasm_host/guests/.cargo/config.toml`
+has:
+- `-C link-arg=-zstack-size=32768` makes a stack of 32 KiB. The memory the
+  host copies before each call is then 64 KiB for a small mod.
+- `-C link-arg=--export=__stack_pointer` exports the stack pointer, a
+  mutable global.
+- `-C link-arg=--export-table` exports the function table.
+- `-C link-arg=--max-memory=16777216` declares the maximum of 16 MiB.
+
+A mod should build with `panic = "abort"` and `#![no_std]`, and define a
+panic handler that runs `core::arch::wasm32::unreachable()`. It should also
+build with `strip = true`. Without it, the module keeps a name section with
+mangled symbol names, and those names contain a hash of the crate's folder.
+The same source built in two folders then makes two different modules.
+
+## The interface
+
+The names are constants in `mod_abi::wasm`.
+
+| Export | C signature | What it does |
+|---|---|---|
+| `memory` | | The module's memory. |
+| `init_post_load` | `void init_post_load(void)` | Runs once after loading, with 100,000,000 units of fuel. The host saves the module's image after it. |
+| `io_buffer` | `uint8_t *io_buffer(void)` | Returns the address of the I/O buffer: 4,096 bytes (`IO_BYTES`), at an address that is a multiple of 8. `mod_abi::export_io_buffer!()` defines it. |
+| `kjk_on_damage` | `int32_t kjk_on_damage(const uint8_t *input, uint32_t input_len, uint8_t *output, uint32_t output_len)` | The input is a `DamageCtx` (24 bytes) followed by the target's running effects as `LastingView`s (32 bytes each, at most 126). The output is a `DamageMod` (16 bytes). |
+| `kjk_tick` | the same | The input is `dt_ms` as a `uint32_t`. The output is the slot's `LastingView` followed by a `StatDelta` (40 bytes). |
+| `kjk_apply` | the same | The input is a `CastCtx` (96 bytes). The output is an `EffectCmds` (164 bytes). |
+| `kjk_score` | the same | The input is an `AiView` (536 bytes). The output is a `TacticBids` (68 bytes). |
+| `kjk_eval_move` | the same | The input is a `MoveActor` (8 bytes). The output is a `MoveMod` (12 bytes). |
+
+For each call, the host writes the input at the start of the I/O buffer and
+the output at the first multiple of 8 bytes after the input
+(`mod_abi::wasm::output_offset`). The output contains the value as it is
+before the call, for example the `DamageMod` that earlier hooks of the same
+hit filled in. The function changes the output in place and returns 0. The
+host writes every field of a value little-endian at its offset, and writes
+0 into every padding byte, so a guest that reads a padding byte reads 0 on
+every peer.
+
+A mod may import these functions from the module `kjk`. Each is one of
+`collision::trig`'s functions, which return the same bits on every system.
+`mod_abi::wasm::host` has safe wrappers for a Rust mod.
+
+| Import | C signature | Result |
+|---|---|---|
+| `sin_cos_deg` | `uint64_t sin_cos_deg(float degrees)` | The sine's bits in the low 32 bits and the cosine's bits in the high 32 bits. |
+| `sin_cos` | `uint64_t sin_cos(float radians)` | The same for an angle in radians. |
+| `atan2_deg` | `float atan2_deg(float y, float x)` | The angle of the vector (x, y) in degrees. |
+
+## Loading and calling
+
+`Guest::load(&host, &validated)` compiles the module, instantiates it, runs
+`init_post_load`, asks `io_buffer` for the buffer's address, and saves the
+image. The image is the whole memory, the value of every exported mutable
+global, and every slot of every exported table, in the order of the export
+names.
+
+`Guest::call(export, input, output)` puts the image back, writes the input
+and the output, sets the fuel to `CALL_FUEL`, and calls the export. When the
+export returns 0, `output` becomes what the guest left there. When a call
+grew the memory or a table, the next call makes a new instance and runs
+`init_post_load` again instead of copying the image. That makes the same
+image, because `init_post_load` sees nothing but the module.
+
+A guest therefore keeps no state between calls. A counter in a `static`
+reads on every call the value that `init_post_load` left. The approved test
+shows this with the guest `counter`, and with a module built in the test
+that changes a mutable global and a table slot on every call.
+
+One call of the doubling guest's damage hook, with the reset of its 64 KiB
+image, took between 0.65 and 1.15 microseconds on an Apple M-series Mac
+(release build, 20,000 calls).
+
+## Fuel
+
+`CALL_FUEL` is 1,000,000 units for every call, on every peer. Wasmtime 51
+spends one unit for each WebAssembly instruction, except `nop`, `drop`,
+`block`, `loop`, `unreachable`, `return`, `else` and `end`, which cost
+nothing. The largest call of the test guests uses 1,287 units. A guest that
+loops forever stops after about 45 microseconds on an Apple M-series Mac.
+Because the count is in WebAssembly instructions, a call that runs out of
+fuel runs out at the same instruction on every peer.
+
+## Faults
+
+`ModFault` has four variants, and each names the mod's ID:
+- `Invalid`: the module was refused by `validate` or could not be loaded.
+- `Trap`: the call trapped, for example on an out-of-bounds access.
+- `FuelExhausted`: the call used all of its fuel.
+- `BadOutput`: the export returned a status other than 0, or wrote an
+  `EffectCmds` or a `TacticBids` with a length above its limit of 8.
+
+A fault during a call discards the call's output. The hook's output keeps
+the value it had before the call, and the sim continues as if the hook had
+not run. The adapter's `GuestHandle` counts the faults, keeps the last one,
+and prints the first one to standard error with the mod's ID.
+
+A guest that recurses very deeply can overflow Wasmtime's native stack,
+which is 512 KiB. The depth at which this happens depends on the processor,
+so such a guest could trap on one system and not on another. The fuel
+limit does not prevent this. A mod must not recurse deeply.
+
+## The adapters
+
+`WasmDamageHook`, `WasmStatusEffect`, `WasmPowerEffect`, `WasmAiTactic` and
+`WasmSaberMove` each keep a `GuestHandle` and implement one hook trait with
+one `Guest::call`. `new(&handle)` refuses a guest that does not export the
+hook's function. Several adapters of one module use one handle.
+
+The hook traits take `&self`, so a handle keeps its `Guest` behind a
+`Mutex`. The sim calls hooks from one thread, so the lock is never waited
+for.
+
+## The compiled-module cache
+
+`Host::new` uses the machine's store (`crates/store`, `docs/IMPORT.md`)
+as a cache of compiled modules, under the kind `wasm/module-v1`. The key is
+the hash of the module's bytes, the Wasmtime version and the system
+(processor and operating system). A cached file that Wasmtime refuses, for
+example one from another configuration, is compiled again and replaced.
+`Host::with_cache(None)` runs without a cache.
+
+## The tests
+
+The test guests are Rust source in `crates/wasm_host/guests`, a cargo
+workspace outside the main one. No `.wasm` file is in the repository. The
+approved test `phase2a3_wasm_host` builds the guests with
+`cargo build --release --locked --target wasm32-unknown-unknown` into its
+scratch folder (`target/tmp/wasm-guests`). `rust-toolchain.toml` lists the
+target, so `rustup` installs it. Where the target is missing, each test
+prints why and passes without running. With `KJK_WASM_TESTS=required` it
+fails instead.
+
+The guests:
+- `doubler` offers all five hooks. Each doubles a number of its input or its
+  output.
+- `counter` adds 1 to a counter in a `static` on every call.
+- `spin` loops forever in its damage hook, and returns the status 3 from its
+  lightsaber move hook.
+- `trig` calls the three trig imports, does float math with `+ - * /`, and
+  makes a NaN by dividing 0 by 0. It writes the bits of every result.
+
+The test pins the BLAKE3 digest of the outputs and the fuel of fixed calls
+of `doubler`, `counter` and `trig`, and the digest of the four guests'
+bytes.
+
+The workflow `.github/workflows/wasm-determinism.yml` runs the test and the
+layout test on Linux, Windows and macOS when `crates/wasm_host`,
+`crates/mod_abi`, these tests or the workflow change. Each system writes its
+digests to a file, and the last job compares the three files.

@@ -1,0 +1,14 @@
+[mod]
+id = "sith-bleed"
+name = "Sith Bleed"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.1"
+description = "Adds Force Bleed, a dark side Force power. A target that fails a Fortitude save takes 4 damage every second for 12 seconds."
+
+[capabilities]
+rules = true
+records = true
+assets = true
+tsl_patch = false
