@@ -198,12 +198,7 @@ pub fn race(rules: &Rules, course: &Course, gear: i32, now_ms: u64) -> Command {
     // track it lies.
     let mut pads: Vec<(f32, f32, f32)> = (1..rules.followers())
         .filter(|&n| rules.enemies[n - 1].trigger && course.movers[n].alive)
-        .filter_map(|n| {
-            Some((
-                frame(course.position(rules, n)?),
-                course.pad_reach(rules, n),
-            ))
-        })
+        .filter_map(|n| Some((frame(course.position(rules, n)?), course.pad_reach(n))))
         .filter(|(there, _)| there[1] > at[1] && there[1] < at[1] + reach(PAD_AHEAD_M, PAD_AHEAD_S))
         .map(|(there, touch)| {
             let rise = at[2] - there[2];

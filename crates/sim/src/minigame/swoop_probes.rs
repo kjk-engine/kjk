@@ -111,21 +111,27 @@ fn wall(tsl: bool) -> Result<String, String> {
 /// 10 m/s, `across` metres to the side of a pad of radius 2 on the ground
 /// (its own 3): the hooks raised on the player as it passes.
 fn passing(across: f32, obstacle: Option<Obstacle>) -> Vec<Hook> {
-    passing_over(across, (2.655, 3.0), 0.0, obstacle)
+    let k1 = Swoop {
+        height: 2.655,
+        radius: 3.0,
+    };
+    passing_over(across, k1, 0.0, obstacle)
 }
 
-/// As `passing`, the swoop `height` metres above the ground with sphere
-/// `radius`, and the pad's `reach` set.
-fn passing_over(
-    across: f32,
-    (height, radius): (f32, f32),
-    reach: f32,
-    obstacle: Option<Obstacle>,
-) -> Vec<Hook> {
+/// The main character's swoop in a probe race (metres).
+struct Swoop {
+    /// How high its track runs above the ground.
+    height: f32,
+    /// Its sphere's radius.
+    radius: f32,
+}
+
+/// As `passing`, with the main character's `swoop` and the pad's `reach`.
+fn passing_over(across: f32, swoop: Swoop, reach: f32, obstacle: Option<Obstacle>) -> Vec<Hook> {
     let mut rules = race(300.0, 10.0);
-    rules.player.radius = radius;
+    rules.player.radius = swoop.radius;
     rules.player.path = Path {
-        origin: [0.0, 0.0, height],
+        origin: [0.0, 0.0, swoop.height],
         ..track(100.0, 10.0)
     };
     rules.player.hooks = super::Hooks::from_labels(&[
@@ -172,16 +178,21 @@ fn pad() -> Result<String, String> {
     )
 }
 
-/// TSL's Telos pads: the swoop's track 3.8 m above the pad's, the pad
-/// 4.08 m half its drawn width, its reach as the session sets it (5.58 m).
-/// Both spheres are 2 m. 2 m off the pad's middle the swoop is 4.29 m from
-/// it, outside the two radii (4 m) but within the reach, and meets it; 5 m
-/// off, past the pad's edge, it is 6.28 m away and misses.
+/// An accel pad as on TSL's Telos track. The swoop's track runs 3.8 m above
+/// the pad, and the pad is 4.08 m half its drawn width. The pad's reach is
+/// 5.58 m, as the session sets it. Both spheres are 2 m. A swoop 2 m off
+/// the pad's middle is 4.29 m from it. That is outside the two radii (4 m)
+/// but within the reach, so the swoop meets the pad. A swoop 5 m off, past
+/// the pad's edge, is 6.28 m away and misses it.
 fn accel_pad() -> Result<String, String> {
-    let (telos, reach) = ((3.8, 2.0), (4.08f32 * 4.08 + 3.8 * 3.8).sqrt());
-    let narrow = passing_over(2.0, telos, 0.0, None).contains(&Hook::HitFollower);
-    let met = passing_over(2.0, telos, reach, None).contains(&Hook::HitFollower);
-    let missed = !passing_over(5.0, telos, reach, None).contains(&Hook::HitFollower);
+    let telos = || Swoop {
+        height: 3.8,
+        radius: 2.0,
+    };
+    let reach = (4.08f32 * 4.08 + 3.8 * 3.8).sqrt();
+    let narrow = passing_over(2.0, telos(), 0.0, None).contains(&Hook::HitFollower);
+    let met = passing_over(2.0, telos(), reach, None).contains(&Hook::HitFollower);
+    let missed = !passing_over(5.0, telos(), reach, None).contains(&Hook::HitFollower);
     check(
         !narrow && met && missed,
         format!(

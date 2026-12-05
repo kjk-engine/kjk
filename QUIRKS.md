@@ -2857,9 +2857,9 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 
 ### Q-0766 — Accel pads boost a swoop anywhere over their drawn width
 
-- Reference:  K1 and TSL (the swoop races' follower hit check, two spheres
-  of the area file's `Sphere_Radius` on the main character's swoop and on
-  the pad)
+- Reference:  K1 and TSL (the swoop races' follower hit check). The check
+  uses two spheres, one on the main character's swoop and one on the pad.
+  Each sphere's radius is the area file's `Sphere_Radius`.
 - Behaviour:  A pad gave its boost only when the swoop's sphere and the
   pad's sphere touched. Both spheres sit on the tracks' hooks, and the
   main character's hook rides above the pad's. On Telos the swoop rides
@@ -2873,27 +2873,32 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   (https://nexusmods.com/kotor/mods/1196).
 - Expected:   a swoop whose middle crosses any part of the drawn pad gets
   the boost.
-- Status:     fixed (approved 2026-12-05, by David). An accel pad
-  (`mgf_accelpad01` in K1, `mgf_acpad` in TSL) reaches the hypotenuse of
-  its drawn half width (4.08 m in both games) and of the height at which
-  the main character's track passes over it, when that is more than the
-  two spheres. The swoop is then met anywhere over the pad's width at its
-  normal height. Taris keeps the original reach, because its 3 m spheres
-  already reach 5.66 m to the side. A pad more than 50 m across the ground
-  from the main character's track keeps the original reach. Tatooine's and
-  Manaan's unused ninth pads, parked 1.6 km and more away, are such pads.
-  A jump high over a pad still misses it, and mines, other followers and
-  obstacles are unchanged. A pad whose sphere a script changes keeps the
-  two spheres alone. The reach is a sphere, so it also reaches 4.08 m
-  along the track from the pad's middle at the swoop's normal height. The
-  pads are drawn 18 m (K1) and 20 m (TSL) long, so that stays on the
-  drawn pad. This reach was chosen over a new test against the pad's
-  footprint on the ground. It keeps the original swept two-sphere test,
-  its timing and its fall-off with height, and changes only one number
-  per pad, taken from the pad's model and the track. A footprint test
-  would need the pad's turn and a new height limit of our own making.
-- Ours:       `session::minigame::pad_reach`, `sim::minigame::Follower::reach`,
-  `sim::minigame::Course::touch`
+- Status:     fixed (approved 2026-12-05 by David).
+- Ours:       Each accel pad gets a reach. The accel pads are the models
+  `mgf_accelpad01` in K1 and `mgf_acpad` in TSL. The reach is the
+  hypotenuse of the pad's drawn half width and of the height at which the
+  main character's track passes over the pad. The half width is 4.08 m in
+  both games. The pad is met when the main character's middle comes within
+  the reach, or within the two spheres when they reach further. So the
+  swoop meets the pad anywhere over its width at its normal height. Taris
+  keeps the original reach, because its 3 m spheres already reach 5.66 m
+  to the side. A pad farther across the ground from the main character's
+  track than `PAD_NEAR` keeps the original reach. Tatooine's and Manaan's
+  unused pads, parked 1.6 km and more away, are such pads. A jump high
+  over a pad still misses it. Mines, other followers and obstacles are
+  unchanged. When a script changes a pad's sphere (`SWMG_SetSphereRadius`),
+  that pad loses its reach and the two spheres alone decide the hit. No
+  script of the games' races calls it. The reach is a sphere, so it also
+  reaches 4.08 m along the track from the pad's middle at the swoop's
+  normal height. The pads are drawn 18 m (K1) and 20 m (TSL) long, so
+  that stays on the drawn pad. This reach was chosen over a new test
+  against the pad's footprint on the ground. It keeps the original swept
+  two-sphere test, its timing and its fall-off with height, and changes
+  only one number per pad, taken from the pad's model and the track. A
+  footprint test would need the pad's turn and a new height limit of our
+  own making. The code is `session::minigame::accel_reach` and `PAD_NEAR`,
+  `sim::minigame::Follower::reach`, `sim::minigame::Mover::reach` and
+  `sim::minigame::Course::pad_reach`.
 - Evidence:   `kjk sim probes --only "minigame swoop"`
   (`accel_pad_met_over_its_width`). The reporter's Telos flight of
   https://github.com/kjk-engine/kjk/issues/1052 met 14 of 23 pads. Along

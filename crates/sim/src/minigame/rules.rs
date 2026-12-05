@@ -262,9 +262,10 @@ pub struct Follower {
     pub loops: i32,
     pub radius: f32,
     /// How near the main character's middle must come to an accel pad's
-    /// middle to meet it, when that is more than the two radii: the pad's
-    /// drawn half width at the height the main character's track passes
-    /// over it (QUIRKS.md Q-0766); 0 for anything else.
+    /// middle to meet it, when that is more than the two radii (QUIRKS.md
+    /// Q-0766). The reach covers the pad's drawn half width at the height
+    /// where the main character's track passes over the pad. Anything that
+    /// is not an accel pad has 0.
     pub reach: f32,
     pub invince_ms: u32,
     pub hp: i32,

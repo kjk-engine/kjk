@@ -60,6 +60,10 @@ pub struct Mover {
     pub hp: i32,
     pub max_hp: i32,
     pub radius: f32,
+    /// An accel pad's reach (`Follower::reach`). A script that changes the
+    /// pad's sphere (`SWMG_SetSphereRadius`) sets it to 0, so the two
+    /// spheres alone decide the hit again.
+    pub reach: f32,
     pub invulnerable_until: u64,
     pub alive: bool,
     /// When it died (course ms); 0 while alive.
@@ -286,6 +290,7 @@ impl Course {
                 hp: follower.hp,
                 max_hp: follower.max_hp,
                 radius: follower.radius,
+                reach: follower.reach,
                 invulnerable_until: 0,
                 alive: true,
                 died: 0,
@@ -1322,18 +1327,12 @@ impl Course {
         self.bullets = flying;
     }
 
-    /// How near the player's middle comes to trigger enemy `n`'s to meet
-    /// it: the two spheres, or an accel pad's `reach` if more (QUIRKS.md
-    /// Q-0766). A pad whose sphere a script has changed
-    /// (`SWMG_SetSphereRadius`) keeps the spheres alone.
-    pub fn pad_reach(&self, rules: &Rules, n: usize) -> f32 {
-        let spheres = self.movers[0].radius + self.movers[n].radius;
-        let pad = &rules.enemies[n - 1];
-        if self.movers[n].radius == pad.radius {
-            spheres.max(pad.reach)
-        } else {
-            spheres
-        }
+    /// How near the main character's middle must come to the middle of
+    /// trigger enemy `n` to meet it. This is the sum of the two spheres'
+    /// radii, or the enemy's own `reach` when that is more (QUIRKS.md
+    /// Q-0766).
+    pub fn pad_reach(&self, n: usize) -> f32 {
+        (self.movers[0].radius + self.movers[n].radius).max(self.movers[n].reach)
     }
 
     /// The player meets enemies it may pass through and obstacles, each
@@ -1345,8 +1344,8 @@ impl Course {
     /// sphere on a pad's or an obstacle's box (heights left out [verify]);
     /// a TSL race (`Rules::tsl`) as its executable does, along the ways
     /// they came this step (`before`): a pad where the two spheres' ways
-    /// come within their radii (an accel pad's `reach` if more: QUIRKS.md
-    /// Q-0766), an obstacle where the player's middle passes into its box
+    /// come within their radii (or within an accel pad's `reach`, see
+    /// `pad_reach`), an obstacle where the player's middle passes into its box
     /// (a jump clears them).
     fn touch(&mut self, rules: &Rules, before: &[Option<Vec3>], raised: &mut Vec<Raised>) {
         let Some(player) = self.position(rules, 0) else {
@@ -1369,7 +1368,7 @@ impl Course {
                 if !mover.alive || !rules.enemies[n - 1].trigger {
                     continue;
                 }
-                let reach = self.pad_reach(rules, n);
+                let reach = self.pad_reach(n);
                 self.position(rules, n).is_some_and(|there| {
                     let then = before.get(n).copied().flatten().unwrap_or(there);
                     closest_between((was, player), (then, there)) < reach
@@ -1546,6 +1545,7 @@ impl Course {
             out.u32(mover.hp as u32);
             out.u32(mover.max_hp as u32);
             out.f32(mover.radius);
+            out.f32(mover.reach);
             out.u64(mover.invulnerable_until);
             out.u8(u8::from(mover.alive));
             out.u64(mover.died);
@@ -1661,6 +1661,11 @@ impl Course {
             let hp = input.u32()? as i32;
             let max_hp = input.u32()? as i32;
             let radius = input.f32()?;
+            let reach = if input.since(crate::since::snapshot::FIX_1052) {
+                input.f32()?
+            } else {
+                0.0
+            };
             let invulnerable_until = input.u64()?;
             let alive = input.u8()? != 0;
             let died = input.u64()?;
@@ -1687,6 +1692,7 @@ impl Course {
                 hp,
                 max_hp,
                 radius,
+                reach,
                 invulnerable_until,
                 alive,
                 died,

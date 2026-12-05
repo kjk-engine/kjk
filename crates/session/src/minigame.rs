@@ -20,12 +20,12 @@ const TRACK_CLIP: &str = "track";
 /// An obstacle's half size across the ground when its model has no
 /// `hitbump` mesh (metres) [verify].
 const OBSTACLE_EXTENT: f32 = 2.0;
-/// The accel pads' models: K1's races', then TSL's.
+/// The accel pads' models. K1's races use the first and TSL's the second.
 const ACCEL_PADS: [&str; 2] = ["mgf_accelpad01", "mgf_acpad"];
 /// How far across the ground from the main character's track an accel pad
 /// may sit and still be on the course (metres). The races' pads sit within
-/// 23 m of it; Tatooine's and Manaan's unused ninth pads sit 1.6 km and
-/// more away.
+/// 23 m of it. Tatooine's and Manaan's unused pads sit 1.6 km and more
+/// away.
 const PAD_NEAR: f32 = 50.0;
 
 fn model(source: &dyn Source, name: &str) -> Option<Model> {
@@ -284,11 +284,11 @@ fn bump(source: &dyn Source, name: &str, place: [f32; 3]) -> ([f32; 3], [f32; 3]
     }
 }
 
-/// How near the main character's middle meets accel pad `pad` (QUIRKS.md
-/// Q-0766): anywhere over its drawn width, at the height the main
-/// character's track passes over the pad. 0 for a follower that is not an
-/// accel pad.
-fn pad_reach(source: &dyn Source, main: &Follower, pad: &Follower) -> f32 {
+/// How near the main character's middle must come to accel pad `pad` to
+/// meet it (QUIRKS.md Q-0766). The reach covers the pad's drawn width at
+/// the height where the main character's track passes over the pad. A
+/// follower that is not an accel pad gets 0.
+fn accel_reach(source: &dyn Source, main: &Follower, pad: &Follower) -> f32 {
     if !pad.trigger {
         return 0.0;
     }
@@ -312,16 +312,24 @@ fn pad_reach(source: &dyn Source, main: &Follower, pad: &Follower) -> f32 {
         })
         .fold(0.0, f32::max);
     match passing(&main.path, pad.path.at(0.0)) {
-        Some((across, height)) if across <= PAD_NEAR && height > 0.0 => {
+        Some(Pass { across, height }) if across <= PAD_NEAR && height > 0.0 => {
             (half_width * half_width + height * height).sqrt()
         }
         _ => 0.0,
     }
 }
 
+/// Where a track passes nearest a point, seen from above (metres).
+struct Pass {
+    /// How far from the point across the ground.
+    across: f32,
+    /// How high above the point.
+    height: f32,
+}
+
 /// Where track `path` passes nearest `at` seen from above, between its
-/// position keys: how far from `at` across the ground, and how high above it.
-fn passing(path: &Path, at: [f32; 3]) -> Option<(f32, f32)> {
+/// position keys.
+fn passing(path: &Path, at: [f32; 3]) -> Option<Pass> {
     let point = |offset: [f32; 3]| [0, 1, 2].map(|i| path.origin[i] + offset[i]);
     path.positions
         .windows(2)
@@ -336,9 +344,12 @@ fn passing(path: &Path, at: [f32; 3]) -> Option<(f32, f32)> {
             };
             let near = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t);
             let (x, y) = (near[0] - at[0], near[1] - at[1]);
-            ((x * x + y * y).sqrt(), near[2] - at[2])
+            Pass {
+                across: (x * x + y * y).sqrt(),
+                height: near[2] - at[2],
+            }
         })
-        .min_by(|x, y| x.0.total_cmp(&y.0))
+        .min_by(|x, y| x.across.total_cmp(&y.across))
 }
 
 /// A node's rest transform in its model's space (row-major, as `NodeIr`
@@ -482,7 +493,7 @@ pub fn rules(source: &dyn Source, ir: &MiniGameIr, per_player_hp: f32) -> Rules 
         .iter()
         .map(|enemy| {
             let mut enemy = follower(source, enemy, ir);
-            enemy.reach = pad_reach(source, &player, &enemy);
+            enemy.reach = accel_reach(source, &player, &enemy);
             enemy
         })
         .collect();
