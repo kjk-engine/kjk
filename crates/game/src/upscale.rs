@@ -464,7 +464,9 @@ fn resolve(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "taa_upscale");
-    let pairs = pass_times.as_ref().and_then(|times| times.pairs("taa_upscale", 1));
+    let pairs = pass_times
+        .as_ref()
+        .and_then(|times| times.pairs("taa_upscale", 1));
     if let (Some(times), Some(pairs)) = (&pass_times, &pairs) {
         times.tie(ctx.command_encoder(), post.source, pairs);
     }

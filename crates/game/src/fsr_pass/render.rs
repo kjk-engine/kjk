@@ -23,8 +23,8 @@ use sp_fidelity::fsr3upscaler::{
     ffx_fsr3_upscaler_get_jitter_offset, ffx_fsr3_upscaler_get_jitter_phase_count,
 };
 
-use super::{Fsr, FsrStarting, FsrStatus};
 use super::worker::{self, ContextKey, ContextReply, Dispatch, DispatchReply, Request};
+use super::{Fsr, FsrStarting, FsrStatus};
 
 /// Timestamp pairs FSR's passes can write in a frame (`KJK_PASS_TIMES=1`).
 const TIMED_PASSES: u32 = 24;
@@ -172,7 +172,7 @@ fn extract(
         let Ok(mut render) = commands.get_entity(entity) else {
             continue;
         };
-        let (had_fsr, had_starting) = had.get(entity).unwrap_or_default();
+        let (had_fsr, had_starting) = had.get(entity).unwrap_or((false, false));
         match starting {
             Some(starting) if camera.is_active => {
                 render.insert(*starting);
@@ -236,10 +236,14 @@ fn flags() -> u32 {
 
 // FSR 2 reads the same flags and the same jitter sequence as FSR 3.1.
 const _: () = assert!(
-    sp_fidelity::fsr2::FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE == FFX_FSR3UPSCALER_ENABLE_HIGH_DYNAMIC_RANGE
-        && sp_fidelity::fsr2::FFX_FSR2_ENABLE_DEPTH_INVERTED == FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED
-        && sp_fidelity::fsr2::FFX_FSR2_ENABLE_DEPTH_INFINITE == FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE
-        && sp_fidelity::fsr2::FFX_FSR2_ENABLE_AUTO_EXPOSURE == FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE
+    sp_fidelity::fsr2::FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE
+        == FFX_FSR3UPSCALER_ENABLE_HIGH_DYNAMIC_RANGE
+        && sp_fidelity::fsr2::FFX_FSR2_ENABLE_DEPTH_INVERTED
+            == FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED
+        && sp_fidelity::fsr2::FFX_FSR2_ENABLE_DEPTH_INFINITE
+            == FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE
+        && sp_fidelity::fsr2::FFX_FSR2_ENABLE_AUTO_EXPOSURE
+            == FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE
 );
 
 fn context_key(window: UVec2, drawn: UVec2) -> ContextKey {
@@ -274,7 +278,10 @@ fn prepare(
     let Some(worker) = worker else {
         return;
     };
-    let mut state = worker.state.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut state = worker
+        .state
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     // The player picked FSR again after it failed: every context is asked
     // for anew.
     let attempt = status.attempt();
@@ -307,8 +314,8 @@ fn prepare(
             commands.entity(entity).insert(now);
         }
         if let Some(mut jitter) = jitter {
-            let phases = ffx_fsr3_upscaler_get_jitter_phase_count(drawn.x as i32, window.x as i32)
-                .max(1);
+            let phases =
+                ffx_fsr3_upscaler_get_jitter_phase_count(drawn.x as i32, window.x as i32).max(1);
             let index = (frame.0 % phases as u32) as i32;
             if let Ok((x, y)) = ffx_fsr3_upscaler_get_jitter_offset(index, phases) {
                 jitter.offset = Vec2::new(x, y);
@@ -345,14 +352,20 @@ fn upscale(
     let (Some(depth), Some(motion)) = (&prepass.depth, &prepass.motion_vectors) else {
         return;
     };
-    let mut state = worker.state.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut state = worker
+        .state
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     state.take_contexts(&status);
     let window = extracted.viewport.zw();
     let key = context_key(window, drawn.0);
     if state.ready != Some(key) || state.asked != Some(key) {
         if !state.said_waiting {
             state.said_waiting = true;
-            info!("fsr: waiting for the context of a {}x{} frame", window.x, window.y);
+            info!(
+                "fsr: waiting for the context of a {}x{} frame",
+                window.x, window.y
+            );
         }
         return;
     }

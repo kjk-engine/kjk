@@ -132,7 +132,9 @@ pub fn note_fact(line: &str) {
 
 /// The facts of this build and machine a crash and a report carry.
 pub fn facts() -> String {
-    let learned = LEARNED.lock().map_or_else(|_| String::new(), |learned| learned.clone());
+    let learned = LEARNED
+        .lock()
+        .map_or_else(|_| String::new(), |learned| learned.clone());
     format!(
         "kjk {} ({})\nos {} {}\n{learned}",
         env!("KJK_VERSION"),
@@ -160,9 +162,12 @@ pub fn install_hook(folder: PathBuf, facts: String) {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if CAUGHT.with(|caught| caught.borrow().is_some()) {
-            let said = format!("{} at {}", panic_text(info.payload()), info
-                .location()
-                .map_or_else(|| "an unknown place".into(), ToString::to_string));
+            let said = format!(
+                "{} at {}",
+                panic_text(info.payload()),
+                info.location()
+                    .map_or_else(|| "an unknown place".into(), ToString::to_string)
+            );
             CAUGHT.with(|caught| *caught.borrow_mut() = Some(Some(said)));
             return;
         }

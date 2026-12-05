@@ -26,9 +26,8 @@ use std::time::Instant;
 use bevy::log::{info, warn};
 use bevy::math::{UVec2, Vec2};
 use sp_fidelity::fsr2::{
-    FfxFsr2Context, FfxFsr2ContextDescription, FfxFsr2DispatchDescription,
-    ffx_fsr2_context_create, ffx_fsr2_context_destroy, ffx_fsr2_context_dispatch,
-    ffx_fsr2_context_get_gpu_memory_usage,
+    FfxFsr2Context, FfxFsr2ContextDescription, FfxFsr2DispatchDescription, ffx_fsr2_context_create,
+    ffx_fsr2_context_destroy, ffx_fsr2_context_dispatch, ffx_fsr2_context_get_gpu_memory_usage,
 };
 use sp_fidelity::fsr3upscaler::{
     FfxFsr3UpscalerContext, FfxFsr3UpscalerContextDescription, FfxFsr3UpscalerDispatchDescription,
@@ -39,7 +38,8 @@ use sp_fidelity::fsr3upscaler::{
 use sp_fidelity::interface::FfxInterfaceRef;
 use sp_fidelity::types::{
     FFX_RESOURCE_STATE_COMPUTE_READ, FFX_RESOURCE_STATE_UNORDERED_ACCESS,
-    FfxCreateResourceDescription, FfxDimensions2D, FfxEffect, FfxFloatCoords2D, FfxMsgType, FfxResource, FfxResourceDescription,
+    FfxCreateResourceDescription, FfxDimensions2D, FfxEffect, FfxFloatCoords2D, FfxMsgType,
+    FfxResource, FfxResourceDescription,
 };
 use sp_fidelity_wgpu::{FfxWgpuBackend, FfxWgpuPassTimestamps, ffx_get_interface_wgpu};
 
@@ -119,7 +119,7 @@ enum Context {
         /// The dilated depth, the dilated motion vectors and the
         /// reconstructed previous nearest depth, with the SDK's description
         /// of each.
-        shared: [(wgpu::Texture, FfxResourceDescription); 3],
+        shared: Box<[(wgpu::Texture, FfxResourceDescription); 3]>,
     },
 }
 
@@ -185,7 +185,10 @@ fn run(
                 }
                 let made = crate::crash::catch_panic(|| create(&backend, &interface, key))
                     .map_err(|panic| {
-                        format!("FSR {} panicked while it made its context: {panic}", version())
+                        format!(
+                            "FSR {} panicked while it made its context: {panic}",
+                            version()
+                        )
                     })
                     .and_then(|made| made);
                 let reply = match made {
@@ -205,7 +208,10 @@ fn run(
                         recorded.unwrap_or_else(|panic| {
                             // A context that panicked is not trusted again.
                             live = None;
-                            Err(format!("FSR {} panicked while it recorded a frame: {panic}", version()))
+                            Err(format!(
+                                "FSR {} panicked while it recorded a frame: {panic}",
+                                version()
+                            ))
                         })
                     }
                     _ => Err("no context for this frame's sizes".into()),
@@ -244,11 +250,7 @@ fn message(kind: FfxMsgType, text: &str) {
 
 /// Makes a context, and for FSR 3.1 its shared textures. Logs how long that
 /// took and how much GPU memory the context uses.
-fn create(
-    backend: &Backend,
-    interface: &FfxInterfaceRef,
-    key: ContextKey,
-) -> Result<Live, String> {
+fn create(backend: &Backend, interface: &FfxInterfaceRef, key: ContextKey) -> Result<Live, String> {
     if forced_failure() {
         panic!("KJK_FSR_FAIL=1 makes every FSR context fail");
     }
@@ -327,11 +329,11 @@ fn create_fsr3(
             .map(|texture| (texture, description.resource_description))
             .map_err(|code| format!("a shared texture could not be made ({code:#x})"))
     };
-    let shared = [
+    let shared = Box::new([
         make(&descriptions.dilated_depth)?,
         make(&descriptions.dilated_motion_vectors)?,
         make(&descriptions.reconstructed_prev_nearest_depth)?,
-    ];
+    ]);
     Ok(Context::Fsr3 { context, shared })
 }
 
@@ -445,7 +447,13 @@ fn dispatch(
             ),
             (
                 Context::Fsr3 { context, .. },
-                Some([dilated_depth, dilated_motion_vectors, reconstructed_prev_nearest_depth]),
+                Some(
+                    [
+                        dilated_depth,
+                        dilated_motion_vectors,
+                        reconstructed_prev_nearest_depth,
+                    ],
+                ),
             ) => ffx_fsr3_upscaler_context_dispatch(
                 context,
                 &FfxFsr3UpscalerDispatchDescription {

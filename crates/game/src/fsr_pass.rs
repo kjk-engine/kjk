@@ -103,7 +103,10 @@ struct Shared {
 #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
 impl FsrStatus {
     fn failure_slot(&self) -> std::sync::MutexGuard<'_, Option<FsrFailure>> {
-        self.0.failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0
+            .failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn now(&self) -> FsrNow {

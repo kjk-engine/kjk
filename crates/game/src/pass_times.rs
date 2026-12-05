@@ -85,7 +85,12 @@ impl Plugin for PassTimesPlugin {
             return;
         }
         let device = device.clone();
-        let period_ns = f64::from(render_app.world().resource::<RenderQueue>().get_timestamp_period());
+        let period_ns = f64::from(
+            render_app
+                .world()
+                .resource::<RenderQueue>()
+                .get_timestamp_period(),
+        );
         render_app.insert_resource(PassTimes(Mutex::new(Inner {
             device,
             period_ns,
@@ -191,7 +196,12 @@ impl PassTimes {
 
     /// Records the tie pass of `pairs`: one thread that reads a texel of
     /// `input`, which ends once `input` is drawn.
-    pub(crate) fn tie(&self, encoder: &mut wgpu::CommandEncoder, input: &wgpu::TextureView, pairs: &Pairs) {
+    pub(crate) fn tie(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        input: &wgpu::TextureView,
+        pairs: &Pairs,
+    ) {
         let Ok(mut inner) = self.0.lock() else {
             return;
         };
@@ -374,7 +384,9 @@ fn read_back(times: Option<Res<PassTimes>>) {
                 let stamps: Option<Vec<u64>> = read.slice(..).get_mapped_range().ok().map(|data| {
                     (0..used as usize * 2)
                         .map(|at| {
-                            u64::from_le_bytes(data[at * 8..at * 8 + 8].try_into().expect("8 bytes"))
+                            u64::from_le_bytes(
+                                data[at * 8..at * 8 + 8].try_into().expect("8 bytes"),
+                            )
                         })
                         .collect()
                 });
