@@ -917,6 +917,13 @@ impl Save {
         });
         snapshot.place = level.place();
         snapshot.seats_held = self.seats_for(seats);
+        // Nobody sits anywhere yet: every guest's character is parked with
+        // all its gear, unbound, and the host binds the players who join
+        // (`SimWorld::seat_player`). A player alone has the protagonist and
+        // the party's companions. Whether the session is a multi-PC one is
+        // the save's own flag (`Snapshot::multi_pc`), never guessed from
+        // its roster.
+        crate::world::co_pcs::unbind_all(&mut snapshot.pc_roster, &mut snapshot.seat_players);
         // The world makes its droids again (`crate::remote`).
         snapshot.remotes.clear();
         // A loaded game shows no video effect. TSL's executable writes no
@@ -1086,14 +1093,17 @@ impl Save {
 
     /// The seats a session asking for `seats` holds going on from this
     /// save: as many, or more when the save has players of its own past
-    /// them (each keeps its seat).
+    /// them (each keeps its seat). A guest's character in a multi-PC save
+    /// is no seat's (`Snapshot::pc_roster`): it keeps none.
     pub fn seats_for(&self, seats: u8) -> u8 {
         let players = self
             .snapshot
             .entities
             .iter()
             .filter_map(|entity| match entity.kind {
-                Kind::Avatar(seat) => Some(seat.0.saturating_add(1)),
+                Kind::Avatar(seat) if self.snapshot.pc_entry(seat.0).is_none() => {
+                    Some(seat.0.saturating_add(1))
+                }
                 _ => None,
             })
             .max()

@@ -19,6 +19,9 @@ pub(super) fn seat_actions(
     let catalog = library.items();
     let mut handled = false;
     let mut casts = Vec::new();
+    // The guests' characters that picked a second class this step, once
+    // for each pick (`second_class`).
+    let mut picked: Vec<ObjectId> = Vec::new();
     for (seat, action) in inputs.actions() {
         // Containers are `world::containers`'.
         if action.container().is_some() {
@@ -301,6 +304,31 @@ pub(super) fn seat_actions(
                         state.use_item(library, view, out, who, *item, ObjectId(*target))
                     })
                     .map(|cast| casts.extend(cast))
+            }
+            // A guest's making, claiming and warping of its own character,
+            // and the host's orders about who sits where, are
+            // `world::co_pcs`'.
+            Action::CreateCharacter { .. }
+            | Action::ClaimPc { .. }
+            | Action::WarpToLeader
+            | Action::Host(_) => {
+                continue;
+            }
+            Action::PickMulticlass { who, class } => {
+                let who = ObjectId(who.0);
+                let before = picked.iter().filter(|&&id| id == who).count();
+                match view.co_pc(who) {
+                    Some(pc) if pc.seat == Some(seat.0) => {
+                        second_class(library, view, state, out, pc, *class, before)
+                            .inspect(|()| picked.push(who))
+                    }
+                    Some(pc) => Err(crate::notice::Notice::NotYours {
+                        by: pc.seat.map(crate::input::Seat),
+                    }),
+                    None => Err(crate::notice::Notice::PcRefused(
+                        crate::notice::PcRefusal::NoSuchCharacter,
+                    )),
+                }
             }
             // A trade is the body's the seat acts through (`open_store`): the
             // companion leading, for the first seat while one leads.
@@ -586,4 +614,46 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
         state.last.insert((object.0, script::last::USED), user.0);
         raise_by(view, state, object, Hook::Used, Some(user), user);
     }
+}
+
+/// A guest's character `pc` takes up `class` as a second class
+/// (`Action::PickMulticlass`), with no levels in it yet, as the
+/// protagonist's `AddMultiClass` took one up. Refused unless it has a pick
+/// left (`CoPc::pending_tier`, less the `picked` it made this step), the
+/// class is a second class its own classes lead to
+/// (`Classes::second_classes`), and it has not taken that class already.
+/// The pick spends one (`Change::ConsumePcTier`). It gives no XP: the
+/// protagonist's unlock gave the party the XP of the protagonist's next
+/// level, and a guest's character levels on the party's XP as every member
+/// does, so a pick can never add XP to the party.
+fn second_class(
+    library: &script::Library,
+    view: &View,
+    state: &mut State,
+    out: &mut Out,
+    pc: &script::CoPc,
+    class: u8,
+    picked: usize,
+) -> Result<(), crate::notice::Notice> {
+    let refused = crate::notice::Notice::PcRefused(crate::notice::PcRefusal::NoClassToPick);
+    if usize::from(pc.pending_tier) <= picked {
+        return Err(refused);
+    }
+    let character = (view.thing(pc.id))
+        .and_then(|thing| thing.character)
+        .ok_or_else(|| refused.clone())?;
+    let sheet = out.sheet(pc.id, character.worn);
+    let mut career = script::levelling::career(view, state, pc.id, &sheet, 0);
+    let classes = library.classes();
+    let leads_to = career
+        .iter()
+        .any(|&(base, _)| classes.second_classes(base).contains(&class));
+    if !leads_to || career.iter().any(|&(had, _)| had == class) {
+        return Err(refused);
+    }
+    career.push((class, 0));
+    state.careers.insert(pc.id.0, career);
+    out.changes
+        .push(script::Change::ConsumePcTier { slot: pc.slot });
+    Ok(())
 }

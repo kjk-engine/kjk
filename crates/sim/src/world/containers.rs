@@ -321,7 +321,12 @@ pub(super) fn containers(
             | Action::PickStance { .. }
             | Action::JoinTalks(_)
             | Action::Screen(_)
-            | Action::DialogPick(_) => continue,
+            | Action::DialogPick(_)
+            | Action::CreateCharacter { .. }
+            | Action::ClaimPc { .. }
+            | Action::PickMulticlass { .. }
+            | Action::WarpToLeader
+            | Action::Host(_) => continue,
             Action::Close(_) => {
                 object.state.tenants &= !bit;
                 if object.state.tenants == 0 {

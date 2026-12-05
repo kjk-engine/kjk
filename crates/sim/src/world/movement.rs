@@ -335,9 +335,10 @@ pub(super) fn move_actors(
         Res<super::Rules>,
         Res<super::RuleBookRes>,
     ),
-    (objects, made): (
+    (objects, made, slots): (
         Query<&Object>,
         Query<(&Id, &Object, &Placed), Without<Player>>,
+        Query<(&Id, &PcSlot)>,
     ),
     mut actors: Query<(
         &Id,
@@ -702,9 +703,15 @@ pub(super) fn move_actors(
         let own_body = object
             .and_then(|object| object.facts.as_ref())
             .and_then(|facts| facts.body.as_ref());
+        // A player character's persona is kept under its slot, whatever
+        // seat plays it (`co_pcs`).
         let appearance = own_body.map(|body| body.appearance).or_else(|| {
-            avatar
-                .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
+            let slot = slots
+                .iter()
+                .find(|(of, _)| of.0 == id.0)
+                .map(|(_, slot)| Seat(slot.0));
+            slot.or(avatar.map(|avatar| avatar.0))
+                .and_then(|slot| crate::persona::of(&personas.0, slot))
                 .map(|persona| persona.appearance)
         });
         let rates = || {

@@ -151,6 +151,11 @@ pub fn persona_name() -> Option<String> {
     Some(client().ok()?.friends().name())
 }
 
+/// This player's Steam ID, where Steam is open.
+pub fn own_id() -> Option<u64> {
+    Some(client().ok()?.user().steam_id().raw())
+}
+
 /// What a host hands Steam to give a friend who joins it.
 /// Opens Steam's dialog that invites friends to the game `host` (a Steam
 /// ID) hosts. An invite carries the connect string, as "Join Game" does.

@@ -837,8 +837,13 @@ fn members(
             (None, None, None) => (Vec::new(), Vec::new(), None),
         };
         let portrait = portrait.or_else(|| assets.portrait_of(&data?.template, step));
-        let dresses =
-            at == 0 || (own == sim::Seat(0) && fighter.mind.driver.is_none_or(|seat| seat == own));
+        // A player equips and levels the character they play and their own
+        // character. The host also does so for a companion nobody else
+        // plays, as before; never for a guest's character.
+        let host_dresses = own == sim::Seat(0)
+            && crate::co_pcs::guest_slot(entity).is_none()
+            && fighter.mind.driver.is_none_or(|seat| seat == own);
+        let dresses = at == 0 || crate::co_pcs::is_own(snapshot, own, entity) || host_dresses;
         let may_level = dresses
             && level
                 .and_then(|level| level.scripts())
@@ -1365,15 +1370,64 @@ fn show(
     }
     // The level the member shown may take next, from its ranks now (a level
     // taken, or another member shown, moves it on).
+    let (pending_tier, pc_slot) = party
+        .get(viewed)
+        .and_then(|member| {
+            snapshot
+                .entities
+                .iter()
+                .find(|entity| entity.id.0 == member.id)
+                .and_then(|entity| match entity.kind {
+                    sim::Kind::Avatar(slot) if slot.0 > 0 => snapshot
+                        .pc_roster
+                        .iter()
+                        .find(|entry| entry.slot == slot.0)
+                        .map(|entry| (entry.pending_tier, Some(slot.0))),
+                    _ => None,
+                })
+        })
+        .unwrap_or((0, None));
     if let Some(me) = ui.vm.character.as_ref().filter(|me| me.may_level)
         && ui
             .vm
             .levelup
             .as_ref()
-            .map(|up| (up.who, up.level, up.unspent))
-            != Some((me.id, me.level.saturating_add(1), me.unspent))
+            .map(|up| (up.who, up.level, up.unspent, up.pending_tier))
+            != Some((me.id, me.level.saturating_add(1), me.unspent, pending_tier))
     {
-        ui.vm.levelup = Some(crate::script_screens::level_up(me, &made));
+        let mut up = crate::script_screens::level_up(me, &made);
+        up.pending_tier = pending_tier;
+        up.pc_slot = pc_slot;
+        if pending_tier > 0
+            && let (Some(member), Some(library)) = (party.get(viewed), &library)
+        {
+            let classes = library.classes();
+            let tsl = swap
+                .as_ref()
+                .is_some_and(|s| s.level.game() == sim::combat::passive::Game::Tsl);
+            let mut rows: Vec<u8> = member
+                .career
+                .iter()
+                .flat_map(|&(base, _)| classes.second_classes(base))
+                .filter(|row| !member.career.iter().any(|&(had, _)| had == *row))
+                .collect();
+            rows.sort_unstable();
+            rows.dedup();
+            if tsl && rows.iter().any(|&r| r >= 11) {
+                let light = member.sheet.good_evil >= 50;
+                rows.retain(|&r| r < 11 || if light { r <= 13 } else { r >= 14 });
+            }
+            up.multiclass_options = rows
+                .into_iter()
+                .map(|row| {
+                    let name = assets
+                        .cell_text("classes", usize::from(row), "name")
+                        .unwrap_or_else(Vec::new);
+                    (row, name)
+                })
+                .collect();
+        }
+        ui.vm.levelup = Some(up);
     }
     ui.vm.journal = library.map_or(Vec::new(), |library| {
         journal(

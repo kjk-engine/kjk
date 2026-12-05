@@ -432,6 +432,16 @@ pub const LOBBY_LEAVE: &str = "Leave";
 pub const LOBBY_INVITE: &str = "Invite Friends";
 pub const LOBBY_CHANGE_SAVE: &str = "Change Save";
 pub const LOBBY_START: &str = "Start Game";
+pub const LOBBY_CREATE_CHAR: &str = "Create Character";
+pub const LOBBY_EDIT_CHAR: &str = "Edit Character";
+/// The lobby's Create Character button for a guest who may not make a new
+/// character: the guest has a saved character of their own, or the saved
+/// characters and the new ones fill all three places for one (the host can
+/// retire a saved character to make room).
+pub const LOBBY_NO_ROOM: &str = "Cannot Make a New Character";
+pub const LOBBY_CREATING: &str = "Creating...";
+pub const LOBBY_NEW_PC: &str = "New Character";
+pub const LOBBY_NEEDS_CHAR: &str = "Create character...";
 pub const LOBBY_LOADING_HOST: &str = "The host is loading the game.";
 pub const LOBBY_CLOSED: &str = "The host closed the lobby.";
 pub const LOBBY_SETTINGS_GUEST: &str =
@@ -440,6 +450,47 @@ pub const LOBBY_OTHER_GAME: &str =
     "Choose a save of the same game. To host the other game, leave the lobby and host again.";
 /// The word before a character's level in a lobby slot ("Soldier, level 4").
 pub const LOBBY_LEVEL: &str = "level";
+/// The in-game menu's button that opens a guest's choice of what to play
+/// (`own_character`), and that screen's question.
+pub const OWN_CHARACTER: &str = "Your Character";
+pub const OWN_CHARACTER_ASK: &str = "Choose what to play.";
+/// The choice of a companion on that screen.
+pub const OWN_PLAY_COMPANION: &str = "Play a companion";
+/// The in-game menu's button that sends a guest's character to stand beside
+/// the party's leader.
+pub const WARP_TO_LEADER: &str = "Go to the Leader";
+/// The retire box's button.
+pub const RETIRE: &str = "Retire";
+
+/// A guest's choice of their own parked character `name`.
+pub fn own_take(name: &str) -> String {
+    format!("Play your character, {name}")
+}
+
+/// A guest's choice of the parked character `name` of `owner`, who is not
+/// in the game.
+pub fn own_borrow(name: &str, owner: &str) -> String {
+    format!("Borrow {name}, the character of {owner}")
+}
+
+/// The host's question before retiring the saved character `name`.
+pub fn retire_ask(name: &str) -> String {
+    format!(
+        "Retire {name} for good? {name} leaves the game, and everything {name} wears goes to the party's inventory. This cannot be undone."
+    )
+}
+
+/// The lobby's description of the saved character `name` of `owner`, for
+/// the host: choosing it asks whether to retire it.
+pub fn lobby_retire(name: &str, owner: &str) -> String {
+    format!("{name} is the character of {owner}. Choose {name} to retire the character for good.")
+}
+
+/// The lobby's description of the saved character `name` of `owner`, who
+/// is in the lobby: only they may play it.
+pub fn lobby_theirs(name: &str, owner: &str) -> String {
+    format!("{name} is the character of {owner}, who is here to play it.")
+}
 pub const GAME_KOTOR: &str = "Knights of the Old Republic";
 pub const GAME_KOTOR2: &str = "Knights of the Old Republic II";
 

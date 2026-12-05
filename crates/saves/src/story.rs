@@ -69,6 +69,9 @@ pub struct Story {
     /// What is kept of each module visited, by lowercase name.
     pub visited: BTreeMap<String, StoryModule>,
     pub hints: StoryHints,
+    /// Whether the session is a multi-PC one (`sim::Snapshot::multi_pc`).
+    /// A story written before it was kept has none (`Story::multi_pc`).
+    pub multi_pc: Option<bool>,
 }
 
 /// The next row to show of the gameplay hints, and of the story hints. KOTOR
@@ -162,6 +165,29 @@ pub struct StoryCharacter {
     /// Good and evil, 0 (dark) to 100 (light).
     pub alignment: u8,
     pub xp: i32,
+    /// Whether it is a guest's own character in a multi-PC session
+    /// (`sim::PcEntry`). Its `seat` then holds its slot (1 to 3), which is
+    /// no seat: it is restored parked, and the host binds its player again.
+    pub co_pc: bool,
+    /// The player whose character it is (`sim::PlayerId`), and their name.
+    pub player: u64,
+    pub player_name: String,
+    /// The second classes it may still pick (`sim::PcEntry::pending_tier`).
+    pub pending_tier: u8,
+    /// Its player's name, as a story written before `co_pc` was kept named
+    /// a guest's character: such a character is a guest's
+    /// (`StoryCharacter::is_co_pc`). Read, never written.
+    #[serde(skip_serializing)]
+    pub owner: String,
+}
+
+impl StoryCharacter {
+    /// Whether it is a guest's own character in a multi-PC session: it says
+    /// so (`co_pc`), or it is a player's character past the first seat that
+    /// a story written before `co_pc` gave an owner.
+    pub fn is_co_pc(&self) -> bool {
+        self.co_pc || (!self.owner.is_empty() && self.seat.is_some_and(|seat| seat > 0))
+    }
 }
 
 /// An item held: its template, and where and how.
@@ -378,18 +404,60 @@ impl Story {
             transit: script.transit.clone(),
             visited: visited(snapshot, script),
             hints: StoryHints::of(script.hints),
+            multi_pc: Some(snapshot.multi_pc),
             ..Story::default()
         }
     }
 
     /// The seats the story's players hold: one past the last of theirs, at
-    /// least one.
+    /// least one. A guest's character of a multi-PC session holds no seat.
     pub fn seats(&self) -> u8 {
         self.party
             .iter()
+            .filter(|character| !character.is_co_pc())
             .filter_map(|character| character.seat)
             .max()
             .map_or(1, |seat| seat.saturating_add(1))
+    }
+
+    /// Whether its guests' characters can be restored: each in a slot of 1
+    /// to 3 (`StoryCharacter::seat`), no slot twice, and no player's id on
+    /// two of them, as the snapshot's roster allows (`sim::PcEntry`).
+    pub fn check_guests(&self) -> Result<(), String> {
+        let guests: Vec<&StoryCharacter> = self
+            .party
+            .iter()
+            .filter(|character| character.is_co_pc())
+            .collect();
+        for (at, character) in guests.iter().enumerate() {
+            let slot = character.seat.unwrap_or(0);
+            if !(1..=3).contains(&slot) {
+                return Err(format!(
+                    "the story's guest character {:?} is in slot {slot}, not 1 to 3",
+                    character.name
+                ));
+            }
+            let before = &guests[..at];
+            if before.iter().any(|other| other.seat == character.seat) {
+                return Err(format!("the story has two guest characters in slot {slot}"));
+            }
+            if character.player != 0 && before.iter().any(|other| other.player == character.player)
+            {
+                return Err(format!(
+                    "the story gives one player two guest characters, in slot {slot} and another"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the story is of a multi-PC session: its own flag, or, for a
+    /// story written before the flag was kept, whether it has a guest's
+    /// character (`StoryCharacter::is_co_pc`). That guess is read once, as
+    /// the story is restored, and every story written since says the flag.
+    pub fn multi_pc(&self) -> bool {
+        self.multi_pc
+            .unwrap_or_else(|| self.party.iter().any(StoryCharacter::is_co_pc))
     }
 
     /// What scripts changed of how factions stand, by cell: `standings`,
@@ -553,15 +621,20 @@ fn characters(snapshot: &Snapshot, script: &State) -> Vec<StoryCharacter> {
             .personas
             .iter()
             .find(|persona| persona.seat == seat);
+        let entry = snapshot.pc_entry(seat.0);
         let base = StoryCharacter {
             seat: Some(seat.0),
-            member: true,
+            member: entry.is_none_or(|e| e.in_world()),
             leader: seat.0 == 0 && party.leader.is_none(),
             name: persona.map_or_else(String::new, |persona| persona.name.clone()),
             appearance: persona.map_or(0, |persona| persona.appearance),
             gender: persona.map_or(0, |persona| persona.gender),
             portrait: persona.map_or(0, |persona| persona.portrait),
             xp: script.xp.get(&sim::inventory::PARTY).copied().unwrap_or(0),
+            co_pc: entry.is_some(),
+            player: entry.map_or(0, |e| e.player.0),
+            player_name: entry.map_or_else(String::new, |e| e.name.clone()),
+            pending_tier: entry.map_or(0, |e| e.pending_tier),
             ..StoryCharacter::default()
         };
         out.push(character(

@@ -46,16 +46,19 @@ impl Told {
             input,
             crate::since::snapshot::REEL_NOTES,
             crate::since::snapshot::FEAT_COOP_SHARED_TALK,
+            crate::since::snapshot::FEAT_MULTI_PC_COOP,
         )
     }
 
     /// As bytes carry it whose format gained `Conversation::clip_from_ms`
-    /// at `clip` and `Conversation::chosen` at `chosen` (a snapshot's, or a
+    /// at `clip`, `Conversation::chosen` at `chosen`, and
+    /// `Conversation::initiator` at `initiator` (a snapshot's, or a
     /// save's scripts' state).
     pub(crate) fn decode_since(
         input: &mut Reader,
         clip: crate::wire::Since,
         chosen: crate::wire::Since,
+        initiator: crate::wire::Since,
     ) -> Result<Told, DecodeError> {
         let mut told = Told::default();
         for _ in 0..input.u32()? {
@@ -127,6 +130,11 @@ impl Told {
             } else {
                 None
             };
+            let initiator = if input.since(initiator) {
+                ObjectId(input.u32()?)
+            } else {
+                listener
+            };
             told.conversations.push(Conversation {
                 id,
                 dialog,
@@ -163,6 +171,7 @@ impl Told {
                 lock_head,
                 clip_from_ms,
                 chosen,
+                initiator,
             });
         }
         for _ in 0..input.u32()? {
@@ -267,6 +276,7 @@ pub(super) fn encode_told(
                 out.u64(shown.until_ms);
             }
         }
+        out.u32(c.initiator.0);
     }
     out.u32(barks.len() as u32);
     for bark in barks {

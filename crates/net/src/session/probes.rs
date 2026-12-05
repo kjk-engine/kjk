@@ -365,6 +365,7 @@ fn credentials(name: &str) -> Credentials {
         games: Vec::new(),
         name: name.to_string(),
         reconnect: None,
+        player: 0,
     }
 }
 
@@ -813,6 +814,8 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 | ServerEvent::LobbyLeft { .. }
                 | ServerEvent::LobbyChoose { .. }
                 | ServerEvent::LobbyReady { .. }
+                | ServerEvent::LobbySubmitCharacter { .. }
+                | ServerEvent::LobbyCreating { .. }
                 | ServerEvent::Moved { .. } => {}
             }
         }

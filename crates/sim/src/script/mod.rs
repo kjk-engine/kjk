@@ -2402,6 +2402,33 @@ pub struct View<'a> {
     /// Whether a conversation holds the world this step (S1,
     /// `world::scene::Held`).
     pub held: bool,
+    /// Whether the session is a multi-PC one (`Snapshot::multi_pc`): only
+    /// then does what scripts do to the protagonist reach the guests'
+    /// characters (alignment, feats, powers, second classes, gear, looks).
+    pub multi_pc: bool,
+    /// The guests' characters standing in the area, in slot order. They are
+    /// not in `party`, so `GetFirstPC` and `GetNextPC` never give them;
+    /// `GetIsPC` and the checks of a conversation one of them started do.
+    pub co_pcs: &'a [CoPc],
+}
+
+/// A guest's character standing in the area, as the scripts see it
+/// (`View::co_pcs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoPc {
+    pub id: ObjectId,
+    /// The seat bound to it, if any (`PcEntry::seat`).
+    pub seat: Option<u8>,
+    pub slot: u8,
+    /// The second classes it may still pick (`PcEntry::pending_tier`).
+    pub pending_tier: u8,
+}
+
+impl View<'_> {
+    /// The guest's character `id`, if it is one standing in the area.
+    pub fn co_pc(&self, id: ObjectId) -> Option<&CoPc> {
+        self.co_pcs.iter().find(|pc| pc.id == id)
+    }
 }
 
 /// A power cast this step (`world::powers`), for its impact script (I22
@@ -2932,6 +2959,18 @@ pub enum Change {
     Place { object: ObjectId, to: [f32; 3] },
     /// `who` out of stealth mode (a conversation began with it).
     Unstealth { who: ObjectId },
+    /// Mirror Protagonist's new `good_evil` (0..=100) to all Guest Co-PCs (including `Away`).
+    MirrorAlignment { good_evil: u8 },
+    /// Mirror a story-granted feat on Protagonist to all Guest Co-PCs (including `Away`).
+    MirrorFeat { feat: u16 },
+    /// Mirror a story-granted Force power on Protagonist to all Guest Co-PCs (including `Away`).
+    MirrorSpell { row: u16 },
+    /// Protagonist unlocked Jedi / Prestige multiclass: bump `pending_tier` on all Guest Co-PCs.
+    PcTierUnlock,
+    /// Consume one `pending_tier` on Guest Co-PC `slot` after `Action::PickMulticlass`.
+    ConsumePcTier { slot: u8 },
+    /// Grant one basic non-plot saber and/or Jedi robe per Guest Co-PC into `PARTY`.
+    MirrorPcGear { saber: bool, robe: bool },
 }
 
 /// Who a conversation brings to it as it begins (`Change::Gather`).
@@ -5387,7 +5426,11 @@ pub(crate) fn forfeit_equip(
     who: ObjectId,
     (item, slot): (u32, u8),
 ) {
-    if state.party.forfeit == 0 || !in_party(view, state, who) {
+    if state.party.forfeit == 0
+        || !in_party(view, state, who)
+        || view.co_pc(who).is_some()
+        || view.seat_of(who).is_some_and(|seat| seat != 0)
+    {
         return;
     }
     let broken = state

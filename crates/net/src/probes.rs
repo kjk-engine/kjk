@@ -433,6 +433,7 @@ pub fn wire_probes() -> Probes {
             proof: Some([13; PROOF_LEN]),
             credentials: Credentials {
                 reconnect: Some(8),
+                player: 9,
                 ..host_credentials()
             },
         },
@@ -843,6 +844,7 @@ fn host_credentials() -> Credentials {
         }],
         name: "host".to_string(),
         reconnect: None,
+        player: 0,
     }
 }
 
@@ -1527,6 +1529,7 @@ pub fn handshake() -> Probes {
         build: "b".repeat(MAX_TEXT),
         name: "n".repeat(MAX_TEXT),
         reconnect: Some(u64::MAX),
+        player: u64::MAX,
         games: (0..MAX_GAMES).map(game).collect(),
     };
     let trimmed = Credentials {
@@ -1601,6 +1604,7 @@ fn variant(refusal: &Refusal) -> &'static str {
         Refusal::Left => "left",
         Refusal::Password { .. } => "password",
         Refusal::InUse => "in use",
+        Refusal::SamePlayer => "same player",
         Refusal::Stances { .. } => "stances",
     }
 }

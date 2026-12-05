@@ -43,13 +43,19 @@
 //!    take moves it. A guest flying a droid takes a companion the same
 //!    way, and the companion takes it off the droid (`remote::launch`).
 //!    The first seat cannot lead through a companion a guest plays either
-//!    (`scripts`' leader change refuses it).
+//!    (`scripts`' leader change refuses it);
+//! 5. in a multi-PC session a guest with its own character in the area
+//!    (`co_pcs`) is never given a companion unasked. One it asks for leaves
+//!    its character following the party on its own mind. Asking for its own
+//!    character back, or losing the companion and taking no other, gives
+//!    the seat its character again at once.
 //!
 //! `probes` checks it on the proving ground with two companions in the
 //! party (`kjk sim probes`), and that a save made alone, hosted for three
 //! (`Save::world`), gives its companions to the guests who join.
 
 use bevy_ecs::prelude::*;
+use bevy_ecs::query::Allow;
 
 use super::{Avatar, Fighting, Id, Inputs, Object, Player, SeatsHeld};
 use crate::combat::fighter::Life;
@@ -127,8 +133,9 @@ fn plays(
     inputs: &crate::input::TickInput,
     members: &[Member],
     players: &[Seat],
+    co_pcs: &[(Entity, SimId, Seat, u8)],
     held: u8,
-) -> Vec<(Seat, usize)> {
+) -> (Vec<(Seat, usize)>, Vec<Seat>) {
     use crate::action::Action;
     let state = &world.resource::<super::scripts::Scripts>().state;
     let busy = |id: SimId| {
@@ -141,7 +148,7 @@ fn plays(
     // A party conversation holds every player, whether or not its
     // participants list a guest's companion.
     if state.talk.party().is_some() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     // The bodies the first seat leads through this step, by body (`Lead`)
     // or by number (`SetLeader`): its switch comes before any take.
@@ -159,18 +166,38 @@ fn plays(
         })
         .collect();
     let mut granted: Vec<(Seat, usize)> = Vec::new();
+    let mut return_to_pc: Vec<Seat> = Vec::new();
     for (seat, action) in inputs.actions() {
         let (seat, Action::Play(body)) = (*seat, action) else {
             continue;
         };
+        // A seat driving a companion goes back to its own character.
+        if let Some(&(_, co_id, ..)) = co_pcs
+            .iter()
+            .find(|&&(_, id, owner, _)| id == *body && owner == seat)
+            && !players.contains(&seat)
+            && !return_to_pc.contains(&seat)
+            && granted.iter().all(|&(taker, _)| taker != seat)
+        {
+            let leaving = members.iter().find(|member| member.driver == Some(seat));
+            if !busy(co_id) && leaving.is_none_or(|member| !busy(member.id)) {
+                return_to_pc.push(seat);
+            }
+            continue;
+        }
         let Some(at) = members.iter().position(|member| member.id == *body) else {
             continue;
         };
         let wanted = &members[at];
+        let co_pc_body = co_pcs
+            .iter()
+            .find(|&&(_, _, owner, _)| owner == seat)
+            .map(|&(_, id, ..)| id);
+        let may_swap_co_pc = co_pc_body.is_some_and(|co_id| !busy(co_id));
         let asks = seat != super::LEADER_SEAT
             && seat.0 < held
             && inputs.get(seat).is_some()
-            && !players.contains(&seat);
+            && (!players.contains(&seat) || may_swap_co_pc);
         let free = wanted.able
             && wanted.npc.is_some()
             && wanted.driver.is_none()
@@ -178,13 +205,14 @@ fn plays(
             && !busy(wanted.id);
         let first = granted
             .iter()
-            .all(|&(taker, taken)| taker != seat && taken != at);
+            .all(|&(taker, taken)| taker != seat && taken != at)
+            && !return_to_pc.contains(&seat);
         let leaving = members.iter().find(|member| member.driver == Some(seat));
         if asks && free && first && leaving.is_none_or(|member| !busy(member.id)) {
             granted.push((seat, at));
         }
     }
-    granted
+    (granted, return_to_pc)
 }
 
 /// The assign system (see the module documentation): it adds and removes
@@ -201,6 +229,23 @@ pub(super) fn assign(world: &mut World) {
     for seat in (1..held).filter(|seat| phantoms & (1 << seat) != 0) {
         inputs.remove(Seat(seat));
     }
+    // The guests' own characters (`co_pcs`): the seats no longer held let
+    // theirs go, then the seats' orders about them.
+    super::co_pcs::let_go_unheld(world, held);
+    super::co_pcs::act(world, &inputs, held);
+    // The guests' characters in the area that a seat is bound to: each one's
+    // body, id, seat and slot.
+    let co_pcs: Vec<(Entity, SimId, Seat, u8)> = {
+        let roster = world.resource::<super::PcRoster>().entries.clone();
+        let mut q = world.query_filtered::<(Entity, &Id, &super::PcSlot), Allow<super::Away>>();
+        q.iter(world)
+            .filter_map(|(ent, id, pc_slot)| {
+                let entry = roster.iter().find(|e| e.slot == pc_slot.0)?;
+                let seat = entry.seat.filter(|_| entry.in_world())?;
+                Some((ent, id.0, seat, entry.slot))
+            })
+            .collect()
+    };
     let table = &world.resource::<super::scripts::Scripts>().state.party;
     let party: Vec<u32> = table.creatures().collect();
     // The companions' creatures, with their `NPC_*` numbers.
@@ -242,7 +287,10 @@ pub(super) fn assign(world: &mut World) {
     kept.retain(|kept| kept.seat.0 < held && now < kept.at_ms + keep_ms);
     // A seat taking a free companion: its choice is kept for it from now,
     // and no longer for a seat that is away, so the pick below gives it.
-    let plays = plays(world, &inputs, &members, &players, held);
+    let (plays, return_to_pc) = plays(world, &inputs, &members, &players, &co_pcs, held);
+    for &seat in &return_to_pc {
+        kept.retain(|kept| kept.seat != seat);
+    }
     for &(seat, at) in &plays {
         if let Some(npc) = members[at].npc {
             kept.retain(|kept| kept.seat != seat && kept.npc != npc);
@@ -261,22 +309,28 @@ pub(super) fn assign(world: &mut World) {
     let mut freed: Vec<(Seat, Entity)> = Vec::new();
     // The seats whose creatures left the party, in seat order.
     let mut benched: Vec<Seat> = Vec::new();
+    let mut lost_companion: Vec<Seat> = Vec::new();
     for member in &mut members {
         let Some(seat) = member.driver.filter(|seat| *seat != super::LEADER_SEAT) else {
             continue;
         };
         let takes = plays.iter().any(|(taker, _)| *taker == seat);
+        let returns = return_to_pc.contains(&seat);
         let keeps = member.able
             && seat.0 < held
             && !players.contains(&seat)
             && !keeping.contains(&seat)
             && inputs.get(seat).is_some()
-            && !takes;
+            && !takes
+            && !returns;
         if keeps {
             keeping.push(seat);
         } else {
             if !member.follows {
                 benched.push(seat);
+            }
+            if !takes && !returns && inputs.get(seat).is_some() {
+                lost_companion.push(seat);
             }
             member.driver = None;
             freed.push((seat, member.entity));
@@ -287,7 +341,7 @@ pub(super) fn assign(world: &mut World) {
                 Some(Release::Died)
             } else if !member.follows {
                 Some(Release::Left)
-            } else if member.leads || takes {
+            } else if member.leads || takes || returns {
                 None
             } else {
                 Some(Release::Dropped)
@@ -304,7 +358,18 @@ pub(super) fn assign(world: &mut World) {
         let Some(command) = inputs.get(seat) else {
             continue;
         };
-        if seat.0 >= held || players.contains(&seat) || keeping.contains(&seat) {
+        let swaps_from_co_pc = plays.iter().any(|&(taker, _)| taker == seat);
+        if seat.0 >= held
+            || (players.contains(&seat) && !swaps_from_co_pc)
+            || keeping.contains(&seat)
+            || return_to_pc.contains(&seat)
+        {
+            continue;
+        }
+        // Only grant explicit `Action::Play` when a guest has an active Co-PC;
+        // never hijack them onto a random companion automatically.
+        let owns_co_pc = co_pcs.iter().any(|&(_, _, owner, _)| owner == seat);
+        if owns_co_pc && !swaps_from_co_pc {
             continue;
         }
         let mine = kept.iter().find(|k| k.seat == seat).map(|k| k.npc);
@@ -324,12 +389,57 @@ pub(super) fn assign(world: &mut World) {
                     .position(|member| member.id.0 == *object && free(member) && wanted(member))
             })
         };
-        let at = pick(&|member| mine.is_some() && member.npc == mine)
-            .or_else(|| pick(&|member| member.standing))
-            .or_else(|| pick(&|_| true));
+        let at = if let Some(&(_, wanted_at)) = plays.iter().find(|&&(taker, _)| taker == seat) {
+            Some(wanted_at)
+        } else {
+            pick(&|member| mine.is_some() && member.npc == mine)
+                .or_else(|| pick(&|member| member.standing))
+                .or_else(|| pick(&|_| true))
+        };
         if let Some(at) = at {
             members[at].driver = Some(seat);
             taken.push((members[at].entity, seat, command.angles));
+        }
+    }
+    // A seat that plays its own character and took a companion leaves its
+    // character following the party on its own mind; one that went back to
+    // its character, or lost its companion and took no other, plays its
+    // character again at once (the owner's rule 2, `co_pcs`).
+    let mut following = Vec::new();
+    for &(_, seat, _) in &taken {
+        if let Some(&(.., slot)) = co_pcs.iter().find(|&&(_, _, owner, _)| owner == seat)
+            && players.contains(&seat)
+        {
+            following.push(slot);
+        }
+    }
+    let mut played: Vec<Seat> = return_to_pc;
+    for seat in lost_companion {
+        if !taken.iter().any(|&(_, s, _)| s == seat) && !played.contains(&seat) {
+            played.push(seat);
+        }
+    }
+    let played: Vec<u8> = played
+        .into_iter()
+        .filter(|seat| !players.contains(seat))
+        .filter_map(|seat| {
+            co_pcs
+                .iter()
+                .find(|&&(_, _, owner, _)| owner == seat)
+                .map(|&(.., slot)| slot)
+        })
+        .collect();
+    for (slots, doing) in [
+        (following, crate::snapshot::PcDoing::Following),
+        (played, crate::snapshot::PcDoing::Played),
+    ] {
+        for slot in slots {
+            if let Some(entry) = (world.resource_mut::<super::PcRoster>().entries.iter_mut())
+                .find(|entry| entry.slot == slot)
+            {
+                entry.doing = doing;
+            }
+            super::co_pcs::embody(world, slot);
         }
     }
     // The seats driving now keep their companions from now.
@@ -391,6 +501,10 @@ pub(super) fn assign(world: &mut World) {
             fighting.0.mind.driver = Some(seat);
         }
         super::switch::look_on(&mut body, Some(angles));
+    }
+    if cfg!(debug_assertions) && world.resource::<super::PcRoster>().on {
+        let once = super::co_pcs::seats_played_once(world);
+        debug_assert!(once.is_ok(), "{once:?}");
     }
 }
 

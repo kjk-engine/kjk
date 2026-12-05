@@ -400,6 +400,7 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
                 name,
             }),
         profile,
+        pcs: None,
     };
     runtime::open_screens(installs::game_of_module(&discover(), options.stage));
     launch(

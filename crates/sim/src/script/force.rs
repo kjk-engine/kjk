@@ -177,14 +177,18 @@ impl Engine<'_> {
             // Known, whatever it costs (`GetHasSpell` asks it be paid for).
             GetSpellAcquired => truth(
                 row()
-                    .zip(self.stored(object(args, 1)))
+                    .zip(self.stored(self.skilled(object(args, 1))))
                     .is_some_and(|(row, (_, sheet))| sheet.powers.has(row)),
             ),
             // Known from now, no prerequisite or level asked (the last
             // class's known list in the executable).
             GrantSpell => {
+                let who = object(args, 1);
                 if let Some(row) = row().filter(|row| *row < Powers::ROWS) {
-                    self.restore(object(args, 1), |sheet, _| sheet.powers.insert(row));
+                    self.restore(who, |sheet, _| sheet.powers.insert(row));
+                    if self.mirrors_to_guests(who) {
+                        self.out.changes.push(super::Change::MirrorSpell { row });
+                    }
                 }
                 Value::Int(0)
             }

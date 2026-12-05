@@ -59,8 +59,15 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// LZ4 hot/cold encoding, and seats send conversation picks reliably as
 /// `Action::DialogPick` (wire tag 74). 14: a seat may send console cheat
 /// orders (`Action::Cheat`, wire tag 75), and the lobby says who may cheat
-/// (`Lobby::cheats`).
-pub const PROTOCOL_VERSION: u16 = 14;
+/// (`Lobby::cheats`). 15: multi-PC co-op lobby (4 slots, `LobbyPc`,
+/// `LobbyCharacter`, `Playing::CustomPc`/`NewPc`, `Pick::CustomPc`/`NewPc`,
+/// `SubmitCharacter`, and `Creating`; a client's `Credentials` carry its
+/// secret player id, `Credentials::player`, which the host hashes; the
+/// lobby says whether it is one of the players' own characters, lobby flag
+/// 4; a second game with a playing player's id is refused,
+/// `Refusal::SamePlayer`, code 14; the host's orders, `Action::Host`, ride
+/// in the ticks).
+pub const PROTOCOL_VERSION: u16 = 15;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -672,8 +679,9 @@ pub struct GameFingerprint {
     pub groups: Vec<(String, [u8; 32])>,
 }
 
-/// What a client says about itself in `Connect`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a client says about itself in `Connect`. Its debug form leaves out
+/// the player's secret id, so no log shows it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
     /// The build (`KJK_GIT_SHA`).
     pub build: String,
@@ -683,6 +691,26 @@ pub struct Credentials {
     pub name: String,
     /// The token of a seat to take back after a drop.
     pub reconnect: Option<u64>,
+    /// The player's secret id: the random id their install made once and
+    /// shows nobody but the hosts it joins (0 for none). The host binds each
+    /// player's own character to a hash of it (`sim::PlayerId::of_install`),
+    /// so a player who comes back in another seat, or under another name,
+    /// plays their own character again, and nobody who reads that hash can
+    /// join as them. A host that hears the player through Steam uses a hash
+    /// of the connection's Steam ID instead.
+    pub player: u64,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("build", &self.build)
+            .field("games", &self.games)
+            .field("name", &self.name)
+            .field("reconnect", &self.reconnect.map(|_| "kept"))
+            .field("player", &(self.player != 0).then_some("secret"))
+            .finish()
+    }
 }
 
 impl Credentials {
@@ -718,6 +746,7 @@ impl Credentials {
             }
             None => out.push(0),
         }
+        put_u64(out, self.player);
         put_varint(out, self.games.len() as u64);
         for game in &self.games {
             put_text(out, &game.game);
@@ -764,6 +793,7 @@ impl Credentials {
                 });
             }
         };
+        let player = input.u64("player id")?;
         let count = input.count("games", MAX_GAMES)?;
         let mut games = Vec::with_capacity(count);
         for _ in 0..count {
@@ -785,6 +815,7 @@ impl Credentials {
             games,
             name,
             reconnect,
+            player,
         })
     }
 
@@ -877,6 +908,11 @@ pub enum Refusal {
     /// The seat the reconnect token names is still played by a connection
     /// the host hears from (`session::TAKEOVER_QUIET_US`): not taken over.
     InUse,
+    /// Another game that sent the same lasting player id plays in the
+    /// session already and is heard from: two games of one install. A game
+    /// started with its own settings file (`KJK_SETTINGS`) or its own saves
+    /// folder (`KJK_SAVES`) is another player.
+    SamePlayer,
     /// The host plays stance sets that this machine lacks or has with other
     /// frames. It holds the host's sets, each by its name and the first 4
     /// bytes of its digest, and whether the host has more sets than fit.
@@ -989,6 +1025,7 @@ impl Refusal {
                 out.push(u8::from(*given));
             }
             Refusal::InUse => out.push(12),
+            Refusal::SamePlayer => out.push(14),
             Refusal::Stances { sets, more } => {
                 out.push(13);
                 let sets = &sets[..sets.len().min(MAX_STANCE_SETS)];
@@ -1045,6 +1082,7 @@ impl Refusal {
                 },
             },
             12 => Refusal::InUse,
+            14 => Refusal::SamePlayer,
             13 => {
                 let count = input.count("stance sets", MAX_STANCE_SETS)?;
                 let mut sets = Vec::with_capacity(count);
@@ -1139,6 +1177,11 @@ impl fmt::Display for Refusal {
             Refusal::InUse => write!(
                 f,
                 "this player's seat is still played by a connection the host hears from"
+            ),
+            Refusal::SamePlayer => write!(
+                f,
+                "another game of this install already plays in this session; start the second \
+                 game with its own settings file (KJK_SETTINGS) or saves folder (KJK_SAVES)"
             ),
             Refusal::Stances { sets, more } => {
                 let names: Vec<&str> = sets.iter().map(|(name, _)| name.as_str()).collect();

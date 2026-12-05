@@ -100,6 +100,7 @@ probes!(
     merchant_verbs,
     motion,
     move_verbs,
+    multi_pc_missions,
     nav_scorecard,
     nav_verbs,
     net_bandwidth_verb,

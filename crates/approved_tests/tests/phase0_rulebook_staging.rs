@@ -713,6 +713,7 @@ fn net_client_handshake_and_prediction_with_runtime_rulebook() {
         games: Vec::new(),
         name: name.to_string(),
         reconnect: None,
+        player: 0,
     };
 
     let host_peer = net::Peer::Local(0);
@@ -1356,6 +1357,7 @@ fn vfs_profile_world_data_coop_fingerprint() {
         }],
         name: name.to_string(),
         reconnect: None,
+        player: 0,
     };
 
     let host_peer = net::Peer::Local(0);
