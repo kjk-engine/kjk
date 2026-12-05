@@ -2860,49 +2860,53 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Reference:  K1 and TSL (the swoop races' follower hit check). The check
   uses two spheres, one on the main character's swoop and one on the pad.
   Each sphere's radius is the area file's `Sphere_Radius`.
-- Behaviour:  A pad gave its boost only when the swoop's sphere and the
-  pad's sphere touched. Both spheres sit on the tracks' hooks, and the
-  main character's hook rides above the pad's. On Telos the swoop rides
-  3.8 m above the pads and the two spheres reach 4 m, so the swoop had to
-  pass within about 1.25 m of a pad's centre line. The pad is drawn 8.16 m
-  wide. A swoop that crossed the drawn pad 1.5 to 4 m off its middle got
-  no boost. On Nar Shaddaa and Onderon the swoop had to pass within
-  about 3.1 to 3.8 m. On Taris, Tatooine and Manaan the main character's
-  sphere is 3 m, so the old reach already went past the pad's edge, and
-  this change leaves those tracks as they were. One
-  Onderon pad sits 4.6 m below the swoop's track and could not be met at
-  all. A Nexus mod widens the pads for this reason
+- Behaviour:  A pad gives its boost only when the swoop's sphere and the
+  pad's sphere touch. Both spheres sit on the tracks' hooks, and the main
+  character's hook rides above the pad's. On Telos the swoop rides 3.8 m
+  above the pads and the two spheres reach 4 m, so the swoop must pass
+  within about 1.25 m of a pad's centre line. The pad is drawn 8.16 m
+  wide. A swoop that crosses the drawn pad 1.5 to 4 m off its middle gets
+  no boost. On Nar Shaddaa and Onderon the swoop must pass within about
+  3.1 to 3.8 m. One Onderon pad sits 4.6 m below the swoop's track and
+  cannot be met at all. On Taris, Tatooine and Manaan the main
+  character's sphere is 3 m, so the two spheres already reach past the
+  pad's edge. A Nexus mod widens the pads because of the narrow reach
   (https://nexusmods.com/kotor/mods/1196).
 - Expected:   a swoop whose middle crosses any part of the drawn pad gets
   the boost.
-- Status:     fixed (approved 2026-12-05 by David).
-- Ours:       Each accel pad gets a reach. The accel pads are the models
-  `mgf_accelpad01` in K1 and `mgf_acpad` in TSL. The reach is the
-  hypotenuse of the pad's drawn half width and of the height at which the
-  main character's track passes over the pad. The half width is 4.08 m in
-  both games. The pad is met when the main character's middle comes within
-  the reach, or within the two spheres when they reach further. So the
-  swoop meets the pad anywhere over its width at its normal height. Taris
-  keeps the original reach, because its 3 m spheres already reach 5.66 m
-  to the side. A pad farther across the ground from the main character's
-  track than `PAD_NEAR` keeps the original reach. Tatooine's and Manaan's
-  unused pads, parked 1.6 km and more away, are such pads. A jump high
-  over a pad still misses it. Mines, other followers and obstacles are
-  unchanged. When a script changes a pad's sphere (`SWMG_SetSphereRadius`),
-  that pad loses its reach and the two spheres alone decide the hit. No
+- Status:     fixed (approved 2026-12-05, David): each accel pad gets a
+  reach. The accel pads are the models `mgf_accelpad01` in K1 and
+  `mgf_acpad` in TSL. The reach is the hypotenuse of the pad's drawn half
+  width and of the height at which the main character's track passes over
+  the pad. The half width is 4.08 m in both games. The pad is met when the
+  main character's middle comes within the reach, or within the two
+  spheres when they reach further. So the swoop meets the pad anywhere
+  over its width at its normal height. This changes the pads of Telos,
+  Nar Shaddaa and Onderon. The pads of Taris, Tatooine and Manaan stay as
+  they were, because the main character's sphere already reaches past the
+  pad's edge there. A pad farther across the ground from the main
+  character's track than 50 m keeps the original reach. Tatooine's and
+  Manaan's unused pads, parked 1.6 km and more away, are such pads. A
+  jump high over a pad still misses it. Mines, other followers and
+  obstacles are unchanged. A script that sets a pad's sphere
+  (`SWMG_SetSphereRadius`), even to the radius it already had, turns that
+  pad's reach off, and the two spheres alone decide the hit again. No
   script of the games' races calls it. The reach is a sphere, so it also
   reaches 4.08 m along the track from the pad's middle at the swoop's
-  normal height. The pads are drawn 18 m (K1) and 20 m (TSL) long, so
-  that stays on the drawn pad. This reach was chosen over a new test
-  against the pad's footprint on the ground. It keeps the original swept
+  normal height. The pads are drawn 18 m (K1) and 20 m (TSL) long, so that
+  stays on the drawn pad. This reach was chosen over a new test against
+  the pad's footprint on the ground. It keeps the original swept
   two-sphere test, its timing and its fall-off with height, and changes
   only one number per pad, taken from the pad's model and the track. A
   footprint test would need the pad's turn and a new height limit of our
-  own making. The code is `session::minigame::accel_reach` and `PAD_NEAR`,
-  `sim::minigame::Follower::reach`, `sim::minigame::Mover::reach` and
-  `sim::minigame::Course::pad_reach`.
+  own making.
+- Ours:       `session::minigame::accel_reach` and `PAD_NEAR`,
+  `sim::minigame::Follower::reach`, `sim::minigame::Mover::reach`,
+  `sim::minigame::Course::pad_reach`, and `SWMG_SetSphereRadius` in
+  `sim::script::minigame`.
 - Evidence:   `kjk sim probes --only "minigame swoop"`
-  (`accel_pad_met_over_its_width`). The reporter's Telos flight of
+  (`accel_pad_met_over_its_width`, `accel_pad_sphere_set_by_script` and
+  `accel_pad_old_snapshot`). The reporter's Telos flight of
   https://github.com/kjk-engine/kjk/issues/1052 met 14 of 23 pads. Along
   the same flight, 20 of the 23 pads fall within the new reach. The other
   three still miss. The swoop jumped 6.2 m over one of them, passed 4.5 m
