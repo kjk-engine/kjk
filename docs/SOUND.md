@@ -44,8 +44,9 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   out, a new gain is glided to, each over its fade; one played to its end
   stays silent while held (`Sounding` says which beds sound).
 - **KOTOR's range** (`Falloff::Range`, a sound object's): full within its
-  near distance, falling straight to nothing at its far one (xoreos's
-  linear model); placed, or in both ears alike.
+  near distance, falling by normalized inverse-distance rolloff
+  (`near / d` tapered to silence at `far`) to nothing at its far one;
+  placed, or in both ears alike.
 - **Slots.** A character's sound in a slot (`Channel::Weapon`, …) cuts off
   its last there; `Auto` adds. 32 at once; past that the oldest gives way,
   never the player's own for another's. The mix at 0.5 (`s_volume`), then

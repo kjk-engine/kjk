@@ -799,6 +799,7 @@ crates/sim/src/script/party.rs CANCELLED  # the party selection screen's exit sc
 crates/sim/src/snapshot.rs APART  # a talk-table strref (the map page's refusal)
 crates/sim/src/snapshot.rs BARRED  # a talk-table strref (the map page's refusal)
 crates/sim/src/snapshot.rs FOES  # a talk-table strref (the map page's refusal)
+crates/sim/src/snapshot.rs FULL_BLACK  # float clamp threshold for fully opaque fade alpha
 crates/sim/src/combat/saber/duel.rs FLAGS  # a format's size: the flags a duel's encoding packs
 crates/sim/src/combat/saber/duel.rs TIMES  # a format's size: the times a duel's encoding holds
 crates/sim/src/combat/saber/duel.rs OLD_BITS  # a format's layout: where each kept duel flag stood before the one bar

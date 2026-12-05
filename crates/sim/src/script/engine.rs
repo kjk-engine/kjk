@@ -2281,8 +2281,9 @@ impl Engine<'_> {
                     0,
                     int(args, 1),
                 );
-                if local_boolean_with_rules(&view.module.game, int(args, 1), self.book) {
-                    state.locals.insert(key, i32::from(int(args, 2) != 0));
+                let index = int(args, 1);
+                if local_boolean_with_rules(&view.module.game, index, self.book) {
+                    self.state.locals.insert(key, i32::from(int(args, 2) != 0));
                 }
                 Value::Int(0)
             }
@@ -5635,6 +5636,7 @@ impl Engine<'_> {
             // row can be still opens it, on none (`Screen::GalaxyMap`).
             ShowGalaxyMap => {
                 let planet = u8::try_from(int(args, 0)).ok();
+                self.state.galaxy.current = planet;
                 let shown = self.state.galaxy.shown(planet);
                 self.tell(None, Notice::Show(shown))
             }
@@ -7579,7 +7581,18 @@ pub fn local_with_rules(
     book: &rules::RuleBook,
 ) -> i32 {
     let (game, module) = place;
-    let key = (local_owner(module, id), u8::from(!boolean), index);
+    local_for_owner_with_rules(state, game, local_owner(module, id), boolean, index, book)
+}
+
+fn local_for_owner_with_rules(
+    state: &State,
+    game: &str,
+    owner: u32,
+    boolean: bool,
+    index: i32,
+    book: &rules::RuleBook,
+) -> i32 {
+    let key = (owner, u8::from(!boolean), index);
     let kept = state.locals.get(&key).copied().unwrap_or(0);
     if boolean {
         local_boolean_read(

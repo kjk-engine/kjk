@@ -313,6 +313,10 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         "door_placeholder_vertical_sheets",
         door_placeholder_vertical_sheets(),
     ));
+    checks.push((
+        "footprintless_corpse_base_dropped",
+        footprintless_corpse_base_dropped(),
+    ));
     checks
 }
 
@@ -2266,5 +2270,61 @@ fn door_placeholder_vertical_sheets() -> Result<String, String> {
         Ok("vertical sheets ignored as placeholder; 3D open leaf kept".into())
     } else {
         Err(format!("vertical sheets={sheets}, real leaf={leaf}"))
+    }
+}
+
+/// Low wide corpse-like placeables (`<= STEP_HEIGHT`) with no PWK
+/// footprint walls drop their base clutter triangles while non-base tall
+/// props or footprinted platforms keep theirs (`crate::drop_footprintless_base`).
+fn footprintless_corpse_base_dropped() -> Result<String, String> {
+    use collision::{LevelBuilder, Tag};
+
+    let mut walkmesh = LevelBuilder::new();
+    for corners in [
+        [[-3.0, -3.0, 0.0], [3.0, -3.0, 0.0], [3.0, 3.0, 0.0]],
+        [[-3.0, -3.0, 0.0], [3.0, 3.0, 0.0], [-3.0, 3.0, 0.0]],
+    ] {
+        walkmesh.triangle(corners, Tag::level(Contents::SOLID, 1));
+    }
+    let walkmesh = walkmesh.build();
+    let corpse_tris = cuboid([-0.6, -0.45, 0.0], [0.6, 0.45, 0.12]);
+    let mut no_footprint =
+        crate::placeable_shape(corpse_tris.clone(), &walkmesh, &test_surfaces(), (0.0, 1.0));
+    let initial_solid = no_footprint.solid.len();
+    crate::drop_footprintless_base(true, &mut no_footprint);
+
+    let mut with_footprint =
+        crate::placeable_shape(corpse_tris, &walkmesh, &test_surfaces(), (0.0, 1.0));
+    crate::drop_footprintless_base(false, &mut with_footprint);
+
+    let crate_tris = cuboid([-0.6, -0.45, 0.0], [0.6, 0.45, 1.0]);
+    let mut tall = crate::placeable_shape(crate_tris, &walkmesh, &test_surfaces(), (0.0, 1.0));
+    crate::drop_footprintless_base(true, &mut tall);
+
+    // Overhanging low corpse (some triangles extend off the walkmesh edge, making
+    // their `base == false`, while still rising <= STEP_HEIGHT): cleared too.
+    let overhanging_tris = cuboid([2.4, -0.45, 0.0], [3.6, 0.45, 0.12]);
+    let mut overhanging =
+        crate::placeable_shape(overhanging_tris, &walkmesh, &test_surfaces(), (0.0, 1.0));
+    crate::drop_footprintless_base(true, &mut overhanging);
+
+    if initial_solid > 0
+        && no_footprint.solid.is_empty()
+        && overhanging.solid.is_empty()
+        && !with_footprint.solid.is_empty()
+        && !tall.solid.is_empty()
+    {
+        Ok(format!(
+            "corpse base {initial_solid} tris cleared when footprintless; footprinted {} & tall {} kept",
+            with_footprint.solid.len(),
+            tall.solid.len()
+        ))
+    } else {
+        Err(format!(
+            "initial={initial_solid}, corpse_left={}, footprinted={}, tall={}",
+            no_footprint.solid.len(),
+            with_footprint.solid.len(),
+            tall.solid.len()
+        ))
     }
 }

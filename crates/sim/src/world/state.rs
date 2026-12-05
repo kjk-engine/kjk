@@ -785,6 +785,18 @@ fn sync_entity(
     }
 }
 
+fn tick_opening_doors(clock: Res<Clock>, mut objects: Query<&mut Object>) {
+    let step_ms = u16::try_from(clock.msec).unwrap_or(u16::MAX);
+    if step_ms == 0 {
+        return;
+    }
+    for mut object in &mut objects {
+        if object.state.opening_ms > 0 {
+            object.state.opening_ms = object.state.opening_ms.saturating_sub(step_ms);
+        }
+    }
+}
+
 fn build_schedule() -> Schedule {
     let mut schedule = Schedule::default();
     schedule.set_executor(SingleThreadedExecutor::new());
@@ -800,6 +812,7 @@ fn build_schedule() -> Schedule {
                     hold_talkers,
                     restrict_seats,
                     ready_grenades,
+                    tick_opening_doors,
                 )
                     .chain(),
                 (made_faces, minds::think.run_if(on_authority)).chain(),

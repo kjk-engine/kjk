@@ -48,6 +48,8 @@ say Follow me out    # (DSimpson's escort): led back to the base's
 to tr_salvage        # entrance, where he waits for the next freighter
 talk                 # (LSP); then back to the reactor's way
 fight 30             # the droids come at his voice
+to TelosDoor2@7      # out by the force fields, not the south barrels
+to TelosDoor2@6      # (same nav blocker as telos_base_shuttle.route)
 to tr_czerka_escape  # his thanks as he reaches it (a one-line talk, LSP),
 gone Salvage         # and he leaves
 leader 1

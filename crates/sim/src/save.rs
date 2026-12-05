@@ -882,6 +882,7 @@ impl Save {
         let mut snapshot = self.snapshot.clone();
         let (_, stances_gone) = fit_snapshot(&mut snapshot, &self.stances, level);
         let mut script = self.script.clone();
+        script.talk.picked = snapshot.talk.picked.clone();
         let (powers_gone, feats_gone) = fit_powers_and_feats(
             &mut snapshot,
             &mut script,
@@ -1074,6 +1075,7 @@ impl Save {
         let mut snapshot = self.snapshot.clone();
         let (_, gone) = fit_snapshot(&mut snapshot, &self.stances, &level);
         let mut script = self.script.clone();
+        script.talk.picked = snapshot.talk.picked.clone();
         let (powers_gone, feats_gone) = fit_powers_and_feats(
             &mut snapshot,
             &mut script,

@@ -127,7 +127,7 @@ fn collision_probes() {
 /// approved 2026-11-16.
 #[test]
 fn surface_probes() {
-    probed("surfaces", &collision_odyssey::probes::probes(), 21);
+    probed("surfaces", &collision_odyssey::probes::probes(), 22);
 }
 
 /// `audio::probes`: a stereo signal through the code that fills the sound
@@ -6451,6 +6451,17 @@ fn item_uses() {
     probed("item uses", &sim::item_uses::probes(), 30);
 }
 
+/// Creatures whose both weapon hands are locked (TSL's B4-D4 / Remote)
+/// cannot ready grenades or use consumables.
+#[test]
+fn hands_locked_blocks_consumables() {
+    probed(
+        "hands locked consumables",
+        &sim::item_uses::hands_locked_probes(),
+        2,
+    );
+}
+
 /// The rulebook's kinds of `spells.2da` rows (`ai.choices.kinds`). Every
 /// listed row is a row the engine names, and no row is in two kinds. Every
 /// row that works only on droids also has a kind. A row that is never
@@ -7948,7 +7959,7 @@ fn worn_items_activate() {
 /// lasting; TSL's upgrade slots; the encodings. The sim alone, no install.
 #[test]
 fn item_properties() {
-    probed("item properties", &sim::inventory::probes::probes(), 27);
+    probed("item properties", &sim::inventory::probes::probes(), 30);
 }
 
 /// `SwitchPlayerCharacter` (K1's Leviathan, TSL's many): `sim::switch::probes`,
@@ -17001,4 +17012,331 @@ fn level_edit_shipped_additions() {
     let (_, notes) = shipped::read();
     assert_eq!(notes, Vec::<String>::new());
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn airborne_shotgun_spread_stays_fixed() {
+    probed(
+        "airborne shotgun spread",
+        &sim::bloom_shot_probes::airborne_shotgun_spread_probes(),
+        1,
+    );
+}
+
+#[test]
+fn back_attack_hostile_only() {
+    probed(
+        "back attack hostile only",
+        &sim::talk_end_probes::back_attack_hostile_only_probes(),
+        1,
+    );
+}
+
+#[test]
+fn blackout_gap_holds_attacks() {
+    probed(
+        "blackout gap holds attacks",
+        &sim::talk_end_probes::blackout_holds_attack_probes(),
+        1,
+    );
+}
+
+#[test]
+fn key_required_unlock_action() {
+    probed(
+        "key required unlock action",
+        &sim::uses::key_required_unlock_action_probes(),
+        1,
+    );
+}
+
+#[test]
+fn door_opening_blocks_until_clear() {
+    probed(
+        "door opening blocks until clear",
+        &sim::uses::door_opening_blocks_probes(),
+        1,
+    );
+}
+
+#[test]
+fn seen_templates_persist_after_loss() {
+    probed(
+        "seen templates persist after loss",
+        &sim::inventory::probes::seen_templates_probes(),
+        1,
+    );
+}
+
+#[test]
+fn single_player_pick_records_reply() {
+    probed(
+        "single player pick records reply",
+        &sim::talk_end_probes::single_player_pick_records_reply_probes(),
+        1,
+    );
+}
+
+#[test]
+fn current_planet_travel_refused() {
+    probed(
+        "current planet travel refused",
+        &sim::galaxy::current_planet_travel_refused_probes(),
+        1,
+    );
+}
+
+#[test]
+fn scripted_attack_damaged_during_held() {
+    probed(
+        "scripted attack damaged during held",
+        &sim::held_probes::scripted_attack_damaged_during_held_probes(),
+        1,
+    );
+}
+
+#[test]
+fn companion_door_walk_during_held() {
+    probed(
+        "companion door walk during held",
+        &sim::uses::companion_door_walk_during_held_probes(),
+        1,
+    );
+}
+
+#[test]
+fn zero_reply_dlg_barks_without_entering_conversation() {
+    probed(
+        "zero reply dlg barks without entering conversation",
+        &sim::talk_end_probes::zero_reply_dlg_barks_without_entering_conversation_probes(),
+        1,
+    );
+}
+
+#[test]
+fn departing_object_dropped_from_stash() {
+    probed(
+        "departing object dropped from stash",
+        &sim::destroys::departing_object_dropped_from_stash_probes(),
+        1,
+    );
+}
+
+#[test]
+fn range_falloff_uses_inverse_distance_curve() {
+    probed("range falloff", &audio::probes::range_falloff_probes(), 1);
+}
+
+#[test]
+fn shotgun_aim_and_crouch_narrow_pellets_while_jump_adds_sway() {
+    use sim::combat::bloom::shot_spread_and_sway_with_rules;
+    use sim::combat::sheet::Blaster;
+    use sim::combat::specials::Shooting;
+    use sim::combat::weapons::primary;
+    use sim::motion::{MotionState, motion_flags};
+
+    let base_spread = primary(Blaster::Sonic).spread;
+    let standing = MotionState {
+        ground: Some(sim::motion::Ground::World),
+        ..MotionState::standing([0.0; 3], 0.0)
+    };
+    let shooting = Shooting::default();
+    let aiming = Shooting {
+        aiming: true,
+        ..Shooting::default()
+    };
+    let crouched = MotionState {
+        flags: motion_flags::DUCKED,
+        ..standing
+    };
+    let airborne = MotionState {
+        ground: None,
+        ..standing
+    };
+
+    let (hip_cone, hip_sway) = shot_spread_and_sway_with_rules(
+        &standing,
+        &shooting,
+        Blaster::Sonic,
+        6,
+        base_spread,
+        0,
+        &rules::DEFAULTS,
+    );
+    let (aim_cone, aim_sway) = shot_spread_and_sway_with_rules(
+        &standing,
+        &aiming,
+        Blaster::Sonic,
+        6,
+        base_spread,
+        0,
+        &rules::DEFAULTS,
+    );
+    let (crouch_cone, crouch_sway) = shot_spread_and_sway_with_rules(
+        &crouched,
+        &shooting,
+        Blaster::Sonic,
+        6,
+        base_spread,
+        0,
+        &rules::DEFAULTS,
+    );
+    let (crouch_aim_cone, crouch_aim_sway) = shot_spread_and_sway_with_rules(
+        &crouched,
+        &aiming,
+        Blaster::Sonic,
+        6,
+        base_spread,
+        0,
+        &rules::DEFAULTS,
+    );
+    let (jump_cone, jump_sway) = shot_spread_and_sway_with_rules(
+        &airborne,
+        &shooting,
+        Blaster::Sonic,
+        6,
+        base_spread,
+        0,
+        &rules::DEFAULTS,
+    );
+
+    assert!(aim_cone < hip_cone);
+    assert!(crouch_cone < hip_cone);
+    assert!(crouch_aim_cone < aim_cone);
+    assert_eq!(aim_sway, 0.0);
+    assert!(crouch_sway > 0.0 && crouch_sway < hip_sway);
+    assert_eq!(crouch_aim_sway, 0.0);
+    assert_eq!(jump_cone, hip_cone);
+    assert!(jump_sway > hip_sway);
+}
+
+#[test]
+fn door_zero_open_ms_does_not_block() {
+    let door = sim::ObjectState {
+        state: 1,
+        opening_ms: 0,
+        ..sim::ObjectState::GONE
+    };
+    assert!(!door.blocking_opening(0));
+    assert!(!door.blocking_opening(1000));
+    let active = sim::ObjectState {
+        opening_ms: 900,
+        ..door
+    };
+    assert!(!active.blocking_opening(0));
+    assert!(active.blocking_opening(1000));
+}
+
+#[test]
+fn dual_wield_baton_hits() {
+    probed(
+        "dual wield baton hits",
+        &sim::strikes::dual_wield_baton_probes(),
+        2,
+    );
+}
+
+#[test]
+fn covers_world_distinguishes_opaque_menus_popups_and_quiet_screens() {
+    use std::sync::Arc;
+
+    use fmt_odyssey::gui::{Gui, Rect};
+    use ui::assets::Assets;
+    use ui::draw::{Sizing, TextureId, Textures};
+    use ui::input::UiInput;
+    use ui::screen::Stack;
+    use ui::skin::Source;
+    use ui::vm::ViewModel;
+
+    struct TestAssets {
+        layouts: std::collections::HashMap<String, Gui>,
+        sizing: Sizing,
+    }
+
+    impl Textures for TestAssets {
+        fn texture(&mut self, _: Source, _: &str) -> Option<TextureId> {
+            None
+        }
+        fn size(&self, _: TextureId) -> (u32, u32) {
+            (16, 16)
+        }
+        fn additive(&self, _: TextureId) -> bool {
+            false
+        }
+        fn font(
+            &mut self,
+            _: Source,
+            _: &str,
+        ) -> Option<(TextureId, Arc<asset_odyssey::font::Font>)> {
+            None
+        }
+        fn text(&self, _: Source, _: u32) -> Option<Vec<u8>> {
+            None
+        }
+        fn sizing(&self) -> Sizing {
+            self.sizing
+        }
+        fn set_sizing(&mut self, sizing: Sizing) {
+            self.sizing = sizing;
+        }
+    }
+
+    impl Assets for TestAssets {
+        fn layout(&mut self, name: &str) -> Result<(Gui, Source), String> {
+            self.layouts
+                .get(name)
+                .cloned()
+                .map(|gui| (gui, Source::Skin))
+                .ok_or_else(|| format!("{name}: missing"))
+        }
+        fn layout_in(&mut self, name: &str, _: Source) -> Result<Gui, String> {
+            self.layout(name).map(|(gui, _)| gui)
+        }
+        fn layout_is_mod(&self, _: &str, _: Source) -> bool {
+            false
+        }
+    }
+
+    let root_gui = |width: i32, height: i32| Gui {
+        tag: "TGuiPanel".into(),
+        extent: Rect {
+            left: 0,
+            top: 0,
+            width,
+            height,
+        },
+        border: None,
+        color: None,
+        alpha: None,
+        controls: Vec::new(),
+        unread: Vec::new(),
+    };
+
+    let mut assets = TestAssets {
+        layouts: std::collections::HashMap::from([
+            ("top".into(), root_gui(800, 600)),
+            ("inventory".into(), root_gui(800, 600)),
+            ("loadscreen".into(), root_gui(800, 600)),
+        ]),
+        sizing: Sizing::default(),
+    };
+    let vm = ViewModel::default();
+    let input = UiInput {
+        window: (800.0, 600.0),
+        scale_factor: 1.0,
+        ..UiInput::default()
+    };
+
+    let mut stack = Stack::new(ui::screens::open);
+    stack.step(&mut assets, &vm, &input);
+    assert!(!stack.covers_world());
+
+    assert!(stack.open("loading", &vm));
+    stack.step(&mut assets, &vm, &input);
+    assert!(!stack.covers_world());
+    stack.clear();
+
+    assert!(stack.open("inventory", &vm));
+    stack.step(&mut assets, &vm, &input);
+    assert!(stack.covers_world());
 }

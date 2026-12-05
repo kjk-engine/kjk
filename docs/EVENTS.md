@@ -202,8 +202,8 @@ travels in saves and recordings (`script::State`).
   its bumps and stalls counted afresh (`Walker::begin_anew`; a forced
   move's walk taken up again counts only its bumps afresh);
   jumps put it there; doors (`ActionOpenDoor`, `…Close`) and locks
-  (`ActionUnlockObject`, `ActionLockObject`: no check, the scripts
-  decide) within 2 m;
+  (`ActionUnlockObject`, `ActionLockObject`: both reject `KeyRequired`
+  locks, otherwise no check — the scripts decide) within 2 m;
   `ActionStartConversation` brings the speaker within 4 m first.
 - `ActionRandomWalk`: random points within 5 m, one after another (a new
   one after 8 s if not reached), until cleared.

@@ -1163,6 +1163,9 @@ pub(super) fn scripts(
         held: held.world,
     };
     let state = &mut scripts.state;
+    if std::mem::take(&mut state.seed_seen_datapads) {
+        state.record_party_seen_templates(library.items());
+    }
     // What players did with items: taken from containers (before the
     // containers' scripts hear of it), traded, worn.
     let mut out = Out::default();
@@ -1212,11 +1215,12 @@ pub(super) fn scripts(
         .collect();
     super::remains::closed_empty(&view, state, &mut out, &closed_now);
     let taken = super::item_uses::spend(state, library.items(), &view, &mut out, &spent.0);
+    let blacked_out = super::movement::screen_blacked_out(&area, now);
     let (acted, used_items) = seat_actions(
         state,
         library,
         &view,
-        &inputs.0,
+        (&inputs.0, blacked_out),
         &seats,
         &mut scripts.notices,
         &mut out,
@@ -1944,6 +1948,14 @@ pub(super) fn scripts(
                 |(id, avatar, object, player, placed, fighting, sheet, ..)| {
                     let fighter = &fighting?.0;
                     (fighter.alive() && (player.is_some() || placed.is_some())).then(|| {
+                        let persona =
+                            avatar.and_then(|avatar| crate::persona::of(&personas.0, avatar.0));
+                        let hands_locked = crate::script::body_hands_locked(
+                            Some(library),
+                            fighter.look,
+                            object.and_then(|o| o.facts.as_deref()),
+                            persona,
+                        );
                         super::item_uses::Character {
                             id: ObjectId(id.0.0),
                             holder: if in_party(avatar, fighter) {
@@ -1953,6 +1965,7 @@ pub(super) fn scripts(
                             },
                             sheet: sheet_of(sheet, object),
                             used: fighter.pack.used,
+                            hands_locked,
                         }
                     })
                 },
@@ -2539,6 +2552,7 @@ impl SimWorld {
         state.talk.conversations.clear();
         state.talk.asked.clear();
         state.talk.barks.clear();
+        state.talk.picked = None;
         // Trades end with the module left (its stores stay in it), and
         // matches (an exit's: a script's ended as it asked).
         state.trades.clear();
