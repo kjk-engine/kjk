@@ -199,9 +199,12 @@ where they part, the choice is ours and named.
   no int, does not hold (xoreos; reone holds it): K1's `end_trask01`
   names `k_pend_carth11`, which no archive holds.
 - **One-liners.** A start whose single reply says nothing and leads
-  nowhere is a bark over the speaker, not a conversation (reone); its
-  line's and its reply's scripts run as a conversation's would (Dantooine's
-  courtyard droid opens the Enclave's door so). A `SpeakOneLinerConversation`
+  nowhere — or whose starting entry has zero active replies (either
+  statically or with all replies gated out) — is a bark over the speaker,
+  not a conversation (reone); its line's, its reply's (if any), and the
+  dialogue's end scripts run as a conversation's would (Dantooine's
+  courtyard droid opens the Enclave's door so; a 0-reply DLG never locks
+  the player in an empty dialog box). A `SpeakOneLinerConversation`
   bark only speaks. A bark lasts as long as its voice plays, else 4 s; a
   `BarkString`'s always 4 s (K1's talk table gives no line's voice a
   length) [verify]. Drawn and voiced: `UI.md`, "Barks".

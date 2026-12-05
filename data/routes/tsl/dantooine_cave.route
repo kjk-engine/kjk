@@ -14,8 +14,9 @@ module 604dan
 say You don't know about what? The sensors? # the rubble: the three
 say [Awareness] Can you examine one of the sensors? # sensors; Bao-Dur, asked
 say Good work Bao Dur # by the Exile's [Awareness], finds surveillance
+to tr_cont_cv        # near the rubble; wait for Bao-Dur (<= 10 m for c_con_baodurpm)
+gather
 use cont_sensor      # gear in them (+INF)
-to tr_cont_cv
 talk
 say My apologies.    # Ahrnell: no gland asked
 say I'm just exploring

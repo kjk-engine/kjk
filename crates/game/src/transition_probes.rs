@@ -795,6 +795,7 @@ fn gait_catch_up() -> Result<String, String> {
     let bound = synthetic_bound(&[(0, "run", 1.0, 0.25, &[])]);
     let run = bound.into_iter().next().map(|(_, anim)| anim);
     let mut gait = gait::Gait::new([None, None, run], [1.5, 4.0]);
+    let mut heard = Vec::new();
     for step in 0..=20 {
         let ms = f64::from(step) * FRAME_MS;
         gait.follow(
@@ -806,6 +807,7 @@ fn gait_catch_up() -> Result<String, String> {
             },
             true,
             ms,
+            &mut heard,
         );
     }
     let at_entry = gait.facing();
@@ -823,6 +825,7 @@ fn gait_catch_up() -> Result<String, String> {
             },
             true,
             ms,
+            &mut heard,
         );
         if let Some(f) = gait.facing() {
             min_abs = min_abs.min(f.abs());
@@ -846,6 +849,7 @@ fn gait_catch_up() -> Result<String, String> {
             },
             true,
             f64::from(step) * FRAME_MS,
+            &mut heard,
         );
     }
     for step in 21..=40 {
@@ -858,6 +862,7 @@ fn gait_catch_up() -> Result<String, String> {
             },
             false,
             f64::from(step) * FRAME_MS,
+            &mut heard,
         );
     }
     let armed_immediate = armed.facing().is_none() && armed.shown().is_empty();

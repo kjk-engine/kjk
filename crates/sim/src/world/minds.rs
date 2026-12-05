@@ -276,7 +276,7 @@ pub(super) fn think(
                     crate::script::actions::Action::RandomWalk { .. }
                 )
             });
-        let waits_at_shut = crate::script::actions::waits_at_doors(actions);
+        let waits_at_shut = crate::script::actions::walks_to_doors(actions, false);
         let mind = &fighting.0.mind;
         if (
             mind.steered,
@@ -525,7 +525,8 @@ pub(super) fn think(
         if let Some(walker) = mind.walker.as_mut().filter(|_| held_still) {
             walker.pause_stall(now);
         }
-        let waits = crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
+        let waits =
+            crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), false);
         let ways = crate::walk::ThroughShut(&party_ways, waits);
         let player_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
             .iter()
@@ -776,9 +777,16 @@ pub(super) fn think(
         let spotted = fighter.target.is_none() && fighter.combat_until <= now;
         fighter.target = target.map(|entry| entry.id);
         let in_party = super::in_party(avatar, fighter);
+        let opens_held = avatar.is_none()
+            && crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), true);
         // The doors as this mind's walks may meet them: a party member's
-        // shut while the world is held.
-        let opening: &dyn crate::walk::Ways = if in_party { &party_ways } else { &door_ways };
+        // shut while the world is held (S4), unless a companion is following
+        // a scripted `ActionMoveToObject` or `ActionOpenDoor`.
+        let opening: &dyn crate::walk::Ways = if in_party && !opens_held {
+            &party_ways
+        } else {
+            &door_ways
+        };
         let in_hand = held_with_rules(&me, fighter, rulebook);
         let gun_target = rules.0.duel()
             && target.is_some_and(|entry| matches!(entry.arms, pace::Arms::Gun { .. }));
@@ -1052,8 +1060,10 @@ pub(super) fn think(
         let mut out_of_reach = false;
         let mut command = match mind.task {
             _ if let Some(goal) = scripted => {
-                let waits =
-                    crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
+                let waits = crate::script::actions::walks_to_doors(
+                    scripts.state.actions.get(&id.0.0),
+                    false,
+                );
                 let ways = crate::walk::ThroughShut(opening, waits);
                 let leader =
                     avatar.is_some_and(|a| a.0 == super::LEADER_SEAT) || lent == Some(id.0);

@@ -647,6 +647,26 @@ pub fn body_row(
         .or(persona.map(|persona| persona.appearance))
 }
 
+/// Whether `row` (an `appearance.2da` row) has both weapon hands locked in
+/// `equipslotslocked` and thus cannot equip weapons, throw grenades, or use
+/// hand-operated consumables.
+pub fn row_hands_locked(library: Option<&Library>, row: Option<u16>) -> bool {
+    library.zip(row).is_some_and(|(library, row)| {
+        crate::inventory::slots::hands_locked(library.locked_slots(row))
+    })
+}
+
+/// Whether a creature's body (`look`, `facts`, `persona`) has both weapon
+/// hands locked in `appearance.2da` (`equipslotslocked`).
+pub fn body_hands_locked(
+    library: Option<&Library>,
+    look: crate::combat::Look,
+    facts: Option<&crate::module::ObjectData>,
+    persona: Option<&crate::persona::Persona>,
+) -> bool {
+    row_hands_locked(library, body_row(look, facts, persona))
+}
+
 /// The key of `weapondischarge.2da`'s rows every body shares
 /// (`Library::discharge`), beside those of one `appearance.2da` row.
 pub const ANY_BODY: u16 = u16::MAX;

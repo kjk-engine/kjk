@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `da294c8b1fa41638`.
+Edition `0d09aa383b823bc4`.
 
 ## Contents
 
@@ -10149,6 +10149,12 @@ door from up to 2 meters from its middle.
 A character can use a target up to 2.5 meters above or below it.
 
 <sub>Source: ours. Code: `sim::world::uses::may_use`.</sub>
+
+<a id="interaction-using-door-clear-fraction"></a>**Door Clear Fraction** = **0.75** · `interaction.using.door_clear_fraction`
+
+Fraction (0.75) of a door's opening animation that elapses before its closed collision and line of sight clear.
+
+<sub>Source: ours. Code: `sim::snapshot::ObjectState::blocking_opening`.</sub>
 
 ### <a id="interaction-bashing"></a>Bashing
 

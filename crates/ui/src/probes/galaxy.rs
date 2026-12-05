@@ -129,6 +129,10 @@ fn galaxy_map() -> Check {
         map.state_of("3D_PlanetModel", &vm)
             .and_then(|state| state.scene),
     );
+    let current_disabled = disabled(&map, &vm, "BTN_ACCEPT");
+    let blocked_current = presses(&mut map, &mut assets, &vm, &["BTN_ACCEPT"]);
+    let still_open = map.is_open();
+    presses(&mut map, &mut assets, &vm, &[MOD_SHOWN]);
     let accepted = presses(&mut map, &mut assets, &vm, &["BTN_ACCEPT"]);
     let closed = !map.is_open();
     let guest = galaxy_vm(false);
@@ -173,8 +177,15 @@ fn galaxy_map() -> Check {
         })
         .and_then(|()| {
             expect(
-                &format!("Accept travels to Dantooine and closes: {accepted:?}"),
-                travels(&accepted) == [DANTOOINE] && closed,
+                &format!(
+                    "Accept disabled on current Dantooine ({current_disabled}, {still_open}, {blocked_current:?}); \
+                     Sleheyron Accept travels and closes: {accepted:?}"
+                ),
+                current_disabled
+                    && still_open
+                    && travels(&blocked_current).is_empty()
+                    && travels(&accepted) == [SLEHEYRON]
+                    && closed,
             )
         })
         .and_then(|()| {
