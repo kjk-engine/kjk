@@ -4211,6 +4211,19 @@ fn creatures_without_a_template() {
     );
 }
 
+/// A trigger leads to the module it names only when its `Type` is 1 (an
+/// area transition), or when it has no `Type`. Any other runs its
+/// `OnEnter`, as both executables do. No installs (issue 1054, K1R's
+/// conversation triggers in the Vulkar base taken for exits).
+#[test]
+fn triggers_lead_out_by_type() {
+    probed(
+        "triggers lead out by type",
+        &asset_odyssey::module::transition_probes(),
+        1,
+    );
+}
+
 /// A room's grass faces and clusters (`docs/GRASS-WEATHER.md`): from
 /// a room model made here, the faces of its AABB mesh whose material is grassy
 /// (none without the AABB or a grassy material), at the node's offset; on each

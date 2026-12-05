@@ -812,6 +812,21 @@ fn state_field(kind: Kind) -> &'static str {
     }
 }
 
+/// Whether a trigger takes the party to the module it names. Both
+/// executables move the party only through a trigger whose `Type` is 1 (an
+/// area transition). Any other runs its `OnEnter`, whatever `LinkedToModule`
+/// says (`CSWSTrigger::EventHandler`). The area reads `Type` from the
+/// template alone, and from the entry only when it loads a trigger without
+/// one. K1R's conversation triggers in the Vulkar base name their own tags
+/// as modules and are `Type` 0. A trigger whose records have no `Type` leads
+/// out by its names, as kjk read every trigger before.
+fn transition(item: &GffStruct, template: Option<&GffStruct>) -> bool {
+    template
+        .unwrap_or(item)
+        .int("Type")
+        .is_none_or(|kind| kind == 1)
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "`facing` is for drawing; the sim turns by `direction`"
@@ -1169,6 +1184,12 @@ impl ModuleIr {
                         .chain(blueprint.as_ref().map(|b| &b.root))
                         .collect();
                     instance.trap = TrapIr::read(&records);
+                    if kind == Kind::Trigger
+                        && let Some(linked_to) = &mut instance.linked_to
+                        && !transition(item, blueprint.as_ref().map(|b| &b.root))
+                    {
+                        linked_to.0.clear();
+                    }
                     if kind == Kind::Trigger {
                         // A trap trigger's faction (whom it spares) and key.
                         instance.faction = records.iter().find_map(|record| record.uint("Faction"));
@@ -1433,6 +1454,84 @@ pub fn placement_probes() -> Vec<(&'static str, Result<String, String>)> {
             check(noted, format!("{:?}", area.missing)),
         ),
     ]
+}
+
+/// The checks of which GIT triggers lead to the module they name, from a
+/// module made here. Its GIT lists five triggers, each naming `ebo_m12aa`
+/// and its tag `ramp`. The templates of the first three are of `Type` 0 (a
+/// conversation trigger, as K1R's in the Vulkar base), 1 (an area
+/// transition) and 2 (a mine). The fourth's template has no `Type`. The
+/// fifth names a template the module lacks, and its entry is of `Type` 0.
+/// Only the transition and the trigger without a `Type` lead out. Each
+/// keeps the tag it names.
+pub fn transition_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::made::{blank_module, gff, node, resref};
+    let placed = |template: &str, own: Vec<(&'static str, GffValue)>| {
+        let mut fields = vec![
+            ("TemplateResRef", resref(template)),
+            ("LinkedToModule", resref("ebo_m12aa")),
+            ("LinkedTo", GffValue::String(b"ramp".to_vec())),
+        ];
+        fields.extend(own);
+        node(fields)
+    };
+    let mut files = blank_module(Vec::new(), &["room_a"]);
+    files.0.insert(
+        "area.git".into(),
+        gff(
+            b"GIT ",
+            vec![(
+                "TriggerList",
+                GffValue::List(vec![
+                    placed("talk", Vec::new()),
+                    placed("transition", Vec::new()),
+                    placed("mine", Vec::new()),
+                    placed("untyped", Vec::new()),
+                    placed("gone", vec![("Type", GffValue::Int(0))]),
+                ]),
+            )],
+        ),
+    );
+    for (template, kind) in [("talk", 0), ("transition", 1), ("mine", 2)] {
+        files.0.insert(
+            format!("{template}.utt"),
+            gff(b"UTT ", vec![("Type", GffValue::Int(kind))]),
+        );
+    }
+    files
+        .0
+        .insert("untyped.utt".into(), gff(b"UTT ", Vec::new()));
+    let area = match ModuleIr::build("blank", &files) {
+        Ok(module) => module.areas[0].clone(),
+        Err(error) => return vec![("transition_builds", Err(format!("{error:?}")))],
+    };
+    let leads: Vec<(&str, Option<(&str, &[u8])>)> = area
+        .instances
+        .iter()
+        .filter(|instance| instance.kind == Kind::Trigger)
+        .map(|instance| {
+            let to = instance
+                .linked_to
+                .as_ref()
+                .map(|(module, tag)| (module.as_str(), tag.as_slice()));
+            (instance.template.as_str(), to)
+        })
+        .collect();
+    let ramp: &[u8] = b"ramp";
+    vec![(
+        "trigger_leads_out_by_type",
+        check(
+            leads
+                == [
+                    ("talk", Some(("", ramp))),
+                    ("transition", Some(("ebo_m12aa", ramp))),
+                    ("mine", Some(("", ramp))),
+                    ("untyped", Some(("ebo_m12aa", ramp))),
+                    ("gone", Some(("", ramp))),
+                ],
+            format!("{leads:?}"),
+        ),
+    )]
 }
 
 /// The ARE facts of three modules of the games, read from `source` (the
