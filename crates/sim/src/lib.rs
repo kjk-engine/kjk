@@ -231,5 +231,8 @@ pub use world::{
     SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body, bulk_of,
     hand_muzzle, lent, muzzle, party_member, seen_cuts, step,
 };
+pub use world::{Phase, Stage};
+#[cfg(feature = "probes")]
+pub use world::{ScheduledSystem, scheduled_systems, stage_order};
 #[cfg(feature = "probes")]
 pub use world::{battle_ring_probes, minds_probes};

@@ -783,6 +783,7 @@ crates/sim/src/action.rs BAR  # a player action's wire tag
 crates/sim/src/action.rs FEAT  # a player action's wire tag
 crates/sim/src/world/stances.rs NOBODY  # a name the stance table reads: no template, no tag, not a seat's
 crates/sim/src/world/stances.rs SEAT  # a name the stance table reads: a seat's own character
+crates/sim/src/world/stages.rs ALL  # the stages in tick order
 crates/sim/src/notice.rs ALL  # the party screen refusals in their wire order
 crates/sim/src/notice.rs ROSTER_CANCEL  # a party screen flags byte bit
 crates/sim/src/notice.rs ROSTER_OPEN  # a party screen flags byte bit

@@ -115,6 +115,94 @@ shared replays run between Windows, Linux and macOS machines.
   origin, with ramps, a door the pilot opens (brushes per door state) and
   a trigger that asks for a transition.
 
+## Stages
+Every system in the tick's schedule (`build_schedule()` in
+`crates/sim/src/world/state.rs`) belongs to one named stage. A stage is a
+variant of `sim::Stage`. Each stage has a stable ID, such as
+`combat.sabers`, and belongs to one of ten phases (`sim::Phase`). Tests,
+tools and later mod hooks use the ID to refer to one system.
+
+The labels do not change the order or the conditions of the systems. Each
+system receives `.in_set(Stage::X)` in the place where the tuple names it.
+Every tuple, every `.chain()` and every `.run_if(...)` stays as it was.
+
+The table below lists the stages in the order the tick runs them. "Authority
+only" means that a client skips the system on the steps it predicts ahead
+of the host.
+
+| # | Stage ID | System | Phase | Authority only |
+|---|---|---|---|---|
+| 1 | `session.breaks` | `party::breaks` | SessionGate | |
+| 2 | `input.drivers` | `drivers::assign` | InputResolve | Yes |
+| 3 | `input.minigame` | `minigame::steer` | InputResolve | |
+| 4 | `input.scene_hold` | `scene::hold` | InputResolve | |
+| 5 | `input.remote_launch` | `remote::launch` | InputResolve | Yes |
+| 6 | `input.hold_talkers` | `hold_talkers` | InputResolve | |
+| 7 | `input.restrict_seats` | `restrict_seats` | InputResolve | |
+| 8 | `input.ready_grenades` | `ready_grenades` | InputResolve | |
+| 9 | `decide.faces` | `made_faces` | Decision | |
+| 10 | `decide.minds` | `minds::think` | Decision | Yes |
+| 11 | `pre.force` | `powers::force` | PreMotion | |
+| 12 | `pre.stances` | `stances::picks` | PreMotion | |
+| 13 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
+| 14 | `move.actors` | `move_actors` | Locomotion | |
+| 15 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
+| 16 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
+| 17 | `combat.fire` | `fire` | ActionCombat | |
+| 18 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
+| 19 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
+| 20 | `combat.grapples` | `grapples::grapples` | ActionCombat | |
+| 21 | `combat.bolts` | `fly` | ActionCombat | |
+| 22 | `hit.hurt` | `hurt` | HitResolution | |
+| 23 | `hit.objects` | `objects::objects` | HitResolution | |
+| 24 | `hit.party_combat` | `party::combat` | HitResolution | |
+| 25 | `hit.falls` | `falls::falls` | HitResolution | Yes |
+| 26 | `world.interact` | `interact` | WorldInteract | |
+| 27 | `world.party_ready` | `party::ready` | WorldInteract | |
+| 28 | `world.containers` | `containers::containers` | WorldInteract | |
+| 29 | `world.locks` | `locks::locks` | WorldInteract | Yes |
+| 30 | `world.covert` | `covert::covert` | WorldInteract | Yes |
+| 31 | `world.wander` | `wander` | WorldInteract | |
+| 32 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
+| 33 | `post.integrate` | `integrate` | PostMotion | |
+| 34 | `post.explore` | `charting::explore` | PostMotion | Yes |
+| 35 | `post.expire` | `expire` | PostMotion | |
+| 36 | `post.history` | `history::remember` | PostMotion | Yes |
+| 37 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
+| 38 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
+| 39 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
+| 40 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
+| 41 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
+| 42 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
+
+Stages 2 to 42 run only while `party::running` is true. Stage 1 always
+runs. The condition `party::running` sits on the group of stages 2 to 42,
+so it is checked once per tick, after `party::breaks`. It must stay on the
+group. A script can pause the party in the middle of a tick, and a check
+before each system would then stop the systems after that script. The
+condition `on_authority` on the group of stages 37 to 41 is also checked
+once, before `scripts::scripts`.
+
+The spec names an eleventh phase, SnapshotPack. It is `world.snapshot()` in
+`step()`, which runs after the schedule and has no system.
+
+To add a system to the tick:
+1. Choose its position in the tuple in `build_schedule()` and add it there
+   with `.in_set(Stage::X)`.
+2. Add a row for `Stage::X` to the `stages!` table in
+   `crates/sim/src/world/stages.rs`, at the same position. The row names the
+   ID, the phase and whether the system runs only on the authority.
+3. Add the ID at the same position in the pinned list of the approved test
+   `stage_ids_are_pinned` (`crates/approved_tests/tests/phase2a1_stages.rs`).
+4. Add the row to the table above.
+
+The approved test `stage_order_matches_table` builds the real schedule and
+checks that its stages run in the order of `Stage::ALL`. The test
+`every_system_has_one_stage` fails when a system has no stage or more than
+one. Do not order stages with `configure_sets(...).before(...)`. An ordering
+between sets can add a point where queued commands are applied, and that
+can change what the sim computes.
+
 ## Cross-platform check
 The approved test `sim_determinism` (docs/TESTS.md) runs the same run as
 `kjk sim determinism` and requires its final hash to be the one pinned in
