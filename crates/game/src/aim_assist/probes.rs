@@ -13,6 +13,9 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("same at any frame rate", frame_rate()),
         ("tracking follows drift", tracking()),
         ("snap decays", snap_decays()),
+        ("snap with a lagging camera", snap_lagging_camera()),
+        ("turn across the yaw seam", yaw_seam()),
+        ("snap same at any frame rate", snap_frame_rate()),
     ]
 }
 
@@ -23,7 +26,9 @@ fn locked(to: Vec2, sticky: f32) -> AimLock {
         lock: Some(Lock {
             index: 1,
             to,
+            want: Vec2::ZERO,
             drift: Vec2::ZERO,
+            chest: Vec3::ZERO,
             sticky,
             point: Vec3::ZERO,
             eye: Vec3::ZERO,
@@ -185,4 +190,86 @@ fn snap_decays() -> Result<String, String> {
         during.x > 0.0 && after == Vec2::ZERO,
         format!("during {during:?}, after {after:?}"),
     )
+}
+
+/// The look starting at `look` (pitch, yaw) and turned by aim assist alone
+/// for `seconds` at `fps` frames a second, the player moving, with an enemy
+/// whose point is at the look `want` and the sights' snap starting. With
+/// `stale`, the turn left is measured once, as a camera that never caught
+/// up would measure it, and never again. Returns the look at the end, and
+/// the furthest the look went past the enemy across (degrees).
+fn snapped(look: Vec2, want: Vec2, fps: u32, seconds: f32, stale: bool) -> (Vec2, f32) {
+    let tune = AimAssistTune {
+        magnetism: 0.0,
+        ..AimAssistTune::default()
+    };
+    let dt = 1.0 / fps as f32;
+    let mut aim = locked(Vec2::ZERO, 1.0);
+    if let Some(lock) = aim.lock.as_mut() {
+        lock.want = want;
+    }
+    aim.snap_left = tune.snap_seconds;
+    let first = aim.seen_from(look.x, look.y);
+    let mut look = look;
+    let mut past = 0.0f32;
+    let frames = (seconds * fps as f32).round() as u32;
+    for _ in 0..frames {
+        let now = if stale {
+            first
+        } else {
+            aim.seen_from(look.x, look.y)
+        };
+        let turn = assist(Vec2::ZERO, 0.0, true, &now, &tune, dt);
+        // As `sim_host::Look::turn` turns a look.
+        look.y -= turn.x;
+        look.x += turn.y;
+        past = past.max(want.y - look.y);
+        aim.snap_left = (aim.snap_left - dt).max(0.0);
+    }
+    (look, past)
+}
+
+/// The sights' snap onto an enemy 2 degrees to the right closes the gap
+/// without going past the enemy when the turn left is measured from play's
+/// own look. Measured from a camera that lags behind the look, as it did
+/// before, it goes past.
+fn snap_lagging_camera() -> Result<String, String> {
+    let want = Vec2::new(0.0, -2.0);
+    let (look, past) = snapped(Vec2::ZERO, want, 60, 0.3, false);
+    let (stale_look, stale_past) = snapped(Vec2::ZERO, want, 60, 0.3, true);
+    check(
+        past <= 1e-4 && look.y < 0.0 && stale_past > 0.0,
+        format!(
+            "from the look: ended at yaw {:.3}, went past by {past:.4}; from a lagging camera: ended at {:.3}, went past by {stale_past:.3}",
+            look.y, stale_look.y
+        ),
+    )
+}
+
+/// An enemy just across the seam where the yaw wraps (the look at 179
+/// degrees, the enemy at -179) is 2 degrees to the left, not 358 degrees
+/// to the right.
+fn yaw_seam() -> Result<String, String> {
+    let mut aim = locked(Vec2::ZERO, 1.0);
+    if let Some(lock) = aim.lock.as_mut() {
+        lock.want = Vec2::new(0.0, -179.0);
+    }
+    let to = aim
+        .seen_from(0.0, 179.0)
+        .lock
+        .map_or(Vec2::NAN, |lock| lock.to);
+    check((to.x + 2.0).abs() < 1e-3, format!("turn left {to:?}"))
+}
+
+/// The sights' snap ends at the same look at 30, 60 and 144 frames a
+/// second, to within a tenth of a degree.
+fn snap_frame_rate() -> Result<String, String> {
+    let want = Vec2::new(0.0, -2.0);
+    let ends: Vec<f32> = [30, 60, 144]
+        .into_iter()
+        .map(|fps| snapped(Vec2::ZERO, want, fps, 0.3, false).0.y)
+        .collect();
+    let most = ends.iter().copied().fold(f32::MIN, f32::max);
+    let least = ends.iter().copied().fold(f32::MAX, f32::min);
+    check(most - least < 0.1, format!("yaw at the end: {ends:?}"))
 }

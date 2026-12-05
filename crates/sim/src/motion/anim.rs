@@ -928,7 +928,7 @@ pub struct AnimTable {
 
 impl AnimTable {
     /// Each animation looked up by name; `None` for one the file lacks.
-    pub fn from_lookup(mut lookup: impl FnMut(&str) -> Option<AnimInfo>) -> AnimTable {
+    pub fn seen_fromup(mut lookup: impl FnMut(&str) -> Option<AnimInfo>) -> AnimTable {
         AnimTable {
             infos: Anim::ALL
                 .iter()
@@ -978,7 +978,7 @@ impl AnimTable {
     /// A made-up table for runs without JA's data (the placeholder world,
     /// CI): every animation 20 frames of 50 ms, feet 6 units either side.
     pub fn stand_in() -> AnimTable {
-        AnimTable::from_lookup(|_| {
+        AnimTable::seen_fromup(|_| {
             Some(AnimInfo {
                 first_frame: 1,
                 frames: 20,

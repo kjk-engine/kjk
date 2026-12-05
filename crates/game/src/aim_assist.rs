@@ -156,7 +156,14 @@ pub(crate) struct Lock {
     /// The turn that puts the reticle on the point aimed at (degrees, to
     /// the right and down, as `pad::Actions::turn` takes them).
     pub to: Vec2,
-    /// How far the point aimed at moved across the view since the frame
+    /// The look (pitch down and yaw to the left, degrees, as
+    /// `sim_host::Look` holds them) that puts the reticle on the point
+    /// aimed at. The camera follows the sim, a tick or more behind the
+    /// look the stick turns. Play measures what is left of the turn from
+    /// its own look, so a turn already made is not made again
+    /// (`AimLock::seen_from`).
+    pub want: Vec2,
+    /// How far the enemy's chest moved across the view since the frame
     /// before, because it moved or the player did (degrees, as `to`). It is
     /// zero on the first frame an enemy is found.
     pub drift: Vec2,
@@ -170,6 +177,9 @@ pub(crate) struct Lock {
     pub eye: Vec3,
     /// Metres from the eye to the point aimed at.
     pub distance: f32,
+    /// The enemy's chest (the game's space, metres), whose motion is
+    /// `drift`.
+    pub chest: Vec3,
 }
 
 /// What aim assist works with in play: the enemy found, and how long the
@@ -183,6 +193,19 @@ pub(crate) struct AimLock {
     pub range: f32,
     /// Where the scene's camera stood and looked (the game's space).
     pub camera: Option<(Vec3, Vec3)>,
+}
+
+impl AimLock {
+    /// This lock with the turn to the point aimed at measured from `look`
+    /// (pitch and yaw, degrees), the look play has now, in place of the
+    /// camera's (`Lock::want`).
+    pub(crate) fn seen_from(mut self, pitch: f32, yaw: f32) -> AimLock {
+        use sim::combat::mind::turn;
+        if let Some(lock) = self.lock.as_mut() {
+            lock.to = Vec2::new(turn(yaw, lock.want.y), turn(lock.want.x, pitch));
+        }
+        self
+    }
 }
 
 /// How far the right stick must be pushed (0 to 1) for a push away from the
@@ -403,6 +426,15 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
     }
     let me = snapshot.standing(seat)?;
     let player = me.player.as_ref()?;
+    // The look that made the camera: the presented tick's command.
+    let shown = Vec2::new(
+        sim::math::short_to_degrees(player.command_angles[0]),
+        sim::math::short_to_degrees(player.command_angles[1]),
+    );
+    // The point the enemy's motion across the view is measured from: the
+    // player's eyes, which stay put as the view turns (the crosshair swings
+    // round with it).
+    let head_of_player = Vec3::from_array(sim::combat::mind::eye(player)) * collision::UNIT;
     let fighter = me.fighter.as_ref()?;
     let raised = fighter.shooting.aim_share() > 0.0;
     let range = if raised {
@@ -486,7 +518,9 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         let lock = Lock {
             index: candidate.index,
             to,
+            want: Vec2::new(shown.x + to.y, shown.y - to.x),
             drift: Vec2::ZERO,
+            chest,
             sticky,
             point,
             eye,
@@ -497,9 +531,9 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         }
     }
     let lock = best.map(|(_, mut lock)| {
-        // The point's angles from the player, the frame before's and now:
+        // The chest's angles from the player, the frame before's and now:
         // how far it moved across the view.
-        let now = angles(lock.point - lock.eye);
+        let now = angles(lock.chest - head_of_player);
         if let Some((index, before)) = kept.last
             && index == lock.index
         {
