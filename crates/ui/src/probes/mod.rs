@@ -6,6 +6,7 @@ mod bark;
 mod block_reticle;
 mod chargen;
 mod clicks;
+mod components;
 mod console;
 mod debug_character;
 mod dialog;
@@ -118,6 +119,7 @@ pub fn all() -> Vec<Check> {
     for (name, probe) in crate::icons::MADE.iter().filter_map(|family| family.probe) {
         checks.push(check(name, probe()));
     }
+    checks.extend(components::slider());
     checks.extend(menus::display_options());
     checks.extend(menus::interface_options());
     checks.extend(menus::saber_options());

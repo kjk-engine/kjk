@@ -591,6 +591,24 @@ fn antialias_value(method: usize, tier: usize) -> String {
     }
 }
 
+/// Every value of `display.msaa` that does not come back the same after
+/// being split into a method and a tier and joined again.
+pub fn antialias_round_trip_faults() -> Vec<String> {
+    let methods = ["1", "2", "4", "dlaa"].map(String::from);
+    let tiered = ["taa", "dlss"]
+        .iter()
+        .flat_map(|method| TIER_NAMES.iter().map(move |tier| format!("{method}{tier}")))
+        .filter(|value| value != "dlss");
+    methods
+        .into_iter()
+        .chain(tiered)
+        .filter(|value| {
+            let (method, tier) = method_and_tier(value);
+            antialias_value(method, tier) != *value
+        })
+        .collect()
+}
+
 fn classic_lighting(vm: &ViewModel) -> bool {
     !matches!(setting(vm, LIGHTING_KEY), "enhanced" | BAKED)
 }
@@ -1064,6 +1082,16 @@ impl PartialEq for Kind {
     fn eq(&self, other: &Kind) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(other)
     }
+}
+
+/// The window sizes a display offers, as the game reads them, for the
+/// catalogue's stories.
+pub fn stand_in(
+    source: &mut dyn crate::catalogue::Source,
+    vm: &mut crate::vm::ViewModel,
+) -> Result<(), String> {
+    vm.displays = source.displays();
+    Ok(())
 }
 
 /// The rows of tab `tab`, without the ray-traced ones unless `rays`.

@@ -590,13 +590,16 @@ enum Reshape {
     Under(&'static str, &'static str),
     /// A control drawn as another is.
     Like(&'static str, &'static str),
+    /// A copy of a control, one button's pitch below it (`copy_below`).
+    Below(&'static str, &'static str),
 }
 
 /// Each page's changes to its layout: the camera page's three buttons under
 /// its sliders, inside their box; the guns' page's preset there too, so it
 /// reads as the guns' own; the gameplay page's ways to the camera page and
 /// to the sabers' page framed buttons, as Mouse Settings is, not check boxes.
-const RESHAPED: [(&str, Reshape); 4] = [
+const RESHAPED: [(&str, Reshape); 5] = [
+    ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
     (
         "options_camera",
         Reshape::Stack(
@@ -614,6 +617,10 @@ const RESHAPED: [(&str, Reshape); 4] = [
     ),
     ("options_gameplay", Reshape::Like("CB_REVERSE", "BTN_MOUSE")),
 ];
+/// The main options page's button to the Interface page, which kjk adds
+/// under Sound, during play as well (`options_in_game`).
+pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
+
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
@@ -626,6 +633,7 @@ const PAGES: [Spec; 10] = [
             ("BTN_FEEDBACK", Open("options_feedback")),
             ("BTN_GRAPHICS", Open("options_graphics")),
             ("BTN_SOUND", Open("options_sound")),
+            (INTERFACE_BUTTON, OpenAs("options_interface", strings::INTERFACE)),
             ("BTN_AUTOPAUSE", Sandbox(strings::DEBUG)),
             ("BTN_BACK", Back),
         ],
@@ -1399,6 +1407,7 @@ impl Screen for Page {
                     crate::screens::move_under(gui, (tag, after), RESHAPE_GAP)
                 }
                 Reshape::Like(tag, like) => crate::screens::look_like(gui, (tag, like)),
+                Reshape::Below(from, tag) => crate::screens::copy_below(gui, from, tag),
             }
         }
     }
