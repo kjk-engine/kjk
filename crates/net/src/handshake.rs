@@ -447,24 +447,31 @@ pub struct Client {
 
 impl Client {
     /// An attempt starting at `now`, with a random `nonce` from the
-    /// caller, proving `key` if the host asks for a password. Fails if the
-    /// credentials cannot be sent (over the limits, or longer than a
-    /// datagram).
+    /// caller, proving `key` if the host asks for a password. Credentials
+    /// too long for one datagram lose their group lists, the longest
+    /// first, until they fit. Fails if the credentials are over the
+    /// limits, or still too long with no groups left.
     pub fn new(
         now: NetTime,
         server: Peer,
         nonce: u64,
-        credentials: Credentials,
+        mut credentials: Credentials,
         key: Option<JoinKey>,
     ) -> Result<Client, WireError> {
-        Handshake::Connect {
-            nonce,
-            expiry: 0,
-            cookie: [0; COOKIE_LEN],
-            proof: key.map(|_| [0; PROOF_LEN]),
-            credentials: credentials.clone(),
+        loop {
+            let probe = Handshake::Connect {
+                nonce,
+                expiry: 0,
+                cookie: [0; COOKIE_LEN],
+                proof: key.map(|_| [0; PROOF_LEN]),
+                credentials: credentials.clone(),
+            };
+            match probe.encode() {
+                Ok(_) => break,
+                Err(WireError::Oversized { .. }) if credentials.drop_largest_groups() => {}
+                Err(error) => return Err(error),
+            }
         }
-        .encode()?;
         Ok(Client {
             server,
             nonce,

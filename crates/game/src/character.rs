@@ -678,6 +678,7 @@ fn view(
         skill_totals,
         saves,
         alignment: sheet.good_evil,
+        mastery: mastery_label(sheet),
         weapons: [weapon(assets, 0), weapon(assets, 1)],
         damage: [0, 1].map(|hand| damage(sheet, hand)),
         attack: [0, 1].map(|hand| attack(sheet, hand, game)),
@@ -696,6 +697,51 @@ fn view(
         auto_level: None,
         unspent: 0,
     }
+}
+
+/// Summary shown in `LBL_FORCEMASTERY` when `sheet` holds an active alignment
+/// mastery bonus, or `None` when none applies.
+fn mastery_label(sheet: &Sheet) -> Option<String> {
+    let book = &rules::DEFAULTS;
+    let light = sheet.mastery_side_with_rules(book)?;
+    let mut parts = Vec::new();
+    let abs = sheet.mastery_abilities_with_rules(book);
+    for (bonus, name) in abs.into_iter().zip([
+        "Strength",
+        "Dexterity",
+        "Constitution",
+        "Intelligence",
+        "Wisdom",
+        "Charisma",
+    ]) {
+        if bonus > 0 {
+            parts.push(format!("+{bonus} {name}"));
+        }
+    }
+    let dice = sheet.mastery_damage_dice_with_rules(book);
+    if dice > 0 {
+        let die = book.progression.mastery.guardian_dark_die;
+        parts.push(format!(
+            "+{dice}-{} Damage",
+            u16::from(dice) * u16::from(die)
+        ));
+    }
+    if sheet.mastery_poison_immune_with_rules(book) {
+        parts.push("Immunity: Poison".to_string());
+    }
+    let fp = sheet.mastery_fp_with_rules(book);
+    if fp > 0 {
+        parts.push(format!("+{fp} Force Points"));
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    let heading = if light {
+        "Light Side Mastery"
+    } else {
+        "Dark Side Mastery"
+    };
+    Some(format!("{heading}: {}", parts.join(", ")))
 }
 
 /// The journal's quests, the latest updated first: each quest's name and
@@ -840,6 +886,7 @@ fn members(
         let dresses =
             at == 0 || (own == sim::Seat(0) && fighter.mind.driver.is_none_or(|seat| seat == own));
         let may_level = dresses
+            && !(at == 0 && snapshot.progress.unjoined_switch)
             && level
                 .and_then(|level| level.scripts())
                 .is_some_and(|library| {

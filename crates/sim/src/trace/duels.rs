@@ -215,6 +215,11 @@ pub(super) fn duel_anims(missing: &Missing) -> Result<AnimTable, String> {
     Ok(table.with_skeleton(Arc::new(duel_skeleton()?)))
 }
 
+/// Full duel animation table and synthetic skeleton for world combat probes.
+pub(crate) fn duel_anims_full() -> Result<Arc<AnimTable>, String> {
+    duel_anims(&Missing::None).map(Arc::new)
+}
+
 /// The arena's floor with the made-up skeleton's animations.
 fn duel_level(friendly: FriendlyFire, missing: &Missing, sets: bool) -> Result<Level, String> {
     type Anims = std::sync::OnceLock<Result<Arc<AnimTable>, String>>;

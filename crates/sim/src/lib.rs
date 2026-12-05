@@ -235,4 +235,4 @@ pub use world::{Phase, Stage};
 #[cfg(feature = "probes")]
 pub use world::{ScheduledSystem, scheduled_systems, stage_order};
 #[cfg(feature = "probes")]
-pub use world::{battle_ring_probes, minds_probes};
+pub use world::{battle_ring_probes, minds_probes, tactic_probes};

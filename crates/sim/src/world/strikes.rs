@@ -89,16 +89,33 @@ use crate::motion::{self, Anim, AnimTable};
 use crate::snapshot::SimId;
 
 /// How far `strike`'s blows reach from the striker's centre to the
-/// target's (units): its personal space and `hitdist` (metres), and the
-/// target's body.
-fn reach(strike: &Strike, personal_space: f32) -> f32 {
-    (personal_space + strike.hit_distance) / UNIT + motion::HALF_WIDTH
+/// target's (units): its personal space and `hitdist` (metres, capped at
+/// `creatures.beasts.max_hit_distance_m`), and the target's body.
+pub(super) fn reach_with_rules(
+    strike: &Strike,
+    personal_space: f32,
+    book: &rules::RuleBook,
+) -> f32 {
+    let hit = strike
+        .hit_distance
+        .min(book.creatures.beasts.max_hit_distance_m);
+    (personal_space + hit) / UNIT + motion::HALF_WIDTH
 }
 
 /// How far a beast's `strike` reaches (units, as `reach`), from its
 /// personal space (metres).
+#[cfg(feature = "probes")]
 pub(super) fn strike_reach(strike: &Strike, personal_space: f32) -> f32 {
-    reach(strike, personal_space)
+    strike_reach_with_rules(strike, personal_space, &rules::DEFAULTS)
+}
+
+/// [`strike_reach`] reading a live [`rules::RuleBook`].
+pub(super) fn strike_reach_with_rules(
+    strike: &Strike,
+    personal_space: f32,
+    book: &rules::RuleBook,
+) -> f32 {
+    reach_with_rules(strike, personal_space, book)
 }
 
 /// How far a humanoid's punch reaches (units, as `reach`), from its
@@ -109,9 +126,10 @@ pub(super) fn punch_reach(personal_space: f32) -> f32 {
 
 /// [`punch_reach`] reading a live [`rules::RuleBook`].
 pub(super) fn punch_reach_with_rules(personal_space: f32, book: &rules::RuleBook) -> f32 {
-    reach(
+    reach_with_rules(
         &fists(0, book),
         humanoid_space_with_rules(personal_space, book),
+        book,
     )
 }
 
@@ -350,25 +368,36 @@ pub(super) fn strikes(
             (Some(strike), _) => (strike, personal_space),
             (None, Some(swing)) => (
                 Strike {
-                    weapon: Some(in_hand),
+                    weapon: Some(crate::combat::damage::in_hand_with_rules(
+                        &sheet,
+                        fighter.hand,
+                        book,
+                    )),
                     ..fists(swing.hit_ms, book)
                 },
                 humanoid_space_with_rules(personal_space, book),
             ),
             (None, None) => (
-                fists(
-                    punch_hit_ms_with_rules(
-                        anims,
-                        punch(fighter.saber.chain.wrapping_add(1)),
+                Strike {
+                    weapon: Some(crate::combat::damage::in_hand_with_rules(
+                        &sheet,
+                        fighter.hand,
                         book,
-                    ),
-                    book,
-                ),
+                    )),
+                    ..fists(
+                        punch_hit_ms_with_rules(
+                            anims,
+                            punch(fighter.saber.chain.wrapping_add(1)),
+                            book,
+                        ),
+                        book,
+                    )
+                },
                 humanoid_space_with_rules(personal_space, book),
             ),
         };
         let ps = &player.0;
-        let reach = reach(&strike, space);
+        let reach = reach_with_rules(&strike, space, book);
         // Across the floor, as a mind closes in, to the body where it is met
         // (`met_round`); not a floor away.
         let within = |body: &Standing| {
@@ -420,7 +449,7 @@ pub(super) fn strikes(
             };
             let foe = match beast {
                 _ if !landing || held_up => None,
-                Some(_) => target,
+                Some(_) => target.filter(|body| beast_in_arc_with_rules(ps, body.round.0, book)),
                 None => {
                     let party = in_party(avatar, fighter) || lent == Some(id.0);
                     let apart = level.0.friendly_fire == FriendlyFire::Off && party;
@@ -449,9 +478,32 @@ pub(super) fn strikes(
                     level.0.game(),
                     book,
                 );
-                weapon.damage_bonus = weapon
-                    .damage_bonus
-                    .saturating_add(items::stim_damage(&fighter.pack));
+                let stim = items::stim_damage(&fighter.pack);
+                weapon.damage_bonus = weapon.damage_bonus.saturating_add(stim);
+                let second = baton.and_then(|_| {
+                    let off = sheet.weapons[1].filter(|w| {
+                        matches!(
+                            w.delivery,
+                            Delivery::Baton | Delivery::Melee | Delivery::Saber(_)
+                        )
+                    })?;
+                    let mut off_weapon = kit.carry_with_rules(
+                        line,
+                        crate::combat::damage::in_hand_with_rules(&sheet, 1, book),
+                        level.0.game(),
+                        book,
+                    );
+                    // Preserve off-hand base weapon damage if `in_hand` didn't drop anything;
+                    // `in_hand_with_rules(&sheet, 1, book)` uses `off` with off-hand attack penalties.
+                    let _ = off;
+                    off_weapon.damage_bonus = off_weapon.damage_bonus.saturating_add(stim);
+                    Some(crate::combat::damage::Second {
+                        weapon: off_weapon,
+                        share: crate::combat::saber::Style::Dual
+                            .second_attack_with_rules(book)
+                            .unwrap_or(1000),
+                    })
+                });
                 let mut direction = math::sub(foe.origin, ps.origin);
                 direction[2] = 0.0;
                 math::normalize(&mut direction);
@@ -467,7 +519,7 @@ pub(super) fn strikes(
                         },
                         share: 1000,
                         area: false,
-                        second: None,
+                        second,
                         sure: false,
                     },
                     // Its chest, on the striker's side.
@@ -638,17 +690,14 @@ fn in_front(
     book: &rules::RuleBook,
 ) -> Option<Standing> {
     let front = book.creatures.fists.front;
-    let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
     // To the middle of its round, where a blow meets it (`met_round`).
     let flat = |body: &Standing| {
         let ([x, y], _) = body.round;
         [x - ps.origin[0], y - ps.origin[1], 0.0]
     };
-    let mut met = bodies.iter().filter(|body| {
-        let mut way = flat(body);
-        let apart = math::normalize(&mut way);
-        body.id != own && meets(body) && (apart == 0.0 || math::dot(way, forward) >= front)
-    });
+    let mut met = bodies
+        .iter()
+        .filter(|body| body.id != own && meets(body) && in_cone(ps, body.round.0, front));
     let nearest = met
         .clone()
         .min_by(|a, b| math::length(flat(a)).total_cmp(&math::length(flat(b))));
@@ -657,10 +706,27 @@ fn in_front(
         .copied()
 }
 
+fn in_cone(ps: &motion::MotionState, [cx, cy]: [f32; 2], min_dot: f32) -> bool {
+    let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
+    let mut way = [cx - ps.origin[0], cy - ps.origin[1], 0.0];
+    let apart = math::normalize(&mut way);
+    apart == 0.0 || math::dot(way, forward) >= min_dot
+}
+
+/// Whether `target_center` stands inside a beast's forward strike arc
+/// (`creatures.beasts.front`).
+pub(super) fn beast_in_arc_with_rules(
+    ps: &motion::MotionState,
+    target_center: [f32; 2],
+    book: &rules::RuleBook,
+) -> bool {
+    in_cone(ps, target_center, book.creatures.beasts.front)
+}
+
 #[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]
 pub use probes::{
-    baton_probes, blade_taken_probes, bystander_probes, fist_probes, hold_probes, probes,
-    sheath_probes,
+    baton_probes, blade_taken_probes, bystander_probes, dual_wield_baton_probes, fist_probes,
+    hold_probes, probes, sheath_probes,
 };

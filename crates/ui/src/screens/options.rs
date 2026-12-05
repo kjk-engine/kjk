@@ -418,6 +418,8 @@ const AO_KEY: &str = "display.ambient_occlusion";
 
 /// The anisotropic filtering setting (`game::scene`).
 pub const ANISOTROPY_KEY: &str = "display.anisotropy";
+/// The cloth physics setting (`game::loose_parts::ClothPhysics`).
+pub const CLOTH_KEY: &str = "display.cloth";
 
 /// Whether `value` of `key` may be chosen as far as Movie Duels goes:
 /// every value with Movie Duels installed, and without it only those
@@ -621,6 +623,15 @@ const ANISOTROPY: &[(&str, &str)] = &[
     ("4", strings::ANISOTROPY_4X),
     ("8", strings::ANISOTROPY_8X),
     ("16", strings::ANISOTROPY_16X),
+];
+
+/// Cloth Physics: which characters' robes and capes move with physics
+/// (`display.cloth`).
+const CLOTH: &[(&str, &str)] = &[
+    ("off", strings::CLOTH_OFF),
+    ("low", strings::CLOTH_LOW),
+    ("medium", strings::CLOTH_MEDIUM),
+    ("high", strings::CLOTH_HIGH),
 ];
 
 const DEAD_ZONES: &[(&str, &str)] = &[
@@ -1043,8 +1054,8 @@ const SHARPENINGS: &[(&str, &str)] = &[
     ("1", "100%"),
 ];
 
-/// Unified Graphics page (`GRAPHICS`): 6 section headers + 32 option rows.
-const GRAPHICS: [Line; 38] = [
+/// Unified Graphics page (`GRAPHICS`): 6 section headers + 33 option rows.
+const GRAPHICS: [Line; 39] = [
     section(strings::SECTION_DISPLAY),
     open_page(
         strings::DISPLAY_RESOLUTION,
@@ -1210,6 +1221,12 @@ const GRAPHICS: [Line; 38] = [
         strings::ANISOTROPY_HELP,
         ANISOTROPY_KEY,
         Values::Choice(ANISOTROPY, "16"),
+    ),
+    stepped(
+        strings::CLOTH,
+        strings::CLOTH_HELP,
+        CLOTH_KEY,
+        Values::Choice(CLOTH, "medium"),
     ),
     section(strings::SECTION_EXTERNAL_TOOLS),
     stepped(
@@ -1624,9 +1641,12 @@ impl Page {
                     true => strings::MOVIE_DUELS_HILTS,
                     false => strings::NEEDS_MOVIE_DUELS,
                 });
+            let ao_note = (line.kind.key() == Some(ANTIALIAS) && ao_can_run(vm) && !ao_is_off(vm))
+                .then_some(strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
             let needs = (line.kind.key())
                 .and_then(|key| session_note(vm, key))
-                .or(needs);
+                .or(needs)
+                .or(ao_note);
             return line.help.state_after(needs, vm);
         }
         let focus = self.focus.as_deref();

@@ -164,6 +164,7 @@ impl State {
                 .copied()
                 .filter(|container| self.loot(*container).next().is_none())
                 .collect(),
+            seen_templates: self.seen_templates.clone(),
         }
     }
 

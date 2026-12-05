@@ -28,6 +28,9 @@
 //!
 //! A camera resolving frames over time takes the sway's motion from each
 //! slot's previous place, the sway being the mesh's own and no transform's.
+//!
+//! `KJK_DANGLY=off` holds every danglymesh at rest for the run, as a frozen
+//! clock does, so a bench can weigh the sway against none.
 
 use asset_odyssey::model::DanglyIr;
 use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
@@ -43,7 +46,9 @@ use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderDefVal;
 use console::{AnimationTime, DumpDue, DumpFacts};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use crate::scene::game_to_bevy;
 use crate::wind::Wind;
@@ -76,6 +81,10 @@ pub const SLOT: MeshVertexAttribute =
 pub const SLOT_LOCATION: u32 = 8;
 
 pub const SLOT_BYTES: usize = 24;
+
+/// The slot of a vertex that has none: a skinned vertex of a mesh whose
+/// other vertices are cloth (`loose_parts::drape`). The shaders skin it.
+pub const NO_SLOT: u32 = u32::MAX;
 
 const SLOTS: u32 = 1 << 17;
 
@@ -126,7 +135,7 @@ pub struct SwaySlots {
 }
 
 impl SwaySlots {
-    fn take(&mut self, count: u32) -> Option<u32> {
+    pub(crate) fn take(&mut self, count: u32) -> Option<u32> {
         if let Some(at) = self.free.iter().position(|&(_, n)| n >= count) {
             let (first, n) = self.free[at];
             if n == count {
@@ -172,7 +181,7 @@ impl SwaySlots {
         }
     }
 
-    fn write(&mut self, first: u32, places: impl Iterator<Item = (Vec3, Vec3)>) {
+    pub(crate) fn write(&mut self, first: u32, places: impl Iterator<Item = (Vec3, Vec3)>) {
         let from = self.bytes.len();
         for (now, was) in places {
             for value in now.to_array().into_iter().chain(was.to_array()) {
@@ -184,6 +193,12 @@ impl SwaySlots {
             Some((last, n)) if *last + *n == first => *n += count,
             _ => self.runs.push((first, count)),
         }
+    }
+
+    /// Gives `count` slots from `first` back when `mesh` is removed.
+    pub(crate) fn hold_run(&mut self, mesh: AssetId<Mesh>, first: u32, count: u32) {
+        self.held.insert(mesh, (first, count));
+        self.held_changed = true;
     }
 
     pub fn hold(&mut self, mesh: AssetId<Mesh>, slotted: &mut Slotted) {
@@ -235,6 +250,28 @@ pub fn slot_attribute(
         .vertex
         .shader_defs
         .push(ShaderDefVal::UInt("DANGLY_SLOT".into(), SLOT_LOCATION));
+    Ok(true)
+}
+
+/// The slot attribute of a skinned mesh whose vertices are partly cloth
+/// (`loose_parts::drape`), read by `cloth.wesl`.
+pub fn cloth_attribute(
+    descriptor: &mut RenderPipelineDescriptor,
+    layout: &MeshVertexBufferLayoutRef,
+) -> Result<bool, SpecializedMeshPipelineError> {
+    if !descriptor.vertex.shader_defs.contains(&"SKINNED".into()) || !layout.0.contains(SLOT) {
+        return Ok(false);
+    }
+    let slot = layout
+        .0
+        .get_layout(&[SLOT.at_shader_location(SLOT_LOCATION)])?;
+    if let Some(buffer) = descriptor.vertex.buffers.first_mut() {
+        buffer.attributes.extend(slot.attributes);
+    }
+    descriptor
+        .vertex
+        .shader_defs
+        .push(ShaderDefVal::UInt("CLOTH_SLOT".into(), SLOT_LOCATION));
     Ok(true)
 }
 
@@ -344,6 +381,9 @@ pub struct Dangly {
     mesh: AssetId<Mesh>,
     first: u32,
     shown: Vec<Vec3>,
+    /// Whether the robe and cape solver draws the mesh instead
+    /// (`loose_parts::comb`). The sway then leaves it alone.
+    solved: bool,
 }
 
 impl Dangly {
@@ -363,7 +403,32 @@ impl Dangly {
             mesh,
             first,
             shown,
+            solved: false,
         }
+    }
+
+    /// The first of its slots in the sway list, and its number of vertices.
+    pub(crate) fn slots(&self) -> (u32, usize) {
+        (self.first, self.rest.len())
+    }
+
+    /// Whether the mesh shows the vertex buffer that its slots are for.
+    pub(crate) fn shown_in(&self, mesh: AssetId<Mesh>) -> bool {
+        mesh == self.mesh
+    }
+
+    /// The robe and cape solver draws the mesh from now on.
+    pub(crate) fn hold(&mut self) {
+        self.solved = true;
+    }
+
+    /// The sway draws the mesh again, from its rest.
+    pub(crate) fn release(&mut self) {
+        self.solved = false;
+        self.at.clone_from(&self.rest);
+        self.velocity.fill(Vec3::ZERO);
+        self.last = None;
+        self.moving = true;
     }
 
     /// One frame of `dt` seconds (held within `DT_MIN`..`DT_MAX`) with the
@@ -431,6 +496,20 @@ pub fn reach(ir: &DanglyIr) -> f32 {
     (ir.displacement * free).abs()
 }
 
+fn swaying() -> bool {
+    static WANTED: OnceLock<bool> = OnceLock::new();
+    *WANTED.get_or_init(|| std::env::var("KJK_DANGLY").as_deref() != Ok("off"))
+}
+
+/// What `sway` did over the run, for the dumps.
+#[derive(Default)]
+struct SwayTotals {
+    ms: f64,
+    frames: u64,
+    stepped: u64,
+    vertices: u64,
+}
+
 /// Whether a camera saw each danglymesh this frame, for `sway` next frame
 /// (its own frame's is not known until after it has run).
 fn note_seen(mut danglies: Query<(&mut Dangly, &ViewVisibility)>) {
@@ -447,8 +526,10 @@ fn sway(
     mut danglies: Query<(&mut Dangly, &GlobalTransform, &Mesh3d)>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     (held, mut last_held): (Res<AnimationTime>, Local<Option<f32>>),
-    mut wind: ResMut<Wind>,
+    wind: Res<Wind>,
+    mut totals: Local<SwayTotals>,
 ) {
+    let started = Instant::now();
     // A held clock (`anim`, `record`) steps by what it moved, and a frozen
     // one not at all, so a recorded frame is the same on every run.
     let dt = match (held.0, std::mem::replace(&mut *last_held, held.0)) {
@@ -457,18 +538,18 @@ fn sway(
         (None, _) => time.delta_secs(),
     };
     let mut moved = 0;
-    if dt <= 0.0 {
+    let mut vertices = 0;
+    if dt <= 0.0 || !swaying() {
         for (mut dangly, _, mesh) in &mut danglies {
-            if mesh.id() == dangly.mesh && std::mem::take(&mut dangly.moving) {
+            if mesh.id() == dangly.mesh && !dangly.solved && std::mem::take(&mut dangly.moving) {
                 slots.write(dangly.first, dangly.shown.iter().map(|&at| (at, at)));
             }
         }
     } else {
-        wind.tick(dt);
         let dt = dt.clamp(DT_MIN, DT_MAX);
         let to_game = game_to_bevy().inverse();
         for (mut dangly, global, mesh) in &mut danglies {
-            if mesh.id() != dangly.mesh {
+            if mesh.id() != dangly.mesh || dangly.solved {
                 continue;
             }
             let (scale, turn, place) = global.to_scale_rotation_translation();
@@ -492,6 +573,7 @@ fn sway(
                 first, at, shown, ..
             } = &mut *dangly;
             if stepped {
+                vertices += at.len();
                 slots.write(*first, at.iter().copied().zip(shown.iter().copied()));
                 shown.clone_from(at);
             } else {
@@ -499,6 +581,10 @@ fn sway(
             }
         }
     }
+    totals.ms += started.elapsed().as_secs_f64() * 1000.0;
+    totals.frames += 1;
+    totals.stepped += moved as u64;
+    totals.vertices += vertices as u64;
     if dump_due.0 {
         let farthest = danglies
             .iter()
@@ -520,6 +606,11 @@ fn sway(
                 "written_bytes": slots.bytes.len(),
                 "uploaded_bytes": UPLOADED.load(Ordering::Relaxed),
                 "refused": slots.refused,
+                "vertices": danglies.iter().map(|(dangly, ..)| dangly.at.len()).sum::<usize>(),
+                "sway_ms_sum": totals.ms,
+                "sway_frames": totals.frames,
+                "stepped_sum": totals.stepped,
+                "stepped_vertices_sum": totals.vertices,
             }),
         );
     }

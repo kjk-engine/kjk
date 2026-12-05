@@ -1730,7 +1730,7 @@ pub(crate) fn player_command(
         ]
         .iter()
         .filter(|(on, _)| *on)
-        .fold(0, |bits, (_, bit)| bits | bit),
+        .fold(bar.holds, |bits, (_, bit)| bits | bit),
     };
     let mut command = share_button(command, actions.block_shared, || *hand);
     let own_key = held(Action::DuelAltAttack);

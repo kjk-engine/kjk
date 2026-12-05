@@ -368,6 +368,12 @@ pub struct State {
     /// started: `EndGame(FALSE)` ends the game to the main menu once credits
     /// roll, while any other `EndGame` loses the game (`Snapshot::lost`).
     pub credits_started: bool,
+    /// Lowercased datapad templates previously carried by the party (`PARTY`),
+    /// persisted across module transitions and saves for UI preview toasts.
+    pub seen_templates: BTreeSet<String>,
+    /// True after decoding an older save before `seen_templates` existed so
+    /// the next step with an item catalog seeds carried datapads (not saved).
+    pub(crate) seed_seen_datapads: bool,
 }
 
 /// Where the loading screen's hints stand, as the games save them. Each
@@ -540,12 +546,15 @@ pub struct Galaxy {
     pub available: BTreeSet<u8>,
     pub selectable: BTreeSet<u8>,
     pub selected: Option<u8>,
+    pub current: Option<u8>,
 }
 
 impl Galaxy {
-    /// A player may travel to `planet`: shown and selectable.
+    /// A player may travel to `planet`: shown, selectable, and not already occupied.
     pub fn travels_to(&self, planet: u8) -> bool {
-        self.available.contains(&planet) && self.selectable.contains(&planet)
+        self.current != Some(planet)
+            && self.available.contains(&planet)
+            && self.selectable.contains(&planet)
     }
 
     /// The map `ShowGalaxyMap` opens on `planet` (or none), as the screen
@@ -1175,6 +1184,12 @@ impl State {
         out.u8(self.hints.gameplay);
         self.hints.story.iter().for_each(|row| out.u8(*row));
         out.u8(u8::from(self.credits_started));
+        out.u32(self.seen_templates.len() as u32);
+        for template in &self.seen_templates {
+            out.string(template);
+        }
+        out.u8(self.galaxy.current.unwrap_or(u8::MAX));
+        out.u8(u8::from(self.seed_seen_datapads));
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1531,6 +1546,15 @@ impl State {
         }
         if input.since(crate::since::save::FIX_MANAAN_BUGS) {
             state.credits_started = input.u8()? != 0;
+        }
+        if input.since(crate::since::save::PERAGUS_TELOS_2026_12_04) {
+            for _ in 0..input.u32()? {
+                state.seen_templates.insert(input.string()?);
+            }
+            state.galaxy.current = Some(input.u8()?).filter(|p| *p != u8::MAX);
+            state.seed_seen_datapads = input.u8()? != 0;
+        } else {
+            state.seed_seen_datapads = true;
         }
         Ok(state)
     }

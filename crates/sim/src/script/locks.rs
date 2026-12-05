@@ -155,21 +155,28 @@ impl Step<'_> {
     /// `who`'s lock action done: `object` unlocked or locked, its hook run
     /// with `who` its last unlocker or locker.
     pub(super) fn lock(&mut self, who: ObjectId, object: ObjectId, locked: bool) {
-        // A lock action fails on a lock that only its key opens
-        // (`KeyRequired`). Any other lock is locked, whether or not its
-        // template lets it be locked again (`Lockable`). Both executables
-        // were read for this on 2026-11-13 (K1's Mac build and TSL's). The
-        // action reads the lock's key and its close lock DC, and never
-        // `Lockable`.
+        // Both lock and unlock actions fail on a lock that only its key
+        // opens (`KeyRequired`). Any other lock is locked or unlocked,
+        // whether or not its template lets it be locked again (`Lockable`).
+        // Both executables were read for `CSWSObject::AIActionLockObject` on
+        // 2026-11-13 (K1's Mac build and TSL's): the action reads the lock's
+        // key-required flag and close lock DC, and never `Lockable`. TSL's
+        // `CSWSObject::AIActionUnlockObject` was directly verified to check
+        // `KeyRequired` unconditionally before self-target or Security checks
+        // and return without clearing `Locked`, identical to `AIActionLockObject`.
         // Davik's hangar door is not lockable and needs no key, so the scene
         // with Davik and Calo locks it behind the party (`k_ptar_expstartd`),
         // and its `OnOpen` cannot start the scene again. Slusk's office door
-        // on Citadel Station needs a key, so `a_luxaslusk` leaves it
-        // unlocked and the party can walk out after the fight with Luxa.
+        // on Citadel Station needs a key, so `k_drd_death` unlocks it via
+        // `SetLocked` and `a_luxaslusk`'s `ActionLockObject` leaves it
+        // unlocked. And on the Prologue Ebon Hawk (`001ebo`), both airlock
+        // doors need a key (`KeyName == ""`), so `seccon`'s `a_open_door` /
+        // `a_lock_door` leave them `Locked` when shut and prevent opening both
+        // manually.
         let key_only = (self.view.facts(object))
             .and_then(|facts| facts.lock.as_ref())
             .is_some_and(|lock| lock.key_required);
-        if locked && key_only {
+        if key_only {
             return;
         }
         self.out.changes.push(Change::Lock {

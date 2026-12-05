@@ -85,8 +85,6 @@ struct Seen {
     deaf: bool,
     /// The lowest level of the powers it could be dispelled of.
     buff: Option<u8>,
-    /// The power rows of the lasting effects running on it.
-    running: choose::RunningSpells,
     /// What it has used of what it carries, and the grenade it is about to
     /// throw (`Pack::not_yet_taken`).
     pack: items::Pack,
@@ -198,6 +196,78 @@ fn spots(
     crate::stealth::spot_score_with_rules(&watcher, &sneaker, toward, book) > 0
 }
 
+/// Whether a mind standing at `ps`, which sees `sight` units far, sees
+/// `entry`. The entry must stand within its sight, the mind must have a
+/// line of sight from its eye to the entry's chest (`visible`), and the mind
+/// must spot the entry if it is in stealth mode (`spots`, with the mind's
+/// `senses` and whether it is `in_combat`). A mind picking its own foes
+/// uses this test, and an enemy tactic hook sees only the characters that
+/// pass it (`tactic_view`).
+fn in_sight(
+    (ps, sight): (&MotionState, f32),
+    (senses, in_combat): ((i16, bool), bool),
+    visible: &dyn Fn(Vec3, Vec3) -> bool,
+    entry: &Seen,
+    book: &rules::RuleBook,
+) -> bool {
+    math::length(math::sub(entry.ps.origin, ps.origin)) <= sight
+        && visible(mind::eye(ps), entry.chest())
+        && spots(ps, senses, in_combat, entry, book)
+}
+
+/// What runs on a character that only a chooser reads (`run_chooser`): the
+/// power rows of its lasting effects, and a bit of `hooks::status` for each
+/// of the engine's own effects on it. `think` lists a character only when
+/// something runs on it, and only when a script library is loaded or an
+/// enemy tactic hook is registered.
+#[derive(Clone, Copy)]
+struct OnIt {
+    id: SimId,
+    spells: choose::RunningSpells,
+    statuses: u16,
+}
+
+impl OnIt {
+    /// What runs on `fighter` at `now`, if anything does.
+    fn of(id: SimId, fighter: &crate::combat::Fighter, now: u64) -> Option<OnIt> {
+        use crate::hooks::status;
+        let (force, effects) = (&fighter.force, &fighter.effects);
+        let statuses = [
+            (effects.valor(now) > 0, status::VALOR),
+            (effects.resisting(now) > 0, status::RESIST),
+            (effects.slow(now) > 0, status::SLOWED),
+            (force.stunned(now), status::STUNNED),
+            (fighter.saber.floored(), status::FLOORED),
+            (force.speed_until > now, status::SPEED),
+            (force.protect_until > now, status::PROTECT),
+            (force.absorb_until > now, status::ABSORB),
+        ]
+        .into_iter()
+        .fold(0, |bits, (on, bit)| if on { bits | bit } else { bits });
+        let spells = choose::RunningSpells::of(effects, now);
+        (statuses != 0 || !spells.is_empty()).then_some(OnIt {
+            id,
+            spells,
+            statuses,
+        })
+    }
+
+    /// What runs on the character `id` of `on_them`, which is sorted by ID.
+    fn find(on_them: &[OnIt], id: SimId) -> Option<&OnIt> {
+        let at = on_them.binary_search_by_key(&id, |on| on.id).ok()?;
+        Some(&on_them[at])
+    }
+
+    /// The power rows running on the character `id` of `on_them`, none when
+    /// `on_them` does not list it.
+    fn spells(on_them: &[OnIt], id: SimId) -> choose::RunningSpells {
+        OnIt::find(on_them, id).map_or(choose::RunningSpells::default(), |on| on.spells)
+    }
+}
+
+/// A test of a character a mind may see.
+type Test<'a> = &'a dyn Fn(&Seen) -> bool;
+
 /// A number in [0, 1) from `window`, `id` and `salt`: a mind's dice.
 fn pick(window: u64, id: SimId, salt: u64) -> f32 {
     crate::rng::hashed(window, id.0, salt.wrapping_mul(0x94D0_49BB_1331_11EB))
@@ -279,7 +349,7 @@ pub(super) fn think(
                     crate::script::actions::Action::RandomWalk { .. }
                 )
             });
-        let waits_at_shut = crate::script::actions::waits_at_doors(actions);
+        let waits_at_shut = crate::script::actions::walks_to_doors(actions, false);
         let mind = &fighting.0.mind;
         if (
             mind.steered,
@@ -374,10 +444,19 @@ pub(super) fn think(
         doors: &door_state,
         walled,
     };
+    // What runs on each of them, which a chooser reads only for its target
+    // and for an enemy tactic hook's view (`OnIt`). With no script library
+    // no power is cast by its script alone (`choose::repeats`), so without
+    // a library and a tactic hook nothing is read.
+    let reads_effects = level.0.scripts().is_some() || !hooks.tactic.is_empty();
+    let mut on_them: Vec<OnIt> = Vec::new();
     // Everyone as they stand before this step, by id.
     let mut seen: Vec<Seen> = actors
         .iter()
         .map(|(id, avatar, object, sheet, player, fighting)| {
+            if reads_effects && let Some(on) = OnIt::of(id.0, &fighting.0, now) {
+                on_them.push(on);
+            }
             let sheet = sheet_of(sheet, object);
             let now_sheet =
                 crate::combat::effects::sheet_now_with_rules(sheet, &fighting.0, now, rulebook);
@@ -405,7 +484,6 @@ pub(super) fn think(
                 hit_by: fighting.0.last_attacker,
                 deaf: fighting.0.force.deaf_with_rules(now, rulebook),
                 buff: crate::combat::effects::weakest_buff(&fighting.0, now),
-                running: choose::RunningSpells::of(&fighting.0.effects, now),
                 shielded: fighting
                     .0
                     .pack
@@ -469,6 +547,7 @@ pub(super) fn think(
         })
         .collect();
     seen.sort_by_key(|entry| entry.id);
+    on_them.sort_by_key(|on| on.id);
     // The doors and placeables a scene's shot is decided at, where it is
     // aimed: a little above where each stands [verify: the height].
     let object_aims: BTreeMap<SimId, Vec3> = placed
@@ -529,7 +608,8 @@ pub(super) fn think(
         if let Some(walker) = mind.walker.as_mut().filter(|_| held_still) {
             walker.pause_stall(now);
         }
-        let waits = crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
+        let waits =
+            crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), false);
         let ways = crate::walk::ThroughShut(&party_ways, waits);
         let player_avoid: Vec<crate::walk::AvoidBody> = avoid_raw
             .iter()
@@ -626,7 +706,7 @@ pub(super) fn think(
         let shapes = crate::combat::force::Shapes::of(library);
         let cost = |row: u16| {
             module
-                .power_cost(row, &me_now, party, place, shapes)
+                .power_cost_with_rules(row, &me_now, party, place, shapes, rulebook)
                 .map(|cost| cost * 100)
         };
         // The powers only their impact scripts cast (`force::scripted`).
@@ -668,8 +748,10 @@ pub(super) fn think(
         ) && fighter.weapon_wait_ms <= 0;
         let close = match facts.and_then(|facts| facts.strike) {
             _ if !closes_in => mind::Attack::Swing,
-            Some(strike) => mind::Attack::Blow(super::strikes::strike_reach(&strike, space)),
-            None => mind::Attack::Blow(super::strikes::punch_reach(space)),
+            Some(strike) => mind::Attack::Blow(super::strikes::strike_reach_with_rules(
+                &strike, space, rulebook,
+            )),
+            None => mind::Attack::Blow(super::strikes::punch_reach_with_rules(space, rulebook)),
         };
         let eye = mind::eye(ps);
         let distance = |other: &MotionState| math::length(math::sub(other.origin, ps.origin));
@@ -742,6 +824,11 @@ pub(super) fn think(
                 Some(_) => hostile(entry),
                 None => hostile(entry) && distance(&entry.ps) <= reach,
             });
+        // Whether it sees a character, as it picks its own foes and as an
+        // enemy tactic hook's view lists them (`in_sight`).
+        let sees = |entry: &Seen, in_combat: bool| {
+            in_sight((ps, sight), (senses, in_combat), &visible, entry, rulebook)
+        };
         // A script's attack keeps its target out of sight too, walking to
         // it, as KOTOR's attack does (reone's follows it until in range): a
         // Star Forge freezer told to attack lost the player behind a
@@ -757,17 +844,13 @@ pub(super) fn think(
             }
             _ if looking && own_choice => seen
                 .iter()
-                .filter(|entry| hostile(entry) && distance(&entry.ps) <= sight)
-                .filter(|entry| visible(eye, entry.chest()))
-                .filter(|entry| spots(ps, senses, fighter.combat_until > now, entry, rulebook))
+                .filter(|entry| hostile(entry) && sees(entry, fighter.combat_until > now))
                 .min_by(|a, b| distance(&a.ps).total_cmp(&distance(&b.ps)))
                 .copied(),
             _ if looking && joins && intent.is_none() => seen
                 .iter()
-                .filter(|entry| hostile(entry) && distance(&entry.ps) <= sight)
-                .filter(|entry| in_fight(entry))
-                .filter(|entry| visible(eye, entry.chest()))
-                .filter(|entry| spots(ps, senses, fighter.combat_until > now, entry, rulebook))
+                .filter(|entry| hostile(entry) && in_fight(entry))
+                .filter(|entry| sees(entry, fighter.combat_until > now))
                 .min_by(|a, b| distance(&a.ps).total_cmp(&distance(&b.ps)))
                 .copied(),
             _ => None,
@@ -779,9 +862,16 @@ pub(super) fn think(
         let spotted = fighter.target.is_none() && fighter.combat_until <= now;
         fighter.target = target.map(|entry| entry.id);
         let in_party = super::in_party(avatar, fighter);
+        let opens_held = avatar.is_none()
+            && crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), true);
         // The doors as this mind's walks may meet them: a party member's
-        // shut while the world is held.
-        let opening: &dyn crate::walk::Ways = if in_party { &party_ways } else { &door_ways };
+        // shut while the world is held (S4), unless a companion is following
+        // a scripted `ActionMoveToObject` or `ActionOpenDoor`.
+        let opening: &dyn crate::walk::Ways = if in_party && !opens_held {
+            &party_ways
+        } else {
+            &door_ways
+        };
         let in_hand = held_with_rules(&me, fighter, rulebook);
         let gun_target = rules.0.paced_enemies()
             && target.is_some_and(|entry| matches!(entry.arms, pace::Arms::Gun { .. }));
@@ -843,7 +933,7 @@ pub(super) fn think(
                         cap,
                     )
                 }),
-            knows_push: me.powers.has(crate::combat::spells::FORCE_POWER_FORCE_PUSH),
+            knows_push: shapes.knows_as(&me.powers, crate::combat::spells::FORCE_POWER_FORCE_PUSH),
             can_jump: !facts.is_some_and(|facts| facts.strike.is_some()),
             has_force: me.max_fp > 0,
             gunner: matches!(in_hand.delivery, Delivery::Blaster(_)),
@@ -1055,8 +1145,10 @@ pub(super) fn think(
         let mut out_of_reach = false;
         let mut command = match mind.task {
             _ if let Some(goal) = scripted => {
-                let waits =
-                    crate::script::actions::waits_at_doors(scripts.state.actions.get(&id.0.0));
+                let waits = crate::script::actions::walks_to_doors(
+                    scripts.state.actions.get(&id.0.0),
+                    false,
+                );
                 let ways = crate::walk::ThroughShut(opening, waits);
                 let leader =
                     avatar.is_some_and(|a| a.0 == super::LEADER_SEAT) || lent == Some(id.0);
@@ -1508,7 +1600,8 @@ pub(super) fn think(
                 // round.
                 Use::Power(row)
                     if grenade_target.is_some()
-                        && items::use_of_with_rules(row, rulebook) == Some(items::Use::Grenade)
+                        && items::use_of_with_rules(row, rulebook)
+                            .is_some_and(items::Use::thrown)
                         && fighter.pack.left_of(&me.items, row).is_some() =>
                 {
                     let (at_pos, aim_pos) = grenade_target.expect("checked above");
@@ -1658,6 +1751,7 @@ pub(super) fn think(
             {
                 fighter.shield_breaker = true;
             }
+            let in_combat = fighter.combat_until > now;
             let ctx = ChoiceStep {
                 book: rulebook,
                 sheet: &me,
@@ -1683,6 +1777,8 @@ pub(super) fn think(
                 in_fight: &in_fight,
                 faces: &faces,
                 tactics: &hooks.tactic,
+                on_them: &on_them,
+                sees: &|entry: &Seen| sees(entry, in_combat),
             };
             run_chooser(&ctx, fighter, &mut command, &mut thrown_now, &mut used_now);
         }
@@ -2115,40 +2211,90 @@ struct ChoiceStep<'a> {
     faces: &'a dyn Fn(&Seen) -> bool,
     /// The enemy tactic hooks (`hooks::best_bid`).
     tactics: &'a crate::hooks::HookList<dyn crate::hooks::AiTactic>,
+    /// What runs on the characters it may see, by ID (`OnIt`).
+    on_them: &'a [OnIt],
+    /// Whether it sees a character (`in_sight`).
+    sees: &'a dyn Fn(&Seen) -> bool,
 }
 
 /// What the enemy tactic hooks see of a chooser's look (`hooks::AiView`):
-/// the living foes and allies (`ally`) it sees, nearest first.
+/// the chooser itself, and the living foes and allies (`ally`) it sees
+/// (`ChoiceStep::sees`), nearest first.
 fn tactic_view(ctx: &ChoiceStep<'_>, ally: &dyn Fn(&Seen) -> bool) -> crate::hooks::AiView {
-    use crate::hooks::{AiSeen, AiView, MOST_AI_SEEN, MOST_AI_SPELLS, NO_ID};
     let me = ctx.own.id;
-    let mut near: Vec<(f32, &Seen, bool)> = (ctx.seen.iter())
-        .filter(|entry| entry.alive && entry.id != me)
+    let listed = |entry: &Seen| in_view(me, entry, (ctx.hostile, ally), ctx.sees);
+    let target = ctx.target.map(|entry| entry.id);
+    view_of(
+        (ctx.now, me, ctx.ps.origin, target),
+        ctx.seen,
+        &listed,
+        ctx.on_them,
+    )
+}
+
+/// Whether a chooser with ID `me` lists `entry` in an enemy tactic hook's
+/// view, and if so whether as a foe. It lists itself, not as a foe. It
+/// lists a living character it sees (`sees`) that is `hostile` (a foe) or
+/// an `ally`.
+fn in_view(
+    me: SimId,
+    entry: &Seen,
+    (hostile, ally): (Test<'_>, Test<'_>),
+    sees: Test<'_>,
+) -> Option<bool> {
+    if entry.id == me {
+        return Some(false);
+    }
+    let foe = hostile(entry);
+    (entry.alive && (foe || ally(entry)) && sees(entry)).then_some(foe)
+}
+
+/// An enemy tactic hook's view (`hooks::AiView`) at `now` of the chooser
+/// `me`, standing at `origin` and fighting `target`: the characters of
+/// `seen` that `listed` lists, the chooser first and then nearest first, at
+/// most `hooks::MOST_AI_SEEN`. `on_them` says what runs on each.
+fn view_of(
+    (now, me, origin, target): (u64, SimId, Vec3, Option<SimId>),
+    seen: &[Seen],
+    listed: &dyn Fn(&Seen) -> Option<bool>,
+    on_them: &[OnIt],
+) -> crate::hooks::AiView {
+    use crate::hooks::{AiSeen, AiView, MOST_AI_SEEN, MOST_AI_SPELLS, NO_ID};
+    let mut near: Vec<(f32, &Seen, bool)> = (seen.iter())
         .filter_map(|entry| {
-            let foe = (ctx.hostile)(entry);
-            let distance = math::length(math::sub(entry.ps.origin, ctx.ps.origin)) * UNIT;
-            (foe || ally(entry)).then_some((distance, entry, foe))
+            let distance = math::length(math::sub(entry.ps.origin, origin)) * UNIT;
+            listed(entry).map(|foe| (distance, entry, foe))
         })
         .collect();
-    near.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+    near.sort_by(|a, b| {
+        let others = |entry: &Seen| entry.id != me;
+        (others(a.1).cmp(&others(b.1)))
+            .then(a.0.total_cmp(&b.0))
+            .then(a.1.id.cmp(&b.1.id))
+    });
     let mut view = AiView {
-        now_ms: ctx.now,
+        now_ms: now,
         me: me.0,
-        target: ctx.target.map_or(NO_ID, |entry| entry.id.0),
+        target: target.map_or(NO_ID, |id| id.0),
         ..AiView::default()
     };
     for (slot, (distance_m, entry, foe)) in view.seen.iter_mut().zip(&near) {
-        let rows = entry.running.rows();
+        let running = OnIt::spells(on_them, entry.id);
         let mut spells = [0; MOST_AI_SPELLS];
-        for (to, row) in spells.iter_mut().zip(rows) {
-            *to = *row;
+        let mut spells_left_ms = [0; MOST_AI_SPELLS];
+        let rows = running.rows().iter().zip(running.ends());
+        for ((row, left), (&of, &until)) in spells.iter_mut().zip(&mut spells_left_ms).zip(rows) {
+            *row = of;
+            *left = u32::try_from(until.saturating_sub(now)).unwrap_or(u32::MAX);
         }
         *slot = AiSeen {
             id: entry.id.0,
             distance_m: *distance_m,
-            vitality_permille: (entry.health.clamp(0.0, 1.0) * 1000.0) as u16,
-            spell_count: rows.len().min(MOST_AI_SPELLS) as u16,
+            vitality_permille: crate::combat::choose::permille(entry.health) as u16,
+            spell_count: running.rows().len().min(MOST_AI_SPELLS) as u16,
             spells,
+            spells_left_ms,
+            statuses: OnIt::find(on_them, entry.id).map_or(0, |on| on.statuses),
             foe: u8::from(*foe),
         };
     }
@@ -2173,21 +2319,30 @@ fn run_chooser(
     // Its side: the party for a party member, else its faction outside the party.
     let side =
         |entry: &Seen| entry.party == ctx.in_party && (ctx.in_party || entry.faction == ctx.mine);
+    let hooked = !ctx.tactics.is_empty();
+    let mark = ctx.target.map(|entry| choose::Mark {
+        deaf: entry.deaf,
+        buff: entry.buff,
+        beast: entry.beast,
+        running: OnIt::spells(ctx.on_them, entry.id),
+    });
+    // With an enemy tactic hook, the chooser also lists a power whose
+    // effect on the target is about to end (`choose::renewable`), which
+    // only a bid may choose.
+    let listed_mark = mark.map(|mark| match hooked {
+        true => choose::renewable(mark, ctx.now),
+        false => mark,
+    });
     let chooser = choices::Chooser {
         book: ctx.book,
         sheet: ctx.sheet,
         fighter: &fighter_now,
         companion: ctx.companion,
         now: ctx.now,
-        target: ctx.target.map(|entry| {
-            let mark = choose::Mark {
-                deaf: entry.deaf,
-                buff: entry.buff,
-                beast: entry.beast,
-                running: entry.running,
-            };
-            (distance(&entry.ps), mark)
-        }),
+        target: ctx
+            .target
+            .zip(listed_mark)
+            .map(|(entry, mark)| (distance(&entry.ps), mark)),
         untaken: &|row| {
             let others = ctx
                 .seen
@@ -2241,7 +2396,7 @@ fn run_chooser(
                         || entry.target == Some(me_id)
                         || ctx.target.is_some_and(|aimed| aimed.id == entry.id))
             },
-            shapes,
+            (shapes, &spell_facts),
             ctx.book,
         ),
         target: ctx.target.map(|entry| {
@@ -2257,7 +2412,21 @@ fn run_chooser(
         me_id,
         CHOICE_SALT,
     );
-    let plain: Vec<choose::Option_> = options.iter().map(|(option, _)| *option).collect();
+    // The engine's own choice never renews a power that only a bid may
+    // renew (`listed_mark` above).
+    let renewal = |option: &choose::Option_| match (option.choice, mark) {
+        (choose::Choice::Power(row), Some(mark)) => {
+            let at_target = matches!(
+                option.kind,
+                choose::Kind::Disable | choose::Kind::Damage | choose::Kind::AreaDamage
+            );
+            at_target && (ctx.scripted)(row).is_some() && choose::repeats(row, &mark)
+        }
+        _ => false,
+    };
+    let plain: Vec<choose::Option_> = (options.iter().map(|(option, _)| *option))
+        .filter(|option| !(hooked && renewal(option)))
+        .collect();
     let allies_used = |kind: choose::SideKind| {
         let others = ctx
             .seen
@@ -2316,23 +2485,9 @@ fn run_chooser(
         .into_iter()
         .filter_map(|choice| options.iter().find(|(option, _)| option.choice == choice))
         .find(|(option, _)| doable(option));
-    let used = if ctx.tactics.is_empty() {
-        used
-    } else {
-        let power = |row: u16| {
-            options
-                .iter()
-                .find(|(option, _)| option.choice == choose::Choice::Power(row) && doable(option))
-        };
-        let view = tactic_view(ctx, &ally);
-        let bid = crate::hooks::best_bid(ctx.tactics, &view, &|row| power(row).is_some());
-        let own_score = used.map_or(0.0, |(option, _)| {
-            choose::score_with_rules(option, &scene, ctx.book)
-        });
-        match bid {
-            Some(bid) if bid.score_permille as f32 > own_score * 1000.0 => power(bid.row),
-            _ => used,
-        }
+    let used = match hooked {
+        true => tactic_choice(ctx, &options, &doable, (&scene, &ally), shapes, used),
+        false => used,
     };
     if let Some((option, cast)) = used {
         let (applied, held_ms) = match option.choice {
@@ -2397,6 +2552,69 @@ fn run_chooser(
             ctx.dice,
             ctx.book,
         );
+    }
+}
+
+/// The option a character uses when its enemy tactic hooks bid, given the
+/// engine's own choice `used`. A chooser with no power it can cast now
+/// (`doable`) runs no hook and keeps `used`. A bid counts only when it names
+/// such a power and `choose::bid_refusal` does not refuse it. The best bid
+/// (`hooks::best_bid`) replaces `used` when `choose::bid_wins` says so.
+fn tactic_choice<'o>(
+    ctx: &ChoiceStep<'_>,
+    options: &'o [(choose::Option_, Cast)],
+    doable: &dyn Fn(&choose::Option_) -> bool,
+    (scene, ally): (&choose::Scene, Test<'_>),
+    shapes: &crate::combat::force::Shapes,
+    used: Option<&'o (choose::Option_, Cast)>,
+) -> Option<&'o (choose::Option_, Cast)> {
+    let power = |row: u16| {
+        options
+            .iter()
+            .find(|(option, _)| option.choice == choose::Choice::Power(row) && doable(option))
+    };
+    let casts = |(option, _): &(choose::Option_, Cast)| {
+        matches!(option.choice, choose::Choice::Power(_)) && doable(option)
+    };
+    if !options.iter().any(casts) {
+        return used;
+    }
+    // A healing power works on the living, not on droids, so a heal bid
+    // needs a hurt character that is not a droid within its reach.
+    let own = if scene.own_droid {
+        1.0
+    } else {
+        scene.own_health
+    };
+    let living = |entry: &Seen| ally(entry) && !entry.droid;
+    let heal_scene = choose::Scene {
+        lowest_ally_health: choices::lowest_ally_health(
+            ctx.sheet,
+            (ctx.ps.origin, own),
+            ctx.seen,
+            &living,
+            (shapes, ctx.book),
+        ),
+        ..*scene
+    };
+    let accepts = |bid: &crate::hooks::TacticBid| {
+        power(bid.row).is_some_and(|(option, _)| {
+            choose::bid_refusal(option, &heal_scene, bid.score_permille, ctx.book).is_none()
+        })
+    };
+    let view = tactic_view(ctx, ally);
+    let Some(bid) = crate::hooks::best_bid(ctx.tactics, &view, &accepts) else {
+        return used;
+    };
+    let heals = |option: &choose::Option_| option.kind == choose::Kind::Heal;
+    let own = used.map(|(option, _)| {
+        let score = choose::score_with_rules(option, scene, ctx.book);
+        (heals(option), choose::permille(score))
+    });
+    let chosen = power(bid.row);
+    match chosen {
+        Some((option, _)) if choose::bid_wins((heals(option), bid.score_permille), own) => chosen,
+        _ => used,
     }
 }
 
@@ -3669,4 +3887,4 @@ fn begin_round<'a>(
 #[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]
-pub use probes::{battle_ring_probes, probes};
+pub use probes::{battle_ring_probes, probes, tactic_probes};

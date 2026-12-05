@@ -278,8 +278,10 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "approved_tests"
 version = "0.0.0"
 dependencies = [
+ "asset_ja",
  "asset_odyssey",
  "audio",
+ "bevy_ecs",
  "bink",
  "blake3",
  "bumps",
@@ -290,11 +292,15 @@ dependencies = [
  "fmt_odyssey",
  "game",
  "launcher",
+ "loose",
  "net",
  "original_find",
  "patcher",
+ "proc-macro2",
+ "quote",
  "ragdoll",
  "record",
+ "replay_corpus",
  "rules",
  "save_editor",
  "saves",
@@ -304,6 +310,7 @@ dependencies = [
  "sim",
  "sim_core",
  "store",
+ "syn 2.0.119",
  "ui",
  "vfs",
  "wasm-encoder",
@@ -3384,6 +3391,8 @@ dependencies = [
  "glam 0.33.11",
  "image",
  "libc",
+ "loose",
+ "loose_wear",
  "lz4_flex",
  "movie",
  "net",
@@ -4174,6 +4183,7 @@ dependencies = [
  "fmt_odyssey",
  "game",
  "image",
+ "loose_wear",
  "movie",
  "net",
  "original_hook",
@@ -4392,6 +4402,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "52d3a9855747c17eaf4383823f135220716ab49bea5fbea7dd42cc9a92f8aa31"
 dependencies = [
  "logos-codegen",
+]
+
+[[package]]
+name = "loose"
+version = "0.0.0"
+dependencies = [
+ "glam 0.33.11",
+ "ragdoll",
+ "wide",
+]
+
+[[package]]
+name = "loose_wear"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "asset_odyssey",
+ "clap",
+ "fmt_odyssey",
+ "glam 0.33.11",
+ "image",
+ "loose",
+ "ragdoll",
+ "serde_json",
+ "toml_edit",
+ "tracing",
+ "tracing-subscriber",
+ "vfs",
 ]
 
 [[package]]
@@ -5867,6 +5905,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
+name = "replay_corpus"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "resvg"
 version = "0.49.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6245,8 +6290,6 @@ dependencies = [
 name = "sim_core"
 version = "0.0.0"
 dependencies = [
- "bevy_ecs",
- "blake3",
  "mod_abi",
 ]
 
@@ -8367,6 +8410,7 @@ dependencies = [
  "bumps",
  "commands",
  "image",
+ "replay_corpus",
  "resvg",
  "rules",
  "serde_json",

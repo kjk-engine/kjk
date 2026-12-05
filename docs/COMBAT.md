@@ -605,7 +605,10 @@ when scripted. Where a power's script runs, a rank 1 lightning or drain
 use is half a second, paid once and striking once, a rank 2 or 3
 lightning or drain strikes at once and every `impact_every_ms` while held
 (retrying every 50 ms if no target is yet caught), and a grip is paid
-once when it takes hold (Q-0750, Q-0751). Force Push, Force Pull, Force
+once when it takes hold (Q-0750, Q-0751). A scripted lightning or drain
+strike is assessed once and dealt in equal slices, one every
+`force.channel.stream_every_ms` (250 ms) over `impact_every_ms`, with its
+healing and Force points (`ForceState::streams`, `world::harm::hurt`). Force Push, Force Pull, Force
 Wave, lightning and drain
 in a line and the crowd control reach 15 m; Force Whirlwind, Force Storm,
 Death Field and the grips reach 10 m (Q-0754). Out of combat

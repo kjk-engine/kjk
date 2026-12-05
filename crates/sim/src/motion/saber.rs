@@ -361,6 +361,7 @@ impl Move<'_, '_> {
             .binary_search_by_key(&entity, |other| other.entity)
             .ok()
             .map(|i| arms.others[i])
+            .filter(|other| (arms.is_hostile)(other.entity))
     }
 
     /// The body leaps along the flat view at `forward` with `up` (units/s).
@@ -384,8 +385,8 @@ impl Move<'_, '_> {
 
         self.fit_style(arms, forced);
         self.style_button(arms, forced);
-        if arms.rules.duel() {
-            Self::duel_broken(arms, forced);
+        Self::duel_broken(arms, forced);
+        if arms.rules.block_button() {
             self.duel_block(arms, blade);
         }
 
@@ -1664,14 +1665,15 @@ impl Move<'_, '_> {
         // winds it up and the attack itself (`hooks::MoveSite`). A move at
         // speed `s` is held for `2 - s` of its frames (`move_hold_ms`), so
         // the speed that holds it `k` times as long is `2 - k * (2 - s)`.
-        let speed = match arms
-            .moves
-            .eval(arms.id, style, arms.fighter.stance_set, next)
-        {
-            Some(moves) if next.attack() || next.start() => {
-                2.0 - moves.swing_time_permille as f32 / 1000.0 * (2.0 - speed)
-            }
-            _ => speed,
+        let stretched = (next.attack() || next.start())
+            .then(|| {
+                arms.moves
+                    .eval(arms.id, style, arms.fighter.stance_set, next)
+            })
+            .flatten();
+        let speed = match stretched {
+            Some(moves) => 2.0 - moves.swing_time_permille as f32 / 1000.0 * (2.0 - speed),
+            None => speed,
         };
         self.animator.play_at(self.ps, parts, anim, set, speed);
         if parts != Parts::LOWER

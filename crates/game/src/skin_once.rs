@@ -99,8 +99,9 @@ pub(crate) fn build(app: &mut App) {
 }
 
 /// Where a job's vertex holds what the pass reads, in 32-bit words: the
-/// vertex's size, then its position, its joints, its weights and a shadow
-/// mesh's three other positions, each from the vertex's start.
+/// vertex's size, then its position, its joints, its weights, a shadow
+/// mesh's three other positions and a cloth vertex's slot in the sway list
+/// (`loose_parts::drape`), each from the vertex's start.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Reads {
     stride: u32,
@@ -108,6 +109,7 @@ struct Reads {
     indices: u32,
     weights: u32,
     places: [u32; 3],
+    slot: u32,
 }
 
 /// What the pass reads of a vertex of `layout`. None when the mesh lacks
@@ -142,6 +144,10 @@ fn reads_of(layout: &MeshVertexBufferLayoutRef, baked: bool) -> Option<Reads> {
         indices: word(&Mesh::ATTRIBUTE_JOINT_INDEX, VertexFormat::Uint16x4)?,
         weights: word(&Mesh::ATTRIBUTE_JOINT_WEIGHT, VertexFormat::Float32x4)?,
         places,
+        slot: match layout.0.contains(crate::dangly::SLOT) {
+            true => word(&crate::dangly::SLOT, VertexFormat::Uint32)?,
+            false => NONE,
+        },
     })
 }
 
@@ -181,7 +187,7 @@ impl Job {
             reads.places[0],
             reads.places[1],
             reads.places[2],
-            0,
+            reads.slot,
         ]
     }
 }
@@ -234,9 +240,9 @@ pub(crate) struct SkinOnce {
     groups: RawBufferVec<u32>,
     /// The placed vertices, four floats each.
     skinned: Option<Buffer>,
-    /// The matrices, the jobs and `skinned` bound, and the buffers the
-    /// bindings were made of.
-    shared: Option<(BindGroup, [BufferId; 3])>,
+    /// The matrices, the jobs, `skinned` and the sway list bound, and the
+    /// buffers the bindings were made of.
+    shared: Option<(BindGroup, [BufferId; 4])>,
     runs: Vec<Run>,
 }
 
@@ -251,6 +257,10 @@ pub(crate) fn init(mut commands: Commands, cache: Res<PipelineCache>, device: Re
                 storage_buffer_read_only_sized(false, NonZero::new(size_of::<Mat4>() as u64)),
                 storage_buffer_read_only_sized(false, NonZero::new(size_of::<GpuJob>() as u64)),
                 storage_buffer_sized(false, NonZero::new(PLACED)),
+                storage_buffer_read_only_sized(
+                    false,
+                    NonZero::new(crate::dangly::SLOT_BYTES as u64),
+                ),
             ),
         ),
     );
@@ -395,13 +405,14 @@ impl SkinOnce {
     /// written a mesh since they were last looked at (`stir`), finds where
     /// each job's vertices lie, and writes the jobs for the shader when
     /// any of them has moved. Bevy moves a mesh's vertices only when it
-    /// writes a mesh. `matrices` is the tile pass's buffer of matrices.
+    /// writes a mesh. `matrices` is the tile pass's buffer of matrices, and
+    /// `sway` the sway list.
     /// Returns false when a job's mesh is gone or is no longer as the job
     /// was made. That job is left out, and the caller makes its jobs anew.
     pub(crate) fn refresh(
         &mut self,
         (meshes, allocator): (&RenderAssets<RenderMesh>, &MeshAllocator),
-        matrices: Option<&Buffer>,
+        (matrices, sway): (Option<&Buffer>, Option<&Buffer>),
         (cache, device, queue): (&PipelineCache, &RenderDevice, &RenderQueue),
     ) -> bool {
         let mut moved = std::mem::take(&mut self.planned);
@@ -427,13 +438,16 @@ impl SkinOnce {
             self.write(allocator, (cache, device, queue));
         }
         // The tile pass makes its buffer of matrices again when it grows.
-        let (Some(matrices), Some(jobs), Some(skinned)) =
-            (matrices, self.gpu_jobs.buffer(), self.skinned.as_ref())
-        else {
+        let (Some(matrices), Some(jobs), Some(skinned), Some(sway)) = (
+            matrices,
+            self.gpu_jobs.buffer(),
+            self.skinned.as_ref(),
+            sway,
+        ) else {
             self.shared = None;
             return whole;
         };
-        let made_of = [matrices.id(), jobs.id(), skinned.id()];
+        let made_of = [matrices.id(), jobs.id(), skinned.id(), sway.id()];
         if !self.shared.as_ref().is_some_and(|(_, of)| *of == made_of) {
             let bindings = device.create_bind_group(
                 "skin_once",
@@ -442,6 +456,7 @@ impl SkinOnce {
                     matrices.as_entire_binding(),
                     jobs.as_entire_binding(),
                     skinned.as_entire_binding(),
+                    sway.as_entire_binding(),
                 )),
             );
             self.shared = Some((bindings, made_of));

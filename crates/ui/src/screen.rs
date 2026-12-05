@@ -1389,6 +1389,12 @@ impl Stack {
 
     /// Whether a screen as big as its frame (not a popup, not one the game
     /// shows by itself) is open.
+    pub fn covers_world(&self) -> bool {
+        self.covers()
+    }
+
+    /// Whether a screen as big as its frame (not a popup, not one the game
+    /// shows by itself) is open.
     fn covers(&self) -> bool {
         self.entries.iter().any(|entry| {
             !entry.screen.quiet()

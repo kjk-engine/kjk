@@ -478,6 +478,15 @@ impl StanceSets {
         })
     }
 
+    /// The number (counted from 1) of the set named `name`, in any case.
+    pub fn number_of(&self, name: &str) -> Option<u8> {
+        let at = self
+            .sets
+            .iter()
+            .position(|set| set.name.eq_ignore_ascii_case(name))?;
+        u8::try_from(at + 1).ok()
+    }
+
     /// These sets with `sets` added after their own, and `rows` before the
     /// table's own rows. Sets past `MAX_SETS` are dropped.
     pub fn with_more(&self, sets: Vec<StanceSet>, rows: Vec<StanceRow>) -> StanceSets {
@@ -489,14 +498,21 @@ impl StanceSets {
     }
 
     /// The set the table gives a character. The first row that matches it
-    /// decides, and the default decides when no row does.
+    /// decides, and the default decides when no row does. A player's
+    /// character matches only a row with `player` set. Any other character
+    /// matches a row by its template or its tag. An empty or blank name in a
+    /// row matches no character.
     pub fn row_for(&self, template: &str, tag: &str, player: bool) -> u8 {
+        let named = |patterns: &[String], name: &str| {
+            patterns
+                .iter()
+                .any(|pattern| !pattern.trim().is_empty() && glob(pattern, name))
+        };
         self.rows
             .iter()
-            .find(|row| {
-                (player && row.player)
-                    || row.templates.iter().any(|t| glob(t, template))
-                    || row.tags.iter().any(|t| glob(t, tag))
+            .find(|row| match player {
+                true => row.player,
+                false => named(&row.templates, template) || named(&row.tags, tag),
             })
             .map_or(self.default, |row| row.set)
     }

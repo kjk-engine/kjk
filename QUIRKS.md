@@ -2536,27 +2536,28 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `padawan_in_combat`, `master_in_combat`, `low_wisdom_in_combat`,
   `refills_out_of_combat` and `stamina_unchanged`.
 
-### Q-0741 — Force points stop regenerating for 1 second after a power
+### Q-0741 — Toggled powers, Force Jump, and post-cast pause stop Force regeneration
 
 - Reference:  Jedi Academy (its powers stop regeneration while they run)
-- Behaviour:  Before this change, Force points did not regenerate while
-  Force Speed, Force Armor, Force Immunity, Affect Mind, Fury or Force
-  Sight was running, nor during a Force Jump.
-- Expected:   a toggled power would leave regeneration running, as in TSL,
-  where toggled powers never stop it.
-- Status:     changed (the Force rebalance design of 2026-11-29, waiting for
-  the owner's approval). Toggled powers and a Force Jump no longer stop
-  regeneration. Instead, every Force power that costs Force points stops
-  regeneration for 1 second after it is paid for. A thrown lightsaber
-  counts as such a power. Lightning and a grip still stop regeneration
-  while they run, and a drain power still pauses it with each strike. A
-  power that is kept going by holding its key pays again every second, so
-  its 1-second pause lasts until 1 second after the key is let go.
+- Behaviour:  PR #947 temporarily allowed Force points to regenerate while
+  Force Speed, Force Armor, Force Immunity, Affect Mind, Fury, Force Sight,
+  and Force Jump were active, pausing only for 1 second after a power was
+  paid for.
+- Expected:   toggled powers and Force Jump should pause Force point
+  regeneration while active, as previously in kjk, in addition to the
+  1-second post-cast pause after a power is paid for.
+- Status:     reverted (owner's decision of 2026-12-05). Toggled powers
+  (Force Speed, Force Armor, Force Immunity, Affect Mind, Fury, Force Sight)
+  and Force Jump pause Force point regeneration while active. Every Force
+  power that costs Force points also stops regeneration for 1 second after
+  it is paid for. A thrown lightsaber counts as such a power. Lightning and
+  a grip still stop regeneration while they run, and a drain power still
+  pauses it with each strike.
 - Ours:       `ForceState::cast_pause_until` and `ForceState::pausing` in
   `sim::combat::force`, `Cast::pay` in `sim::world::powers`;
   `force.pool.cast_pause_ms` in `data/rules/force.toml`
 - Evidence:   `kjk sim probes --only "force points"`: the checks
-  `pause_after_power` and `toggles_regenerate`.
+  `pause_after_power` and `toggles_pause_regeneration`.
 
 ### Q-0742 — A party member's alignment changes power costs in KOTOR 1
 
@@ -2621,11 +2622,18 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   50 ms if no target is yet caught) and then once every
   `force.channel.impact_every_ms` (2 seconds), paying its listed cost
   once for the first 0.5 seconds and the same amount again over each
-  `impact_every_ms` it continues. Where no script runs, the power keeps
-  Jedi Academy's per-second held drain and 50 ms strikes.
-- Ours:       `sim::world::powers::Cast::run`, `sim::combat::force::channel_cost`
+  `impact_every_ms` it continues. Each strike's script rolls once, and
+  the target's guards reduce its damage once. What is left is dealt in
+  equal parts, one every `force.channel.stream_every_ms` (250 ms), over
+  the next 2 seconds, so the beam hurts its target continuously. Drain
+  Life's and Death Field's healing and the drain powers' Force points are
+  dealt out the same way. Where no script runs, the power keeps Jedi
+  Academy's per-second held drain and 50 ms strikes.
+- Ours:       `sim::world::powers::Cast::run`, `sim::combat::force::channel_cost`,
+  `sim::world::harm::hurt`, `sim::combat::force::ForceState::stream`
 - Evidence:   `kjk sim probes --only "tsl force"`, the
-  `lightning_and_drain_strike_once` check.
+  `lightning_and_drain_strike_once` and
+  `lightning_and_drain_strikes_streamed` checks.
 
 ### Q-0751 — A scripted grip is charged once
 
@@ -2747,23 +2755,25 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Evidence:   `kjk sim probes --only "force points"`, the
   `party_combat_state_gates_refill` check.
 
-### Q-0762 — Cure, Heal and Master Heal cost twice their listed Force points
+### Q-0762 — Cure, Heal and Master Heal use their listed spells.2da Force costs
 
-- Reference:  KOTOR (`spells.2da` lists 15, 25 and 30 Force points in K1, or
-  15, 20 and 25 in TSL, before alignment and room adjustments)
-- Behaviour:  With alignment discounts, a high-Wisdom Jedi could cast `Heal`
-  or `Master Heal` for 12 to 17 Force points out of a 250 to 330 point bar,
-  making healing powers nearly free compared to medpacs and offensive powers.
-- Expected:   Force healing should be a meaningful spend from the Force pool
-  rather than something spammed throughout a boss fight.
-- Status:     changed (the Force rebalance, owner's decision of
-  2026-11-30). `ModuleData::power_cost` multiplies the base Force cost of
-  `Cure`, `Heal` and `Master Heal` by `force.heal.cost_times` (2.0) before
-  alignment and room adjustments apply.
+- Reference:  KOTOR (`spells.2da` lists 25 Force points for Cure and Heal in
+  K1. TSL's `spells.2da` lists 30 Force points for Cure, 30 for Heal, and 25
+  for Master Heal, before alignment and room adjustments. An earlier note here
+  listed 15, 25 and 30 for K1 and 15, 20 and 25 for TSL, which did not match
+  either game's table.)
+- Behaviour:  PR #947 set `force.heal.cost_times = 2.0`, doubling the base
+  cost of healing powers before K1's `forceadjust.2da` alignment penalty,
+  which pushed a dark-side Cure from 44 Force points to ~70–87 Force points.
+- Expected:   Cure, Heal and Master Heal should charge their listed
+  `spells.2da` cost before alignment and room adjustments.
+- Status:     reverted (owner's decision of 2026-12-05). `force.heal.cost_times`
+  is `1.0`, so `ModuleData::power_cost` uses the listed `spells.2da` cost
+  before alignment and room adjustments apply.
 - Ours:       `data/rules/force.toml` (`heal.cost_times`),
-  `sim::module::ModuleData::power_cost`
-- Evidence:   `kjk sim probes --only "force points"`, the `heal_cost_doubled`
-  check.
+  `sim::module::ModuleData::power_cost_with_rules`
+- Evidence:   `kjk sim probes --only "force points"`, the `heal_uses_listed_cost`
+  check, and `kjk sim probes --only "force fixes"`, the `heal_needs_a_hand` check.
 
 ### Q-0763 — AI Jedi and Sith use Force Pull and guided Throw Lightsaber
 
@@ -2851,3 +2861,61 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `202TEL_Samhan_Gone = 1`; running `dendis.dlg` under vanilla data matches
   the retail fallback to entry 6 and entry 7, while `KJK_WORKSHOP=on`
   (TSLRCM) routes to entry 10.
+
+### Q-0766 — Accel pads boost a swoop anywhere over their drawn width
+
+- Reference:  K1 and TSL (the swoop races' follower hit check). The check
+  uses two spheres, one on the main character's swoop and one on the pad.
+  Each sphere's radius is the area file's `Sphere_Radius`.
+- Behaviour:  A pad gives its boost only when the swoop's sphere and the
+  pad's sphere touch. Both spheres sit on the tracks' hooks, and the main
+  character's hook rides above the pad's. On Telos the swoop rides 3.8 m
+  above the pads and the two spheres reach 4 m, so the swoop must pass
+  within about 1.25 m of a pad's centre line. The pad is drawn 8.16 m
+  wide. A swoop that crosses the drawn pad 1.5 to 4 m off its middle gets
+  no boost. On Nar Shaddaa and Onderon the swoop must pass within about
+  3.1 to 3.8 m. One Onderon pad sits 4.6 m below the swoop's track and
+  cannot be met at all. On Taris, Tatooine and Manaan the main
+  character's sphere is 3 m, so the two spheres already reach past the
+  pad's edge. A Nexus mod widens the pads because of the narrow reach
+  (https://nexusmods.com/kotor/mods/1196).
+- Expected:   a swoop whose middle crosses any part of the drawn pad gets
+  the boost.
+- Status:     fixed (approved 2026-12-05 by David). Each accel pad gets a
+  reach. The accel pads are the models `mgf_accelpad01` in K1 and
+  `mgf_acpad` in TSL. The reach is the hypotenuse of the pad's drawn half
+  width and of the height at which the main character's track passes over
+  the pad. The half width is 4.08 m in both games. The pad is met when the
+  main character's middle comes within the reach, or within the two
+  spheres when they reach further. So the swoop meets the pad anywhere
+  over its width at its normal height. This changes the pads of Telos, Nar
+  Shaddaa and Onderon. The pads of Taris, Tatooine and Manaan stay as they
+  were, because the main character's sphere already reaches past the pad's
+  edge there. On Taris the two spheres reach 5.66 m to the side. A pad
+  farther across the ground from the main character's track than 50 m
+  keeps the original reach. Tatooine's and Manaan's unused pads, parked
+  1.6 km and more away, are such pads. A jump high over a pad still misses
+  it. Mines, other followers and obstacles are unchanged. A script that
+  sets a pad's sphere (`SWMG_SetSphereRadius`), even to the radius it
+  already had, turns that pad's reach off, and the two spheres alone
+  decide the hit again. No script of the games' races calls it. The reach
+  is a sphere, so it also reaches 4.08 m along the track from the pad's
+  middle at the swoop's normal height. The pads are drawn 18 m (K1) and 20
+  m (TSL) long, so that stays on the drawn pad. This reach was chosen over
+  a new test against the pad's footprint on the ground. It keeps the
+  original swept two-sphere test, its timing and its fall-off with height,
+  and changes only one number per pad, taken from the pad's model and the
+  track. A footprint test would need the pad's turn and a new height limit
+  of our own making.
+- Ours:       `session::minigame::accel_reach` and `PAD_NEAR`,
+  `sim::minigame::Follower::reach`, `sim::minigame::Mover::reach`,
+  `sim::minigame::Course::pad_reach`, and `SWMG_SetSphereRadius` in
+  `sim::script::minigame`.
+- Evidence:   `kjk sim probes --only "minigame swoop"`
+  (`accel_pad_met_over_its_width`, `accel_pad_sphere_set_by_script` and
+  `accel_pad_old_snapshot`). The reporter's Telos flight of
+  https://github.com/kjk-engine/kjk/issues/1052 met 14 of 23 pads. Along
+  the same flight, 20 of the 23 pads fall within the new reach. The other
+  three still miss. The swoop jumped 6.2 m over one of them, passed 4.5 m
+  off the middle of another, just past its drawn edge, and passed 9.5 m
+  off the third.
