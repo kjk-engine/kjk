@@ -385,29 +385,62 @@ impl Hud {
         ))
     }
 
-    /// The interaction reticle and the floating target block for a window of
-    /// `window` pixels, drawn afresh each frame (`Hud::target_reticle` and
-    /// `Hud::target_block`), plus whether the target block itself floated.
+    /// The small arrow near the side of the screen that points to the target
+    /// while it is off the screen (`hud::offscreen_arrow`), for a window of
+    /// `window` pixels, in the HUD's frame as placed for the window. The game
+    /// fills `TargetView::arrow` only while the Reticle Settings page shows
+    /// the arrow for this kind of target. The arrow is drawn with the
+    /// interaction reticle's own colour (`hud::reticle_ink`), so it is blue
+    /// for a target that is not hostile and red for an enemy. The chevron
+    /// is kjk's own smooth texture (`icons::chevron_icon`).
+    /// The arrow never covers a piece of the HUD: each counts as part of
+    /// the screen's edge (`hud::arrow_clear_of`), as the HUD was last drawn.
+    pub fn target_arrow(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<Quad> {
+        use crate::draw::Textures;
+        let target = frame.vm.target.as_ref()?;
+        let (arrow, hostile) = (target.arrow?, target.hostile);
+        let placed = self.gui(frame.assets, frame.vm, window)?;
+        let name = hud::interaction_reticle_texture(frame.assets.game, hostile);
+        let reticle = frame.assets.texture(Source::Campaign, name)?;
+        let ink = frame.assets.pixels(reticle).and_then(hud::reticle_ink)?;
+        let additive = frame.assets.additive(reticle);
+        let chevron = frame
+            .assets
+            .texture(Source::Campaign, crate::icons::CHEVRON)?;
+        let frame_size = placed.gui.frame();
+        let quad = hud::offscreen_arrow(frame_size, arrow, chevron, ink, additive);
+        // The HUD as last drawn: its pieces count as the screen's edge.
+        let edges = self.drawn[0].as_ref().map_or_else(Vec::new, |(_, kept)| {
+            hud::hud_edges(&kept.out.quads, frame_size)
+        });
+        Some(hud::arrow_clear_of(quad, &edges, frame_size))
+    }
+
+    /// The interaction reticle, the off-screen arrow and the floating target
+    /// block for a window of `window` pixels, drawn afresh each frame
+    /// (`Hud::target_reticle`, `Hud::target_arrow` and `Hud::target_block`),
+    /// plus whether the target block itself floated.
     pub fn target_overlay(
         &mut self,
         frame: &mut Frame<'_>,
         window: (f32, f32),
         pointer: Option<[f32; 2]>,
     ) -> (Option<DrawList>, bool) {
-        let reticle = self.target_reticle(frame, window);
+        let mut under: Vec<Quad> = self.target_reticle(frame, window).into_iter().collect();
+        under.extend(self.target_arrow(frame, window));
         let floats = self.target_block(frame, window, pointer);
         let floating = floats.is_some();
-        // The reticle round the target lies under the block.
-        let combined = match (reticle, floats) {
-            (Some(reticle), Some(mut block)) => {
-                block.quads.insert(0, reticle);
+        // The reticle round the target and the arrow lie under the block.
+        let combined = match (under.is_empty(), floats) {
+            (false, Some(mut block)) => {
+                block.quads.splice(0..0, under);
                 Some(block)
             }
-            (Some(reticle), None) => Some(DrawList {
-                quads: vec![reticle],
+            (false, None) => Some(DrawList {
+                quads: under,
                 ..DrawList::default()
             }),
-            (None, block) => block,
+            (true, block) => block,
         };
         (combined, floating)
     }
@@ -465,6 +498,7 @@ impl Hud {
             target: vm.target.clone().map(|target| crate::vm::TargetView {
                 point: None,
                 reticle: None,
+                arrow: None,
                 ..target
             }),
             target_top: target_top(vm),

@@ -751,7 +751,7 @@ Running and checking:
   with its sliders hidden and eight copies of its Advanced button in their
   place, `screens::stack_under` and `screens::raise_to`). The eight buttons
   open the Default Camera, Melee Camera and Guns Camera pages and the
-  Reticle Visibility page (below), set whether the camera glides between
+  Reticle Settings page (below), set whether the camera glides between
   the cameras, how closely the camera follows and the body's fade
   (`MOVEMENT.md`), and turn the Low Health Vignette on or off
   (`display.low_health_vignette`, on by default). While it is on, no menu,
@@ -898,20 +898,36 @@ Running and checking:
 
   The page's Default button puts all seven back to kjk's defaults
   (`settings::page_keys`).
-- The Reticle Visibility page (`options_reticle`) is kjk's own. The camera
-  page's Reticle Visibility button opens it. It is a list on the Feedback
-  page's layout, with a Default button that puts back its defaults. Each
-  row says whether the crosshair shows for what the
-  player's character uses (`play_view::Hands`, `ui::draw::RETICLES`),
-  after the two rows of the interaction reticle:
+- The Reticle Settings page (`options_reticle`) is kjk's own. The camera
+  page's Reticle Settings button opens it. It is a list on the Feedback
+  page's layout, with a Default button that puts back its defaults. Its
+  first row turns Interaction Stepping on or off. Four rows of the
+  interaction reticle and the off-screen arrow follow. Each row after
+  them says whether the crosshair shows for what the player's character
+  uses (`play_view::Hands`, `ui::draw::RETICLES`):
+  - Interaction Stepping (`display.interaction_stepping`): it starts on,
+    and an unset setting counts as on (`draw::interaction_stepping`). On,
+    Swap to previous and next interaction and the mouse wheel step past the
+    target's interactions to other objects ("Targeting and use", "The
+    block"). Off, they only move through the target's own interactions
+    and go round again, as on `main`. With no target, they do nothing.
   - Interaction reticle on non-enemies (`display.interact_reticle`): the
     reticle round a target that is not hostile ("Targeting and use",
     "The reticle"). It starts on, and an unset setting counts as on
     (`draw::interact_reticle`). Off, no door, container, corpse or
     character the player may talk to has a reticle. Their target block
     still shows.
+  - Off-screen interactable arrow indicator on non-enemies
+    (`display.offscreen_arrow`): the small blue arrow that points to a
+    target off the screen that is not hostile ("Targeting and use", "The
+    off-screen arrow"). It starts on, and an unset setting counts as on
+    (`draw::offscreen_arrow`). It shows only while the row above is on.
   - Interaction reticle on enemies (`display.enemy_reticle`): a hostile
     target has the reticle too, in red. It starts off.
+  - Off-screen interactable arrow indicator on enemies
+    (`display.enemy_offscreen_arrow`): the arrow for a hostile target off
+    the screen, in red. It starts off. It shows only while the row above
+    is on.
   - Reticle when weapons are away (`display.reticle.away`, off). A
     Force power used with the weapons away follows this row too.
   - Reticle using melee (`display.reticle.melee`, off): a lightsaber,
@@ -1580,21 +1596,39 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   and Swap to next interaction (by default the comma and the period, and
   on a pad the D-pad's left and right), on every object alike (a mine's
   Disarm and Recover too). Past the first or the last interaction, they step on to
-  the next object along, left to right as the view sees them, within
+  the next object along (a target with no interactions, such as an enemy,
+  steps straight on), left to right as the view sees them, within
   reach (10 metres) and in sight, in any direction, a companion beside or
   behind the player too (`sim::target::stepping`): stepping on lands on its first interaction,
   stepping back on its last. The object stepped to stays the target until
   the view picks something else (`Targeted::stepped`). One the camera does not
   see turns the view onto it, to the middle of the screen, in a time as
   long as the turn is wide: a quarter of a second for a half turn, an
-  eighth for a quarter turn (`target_view::LookTurn`), aimed from where the
+  eighth for a quarter turn (`target_view::LookTurn`). The turn speeds up
+  evenly until halfway and slows down evenly after, so it starts and ends
+  at rest and still takes the same time (`target_view::eased`). The view
+  turns only while the player stands still. A step made while a movement
+  key is held or the left stick is pushed does not turn it, even after the
+  player stops. The view never turns onto an enemy, so a fight does not
+  spin the camera. Moving, pushing the right stick, or turning the view
+  with the mouse by more than 3 degrees in all during the turn stops it
+  where it is, and the player has the camera again
+  (`pick_view::TAKES_OVER_DEGREES`). The small movements of a hand resting
+  on the mouse add up to less, so they do not stop it. The turn is aimed from where the
   camera will stand when it ends (it swings round the character's
   crosshair), so that one turn lands on the object, with no second turn
   to correct it. The camera goes straight to where it should be while the
   view turns and for 300 ms after (`play_view::View::snap_camera`), so it
   does not ease up or down after it. An object at the screen's edge (past
   80% of the way out) is turned onto too. With no target, a step takes the
-  object nearest the way the view faces (`sim::target::nearest_step`). While a pad plays and the target offers more
+  object nearest the way the view faces (`sim::target::nearest_step`). While a
+  hostile creature is among the objects in reach, the player is in combat,
+  and only enemies (hostile creatures and traps) can be stepped to
+  (`target_view::steppable`). A hostile trap alone does not count as
+  combat. Looking at an object still targets it in combat, as on `main`.
+  With Interaction Stepping off (the Reticle Settings page), none of this
+  happens: the keys and the wheel go round the target's own interactions
+  only, as on `main`. While a pad plays and the target offers more
   than one action, those two actions' bound buttons are drawn beside the
   first and the last slot (`pad::cycle_badges`). A locked door or container: Open (its key, else its
   fail-to-open script and "Locked"), Security, Security with the best
@@ -1652,6 +1686,36 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   the top centre. It is left out while the target's middle is behind the
   camera. Probes: `kjk gui probes` (`interaction_reticle_centred`,
   `interaction_reticle_kept`, `interaction_reticle_texture`).
+- **The off-screen arrow** (`ui::screens::hud::offscreen_arrow`): while the
+  target's middle is off the screen, a small chevron (">") near the left or
+  right edge marks it. It shows on the side the target is on, and moves up
+  or down with the way to it. It always points straight out from the
+  exact middle of the screen through itself, toward the edge, as along a
+  line drawn from the middle, so it never points sideways along the edge.
+  It moves up or down at most 50% of the way from the
+  middle to the top or bottom, clear of the minimap and the other HUD
+  pieces in the corners (`hud::OFFSCREEN_ARROW_RISE`). Its tip stays
+  40 pixels of a 1080-high layout in from the edge, so it never touches
+  it. Every piece of the HUD counts as part of the edge as well: the arrow
+  never covers one, and keeps 8 pixels from it, moving in from the side or
+  toward the middle past it, whichever is the shorter move
+  (`hud::arrow_clear_of`). A target behind the camera shows the arrow on
+  the side it is on. One
+  straight behind keeps the side the arrow was on. The arrow appears once
+  the target is 2 degrees past an edge of the screen, and goes away once
+  it is back on the screen (`target_view::ARROW_BUFFER_DEGREES`), so a
+  camera moved back and forth across the edge does not make it flicker.
+  It is kjk's own smooth chevron texture (`ui::icons::chevron_icon`),
+  drawn from a 128-pixel square so that its edges stay clean, in a square
+  36 pixels of a 1080-high layout wide (`hud::OFFSCREEN_ARROW_SIDE`). It is
+  tinted with the interaction reticle's brightest and most opaque colour
+  (`hud::reticle_ink`): blue for a target that is not hostile, and the
+  combat reticle's red for an enemy, adding as the reticle does. It shows only while both the target's reticle row
+  and its arrow row on the Reticle Settings page are on. Probes: `kjk gui
+  probes` (`offscreen_arrow_sides`, `offscreen_arrow_moves`,
+  `offscreen_arrow_drawn`, `offscreen_arrow_ink`) and `kjk sim probes
+  --only "interaction stepping"` (`step_turn_eased`, `step_turn_on_time`,
+  `step_combat_enemies_only`, `step_order_round`).
 - **E** does the chosen: at once within four fifths of its reach (doors
   2 m, Dialog 4 m, else 2.5 m; the host checks the whole reach), else the
   player walks there first. A door with action points (the two use

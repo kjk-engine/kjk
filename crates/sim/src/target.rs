@@ -573,34 +573,33 @@ pub fn pick(
 /// range of the player and in sight of its eyes, in any direction (a
 /// companion beside or behind the player too), left to right round the
 /// player as the view faces, from straight behind on the left to straight
-/// behind on the right.
+/// behind on the right. Each comes with its bearing from the way the view
+/// faces (degrees across the floor, to the right above 0). The game may
+/// leave some out (only enemies while one is in reach) before it steps
+/// (`step_order`, `nearest_step`).
 pub fn stepping(
     level: &Level,
     states: Option<&[u8]>,
     look: &Look,
     looker: &Looker,
     candidates: &[Candidate],
-) -> Vec<u32> {
+) -> Vec<(f32, u32)> {
     stepping_placed(level, states, look, looker, candidates)
-        .into_iter()
-        .map(|(_, index)| index)
-        .collect()
 }
 
-/// The object of `stepping` nearest the way the view faces (the least
-/// turn across the floor): the one Swap to previous or next interaction
-/// picks while there is no target.
-pub fn nearest_step(
-    level: &Level,
-    states: Option<&[u8]>,
-    look: &Look,
-    looker: &Looker,
-    candidates: &[Candidate],
-) -> Option<u32> {
-    stepping_placed(level, states, look, looker, candidates)
-        .into_iter()
+/// The objects of `stepping`'s list, by their numbers, in its order.
+pub fn step_order(placed: &[(f32, u32)]) -> Vec<u32> {
+    placed.iter().map(|(_, index)| *index).collect()
+}
+
+/// The object of `stepping`'s list nearest the way the view faces (the
+/// least turn across the floor): the one Swap to previous or next
+/// interaction picks while there is no target.
+pub fn nearest_step(placed: &[(f32, u32)]) -> Option<u32> {
+    placed
+        .iter()
         .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()).then(a.1.cmp(&b.1)))
-        .map(|(_, index)| index)
+        .map(|(_, index)| *index)
 }
 
 /// `stepping`'s objects in its order, each with its bearing from the way

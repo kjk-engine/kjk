@@ -196,6 +196,14 @@ pub struct Picking {
     /// The degrees a run's commands turn the view by next frame (`ui look
     /// RIGHT DOWN`): x to the right, y down, as `Look::turn` takes them.
     look_by_script: Vec2,
+    /// How far a run's commands turned the view as the player would with
+    /// the mouse (`ui look RIGHT DOWN`, degrees) since the last frame. Like
+    /// the mouse's turn, it counts toward taking the camera back from a turn
+    /// onto an object stepped to (`TAKES_OVER_DEGREES`).
+    looked_by_script: f32,
+    /// How far the player has turned the view (degrees) during the turn
+    /// onto an object stepped to that is under way (`target_view::LookTurn`).
+    snap_taken: f32,
     /// Where a run's commands turn the view to next: onto a creature
     /// (`ui look at TAG`) or to a yaw and a pitch (`ui look to YAW PITCH`).
     look_at: Option<LookAt>,
@@ -323,6 +331,7 @@ impl Picking {
             ["look", right, down] => match (right.parse::<f32>(), down.parse::<f32>()) {
                 (Ok(right), Ok(down)) if right.is_finite() && down.is_finite() => {
                     self.look_by_script += Vec2::new(right, down);
+                    self.looked_by_script += Vec2::new(right, down).length();
                 }
                 _ => return false,
             },
@@ -594,6 +603,14 @@ pub(crate) fn busy(
         || showing.is_some_and(|showing| showing.0)
 }
 
+/// How far the player must turn the view with the mouse during a turn onto
+/// an object stepped to (`target_view::LookTurn`) before the camera is
+/// theirs again and the turn stops (degrees, after the mouse's
+/// sensitivity, added up over the turn). A hand resting on the mouse moves
+/// it a little all the time, and those small movements must not stop the
+/// turn. A deliberate flick or drag passes this at once.
+const TAKES_OVER_DEGREES: f32 = 3.0;
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn pick(
     mut actions: ResMut<Actions>,
@@ -618,6 +635,11 @@ fn pick(
         Option<Res<crate::wheel_view::Wheel>>,
         ResMut<crate::target_view::LookTurn>,
     ),
+    (motion, cursors, feel): (
+        Option<Res<bevy::input::mouse::AccumulatedMouseMotion>>,
+        Query<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
+        Option<Res<crate::settings::MouseFeel>>,
+    ),
 ) {
     let turned = turned(&mut wheel);
     let busy = busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
@@ -633,28 +655,6 @@ fn pick(
         match toward {
             Some(turn) => picking.look_by_script += turn,
             None => warn!(target: "console", "ui look: nothing to turn to for {at:?}"),
-        }
-    }
-    // The view turning onto an object stepped to off the screen
-    // (`target_view::LookTurn`, worked out as it starts): a share of what
-    // is left of it each frame, so that it ends on time; then the camera
-    // stays put where it should be for a while (`SNAP_AFTER_MS`).
-    let dt_ms = time.delta_secs() * 1000.0;
-    if busy {
-        look_turn.0 = None;
-        look_turn.1 = 0.0;
-    } else {
-        look_turn.1 = (look_turn.1 - dt_ms).max(0.0);
-        if let Some(mut turning) = look_turn.0 {
-            let share = (dt_ms / turning.left_ms.max(1.0)).min(1.0);
-            picking.look_by_script += turning.rest * share;
-            turning.rest *= 1.0 - share;
-            turning.left_ms -= dt_ms;
-            let done = turning.left_ms <= 0.0;
-            if done {
-                look_turn.1 = crate::target_view::SNAP_AFTER_MS;
-            }
-            look_turn.0 = (!done).then_some(turning);
         }
     }
     let body = (!busy)
@@ -675,6 +675,50 @@ fn pick(
         picking.keys = keys(&sheet.bar);
     }
     let turned = turned + picking.scripted(&mut actions);
+    // The view turning onto an object stepped to off the screen
+    // (`target_view::LookTurn`, worked out as it starts). It speeds up
+    // until halfway and slows down after (`target_view::eased`), and ends
+    // on time. Then the camera stays put where it should be for a while
+    // (`SNAP_AFTER_MS`). The player takes the camera back, and the turn
+    // stops where it is, by moving the character, by pushing the right
+    // stick past its rest, or by turning the view with the mouse (or a
+    // run's `ui look`) by more than `TAKES_OVER_DEGREES` in all during the
+    // turn. A hand resting on the mouse does not stop it.
+    let dt_ms = time.delta_secs() * 1000.0;
+    let mouse = crate::sim_host::mouse_look(
+        motion.as_deref(),
+        feel.as_deref(),
+        crate::sim_host::grabbed(cursors.iter()),
+    )
+    .length();
+    let looked = mouse + std::mem::take(&mut picking.looked_by_script);
+    let snapping = look_turn.0.is_some() || look_turn.1 > 0.0;
+    picking.snap_taken = if snapping {
+        picking.snap_taken + looked
+    } else {
+        0.0
+    };
+    let taken_over = picking.snap_taken > TAKES_OVER_DEGREES
+        || actions.turn != Vec2::ZERO
+        || crate::camera_tune::moving(&actions, false);
+    if busy || (taken_over && snapping) {
+        look_turn.0 = None;
+        look_turn.1 = 0.0;
+        picking.snap_taken = 0.0;
+    } else {
+        look_turn.1 = (look_turn.1 - dt_ms).max(0.0);
+        if let Some(mut turning) = look_turn.0 {
+            let before = crate::target_view::eased(turning.done_ms / turning.span_ms.max(1.0));
+            turning.done_ms = (turning.done_ms + dt_ms).min(turning.span_ms);
+            let after = crate::target_view::eased(turning.done_ms / turning.span_ms.max(1.0));
+            actions.look += turning.total * (after - before);
+            let done = turning.done_ms >= turning.span_ms;
+            if done {
+                look_turn.1 = crate::target_view::SNAP_AFTER_MS;
+            }
+            look_turn.0 = (!done).then_some(turning);
+        }
+    }
     if picking.idle(&actions) {
         return;
     }

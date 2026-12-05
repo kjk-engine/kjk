@@ -974,6 +974,7 @@ pub(super) fn all() -> Vec<Check> {
         progress: None,
         point: None,
         reticle: None,
+        arrow: None,
         cycle: None,
     };
     let looking = |target: Option<TargetView>| ViewModel {
@@ -1033,6 +1034,7 @@ pub(super) fn all() -> Vec<Check> {
         progress: None,
         point: None,
         reticle: None,
+        arrow: None,
         cycle: None,
     };
     let revived_half = looking(Some(TargetView {

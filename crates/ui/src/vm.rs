@@ -989,6 +989,12 @@ pub struct TargetView {
     /// looks there (`TargetReticle`), for the reticle drawn round it
     /// (`screens::hud::interaction_reticle`).
     pub reticle: Option<TargetReticle>,
+    /// The way from the middle of the screen to the target while it is off
+    /// the screen (`TargetArrow`), for the small arrow near the side of the
+    /// screen that points to it (`screens::hud::offscreen_arrow`). The game
+    /// fills it only while the Reticle Settings page shows the arrow for
+    /// this kind of target.
+    pub arrow: Option<TargetArrow>,
     /// The pad's buttons that move the chosen action back and on, as two
     /// textures (`icons::pad_texture`). The game fills them only while a pad
     /// plays and the target offers more than one action, and the block
@@ -1018,6 +1024,17 @@ pub struct TargetPoint {
 pub struct TargetReticle {
     pub at: [f32; 2],
     pub tall: f32,
+}
+
+/// The way to a target that is off the screen, as the off-screen arrow
+/// points (`screens::hud::offscreen_arrow`). `toward` is a unit vector on
+/// the screen, x to the right and y down, measured in pixels so that the
+/// window's shape is already allowed for. A target behind the camera points
+/// to the side it is on, not through the middle of the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TargetArrow {
+    pub toward: [f32; 2],
 }
 
 /// One thing that may be done to a target: its icon and its words.

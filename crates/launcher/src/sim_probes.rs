@@ -180,6 +180,7 @@ const GROUPS: &[Group] = &[
         "target block point",
         kjk_game::target_view::menu_node_probes,
     ),
+    ("interaction stepping", kjk_game::target_view::stepping_probes),
     ("hitmarkers", kjk_game::hitmarker_view::probes),
     ("perfect block feedback", kjk_game::blade_fx::probes),
     ("bulks", sim::bulk_probes::probes),

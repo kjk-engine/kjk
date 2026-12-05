@@ -20,9 +20,10 @@
 use fmt_odyssey::gui::Control;
 
 use crate::draw::{
-    CORNER_NOTICES, ENEMY_RETICLE, IMAGE_ASPECT, INTERACT_RETICLE, MenuWidth, RETICLE_AWAY,
-    RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE,
-    SmallFonts, TARGET_TOP, TextScale, Textures,
+    CORNER_NOTICES, ENEMY_OFFSCREEN_ARROW, ENEMY_RETICLE, IMAGE_ASPECT, INTERACT_RETICLE,
+    INTERACTION_STEPPING, MenuWidth, OFFSCREEN_ARROW, RETICLE_AWAY, RETICLE_BLASTER,
+    RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, SmallFonts, TARGET_TOP,
+    TextScale, Textures,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -1038,7 +1039,7 @@ const PAGES: [Spec; 14] = [
     },
     // Ours, on the sound page's layout: the ways to the default, melee and
     // guns cameras' pages, how closely the camera follows, whether the body
-    // fades near it, the way to the Reticle Visibility page, and whether
+    // fades near it, the way to the Reticle Settings page, and whether
     // the red vignette shows at low health. The layout's sliders are hidden
     // here.
     Spec {
@@ -1288,23 +1289,41 @@ const INTERFACE: [Line; 6] = [
     ticked_by(TARGET_TOP, strings::TARGET_TOP, strings::TARGET_TOP_HELP),
 ];
 
-/// The Reticle Visibility page's rows, which the camera page's Reticle
-/// Visibility button opens:
-/// first the interaction reticle round a target that is not hostile (on
-/// while unset) and round a hostile one (off while unset); then whether the
-/// crosshair shows with the weapons away, a melee weapon, a blaster, a
-/// blaster aimed down its sights, a Force power under way and a grenade
-/// (`draw::RETICLES`, whose defaults these rows show while unset).
-const RETICLES: [Line; 8] = [
+/// The Reticle Settings page's rows, which the camera page's Reticle
+/// Settings button opens. The first row is Interaction Stepping (on while
+/// unset). Next come the interaction reticle round a target that is not
+/// hostile (on while unset) and the off-screen arrow for one (on while
+/// unset). Then come the interaction reticle round a hostile target (off
+/// while unset) and the off-screen arrow for one (off while unset). The
+/// last rows say whether the crosshair shows with the weapons away, a melee
+/// weapon, a blaster, a blaster aimed down its sights, a Force power under
+/// way and a grenade (`draw::RETICLES`, whose defaults these rows show
+/// while unset).
+const RETICLES: [Line; 11] = [
+    ticked_on_by(
+        INTERACTION_STEPPING,
+        strings::INTERACTION_STEPPING,
+        strings::INTERACTION_STEPPING_HELP,
+    ),
     ticked_on_by(
         INTERACT_RETICLE,
         strings::INTERACT_RETICLE,
         strings::INTERACT_RETICLE_HELP,
     ),
+    ticked_on_by(
+        OFFSCREEN_ARROW,
+        strings::OFFSCREEN_ARROW,
+        strings::OFFSCREEN_ARROW_HELP,
+    ),
     ticked_by(
         ENEMY_RETICLE,
         strings::ENEMY_RETICLE,
         strings::ENEMY_RETICLE_HELP,
+    ),
+    ticked_by(
+        ENEMY_OFFSCREEN_ARROW,
+        strings::ENEMY_OFFSCREEN_ARROW,
+        strings::ENEMY_OFFSCREEN_ARROW_HELP,
     ),
     ticked_by(
         RETICLE_AWAY,

@@ -1035,7 +1035,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 72] = [
+const DEFAULTS: [(&str, &str); 75] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1092,8 +1092,11 @@ const DEFAULTS: [(&str, &str); 72] = [
     (ui::draw::RETICLE_BLASTER_ADS, "true"),
     (ui::draw::RETICLE_FORCE, "false"),
     (ui::draw::RETICLE_GRENADE, "true"),
+    (ui::draw::INTERACTION_STEPPING, "true"),
     (ui::draw::INTERACT_RETICLE, "true"),
+    (ui::draw::OFFSCREEN_ARROW, "true"),
     (ui::draw::ENEMY_RETICLE, "false"),
+    (ui::draw::ENEMY_OFFSCREEN_ARROW, "false"),
     (AUTOSAVE, "true"),
     (
         ui::screens::options::CHEATS,
@@ -1384,8 +1387,11 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::TARGET_TOP,
         ],
         "options_reticle" => &[
+            ui::draw::INTERACTION_STEPPING,
             ui::draw::INTERACT_RETICLE,
+            ui::draw::OFFSCREEN_ARROW,
             ui::draw::ENEMY_RETICLE,
+            ui::draw::ENEMY_OFFSCREEN_ARROW,
             ui::draw::RETICLE_AWAY,
             ui::draw::RETICLE_MELEE,
             ui::draw::RETICLE_BLASTER,

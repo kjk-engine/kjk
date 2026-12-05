@@ -45,6 +45,11 @@ pub const MADE: &[Made] = &[
         make: |name, _| key_icon(name),
         probe: None,
     },
+    Made {
+        prefix: CHEVRON,
+        make: |name, _| chevron_icon(name),
+        probe: None,
+    },
 ];
 
 /// The made texture `name` names, if it is one (`MADE`).
@@ -159,6 +164,38 @@ pub fn eye_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
         canvas.line(a, b, 3.0, INK);
     }
     Some((EYE_SIDE, EYE_SIDE, canvas.bytes()))
+}
+
+/// The off-screen arrow's chevron (">", `screens::hud::offscreen_arrow`):
+/// white on a clear square, pointing right, with smooth edges. The HUD
+/// tints it with the interaction reticle's own colour. It is drawn large
+/// (`CHEVRON_SIDE`) so that it stays smooth at any size the HUD draws it.
+pub const CHEVRON: &str = "kjkchevron";
+/// The chevron texture's side (pixels).
+pub const CHEVRON_SIDE: u32 = 128;
+/// Where the chevron's tip is across its texture, as a share of the side
+/// from the left edge, with the round end of its stroke. The HUD puts this
+/// point where the arrow's tip belongs.
+pub const CHEVRON_TIP: f32 = 0.72;
+
+/// The chevron's texture (`CHEVRON`), if `name` names it: its width, height
+/// and RGBA bytes. Its two arms meet at a right angle, and both are one
+/// stroke with round ends, so the joint has no seam.
+pub fn chevron_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == CHEVRON).then_some(())?;
+    let side = CHEVRON_SIDE as f32;
+    let stroke = side * 0.13;
+    let tip = [side * CHEVRON_TIP - stroke / 2.0, side / 2.0];
+    let reach = side * 0.3;
+    let (upper, lower) = (
+        [tip[0] - reach, tip[1] - reach],
+        [tip[0] - reach, tip[1] + reach],
+    );
+    let mut canvas = Canvas::new(CHEVRON_SIDE, CHEVRON_SIDE);
+    canvas.fill([1.0; 4], move |p| {
+        to_segment(p, upper, tip).min(to_segment(p, lower, tip)) - stroke / 2.0
+    });
+    Some((CHEVRON_SIDE, CHEVRON_SIDE, canvas.bytes()))
 }
 
 /// A keyboard key's empty cap, its key's name written over it by the

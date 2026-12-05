@@ -566,7 +566,7 @@ pub(crate) struct CameraInput<'w, 's> {
 
 /// Whether the player moves the character this frame: a movement key held,
 /// the left stick pushed, or a walk to a target under way (`target_view`).
-fn moving(actions: &crate::pad::Actions, walking: bool) -> bool {
+pub(crate) fn moving(actions: &crate::pad::Actions, walking: bool) -> bool {
     use crate::settings::Action;
     let keys = [
         Action::Forward,

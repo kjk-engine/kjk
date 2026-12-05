@@ -68,7 +68,7 @@ use crate::screens::tab::hidden;
 use crate::skin::Source;
 use crate::vm::{
     Bar, BarSlot, BlockReticleView, Busy, HudView, KeyLabel, MemberView, MinimapView, Swing,
-    TargetReticle, TargetView, ViewModel,
+    TargetArrow, TargetReticle, TargetView, ViewModel,
 };
 // The side of an enemy that a swing comes from or that the crosshair is on.
 use crate::vm::Side as EnemySide;
@@ -776,6 +776,202 @@ pub fn interaction_reticle(
             texture,
             [1.0; 4],
         )
+    }
+}
+
+/// The side of the square the off-screen arrow's chevron texture is drawn
+/// in, in pixels at a 1080-high layout (`offscreen_arrow`). The chevron
+/// itself fills about three quarters of its height
+/// (`icons::chevron_icon`).
+pub const OFFSCREEN_ARROW_SIDE: f32 = 36.0;
+
+/// How far the off-screen arrow's tip stays in from the left or right edge
+/// of the screen, in pixels at a 1080-high layout. The arrow never touches
+/// the edge.
+pub const OFFSCREEN_ARROW_MARGIN: f32 = 40.0;
+
+/// How far up or down from the middle of the screen the off-screen arrow
+/// may move, as a share of half the layout's height. A target far above or
+/// below the view keeps the arrow at this height, pointing toward it. At
+/// half the way, the arrow stays clear of the HUD in the corners: the
+/// minimap, the menu buttons, the action bar and the portraits.
+pub const OFFSCREEN_ARROW_RISE: f32 = 0.5;
+
+/// The colour the interaction reticle is drawn with most strongly: its
+/// brightest and most opaque texel in `pixels`, from 0 to 1. The off-screen
+/// arrow is tinted with it, so it has the reticle's own colour and opacity
+/// (`offscreen_arrow`).
+pub fn reticle_ink(pixels: &crate::raster::Pixels) -> Option<[f32; 4]> {
+    let (_, p) = pixels
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(at, p)| {
+            let bright = u32::from(p[0].max(p[1]).max(p[2]));
+            ((bright * u32::from(p[3]), std::cmp::Reverse(at)), p)
+        })
+        .filter(|((strength, _), _)| *strength > 0)
+        .max_by_key(|(key, _)| *key)?;
+    Some(p.map(|c| f32::from(c) / 255.0))
+}
+
+/// The off-screen arrow in a layout `frame` (width, height) big: the
+/// chevron texture (">", `icons::chevron_icon`) near the left or right edge
+/// of the screen, on the side the target is on. It always points straight
+/// out from the middle of the screen through itself, toward the edge, as
+/// along a line from the middle. Where it stands on the edge follows the
+/// way to the target (`arrow.toward`): it moves up or down with it, never
+/// further than `OFFSCREEN_ARROW_RISE` from the middle, and its tip stays
+/// `OFFSCREEN_ARROW_MARGIN` in from the edge. It is tinted with the
+/// interaction reticle's colour (`ink`, from `reticle_ink`) and adds when
+/// the reticle does. So the arrow has the reticle's blue on a target that
+/// is not hostile, and the combat reticle's red on an enemy. The chevron is
+/// drawn smooth, from a texture far larger than it shows.
+pub fn offscreen_arrow(
+    frame: (i32, i32),
+    arrow: TargetArrow,
+    texture: TextureId,
+    ink: [f32; 4],
+    additive: bool,
+) -> Quad {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    let scale = height / 1080.0;
+    let [mut x, mut y] = arrow.toward;
+    let length = (x * x + y * y).sqrt();
+    if length < 1e-6 {
+        (x, y) = (1.0, 0.0);
+    } else {
+        (x, y) = (x / length, y / length);
+    }
+    let side = if x < 0.0 { -1.0 } else { 1.0 };
+    let reach = width / 2.0 - OFFSCREEN_ARROW_MARGIN * scale;
+    let rise = OFFSCREEN_ARROW_RISE * height / 2.0;
+    let up = if x.abs() > 1e-6 {
+        (y / x.abs() * reach).clamp(-rise, rise)
+    } else {
+        rise * y.signum()
+    };
+    let tip = [width / 2.0 + side * reach, height / 2.0 + up];
+    // The arrow points straight out from the middle of the screen through
+    // its tip, toward the edge, as along a line drawn from the middle. The
+    // way to the target only chooses where on the edge it stands.
+    let (out_x, out_y) = (tip[0] - width / 2.0, tip[1] - height / 2.0);
+    let out = (out_x * out_x + out_y * out_y).sqrt().max(1e-6);
+    let (x, y) = (out_x / out, out_y / out);
+    let angle = y.atan2(x);
+    let square = OFFSCREEN_ARROW_SIDE * scale;
+    // The square's middle lies behind the tip, the way the arrow points.
+    let behind = (crate::icons::CHEVRON_TIP - 0.5) * square;
+    let middle = [tip[0] - behind * x, tip[1] - behind * y];
+    Quad {
+        additive,
+        spin: angle,
+        ..Quad::image(
+            [
+                middle[0] - square / 2.0,
+                middle[1] - square / 2.0,
+                square,
+                square,
+            ],
+            texture,
+            ink,
+        )
+    }
+}
+
+/// How far the off-screen arrow keeps from a piece of the HUD, in pixels at
+/// a 1080-high layout (`arrow_clear_of`).
+pub const OFFSCREEN_ARROW_GAP: f32 = 8.0;
+
+/// The places on the screen that the HUD's `quads` cover, which the
+/// off-screen arrow treats as part of the screen's edge
+/// (`arrow_clear_of`): the box round each quad that shows (one turned is
+/// boxed with its corners turned too), cut to its clip. Quads that cover
+/// half the layout's width or height or more, such as a tint over the whole
+/// screen, are left out, since they are not pieces of the HUD's edge.
+pub fn hud_edges(quads: &[Quad], frame: (i32, i32)) -> Vec<[f32; 4]> {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    quads
+        .iter()
+        .filter(|quad| quad.color[3] > 0.02 && quad.rect[2] > 0.0 && quad.rect[3] > 0.0)
+        .filter_map(|quad| {
+            let [left, top, w, h] = quad.rect;
+            let [mut left, mut top, mut right, mut bottom] = if quad.spin == 0.0 {
+                [left, top, left + w, top + h]
+            } else {
+                let middle = [left + w / 2.0, top + h / 2.0];
+                let half = (w * w + h * h).sqrt() / 2.0;
+                [
+                    middle[0] - half,
+                    middle[1] - half,
+                    middle[0] + half,
+                    middle[1] + half,
+                ]
+            };
+            if let Some([cx, cy, cw, ch]) = quad.clip {
+                left = left.max(cx);
+                top = top.max(cy);
+                right = right.min(cx + cw);
+                bottom = bottom.min(cy + ch);
+            }
+            let (w, h) = (right - left, bottom - top);
+            (w > 0.0 && h > 0.0 && w < width / 2.0 && h < height / 2.0).then_some([left, top, w, h])
+        })
+        .collect()
+}
+
+/// The off-screen arrow `arrow` (`offscreen_arrow`) moved off the HUD's
+/// pieces (`edges`, from `hud_edges`), in a layout `frame` big. A piece of
+/// the HUD counts as part of the screen's edge. The arrow keeps
+/// `OFFSCREEN_ARROW_GAP` from it, the way the arrow keeps its margin from
+/// the screen's own edge. Where its square would touch a piece, the arrow
+/// moves in from the side past the piece, or toward the middle of the
+/// screen past it, whichever is the shorter move, and again for any piece
+/// it then touches. It then points straight out from the middle of the
+/// screen from where it stands.
+pub fn arrow_clear_of(arrow: Quad, edges: &[[f32; 4]], frame: (i32, i32)) -> Quad {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    let gap = OFFSCREEN_ARROW_GAP * height / 1080.0;
+    let [mut left, mut top, side, _] = arrow.rect;
+    let right_side = left + side / 2.0 > width / 2.0;
+    for _ in 0..16 {
+        let touched = edges.iter().copied().find(|&[x, y, w, h]| {
+            left < x + w + gap && left + side > x - gap && top < y + h + gap && top + side > y - gap
+        });
+        let Some([x, y, w, h]) = touched else {
+            break;
+        };
+        // In from the side, past the piece.
+        let across = if right_side {
+            x - gap - side - left
+        } else {
+            x + w + gap - left
+        };
+        // Toward the middle, past the piece.
+        let upper = top + side / 2.0 < height / 2.0;
+        let down = if upper {
+            y + h + gap - top
+        } else {
+            y - gap - side - top
+        };
+        if across.abs() <= down.abs() {
+            left += across;
+        } else {
+            top += down;
+        }
+    }
+    // Where it stands now, it points straight out from the middle of the
+    // screen again, as `offscreen_arrow` turns it.
+    let (out_x, out_y) = (
+        left + side / 2.0 - width / 2.0,
+        top + side / 2.0 - height / 2.0,
+    );
+    Quad {
+        rect: [left, top, side, side],
+        spin: out_y.atan2(out_x),
+        ..arrow
     }
 }
 
