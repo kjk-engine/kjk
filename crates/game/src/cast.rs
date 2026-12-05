@@ -5156,15 +5156,17 @@ fn gun_aim(
         };
     let frame_ms = figure.aim_ms.map_or(0.0, |was| (ms - was).max(0.0)) as f32;
     figure.aim_ms = Some(ms);
-    let shots = hand_shots(figure, pair).last;
-    let shooting = shots
-        .iter()
-        .flatten()
-        .any(|shot| (0.0..SHOT_AIM_MS).contains(&(ms - shot)));
-    let (target, ease_ms) = if holding || (up && shooting) {
+    let shots = up.then(|| hand_shots(figure, pair).last);
+    let shooting = shots.is_some_and(|shots| {
+        shots
+            .iter()
+            .flatten()
+            .any(|shot| (0.0..SHOT_AIM_MS).contains(&(ms - shot)))
+    });
+    let (target, ease_ms) = if holding || shooting {
         (
             1.0,
-            if up && shooting {
+            if shooting {
                 AIM_EASE_MS.min(35.0)
             } else {
                 AIM_EASE_MS

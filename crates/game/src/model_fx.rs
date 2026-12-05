@@ -945,16 +945,21 @@ impl Particles {
             values.or(emit::P2P_BEZIER2, 0.0),
             values.or(emit::P2P_BEZIER3, 0.0),
         );
+        let along_len_sq = along.length_squared();
+        let check_ortho = emitter.facing == Facing::Linked && along_len_sq > 1e-6;
         for particle in &mut self.list {
             particle.age += dt;
             let before = particle.at;
             match (emitter.p2p, goal) {
                 (Some(P2p::Bezier), Some(goal)) => {
-                    let chord_dir = (goal - particle.from).normalize_or_zero();
-                    let linked_ortho = emitter.facing == Facing::Linked
-                        && along.length_squared() > 1e-6
-                        && chord_dir.length_squared() > 1e-6
-                        && along.dot(chord_dir).abs() < 0.25;
+                    let linked_ortho = if check_ortho {
+                        let chord = goal - particle.from;
+                        let chord_len_sq = chord.length_squared();
+                        let dot = along.dot(chord);
+                        chord_len_sq > 1e-6 && dot * dot < 0.0625 * along_len_sq * chord_len_sq
+                    } else {
+                        false
+                    };
                     let reach_life = if linked_ortho { life.min(0.15) } else { life };
                     let t = if reach_life > 0.0 {
                         (particle.age / reach_life).min(1.0)

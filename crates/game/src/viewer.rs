@@ -2100,30 +2100,36 @@ pub(crate) fn klm_is_dead(klm: &TextureIr, stored: &TextureIr) -> bool {
     let Some(mip) = klm.mips.first() else {
         return false;
     };
-    let Some(pixels) =
-        asset_odyssey::lightmap::decode_rgba16f_f32(mip, klm.width as usize, klm.height as usize)
-    else {
+    let Some(total) = (klm.width as usize).checked_mul(klm.height as usize) else {
         return false;
     };
-    if pixels.is_empty() {
+    let Some(byte_len) = total.checked_mul(8) else {
+        return false;
+    };
+    if total == 0 || mip.len() < byte_len {
         return false;
     }
+    let luma_limit = 0.003 * total as f32;
+    let lit_limit = ((total as f32) * 0.02).ceil() as usize;
     let (mut sum_luma, mut lit_count) = (0.0f32, 0usize);
-    for &[r, g, b, _] in &pixels {
-        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    for px in mip[..byte_len].as_chunks::<8>().0 {
+        let r = asset_odyssey::lightmap::f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+        let g = asset_odyssey::lightmap::f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
+        let b = asset_odyssey::lightmap::f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
+        let luma = (0.2126 * r + 0.7152 * g + 0.0722 * b).max(0.0);
         sum_luma += luma;
         if luma > 0.01 {
             lit_count += 1;
         }
+        if sum_luma >= luma_limit || lit_count >= lit_limit {
+            return false;
+        }
     }
-    let klm_mean = sum_luma / pixels.len() as f32;
-    if klm_mean >= 0.003 || (lit_count as f32 / pixels.len() as f32) >= 0.02 {
-        return false;
-    }
+    let klm_mean = sum_luma / total as f32;
     let Some(texels) = crate::stored_fill::StoredTexels::of(stored) else {
         return false;
     };
-    let (w, h) = (klm.width.max(1) as usize, klm.height.max(1) as usize);
+    let (w, h) = (stored.width.max(1) as usize, stored.height.max(1) as usize);
     let (mut stored_sum, mut stored_max) = (0.0f32, 0.0f32);
     for y in 0..h {
         let v = (y as f32 + 0.5) / h as f32;

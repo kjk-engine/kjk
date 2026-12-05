@@ -3988,7 +3988,6 @@ struct Shipped {
 }
 
 impl Shipped {
-    /// Its mesh in world space for a blade `stretch` times its modelled
     /// Returns a vertex-transformed world-aligned blade mesh stretched to `stretch`
     /// length, from `origin` along `dir` (the hilt's space), centered around
     /// `center` in Bevy world space so the entity's transform holds its midpoint.
@@ -4024,6 +4023,49 @@ impl Shipped {
         mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[1.0f32; 4]; count]);
         mesh.insert_indices(Indices::U32(self.indices.clone()));
         mesh
+    }
+
+    /// Updates `asset` in-place when its position and normal buffers already match
+    /// this shipped blade part, falling back to [`Self::mesh`] on first build or resize.
+    fn write_mesh(
+        &self,
+        asset: &mut Mesh,
+        hilt: &GlobalTransform,
+        (origin, dir): (Vec3, Vec3),
+        stretch: f32,
+        center: Vec3,
+    ) {
+        let same_layout = matches!(
+            asset.attribute(Mesh::ATTRIBUTE_POSITION),
+            Some(VertexAttributeValues::Float32x3(v)) if v.len() == self.positions.len()
+        ) && matches!(
+            asset.attribute(Mesh::ATTRIBUTE_NORMAL),
+            Some(VertexAttributeValues::Float32x3(v)) if v.len() == self.normals.len()
+        );
+        if !same_layout {
+            *asset = self.mesh(hilt, (origin, dir), stretch, center);
+            return;
+        }
+        if let Some(VertexAttributeValues::Float32x3(positions)) =
+            asset.attribute_mut(Mesh::ATTRIBUTE_POSITION)
+        {
+            for (dst, &p) in positions.iter_mut().zip(&self.positions) {
+                let along = (p - origin).dot(dir);
+                *dst =
+                    (hilt.transform_point(p + dir * along * (stretch - 1.0)) - center).to_array();
+            }
+        }
+        if let Some(VertexAttributeValues::Float32x3(normals)) =
+            asset.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
+        {
+            for (dst, &n) in normals.iter_mut().zip(&self.normals) {
+                *dst = hilt
+                    .affine()
+                    .transform_vector3(n)
+                    .normalize_or_zero()
+                    .to_array();
+            }
+        }
     }
 }
 
@@ -4439,16 +4481,25 @@ fn draw_blades(
     transforms: Query<&GlobalTransform, Without<crate::legacy_blend::DynamicLegacyBounds>>,
     cameras: Query<&GlobalTransform, With<FlyCamera>>,
     mut stores: crate::model_fx::SprayStores,
-    mut part_vis: Query<(
-        &mut Visibility,
-        &mut Transform,
-        &mut crate::legacy_blend::DynamicLegacyBounds,
-    )>,
+    mut part_vis: Query<
+        (
+            &mut Visibility,
+            &mut Transform,
+            &mut GlobalTransform,
+            &mut crate::legacy_blend::DynamicLegacyBounds,
+        ),
+        Without<FlyCamera>,
+    >,
     (mut lights, mut facts): (ResMut<BladeLights>, ResMut<DumpFacts>),
 ) {
     let Ok(camera) = cameras.single() else {
         return;
     };
+    let dump = facts.wanted();
+    if blades.is_empty() && drawn.0.is_empty() && lives.0.is_empty() && lights.0.is_empty() && !dump
+    {
+        return;
+    }
     let mut lit = Vec::new();
     drawn.0.clear();
     drawn.0.resize(lives.0.len(), None);
@@ -4464,7 +4515,6 @@ fn draw_blades(
             .map(|x| (x * 1000.0).round() / 1000.0)
     };
     let mut ends = Vec::new();
-    let dump = facts.wanted();
 
     for (place, mut blade) in blades.iter_mut().enumerate() {
         let salt = place as u32 * 16;
@@ -4568,10 +4618,12 @@ fn draw_blades(
                     Visibility::Inherited
                 };
                 let trail_xf = Transform::from_translation(trail_mid);
+                let trail_gxf = GlobalTransform::from_translation(trail_mid);
                 for &entity in &blade.trail_entities {
-                    if let Ok((mut vis, mut xf, mut bounds)) = part_vis.get_mut(entity) {
+                    if let Ok((mut vis, mut xf, mut gxf, mut bounds)) = part_vis.get_mut(entity) {
                         vis.set_if_neq(trail_vis);
                         xf.set_if_neq(trail_xf);
+                        gxf.set_if_neq(trail_gxf);
                         bounds.set_if_neq(trail_bounds);
                     }
                 }
@@ -4595,9 +4647,10 @@ fn draw_blades(
                     }
                 }
                 for &entity in &blade.glow_entities {
-                    if let Ok((mut vis, mut xf, mut bounds)) = part_vis.get_mut(entity) {
+                    if let Ok((mut vis, mut xf, mut gxf, mut bounds)) = part_vis.get_mut(entity) {
                         vis.set_if_neq(Visibility::Hidden);
                         xf.set_if_neq(Transform::IDENTITY);
+                        gxf.set_if_neq(GlobalTransform::IDENTITY);
                         bounds.set_if_neq(crate::legacy_blend::DynamicLegacyBounds::Empty);
                     }
                 }
@@ -4617,10 +4670,12 @@ fn draw_blades(
             ),
         );
         let blade_xf = Transform::from_translation(mid);
+        let blade_gxf = GlobalTransform::from_translation(mid);
         for &entity in &blade.glow_entities {
-            if let Ok((mut vis, mut xf, mut bounds)) = part_vis.get_mut(entity) {
+            if let Ok((mut vis, mut xf, mut gxf, mut bounds)) = part_vis.get_mut(entity) {
                 vis.set_if_neq(Visibility::Inherited);
                 xf.set_if_neq(blade_xf);
+                gxf.set_if_neq(blade_gxf);
                 bounds.set_if_neq(blade_bounds);
             }
         }
@@ -4643,7 +4698,7 @@ fn draw_blades(
             let (meshes, ..) = stores.assets();
             for part in &blade.shipped {
                 if let Some(mut asset) = meshes.get_mut(&part.mesh) {
-                    *asset = part.mesh(hilt, (blade.origin, blade.dir), stretch, mid);
+                    part.write_mesh(&mut asset, hilt, (blade.origin, blade.dir), stretch, mid);
                 }
             }
             continue;
@@ -5088,7 +5143,8 @@ fn blade_centering_and_glow_probe() -> Result<String, String> {
         uvs: vec![[0.0, 0.0], [1.0, 1.0]],
         indices: vec![],
     };
-    let mesh = shipped.mesh(&hilt, (Vec3::ZERO, Vec3::Y), 1.0, center);
+    let mut mesh = shipped.mesh(&hilt, (Vec3::ZERO, Vec3::Y), 1.0, center);
+    shipped.write_mesh(&mut mesh, &hilt, (Vec3::ZERO, Vec3::Y), 1.0, center);
     let positions = mesh
         .attribute(Mesh::ATTRIBUTE_POSITION)
         .and_then(|attr| attr.as_float3())

@@ -3514,6 +3514,23 @@ fn water_modern(
 }
 }
 
+fn bicubic_tap_weight(
+    c: vec3<f32>,
+    center: vec3<f32>,
+    c_lum: f32,
+    inv_edge: f32,
+    lit_center: bool,
+    center_is_green: bool,
+    green_thresh: f32,
+) -> f32 {
+    let c_rb = max(c.r, c.b);
+    let green_gutter = !center_is_green
+        && (c.g - c_rb > green_thresh || c.g > c_rb * 1.25 + 0.02);
+    let bad_gutter = (lit_center && max3(c) < 0.001) || green_gutter;
+    let diff = max(abs(dot(c, LUMA) - c_lum), max3(abs(c - center)) * 1.35);
+    return exp2(diff * inv_edge) * select(1.0, 0.0, bad_gutter);
+}
+
 fn sample_lightmap_bicubic(
     uv: vec2<f32>,
     dux: vec2<f32>,
@@ -3552,58 +3569,40 @@ fn sample_lightmap_bicubic(
     let c_lum = dot(center.rgb, LUMA);
     let inv_edge = -1.44269504 / max(c_lum * 0.45, 0.08);
     let lit_center = max3(center.rgb) > 0.02;
-    let center_g_dom = center.g - max(center.r, center.b);
-    let center_is_green = center_g_dom > 0.06 && center.g > max(center.r, center.b) * 1.35;
+    let center_rb = max(center.r, center.b);
+    let center_g_dom = center.g - center_rb;
+    let center_g_keep = max(center_g_dom, 0.0);
+    let green_thresh = center_g_keep + 0.025;
+    let center_is_green = center_g_dom > 0.06 && center.g > center_rb * 1.35;
     var acc = vec4<f32>(0.0);
     var w_sum = 0.0;
     {
         let c = textureSampleLevel(lightmap_texture, lightmap_sampler, vec2<f32>(t0.x, t0.y), lod);
-        let c_g_dom = c.g - max(c.r, c.b);
-        let green_gutter = !center_is_green
-            && (c_g_dom > max(center_g_dom, 0.0) + 0.025 || c.g > max(c.r, c.b) * 1.25 + 0.02);
-        let bad_gutter = (lit_center && max3(c.rgb) < 0.001) || green_gutter;
-        let diff = max(abs(dot(c.rgb, LUMA) - c_lum), length(c.rgb - center.rgb) * 1.35);
-        let w = s0.x * s0.y * exp2(diff * inv_edge) * select(1.0, 0.0, bad_gutter);
+        let w = s0.x * s0.y * bicubic_tap_weight(c.rgb, center.rgb, c_lum, inv_edge, lit_center, center_is_green, green_thresh);
         acc = acc + c * w;
         w_sum = w_sum + w;
     }
     {
         let c = textureSampleLevel(lightmap_texture, lightmap_sampler, vec2<f32>(t1.x, t0.y), lod);
-        let c_g_dom = c.g - max(c.r, c.b);
-        let green_gutter = !center_is_green
-            && (c_g_dom > max(center_g_dom, 0.0) + 0.025 || c.g > max(c.r, c.b) * 1.25 + 0.02);
-        let bad_gutter = (lit_center && max3(c.rgb) < 0.001) || green_gutter;
-        let diff = max(abs(dot(c.rgb, LUMA) - c_lum), length(c.rgb - center.rgb) * 1.35);
-        let w = s1.x * s0.y * exp2(diff * inv_edge) * select(1.0, 0.0, bad_gutter);
+        let w = s1.x * s0.y * bicubic_tap_weight(c.rgb, center.rgb, c_lum, inv_edge, lit_center, center_is_green, green_thresh);
         acc = acc + c * w;
         w_sum = w_sum + w;
     }
     {
         let c = textureSampleLevel(lightmap_texture, lightmap_sampler, vec2<f32>(t0.x, t1.y), lod);
-        let c_g_dom = c.g - max(c.r, c.b);
-        let green_gutter = !center_is_green
-            && (c_g_dom > max(center_g_dom, 0.0) + 0.025 || c.g > max(c.r, c.b) * 1.25 + 0.02);
-        let bad_gutter = (lit_center && max3(c.rgb) < 0.001) || green_gutter;
-        let diff = max(abs(dot(c.rgb, LUMA) - c_lum), length(c.rgb - center.rgb) * 1.35);
-        let w = s0.x * s1.y * exp2(diff * inv_edge) * select(1.0, 0.0, bad_gutter);
+        let w = s0.x * s1.y * bicubic_tap_weight(c.rgb, center.rgb, c_lum, inv_edge, lit_center, center_is_green, green_thresh);
         acc = acc + c * w;
         w_sum = w_sum + w;
     }
     {
         let c = textureSampleLevel(lightmap_texture, lightmap_sampler, vec2<f32>(t1.x, t1.y), lod);
-        let c_g_dom = c.g - max(c.r, c.b);
-        let green_gutter = !center_is_green
-            && (c_g_dom > max(center_g_dom, 0.0) + 0.025 || c.g > max(c.r, c.b) * 1.25 + 0.02);
-        let bad_gutter = (lit_center && max3(c.rgb) < 0.001) || green_gutter;
-        let diff = max(abs(dot(c.rgb, LUMA) - c_lum), length(c.rgb - center.rgb) * 1.35);
-        let w = s1.x * s1.y * exp2(diff * inv_edge) * select(1.0, 0.0, bad_gutter);
+        let w = s1.x * s1.y * bicubic_tap_weight(c.rgb, center.rgb, c_lum, inv_edge, lit_center, center_is_green, green_thresh);
         acc = acc + c * w;
         w_sum = w_sum + w;
     }
     var cubic = select(center, acc / max(w_sum, 1e-5), w_sum > 1e-4);
     if !center_is_green {
-        let max_g = max(cubic.r, cubic.b) + max(center_g_dom, 0.0);
-        cubic.g = min(cubic.g, max_g);
+        cubic.g = min(cubic.g, max(cubic.r, cubic.b) + center_g_keep);
     }
     let blend = 1.0 - smoothstep(0.85, 1.25, footprint);
     return mix(center, cubic, blend);
