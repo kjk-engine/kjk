@@ -1647,6 +1647,9 @@ pub struct ViewModel {
     /// Lighting at Enhanced Lightmaps is offered: a lighting download is
     /// installed for the game being played (`display.lighting`).
     pub baked_lighting: bool,
+    /// FSR failed in this run, so the game draws with kjk's own upscaler
+    /// instead. The anti-aliasing row says so beside each FSR choice.
+    pub fsr_failed: bool,
     pub session: SessionView,
     /// The saved games found, the latest first.
     pub saves: Vec<SaveView>,

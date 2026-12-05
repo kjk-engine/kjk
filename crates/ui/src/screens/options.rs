@@ -194,9 +194,13 @@ impl Values {
     fn shown(self, vm: &ViewModel, key: &str) -> String {
         match self {
             Values::Named(choices) => choices[chosen(vm, key, choices)].1.to_string(),
-            Values::Choice(choices, default) => choices[choice_index(vm, key, choices, default)]
-                .1
-                .to_string(),
+            Values::Choice(choices, default) => {
+                let (value, label) = choices[choice_index(vm, key, choices, default)];
+                match fsr_fallback(vm, key, value) {
+                    Some(fallback) => strings::fsr_failed_choice(label, antialias_label(fallback)),
+                    None => label.to_string(),
+                }
+            }
             Values::Percents(percents, _) => strings::percent(percents[self.chosen(vm, key).0]),
             Values::Rates(_) => match frame_limit(setting(vm, key)) {
                 Some(rate) => strings::fps(&rate.to_string()),
@@ -450,6 +454,32 @@ fn offered(vm: &ViewModel, key: &str, value: &str) -> bool {
         return vm.baked_lighting;
     }
     movie_duels_offers(vm, key, value)
+}
+
+/// The choice that draws in place of `value` of `key`: TAA or kjk's own
+/// upscaler at FSR's size, when `value` is an FSR choice and FSR failed in
+/// this run (`ViewModel::fsr_failed`).
+fn fsr_fallback(vm: &ViewModel, key: &str, value: &str) -> Option<&'static str> {
+    if key != ANTIALIAS || !vm.fsr_failed {
+        return None;
+    }
+    match value {
+        "fsr_native" => Some("taa"),
+        "fsr_quality" => Some("taa_quality"),
+        "fsr_balanced" => Some("taa_balanced"),
+        "fsr_performance" => Some("taa_performance"),
+        "fsr_ultra_performance" => Some("taa_ultra_performance"),
+        _ => None,
+    }
+}
+
+/// The anti-aliasing row's words for the setting's value `value`: "TAA
+/// Quality" for `taa_quality`. An unknown value shows as it is.
+pub fn antialias_label(value: &str) -> &str {
+    SAMPLES
+        .iter()
+        .find(|(own, _)| *own == value)
+        .map_or(value, |(_, label)| label)
 }
 
 /// Anti-aliasing: the samples a pixel takes, temporal anti-aliasing, kjk's

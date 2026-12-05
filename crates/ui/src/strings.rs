@@ -413,6 +413,23 @@ pub fn fps(value: &str) -> String {
     format!("{value} FPS")
 }
 
+/// An FSR choice as the anti-aliasing row shows it after FSR failed in
+/// this run: "FSR Quality (failed, using TAA Quality)".
+pub fn fsr_failed_choice(choice: &str, fallback: &str) -> String {
+    format!("{choice} (failed, using {fallback})")
+}
+
+/// What the game tells the player when FSR fails. `at_start` is true when
+/// FSR failed before it drew a frame, and false when it worked at first and
+/// then stopped.
+pub fn fsr_failed_notice(at_start: bool, fallback: &str) -> String {
+    if at_start {
+        format!("FSR could not start on this graphics card, so the game uses {fallback} instead.")
+    } else {
+        format!("FSR stopped working on this graphics card, so the game uses {fallback} instead.")
+    }
+}
+
 /// The co-op lobby's words (`screens::lobby`).
 pub const LOBBY_TITLE: &str = "Co-op Lobby";
 pub const LOBBY_PLAYERS: &str = "Players";
