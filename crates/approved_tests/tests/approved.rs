@@ -6025,18 +6025,21 @@ fn real_mods() {
 
 /// Force Bleed, the sample mod in `samples/mods/sith-bleed`
 /// (`kjk::probes::sith_bleed`, `kjk sim probes --only "sith bleed"`): its
-/// rows merged, its compiled script up to date, its menu, level-up, cast, damage over time, save, status
-/// icon, an enemy's cast, a save and load and a co-op client's copy of the
-/// bleeding target. The checks the engine cannot pass yet are marked as
-/// expected to fail, each with the missing piece (`samples/mods/sith-bleed/GAPS.md`).
-/// Without a KOTOR 2 install every check is skipped and says so. Needs
-/// `--features rig`. (proposed 2026-12-05, awaiting approval)
+/// rows merged, its compiled script up to date, its menu, level-up and
+/// level-up chart, its place on the power wheel and its icon, cast, damage
+/// over time, save, status icon, an enemy's cast, a save and load and a
+/// co-op client's copy of the bleeding target. The checks the engine cannot
+/// pass yet are marked as expected to fail, each with the missing piece
+/// (`samples/mods/sith-bleed/GAPS.md`). A marked check asserts only that
+/// piece, and a marked check that cannot reach its assertion fails. Without
+/// a KOTOR 2 install every check is skipped and says so. Needs `--features
+/// rig`. (proposed 2026-12-05, amended 2026-12-05, awaiting approval)
 #[test]
 fn sith_bleed() {
     #[cfg(not(feature = "rig"))]
     println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("sith bleed", &kjk::probes::sith_bleed(), 15);
+    probed("sith bleed", &kjk::probes::sith_bleed(), 18);
 }
 
 /// TSL's workbench, lab station and upgrade bench (`kjk sim probes --only
@@ -8090,7 +8093,11 @@ fn pazaak() {
 /// was proposed on 2026-11-17. A double weapon counts as its own balanced
 /// off-hand weapon, so Master Two-Weapon Fighting leaves 0 to hit on the
 /// main end and -2 on the off end. A quarterstaff counts as a double
-/// weapon, so an untrained character takes -4 and -10.
+/// weapon, so an untrained character takes -4 and -10. The `power_chart`
+/// check was amended on 2026-12-05 (awaiting approval). A mod's power that
+/// needs only Force Wound, as Force Choke does, begins a row of its own on
+/// the power chart, and Force Choke stays between Force Wound and Force
+/// Kill.
 #[test]
 fn feats() {
     probed("feats", &sim::feats::probes(), 20);

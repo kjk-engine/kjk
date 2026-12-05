@@ -49,6 +49,8 @@ macro_rules! probes {
 mod gui_catalogue;
 #[cfg(feature = "probes")]
 mod gui_verbs;
+#[cfg(feature = "probes")]
+mod sith_bleed_probes;
 
 // The verbs that check and measure rather than play (`verbs`), and what
 // only they use.
@@ -133,7 +135,6 @@ probes!(
     script_verbs,
     security_verbs,
     seated_probes,
-    sith_bleed_probes,
     sim_probes,
     sim_verbs,
     skeleton_probe,
