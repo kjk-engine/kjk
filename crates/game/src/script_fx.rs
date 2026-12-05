@@ -389,6 +389,7 @@ impl Row {
         (!self.end_models.is_empty() || !self.end_sound.is_empty()).then(|| Row {
             models: self.end_models.clone(),
             sound: self.end_sound.clone(),
+            fire_and_forget: true,
             ..Row::default()
         })
     }
@@ -1025,12 +1026,32 @@ fn beam_from(row_beam: bool, made_beam: bool, by: Option<SimId>, on: SimId) -> O
     by.filter(|by| (row_beam || made_beam) && *by != on)
 }
 
+/// Whether a spawned script visual persists indefinitely (`type_fd = D` with no
+/// explicit duration, or an explicit `until` timestamp).
+fn is_lasting(until: Option<u64>, row: &Row) -> bool {
+    until.is_some() || !row.fire_and_forget
+}
+
 /// The probes of a beam's source (`kjk sim probes`, group "beam source").
 #[cfg(feature = "probes")]
 pub fn beam_source_probes() -> sim::probe::Checks {
     use sim::probe::check;
     let [t3, hk] = [SimId(1), SimId(2)];
-    let checks = [
+    let perm_beam = Row {
+        fire_and_forget: false,
+        beam: Some("fx_lghtn".into()),
+        ..Row::default()
+    };
+    let one_shot = Row {
+        fire_and_forget: true,
+        ..Row::default()
+    };
+    let end_row = Row {
+        end_models: vec![(Node::Impact, "v_end".into())],
+        ..Row::default()
+    }
+    .end();
+    let mut checks = vec![
         (
             "a beam row's visual comes from the script's caller",
             beam_from(true, false, Some(hk), t3),
@@ -1051,11 +1072,32 @@ pub fn beam_source_probes() -> sim::probe::Checks {
             beam_from(false, false, Some(hk), t3),
             None,
         ),
-    ];
+    ]
+    .into_iter()
+    .map(|(name, got, want)| (name, check(got == want, format!("{got:?}"))))
+    .collect::<Vec<_>>();
+    checks.push((
+        "permanent type_fd=D visual stays lasting without until",
+        check(is_lasting(None, &perm_beam), "type_fd=D".into()),
+    ));
+    checks.push((
+        "fire_and_forget type_fd=F visual does not stay lasting without until",
+        check(!is_lasting(None, &one_shot), "type_fd=F".into()),
+    ));
+    checks.push((
+        "cessation Row::end() is fire_and_forget and does not stay lasting",
+        check(
+            end_row
+                .as_ref()
+                .is_some_and(|row| row.fire_and_forget && !is_lasting(None, row)),
+            format!("{end_row:?}"),
+        ),
+    ));
+    checks.push((
+        "timed type_fd=F visual lasts until its explicit end",
+        check(is_lasting(Some(1000), &one_shot), "timed type_fd=F".into()),
+    ));
     checks
-        .into_iter()
-        .map(|(name, got, want)| (name, check(got == want, format!("{got:?}"))))
-        .collect()
 }
 
 /// The visual events new on each character since the last frame: what
@@ -1748,7 +1790,7 @@ fn spawn(
                 aims,
                 since: asked.since,
                 until: asked.until,
-                lasting: asked.until.is_some(),
+                lasting: is_lasting(asked.until, &asked.row),
                 source: if node == Node::Hand {
                     asked.source
                 } else {

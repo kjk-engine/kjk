@@ -51,6 +51,7 @@ const GROUPS: &[Group] = &[
     ("cut-out surfaces", kjk_game::material::cutout_probes),
     ("texture sort key", kjk_game::material::sort_key_probes),
     ("room objects", kjk_game::material::room_object_probes),
+    ("scene visuals", kjk_game::scene::visual_probes),
     ("transparency hints", kjk_game::material::hint_probes),
     ("pbr material", kjk_game::material::pbr_probes),
     ("phase5 visuals", kjk_game::material::phase5_probes),

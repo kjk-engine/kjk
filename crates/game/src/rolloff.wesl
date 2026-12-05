@@ -37,7 +37,7 @@ fn agx(value: vec3<f32>, punchy: bool) -> vec3<f32> {
     let peak = max(lin.r, max(lin.g, lin.b));
     // Keep rich SDR & saber-halo color saturation while smoothly engaging AgX's
     // inset rotation in high HDR (> 1.5) so blazing cores roll gracefully to white.
-    let inset_w = 0.10 + 0.68 * smoothstep(1.5, 6.5, peak);
+    let inset_w = 0.06 + 0.42 * smoothstep(2.4, 10.0, peak);
     let v = mix(lin, AGX_INSET * lin, inset_w);
     var mapped = filmic_agx_channel(v);
     let outset_w = inset_w * (1.0 - 0.55 * smoothstep(1.6, 6.5, peak));
