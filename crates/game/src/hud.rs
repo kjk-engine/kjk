@@ -324,11 +324,12 @@ struct SlotNow {
 /// An item template of each kind, by `Shelf`, whose icon a kind's slot
 /// shows while the character has none of that kind left. Each list is tried
 /// in order, because the two games name their energy shields differently.
-pub(crate) const SHELF_ICONS: [&[&str]; 4] = [
+pub(crate) const SHELF_ICONS: [&[&str]; items::Shelf::ALL.len()] = [
     &["g_i_medeqpmnt01"],
     &["g_i_adrnaline001"],
     &["g_i_frarmbnds01", "a_shield_01"],
     &["g_w_fraggren01"],
+    &["w_rocket_01", "w_dart_01", "g_w_fraggren01"],
 ];
 /// The item template whose icon the mine slot shows when the party carries
 /// no kit to lay (`sim::traps::laid_kit`), a mine kit that both games have.

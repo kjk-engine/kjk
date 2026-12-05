@@ -2724,7 +2724,7 @@ fn tsl_created_character_unarmed_dueling() -> (&'static str, Result<String, Stri
         let pc = me.sheet.ok_or("no pc sheet")?;
         let has_tsl = pc.flags & flags::TSL != 0;
         let hand_atk = damage::in_hand(&pc, 0).attack_bonus;
-        let def_bonus = pc.defence() - i32::from(pc.defence);
+        let defence = pc.defence();
         let dummy = snap0
             .entities
             .iter()
@@ -2754,10 +2754,9 @@ fn tsl_created_character_unarmed_dueling() -> (&'static str, Result<String, Stri
                 break;
             }
         }
-        let detail = format!(
-            "has_tsl {has_tsl}, hand_atk {hand_atk}, def_bonus {def_bonus}, struck {struck}"
-        );
-        if has_tsl && hand_atk == 1 && def_bonus == 1 && struck {
+        let detail =
+            format!("has_tsl {has_tsl}, hand_atk {hand_atk}, defence {defence}, struck {struck}");
+        if has_tsl && hand_atk == 1 && defence == 11 && struck {
             Ok(detail)
         } else {
             Err(detail)
