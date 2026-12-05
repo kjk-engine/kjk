@@ -453,7 +453,11 @@ pub(crate) fn assemble(
         let objects = before
             .entities
             .iter()
-            .filter(|entity| matches!(entity.kind, Kind::Object(..)) && !following(entity))
+            .filter(|entity| {
+                matches!(entity.kind, Kind::Object(..))
+                    && !following(entity)
+                    && !matches!(entity.going, Some(crate::snapshot::Going::Departs(_)))
+            })
             .map(|entity| EntityState {
                 object: entity.object.map(|object| ObjectState {
                     tenants: 0,

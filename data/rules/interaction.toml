@@ -259,6 +259,27 @@ source = "ours"
 see = "sim::world::uses::may_use"
 applies = ["kind:door", "kind:container"]
 
+[using.door_open_ms]
+name = "Door Opening Fallback"
+type = "u16"
+value = 1000
+unit = "ms"
+range = [0, 10000]
+summary = "Default opening animation duration when a door model has no opening clip ({interaction.using.door_open_ms:s})."
+source = "ours"
+see = "sim::snapshot::ObjectState::blocking_opening"
+applies = ["kind:door"]
+
+[using.door_clear_fraction]
+name = "Door Clear Fraction"
+type = "f32"
+value = 0.75
+range = [0.0, 1.0]
+summary = "Fraction ({interaction.using.door_clear_fraction:bare}) of a door's opening animation that elapses before its closed collision and line of sight clear."
+source = "ours"
+see = "sim::snapshot::ObjectState::blocking_opening"
+applies = ["kind:door"]
+
 [bashing]
 title = "Bashing"
 summary = """

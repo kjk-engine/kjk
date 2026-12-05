@@ -112,11 +112,18 @@ pub(crate) const SUITED: u32 = 42346;
 /// goes away (`move_actors`). Its actions are refused by the scripts' step
 /// (`seats::refused`).
 pub(super) fn restrict_seats(
+    (module, clock, scripts): (Res<Module>, Res<Clock>, Res<scripts::Scripts>),
     mut inputs: ResMut<Inputs>,
     avatars: Query<&Avatar>,
-    scripts: Res<scripts::Scripts>,
 ) {
-    if !scripts.state.party.restrict {
+    let blacked_out = module.world_fade_in != crate::snapshot::WorldFadeIn::AfterArrival
+        && module.fade.is_some_and(|fade| {
+            fade.out
+                || (fade.wait_ms > 0
+                    && clock.time_ms < fade.start_ms + u64::from(fade.wait_ms)
+                    && fade.from >= 0.99)
+        });
+    if !scripts.state.party.restrict && !blacked_out {
         return;
     }
     for avatar in &avatars {
@@ -197,20 +204,18 @@ pub(crate) fn stow_grenade(
 pub(super) fn ready_grenades(
     clock: Res<Clock>,
     (mut inputs, mut holster_keys): (ResMut<Inputs>, ResMut<GrenadeHolsterKeys>),
-    (scripts, held, remotes): (
-        Res<scripts::Scripts>,
-        Res<scene::Held>,
-        Res<remote::Remotes>,
-    ),
-    mut bodies: Query<(&Id, Option<&Avatar>, &mut Fighting)>,
+    (level, personas, scripts): (Res<Static>, Res<Personas>, Res<scripts::Scripts>),
+    (held, remotes): (Res<scene::Held>, Res<remote::Remotes>),
+    mut bodies: Query<(&Id, Option<&Avatar>, Option<&Object>, &mut Fighting)>,
 ) {
     use crate::action::GrenadeOrder;
     use crate::combat::items::Readied;
     let lent = lent(&scripts.state.party);
+    let library = level.0.scripts();
     holster_keys.0.clear();
     // A seat flying the remote droid steers the droid, not its body.
     let flying = |seat: Seat| remotes.0.iter().any(|remote| remote.seat == seat);
-    for (id, avatar, mut fighting) in &mut bodies {
+    for (id, avatar, object, mut fighting) in &mut bodies {
         let fighter = &mut fighting.0;
         let seat = keyed_by(avatar.map(|avatar| avatar.0), id.0, lent);
         let Some((seat, mut command)) = seat
@@ -220,12 +225,22 @@ pub(super) fn ready_grenades(
             stow_grenade(fighter, Readied::Off, true);
             continue;
         };
+        let hands_locked = library.is_some_and(|library| {
+            let persona = avatar.and_then(|avatar| crate::persona::of(&personas.0, avatar.0));
+            crate::script::body_row(
+                fighter.look,
+                object.and_then(|object| object.facts.as_deref()),
+                persona,
+            )
+            .is_some_and(|row| crate::inventory::slots::hands_locked(library.locked_slots(row)))
+        });
         let raw = command.buttons;
         let pressed = raw & !fighter.last_command.buttons;
         let mut ready = None;
         let mut away = !fighter.alive()
             || held.world
             || scripts.state.party.restrict
+            || hands_locked
             || pressed & OTHER_USES != 0;
         // The player asked for the weapon holstered: it stays so.
         let mut keep_holstered = !fighter.alive();
@@ -407,15 +422,13 @@ pub(super) fn move_actors(
     // do not shove it along: a Sith thug's on Korriban, run through by the
     // player, was pushed 7 m and its remains stood far from where it fell.
     let lying = &props;
-    let mut others: Vec<motion::Other> = actors
+    let mut others: Vec<(u32, crate::motion::Anim)> = actors
         .iter()
         .filter(|(.., fighting)| fighting.0.alive())
-        .map(|(id, _, _, _, player, _)| motion::Other {
-            entity: id.0.0 | BODY,
-            legs: player.0.legs.anim,
-        })
+        .map(|(id, _, _, _, player, _)| (id.0.0 | BODY, player.0.legs.anim))
         .collect();
-    others.sort_by_key(|other| other.entity);
+    others.sort_by_key(|(entity, _)| *entity);
+    let mut actor_others: Vec<motion::Other> = Vec::with_capacity(others.len());
     // Each living character's eye, by id: a creature's swings aim at its
     // enemy's.
     let mut eyes: Vec<(SimId, [f32; 3])> = actors
@@ -946,6 +959,8 @@ pub(super) fn move_actors(
             || fighting.0.mind.task == crate::combat::ai::Task::Engage;
         let allow_stage2 = fighting.0.mind.moving && !fighting.0.mind.wandering && !in_combat;
         let mind_waits = fighting.0.mind.waits_at_shut;
+        let opens_held = avatar.is_none()
+            && crate::script::actions::opens_held_doors(scripts.state.actions.get(&id.0.0));
         let stepped = kotor.and_then(|rates| {
             let multiplier = crate::combat::effects::kotor_multiplier_with_rules(
                 &fighting.0,
@@ -963,9 +978,10 @@ pub(super) fn move_actors(
             };
             walker.give_up_unable(&command, speed);
             // The doors as this body may open them: none, for the party
-            // while the world is held (S4).
+            // while the world is held (S4), unless a companion is following
+            // a scripted `ActionMoveToObject` or `ActionOpenDoor`.
             let doors = |index: u32| match object_state(index) {
-                state if party && held => walk::opening_none(state),
+                state if party && held && !opens_held => walk::opening_none(state),
                 state => state,
             };
             let walled = walk::Walled {
@@ -1011,12 +1027,26 @@ pub(super) fn move_actors(
             .and_then(|target| eyes.binary_search_by_key(&target, |(id, _)| *id).ok())
             .map(|at| eyes[at].1);
         let move_before = fighting.0.saber.current_move;
+        let mine_other = side_of(id.0, avatar, &fighting.0, &sheet_of(sheet, object));
+        actor_others.clear();
+        actor_others.extend(others.iter().map(|&(entity, legs)| {
+            let who = SimId(entity & !BODY);
+            let hostile = side(who).is_some_and(|their_side| {
+                crate::module::relation(standing, mine_other, their_side) == Relation::Hostile
+                    || (duels && mine_other.party && their_side.party)
+            });
+            motion::Other {
+                entity,
+                legs,
+                hostile,
+            }
+        }));
         let mut arms = motion::Arms {
             fighter: &mut fighting.0,
             kit: &kit,
             player: avatar.is_some() || (rules.duel() && leads.is_some()),
             keyed: seat.is_some(),
-            others: &others,
+            others: &actor_others,
             rng: &mut rolls,
             enemy,
             at_rest,
@@ -1372,7 +1402,7 @@ pub(super) fn move_actors(
                 .find(|met| !walker.passes_with_rules(met, rulebook) && ahead(met.at));
             if let Some(met) = met {
                 let doors = |index: u32| match object_state(index) {
-                    state if party && held => walk::opening_none(state),
+                    state if party && held && !opens_held => walk::opening_none(state),
                     state => state,
                 };
                 let walled = walk::Walled {
@@ -1436,7 +1466,7 @@ pub(super) fn move_actors(
                     |w| w.goal,
                 );
                 let doors = |index: u32| match object_state(index) {
-                    state if party && held => walk::opening_none(state),
+                    state if party && held && !opens_held => walk::opening_none(state),
                     state => state,
                 };
                 let walled = walk::Walled {
@@ -1543,8 +1573,8 @@ pub(super) fn move_actors(
                 bodies[at] = blocking(id.0, &player.0, placed_object, rulebook);
             }
         }
-        if let Ok(at) = others.binary_search_by_key(&own, |other| other.entity) {
-            others[at].legs = player.0.legs.anim;
+        if let Ok(at) = others.binary_search_by_key(&own, |(entity, _)| *entity) {
+            others[at].1 = player.0.legs.anim;
         }
         // Swinging shows a mind-tricking character again, as firing does
         // (JA's saber attack event).

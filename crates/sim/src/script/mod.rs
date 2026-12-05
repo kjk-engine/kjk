@@ -3640,9 +3640,16 @@ impl Step<'_> {
             // after it (`a_start_kreend`) [verify in the exe].
             let dead = thing.character.is_some() && thing.dead();
             let player = thing.kind.is_none() && unmanned != Some(who);
-            // A player's legs are its seat's, but in a conversation (a
-            // cinematic's) a script walks it.
-            let legs_free = player && !self.state.talk.conversations.iter().any(|c| c.pc == who);
+            // A player's legs are its seat's, unless a world-holding conversation
+            // or a conversation the character is part of holds them for scripted walks.
+            let legs_free = player
+                && !self.view.held
+                && !self
+                    .state
+                    .talk
+                    .conversations
+                    .iter()
+                    .any(|c| c.pc == who || c.owner == who || c.speaker == who);
             // A character in a grapple finisher, holding or held, starts its
             // queued actions only when the finisher lets it go
             // (`world::grapples`): an animation or a conversation a script

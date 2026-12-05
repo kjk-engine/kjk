@@ -399,6 +399,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         opens: Opens::Never,
         state: 0,
         ways: crate::module::Ways::One,
+        open_ms: 0,
         scripts,
         sheet,
         senses,

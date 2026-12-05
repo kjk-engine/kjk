@@ -389,6 +389,10 @@ pub struct Planted {
     pub offsets: [f32; 2],
     pub tilts: [f32; 2],
     pub moved: [f32; 2],
+    /// Unbent animation lifts (`lfoot_g`, `rfoot_g` metres above rest sole)
+    /// measured before knee bending.
+    #[serde(skip)]
+    pub clip_lifts: [f32; 2],
 }
 
 impl Feet {
@@ -435,6 +439,12 @@ impl Feet {
                 .feet
                 .iter()
                 .all(|foot| foot.share < SETTLED && foot.up.angle_between(Vec3::Z) < SETTLED)
+    }
+
+    /// The last unbent clip lifts (`[left, right]` metres over rest sole),
+    /// if planted this frame.
+    pub fn clip_lifts(&self) -> Option<[f32; 2]> {
+        self.last.map(|planted| planted.clip_lifts)
     }
 
     /// Plants the feet of the body `legs` (its nodes `nodes`) at `ms`, its
@@ -490,6 +500,7 @@ impl Feet {
             // How high the clip lifts the foot over where it stands at rest;
             // a slope stance's lift taken off.
             let lift = chain.ankle.translation.dot(model_up) - leg.sole;
+            planted.clip_lifts[side] = lift;
             let lifted = lift * slope.clamp(0.0, 1.0);
             let lift = lift - lifted;
             let foot = &mut self.feet[side];
@@ -605,6 +616,25 @@ impl Feet {
         self.last = Some(planted);
         Some(planted)
     }
+}
+
+/// Reads the posed `[left, right]` foot lifts (metres above rest sole) from
+/// unbent humanoid leg transforms when `Feet::plant` was not run.
+pub(crate) fn legs_clip_lifts<T: Transforms>(
+    legs: &Legs,
+    nodes: &[Entity],
+    root: Entity,
+    transforms: &T,
+) -> Option<[f32; 2]> {
+    let model_up = transforms.read(root).map_or(Vec3::Z, |t| {
+        (t.rotation.inverse() * Vec3::Z).normalize_or(Vec3::Z)
+    });
+    let mut lifts = [0.0f32; 2];
+    for (side, leg) in legs.sides.iter().enumerate() {
+        let chain = Chain::read(leg, nodes, transforms)?;
+        lifts[side] = chain.ankle.translation.dot(model_up) - leg.sole;
+    }
+    Some(lifts)
 }
 
 /// A leg as posed, with its foot's planting as eased this frame: its

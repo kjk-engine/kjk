@@ -95,6 +95,13 @@ pub mod slots {
         mask & (bit(slot) | bit(rules(slot))) != 0
     }
 
+    /// Whether both weapon hands are locked (TSL's B4-D4 and Remote): a
+    /// creature without usable weapon hands cannot ready grenades or use
+    /// hand-operated consumables.
+    pub fn hands_locked(mask: u32) -> bool {
+        locked(mask, RIGHT_WEAPON) && locked(mask, LEFT_WEAPON)
+    }
+
     /// Whether an item equipped in `slot` is worn, its properties in force:
     /// all but the second set's (TSL's `EquipItem` applies no item
     /// properties for slots `0x40000`, `0x80000`).
@@ -757,6 +764,10 @@ pub struct Goods {
     /// so this is how every seat tells an empty one: its name then says
     /// "Empty", as KOTOR 2's target menu shows it.
     pub empty: Vec<u32>,
+    /// Lowercased templates previously carried by the party (`PARTY`),
+    /// persisted across module transitions and saves so UI toasts (such as
+    /// datapad previews) do not re-fire on re-acquisition (e.g. TSF locker).
+    pub seen_templates: BTreeSet<String>,
 }
 
 /// Where an item lies on an area's floor (`CreateItemOnFloor`): metres,
@@ -845,6 +856,10 @@ impl Goods {
         for id in &self.empty {
             out.u32(*id);
         }
+        out.u32(self.seen_templates.len() as u32);
+        for template in &self.seen_templates {
+            out.string(template);
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Goods, DecodeError> {
@@ -912,6 +927,12 @@ impl Goods {
                 empty.push(id);
             }
         }
+        let mut seen_templates = BTreeSet::new();
+        if input.since(crate::since::snapshot::PERAGUS_TELOS_2026_12_04) {
+            for _ in 0..input.u32()? {
+                seen_templates.insert(input.string()?);
+            }
+        }
         Ok(Goods {
             gold,
             items,
@@ -920,6 +941,7 @@ impl Goods {
             costs,
             known,
             empty,
+            seen_templates,
         })
     }
 }
@@ -1198,13 +1220,16 @@ pub fn dress<'a>(sheet: Sheet, worn: impl IntoIterator<Item = (u8, &'a ItemFacts
 
 /// Whether `left` may be held in the off hand with `right` in the main
 /// hand (KOTOR's pairing; the equip screen offers only these): both
-/// one-handed and not double-bladed, both melee or both ranged. No saber
-/// beside a pistol, nothing beside a two-handed weapon [verify: the K1
-/// executable's own test].
+/// one-handed, not double-bladed, not a stun baton / plasma torch
+/// (`Delivery::Baton`), and both melee or both ranged. No saber beside a
+/// pistol, nothing beside a two-handed weapon or stun baton.
 pub fn pairs(right: &Weapon, left: &Weapon) -> bool {
+    use crate::combat::Delivery;
     use crate::combat::sheet::build;
     let single = |weapon: &Weapon| {
-        weapon.build & build::ONE_HANDED != 0 && weapon.build & build::DOUBLE == 0
+        weapon.build & build::ONE_HANDED != 0
+            && weapon.build & build::DOUBLE == 0
+            && weapon.delivery != Delivery::Baton
     };
     single(right) && single(left) && right.delivery.ranged() == left.delivery.ranged()
 }

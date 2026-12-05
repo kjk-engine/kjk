@@ -290,6 +290,8 @@ pub struct ObjectData {
     pub state: u8,
     /// Which ways a door opens (`opening`); `One` for the rest.
     pub ways: Ways,
+    /// How long a door's `opening1` clip runs (ms); 0 when none or not a door.
+    pub open_ms: u16,
     /// Its event scripts (hook, script resref), from the template and the
     /// instance: recorded for the script VM (I16), not run.
     pub scripts: Vec<(String, String)>,
@@ -844,6 +846,10 @@ impl ObjectData {
             out.u32(self.drawn.len() as u32);
             self.drawn.iter().for_each(|drawn| drawn.encode(out));
         }
+        if self.open_ms != 0 {
+            out.string("open ms");
+            out.u16(self.open_ms);
+        }
     }
 }
 
@@ -899,6 +905,7 @@ impl ObjectData {
             opens: Opens::Never,
             state: 0,
             ways: Ways::One,
+            open_ms: 0,
             scripts: Vec::new(),
             conversation: String::new(),
             sheet: None,

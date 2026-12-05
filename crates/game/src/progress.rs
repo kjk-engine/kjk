@@ -123,6 +123,8 @@ pub struct Seen {
     up: Vec<Up>,
     /// The party's items last seen (by id), to tell a datapad picked up.
     carried: Option<std::collections::BTreeSet<u32>>,
+    /// Lowercased templates of datapads already toasted or already held on load.
+    seen_datapads: std::collections::BTreeSet<String>,
 }
 
 /// A summary up: what it shows, when it came up, how long it stays (s),
@@ -456,6 +458,11 @@ pub(crate) fn marks(
         seen.journal = None;
         seen.status_ms = None;
         seen.carried = None;
+        seen.seen_datapads = snapshot.goods.seen_templates.clone();
+        for (_, item) in snapshot.goods.carried(sim::inventory::PARTY) {
+            seen.seen_datapads
+                .insert(item.template.to_ascii_lowercase());
+        }
     }
     for kind in told.statuses.drain(..) {
         seen.gathering.add(&kind);
@@ -577,6 +584,7 @@ pub(crate) fn marks(
     // or a screen too (the loot screen it was taken from).
     let (mut picked, carried) = new_datapads(snapshot, seen.carried.as_ref(), ui);
     seen.carried = Some(carried);
+    picked.retain(|(_, template)| seen.seen_datapads.insert(template.to_ascii_lowercase()));
     // The console's datapads have no item: an id no item has.
     picked.extend(told.datapads.drain(..).map(|template| (u32::MAX, template)));
     for (item, template) in picked {

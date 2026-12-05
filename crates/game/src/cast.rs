@@ -2740,6 +2740,9 @@ pub struct Cast {
     /// each (seconds), by its model: what keys its emitters and lights
     /// (`own_fx::BodyClips`).
     pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>,
+    /// Posed `[left, right]` foot lifts (metres above rest sole) per living
+    /// humanoid, used for animation-synchronized footsteps (`ambience::PosedFeet`).
+    pub posed_feet: BTreeMap<SimId, [f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2860,6 +2863,7 @@ impl Cast {
             #[cfg(feature = "probes")]
             talking_pinned: false,
             body_clips: BTreeMap::new(),
+            posed_feet: BTreeMap::new(),
         }
     }
 
@@ -4201,6 +4205,7 @@ impl Cast {
             self.floor_states.clone_from(&states);
         }
         self.body_clips.clear();
+        self.posed_feet.clear();
         let render_ms = ms;
         let mut placing = Vec::new();
         for (&id, member) in &mut self.members {
@@ -4502,6 +4507,19 @@ impl Cast {
                 {
                     let playing = std::mem::take(playing);
                     self.body_clips.insert(member.body.model, playing);
+                }
+                if at.alive
+                    && let Some(legs) = &member.body.legs
+                    && let Some(lifts) = member.figure.feet.clip_lifts().or_else(|| {
+                        crate::foot_plant::legs_clip_lifts(
+                            legs,
+                            &member.body.nodes,
+                            member.body.root,
+                            transforms,
+                        )
+                    })
+                {
+                    self.posed_feet.insert(id, lifts);
                 }
                 if Some(id) == me {
                     mine = posed;
@@ -4836,9 +4854,17 @@ pub fn drawn_acting(fighter: &Fighter, moving: bool, ms: f64, ja_body: bool) -> 
     if fighter.grapple.is_some() {
         return None;
     }
-    held_clip(fighter, ms, ja_body).or(fighter
+    let scripted = fighter
         .acting
-        .filter(|acting| !moving || acting.playing(ms as u64)))
+        .filter(|acting| !moving || acting.playing(ms as u64));
+    // A scripted death pose (`dead` = 26, `dead3` = 30) overrides a cutscene
+    // hold such as `HORRIFIED` (`105per` Coorta's hololog).
+    if let Some(acting) = scripted
+        && matches!(acting.animation, 26 | 30)
+    {
+        return Some(acting);
+    }
+    held_clip(fighter, ms, ja_body).or(scripted)
 }
 
 /// Whether the character at `at` is dead and dying in place
@@ -6848,4 +6874,22 @@ pub fn ported_armor_ankle_bind_probe() {
         twist_deg < 1.0,
         "ported armor foot net rotation should have <1° twist in neutral stand, got {twist_deg}°"
     );
+}
+
+#[test]
+fn death_pose_overrides_horrified_hold() {
+    use sim::combat::force::HoldKind;
+    use sim::combat::idle::Acting;
+    use sim::script::effects::Hold;
+
+    let mut fighter = sim::combat::Fighter::fresh(10, 0);
+    assert!(fighter.force.hold(1000, 10_000, HoldKind::Story));
+    fighter.force.hold = Hold::Fear;
+    fighter.acting = Some(Acting {
+        animation: 30,
+        since: 1200,
+        ms: u32::MAX,
+    });
+    let shown = drawn_acting(&fighter, false, 1500.0, false);
+    assert_eq!(shown.map(|a| a.animation), Some(30));
 }

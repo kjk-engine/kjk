@@ -700,9 +700,11 @@ pub(in crate::world) fn apply(
                     _ => u8::from(open),
                 };
                 if open {
-                    object.state.open_by_other(state);
+                    let open_ms = facts.map_or(0, |facts| facts.open_ms);
+                    object.state.open_by_other(state, open_ms);
                 } else {
                     object.state.state = state;
+                    object.state.opening_ms = 0;
                 }
                 if !open {
                     shut.0 = true;

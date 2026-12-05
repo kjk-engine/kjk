@@ -2788,6 +2788,9 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                             Some(d) if d.toughness.hostile => {
                                                 state.state != sim::look::DEFAULT
                                             }
+                                            Some(d) if d.kind == ObjectKind::Door => {
+                                                state.lock == sim::lock::UNLOCKED || state.state != 0
+                                            }
                                             _ => state.lock == sim::lock::UNLOCKED,
                                         };
                                     }
@@ -3142,6 +3145,20 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             }
                             let coming = talk_coming(&world.script_state().actions, &party);
                             match foe {
+                                // A post-fight conversation when the fight has already taken place
+                                // and the route's next goal (past any queued `say`/`pick`) is a `talk`:
+                                // hand off to the route's `say`/`talk` goals instead of swallowing the
+                                // conversation (and any chained scenes after it) inside `fight`
+                                // (Khoonda's `k_battle_death` starts Terena's talk 2.1 s after the last
+                                // mercenary falls, just past `QUIET_MS`, and chains into Vrook and
+                                // `lrn_form`).
+                                None if !fight_first
+                                    && fought
+                                    && next_is_talk
+                                    && (talking.is_some() || coming) =>
+                                {
+                                    met = true;
+                                }
                                 // A scene's conversation still playing, or
                                 // coming: its end may start the fight (a
                                 // raid's "Attack!"), so no quiet yet.

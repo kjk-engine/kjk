@@ -1944,6 +1944,16 @@ pub(super) fn scripts(
                 |(id, avatar, object, player, placed, fighting, sheet, ..)| {
                     let fighter = &fighting?.0;
                     (fighter.alive() && (player.is_some() || placed.is_some())).then(|| {
+                        let persona =
+                            avatar.and_then(|avatar| crate::persona::of(&personas.0, avatar.0));
+                        let appearance = crate::script::body_row(
+                            fighter.look,
+                            object.and_then(|o| o.facts.as_deref()),
+                            persona,
+                        );
+                        let hands_locked = appearance.is_some_and(|row| {
+                            crate::inventory::slots::hands_locked(library.locked_slots(row))
+                        });
                         super::item_uses::Character {
                             id: ObjectId(id.0.0),
                             holder: if in_party(avatar, fighter) {
@@ -1953,6 +1963,7 @@ pub(super) fn scripts(
                             },
                             sheet: sheet_of(sheet, object),
                             used: fighter.pack.used,
+                            hands_locked,
                         }
                     })
                 },

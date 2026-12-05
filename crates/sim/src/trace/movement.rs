@@ -450,7 +450,11 @@ impl Rig {
             "other" => {
                 let (entity, legs) = (int(word(0)?)?, anim(word(1)?)?);
                 let fight = self.fight()?;
-                fight.others.push(Other { entity, legs });
+                fight.others.push(Other {
+                    entity,
+                    legs,
+                    hostile: true,
+                });
                 fight.others.sort_by_key(|other| other.entity);
             }
             "enemy" => {

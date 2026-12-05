@@ -139,6 +139,7 @@ impl Plugin for AmbiencePlugin {
             .init_resource::<HeardAt>()
             .init_resource::<crate::made::Exploded>()
             .init_resource::<ClipSteps>()
+            .init_resource::<PosedFeet>()
             .add_systems(
                 PostUpdate,
                 (
@@ -147,7 +148,8 @@ impl Plugin for AmbiencePlugin {
                     play.run_if(in_game),
                     menu.run_if(not(resource_exists::<PresentedSnapshot>)),
                 )
-                    .chain(),
+                    .chain()
+                    .after(crate::play_view::Drawn),
             );
     }
 }
@@ -213,6 +215,59 @@ fn menu(
         ambience.menu_game = Some(game);
     }
     looped(ambience, &mut beds, menu_music(game, chargen));
+}
+
+/// Posed `[left, right]` foot lifts (metres above rest sole) per living
+/// humanoid, updated each frame by `play_view` after `cast.draw`.
+#[derive(Resource, Default)]
+pub struct PosedFeet(pub BTreeMap<sim::SimId, [f32; 2]>);
+
+const FOOT_LIFT_M: f32 = 0.08;
+const FOOT_PLANT_M: f32 = 0.035;
+const FOOT_COOLDOWN_MS: f64 = 160.0;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FootState {
+    lifted: bool,
+    last_ms: f64,
+}
+
+/// Triggers footsteps when posed `lfoot_g` / `rfoot_g` lift past `FOOT_LIFT_M`
+/// and plant back below `FOOT_PLANT_M`, with per-foot hysteresis and cooldown.
+#[derive(Default)]
+struct FootTracker {
+    feet: BTreeMap<(u32, usize), FootState>,
+}
+
+impl FootTracker {
+    fn clear(&mut self) {
+        self.feet.clear();
+    }
+
+    fn reset(&mut self, id: u32) {
+        for side in 0..2 {
+            if let Some(state) = self.feet.get_mut(&(id, side)) {
+                state.lifted = false;
+            }
+        }
+    }
+
+    fn step(&mut self, id: u32, lifts: [f32; 2], now_ms: f64) -> bool {
+        let mut planted = false;
+        for (side, lift) in lifts.into_iter().enumerate() {
+            let state = self.feet.entry((id, side)).or_default();
+            if lift >= FOOT_LIFT_M {
+                state.lifted = true;
+            } else if state.lifted && lift <= FOOT_PLANT_M {
+                state.lifted = false;
+                if state.last_ms == 0.0 || now_ms - state.last_ms >= FOOT_COOLDOWN_MS {
+                    state.last_ms = now_ms;
+                    planted = true;
+                }
+            }
+        }
+        planted
+    }
 }
 
 /// The footsteps KOTOR clips' own events asked for (`snd_Footstep`,
@@ -734,6 +789,8 @@ pub(crate) struct Ambience {
     appearances: BTreeMap<String, Option<u16>>,
     /// Each character's footstep cycle as last seen, by id.
     cycles: BTreeMap<u32, u8>,
+    /// Posed foot-plant detector for humanoid animations.
+    foot_tracker: FootTracker,
     /// Sounds made, for `dump`: footsteps, doors' and containers' by file.
     steps: u64,
     moves: BTreeMap<String, u32>,
@@ -876,7 +933,7 @@ fn play(
         ResMut<Cues>,
         ResMut<Forget>,
     ),
-    mut clip_steps: ResMut<ClipSteps>,
+    (mut clip_steps, posed_feet): (ResMut<ClipSteps>, Option<Res<PosedFeet>>),
     mut added: ResMut<Added>,
     sounding: Res<Sounding>,
     (mut heard, mut heard_at): (ResMut<Heard>, ResMut<HeardAt>),
@@ -914,6 +971,7 @@ fn play(
         ambience.turns.clear();
         ambience.moved.clear();
         ambience.cycles.clear();
+        ambience.foot_tracker.clear();
         ambience.heard.clear();
         ambience.rng = Some(Rng(0x5eed ^ swap.generation as i32));
         // The last area's sounds leave the bank.
@@ -1048,7 +1106,7 @@ fn play(
             ambience,
             (&swap.level, &instances),
             current,
-            (asked, &landed),
+            (asked, &landed, posed_feet.as_deref()),
             (&mut loops, &mut cues),
         );
     }
@@ -1643,7 +1701,11 @@ fn footsteps(
     ambience: &mut Ambience,
     (level, instances): (&sim::Level, &Instances),
     current: &Snapshot,
-    (clip_steps, landed): (Vec<(sim::SimId, Vec3)>, &BTreeSet<sim::SimId>),
+    (clip_steps, landed, posed_feet): (
+        Vec<(sim::SimId, Vec3)>,
+        &BTreeSet<sim::SimId>,
+        Option<&PosedFeet>,
+    ),
     (loops, cues): (&mut Loops, &mut Cues),
 ) {
     let Some((area, tables)) = &ambience.area else {
@@ -1716,13 +1778,22 @@ fn footsteps(
             continue;
         }
         // Quake's rule: a step each time the cycle passes 64 or 192, and
-        // none while ducked (crouching or rolling).
+        // none while ducked (crouching or rolling). For humanoids with posed
+        // foot lifts (`PosedFeet`), trigger directly on left/right foot plant
+        // so audio stays synchronized with animation (e.g. Advanced Rules).
         let ducked = player.ducked() || player.flags & sim::motion::motion_flags::ROLLING != 0;
-        if !moving
-            || ducked
-            || cycle == 0
-            || (u16::from(was) + 64) & 128 == (u16::from(cycle) + 64) & 128
-        {
+        if !moving || ducked {
+            ambience.foot_tracker.reset(entity.id.0);
+            continue;
+        }
+        let planted = if let Some(lifts) = posed_feet.and_then(|pf| pf.0.get(&entity.id).copied()) {
+            ambience
+                .foot_tracker
+                .step(entity.id.0, lifts, current.time_ms as f64)
+        } else {
+            cycle != 0 && (u16::from(was) + 64) & 128 != (u16::from(cycle) + 64) & 128
+        };
+        if !planted {
             continue;
         }
         stepped.push((entity, steps, origin));
@@ -1954,4 +2025,34 @@ pub(crate) fn non_positional_everywhere_probe() -> Result<String, String> {
         emitted_non_pos && emitted_pos && non_pos_everywhere && pos_ranged,
         format!("non_pos_everywhere={non_pos_everywhere}, pos_ranged={pos_ranged}"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FootTracker;
+
+    #[test]
+    fn foot_tracker_alternates_with_hysteresis_and_cooldown() {
+        let mut tracker = FootTracker::default();
+        // Rest: no step.
+        assert!(!tracker.step(1, [0.0, 0.0], 100.0));
+        // Left lifts above threshold, then jitters near plant threshold without dropping below: no step.
+        assert!(!tracker.step(1, [0.10, 0.0], 150.0));
+        assert!(!tracker.step(1, [0.05, 0.0], 200.0));
+        // Left plants below 0.035m: fires step.
+        assert!(tracker.step(1, [0.02, 0.0], 250.0));
+        // Jittering near 0.02..0.05m does not double-fire.
+        assert!(!tracker.step(1, [0.05, 0.0], 300.0));
+        assert!(!tracker.step(1, [0.01, 0.0], 320.0));
+        // Right lifts and plants too soon (< 160ms cooldown from its own first? right hasn't planted yet -> fires!).
+        assert!(!tracker.step(1, [0.01, 0.12], 350.0));
+        assert!(tracker.step(1, [0.01, 0.02], 400.0));
+        // Same foot (right) lifting and planting within 160ms cooldown is ignored.
+        assert!(!tracker.step(1, [0.01, 0.10], 450.0));
+        assert!(!tracker.step(1, [0.01, 0.02], 500.0));
+        // Resetting clears lifted state when actor stops.
+        assert!(!tracker.step(1, [0.11, 0.0], 550.0));
+        tracker.reset(1);
+        assert!(!tracker.step(1, [0.01, 0.0], 800.0));
+    }
 }

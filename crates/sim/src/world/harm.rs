@@ -1115,11 +1115,33 @@ pub(super) fn hurt(
         let held = assessed.damage.saturating_sub(resolved.damage);
         let min_one_held =
             held > 0 && !death && target_sheet.flags & crate::combat::sheet::flags::MIN_ONE_HP != 0;
+        let attacker_party = attacker.is_some_and(|by| who[by].1.party);
+        let scripted_npc_attack = scene_held.world
+            && matches!(hit.source, Source::Weapon { .. })
+            && !attacker_party
+            && (scripts
+                .state
+                .intents
+                .get(&hit.attacker.0)
+                .is_some_and(|intent| intent.target.0 == hit.target.0)
+                || scripts
+                    .state
+                    .actions
+                    .get(&hit.attacker.0)
+                    .is_some_and(|queue| {
+                        queue.first().is_some_and(|queued| {
+                            matches!(
+                                queued.action,
+                                crate::script::actions::Action::Attack { target, .. }
+                                    if target.0 == hit.target.0
+                            )
+                        })
+                    }));
         if let Some(watched) = scripts.state.watch.seen.get_mut(&hit.target.0) {
             if min_one_held {
                 watched.hp = watched.hp.max(fighting.0.hp.saturating_add(held));
             }
-            if matches!(hit.source, Source::Script { staged: true, .. }) {
+            if matches!(hit.source, Source::Script { staged: true, .. }) || scripted_npc_attack {
                 let staged_part =
                     resolved
                         .damage

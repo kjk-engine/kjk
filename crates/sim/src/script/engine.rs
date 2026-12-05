@@ -2237,14 +2237,19 @@ impl Engine<'_> {
             // A local boolean is a bit of the game's slots (`local_boolean`):
             // nothing kept past the last, which reads false. A true one reads
             // as its bit lies in its 32-bit word (`local_boolean_read`).
-            GetLocalBoolean => Value::Int(local_with_rules(
-                state,
-                (&view.module.game, &self.view.module.name),
-                object(args, 0),
-                true,
-                int(args, 1),
-                self.book,
-            )),
+            GetLocalBoolean => {
+                let target = object(args, 0);
+                let index = int(args, 1);
+                let owner = self.local_boolean_owner(target, index);
+                Value::Int(local_for_owner_with_rules(
+                    self.state,
+                    &view.module.game,
+                    owner,
+                    true,
+                    index,
+                    self.book,
+                ))
+            }
             // A local number is a byte in one of the game's slots
             // (`local_number`): read back unsigned, set only from -128 to
             // 127, nothing kept past the last slot.
@@ -2276,13 +2281,12 @@ impl Engine<'_> {
                 Value::Int(0)
             }
             SetLocalBoolean => {
-                let key = (
-                    local_owner(&self.view.module.name, object(args, 0)),
-                    0,
-                    int(args, 1),
-                );
-                if local_boolean_with_rules(&view.module.game, int(args, 1), self.book) {
-                    state.locals.insert(key, i32::from(int(args, 2) != 0));
+                let target = object(args, 0);
+                let index = int(args, 1);
+                let owner = self.local_boolean_owner(target, index);
+                let key = (owner, 0, index);
+                if local_boolean_with_rules(&view.module.game, index, self.book) {
+                    self.state.locals.insert(key, i32::from(int(args, 2) != 0));
                 }
                 Value::Int(0)
             }
@@ -5635,6 +5639,7 @@ impl Engine<'_> {
             // row can be still opens it, on none (`Screen::GalaxyMap`).
             ShowGalaxyMap => {
                 let planet = u8::try_from(int(args, 0)).ok();
+                self.state.galaxy.current = planet;
                 let shown = self.state.galaxy.shown(planet);
                 self.tell(None, Notice::Show(shown))
             }
@@ -6495,6 +6500,37 @@ impl Engine<'_> {
             .changes
             .iter()
             .any(|change| matches!(change, Change::Destroy { who, ms: 0, .. } if *who == id))
+    }
+
+    /// Owner key for `GetLocalBoolean` / `SetLocalBoolean`.
+    /// In TSL's `203tel`, `203atton.dlg` and `203tel` scripts (`a_veteran`,
+    /// `tr_veteran`) reuse Atton's local booleans 30 and 31, which collide with
+    /// `atton.dlg`'s Pazaak (30) and Light Side (31) flags. Partition slots 30
+    /// and 31 for Atton inside `203tel` whenever the active dialog is not
+    /// `atton.dlg`.
+    fn local_boolean_owner(&self, target: ObjectId, index: i32) -> u32 {
+        let owner = local_owner(&self.view.module.name, target);
+        if self.view.module.name.eq_ignore_ascii_case("203tel")
+            && matches!(index, 30 | 31)
+            && self
+                .instance(target)
+                .is_some_and(|facts| facts.tag.eq_ignore_ascii_case("atton"))
+        {
+            let active_dialog = super::dialogue::running(&self.state.talk, &self.event)
+                .and_then(|cid| {
+                    self.state
+                        .talk
+                        .conversations
+                        .iter()
+                        .find(|c| c.id == cid)
+                        .map(|c| c.dialog.as_str())
+                })
+                .or(self.state.talk.opening_dialog.as_deref());
+            if !active_dialog.is_some_and(|d| d.eq_ignore_ascii_case("atton")) {
+                return owner | 0x4000_0000;
+            }
+        }
+        owner
     }
 
     /// Companion creature `gone`, made from the party table and out of the
@@ -7579,7 +7615,18 @@ pub fn local_with_rules(
     book: &rules::RuleBook,
 ) -> i32 {
     let (game, module) = place;
-    let key = (local_owner(module, id), u8::from(!boolean), index);
+    local_for_owner_with_rules(state, game, local_owner(module, id), boolean, index, book)
+}
+
+fn local_for_owner_with_rules(
+    state: &State,
+    game: &str,
+    owner: u32,
+    boolean: bool,
+    index: i32,
+    book: &rules::RuleBook,
+) -> i32 {
+    let key = (owner, u8::from(!boolean), index);
     let kept = state.locals.get(&key).copied().unwrap_or(0);
     if boolean {
         local_boolean_read(

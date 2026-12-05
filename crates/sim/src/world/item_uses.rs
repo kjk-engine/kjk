@@ -28,6 +28,9 @@ pub use probes::probes;
 #[cfg(feature = "probes")]
 pub use probes::activated::probes as activated_probes;
 
+#[cfg(feature = "probes")]
+pub use probes::hands_locked_probes;
+
 /// A character as the step found it: who holds its carried items (the
 /// party, or itself), its sheet and its uses not yet taken from them.
 #[derive(Clone, PartialEq)]
@@ -36,6 +39,7 @@ pub(super) struct Character {
     pub holder: u32,
     pub sheet: Sheet,
     pub used: [u8; KINDS],
+    pub hands_locked: bool,
 }
 
 /// The uses made this step (by user and row) taken from the goods: the
@@ -153,16 +157,20 @@ pub(super) fn usable(
                 _ => None,
             })
             .unwrap_or(character.sheet);
-        let items = crate::inventory::usable(
-            sheet.race,
-            holders
-                .iter()
-                .filter_map(|holder| ready.get(holder))
-                .flatten()
-                .map(|(uses, facts)| (*uses, *facts)),
-            |row| library.item_row(row),
-            (from != who.0).then_some(&sheet.picks),
-        );
+        let items = if character.hands_locked {
+            [None; KINDS]
+        } else {
+            crate::inventory::usable(
+                sheet.race,
+                holders
+                    .iter()
+                    .filter_map(|holder| ready.get(holder))
+                    .flatten()
+                    .map(|(uses, facts)| (*uses, *facts)),
+                |row| library.item_row(row),
+                (from != who.0).then_some(&sheet.picks),
+            )
+        };
         let took = |row: u16| {
             taken
                 .iter()

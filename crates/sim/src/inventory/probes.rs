@@ -752,6 +752,93 @@ fn encodings() -> Checks {
     ]
 }
 
+fn weapon_rules_checks() -> Checks {
+    use crate::combat::Delivery;
+    use crate::combat::sheet::{Weapon, build, feats, races};
+    use crate::inventory::properties::{self, Wearer};
+    use crate::notice::Notice;
+    use crate::script::State;
+
+    let blaster = pistol(Vec::new())
+        .weapon
+        .expect("pistol fixture has a weapon");
+    let blade = Weapon {
+        delivery: Delivery::Melee,
+        ..blaster
+    };
+    let baton = Weapon {
+        delivery: Delivery::Baton,
+        ..blade
+    };
+    let double_blade = ItemFacts {
+        weapon: Some(Weapon {
+            build: build::DOUBLE | build::ONE_HANDED,
+            ..blade
+        }),
+        ..pistol(Vec::new())
+    };
+    let heavy = ItemFacts {
+        weapon: Some(Weapon {
+            build: 0,
+            ..blaster
+        }),
+        ..pistol(Vec::new())
+    };
+    let one_hand_locked = Wearer {
+        good_evil: 50,
+        classes: [3, u8::MAX],
+        race: races::HUMAN,
+        subrace: 0,
+        feats: Rows::default().with(feats::PROFICIENCY_ALL),
+        gender: 1,
+        abilities: [12; 6],
+        is_pc: true,
+        tag: String::new(),
+        tsl: true,
+        locked: 1 << slots::LEFT_WEAPON,
+    };
+    let both_locked = (1 << slots::RIGHT_WEAPON) | (1 << slots::LEFT_WEAPON);
+
+    vec![
+        (
+            "baton_not_paired_offhand",
+            check(
+                !super::pairs(&blade, &baton)
+                    && !super::pairs(&baton, &blade)
+                    && !super::pairs(&baton, &baton),
+                format!(
+                    "blade+baton={}, baton+blade={}",
+                    super::pairs(&blade, &baton),
+                    super::pairs(&baton, &blade)
+                ),
+            ),
+        ),
+        (
+            "left_hand_locked_refuses_double_and_two_handed",
+            check(
+                State::equip_refusal(&double_blade, &one_hand_locked)
+                    == Some(Notice::Line(properties::refusals::LOCKED_SLOT))
+                    && State::equip_refusal(&heavy, &one_hand_locked)
+                        == Some(Notice::Line(properties::refusals::LOCKED_SLOT)),
+                format!(
+                    "double={:?}, heavy={:?}",
+                    State::equip_refusal(&double_blade, &one_hand_locked),
+                    State::equip_refusal(&heavy, &one_hand_locked)
+                ),
+            ),
+        ),
+        (
+            "hands_locked_requires_both_weapon_slots",
+            check(
+                slots::hands_locked(both_locked)
+                    && !slots::hands_locked(1 << slots::LEFT_WEAPON)
+                    && !slots::hands_locked(1 << slots::RIGHT_WEAPON),
+                format!("both={}", slots::hands_locked(both_locked)),
+            ),
+        ),
+    ]
+}
+
 /// Every check (see the module documentation).
 pub fn probes() -> Checks {
     let mut all = made();
@@ -761,5 +848,39 @@ pub fn probes() -> Checks {
     all.extend(over_time());
     all.extend(slots_fitted());
     all.extend(encodings());
+    all.extend(weapon_rules_checks());
     all
+}
+
+/// Checks for `Goods::seen_templates` and `State::seen_templates` persistence across
+/// removal and wire serialization.
+pub fn seen_templates_probes() -> Checks {
+    let datapad = ItemFacts {
+        stacking: 1,
+        ..crate::world::containers::plain("g_i_datapad001")
+    }
+    .made();
+    let catalog = Catalog::new([datapad]);
+    let mut state = crate::script::State::default();
+    let made = state.make_item(&catalog, "G_I_Datapad001", PARTY, 1, None);
+    let item_id = made.expect("datapad made").0;
+    let recorded = state.seen_templates.contains("g_i_datapad001");
+    state.use_one(item_id);
+    let kept_after_loss = state.items.is_empty() && state.seen_templates.contains("g_i_datapad001");
+
+    let goods = state.goods(&[], std::iter::empty(), &[], &[], "202tel");
+    let mut out = Writer::default();
+    goods.encode(&mut out);
+    let decoded = super::Goods::decode(&mut Reader::new("goods", &out.0));
+    let wire_ok = decoded
+        .as_ref()
+        .is_ok_and(|g| g.seen_templates.contains("g_i_datapad001"));
+
+    vec![(
+        "seen_templates_persist_after_loss",
+        check(
+            recorded && kept_after_loss && wire_ok,
+            format!("recorded={recorded}, kept_after_loss={kept_after_loss}, wire_ok={wire_ok}"),
+        ),
+    )]
 }

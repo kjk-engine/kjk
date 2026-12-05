@@ -395,3 +395,158 @@ pub fn probes() -> Checks {
     }
     out
 }
+
+/// P3 probe: a non-party NPC executing a scripted `Action::Attack` whose
+/// `Source::Weapon` hit lands while a world-holding cutscene plays (`view.held`)
+/// fires `Hook::Damaged` immediately (105per Coorta hololog), while unscripted
+/// weapon damage remains deferred until release.
+pub fn scripted_attack_damaged_during_held_probes() -> Checks {
+    let ground = crate::determinism::proving_ground();
+    let mut data = match ground.module() {
+        Some(m) => (**m).clone(),
+        None => {
+            return vec![(
+                "scripted_attack_damaged_during_held",
+                Err("no module".into()),
+            )];
+        }
+    };
+    let entry = data.entry.position;
+    data.placements.push(Placement::Own(ObjectData {
+        sheet: Some(Sheet {
+            flags: flags::MIN_ONE_HP,
+            ..Sheet::dev_soldier()
+        }),
+        template: TARGET.to_string(),
+        scripts: vec![("ScriptDamaged".into(), "probe_held_damaged".into())],
+        ..ObjectData::bare(
+            ObjectKind::Creature,
+            TARGET,
+            [entry[0] + 2.0, entry[1] + 3.0, entry[2]],
+        )
+    }));
+    data.placements.push(Placement::Own(ObjectData {
+        sheet: Some(Sheet::dev_soldier()),
+        template: "holo_shooter".to_string(),
+        ..ObjectData::bare(
+            ObjectKind::Creature,
+            "holo_shooter",
+            [entry[0] - 2.0, entry[1] + 3.0, entry[2]],
+        )
+    }));
+    let library = crate::probe::library(
+        CATALOG,
+        [
+            ("probe_held_damaged", damaged()),
+            ("probe_held_clear", clear()),
+        ],
+    );
+    let mut world = match SimWorld::new(
+        crate::WorldConfig::one_seat(),
+        ground.with_module(data).with_scripts(library),
+    ) {
+        Ok(world) => world,
+        Err(error) => {
+            return vec![(
+                "scripted_attack_damaged_during_held",
+                Err(error.to_string()),
+            )];
+        }
+    };
+    step(&mut world);
+    let (target, shooter) = {
+        let mut q = world.world.query::<(&Id, &Object)>();
+        let mut t = None;
+        let mut s = None;
+        for (id, object) in q.iter(&world.world) {
+            match object.facts.as_ref().map(|f| f.tag.as_str()) {
+                Some(TARGET) => t = Some(id.0),
+                Some("holo_shooter") => s = Some(id.0),
+                _ => {}
+            }
+        }
+        match (t, s) {
+            (Some(t), Some(s)) => (t, s),
+            _ => {
+                return vec![(
+                    "scripted_attack_damaged_during_held",
+                    Err("missing target or shooter".into()),
+                )];
+            }
+        }
+    };
+
+    let weapon = crate::combat::Weapon::plain(
+        12,
+        10,
+        10,
+        (10, 10),
+        crate::combat::sheet::damage_types::ENERGY,
+        [crate::combat::sheet::feats::PROFICIENCY_BLASTER; 3],
+    );
+
+    let _ = set_held(&mut world, true);
+    let _ = run(&mut world, "probe_held_clear", 1);
+
+    // 1. Unscripted weapon hit while held stays deferred.
+    world.world.resource_mut::<Hits>().0.push(Hit {
+        attacker: shooter,
+        target,
+        source: Source::Weapon {
+            weapon,
+            cadence_ms: 1500,
+            share: 1000,
+            area: false,
+            second: None,
+            sure: true,
+        },
+        point: None,
+        direction: None,
+    });
+    let mut snap = step(&mut world);
+    for _ in 0..4 {
+        snap = step(&mut world);
+    }
+    let unscripted_held = super::power_cycle_probes::token(&snap, SEEN);
+
+    // 2. Clear held state, mark shooter's scripted Action::Attack against `target`, wait past cooldown.
+    let _ = set_held(&mut world, false);
+    let _ = run(&mut world, "probe_held_clear", WAIT_STEPS);
+    let _ = set_held(&mut world, true);
+    let mut state = world.script_state().clone();
+    state.intents.insert(
+        shooter.0,
+        crate::script::actions::Intent {
+            target: ObjectId(target.0),
+            passive: false,
+            talent: None,
+        },
+    );
+    world.set_script_state(state);
+    world.world.resource_mut::<Hits>().0.push(Hit {
+        attacker: shooter,
+        target,
+        source: Source::Weapon {
+            weapon,
+            cadence_ms: 1500,
+            share: 1000,
+            area: false,
+            second: None,
+            sure: true,
+        },
+        point: None,
+        direction: None,
+    });
+    for _ in 0..4 {
+        snap = step(&mut world);
+    }
+    let scripted_during_held = super::power_cycle_probes::token(&snap, SEEN);
+
+    vec![(
+        "scripted_attack_damaged_during_held",
+        check(
+            unscripted_held == CLEARED && scripted_during_held == "1",
+            format!("unscripted={unscripted_held}, scripted={scripted_during_held}"),
+        ),
+    )]
+}

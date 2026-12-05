@@ -1389,6 +1389,12 @@ impl Stack {
 
     /// Whether a screen as big as its frame (not a popup, not one the game
     /// shows by itself) is open.
+    pub fn covers_world(&self) -> bool {
+        self.covers()
+    }
+
+    /// Whether a screen as big as its frame (not a popup, not one the game
+    /// shows by itself) is open.
     fn covers(&self) -> bool {
         self.entries.iter().any(|entry| {
             !entry.screen.quiet()
@@ -3171,5 +3177,125 @@ impl Entry {
         let (width, height) = self.frame(gui);
         out.size = (width as f32, height as f32);
         out.quads.extend(self.screen.quads(gui, vm, painter));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{Sizing, Stack, Textures};
+    use crate::assets::Assets;
+    use crate::draw::TextureId;
+    use crate::input::UiInput;
+    use crate::skin::Source;
+    use crate::vm::ViewModel;
+    use fmt_odyssey::gui::{Gui, Rect};
+
+    struct TestAssets {
+        layouts: std::collections::HashMap<String, Gui>,
+        sizing: Sizing,
+    }
+
+    impl Textures for TestAssets {
+        fn texture(&mut self, _: Source, _: &str) -> Option<TextureId> {
+            None
+        }
+
+        fn size(&self, _: TextureId) -> (u32, u32) {
+            (16, 16)
+        }
+
+        fn additive(&self, _: TextureId) -> bool {
+            false
+        }
+
+        fn font(
+            &mut self,
+            _: Source,
+            _: &str,
+        ) -> Option<(TextureId, Arc<asset_odyssey::font::Font>)> {
+            None
+        }
+
+        fn text(&self, _: Source, _: u32) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn sizing(&self) -> Sizing {
+            self.sizing
+        }
+
+        fn set_sizing(&mut self, sizing: Sizing) {
+            self.sizing = sizing;
+        }
+    }
+
+    impl Assets for TestAssets {
+        fn layout(&mut self, name: &str) -> Result<(Gui, Source), String> {
+            self.layouts
+                .get(name)
+                .cloned()
+                .map(|gui| (gui, Source::Skin))
+                .ok_or_else(|| format!("{name}: missing"))
+        }
+
+        fn layout_in(&mut self, name: &str, _: Source) -> Result<Gui, String> {
+            self.layout(name).map(|(gui, _)| gui)
+        }
+
+        fn layout_is_mod(&self, _: &str, _: Source) -> bool {
+            false
+        }
+    }
+
+    fn root_gui(width: i32, height: i32) -> Gui {
+        Gui {
+            tag: "TGuiPanel".into(),
+            extent: Rect {
+                left: 0,
+                top: 0,
+                width,
+                height,
+            },
+            border: None,
+            color: None,
+            alpha: None,
+            controls: Vec::new(),
+            unread: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn covers_world_distinguishes_opaque_menus_popups_and_quiet_screens() {
+        let mut assets = TestAssets {
+            layouts: std::collections::HashMap::from([
+                ("top".into(), root_gui(800, 600)),
+                ("inventory".into(), root_gui(800, 600)),
+                ("loadscreen".into(), root_gui(800, 600)),
+            ]),
+            sizing: Sizing::default(),
+        };
+        let vm = ViewModel::default();
+        let input = UiInput {
+            window: (800.0, 600.0),
+            scale_factor: 1.0,
+            ..UiInput::default()
+        };
+
+        let mut stack = Stack::new(crate::screens::open);
+        stack.step(&mut assets, &vm, &input);
+        assert!(!stack.covers_world());
+
+        // `loading` is quiet() and keeps world/warm-up rendering active.
+        assert!(stack.open("loading", &vm));
+        stack.step(&mut assets, &vm, &input);
+        assert!(!stack.covers_world());
+        stack.clear();
+
+        // Full-frame opaque menu (`inventory`) covers the world.
+        assert!(stack.open("inventory", &vm));
+        stack.step(&mut assets, &vm, &input);
+        assert!(stack.covers_world());
     }
 }

@@ -515,6 +515,7 @@ impl Plugin for UiViewPlugin {
                 draw,
                 sync_switch,
                 rest_screens,
+                rest_scene,
             )
                 .chain()
                 .in_set(Stepped)
@@ -1632,6 +1633,22 @@ fn rest_screens(
         && camera.is_active != draws
     {
         camera.is_active = draws;
+    }
+}
+
+/// The 3D world's scene camera rests while an opaque full-screen menu covers
+/// the entire viewport (and pipeline warm-up is not running).
+fn rest_scene(
+    ui: Res<Ui>,
+    scene_hold: Option<Res<crate::lifecycle_view::SceneHold>>,
+    mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
+) {
+    let hide = ui.stack.covers_world() && !scene_hold.is_some_and(|hold| hold.0);
+    let active = !hide;
+    for mut camera in &mut cameras {
+        if camera.is_active != active {
+            camera.is_active = active;
+        }
     }
 }
 

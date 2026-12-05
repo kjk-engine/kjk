@@ -774,9 +774,16 @@ pub(super) fn think(
         let spotted = fighter.target.is_none() && fighter.combat_until <= now;
         fighter.target = target.map(|entry| entry.id);
         let in_party = super::in_party(avatar, fighter);
+        let opens_held = avatar.is_none()
+            && crate::script::actions::opens_held_doors(scripts.state.actions.get(&id.0.0));
         // The doors as this mind's walks may meet them: a party member's
-        // shut while the world is held.
-        let opening: &dyn crate::walk::Ways = if in_party { &party_ways } else { &door_ways };
+        // shut while the world is held (S4), unless a companion is following
+        // a scripted `ActionMoveToObject` or `ActionOpenDoor`.
+        let opening: &dyn crate::walk::Ways = if in_party && !opens_held {
+            &party_ways
+        } else {
+            &door_ways
+        };
         let in_hand = held_with_rules(&me, fighter, rulebook);
         let gun_target = rules.0.duel()
             && target.is_some_and(|entry| matches!(entry.arms, pace::Arms::Gun { .. }));

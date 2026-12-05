@@ -127,7 +127,7 @@ fn collision_probes() {
 /// approved 2026-11-16.
 #[test]
 fn surface_probes() {
-    probed("surfaces", &collision_odyssey::probes::probes(), 21);
+    probed("surfaces", &collision_odyssey::probes::probes(), 22);
 }
 
 /// `audio::probes`: a stereo signal through the code that fills the sound
@@ -6397,6 +6397,17 @@ fn item_uses() {
     probed("item uses", &sim::item_uses::probes(), 30);
 }
 
+/// Creatures whose both weapon hands are locked (TSL's B4-D4 / Remote)
+/// cannot ready grenades or use consumables.
+#[test]
+fn hands_locked_blocks_consumables() {
+    probed(
+        "hands locked consumables",
+        &sim::item_uses::hands_locked_probes(),
+        2,
+    );
+}
+
 /// The rulebook's kinds of `spells.2da` rows (`ai.choices.kinds`). Every
 /// listed row is a row the engine names, and no row is in two kinds. Every
 /// row that works only on droids also has a kind. A row that is never
@@ -7894,7 +7905,7 @@ fn worn_items_activate() {
 /// lasting; TSL's upgrade slots; the encodings. The sim alone, no install.
 #[test]
 fn item_properties() {
-    probed("item properties", &sim::inventory::probes::probes(), 27);
+    probed("item properties", &sim::inventory::probes::probes(), 30);
 }
 
 /// `SwitchPlayerCharacter` (K1's Leviathan, TSL's many): `sim::switch::probes`,
@@ -10944,4 +10955,121 @@ fn cut_clip_separates_body_29_from_camera_39() {
     assert_eq!(camera_cut_clip(1628), Some(("cut039wl".into(), true)));
     assert_eq!(cut_clip(1038), Some(("cut039".into(), false)));
     assert_eq!(camera_cut_clip(1038), Some(("cut039".into(), false)));
+}
+
+#[test]
+fn airborne_shotgun_spread_stays_fixed() {
+    probed(
+        "airborne shotgun spread",
+        &sim::bloom_shot_probes::airborne_shotgun_spread_probes(),
+        1,
+    );
+}
+
+#[test]
+fn back_attack_hostile_only() {
+    probed(
+        "back attack hostile only",
+        &sim::talk_end_probes::back_attack_hostile_only_probes(),
+        1,
+    );
+}
+
+#[test]
+fn blackout_gap_holds_attacks() {
+    probed(
+        "blackout gap holds attacks",
+        &sim::talk_end_probes::blackout_holds_attack_probes(),
+        1,
+    );
+}
+
+#[test]
+fn key_required_unlock_action() {
+    probed(
+        "key required unlock action",
+        &sim::uses::key_required_unlock_action_probes(),
+        1,
+    );
+}
+
+#[test]
+fn door_opening_blocks_until_clear() {
+    probed(
+        "door opening blocks until clear",
+        &sim::uses::door_opening_blocks_probes(),
+        1,
+    );
+}
+
+#[test]
+fn seen_templates_persist_after_loss() {
+    probed(
+        "seen templates persist after loss",
+        &sim::inventory::probes::seen_templates_probes(),
+        1,
+    );
+}
+
+#[test]
+fn single_player_pick_records_reply() {
+    probed(
+        "single player pick records reply",
+        &sim::talk_end_probes::single_player_pick_records_reply_probes(),
+        1,
+    );
+}
+
+#[test]
+fn current_planet_travel_refused() {
+    probed(
+        "current planet travel refused",
+        &sim::galaxy::current_planet_travel_refused_probes(),
+        1,
+    );
+}
+
+#[test]
+fn scripted_attack_damaged_during_held() {
+    probed(
+        "scripted attack damaged during held",
+        &sim::held_probes::scripted_attack_damaged_during_held_probes(),
+        1,
+    );
+}
+
+#[test]
+fn companion_door_walk_during_held() {
+    probed(
+        "companion door walk during held",
+        &sim::uses::companion_door_walk_during_held_probes(),
+        1,
+    );
+}
+
+#[test]
+fn telos_atton_local_booleans_isolated() {
+    probed(
+        "telos atton local booleans isolated",
+        &sim::talk_end_probes::telos_atton_local_booleans_isolated_probes(),
+        1,
+    );
+}
+
+#[test]
+fn zero_reply_dlg_barks_without_entering_conversation() {
+    probed(
+        "zero reply dlg barks without entering conversation",
+        &sim::talk_end_probes::zero_reply_dlg_barks_without_entering_conversation_probes(),
+        1,
+    );
+}
+
+#[test]
+fn departing_object_dropped_from_stash() {
+    probed(
+        "departing object dropped from stash",
+        &sim::destroys::departing_object_dropped_from_stash_probes(),
+        1,
+    );
 }

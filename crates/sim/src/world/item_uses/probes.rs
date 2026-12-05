@@ -51,6 +51,160 @@ fn spells(last: u16, hostile: impl Fn(u16) -> bool, reach_dm: u16) -> Vec<Talent
         .collect()
 }
 
+/// When both weapon hands are locked (TSL's B4-D4 / Remote), HUD item
+/// kinds are cleared, `UseItem` is refused for grenades/consumables, and
+/// grenades cannot be readied.
+pub fn hands_locked_probes() -> Checks {
+    use crate::combat::sheet::races;
+    use crate::inventory::slots;
+    use crate::script::Presentation;
+
+    const REPAIR: u16 = 84;
+    const FRAG: u16 = 87;
+    const SINGLE: u8 = 1;
+
+    let locked = (1 << slots::RIGHT_WEAPON) | (1 << slots::LEFT_WEAPON);
+    let catalog = Catalog::new([
+        ItemFacts {
+            droids: Some(true),
+            ..casting("repair", REPAIR, SINGLE)
+        },
+        casting("frag", FRAG, SINGLE),
+    ]);
+    let ground = crate::determinism::proving_ground();
+    let Some(base_module) = ground.module() else {
+        return vec![("hands_locked_stage", Err("no ground module".into()))];
+    };
+    let mut data = (**base_module).clone();
+    let entry = data.entry.position;
+    data.placements
+        .push(Placement::Own(crate::module::ObjectData {
+            sheet: Some(Sheet::dev_soldier()),
+            faction: crate::combat::sheet::factions::HOSTILE_1,
+            ..crate::module::ObjectData::bare(
+                ObjectKind::Creature,
+                "foe",
+                [entry[0] + 1.5, entry[1], entry[2]],
+            )
+        }));
+    let routines = match script_ncs::catalog::Catalog::parse("") {
+        Ok(routines) => routines,
+        Err(error) => return vec![("hands_locked_stage", Err(error.to_string()))],
+    };
+    let mut nothing = script_ncs::probes::Asm::default();
+    nothing.op(fmt_odyssey::ncs::Op::Retn);
+    let talents = Talents {
+        spells: spells(90, |row| row == FRAG, 150),
+        impacts: (0..=90)
+            .map(|row| {
+                if row == REPAIR || row == FRAG {
+                    "impact".to_string()
+                } else {
+                    String::new()
+                }
+            })
+            .collect(),
+        ..Talents::default()
+    };
+    let library = Library::new(
+        routines,
+        BTreeMap::from([("impact".to_string(), nothing.build())]),
+        talents,
+    )
+    .with_items(catalog.clone())
+    .with_presentation(Presentation {
+        locked: vec![locked; 128],
+        ..Presentation::default()
+    });
+    let droid = Sheet {
+        race: races::DROID,
+        ..Sheet::dev_soldier()
+    };
+    let mut world = match SimWorld::new(
+        WorldConfig {
+            sheet: droid,
+            ..WorldConfig::one_seat()
+        },
+        ground.with_module(data).with_scripts(library),
+    ) {
+        Ok(world) => world,
+        Err(error) => return vec![("hands_locked_stage", Err(error.to_string()))],
+    };
+    let start = world.snapshot();
+    let objects = crate::Instances::in_snapshot(world.level(), &start);
+    let Some(host) = start.body(Seat(0)).map(|entity| entity.id.0) else {
+        return vec![("hands_locked_stage", Err("no host".into()))];
+    };
+    let Some(foe) = start
+        .entities
+        .iter()
+        .find(|entity| {
+            objects
+                .of_entity(entity)
+                .is_some_and(|data| data.tag == "foe")
+        })
+        .map(|entity| entity.id.0)
+    else {
+        return vec![("hands_locked_stage", Err("no foe".into()))];
+    };
+    let mut state = world.script_state().clone();
+    let Some(repair_id) = state.make_item(&catalog, "repair", crate::inventory::PARTY, 2, None)
+    else {
+        return vec![("hands_locked_stage", Err("no repair".into()))];
+    };
+    let Some(frag_id) = state.make_item(&catalog, "frag", crate::inventory::PARTY, 2, None) else {
+        return vec![("hands_locked_stage", Err("no frag".into()))];
+    };
+    world.set_script_state(state);
+    world.set_persona(crate::persona::Persona {
+        seat: Seat(0),
+        appearance: 0,
+        gender: crate::persona::MALE,
+        portrait: 0,
+        name: String::new(),
+    });
+
+    let ran = run(
+        world,
+        host,
+        vec![
+            (0, Vec::new()),
+            (
+                0,
+                vec![Action::UseItem {
+                    who: host,
+                    item: repair_id.0,
+                    target: host,
+                }],
+            ),
+            (
+                0,
+                vec![Action::UseItem {
+                    who: host,
+                    item: frag_id.0,
+                    target: foe,
+                }],
+            ),
+        ],
+    );
+    vec![
+        (
+            "hands_locked_clears_usable_kinds",
+            check(ran.kinds(0).is_empty(), format!("kinds={:?}", ran.kinds(0))),
+        ),
+        (
+            "hands_locked_refuses_repair_kit_and_grenade",
+            check(
+                ran.told(1, &Notice::CannotUse)
+                    && ran.told(2, &Notice::CannotUse)
+                    && ran.states[2].items.get(&repair_id.0).map(|i| i.stack) == Some(2)
+                    && ran.states[2].items.get(&frag_id.0).map(|i| i.stack) == Some(2),
+                format!("notices={:?}", ran.notices),
+            ),
+        ),
+    ]
+}
+
 /// A world on the proving ground: one seat whose body has `sheet`, the
 /// creatures tagged `creatures` placed in a row ahead of the entry (1.5 m
 /// apart), and the scripts' library of `catalog` and `spells`, the rows

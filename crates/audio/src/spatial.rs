@@ -59,9 +59,9 @@ pub enum Falloff {
     /// Not placed: heard alike everywhere and in both ears alike (a
     /// conversation's voice, as reone and xoreos play it).
     Unplaced,
-    /// A KOTOR sound object's: full within `near`, falling straight to
-    /// nothing at `far` (units); `placed`, from where it is, else in both
-    /// ears alike (xoreos's linear model, `docs/SOUND.md`).
+    /// A KOTOR sound object's: full within `near`, fading along a
+    /// perceptually-linear (-40 dB) curve to nothing at `far` (units);
+    /// `placed`, from where it is, else in both ears alike.
     Range { near: f32, far: f32, placed: bool },
 }
 
@@ -85,14 +85,22 @@ fn stepped(lost: f32, volume: f32) -> f32 {
     (((1.0 - lost) * volume) * STEPS).max(0.0).floor() / STEPS
 }
 
+/// `-40 dB` exponential amplitude curve normalized cleanly to `[0, 1]`:
+/// `1.0` at `<= near`, smoothly attenuating through `t`, `0.0` at `>= far`.
+fn range_volume(distance: f32, near: f32, far: f32) -> f32 {
+    let span = (far - near).max(f32::EPSILON);
+    let t = ((distance - near) / span).clamp(0.0, 1.0);
+    ((10.0_f32.powf(-2.0 * t) - 0.01) / 0.99).max(0.0)
+}
+
 /// The volumes `(left, right)` at which `listener` hears `emitter`.
 ///
 /// The listener's own character's sounds play at a fixed volume in both
 /// ears, wherever they are. An unplaced sound is half volume in each ear. A
-/// sound object's range fades straight from full at `near` to nothing at
-/// `far` (a hard step at `far` when `far` is not past `near`), unstepped.
-/// Every other sound keeps full volume to its kind's distance, then fades,
-/// and is rounded down to a whole step.
+/// sound object's range holds full volume within `near` and attenuates on a
+/// smooth perceptually-linear curve to silence at `far`, unstepped. Every
+/// other sound keeps full volume to its kind's distance, then fades, and
+/// is rounded down to a whole step.
 pub fn gains(listener: &Listener, emitter: &Emitter) -> (f32, f32) {
     if emitter.entity.is_some() && emitter.entity == listener.entity {
         return (OWN_SOUND, OWN_SOUND);
@@ -103,8 +111,7 @@ pub fn gains(listener: &Listener, emitter: &Emitter) -> (f32, f32) {
     let (full, fade) = match emitter.falloff {
         Falloff::Unplaced => return (ear(-1.0, 0.0), ear(1.0, 0.0)),
         Falloff::Range { near, far, placed } => {
-            let span = (far - near).max(f32::EPSILON);
-            let volume = ((far - distance) / span).clamp(0.0, 1.0);
+            let volume = range_volume(distance, near, far);
             let side = if placed { side } else { 0.0 };
             return (ear(-1.0, side) * volume, ear(1.0, side) * volume);
         }
@@ -119,4 +126,46 @@ pub fn gains(listener: &Listener, emitter: &Emitter) -> (f32, f32) {
         stepped(lost, ear(-1.0, side)),
         stepped(lost, ear(1.0, side)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_falloff_uses_smooth_db_curve() {
+        let listener = Listener::default();
+        let emit_at = |x: f32| {
+            gains(
+                &listener,
+                &Emitter {
+                    at: Vec3::new(x, 0.0, 0.0),
+                    entity: None,
+                    falloff: Falloff::Range {
+                        near: 100.0,
+                        far: 500.0,
+                        placed: false,
+                    },
+                },
+            )
+            .0 / EAR_SHARE
+        };
+
+        let at_near = emit_at(50.0);
+        let at_exact_near = emit_at(100.0);
+        let at_quarter = emit_at(200.0);
+        let at_mid = emit_at(300.0);
+        let at_three_quarter = emit_at(400.0);
+        let at_far = emit_at(500.0);
+        let beyond_far = emit_at(700.0);
+
+        assert!((at_near - 1.0).abs() < 1e-6);
+        assert!((at_exact_near - 1.0).abs() < 1e-6);
+        assert!(at_quarter > at_mid && at_mid > at_three_quarter);
+        // -20 dB midpoint ~ 0.091 (smooth perceptual curve, not linear 0.5).
+        assert!(at_mid > 0.05 && at_mid < 0.15, "midpoint={at_mid}");
+        assert!(at_three_quarter > 0.01 && at_three_quarter < at_mid);
+        assert!(at_far.abs() < 1e-6, "at_far={at_far}");
+        assert!(beyond_far.abs() < 1e-6);
+    }
 }

@@ -482,6 +482,12 @@ pub struct Talk {
     /// conversations (not saved: within a step).
     pub(crate) hurt: Vec<ObjectId>,
     pub(crate) released: Vec<(ObjectId, Release)>,
+    /// The non-silent reply last chosen via `Step::pick` (mirrored into
+    /// `Told::picked` for live dialog logging).
+    pub picked: Option<PickedReply>,
+    /// The dialog resref currently being opened (`Step::open`), before its
+    /// `Conversation` is pushed to `conversations` (not saved: within a step).
+    pub(super) opening_dialog: Option<String>,
 }
 
 /// Why a seat let go of the body it drove (`world::drivers`), for the
@@ -957,6 +963,7 @@ impl Talk {
             conversations: self.conversations.clone(),
             barks: self.barks.clone(),
             tokens: self.tokens.clone(),
+            picked: self.picked.clone(),
         }
     }
 
@@ -995,6 +1002,7 @@ impl Talk {
             out.u32(*id);
             out.string(script);
         }
+        encode_picked(out, self.picked.as_ref());
     }
 
     pub(super) fn decode(input: &mut Reader) -> Result<Talk, DecodeError> {
@@ -1047,6 +1055,9 @@ impl Talk {
             for _ in 0..input.u32()? {
                 talk.missed_script.insert(input.u32()?, input.string()?);
             }
+        }
+        if input.since(crate::since::save::PERAGUS_TELOS_2026_12_04) {
+            talk.picked = decode_picked(input)?;
         }
         Ok(talk)
     }

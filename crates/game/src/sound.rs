@@ -31,6 +31,81 @@ use crate::sim_host::{OwnSeat, PresentedSnapshot, Waited, shown_ms};
 use crate::viewer_ja::Files;
 
 const UNIT: f32 = asset_ja::UNIT;
+/// Gain multiplier for sounds occluded behind solid geometry.
+const MUFFLED: f32 = 0.25;
+/// Time (ms) to ramp looping sounds smoothly between clear and occluded gains.
+const OCCLUSION_RAMP_MS: f32 = 300.0;
+/// Surfaces within this distance (metres) of a sound's origin do not occlude it.
+const OCCLUSION_SKIN_M: f32 = 0.20;
+
+/// Per-loop smoothed occlusion factors keyed by `(sound_name, decimetre_pos)`.
+#[derive(Default)]
+struct HoldOcclusion {
+    gains: BTreeMap<(String, [i32; 3]), f32>,
+    last_ms: Option<f64>,
+}
+
+impl HoldOcclusion {
+    fn key(name: &str, at: Vec3) -> (String, [i32; 3]) {
+        (
+            name.to_string(),
+            [
+                (at.x * 10.0).round() as i32,
+                (at.y * 10.0).round() as i32,
+                (at.z * 10.0).round() as i32,
+            ],
+        )
+    }
+
+    fn clear(&mut self) {
+        self.gains.clear();
+        self.last_ms = None;
+    }
+
+    fn dt_ms(&mut self, now_ms: f64, jumped: bool) -> f32 {
+        let dt = match self.last_ms {
+            Some(prev) if !jumped && now_ms >= prev => (now_ms - prev) as f32,
+            _ => 0.0,
+        };
+        self.last_ms = Some(now_ms);
+        dt
+    }
+
+    fn step(&mut self, key: (String, [i32; 3]), occluded: bool, dt_ms: f32) -> f32 {
+        let target = if occluded { MUFFLED } else { 1.0 };
+        let current = self.gains.entry(key).or_insert(target);
+        let max_delta = (dt_ms / OCCLUSION_RAMP_MS).clamp(0.0, 1.0) * (1.0 - MUFFLED);
+        let delta = target - *current;
+        if delta.abs() <= max_delta {
+            *current = target;
+        } else {
+            *current += delta.signum() * max_delta;
+        }
+        *current
+    }
+
+    fn retain(&mut self, active: &BTreeSet<(String, [i32; 3])>) {
+        self.gains.retain(|key, _| active.contains(key));
+    }
+}
+
+/// Whether solid level/door geometry blocks a line between `from_m` and `to_m`
+/// (metres), ignoring hits within `OCCLUSION_SKIN_M` of the sound itself.
+fn occluded(level: &sim::Level, doors: Option<&[u8]>, from_m: [f32; 3], to_m: [f32; 3]) -> bool {
+    let dist = Vec3::from_array(to_m).distance(Vec3::from_array(from_m));
+    if dist <= OCCLUSION_SKIN_M {
+        return false;
+    }
+    level.with(doors, |world| {
+        let trace = world.trace(
+            from_m,
+            to_m,
+            &collision::Extents::POINT,
+            collision::Contents::SOLID,
+        );
+        trace.fraction < 1.0 && (1.0 - trace.fraction) * dist > OCCLUSION_SKIN_M
+    })
+}
 
 /// The sounds the views ask for, decoded once, by name, and those that
 /// could not be read.
@@ -288,6 +363,7 @@ fn install_menu(app: &mut World) {
         unknown: BTreeSet::new(),
         cued: Default::default(),
         started: Started::default(),
+        occlusion: HoldOcclusion::default(),
     });
 }
 
@@ -324,6 +400,7 @@ pub fn install(app: &mut World, bank: Bank) {
         existing.unknown.clear();
         existing.cued.clear();
         existing.started = Started::default();
+        existing.occlusion.clear();
         for res in [
             |w: &mut World| {
                 if let Some(mut r) = w.get_resource_mut::<Cues>() {
@@ -402,6 +479,7 @@ pub fn install(app: &mut World, bank: Bank) {
         unknown: BTreeSet::new(),
         cued: Default::default(),
         started: Started::default(),
+        occlusion: HoldOcclusion::default(),
     });
 }
 
@@ -420,6 +498,7 @@ struct Mixing {
     /// for dumps.
     cued: std::collections::VecDeque<(f32, String)>,
     started: Started,
+    occlusion: HoldOcclusion,
 }
 
 /// How many of the sounds last started a dump lists (`Mixing::cued`).
@@ -499,7 +578,10 @@ fn clock(
 
 #[allow(clippy::too_many_arguments)]
 fn mix(
-    presented: Option<Res<PresentedSnapshot>>,
+    (presented, swap): (
+        Option<Res<PresentedSnapshot>>,
+        Option<Res<crate::sim_host::SceneSwap>>,
+    ),
     time: Res<Time<Real>>,
     seat: Option<Res<OwnSeat>>,
     mut mixing: ResMut<Mixing>,
@@ -581,17 +663,27 @@ fn mix(
         }
     }
     let current = presented.as_ref().map(|presented| presented.0.current());
+    let mut listener_eye_m = None;
+    let mut listener_entity = None;
     if let Some(camera) = cameras.iter().next() {
         let eye = crate::scene_fx::eye_of(camera);
         let seat = seat.map_or(Seat(0), |seat| seat.0);
+        let entity = current
+            .and_then(|current| crate::cast::me(current, seat))
+            .map(|id| id.0);
+        listener_eye_m = Some((eye.eye * UNIT).to_array());
+        listener_entity = entity;
         mixer.listen(Listener {
             origin: eye.eye,
             right: -eye.left,
-            entity: current
-                .and_then(|current| crate::cast::me(current, seat))
-                .map(|id| id.0),
+            entity,
         });
     }
+    let doors = swap
+        .as_ref()
+        .zip(current)
+        .and_then(|(swap, current)| swap.level.states_in(current));
+    let dt_ms = mixing.occlusion.dt_ms(now, jumped);
     for entity in current.iter().flat_map(|current| &current.entities) {
         mixer.place(entity.id.0, Vec3::from_array(entity.position) / UNIT);
     }
@@ -609,6 +701,17 @@ fn mix(
         {
             continue;
         }
+        let muffle = matches!(
+            (&swap, listener_eye_m),
+            (Some(_), Some(_))
+                if !matches!(cue.falloff, Falloff::Everywhere | Falloff::Unplaced)
+                    && cue.entity.map(|id| id.0) != listener_entity
+        ) && occluded(
+            &swap.as_ref().expect("checked").level,
+            doors.as_deref(),
+            listener_eye_m.expect("checked"),
+            (cue.at * UNIT).to_array(),
+        );
         let sound = Sound {
             clip: clip.clone(),
             emitter: Emitter {
@@ -618,7 +721,7 @@ fn mix(
             },
             channel: cue.channel,
             follows: cue.follows,
-            gain: cue.gain,
+            gain: cue.gain * if muffle { MUFFLED } else { 1.0 },
             rate: cue.rate,
         };
         mixer.play_at(f64::from(cue.ms) + waited_ms, sound);
@@ -655,18 +758,35 @@ fn mix(
         }
         mixing.cued.push_back((now as f32, name));
     }
+    let mut active_holds = BTreeSet::new();
     for hold in loops.0.drain(..) {
         match mixing.bank.clips.get(&hold.name) {
-            Some(clip) => mixer.hold(
-                &hold.name,
-                clip,
-                (hold.at, hold.falloff, hold.gain, hold.rate),
-            ),
+            Some(clip) => {
+                let muffle = matches!(
+                    (&swap, listener_eye_m),
+                    (Some(_), Some(_))
+                        if !matches!(hold.falloff, Falloff::Everywhere | Falloff::Unplaced)
+                ) && occluded(
+                    &swap.as_ref().expect("checked").level,
+                    doors.as_deref(),
+                    listener_eye_m.expect("checked"),
+                    (hold.at * UNIT).to_array(),
+                );
+                let key = HoldOcclusion::key(&hold.name, hold.at);
+                active_holds.insert(key.clone());
+                let factor = mixing.occlusion.step(key, muffle, dt_ms);
+                mixer.hold(
+                    &hold.name,
+                    clip,
+                    (hold.at, hold.falloff, hold.gain * factor, hold.rate),
+                );
+            }
             None => {
                 mixing.unknown.insert(hold.name);
             }
         }
     }
+    mixing.occlusion.retain(&active_holds);
     for (name, stream, bed) in beds.0.drain(..) {
         mixer.bed(name, stream, bed);
     }
@@ -713,3 +833,48 @@ fn write(capture: &mut WavFile, samples: &[f32]) {
 mod probes;
 #[cfg(feature = "probes")]
 pub use probes::pause_probes;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn occlusion_respects_wall_and_door_states() {
+        let level = sim::determinism::proving_ground();
+        let left = sim::determinism::ground_point(-2.0, 0.0, 1.0);
+        let right = sim::determinism::ground_point(2.0, 0.0, 1.0);
+        let beside_wall = sim::determinism::ground_point(0.05, 3.0, 1.0);
+
+        let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level).unwrap();
+        let shut = world.snapshot();
+        let shut_states = world.level().states_in(&shut);
+        let open_states = world.level().states_open_in(&shut);
+
+        assert!(occluded(world.level(), shut_states.as_deref(), left, right));
+        assert!(!occluded(
+            world.level(),
+            open_states.as_deref(),
+            left,
+            right
+        ));
+        assert!(!occluded(
+            world.level(),
+            shut_states.as_deref(),
+            left,
+            beside_wall
+        ));
+    }
+
+    #[test]
+    fn hold_occlusion_ramps_over_300ms() {
+        let mut tracker = HoldOcclusion::default();
+        let key = HoldOcclusion::key("loop", Vec3::new(1.0, 2.0, 3.0));
+        // Starts directly at initial state without pop-in.
+        assert!((tracker.step(key.clone(), false, 0.0) - 1.0).abs() < 1e-6);
+        // Ramps linearly to MUFFLED over OCCLUSION_RAMP_MS.
+        let half = tracker.step(key.clone(), true, OCCLUSION_RAMP_MS / 2.0);
+        assert!((half - 0.625).abs() < 1e-4, "half={half}");
+        let full = tracker.step(key, true, OCCLUSION_RAMP_MS / 2.0);
+        assert!((full - MUFFLED).abs() < 1e-6, "full={full}");
+    }
+}

@@ -342,7 +342,25 @@ pub fn waits_at_doors(queue: Option<&Vec<Queued>>) -> bool {
                 to: Target::Object(_),
                 force_ms: None,
                 ..
-            }
+            } | Action::Door { .. }
+        )
+    })
+}
+
+/// Whether the script action first in `queue` lets a held companion open
+/// unlocked closed doors along its way: `ActionMoveToObject` (as `101per`'s
+/// `a_sithspawn` sends Kreia down the corridor through closed unlocked
+/// `PeragusDoor1`) or an explicit `ActionOpenDoor`. Plain
+/// `ActionMoveToLocation` (`Target::Point`) keeps S4's rule and waits at
+/// shut doors (`party_waits_for_door`, `door_goal_ends`).
+pub fn opens_held_doors(queue: Option<&Vec<Queued>>) -> bool {
+    queue.and_then(|queue| queue.first()).is_some_and(|queued| {
+        matches!(
+            queued.action,
+            Action::Move {
+                to: Target::Object(_),
+                ..
+            } | Action::Door { .. }
         )
     })
 }

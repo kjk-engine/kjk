@@ -91,11 +91,13 @@ pub struct Arms<'a> {
 }
 
 /// Another character, as a saber move's check meets it: its body's entity
-/// number in traces and what its legs play.
+/// number in traces, what its legs play, and whether the attacker sees it as
+/// hostile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Other {
     pub entity: u32,
     pub legs: Anim,
+    pub hostile: bool,
 }
 
 /// Whether a creature's flinch leaves it be: it spins, flips (not a

@@ -126,17 +126,21 @@ pub(super) fn interact(
     // too, its link a player's use's, `walk::passable`), as its opener, away
     // from it; a party member not while the world is held.
     for &(by, entity) in &bumped.0 {
-        if held && party_body(by) {
+        if held
+            && party_body(by)
+            && !crate::script::actions::opens_held_doors(scripts.state.actions.get(&by.0))
+        {
             continue;
         }
         if let Some(at) = find(&objects, entity) {
             let door = objects[at].0.0;
             let object = &mut objects[at].1;
-            let opening = object
+            let (opening, open_ms) = object
                 .facts
                 .as_ref()
                 .filter(|facts| object.state.opens(facts.opens))
-                .map(|facts| facts.opening(body_at(by)));
+                .map(|facts| (facts.opening(body_at(by)), facts.open_ms))
+                .unzip();
             if object.kind != ObjectKind::Door || object.state.state != 0 {
                 continue;
             }
@@ -144,11 +148,11 @@ pub(super) fn interact(
             blocked.0.push((by, door));
             // A party member following through a door a player closed opens
             // it quietly, as a player does (`ObjectState::player_closed`).
-            if let Some(state) = opening {
-                let opening = if party_body(by) && object.state.reopen_by_player(state) {
+            if let (Some(state), Some(open_ms)) = (opening, open_ms) {
+                let opening = if party_body(by) && object.state.reopen_by_player(state, open_ms) {
                     scripts::Opening::Reopened
                 } else {
-                    object.state.open_by_other(state);
+                    object.state.open_by_other(state, open_ms);
                     scripts::Opening::Opened
                 };
                 opened.0.push((door, Some(by), opening));

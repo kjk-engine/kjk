@@ -266,7 +266,11 @@ impl<'a> Duel<'a> {
                 max: metres([at[0] + half, at[1] + half, at[2] + top]),
                 contents: Contents::BODY,
             },
-            other: Other { entity, legs },
+            other: Other {
+                entity,
+                legs,
+                hostile: true,
+            },
         });
     }
 

@@ -1725,7 +1725,7 @@ fn draw(
         mut cues,
         mut cuts,
         mut hooks,
-        (mut body_clips, mut staged_models),
+        (mut body_clips, mut staged_models, mut posed_feet),
         mut steps,
         doors,
     ): (
@@ -1737,6 +1737,7 @@ fn draw(
         (
             Option<ResMut<crate::own_fx::BodyClips>>,
             Option<ResMut<crate::own_fx::StagedModels>>,
+            Option<ResMut<crate::ambience::PosedFeet>>,
         ),
         ResMut<crate::ambience::ClipSteps>,
         Res<crate::sim_host::PresentedDoors>,
@@ -2050,6 +2051,9 @@ fn draw(
     // What the bodies play keys their emitters (`own_fx`).
     if let Some(body_clips) = &mut body_clips {
         body_clips.0 = std::mem::take(&mut view.cast.body_clips);
+    }
+    if let Some(posed_feet) = &mut posed_feet {
+        posed_feet.0 = std::mem::take(&mut view.cast.posed_feet);
     }
     if let Some(staged_models) = &mut staged_models {
         staged_models.0.clear();
