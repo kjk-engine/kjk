@@ -1069,22 +1069,38 @@ pub(crate) fn fly_axes(yaw: f32, pitch: f32) -> (Vec3, Vec3) {
     (forward, Vec3::new(yaw.sin(), -yaw.cos(), 0.0))
 }
 
+type FlyCameraOwners<'w> = (
+    Option<Res<'w, crate::play_view::View>>,
+    Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    Option<Res<'w, crate::minigame_view::MinigameView>>,
+);
+
 /// WASD to move, Q/E down and up, Shift faster, right mouse button to look.
 /// In walk mode (`walk`) the mouse also looks while the game holds the
 /// cursor, and nothing moves while a screen is open (a bug report's box
 /// takes typing).
-fn fly(
-    time: Res<Time>,
+pub(crate) fn fly(
+    (time, controls): (Res<Time>, Option<Res<FlyControls>>),
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     motion: Option<Res<AccumulatedMouseMotion>>,
-    controls: Option<Res<FlyControls>>,
     (screens, windows): (
         Option<Res<crate::ui_view::UiOpen>>,
         Query<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     ),
+    (play, photo, minigame): FlyCameraOwners<'_>,
     mut cameras: Query<(&mut Transform, &mut FlyCamera)>,
 ) {
+    if play.is_some_and(|view| !view.is_fixed())
+        || photo
+            .as_deref()
+            .is_some_and(crate::photo_mode::PhotoMode::is_on)
+        || minigame
+            .as_deref()
+            .is_some_and(crate::minigame_view::MinigameView::is_drawn)
+    {
+        return;
+    }
     let (Some(keys), Some(buttons), Some(motion)) = (keys, buttons, motion) else {
         return;
     };
@@ -1105,7 +1121,8 @@ fn fly(
         || buttons.pressed(MouseButton::Right)
         || grabbed;
     for (mut transform, mut fly) in &mut cameras {
-        if buttons.pressed(MouseButton::Right) || grabbed {
+        let turned = (buttons.pressed(MouseButton::Right) || grabbed) && motion.delta != Vec2::ZERO;
+        if turned {
             fly.yaw -= motion.delta.x * 0.15;
             let most = crate::sim_host::pitch_limit();
             fly.pitch = (fly.pitch - motion.delta.y * 0.15).clamp(-most, most);
@@ -1134,6 +1151,9 @@ fn fly(
             if keys_fly && keys.any_pressed(codes.iter().copied()) {
                 step += direction;
             }
+        }
+        if !turned && step == Vec3::ZERO {
+            continue;
         }
         let speed = if keys.any_pressed(fly_keys.faster.iter().copied()) {
             20.0
