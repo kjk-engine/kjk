@@ -3775,14 +3775,15 @@ pub(crate) fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
 pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
     sheet.encode_as(out, versions);
     let player = versions.snapshot >= crate::since::snapshot::AI_CHOICES.1;
-    sheet.picks.encode_as(out, player);
+    let launcher = versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1;
+    sheet.picks.encode_as(out, player, launcher);
     if versions.snapshot >= crate::since::snapshot::FEAT_ACTION_BAR.1 {
         sheet.bar.encode_as(out, versions);
     }
     if versions.snapshot >= crate::since::snapshot::FEAT_MISSING_FEATS.1 {
         out.u8(sheet.weapon_master_level);
     }
-    if versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1 {
+    if launcher {
         out.u8(sheet.mastery);
     }
 }
@@ -3791,6 +3792,7 @@ pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::
 /// that part as empty.
 pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     let mut sheet = Sheet::decode(input)?;
+    let with_launcher = input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05);
     if input.since(crate::since::snapshot::FEAT_CYCLE) {
         let items = input.since(crate::since::snapshot::ITEM_CYCLE);
         sheet.picks = crate::combat::picks::Picks::decode(
@@ -3798,6 +3800,7 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
             items,
             input.since(crate::since::snapshot::FIX_FORCE_CYCLE),
             input.since(crate::since::snapshot::AI_CHOICES),
+            with_launcher,
         )?;
     }
     if input.since(crate::since::snapshot::FEAT_ACTION_BAR) {
@@ -3806,7 +3809,7 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
         sheet.weapon_master_level = input.u8()?;
     }
-    if input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
+    if with_launcher {
         sheet.mastery = input.u8()?;
     }
     Ok(sheet)

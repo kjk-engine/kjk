@@ -177,7 +177,7 @@ fn old_snapshot_has_empty_bar() -> Result<String, String> {
     };
     let mut old = Writer::default();
     sheet.encode_as(&mut old, versions);
-    sheet.picks.encode_as(&mut old, false);
+    sheet.picks.encode_as(&mut old, false, false);
     let mut input = Reader::new("probe", &old.0).with_versions(versions);
     let read_old = crate::snapshot::decode_sheet(&mut input).map(|sheet| sheet.bar);
     let old_whole = input.finish();
@@ -1066,9 +1066,87 @@ fn edit_refused() -> Result<String, String> {
     check(true, seen.join("; "))
 }
 
+/// Darts and rockets form a separate `Shelf::Launcher` entry ("Wrist launcher")
+/// on the assignable bar list and power wheel only when wearing a wrist launcher,
+/// while regular grenades stay on `Shelf::Grenade`.
+fn wrist_launcher_shelf() -> Result<String, String> {
+    use crate::combat::gear::traits;
+    use crate::combat::items::Pack;
+    use crate::combat::spells::{
+        ITEM_ABILITY_ADRENAL_SHOT_STRENGTH, ITEM_ABILITY_DART_POISON, ITEM_ABILITY_ENERGY_SHIELD,
+        ITEM_ABILITY_GRENADE_FRAGMENTATION, ITEM_ABILITY_MED_PACK, ITEM_ABILITY_ROCKET_EXPLOSIVE,
+    };
+    let carried = [
+        Some(Carried {
+            row: ITEM_ABILITY_MED_PACK,
+            count: 2,
+        }),
+        Some(Carried {
+            row: ITEM_ABILITY_ADRENAL_SHOT_STRENGTH,
+            count: 2,
+        }),
+        Some(Carried {
+            row: ITEM_ABILITY_ENERGY_SHIELD,
+            count: 2,
+        }),
+        Some(Carried {
+            row: ITEM_ABILITY_GRENADE_FRAGMENTATION,
+            count: 2,
+        }),
+        Some(Carried {
+            row: ITEM_ABILITY_ROCKET_EXPLOSIVE,
+            count: 2,
+        }),
+    ];
+    let list = |launcher: bool| {
+        let mut sheet = Sheet::dev_soldier();
+        sheet.items = carried;
+        if launcher {
+            sheet.gear.traits |= traits::WRIST_LAUNCHER;
+        }
+        let listed = Rules::with(
+            crate::combat::passive::Game::Tsl,
+            None,
+            (false, &[]),
+            |rules| {
+                (
+                    crate::combat::bar::assignable(&sheet, rules),
+                    wheel(&sheet, rules, 0, &|_| false),
+                )
+            },
+        );
+        let keyed_launcher = Pack::default()
+            .keyed(&sheet, Shelf::Launcher, 0)
+            .map(|(_, c)| c.row);
+        let keyed_grenade = Pack::default()
+            .keyed(&sheet, Shelf::Grenade, 0)
+            .map(|(_, c)| c.row);
+        (listed, keyed_launcher, keyed_grenade)
+    };
+    let ((no_bar, no_wheel), no_key, no_grenade) = list(false);
+    let ((yes_bar, yes_wheel), yes_key, yes_grenade) = list(true);
+    let dart_use = crate::combat::items::use_of(ITEM_ABILITY_DART_POISON);
+    let ok = dart_use == Some(crate::combat::items::Use::Launcher)
+        && !no_bar.contains(&Content::Item(Shelf::Launcher))
+        && !no_wheel.contains(&Content::Item(Shelf::Launcher))
+        && no_key.is_none()
+        && no_grenade == Some(ITEM_ABILITY_GRENADE_FRAGMENTATION)
+        && yes_bar.contains(&Content::Item(Shelf::Launcher))
+        && yes_wheel.contains(&Content::Item(Shelf::Launcher))
+        && yes_bar.contains(&Content::Item(Shelf::Grenade))
+        && yes_key == Some(ITEM_ABILITY_ROCKET_EXPLOSIVE)
+        && yes_grenade == Some(ITEM_ABILITY_GRENADE_FRAGMENTATION);
+    check(
+        ok,
+        format!(
+            "without launcher ({no_key:?}, {no_grenade:?}), with launcher ({yes_key:?}, {yes_grenade:?})"
+        ),
+    )
+}
+
 pub fn probes() -> Checks {
     type Case = fn() -> Result<String, String>;
-    let cases: [(&'static str, Case); 22] = [
+    let cases: [(&'static str, Case); 23] = [
         ("bar_devices_placed", devices_placed),
         ("bar_device_snapshot", device_snapshot),
         ("bar_put_and_swap", put_and_swap),
@@ -1094,6 +1172,7 @@ pub fn probes() -> Checks {
         ("bar_feat_set_and_toggle", feat_set_and_toggle),
         ("bar_action_round_trip", action_round_trip),
         ("bar_edit_refused", edit_refused),
+        ("bar_wrist_launcher_shelf", wrist_launcher_shelf),
     ];
     let later = LATER.into_iter().map(|case| (case.0, later(case)));
     cases

@@ -532,6 +532,9 @@ impl Party {
                                 items,
                                 input.since(crate::since::save::FIX_FORCE_CYCLE),
                                 input.since(crate::since::save::AI_CHOICES),
+                                input.since(
+                                    crate::since::save::DISCORD_COMBAT_FORCE_RULES_2026_12_05,
+                                ),
                             )?;
                         }
                         if input.since(crate::since::save::FEAT_ACTION_BAR) {

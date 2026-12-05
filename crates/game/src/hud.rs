@@ -915,7 +915,7 @@ pub(crate) fn busy(snapshot: &sim::Snapshot, seat: sim::Seat) -> Option<ui::vm::
 /// An item kind's colour.
 fn colour(kind: Use) -> Vec4 {
     match kind {
-        Use::Grenade => Vec4::new(1.0, 0.55, 0.1, 0.95),
+        Use::Grenade | Use::Launcher => Vec4::new(1.0, 0.55, 0.1, 0.95),
         Use::Heal { .. } | Use::Antidote | Use::Squad { .. } => Vec4::new(0.3, 0.9, 0.35, 0.95),
         Use::Shield { .. } | Use::Activated => Vec4::new(0.3, 0.9, 1.0, 0.95),
         Use::Stim(_) => Vec4::new(1.0, 0.9, 0.2, 0.95),

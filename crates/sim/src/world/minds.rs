@@ -1505,7 +1505,7 @@ pub(super) fn think(
                 // round.
                 Use::Power(row)
                     if grenade_target.is_some()
-                        && items::use_of_with_rules(row, rulebook) == Some(items::Use::Grenade)
+                        && items::use_of_with_rules(row, rulebook).is_some_and(items::Use::thrown)
                         && fighter.pack.left_of(&me.items, row).is_some() =>
                 {
                     let (at_pos, aim_pos) = grenade_target.expect("checked above");

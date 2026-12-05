@@ -62,7 +62,7 @@ const ARC_BEYOND: f32 = 0.10;
 /// An arc item's side (H).
 pub const ARC_ENTRY: f32 = 0.056;
 /// The most arc items shown at once.
-pub const ARC_SHOWN: usize = 7;
+pub const ARC_SHOWN: usize = 16;
 /// The pointer reaches the arc when it is this much longer than the ring's
 /// radius (H).
 const ARC_IN: f32 = 0.06;

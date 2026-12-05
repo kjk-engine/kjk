@@ -5824,8 +5824,8 @@ fn unthrowable_grenades_forgotten() {
     const FRAG: u16 = 87;
     const ROCKET: u16 = 185;
     let carried = |row: u16| Carried { row, count: 1 };
-    let items = [Some(carried(FRAG)), Some(carried(ROCKET)), None, None];
-    let only_rockets = [Some(carried(ROCKET)), None, None, None];
+    let items = [Some(carried(FRAG)), Some(carried(ROCKET)), None, None, None];
+    let only_rockets = [Some(carried(ROCKET)), None, None, None, None];
     let rows = [
         ("a rocket, no launcher", ROCKET, items, false, None),
         ("a frag, none carried", FRAG, only_rockets, true, None),

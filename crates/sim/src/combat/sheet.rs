@@ -1271,6 +1271,7 @@ impl Sheet {
                 Some(Carried { row: 89, count: 1 }),
                 Some(Carried { row: 64, count: 2 }),
                 Some(Carried { row: 99, count: 1 }),
+                None,
             ],
             skills: [0; 8],
             gear: Gear::default(),
@@ -1359,6 +1360,7 @@ impl Sheet {
                 Some(Carried { row: 64, count: 1 }),
                 None,
                 None,
+                None,
             ],
             skills: [0; 8],
             gear: Gear::default(),
@@ -1406,7 +1408,13 @@ impl Sheet {
         for weapon in &self.weapons {
             write_fixed(out, weapon.as_ref(), &Weapon::UNARMED, encode_weapon);
         }
-        for carried in &self.items {
+        let kinds = if versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1
+        {
+            KINDS
+        } else {
+            KINDS - 1
+        };
+        for carried in &self.items[..kinds] {
             write_fixed(out, carried.as_ref(), &Carried::BLANK, Carried::encode);
         }
         out.bytes(&self.skills);
@@ -1446,7 +1454,12 @@ impl Sheet {
             *weapon = read_fixed(input, &Weapon::UNARMED, decode_weapon, "weapon flag")?;
         }
         let mut items = [None; KINDS];
-        for carried in &mut items {
+        let kinds = if input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
+            KINDS
+        } else {
+            KINDS - 1
+        };
+        for carried in &mut items[..kinds] {
             *carried = read_fixed(input, &Carried::BLANK, Carried::decode, "item flag")?;
         }
         let skills = input.array()?;

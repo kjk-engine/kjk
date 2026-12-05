@@ -443,14 +443,12 @@ pub fn pull_with_rules(
     book: &rules::RuleBook,
 ) -> Option<(Carried, f32)> {
     let grenade = |u| u == Use::Grenade;
-    // A queued grenade row that cannot be thrown is forgotten. Otherwise it
-    // would stay queued and count as a coming throw forever
+    let thrown = |row: u16| items::use_of_with_rules(row, book).is_some_and(Use::thrown);
+    // A queued grenade or rocket row that cannot be thrown is forgotten.
+    // Otherwise it would stay queued and count as a coming throw forever
     // (`Pack::not_yet_taken`). A rocket without a wrist launcher is such a
     // row, and so is a kind that has run out.
-    let unthrowable = |row: u16| {
-        items::use_of_with_rules(row, book) == Some(Use::Grenade)
-            && pack.left_of(items, row).is_none()
-    };
+    let unthrowable = |row: u16| thrown(row) && pack.left_of(items, row).is_none();
     if pack.queued.is_some_and(unthrowable) {
         pack.queued = None;
     }
@@ -464,7 +462,7 @@ pub fn pull_with_rules(
             pack.charging_from = None;
             let chosen = pack
                 .queued
-                .filter(|row| items::use_of_with_rules(*row, book) == Some(Use::Grenade))
+                .filter(|row| thrown(*row))
                 .and_then(|row| pack.left_of(items, row));
             if chosen.is_some() {
                 pack.queued = None;
@@ -476,7 +474,13 @@ pub fn pull_with_rules(
             Some((kind, strength_with_rules(now.saturating_sub(from), book)))
         }
         None => {
-            if held && timer_ms <= 0 && pack.next(items, grenade).is_some() {
+            if held
+                && timer_ms <= 0
+                && (pack.next(items, grenade).is_some()
+                    || pack
+                        .queued
+                        .is_some_and(|row| thrown(row) && pack.left_of(items, row).is_some()))
+            {
                 pack.charging_from = Some(now);
             }
             None

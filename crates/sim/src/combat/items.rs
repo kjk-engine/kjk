@@ -49,8 +49,8 @@ use crate::combat::{Fighter, effects};
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
-/// How many kinds a character carries.
-pub const KINDS: usize = 4;
+/// How many kinds a character carries (one per [`Shelf`]).
+pub const KINDS: usize = Shelf::ALL.len();
 /// How long a shield and a stim last (ms).
 pub const SHIELD_MS: u64 = rules::items::shields::MS;
 pub const STIM_MS: u64 = rules::items::stims::MS;
@@ -105,6 +105,8 @@ pub enum Use {
         types: u16,
     },
     Stim(Stim),
+    /// A wrist launcher's rocket or dart (`grenades::needs_launcher`).
+    Launcher,
     /// An item equipped in a slot to be used, whose row the engine does not
     /// name (a mod's own `spells.2da` row). It is activated where it is
     /// worn, as an energy shield is, and its row's impact script does
@@ -120,12 +122,19 @@ pub enum Shelf {
     Stim,
     Shield,
     Grenade,
+    Launcher,
 }
 
 impl Shelf {
-    pub const ALL: [Shelf; 4] = [Shelf::Medpac, Shelf::Stim, Shelf::Shield, Shelf::Grenade];
+    pub const ALL: [Shelf; 5] = [
+        Shelf::Medpac,
+        Shelf::Stim,
+        Shelf::Shield,
+        Shelf::Grenade,
+        Shelf::Launcher,
+    ];
 
-    /// The button that uses the kind.
+    /// The button that uses the kind (`0` when it uses [`Shelf::holds`]).
     pub fn button(self) -> u16 {
         use crate::input::buttons;
         match self {
@@ -133,15 +142,30 @@ impl Shelf {
             Shelf::Stim => buttons::STIM,
             Shelf::Shield => buttons::SHIELD,
             Shelf::Grenade => buttons::GRENADE,
+            Shelf::Launcher => 0,
+        }
+    }
+
+    /// The [`crate::input::holds`] bit that uses the kind.
+    pub fn holds(self) -> u8 {
+        match self {
+            Shelf::Launcher => crate::input::holds::LAUNCHER,
+            _ => 0,
         }
     }
 }
 
 impl Use {
+    /// Whether the item is thrown or launched (`Use::Grenade | Use::Launcher`).
+    pub fn thrown(self) -> bool {
+        matches!(self, Use::Grenade | Use::Launcher)
+    }
+
     /// The key that uses it.
     pub fn shelf(self) -> Shelf {
         match self {
             Use::Grenade => Shelf::Grenade,
+            Use::Launcher => Shelf::Launcher,
             Use::Heal { .. } | Use::Antidote | Use::Squad { .. } => Shelf::Medpac,
             Use::Shield { .. } | Use::Activated => Shelf::Shield,
             Use::Stim(_) => Shelf::Stim,
@@ -184,6 +208,9 @@ pub fn use_of_with_rules(row: u16, book: &rules::RuleBook) -> Option<Use> {
     };
     let adrenal = |ability: Ability, amount| Use::Stim(Stim::Ability(ability as u8, amount));
     let battle = |bonus, vitality| Use::Stim(Stim::Battle { bonus, vitality });
+    if crate::combat::grenades::needs_launcher(row) {
+        return Some(Use::Launcher);
+    }
     if crate::combat::grenades::is_grenade_with_rules(row, book) {
         return Some(Use::Grenade);
     }
@@ -595,6 +622,9 @@ impl Pack {
     /// which it is; else the one the key takes by itself (a medpac's: an
     /// antidote if `afflicted`, a heal for its race, then a squad stim).
     pub fn keyed(&self, sheet: &Sheet, shelf: Shelf, now: u64) -> Option<(usize, Carried)> {
+        if shelf == Shelf::Launcher && !sheet.gear.has(super::gear::traits::WRIST_LAUNCHER) {
+            return None;
+        }
         let items = &sheet.items;
         let droid = sheet.race == races::DROID;
         let of_shelf = |u: Use| u.shelf() == shelf;
@@ -622,8 +652,8 @@ impl Pack {
     /// is let go (`grenades::pull`). A player's charge throws the kind the player
     /// picked, else the first kind left.
     pub fn throwing(&self, sheet: &Sheet, now: u64) -> Option<u16> {
-        let grenade = |row: &u16| use_of(*row) == Some(Use::Grenade);
-        self.queued.filter(grenade).or_else(|| {
+        let thrown = |row: &u16| use_of(*row).is_some_and(Use::thrown);
+        self.queued.filter(thrown).or_else(|| {
             self.charging_from?;
             let (_, carried) = self.keyed(sheet, Shelf::Grenade, now)?;
             Some(carried.row)
@@ -771,8 +801,17 @@ impl Pack {
 
     /// Everything `decode` reads before the readied grenade.
     fn decode_before_grenade(input: &mut Reader) -> Result<Pack, DecodeError> {
+        let mut used = [0; KINDS];
+        let count = if input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05) {
+            KINDS
+        } else {
+            KINDS - 1
+        };
+        for slot in &mut used[..count] {
+            *slot = input.u8()?;
+        }
         Ok(Pack {
-            used: input.array()?,
+            used,
             last: (input.u16()?, input.u64()?),
             charging_from: read_fixed(input, &0, |input| input.u64(), "throw flag")?,
             using: read_fixed(
@@ -951,7 +990,7 @@ pub fn press_with_rules(
     let pack = &mut fighter.pack;
     if let Some((row, kind)) = (pack.queued)
         .and_then(|row| Some((row, use_of_with_rules(row, book)?)))
-        .filter(|(_, kind)| alive && *kind != Use::Grenade)
+        .filter(|(_, kind)| alive && !kind.thrown())
     {
         pack.queued = None;
         fighter.pack.ordered = true;
@@ -990,7 +1029,7 @@ fn begin_with_rules(
     now: u64,
     book: &rules::RuleBook,
 ) -> Pressed {
-    if kind == Use::Grenade {
+    if kind.thrown() {
         return Pressed::default();
     }
     let ms = use_ms_with_rules(sheet, row, book);
@@ -1039,7 +1078,7 @@ fn land_with_rules(
     book: &rules::RuleBook,
 ) -> Pressed {
     match use_of_with_rules(row, book) {
-        Some(Use::Grenade) => Pressed::default(),
+        Some(Use::Grenade | Use::Launcher) => Pressed::default(),
         _ if scripted => Pressed {
             cast: Some(row),
             ..Pressed::default()

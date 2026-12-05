@@ -235,7 +235,9 @@ pub(super) fn ready_grenades(
                     let on = ready.unwrap_or(fighter.pack.readied == Readied::On);
                     ready = Some(!on);
                 }
-                Action::PickItem { row } if crate::combat::grenades::is_grenade(*row) => {
+                Action::PickItem { row }
+                    if crate::combat::items::use_of(*row) == Some(crate::combat::items::Use::Grenade) =>
+                {
                     ready = Some(true);
                 }
                 Action::Holster => {

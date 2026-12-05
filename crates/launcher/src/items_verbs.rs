@@ -475,7 +475,7 @@ pub fn items(discovery: &Discovery, game: &str, module: &str, target_tag: &str) 
         .pack
         .used;
     report.check(
-        used == [0, 1, 0, 0] && hp_at(&run, me, 1900) == 100.0 + 15.0,
+        used == [0, 1, 0, 0, 0] && hp_at(&run, me, 1900) == 100.0 + 15.0,
         format!(
             "a droid takes its repair kit, never the medpac: used {used:?}, {:.0} HP",
             hp_at(&run, me, 1900)
@@ -534,7 +534,7 @@ pub fn items(discovery: &Discovery, game: &str, module: &str, target_tag: &str) 
     report.check(
         course == (96.0, 76.0, [4; 6], true)
             && ended == (true, [0; 6])
-            && after.pack.used == [0, 1, 0, 0]
+            && after.pack.used == [0, 1, 0, 0, 0]
             && after.hp > 7600,
         format!(
             "poison: {:.0} HP 0.1 s after it takes, {:.0} HP at 35.9 s (six doses), drained {:?} at 20 s, still on {}; gone at 36.1 s {:?}; the medpac key at 37 s takes the medpac (used {:?}), {:.0} HP",
@@ -588,7 +588,7 @@ pub fn items(discovery: &Discovery, game: &str, module: &str, target_tag: &str) 
             && soaked == 2500
             && affected.attack == 3
             && items::stim_damage(&after.pack) == 3
-            && after.pack.used == [1, 0, 0, 0]
+            && after.pack.used == [1, 0, 0, 0, 0]
             && ended.hp == 10_000
             && ended.pack.vitality == 0
             && ended.pack.stim.is_none(),

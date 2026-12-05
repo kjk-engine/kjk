@@ -468,17 +468,23 @@ impl Picks {
     }
 
     pub(crate) fn encode(&self, out: &mut Writer) {
-        self.encode_as(out, true);
+        self.encode_as(out, true, true);
     }
 
     /// Its bytes, with the slots the player picked only when `with_player`,
-    /// as a build from before them wrote it.
-    pub(crate) fn encode_as(&self, out: &mut Writer, with_player: bool) {
+    /// and the wrist launcher slot only when `with_launcher`, as a build
+    /// from before them wrote it.
+    pub(crate) fn encode_as(&self, out: &mut Writer, with_player: bool, with_launcher: bool) {
         out.bytes(&self.guns);
         for line in self.blades {
             out.u8(line as u8);
         }
-        for row in self.items {
+        let item_count = if with_launcher {
+            Shelf::ALL.len()
+        } else {
+            Shelf::ALL.len() - 1
+        };
+        for row in &self.items[..item_count] {
             out.u16(row.unwrap_or(NO_ITEM));
         }
         out.u8(self.hands as u8);
@@ -489,12 +495,14 @@ impl Picks {
 
     /// Its bytes; `with_items` where they hold the item picks, `with_hands`
     /// where they hold the line fists carry (none before), `with_player`
-    /// where they hold the slots the player picked (none before).
+    /// where they hold the slots the player picked (none before), and
+    /// `with_launcher` where they hold the wrist launcher pick (none before).
     pub(crate) fn decode(
         input: &mut Reader,
         with_items: bool,
         with_hands: bool,
         with_player: bool,
+        with_launcher: bool,
     ) -> Result<Picks, DecodeError> {
         let guns: [u8; GUNS] = input.array()?;
         let at = input.at();
@@ -509,7 +517,12 @@ impl Picks {
         let blades = [blade()?, blade()?];
         let mut items = [None; Shelf::ALL.len()];
         if with_items {
-            for item in &mut items {
+            let item_count = if with_launcher {
+                Shelf::ALL.len()
+            } else {
+                Shelf::ALL.len() - 1
+            };
+            for item in &mut items[..item_count] {
                 *item = Some(input.u16()?).filter(|row| *row != NO_ITEM);
             }
         }

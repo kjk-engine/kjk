@@ -232,14 +232,26 @@ pub(super) fn fire(
         {
             stow_grenade(fighter, items::Readied::Off, false);
         }
-        if let Some((carried, strength)) = grenades::pull_with_rules(
+        let firing_launcher =
+            launcher && fighter.alive() && fighter.last_command.holds & holds::LAUNCHER != 0;
+        let shot = grenades::pull_with_rules(
             &mut fighter.pack,
             (&usable, sheet.picks.item(items::Shelf::Grenade)),
             fighter.weapon_wait_ms,
             throwing,
             clock.time_ms,
             rulebook,
-        ) {
+        )
+        .map(|(carried, strength)| (carried, strength, scene_throw))
+        .or_else(|| {
+            if !firing_launcher || fighter.weapon_wait_ms > 0 {
+                return None;
+            }
+            let (at, carried) = fighter.pack.keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
+            fighter.pack.spend(at, carried.row, clock.time_ms);
+            Some((carried, 1.0, false))
+        });
+        if let Some((carried, strength, scene_throw)) = shot {
             if authority {
                 spent.0.push((id.0, carried.row));
             }
@@ -332,12 +344,17 @@ pub(super) fn fire(
         let weapon = held_with_rules(&sheet, fighter, rulebook);
         // The grenade button takes over from the trigger: a gun's timer
         // runs out (a blade's runs in its own step) and the charge begins.
-        let readying = throwing
+        let readying = (throwing
             && !fighter.pack.charge_off
             && fighter
                 .pack
                 .next(&usable, |u| u == items::Use::Grenade)
-                .is_some();
+                .is_some())
+            || (firing_launcher
+                && fighter
+                    .pack
+                    .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)
+                    .is_some());
         if readying || fighter.pack.charging_from.is_some() {
             if weapon.delivery.ranged() {
                 weapons::count_down(&mut fighter.weapon_wait_ms, clock.msec);
