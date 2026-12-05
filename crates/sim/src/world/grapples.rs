@@ -65,8 +65,8 @@ use bevy_ecs::prelude::*;
 use collision::{Contents, Extents, UNIT};
 
 use super::{
-    Avatar, Clock, Fighting, Hit, Hits, Id, Object, Player, PlayerSheet, Static, StepReason,
-    Streams, door_states, held_with_rules, in_party, object_bulk, sheet_of, side_of, strikes,
+    Avatar, Clock, Fighting, Hit, Hits, Id, Object, Player, PlayerSheet, Static, Streams,
+    door_states, held_with_rules, in_party, object_bulk, sheet_of, side_of, strikes,
 };
 use crate::combat::damage::{self, Source};
 use crate::combat::grab::{Grapple, grab_roll_with_rules};
@@ -180,9 +180,6 @@ pub(super) fn grapples(
         &mut Fighting,
     )>,
 ) {
-    if clock.reason == StepReason::Predict {
-        return;
-    }
     // Nothing to do while no one grabs or is held.
     let grabbing = actors.iter().any(|(.., player, fighting)| {
         fighting.0.grapple.is_some() || player.0.torso.anim == Anim::BOTH_KYLE_GRAB

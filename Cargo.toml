@@ -34,6 +34,7 @@ edit = { path = "crates/edit" }
 game = { path = "crates/game" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
+replay_corpus = { path = "crates/replay_corpus" }
 glam = "0.33.2"
 ragdoll = { path = "crates/ragdoll" }
 loose = { path = "crates/loose" }
