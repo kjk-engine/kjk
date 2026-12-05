@@ -776,7 +776,7 @@ fn outputs_have_the_pinned_digest() {
 }
 
 /// A module loaded twice through the compiled-module cache is compiled
-/// once and read from the cache the second time, and both loads give the
+/// once and read from the cache the second time, and both loads make the
 /// same outputs. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn compiled_modules_are_cached() {

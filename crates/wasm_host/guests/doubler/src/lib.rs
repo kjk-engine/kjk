@@ -44,7 +44,7 @@ pub unsafe extern "C" fn kjk_on_damage(input: *const u8, len: u32, out: *mut u8,
 }
 
 /// Doubles the slot's amount, takes twice the step's milliseconds from the
-/// bearer's vitality, and gives it the slot's third number in Force points.
+/// bearer's vitality, and adds the slot's third number to its Force points.
 ///
 /// # Safety
 /// The host calls it with the I/O buffer's addresses.

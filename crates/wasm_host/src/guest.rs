@@ -104,8 +104,8 @@ impl Guest {
 
     /// Calls the hook function `export`. The host restores the image,
     /// writes `input` at the start of the I/O buffer and `output` at
-    /// `output_offset(input.len())` after it, gives the call `CALL_FUEL`
-    /// units of fuel, and runs it. When the function returns 0, `output`
+    /// `output_offset(input.len())` after it, sets the fuel to `CALL_FUEL`
+    /// units, and runs the function. When the function returns 0, `output`
     /// becomes the bytes the guest left there and the result is its
     /// length. On a fault `output` is left as it was.
     pub fn call(

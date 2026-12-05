@@ -1,13 +1,13 @@
 //! The hook traits implemented by calls into a guest.
 //!
-//! Each adapter holds a `GuestHandle` and names one hook function. Its trait
+//! Each adapter keeps a `GuestHandle` and names one hook function. Its trait
 //! method makes one `Guest::call` through `GuestHandle::run`. A fault leaves
 //! the hook's output as it was before the call, so the sim goes on as if the
 //! hook had not run.
 //!
 //! The hook traits take `&self`, so a handle keeps its guest behind a
 //! `Mutex`. The sim calls the hooks from one thread, so the lock is never
-//! contended. Several adapters of one module share one handle.
+//! contended. Several adapters of one module use one handle.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -31,7 +31,7 @@ use crate::guest::Guest;
 const MOST_DAMAGE_EFFECTS: usize =
     (IO_BYTES - size_of::<DamageCtx>() - size_of::<DamageMod>()) / size_of::<LastingView>();
 
-/// A loaded guest that adapters share, and the faults of its calls.
+/// A loaded guest that several adapters use, and the faults of its calls.
 #[derive(Clone)]
 pub struct GuestHandle(Arc<Shared>);
 
@@ -120,7 +120,7 @@ impl GuestHandle {
     }
 }
 
-/// An adapter: a struct that holds a handle, and its constructor, which
+/// An adapter: a struct that keeps a handle, and its constructor, which
 /// refuses a guest that does not export the adapter's hook function.
 macro_rules! adapter {
     ($(#[$doc:meta])* $name:ident, $export:expr) => {

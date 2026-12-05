@@ -12,7 +12,7 @@ feature, Wasmtime is not part of the game's build.
 
 ## The crates
 
-- `mod_abi` holds the flat `#[repr(C)]` values the hooks take and fill in,
+- `mod_abi` contains the flat `#[repr(C)]` values the hooks take and fill in,
   their bounds such as `MOST_EFFECT_CMDS`, and the names and sizes of the
   WASM interface (`mod_abi::wasm`). It has no dependencies and builds
   without `std`, so a mod depends on it and on nothing else of kjk.
@@ -99,7 +99,7 @@ The names are constants in `mod_abi::wasm`.
 
 For each call, the host writes the input at the start of the I/O buffer and
 the output at the first multiple of 8 bytes after the input
-(`mod_abi::wasm::output_offset`). The output holds the value as it is
+(`mod_abi::wasm::output_offset`). The output contains the value as it is
 before the call, for example the `DamageMod` that earlier hooks of the same
 hit filled in. The function changes the output in place and returns 0. The
 host writes every field of a value little-endian at its offset, and writes
@@ -107,7 +107,7 @@ host writes every field of a value little-endian at its offset, and writes
 every peer.
 
 A mod may import these functions from the module `kjk`. Each is one of
-`collision::trig`'s functions, which give the same bits on every system.
+`collision::trig`'s functions, which return the same bits on every system.
 `mod_abi::wasm::host` has safe wrappers for a Rust mod.
 
 | Import | C signature | Result |
@@ -172,9 +172,9 @@ limit does not prevent this. A mod must not recurse deeply.
 ## The adapters
 
 `WasmDamageHook`, `WasmStatusEffect`, `WasmPowerEffect`, `WasmAiTactic` and
-`WasmSaberMove` each hold a `GuestHandle` and implement one hook trait with
+`WasmSaberMove` each keep a `GuestHandle` and implement one hook trait with
 one `Guest::call`. `new(&handle)` refuses a guest that does not export the
-hook's function. Several adapters of one module share one handle.
+hook's function. Several adapters of one module use one handle.
 
 The hook traits take `&self`, so a handle keeps its `Guest` behind a
 `Mutex`. The sim calls hooks from one thread, so the lock is never waited

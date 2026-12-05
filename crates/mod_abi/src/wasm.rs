@@ -78,7 +78,7 @@ pub const fn output_offset(input_len: usize) -> usize {
     input_len.div_ceil(8) * 8
 }
 
-/// The trig functions that the host gives a mod, for a mod to call.
+/// The trig functions that the host provides, for a mod to call.
 #[cfg(target_arch = "wasm32")]
 pub mod host {
     #[link(wasm_import_module = "kjk")]
