@@ -15,10 +15,10 @@ use std::path::{Path, PathBuf};
 use fmt_odyssey::ResType;
 use fmt_odyssey::text::code_page;
 use fmt_odyssey::twoda::TwoDa;
+use rules::rows::INSTALL_COLUMN;
 use script_ncs::Catalog;
-use script_ncs::catalog::{Constant, Value};
-use script_ncs::compile::{compile, lexer, parse};
-use vfs::resolver::Resolver;
+use script_ncs::compile::{compile_items, defines_entry, items, lexer, parse};
+use vfs::resolver::{Layer, Resolver};
 use vfs::{DirIndex, Game};
 
 /// The start of a constant that names a table's row.
@@ -34,27 +34,39 @@ pub struct ModScript {
     pub path: PathBuf,
 }
 
-/// The `.nss` files the mod folder `mod_dir` serves, sorted by their path:
-/// those at its top level and those in its `override` folder. A KOTOR 2
-/// mod's `override` folder also serves the files one folder further down,
-/// as the game's own does. `nwscript.nss` is not a script.
+/// The `.nss` files the mod folder `mod_dir` serves, one for each script
+/// name, sorted by name. The folder serves a script as the resolver serves
+/// the folder's other files (`Resolver::base_with_profile`). A file at its
+/// top level comes first. A file at the top level of its `override` folder
+/// comes next. A KOTOR 2 mod's `override` folder also serves the files one
+/// folder further down, as the game's own does, after its top level and
+/// the first subfolder in name order first. `nwscript.nss` is not a script.
 pub fn mod_scripts(mod_dir: &Path, game: Game) -> Result<Vec<ModScript>, String> {
     let index = DirIndex::build(mod_dir)
         .map_err(|err| format!("reading the mod folder {}: {err}", mod_dir.display()))?;
     let deepest = if game == Game::Kotor2 { 3 } else { 2 };
-    Ok(index
+    let mut found: Vec<(usize, ModScript)> = index
         .iter()
         .filter_map(|(rel, path)| {
             let parts: Vec<&str> = rel.split('/').collect();
             let served = parts.len() == 1 || (parts[0] == "override" && parts.len() <= deepest);
             let resref = parts.last()?.strip_suffix(".nss")?;
-            (served && resref != "nwscript").then(|| ModScript {
-                resref: resref.to_string(),
-                rel: rel.to_string(),
-                path: path.to_path_buf(),
+            (served && resref != "nwscript").then(|| {
+                let script = ModScript {
+                    resref: resref.to_string(),
+                    rel: rel.to_string(),
+                    path: path.to_path_buf(),
+                };
+                (parts.len(), script)
             })
         })
-        .collect())
+        .collect();
+    found.sort_by(|(depth, script), (other, by)| (depth, &script.rel).cmp(&(other, &by.rel)));
+    let mut served: BTreeMap<String, ModScript> = BTreeMap::new();
+    for (_, script) in found {
+        served.entry(script.resref.clone()).or_insert(script);
+    }
+    Ok(served.into_values().collect())
 }
 
 /// Whether `source` defines `main` or `StartingConditional`. A file
@@ -68,10 +80,11 @@ pub fn is_entry(name: &str, source: &[u8]) -> bool {
     let Ok(items) = parse::parse(&tokens, name) else {
         return true;
     };
-    items.iter().any(|item| {
-        matches!(item, parse::Item::Function(function)
-            if function.body.is_some() && matches!(function.name.as_str(), "main" | "StartingConditional"))
-    })
+    let items: Vec<(String, parse::Item)> = items
+        .into_iter()
+        .map(|item| (name.to_string(), item))
+        .collect();
+    defines_entry(name, &items)
 }
 
 /// The names of the form `ROW_<TABLE>_<LABEL>` in `source`, each once.
@@ -83,18 +96,36 @@ pub fn row_names(source: &[u8]) -> BTreeSet<String> {
         .collect()
 }
 
-/// kjk's compiler set up against a resolver: the `nwscript.nss` it serves
-/// and its merged tables, which name the rows of `ROW_` constants.
+/// Whether `a` and `b` are the same file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// kjk's compiler set up against a resolver: the `nwscript.nss` it serves,
+/// its merged tables, which name the rows of `ROW_` constants, and the
+/// scripts of the profile's Tier-1 mods.
 pub struct Compiler<'a> {
     resolver: &'a Resolver,
     catalog: Catalog,
     tables: RefCell<BTreeMap<String, Option<TwoDa>>>,
+    /// Each mod's ID and the scripts its folder serves, in the solved load
+    /// order.
+    mods: Vec<(String, Vec<ModScript>)>,
 }
 
 impl<'a> Compiler<'a> {
-    /// A compiler for the scripts `resolver` serves. It needs the
+    /// A compiler for the scripts `resolver` serves, with the scripts of
+    /// the mods `mods` (each a mod's ID and the scripts its folder serves,
+    /// `mod_scripts`, in the solved load order). It needs the
     /// `nwscript.nss` the resolver serves.
-    pub fn new(resolver: &'a Resolver) -> Result<Self, String> {
+    pub fn new(
+        resolver: &'a Resolver,
+        mods: Vec<(String, Vec<ModScript>)>,
+    ) -> Result<Self, String> {
         let nwscript = resolver
             .read("nwscript", ResType::NSS)
             .ok_or("the game serves no nwscript.nss, so no script can be compiled")?;
@@ -103,103 +134,133 @@ impl<'a> Compiler<'a> {
             resolver,
             catalog,
             tables: RefCell::default(),
+            mods,
         })
     }
 
     /// The number of the row that the name `ROW_<TABLE>_<LABEL>` names in
     /// the resolver's merged tables, matched ignoring case. A table whose
     /// name contains `_` is tried at each `_` in turn, the shortest table name
-    /// first.
+    /// first. An empty label names no row. The number is the row's install
+    /// number, which a mod's script speaks. A table served in canonical
+    /// order (`vfs::rows`) keeps it in `rules::rows::INSTALL_COLUMN`.
     pub fn row(&self, name: &str) -> Option<i32> {
         let rest = name.strip_prefix(ROW_PREFIX)?;
         rest.match_indices('_').find_map(|(at, _)| {
             let (table, label) = (rest[..at].to_ascii_lowercase(), &rest[at + 1..]);
+            if label.is_empty() {
+                return None;
+            }
             let mut tables = self.tables.borrow_mut();
             let table = tables
                 .entry(table.clone())
                 .or_insert_with(|| self.resolver.two_da(&table))
                 .as_ref()?;
-            i32::try_from(table.find("label", label)?).ok()
+            let found = table.find("label", label)?;
+            let row = match table.column(INSTALL_COLUMN) {
+                Some(_) => table.int(found, INSTALL_COLUMN)?,
+                None => i64::try_from(found).ok()?,
+            };
+            i32::try_from(row).ok()
         })
+    }
+
+    /// The source of the include `name`. When the resolver serves a Tier-1
+    /// mod's copy, it is the copy of the last mod in the solved load order
+    /// that has one. Otherwise it is the copy the resolver serves.
+    fn include(&self, name: &str) -> Option<Vec<u8>> {
+        let name = name.to_ascii_lowercase();
+        let served = self.resolver.find(&name, ResType::NSS)?;
+        let copies: Vec<&ModScript> = (self.mods.iter())
+            .flat_map(|(_, scripts)| scripts)
+            .filter(|script| script.resref == name)
+            .collect();
+        let a_mods = copies
+            .iter()
+            .any(|script| same_file(&script.path, &served.location.path));
+        match copies.last() {
+            Some(last) if a_mods => std::fs::read(&last.path).ok(),
+            _ => self.resolver.read(&name, ResType::NSS),
+        }
+    }
+
+    /// Whether the resolver serves the compiled `script` in place of a
+    /// compiled script of its name. It does when it serves this file as
+    /// the script's source, and no layer above the file's serves a
+    /// compiled script of the name. A compiled script in the file's own
+    /// layer gives way to the source.
+    fn serves(&self, script: &ModScript) -> bool {
+        let Some(source) = self.resolver.find(&script.resref, ResType::NSS) else {
+            return false;
+        };
+        if !same_file(&source.location.path, &script.path) {
+            return false;
+        }
+        let at = |layer: &Layer| {
+            (self.resolver.layers.iter()).rposition(|other| std::ptr::eq(other.as_ref(), layer))
+        };
+        self.resolver
+            .find(&script.resref, ResType::NCS)
+            .is_none_or(|compiled| at(compiled.layer) <= at(source.layer))
     }
 
     /// The compiled bytes of the mod's script `script`, or `None` when it is
     /// an include. Every `ROW_` name the script uses that names a row is a
-    /// constant with the row's number. Includes are read from the
-    /// resolver. A script that does not compile is an error that names the
-    /// mod `by`, the file and the line.
+    /// constant with the row's number. A script that does not compile is an
+    /// error that names the mod `by`, the file and the line. The script and
+    /// each file it includes are read and parsed once.
     pub fn compile(&self, script: &ModScript, by: &str) -> Result<Option<Vec<u8>>, String> {
         let source = std::fs::read(&script.path)
             .map_err(|err| format!("reading {}: {err}", script.path.display()))?;
-        if !is_entry(&script.resref, &source) {
-            return Ok(None);
-        }
-        let read = |include: &str| self.resolver.read(include, ResType::NSS);
-        // The `ROW_` names of the script and of every file it includes.
-        let mut names = BTreeSet::new();
-        let mut seen = BTreeSet::from([script.resref.clone()]);
-        let mut reading = vec![source.clone()];
-        while let Some(text) = reading.pop() {
-            names.extend(row_names(&text));
-            for include in included(&script.resref, &text) {
-                if seen.insert(include.to_ascii_lowercase())
-                    && let Some(bytes) = read(&include)
-                {
-                    reading.push(bytes);
-                }
-            }
-        }
-        let mut catalog = self.catalog.clone();
-        catalog
-            .constants
-            .extend(names.into_iter().filter_map(|name| {
-                let row = self.row(&name)?;
-                Some(Constant {
-                    name,
-                    value: Value::Int(row),
-                })
-            }));
-        compile(&script.resref, &source, &read, &catalog)
+        let names = RefCell::new(row_names(&source));
+        let read = |include: &str| {
+            let bytes = self.include(include)?;
+            names.borrow_mut().extend(row_names(&bytes));
+            Some(bytes)
+        };
+        let wrong = |err: script_ncs::compile::Error| format!("mod {by:?} ({}): {err}", script.rel);
+        let items = match items(&script.resref, &source, &read) {
+            Ok(items) if defines_entry(&script.resref, &items) => items,
+            Ok(_) => return Ok(None),
+            // An include whose own includes are missing is not compiled.
+            Err(_) if !is_entry(&script.resref, &source) => return Ok(None),
+            Err(err) => return Err(wrong(err)),
+        };
+        let constants: Vec<(String, i32)> = names
+            .into_inner()
+            .into_iter()
+            .filter_map(|name| Some((name.clone(), self.row(&name)?)))
+            .collect();
+        compile_items(&script.resref, &items, &self.catalog, &constants)
             .map(|ncs| Some(ncs.write()))
-            .map_err(|err| format!("mod {by:?} ({}): {err}", script.rel))
+            .map_err(wrong)
     }
 }
 
-/// The names of the files `source` includes.
-fn included(name: &str, source: &[u8]) -> Vec<String> {
-    let Ok(tokens) = lexer::lex(source, name) else {
-        return Vec::new();
-    };
-    let Ok(items) = parse::parse(&tokens, name) else {
-        return Vec::new();
-    };
-    items
-        .into_iter()
-        .filter_map(|item| match item {
-            parse::Item::Include(_, include) if include != "nwscript" => Some(include),
-            _ => None,
-        })
-        .collect()
-}
-
-/// Compiles the scripts of `mods`, each a mod's ID and folder, in load
-/// order, against `resolver`. Returns the compiled bytes by script name. A
-/// later mod's script of the same name replaces an earlier one's.
+/// Compiles the scripts of `mods`, each a mod's ID and folder, in the
+/// solved load order, against `resolver`. Returns the compiled bytes by
+/// script name. A script is compiled only where the resolver serves its
+/// source and no compiled script of its name from a higher layer, so the
+/// compiled scripts follow the order the resolver serves every other file
+/// in (`Compiler::serves`).
 pub fn compile_mod_scripts(
     resolver: &Resolver,
     game: Game,
     mods: &[(&str, &Path)],
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut compiled = BTreeMap::new();
-    let mut compiler: Option<Compiler<'_>> = None;
-    for (by, dir) in mods {
-        for script in mod_scripts(dir, game)? {
-            let compiler = match &compiler {
-                Some(compiler) => compiler,
-                None => compiler.insert(Compiler::new(resolver)?),
-            };
-            if let Some(bytes) = compiler.compile(&script, by)? {
-                compiled.insert(script.resref, bytes);
+    let scripts = mods
+        .iter()
+        .map(|(by, dir)| Ok((by.to_string(), mod_scripts(dir, game)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    if scripts.iter().all(|(_, scripts)| scripts.is_empty()) {
+        return Ok(compiled);
+    }
+    let compiler = Compiler::new(resolver, scripts)?;
+    for (by, scripts) in &compiler.mods {
+        for script in scripts.iter().filter(|script| compiler.serves(script)) {
+            if let Some(bytes) = compiler.compile(script, by)? {
+                compiled.insert(script.resref.clone(), bytes);
             }
         }
     }

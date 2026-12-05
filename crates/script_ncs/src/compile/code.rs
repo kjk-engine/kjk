@@ -1080,17 +1080,23 @@ fn define_value(text: &str) -> Option<Expr> {
 }
 
 /// The program of `items` (the script's and its includes', in order).
+/// `constants` are integer constants the script may name. A constant the
+/// script defines itself takes the place of one of them.
 pub(super) fn program(
     name: &str,
     items: &[(String, Item)],
     catalog: &Catalog,
+    constants: &[(String, i32)],
     leaving: Leaving,
 ) -> Result<(Ncs, crate::compile::Debug), Error> {
     let mut scope = Scope {
         file: name.to_string(),
         catalog,
         structs: BTreeMap::new(),
-        constants: BTreeMap::new(),
+        constants: constants
+            .iter()
+            .map(|(name, value)| (name.clone(), Expr::Int(*value)))
+            .collect(),
         globals: BTreeMap::new(),
         globals_size: 0,
         functions: BTreeMap::new(),

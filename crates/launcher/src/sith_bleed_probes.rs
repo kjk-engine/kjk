@@ -215,7 +215,9 @@ fn open() -> Option<Result<Bleed, String>> {
             .rules
             .mod_number(MOD_ID, key)
             .filter(|bonus| *bonus == wanted)
-            .ok_or(format!("the rule book has no mods.{MOD_ID}.{key} of {wanted}"))?;
+            .ok_or(format!(
+                "the rule book has no mods.{MOD_ID}.{key} of {wanted}"
+            ))?;
         let (module, tag) = STAGE;
         let stage =
             Stage::new_with_profile(&discovery, "tsl", module, &[tag.to_string()], Some(&loaded))?;
@@ -786,8 +788,7 @@ fn saber_bonus(data: &Bleed) -> Ran {
         hit(&before, "that bleeds")?,
         hit(&clean, "without the bleed")?,
     );
-    let more =
-        i64::from(with_bleed) * 100 >= i64::from(without) * (100 + data.saber_bonus) - 100;
+    let more = i64::from(with_bleed) * 100 >= i64::from(without) * (100 + data.saber_bonus) - 100;
     Ok(check(
         more,
         format!(

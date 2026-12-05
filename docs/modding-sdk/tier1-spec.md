@@ -206,9 +206,12 @@ spelldesc = "@sith-bleed.description"
 ### Rules
 
 - A key uses only lower-case letters, digits and `_`. A key that two of a mod's text files define fails the check.
+- A text key may stand in a 2DA cell, in a GFF field, and as the `strref` of a GFF localized string (`{ strref = "@sith-bleed.name" }`). In a 2DA cell and as a `strref` it becomes the line's number. A GFF field whose whole value is a text key becomes a localized string that names the line. A GFF field of another type, such as a plain string or a number, cannot take a text key, and the load fails. The `text` of a localized string is the text itself, so `{ text = "@sith-bleed.name" }` stays as it is written.
 - A record may name another mod's line. Checking a single mod only warns about a text key it does not define, because another mod may define it. Checking a profile, or loading it, fails on a text key that no mod defines.
 - When the profile loads, the lines are added after the talk table's own lines. The mods' lines are numbered in the solved load order, and one mod's lines in the order of their keys. The same profile therefore numbers every line the same way on every machine.
 - The text is stored as bytes in the talk table's code page. A character that neither Windows-1252 nor Windows-1251 can write fails the check.
+- The talk table holds at most 16,777,216 lines. A higher number marks a line that the other game lends, so a mod's line that would get one fails the load.
+- Jedi Academy mods have no talk table, and `kjk mod check` refuses their `text/*.toml` files.
 - The line numbers and texts are part of the record digest, and so of the profile's digest. Co-op peers with different lines refuse to join each other.
 - No `dialog.tlk` is written. The lines are added to the talk table in memory.
 
@@ -219,12 +222,15 @@ spelldesc = "@sith-bleed.description"
 kjk compiles a mod folder's NWScript source when it loads the profile. It compiles the `.nss` files at the top of the mod folder and in `override/`, and in TSL also those one folder deeper in `override/`. A file without `main` or `StartingConditional` is an include, and only scripts that include it compile it. The mod needs no `.ncs` files, and the repository refuses them.
 
 - A script that does not compile stops the load. The error names the mod, the file and the line.
-- The compiled scripts are served from the profile's top layer, over every layer below. When two mods have a script of the same name, the mod later in the solved order wins.
+- A compiled script is served exactly where the profile would serve the mod's other files, as if the `.ncs` stood beside its `.nss`.
+  - Inside one mod folder, a file at the folder's top level comes before one in `override/`. The top level of `override/` comes before its subfolders, and the subfolders come in name order.
+  - Across the profile's layers, a later layer comes first. A later layer's `.ncs` (a `tsl_patch` layer, a plain folder or another mod) comes before the mod's compiled script, and the mod's compiled script comes before an earlier layer's `.ncs`. A `.ncs` in the same folder as its `.nss` gives way to the compiled source.
+- An include (`#include "name"`) that several Tier-1 mods have is read from the mod last in the solved load order, the order the records merge in. An include that a later `tsl_patch` layer, a plain folder or the game's `override/` serves over every mod's copy is read from there.
 - The compiled scripts are part of the record digest, and so of the profile's digest.
 
 ### Row numbers in scripts (`ROW_<TABLE>_<LABEL>`)
 
-A script names a row of a merged 2DA table as `ROW_<TABLE>_<LABEL>`. The compiler writes in the row's number after every mod's records are merged. The table and the label are matched without regard to case.
+A script names a row of a merged 2DA table as `ROW_<TABLE>_<LABEL>`. The compiler writes in the row's number after every mod's records are merged. The table and the label are matched without regard to case. The number is the row's install number, the number the game's own scripts speak. On KOTOR 1 kjk serves `spells.2da` and `feat.2da` with other numbers inside the engine, and a script still gets the install number. A name with no label after the table, such as `ROW_SPELLS_`, names no row.
 
 ```c
 // The poison.2da row SITH_BLEED and the effecticon.2da row SITH_BLEED.
