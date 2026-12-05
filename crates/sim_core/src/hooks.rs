@@ -47,6 +47,14 @@ pub const MOST_AI_SPELLS: usize = 8;
 /// The most bids one enemy tactic hook may make for one choice.
 pub const MOST_TACTIC_BIDS: usize = 8;
 
+/// The least factor a lightsaber move hook may set, in thousandths. A
+/// factor of 500 is half the base style's number.
+pub const LEAST_MOVE_PERMILLE: u32 = 500;
+
+/// The largest factor a lightsaber move hook may set, in thousandths. A
+/// factor of 2000 is twice the base style's number.
+pub const MOST_MOVE_PERMILLE: u32 = 2000;
+
 /// Where a hook stands in its list. Lists run their hooks in the order of
 /// this key, which compares the priority first (lowest first), then the
 /// mod's load index (its position in the profile's layers), then the entry
@@ -60,8 +68,8 @@ pub struct HookKey {
 }
 
 /// The hooks of one kind, in the order of their keys. `H` is the hook's
-/// trait (`dyn DamageHook`, `dyn StatusEffect`, `dyn PowerEffect` or
-/// `dyn AiTactic`).
+/// trait (`dyn DamageHook`, `dyn StatusEffect`, `dyn PowerEffect`,
+/// `dyn AiTactic` or `dyn SaberMove`).
 pub struct HookList<H: ?Sized> {
     entries: Vec<(HookKey, Box<H>)>,
 }
@@ -459,6 +467,92 @@ impl TacticBids {
     /// The bids made.
     pub fn given(&self) -> &[TacticBid] {
         &self.bids[..(self.len as usize).min(MOST_TACTIC_BIDS)]
+    }
+}
+
+/// One lightsaber move of one character, as a move hook sees it. `id` is the
+/// character's ID. `style` is its base style's number as Jedi Academy
+/// numbers the styles (1 fast, 2 medium, 3 strong, 6 dual, 7 staff), and 0
+/// for none. `stance_set` is the number of the stance set it
+/// stands in, counted from 1, and 0 for none. `saber_move` is the move's
+/// number in the lightsaber move table.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct MoveActor {
+    pub id: u32,
+    pub saber_move: u16,
+    pub stance_set: u8,
+    pub style: u8,
+}
+
+/// What the move hooks of one move change, each in thousandths of the base
+/// style's number. `damage_permille` scales the damage of the move's blow,
+/// `swing_time_permille` the time the swing takes, and `block_cost_permille`
+/// the block points a block spends. All hooks of the move fill in the same
+/// value, one after the other. Each factor starts at 1000, which leaves the
+/// number as it is. The host holds each between `LEAST_MOVE_PERMILLE` and
+/// `MOST_MOVE_PERMILLE`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveMod {
+    pub damage_permille: u32,
+    pub swing_time_permille: u32,
+    pub block_cost_permille: u32,
+}
+
+impl Default for MoveMod {
+    fn default() -> Self {
+        MoveMod {
+            damage_permille: 1000,
+            swing_time_permille: 1000,
+            block_cost_permille: 1000,
+        }
+    }
+}
+
+impl MoveMod {
+    /// Each factor held between `LEAST_MOVE_PERMILLE` and
+    /// `MOST_MOVE_PERMILLE`.
+    pub fn bounded(self) -> MoveMod {
+        let within = |permille: u32| permille.clamp(LEAST_MOVE_PERMILLE, MOST_MOVE_PERMILLE);
+        MoveMod {
+            damage_permille: within(self.damage_permille),
+            swing_time_permille: within(self.swing_time_permille),
+            block_cost_permille: within(self.block_cost_permille),
+        }
+    }
+
+    /// Multiplies each factor by the matching factor of `other`, in
+    /// thousandths.
+    pub fn scale_by(&mut self, other: MoveMod) {
+        let times =
+            |a: u32, b: u32| (u64::from(a) * u64::from(b) / 1000).min(u64::from(u32::MAX)) as u32;
+        self.damage_permille = times(self.damage_permille, other.damage_permille);
+        self.swing_time_permille = times(self.swing_time_permille, other.swing_time_permille);
+        self.block_cost_permille = times(self.block_cost_permille, other.block_cost_permille);
+    }
+
+    /// Whether every factor is 1000, so that the move plays as the base
+    /// style's.
+    pub fn is_plain(&self) -> bool {
+        *self == MoveMod::default()
+    }
+
+    /// `amount` scaled by `permille` thousandths, rounded toward zero.
+    pub fn apply(amount: i64, permille: u32) -> i64 {
+        amount.saturating_mul(i64::from(permille)) / 1000
+    }
+}
+
+/// A hook that runs when a character starts a lightsaber move, deals its
+/// blow or spends block points on a block, and scales the move's numbers.
+pub trait SaberMove: Send + Sync {
+    fn eval_move(&self, actor: &MoveActor, out: &mut MoveMod);
+}
+
+impl<F: Fn(&MoveActor, &mut MoveMod) + Send + Sync> SaberMove for F {
+    fn eval_move(&self, actor: &MoveActor, out: &mut MoveMod) {
+        self(actor, out)
     }
 }
 

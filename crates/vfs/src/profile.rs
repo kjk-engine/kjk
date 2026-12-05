@@ -85,6 +85,62 @@ pub struct PowerShape {
     pub by: String,
 }
 
+/// One `[[style]]` entry of a Tier-1 mod's `styles/*.toml` file: a
+/// lightsaber style `id` that varies the base style `base` (`fast`,
+/// `medium`, `strong`, `dual` or `staff`). Its characters stand in a copy of
+/// the stance set `skeleton`. Each multiplier is in thousandths of the base
+/// style's number. `player`, `templates` and `tags` name the characters who
+/// take it, as a row of `data/duel_stances.toml` does. The `record` crate
+/// reads these files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaberStyle {
+    pub id: String,
+    pub base: String,
+    pub skeleton: String,
+    pub damage_permille: u32,
+    pub swing_time_permille: u32,
+    pub block_cost_permille: u32,
+    pub player: bool,
+    pub templates: Vec<String>,
+    pub tags: Vec<String>,
+    /// The id of the mod that declares it.
+    pub by: String,
+}
+
+impl SaberStyle {
+    /// The style as a row: the ID, the base style, the skeleton, the three
+    /// multipliers (damage, swing time, block cost), whether a player's
+    /// character takes it, its templates, its tags and the declaring mod.
+    pub fn row(&self) -> StyleRow {
+        (
+            self.id.clone(),
+            self.base.clone(),
+            self.skeleton.clone(),
+            [
+                self.damage_permille,
+                self.swing_time_permille,
+                self.block_cost_permille,
+            ],
+            self.player,
+            self.templates.clone(),
+            self.tags.clone(),
+            self.by.clone(),
+        )
+    }
+}
+
+/// A lightsaber style as a row (`SaberStyle::row`).
+pub type StyleRow = (
+    String,
+    String,
+    String,
+    [u32; 3],
+    bool,
+    Vec<String>,
+    Vec<String>,
+    String,
+);
+
 /// Serializable mod-staging profile (`profiles/<name>.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {

@@ -2829,6 +2829,10 @@ impl Source for ResolverSource<'_> {
         self.0.power_shape_rows()
     }
 
+    fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
+        self.0.saber_style_rows()
+    }
+
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.find(resref, restype).is_some()
     }

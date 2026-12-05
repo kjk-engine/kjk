@@ -6024,6 +6024,28 @@ fn power_registry() {
     probed("power registry", &kjk::probes::power_registry(), 7);
 }
 
+/// Form Zero, the sample mod in `samples/mods/form-zero`
+/// (`kjk::probes::saber_styles`, `kjk sim probes --only "saber styles"`).
+/// Seven checks run duels of made-up fighters on made-up stance sets and
+/// need no game data. A player and an enemy matched by a `tags` row stand
+/// in the style's set. A style with 900 thousandths of damage deals 90% of
+/// the base style's first blow, one with 1100 thousandths of swing time
+/// takes 110% of its first swing's ticks, and one with 800 thousandths of
+/// block cost spends 80% of its first block's points. Five checks load the
+/// mod over the clean KOTOR 2 install: the level's library has the style,
+/// the level's digest differs without the mod, a save made with the mod
+/// loads, and `kjk mod check` refuses each bad style file. Without a KOTOR 2
+/// install those five are skipped and say so. The check of the player's
+/// stance set on game data is skipped without Movie Duels. Needs
+/// `--features rig`. (proposed 2026-12-05, awaiting approval)
+#[test]
+fn saber_styles() {
+    #[cfg(not(feature = "rig"))]
+    println!("saber_styles skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("saber styles", &kjk::probes::saber_styles(), 12);
+}
+
 /// TSL's workbench, lab station and upgrade bench (`kjk sim probes --only
 /// workbench`): breakdowns and the yield by skill, items made, refusals with
 /// the game's lines, components as a count, and the upgrade bench's
@@ -10531,6 +10553,7 @@ fn synthetic_layered_resolver(
         rows: Arc::default(),
         overlay_dirs: Vec::new(),
         power_shapes: Arc::default(),
+        saber_styles: Arc::default(),
     }
 }
 

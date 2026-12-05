@@ -88,6 +88,10 @@ pub struct Arms<'a> {
     /// is set for every body, but only a keyed body uses it, because
     /// `duel_block` and `track_turn` act only when `keyed` is set.
     pub targeted: bool,
+    /// The body's ID, which the lightsaber move hooks see.
+    pub id: crate::snapshot::SimId,
+    /// What scales its lightsaber moves (`hooks::MoveSite`).
+    pub moves: crate::hooks::MoveSite<'a>,
 }
 
 /// Another character, as a saber move's check meets it: its body's entity

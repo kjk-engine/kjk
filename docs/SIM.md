@@ -235,7 +235,7 @@ the core crate.
 
 ## Hooks
 A mod changes the fight through hooks. A hook is a plain function or a
-boxed closure behind one of four traits in `sim_core::hooks`. `sim::hooks`
+boxed closure behind one of five traits in `sim_core::hooks`. `sim::hooks`
 re-exports them and holds the world resource `Hooks`, which has one ordered
 list (`HookList`) for each kind.
 
@@ -244,12 +244,23 @@ list (`HookList`) for each kind.
 | `DamageHook` | `on_damage(ev: &DamageCtx, target_effects: &[LastingView], acc: &mut DamageMod)` | `combat::damage::assess_with_rules`, on each hit that is not refused, after the first-party multipliers have made the damage final. `world::harm::hurt` passes the target's running lasting effects. `world::objects::objects` passes none, because a door or a placeable has no effects. | The damage, scaled by a factor between 0 and 4 times. One lasting effect to put on the target, which `hurt` puts on when the blow was not parried and the target still stands. |
 | `StatusEffect` | `tick(slot: &mut LastingView, dt_ms: u32, out: &mut StatDelta)` | `world::harm::hurt`, once a step, on each running lasting effect of each living character, just before the effects are settled (`combat::effects::settle`). | The slot's `amount`, `of`, third integer and end. The bearer's vitality and Force points, at most 100 points each way a step, never below 1 vitality point and never past the bearer's sheet's most. |
 | `PowerEffect` | `apply(ctx: &CastCtx, out: &mut EffectCmds)` | `world::scripts::scripts`, on each cast of the step, after every cast's impact script has run. A power that the engine casts by its shape sends a cast there when its row has an impact script, so the hook then runs after the shape too. A row with no impact script runs no power hook. | At most 8 commands: deal damage, add a lasting effect, remove a lasting effect by its ID, and push. A command may name only the caster, the character aimed at and the characters the cast caught. The commands become effects in the scripts' list of applied effects, so the next step's `hurt` applies them as it applies a script's. |
+| `SaberMove` | `eval_move(actor: &MoveActor, out: &mut MoveMod)` | `hooks::MoveSite::eval`, at three places. `motion::saber` runs it when a character starts a lightsaber move, and a start or an attack is held for `swing_time_permille` thousandths of its time. `world::sabers` runs it when a blow is dealt, and the blow's cadence, which its damage follows, is scaled by `damage_permille`. `world::sabers::duel` runs it when a block spends block points, and the cost is scaled by `block_cost_permille`. `MoveActor` has the character's ID, the move's number, the stance set's number and the base style's number. | The three factors of `MoveMod`, in thousandths. Each starts at 1000, and the site holds each between 500 and 2000 after every entry has run. |
 | `AiTactic` | `score(view: &AiView, out: &mut TacticBids)` | `world::minds::run_chooser`, each time a character chooses a power, an item or a grenade of its own. `AiView` has the chooser's ID, its target's ID, and up to 16 living foes and allies it sees, nearest first. Each has its ID, its distance in metres, its vitality in thousandths of its most, and up to 8 power rows of the lasting effects running on it. | At most 8 bids, each a power row, a score in thousandths and a tag. A bid counts only when the chooser can cast its row at its target now. The highest bid wins. Of bids with the same score, the bid from the mod with the lowest load index wins, then the bid with the lowest tag, then the bid made first. The winning bid replaces the first-party choice when its score is higher than the first-party choice's score in thousandths. A first-party choice scores at most 1000, so a bid above 1000 always wins. |
 
 A list runs its hooks in the order of their `HookKey`: the priority
 first, lowest first, then the mod's load index, then the entry ID. The
 mod's load index is its position in the profile's layers. A list refuses a
 second hook at a key it already has, so two hooks never tie.
+
+The level's mod styles (`combat::saber::styles`, `styles/*.toml`) run at
+the lightsaber move site as entries of the same order. Each style has a
+key with priority 0, the position of its mod among the mods that declare
+styles, and its place in its mod's files. `MoveSite::eval` merges the
+styles and the `SaberMove` hooks by key, so a code hook with a lower key
+runs before a style and one with a higher key runs after it. A style
+scales the factors only for a character in its stance set and its base
+style. A site with no style and no hook asks for the length of both lists
+and does nothing else.
 
 The host builds the hooks when it loads a level and puts them in the world
 with `SimWorld::set_hooks`, outside any step. No system changes them
@@ -281,7 +292,9 @@ know.
   and status sites run in `hurt` and the door and placeable site in
   `objects`, which run on the authority and in replays and not in a
   client's prediction. The power site runs in `scripts`, and the enemy
-  tactic site in `minds::think`. Both run only on the authority. Every peer
+  tactic site in `minds::think`. Both run only on the authority. The
+  lightsaber move site runs on every peer that runs the motion step or the
+  blades step. Every peer
   and every replay must therefore register the
   same hooks in the same order, or their worlds part.
 - A hook keeps no state of its own between calls. State that must last

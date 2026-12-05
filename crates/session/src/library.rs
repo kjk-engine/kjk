@@ -114,6 +114,56 @@ fn power_shapes(source: &dyn Source, labels: &[(u16, String)]) -> sim::combat::f
     }))
 }
 
+/// The lightsaber styles the profile's mods declare
+/// (`Source::saber_styles`). Each style's key puts it in the order of the
+/// lightsaber move hooks: priority 0, then the position of its mod among the
+/// mods that declare styles, in load order, then its place among that mod's
+/// styles. A style whose base style the engine does not know is left out,
+/// and `kjk mod check` reports it.
+fn saber_styles(source: &dyn Source) -> sim::combat::saber::styles::ModStyles {
+    use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
+    let declared = source.saber_styles();
+    let mut mods: Vec<&str> = Vec::new();
+    let mut styles = Vec::new();
+    for (id, base, skeleton, [damage, swing, block], player, templates, tags, by) in &declared {
+        let mod_index = match mods.iter().position(|seen| seen == by) {
+            Some(at) => at,
+            None => {
+                mods.push(by);
+                mods.len() - 1
+            }
+        };
+        let entry = styles
+            .iter()
+            .filter(|style: &&ModStyle| style.key.mod_index == mod_index as u32)
+            .count();
+        let Some(base) = sim::combat::saber::Style::named(base) else {
+            continue;
+        };
+        styles.push(ModStyle {
+            id: id.clone(),
+            base,
+            skeleton: skeleton.clone(),
+            moves: sim::hooks::MoveMod {
+                damage_permille: *damage,
+                swing_time_permille: *swing,
+                block_cost_permille: *block,
+            },
+            who: Who {
+                player: *player,
+                templates: templates.clone(),
+                tags: tags.clone(),
+            },
+            key: sim::hooks::HookKey {
+                priority: 0,
+                mod_index: mod_index as u32,
+                entry: entry as u32,
+            },
+        });
+    }
+    ModStyles::of(styles)
+}
+
 /// The module's compiled scripts and conversations: the scripts its hooks
 /// name (the module's, the area's, its objects') and those `hooked` (the
 /// creature templates' hooks), its traps' rows' scripts, the DLGs its objects speak and those of the
@@ -309,6 +359,7 @@ pub(crate) fn script_library(
         .with_rows(row_maps, lent_scripts.clone())
         .with_row_labels(spell_labels, row_labels(source, "feat"))
         .with_shapes(shapes)
+        .with_styles(saber_styles(source))
         .with_lent_icons(lent_icons, lent_scripts)
         .with_dialogues(gathered.dialogues, voices)
         .with_camera_clips(clips)

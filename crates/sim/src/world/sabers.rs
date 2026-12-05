@@ -64,6 +64,7 @@ use crate::combat::saber::throw::{self, Flight, Thrown};
 use crate::combat::saber::{Blade, Blocked, Hand, Kit, Move, SaberRules, Style, kick, power};
 use crate::combat::sheet::{Ability, Delivery, flags, type_rows};
 use crate::combat::{Fighter, Sheet, mind};
+use crate::hooks::MoveMod;
 use crate::input::buttons;
 use crate::math::{self, Vec3, scale};
 use crate::motion::{self, Anim, MotionState};
@@ -262,6 +263,8 @@ struct Step<'a> {
     targeted: bool,
     /// Live runtime rules (`RuleBookRes`).
     book: &'a rules::RuleBook,
+    /// What scales the lightsaber moves (`hooks::MoveSite`).
+    moves: crate::hooks::MoveSite<'a>,
 }
 
 /// The blades system (see the module documentation).
@@ -276,11 +279,12 @@ pub(super) fn sabers(
     mut spells: ResMut<super::scripts::SpellsAt>,
     mut cache: ResMut<Blades>,
     scripts: Res<super::scripts::Scripts>,
-    (scene, talking, rules, rulebook): (
+    (scene, talking, rules, rulebook, hooks): (
         Res<super::scene::Held>,
         Res<super::Talking>,
         Res<super::Rules>,
         Res<super::RuleBookRes>,
+        Res<crate::hooks::Hooks>,
     ),
     objects: Query<&Object>,
     placed: Query<(&Id, &Object)>,
@@ -398,6 +402,10 @@ pub(super) fn sabers(
         rules: rules.0,
         targeted: rules.targeted(),
         book: &rulebook.0,
+        moves: crate::hooks::MoveSite {
+            hooks: &hooks.saber_move,
+            styles: level.0.styles(),
+        },
     };
     step.pose();
     step.placed = step.place(&near);
@@ -705,14 +713,24 @@ impl Step<'_> {
                 },
                 share,
             });
+        // A blow's damage follows its cadence (`damage::pace`), so a mod
+        // style or a move hook scales the cadence (`hooks::MoveSite`).
+        let paced = man
+            .kit
+            .paced_with_rules(blow.style, blow.cadence_ms, self.book);
+        let paced = match self
+            .moves
+            .eval(blow.by, Some(blow.style), man.f.stance_set, blow.swung)
+        {
+            Some(moves) => MoveMod::apply(i64::from(paced), moves.damage_permille) as u32,
+            None => paced,
+        };
         self.hits.push(Hit {
             attacker: blow.by,
             target: victim,
             source: Source::Weapon {
                 weapon: swung(blow.hand),
-                cadence_ms: man
-                    .kit
-                    .paced_with_rules(blow.style, blow.cadence_ms, self.book),
+                cadence_ms: paced,
                 share: blow.share,
                 area: false,
                 second,

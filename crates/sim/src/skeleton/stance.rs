@@ -465,6 +465,29 @@ impl StanceSets {
         *h.finalize().as_bytes()
     }
 
+    /// A copy of the set named `name` (any case) under the name `as_name`,
+    /// with the same sequences and digest. None when no set has the name.
+    pub fn copy_of(&self, name: &str, as_name: String) -> Option<StanceSet> {
+        let set = self
+            .sets
+            .iter()
+            .find(|set| set.name.eq_ignore_ascii_case(name))?;
+        Some(StanceSet {
+            name: as_name,
+            ..set.clone()
+        })
+    }
+
+    /// These sets with `sets` added after their own, and `rows` before the
+    /// table's own rows. Sets past `MAX_SETS` are dropped.
+    pub fn with_more(&self, sets: Vec<StanceSet>, rows: Vec<StanceRow>) -> StanceSets {
+        let mut all = self.sets.clone();
+        all.extend(sets);
+        let mut table = rows;
+        table.extend(self.rows.iter().cloned());
+        StanceSets::new(all, table, self.default)
+    }
+
     /// The set the table gives a character. The first row that matches it
     /// decides, and the default decides when no row does.
     pub fn row_for(&self, template: &str, tag: &str, player: bool) -> u8 {

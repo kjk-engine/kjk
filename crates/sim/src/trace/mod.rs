@@ -41,6 +41,7 @@ pub mod saber_fall_probes;
 mod scenario;
 pub mod stance_probes;
 pub mod stances;
+pub mod style_probes;
 
 use std::path::{Path, PathBuf};
 

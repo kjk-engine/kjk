@@ -49,6 +49,32 @@ Such a mod lists its powers in a `powers` folder, as
 casts the game's own powers. When two mods make the same power act as
 different game powers, the mod loaded last decides.
 
+## New lightsaber styles
+
+A mod made for kjk can add a lightsaber style. A mod's style is a variant
+of one of the five styles the game has: the fast, medium, strong, dual and
+staff styles. The mod sets three numbers for its style, each as a part of
+the base style's number. The first is the damage of each blow. The second
+is the time each swing takes. The third is the block points each block
+spends. Each number may be from half to twice the base style's. For
+example, the sample mod Form Zero adds a variant of the medium style that
+deals 90% of its damage, takes 110% of its time for each swing, and spends
+80% of its block points on each block.
+
+The mod also names the characters who fight in its style: the player's
+character, creatures by their template, or creatures by their tag. Such a
+character fights in the style while it holds a lightsaber in the base
+style.
+
+A mod's style needs the Advanced combat rules and Movie Duels, because the
+style stands in a copy of one of Movie Duels' stance sets. Without Movie
+Duels no character fights in a mod's style. A mod cannot give its style
+moves or animations of its own. When two mods add a style with the same
+name, the mod loaded last decides.
+
+Such a mod lists its styles in a `styles` folder, as
+`docs/modding-sdk/tier1-spec.md` describes.
+
 ## Scripts, text and numbers in a mod made for kjk
 
 A mod made for kjk can ship its scripts as source code. kjk compiles every

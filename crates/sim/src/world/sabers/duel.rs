@@ -30,6 +30,7 @@ use crate::combat::saber::{Blocked, Change, Kit, Move, Style, Thrown, kick, move
 use crate::combat::sheet::flags;
 use crate::combat::{Fighter, Sheet};
 use crate::combat::{mind, pace};
+use crate::hooks::MoveMod;
 use crate::math::{self, Vec3};
 use crate::motion::{self, MotionState};
 use crate::rng::SimRng;
@@ -584,14 +585,34 @@ impl Step<'_> {
         x.stopped
     }
 
+    /// The block points `cost` (below zero) that `d`'s block spends, scaled
+    /// by a mod style or a move hook (`hooks::MoveSite`).
+    fn block_cost(&self, d: usize, cost: i32) -> i32 {
+        let man = &self.men[d];
+        let moves = self.moves.eval(
+            man.id,
+            Some(man.style()),
+            man.f.stance_set,
+            man.f.saber.current_move,
+        );
+        match moves {
+            Some(moves) => MoveMod::apply(i64::from(cost), moves.block_cost_permille) as i32,
+            None => cost,
+        }
+    }
+
     /// An exchange's costs, gains, perfect block, wear and moves.
     fn duel_apply(&mut self, a: usize, d: usize, point: Vec3, x: &exchange::Exchange) {
         let now = self.now;
         let book = self.book;
         for (i, at) in [a, d].into_iter().enumerate() {
             let cap = self.men[at].cap(book);
+            let change = match i {
+                1 if x.points[i] < 0 => self.block_cost(d, x.points[i]),
+                _ => x.points[i],
+            };
             let man = &mut self.men[at];
-            meter::change(&mut man.f, x.points[i], cap);
+            meter::change(&mut man.f, change, cap);
         }
         if x.perfect {
             // One press of attack makes at most one perfect block, so the

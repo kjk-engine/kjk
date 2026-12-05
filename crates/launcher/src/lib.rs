@@ -51,6 +51,8 @@ mod gui_verbs;
 #[cfg(feature = "probes")]
 mod power_registry_probes;
 #[cfg(feature = "probes")]
+mod saber_styles_probes;
+#[cfg(feature = "probes")]
 mod sample_mods;
 
 // The verbs that check and measure rather than play (`verbs`), and what

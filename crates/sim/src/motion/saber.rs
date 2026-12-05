@@ -1660,6 +1660,19 @@ impl Move<'_, '_> {
             .then_some(&arms.fighter.saber.duel);
         let speed =
             move_speed_with_rules(duel, arms.kit, style, anim, next, self.time_ms, self.rules);
+        // A mod style or a move hook stretches the swing: the start that
+        // winds it up and the attack itself (`hooks::MoveSite`). A move at
+        // speed `s` is held for `2 - s` of its frames (`move_hold_ms`), so
+        // the speed that holds it `k` times as long is `2 - k * (2 - s)`.
+        let speed = match arms
+            .moves
+            .eval(arms.id, style, arms.fighter.stance_set, next)
+        {
+            Some(moves) if next.attack() || next.start() => {
+                2.0 - moves.swing_time_permille as f32 / 1000.0 * (2.0 - speed)
+            }
+            _ => speed,
+        };
         self.animator.play_at(self.ps, parts, anim, set, speed);
         if parts != Parts::LOWER
             && matches!(self.ps.legs.anim, BOTH_ARIAL_LEFT | BOTH_ARIAL_RIGHT)

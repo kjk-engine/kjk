@@ -9,9 +9,9 @@ use std::process::ExitCode;
 use fmt_odyssey::ResType;
 use kjk_game::profile::LoadedProfile;
 use record::{
-    FieldOp, FieldValue, ModManifest, PowerShape, RecordId, RecordPatch, collect_rec_files,
-    mod_power_shapes, parse_record_file, power_files, scan_static_conflicts, validate_mod_id,
-    validate_patch_offline,
+    FieldOp, FieldValue, ModManifest, PowerShape, RecordId, RecordPatch, SaberStyle,
+    collect_rec_files, mod_power_shapes, mod_saber_styles, parse_record_file, power_files,
+    scan_static_conflicts, style_files, validate_mod_id, validate_patch_offline,
 };
 use rules::RuleBook;
 use serde_json::json;
@@ -433,6 +433,13 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let style_count = match styles_checked(&mods) {
+        Ok((count, found)) => {
+            warnings.extend(found);
+            count
+        }
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
     let (text_count, foreign_text) = match text_checked(&mods, &all_patches, true) {
         Ok((count, found)) => {
             let foreign = !found.is_empty();
@@ -500,13 +507,14 @@ fn check_single_mod(
             "record_files": rec_files.iter().map(|(r, _)| r).collect::<Vec<_>>(),
             "record_patches": record_count,
             "power_shapes": power_count,
+            "saber_styles": style_count,
             "text_lines": text_count,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} text line(s), {}, {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} text line(s), {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
@@ -518,6 +526,7 @@ fn check_single_mod(
             record_count,
             rec_files.len(),
             power_count,
+            style_count,
             text_count,
             scripts.said(manifest.game),
             warnings.len(),
@@ -574,17 +583,8 @@ fn powers_checked(
     for (manifest, dir) in mods {
         let files = power_files(dir)?;
         let declared = mod_power_shapes(dir, &manifest.id)?;
-        match (manifest.capabilities.powers, files.is_empty()) {
-            (true, true) => warnings.push(format!(
-                "{}: `capabilities.powers = true` but no `powers/*.toml` files found",
-                manifest.id
-            )),
-            (false, false) => warnings.push(format!(
-                "{}: `powers/*.toml` files found but `capabilities.powers` is not true",
-                manifest.id
-            )),
-            _ => {}
-        }
+        let claimed = manifest.capabilities.powers;
+        warnings.extend(capability_mismatch(&manifest.id, "powers", claimed, &files));
         shapes.extend(declared);
     }
     let names: Vec<&str> = force::SHAPE_NAMES.iter().map(|(name, _)| *name).collect();
@@ -635,6 +635,69 @@ fn powers_checked(
         }
     }
     Ok((shapes.len(), warnings))
+}
+
+/// The warning for a mod `id` whose capability `name` (`claimed`) does not
+/// match whether it has `name/*.toml` files (`files`), if they differ.
+fn capability_mismatch(
+    id: &str,
+    name: &str,
+    claimed: bool,
+    files: &[(String, PathBuf)],
+) -> Option<String> {
+    match (claimed, files.is_empty()) {
+        (true, true) => Some(format!(
+            "{id}: `capabilities.{name} = true` but no `{name}/*.toml` files found"
+        )),
+        (false, false) => Some(format!(
+            "{id}: `{name}/*.toml` files found but `capabilities.{name}` is not true"
+        )),
+        _ => None,
+    }
+}
+
+/// Checks the lightsaber styles (`styles/*.toml`) of `mods`, each a
+/// manifest and its folder, in load order. Returns how many styles there
+/// are and the warnings, or the first error. A file whose form is wrong is
+/// an error (`record::parse_style_toml`). Two declarations of one style ID
+/// are a warning: the later mod in the load order wins. Where this machine
+/// has Movie Duels' skeletons (`stance_sets::offered_folders`), a skeleton
+/// that names none of them is a warning, because the style then takes
+/// effect for no character. Without Movie Duels the skeleton is not
+/// checked.
+fn styles_checked(mods: &[(&ModManifest, &Path)]) -> Result<(usize, Vec<String>), String> {
+    let mut warnings = Vec::new();
+    let mut styles: Vec<SaberStyle> = Vec::new();
+    for (manifest, dir) in mods {
+        let files = style_files(dir)?;
+        let declared = mod_saber_styles(dir, &manifest.id)?;
+        let claimed = manifest.capabilities.styles;
+        warnings.extend(capability_mismatch(&manifest.id, "styles", claimed, &files));
+        styles.extend(declared);
+    }
+    let offered = match styles.is_empty() {
+        true => Vec::new(),
+        false => kjk_game::stance_sets::offered_folders(&crate::discover()).unwrap_or(Vec::new()),
+    };
+    for (at, style) in styles.iter().enumerate() {
+        let skeleton = style.skeleton.as_str();
+        let known = offered
+            .iter()
+            .any(|folder| folder.eq_ignore_ascii_case(skeleton));
+        if !offered.is_empty() && !known {
+            warnings.push(format!(
+                "{}: style `{}`: the skeleton `{skeleton}` is not one of the Movie Duels skeletons on this machine, so no character takes the style here",
+                style.by, style.id
+            ));
+        }
+        if let Some(later) = styles[at + 1..].iter().find(|later| later.id == style.id) {
+            warnings.push(format!(
+                "style `{}` is declared by {} and by {}. The later declaration, by {}, wins",
+                style.id, style.by, later.by, later.by
+            ));
+        }
+    }
+    Ok((styles.len(), warnings))
 }
 
 fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
@@ -736,6 +799,13 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         Ok(found) => found,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let style_count = match styles_checked(&mods) {
+        Ok((count, found)) => {
+            warnings.extend(found);
+            count
+        }
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
     let text_count = match text_checked(&mods, &patches, false) {
         Ok((count, found)) => {
             warnings.extend(found);
@@ -782,6 +852,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             "record_patches": record_patches_total,
             "conflicts": conflicts,
             "power_shapes": power_count,
+            "saber_styles": style_count,
             "text_lines": text_count,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
@@ -789,7 +860,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} text line(s), {}, {} warning(s)",
+            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} text line(s), {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -799,6 +870,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             record_patches_total,
             conflicts.len(),
             power_count,
+            style_count,
             text_count,
             scripts.said(loaded.profile.game),
             warnings.len(),

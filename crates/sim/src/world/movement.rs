@@ -317,7 +317,11 @@ pub(super) fn ready_grenades(
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
     clock: Res<Clock>,
-    (inputs, grenade_keys): (Res<Inputs>, Res<GrenadeHolsterKeys>),
+    (inputs, grenade_keys, hooks): (
+        Res<Inputs>,
+        Res<GrenadeHolsterKeys>,
+        Res<crate::hooks::Hooks>,
+    ),
     level: Res<Static>,
     (mut bumped, mut sent, mut move_meter): (
         ResMut<Bumped>,
@@ -1023,6 +1027,11 @@ pub(super) fn move_actors(
             drew,
             rules,
             targeted,
+            id: id.0,
+            moves: crate::hooks::MoveSite {
+                hooks: &hooks.saber_move,
+                styles: level.0.styles(),
+            },
         };
         // A made box it stands in (made where it stood) holds it not: it
         // walks out of it.

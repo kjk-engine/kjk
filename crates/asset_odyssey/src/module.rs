@@ -75,7 +75,29 @@ pub trait Source: Sync {
     fn power_shapes(&self) -> Vec<(String, String, u8)> {
         Vec::new()
     }
+
+    /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
+    /// in load order, each as a row (`StyleRow`). None by default.
+    fn saber_styles(&self) -> Vec<StyleRow> {
+        Vec::new()
+    }
 }
+
+/// One lightsaber style a mod declares: its ID, its base style's name, its
+/// skeleton, its three multipliers in thousandths (damage, swing time,
+/// block cost), whether a player's character takes it, the templates and
+/// tags of the characters who take it, and the ID of the mod that declares
+/// it.
+pub type StyleRow = (
+    String,
+    String,
+    String,
+    [u32; 3],
+    bool,
+    Vec<String>,
+    Vec<String>,
+    String,
+);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleIr {

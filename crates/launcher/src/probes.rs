@@ -32,6 +32,7 @@ pub use crate::playthrough::probes as chase;
 pub use crate::power_registry_probes::probes as power_registry;
 pub use crate::real_mods_probes::probes as real_mods;
 pub use crate::rows_by_label_probes::probes as rows_by_label;
+pub use crate::saber_styles_probes::probes as saber_styles;
 pub use crate::scene::camera_room_probes::probes as camera_rooms;
 pub use crate::script_feat_probes::probes as script_feats;
 pub use crate::shadows::probes::probes as capsule_shadows;
