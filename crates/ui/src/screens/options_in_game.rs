@@ -89,7 +89,8 @@ impl Page for OptionsInGame {
     /// page. The two quit buttons move down a pitch to make room for it.
     fn shape(&self, gui: &mut Gui) {
         crate::screens::copy_below(gui, "BTN_QUIT", DESKTOP);
-        let (Some(sound), Some(graphics)) = (gui.find("BTN_SOUND"), gui.find("BTN_GRAPHICS")) else {
+        let (Some(sound), Some(graphics)) = (gui.find("BTN_SOUND"), gui.find("BTN_GRAPHICS"))
+        else {
             return;
         };
         let (left, below, pitch) = (

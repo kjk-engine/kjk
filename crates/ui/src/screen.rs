@@ -1405,20 +1405,32 @@ impl Stack {
         self.covers()
     }
 
-    /// How wide, in window pixels, the top screen is when it is docked to
-    /// an edge of a window of `window` pixels (`layout_files::Dock`), with
-    /// the world visible beside it. None when it is not docked.
+    /// How wide, in window pixels, the docked screen is in a window of
+    /// `window` pixels (`docked`). None when no screen is docked.
     pub fn docked_width(&self, window: (f32, f32)) -> Option<f32> {
-        let entry = self.entries.last().filter(|entry| entry.dock.is_some())?;
+        let entry = &self.entries[self.docked()?];
         let (width, height) = entry.frame(entry.gui.as_ref()?);
         let (scale, _) = fit(window, (width as f32, height as f32));
         Some(width as f32 * scale)
     }
 
-    /// Whether the top screen is docked to an edge of the window, the world
-    /// visible beside it (`layout_files::Dock`).
+    /// The place in the stack of the screen docked to an edge of the window,
+    /// with the world visible beside it (`layout_files::Dock`): the top
+    /// screen, or the one under the popups on top. None when that screen
+    /// is not docked.
+    fn docked(&self) -> Option<usize> {
+        let at = self.entries.iter().rposition(|entry| {
+            entry.dock.is_some()
+                || entry.gui.as_ref().is_some_and(|gui| {
+                    let (width, height) = entry.frame(gui);
+                    gui.extent.width >= width && gui.extent.height >= height
+                })
+        })?;
+        self.entries[at].dock.is_some().then_some(at)
+    }
+
     fn top_docked(&self) -> bool {
-        self.entries.last().is_some_and(|entry| entry.dock.is_some())
+        self.docked().is_some()
     }
 
     /// Whether a screen as big as its frame (not a popup, not one the game
@@ -1427,12 +1439,12 @@ impl Stack {
     fn covers(&self) -> bool {
         !self.top_docked()
             && self.entries.iter().any(|entry| {
-            !entry.screen.quiet()
-                && entry.gui.as_ref().is_some_and(|gui| {
-                    let (width, height) = entry.frame(gui);
-                    gui.extent.width >= width && gui.extent.height >= height
-                })
-        })
+                !entry.screen.quiet()
+                    && entry.gui.as_ref().is_some_and(|gui| {
+                        let (width, height) = entry.frame(gui);
+                        gui.extent.width >= width && gui.extent.height >= height
+                    })
+            })
     }
 
     /// Loads the layout of each screen that has none yet, a full-screen one
@@ -1658,10 +1670,10 @@ impl Stack {
         let blink = self.clock % 1.0 < 0.5;
         let count = self.entries.len();
         let stepped = assets.sizing();
-        let docked = self.top_docked();
+        let docked = self.docked();
         for (at, entry) in self.entries.iter_mut().enumerate() {
             // Under a docked screen the world shows, not the screens under it.
-            if docked && at + 1 < count {
+            if docked.is_some_and(|docked| at < docked) {
                 frame.layers.push(DrawList::default());
                 continue;
             }

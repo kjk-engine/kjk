@@ -359,6 +359,10 @@ pub enum Intent {
     Game(GameAction),
     /// A setting changed: its key and value.
     Setting(String, String),
+    /// The player's answer to "Keep these settings?" after a graphics
+    /// change slowed the game down (`screens::graphics::KeepSettings`):
+    /// true keeps the change, false puts the settings back.
+    KeepGraphics(bool),
     /// Show the party's nth member on the in-game pages (`ViewModel::party`).
     View(usize),
     /// A conversation's answer: the nth reply offered (from 0), or none to

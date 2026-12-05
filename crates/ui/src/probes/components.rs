@@ -54,7 +54,10 @@ pub(super) fn slider() -> Vec<Check> {
             .map(|quad| quad.rect[0])
             .collect();
         lefts.sort_by(f32::total_cmp);
-        let colour = out.quads.first().map(|quad| [quad.color[0], quad.color[1], quad.color[2]]);
+        let colour = out
+            .quads
+            .first()
+            .map(|quad| [quad.color[0], quad.color[1], quad.color[2]]);
         (lefts, colour, out.quads.len())
     };
     let squares = Some("squares");

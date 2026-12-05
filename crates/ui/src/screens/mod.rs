@@ -176,6 +176,10 @@ pub const SCREENS: &[Registered] = &[
     }),
     screen("options_graphics", |vm| boxed(graphics::Graphics::new(vm)))
         .stands_in(graphics::stand_in),
+    screen(graphics::KEEP_SETTINGS, |_| {
+        boxed(graphics::KeepSettings::new())
+    })
+    .stands_in(graphics::keep_stand_in),
     screen("main_menu", |_| boxed(main_menu::MainMenu)),
     screen("layout_test", |_| boxed(layout_test::LayoutTest::new())),
     screen("join", |_| boxed(join::Join::new())),

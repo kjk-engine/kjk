@@ -2094,8 +2094,12 @@ pub(super) fn display_options() -> Vec<Check> {
     let quieter = sound.step(&mut assets, &loud, &keys(&[Key::Left])).intents;
     let graphics_assets = || {
         let mut assets = Fake::new();
-        assets.layouts.insert("kjk:graphics_page", graphics_layout());
-        assets.layouts.insert("kjk:graphics_datapad", graphics_layout());
+        assets
+            .layouts
+            .insert("kjk:graphics_page", graphics_layout());
+        assets
+            .layouts
+            .insert("kjk:graphics_datapad", graphics_layout());
         assets
     };
     let setting = |key: &str, value: &str| (key.to_string(), value.to_string());
@@ -2105,7 +2109,8 @@ pub(super) fn display_options() -> Vec<Check> {
         label: format!("{mode} {size}"),
         current,
     };
-    let offered = |values: &[&str]| -> Vec<String> { values.iter().map(|value| value.to_string()).collect() };
+    let offered =
+        |values: &[&str]| -> Vec<String> { values.iter().map(|value| value.to_string()).collect() };
     let taa_only = offered(&[
         "1",
         "2",
@@ -2117,7 +2122,10 @@ pub(super) fn display_options() -> Vec<Check> {
         "taa_ultra_performance",
     ]);
     let vm_with = |pairs: &[(&str, &str)]| ViewModel {
-        settings: pairs.iter().map(|(key, value)| setting(key, value)).collect(),
+        settings: pairs
+            .iter()
+            .map(|(key, value)| setting(key, value))
+            .collect(),
         displays: vec![
             choice("window", "1280x720", true),
             choice("window", "1920x1080", false),
@@ -2127,10 +2135,9 @@ pub(super) fn display_options() -> Vec<Check> {
         ..ViewModel::default()
     };
     let words = |stack: &Stack, vm: &ViewModel, tag: &str| {
-        stack
-            .text_of(tag, vm)
-            .map(|text| String::from_utf8_lossy(&text).into_owned())
-            .unwrap_or_default()
+        stack.text_of(tag, vm).map_or_else(String::new, |text| {
+            String::from_utf8_lossy(&text).into_owned()
+        })
     };
     // The menu on `vm`, its tab `tab` open, the focus on row `row`. A
     // pressed tab keeps the focus, and Down takes it to the first row.
@@ -2177,13 +2184,7 @@ pub(super) fn display_options() -> Vec<Check> {
     let past_unoffered = stepped(&balanced, 1, 2, Key::Right);
     let tier_on = stepped(&balanced, 1, 3, Key::Right);
     let with_dlss = ViewModel {
-        antialias: offered(&[
-            "1",
-            "taa",
-            "taa_balanced",
-            "dlss_quality",
-            "dlss_balanced",
-        ]),
+        antialias: offered(&["1", "taa", "taa_balanced", "dlss_quality", "dlss_balanced"]),
         ..balanced.clone()
     };
     let to_dlss = stepped(&with_dlss, 1, 2, Key::Right);
@@ -2195,7 +2196,11 @@ pub(super) fn display_options() -> Vec<Check> {
     let locked_step = stepped(&classic, 2, 0, Key::Right);
 
     let (mut display, mut display_assets) = at_row(&plain, 0, 0);
-    let staged = settings_of(&display.step(&mut display_assets, &plain, &keys(&[Key::Right])).intents);
+    let staged = settings_of(
+        &display
+            .step(&mut display_assets, &plain, &keys(&[Key::Right]))
+            .intents,
+    );
     let staged_shown = words(&display, &plain, "LBL_VAL0");
     let apply_ready = display
         .state_of("BTN_APPLY", &plain)
@@ -2206,9 +2211,9 @@ pub(super) fn display_options() -> Vec<Check> {
 
     let gamma = stepped(&plain, 0, 4, Key::Right);
     let (gamma_menu, _) = at_row(&plain, 0, 4);
-    let squares = gamma_menu.state_of("SLI_ROW4", &plain).map(|state| {
-        (state.value, state.value_named("centre"))
-    });
+    let squares = gamma_menu
+        .state_of("SLI_ROW4", &plain)
+        .map(|state| (state.value, state.value_named("centre")));
 
     let (mut reset_menu, mut reset_assets) = at_row(&plain, 1, 0);
     let reset = press(&mut reset_menu, &mut reset_assets, &plain, "BTN_DEFAULT");
@@ -2250,7 +2255,11 @@ pub(super) fn display_options() -> Vec<Check> {
         wide.layers.first().map(|layer| layer.quads.len()),
     );
     in_play.press("BTN_VIEW");
-    let asked = settings_of(&in_play.step(&mut play_assets, &playing, &window(1920.0, 1080.0)).intents);
+    let asked = settings_of(
+        &in_play
+            .step(&mut play_assets, &playing, &window(1920.0, 1080.0))
+            .intents,
+    );
     in_play.step(&mut play_assets, &playing, &window(1440.0, 1080.0));
     let narrow = (
         in_play.layouts().last().map(str::to_string),
@@ -2259,9 +2268,8 @@ pub(super) fn display_options() -> Vec<Check> {
             .map(|state| state.disabled),
     );
 
-    vec![
-        check("display_options", {
-            expect(
+    vec![check("display_options", {
+        expect(
                 &format!("the music down from full: {quieter:?}"),
                 quieter == vec![Intent::Setting("sound.music".into(), "0.95".into())],
             )
@@ -2420,8 +2428,7 @@ pub(super) fn display_options() -> Vec<Check> {
                 "tabs, anti-aliasing's two rows, locks, Apply, sliders, defaults, ray-traced rows, the datapad and the page"
                     .into()
             })
-        }),
-    ]
+    })]
 }
 
 /// The graphics menu's layout as the probes make it: its title, tabs, the
@@ -2559,7 +2566,12 @@ pub(super) fn interface_options() -> Vec<Check> {
         ),
     );
     let mut options = opened("options", &mut assets, &vm);
-    press(&mut options, &mut assets, &vm, crate::screens::options::INTERFACE_BUTTON);
+    press(
+        &mut options,
+        &mut assets,
+        &vm,
+        crate::screens::options::INTERFACE_BUTTON,
+    );
     options.step(&mut assets, &vm, &keys(&[]));
     let reached = options.top().map(|screen| screen.0);
     let mut page = opened("options_interface", &mut assets, &vm);

@@ -129,11 +129,13 @@ impl Component for Datapad {
             out.quads.push(Quad::image(screen, tint, [1.0; 4]));
         }
         if let Some(edges) = made(EDGES) {
-            out.quads.push(Quad::image(screen, edges, [0.0, 0.0, 0.0, 1.0]));
+            out.quads
+                .push(Quad::image(screen, edges, [0.0, 0.0, 0.0, 1.0]));
         }
         let lines_high = (screen[3] / pixel).round().max(1.0) as u32;
         if let Some(lines) = made(&format!("{LINES}{lines_high}")) {
-            out.quads.push(Quad::image(screen, lines, [0.0, 0.0, 0.0, 1.0]));
+            out.quads
+                .push(Quad::image(screen, lines, [0.0, 0.0, 0.0, 1.0]));
         }
         if let Some(glare) = made(GLARE) {
             for ([across, down], [x, y], alpha) in GLARES {
@@ -142,7 +144,12 @@ impl Component for Datapad {
                 out.quads.push(Quad {
                     clip: Some(screen),
                     ..Quad::image(
-                        [centre[0] - across, centre[1] - down, 2.0 * across, 2.0 * down],
+                        [
+                            centre[0] - across,
+                            centre[1] - down,
+                            2.0 * across,
+                            2.0 * down,
+                        ],
                         glare,
                         [1.0, 1.0, 1.0, alpha],
                     )
@@ -166,13 +173,20 @@ impl Component for Datapad {
 pub fn made(name: &str, recoloured: bool) -> Option<crate::icons::Drawn> {
     let name = name.strip_prefix(PREFIX)?;
     if let Some(high) = name.strip_prefix(BODY_NAME) {
-        let high: u32 = high.parse().ok().filter(|high| (16..=8640).contains(high))?;
+        let high: u32 = high
+            .parse()
+            .ok()
+            .filter(|high| (16..=8640).contains(high))?;
         return body(recoloured, high);
     }
     if let Some(high) = name.strip_prefix(LINES) {
         let high: u32 = high.parse().ok().filter(|high| (1..=8640).contains(high))?;
         let rows = (0..high).flat_map(|row| {
-            let alpha = if row % LINE_EVERY == 0 { LINE_ALPHA } else { 0.0 };
+            let alpha = if row % LINE_EVERY == 0 {
+                LINE_ALPHA
+            } else {
+                0.0
+            };
             [255, 255, 255, byte(alpha)]
         });
         return Some((1, high, rows.collect()));
@@ -344,7 +358,11 @@ fn resample(rgba: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
             let alpha = sum[3].clamp(0.0, 1.0);
             let at = (y * dw + x) * 4;
             for channel in 0..3 {
-                let colour = if alpha > 0.0 { sum[channel] / alpha } else { 0.0 };
+                let colour = if alpha > 0.0 {
+                    sum[channel] / alpha
+                } else {
+                    0.0
+                };
                 out[at + channel] = colour.round().clamp(0.0, 255.0) as u8;
             }
             out[at + 3] = (alpha * 255.0).round() as u8;
@@ -358,20 +376,32 @@ fn resample(rgba: &[u8], from: (u32, u32), to: (u32, u32)) -> Vec<u8> {
 /// in the screen's opening and solid on its metal; the scan lines one in
 /// three; and each game's own tint.
 pub(crate) fn probe() -> Result<String, String> {
-    let alpha = |drawn: &crate::icons::Drawn, x: u32, y: u32| drawn.2[((y * drawn.0 + x) * 4 + 3) as usize];
+    let alpha =
+        |drawn: &crate::icons::Drawn, x: u32, y: u32| drawn.2[((y * drawn.0 + x) * 4 + 3) as usize];
     for recoloured in [true, false] {
         for high in [800, 1080, 1440, 2160] {
             let name = format!("{PREFIX}{BODY_NAME}{high}");
             let drawn = made(&name, recoloured).ok_or(format!("{name} is not made"))?;
             let wide = (BODY[0] * high as f32 / BODY[1]).round() as u32;
             if (drawn.0, drawn.1) != (wide, high) {
-                return Err(format!("{name} is {} by {}, not {wide} by {high}", drawn.0, drawn.1));
+                return Err(format!(
+                    "{name} is {} by {}, not {wide} by {high}",
+                    drawn.0, drawn.1
+                ));
             }
             let scale = high as f32 / BODY[1];
-            let middle = (((OPENING[0] + OPENING[2]) / 2.0 * scale) as u32, ((OPENING[1] + OPENING[3]) / 2.0 * scale) as u32);
-            let metal = ((OPENING[0] / 2.0 * scale) as u32, ((OPENING[1] + OPENING[3]) / 2.0 * scale) as u32);
+            let middle = (
+                ((OPENING[0] + OPENING[2]) / 2.0 * scale) as u32,
+                ((OPENING[1] + OPENING[3]) / 2.0 * scale) as u32,
+            );
+            let metal = (
+                (OPENING[0] / 2.0 * scale) as u32,
+                ((OPENING[1] + OPENING[3]) / 2.0 * scale) as u32,
+            );
             if alpha(&drawn, middle.0, middle.1) != 0 || alpha(&drawn, metal.0, metal.1) != 255 {
-                return Err(format!("{name} is not clear in its opening and solid on its metal"));
+                return Err(format!(
+                    "{name} is not clear in its opening and solid on its metal"
+                ));
             }
         }
     }
