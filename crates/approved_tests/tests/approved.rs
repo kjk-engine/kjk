@@ -453,6 +453,18 @@ fn photo_camera() {
     probed("photo camera", &kjk_game::photo_mode::camera_probes(), 18);
 }
 
+/// Report capture and `camera.txt` (`kjk_game::report::probes`): `camera.txt`
+/// records the live `SceneCamera` pose across all four yaw quadrants and
+/// positive/negative pitch without `scene::fly` overwriting it with stale
+/// `FlyCamera` angles. Needs `--features rig`; no installs.
+#[test]
+fn report_camera() {
+    #[cfg(not(feature = "rig"))]
+    println!("report_camera skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("report", &kjk_game::report::probes(), 13);
+}
+
 /// Both blades of a double-bladed lightsaber whose blade nodes share one
 /// name (`kjk_game::weapons::blade_probes`). Lightsaber Hilt Variety names
 /// all eight blade nodes of its double-bladed hilts `plane239`, and kjk
