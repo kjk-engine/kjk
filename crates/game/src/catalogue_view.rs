@@ -519,7 +519,8 @@ impl Catalogue {
         }
         let (stack, vm) = self.staged.stack_mut();
         match words.as_slice() {
-            ["press", tag, after @ ..] => crate::ui_view::press(stack, tag, after.first().copied()),
+            ["press", tag] => crate::ui_view::press(stack, tag, None),
+            ["press", tag, after] => crate::ui_view::press(stack, tag, Some(after)),
             ["double", tag, row] => match row.parse() {
                 Ok(row) => stack.double(tag, row),
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),

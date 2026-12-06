@@ -737,7 +737,8 @@ fn requests(
                     Err(why) => warn!(target: "console", "ui capture: {why}"),
                 }
             }
-            ["press", tag, after @ ..] => press(&mut ui.stack, tag, after.first().copied()),
+            ["press", tag] => press(&mut ui.stack, tag, None),
+            ["press", tag, after] => press(&mut ui.stack, tag, Some(after)),
             ["double", tag, row] => match row.parse() {
                 Ok(row) => ui.stack.double(tag, row),
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),
