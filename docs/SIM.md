@@ -304,6 +304,16 @@ snapshot or a save, and a level's mods are not part of its digest. A world
 built from a snapshot, a save or a recording gets its hooks from the level
 it is built in.
 
+A prediction step runs four of the five hook sites not at all. The status
+and damage hooks do not run, because `world::harm::hurt` and
+`world::objects` return at once in a prediction. The power hook does not
+run, because `scripts::scripts` runs only on the authority. The enemy
+tactic hook does not run, because `minds::think` runs only on the
+authority. The lightsaber move hook does run in a prediction, in
+`move_actors` and in `sabers::sabers`. A client's rewind therefore runs
+every lightsaber move hook again for each tick it steps again
+(`docs/wasm-host-findings.md`).
+
 With every list empty, each hook site asks `HookList::is_empty` once and
 does nothing else. The site does not build the slice of lasting effects
 either, and the enemy tactic site does not build its `AiView`. A world with no hooks therefore steps bit for bit as it did before

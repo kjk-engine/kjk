@@ -10,6 +10,7 @@ use kjk_game::lifecycle::Installer;
 /// The level a snapshot is in (its module planned here, entered at its
 /// entry, for `seats` players, its encounters for the players it was
 /// planned for), checked to be the one the snapshot names.
+#[cfg(feature = "probes")]
 pub fn level_of_place(
     installer: &Installer,
     place: &sim::Place,
@@ -88,6 +89,7 @@ impl Installers {
     /// arena, the movement course, or its module, planned for `seats`
     /// players; refused unless it is the very level named
     /// (`LevelId::check`).
+    #[cfg(feature = "probes")]
     pub(crate) fn level_named(
         &mut self,
         discovery: &vfs::Discovery,
@@ -95,12 +97,43 @@ impl Installers {
         place: Option<&sim::Place>,
         seats: u8,
     ) -> Result<Level, String> {
-        let level = match place {
-            Some(place) => level_of_place(&*self.get(discovery, &place.game)?, place, seats)?,
-            None => self.level(discovery, id, None, seats)?,
-        };
+        let level = self.named_unchecked(discovery, id, place, seats)?;
         id.check(&level).map_err(|error| error.to_string())?;
         Ok(level)
+    }
+
+    /// The level `recording` starts in, built unchecked and then checked by
+    /// `Recording::check_level`. The mod profile is checked before the
+    /// level's data, so a recording made with other mods is refused with
+    /// the profile's message.
+    pub(crate) fn recording_level(
+        &mut self,
+        discovery: &vfs::Discovery,
+        recording: &sim::Recording,
+    ) -> Result<Level, String> {
+        let level = self.level(
+            discovery,
+            &recording.level,
+            recording.start.place.as_ref(),
+            recording.start.seats(),
+        )?;
+        recording.check_level(&level)?;
+        Ok(level)
+    }
+
+    /// `level_named` before its check.
+    #[cfg(feature = "probes")]
+    fn named_unchecked(
+        &mut self,
+        discovery: &vfs::Discovery,
+        id: &sim::LevelId,
+        place: Option<&sim::Place>,
+        seats: u8,
+    ) -> Result<Level, String> {
+        match place {
+            Some(place) => level_of_place(&*self.get(discovery, &place.game)?, place, seats),
+            None => self.level(discovery, id, None, seats),
+        }
     }
 
     /// The same, unchecked: the level this machine's data makes of it,

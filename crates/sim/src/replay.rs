@@ -287,6 +287,17 @@ impl Recording {
         ))
     }
 
+    /// Whether the recording may play in `level`. Three checks run in this
+    /// order: the mod profile (`check_profile`), the level's data
+    /// (`LevelId::check`) and the stance sets (`check_stances`). The profile
+    /// is checked first, because a mod changes the level's data too, and
+    /// only the profile's message names the fix.
+    pub fn check_level(&self, level: &Level) -> Result<(), String> {
+        self.check_profile(level)?;
+        self.level.check(level).map_err(|error| error.to_string())?;
+        self.check_stances(level).map_err(|error| error.to_string())
+    }
+
     /// Steps the recording from its start in `level`; the final snapshot,
     /// or where it diverged. A recording that installs modules needs
     /// `play_with`.
@@ -341,11 +352,7 @@ impl Recording {
             reason: Some(reason),
         };
         if check_data {
-            self.level
-                .check(level)
-                .and_then(|()| self.check_stances(level))
-                .map_err(|error| error.to_string())
-                .and_then(|()| self.check_profile(level))
+            self.check_level(level)
                 .map_err(|error| failed(self.start.tick, error))?;
         }
         // The companions' kept templates the level lacks, as an install and

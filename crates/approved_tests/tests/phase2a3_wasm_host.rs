@@ -16,7 +16,6 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use sim_core::hooks::wasm::{
@@ -42,28 +41,12 @@ use wasm_host::{
 
 /// The test guests' names, as their crates and their `.wasm` files are
 /// named.
-const GUESTS: [&str; 4] = ["doubler", "counter", "spin", "trig"];
+const GUESTS: [&str; 5] = ["doubler", "counter", "spin", "trig", "tally"];
 
-/// The folder of the built guests, or `None` (with a message) where they
-/// cannot be built (`approved_tests::build_wasm`). They are built once per
-/// run, into the test's scratch folder.
-fn built_guests() -> Option<&'static PathBuf> {
-    static BUILT: OnceLock<Option<PathBuf>> = OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            approved_tests::build_wasm(
-                &approved_tests::workspace().join("crates/wasm_host/guests"),
-                &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wasm-guests"),
-            )
-        })
-        .as_ref()
-}
-
-/// The bytes of the guest `name`, or `None` where the guests cannot be
-/// built.
+/// The bytes of the guest `name`, or `None` (with a message) where the
+/// guests cannot be built (`approved_tests::test_guest`).
 fn guest_bytes(name: &str) -> Option<Vec<u8>> {
-    let dir = built_guests()?;
-    Some(std::fs::read(dir.join(format!("{name}.wasm"))).expect("a built guest"))
+    approved_tests::test_guest(env!("CARGO_TARGET_TMPDIR"), name)
 }
 
 /// A host without a compiled-module cache.
@@ -1120,7 +1103,7 @@ fn digest(text: &str) -> String {
 #[test]
 fn outputs_have_the_pinned_digest() {
     const OUTPUTS: &str = "aa33cbd07e22c0274cea49ced5cd95799adb58dc573a225854e4cdb69c2c60f9";
-    const BINARIES: &str = "5371ccdb11ad8787e8e6b484d4032b7b15bc16f654db0e6f4f7aad55dd638940";
+    const BINARIES: &str = "f00419602c9b9af281341a04aaafed9a92eb8f0bfce5392cd82fa21bdb51e3f0";
     let host = host();
     let Some(outputs) = pinned_outputs(&host) else {
         return;
