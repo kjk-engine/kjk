@@ -91,6 +91,7 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("sway.wesl", include_str!("sway.wesl")),
     ("ui.wesl", include_str!("ui.wesl")),
     ("ui_composite.wesl", include_str!("ui_composite.wesl")),
+    ("ui_over.wesl", include_str!("ui_over.wesl")),
     ("upscale.wesl", include_str!("upscale.wesl")),
     ("sharpen.wesl", include_str!("sharpen.wesl")),
     ("video_effect.wesl", include_str!("video_effect.wesl")),
