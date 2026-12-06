@@ -197,6 +197,9 @@ struct Change {
     times: Vec<f32>,
 }
 
+/// The graphics menu's screen.
+const GRAPHICS: &str = "options_graphics";
+
 /// The start of the names of the graphics menu's tabs, as Defaults resets
 /// them (`settings::page_keys`).
 const GRAPHICS_PAGES: &str = "options_graphics_";
@@ -317,16 +320,21 @@ fn guard(
         _ => true,
     });
     if !docked {
+        // The box stops asking when the datapad turns into the page, as a
+        // conversation that starts does, and the change goes back. The page
+        // then says so, as after Undo.
+        let mut reverted = ui.vm.graphics_reverted && ui.stack.has(GRAPHICS);
         if guard.asking.is_some() {
             if let Some(change) = guard.change.take() {
                 intents.0.extend(undone(change.before, &ui.vm.settings));
+                reverted = true;
             }
             intents.0.push(forget_undo());
         }
         *guard = Guard::default();
         measuring.set_if_neq(Measuring::default());
-        if ui.vm.graphics_reverted {
-            ui.vm.graphics_reverted = false;
+        if ui.vm.graphics_reverted != reverted {
+            ui.vm.graphics_reverted = reverted;
         }
         return;
     }
