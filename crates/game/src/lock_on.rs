@@ -100,6 +100,10 @@ const GIVE_YAW_DEG: f32 = 4.2;
 const SWAP_HOLD_ACROSS: f32 = 0.75;
 const SWAP_HOLD_UP: f32 = 0.85;
 
+/// The widest screen the hold's part of it grows with (16:9): on a wider
+/// one it keeps a 16:9 screen's width in the middle.
+const WIDEST_HOLD_ASPECT: f32 = 16.0 / 9.0;
+
 /// How much longer than the view's turn onto an object stepped to
 /// (`target_view::turn_ms`) the camera's turn onto another enemy takes, and
 /// the least it takes (ms): a slower glide, never a flick.
@@ -390,16 +394,24 @@ impl Eye<'_> {
 
     /// Whether `at` (the game's space, metres) stands well inside the
     /// screen: within `SWAP_HOLD_ACROSS` of the way from the middle to the
-    /// left or right edge, and `SWAP_HOLD_UP` of the way to the top or
-    /// bottom.
+    /// left or right edge (of a 16:9 screen at most, `WIDEST_HOLD_ASPECT`),
+    /// and `SWAP_HOLD_UP` of the way to the top or bottom.
     fn well_inside(&self, at: [f32; 3]) -> bool {
         let bevy = crate::scene::game_to_bevy() * Vec3::from_array(at);
         if self.place.affine().inverse().transform_point3(bevy).z > 0.0 {
             return false;
         }
+        // Across, measured in heights (the view's angles), and never wider
+        // than on a 16:9 screen: an ultrawide one holds for the same part
+        // of the view, not more of it.
+        let aspect = self
+            .camera
+            .logical_viewport_size()
+            .map_or(WIDEST_HOLD_ASPECT, |size| size.x / size.y.max(1.0));
+        let across = SWAP_HOLD_ACROSS * aspect.min(WIDEST_HOLD_ASPECT);
         self.camera
             .world_to_ndc(self.place, bevy)
-            .is_some_and(|ndc| ndc.x.abs() <= SWAP_HOLD_ACROSS && ndc.y.abs() <= SWAP_HOLD_UP)
+            .is_some_and(|ndc| (ndc.x * aspect).abs() <= across && ndc.y.abs() <= SWAP_HOLD_UP)
     }
 
     /// The angle (degrees) between the camera's line and the way to `at`.
