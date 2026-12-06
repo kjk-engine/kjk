@@ -38,7 +38,7 @@ use asset_ja::fx::Rng;
 use bevy::prelude::*;
 use fmt_odyssey::ResType;
 use fmt_odyssey::twoda::TwoDa;
-use sim::combat::Delivery;
+use sim::combat::saber::Kit;
 use sim::inventory::Catalog;
 use sim::module::ObjectKind;
 use sim::{EntityState, Instances, Kind, Snapshot};
@@ -235,7 +235,8 @@ impl WeaponSounds {
     }
 
     /// The row `entity`'s blows sound by (`snapshot`'s, `objects` its
-    /// instances); `None` for a lightsaber.
+    /// instances); `None` for a lightsaber, also one drawn in the other
+    /// hand beside a vibroblade (`Kit::saber`).
     pub fn row(
         &self,
         entity: &EntityState,
@@ -243,11 +244,16 @@ impl WeaponSounds {
         objects: &Instances,
     ) -> Option<usize> {
         let sheet = crate::cast::sheet(entity, objects);
-        let hand = entity.fighter.map_or(0, |f| usize::from(f.hand).min(1));
-        let weapon = sheet.weapons[hand].or(sheet.weapons[0]);
-        if weapon.is_some_and(|weapon| matches!(weapon.delivery, Delivery::Saber(_))) {
+        // The hand out, or the right hand when the hand out is empty.
+        let hand = entity
+            .fighter
+            .map(|f| f.hand.min(1))
+            .filter(|&hand| sheet.weapons[usize::from(hand)].is_some())
+            .unwrap_or(0);
+        if Kit::of(&sheet).saber(hand).is_some() {
             return None;
         }
+        let weapon = sheet.weapons[usize::from(hand)];
         let own = appearance(entity, snapshot, objects)
             .and_then(|row| self.set(row))
             .and_then(|set| set.1)

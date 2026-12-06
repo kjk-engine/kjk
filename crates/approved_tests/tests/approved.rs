@@ -997,7 +997,7 @@ fn capsule_shadows() {
     #[cfg(not(feature = "rig"))]
     println!("capsule_shadows skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("capsule shadows", &kjk::probes::capsule_shadows(), 9);
+    probed("capsule shadows", &kjk::probes::capsule_shadows(), 13);
 }
 
 /// The lights of lasting script effects (`kjk::probes::stacked_effect_lights`),
@@ -11768,6 +11768,15 @@ fn single_player_pick_records_reply() {
 }
 
 #[test]
+fn picked_reply_survives_recording() {
+    probed(
+        "picked reply survives recording",
+        &sim::talk_end_probes::picked_reply_survives_recording_probes(),
+        2,
+    );
+}
+
+#[test]
 fn current_planet_travel_refused() {
     probed(
         "current planet travel refused",
@@ -12029,4 +12038,173 @@ fn covers_world_distinguishes_opaque_menus_popups_and_quiet_screens() {
     assert!(stack.open("inventory", &vm));
     stack.step(&mut assets, &vm, &input);
     assert!(stack.covers_world());
+}
+
+/// A character's streamed lightning and drain strikes (`ForceState::streams`)
+/// come back from a snapshot exactly as they were, and go on exactly as in
+/// the world that made the snapshot. Each case is a list of steps. A step
+/// starts a strike's stream or deals the slices that are due. One state
+/// takes the steps alone. A second state takes the same steps and goes
+/// through a snapshot's bytes after each one. Every step must return the
+/// same slices from both, and the two states must stay equal. Two worlds,
+/// one restored from the case's last snapshot and one from its decoded
+/// bytes, are then stepped for three seconds and must stay equal.
+#[test]
+fn streams_survive_a_snapshot() {
+    use sim::combat::force::{Flow, ForceState};
+
+    const EVERY_MS: u64 = 250;
+    const SLICES: u8 = 8;
+    const TOTAL: i32 = 800;
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        /// A strike from this caster of this kind, at this time.
+        Start(u32, Flow, u64),
+        /// The slices due by this time.
+        Deal(u64),
+    }
+    use Step::{Deal, Start};
+
+    fn take(state: &mut ForceState, step: Step) -> Vec<(sim::SimId, Flow, i32)> {
+        match step {
+            Start(by, flow, at) => {
+                let by = sim::SimId(by);
+                let first = state.stream(by, flow, TOTAL, SLICES, (at, EVERY_MS));
+                vec![(by, flow, first)]
+            }
+            Deal(until) => state.due_slices(until, EVERY_MS),
+        }
+    }
+
+    let hurt = Flow::Hurt(None);
+    let cases: [(&str, &[Step]); 5] = [
+        (
+            "one stream runs out",
+            &[Start(1, hurt, 0), Deal(250), Deal(1750), Deal(4000)],
+        ),
+        (
+            "the first of two ends, then a third starts",
+            &[
+                Start(1, hurt, 0),
+                Start(2, hurt, 1000),
+                Deal(1750),
+                Start(3, hurt, 1800),
+                Deal(2050),
+                Deal(5000),
+            ],
+        ),
+        (
+            "the middle of three ends, then a fourth starts",
+            &[
+                Start(1, Flow::Heal, 0),
+                Start(2, hurt, 100),
+                Start(3, Flow::Pool, 200),
+                Start(1, Flow::Heal, 1000),
+                Deal(1850),
+                Start(4, hurt, 1900),
+                Deal(2150),
+                Deal(6000),
+            ],
+        ),
+        (
+            "two end at once, then two start",
+            &[
+                Start(1, hurt, 0),
+                Start(2, hurt, 0),
+                Start(3, hurt, 500),
+                Start(1, Flow::Heal, 500),
+                Deal(1750),
+                Start(2, Flow::Pool, 1800),
+                Start(3, Flow::Heal, 1800),
+                Deal(2300),
+                Deal(6000),
+            ],
+        ),
+        (
+            "a fifth strike finds every slot taken",
+            &[
+                Start(1, hurt, 0),
+                Start(2, hurt, 0),
+                Start(3, hurt, 0),
+                Start(0, hurt, 0),
+                Start(1, Flow::Heal, 0),
+                Deal(500),
+                Deal(1750),
+                Start(1, Flow::Heal, 1800),
+                Deal(6000),
+            ],
+        ),
+    ];
+
+    let setup = Setup::pinned();
+    let arena = sim::Level::arena();
+    let base = sim::SimWorld::new(setup.world, arena.clone())
+        .expect("an arena world")
+        .snapshot();
+    let target = base
+        .entities
+        .iter()
+        .position(|entity| entity.fighter.is_some())
+        .expect("a fighter in the arena");
+    // The state inside a snapshot, and inside the snapshot its bytes decode to.
+    let stored = |state: ForceState| {
+        let mut snapshot = base.clone();
+        snapshot.entities[target]
+            .fighter
+            .as_mut()
+            .expect("a fighter")
+            .force = state;
+        let decoded = sim::Snapshot::decode(&snapshot.encode()).expect("its own bytes");
+        (snapshot, decoded)
+    };
+
+    for (name, steps) in cases {
+        let mut live = ForceState::default();
+        let mut loaded = ForceState::default();
+        for (at, step) in steps.iter().enumerate() {
+            assert_eq!(
+                take(&mut live, *step),
+                take(&mut loaded, *step),
+                "{name}: step {at} ({step:?}) dealt other slices after a snapshot"
+            );
+            let (snapshot, decoded) = stored(loaded);
+            assert_eq!(
+                decoded, snapshot,
+                "{name}: the snapshot after step {at} ({step:?}) did not come back as it was"
+            );
+            loaded = decoded.entities[target].fighter.expect("a fighter").force;
+            assert_eq!(
+                loaded, live,
+                "{name}: the streams after step {at} ({step:?}) changed in a snapshot"
+            );
+        }
+
+        // The streams as they stood before the case's last two steps, in
+        // two worlds that deal them out.
+        let mut state = ForceState::default();
+        for step in &steps[..steps.len() - 2] {
+            take(&mut state, *step);
+        }
+        let (snapshot, decoded) = stored(state);
+        let mut worlds = [snapshot, decoded].map(|start| {
+            sim::SimWorld::from_snapshot(&start, arena.clone()).expect("a world from a snapshot")
+        });
+        let from = base.tick;
+        for tick in from + 1..=from + 375 {
+            let [made, restored] = worlds.each_mut().map(|world| {
+                sim::step(
+                    world,
+                    tick,
+                    &sim::TickInput::default(),
+                    setup.rate.msec(tick),
+                    sim::StepReason::Authority,
+                )
+            });
+            assert_eq!(
+                restored, made,
+                "{name}: the world restored from the snapshot's bytes went another way at tick {tick}"
+            );
+        }
+    }
 }

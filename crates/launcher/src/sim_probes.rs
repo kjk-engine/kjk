@@ -43,12 +43,14 @@ const GROUPS: &[Group] = &[
     ("klm lightmap", klm_lightmap_probes),
     ("light probes", kjk_game::light_probes::probes::probes),
     ("particle light", kjk_game::particle_light::probes),
+    ("particle trim", kjk_game::model_fx::particle_trim_probes),
     ("ui material", kjk_game::ui_material::probes),
     (
         "catalogue commands",
         kjk_game::catalogue_view::command_probes,
     ),
     ("cut-out surfaces", kjk_game::material::cutout_probes),
+    ("alpha mips", kjk_game::scene::alpha_mip_probes),
     ("texture sort key", kjk_game::material::sort_key_probes),
     ("room objects", kjk_game::material::room_object_probes),
     ("scene visuals", kjk_game::scene::visual_probes),
@@ -120,6 +122,7 @@ const GROUPS: &[Group] = &[
     ("crash", kjk_game::crash::probes),
     ("shader bounds", kjk_game::shader_checks::probes),
     ("render facts", kjk_game::render_facts::probes),
+    ("room queries", kjk_game::room_query_probes),
     ("autosave", kjk_game::sim_host::autosave_probes),
     ("solo reload", kjk_game::solo_reload_probes),
     (

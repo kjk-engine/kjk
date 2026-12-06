@@ -200,6 +200,12 @@ impl Holdings {
         }
     }
 
+    /// Whether character `id`'s weapons are carried out of a fight in the
+    /// hands it holds them in now (`Hands::carries`).
+    pub fn carries(&self, id: SimId) -> Option<bool> {
+        Some(self.held.get(&id)?.hands.carries)
+    }
+
     pub fn wielded(&self, id: SimId) -> Option<&Wielded> {
         Some(&self.held.get(&id)?.wielded)
     }

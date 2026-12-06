@@ -20,7 +20,8 @@ use std::collections::BTreeMap;
 
 use asset_ja::fx::{self, Kind, Rng};
 use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
@@ -177,7 +178,8 @@ impl ShaderMeshes {
                     MeshMaterial3d(material),
                     Transform::IDENTITY,
                     Visibility::Hidden,
-                    NoFrustumCulling,
+                    Aabb::default(),
+                    NoAutoAabb,
                     crate::legacy_blend::DynamicLegacyBounds::Empty,
                 ))
                 .id();
@@ -207,6 +209,7 @@ impl ShaderMeshes {
         assets: SprayAssets,
         vis: &mut Query<(
             &mut Visibility,
+            &mut Aabb,
             &mut crate::legacy_blend::DynamicLegacyBounds,
         )>,
     ) {
@@ -225,13 +228,18 @@ impl ShaderMeshes {
                     crate::legacy_blend::DynamicLegacyBounds::Box,
                 )
             };
+            let next_aabb = match bounds {
+                crate::legacy_blend::DynamicLegacyBounds::Box(aabb) => aabb,
+                _ => Aabb::default(),
+            };
             let next_vis = if empty {
                 Visibility::Hidden
             } else {
                 Visibility::Inherited
             };
-            if let Ok((mut visibility, mut dyn_bounds)) = vis.get_mut(*entity) {
+            if let Ok((mut visibility, mut aabb, mut dyn_bounds)) = vis.get_mut(*entity) {
                 visibility.set_if_neq(next_vis);
+                aabb.set_if_neq(next_aabb);
                 dyn_bounds.set_if_neq(bounds);
             }
             let material = list.drawn().1;
@@ -331,7 +339,8 @@ pub fn spawn(
                 MeshMaterial3d(material),
                 Transform::IDENTITY,
                 Visibility::Hidden,
-                NoFrustumCulling,
+                Aabb::default(),
+                NoAutoAabb,
                 crate::legacy_blend::DynamicLegacyBounds::Empty,
                 SceneEntity,
             ))
@@ -393,7 +402,7 @@ pub(crate) fn material(
 /// Quads being gathered for one shader's mesh.
 #[derive(Default)]
 pub(crate) struct Batch {
-    positions: Vec<[f32; 3]>,
+    pub(crate) positions: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     colours: Vec<[f32; 4]>,
 }
@@ -622,6 +631,7 @@ fn draw_effects(
     room_light: ParticleLight,
     mut shader_vis: Query<(
         &mut Visibility,
+        &mut Aabb,
         &mut crate::legacy_blend::DynamicLegacyBounds,
     )>,
 ) {

@@ -435,6 +435,9 @@ fn pass(
     mut ctx: RenderContext,
 ) {
     let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
+    if crate::material::overdraw_debug() != 0 {
+        return;
+    }
     let visual = crate::visual_settings::active(visual.as_deref());
     let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
     let render = |id: Option<CachedRenderPipelineId>| id.and_then(|id| compiled.render(&cache, id));
