@@ -783,10 +783,7 @@ impl Screen for Graphics {
             "LBL_NAME#" if !row.sub => name(),
             "LBL_SUB#" if row.sub => name(),
             "LBL_DEC#" | "LBL_INC#" => ControlState {
-                look: Look {
-                    dimmed: locked,
-                    ..Look::default()
-                },
+                disabled: locked,
                 ..ControlState::default()
             },
             "LBL_VAL#" if !slider => ControlState {

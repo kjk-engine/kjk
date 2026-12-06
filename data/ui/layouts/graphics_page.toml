@@ -34,9 +34,9 @@ part = "optfeedback:LBL_BAR3"
 tag = "BTN_TAB0"
 part = "optionsmain:BTN_GAMEPLAY"
 left = 76
-top = 86
+top = 84
 width = 209
-height = 17
+height = 21
 text = ""
 frames = { dimension = 6 }
 move_to = { left = "BTN_TAB2", right = "BTN_TAB1", down = "BTN_ROW0" }
@@ -45,9 +45,9 @@ move_to = { left = "BTN_TAB2", right = "BTN_TAB1", down = "BTN_ROW0" }
 tag = "BTN_TAB1"
 part = "optionsmain:BTN_GAMEPLAY"
 left = 295
-top = 86
+top = 84
 width = 210
-height = 17
+height = 21
 text = ""
 frames = { dimension = 6 }
 move_to = { left = "BTN_TAB0", right = "BTN_TAB2", down = "BTN_ROW0" }
@@ -56,9 +56,9 @@ move_to = { left = "BTN_TAB0", right = "BTN_TAB2", down = "BTN_ROW0" }
 tag = "BTN_TAB2"
 part = "optionsmain:BTN_GAMEPLAY"
 left = 515
-top = 86
+top = 84
 width = 209
-height = 17
+height = 21
 text = ""
 frames = { dimension = 6 }
 move_to = { left = "BTN_TAB1", right = "BTN_TAB0", down = "BTN_ROW0" }
@@ -116,9 +116,9 @@ tag = "LBL_DEC#"
 part = "portcust:BTN_ARRL"
 kind = "label"
 left = 252
-top = 152
+top = 154
 width = 12
-height = 16
+height = 12
 
 [[repeat.control]]
 tag = "LBL_VAL#"
@@ -156,9 +156,9 @@ tag = "LBL_INC#"
 part = "portcust:BTN_ARRR"
 kind = "label"
 left = 370
-top = 152
+top = 154
 width = 12
-height = 16
+height = 12
 
 # The description of the row with the focus, in the page's right box.
 [[control]]
