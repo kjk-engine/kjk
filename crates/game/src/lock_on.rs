@@ -92,11 +92,13 @@ const FLICK_CONE_DEG: f32 = 45.0;
 /// difference (`LockOn::orbit`).
 const GIVE_YAW_DEG: f32 = 4.2;
 
-/// How far off the camera's line (degrees) an enemy the lock went to may
-/// stand for the camera to hold still, the reticle alone moving: one
-/// standing next to the enemy before. Further out, the camera turns onto
-/// it.
-const SWAP_HOLD_DEG: f32 = 25.0;
+/// How far toward the screen's edges (shares of the way from the middle)
+/// an enemy the lock went to may stand for the camera to hold still, the
+/// reticle alone moving: one in sight next to the enemy before, however
+/// close by and so far apart in degrees. Nearer the edge or off the screen,
+/// the camera turns onto it.
+const SWAP_HOLD_ACROSS: f32 = 0.75;
+const SWAP_HOLD_UP: f32 = 0.85;
 
 /// How much longer than the view's turn onto an object stepped to
 /// (`target_view::turn_ms`) the camera's turn onto another enemy takes, and
@@ -188,7 +190,8 @@ pub struct LockOn {
     /// (ms) and how long it has run.
     camera_turn: Option<(f32, f32, f32)>,
     /// The camera holds still after the lock went to an enemy within
-    /// `SWAP_HOLD_DEG` of its line, until that enemy drifts past it or back
+    /// the middle of the screen (`Eye::well_inside`), until that enemy drifts
+    /// out of it or back
     /// inside the give.
     holding: bool,
     /// The camera's turn round the character this frame while locked on
@@ -383,6 +386,20 @@ impl Eye<'_> {
             .logical_viewport_size()
             .map_or(1.0, |size| size.x / size.y.max(1.0));
         Some(Vec2::new(ndc.x * aspect, ndc.y))
+    }
+
+    /// Whether `at` (the game's space, metres) stands well inside the
+    /// screen: within `SWAP_HOLD_ACROSS` of the way from the middle to the
+    /// left or right edge, and `SWAP_HOLD_UP` of the way to the top or
+    /// bottom.
+    fn well_inside(&self, at: [f32; 3]) -> bool {
+        let bevy = crate::scene::game_to_bevy() * Vec3::from_array(at);
+        if self.place.affine().inverse().transform_point3(bevy).z > 0.0 {
+            return false;
+        }
+        self.camera
+            .world_to_ndc(self.place, bevy)
+            .is_some_and(|ndc| ndc.x.abs() <= SWAP_HOLD_ACROSS && ndc.y.abs() <= SWAP_HOLD_UP)
     }
 
     /// The angle (degrees) between the camera's line and the way to `at`.
@@ -838,19 +855,20 @@ fn steer(
     // facing (`camera_tune::steer`).
     let camera_yaw = lock.camera_yaw.unwrap_or(ps.view[1]);
     let off = sim::combat::mind::turn(yaw, camera_yaw);
-    // The lock gone to another enemy: one within `SWAP_HOLD_DEG` of the
-    // camera's line takes the reticle alone, and the camera holds still
+    // The lock gone to another enemy: one well inside the screen
+    // (`Eye::well_inside`) takes the reticle alone, and the camera holds still
     // (`LockOn::holding`). One further out, or one held for that drifts
     // past it, is turned onto at once, slowing all the way onto it
     // (`glide`), at half the speed of the view's turn onto an object stepped
     // to (`SWAP_TURN_SLOWER`, at least `SWAP_TURN_LEAST_MS`). Back inside the give, the camera
     // follows as before.
     let swapped = lock.swaps != swaps_before;
+    let inside = eye.well_inside(point.at);
     if swapped {
-        lock.holding = off.abs() <= SWAP_HOLD_DEG;
+        lock.holding = inside;
     }
-    let turn_now = lock.camera_turn.is_none()
-        && ((swapped && !lock.holding) || (lock.holding && off.abs() > SWAP_HOLD_DEG));
+    let turn_now =
+        lock.camera_turn.is_none() && ((swapped && !lock.holding) || (lock.holding && !inside));
     if turn_now {
         lock.holding = false;
         let span = (crate::target_view::turn_ms(Vec2::new(off, 0.0)) * SWAP_TURN_SLOWER)
