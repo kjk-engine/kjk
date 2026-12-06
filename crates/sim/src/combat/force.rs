@@ -1203,17 +1203,28 @@ impl ForceState {
 
     /// The slices due by `now` (who cast each, what it does and how much),
     /// the streams that dealt their last slice ended.
+    ///
+    /// The streams still running then move to the first slots, in the order
+    /// they had. A snapshot writes only the running streams and a load puts
+    /// them in the first slots, so a state with an empty slot before a
+    /// running stream would not come back from a snapshot as it was. The
+    /// next stream would then take another slot in the loaded world than in
+    /// the world that made the snapshot, and the two would deal their
+    /// slices in another order.
     pub fn due_slices(&mut self, now: u64, every_ms: u64) -> Vec<(SimId, Flow, i32)> {
         let mut due = Vec::new();
-        for slot in &mut self.streams {
-            let Some(stream) = slot else { continue };
+        let mut running = [None; STREAMS];
+        let mut count = 0;
+        for mut stream in self.streams.into_iter().flatten() {
             while let Some(slice) = stream.take(now, every_ms) {
                 due.push((stream.by, stream.flow, slice));
             }
-            if stream.slices == 0 {
-                *slot = None;
+            if stream.slices > 0 {
+                running[count] = Some(stream);
+                count += 1;
             }
         }
+        self.streams = running;
         due
     }
 

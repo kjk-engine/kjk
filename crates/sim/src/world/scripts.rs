@@ -2430,8 +2430,17 @@ impl SimWorld {
         self.world.resource_mut::<Scripts>().state.hints = hints;
     }
 
-    /// The scripts' state from a save.
-    pub fn set_script_state(&mut self, state: State) {
+    /// The scripts' state from a save or a recording.
+    ///
+    /// The reply last picked (`Talk::picked`) is not in the script state's
+    /// bytes. The snapshot carries it (`Told::picked`), so the world keeps
+    /// the one its snapshot shows. A state read back from bytes would
+    /// otherwise forget the reply, the next step would show none, and the
+    /// world would no longer hash as the world that was saved or recorded.
+    pub fn set_script_state(&mut self, mut state: State) {
+        if let Some(talking) = self.world.get_resource::<super::Talking>() {
+            state.talk.picked = talking.0.picked.clone();
+        }
         let factions = state.factions.clone();
         {
             let mut scripts = self.world.resource_mut::<Scripts>();
