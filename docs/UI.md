@@ -931,11 +931,13 @@ Running and checking:
     with the games' look or the glow.
   - Interaction reticle on enemies (`display.enemy_reticle`): a hostile
     target has the reticle too, in red. It starts off.
-  - Vanilla Reticle Appearance With Enemies
-    (`display.vanilla_enemy_reticle`): the reticle round a hostile target
-    keeps the games' look. It starts on (`draw::vanilla_enemy_reticle`).
-    Off, the reticle is replaced by a red glow round the target's
-    outline. The row does nothing while the reticle row above is off.
+  - Enemy reticle style (`display.enemy_reticle_style`): how a hostile
+    target's reticle is drawn (`draw::enemy_reticle_style`). Vanilla, the
+    default, is the games' combat reticle. Glow replaces it with a red glow
+    round the target's outline ("The target glow"). Dot draws the
+    crosshair's dot on the enemy's chest with a thin white ring round it.
+    The style is used whenever an enemy has a reticle: while the row above
+    is on, and always on the enemy locked onto ("Lock-on").
   - Off-screen interactable arrow indicator on enemies
     (`display.enemy_offscreen_arrow`): the arrow for a hostile target off
     the screen, in red. It starts off. It shows only while the enemy

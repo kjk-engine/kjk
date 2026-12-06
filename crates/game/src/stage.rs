@@ -726,7 +726,7 @@ pub fn table_of(gla: &Gla, cfg: &AnimationConfig) -> AnimTable {
         .bones
         .iter()
         .position(|b| b.name.eq_ignore_ascii_case("model_root"));
-    AnimTable::from_lookup(|name| {
+    AnimTable::seen_fromup(|name| {
         let sequence = cfg
             .sequences
             .iter()

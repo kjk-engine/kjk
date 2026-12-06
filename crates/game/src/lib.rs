@@ -22,6 +22,7 @@ macro_rules! outln {
 pub(crate) use sim::pending;
 
 pub mod acting;
+pub mod aim_assist;
 mod aim_fx;
 mod aim_pose;
 #[cfg(feature = "probes")]

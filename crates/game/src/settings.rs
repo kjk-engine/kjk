@@ -1362,7 +1362,9 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.invert",
             "pad.deadzone",
             "pad.rumble",
+            crate::aim_assist::ON,
         ],
+        "options_aim_assist" => &crate::aim_assist::TUNING_KEYS,
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
         "options_graphics" => &[
             "display.vsync",
@@ -1501,6 +1503,7 @@ impl Settings {
             .iter()
             .copied()
             .chain(camera_tune::defaults())
+            .chain(crate::aim_assist::DEFAULTS)
             .chain(ui::feedback::defaults())
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
@@ -1988,6 +1991,12 @@ impl Settings {
                 }),
             rumble: on("pad.rumble"),
         }
+    }
+
+    /// Aim assist's tuning as the controller options set it
+    /// (`aim_assist::AimAssistTune`).
+    pub fn aim_assist(&self) -> crate::aim_assist::AimAssistTune {
+        crate::aim_assist::AimAssistTune::read(|key| self.values.get(key).map(String::as_str))
     }
 
     /// KOTOR's "Tutorial Popups" option (on by default, as the game's): a
@@ -2695,6 +2704,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.mouse())
             .insert_resource(settings.pads())
             .insert_resource(settings.pad())
+            .insert_resource(settings.aim_assist())
             .insert_resource(settings.volumes())
             .insert_resource(settings.display())
             .insert_resource(settings.shadows())
@@ -2739,7 +2749,11 @@ fn apply(
     (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
     mut settings: ResMut<Settings>,
     (mut keys, mut mouse): (ResMut<KeyMap>, ResMut<MouseFeel>),
-    (mut pads, mut pad): (ResMut<crate::pad::PadMap>, ResMut<crate::pad::PadFeel>),
+    (mut pads, mut pad, mut assist): (
+        ResMut<crate::pad::PadMap>,
+        ResMut<crate::pad::PadFeel>,
+        ResMut<crate::aim_assist::AimAssistTune>,
+    ),
     (mut volumes, mut display, mut camera): (
         ResMut<Volumes>,
         ResMut<Display>,
@@ -2771,6 +2785,7 @@ fn apply(
         *mouse = settings.mouse();
         pads.set_if_neq(settings.pads());
         pad.set_if_neq(settings.pad());
+        assist.set_if_neq(settings.aim_assist());
         volumes.set_if_neq(settings.volumes());
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());

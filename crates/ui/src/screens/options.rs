@@ -876,7 +876,7 @@ const RESHAPED: [(&str, Reshape); 20] = [
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 14] = [
+const PAGES: [Spec; 15] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -957,8 +957,11 @@ const PAGES: [Spec; 14] = [
             ("BTN_RESOLUTION", Cycle("pad.deadzone", DEAD_ZONES)),
             ("CB_SHADOWS", ToggleAs("pad.invert", strings::INVERT_LOOK)),
             ("CB_GRASS", ToggleAs("pad.rumble", strings::VIBRATION)),
-            ("CB_FORCESPEED", Hidden),
-            ("BTN_ADVANCED", Hidden),
+            ("CB_FORCESPEED", ToggleAs(AIM_ASSIST, strings::AIM_ASSIST)),
+            (
+                "BTN_ADVANCED",
+                OpenAs("options_aim_assist", strings::AIM_ASSIST_TUNING),
+            ),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
@@ -968,7 +971,24 @@ const PAGES: [Spec; 14] = [
             ("BTN_RESOLUTION", Ours(strings::DEAD_ZONE_HELP)),
             ("CB_SHADOWS", Told(42453)),
             ("CB_GRASS", Told(42290)),
+            ("CB_FORCESPEED", Ours(strings::AIM_ASSIST_HELP)),
+            ("BTN_ADVANCED", Ours(strings::AIM_ASSIST_TUNING_HELP)),
         ],
+    },
+    // Ours, a list on the feedback page's layout, opened from the
+    // controller's page: aim assist's tuning, for testing it in play
+    // (`AIM_ASSIST_TUNING`).
+    Spec {
+        name: "options_aim_assist",
+        layout: "optfeedback",
+        roles: &[
+            ("LBL_TITLE", Text(strings::AIM_ASSIST_TUNING)),
+            ("LB_OPTIONS", List(&AIM_ASSIST_TUNING)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "LB_OPTIONS",
+        help: &[],
     },
     // Unified scrollable graphics options list (`GRAPHICS`).
     Spec {
@@ -1295,6 +1315,158 @@ const INTERFACE: [Line; 6] = [
         strings::CORNER_NOTICES_HELP,
     ),
     ticked_by(TARGET_TOP, strings::TARGET_TOP, strings::TARGET_TOP_HELP),
+];
+
+/// The setting that turns aim assist on or off (`game::aim_assist`). It is
+/// on while unset.
+pub const AIM_ASSIST: &str = "pad.aim_assist";
+/// Aim assist's tuning settings (`game::aim_assist::AimAssistTune`).
+pub const AIM_HIP_RANGE: &str = "aim_assist.hip_range";
+pub const AIM_ADS_RANGE: &str = "aim_assist.ads_range";
+pub const AIM_INNER_CONE: &str = "aim_assist.inner_cone";
+pub const AIM_OUTER_CONE: &str = "aim_assist.outer_cone";
+pub const AIM_FRICTION: &str = "aim_assist.friction";
+pub const AIM_MAGNETISM: &str = "aim_assist.magnetism";
+pub const AIM_SNAP: &str = "aim_assist.snap";
+pub const AIM_HEAD_BIAS: &str = "aim_assist.head_bias";
+pub const AIM_DEBUG: &str = "aim_assist.debug";
+
+/// The hipfire ranges offered (metres). 10 is the default.
+const AIM_HIP_RANGES: &[(&str, &str)] = &[
+    ("5", "5 meters"),
+    ("8", "8 meters"),
+    ("10", "10 meters"),
+    ("12", "12 meters"),
+    ("15", "15 meters"),
+    ("20", "20 meters"),
+];
+
+/// The aim down sights ranges offered (metres). 30 is the default.
+const AIM_ADS_RANGES: &[(&str, &str)] = &[
+    ("15", "15 meters"),
+    ("20", "20 meters"),
+    ("25", "25 meters"),
+    ("30", "30 meters"),
+    ("40", "40 meters"),
+    ("50", "50 meters"),
+];
+
+/// The inner cones offered (degrees). 3 is the default.
+const AIM_INNER_CONES: &[(&str, &str)] = &[
+    ("1", "1 degree"),
+    ("2", "2 degrees"),
+    ("3", "3 degrees"),
+    ("4", "4 degrees"),
+    ("5", "5 degrees"),
+    ("6", "6 degrees"),
+];
+
+/// The outer cones offered (degrees). 10 is the default.
+const AIM_OUTER_CONES: &[(&str, &str)] = &[
+    ("5", "5 degrees"),
+    ("8", "8 degrees"),
+    ("10", "10 degrees"),
+    ("12", "12 degrees"),
+    ("15", "15 degrees"),
+    ("20", "20 degrees"),
+];
+
+/// The friction offered: the stick's speed over an enemy, as a share of
+/// its usual speed. 65% is the default, and 100% is no friction.
+const AIM_FRICTIONS: &[(&str, &str)] = &[
+    ("0.4", "40%"),
+    ("0.5", "50%"),
+    ("0.6", "60%"),
+    ("0.65", "65%"),
+    ("0.7", "70%"),
+    ("0.75", "75%"),
+    ("0.85", "85%"),
+    ("1", strings::OFF),
+];
+
+/// The magnetism offered. 35% is the default.
+const AIM_MAGNETISMS: &[(&str, &str)] = &[
+    ("0", strings::OFF),
+    ("0.15", "15%"),
+    ("0.25", "25%"),
+    ("0.35", "35%"),
+    ("0.5", "50%"),
+    ("0.75", "75%"),
+    ("1", "100%"),
+];
+
+/// The lengths of the aim down sights snap offered (seconds). 0.20 is the
+/// default.
+const AIM_SNAPS: &[(&str, &str)] = &[
+    ("0", strings::OFF),
+    ("0.15", "0.15 seconds"),
+    ("0.2", "0.20 seconds"),
+    ("0.25", "0.25 seconds"),
+];
+
+/// The aim points offered, from the chest (0) to the head (1). The chest is
+/// the default.
+const AIM_HEAD_BIASES: &[(&str, &str)] = &[
+    ("0", "Chest"),
+    ("0.25", "Upper chest"),
+    ("0.5", "Neck"),
+    ("0.75", "Chin"),
+    ("1", "Head"),
+];
+
+/// The Aim Assist Tuning page's rows, which the controller page's Aim
+/// Assist Tuning button opens: the ranges, the cones, friction, magnetism,
+/// the snap, the aim point and the debug drawing.
+const AIM_ASSIST_TUNING: [Line; 9] = [
+    stepped_with_arrows(
+        strings::AIM_HIP_RANGE,
+        strings::AIM_HIP_RANGE_HELP,
+        AIM_HIP_RANGE,
+        Values::Choice(AIM_HIP_RANGES, "10"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_ADS_RANGE,
+        strings::AIM_ADS_RANGE_HELP,
+        AIM_ADS_RANGE,
+        Values::Choice(AIM_ADS_RANGES, "30"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_INNER_CONE,
+        strings::AIM_INNER_CONE_HELP,
+        AIM_INNER_CONE,
+        Values::Choice(AIM_INNER_CONES, "3"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_OUTER_CONE,
+        strings::AIM_OUTER_CONE_HELP,
+        AIM_OUTER_CONE,
+        Values::Choice(AIM_OUTER_CONES, "10"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_FRICTION,
+        strings::AIM_FRICTION_HELP,
+        AIM_FRICTION,
+        Values::Choice(AIM_FRICTIONS, "0.65"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_MAGNETISM,
+        strings::AIM_MAGNETISM_HELP,
+        AIM_MAGNETISM,
+        Values::Choice(AIM_MAGNETISMS, "0.35"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_SNAP,
+        strings::AIM_SNAP_HELP,
+        AIM_SNAP,
+        Values::Choice(AIM_SNAPS, "0.2"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_POINT,
+        strings::AIM_POINT_HELP,
+        AIM_HEAD_BIAS,
+        Values::Choice(AIM_HEAD_BIASES, "0"),
+    ),
+    ticked_by(AIM_DEBUG, strings::AIM_DEBUG, strings::AIM_DEBUG_HELP),
 ];
 
 /// The Reticle Settings page's rows, which the camera page's Reticle

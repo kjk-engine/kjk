@@ -1,0 +1,275 @@
+//! The probes of `aim_assist` (`kjk sim probes`, group "aim assist").
+
+use super::*;
+use sim::probe::check;
+
+pub(super) fn checks() -> sim::probe::Checks {
+    vec![
+        ("tuning defaults", tuning_defaults()),
+        ("tuning limits", tuning_limits()),
+        ("hands off", hands_off()),
+        ("friction on target", friction_on_target()),
+        ("push away", push_away()),
+        ("same at any frame rate", frame_rate()),
+        ("tracking follows drift", tracking()),
+        ("snap decays", snap_decays()),
+        ("snap with a lagging camera", snap_lagging_camera()),
+        ("turn across the yaw seam", yaw_seam()),
+        ("snap same at any frame rate", snap_frame_rate()),
+    ]
+}
+
+/// An enemy `to` away from the reticle (degrees), standing still, with a
+/// friction zone of `sticky` degrees.
+fn locked(to: Vec2, sticky: f32) -> AimLock {
+    AimLock {
+        lock: Some(Lock {
+            index: 1,
+            to,
+            want: Vec2::ZERO,
+            drift: Vec2::ZERO,
+            chest: Vec3::ZERO,
+            sticky,
+            point: Vec3::ZERO,
+            eye: Vec3::ZERO,
+            distance: 5.0,
+        }),
+        snap_left: 0.0,
+        range: 10.0,
+        camera: None,
+    }
+}
+
+/// With no settings, aim assist is on, helps up to 10 metres from the hip
+/// and 30 metres down the sights, and draws nothing.
+fn tuning_defaults() -> Result<String, String> {
+    let tune = AimAssistTune::default();
+    check(
+        tune.on
+            && tune.max_range_hip == 10.0
+            && tune.max_range_ads == 30.0
+            && !tune.debug
+            && tune.inner_cone <= tune.outer_cone,
+        format!("{tune:?}"),
+    )
+}
+
+/// Settings out of bounds are held within them, words that are not numbers
+/// give the defaults, and "false" turns aim assist off.
+fn tuning_limits() -> Result<String, String> {
+    let values = [
+        (ON, "false"),
+        (FRICTION, "5"),
+        (MAGNETISM, "-1"),
+        (HIP_RANGE, "far"),
+        (INNER_CONE, "12"),
+        (OUTER_CONE, "4"),
+    ];
+    let tune = AimAssistTune::read(|key| {
+        values
+            .iter()
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| *value)
+    });
+    check(
+        !tune.on
+            && tune.friction == 1.0
+            && tune.magnetism == 0.0
+            && tune.max_range_hip == 10.0
+            && tune.outer_cone >= tune.inner_cone,
+        format!("{tune:?}"),
+    )
+}
+
+/// With both sticks at rest, the view does not move, even with an enemy
+/// just off the reticle and the snap under way.
+fn hands_off() -> Result<String, String> {
+    let tune = AimAssistTune::default();
+    let mut aim = locked(Vec2::new(2.0, 1.0), 4.0);
+    aim.snap_left = tune.snap_seconds;
+    if let Some(lock) = aim.lock.as_mut() {
+        lock.drift = Vec2::new(0.5, 0.0);
+    }
+    let turn = assist(Vec2::ZERO, 0.0, false, &aim, &tune, 1.0 / 60.0);
+    check(turn == Vec2::ZERO, format!("turned {turn:?}"))
+}
+
+/// With the reticle on the enemy, the stick's turn is the friction's share
+/// of itself. At the edge of the friction zone it is whole.
+fn friction_on_target() -> Result<String, String> {
+    let tune = AimAssistTune {
+        magnetism: 0.0,
+        ..AimAssistTune::default()
+    };
+    let stick = Vec2::new(1.0, 0.0);
+    let on = assist(
+        stick,
+        0.3,
+        false,
+        &locked(Vec2::ZERO, 4.0),
+        &tune,
+        1.0 / 60.0,
+    );
+    let edge = assist(
+        stick,
+        0.3,
+        false,
+        &locked(Vec2::new(-4.0, 0.0), 4.0),
+        &tune,
+        1.0 / 60.0,
+    );
+    check(
+        (on.x - tune.friction).abs() < 1e-5 && (edge.x - 1.0).abs() < 1e-5,
+        format!("on the enemy {on:?}, at the edge {edge:?}"),
+    )
+}
+
+/// A hard push away from the enemy turns the view exactly as the stick
+/// says, with no friction, magnetism or snap.
+fn push_away() -> Result<String, String> {
+    let tune = AimAssistTune::default();
+    let mut aim = locked(Vec2::new(2.0, 0.0), 4.0);
+    aim.snap_left = tune.snap_seconds;
+    let stick = Vec2::new(-3.0, 0.0);
+    let turn = assist(stick, 0.9, false, &aim, &tune, 1.0 / 60.0);
+    check(turn == stick, format!("turned {turn:?}"))
+}
+
+/// How far from the reticle an enemy 8 degrees away still is after one
+/// second of magnetism at `fps` frames a second, with the player moving.
+fn left_after_a_second(fps: u32) -> f32 {
+    let tune = AimAssistTune::default();
+    let dt = 1.0 / fps as f32;
+    let mut to = Vec2::new(8.0, 0.0);
+    for _ in 0..fps {
+        let turn = assist(Vec2::ZERO, 0.0, true, &locked(to, 1.0), &tune, dt);
+        to -= turn;
+    }
+    to.length()
+}
+
+/// Magnetism closes the same share of the gap in a second at 30, 60 and
+/// 144 frames a second.
+fn frame_rate() -> Result<String, String> {
+    let left: Vec<f32> = [30, 60, 144].into_iter().map(left_after_a_second).collect();
+    let most = left.iter().copied().fold(f32::MIN, f32::max);
+    let least = left.iter().copied().fold(f32::MAX, f32::min);
+    check(
+        most - least < 0.01 && most < 8.0,
+        format!("degrees left after a second: {left:?}"),
+    )
+}
+
+/// An enemy moving across the view is followed by the magnetism's share of
+/// its motion.
+fn tracking() -> Result<String, String> {
+    let tune = AimAssistTune::default();
+    let mut aim = locked(Vec2::ZERO, 4.0);
+    if let Some(lock) = aim.lock.as_mut() {
+        lock.drift = Vec2::new(1.0, 0.0);
+    }
+    let turn = assist(Vec2::ZERO, 0.0, true, &aim, &tune, 1.0 / 60.0);
+    check(
+        (turn.x - tune.magnetism).abs() < 1e-5,
+        format!("turned {turn:?}"),
+    )
+}
+
+/// The snap draws the view only while it has time left.
+fn snap_decays() -> Result<String, String> {
+    let tune = AimAssistTune {
+        magnetism: 0.0,
+        ..AimAssistTune::default()
+    };
+    let mut aim = locked(Vec2::new(2.0, 0.0), 1.0);
+    aim.snap_left = tune.snap_seconds;
+    let during = assist(Vec2::ZERO, 0.0, true, &aim, &tune, 1.0 / 60.0);
+    aim.snap_left = 0.0;
+    let after = assist(Vec2::ZERO, 0.0, true, &aim, &tune, 1.0 / 60.0);
+    check(
+        during.x > 0.0 && after == Vec2::ZERO,
+        format!("during {during:?}, after {after:?}"),
+    )
+}
+
+/// The look starting at `look` (pitch, yaw) and turned by aim assist alone
+/// for `seconds` at `fps` frames a second, the player moving, with an enemy
+/// whose point is at the look `want` and the sights' snap starting. With
+/// `stale`, the turn left is measured once, as a camera that never caught
+/// up would measure it, and never again. Returns the look at the end, and
+/// the furthest the look went past the enemy across (degrees).
+fn snapped(look: Vec2, want: Vec2, fps: u32, seconds: f32, stale: bool) -> (Vec2, f32) {
+    let tune = AimAssistTune {
+        magnetism: 0.0,
+        ..AimAssistTune::default()
+    };
+    let dt = 1.0 / fps as f32;
+    let mut aim = locked(Vec2::ZERO, 1.0);
+    if let Some(lock) = aim.lock.as_mut() {
+        lock.want = want;
+    }
+    aim.snap_left = tune.snap_seconds;
+    let first = aim.seen_from(look.x, look.y);
+    let mut look = look;
+    let mut past = 0.0f32;
+    let frames = (seconds * fps as f32).round() as u32;
+    for _ in 0..frames {
+        let now = if stale {
+            first
+        } else {
+            aim.seen_from(look.x, look.y)
+        };
+        let turn = assist(Vec2::ZERO, 0.0, true, &now, &tune, dt);
+        // As `sim_host::Look::turn` turns a look.
+        look.y -= turn.x;
+        look.x += turn.y;
+        past = past.max(want.y - look.y);
+        aim.snap_left = (aim.snap_left - dt).max(0.0);
+    }
+    (look, past)
+}
+
+/// The sights' snap onto an enemy 2 degrees to the right closes the gap
+/// without going past the enemy when the turn left is measured from play's
+/// own look. Measured from a camera that lags behind the look, as it did
+/// before, it goes past.
+fn snap_lagging_camera() -> Result<String, String> {
+    let want = Vec2::new(0.0, -2.0);
+    let (look, past) = snapped(Vec2::ZERO, want, 60, 0.3, false);
+    let (stale_look, stale_past) = snapped(Vec2::ZERO, want, 60, 0.3, true);
+    check(
+        past <= 1e-4 && look.y < 0.0 && stale_past > 0.0,
+        format!(
+            "from the look: ended at yaw {:.3}, went past by {past:.4}; from a lagging camera: ended at {:.3}, went past by {stale_past:.3}",
+            look.y, stale_look.y
+        ),
+    )
+}
+
+/// An enemy just across the seam where the yaw wraps (the look at 179
+/// degrees, the enemy at -179) is 2 degrees to the left, not 358 degrees
+/// to the right.
+fn yaw_seam() -> Result<String, String> {
+    let mut aim = locked(Vec2::ZERO, 1.0);
+    if let Some(lock) = aim.lock.as_mut() {
+        lock.want = Vec2::new(0.0, -179.0);
+    }
+    let to = aim
+        .seen_from(0.0, 179.0)
+        .lock
+        .map_or(Vec2::NAN, |lock| lock.to);
+    check((to.x + 2.0).abs() < 1e-3, format!("turn left {to:?}"))
+}
+
+/// The sights' snap ends at the same look at 30, 60 and 144 frames a
+/// second, to within a tenth of a degree.
+fn snap_frame_rate() -> Result<String, String> {
+    let want = Vec2::new(0.0, -2.0);
+    let ends: Vec<f32> = [30, 60, 144]
+        .into_iter()
+        .map(|fps| snapped(Vec2::ZERO, want, fps, 0.3, false).0.y)
+        .collect();
+    let most = ends.iter().copied().fold(f32::MIN, f32::max);
+    let least = ends.iter().copied().fold(f32::MAX, f32::min);
+    check(most - least < 0.1, format!("yaw at the end: {ends:?}"))
+}

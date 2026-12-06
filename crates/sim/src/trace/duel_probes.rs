@@ -1388,7 +1388,7 @@ fn split_kick_posed_slowed() -> Result<String, String> {
     use crate::combat::saber::blades::Posed;
     use crate::motion::Anim::{BOTH_A7_KICK_R, BOTH_A7_KICK_RL};
     use crate::motion::{AnimInfo, AnimTable, MotionState};
-    let table = AnimTable::from_lookup(|_| {
+    let table = AnimTable::seen_fromup(|_| {
         Some(AnimInfo {
             first_frame: 1,
             frames: 20,
@@ -1668,7 +1668,7 @@ fn chained_damage_per_round() -> Result<String, String> {
 fn spin_kick_turns_all_around() -> Result<String, String> {
     use crate::combat::saber::kick;
     use crate::motion::{AnimInfo, AnimTable};
-    let table = AnimTable::from_lookup(|_| {
+    let table = AnimTable::seen_fromup(|_| {
         Some(AnimInfo {
             first_frame: 1,
             frames: 34,

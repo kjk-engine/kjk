@@ -202,11 +202,11 @@ fn anims_named(name: &str) -> Result<AnimTable, String> {
     };
     match name {
         "stand_in" => Ok(AnimTable::stand_in()),
-        "varied" => Ok(AnimTable::from_lookup(|name| Some(varied(name)))),
-        "sparse" => Ok(AnimTable::from_lookup(|name| {
+        "varied" => Ok(AnimTable::seen_fromup(|name| Some(varied(name)))),
+        "sparse" => Ok(AnimTable::seen_fromup(|name| {
             ((hashed(name) >> 28) % 9 != 0).then(|| varied(name))
         })),
-        "long" => Ok(AnimTable::from_lookup(|name| {
+        "long" => Ok(AnimTable::seen_fromup(|name| {
             let h = hashed(name);
             Some(AnimInfo {
                 frames: 40 + (h % 61) as i32,
@@ -214,7 +214,7 @@ fn anims_named(name: &str) -> Result<AnimTable, String> {
                 ..varied(name)
             })
         })),
-        "tiny" => Ok(AnimTable::from_lookup(|name| {
+        "tiny" => Ok(AnimTable::seen_fromup(|name| {
             let h = hashed(name);
             Some(AnimInfo {
                 frames: 1 + (h % 2) as i32,
