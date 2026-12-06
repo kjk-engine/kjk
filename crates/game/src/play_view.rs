@@ -629,6 +629,9 @@ struct View {
     /// or a headless run named a settings file; else JA's camera.
     tuned: bool,
     orbit: [f32; 2],
+    /// The player is locked on (`lock_on`): the camera turns round the
+    /// character by the lock's give, and still aims along its own line.
+    locked: bool,
     /// The character may stand with Always Face Forward off
     /// (`camera_tune::Orbit::may_stand`): the camera aims along its own
     /// line, turned or not, and the crosshair is hidden (`Aim`).
@@ -999,6 +1002,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             tune: crate::camera_tune::CameraTune::default(),
             tuned: windowed,
             orbit: [0.0; 2],
+            locked: false,
             loose: false,
             handed: None,
             hold: None,
@@ -1969,6 +1973,7 @@ fn view_keys(
         let face_forward = view.tune.face_forward || crate::lock_on::on(lock.as_deref());
         orbit.may_stand = view.following && view.tuned && view.holstered && !face_forward;
         view.orbit = [orbit.yaw, orbit.pitch];
+        view.locked = crate::lock_on::on(lock.as_deref());
         view.loose = orbit.may_stand;
         // A turn just handed to the character: the camera holds its heading
         // until the view it follows has turned there. The mouse's turns
@@ -4938,7 +4943,13 @@ fn place_camera(
     }
     // Free of the character (`View::loose`), the camera aims along its own
     // line however far it is turned around it.
-    let orbit = if view.loose { [0.0; 2] } else { view.orbit };
+    // Locked on, it aims along its own line too: it is turned round the
+    // character only by the lock's give (`lock_on::LockOn::orbit`).
+    let orbit = if view.loose || view.locked {
+        [0.0; 2]
+    } else {
+        view.orbit
+    };
     let (shot, aim) = camera_shot(
         (&view.camera, orbit, view.camera_mode),
         (photo, talk, first),
