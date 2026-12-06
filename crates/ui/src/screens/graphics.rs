@@ -833,9 +833,17 @@ pub struct Graphics {
     placed: bool,
     /// The datapad's move, and how far into it it is, in seconds.
     moving: Option<(Move, f32)>,
-    /// The upscaling tier of the last TAA or DLSS chosen while the screen
-    /// is open. A method with no tiers keeps it for the next that has.
-    tier: usize,
+    /// The upscaling tier TAA, then DLSS, last had while the screen is
+    /// open. Each comes back at its own tier, whatever was chosen between.
+    tiers: [usize; 2],
+    /// TAA or DLSS, whichever was chosen last. The Upscaling Quality row
+    /// shows its tier while a method with no tiers is chosen.
+    upscaler: usize,
+}
+
+/// Where `Graphics::tiers` keeps the tier of `method`, TAA or DLSS.
+fn tier_slot(method: usize) -> usize {
+    usize::from(method == DLSS)
 }
 
 impl Graphics {
@@ -860,7 +868,14 @@ impl Graphics {
             over: false,
             placed: false,
             moving: None,
-            tier: method_and_tier(antialias(vm)).1,
+            tiers: {
+                let tier = method_and_tier(antialias(vm)).1;
+                [tier, tier.max(1)]
+            },
+            upscaler: match method_and_tier(antialias(vm)).0 {
+                DLSS => DLSS,
+                _ => TAA,
+            },
         }
     }
 
@@ -924,7 +939,7 @@ impl Graphics {
     fn tier(&self, vm: &ViewModel) -> usize {
         match method_and_tier(antialias(vm)) {
             (TAA | DLSS, tier) => tier,
-            _ => self.tier,
+            _ => self.tiers[tier_slot(self.upscaler)],
         }
     }
 
@@ -1002,9 +1017,12 @@ impl Graphics {
             }
             Kind::Toggle(default) => set((!set_or(vm, row.key, default)).to_string()),
             Kind::Method => {
-                let method = method_and_tier(antialias(vm)).0;
-                let tier = self.tier(vm);
-                self.tier = tier;
+                let (method, tier) = method_and_tier(antialias(vm));
+                if matches!(method, TAA | DLSS) {
+                    self.tiers[tier_slot(method)] = tier;
+                    self.upscaler = method;
+                }
+                let tiers = self.tiers;
                 let count = METHODS.len();
                 let next = (1..count)
                     .map(|steps| {
@@ -1012,7 +1030,7 @@ impl Graphics {
                         (method + by) % count
                     })
                     .filter(|next| wraps || (*next < method) == back)
-                    .map(|next| antialias_value(next, tier))
+                    .map(|next| antialias_value(next, tiers[tier_slot(next)]))
                     .find(|value| offered(vm, ANTIALIAS, value));
                 next.is_some_and(set)
             }
