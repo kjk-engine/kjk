@@ -254,7 +254,24 @@ pub fn run(options: RunOptions) -> AppExit {
     #[cfg(dlss)]
     app.insert_resource(crate::temporal::dlss_project_id());
     configure_vulkan_extra_exts(&mut app);
-    let base_plugins = DefaultPlugins.set(log).set(render);
+    // Bevy caps `async_compute` at 4 threads by default, throttling parallel
+    // shader & Vulkan pipeline compilation on multi-core CPUs while `compute`
+    // threads sit idle (our schedules run single-threaded via `ExecutorsPlugin`).
+    let async_threads = std::thread::available_parallelism()
+        .map_or(4, |cores| cores.get().saturating_sub(2).clamp(2, 12));
+    let task_pools = bevy::app::TaskPoolPlugin {
+        task_pool_options: bevy::app::TaskPoolOptions {
+            async_compute: bevy::app::TaskPoolThreadAssignmentPolicy {
+                min_threads: 2,
+                max_threads: async_threads,
+                percent: 0.75,
+                on_thread_spawn: None,
+                on_thread_destroy: None,
+            },
+            ..default()
+        },
+    };
+    let base_plugins = DefaultPlugins.set(log).set(render).set(task_pools);
     #[cfg(dlss)]
     let base_plugins = base_plugins.disable::<bevy::anti_alias::AntiAliasPlugin>();
     if options.headless {
@@ -299,6 +316,9 @@ pub fn run(options: RunOptions) -> AppExit {
         .add_plugins(crate::window_icon::WindowIconPlugin)
         .insert_resource(CaptureTarget::PrimaryWindow);
     }
+    // Load the persistent wgpu pipeline cache before FSR and scene plugins so
+    // both Bevy's `PipelineCache` and FSR's worker share it.
+    app.add_plugins(crate::pipeline_disk_cache::PipelineDiskCachePlugin);
     #[cfg(dlss)]
     app.add_plugins((
         bevy::anti_alias::fxaa::FxaaPlugin,

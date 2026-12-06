@@ -417,6 +417,7 @@ struct EffectContext {
 /// [`FfxInterfaceRef`] (see [`ffx_get_interface_wgpu`]).
 pub struct FfxWgpuBackend {
     device: wgpu::Device,
+    pipeline_cache: Option<std::sync::Arc<wgpu::PipelineCache>>,
     fp16: bool,
     capabilities: Capabilities,
     reflections: reflections::Formats,
@@ -594,6 +595,7 @@ impl FfxWgpuBackend {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             device: device.clone(),
+            pipeline_cache: None,
             reflections: reflections::Formats::default(),
             fp16: device.features().contains(wgpu::Features::SHADER_F16),
             capabilities: Capabilities::of(device.features()),
@@ -632,6 +634,12 @@ impl FfxWgpuBackend {
     /// afterwards select FP32 permutations when `false`.
     pub fn set_fp16_supported(&mut self, enabled: bool) {
         self.fp16 = enabled && self.device.features().contains(wgpu::Features::SHADER_F16);
+    }
+
+    /// Sets the `wgpu::PipelineCache` used when compiling FidelityFX compute
+    /// pipelines.
+    pub fn set_pipeline_cache(&mut self, cache: Option<std::sync::Arc<wgpu::PipelineCache>>) {
+        self.pipeline_cache = cache;
     }
 
     /// `ffxGetCommandListDX12`: moves `encoder` into the backend and returns
@@ -923,7 +931,7 @@ impl FfxWgpuBackend {
                 module: &module,
                 entry_point: Some("main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
+                cache: self.pipeline_cache.as_deref(),
             });
         self.clears.insert((format, columns), pipeline.clone());
         Ok(pipeline)
@@ -1557,7 +1565,7 @@ impl FfxWgpuBackend {
                 module: &module,
                 entry_point: Some(FFX_WGSL_ENTRY_POINT),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: self.pipeline_cache.as_deref(),
             });
         scopes.check()?;
         let variant = Pipeline {
@@ -1723,7 +1731,7 @@ impl FfxWgpuBackend {
                 module: &module,
                 entry_point: Some(FFX_WGSL_ENTRY_POINT),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: self.pipeline_cache.as_deref(),
             });
         Ok(Pipeline {
             effect_context_id: tiles.effect_context_id,
@@ -1890,7 +1898,7 @@ impl FfxWgpuBackend {
                     module: &module,
                     entry_point: Some("main"),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: self.pipeline_cache.as_deref(),
                 })
             };
             TextureBufferPipelines { to_buffer: make(true), to_texture: make(false) }
@@ -2615,7 +2623,7 @@ impl FfxInterface for FfxWgpuBackend {
                     constants: if split_spd { &[("spdPhase", 1.0)] } else { &[] },
                     ..Default::default()
                 },
-                cache: None,
+                cache: self.pipeline_cache.as_deref(),
             });
         #[cfg(feature = "frame-generation")]
         let spd_epilogue = split_spd.then(|| {
@@ -2629,7 +2637,7 @@ impl FfxInterface for FfxWgpuBackend {
                         constants: &[("spdPhase", 2.0)],
                         ..Default::default()
                     },
-                    cache: None,
+                    cache: self.pipeline_cache.as_deref(),
                 })
         });
         // Static samplers: register sN is the description's Nth sampler.

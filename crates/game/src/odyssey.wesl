@@ -2222,13 +2222,8 @@ struct PbrProps {
 }
 
 fn derive_pbr(base_rgb: vec3<f32>, texel_a: f32, rm_texel: vec4<f32>) -> PbrProps {
-@if(HAS_ENVMAP) {
     let has_env = (params.flags & ENVMAP) != 0u;
     let shiny = select(0.0, clamp(1.0 - texel_a, 0.0, 1.0), has_env);
-} @else {
-    let has_env = false;
-    let shiny = 0.0;
-}
     var roughness = 0.82;
     var metalness = 0.0;
     var cavity = 1.0;
@@ -3711,7 +3706,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         colour = colour * in.color.a;
     }
 }
-@if(HAS_FOG) {
     if (params.flags & FOG) != 0u
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u)
     {
@@ -3728,7 +3722,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             }
         }
     }
-}
     if (params.flags & ADD_FADE) != 0u {
         colour = colour * clamp(tint.a, 0.0, 1.0);
     }
@@ -3819,7 +3812,6 @@ fn finish_surface(
         colour = colour * vcol * in.color.a;
     }
 }
-@if(HAS_FOG) {
     let fog_active = (params.flags & FOG) != 0u
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
     if fog_active {
@@ -3838,7 +3830,6 @@ fn finish_surface(
             }
         }
     }
-}
     // Alpha 0 (the vertex's included: a punch-through particle faded out)
     // hides nothing behind it.
 @if(ALPHA_TEST) {
@@ -4003,20 +3994,16 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         lightmap_texel = textureSample(lightmap_texture, lightmap_sampler, uv2);
     }
     var dir_lm_texel = vec4<f32>(0.5, 0.5, 1.0, 0.0);
-@if(HAS_BUMP_OR_NORMAL) {
     var bump_texel = vec4<f32>(0.5, 0.5, 1.0, 1.0);
-}
     var rm_texel = vec4<f32>(0.82, 0.0, 1.0, 1.0);
 @if(ENHANCED_LIGHTING) {
     if pbr_on {
         if (params.flags & HAS_DIR_LIGHTMAP) != 0u {
             dir_lm_texel = textureSample(dir_lightmap_texture, lightmap_sampler, uv2);
         }
-@if(HAS_BUMP_OR_NORMAL) {
         if (params.flags & HAS_NORMAL_MAP) != 0u {
             bump_texel = textureSampleBias(bump_normal_texture, base_sampler, uv, view.mip_bias);
         }
-}
         if (params.flags & HAS_PBR_RM) != 0u {
             rm_texel = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
         }
@@ -4031,18 +4018,17 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         lm_grad_max = max3(lm_grad);
     }
 }
-@if(HAS_BUMP_OR_NORMAL) {
-    let dp1 = dpdx(in.world_position.xyz);
-    let dp2 = dpdy(in.world_position.xyz);
-    let duv1 = dpdx(uv);
-    let duv2 = dpdy(uv);
-} @else {
-@if(WATER_SURFACE) {
-    let dp1 = dpdx(in.world_position.xyz);
-    let dp2 = dpdy(in.world_position.xyz);
-    let duv1 = dpdx(uv);
-    let duv2 = dpdy(uv);
-}
+@if(ENHANCED_LIGHTING || WATER_SURFACE) {
+    var dp1 = vec3<f32>(0.0);
+    var dp2 = vec3<f32>(0.0);
+    var duv1 = vec2<f32>(0.0);
+    var duv2 = vec2<f32>(0.0);
+    if (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP | WATER | OPAQUE_WATER | SHORE_WATER)) != 0u {
+        dp1 = dpdx(in.world_position.xyz);
+        dp2 = dpdy(in.world_position.xyz);
+        duv1 = dpdx(uv);
+        duv2 = dpdy(uv);
+    }
 }
 @if(TRANSPARENT_SURFACE) {
 @if(SRC_ALPHA_BLEND) {
@@ -4091,11 +4077,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     let geom_normal = select(vec3<f32>(0.0, 1.0, 0.0), normalize(in.world_normal), raw_has_normal);
     var shade_normal = geom_normal;
 @if(ENHANCED_LIGHTING) {
-@if(HAS_BUMP_OR_NORMAL) {
     if pbr_on && raw_has_normal && (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) != 0u {
         shade_normal = compute_shading_normal(geom_normal, uv, bump_texel, dp1, dp2, duv1, duv2);
     }
-}
     let view_dir = safe_normalize(view.world_position - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
 } @else {
     let view_dir = vec3<f32>(0.0, 0.0, 1.0);
@@ -4775,13 +4759,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let room = mesh_room(in.instance_index);
             pre_fight_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near) * pbr_specular_scale();
         } else {
-@if(HAS_ENVMAP) {
             let shiny = 1.0 - texel.a;
-            if shiny > 0.0 && (params.flags & ENVMAP) != 0u {
+            if (params.flags & ENVMAP) != 0u && shiny > 0.0 {
                 let room = mesh_room(in.instance_index);
                 pre_fight_spec = fight_highlights(in.world_position.xyz, in.world_normal, room, near) * shiny;
             }
-}
         }
     }
 }
@@ -4802,7 +4784,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     var colour = lighting * base.rgb;
     var env_shine = vec3<f32>(0.0);
     var has_env_shine = false;
-@if(HAS_ENVMAP) {
     if (params.flags & ENVMAP) != 0u {
         // Reflection mapping as KOTOR sets it up, done per fragment: the
         // direction from the eye to the point, mirrored about the surface
@@ -4839,7 +4820,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             colour = min(colour + shine * (1.0 - texel.a), vec3<f32>(1.0));
         }
     }
-}
 @if(WATER_SURFACE) {
     let water = (params.flags & WATER) != 0u;
     let opaque_water = (params.flags & OPAQUE_WATER) != 0u && enhanced && (lights.enhanced & MODERN_WATER_BIT) != 0u;
@@ -4931,7 +4911,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         } else if max3(fight_added) > 0.0 || max3(hybrid_over) > 0.0 {
             extra = decode(base.rgb) * (combat_diffuse * decode(fight_added) + diffuse_scale * hybrid_over);
         }
-@if(HAS_ENVMAP) {
         if pbr_on && has_env_shine {
             let ndotv = max(dot(shade_normal, view_dir), 0.0);
             let oma = max(1.0 - ndotv, 0.0);
@@ -4948,7 +4927,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
             extra = extra + decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
         }
-}
         // A shiny surface also mirrors the light itself. The texture's
         // alpha masks that as it masks the env map.
         let lit = (params.flags & ROOM) != 0u || (params.flags & UNLIT) == 0u;

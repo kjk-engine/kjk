@@ -330,9 +330,13 @@ impl<'a> Files<'a> {
 }
 
 impl Files<'_> {
+    pub(crate) fn store(&self) -> Option<&Store> {
+        self.store.as_ref()
+    }
+
     /// What a file holds, cheaply, for keys: an archive entry's CRC and
     /// sizes, a loose file's size and time.
-    fn identity(&self, name: &str) -> Vec<u8> {
+    pub(crate) fn identity(&self, name: &str) -> Vec<u8> {
         let Some(found) = self.all.get(name) else {
             return Vec::new();
         };
@@ -359,6 +363,60 @@ impl Files<'_> {
                 out
             }
         }
+    }
+
+    /// Exact identities of every named file in order, for cache keys:
+    /// missing files encode tag `0`; PK3 entries encode tag `1` plus the
+    /// archive's lowercased name, length, mtime (queried once per archive)
+    /// and the entry's CRC, uncompressed size and compressed size; loose
+    /// files encode tag `2` plus their length and mtime.
+    pub(crate) fn file_identities(&self, names: &[String]) -> Vec<u8> {
+        let mut pk3_mtimes: std::collections::HashMap<usize, u128> =
+            std::collections::HashMap::new();
+        let mut out = Vec::new();
+        for name in names {
+            out.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            let key = fmt_ja::game_path(name);
+            match self.all.get(key.as_str()).map(|found| found.source) {
+                None => out.push(0),
+                Some(JaSource::Pk3 { pk3, entry }) => {
+                    let pak = &self.stack.pk3s[pk3];
+                    let entry = &pak.entries[entry];
+                    let modified = *pk3_mtimes.entry(pk3).or_insert_with(|| {
+                        std::fs::metadata(&pak.path)
+                            .and_then(|meta| meta.modified())
+                            .ok()
+                            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map_or(0, |since| since.as_nanos())
+                    });
+                    out.push(1);
+                    let pak_name = pak.name.to_ascii_lowercase();
+                    out.extend_from_slice(&(pak_name.len() as u32).to_le_bytes());
+                    out.extend_from_slice(pak_name.as_bytes());
+                    out.extend_from_slice(&pak.len.to_le_bytes());
+                    out.extend_from_slice(&modified.to_le_bytes());
+                    out.extend_from_slice(&entry.crc.to_le_bytes());
+                    out.extend_from_slice(&entry.size.to_le_bytes());
+                    out.extend_from_slice(&entry.compressed.to_le_bytes());
+                }
+                Some(JaSource::Loose { folder }) => {
+                    let meta = self
+                        .stack
+                        .loose_path(&key, folder)
+                        .and_then(|path| std::fs::metadata(path).ok());
+                    let modified = meta
+                        .as_ref()
+                        .and_then(|meta| meta.modified().ok())
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |since| since.as_nanos());
+                    out.push(2);
+                    out.extend_from_slice(&meta.map_or(0, |meta| meta.len()).to_le_bytes());
+                    out.extend_from_slice(&modified.to_le_bytes());
+                }
+            }
+        }
+        out
     }
 }
 

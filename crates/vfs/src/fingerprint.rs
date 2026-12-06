@@ -449,6 +449,18 @@ pub fn fingerprint_cached(
     compute(game, index, Some(cache), Scope::Cached, &mut |_, _| {})
 }
 
+fn resolve_meta(path: &Path, size: u64, modified: Option<u128>) -> io::Result<(u64, u128)> {
+    if let Some(modified) = modified {
+        return Ok((size, modified));
+    }
+    let meta = std::fs::metadata(path)?;
+    let modified = meta
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    Ok((meta.len(), modified))
+}
+
 /// Fast metadata-only digest of an install's world files (`path`, `size`,
 /// `mtime`), reading no file contents and skipping voice/movie/music folders.
 /// Used as a local disk-cache key when the full content-hashed fingerprint
@@ -457,24 +469,22 @@ pub fn fast_world_digest(game: Game, index: &DirIndex) -> io::Result<[u8; 32]> {
     let items = index.workshop().iter().flat_map(|item| {
         let label = item.label();
         item.files
-            .iter()
-            .filter(|(key, _)| covered_in_item(key))
-            .map(move |(key, path)| (format!("{label}/{key}"), path))
+            .iter_with_meta()
+            .filter(|(key, _, _, _)| covered_in_item(key))
+            .map(move |(key, path, size, modified)| {
+                (format!("{label}/{key}"), path, size, modified)
+            })
     });
     let mut entries: Vec<(String, u64, u128)> = Vec::new();
-    for (key, path) in index
-        .iter()
-        .filter(|(key, _)| covered(game, key))
-        .map(|(key, path)| (key.to_string(), path))
+    for (key, path, size, modified) in index
+        .iter_with_meta()
+        .filter(|(key, _, _, _)| covered(game, key))
+        .map(|(key, path, size, modified)| (key.to_string(), path, size, modified))
         .chain(items)
-        .filter(|(key, _)| in_world(game, key))
+        .filter(|(key, _, _, _)| in_world(game, key))
     {
-        let meta = std::fs::metadata(path)?;
-        let modified = meta
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
-        entries.push((key, meta.len(), modified));
+        let (size, modified) = resolve_meta(path, size, modified)?;
+        entries.push((key, size, modified));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut hasher = blake3::Hasher::new();
@@ -530,31 +540,29 @@ fn compute(
     let items = index.workshop().iter().flat_map(|item| {
         let label = item.label();
         item.files
-            .iter()
-            .filter(|(key, _)| covered_in_item(key))
-            .map(move |(key, path)| (format!("{label}/{key}"), path))
+            .iter_with_meta()
+            .filter(|(key, _, _, _)| covered_in_item(key))
+            .map(move |(key, path, size, modified)| {
+                (format!("{label}/{key}"), path, size, modified)
+            })
     });
     let mut files = Vec::new();
-    for (key, path) in index
-        .iter()
-        .filter(|(key, _)| covered(game, key))
-        .map(|(key, path)| (key.to_string(), path))
+    for (key, path, size, modified) in index
+        .iter_with_meta()
+        .filter(|(key, _, _, _)| covered(game, key))
+        .map(|(key, path, size, modified)| (key.to_string(), path, size, modified))
         .chain(items)
-        .filter(|(key, _)| scope != Scope::World || in_world(game, key))
+        .filter(|(key, _, _, _)| scope != Scope::World || in_world(game, key))
     {
-        let meta = std::fs::metadata(path)?;
-        let modified = meta
-            .modified()?
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
+        let (size, modified) = resolve_meta(path, size, modified)?;
         let hash = old
             .get(&key)
-            .filter(|row| row.size == meta.len() && row.modified == modified)
+            .filter(|row| row.size == size && row.modified == modified)
             .map(|row| row.hash.clone());
         if hash.is_none() && scope == Scope::Cached {
             return Ok(None);
         }
-        files.push((key, path, meta.len(), modified, hash));
+        files.push((key, path, size, modified, hash));
     }
     let to_hash: u64 = files
         .iter()

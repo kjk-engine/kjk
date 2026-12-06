@@ -180,10 +180,14 @@ codegen-units = 16
 # Crates of others that kjk builds with a change (third_party/README.md).
 [patch.crates-io]
 # sp-fidelity 0.3.4 with two FSR shaders changed so that naga 30 can convert
-# them to SPIR-V for Vulkan, and sp-fidelity-wgpu 0.3.4 without wgpu's OpenGL
-# and WebGPU backends (third_party/README.md).
+# them to SPIR-V for Vulkan, sp-fidelity-wgpu 0.3.4 without wgpu's OpenGL
+# and WebGPU backends and with a persistent wgpu::PipelineCache, and
+# bevy_render / bevy_shader 0.20.1 with parallel shader compilation and a
+# persistent wgpu::PipelineCache (third_party/README.md).
 sp-fidelity = { path = "third_party/sp-fidelity" }
 sp-fidelity-wgpu = { path = "third_party/sp-fidelity-wgpu" }
+bevy_render = { path = "third_party/bevy_render" }
+bevy_shader = { path = "third_party/bevy_shader" }
 # The level editor's move, rotate and scale handles (transform-gizmo-egui),
 # carried in third_party/ with egui's own fonts left out: crates.io's ask for
 # egui's default features, which ship fonts under OFL-1.1 and the Ubuntu
