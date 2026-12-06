@@ -67,6 +67,31 @@ The copy is sp-fidelity-wgpu 0.3.4 from crates.io, under the MIT licence in
      `execute_clear` (cleared on `destroy_backend_context`) instead of creating
      a new `TextureView`, uniform `Buffer`, and `BindGroup` on every frame's
      clear jobs.
+   - Accepts an optional `Arc<wgpu::PipelineCache>` (`set_pipeline_cache`) and
+     passes it to every `create_compute_pipeline` call so compiled FSR shaders
+     reuse the persistent Vulkan pipeline cache across launches.
 
 The copy can be removed once upstream `sp-fidelity-wgpu` leaves backend
-selection to the caller and batches CB uploads / clear bind groups.
+selection to the caller, exposes pipeline cache wiring, and batches CB uploads /
+clear bind groups.
+
+## bevy_render 0.20.1 & bevy_shader 0.20.1
+
+The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
+(MIT OR Apache-2.0):
+
+1. `bevy_shader/src/shader_cache.rs`: adds read-only `get_cached` /
+   `compile_uncached` and write-side `insert_compiled` / `record_pipeline` so
+   multiple shader variants can run `wesl::compile` and Naga translation
+   concurrently under a shared `RwLock::read()`.
+2. `bevy_render/src/render_resource/pipeline_cache.rs`:
+   - Replaces the global `Mutex<ShaderCache>` with `RwLock<ShaderCache>` plus
+     per-`(AssetId<Shader>, ShaderDefVal[])` deduplication gates so distinct
+     shaders compile in parallel across `AsyncComputeTaskPool`, while
+     serializing `wgpu::Device::push_error_scope` / `pop` inside `load_module`.
+   - Adds `PipelineCache::set_wgpu_pipeline_cache` and forwards it to every
+     `create_render_pipeline`, `create_compute_pipeline`, and
+     `create_mesh_pipeline` call instead of `cache: None`.
+
+The copies can be removed once upstream Bevy supports persistent
+`wgpu::PipelineCache` and parallel `ShaderCache` compilation.

@@ -64,11 +64,21 @@ impl Plugin for FsrPlugin {
             .resource::<RenderDevice>()
             .wgpu_device()
             .clone();
+        let pipeline_cache = render_app
+            .world()
+            .get_resource::<crate::pipeline_disk_cache::SharedPipelineCache>()
+            .map(crate::pipeline_disk_cache::SharedPipelineCache::wgpu_cache);
         log_device(&device);
         let (requests, worker_requests) = channel();
         let (worker_contexts, contexts) = channel();
         let (worker_dispatches, dispatches) = channel();
-        worker::spawn(device, worker_requests, worker_contexts, worker_dispatches);
+        worker::spawn(
+            device,
+            pipeline_cache,
+            worker_requests,
+            worker_contexts,
+            worker_dispatches,
+        );
         render_app.insert_resource(FsrWorker {
             requests,
             state: Mutex::new(WorkerState {
@@ -135,14 +145,20 @@ struct WorkerState {
 
 impl WorkerState {
     /// Takes the thread's answers to context requests. A context that
-    /// could not be made is a failure of FSR.
-    fn take_contexts(&mut self, status: &FsrStatus) {
+    /// could not be made is a failure of FSR. Returns true when a new context
+    /// finished building.
+    fn take_contexts(&mut self, status: &FsrStatus) -> bool {
+        let mut built = false;
         while let Ok((key, made)) = self.contexts.try_recv() {
             match made {
-                Ok(()) => self.ready = Some(key),
+                Ok(()) => {
+                    self.ready = Some(key);
+                    built = true;
+                }
                 Err(error) => status.fail(true, error),
             }
         }
+        built
     }
 
     /// Asks the thread for the context `key` names, unless it was asked
@@ -162,12 +178,36 @@ impl WorkerState {
 /// The failure of a thread that is gone.
 const STOPPED: &str = "the FSR thread has stopped";
 
+/// Window size and FSR scale extracted during splash/menu so the FSR worker
+/// thread can build its context before the first module scene camera spawns.
+#[derive(Resource, Clone, Copy)]
+struct FsrPrewarm {
+    window: UVec2,
+    scale: crate::temporal::Scale,
+}
+
 #[allow(clippy::type_complexity)]
 fn extract(
     mut commands: Commands,
     cameras: Extract<Query<(RenderEntity, &Camera, Option<&Fsr>, Option<&FsrStarting>)>>,
     had: Query<(Has<Fsr>, Has<FsrStarting>)>,
+    display: Extract<Option<Res<crate::display::Display>>>,
+    windows: Extract<Query<&Window, With<bevy::window::PrimaryWindow>>>,
+    headless: Extract<Option<Res<crate::scene::Headless>>>,
 ) {
+    if !headless.as_deref().is_some_and(|h| h.0)
+        && let Some(display) = display.as_deref()
+        && let crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Fsr, scale) =
+            crate::temporal::chosen(display)
+        && let Some(window) = windows.iter().next()
+        && window.physical_width() >= 2
+        && window.physical_height() >= 2
+    {
+        commands.insert_resource(FsrPrewarm {
+            window: UVec2::new(window.physical_width(), window.physical_height()),
+            scale,
+        });
+    }
     for (entity, camera, fsr, starting) in &cameras {
         let Ok(mut render) = commands.get_entity(entity) else {
             continue;
@@ -271,11 +311,13 @@ fn context_key(window: UVec2, drawn: UVec2) -> ContextKey {
 /// A camera that FSR will draw for once its context is made only asks for
 /// the context. Runs before Bevy makes the view's uniforms, which read the
 /// size and the jitter.
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn prepare(
     frame: Res<FrameCount>,
     worker: Option<Res<FsrWorker>>,
     status: Res<FsrStatus>,
+    prewarm: Option<Res<FsrPrewarm>>,
+    disk_cache: Option<Res<crate::pipeline_disk_cache::SharedPipelineCache>>,
     starting: Query<(&ExtractedView, &FsrStarting), Without<Fsr>>,
     mut views: Query<(
         Entity,
@@ -302,7 +344,25 @@ fn prepare(
         state.asked = None;
         state.ready = None;
     }
-    state.take_contexts(&status);
+    if state.take_contexts(&status)
+        && let Some(cache) = disk_cache.as_deref()
+    {
+        cache.save_async();
+    }
+    if starting.is_empty()
+        && views.is_empty()
+        && state.asked.is_none()
+        && let Some(prewarm) = prewarm.as_deref()
+    {
+        let drawn = crate::upscale::drawn(prewarm.window, prewarm.scale.share());
+        if prewarm.window.x >= 2 && prewarm.window.y >= 2 && drawn.x >= 2 && drawn.y >= 2 {
+            state.ask(
+                &worker.requests,
+                &status,
+                context_key(prewarm.window, drawn),
+            );
+        }
+    }
     for (view, starting) in &starting {
         let window = view.viewport.zw();
         let drawn = crate::upscale::drawn(window, starting.0.share());

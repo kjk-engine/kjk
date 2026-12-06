@@ -157,6 +157,7 @@ mod perf;
 pub mod persona;
 pub mod photo_mode;
 pub mod pick_view;
+mod pipeline_disk_cache;
 pub mod placeable_light;
 pub mod play;
 pub mod play_view;
