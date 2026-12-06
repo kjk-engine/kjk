@@ -6,15 +6,15 @@
 //! screen. Pressing it again lets go. While locked on:
 //!
 //! - The camera follows the enemy, so the player never has to turn it. The
-//!   view turns toward the enemy's lock point with some give
-//!   (`follow`): the enemy may drift a few degrees off the middle of the
-//!   screen before the view catches up, and it drifts back to the middle
-//!   slowly. The mouse and the right stick do not turn the view, and the
+//!   view turns straight onto the enemy across the screen, and with some
+//!   give up and down (`follow`). The mouse and the right stick do not turn the view, and the
 //!   camera's orbit key does nothing (`camera_tune::steer`).
-//! - The character always faces where the camera looks, as with Always
-//!   Face Forward on, whatever that option says (`play_view`).
+//! - The character always faces the enemy: the view's yaw is the way from
+//!   the character to the lock point, and the character faces the view's
+//!   yaw, as with Always Face Forward on, whatever that option says
+//!   (`play_view`). So its blows land on the enemy.
 //! - The enemy has the interaction reticle, in the style of the Reticle
-//!   option "Enemy reticle style", whatever "Interaction reticle on
+//!   option "Lock-on reticle style", whatever "Interaction reticle on
 //!   enemies" says (`target_view::project`). The crosshair and the
 //!   blaster's reticle are hidden, whatever the Reticle page says
 //!   (`target_view::target`).
@@ -28,8 +28,9 @@
 //! head, its torso, and its left and right legs. Each is stepped to on its
 //! own. Every other enemy has its torso alone (`points`).
 //!
-//! The lock lets go by itself when the enemy dies or can no longer be
-//! targeted, when it stands more than `BREAK_SHARE` times `MAX_LOCK_M`
+//! When the enemy dies or can no longer be targeted, the lock goes to the
+//! nearest other enemy in range and in sight (`next_enemy`), and lets go
+//! with none. It lets go by itself when the enemy stands more than `BREAK_SHARE` times `MAX_LOCK_M`
 //! away, or when no line of sight reaches it for `UNSEEN_MS`. A blaster in
 //! hand lets go too, and cannot lock on. A conversation or a movie lets
 //! go.
@@ -83,10 +84,15 @@ const FLICK_COOLDOWN_MS: f32 = 200.0;
 /// lie and still be stepped to.
 const FLICK_CONE_DEG: f32 = 45.0;
 
-/// The give of the camera, in degrees: how far the enemy may drift across
-/// the screen, and up or down it, before the view turns to catch up.
-const GIVE_YAW_DEG: f32 = 6.0;
+/// The give of the camera, in degrees: how far the enemy may drift up or
+/// down the screen before the view tilts to catch up. Across the screen
+/// there is none: the character faces the view's yaw while locked on, and
+/// must face the enemy squarely for its blows to land (`YAW_RATE`).
 const GIVE_PITCH_DEG: f32 = 4.0;
+
+/// How fast the view turns across the screen onto the enemy: this share
+/// of the way left each second, eased (`follow`).
+const YAW_RATE: f32 = 12.0;
 
 /// How fast the view catches up with an enemy past the give: this share of
 /// what is past the give each second, eased (`follow`).
@@ -409,12 +415,35 @@ fn flicked(from: Vec2, toward: Vec2, others: &[(Point, Vec2)]) -> Option<Point> 
         .map(|(point, _)| point)
 }
 
+/// The lock point the lock goes to when the enemy `gone` is no longer a foe
+/// (killed, or no longer an enemy): of the other enemies' points in range
+/// (`MAX_LOCK_M`) and in sight, the torso nearest to the player, or, with no
+/// torso there, the nearest point. `None` with no other enemy there.
+fn next_enemy(
+    points: &[Point],
+    gone: sim::SimId,
+    away: &impl Fn([f32; 3]) -> f32,
+    sight: &impl Fn(&Point) -> bool,
+) -> Option<Point> {
+    let open = |point: &&Point| point.id != gone && away(point.at) <= MAX_LOCK_M && sight(point);
+    let nearest = |torso: bool| {
+        points
+            .iter()
+            .filter(open)
+            .filter(|point| !torso || point.part == Part::Torso)
+            .min_by(|a, b| away(a.at).total_cmp(&away(b.at)))
+            .copied()
+    };
+    nearest(true).or_else(|| nearest(false))
+}
+
 /// The turn (degrees: x to the right, y down, as `sim_host::Look::turn`
 /// takes them) that brings a view at `view` (pitch down, yaw) toward `aim`
-/// in `seconds`, with the camera's give. Past the give (`GIVE_YAW_DEG`,
-/// `GIVE_PITCH_DEG`), the view catches up quickly (`CATCH_RATE`). Inside
-/// it, it drifts back onto the enemy slowly (`DRIFT_RATE`). Both ease out
-/// as they near.
+/// in `seconds`. Across the screen it turns straight onto the enemy
+/// (`YAW_RATE`), so the character faces it. Up and down it has the
+/// camera's give: past the give (`GIVE_PITCH_DEG`) the view catches up
+/// quickly (`CATCH_RATE`), and inside it, it drifts back slowly
+/// (`DRIFT_RATE`). All ease out as they near.
 pub(crate) fn follow(view: Vec2, aim: Vec2, seconds: f32) -> Vec2 {
     let eased = |rate: f32| 1.0 - (-rate * seconds).exp();
     let along = |off: f32, give: f32| {
@@ -423,7 +452,7 @@ pub(crate) fn follow(view: Vec2, aim: Vec2, seconds: f32) -> Vec2 {
     };
     let yaw = sim::combat::mind::turn(aim.y, view.y);
     let pitch = aim.x - view.x;
-    Vec2::new(-along(yaw, GIVE_YAW_DEG), along(pitch, GIVE_PITCH_DEG))
+    Vec2::new(-yaw * eased(YAW_RATE), along(pitch, GIVE_PITCH_DEG))
 }
 
 /// How far up (degrees) the view tilts for an enemy `distance_m` away
@@ -615,13 +644,26 @@ fn steer(
         return;
     };
     // The enemy as the lock holds it now: still a foe, still in range.
-    let Some(point) = points
+    let held = points
         .iter()
         .find(|point| point.id == locked.id && point.part == locked.part)
         .or_else(|| points.iter().find(|point| point.id == locked.id))
-        .copied()
-        .filter(|point| away(point.at) <= MAX_LOCK_M * BREAK_SHARE)
-    else {
+        .copied();
+    // An enemy gone from the foes (killed, or no longer an enemy) hands the
+    // lock to the nearest other enemy in range and in sight, its torso
+    // before its other points (`next_enemy`). With none, the lock lets go.
+    let held = held.or_else(|| {
+        let next = next_enemy(&points, locked.id, &away, &sight)?;
+        lock.locked = Some(Locked {
+            id: next.id,
+            object: next.object,
+            part: next.part,
+        });
+        lock.unseen_ms = 0.0;
+        lock.swaps = lock.swaps.wrapping_add(1);
+        Some(next)
+    });
+    let Some(point) = held.filter(|point| away(point.at) <= MAX_LOCK_M * BREAK_SHARE) else {
         lock.release();
         note(&mut facts, &dump_due, &lock);
         return;
@@ -721,11 +763,14 @@ fn steer(
         });
         lock.unseen_ms = 0.0;
     }
-    // The view's aim: from the crosshair (the line the camera looks along,
-    // `sim::combat::mind::crosshair`) to the lock point, tilted up for an
-    // enemy close by (`lift`).
+    // The view's aim. Its yaw is the way from the character to the lock
+    // point, so the character, which faces the view's yaw while locked on,
+    // faces the enemy and its blows land. Its pitch is from the crosshair
+    // (the line the camera looks along, `sim::combat::mind::crosshair`),
+    // tilted up for an enemy close by (`lift`).
     let target = sim::math::scale(point.at, 1.0 / collision::UNIT);
-    let (pitch, yaw) = sim::combat::mind::aim(sim::combat::mind::crosshair(&ps), target);
+    let (pitch, _) = sim::combat::mind::aim(sim::combat::mind::crosshair(&ps), target);
+    let (_, yaw) = sim::combat::mind::aim(ps.origin, target);
     lock.aim = Some(Vec2::new(pitch - lift(away(point.at)), yaw));
     lock.point = Some(point.at);
     note(&mut facts, &dump_due, &lock);
@@ -821,10 +866,39 @@ mod probes {
             ("lock_on_follow_give", follow_give()),
             ("lock_on_acquire_middle", acquire_middle()),
             ("lock_on_swap_pulse", swap_pulse_shape()),
+            ("lock_on_next_enemy", next_enemy_nearest()),
             ("lock_on_step_wraps", step_wraps()),
             ("lock_on_flick_direction", flick_direction()),
             ("lock_on_large_points", large_points()),
         ]
+    }
+
+    /// The enemy locked onto gone, the lock goes to the nearest other enemy
+    /// in range and in sight, by its torso though a leg is nearer; with none,
+    /// to none.
+    fn next_enemy_nearest() -> Result<String, String> {
+        let at = |object: u32, part: Part, x: f32| Point {
+            at: [x, 0.0, 0.0],
+            ..point(object, part)
+        };
+        let points = [
+            at(1, Part::Torso, 1.0),
+            at(2, Part::Torso, 9.0),
+            at(2, Part::LeftLeg, 8.0),
+            at(3, Part::Torso, 5.0),
+            at(4, Part::Torso, 3.0),
+            at(5, Part::Torso, MAX_LOCK_M + 1.0),
+        ];
+        let away = |at: [f32; 3]| at[0];
+        // Enemy 4 stands behind a wall.
+        let sight = |point: &Point| point.object != 4;
+        let next = next_enemy(&points, sim::SimId(1), &away, &sight);
+        let alone = next_enemy(&points[..1], sim::SimId(1), &away, &sight);
+        check(
+            next.map(|point| (point.object, point.part)) == Some((3, Part::Torso))
+                && alone.is_none(),
+            format!("next {next:?}, alone {alone:?}"),
+        )
     }
 
     fn point(object: u32, part: Part) -> Point {
@@ -836,21 +910,27 @@ mod probes {
         }
     }
 
-    /// Inside the give the view drifts slowly; past it, it catches up
-    /// quickly; and the turn is the right way round (an aim to the left, a
-    /// higher yaw, turns the view left: x below 0).
+    /// Across the screen the view turns straight onto the enemy, the right
+    /// way round (an aim to the left, a higher yaw, turns the view left: x
+    /// below 0); up and down, inside the give it drifts slowly and past it
+    /// it catches up quickly.
     fn follow_give() -> Result<String, String> {
         let second = 1.0 / 60.0;
-        let inside = follow(Vec2::ZERO, Vec2::new(0.0, GIVE_YAW_DEG * 0.5), second);
-        let past = follow(Vec2::ZERO, Vec2::new(0.0, GIVE_YAW_DEG * 4.0), second);
+        // Across the screen there is no give: a small and a large yaw are
+        // closed at the same share. Up and down there is: a pitch inside the
+        // give drifts back far more slowly than one past it.
+        let small = follow(Vec2::ZERO, Vec2::new(0.0, 2.0), second);
+        let large = follow(Vec2::ZERO, Vec2::new(0.0, 20.0), second);
+        let inside = follow(Vec2::ZERO, Vec2::new(GIVE_PITCH_DEG * 0.5, 0.0), second);
         let down = follow(Vec2::ZERO, Vec2::new(GIVE_PITCH_DEG * 4.0, 0.0), second);
+        let share = |turn: Vec2, yaw: f32| -turn.x / yaw;
         check(
-            inside.x < 0.0
-                && past.x < 0.0
-                && past.x.abs() > inside.x.abs() * 10.0
-                && down.y > 0.0
+            small.x < 0.0
+                && (share(small, 2.0) - share(large, 20.0)).abs() < 1e-5
+                && share(small, 2.0) > 0.15
+                && down.y > inside.y * 10.0
                 && down.x == 0.0,
-            format!("inside {inside:?}, past {past:?}, down {down:?}"),
+            format!("small {small:?}, large {large:?}, inside {inside:?}, down {down:?}"),
         )
     }
 
