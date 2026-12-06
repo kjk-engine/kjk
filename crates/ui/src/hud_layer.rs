@@ -407,9 +407,11 @@ impl Hud {
     /// while it is off the screen (`hud::offscreen_arrow`), for a window of
     /// `window` pixels, in the HUD's frame as placed for the window. The game
     /// fills `TargetView::arrow` only while the Reticle Settings page shows
-    /// the arrow for this kind of target. The arrow is drawn with the
-    /// interaction reticle's own colour (`hud::reticle_ink`), so it is blue
-    /// for a target that is not hostile and red for an enemy. The chevron
+    /// the arrow for this kind of target. The arrow is drawn in the UI's own
+    /// colours, at the interaction reticle's opacity (`hud::reticle_ink`):
+    /// the interface colour (`skin::interface_colour`) for a target that is
+    /// not hostile, and the red of a hostile target's name and bar
+    /// (`hud::HOSTILE`) for an enemy, as the target glow has them. The chevron
     /// is kjk's own smooth texture (`icons::chevron_icon`).
     /// The arrow never covers a piece of the HUD: each counts as part of
     /// the screen's edge (`hud::arrow_clear_of`), as the HUD was last drawn.
@@ -420,8 +422,18 @@ impl Hud {
         let placed = self.gui(frame.assets, frame.vm, window)?;
         let name = hud::interaction_reticle_texture(frame.assets.game, hostile);
         let reticle = frame.assets.texture(Source::Campaign, name)?;
-        let ink = frame.assets.pixels(reticle).and_then(hud::reticle_ink)?;
-        let additive = frame.assets.additive(reticle);
+        // The UI's own colours, as the target glow has them: the interface
+        // colour on a target that is not hostile, the red of a hostile
+        // target's name and bar on an enemy, at the reticle's opacity. Drawn
+        // as the HUD is, not added, so it keeps that colour over any ground.
+        let opacity = frame.assets.pixels(reticle).and_then(hud::reticle_ink)?[3];
+        let [red, green, blue] = if hostile {
+            hud::HOSTILE
+        } else {
+            crate::skin::interface_colour(frame.assets.game != vfs::Game::Kotor2)
+        };
+        let ink = [red, green, blue, opacity];
+        let additive = false;
         let chevron = frame
             .assets
             .texture(Source::Campaign, crate::icons::CHEVRON)?;
