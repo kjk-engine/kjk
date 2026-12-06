@@ -125,7 +125,8 @@ fn GetCurrentLumaBilinearSamples(fUv: FfxFloat32x2) -> SampleSet
 
     var fSet: SampleSet ;
 
-    for (var iSampleIndex: FfxInt32 = 0; iSampleIndex < SHADING_CHANGE_SET_SIZE; iSampleIndex++) {
+    FFX_UNROLL
+    for (var iSampleIndex: FfxInt32 = 0; iSampleIndex < 5; iSampleIndex++) {
         var iSamplePos: FfxInt32x2 = ClampLoad_i32x2_i32x2_i32x2(iBasePos, iSampleOffsets[iSampleIndex], RenderSize());
         fSet.fSamples[iSampleIndex] = LoadCurrentLuma(FfxUInt32x2(iSamplePos)) * Exposure();
         fSet.fSamples[iSampleIndex] = pow(fSet.fSamples[iSampleIndex], fShadingChangeSamplePow);
@@ -154,7 +155,8 @@ fn GetPreviousLumaBilinearSamples(fUv: FfxFloat32x2, fMotionVector: FfxFloat32x2
 
         var iBasePos: FfxInt32x2 = FfxInt32x2(floor(fReprojectedUv * FfxFloat32x2(PreviousFrameRenderSize())));
 
-        for (var iSampleIndex: FfxInt32 = 0; iSampleIndex < SHADING_CHANGE_SET_SIZE; iSampleIndex++) {
+        FFX_UNROLL
+        for (var iSampleIndex: FfxInt32 = 0; iSampleIndex < 5; iSampleIndex++) {
 
             var iSamplePos: FfxInt32x2 = ClampLoad_i32x2_i32x2_i32x2(iBasePos, iSampleOffsets[iSampleIndex], PreviousFrameRenderSize());
             data.fSet.fSamples[iSampleIndex] = LoadPreviousLuma(FfxUInt32x2(iSamplePos)) * DeltaPreExposure() * Exposure();

@@ -97,9 +97,10 @@ fn DilateReactiveMasks(iPxPos: FfxInt32x2, fUv: FfxFloat32x2) -> FfxFloat32
     var fDilatedReactiveMasks: FfxFloat32 = 0.0f;
     
     
-    for (var y: FfxInt32 = -1; y <=1; y++)
+    FFX_UNROLL
+    for (var y: FfxInt32 = -1; y <= 1; y++)
     {
-        
+        FFX_UNROLL
         for (var x: FfxInt32 = -1; x <= 1; x++)
         {
             var sampleCoord: FfxInt32x2 = ClampLoad_i32x2_i32x2_i32x2(iPxPos, FfxInt32x2(x, y), FfxInt32x2(RenderSize()));
@@ -144,7 +145,8 @@ fn ComputeThinFeatureConfidence(iPxPos: FfxInt32x2) -> FfxFloat32
     var fLumaMax: FfxFloat32 = FSR3UPSCALER_FP32_MIN;
 
     
-    for (var iSampleIndex: FfxInt32 = 0; iSampleIndex < iSampleCount; iSampleIndex++) {
+    FFX_UNROLL
+    for (var iSampleIndex: FfxInt32 = 0; iSampleIndex < 9; iSampleIndex++) {
         var iPxSamplePos: FfxInt32x2 = ClampLoad_i32x2_i32x2_i32x2(iPxPos, iSampleOffsets[iSampleIndex], FfxInt32x2(RenderSize()));
         fSamples[iSampleIndex]        = LoadCurrentLuma(FfxUInt32x2(iPxSamplePos)) * Exposure();
 
@@ -169,7 +171,8 @@ fn ComputeThinFeatureConfidence(iPxPos: FfxInt32x2) -> FfxFloat32
 
     
     
-    for (var iSampleIndex: FfxInt32 = 1; iSampleIndex < iSampleCount; iSampleIndex++) {
+    FFX_UNROLL
+    for (var iSampleIndex: FfxInt32 = 1; iSampleIndex < 9; iSampleIndex++) {
 
         var fDifference: FfxFloat32 = abs(fSamples[iSampleIndex] - fSamples[iNucleusIndex]) / (fLumaMax - fLumaMin);
 
@@ -192,7 +195,8 @@ fn ComputeThinFeatureConfidence(iPxPos: FfxInt32x2) -> FfxFloat32
     }
 
     
-    for (var i: FfxInt32 = 0; i < FfxInt32(uNumRejectionMasks); i++)
+    FFX_UNROLL
+    for (var i: FfxInt32 = 0; i < 4; i++)
     {
         if ((uPatternMask & uRejectionMasks[i]) == uRejectionMasks[i])
         {

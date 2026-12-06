@@ -60,11 +60,9 @@ fn HistorySample(fUvSample: FfxFloat32x2, iTextureSize: FfxInt32x2) -> FfxFloat3
     fPxSample.x = max(0.0f, min(FfxFloat32(iTextureSize.x - 1), fPxSample.x));
     fPxSample.y = max(0.0f, min(FfxFloat32(iTextureSize.y - 1), fPxSample.y));
     let iPxSample = FfxInt32x2(floor(fPxSample));
-#if FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE == 0
-    let fColorXY = FfxFloat32x4(Lanczos2_FetchedBicubicSamples_f32x2(FetchHistorySamples(iPxSample, iTextureSize), fPxFrac));
-#elif FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE == 1
+#if FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE == 1
     let fColorXY = FfxFloat32x4(Lanczos2LUT_FetchedBicubicSamples_f32x2(FetchHistorySamples(iPxSample, iTextureSize), fPxFrac));
-#elif FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE == 2
+#else
     let fColorXY = FfxFloat32x4(Lanczos2Approx_FetchedBicubicSamples_f32x2(FetchHistorySamples(iPxSample, iTextureSize), fPxFrac));
 #endif
     return fColorXY;
@@ -106,11 +104,9 @@ fn HistorySample16(fUvSample: FfxFloat32x2, iTextureSize: FfxInt32x2) -> FFX_MIN
     fPxSample.x = max(0.0f, min(FfxFloat32(iTextureSize.x), fPxSample.x));
     fPxSample.y = max(0.0f, min(FfxFloat32(iTextureSize.y), fPxSample.y));
     let iPxSample = FfxInt32x2(floor(fPxSample));
-#if FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE == 0
-    let fColorXY = FFX_MIN16_F4(Lanczos2_FetchedBicubicSamplesMin16_f16x2(FetchHistorySamples16(iPxSample, iTextureSize), fPxFrac));
-#elif FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE == 1
+#if FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE == 1
     let fColorXY = FFX_MIN16_F4(Lanczos2LUT_FetchedBicubicSamplesMin16_f16x2(FetchHistorySamples16(iPxSample, iTextureSize), fPxFrac));
-#elif FFX_FSR3UPSCALER_OPTION_REPROJECT_USE_LANCZOS_TYPE == 2
+#else
     let fColorXY = FFX_MIN16_F4(Lanczos2Approx_FetchedBicubicSamplesMin16_f16x2(FetchHistorySamples16(iPxSample, iTextureSize), fPxFrac));
 #endif
     return fColorXY;

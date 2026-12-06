@@ -550,8 +550,13 @@ fn get_pipeline_permutation_flags(
     flags
 }
 
-/// `createPipelineStates`.
-fn create_pipeline_states(context: &mut FfxFsr3UpscalerContextPrivate) -> Result<(), FfxErrorCode> {
+/// Creates and patches a single FSR 3.1 compute pipeline.
+fn create_single_pipeline(
+    context: &FfxFsr3UpscalerContextPrivate,
+    pass: FfxFsr3UpscalerPass,
+    name: &str,
+    two_root_constants: bool,
+) -> Result<FfxPipelineState, FfxErrorCode> {
     let sampler_descs = [
         FfxSamplerDescription {
             filter: FfxFilterType::MinMagMipPoint,
@@ -578,11 +583,15 @@ fn create_pipeline_states(context: &mut FfxFsr3UpscalerContextPrivate) -> Result
             stage: FFX_BIND_COMPUTE_SHADER_STAGE,
         },
     ];
-    let mut pipeline_description = FfxPipelineDescription {
+    let pipeline_description = FfxPipelineDescription {
         context_flags: context.context_description.flags,
         samplers: &sampler_descs,
-        root_constants: &root_constant_descs,
-        name: String::new(),
+        root_constants: if two_root_constants {
+            &root_constant_descs
+        } else {
+            &root_constant_descs[..1]
+        },
+        name: name.into(),
         stage: FFX_BIND_COMPUTE_SHADER_STAGE,
         indirect_workload: 0,
         backbuffer_format: FfxSurfaceFormat::Unknown,
@@ -598,101 +607,72 @@ fn create_pipeline_states(context: &mut FfxFsr3UpscalerContextPrivate) -> Result
     let supported_fp16 = capabilities.fp16_supported;
     let use_lut = capabilities.wave_lane_count_min == 32 && capabilities.wave_lane_count_max == 64;
     let can_force_wave64 = use_lut && have_shader_model66;
-    let context_flags = context.context_description.flags;
-    let create = |pass: FfxFsr3UpscalerPass, description: &FfxPipelineDescription<'_>, id: u32| {
-        backend.borrow_mut().create_pipeline(
-            FfxEffect::Fsr3Upscaler,
-            pass as FfxPass,
-            get_pipeline_permutation_flags(
-                context_flags,
-                pass,
-                supported_fp16,
-                can_force_wave64,
-                use_lut,
-            ),
-            description,
-            id,
-        )
-    };
-    pipeline_description.name = "FSR3-LUMA-PYRAMID".into();
-    context.pipeline_luma_pyramid = create(
+    let mut state = backend.borrow_mut().create_pipeline(
+        FfxEffect::Fsr3Upscaler,
+        pass as FfxPass,
+        get_pipeline_permutation_flags(
+            context.context_description.flags,
+            pass,
+            supported_fp16,
+            can_force_wave64,
+            use_lut,
+        ),
+        &pipeline_description,
+        context.effect_context_id,
+    )?;
+    patch_resource_bindings(&mut state)?;
+    Ok(state)
+}
+
+/// `createPipelineStates`.
+///
+/// Only the 7 core upscaling passes are compiled up front. Optional passes
+/// (`RCAS`, `AccumulateSharpen`, `GenerateReactive`, `DebugView`) are compiled
+/// lazily on first dispatch so startup avoids ~36% unused shader compilation.
+fn create_pipeline_states(context: &mut FfxFsr3UpscalerContextPrivate) -> Result<(), FfxErrorCode> {
+    context.pipeline_luma_pyramid = create_single_pipeline(
+        context,
         FfxFsr3UpscalerPass::LumaPyramid,
-        &pipeline_description,
-        context.effect_context_id,
+        "FSR3-LUMA-PYRAMID",
+        true,
     )?;
-    pipeline_description.name = "FSR3-RCAS".into();
-    context.pipeline_rcas = create(
-        FfxFsr3UpscalerPass::Rcas,
-        &pipeline_description,
-        context.effect_context_id,
-    )?;
-    pipeline_description.name = "FSR3-GEN_REACTIVE".into();
-    context.pipeline_generate_reactive = create(
-        FfxFsr3UpscalerPass::GenerateReactive,
-        &pipeline_description,
-        context.effect_context_id,
-    )?;
-    pipeline_description.root_constants = &root_constant_descs[..1];
-    pipeline_description.name = "FSR3-PREPARE-INPUTS".into();
-    context.pipeline_prepare_inputs = create(
+    context.pipeline_prepare_inputs = create_single_pipeline(
+        context,
         FfxFsr3UpscalerPass::PrepareInputs,
-        &pipeline_description,
-        context.effect_context_id,
+        "FSR3-PREPARE-INPUTS",
+        false,
     )?;
-    pipeline_description.name = "FSR3-PREPARE-REACTIVITY".into();
-    context.pipeline_prepare_reactivity = create(
+    context.pipeline_prepare_reactivity = create_single_pipeline(
+        context,
         FfxFsr3UpscalerPass::PrepareReactivity,
-        &pipeline_description,
-        context.effect_context_id,
+        "FSR3-PREPARE-REACTIVITY",
+        false,
     )?;
-    pipeline_description.name = "FSR3-SHADING-CHANGE".into();
-    context.pipeline_shading_change = create(
+    context.pipeline_shading_change = create_single_pipeline(
+        context,
         FfxFsr3UpscalerPass::ShadingChange,
-        &pipeline_description,
-        context.effect_context_id,
+        "FSR3-SHADING-CHANGE",
+        false,
     )?;
-    pipeline_description.name = "FSR3-ACCUMULATE".into();
-    context.pipeline_accumulate = create(
+    context.pipeline_accumulate = create_single_pipeline(
+        context,
         FfxFsr3UpscalerPass::Accumulate,
-        &pipeline_description,
-        context.effect_context_id,
+        "FSR3-ACCUMULATE",
+        false,
     )?;
-    pipeline_description.name = "FSR3-ACCUM_SHARP".into();
-    context.pipeline_accumulate_sharpen = create(
-        FfxFsr3UpscalerPass::AccumulateSharpen,
-        &pipeline_description,
-        context.effect_context_id,
-    )?;
-    pipeline_description.name = "FSR3-SHADING-CHANGE-PYRAMID".into();
-    context.pipeline_shading_change_pyramid = create(
+    context.pipeline_shading_change_pyramid = create_single_pipeline(
+        context,
         FfxFsr3UpscalerPass::ShadingChangePyramid,
-        &pipeline_description,
-        context.effect_context_id,
+        "FSR3-SHADING-CHANGE-PYRAMID",
+        false,
     )?;
-    pipeline_description.name = "FSR3-LUMA-INSTABILITY".into();
-    context.pipeline_luma_instability = create(
+    context.pipeline_luma_instability = create_single_pipeline(
+        context,
         FfxFsr3UpscalerPass::LumaInstability,
-        &pipeline_description,
-        context.effect_context_id,
+        "FSR3-LUMA-INSTABILITY",
+        false,
     )?;
-    pipeline_description.name = "FSR3-DEBUG-VIEW".into();
-    context.pipeline_debug_view = create(
-        FfxFsr3UpscalerPass::DebugView,
-        &pipeline_description,
-        context.effect_context_id,
-    )?;
-    patch_resource_bindings(&mut context.pipeline_prepare_inputs)?;
-    patch_resource_bindings(&mut context.pipeline_prepare_reactivity)?;
-    patch_resource_bindings(&mut context.pipeline_shading_change)?;
-    patch_resource_bindings(&mut context.pipeline_accumulate)?;
-    patch_resource_bindings(&mut context.pipeline_luma_pyramid)?;
-    patch_resource_bindings(&mut context.pipeline_accumulate_sharpen)?;
-    patch_resource_bindings(&mut context.pipeline_rcas)?;
-    patch_resource_bindings(&mut context.pipeline_generate_reactive)?;
     patch_resource_bindings(&mut context.pipeline_tcr_autogenerate)?;
-    patch_resource_bindings(&mut context.pipeline_shading_change_pyramid)?;
-    patch_resource_bindings(&mut context.pipeline_luma_instability)?;
-    patch_resource_bindings(&mut context.pipeline_debug_view)?;
     Ok(())
 }
 
@@ -1753,6 +1733,30 @@ fn fsr3_upscaler_dispatch(
         context.uav_resources[FFX_FSR3UPSCALER_RESOURCE_IDENTIFIER_SPD_MIPS as usize],
         [0.0; 4],
     );
+    if params.enable_sharpening {
+        if context.pipeline_accumulate_sharpen.pipeline == 0 {
+            context.pipeline_accumulate_sharpen = create_single_pipeline(
+                context,
+                FfxFsr3UpscalerPass::AccumulateSharpen,
+                "FSR3-ACCUM_SHARP",
+                false,
+            )?;
+        }
+        if context.pipeline_rcas.pipeline == 0 {
+            context.pipeline_rcas =
+                create_single_pipeline(context, FfxFsr3UpscalerPass::Rcas, "FSR3-RCAS", true)?;
+        }
+    }
+    if params.flags & FFX_FSR3UPSCALER_DISPATCH_DRAW_DEBUG_VIEW != 0
+        && context.pipeline_debug_view.pipeline == 0
+    {
+        context.pipeline_debug_view = create_single_pipeline(
+            context,
+            FfxFsr3UpscalerPass::DebugView,
+            "FSR3-DEBUG-VIEW",
+            false,
+        )?;
+    }
     for (pipeline, x, y) in [
         (
             &context.pipeline_prepare_inputs,
@@ -1977,6 +1981,14 @@ pub fn ffx_fsr3_upscaler_context_generate_reactive_mask(
         .ok_or(FFX_ERROR_INVALID_POINTER)?;
     ffx_return_on_error!(params.command_list != 0, FFX_ERROR_INVALID_POINTER);
     ffx_return_on_error!(context.device != 0, FFX_ERROR_NULL_DEVICE);
+    if context.pipeline_generate_reactive.pipeline == 0 {
+        context.pipeline_generate_reactive = create_single_pipeline(
+            context,
+            FfxFsr3UpscalerPass::GenerateReactive,
+            "FSR3-GEN_REACTIVE",
+            true,
+        )?;
+    }
     let backend = context.context_description.backend_interface.clone();
     let effect_context_id = context.effect_context_id;
     let pipeline = &context.pipeline_generate_reactive;

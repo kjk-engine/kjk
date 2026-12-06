@@ -107,26 +107,24 @@ fn ComputeUpsampledColorAndWeight(params: AccumulationPassCommonParams, data: pt
     var bIsInitialSample: FfxBoolean = (params.fAccumulation == 0.0f);
 
     var fSamples: array<FfxFloat32x3, 9> ;
-    var iSampleIndex: FfxInt32 = 0;
 
-    
+    FFX_UNROLL
     for (var row: FfxInt32 = 0; row < 3; row++) {
-        
+        FFX_UNROLL
         for (var col: FfxInt32 = 0; col < 3; col++) {
             var iSampleColRow: FfxInt32x2 = FfxInt32x2(select(col, (3 - col), bFlipCol), select(row, (3 - row), bFlipRow));
             var iSrcSamplePos: FfxInt32x2 = FfxInt32x2(iSrcInputPos) + offsetTL + iSampleColRow;
             var iSampleCoord: FfxInt32x2 = ClampLoad_i32x2_i32x2_i32x2(iSrcSamplePos, FfxInt32x2(0, 0), FfxInt32x2(RenderSize()));
 
-            fSamples[iSampleIndex] = LoadPreparedColor(iSampleCoord);
-
-            iSampleIndex++;
+            fSamples[row * 3 + col] = LoadPreparedColor(iSampleCoord);
         }
     }
 
 #if FFX_FSR3UPSCALER_OPTION_HDR_COLOR_INPUT
     if (bIsInitialSample)
     {
-        for (iSampleIndex = 0; iSampleIndex < 9; iSampleIndex++)
+        FFX_UNROLL
+        for (var iSampleIndex: FfxInt32 = 0; iSampleIndex < 9; iSampleIndex++)
         {
             //YCoCg -> RGB -> Tonemap_f32x3 -> YCoCg (Use RGB tonemapper to avoid color desaturation)
             fSamples[iSampleIndex] = RGBToYCoCg_f32x3(Tonemap_f32x3(YCoCgToRGB_f32x3(fSamples[iSampleIndex])));
@@ -148,18 +146,17 @@ fn ComputeUpsampledColorAndWeight(params: AccumulationPassCommonParams, data: pt
     var fKernelBias: FfxFloat32 = mix(fKernelBiasMin, fKernelBiasMax, fKernelBiasWeight);
     
 
-    iSampleIndex = 0;
-
     // naga 30's SPIR-V writer panics on a pointer into a struct field passed
     // to a function. The box is updated through a local and written back.
     var clippingBox: RectificationBox = (*data).clippingBox;
 
-    
+    FFX_UNROLL
     for (var row: FfxInt32 = 0; row < 3; row++)
     {
-        
+        FFX_UNROLL
         for (var col: FfxInt32 = 0; col < 3; col++)
         {
+            let iSampleIndex: FfxInt32 = row * 3 + col;
             var sampleColRow: FfxInt32x2 = FfxInt32x2(select(col, (3 - col), bFlipCol), select(row, (3 - row), bFlipRow));
             var fOffset: FfxFloat32x2 = fOffsetTL + FfxFloat32x2(sampleColRow);
             var fSrcSampleOffset: FfxFloat32x2 = fBaseSampleOffset + fOffset;
@@ -184,7 +181,6 @@ fn ComputeUpsampledColorAndWeight(params: AccumulationPassCommonParams, data: pt
                 var bInitialSample: FfxBoolean = (row == 0) && (col == 0);
                 RectificationBoxAddSample_b_RectificationBox_f32x3_f32(bInitialSample, &clippingBox, fSamples[iSampleIndex], fBoxSampleWeight);
             }
-            iSampleIndex++;
         }
     }
 	

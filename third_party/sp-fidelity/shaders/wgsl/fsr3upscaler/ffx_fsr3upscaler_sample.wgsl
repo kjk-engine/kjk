@@ -435,10 +435,15 @@ fn Lanczos2Approx_f16x4_f16x4_f16x4_f16x4_f16(fColor0: FFX_MIN16_F4, fColor1: FF
 
 fn Lanczos2Approx_FetchedBicubicSamples_f32x2(Samples: FetchedBicubicSamples, fPxFrac: FfxFloat32x2) -> FfxFloat32x4
 {
-    let fColorX0: FfxFloat32x4 = Lanczos2Approx_f32x4_f32x4_f32x4_f32x4_f32(Samples.fColor00, Samples.fColor10, Samples.fColor20, Samples.fColor30, fPxFrac.x);
-    let fColorX1: FfxFloat32x4 = Lanczos2Approx_f32x4_f32x4_f32x4_f32x4_f32(Samples.fColor01, Samples.fColor11, Samples.fColor21, Samples.fColor31, fPxFrac.x);
-    let fColorX2: FfxFloat32x4 = Lanczos2Approx_f32x4_f32x4_f32x4_f32x4_f32(Samples.fColor02, Samples.fColor12, Samples.fColor22, Samples.fColor32, fPxFrac.x);
-    let fColorX3: FfxFloat32x4 = Lanczos2Approx_f32x4_f32x4_f32x4_f32x4_f32(Samples.fColor03, Samples.fColor13, Samples.fColor23, Samples.fColor33, fPxFrac.x);
+    let wx0: FfxFloat32 = Lanczos2ApproxNoClamp_f32(-1.f - fPxFrac.x);
+    let wx1: FfxFloat32 = Lanczos2ApproxNoClamp_f32(-fPxFrac.x);
+    let wx2: FfxFloat32 = Lanczos2ApproxNoClamp_f32(1.f - fPxFrac.x);
+    let wx3: FfxFloat32 = Lanczos2ApproxNoClamp_f32(2.f - fPxFrac.x);
+    let invWx: FfxFloat32 = 1.f / (wx0 + wx1 + wx2 + wx3);
+    let fColorX0: FfxFloat32x4 = (wx0 * Samples.fColor00 + wx1 * Samples.fColor10 + wx2 * Samples.fColor20 + wx3 * Samples.fColor30) * invWx;
+    let fColorX1: FfxFloat32x4 = (wx0 * Samples.fColor01 + wx1 * Samples.fColor11 + wx2 * Samples.fColor21 + wx3 * Samples.fColor31) * invWx;
+    let fColorX2: FfxFloat32x4 = (wx0 * Samples.fColor02 + wx1 * Samples.fColor12 + wx2 * Samples.fColor22 + wx3 * Samples.fColor32) * invWx;
+    let fColorX3: FfxFloat32x4 = (wx0 * Samples.fColor03 + wx1 * Samples.fColor13 + wx2 * Samples.fColor23 + wx3 * Samples.fColor33) * invWx;
     var fColorXY: FfxFloat32x4 = Lanczos2Approx_f32x4_f32x4_f32x4_f32x4_f32(fColorX0, fColorX1, fColorX2, fColorX3, fPxFrac.y);
 
     // Deringing
@@ -470,10 +475,15 @@ fn Lanczos2Approx_FetchedBicubicSamples_f32x2(Samples: FetchedBicubicSamples, fP
 #if FFX_HALF
 fn Lanczos2Approx_FetchedBicubicSamplesMin16_f16x2(Samples: FetchedBicubicSamplesMin16, fPxFrac: FFX_MIN16_F2) -> FFX_MIN16_F4
 {
-    let fColorX0: FFX_MIN16_F4 = Lanczos2Approx_f16x4_f16x4_f16x4_f16x4_f16(Samples.fColor00, Samples.fColor10, Samples.fColor20, Samples.fColor30, fPxFrac.x);
-    let fColorX1: FFX_MIN16_F4 = Lanczos2Approx_f16x4_f16x4_f16x4_f16x4_f16(Samples.fColor01, Samples.fColor11, Samples.fColor21, Samples.fColor31, fPxFrac.x);
-    let fColorX2: FFX_MIN16_F4 = Lanczos2Approx_f16x4_f16x4_f16x4_f16x4_f16(Samples.fColor02, Samples.fColor12, Samples.fColor22, Samples.fColor32, fPxFrac.x);
-    let fColorX3: FFX_MIN16_F4 = Lanczos2Approx_f16x4_f16x4_f16x4_f16x4_f16(Samples.fColor03, Samples.fColor13, Samples.fColor23, Samples.fColor33, fPxFrac.x);
+    let wx0: FFX_MIN16_F = Lanczos2ApproxNoClamp_f16(FFX_MIN16_F(-1.f) - fPxFrac.x);
+    let wx1: FFX_MIN16_F = Lanczos2ApproxNoClamp_f16(-fPxFrac.x);
+    let wx2: FFX_MIN16_F = Lanczos2ApproxNoClamp_f16(FFX_MIN16_F(1.f) - fPxFrac.x);
+    let wx3: FFX_MIN16_F = Lanczos2ApproxNoClamp_f16(FFX_MIN16_F(2.f) - fPxFrac.x);
+    let invWx: FFX_MIN16_F = FFX_MIN16_F(1.f) / (wx0 + wx1 + wx2 + wx3);
+    let fColorX0: FFX_MIN16_F4 = (wx0 * Samples.fColor00 + wx1 * Samples.fColor10 + wx2 * Samples.fColor20 + wx3 * Samples.fColor30) * invWx;
+    let fColorX1: FFX_MIN16_F4 = (wx0 * Samples.fColor01 + wx1 * Samples.fColor11 + wx2 * Samples.fColor21 + wx3 * Samples.fColor31) * invWx;
+    let fColorX2: FFX_MIN16_F4 = (wx0 * Samples.fColor02 + wx1 * Samples.fColor12 + wx2 * Samples.fColor22 + wx3 * Samples.fColor32) * invWx;
+    let fColorX3: FFX_MIN16_F4 = (wx0 * Samples.fColor03 + wx1 * Samples.fColor13 + wx2 * Samples.fColor23 + wx3 * Samples.fColor33) * invWx;
     var fColorXY: FFX_MIN16_F4 = Lanczos2Approx_f16x4_f16x4_f16x4_f16x4_f16(fColorX0, fColorX1, fColorX2, fColorX3, fPxFrac.y);
 
     // Deringing
