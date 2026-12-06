@@ -178,6 +178,11 @@ pub(crate) fn gather(
     // A held D-pad direction moves the focus as the held left stick does,
     // and wins over the stick while both are held.
     let mut dpad = None;
+    // A slow frame can hold a whole press of the D-pad or a flick of the
+    // stick, pressed and let go before the frame reads them. Each still
+    // moves the focus once. A D-pad direction let go and pressed again
+    // within one frame moves it again.
+    let (mut tapped, mut pressed_again, mut flick) = (Vec::new(), false, Vec2::ZERO);
     for (gamepad, sticks) in gamepads.into_iter().flatten() {
         let start_chord = pad_map.is_start_chord_held(gamepad);
         dpad = dpad.or_else(|| {
@@ -185,6 +190,18 @@ pub(crate) fn gather(
                 .find(|(button, _)| gamepad.pressed(*button))
                 .map(|(_, key)| *key)
         });
+        for (button, key) in DPAD {
+            if gamepad.just_pressed(button) {
+                if gamepad.pressed(button) {
+                    pressed_again = true;
+                } else {
+                    tapped.push(key);
+                }
+            }
+        }
+        if flick.length() < sticks.left_reach.length() {
+            flick = sticks.left_reach;
+        }
         for (button, key) in [
             (GamepadButton::South, Key::Activate),
             (GamepadButton::East, Key::Back),
@@ -234,8 +251,15 @@ pub(crate) fn gather(
             scroll = right.y;
         }
     }
-    held.moves
-        .hold(dpad.or_else(|| stick_key(stick)), dt, &mut input.keys);
+    let moving = dpad.or_else(|| stick_key(stick));
+    if pressed_again {
+        held.moves = Repeat::default();
+    }
+    if held.moves.key.is_none() && moving.is_none() && tapped.is_empty() {
+        input.keys.extend(stick_key(flick));
+    }
+    input.keys.extend(tapped);
+    held.moves.hold(moving, dt, &mut input.keys);
     let scrolling = (scroll.abs() > STICK).then_some(if scroll > 0.0 {
         Key::ScrollUp
     } else {
