@@ -17,6 +17,8 @@
 //! world is drawn in every frame and the menu runs at the world's frame
 //! rate. The first stretch starts when the menu opens. Another starts 1
 //! second after each change, once the change's shaders had time to build.
+//! While FSR starts, the game draws with TAA, so the stretch then starts 1
+//! second after FSR is ready.
 //! Each stretch ends after 30 frames or after 0.75 seconds of timed
 //! frames, whichever comes first, and it times at least 5 frames. With a
 //! world frame of 50 ms, a stretch lasts 0.75 seconds. With one of 150 ms,
@@ -285,10 +287,14 @@ fn guard(
     mut guard: ResMut<Guard>,
     mut measuring: ResMut<Measuring>,
     cameras: Query<&Camera, crate::lifecycle_view::SceneCamera>,
+    temporal: Option<Res<crate::temporal::Temporal>>,
 ) {
     let Some(mut ui) = ui else {
         return;
     };
+    // FSR draws with TAA while it starts, which can take seconds, so the
+    // frames are timed once FSR draws them.
+    let fsr_starting = temporal.is_some_and(|temporal| temporal.fsr_starting.is_some());
     let guard = &mut *guard;
     let docked = world_docked(&ui) || ui.stack.has(KEEP_SETTINGS);
     let dt = time.delta_secs();
@@ -355,18 +361,18 @@ fn guard(
     {
         match guard.change.as_mut() {
             Some(change) => {
-                change.since += dt;
+                change.since = if fsr_starting { 0.0 } else { change.since + dt };
                 if change.since >= SETTLE {
                     change.times.push(time);
                 }
             }
-            None if !enough(&guard.usual) => {
+            None if !enough(&guard.usual) && !fsr_starting => {
                 guard.usual.push(time);
             }
             None => {}
         }
     } else if let Some(change) = guard.change.as_mut() {
-        change.since += dt;
+        change.since = if fsr_starting { 0.0 } else { change.since + dt };
     }
     if guard.asking.is_none()
         && let Some(change) = guard.change.as_ref()
