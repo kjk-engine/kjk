@@ -25,6 +25,14 @@
 //! drawn, and so is the player's own character. A motion proxy
 //! (`motion_proxy`) belongs to the object of the mesh it stands for.
 //!
+//! Some meshes have no box. A particle spray that never frustum-culls
+//! (weather, scripted effects) keeps its particles in a buffer, so Bevy
+//! never gives its mesh a box. Such a mesh does not count towards its
+//! object's box, and an object with no mesh that has a box is always
+//! drawn. A mesh that is not under the scene's root at all, such as the
+//! empty refraction batch that keeps Force Speed's screen copy alive, is
+//! always drawn too.
+//!
 //! The rooms an object stands in are kept from frame to frame. They are
 //! found again only when a corner of the object's box has moved more than
 //! `MOVE_M` from where it was when they were found. To make up for that
@@ -103,6 +111,8 @@ struct Tally {
 enum Owner {
     Room,
     Object(Entity),
+    /// Not under the scene's root, so never left out.
+    Outside,
 }
 
 /// The entities whose meshes belong to the rooms: rooms' models and grass.
@@ -119,15 +129,17 @@ struct Owners<'w, 's> {
 impl Owners<'_, '_> {
     /// Walks up from `entity` to the scene's root. A mesh under a room's
     /// model or a grass patch belongs to the rooms. Any other mesh belongs
-    /// to the topmost entity below the scene's root.
+    /// to the topmost entity below the scene's root. A mesh that never
+    /// reaches the scene's root belongs to nothing (`Owner::Outside`).
     fn of(&self, mut entity: Entity) -> Owner {
         loop {
             if self.rooms.contains(entity) {
                 return Owner::Room;
             }
             match self.parents.get(entity) {
-                Ok(parent) if !self.roots.contains(parent.parent()) => entity = parent.parent(),
-                _ => return Owner::Object(entity),
+                Ok(parent) if self.roots.contains(parent.parent()) => return Owner::Object(entity),
+                Ok(parent) => entity = parent.parent(),
+                Err(_) => return Owner::Outside,
             }
         }
     }
@@ -139,20 +151,16 @@ fn only_hidden(meeting: &[usize], shows: impl Fn(usize) -> bool) -> bool {
     !meeting.is_empty() && meeting.iter().all(|&room| !shows(room))
 }
 
-/// A mesh's box in game space: its own box placed by its transform, or its
-/// origin alone when it has no box.
+fn abs(m: Mat3) -> Mat3 {
+    Mat3::from_cols(m.x_axis.abs(), m.y_axis.abs(), m.z_axis.abs())
+}
+
+/// A mesh's box in game space: its own box placed by its transform.
 /// `to_game` turns Bevy's axes into the game's.
-fn game_box(to_game: Mat3, global: &GlobalTransform, aabb: Option<&Aabb>) -> (Vec3, Vec3) {
-    let abs = |m: Mat3| Mat3::from_cols(m.x_axis.abs(), m.y_axis.abs(), m.z_axis.abs());
+fn game_box(to_game: Mat3, global: &GlobalTransform, aabb: &Aabb) -> (Vec3, Vec3) {
     let affine = global.affine();
-    let (center, half) = match aabb {
-        Some(aabb) => (
-            affine.transform_point3(Vec3::from(aabb.center)),
-            abs(Mat3::from(affine.matrix3)) * Vec3::from(aabb.half_extents),
-        ),
-        None => (affine.translation.into(), Vec3::ZERO),
-    };
-    let (center, half) = (to_game * center, abs(to_game) * half);
+    let center = to_game * affine.transform_point3(Vec3::from(aabb.center));
+    let half = abs(to_game) * abs(Mat3::from(affine.matrix3)) * Vec3::from(aabb.half_extents);
     (center - half, center + half)
 }
 
@@ -163,8 +171,18 @@ struct Membership {
     rooms: Vec<usize>,
 }
 
-/// One frame's object: its box so far and how many meshes it draws.
-type Seen = ((Vec3, Vec3), u32);
+/// One frame's object: the box of its meshes that have one, and how many
+/// meshes it draws.
+type Seen = (Option<(Vec3, Vec3)>, u32);
+
+/// Adds one of an object's meshes to what the frame has seen of it. A mesh
+/// with no box (`mesh_box` is `None`) is counted but leaves the box alone.
+fn add_mesh((bounds, count): &mut Seen, mesh_box: Option<(Vec3, Vec3)>) {
+    *count += 1;
+    if let Some((low, high)) = mesh_box {
+        *bounds = Some(bounds.map_or((low, high), |(l, h)| (l.min(low), h.max(high))));
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn cull(
@@ -201,16 +219,11 @@ fn cull(
         owners.push(found);
         match found {
             Owner::Room => room_draws += 1,
-            Owner::Object(root) => {
-                let (low, high) = game_box(to_game, global, aabb);
-                seen.entry(root)
-                    .and_modify(|((l, h), count)| {
-                        *l = l.min(low);
-                        *h = h.max(high);
-                        *count += 1;
-                    })
-                    .or_insert(((low, high), 1));
-            }
+            Owner::Outside => {}
+            Owner::Object(root) => add_mesh(
+                seen.entry(root).or_insert((None, 0)),
+                aabb.map(|aabb| game_box(to_game, global, aabb)),
+            ),
         }
     }
     memberships.retain(|root, _| seen.contains_key(root));
@@ -219,8 +232,11 @@ fn cull(
     let mut hidden_draws = 0u32;
     let mut entity_draws = 0u32;
     hidden.clear();
-    for (&root, &((low, high), count)) in seen.iter() {
+    for (&root, &(bounds, count)) in seen.iter() {
         entity_draws += count;
+        let Some((low, high)) = bounds else {
+            continue;
+        };
         if own.is_some() && models.get(root).is_ok_and(|model| Some(model.index) == own) {
             continue;
         }
@@ -303,6 +319,17 @@ pub fn probes() -> sim::probe::Checks {
     let near = crate::scene::boxes_meet(outside(0.3), room, MARGIN_M);
     let far = crate::scene::boxes_meet(outside(0.7), room, MARGIN_M);
 
+    // A spray with no box, and a character with a box and a glow shell
+    // without one.
+    let mut spray = (None, 0);
+    add_mesh(&mut spray, None);
+    add_mesh(&mut spray, None);
+    let mut character = (None, 0);
+    add_mesh(&mut character, None);
+    add_mesh(&mut character, Some(room));
+    let unbounded_kept = spray == (None, 2);
+    let bounded_from_box = character == (Some(room), 2);
+
     vec![
         (
             "entity_cull_hides_only_when_every_room_is_hidden",
@@ -325,12 +352,24 @@ pub fn probes() -> sim::probe::Checks {
                 format!("0.3 m outside a room counts as in it {near}, 0.7 m outside {far}"),
             ),
         ),
+        (
+            "entity_cull_keeps_meshes_without_a_box",
+            check(
+                unbounded_kept && bounded_from_box,
+                format!(
+                    "an object of two meshes without a box has no box {unbounded_kept}, \
+                     a box and a mesh without one give that box {bounded_from_box}"
+                ),
+            ),
+        ),
         ("entity_cull_owner_is_topmost_object", owner_probe()),
     ]
 }
 
-/// A mesh two levels under an object belongs to that object, and a mesh
-/// under a room's model belongs to the rooms.
+/// A mesh two levels under an object belongs to that object, a mesh under
+/// a room's model belongs to the rooms, and a mesh outside the scene's root
+/// (the refraction batch Force Speed needs, a camera's own quad) belongs to
+/// nothing.
 #[cfg(feature = "probes")]
 fn owner_probe() -> Result<String, String> {
     use bevy::ecs::system::RunSystemOnce;
@@ -342,13 +381,23 @@ fn owner_probe() -> Result<String, String> {
     let mesh = world.spawn(ChildOf(part)).id();
     let room = world.spawn((RoomOf(0), ChildOf(root))).id();
     let room_mesh = world.spawn(ChildOf(room)).id();
-    let found = world
-        .run_system_once(move |owners: Owners| [mesh, room_mesh].map(|entity| owners.of(entity)));
-    let Ok([mesh_owner, room_owner]) = found else {
+    let loose = world.spawn_empty().id();
+    let camera = world.spawn_empty().id();
+    let camera_quad = world.spawn(ChildOf(camera)).id();
+    let found = world.run_system_once(move |owners: Owners| {
+        [mesh, room_mesh, loose, camera_quad].map(|entity| owners.of(entity))
+    });
+    let Ok([mesh_owner, room_owner, loose_owner, quad_owner]) = found else {
         return sim::probe::check(false, "the system did not run".into());
     };
     sim::probe::check(
-        mesh_owner == Owner::Object(object) && room_owner == Owner::Room,
-        format!("mesh owner {mesh_owner:?} (object {object:?}), room mesh owner {room_owner:?}"),
+        mesh_owner == Owner::Object(object)
+            && room_owner == Owner::Room
+            && loose_owner == Owner::Outside
+            && quad_owner == Owner::Outside,
+        format!(
+            "mesh owner {mesh_owner:?} (object {object:?}), room mesh owner {room_owner:?}, \
+             loose mesh owner {loose_owner:?}, camera quad owner {quad_owner:?}"
+        ),
     )
 }

@@ -826,6 +826,7 @@ fn hold_back(
     });
 }
 
+#[derive(PartialEq, Eq)]
 enum RunRect {
     Empty,
     Scissor([u32; 4]),
@@ -1037,9 +1038,23 @@ fn draw_legacy_blend(
     // only that run's accumulation and transmittance to what lies behind it.
     let mut half_depth_made = false;
     for run in &held.runs {
+        let rect = || {
+            project_run_rect(
+                clip_from_world,
+                extracted.world_from_view.translation(),
+                frame.bounds,
+                &held.item_entities[run.range.clone()],
+                &bounds,
+            )
+        };
         if run.kind == Kind::Half
             && let Some(half) = &frame.half
         {
+            // A half run whose particles are all off screen draws nothing,
+            // so it skips its full-screen composite.
+            if rect() == RunRect::Empty {
+                continue;
+            }
             if !half_depth_made {
                 half.downsample_depth(&mut ctx, &cache, &device, depth);
                 half_depth_made = true;
@@ -1052,13 +1067,12 @@ fn draw_legacy_blend(
                 error!("drawing half-size legacy particles: {err:?}");
             }
             drop(pass);
-            let post = target.post_process_write();
             composite_half_run(
                 &mut ctx,
                 (&cache, &device),
                 half,
                 depth,
-                (post.source, post.destination),
+                target,
                 &entry.bounds_buf,
             );
             continue;
@@ -1084,14 +1098,7 @@ fn draw_legacy_blend(
             continue;
         }
 
-        let rect = project_run_rect(
-            clip_from_world,
-            extracted.world_from_view.translation(),
-            frame.bounds,
-            &held.item_entities[run.range.clone()],
-            &bounds,
-        );
-        let scissor = match rect {
+        let scissor = match rect() {
             RunRect::Empty => continue,
             RunRect::Scissor(r) => Some(r),
             RunRect::Full => None,
@@ -1269,22 +1276,22 @@ fn draw_legacy_blend(
     time_span.end(ctx.command_encoder());
 }
 
-/// The half-size texture laid over the frame (`composite_legacy`), read
-/// from `source` and written whole into `destination`.
+/// The half-size texture laid over the frame (`composite_legacy`). The pass
+/// reads the frame and writes it whole into the view target's other
+/// texture. Nothing changes while the composite is still being compiled.
 fn composite_half_run(
     ctx: &mut RenderContext,
     (cache, device): (&PipelineCache, &RenderDevice),
     half: &HalfFrame,
     depth: &ViewDepthStencilTexture,
-    (source, destination): (
-        &bevy::render::render_resource::TextureView,
-        &bevy::render::render_resource::TextureView,
-    ),
+    target: &ViewTarget,
     bounds: &Buffer,
 ) {
     let Some(composite) = cache.get_render_pipeline(half.passes.composite) else {
         return;
     };
+    let post = target.post_process_write();
+    let (source, destination) = (post.source, post.destination);
     let bindings = device.create_bind_group(
         "legacy_blend_half_composite",
         &cache.get_bind_group_layout(&half.passes.composite_layout),

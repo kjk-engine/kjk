@@ -713,7 +713,10 @@ fn spawn(
 /// The components of one grass entity: its room, its mesh of `tufts`, its
 /// material, and its box grown by the sway (`bounds`). The box is marked
 /// `NoAutoAabb`, because Bevy would otherwise replace it with the mesh's own
-/// box, which leaves out how far the wind pushes the blades' tops.
+/// box, which leaves out how far the wind pushes the blades' tops. The
+/// entity starts hidden. `option` and `show` then show it if the grass
+/// option is on and its room is shown. Grass made again when the lighting
+/// changes would otherwise show for one frame in every room.
 fn patch_bundle(
     room: usize,
     tufts: &[Tuft],
@@ -736,7 +739,7 @@ fn patch_bundle(
         bounds(tufts, grass.quad_size, grass.wind),
         NoAutoAabb,
         Transform::IDENTITY,
-        Visibility::Inherited,
+        Visibility::Hidden,
     )
 }
 

@@ -131,7 +131,8 @@ pub(crate) enum Selective {
     Auto,
     /// Always at full size, as before.
     Off,
-    /// Every emitter at half size, as at Low, for comparing.
+    /// Every emitter at half size from the first frame, as at Low, for
+    /// comparing.
     Force,
 }
 
@@ -241,7 +242,7 @@ pub(crate) struct ParticlesDrawn;
 /// scene camera under Enhanced lighting without MSAA takes
 /// `SelectiveHalfSize` instead, unless `KJK_SELECTIVE_HALF_RES=off`. A
 /// marked camera's depth can also be read by a shader, which the half-size
-/// passes need. A camera is changed only in the frame the setting, the
+/// passes need. That flag stays on when the marker goes. A camera is changed only in the frame the setting, the
 /// lighting or its MSAA changes, or the camera is added. Under Enhanced
 /// lighting without MSAA the legacy blend (`legacy_blend`) draws the
 /// half-size particles, and this module's own passes leave such a camera
@@ -277,14 +278,11 @@ fn mark(
             want_selective,
             selective_marked,
         );
+        // The flag is only ever added. Other passes (ReShade's depth view,
+        // DLSS) read the depth too, and the flag costs nothing when unused.
         let usages = TextureUsages::from(camera.depth_texture_usages);
-        let usages = if low || want_selective {
-            usages | TextureUsages::TEXTURE_BINDING
-        } else {
-            usages - TextureUsages::TEXTURE_BINDING
-        };
-        if TextureUsages::from(camera.depth_texture_usages) != usages {
-            camera.depth_texture_usages = usages.into();
+        if (low || want_selective) && !usages.contains(TextureUsages::TEXTURE_BINDING) {
+            camera.depth_texture_usages = (usages | TextureUsages::TEXTURE_BINDING).into();
         }
     }
 }
@@ -394,7 +392,15 @@ fn route(
                 half.set_if_neq(HalfResParticle::default());
                 continue;
             }
-            (Some(_), Selective::Force) => true,
+            (Some(_), Selective::Force) => {
+                // Half size at once, with no waiting, so a comparison run
+                // measures half size from its first frame.
+                half.set_if_neq(HalfResParticle {
+                    active: true,
+                    hold: 0,
+                });
+                continue;
+            }
             (Some((clip_from_world, size)), _) => {
                 shown.get()
                     && material
