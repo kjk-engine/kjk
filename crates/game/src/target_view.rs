@@ -1034,8 +1034,20 @@ const HEAD_NODES: &[&str] = &["head_g", "head", "headhook"];
 /// `headsml_g`.
 const MODEL_HEAD_NODES: &[(&str, &str)] = &[("c_twohead", "headsml_g")];
 
-/// The middle of the box around the first model hung on `node` as it
-/// rests, where it stands now: the head on a body's `headhook`.
+/// How far up the box round a hung head the reticle is centred, as a share
+/// of the box's height from its bottom. A KOTOR head model takes in the
+/// neck below the head, so the box's own middle lies low, at the jaw: the
+/// head that shows is centred higher.
+const HUNG_HEAD_UP: f32 = 0.65;
+
+/// How far above a head node (`head_g`, `head`), which stands at the neck,
+/// the head that shows is centred (metres, straight up).
+const HEAD_NODE_LIFT_M: f32 = 0.07;
+
+/// The middle of the head that shows on the first model hung on `node`, as
+/// it rests, where it stands now: the head on a body's `headhook`. It is
+/// the middle of the box round the model across, and `HUNG_HEAD_UP` of the
+/// way up it.
 fn hung_middle(
     node: Entity,
     scene: &SceneContent,
@@ -1049,7 +1061,12 @@ fn hung_middle(
         .into_iter()
         .find_map(|(entity, index)| {
             let bounds = scene.0.models.get(index)?.ir.rest_bounds()?;
-            let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
+            let (low, high) = (
+                Vec3::from_slice(&bounds[..3]),
+                Vec3::from_slice(&bounds[3..]),
+            );
+            let mut middle = (low + high) / 2.0;
+            middle.z = low.z + (high.z - low.z) * HUNG_HEAD_UP;
             Some(globals.get(entity).ok()?.transform_point(middle))
         })
 }
@@ -1084,12 +1101,20 @@ fn body_middle(
         })
         .and_then(|(_, node)| ir.node_index(node));
     let head = own.or_else(|| HEAD_NODES.iter().find_map(|node| ir.node_index(node)));
-    if let Some(node) = head {
-        let node = *model.nodes.get(node)?;
+    if let Some(index) = head {
+        let node = *model.nodes.get(index)?;
         if let Some(middle) = hung_middle(node, scene, (models, children, globals)) {
             return Some(middle);
         }
-        return Some(globals.get(node).ok()?.translation());
+        // A head node (`head_g`, `head`) stands at the neck, where the head
+        // turns: the head that shows is centred `HEAD_NODE_LIFT_M` above it.
+        // A bare hook is where the head hangs, and is taken as it is.
+        let lift = ir
+            .nodes
+            .get(index)
+            .is_some_and(|node| !node.name.eq_ignore_ascii_case("headhook"));
+        let at = globals.get(node).ok()?.translation();
+        return Some(at + Vec3::Y * if lift { HEAD_NODE_LIFT_M } else { 0.0 });
     }
     let bounds = ir.rest_bounds()?;
     let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;

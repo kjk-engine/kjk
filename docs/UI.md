@@ -1774,7 +1774,7 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   a door, container, corpse or character that is not hostile, and the red
   of a hostile target's name and bar (`ui::screens::hud::HOSTILE`) round a
   hostile one. It looks like light coming off the target, but it lights
-  nothing. It is strongest at the outline and fades to nothing about 4
+  nothing. It is strongest at the outline and fades to nothing about 3
   pixels out at a 1080-high window, and it is never opaque (at most 75%).
   A new target's glow fades in over a quarter of a second. The glow of the
   target the player looked at before fades out over a quarter of a second
