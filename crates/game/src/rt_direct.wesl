@@ -425,13 +425,6 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     let center = res_temp[min(idx, RT_DI_PIXELS - 1u)];
     let tap_uv = tap_uv_of(tap);
     let lin_depth = view_distance(depth_val);
-@if(SS_OPT) {
-    if lin_depth > 150.0 {
-        res_next[min(idx, RT_DI_PIXELS - 1u)] = empty_reservoir();
-        out_grid.texels[min(idx, RT_DI_PIXELS - 1u)] = RtDirectTexel(vec4<f32>(0.0), vec4<f32>(0.0, 1.0, 0.0, 1.0));
-        return;
-    }
-}
     let world_pos = world_from_screen(tap_uv, depth_val);
     let raw_n = textureLoad(normal_tex, tap, 0i).rgb * 2.0 - vec3<f32>(1.0);
     let has_n = dot(raw_n, raw_n) > 1e-6;

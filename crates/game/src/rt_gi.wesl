@@ -431,7 +431,14 @@ fn update(
 
     workgroupBarrier();
 
-    if ray_idx != 0u {
+    // Threads 0 to 5 each sum the rays toward one axis of the probe, and
+    // thread 6 moves the probe out of walls and writes its cell. Before,
+    // thread 0 did all of it while the other 31 threads waited.
+    if ray_idx < 6u {
+        write_axis(slot, ray_idx, same_cell, stored);
+        return;
+    }
+    if ray_idx != 6u {
         return;
     }
 
@@ -483,55 +490,62 @@ fn update(
     let reloc_lim = spacing * 0.42;
     new_reloc = clamp(new_reloc, -reloc_lim, reloc_lim);
 
+    ddgi.probes[min(slot, DDGI_COUNT - 1u)].cell_state =
+        vec4<i32>(cell, select(1, min(stored.cell_state.w + 1, 10000), same_cell));
+    ddgi.probes[min(slot, DDGI_COUNT - 1u)].reloc = vec4<f32>(new_reloc, gen);
+}
+
+// One axis of a probe from the workgroup's 32 rays: its static and dynamic
+// light, and the visibility moments, blended into the stored probe when the
+// probe kept its cell.
+fn write_axis(slot: u32, axis: u32, same_cell: bool, stored: DdgiProbe) {
     let alpha_static = select(1.0, gi_params.header.bounce_params.x, same_cell);
     let alpha_dyn = select(1.0, gi_params.header.bounce_params.y, same_cell);
-
-    var out_probe: DdgiProbe;
-    for (var axis = 0u; axis < 6u; axis++) {
-        let a_dir = axis_dir(axis);
-        var sum_r = vec3<f32>(0.0);
-        var sum_d = vec3<f32>(0.0);
-        var sum_m1 = 0.0;
-        var sum_m2 = 0.0;
-        var sum_sky = 0.0;
-        var w_tot = 0.0;
-        var vis_w = 0.0;
-        for (var k = 0u; k < RAYS_PER_PROBE; k++) {
-            let rd = w_dir[k].xyz;
-            let w = max(dot(rd, a_dir), 0.0);
-            let w_vis = pow(w, 1.35) + 0.04;
-            let back = w_rad[k].w;
-            if back < 0.5 && w > 0.0 {
-                sum_r = sum_r + w_rad[k].rgb * w;
-                sum_d = sum_d + w_dyn[k].rgb * w;
-                w_tot = w_tot + w;
-            }
-            sum_m1 = sum_m1 + w_info[k].x * w_vis;
-            sum_m2 = sum_m2 + w_info[k].y * w_vis;
-            sum_sky = sum_sky + w_info[k].z * w_vis;
-            vis_w = vis_w + w_vis;
+    let a_dir = axis_dir(axis);
+    var sum_r = vec3<f32>(0.0);
+    var sum_d = vec3<f32>(0.0);
+    var sum_m1 = 0.0;
+    var sum_m2 = 0.0;
+    var sum_sky = 0.0;
+    var w_tot = 0.0;
+    var vis_w = 0.0;
+    var back_count = 0.0;
+    for (var k = 0u; k < RAYS_PER_PROBE; k++) {
+        let rd = w_dir[k].xyz;
+        let w = max(dot(rd, a_dir), 0.0);
+        let w_vis = pow(w, 1.35) + 0.04;
+        let back = w_rad[k].w;
+        back_count = back_count + back;
+        if back < 0.5 && w > 0.0 {
+            sum_r = sum_r + w_rad[k].rgb * w;
+            sum_d = sum_d + w_dyn[k].rgb * w;
+            w_tot = w_tot + w;
         }
-        let inv_w = select(1.0, 1.0 / w_tot, w_tot > 1e-4);
-        let cur_r = sanitize_hdr(sum_r * inv_w);
-        let cur_d = sanitize_hdr(sum_d * inv_w);
-        let inv_vw = 1.0 / max(vis_w, 1e-4);
-        let cur_vis = vec4<f32>(
-            sanitize_scalar(sum_m1 * inv_vw, 60000.0),
-            sanitize_scalar(sum_m2 * inv_vw, 60000.0),
-            sanitize_scalar(sum_sky * inv_vw, 1.0),
-            sanitize_scalar(back_ratio, 1.0),
-        );
-        if same_cell {
-            out_probe.irrad[axis] = vec4<f32>(sanitize_hdr(mix(stored.irrad[axis].rgb, cur_r, alpha_static)), cur_vis.x);
-            out_probe.dyn_irrad[axis] = vec4<f32>(sanitize_hdr(mix(stored.dyn_irrad[axis].rgb, cur_d, alpha_dyn)), 0.0);
-            out_probe.vis[axis] = mix(stored.vis[axis], cur_vis, vec4<f32>(alpha_static, alpha_static, alpha_static, 0.25));
-        } else {
-            out_probe.irrad[axis] = vec4<f32>(cur_r, cur_vis.x);
-            out_probe.dyn_irrad[axis] = vec4<f32>(cur_d, 0.0);
-            out_probe.vis[axis] = cur_vis;
-        }
+        sum_m1 = sum_m1 + w_info[k].x * w_vis;
+        sum_m2 = sum_m2 + w_info[k].y * w_vis;
+        sum_sky = sum_sky + w_info[k].z * w_vis;
+        vis_w = vis_w + w_vis;
     }
-    out_probe.cell_state = vec4<i32>(cell, select(1, min(stored.cell_state.w + 1, 10000), same_cell));
-    out_probe.reloc = vec4<f32>(new_reloc, gen);
-    ddgi.probes[min(slot, DDGI_COUNT - 1u)] = out_probe;
+    let back_ratio = back_count / f32(RAYS_PER_PROBE);
+    let inv_w = select(1.0, 1.0 / w_tot, w_tot > 1e-4);
+    let cur_r = sanitize_hdr(sum_r * inv_w);
+    let cur_d = sanitize_hdr(sum_d * inv_w);
+    let inv_vw = 1.0 / max(vis_w, 1e-4);
+    let cur_vis = vec4<f32>(
+        sanitize_scalar(sum_m1 * inv_vw, 60000.0),
+        sanitize_scalar(sum_m2 * inv_vw, 60000.0),
+        sanitize_scalar(sum_sky * inv_vw, 1.0),
+        sanitize_scalar(back_ratio, 1.0),
+    );
+    var irrad = vec4<f32>(cur_r, cur_vis.x);
+    var dyn_irrad = vec4<f32>(cur_d, 0.0);
+    var vis = cur_vis;
+    if same_cell {
+        irrad = vec4<f32>(sanitize_hdr(mix(stored.irrad[axis].rgb, cur_r, alpha_static)), cur_vis.x);
+        dyn_irrad = vec4<f32>(sanitize_hdr(mix(stored.dyn_irrad[axis].rgb, cur_d, alpha_dyn)), 0.0);
+        vis = mix(stored.vis[axis], cur_vis, vec4<f32>(alpha_static, alpha_static, alpha_static, 0.25));
+    }
+    ddgi.probes[min(slot, DDGI_COUNT - 1u)].irrad[axis] = irrad;
+    ddgi.probes[min(slot, DDGI_COUNT - 1u)].dyn_irrad[axis] = dyn_irrad;
+    ddgi.probes[min(slot, DDGI_COUNT - 1u)].vis[axis] = vis;
 }

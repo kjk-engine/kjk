@@ -3148,6 +3148,10 @@ pub fn phase5_probes() -> sim::probe::Checks {
             crate::ambient_occlusion::use_quarter_checker(UVec2::new(1280, 720), true, true);
         let ao_4k =
             crate::ambient_occlusion::use_quarter_checker(UVec2::new(3840, 2160), true, true);
+        let ao_1440 =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(2560, 1440), true, true);
+        let ao_ultrawide =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(3440, 1440), true, true);
         let ao_4k_off =
             crate::ambient_occlusion::use_quarter_checker(UVec2::new(3840, 2160), true, false);
         let ao_4k_nojit =
@@ -3155,17 +3159,21 @@ pub fn phase5_probes() -> sim::probe::Checks {
         let ssr_720 = crate::ssr::half_target_size(1280, 720, true);
         let ssr_4k = crate::ssr::half_target_size(3840, 2160, true);
         let ssr_4k_off = crate::ssr::half_target_size(3840, 2160, false);
+        let ssr_ultrawide = crate::ssr::half_target_size(3440, 1440, true);
         let ok = !ao_720
             && ao_4k
+            && !ao_1440
+            && !ao_ultrawide
             && !ao_4k_off
             && !ao_4k_nojit
             && ssr_720 == UVec2::new(640, 360)
             && ssr_4k == UVec2::new(1280, 720)
-            && ssr_4k_off == UVec2::new(1920, 1080);
+            && ssr_4k_off == UVec2::new(1920, 1080)
+            && ssr_ultrawide == UVec2::new(1720, 720);
         sim::probe::check(
             ok,
             format!(
-                "ao_720={ao_720} ao_4k={ao_4k} ssr_720={ssr_720:?} ssr_4k={ssr_4k:?} ssr_4k_off={ssr_4k_off:?}"
+                "ao_720={ao_720} ao_1440={ao_1440} ao_ultrawide={ao_ultrawide} ao_4k={ao_4k} ssr_720={ssr_720:?} ssr_4k={ssr_4k:?} ssr_4k_off={ssr_4k_off:?} ssr_ultrawide={ssr_ultrawide:?}"
             ),
         )
     };

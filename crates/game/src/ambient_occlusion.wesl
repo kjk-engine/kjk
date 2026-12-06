@@ -361,11 +361,11 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
     var pixel_coordinates = vec2<i32>(global_id.xy);
     var pixel_depth = 0.0;
 @if(QUARTER_RES_CHECKER) {
-    // 2x2 quarter-resolution checkerboard XeGTAO for high-res (>2560px) views:
-    // each thread writes exact full-res depth edge weights for all 4 pixels of
-    // its 2x2 quad and traces 1 active pixel rotating in 4-frame Bayer order,
-    // leaving inactive pixels as `-1.0` for edge-aware bilateral reconstruction
-    // in `spatial_denoise` + 4-frame TAA accumulation.
+    // 2x2 quarter-resolution checkerboard XeGTAO for frames of about 4K
+    // (`QUARTER_CHECKER_MIN_PIXELS`): each thread writes exact full-res depth
+    // edge weights for all 4 pixels of its 2x2 quad and traces 1 active pixel
+    // rotating in 4-frame Bayer order, leaving inactive pixels as `-1.0` for
+    // the quarter-mode `spatial_denoise` + 4-frame TAA accumulation.
     let tl_px = vec2<i32>(i32(global_id.x) * 2i, i32(global_id.y) * 2i);
     if tl_px.x >= drawn_i.x || tl_px.y >= drawn_i.y {
         return;
@@ -473,12 +473,25 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let max_uv = vec2<f32>(1.0) - min_uv;
     let uv_to_depth = drawn_size / vec2<f32>(textureDimensions(preprocessed_depth, 0));
 @if(SS_OPT) {
-    let samples_per_slice_side = select(base_samples_per_slice_side, 2.0, base_samples_per_slice_side > 2.0 && cam_z > 30.0);
+    // From 48 metres on, where the occlusion starts to fade out, a slice
+    // takes 2 steps each way in place of 3. The switch is spread over 48 to
+    // 58 metres by the pixel's noise, so no ring shows where it happens.
+    let samples_per_slice_side = select(
+        base_samples_per_slice_side,
+        2.0,
+        base_samples_per_slice_side > 2.0 && cam_z > 48.0 + 10.0 * noise.x,
+    );
 } @else {
     let samples_per_slice_side = base_samples_per_slice_side;
 }
     let inv_samples_per_slice_side = 1.0 / samples_per_slice_side;
-    let two_samples = samples_per_slice_side * 2.0;
+    // The horizon's sectors are counted from the quality's own steps, so a
+    // pixel that takes fewer steps keeps the same scale of occlusion.
+    let two_samples = base_samples_per_slice_side * 2.0;
+@if(SS_OPT) {
+    // Once every sector of a slice is occluded, its last steps change nothing.
+    let full_mask = select((1u << min(u32(two_samples), 31u)) - 1u, 0xFFFFFFFFu, two_samples >= 32.0);
+}
     let c0 = vec2<f32>(
         (uv.x * 2.0 - 1.0 + proj20) * inv_proj00,
         (1.0 - 2.0 * uv.y + proj21) * inv_proj11,
@@ -559,7 +572,7 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
                 }
                 processSample(sample_position_2 - pixel_position, view_vec, 1.0, n, two_samples, &bitmask);
             }
-            if bitmask == 0xFFFFFFFFu {
+            if bitmask == full_mask {
                 break;
             }
 } @else {
@@ -696,6 +709,178 @@ fn denoise_pixel(
     return 1.0;
 }
 
+@if(QUARTER_RES_CHECKER) {
+// The blur when the occlusion pass traced one pixel of each 2 by 2 quad
+// (`QUARTER_RES_CHECKER`). That pixel sits at the same place in every quad,
+// so the traced pixels form a grid with 2 pixels between neighbours. A 3 by
+// 3 blur would find no other traced pixel next to a traced one, and would
+// leave its noise as it was. So each pixel here takes the traced pixels up
+// to 2 pixels away, weighted by a tent of 3 pixels' radius on each axis:
+// 1 at 0 pixels, 2/3 at 1 and 1/3 at 2. Each weight is also multiplied by
+// the depth edges that the pixel crosses on its way out of its quad toward
+// the traced pixel, along its row and along its column. So the blur stops
+// at an edge in the depth.
+//
+// Each thread writes one quad. It reads the traced pixels of its quad and
+// of the 8 quads around it with one gather each, and its own quad's edges
+// with one more gather. It keeps no tile in workgroup memory, because a
+// tile and its barriers cost more than the blur saves.
+
+// The depth edges of the quad's pixels that a pixel of the quad crosses:
+// the two on its row, left one first, and the two on its column, top one
+// first. An edge's components are its left, right, top and bottom edges.
+struct QuadEdges {
+    row_left: vec4<f32>,
+    row_right: vec4<f32>,
+    column_top: vec4<f32>,
+    column_bottom: vec4<f32>,
+}
+
+// The traced pixel of the quad `n` quads away from the quad at `q`: its
+// place from `q`, and its value, or -1 when the quad has none. A pixel
+// outside the drawn frame counts as not traced. A gather's components are
+// the texels at (0, 1), (1, 1), (1, 0) and (0, 0).
+fn traced_near(q: vec2<i32>, n: vec2<i32>, size: vec2<i32>, inv_dims: vec2<f32>) -> vec3<f32> {
+    let corner = q + n * 2i;
+    let v = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, (vec2<f32>(corner) + vec2<f32>(1.0)) * inv_dims);
+    let xs = vec4<i32>(corner.x, corner.x + 1i, corner.x + 1i, corner.x);
+    let ys = vec4<i32>(corner.y + 1i, corner.y + 1i, corner.y, corner.y);
+    let inside = (xs >= vec4<i32>(0i)) & (xs < vec4<i32>(size.x)) & (ys >= vec4<i32>(0i)) & (ys < vec4<i32>(size.y));
+    let values = select(vec4<f32>(-1.0), v, inside);
+    var traced = vec3<f32>(0.0, 0.0, -1.0);
+    if values.w >= 0.0 {
+        traced = vec3<f32>(0.0, 0.0, values.w);
+    }
+    if values.z >= 0.0 {
+        traced = vec3<f32>(1.0, 0.0, values.z);
+    }
+    if values.x >= 0.0 {
+        traced = vec3<f32>(0.0, 1.0, values.x);
+    }
+    if values.y >= 0.0 {
+        traced = vec3<f32>(1.0, 1.0, values.y);
+    }
+    return vec3<f32>(traced.xy + vec2<f32>(n * 2i), traced.z);
+}
+
+// Adds the traced pixel `s` (its place from the quad's top-left pixel, and
+// its value) to the blur of the quad's pixel `o`. The sums are the weighted
+// values, the weights, and the same two without the edges.
+fn tap(sums: vec4<f32>, o: vec2<f32>, s: vec3<f32>, edges: QuadEdges) -> vec4<f32> {
+    let d = s.xy - o;
+    if s.z < 0.0 || any(abs(d) > vec2<f32>(2.5)) {
+        return sums;
+    }
+    let tent = (1.0 - abs(d.x) / 3.0) * (1.0 - abs(d.y) / 3.0);
+    // The edges crossed along the row, from column 0 to 1 and from 1 to 2,
+    // or the other way. The quad's pixels are columns 0 and 1.
+    var across = 1.0;
+    if d.x > 0.0 {
+        across = select(1.0, edges.row_left.y, o.x < 0.5) * select(1.0, edges.row_right.y, s.x > 1.5);
+    } else if d.x < 0.0 {
+        across = select(1.0, edges.row_right.x, o.x > 0.5) * select(1.0, edges.row_left.x, s.x < -0.5);
+    }
+    var down = 1.0;
+    if d.y > 0.0 {
+        down = select(1.0, edges.column_top.w, o.y < 0.5) * select(1.0, edges.column_bottom.w, s.y > 1.5);
+    } else if d.y < 0.0 {
+        down = select(1.0, edges.column_bottom.z, o.y > 0.5) * select(1.0, edges.column_top.z, s.y < -0.5);
+    }
+    let w = tent * across * down;
+    return sums + vec4<f32>(s.z * w, w, s.z * tent, tent);
+}
+
+// The blurred value of the quad's pixel `o` from the 9 traced pixels.
+fn blur_pixel(
+    o: vec2<f32>,
+    edges: QuadEdges,
+    s0: vec3<f32>,
+    s1: vec3<f32>,
+    s2: vec3<f32>,
+    s3: vec3<f32>,
+    s4: vec3<f32>,
+    s5: vec3<f32>,
+    s6: vec3<f32>,
+    s7: vec3<f32>,
+    s8: vec3<f32>,
+) -> f32 {
+    var sums = vec4<f32>(0.0);
+    sums = tap(sums, o, s0, edges);
+    sums = tap(sums, o, s1, edges);
+    sums = tap(sums, o, s2, edges);
+    sums = tap(sums, o, s3, edges);
+    sums = tap(sums, o, s4, edges);
+    sums = tap(sums, o, s5, edges);
+    sums = tap(sums, o, s6, edges);
+    sums = tap(sums, o, s7, edges);
+    sums = tap(sums, o, s8, edges);
+    // Where every path crosses an edge, the pixel takes the plain tent of
+    // the traced pixels around it.
+    if sums.y > 1e-5 {
+        return sums.x / sums.y;
+    }
+    if sums.w > 0.0 {
+        return sums.z / sums.w;
+    }
+    return 1.0;
+}
+
+fn store_quad_pixel(q: vec2<i32>, offset: vec2<i32>, value: f32) {
+    if !outside(q + offset) {
+        textureStore(ambient_occlusion, q + offset, vec4<f32>(value, 0.0, 0.0, 0.0));
+    }
+}
+
+@compute
+@workgroup_size(8, 8, 1)
+fn spatial_denoise(@builtin(global_invocation_id) global_id: vec3<u32>) {
+    let q = vec2<i32>(global_id.xy) * 2i;
+    if outside(q) {
+        return;
+    }
+    let size = vec2<i32>(drawn());
+    let inv_dims = vec2<f32>(1.0) / vec2<f32>(textureDimensions(ambient_occlusion_noisy, 0));
+
+    let s0 = traced_near(q, vec2<i32>(-1i, -1i), size, inv_dims);
+    let s1 = traced_near(q, vec2<i32>(0i, -1i), size, inv_dims);
+    let s2 = traced_near(q, vec2<i32>(1i, -1i), size, inv_dims);
+    let s3 = traced_near(q, vec2<i32>(-1i, 0i), size, inv_dims);
+    let s4 = traced_near(q, vec2<i32>(0i, 0i), size, inv_dims);
+    let s5 = traced_near(q, vec2<i32>(1i, 0i), size, inv_dims);
+    let s6 = traced_near(q, vec2<i32>(-1i, 1i), size, inv_dims);
+    let s7 = traced_near(q, vec2<i32>(0i, 1i), size, inv_dims);
+    let s8 = traced_near(q, vec2<i32>(1i, 1i), size, inv_dims);
+
+    // Where the traced pixels all agree within 0.002, any blend of them does
+    // too, so the quad takes their middle value without reading the edges.
+    let lowest = min(
+        min(min(select(2.0, s0.z, s0.z >= 0.0), select(2.0, s1.z, s1.z >= 0.0)), min(select(2.0, s2.z, s2.z >= 0.0), select(2.0, s3.z, s3.z >= 0.0))),
+        min(min(select(2.0, s4.z, s4.z >= 0.0), select(2.0, s5.z, s5.z >= 0.0)), min(min(select(2.0, s6.z, s6.z >= 0.0), select(2.0, s7.z, s7.z >= 0.0)), select(2.0, s8.z, s8.z >= 0.0))),
+    );
+    let highest = max(
+        max(max(s0.z, s1.z), max(s2.z, s3.z)),
+        max(max(s4.z, s5.z), max(max(s6.z, s7.z), s8.z)),
+    );
+    if lowest <= highest && highest - lowest <= 0.002 {
+        let middle = 0.5 * (lowest + highest);
+        store_quad_pixel(q, vec2<i32>(0i, 0i), middle);
+        store_quad_pixel(q, vec2<i32>(1i, 0i), middle);
+        store_quad_pixel(q, vec2<i32>(0i, 1i), middle);
+        store_quad_pixel(q, vec2<i32>(1i, 1i), middle);
+        return;
+    }
+
+    let e = textureGather(0, depth_differences, point_clamp_sampler, (vec2<f32>(q) + vec2<f32>(1.0)) * inv_dims);
+    let e00 = unpack4x8unorm(e.w);
+    let e10 = unpack4x8unorm(e.z);
+    let e01 = unpack4x8unorm(e.x);
+    let e11 = unpack4x8unorm(e.y);
+    store_quad_pixel(q, vec2<i32>(0i, 0i), blur_pixel(vec2<f32>(0.0, 0.0), QuadEdges(e00, e10, e00, e01), s0, s1, s2, s3, s4, s5, s6, s7, s8));
+    store_quad_pixel(q, vec2<i32>(1i, 0i), blur_pixel(vec2<f32>(1.0, 0.0), QuadEdges(e00, e10, e10, e11), s0, s1, s2, s3, s4, s5, s6, s7, s8));
+    store_quad_pixel(q, vec2<i32>(0i, 1i), blur_pixel(vec2<f32>(0.0, 1.0), QuadEdges(e01, e11, e00, e01), s0, s1, s2, s3, s4, s5, s6, s7, s8));
+    store_quad_pixel(q, vec2<i32>(1i, 1i), blur_pixel(vec2<f32>(1.0, 1.0), QuadEdges(e01, e11, e10, e11), s0, s1, s2, s3, s4, s5, s6, s7, s8));
+}
+} @else {
 @compute
 @workgroup_size(8, 8, 1)
 fn spatial_denoise(@builtin(global_invocation_id) global_id: vec3<u32>) {
@@ -795,5 +980,6 @@ fn spatial_denoise(@builtin(global_invocation_id) global_id: vec3<u32>) {
         );
         textureStore(ambient_occlusion, right_px, vec4<f32>(right_vis, 0.0, 0.0, 0.0));
     }
+}
 }
 }

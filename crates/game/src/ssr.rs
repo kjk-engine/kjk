@@ -451,9 +451,6 @@ fn pass(
     }
     let visual = crate::visual_settings::active(visual.as_deref());
     let ss_opt = crate::visual_settings::ss_opt_enabled();
-    if ss_opt && visual.ssr_strength <= 1e-4 && debug_mode() == 0 && rt_debug_mode() == 0 {
-        return;
-    }
     let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
     let render = |id: Option<CachedRenderPipelineId>| id.and_then(|id| compiled.render(&cache, id));
     // The pipelines are looked up first, so the loading screen waits for
@@ -738,10 +735,11 @@ fn pass(
     time_span.end(ctx.command_encoder());
 }
 
-/// Maximum long-edge resolution (pixels) for half-res SSR tracing under
-/// `KJK_SS_OPT`: 1280x720 at 4K (2.25x fewer rays than 1920x1080) while
-/// keeping 1080p/1440p/720p native half-resolution untouched.
-pub(crate) const HALF_MAX_LONG_EDGE: u32 = 1280;
+/// Maximum short edge (pixels) of the half-resolution SSR trace under
+/// `KJK_SS_OPT`. A 4K frame traces at 1280x720 in place of 1920x1080, which
+/// is 2.25 times fewer rays. Frames up to 1440 pixels tall, ultrawide ones
+/// included, keep their full half resolution.
+pub(crate) const HALF_MAX_SHORT_EDGE: u32 = 720;
 
 pub(crate) fn half_target_size(vp_w: u32, vp_h: u32, ss_opt: bool) -> UVec2 {
     let raw_w = vp_w.div_ceil(2).max(1);
@@ -749,9 +747,9 @@ pub(crate) fn half_target_size(vp_w: u32, vp_h: u32, ss_opt: bool) -> UVec2 {
     if !ss_opt {
         return UVec2::new(raw_w, raw_h);
     }
-    let long_edge = raw_w.max(raw_h);
-    if long_edge > HALF_MAX_LONG_EDGE {
-        let scale = HALF_MAX_LONG_EDGE as f32 / long_edge as f32;
+    let short_edge = raw_w.min(raw_h);
+    if short_edge > HALF_MAX_SHORT_EDGE {
+        let scale = HALF_MAX_SHORT_EDGE as f32 / short_edge as f32;
         UVec2::new(
             ((raw_w as f32 * scale).round() as u32).max(1),
             ((raw_h as f32 * scale).round() as u32).max(1),

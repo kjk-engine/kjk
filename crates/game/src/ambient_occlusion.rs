@@ -436,6 +436,8 @@ struct Pipelines {
     occlusion_layout: BindGroupLayoutDescriptor,
     depth: CachedComputePipelineId,
     denoise: CachedComputePipelineId,
+    /// The blur after a pass that traced one pixel of each 2 by 2 quad.
+    denoise_quarter: CachedComputePipelineId,
     /// The occlusion pass by quality, whether the view jitters, and whether
     /// high-res 2x2 quarter-res checkerboard tracing is active.
     occlusion: HashMap<(u32, u32, bool, bool), CachedComputePipelineId>,
@@ -543,9 +545,19 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
     });
     let denoise = cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some("ambient_occlusion_denoise".into()),
-        layout: vec![denoise_layout, common.clone()],
+        layout: vec![denoise_layout.clone(), common.clone()],
         shader: SHADER,
         shader_defs: defs("DENOISE_PASS"),
+        entry_point: Some("spatial_denoise".into()),
+        ..default()
+    });
+    let mut quarter_defs = defs("DENOISE_PASS");
+    quarter_defs.push("QUARTER_RES_CHECKER".into());
+    let denoise_quarter = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("ambient_occlusion_denoise_quarter".into()),
+        layout: vec![denoise_layout, common.clone()],
+        shader: SHADER,
+        shader_defs: quarter_defs,
         entry_point: Some("spatial_denoise".into()),
         ..default()
     });
@@ -554,19 +566,26 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
         occlusion_layout,
         depth,
         denoise,
+        denoise_quarter,
         occlusion: HashMap::new(),
         half_float,
     });
 }
 
-/// Drawn width threshold (pixels) above which `KJK_SS_OPT` uses 2x2
-/// quarter-resolution checkerboard XeGTAO tracing (1920x1080 effective trace
-/// resolution at 4K, reconstructed to full-res with full-res depth edges).
-pub(crate) const QUARTER_CHECKER_MIN_WIDTH: u32 = 2560;
+/// The fewest pixels in a drawn frame for which `KJK_SS_OPT` traces one
+/// pixel of each 2 by 2 quad in place of one of each pair. That is 3840 by
+/// 1600, so only frames of about 4K are traced this way. At 3840 by 2160
+/// the pass then traces about 2.1 million pixels in place of 4.1 million.
+/// A 2560 by 1440 frame, and a 4K window under an upscaler, keep one pixel
+/// of each pair. At those sizes the coarser grid shows as grain and
+/// flicker, and it saves about 1% of the frame time.
+pub(crate) const QUARTER_CHECKER_MIN_PIXELS: u64 = 3840 * 1600;
 
-/// Whether a view uses 2x2 quarter-resolution checkerboard AO tracing.
+/// Whether a view traces one pixel of each 2 by 2 quad.
 pub(crate) fn use_quarter_checker(drawn_size: UVec2, jitter: bool, ss_opt: bool) -> bool {
-    ss_opt && jitter && drawn_size.x >= QUARTER_CHECKER_MIN_WIDTH
+    ss_opt
+        && jitter
+        && u64::from(drawn_size.x) * u64::from(drawn_size.y) >= QUARTER_CHECKER_MIN_PIXELS
 }
 
 /// Each view's occlusion pipeline, for its quality and its jitter. A view
@@ -666,11 +685,16 @@ fn occlude(
     let Some(pipelines) = pipelines else {
         return;
     };
+    let denoise_id = if occlusion.quarter {
+        pipelines.denoise_quarter
+    } else {
+        pipelines.denoise
+    };
     let (Some(window), Some(depth), Some(occlusion_pipe), Some(denoise)) = (
         camera.physical_viewport_size,
         compiled.compute(&cache, pipelines.depth),
         compiled.compute(&cache, occlusion.id),
-        compiled.compute(&cache, pipelines.denoise),
+        compiled.compute(&cache, denoise_id),
     ) else {
         return;
     };
@@ -690,6 +714,12 @@ fn occlude(
     };
     let ssao_y = if occlusion.quarter {
         size.y.div_ceil(2).div_ceil(8)
+    } else {
+        size.y.div_ceil(8)
+    };
+    // The blur takes a pair of pixels a thread, or a quad in quarter mode.
+    let denoise_y = if occlusion.quarter {
+        size.y.div_ceil(16)
     } else {
         size.y.div_ceil(8)
     };
@@ -713,7 +743,7 @@ fn occlude(
             denoise,
             &bind_groups.spatial_denoise_bind_group,
             size.x.div_ceil(16),
-            size.y.div_ceil(8),
+            denoise_y,
         ),
     ] {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {

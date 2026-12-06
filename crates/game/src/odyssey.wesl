@@ -2990,7 +2990,12 @@ fn screen_contact_shadow(
     let origin = world_pos + surf_normal * (0.015 + cam_dist * 0.0012);
     let max_len = clamp(0.32 + cam_dist * 0.012, 0.32, 0.65);
 @if(SS_OPT) {
-    let base_steps: u32 = select(select(6u, 4u, cam_dist > 8.0), 3u, cam_dist > 14.0);
+    // The march takes 6 steps up to about 12 metres, 4 up to about 16 and 3
+    // beyond. The shadow fades out from 12 metres, so the fewer steps fall
+    // where it is already fading. Each switch is spread over 4 metres by a
+    // second noise, so no band shows where the count changes.
+    let step_lod = cam_dist + (ign_noise(pixel_xy, 3.0) - 0.5) * 4.0;
+    let base_steps: u32 = select(select(6u, 4u, step_lod > 12.0), 3u, step_lod > 16.0);
     let cs_steps: u32 = select(base_steps, 3u, shadows.low != 0u);
 } @else {
     let cs_steps: u32 = select(6u, 3u, shadows.low != 0u);
@@ -3009,7 +3014,6 @@ fn screen_contact_shadow(
     var occluded = 0.0;
 @if(SS_OPT) {
     let is_persp = view.clip_from_view[3][3] < 0.5;
-    let proj32 = view.clip_from_view[3][2];
     let inv_max_len = 1.0 / max_len;
     let clip_step = clip_dir * step_len;
     var march_t = (0.35 + 0.65 * jitter) * step_len;
@@ -3028,9 +3032,7 @@ fn screen_contact_shadow(
         let occ_depth = textureLoad(depth_prepass_texture, tap, 0i);
         let ray_depth = clip_pos.z * inv_w;
         if occ_depth > 1e-6 && !(is_persp && occ_depth <= ray_depth) {
-            let ray_dist = select(view_distance(ray_depth), proj32 / max(ray_depth, 1e-9), is_persp);
-            let occ_dist = select(view_distance(occ_depth), proj32 / max(occ_depth, 1e-9), is_persp);
-            let delta = ray_dist - occ_dist;
+            let delta = view_distance(ray_depth) - view_distance(occ_depth);
             if delta > min_thick && delta < max_thick {
                 let edge_fade = smoothstep(0.0, 0.08, min(frame_uv.x, 1.0 - frame_uv.x))
                     * smoothstep(0.0, 0.08, min(frame_uv.y, 1.0 - frame_uv.y));
