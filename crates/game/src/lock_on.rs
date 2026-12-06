@@ -630,7 +630,8 @@ fn steer(
         .is_some_and(|picking| picking.holding())
         && !input.power_wheel.as_deref().is_some_and(|wheel| wheel.open)
         && !actions.is_some_and(|actions| actions.held(Action::Orbit));
-    let wheeled = if wheel_free && actions.is_some() {
+    // No turn of the wheel is no step: 0.0's `signum` is 1.
+    let wheeled = if wheel_free && actions.is_some() && wheel != 0.0 {
         -(wheel.signum() as i32)
     } else {
         0
