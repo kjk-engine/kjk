@@ -32,6 +32,31 @@ pub struct Option_ {
     /// The choice's effect is already running on the character it would
     /// strengthen.
     pub running: bool,
+    /// The choice damages its target and heals the caster
+    /// (`heals_caster`).
+    pub heals_caster: bool,
+}
+
+/// Whether power `row` is used on enemies: it disables or damages
+/// (`kind_of_with_rules`). A first-party row is known by its number. A
+/// mod's own row (`rules::rows::spells::K2_ROWS` or past it) is read from
+/// its `spells.2da` facts (`facts`). Other rows are not read from their
+/// facts, as before mods had rows of their own.
+pub fn used_on_foes(row: u16, facts: Option<SpellFacts>, book: &rules::RuleBook) -> bool {
+    let facts = facts.filter(|_| row >= rules::rows::spells::K2_ROWS);
+    let kind = kind_of_with_rules(row, facts, book).map(|(kind, _)| kind);
+    matches!(kind, Some(Kind::Disable | Kind::Damage | Kind::AreaDamage))
+}
+
+/// Whether power `row` damages its target and heals the caster. Drain Life
+/// and Death Field do so by their impact scripts. A mod's row of the drain
+/// shape (`shapes`) with no impact script (`scripted` is false) does so by
+/// the engine's own drain, which heals the caster by what it drains.
+pub fn heals_caster(row: u16, shapes: &crate::combat::force::Shapes, scripted: bool) -> bool {
+    use crate::combat::force::Power;
+    use crate::combat::spells::{FORCE_POWER_DEATH_FIELD, FORCE_POWER_DRAIN_LIFE};
+    let own_drain = matches!(shapes.of_mod_row(row), Some((Power::Drain, _))) && !scripted;
+    matches!(row, FORCE_POWER_DRAIN_LIFE | FORCE_POWER_DEATH_FIELD) || own_drain
 }
 
 /// What the character sees of its target.
@@ -379,16 +404,9 @@ pub fn score_with_why_with_rules(
                 }
                 Kind::Heal | Kind::Buff => None,
             };
-            // Drain Life and Death Field also heal the caster, so a hurt
-            // caster scores them at least as high as a self-heal.
-            if matches!(
-                option.choice,
-                Choice::Power(
-                    crate::combat::spells::FORCE_POWER_DRAIN_LIFE
-                        | crate::combat::spells::FORCE_POWER_DEATH_FIELD
-                )
-            ) && scene.own_health < choices.heal_below
-            {
+            // A power that also heals the caster (`heals_caster`) scores at
+            // least as high as a self-heal for a hurt caster.
+            if option.heals_caster && scene.own_health < choices.heal_below {
                 let drain_heal = heal_score_with_rules(scene.own_health, book);
                 return match base {
                     Some((score, why)) if score >= drain_heal => Some((score, why)),
@@ -410,22 +428,22 @@ pub fn raises_the_fallen(choice: Choice) -> bool {
 
 /// Whether the character knows a higher rank of the line of power `row`.
 /// A rank is higher when it lists `row` as a prerequisite in `spells.2da`
-/// (`prerequisites`). `knows` says whether the character knows a row.
+/// (`prerequisites`). `knows` says whether the character knows a row, and
+/// `shapes` which power each row casts as.
 ///
-/// When `force::of_row` puts both rows on the same line, `force::best`
-/// already orders them, and the higher row does not count here. So the
-/// chooser leaves out a lower rank of a line that `force::of_row` does not
-/// map, such as Force Barrier, Battle Meditation, Force Body and
-/// Revitalize. It also leaves out a rank that a row outside its mapped line
-/// needs. Master Energy Resistance is such a row. It needs Resist Energy 1
-/// and 2, and `force::of_row` does not map it.
+/// When `shapes` puts both rows on the same line, `force::best` already
+/// orders them, and the higher row does not count here. So the chooser
+/// leaves out a lower rank of a line that has no shape, such as Force
+/// Barrier, Battle Meditation, Force Body and Revitalize. It also leaves out
+/// a rank that a row outside its line needs. Master Energy Resistance is
+/// such a row. It needs Resist Energy 1 and 2, and it has no shape.
 pub fn outranked(
     row: u16,
     knows: impl Fn(u16) -> bool,
     prerequisites: &BTreeMap<u16, [Option<u16>; 2]>,
+    shapes: &crate::combat::force::Shapes,
 ) -> bool {
-    use crate::combat::force;
-    let line = |row: u16| force::of_row(row).map(|(power, _)| power);
+    let line = |row: u16| shapes.of_row(row).map(|(power, _)| power);
     let same_line = |higher: u16| line(higher).is_some() && line(higher) == line(row);
     prerequisites
         .iter()
@@ -433,21 +451,22 @@ pub fn outranked(
 }
 
 /// Whether `row` is the highest rank of its line among the `powers` a
-/// character knows. For a row that `force::of_row` maps, its level must be
-/// the best of its mapped line (`force::best`). For every row, the
-/// character must know no higher rank that needs it (`outranked`), where
-/// the prerequisites of `spells.2da` are loaded.
+/// character knows. For a row that has a shape (`shapes`), its level must
+/// be the best of its line (`force::best`). For every row, the character
+/// must know no higher rank that needs it (`outranked`), where the
+/// prerequisites of `spells.2da` are loaded.
 pub fn highest_known(
     row: u16,
     powers: &crate::combat::sheet::Powers,
     prerequisites: Option<&BTreeMap<u16, [Option<u16>; 2]>>,
+    shapes: &crate::combat::force::Shapes,
 ) -> bool {
     use crate::combat::force;
-    let best_of_line = force::of_row(row).is_none_or(|(power, level)| {
-        force::best(powers, power).is_some_and(|(_, best)| best == level)
+    let best_of_line = shapes.of_row(row).is_none_or(|(power, level)| {
+        force::best(powers, power, shapes).is_some_and(|(_, best)| best == level)
     });
     let knows = |row: u16| powers.has(row);
-    best_of_line && !prerequisites.is_some_and(|needs| outranked(row, knows, needs))
+    best_of_line && !prerequisites.is_some_and(|needs| outranked(row, knows, needs, shapes))
 }
 
 /// Whether an effect that power `spell` applied shows that power `row`
@@ -623,17 +642,22 @@ pub fn does_something(row: u16, mark: Mark) -> bool {
 }
 
 /// Whether a character at `own_health` (a part of its maximum hit points,
-/// from 0 to 1) is wise to use power `row` on itself. A character uses
-/// Rage only while it has at least `ai.choices.rage_above` of its hit
-/// points left. Every other row is wise.
-pub fn wise_for(row: u16, own_health: f32) -> bool {
-    wise_for_with_rules(row, own_health, &rules::DEFAULTS)
+/// from 0 to 1) is wise to use power `row` on itself. A character uses a
+/// row of the Rage shape (`shapes`) only while it has at least
+/// `ai.choices.rage_above` of its hit points left. Every other row is wise.
+pub fn wise_for(row: u16, own_health: f32, shapes: &crate::combat::force::Shapes) -> bool {
+    wise_for_with_rules(row, own_health, shapes, &rules::DEFAULTS)
 }
 
 /// [`wise_for`] reading a live [`rules::RuleBook`].
-pub fn wise_for_with_rules(row: u16, own_health: f32, book: &rules::RuleBook) -> bool {
-    use crate::combat::force::{self, Power};
-    !matches!(force::of_row(row), Some((Power::Rage, _)))
+pub fn wise_for_with_rules(
+    row: u16,
+    own_health: f32,
+    shapes: &crate::combat::force::Shapes,
+    book: &rules::RuleBook,
+) -> bool {
+    use crate::combat::force::Power;
+    !matches!(shapes.of_row(row), Some((Power::Rage, _)))
         || own_health >= book.ai.choices.rage_above
 }
 

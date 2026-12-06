@@ -72,6 +72,19 @@ pub struct ProfileLayer {
     pub enabled: bool,
 }
 
+/// One `[[power]]` entry of a Tier-1 mod's `powers/*.toml` file: the
+/// `spells.2da` row labelled `row` casts as the engine's power shape named
+/// `shape`, at `level` (1 to 3). The `record` crate reads these files, and
+/// the level's script library turns the labels into row numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerShape {
+    pub row: String,
+    pub shape: String,
+    pub level: u8,
+    /// The id of the mod that declares it.
+    pub by: String,
+}
+
 /// Serializable mod-staging profile (`profiles/<name>.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {

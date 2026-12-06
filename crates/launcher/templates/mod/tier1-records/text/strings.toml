@@ -1,0 +1,5 @@
+# The lines this mod adds to the game's talk table. A record names a line
+# by its text key, "@<mod id>.<key>".
+[lines]
+spark = "Force Spark"
+adept = "Spark Adept"

@@ -1,7 +1,7 @@
 //! `kjk mod`: Tier-1 mod scaffolding (`new`), offline schema/rule/record/conflict
 //! validation (`check`), and semantic virtual-vs-legacy parity diffs (`legacy-parity`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -9,12 +9,14 @@ use std::process::ExitCode;
 use fmt_odyssey::ResType;
 use kjk_game::profile::LoadedProfile;
 use record::{
-    ModManifest, collect_rec_files, parse_record_file, scan_static_conflicts, validate_mod_id,
-    validate_patch_offline,
+    ModManifest, PowerShape, RecordId, RecordPatch, collect_rec_files, mod_power_shapes,
+    parse_record_file, power_files, scan_static_conflicts, validate_mod_id, validate_patch_offline,
 };
 use rules::RuleBook;
 use serde_json::json;
-use vfs::profile::LayerKind;
+use sim::combat::mod_powers::{self, Declared, Defined};
+use vfs::profile::{LayerKind, Profile, ProfileLayer};
+use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -62,6 +64,10 @@ impl ModTemplate {
                     include_str!("../templates/mod/tier1-records/records/spells.rec.toml"),
                 ),
                 (
+                    "text/strings.toml",
+                    include_str!("../templates/mod/tier1-records/text/strings.toml"),
+                ),
+                (
                     "README.md",
                     include_str!("../templates/mod/tier1-records/README.md"),
                 ),
@@ -78,6 +84,10 @@ impl ModTemplate {
                 (
                     "records/spells.rec.toml",
                     include_str!("../templates/mod/tier1-hybrid/records/spells.rec.toml"),
+                ),
+                (
+                    "text/strings.toml",
+                    include_str!("../templates/mod/tier1-hybrid/text/strings.toml"),
                 ),
                 (
                     "README.md",
@@ -361,7 +371,7 @@ fn check_single_mod(
     let mut book = RuleBook::defaults();
     let mut warnings = Vec::new();
 
-    let (rule_files, rule_changes) = match validate_mod_rules(mod_dir, &mut book) {
+    let (rule_files, rule_changes) = match validate_mod_rules(mod_dir, &manifest.id, &mut book) {
         Ok(res) => res,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
@@ -384,6 +394,8 @@ fn check_single_mod(
         );
     }
     let mut record_count = 0usize;
+    let mut spell_labels = BTreeSet::new();
+    let mut all_patches = Vec::new();
     for (rel, full) in &rec_files {
         let display = format!("{}/records/{rel}", manifest.id);
         let patches = match parse_record_file(full, &display) {
@@ -408,8 +420,49 @@ fn check_single_mod(
                 return check_error(display_path, "mod", format, &err);
             }
         }
+        spell_labels.extend(patches.iter().filter_map(|p| spells_label(&p.record)));
         record_count += patches.len();
+        all_patches.extend(patches.into_iter().map(|p| (manifest.id.clone(), p)));
     }
+
+    let mods = [(&manifest, mod_dir)];
+    let unseen = |_: &str| Defined::Unseen;
+    let power_count = match powers_checked(manifest.game, &mods, &spell_labels, &unseen) {
+        Ok((count, found)) => {
+            warnings.extend(found);
+            count
+        }
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let (text_count, foreign_text) = match text_checked(manifest.game, &mods, &all_patches, true) {
+        Ok((count, found)) => {
+            let foreign = !found.is_empty();
+            warnings.extend(found);
+            (count, foreign)
+        }
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let solved = [record::SolvedMod {
+        manifest: manifest.clone(),
+        root: mod_dir.to_path_buf(),
+        profile_index: None,
+    }];
+    let profile = clean_profile(manifest.game, &manifest.id, &[(&manifest.id, mod_dir)]);
+    // A mod that names another mod's text lines loads only with that mod,
+    // so its scripts are compiled when the profile is checked.
+    let scripts = match foreign_text {
+        true => Ok(ScriptCheck::skipped(
+            "the mod names text lines of another mod. Check the profile to compile them",
+        )),
+        false => scripts_checked(&profile, None, &solved, &all_patches),
+    };
+    let scripts = match scripts {
+        Ok(scripts) => {
+            warnings.extend(scripts.warnings.iter().cloned());
+            scripts
+        }
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
 
     if manifest.capabilities.rules && rule_files.is_empty() {
         warnings.push("`capabilities.rules = true` but no `rules/*.toml` files found".to_string());
@@ -417,6 +470,11 @@ fn check_single_mod(
     if manifest.capabilities.records && rec_files.is_empty() {
         warnings.push(
             "`capabilities.records = true` but no `records/*.rec.toml` files found".to_string(),
+        );
+    }
+    if !manifest.capabilities.assets && mod_dir.join("override").is_dir() {
+        warnings.push(
+            "`capabilities.assets = false` but the mod has an `override` folder, whose files the game reads".to_string(),
         );
     }
 
@@ -442,11 +500,14 @@ fn check_single_mod(
             "rule_overrides": rule_changes,
             "record_files": rec_files.iter().map(|(r, _)| r).collect::<Vec<_>>(),
             "record_patches": record_count,
+            "power_shapes": power_count,
+            "text_lines": text_count,
+            "scripts_compiled": scripts.compiled,
             "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} text line(s), {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
@@ -457,10 +518,122 @@ fn check_single_mod(
             rule_files.len(),
             record_count,
             rec_files.len(),
+            power_count,
+            text_count,
+            scripts.said(manifest.game),
             warnings.len(),
         ),
     };
+    let out = match (format, warnings.is_empty()) {
+        (OutputFormat::Text, false) => format!("{out}\n{}", warning_lines(&warnings)),
+        _ => out,
+    };
     (code, out)
+}
+
+/// The `spells.2da` label that `record` adds or changes, if it is a row of
+/// that table.
+fn spells_label(record: &RecordId) -> Option<String> {
+    match record {
+        RecordId::TwoDa { table, label, .. } if table.eq_ignore_ascii_case("spells") => {
+            Some(label.to_ascii_uppercase())
+        }
+        _ => None,
+    }
+}
+
+/// One line for each warning, for the text output.
+fn warning_lines(warnings: &[String]) -> String {
+    let lines: Vec<String> = warnings
+        .iter()
+        .map(|warning| format!("warning: {warning}"))
+        .collect();
+    lines.join("\n")
+}
+
+/// Checks the power shapes (`powers/*.toml`) of `mods`, each a manifest and
+/// its folder, in load order, for the game `game`. `defined` holds the
+/// `spells.2da` labels the mods' records define, in upper case. `table`
+/// says whether a label no record defines is a row of the profile's
+/// `spells.2da` (`mod_powers::Defined`). Returns how many shapes there are
+/// and the warnings, or the first error. A level outside 1 to 3 is refused
+/// when the file is read, and `sim::combat::mod_powers::check` judges the
+/// rest.
+fn powers_checked(
+    game: Game,
+    mods: &[(&ModManifest, &Path)],
+    defined: &BTreeSet<String>,
+    table: &dyn Fn(&str) -> Defined,
+) -> Result<(usize, Vec<String>), String> {
+    let mut warnings = Vec::new();
+    let mut shapes: Vec<PowerShape> = Vec::new();
+    for (manifest, dir) in mods {
+        let files = power_files(dir)?;
+        let declared = mod_power_shapes(dir, &manifest.id)?;
+        match (manifest.capabilities.powers, files.is_empty()) {
+            (true, true) => warnings.push(format!(
+                "{}: `capabilities.powers = true` but no `powers/*.toml` files found",
+                manifest.id
+            )),
+            (false, false) => warnings.push(format!(
+                "{}: `powers/*.toml` files found but `capabilities.powers` is not true",
+                manifest.id
+            )),
+            _ => {}
+        }
+        shapes.extend(declared);
+    }
+    let entries: Vec<Declared> = shapes
+        .iter()
+        .map(|shape| Declared {
+            by: &shape.by,
+            label: &shape.row,
+            shape: &shape.shape,
+            level: shape.level,
+        })
+        .collect();
+    let defined = |label: &str| match defined.contains(label) {
+        true => Defined::Yes,
+        false => table(label),
+    };
+    warnings.extend(mod_powers::check(
+        game == Game::JediAcademy,
+        &entries,
+        &defined,
+    )?);
+    Ok((shapes.len(), warnings))
+}
+
+/// Whether `label` is a row of the `spells.2da` that the profile `loaded`
+/// serves, with its patcher layers applied. The game's install is opened
+/// the first time a label asks. Without the install the row is
+/// `Defined::Unseen`.
+fn profile_table(loaded: &LoadedProfile) -> impl Fn(&str) -> Defined + '_ {
+    let labels: std::cell::OnceCell<Option<BTreeSet<String>>> = std::cell::OnceCell::new();
+    move |label: &str| {
+        let labels = labels.get_or_init(|| {
+            let discovery = kjk_game::discover();
+            let install = kjk_game::installs::open_with_profile(
+                &discovery,
+                loaded.profile.game,
+                loaded,
+                None,
+            )
+            .ok()?;
+            let spells = install.base().ok()?.two_da("spells")?;
+            let rows = 0..spells.cells.len();
+            Some(
+                rows.filter_map(|at| spells.text(at, "label"))
+                    .map(|label| label.to_ascii_uppercase())
+                    .collect(),
+            )
+        });
+        match labels {
+            Some(labels) if labels.contains(label) => Defined::Yes,
+            Some(_) => Defined::No,
+            None => Defined::Unseen,
+        }
+    }
 }
 
 fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
@@ -545,8 +718,46 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             "Jedi Academy (`ja`) profiles do not support `records/*.rec.toml` patches",
         );
     }
+    let mods: Vec<(&ModManifest, &Path)> = loaded
+        .solved_mods
+        .iter()
+        .map(|solved| (&solved.manifest, solved.root.as_path()))
+        .collect();
+    let patches = match mods_patches(&mods) {
+        Ok(patches) => patches,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let defined: BTreeSet<String> = patches
+        .iter()
+        .filter_map(|(_, patch)| spells_label(&patch.record))
+        .collect();
+    let table = profile_table(&loaded);
+    let game = loaded.profile.game;
+    let (power_count, mut warnings) = match powers_checked(game, &mods, &defined, &table) {
+        Ok(found) => found,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let text_count = match text_checked(game, &mods, &patches, false) {
+        Ok((count, found)) => {
+            warnings.extend(found);
+            count
+        }
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let scripts = match scripts_checked(
+        &loaded.profile,
+        Some(&loaded.base_dir),
+        &loaded.solved_mods,
+        &patches,
+    ) {
+        Ok(scripts) => {
+            warnings.extend(scripts.warnings.iter().cloned());
+            scripts
+        }
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
 
-    let ok = !strict || conflicts.is_empty();
+    let ok = !strict || (conflicts.is_empty() && warnings.is_empty());
     let code = if ok {
         ExitCode::SUCCESS
     } else {
@@ -571,11 +782,15 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             "record_files": record_files_total,
             "record_patches": record_patches_total,
             "conflicts": conflicts,
+            "power_shapes": power_count,
+            "text_lines": text_count,
+            "scripts_compiled": scripts.compiled,
+            "warnings": warnings,
             "edition": format!("{:016x}", loaded.rules.edition()),
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s)",
+            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} text line(s), {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -584,9 +799,227 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             loaded.applied_rule_count,
             record_patches_total,
             conflicts.len(),
+            power_count,
+            text_count,
+            scripts.said(loaded.profile.game),
+            warnings.len(),
         ),
     };
+    let out = match (format, warnings.is_empty()) {
+        (OutputFormat::Text, false) => format!("{out}\n{}", warning_lines(&warnings)),
+        _ => out,
+    };
     (code, out)
+}
+
+/// Every record patch of `mods` (each a manifest and its folder), with the
+/// ID of its mod, in load order.
+fn mods_patches(mods: &[(&ModManifest, &Path)]) -> Result<Vec<(String, RecordPatch)>, String> {
+    let mut patches = Vec::new();
+    for (manifest, dir) in mods {
+        let records = dir.join("records");
+        if !records.is_dir() {
+            continue;
+        }
+        for (rel, full) in collect_rec_files(&records, &records).map_err(|err| err.to_string())? {
+            let parsed = parse_record_file(&full, &format!("{}/records/{rel}", manifest.id))?;
+            patches.extend(parsed.into_iter().map(|p| (manifest.id.clone(), p)));
+        }
+    }
+    Ok(patches)
+}
+
+/// Checks the text files (`text/*.toml`) of `mods`, each a manifest and its
+/// folder, for the game `game`, and the text keys that `patches` name.
+/// Returns how many lines the mods add and the warnings, or the first error.
+///
+/// An error is a text file that does not read, a text file of a Jedi
+/// Academy mod, and a text key of a mod's own ID whose line its text files
+/// do not define. A text key of another mod's ID that no mod checked here
+/// defines is an error in a profile and a warning for one mod alone,
+/// because another mod of a profile may define it.
+fn text_checked(
+    game: Game,
+    mods: &[(&ModManifest, &Path)],
+    patches: &[(String, RecordPatch)],
+    alone: bool,
+) -> Result<(usize, Vec<String>), String> {
+    let mut defined = BTreeSet::new();
+    for (manifest, dir) in mods {
+        if game == Game::JediAcademy && !record::text_files(dir)?.is_empty() {
+            return Err(format!(
+                "{}: Jedi Academy (`ja`) mods cannot add talk-table lines, so `text/*.toml` files are refused",
+                manifest.id
+            ));
+        }
+        for line in record::mod_text_lines(dir, &manifest.id)? {
+            defined.insert((line.by, line.key));
+        }
+    }
+    let mut warnings = Vec::new();
+    for (by, patch) in patches {
+        for (id, key) in record::patch_text_keys(patch) {
+            if defined.contains(&(id.clone(), key.clone())) {
+                continue;
+            }
+            let missing = format!(
+                "{}: {} names the text key `@{id}.{key}`, which no mod's text files define",
+                patch.source_file, patch.record
+            );
+            match alone && id != *by {
+                true => warnings.push(format!(
+                    "{missing}. Another mod in the load order must define it"
+                )),
+                false => return Err(missing),
+            }
+        }
+    }
+    Ok((defined.len(), warnings))
+}
+
+/// What `kjk mod check` found of the mods' scripts with the game
+/// installed.
+struct ScriptCheck {
+    /// How many scripts compiled, or `None` when nothing was compiled.
+    compiled: Option<usize>,
+    /// Why nothing was compiled, when `compiled` is `None`.
+    not_compiled: &'static str,
+    warnings: Vec<String>,
+}
+
+impl ScriptCheck {
+    /// The result when the scripts were not compiled, for the reason `why`.
+    fn skipped(why: &'static str) -> ScriptCheck {
+        ScriptCheck {
+            compiled: None,
+            not_compiled: why,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// The check's result for the summary line.
+    fn said(&self, game: Game) -> String {
+        match self.compiled {
+            Some(count) => format!("{count} script(s) compiled"),
+            None => format!(
+                "scripts not compiled, because {}",
+                self.not_compiled.replace("{game}", game.key())
+            ),
+        }
+    }
+}
+
+/// Compiles the scripts of the solved mods `mods` against the clean install
+/// of `profile`'s game with the profile's mod folders over it, as loading
+/// the profile does. It reports each `spells.2da` row that `patches` add or
+/// change whose impact script, as the merged table has it, no layer then
+/// serves. A script that does not compile is an error. Without an install
+/// of the game nothing is checked. The profile's `tsl_patch` layers are not
+/// run.
+fn scripts_checked(
+    profile: &Profile,
+    base_dir: Option<&Path>,
+    mods: &[record::SolvedMod],
+    patches: &[(String, RecordPatch)],
+) -> Result<ScriptCheck, String> {
+    let game = profile.game;
+    let rows = spells_rows(patches);
+    let mut scripts = 0;
+    for solved in mods {
+        scripts += record::mod_scripts(&solved.root, game)?.len();
+    }
+    let mut check = ScriptCheck {
+        compiled: Some(0),
+        not_compiled: "",
+        warnings: Vec::new(),
+    };
+    if game == Game::JediAcademy || (scripts == 0 && rows.is_empty()) {
+        return Ok(check);
+    }
+    let discovery = kjk_game::discover();
+    let Some(found) = discovery.get(game) else {
+        return Ok(ScriptCheck::skipped("no {game} install was found"));
+    };
+    let install = kjk_game::installs::open(&discovery, game)?;
+    let mount =
+        vfs::profile::ProfileMount::stage(profile.clone(), base_dir, &found.data_root, None)
+            .map_err(|err| err.to_string())?;
+    let base = Resolver::base_with_profile(game, &install.index, TextureQuality::High, &mount)
+        .map_err(|err| err.to_string())?;
+    let db = record::RecordDB::build(game, &install.index, &base, mods)
+        .map_err(|err| err.to_string())?;
+    let merged = match db.global_layer() {
+        Some(layer) => base.with_layer(layer),
+        None => base.clone(),
+    };
+    check.compiled = Some(db.scripts().count());
+    for (by, label, script) in impact_scripts(&rows, &merged) {
+        if merged.find(&script, ResType::NCS).is_none() {
+            check.warnings.push(format!(
+                "{by}: the spells.2da row `{label}` names the impact script `{script}`, which no layer serves, so casting the power does nothing"
+            ));
+        }
+    }
+    Ok(check)
+}
+
+/// The `spells.2da` rows that `patches` add or change, by label, each with
+/// the ID of the last mod whose patch names it.
+fn spells_rows(patches: &[(String, RecordPatch)]) -> BTreeMap<String, String> {
+    patches
+        .iter()
+        .filter_map(|(by, patch)| Some((spells_label(&patch.record)?, by.clone())))
+        .collect()
+}
+
+/// The impact scripts of the rows `rows` (by label, with a mod's ID) in the
+/// `spells.2da` that `merged` serves, as (mod ID, row label, script name).
+/// A row with no impact script is left out.
+fn impact_scripts(
+    rows: &BTreeMap<String, String>,
+    merged: &Resolver,
+) -> Vec<(String, String, String)> {
+    let Some(spells) = merged.two_da("spells") else {
+        return Vec::new();
+    };
+    rows.iter()
+        .filter_map(|(label, by)| {
+            let at = spells.find("label", label)?;
+            let script = spells.text(at, "impactscript")?.trim().to_ascii_lowercase();
+            (!script.is_empty() && script != "****").then(|| (by.clone(), label.clone(), script))
+        })
+        .collect()
+}
+
+/// A profile named `name` of `game`'s clean install with `folders` on top,
+/// each a layer's name and a mod folder, the last one highest. The
+/// install's `override` folder and the Workshop are left out, so that other
+/// mods on this machine change nothing.
+pub(crate) fn clean_profile(game: Game, name: &str, folders: &[(&str, &Path)]) -> Profile {
+    let layer = |name: &str, kind, path: Option<PathBuf>, enabled| ProfileLayer {
+        name: name.into(),
+        kind,
+        path,
+        namespace: None,
+        enabled,
+    };
+    let mut layers = vec![
+        layer("base", LayerKind::Install, None, true),
+        layer("override", LayerKind::Override, None, false),
+        layer("workshop", LayerKind::Workshop, None, false),
+    ];
+    layers.extend(
+        folders.iter().map(|(name, folder)| {
+            layer(name, LayerKind::ModFolder, Some(folder.to_path_buf()), true)
+        }),
+    );
+    Profile {
+        schema_version: Profile::SCHEMA_VERSION,
+        name: name.into(),
+        game,
+        layers,
+        rules_override: None,
+    }
 }
 
 /// Compares `source` semantically against `against` across 2DA, GFF, TLK, ERF/MOD,
@@ -757,7 +1190,13 @@ fn parity_error(
     (ExitCode::from(2), out)
 }
 
-fn validate_mod_rules(mod_dir: &Path, book: &mut RuleBook) -> Result<(Vec<String>, usize), String> {
+/// Applies the rule files of the mod `mod_id` in `mod_dir` to `book`, in
+/// name order. Returns the files' names and how many rules they set.
+fn validate_mod_rules(
+    mod_dir: &Path,
+    mod_id: &str,
+    book: &mut RuleBook,
+) -> Result<(Vec<String>, usize), String> {
     let rules_dir = mod_dir.join("rules");
     if !rules_dir.is_dir() {
         return Ok((Vec::new(), 0));
@@ -787,7 +1226,7 @@ fn validate_mod_rules(mod_dir: &Path, book: &mut RuleBook) -> Result<(Vec<String
         let text = fs::read_to_string(&full)
             .map_err(|err| format!("reading rule file {}: {err}", full.display()))?;
         let n = book
-            .apply_toml(&text)
+            .apply_mod_toml(&text, mod_id)
             .map_err(|err| format!("{}: {err}", full.display()))?;
         names.push(rel);
         changed += n;
