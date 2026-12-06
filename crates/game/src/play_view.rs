@@ -632,6 +632,10 @@ struct View {
     /// The player is locked on (`lock_on`): the camera turns round the
     /// character by the lock's give, and still aims along its own line.
     locked: bool,
+    /// The lock's own camera yaw while locked on (degrees,
+    /// `lock_on::LockOn::camera_yaw`): the third-person camera looks along it
+    /// each frame, whatever the view's yaw has reached.
+    lock_yaw: Option<f32>,
     /// The character may stand with Always Face Forward off
     /// (`camera_tune::Orbit::may_stand`): the camera aims along its own
     /// line, turned or not, and the crosshair is hidden (`Aim`).
@@ -1003,6 +1007,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             tuned: windowed,
             orbit: [0.0; 2],
             locked: false,
+            lock_yaw: None,
             loose: false,
             handed: None,
             hold: None,
@@ -1669,7 +1674,13 @@ impl View {
         } else {
             framing.shoulder
         };
-        let orbit = [self.orbit[0] + self.owed[0], self.orbit[1] + self.owed[1]];
+        let mut orbit = [self.orbit[0] + self.owed[0], self.orbit[1] + self.owed[1]];
+        // Locked on, the camera looks along the lock's own yaw, measured
+        // from the view it follows this frame, so it turns as smoothly as
+        // the frames come, not as the view's steps do.
+        if let Some(yaw) = self.lock_yaw {
+            orbit[0] = sim::combat::mind::turn(yaw, at.view[1]);
+        }
         // A turn onto an object stepped to: straight to where it should be
         // (`snap_camera`).
         let frame_ms = if self.snap_camera { 0.0 } else { frame_ms };
@@ -1974,6 +1985,7 @@ fn view_keys(
         orbit.may_stand = view.following && view.tuned && view.holstered && !face_forward;
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = crate::lock_on::on(lock.as_deref());
+        view.lock_yaw = lock.as_deref().and_then(|lock| lock.camera_yaw);
         view.loose = orbit.may_stand;
         // A turn just handed to the character: the camera holds its heading
         // until the view it follows has turned there. The mouse's turns

@@ -183,7 +183,7 @@ const HALF_TURN_MS: f32 = 250.0;
 
 /// How long the view takes to make `turn` (degrees across and down,
 /// `LookTurn`): `HALF_TURN_MS` for each 180 degrees of it.
-fn turn_ms(turn: Vec2) -> f32 {
+pub(crate) fn turn_ms(turn: Vec2) -> f32 {
     turn.length() / 180.0 * HALF_TURN_MS
 }
 
