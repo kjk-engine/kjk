@@ -1416,10 +1416,12 @@ pub(crate) fn file() -> Option<PathBuf> {
 /// settings?" box puts the settings back with it (`graphics_guard`).
 pub const RESTORE: &str = "restore";
 
-/// The key that holds, while the "Keep these settings?" box asks, the
-/// settings its Undo would put back, as `RESTORE` takes them. A start that
-/// finds it puts them back, so a game killed while the box asked does not
-/// keep a change the player never kept (`graphics_guard`).
+/// The key that holds, while the "Keep these settings?" box asks, each
+/// setting its Undo would put back, with the value to put back and the
+/// value the box asks about. A start that finds it puts back each setting
+/// that still holds the value asked about, so a game killed while the box
+/// asked does not keep a change the player never kept (`graphics_guard`).
+/// A setting changed since, by an older build that kept the note, stays.
 pub const UNDO_ON_START: &str = "display.undo_on_start";
 
 /// Graphics keys managed by `display.preset`; changing any of them manually
@@ -1451,8 +1453,14 @@ fn undo_unkept(read: &mut BTreeMap<String, String>) -> bool {
     let Some(values) = read.remove(UNDO_ON_START) else {
         return false;
     };
-    match serde_json::from_str::<BTreeMap<String, String>>(&values) {
-        Ok(values) => read.extend(values),
+    match serde_json::from_str::<BTreeMap<String, (String, String)>>(&values) {
+        Ok(note) => {
+            for (key, (back, asked)) in note {
+                if read.get(&key) == Some(&asked) {
+                    read.insert(key, back);
+                }
+            }
+        }
         Err(error) => warn!("{UNDO_ON_START}: {error}"),
     }
     true

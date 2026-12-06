@@ -204,6 +204,17 @@ fn put_back(before: BTreeMap<String, String>, now: &BTreeMap<String, String>) ->
     (!back.is_empty()).then(|| serde_json::to_string(&back).expect("strings serialize"))
 }
 
+/// The note `settings::UNDO_ON_START` holds while the box asks: for each
+/// setting of `before` that `now` has changed, the value to put back and
+/// the value the box asks about.
+fn undo_note(before: &BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<String> {
+    let note: BTreeMap<&String, (&String, &String)> = before
+        .iter()
+        .filter_map(|(key, value)| Some((key, (value, now.get(key).filter(|now| *now != value)?))))
+        .collect();
+    (!note.is_empty()).then(|| serde_json::to_string(&note).expect("strings serialize"))
+}
+
 /// The setting that puts back `before`, for each one that `now` has
 /// changed. They are set as they were, all at once, so that a preset put
 /// back does not bundle its settings over the others put back.
@@ -357,11 +368,10 @@ fn guard(
         // little still ask once they slow it twice over.
         if slow {
             guard.asking = Some(ASK_FOR);
-            if let Some(values) = put_back(change.before.clone(), &ui.vm.settings) {
-                intents.0.push(Intent::Setting(
-                    crate::settings::UNDO_ON_START.into(),
-                    values,
-                ));
+            if let Some(note) = undo_note(&change.before, &ui.vm.settings) {
+                intents
+                    .0
+                    .push(Intent::Setting(crate::settings::UNDO_ON_START.into(), note));
             }
         } else {
             guard.change = None;
@@ -463,7 +473,7 @@ pub(crate) fn undo_at_exit_probe() -> Result<String, String> {
             .filter_map(|key| Some((key.to_string(), settings.value(key)?.to_string())))
             .collect();
         settings.apply("display.shadows", "high");
-        let note = put_back(before.clone(), &settings.values_shown()).ok_or("no change")?;
+        let note = undo_note(&before, &settings.values_shown()).ok_or("no change")?;
         settings.apply(UNDO_ON_START, &note);
 
         let mut app = App::new();
@@ -511,7 +521,20 @@ pub(crate) fn undo_at_exit_probe() -> Result<String, String> {
                 after_start.0, after_start.1
             ));
         }
-        Ok("the game closed or killed while the box asks keeps Low shadows, not the High asked about".into())
+
+        let mut changed_since = Settings::load_from(Some(path.clone()));
+        changed_since.apply("display.shadows", "high");
+        changed_since.apply(UNDO_ON_START, &note);
+        changed_since.apply("display.shadows", "medium");
+        drop(changed_since);
+        let started = Settings::load_from(Some(path.clone()));
+        if started.value("display.shadows") != Some("medium") {
+            return Err(format!(
+                "a note whose setting changed since, as an older build would leave it, put shadows back to {:?}",
+                started.value("display.shadows")
+            ));
+        }
+        Ok("the game closed or killed while the box asks keeps Low shadows, not the High asked about, and a note older than a later change is dropped".into())
     })();
     let _ = std::fs::remove_dir_all(&folder);
     result
