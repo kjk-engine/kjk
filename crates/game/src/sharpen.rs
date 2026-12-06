@@ -183,7 +183,7 @@ fn sharpen(
     mut ctx: RenderContext,
 ) {
     let (extracted, target, sharpen, id) = view.into_inner();
-    if sharpen.strength <= 0.0 {
+    if sharpen.strength <= 0.0 || crate::material::overdraw_debug() != 0 {
         return;
     }
     let (Some(pipeline), Some(render)) = (pipeline, compiled.render(&cache, id.0)) else {

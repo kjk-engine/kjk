@@ -482,8 +482,10 @@ pub struct Talk {
     /// conversations (not saved: within a step).
     pub(crate) hurt: Vec<ObjectId>,
     pub(crate) released: Vec<(ObjectId, Release)>,
-    /// The non-silent reply last chosen via `Step::pick` (mirrored into
-    /// `Told::picked` for live dialog logging; transient, not saved).
+    /// The non-silent reply last chosen via `Step::pick`, mirrored into
+    /// `Told::picked` for live dialog logging. The script state's bytes do
+    /// not carry it. The snapshot does, and `SimWorld::set_script_state`
+    /// takes it from there.
     pub picked: Option<PickedReply>,
 }
 

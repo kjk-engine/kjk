@@ -202,6 +202,8 @@ pub mod rig_timeline;
 pub mod rise_probes;
 pub mod rolloff;
 mod room_queries;
+#[cfg(feature = "probes")]
+pub use room_queries::probes as room_query_probes;
 pub mod runtime;
 mod saber_flight;
 mod saber_marks;
