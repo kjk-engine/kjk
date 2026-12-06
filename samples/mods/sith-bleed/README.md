@@ -10,7 +10,7 @@ The Force tears open the target's wounds. A target that fails a Fortitude save b
 
 Force Bleed uses 25 Force points. A Jedi or Sith of level 6 or higher who knows Force Wound may pick it at level-up.
 
-In this version lightsaber hits on a bleeding target deal no extra damage yet. The rule file defines the 10% bonus, but no engine code reads it. `GAPS.md` explains why.
+The mod meets the gate of Phase 2A.2. Every check of the probe group `sith bleed` passes. The 10% lightsaber bonus comes from a damage hook, and an enemy who knows the power waits until the target has stopped bleeding before it casts the power again. The hooks are native Rust in the probes, because kjk cannot load a mod's code yet. `GAPS.md` lists the limits that remain.
 
 ## What the mod contains
 

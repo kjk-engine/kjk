@@ -2,13 +2,15 @@
 //! (`docs/SIM.md`, section "Hooks"). The hooks' traits and flat values are
 //! `sim_core::hooks`, re-exported here.
 //!
-//! There are three sites:
+//! There are four sites:
 //! - `combat::damage::assess_with_rules` runs the damage hooks on each hit
 //!   after its damage is final.
 //! - `world::harm::hurt` runs the status hooks on each running lasting effect
 //!   of each character, once a step, before the effects are settled.
 //! - `world::scripts::scripts` runs the power hooks on each cast after the
 //!   cast's impact script has run.
+//! - `world::minds::think` runs the enemy tactic hooks each time a character
+//!   chooses a power, an item or a grenade, on the authority only.
 //!
 //! A site with an empty list asks `HookList::is_empty` and does nothing
 //! else, so a world with no hooks steps exactly as it did before hooks
@@ -16,10 +18,13 @@
 
 pub use sim_core::hooks::*;
 
+use std::cmp::Reverse;
+
 use bevy_ecs::prelude::Resource;
 use script_ncs::vm::ObjectId;
 
 use crate::combat::Fighter;
+use crate::combat::choose;
 use crate::combat::damage::Blow;
 use crate::combat::effects::{self, Effects, LASTING_SLOTS, Lasting, Modifies};
 use crate::combat::items;
@@ -39,12 +44,16 @@ pub struct Hooks {
     pub damage: HookList<dyn DamageHook>,
     pub status: HookList<dyn StatusEffect>,
     pub power: HookList<dyn PowerEffect>,
+    pub tactic: HookList<dyn AiTactic>,
 }
 
 impl Hooks {
     /// Whether no list has a hook.
     pub fn is_empty(&self) -> bool {
-        self.damage.is_empty() && self.status.is_empty() && self.power.is_empty()
+        self.damage.is_empty()
+            && self.status.is_empty()
+            && self.power.is_empty()
+            && self.tactic.is_empty()
     }
 }
 
@@ -459,4 +468,56 @@ pub fn run_power(
             }
         }
     }
+}
+
+/// The winning bid of the enemy tactic hooks `hooks` on `view`, of the bids
+/// that `accepts` accepts. Each hook's scores are lowered to at most
+/// `MOST_BID_PERMILLE` as soon as the hook has run, before `accepts` sees
+/// them. The highest score wins. Of bids with the same score, the one from
+/// the mod with the lowest load index wins, then the one with the lowest
+/// tag, then the one made first.
+pub fn best_bid(
+    hooks: &HookList<dyn AiTactic>,
+    view: &AiView,
+    accepts: &dyn Fn(&TacticBid) -> bool,
+) -> Option<TacticBid> {
+    let mut best: Option<(TacticBid, u32)> = None;
+    for (key, hook) in hooks.keyed() {
+        let mut out = TacticBids::default();
+        hook.score(view, &mut out);
+        let out = out.bounded();
+        for bid in out.given().iter().filter(|bid| accepts(bid)) {
+            let rank = |(bid, mod_index): (TacticBid, u32)| {
+                (bid.score_permille, Reverse(mod_index), Reverse(bid.tag))
+            };
+            if best.is_none_or(|held| rank((*bid, key.mod_index)) > rank(held)) {
+                best = Some((*bid, key.mod_index));
+            }
+        }
+    }
+    best.map(|(bid, _)| bid)
+}
+
+/// The winning bid of the enemy tactic hooks `hooks` on `view` against the
+/// engine's own choice `own`. Each side of `own` is whether the choice heals
+/// and its score in thousandths. A bid counts only when `option` returns a
+/// power the chooser can cast now, `choose::bid_refusal` does not refuse it
+/// in `heal_scene`, and `choose::bid_wins` says it replaces `own`. The
+/// highest qualifying bid wins, using the tie rules of `best_bid`.
+pub fn winning_bid<'o>(
+    hooks: &HookList<dyn AiTactic>,
+    view: &AiView,
+    option: &dyn Fn(u16) -> Option<&'o choose::Option_>,
+    heal_scene: &choose::Scene,
+    own: Option<(bool, u32)>,
+    book: &rules::RuleBook,
+) -> Option<TacticBid> {
+    let accepts = |bid: &TacticBid| {
+        option(bid.row).is_some_and(|option| {
+            let heals = option.kind == choose::Kind::Heal;
+            choose::bid_refusal(option, heal_scene, bid.score_permille, book).is_none()
+                && choose::bid_wins((heals, bid.score_permille), own)
+        })
+    };
+    best_bid(hooks, view, &accepts)
 }

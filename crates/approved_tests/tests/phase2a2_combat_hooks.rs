@@ -15,10 +15,11 @@ use sim::combat::items::{Course, NO_EFFECT, Poisoned, Shielded};
 use sim::combat::sheet::Sheet;
 use sim::combat::spells;
 use sim::hooks::{
-    CastCtx, CmdKind, DamageCtx, DamageHook, DamageMod, DamageSite, EffectCmd, EffectCmds, HookKey,
-    HookList, Hooks, LastingView, MOST_CAST_TARGETS, MOST_EFFECT_CMDS, MOST_STAT_DELTA,
-    MOST_TEMPORARY_POINTS, NO_ID, PowerEffect, StatDelta, StatusBatch, StatusEffect, StatusEntry,
-    StatusRequest, Ticked, UNTYPED, put_status, run_power,
+    AiSeen, AiView, CastCtx, CmdKind, DamageCtx, DamageHook, DamageMod, DamageSite, EffectCmd,
+    EffectCmds, HookKey, HookList, Hooks, LastingView, MOST_AI_SEEN, MOST_AI_SPELLS,
+    MOST_CAST_TARGETS, MOST_EFFECT_CMDS, MOST_STAT_DELTA, MOST_TACTIC_BIDS, MOST_TEMPORARY_POINTS,
+    NO_ID, PowerEffect, StatDelta, StatusBatch, StatusEffect, StatusEntry, StatusRequest,
+    TacticBid, TacticBids, Ticked, UNTYPED, put_status, run_power,
 };
 use sim::script::effects::Effect;
 use sim::script::{Cast, State};
@@ -142,6 +143,38 @@ fn power_commands_are_bounded() {
         .filter(|who| ctx.names(*who))
         .collect();
     assert_eq!(named, [1, 2, 7]);
+}
+
+/// An enemy tactic hook's bid list keeps at most `MOST_TACTIC_BIDS` bids.
+/// The view's lists of characters and of running power rows never read past
+/// their arrays, whatever count a value says. (proposed 2026-12-05,
+/// awaiting approval)
+#[test]
+fn tactic_values_are_bounded() {
+    let mut out = TacticBids::default();
+    let pushed = (0..MOST_TACTIC_BIDS + 2)
+        .filter(|at| {
+            out.push(TacticBid {
+                score_permille: 1000,
+                row: *at as u16,
+                tag: 0,
+            })
+        })
+        .count();
+    assert_eq!(
+        (pushed, out.given().len()),
+        (MOST_TACTIC_BIDS, MOST_TACTIC_BIDS)
+    );
+    let seen = AiSeen {
+        spell_count: u16::MAX,
+        ..AiSeen::default()
+    };
+    assert_eq!(seen.spells().len(), MOST_AI_SPELLS);
+    let view = AiView {
+        seen_count: u32::MAX,
+        ..AiView::default()
+    };
+    assert_eq!(view.seen().len(), MOST_AI_SEEN);
 }
 
 /// A lasting effect of row 282 that changes `modifies` by `amount`, of
