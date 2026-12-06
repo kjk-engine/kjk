@@ -101,6 +101,8 @@ const ROW_BOX: &str = "LB_ROWBOX";
 const DESCRIPTION: &str = "LB_DESC";
 /// The datapad's header box, which holds the title and Fullscreen.
 const HEADER: &str = "LBL_HEADER";
+const TITLE: &str = "LBL_TITLE";
+const BACK: &str = "BTN_BACK";
 
 /// What a row shows and changes.
 #[derive(Clone, Copy)]
@@ -376,6 +378,19 @@ const LIGHTING_AND_EFFECTS: [Row; 16] = [
 ];
 
 const PAGES: [&[Row]; 3] = [&DISPLAY, &QUALITY, &LIGHTING_AND_EFFECTS];
+
+// Each tab's rows fit the layouts' row copies. A row past the last copy
+// would have no control to draw it.
+const _: () = {
+    let mut tab = 0;
+    while tab < PAGES.len() {
+        assert!(
+            PAGES[tab].len() <= COPIES,
+            "a graphics tab has more rows than COPIES"
+        );
+        tab += 1;
+    }
+};
 
 /// The frame rate limits offered, from none up to the refresh rates of
 /// common screens.
@@ -886,7 +901,7 @@ pub struct Graphics {
     tier: usize,
     /// The width the description's scroll bar takes from its words and the
     /// room kept under them (`fit_under`), on the datapad.
-    desc_room: (i32, i32),
+    desc_room: Under,
 }
 
 /// The tier to remember on leaving `method` at `tier`, when `kept` was
@@ -924,7 +939,7 @@ impl Graphics {
             placed: false,
             moving: None,
             tier: method_and_tier(antialias(vm)).1,
-            desc_room: (0, 0),
+            desc_room: Under::default(),
         }
     }
 
@@ -1318,7 +1333,7 @@ fn centre(values: Values, normal: Option<&str>) -> Option<f32> {
 /// The buttons along the bottom, left to right, and the longest words each
 /// may show. The page has no Quit.
 const BUTTONS: [(&str, &[&str]); 4] = [
-    ("BTN_BACK", &[strings::BACK, strings::BACK_TO_MENU]),
+    (BACK, &[strings::BACK, strings::BACK_TO_MENU]),
     ("BTN_DEFAULT", &[strings::DEFAULTS]),
     ("BTN_APPLY", &[strings::APPLY]),
     ("BTN_QUIT", &[strings::QUIT]),
@@ -1367,15 +1382,16 @@ fn font_and_room(
     Some((font, 2.0 * border + 2.0))
 }
 
-/// The tabs made as wide as their names where the layout's are narrower,
-/// and on the datapad (`by_names`) always. They keep the span and the gaps
-/// of the layout's. Each is as wide as its name with the same room each
-/// side of it, and where the names are wider than the span they share it
-/// by their widths. A name still too wide for its tab wraps, and the
-/// tabs grow down until every line of it shows. The boxes under the tabs
-/// move down by as much, and the rows' box and the description's box
-/// lose that much height.
-fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source, by_names: bool) {
+/// Makes the tabs as wide as their names. The page does it only where a
+/// layout's tab is narrower than its name, and the datapad always does it.
+/// The tabs keep the span and the gaps of the layout's tabs. Each tab is as
+/// wide as its name, with the same room on each side of it. Where the names
+/// are wider than the span, the tabs share the span by their names' widths.
+/// A name still too wide for its tab wraps, and the tabs grow down until
+/// every line of it shows. The boxes under the tabs then move down by as
+/// much, and the rows' box and the description's box lose that much
+/// height.
+fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source, view: View) {
     let shown: Vec<(&str, &str, Rect, f32)> = TABS
         .iter()
         .filter_map(|(tag, words, _)| {
@@ -1392,7 +1408,7 @@ fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source, by_names
         return;
     };
     if shown.len() < 2
-        || (!by_names
+        || (view != View::Datapad
             && shown
                 .iter()
                 .all(|(.., extent, need)| extent.width as f32 >= *need))
@@ -1465,12 +1481,12 @@ fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source, by_names
 /// than their words give up their spare width. Where the words are still
 /// too wide, the buttons share the width by their words' widths.
 ///
-/// On the datapad (`even`) the buttons fill the header's width with the
+/// On the datapad the buttons fill the header's width with the
 /// layout's gaps and are equally wide. A button whose words need more is
 /// as wide as they need, and the others share what is left equally. Only
 /// where that leaves a button too narrow for its words does the rule above
 /// apply.
-fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source, even: bool) {
+fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source, view: View) {
     let shown: Vec<(&str, Rect, f32)> = BUTTONS
         .iter()
         .filter_map(|(tag, words)| {
@@ -1482,7 +1498,7 @@ fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source, even:
         return;
     };
     if shown.len() < 2
-        || (!even
+        || (view != View::Datapad
             && shown
                 .iter()
                 .all(|(_, extent, need)| extent.width as f32 >= *need))
@@ -1490,10 +1506,12 @@ fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source, even:
         return;
     }
     let ends = |rect: Rect| (rect.left + rect.width) as f32;
-    let header = (gui.find(HEADER).or_else(|| gui.find("LBL_TITLE"))).map_or(ends(last), |title| {
+    let header = (gui.find(HEADER).or_else(|| gui.find(TITLE))).map_or(ends(last), |title| {
         ends(title.extent) - (first.left - title.extent.left) as f32
     });
-    if even && let Some(widths) = shared(&shown, header - first.left as f32) {
+    if view == View::Datapad
+        && let Some(widths) = shared(&shown, header - first.left as f32)
+    {
         let gap = (shown[1].1.left - first.left - first.width) as f32;
         let mut at = first.left as f32;
         for ((tag, ..), width) in shown.iter().zip(&widths) {
@@ -1616,21 +1634,24 @@ fn fit_view_button(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
 /// What `fit_under` made of the boxes: the rows' box's height, and for the
 /// description's words the width its scroll bar takes and the room under
 /// them (`ListView::bar_room` and `ListView::foot`).
+#[derive(Clone, Copy, Default)]
 struct Under {
     rows: i32,
     bar: i32,
     foot: i32,
 }
 
-/// The rows' box and the description's box under it, as the datapad has
-/// them. The rows' box keeps as much room under its last row shown as over
-/// its first, which is `row`'s distance from its top. The description's box
-/// keeps its gap to it and its bottom, and takes the height the rows' box
-/// gives up. Its words start as far inside it as a row's name starts inside
-/// the rows' box (`name_left`), on each side and at the top and the bottom.
-/// Its scroll bar is as far inside it as the rows are inside theirs, at the
-/// top, the right and the bottom, and the words give up its room only while
-/// they scroll.
+/// Lays out the rows' box and the description's box under it, as the
+/// datapad has them. The rows' box keeps as much room under its last row
+/// shown as over its first row, which is `row`'s distance from its top.
+/// The description's box keeps its gap to the rows' box and keeps its
+/// bottom. It takes the height that the rows' box gives up. The
+/// description's words start as far inside its box as a row's name starts
+/// inside the rows' box (`name_left`). That room is the same on each side,
+/// at the top and at the bottom. The description's scroll bar is as far
+/// inside its box as the rows are inside theirs, at the top, the right and
+/// the bottom. The words give up the scroll bar's room only while they
+/// scroll.
 fn fit_under(
     gui: &mut Gui,
     boxed: Rect,
@@ -1765,9 +1786,13 @@ impl Screen for Graphics {
             };
         }
         match tag {
-            "LBL_TITLE" => return text(strings::GRAPHICS),
+            TITLE => return text(strings::GRAPHICS),
             DESCRIPTION => {
-                let (bar_room, foot) = self.desc_room;
+                let Under {
+                    bar: bar_room,
+                    foot,
+                    ..
+                } = self.desc_room;
                 return ControlState {
                     list: Some(ListView {
                         rows: vec![ListRow {
@@ -1792,7 +1817,7 @@ impl Screen for Graphics {
                     ..ControlState::default()
                 };
             }
-            "BTN_BACK" => {
+            BACK => {
                 return text(match self.view {
                     View::Datapad => strings::BACK_TO_MENU,
                     View::PageInPlay | View::PageFromMenu => strings::BACK,
@@ -1956,7 +1981,7 @@ impl Screen for Graphics {
                     self.start(Move::Arrive { from_page: true });
                 }
             }
-            "BTN_BACK" => self.back_to_menu(out),
+            BACK => self.back_to_menu(out),
             "BTN_QUIT" if self.view == View::Datapad => self.start(Move::ToPlay),
             _ => {}
         }
@@ -2110,7 +2135,7 @@ impl Screen for Graphics {
     /// row is then two lines tall. As many rows as fit in the box are
     /// shown, and the rest scroll, with the box's scroll bar beside them.
     fn fit_drawn(&mut self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
-        fit_tabs(gui, textures, source, self.view == View::Datapad);
+        fit_tabs(gui, textures, source, self.view);
         let find = |gui: &Gui, tag: &str| gui.find(tag).map(|control| control.extent);
         let (Some(row), Some(name), Some(sub), Some(minus), Some(value), Some(plus), Some(slider)) = (
             find(gui, "BTN_ROW0"),
@@ -2424,7 +2449,7 @@ impl Screen for Graphics {
             bar.extent.height = shown as i32 * step - (step - height);
             places.bar = (reserve > 0.0).then_some(bar.extent);
         }
-        self.desc_room = (0, 0);
+        self.desc_room = Under::default();
         if let Some(desc) =
             find(gui, DESCRIPTION).filter(|desc| desc.top >= boxed.top + boxed.height)
         {
@@ -2439,7 +2464,7 @@ impl Screen for Graphics {
                 pixel,
             );
             places.rows.height = room.rows;
-            self.desc_room = (room.bar, room.foot);
+            self.desc_room = room;
         }
         self.shown = shown;
         self.places = places;
@@ -2448,7 +2473,7 @@ impl Screen for Graphics {
             self.first = (self.first.min(self.row)).max((self.row + 1).saturating_sub(shown));
             self.refocus = ROWS.tag(self.row - self.first);
         }
-        fit_buttons(gui, textures, source, self.view == View::Datapad);
+        fit_buttons(gui, textures, source, self.view);
         fit_view_button(gui, textures, source);
     }
 
@@ -2457,7 +2482,7 @@ impl Screen for Graphics {
             || TABS.iter().any(|(tab, ..)| *tab == tag)
             || matches!(
                 tag,
-                "BTN_BACK" | "BTN_DEFAULT" | "BTN_APPLY" | "BTN_VIEW" | "BTN_QUIT"
+                BACK | "BTN_DEFAULT" | "BTN_APPLY" | "BTN_VIEW" | "BTN_QUIT"
             )
     }
 
@@ -2470,12 +2495,12 @@ impl Screen for Graphics {
     fn accept(&self) -> Option<&str> {
         match self.view {
             View::Datapad => Some("BTN_QUIT"),
-            View::PageInPlay | View::PageFromMenu => Some("BTN_BACK"),
+            View::PageInPlay | View::PageFromMenu => Some(BACK),
         }
     }
 
     fn back_button(&self) -> Option<&str> {
-        Some("BTN_BACK")
+        Some(BACK)
     }
 
     /// The pad's X presses Fullscreen or View in Game.

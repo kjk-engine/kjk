@@ -2964,8 +2964,10 @@ fn graphics_preset_probe() -> Result<String, String> {
         && s.value("display.rt_reflections") == Some(rt)
         && s.value("display.msaa") == Some("taa");
 
-    // Anti-aliasing chosen by hand names Custom. A temporal mode is kept by
-    // High, any choice is kept by Classic, and FSR is kept by Medium.
+    // Anti-aliasing chosen by hand names Custom. A preset chosen after it
+    // leaves the anti-aliasing as it is in three cases. The High preset
+    // leaves a temporal mode, the Classic preset leaves any mode, and the
+    // Medium preset leaves FSR.
     s.apply("display.msaa", "dlaa");
     let antialias_flip = s.value("display.preset") == Some("custom");
     s.apply("display.preset", "high");

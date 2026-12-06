@@ -420,9 +420,9 @@ struct Entry {
     /// Where its layout file places it in the window, when it says
     /// (`layout_files::Dock`).
     dock: Option<Dock>,
-    /// The shares of the window's width and height it is centred on, for a
-    /// popup over a docked screen: the middle of that screen's glass. Set
-    /// each step.
+    /// The shares of the window's width and height that a popup over a
+    /// docked screen is centred on. They are the middle of that screen's
+    /// glass, and are set at each step.
     beside: Option<[f32; 2]>,
     /// `gui` as drawn and hit this frame, with the controls the screen
     /// grows (`Screen::grown`) at their size now; none when it grows none.
@@ -2913,7 +2913,7 @@ impl Entry {
             .filter(|control| control.kind == Kind::ListBox)?;
         let proto = list.proto.as_deref()?;
         let view = self.view_of(list, vm, textures).filter(|view| view.fit)?;
-        let (proto, room) = if view.pick || view.roll.is_some() {
+        let (proto, room) = if !view.reads() {
             (
                 proto.clone(),
                 list.extent.top + list.extent.height - proto.extent.top,
@@ -3004,9 +3004,7 @@ impl Entry {
         let cursor = self.lists.get(tag).copied().unwrap_or(Cursor::default());
         let list = gui.find(tag)?;
         let view = self.view_of(list, vm, textures);
-        let by_lines = view
-            .as_ref()
-            .is_some_and(|view| view.fit && !view.pick && view.roll.is_none());
+        let by_lines = view.as_ref().is_some_and(ListView::reads);
         if by_lines && let Some((heights, room)) = self.fitted(gui, textures, vm, tag) {
             let total = (heights.iter().sum::<i32>() - list.padding).max(0);
             let above: i32 = heights.iter().take(cursor.first).sum();

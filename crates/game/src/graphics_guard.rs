@@ -163,7 +163,7 @@ fn slow_world(
 }
 
 /// What the guard needs of the world behind the menu (`ui_view::rest_scene`).
-#[derive(Resource, Default, PartialEq)]
+#[derive(Resource, Clone, Default, PartialEq)]
 pub(crate) struct Measuring {
     /// The guard is timing the world, which is then drawn in every frame,
     /// even while it rests. Drawn only a few frames at a time, the world's

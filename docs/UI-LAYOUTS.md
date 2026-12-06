@@ -330,6 +330,10 @@ none of the screens under it and no veil, and it does not count as
 covering the world. The game then draws the world beside it
 (`Stack::docked_width`).
 
+An override cannot set `dock`. A layout that kjk
+ships inside the game, and not only in the checkout, is listed in
+`layout_files::BUILT_IN`.
+
 The datapad's menu keeps one grid inside the datapad's screen, its glass.
 The header, the row of tabs, the rows' box, the description's box and the
 row of buttons all have the same left edge and the same right edge. The
@@ -346,10 +350,6 @@ side. The four buttons are equally wide. A button whose words need more
 room is as wide as they need, and the other buttons share what is left
 equally. The probe `graphics_datapad_grid` checks the grid at three window
 sizes and two text sizes.
-
-An override cannot set `dock`. A layout that kjk
-ships inside the game, and not only in the checkout, is listed in
-`layout_files::BUILT_IN`.
 
 ### Repeated controls
 
