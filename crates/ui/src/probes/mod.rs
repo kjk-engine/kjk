@@ -139,6 +139,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::equip_tells_off_hand());
     checks.extend(menus::equip_locks_slots());
     checks.extend(menus::equip_lists_open_at_top());
+    checks.extend(menus::equip_back_key_returns_to_slots());
     checks.extend(hud::feat_slot());
     checks.extend(hud::solo_button());
     checks.extend(hud::target_cycle());

@@ -4307,6 +4307,50 @@ pub(super) fn equip_lists_open_at_top() -> Vec<Check> {
     })]
 }
 
+/// Escape (a pad's B) with a slot's list open on the equip page goes back
+/// to the slots, as the page's Back button does there, and leaves the menu
+/// open. Pressed again on the slots, it closes the menu, as Close does.
+pub(super) fn equip_back_key_returns_to_slots() -> Vec<Check> {
+    let owned = vec![trask_owns(40, b"Rifle", 1 << 4, false)];
+    let (mut assets, vm) = trask_page(
+        "equip",
+        &["BTN_INV_WEAP_R", "BTN_BACK", "BTN_EQUIP"],
+        owned,
+        true,
+    );
+    let mut stack = opened("equip", &mut assets, &vm);
+    press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_R");
+    let listing = stack.top().map(|screen| screen.0);
+    stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+    let after_one = stack.top().map(|screen| screen.0);
+    // Back on the slots: a second slot opens as the first did, so the page
+    // is on its slots again.
+    press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_R");
+    let reopened = stack.top().map(|screen| screen.0);
+    stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+    stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+    let after_two = stack.top().map(|screen| screen.0);
+    vec![check("equip_back_key_returns_to_slots", {
+        expect(
+            &format!("the slot's list is open on the page: {listing:?}"),
+            listing == Some("equip"),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Back with the list open keeps the page: {after_one:?}"),
+                after_one == Some("equip") && reopened == Some("equip"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Back on the slots closes the menu: {after_two:?}"),
+                after_two.is_none(),
+            )
+        })
+        .map(|()| "Back goes from a slot's list to the slots, then closes the menu".into())
+    })]
+}
+
 /// TSL's second weapon set on the equip page, in both games: its right
 /// slot lists what the first right hand takes and Equip wears it there
 /// (slot 18); it shows what is worn there; the swap button exchanges the

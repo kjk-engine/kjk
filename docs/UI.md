@@ -1046,7 +1046,9 @@ Running and checking:
 The equip page: a slot chosen lists what the party carries that fits it,
 after "None" and, on a line of its own, what the slot holds marked
 "(Equipped)" (choosing that row changes nothing; the list's rows grow to
-their text, `ListView::fit` with `pick`); Equip wears the chosen one on the member the bar's portraits bring up
+their text, `ListView::fit` with `pick`); Escape (a pad's B) with a slot's list open goes back to the slots, as
+the page's Back button does there, and leaves the menu open; on the slots it
+closes the menu, as Close does (`equip_back_key_returns_to_slots`). Equip wears the chosen one on the member the bar's portraits bring up
 (`GameAction::Equip { who, .. }` → `Action::EquipOn`) when the bar marks
 it dressed (`MemberView::dresses`): the seat's own body, and for the host
 the companions nobody plays. A guest's party starts with its body
