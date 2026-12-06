@@ -207,6 +207,7 @@ mod room_queries;
 #[cfg(feature = "probes")]
 pub use room_queries::probes as room_query_probes;
 pub mod runtime;
+pub mod saber_capsule;
 mod saber_flight;
 mod saber_marks;
 pub mod save_view;

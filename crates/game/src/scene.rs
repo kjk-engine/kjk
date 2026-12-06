@@ -400,6 +400,7 @@ impl Plugin for ScenePlugin {
             ))
             .add_plugins((
                 crate::light_probes::LightProbesPlugin,
+                crate::saber_capsule::SaberCapsulePlugin,
                 crate::ray_structures::RayStructuresPlugin,
                 crate::effects_quality::EffectsQualityPlugin,
                 crate::ambient_occlusion::AmbientOcclusionPlugin,
@@ -1457,6 +1458,8 @@ pub(crate) struct Stores<'a> {
     /// Emitters' particle lists (`model_fx::Spray`).
     pub buffers: &'a mut Assets<ShaderBuffer>,
     pub sway: &'a mut crate::dangly::SwaySlots,
+    /// Blades drawn as capsules (`saber_capsule`).
+    pub capsules: &'a mut Assets<crate::saber_capsule::CapsuleMaterial>,
 }
 
 /// The asset stores as a system takes them.
@@ -1468,6 +1471,7 @@ pub(crate) struct ModelAssets<'w> {
     bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
     buffers: ResMut<'w, Assets<ShaderBuffer>>,
     sway: ResMut<'w, crate::dangly::SwaySlots>,
+    capsules: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
 }
 
 impl ModelAssets<'_> {
@@ -1482,6 +1486,7 @@ impl ModelAssets<'_> {
                 bindposes: &mut self.bindposes,
                 buffers: &mut self.buffers,
                 sway: &mut self.sway,
+                capsules: &mut self.capsules,
             },
         )
     }
@@ -2827,7 +2832,18 @@ impl<'t> Spawner<'t> {
         for (mesh, material) in parts {
             glow_parts.push((mesh, material));
         }
-        if !spec.trail_only && shipped.is_empty() {
+        let capsule = (!spec.trail_only && shipped.is_empty() && crate::saber_capsule::enabled())
+            .then(|| {
+                (
+                    stores.meshes.add(blade_mesh(Vec::new(), Vec::new())),
+                    stores.capsules.add(crate::saber_capsule::CapsuleMaterial {
+                        glow: self.textures.get(spec.glow.as_str()).cloned(),
+                        core: self.textures.get(spec.core.as_str()).cloned(),
+                        ..Default::default()
+                    }),
+                )
+            });
+        if !spec.trail_only && shipped.is_empty() && capsule.is_none() {
             glow_parts.push(glow.drawn());
             glow_parts.push(core.drawn());
         }
@@ -2848,6 +2864,20 @@ impl<'t> Spawner<'t> {
                         .spawn((
                             Mesh3d(mesh),
                             MeshMaterial3d(material),
+                            Transform::IDENTITY,
+                            Visibility::Hidden,
+                            bevy::camera::primitives::Aabb::default(),
+                            bevy::camera::visibility::NoAutoAabb,
+                            crate::legacy_blend::DynamicLegacyBounds::Empty,
+                        ))
+                        .id();
+                    glow_entities.push(id);
+                }
+                if let Some((mesh, material)) = &capsule {
+                    let id = blade
+                        .spawn((
+                            Mesh3d(mesh.clone()),
+                            MeshMaterial3d(material.clone()),
                             Transform::IDENTITY,
                             Visibility::Hidden,
                             bevy::camera::primitives::Aabb::default(),
@@ -2901,6 +2931,8 @@ impl<'t> Spawner<'t> {
             trail_entities,
             shipped,
             reach: spec.reach,
+            capsule,
+            own,
         });
     }
 }
@@ -4457,6 +4489,12 @@ struct Blade {
     shipped: Vec<Shipped>,
     /// How far the shipped blade's core reaches (`BladeSpec::reach`).
     reach: f32,
+    /// The blade drawn as a capsule instead of the glow and core
+    /// (`saber_capsule`): its box and its material.
+    capsule: Option<(Handle<Mesh>, Handle<crate::saber_capsule::CapsuleMaterial>)>,
+    /// KOTOR's own colour the capsule recolours JA's textures to
+    /// (`BladeSpec::own`).
+    own: Option<[f32; 3]>,
 }
 
 /// One mesh of a blade a mod ships: its vertices in the hilt's space, and
@@ -4946,12 +4984,14 @@ fn flicker(seconds: f32, salt: u32) -> f32 {
 /// Draws every saber blade this frame as JA's client draws one: a live
 /// blade grows and shrinks with its ignition and leaves a trail key each
 /// frame, a recorded one follows its clip's length and shown ranges. A lit
-/// blade is a row of camera-facing glow sprites from the tip back to the
-/// hilt, each a little larger than the last, a larger sprite at the hilt,
-/// and a core quad from the tip to a unit behind the hilt turned to face
-/// the eye; the radii jitter a little each frame, and a blade still growing
-/// or shrinking is drawn thicker. A blade its mod ships is its own meshes
-/// instead, stretched along the blade to its length now. Fills
+/// blade is a round capsule from the hilt to the tip (`saber_capsule`); with
+/// `KJK_SABER_BLADE=sprites` it is JA's row of camera-facing glow sprites
+/// from the tip back to the hilt, each a little larger than the last, a
+/// larger sprite at the hilt, and a core quad from the tip to a unit behind
+/// the hilt turned to face the eye. The radii jitter a little each frame,
+/// and a blade still growing or shrinking is drawn thicker. A blade its mod
+/// ships is its own meshes instead, stretched along the blade to its length
+/// now. Fills
 /// `DrawnBlades` and the `blade_ends` dump fact. Nothing happens without
 /// exactly one scene camera.
 #[allow(clippy::too_many_arguments)]
@@ -4974,6 +5014,7 @@ fn draw_blades(
         Without<FlyCamera>,
     >,
     (mut lights, mut facts): (ResMut<BladeLights>, ResMut<DumpFacts>),
+    mut capsules: ResMut<Assets<crate::saber_capsule::CapsuleMaterial>>,
 ) {
     let Ok(camera) = cameras.single() else {
         return;
@@ -5209,6 +5250,39 @@ fn draw_blades(
         };
         // The radii jitter by up to 7.5 %.
         let range = blade.radius * 0.075;
+
+        // A capsule: its box, and JA's sprite and core sizes, jittering as
+        // they do below.
+        if let Some((mesh, material)) = &blade.capsule {
+            use crate::saber_capsule::{self as capsule, Capsule};
+            let r = (blade.radius - range + flicker(seconds, salt) * range) * fatter * unit;
+            let w = (blade.radius / 3.0 + flicker(seconds, salt + 2) * range) * fatter * unit;
+            let (meshes, ..) = stores.assets();
+            if let Some(mut asset) = meshes.get_mut(mesh) {
+                *asset = capsule::box_mesh(origin, start, r.max(w), mid);
+            }
+            let enhanced = crate::rolloff::enhanced_in_shaders();
+            let (core_glow, glow) = if enhanced {
+                (BLADE_CORE_GLOW, BLADE_GLOW)
+            } else {
+                (1.0, 1.0)
+            };
+            let wanted = Capsule {
+                emitter: origin.extend(w),
+                tip: start.extend(r),
+                tint: blade
+                    .own
+                    .map_or(Vec4::ZERO, |own| Vec3::from_array(own).extend(1.0)),
+                scale: Vec4::new(core_glow, glow, capsule::BEHIND_EMITTER, unit),
+                growth: Vec4::new(fatter, 0.0, 0.0, 0.0),
+            };
+            if let Some(mut made) = capsules.get_mut(material)
+                && made.capsule != wanted
+            {
+                made.capsule = wanted;
+            }
+            continue;
+        }
 
         // The glow: sprites from the tip back to the hilt, then one at it.
         let mut positions = Vec::new();
