@@ -109,10 +109,11 @@ pub struct PrepassFacts {
 
 /// The facts of the world now. `f12` says whether F12 asked for them.
 pub fn gather(world: &mut World, f12: bool) -> Facts {
+    // A run without the display plugin paces as the default display does.
     let display = world
         .get_resource::<crate::display::Display>()
         .cloned()
-        .unwrap_or_default();
+        .unwrap_or_else(crate::display::Display::default);
     let window = window_facts(world);
     let adapter_info = world.get_resource::<RenderAdapterInfo>().map(|info| {
         let adapter = Adapter {
@@ -149,12 +150,17 @@ pub fn gather(world: &mut World, f12: bool) -> Facts {
             .and_then(|(_, vendor, device)| video_memory(*vendor, *device)),
         adapter: adapter_info.map(|(adapter, ..)| adapter),
         allocated,
-        reshade: world.get_resource::<Reshade>().copied().unwrap_or_default(),
+        // A run without the ReShade plugin neither looked for ReShade nor
+        // found it.
+        reshade: world
+            .get_resource::<Reshade>()
+            .copied()
+            .unwrap_or(Reshade::default()),
         effects: crate::reshade::effects_seen(),
         upscalers: world
             .get_resource::<ExternalUpscalers>()
             .copied()
-            .unwrap_or_default(),
+            .unwrap_or(ExternalUpscalers::default()),
         paced: crate::display::paced_rates(&display, window.is_some()),
         window,
         vsync: display.vsync,
