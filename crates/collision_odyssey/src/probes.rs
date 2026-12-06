@@ -2234,6 +2234,7 @@ fn door_placeholder_vertical_sheets() -> Result<String, String> {
         adjacency: Vec::new(),
         edges: Vec::new(),
         perimeters: Vec::new(),
+        aabb_word: 0,
     };
     let real_open_leaf = Walkmesh {
         area: false,
@@ -2261,6 +2262,7 @@ fn door_placeholder_vertical_sheets() -> Result<String, String> {
         adjacency: Vec::new(),
         edges: Vec::new(),
         perimeters: Vec::new(),
+        aabb_word: 0,
     };
     let sheets = crate::placeholder(&vertical_sheets);
     let leaf = crate::placeholder(&real_open_leaf);

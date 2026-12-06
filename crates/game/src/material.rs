@@ -357,6 +357,14 @@ pub fn rt_reflections_enabled() -> bool {
     *ENABLED.get_or_init(|| phase6_enabled() && env_enabled("KJK_RT_REFLECTIONS"))
 }
 
+/// What `OdysseyParams::self_illum`'s w part holds on a level editor
+/// project's Jedi Academy prop. Its glow is the room's light where it stands
+/// (`project_props`), which the light probes give it under Enhanced lighting
+/// instead, so there it glows not at all. Every other material holds 1
+/// there. The mark is not one of the flags because all 32 bits of the flags
+/// are taken.
+const ROOM_GLOW: f32 = 2.0;
+
 /// The alpha a punch-through texel must be above to be drawn. Both games'
 /// executables draw a texture whose TXI says `blending punchthrough` with
 /// the alpha test "greater than 0.35", and every other texture with
@@ -1270,6 +1278,8 @@ pub fn is_weapon_model(model: &str) -> bool {
 pub struct OdysseyParams {
     /// Multiplies the diffuse; stored values, not linear.
     pub tint: Vec4,
+    /// The w part is `ROOM_GLOW` on a prop whose glow stands in for the
+    /// room's light, and 1 on every other material.
     pub self_illum: Vec4,
     pub ambient: Vec4,
     pub diffuse: Vec4,
@@ -1740,6 +1750,20 @@ impl OdysseyMaterial {
     pub fn recoloured(mut self, colour: [f32; 3]) -> OdysseyMaterial {
         self.params.tint = Vec4::new(colour[0], colour[1], colour[2], self.params.tint.w);
         self.params.flags |= RECOLOUR;
+        self
+    }
+
+    /// A prop whose glow stands in for the room's light (`ROOM_GLOW`). A
+    /// prop whose lightmap stands in for it (`project_props`, under a bake)
+    /// has that lightmap shown as a room's: the baked view shows it at the
+    /// level a room's baked lightmap shows (`ROOM_LIGHTMAP`).
+    pub fn room_glow(mut self, stands_in: bool) -> OdysseyMaterial {
+        if stands_in {
+            self.params.self_illum.w = ROOM_GLOW;
+            if self.params.flags & HAS_LIGHTMAP != 0 {
+                self.params.flags |= ROOM_LIGHTMAP;
+            }
+        }
         self
     }
 

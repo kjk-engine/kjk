@@ -29,11 +29,14 @@ movie = { path = "crates/movie" }
 bink = { path = "crates/bink" }
 script_ncs = { path = "crates/script_ncs" }
 store = { path = "crates/store" }
+fonts = { path = "crates/fonts" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
 ui = { path = "crates/ui" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
+level_edit = { path = "crates/level_edit" }
+level_editor = { path = "crates/level_editor" }
 game = { path = "crates/game" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
@@ -64,10 +67,13 @@ steamworks = "0.13"
 # `kjk original`'s copy of an original game: each file cloned where the
 # disk can (APFS, Btrfs, XFS, ReFS), else copied.
 reflink-copy = "0.1.33"
+# kjk's TOML files read: the rules, the light data, a level editor
+# project's files. A crate that also writes them asks for `display`.
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # The save editor's window (`crates/save_editor`, its `app` feature alone):
 # OpenGL through glow, X11 and Wayland for Linux and the Steam Deck's
 # desktop; tables that draw only the rows in view. No fonts of egui's own
-# (`default_fonts` off): the editor reads the system's (`model::fonts`).
+# (`default_fonts` off): the editor reads the system's (the `fonts` crate).
 eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11"] }
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false }
@@ -171,13 +177,22 @@ inherits = "dist"
 lto = "thin"
 codegen-units = 16
 
+# Crates of others that kjk builds with a change (third_party/README.md).
+[patch.crates-io]
 # sp-fidelity 0.3.4 with two FSR shaders changed so that naga 30 can convert
 # them to SPIR-V for Vulkan, sp-fidelity-wgpu 0.3.4 without wgpu's OpenGL
 # and WebGPU backends and with a persistent wgpu::PipelineCache, and
 # bevy_render / bevy_shader 0.20.1 with parallel shader compilation and a
 # persistent wgpu::PipelineCache (third_party/README.md).
-[patch.crates-io]
 sp-fidelity = { path = "third_party/sp-fidelity" }
 sp-fidelity-wgpu = { path = "third_party/sp-fidelity-wgpu" }
 bevy_render = { path = "third_party/bevy_render" }
 bevy_shader = { path = "third_party/bevy_shader" }
+# The level editor's move, rotate and scale handles (transform-gizmo-egui),
+# carried in third_party/ with egui's own fonts left out: crates.io's ask for
+# egui's default features, which ship fonts under OFL-1.1 and the Ubuntu
+# font licence, licences kjk does not take (about.toml). The copy goes when
+# KJK-SDK moves to egui 0.37, which ships no fonts unless asked
+# (third_party/README.md).
+transform-gizmo = { path = "third_party/transform-gizmo" }
+transform-gizmo-egui = { path = "third_party/transform-gizmo-egui" }

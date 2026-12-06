@@ -3,7 +3,8 @@
 kjk builds the crates in this folder instead of the ones on crates.io. Each
 one is a copy of a published crate with a small change. The workspace's
 `[patch.crates-io]` table in `Cargo.toml` points cargo at these copies. They
-are not members of the workspace.
+are not members of the workspace, so kjk's lints and formatting do not apply
+to them.
 
 ## sp-fidelity 0.3.4
 
@@ -95,3 +96,29 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
 
 The copies can be removed once upstream Bevy supports persistent
 `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
+
+## transform-gizmo 0.11.0 and transform-gizmo-egui 0.11.0
+
+The copies are transform-gizmo 0.11.0 and transform-gizmo-egui 0.11.0 from
+crates.io (https://github.com/urholaukkarinen/transform-gizmo, by Urho
+Laukkarinen), under MIT OR Apache-2.0. They draw the level editor's move,
+rotate and scale handles. The licence files in each folder are the project's
+own, from its repository. The crates.io packages leave them out.
+
+Two changes are carried in these copies:
+
+1. Their `epaint` and `egui` dependencies take no default features. The
+   default features pull egui's own fonts into the program, under OFL-1.1
+   and the Ubuntu font licence, which kjk's licence list (`about.toml`) does
+   not take. KJK-SDK draws with the system's fonts instead.
+2. `transform-gizmo-egui`'s example dependency (`eframe`) is gone.
+
+The copies are for egui 0.36 alone. From egui 0.37 on, egui and epaint ship
+their fonts only to a program that asks for them, so the crates.io packages
+need no change. `bevy_egui` and `transform-gizmo` have no release for egui
+0.37 yet. When both have one, KJK-SDK moves to egui 0.37, and these two
+folders and their `[patch.crates-io]` entries are removed. KJK-SDK and the
+save editor are then built on one egui.
+
+To move one of them to a newer version, copy the new package from cargo's
+registry over its folder and make the same changes again.

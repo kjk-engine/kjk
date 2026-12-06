@@ -167,6 +167,10 @@ pub struct LineRequests(pub Vec<String>);
 #[derive(Resource, Default)]
 pub struct NetGraphRequests(pub Vec<Option<bool>>);
 
+/// `edit` commands for the level editor to take, oldest first.
+#[derive(Resource, Default, Debug)]
+pub struct EditRequests(pub Vec<Vec<String>>);
+
 /// How long `wait <state>` and `module` wait.
 const STATE_LIMIT: Duration = Duration::from_secs(120);
 
@@ -221,6 +225,7 @@ impl Plugin for ConsolePlugin {
         .init_resource::<VfxRequests>()
         .init_resource::<LineRequests>()
         .init_resource::<NetGraphRequests>()
+        .init_resource::<EditRequests>()
         .init_resource::<DumpDue>()
         .init_resource::<Hold>()
         .init_resource::<vitals::FrameTimes>()
@@ -432,7 +437,11 @@ fn run_queue(
     ),
     (clock, marks, mut appended): (Res<GameClock>, Res<AudioMarks>, ResMut<Appended>),
     entities: Query<Entity>,
-    (mut images, mut minimized): (ResMut<Assets<Image>>, ResMut<FrameMinimized>),
+    (mut images, mut minimized, mut edits): (
+        ResMut<Assets<Image>>,
+        ResMut<FrameMinimized>,
+        ResMut<EditRequests>,
+    ),
 ) {
     queue.pending.extend(appended.0.drain(..));
     queue.frame += 1;
@@ -508,6 +517,7 @@ fn run_queue(
             Command::Vfx(words) => visuals.0.push(words.clone()),
             Command::Line(line) => lines.0.push(line.clone()),
             Command::NetGraph(state) => net_graph.0.push(*state),
+            Command::Edit(words) => edits.0.push(words.clone()),
             Command::Clip => match clock.0 {
                 Some(now) => queue.clip = Some((now, Vec::new())),
                 None => {
@@ -650,6 +660,7 @@ fn run_queue(
         | Command::Vfx(_)
         | Command::Line(_)
         | Command::NetGraph(_)
+        | Command::Edit(_)
         | Command::Size(..) => true,
         Command::ClipAt(ms) => match (clipping, clock.0) {
             (Some(start), Some(now)) => now >= start + ms,
