@@ -810,6 +810,12 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             ),
             GuiVerb::Sweep { game, out } => gui_verbs::sweep(&discover(), game.as_deref(), out),
             GuiVerb::Sheet { game, out } => gui_verbs::sheet(&discover(), &game, out),
+            GuiVerb::Monkey {
+                game,
+                first,
+                seeds,
+                steps,
+            } => gui_monkey::monkey(&discover(), &game, first, seeds, steps),
             GuiVerb::Catalogue {
                 story,
                 at,
@@ -1390,6 +1396,21 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
 pub(crate) enum GuiVerb {
     /// The UI's checks on layouts, fonts and screens built here.
     Probes,
+    /// Random input to the graphics menu on a game's own data, from fixed
+    /// seeds, with the rules of its flow checked after every step
+    Monkey {
+        /// k1 or tsl
+        game: String,
+        /// The first seed
+        #[arg(long, default_value_t = 1)]
+        first: u64,
+        /// How many seeds, one run each
+        #[arg(long, default_value_t = 1)]
+        seeds: u64,
+        /// Steps in each run
+        #[arg(long, default_value_t = 1000)]
+        steps: usize,
+    },
     /// Draw a layout as the game would, every control at rest.
     Render {
         /// k1 or tsl
