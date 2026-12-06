@@ -366,6 +366,18 @@ fn paced_rate(display: &Display, resting: bool, ceilings: bool) -> Option<u32> {
     play
 }
 
+/// The most frames a second `pace` lets the game draw in this run, as the
+/// bug report tells them: in play, then while a screen is open or the window
+/// is in the background. None means no limit. `window` says whether the run has a
+/// window, since the ceilings apply only then.
+pub(crate) fn paced_rates(display: &Display, window: bool) -> (Option<u32>, Option<u32>) {
+    let ceilings = window && !uncapped();
+    (
+        paced_rate(display, false, ceilings),
+        paced_rate(display, true, ceilings),
+    )
+}
+
 /// Holds each frame until its time while a frame rate is due (`paced_rate`),
 /// so the GPU and CPU rest between frames. It runs in every frame the app
 /// runs, a menu's too. The ceilings apply only to a game with a window.
@@ -1101,7 +1113,7 @@ fn screen<'a>(
 }
 
 /// `screen`, with its entity.
-fn screen_entity<'a>(
+pub(crate) fn screen_entity<'a>(
     window: Option<&OnMonitor>,
     monitors: &'a Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
 ) -> Option<(Entity, &'a Monitor)> {

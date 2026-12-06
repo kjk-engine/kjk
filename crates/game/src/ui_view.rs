@@ -636,7 +636,7 @@ fn unclaimed(mut intents: ResMut<UiIntents>) {
 /// `wear TEMPLATE`, `unwear TEMPLATE` (`use_view`), `act [N]` (the use key on the target, its Nth action from
 /// 0 chosen first, `target_view`), `break`,
 /// `resume`, `ready`, `force` (`party_calls`), `holster`, `swap` (the
-/// weapon sets, `weapon_set_view`), `form ROW` (TSL's Form of that
+/// weapon sets, `weapon_set_view`), `report` (the report key, F12, `report`), `form ROW` (TSL's Form of that
 /// `spells.2da` row, `form_view`), `portrait 2|3` (a click on
 /// the HUD's second or third portrait, `leader_view`), `watch 2|3` (a
 /// click on that portrait's pazaak icon, `pazaak_view`), `reply N` (the Nth
@@ -679,10 +679,11 @@ fn requests(
         ResMut<crate::wheel_view::Wheel>,
         Option<ResMut<crate::photo_mode::PhotoMode>>,
     ),
-    (mut overlay, mut console_log, mut lines): (
+    (mut overlay, mut console_log, mut lines, mut report): (
         Option<ResMut<crate::console_view::Overlay>>,
         Option<ResMut<crate::console_view::ConsoleLog>>,
         Option<ResMut<console::LineRequests>>,
+        Option<ResMut<crate::report::ScriptedReport>>,
     ),
 ) {
     use sim::script::dialogue::Pick;
@@ -855,6 +856,10 @@ fn requests(
             ["force"] => calls.0.push(sim::action::Action::Force),
             ["holster"] => calls.0.push(sim::action::Action::Holster),
             ["swap"] => calls.0.push(sim::action::Action::SwitchWeapons),
+            ["report"] => match report.as_deref_mut() {
+                Some(report) => report.0 = true,
+                None => warn!(target: "console", "ui report: this run makes no reports"),
+            },
             ["solo", on @ ("on" | "off")] => calls.0.push(sim::action::Action::Solo(*on == "on")),
             ["form", row] => match row.parse() {
                 Ok(row) => calls.0.push(sim::action::Action::Form(row)),
