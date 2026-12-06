@@ -382,6 +382,7 @@ fn resolve(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    pass_times: Option<Res<crate::pass_times::PassTimes>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewUpscaleCache>>,
     mut ctx: RenderContext,
 ) {
@@ -463,6 +464,12 @@ fn resolve(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "taa_upscale");
+    let pairs = pass_times
+        .as_ref()
+        .and_then(|times| times.pairs("taa_upscale", 1));
+    if let (Some(times), Some(pairs)) = (&pass_times, &pairs) {
+        times.tie(ctx.command_encoder(), post.source, pairs);
+    }
     {
         let mut pass = ctx
             .command_encoder()
@@ -483,7 +490,7 @@ fn resolve(
                     }),
                 ],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: pairs.as_ref().map(|pairs| pairs.render(0)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

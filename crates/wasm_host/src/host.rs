@@ -139,11 +139,13 @@ impl Host {
                     && blake3::hash(&file[CACHE_HASH_BYTES..]).as_bytes()[..]
                         == file[..CACHE_HASH_BYTES]
             })
-            // SAFETY: the bytes are those that `Module::serialize` of an
-            // engine with the same compatibility hash wrote, because their
-            // BLAKE3 hash matches the hash written in front of them, and the
-            // key names the compatibility hash. Wasmtime also checks the
-            // header and refuses a file of another version or configuration.
+            // SAFETY: The cache of compiled modules is trusted like the
+            // game's own files, so only `Module::serialize` writes to it.
+            // The BLAKE3 hash in front of the bytes only detects damaged
+            // files, such as a file cut short when the machine lost power.
+            // The cache key includes the engine's compatibility hash, and
+            // Wasmtime also checks the header and refuses a file from
+            // another version or configuration.
             .and_then(|file| {
                 unsafe { Module::deserialize(&self.engine, &file[CACHE_HASH_BYTES..]) }.ok()
             });

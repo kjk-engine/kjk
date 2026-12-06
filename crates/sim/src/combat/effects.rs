@@ -1129,10 +1129,26 @@ pub fn regenerate_with_rules(
 /// the toggled powers whose script effects this module matches to the
 /// toggle: speed, protect and absorb. A mod's row cannot take these shapes
 /// (`force::refusal`), so the first-party shapes are the only ones.
-fn toggled(spell: u16) -> Option<(Power, u8)> {
+pub(crate) fn toggled(spell: u16) -> Option<(Power, u8)> {
     Shapes::none()
         .of_row(spell)
         .filter(|(power, _)| matches!(power, Power::Speed | Power::Protect | Power::Absorb))
+}
+
+/// Adds the temporary Force points or vitality points that a lasting effect
+/// grants, in whole points (`amount`). Any other kind leaves `fighter`
+/// unchanged.
+pub(crate) fn add_temporary_points(fighter: &mut Fighter, modifies: Modifies, amount: i16) {
+    match modifies {
+        Modifies::ForcePoints => {
+            fighter.fp = fighter.fp.saturating_add(i32::from(amount) * 100);
+        }
+        Modifies::Vitality => {
+            let more = i32::from(amount) * 100;
+            fighter.pack.vitality = fighter.pack.vitality.saturating_add(more).max(0);
+        }
+        _ => {}
+    }
 }
 
 /// The toggle slot that `spell` (a `spells.2da` row) belongs to (`until`,

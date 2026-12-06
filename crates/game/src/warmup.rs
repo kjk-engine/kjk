@@ -341,7 +341,7 @@ fn canonical_surface(surface: Surface) -> Surface {
 fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
     let b = |v: bool| u8::from(v);
     format!(
-        "odyssey {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {shape}",
+        "odyssey {} {} {} {} {} {} {} {} {} {} {} {} {} {shape}",
         canonical_surface(spec.surface).name(),
         b(spec.culled),
         b(spec.particles),
@@ -353,10 +353,7 @@ fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
         b(spec.water),
         b(spec.ocean_shore),
         b(spec.room_unlit),
-        b(spec.has_bump),
-        b(spec.has_envmap),
         b(spec.alpha_test),
-        b(spec.has_fog),
         b(spec.area_lights),
     )
 }
@@ -436,10 +433,7 @@ fn spawn_pair_stand_ins(
                 water,
                 ocean_shore,
                 room_unlit,
-                has_bump,
-                has_envmap,
                 alpha_test,
-                has_fog,
                 area_lights,
                 topo,
                 skinned,
@@ -457,10 +451,7 @@ fn spawn_pair_stand_ins(
                     Some(water),
                     Some(ocean_shore),
                     Some(room_unlit),
-                    Some(has_bump),
-                    Some(has_envmap),
                     Some(alpha_test),
-                    Some(has_fog),
                     Some(area_lights),
                     Some(sample),
                 ) = (
@@ -475,10 +466,7 @@ fn spawn_pair_stand_ins(
                     parse_bool_flag(water),
                     parse_bool_flag(ocean_shore),
                     parse_bool_flag(room_unlit),
-                    parse_bool_flag(has_bump),
-                    parse_bool_flag(has_envmap),
                     parse_bool_flag(alpha_test),
-                    parse_bool_flag(has_fog),
                     parse_bool_flag(area_lights),
                     get_shape(topo, skinned, attrs),
                 )
@@ -497,10 +485,7 @@ fn spawn_pair_stand_ins(
                     water,
                     ocean_shore,
                     room_unlit,
-                    has_bump,
-                    has_envmap,
                     alpha_test,
-                    has_fog,
                     area_lights,
                 };
                 let handle = odyssey_cache
@@ -822,6 +807,7 @@ fn finish(
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut warmed: ResMut<WarmedSet>,
     queue: Option<Res<PrewarmQueue>>,
+    disk_cache: Option<Res<crate::pipeline_disk_cache::SharedPipelineCache>>,
 ) {
     if queue.is_some() {
         return;
@@ -853,6 +839,9 @@ fn finish(
     counts
         .stage
         .store(if warmup.scene { WARM } else { 0 }, Ordering::Relaxed);
+    if let Some(cache) = disk_cache.as_deref() {
+        cache.save_async();
+    }
     crate::launch_times::record(
         warmup.phase,
         warmup.started.elapsed().as_secs_f64() * 1000.0,
@@ -1138,25 +1127,26 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v8", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v9", &[normalized.as_bytes()])
 }
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
-const CORE_PAIRS: [&str; 13] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 0 0 1 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 0 1 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 0 0 1 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+const CORE_PAIRS: [&str; 14] = [
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 1 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).
@@ -1461,8 +1451,10 @@ fn made_shape(
 /// the render thread compiles every new pipeline of a frame before that
 /// frame ends, and the main thread waits for it. With all the pairs in one
 /// frame, that frame lasted about 200 ms, and the main thread could not
-/// install the loaded session or spawn its scene in the meantime.
-const PREWARM_BATCH: usize = 4;
+/// install the loaded session or spawn its scene in the meantime. On platforms
+/// with async pipeline compilation, submit the whole batch at once so all
+/// worker threads stay saturated from frame 1.
+const PREWARM_BATCH: usize = if cfg!(target_os = "macos") { 4 } else { 64 };
 
 /// The pairs `prewarm` has not drawn yet. `prewarm_more` draws the next
 /// `PREWARM_BATCH` of them each frame.
@@ -1543,7 +1535,9 @@ pub(crate) fn prewarm(
     let mut camera = commands.spawn((
         crate::scene::camera_view(),
         Camera {
-            order: -1,
+            // Render before the main menu's 3D backdrop (`order: -5`) and UI
+            // (`order: 0`) so prewarming during desktop menu never clears over them.
+            order: -10,
             ..default()
         },
         RenderLayers::layer(LAYER),
@@ -1617,13 +1611,13 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
             .ok_or_else(|| format!("missing material asset for {line}"))?;
         let shape = line
             .split_whitespace()
-            .skip(17)
+            .skip(14)
             .collect::<Vec<_>>()
             .join(" ");
         let round_trip = format_odyssey_pair(mat.warmup_spec(), &shape);
         let mut round_trip_words: Vec<_> = round_trip.split_whitespace().collect();
         let mut line_words: Vec<_> = line.split_whitespace().collect();
-        if round_trip_words.len() != 20 || line_words.len() != 20 {
+        if round_trip_words.len() != 17 || line_words.len() != 17 {
             return Err(format!("token count mismatch: {round_trip:?} vs {line:?}"));
         }
         // `WarmupSpec::cut` only applies to `Opaque | Mask(_)` (`warmup_spec`).

@@ -277,7 +277,16 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// label across mod load-order changes. Old saves: old saves read empty
 /// `power_labels` and `feat_labels`, leaving their saved row numbers
 /// untouched..
-pub const VERSION: u32 = 105 + crate::pending::SAVE;
+/// 106: a saved party `Kept` sheet carries `Sheet::mastery`, `Picks::item`
+/// carries a fifth Wrist Launcher slot, and `Bar` encodes `Shelf::Launcher`.
+/// Old saves: old saves read `mastery = 0` and recompute it from `careers` and
+/// template classes in `migrate::save`, and read the fifth `Picks::item` slot
+/// as `None`..
+/// 107: script state tracks previously carried datapad templates
+/// (`State::seen_templates`) and current galaxy planet (`Galaxy::current`). Old
+/// saves: old saves initialize `seen_templates` empty and seed from currently
+/// carried datapads once loaded.
+pub const VERSION: u32 = 107 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -795,12 +804,13 @@ fn fitted_world(
     gone: Vec<String>,
     powers_gone: Vec<String>,
     feats_gone: Vec<String>,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<SimWorld, InstallError> {
     let mut script = script;
     if let Some(module) = level.module() {
         restore_player_gender(&mut script, &module.globals, &snapshot.personas);
     }
-    let mut world = SimWorld::from_snapshot(snapshot, level)?;
+    let mut world = SimWorld::from_snapshot_with_rules(snapshot, level, rules)?;
     if !world.stance_ids().is_empty() {
         world.restance();
     }
@@ -878,6 +888,18 @@ impl Save {
     /// the stance sets `level` has (`fit`), and the world names the sets
     /// that are gone (`SimWorld::stances_gone`).
     pub fn world(&self, level: &Level, seats: u8, tick: Option<u64>) -> Result<SimWorld, String> {
+        self.world_with_rules(level, seats, tick, Arc::new(rules::RuleBook::defaults()))
+    }
+
+    /// Rebuilds the world from this save in `level` using `rules` while the
+    /// world is constructed.
+    pub fn world_with_rules(
+        &self,
+        level: &Level,
+        seats: u8,
+        tick: Option<u64>,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<SimWorld, String> {
         let restamp = self.restamp(level)?;
         let mut snapshot = self.snapshot.clone();
         let (_, stances_gone) = fit_snapshot(&mut snapshot, &self.stances, level);
@@ -1001,6 +1023,7 @@ impl Save {
             stances_gone,
             powers_gone,
             feats_gone,
+            rules,
         )
         .map_err(|error| error.to_string())?;
         if let Some(report) = reconciled {
@@ -1071,6 +1094,16 @@ impl Save {
     /// stance sets `level` has (`fit`), and the world names the sets that are
     /// gone (`SimWorld::stances_gone`).
     pub fn world_as_saved(&self, level: Level) -> Result<SimWorld, InstallError> {
+        self.world_as_saved_with_rules(level, Arc::new(rules::RuleBook::defaults()))
+    }
+
+    /// Rebuilds the saved world in `level` without reconciling or re-stamping,
+    /// using `rules` while the world is constructed.
+    pub fn world_as_saved_with_rules(
+        &self,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<SimWorld, InstallError> {
         let mut snapshot = self.snapshot.clone();
         let (_, gone) = fit_snapshot(&mut snapshot, &self.stances, &level);
         let mut script = self.script.clone();
@@ -1086,7 +1119,15 @@ impl Save {
         // plays as a loaded game does, and its recording replays
         // (`Recording::play_checked` adds them too).
         let level = crate::install::with_party_templates(level, &script.party);
-        fitted_world(&snapshot, level, script, gone, powers_gone, feats_gone)
+        fitted_world(
+            &snapshot,
+            level,
+            script,
+            gone,
+            powers_gone,
+            feats_gone,
+            rules,
+        )
     }
 
     /// The seats a session asking for `seats` holds going on from this

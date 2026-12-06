@@ -214,7 +214,7 @@ pub(crate) fn saved_and_loaded(
     let loaded =
         sim::Save::decode(&save.encode()).map_err(|e| format!("the save does not read: {e:?}"))?;
     let reloaded = loaded
-        .world_as_saved(stage.level.clone())
+        .world_as_saved_with_rules(stage.level.clone(), world.rule_book())
         .map_err(|e| e.to_string())?;
     Ok((loaded, reloaded))
 }

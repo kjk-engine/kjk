@@ -84,6 +84,7 @@ pub mod foot_plant_probes;
 mod force_fx;
 mod force_view;
 mod form_view;
+mod fsr_pass;
 mod fx_model;
 mod gait;
 pub mod glow_shell;
@@ -157,6 +158,7 @@ mod perf;
 pub mod persona;
 pub mod photo_mode;
 pub mod pick_view;
+mod pipeline_disk_cache;
 pub mod placeable_light;
 pub mod play;
 pub mod play_view;
@@ -192,6 +194,7 @@ pub mod story_watch;
 pub mod held_probes;
 pub mod particle_light;
 mod particle_surfaces;
+mod pass_times;
 pub mod ray_structures;
 mod remote_view;
 pub mod render_facts;
@@ -681,7 +684,7 @@ pub fn join_session(
         if let Some(sets) = anims.stances().filter(|sets| !sets.is_empty()) {
             data.push(net::handshake::GameFingerprint {
                 game: net::wire::STANCE_GAME.to_string(),
-                digest: sets.digest(),
+                digest: sets.base_digest(),
                 groups: Vec::new(),
             });
         }

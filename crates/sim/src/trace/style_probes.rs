@@ -17,16 +17,25 @@
 //! hooks that code registers and the styles run in the order of their keys,
 //! and the result is held within its bounds.
 
-use super::duels::play;
-use crate::Seat;
+use std::sync::Arc;
+
+use super::duels::{duel_skeleton, play};
+use super::stances;
 use crate::combat::Fighter;
-use crate::combat::saber::Style;
+use crate::combat::damage::FriendlyFire;
+use crate::combat::mind;
 use crate::combat::saber::duel::tap::{self, Tapped};
 use crate::combat::saber::moves::Move;
-use crate::combat::saber::styles::Bound;
+use crate::combat::saber::styles::{Bound, ModStyle, ModStyles, Who};
+use crate::combat::saber::{SaberRules, Style};
+use crate::combat::sheet::Sheet;
 use crate::hooks::{HookKey, HookList, MoveMod, MoveSite, SaberMove};
+use crate::motion::{AnimInfo, AnimTable, MotionState};
 use crate::probe::{Checks, check};
 use crate::snapshot::{Kind, SimId, Snapshot};
+use crate::{
+    Command, Level, Seat, SimWorld, StepReason, TickInput, TickRate, WorldConfig, buttons,
+};
 
 /// The ticks that light both blades and wait until both fighters stand
 /// ready. The made-up draw takes about 170 ticks.
@@ -215,6 +224,246 @@ fn swing_time_scaled() -> Result<String, String> {
     )
 }
 
+/// A level with uniform 320 ms animations on the duel skeleton and synthetic
+/// stance sets so chained attacks follow within 750 ms, as real Jedi Academy
+/// lightsaber animations do.
+fn short_chain_level(style: Option<ModStyle>) -> Result<Level, String> {
+    let skeleton = Arc::new(duel_skeleton()?);
+    let table = AnimTable::from_lookup(|_| {
+        Some(AnimInfo {
+            first_frame: 8,
+            frames: 16,
+            frame_lerp: 20,
+            feet: Some([[2.0, 6.0], [-2.0, -6.0]]),
+            looping: false,
+        })
+    })
+    .with_skeleton(skeleton);
+    let table = stances::synthetic(table)?;
+    let arena = Level::arena();
+    let level = Level::new("m6", arena.collision().clone(), Arc::new(table))
+        .with_friendly_fire(FriendlyFire::Full);
+    Ok(match style {
+        Some(style) => level.with_styles(&ModStyles::of([style])),
+        None => level,
+    })
+}
+
+/// Runs chained attacks by seat 0 against a still seat 1 on `short_chain_level`
+/// with fixed-damage blades (no dice or critical variance) and returns the
+/// second (chained) swing's cadence (ms) and total damage dealt (hundredths).
+fn run_chained_swing(style: Option<ModStyle>) -> Result<(u32, i32), String> {
+    let level = short_chain_level(style)?;
+    let config = WorldConfig {
+        seed: 7,
+        seats: 2,
+        ..WorldConfig::one_seat()
+    };
+    let mut world = SimWorld::new(config, level.clone()).map_err(|e| e.to_string())?;
+    let mut start = world.snapshot();
+    start.saber_rules = SaberRules::DuelAdvanced;
+    let mut sheet = Sheet::dev_jedi();
+    sheet.max_hp = 800;
+    sheet.defence = 2;
+    sheet.bab = 20;
+    if let Some(weapon) = sheet.weapons[0].as_mut() {
+        weapon.dice = 1;
+        weapon.die = 1;
+        weapon.bonus_dice = 0;
+        weapon.bonus_die = 0;
+        weapon.crit_threat = 0;
+        weapon.crit_mult = 1;
+        weapon.attack_bonus = 20;
+        weapon.damage_bonus = 19;
+    }
+    sheet.weapons[1] = None;
+    for (seat, origin, yaw) in [
+        (0u8, [0.0, 0.0, 0.0], 0.0f32),
+        (1u8, [26.0, 0.0, 0.0], 180.0),
+    ] {
+        let entity = start
+            .entities
+            .iter_mut()
+            .find(|e| e.kind == Kind::Avatar(Seat(seat)))
+            .ok_or("missing avatar seat")?;
+        entity.player = Some(MotionState::standing(origin, yaw));
+        let mut seat_sheet = sheet;
+        if seat == 1 {
+            seat_sheet.weapons[0] = None;
+        }
+        entity.sheet = Some(seat_sheet);
+        entity.fighter = Some(Fighter::of(&seat_sheet));
+    }
+    crate::world::stances::restance_snapshot(&mut start, &level);
+    if let Some(target) = start
+        .entities
+        .iter_mut()
+        .find(|e| e.kind == Kind::Avatar(Seat(1)))
+        .and_then(|e| e.fighter.as_mut())
+    {
+        target.stance_set = 1;
+    }
+    let mut book = rules::RuleBook::defaults();
+    book.combat.location.head = 1000;
+    book.combat.location.arm = 1000;
+    book.combat.location.leg = 1000;
+    book.combat.location.hand = 1000;
+    book.combat.location.foot = 1000;
+    book.combat.location.body = 1000;
+    let mut world = SimWorld::from_snapshot_with_rules(&start, level, Arc::new(book))
+        .map_err(|e| e.to_string())?;
+    let rate = TickRate::default();
+    let mut ticks = Vec::with_capacity(420);
+    let mut last = start;
+    // Light seat 0's blade and let it settle before chaining swings.
+    for step in 1..=80u64 {
+        let mut input = TickInput::default();
+        if step == 1 {
+            input.insert(
+                Seat(0),
+                Command {
+                    buttons: buttons::ATTACK,
+                    ..Command::default()
+                },
+            );
+        }
+        let tick = last.tick + 1;
+        last = crate::step(
+            &mut world,
+            tick,
+            &input,
+            rate.msec(tick),
+            StepReason::Authority,
+        );
+    }
+    // Hold attack and alternate light right/left keys whenever an attack move
+    // changes so swings chain directly back and forth within 750 ms.
+    let mut right: i8 = 1;
+    let mut prev_move = Move::NONE;
+    for _ in 0..340u64 {
+        let p0 = last
+            .own(Seat(0))
+            .and_then(|e| e.player)
+            .ok_or("missing seat 0 player")?;
+        let p1 = last
+            .own(Seat(1))
+            .and_then(|e| e.player)
+            .ok_or("missing seat 1 player")?;
+        let current = last
+            .own(Seat(0))
+            .and_then(|e| e.fighter)
+            .map_or(Move::NONE, |f| f.saber.current_move);
+        if current != prev_move && current.attack() {
+            right = -right;
+        }
+        prev_move = current;
+        let (pitch0, yaw0) = mind::aim(mind::eye(&p0), mind::chest(&p1));
+        let mut input = TickInput::default();
+        input.insert(
+            Seat(0),
+            Command {
+                right,
+                buttons: buttons::ATTACK,
+                ..mind::looking(&p0, pitch0, yaw0)
+            },
+        );
+        let tick = last.tick + 1;
+        last = crate::step(
+            &mut world,
+            tick,
+            &input,
+            rate.msec(tick),
+            StepReason::Authority,
+        );
+        ticks.push(last.clone());
+    }
+    // Group each damage drop under the attack swing (`struck_ms`) that delivered
+    // it: a delivery on the tick a new swing begins belongs to the swing that
+    // just ended (`pair[0]`).
+    let mut by_swing: Vec<(u64, u32, i32)> = Vec::new();
+    for pair in ticks.windows(2) {
+        let (Some(f0_prev), Some(f0_now), Some(f1_prev), Some(f1_now)) = (
+            pair[0].own(Seat(0)).and_then(|e| e.fighter),
+            pair[1].own(Seat(0)).and_then(|e| e.fighter),
+            pair[0].own(Seat(1)).and_then(|e| e.fighter),
+            pair[1].own(Seat(1)).and_then(|e| e.fighter),
+        ) else {
+            continue;
+        };
+        let drop = f1_prev.hp - f1_now.hp;
+        if drop <= 0 {
+            continue;
+        }
+        let swing = if f0_prev.swing.struck_ms != f0_now.swing.struck_ms
+            && f0_prev.swing.saber_move.attack()
+        {
+            f0_prev.swing
+        } else {
+            f0_now.swing
+        };
+        if let Some(entry) = by_swing.iter_mut().find(|entry| entry.0 == swing.struck_ms) {
+            entry.2 += drop;
+        } else {
+            by_swing.push((swing.struck_ms, swing.cadence_ms, drop));
+        }
+    }
+    let &(_, cadence, damage) = by_swing.get(1).ok_or(format!(
+        "fewer than two swings landed in chain: {by_swing:?}"
+    ))?;
+    Ok((cadence, damage))
+}
+
+/// On chained swings that follow within 750 ms, changing the swing-time factor
+/// keeps each blow's cadence and damage at the base style's level. A 150%
+/// slower style and a 60% faster style both keep the base style's chained
+/// cadence and per-blow damage, and combining 150% or 60% swing time with 90%
+/// damage deals 90% of the base style's damage on the chained blow.
+fn chained_swing_damage() -> Result<String, String> {
+    let make = |damage_permille: u32, swing_time_permille: u32| ModStyle {
+        id: "form_zero".to_string(),
+        base: Style::Medium,
+        skeleton: "synthetic_a".to_string(),
+        moves: MoveMod {
+            damage_permille,
+            swing_time_permille,
+            block_cost_permille: 1000,
+        },
+        who: Who {
+            player: true,
+            ..Who::default()
+        },
+        key: HookKey {
+            priority: 0,
+            mod_index: 0,
+            entry: 0,
+        },
+    };
+    let (plain_cadence, plain_hit) = run_chained_swing(None)?;
+    let (slow_cadence, slow_hit) = run_chained_swing(Some(make(1000, 1500)))?;
+    let (fast_cadence, fast_hit) = run_chained_swing(Some(make(1000, 600)))?;
+    let (slow90_cadence, slow90_hit) = run_chained_swing(Some(make(900, 1500)))?;
+    let (fast90_cadence, fast90_hit) = run_chained_swing(Some(make(900, 600)))?;
+    let want90 = MoveMod::apply(i64::from(plain_hit), 900) as i32;
+    let chained = plain_cadence < 750;
+    let cadence_ok = slow_cadence.abs_diff(plain_cadence) <= 25
+        && fast_cadence.abs_diff(plain_cadence) <= 25
+        && slow90_cadence.abs_diff(plain_cadence) <= 25
+        && fast90_cadence.abs_diff(plain_cadence) <= 25;
+    let damage_ok = (slow_hit - plain_hit).abs() <= plain_hit / 20
+        && (fast_hit - plain_hit).abs() <= plain_hit / 20
+        && (slow90_hit - want90).abs() <= plain_hit / 20
+        && (fast90_hit - want90).abs() <= plain_hit / 20;
+    check(
+        chained && cadence_ok && damage_ok,
+        format!(
+            "second swing cadence/damage: plain {plain_cadence}ms/{plain_hit}, \
+             slow(1500) {slow_cadence}ms/{slow_hit}, fast(600) {fast_cadence}ms/{fast_hit}, \
+             slow+90% {slow90_cadence}ms/{slow90_hit}, fast+90% {fast90_cadence}ms/{fast90_hit} \
+             (expected ~{want90})"
+        ),
+    )
+}
+
 /// The first block of a style with 800 thousandths of block cost spends
 /// 80% of the base style's block points. The style is the blocker's, seat
 /// 1's. The attacker, seat 0, stands in set 1.
@@ -327,7 +576,7 @@ fn order_and_bounds() -> Result<String, String> {
 /// One check of the group.
 type Case = fn() -> Result<String, String>;
 
-const CASES: [(&str, Case); 7] = [
+const CASES: [(&str, Case); 8] = [
     ("player_takes_style", player_takes_style),
     ("enemy_takes_style", enemy_takes_style),
     (
@@ -336,6 +585,7 @@ const CASES: [(&str, Case); 7] = [
     ),
     ("damage_scaled", damage_scaled),
     ("swing_time_scaled", swing_time_scaled),
+    ("chained_swing_damage", chained_swing_damage),
     ("block_cost_scaled", block_cost_scaled),
     ("order_and_bounds", order_and_bounds),
 ];

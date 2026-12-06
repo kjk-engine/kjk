@@ -301,10 +301,13 @@ fn mark(
         && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
     let overdraw = crate::material::overdraw_debug() != 0;
     let bloom_wanted = !overdraw && visual.bloom_strength > 0.0;
-    let dlss = temporal.is_some_and(|t| {
+    let linear_upscaler = temporal.is_some_and(|t| {
         matches!(
             t.used,
-            crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Dlss, _)
+            crate::temporal::Antialias::Upscale(
+                crate::temporal::Upscaler::Dlss | crate::temporal::Upscaler::Fsr,
+                _
+            )
         )
     });
     for (camera, hdr, msaa, rolled, existing_bloom, legacy, decoded, classic_guarded) in
@@ -313,7 +316,8 @@ fn mark(
         let wanted = lighting.enhanced() && hdr;
         let wanted_legacy = wanted && *msaa == Msaa::Off;
         let wanted_decode = !overdraw && wanted && *msaa != Msaa::Off;
-        let wanted_classic_guard = !overdraw && classic_dlss_guard_active(*lighting, hdr, dlss);
+        let wanted_classic_guard =
+            !overdraw && classic_dlss_guard_active(*lighting, hdr, linear_upscaler);
 
         if wanted_legacy && (visual.contact_shadows || visual.modern_water || visual.soft_particles)
         {
