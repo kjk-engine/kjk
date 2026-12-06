@@ -9,6 +9,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("tuning limits", tuning_limits()),
         ("hands off", hands_off()),
         ("friction on target", friction_on_target()),
+        ("weaker from the hip", weaker_from_hip()),
         ("push away", push_away()),
         ("same at any frame rate", frame_rate()),
         ("tracking follows drift", tracking()),
@@ -37,6 +38,7 @@ fn locked(to: Vec2, sticky: f32) -> AimLock {
         snap_left: 0.0,
         range: 10.0,
         camera: None,
+        raised: true,
     }
 }
 
@@ -272,4 +274,40 @@ fn snap_frame_rate() -> Result<String, String> {
     let most = ends.iter().copied().fold(f32::MIN, f32::max);
     let least = ends.iter().copied().fold(f32::MAX, f32::min);
     check(most - least < 0.1, format!("yaw at the end: {ends:?}"))
+}
+
+/// From the hip, friction and magnetism are `HIP_STRENGTH` of their strength
+/// down the sights: the stick on the enemy turns at 0.79 of its speed, not
+/// 0.65, and a still stick's pull toward the enemy is smaller.
+fn weaker_from_hip() -> Result<String, String> {
+    let stick = Vec2::new(1.0, 0.0);
+    let no_pull = AimAssistTune {
+        magnetism: 0.0,
+        ..AimAssistTune::default()
+    };
+    let raised = locked(Vec2::ZERO, 4.0);
+    let hip = AimLock {
+        raised: false,
+        ..raised
+    };
+    let friction_ads = assist(stick, 0.3, false, &raised, &no_pull, 1.0 / 60.0);
+    let friction_hip = assist(stick, 0.3, false, &hip, &no_pull, 1.0 / 60.0);
+    let off = locked(Vec2::new(-5.0, 0.0), 0.0);
+    let off_hip = AimLock {
+        raised: false,
+        ..off
+    };
+    let tune = AimAssistTune::default();
+    let pull_ads = assist(Vec2::ZERO, 0.0, true, &off, &tune, 1.0 / 60.0);
+    let pull_hip = assist(Vec2::ZERO, 0.0, true, &off_hip, &tune, 1.0 / 60.0);
+    let wanted = 1.0 - (1.0 - tune.friction) * HIP_STRENGTH;
+    check(
+        (friction_ads.x - tune.friction).abs() < 1e-4
+            && (friction_hip.x - wanted).abs() < 1e-4
+            && pull_hip.x < 0.0
+            && pull_hip.x.abs() < pull_ads.x.abs(),
+        format!(
+            "friction: sights {friction_ads}, hip {friction_hip} (wanted {wanted}); pull: sights {pull_ads}, hip {pull_hip}"
+        ),
+    )
 }

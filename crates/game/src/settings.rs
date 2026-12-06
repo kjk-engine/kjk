@@ -1266,8 +1266,10 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// Layout 10 added Lock-On (`ADDED_10`), on the middle mouse button and the
 /// right stick's click. Swap camera shoulder lost the middle mouse button,
 /// and Saber style and the camera's orbit lost the right stick's click. All
-/// three have no default binding now.
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "10");
+/// three have no default binding now. Layout 11 takes those buttons for
+/// Lock-On in a file that layout 10 left with Lock-On unbound, because the
+/// three still held them (`lock_on_buttons`).
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "11");
 
 /// The settings' names of the actions layout 9 added.
 const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
@@ -2520,6 +2522,9 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     if saved < 5 {
         pad_layout(read);
     }
+    if saved < 11 {
+        lock_on_buttons(read);
+    }
     // A slot that layout 6 added takes its default key, unless another
     // action of the file is on that key. Then the slot is left unbound. The
     // test builds' files of layouts 6 and 7 name no slots 7 to 10, so the
@@ -2645,6 +2650,40 @@ fn pad_layout(read: &mut BTreeMap<String, String>) {
         read.remove(setting);
     }
     place_defaults(read, |_| true, &["pad."]);
+}
+
+/// Lock-On takes the buttons layout 10 gave it from the actions that held
+/// them by default: the middle mouse button from Swap camera shoulder, and
+/// the right stick's click from Saber style and the camera's orbit. Only an
+/// action still on that old default loses it; one the player moved keeps
+/// its binding. Lock-On takes a button only while it has none of its own
+/// (unbound, or not named yet) and no other action holds the button.
+/// Without this, layout 10 left Lock-On unbound in every older file, as its
+/// buttons were still taken.
+fn lock_on_buttons(read: &mut BTreeMap<String, String>) {
+    let takes = [
+        ("key.", "MouseMiddle", &["swap_shoulder"][..]),
+        ("pad.", "RightThumb", &["saber_style", "orbit"][..]),
+    ];
+    for (prefix, button, from) in takes {
+        let lock = format!("{prefix}lock_on");
+        let unbound = read.get(&lock).is_none_or(|value| value == UNBOUND);
+        if !unbound {
+            continue;
+        }
+        for name in from {
+            let setting = format!("{prefix}{name}");
+            if read.get(&setting).is_some_and(|value| value == button) {
+                read.insert(setting, UNBOUND.into());
+            }
+        }
+        let held = read
+            .iter()
+            .any(|(other, value)| value == button && other.starts_with(prefix) && *other != lock);
+        if !held {
+            read.insert(lock, button.into());
+        }
+    }
 }
 
 /// Gives each action that `placed` names, and that the file does not bind

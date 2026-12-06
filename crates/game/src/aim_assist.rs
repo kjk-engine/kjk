@@ -193,6 +193,9 @@ pub(crate) struct AimLock {
     pub range: f32,
     /// Where the scene's camera stood and looked (the game's space).
     pub camera: Option<(Vec3, Vec3)>,
+    /// The gun is raised to aim down its sights. From the hip, friction and
+    /// magnetism are weaker (`HIP_STRENGTH`).
+    pub raised: bool,
 }
 
 impl AimLock {
@@ -207,6 +210,11 @@ impl AimLock {
         self
     }
 }
+
+/// How strong friction and magnetism are with the gun fired from the hip, as
+/// a share of their strength down the sights: the hip has a wider look
+/// and a closer enemy, and full help there pulls the view too hard.
+pub(crate) const HIP_STRENGTH: f32 = 0.6;
 
 /// How far the right stick must be pushed (0 to 1) for a push away from the
 /// enemy to switch magnetism and friction off.
@@ -272,20 +280,24 @@ pub(crate) fn assist(
         return stick;
     }
     let mut turn = stick;
+    // From the hip, friction and magnetism are weaker (`HIP_STRENGTH`).
+    let strength = if aim.raised { 1.0 } else { HIP_STRENGTH };
+    let friction = 1.0 - (1.0 - tune.friction) * strength;
+    let magnetism = tune.magnetism * strength;
     // Friction: strongest with the reticle on the point, none at the edge
     // of the zone.
     if angle <= lock.sticky && lock.sticky > 0.0 {
         let out = (angle / lock.sticky).clamp(0.0, 1.0);
-        turn *= tune.friction + (1.0 - tune.friction) * out * out;
+        turn *= friction + (1.0 - friction) * out * out;
     }
     // Magnetism and the snap only move the view while a stick is pushed.
     if push <= 0.0 && !moving {
         return turn;
     }
-    if tune.magnetism > 0.0 && angle <= tune.outer_cone {
-        turn += lock.drift * tune.magnetism;
+    if magnetism > 0.0 && angle <= tune.outer_cone {
+        turn += lock.drift * magnetism;
         if angle > 0.0 {
-            let left = pulled(angle, tune.outer_cone, PULL_RATE * tune.magnetism, dt);
+            let left = pulled(angle, tune.outer_cone, PULL_RATE * magnetism, dt);
             turn += lock.to * (1.0 - left / angle);
         }
     }
@@ -394,6 +406,7 @@ pub(crate) fn scan(scene: Scene, mut aim: ResMut<AimLock>, mut kept: Local<Kept>
             }
             kept.raised = raised;
             aim.lock = lock;
+            aim.raised = raised;
             aim.range = range;
             aim.camera = Some(camera);
         }

@@ -10,6 +10,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("chord names", chord_names()),
         ("chords read", chords_read()),
         ("reversed mouse", reversed_mouse()),
+        ("lock-on takes its buttons", lock_on_takes_buttons()),
         ("bindings refused", refused()),
         ("pad reset", pad_reset()),
         ("feedback defaults", feedback_reset()),
@@ -1033,6 +1034,53 @@ fn chords_read() -> Result<String, String> {
             && !shifted.0.contains(&Action::AltAttack)
             && shifted.1,
         format!("alone {alone:?}, with Shift and Ctrl {shifted:?}"),
+    )
+}
+
+/// A file of layout 10 with Lock-On unbound, its buttons still on the old
+/// actions: Lock-On takes the middle mouse button and the right stick's
+/// click, and Swap camera shoulder, Saber style and the orbit are left
+/// unbound. In a second file, a Swap camera shoulder the player moved
+/// keeps its key, and a Lock-On the player bound keeps its button.
+fn lock_on_takes_buttons() -> Result<String, String> {
+    let file = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    let mut old = file(&[
+        ("keys.layout", "10"),
+        ("key.lock_on", "none"),
+        ("key.swap_shoulder", "MouseMiddle"),
+        ("pad.lock_on", "none"),
+        ("pad.saber_style", "RightThumb"),
+        ("pad.orbit", "RightThumb"),
+    ]);
+    relayout(&mut old);
+    let mut moved = file(&[
+        ("keys.layout", "10"),
+        ("key.lock_on", "KeyQ"),
+        ("key.swap_shoulder", "MouseMiddle"),
+        ("pad.lock_on", "none"),
+        ("pad.saber_style", "LB+North"),
+        ("pad.orbit", "RightThumb"),
+    ]);
+    relayout(&mut moved);
+    let got = |read: &BTreeMap<String, String>, key: &str| read.get(key).cloned();
+    let some = |value: &str| Some(value.to_string());
+    check(
+        got(&old, "key.lock_on") == some("MouseMiddle")
+            && got(&old, "key.swap_shoulder") == some(UNBOUND)
+            && got(&old, "pad.lock_on") == some("RightThumb")
+            && got(&old, "pad.saber_style") == some(UNBOUND)
+            && got(&old, "pad.orbit") == some(UNBOUND)
+            && got(&moved, "key.lock_on") == some("KeyQ")
+            && got(&moved, "key.swap_shoulder") == some("MouseMiddle")
+            && got(&moved, "pad.lock_on") == some("RightThumb")
+            && got(&moved, "pad.saber_style") == some("LB+North")
+            && got(&moved, "pad.orbit") == some(UNBOUND),
+        format!("old {old:?}; moved {moved:?}"),
     )
 }
 
