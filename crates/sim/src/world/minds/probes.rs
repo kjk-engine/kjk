@@ -81,6 +81,10 @@ pub fn probes() -> crate::probe::Checks {
                 "beast_strike_requires_facing_arc",
                 beast_strike_requires_facing_arc(),
             ),
+            (
+                "mind_ignores_hidden_and_invisible_foes",
+                mind_ignores_hidden_and_invisible_foes(),
+            ),
         ])
         .collect()
 }
@@ -609,6 +613,8 @@ fn seen_gun_target(id: u32, pos_m: [f32; 2], faction: u8) -> super::Seen {
         party: false,
         target: None,
         stealth: None,
+        hidden: false,
+        invisible: false,
         still: true,
         size: 3,
         bulk: None,
@@ -627,6 +633,55 @@ fn seen_gun_target(id: u32, pos_m: [f32; 2], faction: u8) -> super::Seen {
         used_at: [0; 5],
         hurt: false,
     }
+}
+
+/// `spots` never spots a creature hidden by `EnableRendering(FALSE)` or
+/// `WillNotRender`. It spots an invisible creature only when the watcher sees
+/// invisible creatures. Only True Seeing on worn items beats stealth mode. A
+/// watcher that sees invisible creatures through an effect still has to pass
+/// the spot check against a character in stealth mode.
+fn mind_ignores_hidden_and_invisible_foes() -> Result<String, String> {
+    let ps = MotionState::standing([0.0, 0.0, -SOLE_Z], 0.0);
+    let plain = seen_gun_target(2, [3.0, 0.0], 1);
+    let hidden = super::Seen {
+        hidden: true,
+        ..plain
+    };
+    let invisible = super::Seen {
+        invisible: true,
+        ..plain
+    };
+    let sneaking = super::Seen {
+        stealth: Some(100),
+        ..plain
+    };
+    let eyes = |true_seeing, sees_invisible| super::Eyes {
+        awareness: 0,
+        true_seeing,
+        sees_invisible,
+    };
+    // Plain eyes, eyes that see invisible creatures through an effect, and
+    // eyes with True Seeing on worn items.
+    let (plain_eyes, effect, worn) = (eyes(false, false), eyes(false, true), eyes(true, true));
+    let cases = [
+        ("plain", plain, plain_eyes, true),
+        ("hidden, true seeing", hidden, worn, false),
+        ("invisible", invisible, plain_eyes, false),
+        ("invisible, effect", invisible, effect, true),
+        ("stealth, effect", sneaking, effect, false),
+        ("stealth, true seeing", sneaking, worn, true),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(name, entry, eyes, wanted)| {
+            let spotted = super::spots(&ps, *eyes, false, entry, &rules::DEFAULTS);
+            (spotted != *wanted).then(|| format!("{name}: spots {spotted}"))
+        })
+        .collect();
+    crate::probe::check(
+        wrong.is_empty(),
+        format!("{} cases, wrong: {wrong:?}", cases.len()),
+    )
 }
 
 /// A gunner standing just inside a doorway opening (`x = 0.05 m, y = 0.40 m`)
@@ -1034,7 +1089,7 @@ fn tactic_view_filter() -> Result<String, String> {
                 let sees = |entry: &super::Seen| {
                     super::in_sight(
                         (&me.ps, sight_m / UNIT),
-                        ((0, false), true),
+                        (super::Eyes::default(), true),
                         &visible,
                         entry,
                         book,

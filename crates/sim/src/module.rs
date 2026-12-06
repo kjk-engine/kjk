@@ -369,6 +369,10 @@ pub struct ObjectData {
     /// The creature does not turn to face whoever talks with it until a
     /// script calls `SetOrientOnClick(TRUE)` on it (`script::dialogue`, S2).
     pub not_reorienting: bool,
+    /// A TSL creature's `WillNotRender` (false where its template does not
+    /// say). The creature starts hidden from view and targeting until a script
+    /// calls `EnableRendering(who, TRUE)` on it.
+    pub will_not_render: bool,
     /// A sound object's `PitchVariation` (its UTS;
     /// `SoundObjectGetPitchVariance`); 0 for the rest.
     pub pitch_variation: f32,
@@ -818,6 +822,9 @@ impl ObjectData {
         if self.not_reorienting {
             out.string("not reorienting");
         }
+        if self.will_not_render {
+            out.string("will not render");
+        }
         if self.pitch_variation != 0.0 {
             out.string("pitch variation");
             out.f32(self.pitch_variation);
@@ -931,6 +938,7 @@ impl ObjectData {
             trap: None,
             interruptable: true,
             not_reorienting: false,
+            will_not_render: false,
             pitch_variation: 0.0,
             encounter: None,
             spared_locks: Vec::new(),
