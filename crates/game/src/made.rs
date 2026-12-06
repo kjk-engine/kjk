@@ -372,6 +372,7 @@ impl Made {
         let kept = level
             .template(ObjectKind::Creature, template)
             .and_then(|facts| viewer::Kept::of(&facts));
+        let installer = self.setup.installer.clone();
         let (has, template) = (template.to_string(), template.to_string());
         self.read(
             level,
@@ -379,7 +380,22 @@ impl Made {
             move |load, resolver| load.has(resolver, &has),
             move |load, source, models| match kept {
                 Some(kept) if !load.has(source.0, &template) => {
-                    load.place_kept(source, (index, &template, &kept), at, models)
+                    let owner = |item: Option<&str>| {
+                        item.and_then(sim::inventory::module_of)
+                            .zip(installer.as_deref())
+                            .and_then(|(module, installer)| installer.resolver(module).ok())
+                    };
+                    let owners = (
+                        owner(kept.armour.as_deref()),
+                        owner(kept.headgear.as_deref()),
+                    );
+                    load.place_kept(
+                        source,
+                        (index, &template, &kept),
+                        (owners.0.as_ref(), owners.1.as_ref()),
+                        at,
+                        models,
+                    )
                 }
                 _ => load.place(source, (index, &template), at, models),
             },

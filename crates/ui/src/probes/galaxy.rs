@@ -32,7 +32,22 @@ fn layouts(assets: &mut Fake) {
     ]
     .iter()
     .enumerate()
-    .map(|(at, tag)| button(tag, [400, 10 + at as i32 * 30, 24, 24], b""))
+    .map(|(at, tag)| {
+        let mut control = button(tag, [400, 10 + at as i32 * 30, 24, 24], b"");
+        if *tag == MOD_SHOWN {
+            // Mod planet button whose layout hilight names another planet's art
+            // (Echoes of the Republic's `GUI_slehe_1` -> `gal_malachorv_2`).
+            control.border = Some(fmt_odyssey::gui::Border {
+                fill: "gal_malachorv_2".into(),
+                ..fmt_odyssey::gui::Border::default()
+            });
+            control.hilight = Some(fmt_odyssey::gui::Border {
+                fill: "gal_malachorv_2".into(),
+                ..fmt_odyssey::gui::Border::default()
+            });
+        }
+        control
+    })
     .collect();
     controls.extend(
         [
@@ -122,6 +137,31 @@ fn galaxy_map() -> Check {
         map.state_of("LBL_Planet_Dantooine", &vm)
             .and_then(|state| state.fill),
     );
+    // Hovering a mod planet button draws its hover glow with `planet.icon`
+    // (`state.fill`), never the layout's stale `hilight.fill`.
+    let mod_control = assets
+        .layouts
+        .get("galaxymap")
+        .and_then(|gui| gui.find(MOD_SHOWN))
+        .cloned()
+        .expect("mod planet button");
+    let mut hover_list = crate::draw::DrawList::default();
+    let mut painter = crate::paint::Painter::new(&mut assets, crate::paint::Palette::K1);
+    painter.control(
+        &mod_control,
+        &crate::paint::ControlState {
+            hovered: true,
+            fill: Some("gal_sleheyron_2".into()),
+            ..crate::paint::ControlState::default()
+        },
+        &mut hover_list,
+    );
+    let hovered_textures: Vec<String> = hover_list
+        .quads
+        .iter()
+        .filter_map(|quad| assets.named(quad.texture))
+        .collect();
+    let hover_uses_planet_icon = hovered_textures == ["gal_sleheyron_2", "gal_sleheyron_2"];
     presses(&mut map, &mut assets, &vm, &["LBL_Planet_Taris"]);
     let chosen = (
         words(&map, &vm, "LBL_PLANETNAME"),
@@ -162,6 +202,14 @@ fn galaxy_map() -> Check {
                         Some("gal_sleheyron_2".into()),
                         Some("gal_dantooine_2".into()),
                     ),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "hovering the mod planet uses planet.icon, not stale hilight.fill: {hovered_textures:?}"
+                ),
+                hover_uses_planet_icon,
             )
         })
         .and_then(|()| {

@@ -353,7 +353,10 @@ pub(super) fn use_object(
     let locked = object.state.locked(facts.opens);
     match (object.kind, verb) {
         (ObjectKind::Door, Verb::Open) => {
-            if let Some(link) = facts.exit().filter(|_| !locked) {
+            if let Some(link) = facts
+                .exit()
+                .filter(|_| facts.opens != Opens::Never && !locked)
+            {
                 Outcome::Leave(link.clone())
             } else if object.state.state == 0 && object.state.opens(facts.opens) {
                 let opening = if object

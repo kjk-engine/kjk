@@ -3710,7 +3710,7 @@ impl Kept {
                 .inventory
                 .iter()
                 .find(|held| held.slot == Some(slot))
-                .map(|held| sim::inventory::resref_of(&held.template).to_ascii_lowercase())
+                .map(|held| held.template.to_ascii_lowercase())
         };
         Some(Kept {
             appearance: u32::from(facts.body?.appearance),
@@ -3874,38 +3874,55 @@ impl CreatureLoad {
 
     /// A creature whose template no module of the session ships, placed as
     /// `place` places one of a template. Its look is built from what the
-    /// party table keeps of it (`Kept`). Its sound set is not kept, so it
+    /// party table keeps of it (`Kept`). `owners` are the archives of the
+    /// modules that hold its armour and headgear when they are a module's
+    /// own (`OwnItems`, `worn_model`). Its sound set is not kept, so it
     /// has none.
     pub fn place_kept(
         &mut self,
         (resolver, game): (&Resolver, Game),
         (object, template, kept): (u32, &str, &Kept),
+        (armour_owner, headgear_owner): Owners<'_>,
         (position, facing): ([f32; 3], f32),
         models: &mut Vec<Placed>,
     ) -> Result<Option<CreatureView>, String> {
         let source = ResolverSource(resolver);
         let tables = &mut self.tables;
-        let mut look = match creature::resolve_appearance(
-            &source,
-            kept.appearance,
-            kept.armour.clone(),
-            tables,
-        ) {
+        let dressed = OwnItems {
+            scene: &source,
+            owner: armour_owner.map(ResolverSource),
+        };
+        let armour = kept
+            .armour
+            .as_deref()
+            .map(|item| sim::inventory::resref_of(item).to_string());
+        let mut look = match creature::resolve_appearance(&dressed, kept.appearance, armour, tables)
+        {
             Ok(look) => look,
             Err(refusal) => {
                 self.refusals.push(format!("{template}: {refusal:?}"));
                 return Ok(None);
             }
         };
+        look.headgear = kept.headgear.as_deref().and_then(|item| {
+            worn_model(
+                headgear_owner,
+                &source,
+                tables,
+                sim::inventory::resref_of(item),
+            )
+        });
         let mut model = |item: &Option<String>| {
             item.as_deref()
+                .map(sim::inventory::resref_of)
                 .and_then(|item| creature::item_model_with(&source, item, tables))
         };
-        look.headgear = model(&kept.headgear);
         look.right_weapon = model(&kept.weapons[0]);
         look.left_weapon = model(&kept.weapons[1]);
-        look.weapon_sabers = (kept.weapons.each_ref())
-            .map(|item| creature::lightsaber(&source, item.as_deref()?, tables));
+        look.weapon_sabers = (kept.weapons.each_ref()).map(|item| {
+            let item = sim::inventory::resref_of(item.as_deref()?);
+            creature::lightsaber(&source, item, tables)
+        });
         let aligned = aligned_of(game, kept.good_evil);
         self.place_look(
             (resolver, game),

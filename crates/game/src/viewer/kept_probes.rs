@@ -95,6 +95,7 @@ fn drawn_elsewhere() -> Result<String, String> {
     let kept_view = load.place_kept(
         (&elsewhere, game),
         (1, TEMPLATE, &kept),
+        (None, None),
         at,
         &mut kept_models,
     )?;

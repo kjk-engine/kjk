@@ -12156,3 +12156,86 @@ fn streams_survive_a_snapshot() {
         }
     }
 }
+
+/// Self-intersecting four-vertex ("bowtie") trigger polygons authored in
+/// Z-order (Echoes of the Republic's `sley99ad/sleycut1`, `740KOR/to_745kor`,
+/// etc.) cover their full intended quad including the centre, while concave
+/// non-self-intersecting triggers (Q-0024) still exclude their concave notch.
+/// No installs (proposed 2026-12-06, awaiting approval).
+#[test]
+fn bowtie_trigger_outline() {
+    use sim::module::inside_outline;
+    // Pattern 1: edges (1,2) and (3,0) cross (Z-order: TL, TR, BL, BR).
+    let z_quad = [
+        [-2.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [-2.0, 3.0, 0.0],
+        [2.0, 3.0, 0.0],
+    ];
+    for p in [[0.0, 1.5], [-1.5, 0.5], [1.5, 2.5], [0.0, 0.5], [0.0, 2.5]] {
+        assert!(inside_outline(&z_quad, p), "z_quad must contain {p:?}");
+    }
+    for p in [[-3.0, 1.5], [3.0, 1.5], [0.0, -0.5], [0.0, 3.5]] {
+        assert!(!inside_outline(&z_quad, p), "z_quad must exclude {p:?}");
+    }
+    // Pattern 2: edges (0,1) and (2,3) cross.
+    let x_quad = [
+        [0.0, 0.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+    ];
+    for p in [
+        [1.0, 1.0],
+        [0.25, 1.0],
+        [1.75, 1.0],
+        [1.0, 0.25],
+        [1.0, 1.75],
+    ] {
+        assert!(inside_outline(&x_quad, p), "x_quad must contain {p:?}");
+    }
+    assert!(!inside_outline(&x_quad, [-0.5, 1.0]));
+    assert!(!inside_outline(&x_quad, [2.5, 1.0]));
+    // Non-self-intersecting concave L-shape (Q-0024): notch stays outside.
+    let l_shape = [
+        [0.0, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [4.0, 2.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 4.0, 0.0],
+        [0.0, 4.0, 0.0],
+    ];
+    assert!(inside_outline(&l_shape, [1.0, 1.0]));
+    assert!(inside_outline(&l_shape, [1.0, 3.0]));
+    assert!(inside_outline(&l_shape, [3.0, 1.0]));
+    assert!(!inside_outline(&l_shape, [3.0, 3.0]));
+}
+
+/// Static (`Opens::Never`) doors are never targetable even when a leftover
+/// `LinkedToModule` exit is set on the door (Echoes of the Republic's
+/// `sley99ad_dor9` "Static", `sley99ai_dor0`, `tatm17aa/sw_door_tat009`),
+/// whereas normal unlocked and locked transition doors remain targetable.
+/// No installs (proposed 2026-12-06, awaiting approval).
+#[test]
+fn static_linked_door_untargetable() {
+    probed(
+        "static linked door untargetable",
+        &sim::talk_end_probes::static_linked_door_untargetable_probes(),
+        1,
+    );
+}
+
+/// An unvoiced, untimed (`Delay = u32::MAX`) computer terminal entry
+/// (`ConversationType = 1`) with worded player replies offers its replies
+/// right away instead of holding an empty reply list for reading time
+/// (Echoes of the Republic's `tatbnthntrterm`, `corbnthntrterm`, `yavgwing`),
+/// while an auto-continue entry with only a silent reply still holds for its
+/// reading time. No installs (proposed 2026-12-06, awaiting approval).
+#[test]
+fn computer_terminal_unvoiced_replies_immediate() {
+    probed(
+        "computer terminal unvoiced replies immediate",
+        &sim::talk_end_probes::computer_terminal_unvoiced_replies_immediate_probes(),
+        1,
+    );
+}

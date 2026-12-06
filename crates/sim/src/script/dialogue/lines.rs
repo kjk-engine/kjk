@@ -171,13 +171,36 @@ impl Step<'_> {
                 gestures.iter().filter_map(played).max()
             })
             .flatten();
-        let timed = line_ms_with_rules(
-            library,
-            node,
-            (voice.as_ref().map(|(_, ms)| *ms), voiced),
-            (dlg.animated_cut, clip.is_some()),
-            self.book,
-        );
+        // A computer terminal (`ConversationType` 1) shows its player choices
+        // right away unless the line carries an explicit delay, voice, wait
+        // flag, or placed-camera feed: unvoiced untimed prompts (K1 terminals
+        // and mod terminals like Echoes' bounty boards and Yavin shuttle) must
+        // not hide their replies behind a 30+ second reading timer. Auto-
+        // continue and closing messages with no worded replies still keep
+        // their reading time so lines like "[Searching...]" stay readable.
+        let instant_computer = is_computer(dlg)
+            && node.delay.is_none()
+            && !voiced
+            && node.wait_flags == 0
+            && clip.is_none()
+            && gestured.is_none()
+            && node.camera_angle != 6
+            && node.links.iter().any(|link| {
+                dlg.replies
+                    .get(link.index as usize)
+                    .is_some_and(|reply| !says_nothing(library, reply))
+            });
+        let timed = if instant_computer {
+            self.book.dialogue.lines.least_line_ms
+        } else {
+            line_ms_with_rules(
+                library,
+                node,
+                (voice.as_ref().map(|(_, ms)| *ms), voiced),
+                (dlg.animated_cut, clip.is_some()),
+                self.book,
+            )
+        };
         let length = timed
             .max(clip.unwrap_or(0))
             .max(gestured.map_or(0, u64::from));

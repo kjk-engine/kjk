@@ -1959,3 +1959,167 @@ pub fn zero_reply_dlg_barks_without_entering_conversation_probes() -> Checks {
         ),
     }]
 }
+
+/// Static (`Opens::Never`) doors are never targetable even when a leftover
+/// `LinkedToModule` exit is set on the door (Echoes of the Republic's
+/// `sley99ad_dor9` "Static", `sley99ai_dor0`, `tatm17aa/sw_door_tat009`),
+/// whereas normal unlocked and locked transition doors remain targetable.
+pub fn static_linked_door_untargetable_probes() -> Checks {
+    let run = || -> Result<Vec<u32>, String> {
+        let make_door = |tag: &str, opens: crate::module::Opens, x: f32| {
+            let mut d = ObjectData::unknown(tag, by_entry(x, 0.0), 0.0);
+            d.kind = ObjectKind::Door;
+            d.opens = opens;
+            d.link = Some(crate::module::Link {
+                module: "other_mod".into(),
+                tag: "wp_in".into(),
+                destination: None,
+            });
+            d
+        };
+        let lib = crate::probe::library::<&str>(CATALOG, []);
+        let (mut world, first) = world_with(
+            vec![
+                make_door("static_exit", crate::module::Opens::Never, 2.0),
+                make_door("normal_exit", crate::module::Opens::Yes, 4.0),
+                make_door("locked_exit", crate::module::Opens::Locked, 6.0),
+            ],
+            None,
+            lib,
+        )?;
+        let snapshot = step(&mut world, 1, &TickInput::default());
+        let indices: Vec<u32> = crate::target::candidates(world.level(), &snapshot, None)
+            .into_iter()
+            .filter(|c| c.kind == ObjectKind::Door && c.index >= first)
+            .map(|c| c.index - first)
+            .collect();
+        Ok(indices)
+    };
+    vec![match run() {
+        Ok(indices) => (
+            "static_linked_door_untargetable",
+            check(
+                indices == vec![1, 2],
+                format!("door candidate offsets={indices:?}, expected [1, 2]"),
+            ),
+        ),
+        Err(why) => ("static_linked_door_untargetable", Err(why)),
+    }]
+}
+
+/// An unvoiced, untimed (`Delay = u32::MAX`) computer terminal entry
+/// (`ConversationType = 1`) with worded player replies offers its replies
+/// right away instead of holding an empty reply list for reading time
+/// (Echoes of the Republic's `tatbnthntrterm`, `corbnthntrterm`, `yavgwing`),
+/// while an auto-continue entry with only a silent reply still holds for its
+/// reading time.
+pub fn computer_terminal_unvoiced_replies_immediate_probes() -> Checks {
+    let run = || -> Result<(u32, Vec<u32>, Option<u32>), String> {
+        use fmt_odyssey::gff::{GffField, GffStruct, GffValue, LocString};
+        let field = |label: &str, value| GffField {
+            label: label.as_bytes().to_vec(),
+            value,
+        };
+        let text = |s: &str| {
+            GffValue::LocString(LocString {
+                strref: u32::MAX,
+                strings: vec![(0, s.as_bytes().to_vec())],
+            })
+        };
+        let link = |index: u32| GffStruct {
+            id: 0,
+            fields: vec![field("Index", GffValue::Dword(index))],
+        };
+        let node = |fields: Vec<GffField>| GffStruct { id: 0, fields };
+        let prompt = "[This is the Bounty Hunter Association terminal. Bounties are distributed \
+                      through this terminal to hunters and freelancers. Return to this terminal \
+                      after collecting the identification off of a target to receive payment. \
+                      Would you like to download the latest bounties to your datapad?]";
+        let dlg = fmt_odyssey::dlg::Dlg::read(&node(vec![
+            field("ConversationType", GffValue::Int(1)),
+            field(
+                "EntryList",
+                GffValue::List(vec![
+                    node(vec![
+                        field("Text", text(prompt)),
+                        field("Delay", GffValue::Dword(u32::MAX)),
+                        field("RepliesList", GffValue::List(vec![link(0), link(1)])),
+                    ]),
+                    node(vec![
+                        field("Text", text("[Searching...]")),
+                        field("Delay", GffValue::Dword(u32::MAX)),
+                        field("RepliesList", GffValue::List(vec![link(2)])),
+                    ]),
+                ]),
+            ),
+            field(
+                "ReplyList",
+                GffValue::List(vec![
+                    node(vec![
+                        field("Text", text("[Yes.]")),
+                        field("EntriesList", GffValue::List(vec![link(1)])),
+                    ]),
+                    node(vec![field("Text", text("[No.]"))]),
+                    node(vec![field("Text", text(""))]),
+                ]),
+            ),
+            field("StartingList", GffValue::List(vec![link(0)])),
+        ]));
+        let lib = crate::probe::library::<&str>(CATALOG, [])
+            .with_dialogues([("bnty_dlg".into(), dlg)].into(), BTreeMap::new());
+        let mut term = ObjectData::unknown("bnty_term", by_entry(1.5, 0.0), 0.0);
+        term.kind = ObjectKind::Placeable;
+        term.useable = true;
+        term.conversation = "bnty_dlg".into();
+        let (mut world, first) = world_with(vec![term], None, lib)?;
+        let owner_id = id_of(&mut world, first)?;
+        let mut still = TickInput::default();
+        still.insert(Seat(0), Command::default());
+        let mut tick = 1u64;
+        let player = step(&mut world, tick, &still)
+            .body(Seat(0))
+            .map(|e| e.id.0)
+            .ok_or("no player")?;
+        let mut st = world.script_state().clone();
+        st.talk.asked.push(Start {
+            owner: ObjectId(owner_id),
+            pc: ObjectId(player),
+            asker: ObjectId(player),
+            dialog: "bnty_dlg".into(),
+            bark: false,
+            cue: None,
+            after_talk: None,
+        });
+        world.set_script_state(st);
+        let mut snap = step(&mut world, tick + 1, &still);
+        tick += 1;
+        for _ in 0..8 {
+            tick += 1;
+            snap = step(&mut world, tick, &still);
+        }
+        let conv = snap
+            .talk
+            .conversations
+            .first()
+            .ok_or("computer conversation did not open")?;
+        let (entry0, replies0) = (conv.entry, conv.replies.clone());
+        tick += 1;
+        snap = step(&mut world, tick, &picking(Pick::Reply(0)));
+        for _ in 0..20 {
+            tick += 1;
+            snap = step(&mut world, tick, &still);
+        }
+        let entry1 = snap.talk.conversations.first().map(|c| c.entry);
+        Ok((entry0, replies0, entry1))
+    };
+    vec![match run() {
+        Ok((entry0, replies0, entry1)) => (
+            "computer_terminal_unvoiced_replies_immediate",
+            check(
+                entry0 == 0 && replies0 == vec![0, 1] && entry1 == Some(1),
+                format!("entry0={entry0}, replies0={replies0:?}, entry1={entry1:?}"),
+            ),
+        ),
+        Err(why) => ("computer_terminal_unvoiced_replies_immediate", Err(why)),
+    }]
+}
