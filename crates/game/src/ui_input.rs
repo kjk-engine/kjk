@@ -21,6 +21,10 @@ const STICK: f32 = 0.5;
 /// long, then this often (seconds).
 const FIRST_REPEAT: f32 = 0.35;
 const REPEAT: f32 = 0.12;
+/// A stick let go springs past the middle, and a flick the opposite way
+/// within this long (seconds) after a held direction is let go is that
+/// bounce, not a flick.
+const BOUNCE: f32 = 0.15;
 
 /// A held stick's direction and when it fires next.
 #[derive(Default)]
@@ -58,6 +62,19 @@ impl Repeat {
 pub(crate) struct Held {
     moves: Repeat,
     scroll: Repeat,
+    /// The direction last let go, and the seconds since.
+    let_go: Option<(Key, f32)>,
+}
+
+/// The direction opposite `key`'s, for a move of the focus.
+fn opposite(key: Key) -> Option<Key> {
+    Some(match key {
+        Key::Up => Key::Down,
+        Key::Down => Key::Up,
+        Key::Left => Key::Right,
+        Key::Right => Key::Left,
+        _ => return None,
+    })
 }
 
 fn key_of(code: KeyCode, shift: bool) -> Option<Key> {
@@ -255,8 +272,17 @@ pub(crate) fn gather(
     if pressed_again {
         held.moves = Repeat::default();
     }
+    held.let_go = match (held.moves.key, moving) {
+        (Some(key), None) => Some((key, 0.0)),
+        _ => (held.let_go)
+            .map(|(key, since)| (key, since + dt))
+            .filter(|(_, since)| *since < BOUNCE),
+    };
+    let bounce = held.let_go.and_then(|(key, _)| opposite(key));
     if held.moves.key.is_none() && moving.is_none() && tapped.is_empty() {
-        input.keys.extend(stick_key(flick));
+        input
+            .keys
+            .extend(stick_key(flick).filter(|key| Some(*key) != bounce));
     }
     input.keys.extend(tapped);
     held.moves.hold(moving, dt, &mut input.keys);
