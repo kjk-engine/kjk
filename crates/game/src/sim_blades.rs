@@ -511,6 +511,7 @@ pub fn show(
     mut commands: Commands,
     folder: Option<Res<RunFolder>>,
     mut opened: Local<bool>,
+    mut was_empty: Local<bool>,
     (presented, swap): (
         Option<Res<crate::sim_host::PresentedSnapshot>>,
         Option<Res<crate::sim_host::SceneSwap>>,
@@ -551,27 +552,32 @@ pub fn show(
     if let (Some(presented), Some(swap)) = (presented, swap) {
         bodies(&mut quads, eye, presented.0.current(), &swap.level);
     }
-    let mesh = quads.mesh();
-    match &sim.mesh {
-        Some(handle) => {
-            if let Some(mut old) = meshes.get_mut(handle) {
-                *old = mesh;
+    let empty = quads.is_empty();
+    let skip_mesh = session::load_pace_opt_enabled() && empty && (sim.mesh.is_none() || *was_empty);
+    if !skip_mesh {
+        *was_empty = empty;
+        let mesh = quads.mesh();
+        match &sim.mesh {
+            Some(handle) => {
+                if let Some(mut old) = meshes.get_mut(handle) {
+                    *old = mesh;
+                }
             }
-        }
-        None => {
-            let handle = meshes.add(mesh);
-            let material = materials.add(StandardMaterial {
-                base_color: Color::WHITE,
-                unlit: true,
-                ..default()
-            });
-            commands.spawn((
-                Mesh3d(handle.clone()),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                bevy::camera::visibility::NoFrustumCulling,
-            ));
-            sim.mesh = Some(handle);
+            None => {
+                let handle = meshes.add(mesh);
+                let material = materials.add(StandardMaterial {
+                    base_color: Color::WHITE,
+                    unlit: true,
+                    ..default()
+                });
+                commands.spawn((
+                    Mesh3d(handle.clone()),
+                    MeshMaterial3d(material),
+                    Transform::IDENTITY,
+                    bevy::camera::visibility::NoFrustumCulling,
+                ));
+                sim.mesh = Some(handle);
+            }
         }
     }
     if dump_due.0
@@ -653,6 +659,11 @@ pub(crate) struct Quads {
 }
 
 impl Quads {
+    /// Whether no lines were added to this overlay.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.positions.is_empty()
+    }
+
     /// A line from `a` to `b` (Bevy space), `width` metres wide, facing
     /// `eye`.
     pub(crate) fn line(&mut self, eye: Vec3, a: Vec3, b: Vec3, width: f32, colour: [f32; 4]) {

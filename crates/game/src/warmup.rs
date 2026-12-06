@@ -282,6 +282,10 @@ pub(crate) struct Warmup {
     scene: bool,
     camera_key: crate::scene::CameraPipelineKey,
     lines: Vec<String>,
+    /// The module whose remembered pairs a pre-warm draws. The main menu
+    /// pre-warms the last-played module, which may not be the one the
+    /// player then loads.
+    module: Option<String>,
 }
 
 impl Warmup {
@@ -304,6 +308,7 @@ impl Warmup {
             scene,
             camera_key,
             lines,
+            module: None,
         }
     }
 }
@@ -703,6 +708,7 @@ pub(crate) fn start(
     refracting: Query<MeshData, (With<MeshMaterial3d<RefractionMaterial>>, Without<StandIn>)>,
     grassy: Query<MeshData, (With<MeshMaterial3d<GrassMaterial>>, Without<StandIn>)>,
     previous: Option<ResMut<Warmup>>,
+    mut queue: Option<ResMut<PrewarmQueue>>,
     compiled: Option<Res<Compiled>>,
     shapes: Option<Res<Shapes>>,
     features: crate::scene::SceneCameraFeatures,
@@ -723,19 +729,52 @@ pub(crate) fn start(
         refracting.iter(),
         grassy.iter(),
     );
-    if let Some(module) = module.as_deref().and_then(|m| m.0.as_deref()) {
+    let scene_module = module.as_deref().and_then(|m| m.0.as_deref());
+    if let Some(module) = scene_module {
         remember_pairs(module, &pairs);
     }
 
     if let Some(mut prev) = previous {
-        if !prev.scene
-            && prev.camera_key == camera_key
-            && pairs.iter().all(|pair| prev.lines.contains(pair))
-        {
-            prev.scene = true;
-            prev.phase = "pipeline warm-up";
-            prev.frame = compiled.frames();
-            return;
+        let opt = session::load_pace_opt_enabled();
+        if !prev.scene && prev.camera_key == camera_key {
+            let same_module = (prev.module.as_deref().zip(scene_module))
+                .is_some_and(|(prewarmed, scene)| prewarmed.eq_ignore_ascii_case(scene));
+            if opt && !same_module {
+                drop_unused_pairs(&pairs, &mut prev, queue.as_deref_mut());
+            }
+            let all_covered = pairs.iter().all(|pair| prev.lines.contains(pair));
+            if all_covered || opt {
+                if opt && !all_covered {
+                    let missing: Vec<String> = pairs
+                        .iter()
+                        .filter(|pair| !prev.lines.contains(*pair))
+                        .cloned()
+                        .collect();
+                    if !missing.is_empty() {
+                        // Queue any missing pairs onto PrewarmQueue when one is
+                        // already pacing Metal compilation, or spawn them now
+                        // if prewarm already drained.
+                        if let Some(mut queued) = queue {
+                            queued.0.extend(missing.iter().cloned());
+                        } else {
+                            let spawned = spawn_pair_stand_ins(
+                                &mut commands,
+                                &missing,
+                                false,
+                                &mut meshes,
+                                &mut bindposes,
+                                &mut materials,
+                            );
+                            prev.stand_ins.extend(spawned);
+                        }
+                        prev.lines.extend(missing);
+                    }
+                }
+                prev.scene = true;
+                prev.phase = "pipeline warm-up";
+                prev.frame = compiled.frames();
+                return;
+            }
         }
         for &entity in &prev.stand_ins {
             commands.entity(entity).try_despawn();
@@ -796,10 +835,29 @@ pub(crate) fn start(
     ));
 }
 
-/// The stand-ins go once the render world has drawn them and gone quiet:
-/// a few frames on, two in a row that compiled nothing and left nothing
-/// waiting (a material or shader not ready yet holds its pipeline back a
-/// frame or more).
+/// Takes the pairs that `pairs` does not use out of a running pre-warm's
+/// queue, and out of the pairs it will count as warm. The pre-warm was for
+/// another module, and without this the loading screen would also wait for
+/// that module's pairs.
+fn drop_unused_pairs(pairs: &[String], prewarm: &mut Warmup, queue: Option<&mut PrewarmQueue>) {
+    let Some(queue) = queue else {
+        return;
+    };
+    let used: HashSet<&String> = pairs.iter().collect();
+    let (kept, dropped): (Vec<String>, Vec<String>) = std::mem::take(&mut queue.0)
+        .into_iter()
+        .partition(|pair| used.contains(pair));
+    queue.0 = kept;
+    let dropped: HashSet<String> = dropped.into_iter().collect();
+    prewarm.lines.retain(|line| !dropped.contains(line));
+}
+
+/// The stand-ins go once the render world has drawn them and gone quiet.
+/// With `KJK_LOAD_PACE_OPT` on (the default), that is 2 frames after they
+/// were spawned, once a frame compiled nothing and left nothing waiting.
+/// With it off, it is 4 frames after, once 2 such frames have passed. A
+/// material or shader that is not ready yet holds its pipeline back a frame
+/// or more, and the render world counts that pipeline as waiting.
 fn finish(
     mut commands: Commands,
     warmup: Res<Warmup>,
@@ -820,7 +878,16 @@ fn finish(
     }
     let counts = &compiled.0;
     let frames = counts.frames.load(Ordering::Relaxed);
-    if frames < warmup.frame + 4 || counts.quiet.load(Ordering::Relaxed) < 2 {
+    // `watch` counts a frame as quiet only when nothing waits, so a quiet
+    // frame needs no separate check of `waiting`.
+    let (settle_frames, quiet_frames) = if session::load_pace_opt_enabled() {
+        (2, 1)
+    } else {
+        (4, 2)
+    };
+    let ready = frames >= warmup.frame + settle_frames
+        && counts.quiet.load(Ordering::Relaxed) >= quiet_frames;
+    if !ready {
         return;
     }
     if warmed.camera_key != Some(warmup.camera_key) {
@@ -1510,9 +1577,9 @@ pub(crate) fn prewarm(
     let Some(compiled) = compiled else {
         return;
     };
+    let module = module.as_deref().and_then(|m| m.0.clone());
     let stored = module
         .as_deref()
-        .and_then(|m| m.0.as_deref())
         .and_then(|module| Some(remembered_pairs(&store::Store::open()?, module)))
         .unwrap_or_else(Vec::new);
     let pairs = if stored.is_empty() {
@@ -1548,14 +1615,16 @@ pub(crate) fn prewarm(
     crate::scene::attach_camera_features(&mut camera, &features);
     spawned.push(camera.id());
     let camera_key = features.pipeline_key();
-    commands.insert_resource(Warmup::begin(
+    let mut prewarm = Warmup::begin(
         &compiled,
         spawned,
         "pipeline pre-warm (loading)",
         false,
         camera_key,
         pairs,
-    ));
+    );
+    prewarm.module = module;
+    commands.insert_resource(prewarm);
 }
 
 /// Verifies every `CORE_PAIRS` entry parses through `spawn_pair_stand_ins` and
