@@ -1,9 +1,12 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
-# Crates of others that kjk builds with a change. They are listed in
-# third_party/README.md and are not part of the workspace.
-exclude = ["third_party/*"]
+# The WASM test guests are a workspace of their own, built for
+# `wasm32-unknown-unknown` by the approved test `phase2a3_wasm_host`.
+# Crates of others that kjk builds with a change live under
+# `third_party/*`; they are listed in third_party/README.md and are not
+# part of the workspace.
+exclude = ["crates/wasm_host/guests", "third_party/*"]
 
 [workspace.package]
 edition = "2024"
@@ -19,6 +22,8 @@ asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
 sim = { path = "crates/sim" }
 sim_core = { path = "crates/sim_core" }
+mod_abi = { path = "crates/mod_abi" }
+wasm_host = { path = "crates/wasm_host" }
 original_find = { path = "crates/original_find" }
 original_hook = { path = "crates/original_hook" }
 collision = { path = "crates/collision" }

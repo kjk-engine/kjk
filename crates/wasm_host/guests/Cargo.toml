@@ -1,0 +1,21 @@
+# The test guests of the approved test `phase2a3_wasm_host`. They are a
+# workspace of their own, outside the main one, built for
+# `wasm32-unknown-unknown` when the test runs (`docs/WASM.md`).
+[workspace]
+resolver = "3"
+members = ["kit", "doubler", "counter", "spin", "trig"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+publish = false
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+# Without stripping, a module's name section has mangled symbol names. They
+# contain a hash of the crate's folder, so the bytes would differ between
+# checkouts.
+strip = true

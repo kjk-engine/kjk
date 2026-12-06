@@ -14,6 +14,10 @@ fn read(path: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+/// Two manifests (the crate's and the workspace's, or the firewall's crate
+/// and the crate's), and the foreign dependency with its line, if any.
+type Case = (&'static str, &'static str, Option<(&'static str, usize)>);
+
 /// The foreign dependencies as pairs of name and line, for short cases.
 fn foreign(manifest: &str, workspace: &str, allowed: &[&str]) -> Vec<(String, usize)> {
     foreign_dependencies(manifest, workspace, allowed)
@@ -39,6 +43,59 @@ fn firewalled_crates_name_only_allowed_dependencies() {
     }
 }
 
+/// `sim_core` may depend only on `mod_abi`, and `mod_abi` may depend on
+/// nothing. Each firewall lets its allowed crates pass and refuses any other
+/// crate, also one that `sim_core` itself may name.
+#[test]
+fn sim_core_and_mod_abi_firewalls() {
+    let allowed = |manifest: &str| {
+        FIREWALLS
+            .iter()
+            .find(|firewall| firewall.manifest == manifest)
+            .unwrap_or_else(|| panic!("{manifest} has a firewall"))
+            .allowed
+    };
+    const SIM_CORE: &str = "crates/sim_core/Cargo.toml";
+    const MOD_ABI: &str = "crates/mod_abi/Cargo.toml";
+    assert_eq!(allowed(SIM_CORE), &["mod_abi"]);
+    assert_eq!(allowed(MOD_ABI), &[] as &[&str]);
+    let cases: [Case; 6] = [
+        (SIM_CORE, "[dependencies]\nmod_abi.workspace = true\n", None),
+        (
+            SIM_CORE,
+            "[dependencies]\nmod_abi.workspace = true\nbevy_ecs.workspace = true\n",
+            Some(("bevy_ecs", 3)),
+        ),
+        (
+            SIM_CORE,
+            "[dependencies]\nmod_abi = { package = \"sim\", path = \"../sim\" }\n",
+            Some(("sim", 2)),
+        ),
+        (MOD_ABI, "[dependencies]\n", None),
+        (
+            MOD_ABI,
+            "[dependencies]\nsim_core.workspace = true\n",
+            Some(("sim_core", 2)),
+        ),
+        (
+            MOD_ABI,
+            "[dev-dependencies]\nmod_abi_helper = \"1\"\n",
+            Some(("mod_abi_helper", 2)),
+        ),
+    ];
+    for (manifest, text, expected) in cases {
+        let expected: Vec<(String, usize)> = expected
+            .into_iter()
+            .map(|(name, line)| (name.to_string(), line))
+            .collect();
+        assert_eq!(
+            foreign(text, "", allowed(manifest)),
+            expected,
+            "{manifest}: {text:?}"
+        );
+    }
+}
+
 /// The check finds a foreign dependency in every form a manifest can write
 /// one, with the line that names it. The allowed crate `blake3` passes
 /// unless a `package` key renames another crate to it.
@@ -47,9 +104,6 @@ fn firewall_finds_a_dependency_in_every_form() {
     const ALLOWED: &[&str] = &["blake3"];
     const RENAMING_WORKSPACE: &str =
         "[workspace.dependencies]\nblake3 = { package = \"rules\", path = \"crates/rules\" }\n";
-    /// The manifest, the workspace's manifest, and the foreign dependency
-    /// with its line, if any.
-    type Case = (&'static str, &'static str, Option<(&'static str, usize)>);
     let cases: [Case; 17] = [
         ("[dependencies]\nblake3 = \"1\"\n", "", None),
         ("[dependencies]\nblake3.workspace = true\n", "", None),

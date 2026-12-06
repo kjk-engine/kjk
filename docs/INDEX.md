@@ -55,6 +55,7 @@ area you touch.
 | [`UI.md`](UI.md) | the game's screens: layouts, fonts, the paint and the stack, view-models, the HUD, actions and notices over the network; `kjk gui`, the `ui` console verbs | touching a screen, the menu, the HUD or what the UI sends |
 | [`UI-GUIDELINES.md`](UI-GUIDELINES.md) | the principles that keep a screen feeling like KOTOR, the five sizes and three distances screens are checked at, and the numbered rules the lint and the reviews use | before changing how a screen looks or works |
 | [`VFS.md`](VFS.md) | finding installs, archive formats, KOTOR and JA precedence, `ls`/`extract`/`check`, the fingerprint | a resource resolves to the wrong file, a game is not found |
+| [`WASM.md`](WASM.md) | WASM mods: the value types' crate `mod_abi`, the host crate `wasm_host`, what a mod's module must be, the hook functions and their bytes, the reset before each call, fuel, faults, the compiled-module cache, the test guests and the three-system workflow | touching `mod_abi` or `wasm_host`, or writing a WASM mod |
 
 Living maps outside `docs/`:
 
