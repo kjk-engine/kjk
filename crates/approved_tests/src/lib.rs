@@ -109,6 +109,10 @@ impl Source for ResolverSource {
         self.0.power_shape_rows()
     }
 
+    fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
+        self.0.saber_style_rows()
+    }
+
     fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {
         self.0.lent_icon_map()
     }

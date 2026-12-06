@@ -245,7 +245,7 @@ impl Step<'_> {
         let Some(a) = blow.by.and_then(|by| self.find(by)) else {
             return;
         };
-        if !self.pair_rules(a, d).duel()
+        if !self.pair_rules(a, d).blade_exchange()
             || !self.men[a].f.alive()
             || !self.men[a].f.saber.current_move.bounce()
             || !self.aimed_at(d, a, swung)
@@ -277,7 +277,7 @@ impl Step<'_> {
                 };
                 if self.men[at].blade().is_some()
                     && self.foes(at, d)
-                    && self.pair_rules(at, d).duel()
+                    && self.pair_rules(at, d).blade_exchange()
                 {
                     out.push((at, !victim.f.alive()));
                 }
@@ -350,7 +350,7 @@ impl Step<'_> {
     /// `d`'s last camera turn points toward the side that the swing comes
     /// from. Without targeted blocks every perfect block is aimed.
     fn aimed_at(&self, d: usize, a: usize, mv: Move) -> bool {
-        if !self.targeted || !self.pair_rules(a, d).duel() {
+        if !self.targeted || !self.pair_rules(a, d).perfect_blocks() {
             return true;
         }
         let (me, them) = (&self.men[d], &self.men[a]);
@@ -419,6 +419,11 @@ impl Step<'_> {
             lunge: duel::lunge_or_spin(mv) || state.charging,
             super_break: power::final_break_won(man.ps.torso.anim),
             guard,
+            block_cost_permille: if defending {
+                self.block_cost_permille(at)
+            } else {
+                exchange::PLAIN_BLOCK_COST
+            },
         }
     }
 
@@ -590,6 +595,23 @@ impl Step<'_> {
             return true;
         }
         x.stopped
+    }
+
+    /// The factor, in thousandths, by which a mod style or a lightsaber
+    /// move hook scales what `d`'s block spends (`hooks::MoveSite`). The
+    /// exchange applies it to a block's cost only (`exchange::Side`).
+    fn block_cost_permille(&self, d: usize) -> u32 {
+        let man = &self.men[d];
+        self.moves
+            .eval(
+                man.id,
+                Some(man.style()),
+                man.f.stance_set,
+                man.f.saber.current_move,
+            )
+            .map_or(exchange::PLAIN_BLOCK_COST, |moves| {
+                moves.block_cost_permille
+            })
     }
 
     /// An exchange's costs, gains, perfect block, wear and moves.

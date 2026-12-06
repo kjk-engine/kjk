@@ -21,6 +21,8 @@ pub struct ModCapabilities {
     pub tsl_patch: bool,
     /// The mod declares power shapes in `powers/*.toml`.
     pub powers: bool,
+    /// The mod declares lightsaber styles in `styles/*.toml`.
+    pub styles: bool,
 }
 
 /// Parsed Tier-1 `mod.toml` manifest (`engine_api = "0.1"`).
@@ -171,6 +173,7 @@ impl ModManifest {
                         "assets" => caps.assets = b,
                         "tsl_patch" => caps.tsl_patch = b,
                         "powers" => caps.powers = b,
+                        "styles" => caps.styles = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }

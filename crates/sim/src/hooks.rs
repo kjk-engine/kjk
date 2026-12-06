@@ -2,7 +2,7 @@
 //! (`docs/SIM.md`, section "Hooks"). The hooks' traits and flat values are
 //! `sim_core::hooks`, re-exported here.
 //!
-//! There are four sites:
+//! There are five sites:
 //! - `combat::damage::assess_with_rules` runs the damage hooks on each hit
 //!   after its damage is final.
 //! - `world::harm::hurt` runs the status hooks on each running lasting effect
@@ -11,6 +11,10 @@
 //!   cast's impact script has run.
 //! - `world::minds::think` runs the enemy tactic hooks each time a character
 //!   chooses a power, an item or a grenade, on the authority only.
+//! - `MoveSite::eval` runs the lightsaber move hooks, together with the
+//!   level's mod styles, where a character starts a lightsaber move
+//!   (`motion::saber`), where its blow is dealt (`world::sabers`), and where
+//!   a block spends block points (`world::sabers::duel`).
 //!
 //! A site with an empty list asks `HookList::is_empty` and does nothing
 //! else, so a world with no hooks steps exactly as it did before hooks
@@ -45,6 +49,7 @@ pub struct Hooks {
     pub status: HookList<dyn StatusEffect>,
     pub power: HookList<dyn PowerEffect>,
     pub tactic: HookList<dyn AiTactic>,
+    pub saber_move: HookList<dyn SaberMove>,
 }
 
 impl Hooks {
@@ -54,6 +59,77 @@ impl Hooks {
             && self.status.is_empty()
             && self.power.is_empty()
             && self.tactic.is_empty()
+            && self.saber_move.is_empty()
+    }
+}
+
+/// The empty lightsaber move list, for a site that runs no hooks.
+static NO_MOVE_HOOKS: HookList<dyn SaberMove> = HookList::new();
+
+/// What scales a character's lightsaber moves: the code hooks `hooks` and
+/// the level's mod styles `styles` (`Level::styles`). Both run as entries of
+/// one list, in the order of their keys.
+#[derive(Clone, Copy)]
+pub struct MoveSite<'a> {
+    pub hooks: &'a HookList<dyn SaberMove>,
+    pub styles: &'a [crate::combat::saber::styles::Bound],
+}
+
+impl MoveSite<'static> {
+    /// A site that runs no hooks.
+    pub fn none() -> MoveSite<'static> {
+        MoveSite {
+            hooks: &NO_MOVE_HOOKS,
+            styles: &[],
+        }
+    }
+}
+
+impl MoveSite<'_> {
+    /// Whether nothing would scale a move. A site asks this first and does
+    /// nothing else when it is true.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.hooks.is_empty() && self.styles.is_empty()
+    }
+
+    /// What the hooks and the styles make of the move `saber_move` of the
+    /// character `id`, who fights in `style` and stands in stance set
+    /// `stance_set`. The entries run in the order of their keys, and each
+    /// scales the same value. The value is held within the bounds of
+    /// `MoveMod::bounded` after every entry, before the next one runs. None
+    /// when the move plays as the base style's.
+    pub fn eval(
+        &self,
+        id: crate::snapshot::SimId,
+        style: Option<crate::combat::saber::Style>,
+        stance_set: u8,
+        saber_move: crate::combat::saber::Move,
+    ) -> Option<MoveMod> {
+        if self.is_empty() {
+            return None;
+        }
+        let actor = MoveActor {
+            id: id.0,
+            saber_move: saber_move.index(),
+            stance_set,
+            style: style.map_or(0, |style| style as u8),
+        };
+        let mut out = MoveMod::default();
+        let mut styles = self.styles.iter().peekable();
+        for (key, hook) in self.hooks.keyed() {
+            while let Some(style) = styles.next_if(|style| style.key < key) {
+                style.eval(&actor, &mut out);
+                out = out.bounded();
+            }
+            hook.eval_move(&actor, &mut out);
+            out = out.bounded();
+        }
+        for style in styles {
+            style.eval(&actor, &mut out);
+            out = out.bounded();
+        }
+        (!out.is_plain()).then_some(out)
     }
 }
 

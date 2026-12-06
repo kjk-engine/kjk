@@ -102,7 +102,7 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
         }
     };
     let mut credentials = solo::credentials("host", data);
-    let saber_duel = Settings::load().saber_rules().duel();
+    let saber_duel = Settings::load().saber_rules().stance_sets();
     let stances = world
         .level()
         .anims()
@@ -111,7 +111,7 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
     if let Some(sets) = stances {
         credentials.games.push(GameFingerprint {
             game: net::wire::STANCE_GAME.to_string(),
-            digest: sets.digest(),
+            digest: sets.base_digest(),
             groups: Vec::new(),
         });
     }
@@ -143,7 +143,7 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
             secret: solo::random_key(),
             join_key: spec.password.map(JoinKey::new),
             credentials,
-            stances: stances.map_or_else(Vec::new, |sets| sets.ids()),
+            stances: stances.map_or_else(Vec::new, |sets| sets.base_ids()),
             collision: ::session::collision().code(),
             quorum_percent: quorum,
         },

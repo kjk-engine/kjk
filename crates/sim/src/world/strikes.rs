@@ -358,7 +358,7 @@ pub(super) fn strikes(
         // (`chained`). Under JA's they throw one a round.
         let chains = beast.is_none()
             && in_hand.delivery == Delivery::Unarmed
-            && scene.saber_rules(&talking.0, id.0, rules.0).duel();
+            && scene.saber_rules(&talking.0, id.0, rules.0).duel_attacks();
         let pressed = fighter.last_command.buttons & buttons::ATTACK != 0;
         let keys = fighter.fists;
         fighter.fists.held = pressed;

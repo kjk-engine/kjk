@@ -8,6 +8,7 @@ my_mod/
 ├── rules/*.toml            # Optional top-level rule overlays (sorted lexicographically; subfolders ignored)
 ├── records/*.rec.toml      # Optional record patches (k1/tsl only; sorted recursively)
 ├── powers/*.toml           # Optional power shapes for the mod's own spells.2da rows (k1/tsl only)
+├── styles/*.toml           # Optional lightsaber styles (k1/tsl only)
 ├── text/*.toml             # Optional talk-table lines that records name by text key (k1/tsl only)
 ├── *.nss                   # Optional script sources, compiled when the profile loads (k1/tsl only)
 └── override/...            # Optional loose override assets and script sources (k1/tsl)
@@ -45,11 +46,12 @@ records = true               # Informational metadata (checked by `kjk mod check
 assets = false               # Informational metadata only
 tsl_patch = false            # Informational metadata only; TSLPatcher mods mount via `kind = "tsl_patch"` in a profile
 powers = false               # Informational metadata (checked by `kjk mod check` warnings)
+styles = false               # Informational metadata (checked by `kjk mod check` warnings)
 ```
 
 Unknown keys in any section or unsupported `engine_api` / `tier` values fail validation (`kjk mod check` exit code `2`).
 
-`[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files. It also warns when `powers = true` with no `powers/*.toml` files, or when a mod has `powers/*.toml` files and does not set `powers = true`. It also warns when `assets = false` and the mod has an `override/` folder, because the game reads that folder's files whatever the flag says. Setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
+`[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files. It also warns when `powers = true` with no `powers/*.toml` files, or when a mod has `powers/*.toml` files and does not set `powers = true`. It warns about `styles = true` and `styles/*.toml` files in the same way. It also warns when `assets = false` and the mod has an `override/` folder, because the game reads that folder's files whatever the flag says. Setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
 
 ### Dependency Solver & Tie-Breaking
 
@@ -181,7 +183,51 @@ An enemy who knows a mod row of the `dispel` shape may cast it at a target with 
 
 ---
 
-## 6. Text Lines (`text/*.toml`, KOTOR 1 & TSL Only)
+## 6. Lightsaber Styles (`styles/*.toml`, KOTOR 1 & TSL Only)
+
+A mod can add a lightsaber style. A mod style is a variant of one of the five base styles: `fast`, `medium`, `strong`, `dual` and `staff`. It has a stance set of its own and three multipliers. A character fights in the style while it stands in the style's stance set and fights in the base style with any melee blade. Melee blades include lightsabers, vibroblades, swords, and quarterstaffs.
+
+Each top-level `.toml` file in `styles/` lists `[[style]]` entries:
+
+```toml
+[[style]]
+id = "form_zero"                # Lower-case letters, digits, `_` and `-`
+base = "medium"                 # One of the five base styles
+skeleton = "_humanoid_kotor"    # The Movie Duels skeleton whose stance set the style copies
+damage_permille = 900           # Each multiplier is from 500 to 2000, and 1000 when left out
+swing_time_permille = 1100
+block_cost_permille = 800
+who = { player = true, tags = ["*sith*"] }
+```
+
+The sample mod `samples/mods/form-zero` declares this style.
+
+### What each key does
+
+| Key | What it does |
+| --- | --- |
+| `id` | The style's name. Its stance set is named after its skeleton and its ID, as `_humanoid_kotor+form_zero`. |
+| `base` | The base style whose moves the style plays. It applies to all melee blades that use that base style, including lightsabers, vibroblades, swords, and quarterstaffs. |
+| `skeleton` | The stance set the style copies. The style's set has the same animations as the skeleton's set. |
+| `damage_permille` | The damage of each blow, in thousandths of the base style's damage. The engine scales the blow's cadence, which the damage follows. |
+| `swing_time_permille` | The time of each swing, in thousandths of the base style's time. It applies to the start that winds a swing up and to the attack itself. It does not change the damage of each blow, even on chained swings. |
+| `block_cost_permille` | The block points each block of a blade blow spends, in thousandths of the base style's cost. It applies under the Advanced rules, where a block spends block points. The scaled cost decides the block. A block whose scaled cost is more than the blocker's block points is an empty block. A block that costs at least 1 point still costs at least 1 point. The factor does not change the block points a blaster bolt or a beast's attack takes from a block. It also does not change the points a character loses to an unblockable blow, to a blow at a character who does not guard, or to two swings that meet. |
+| `who` | The characters who start in the style's set: `player = true` for a player's own character, `templates` for creatures by template, and `tags` for creatures by tag. A name may hold `*` for any run of characters, as in `data/duel_stances.toml`. An empty name, or a name of only spaces, is refused. Without `player = true` the style never applies to a player's own character, even when a template or a tag would match it. |
+
+### Rules
+
+- A style takes effect only under the Advanced combat rules and only where Movie Duels' skeletons are installed, because stance sets come from Movie Duels. Without them no character stands in the style's set.
+- Each style's set is added after the sets that exist, so no other set changes its number. Each style's `who` row comes before the rows of `data/duel_stances.toml`, and a later style's row comes before an earlier one's.
+- A style cannot give the base style new moves or new animations. The key `sequences` is refused. A style changes only the three numbers above.
+- The engine holds each multiplier between 500 and 2000 thousandths. It does this after each style and each code hook has run, before the next one runs.
+- A mod for Jedi Academy (`game = "ja"`) cannot declare styles. `kjk mod check` refuses its `styles/*.toml` files.
+- When two mods declare a style with the same ID, the mod later in the solved order wins. `kjk mod check` on the profile warns about it, and fails with `--strict`.
+- The styles are part of the level's script library digest. Co-op peers whose mods declare different styles refuse to join each other.
+- A style changes no snapshot byte. A save stores the names of the stance sets, so a character keeps the style's set across a load with the same mods.
+
+---
+
+## 7. Text Lines (`text/*.toml`, KOTOR 1 & TSL Only)
 
 A mod adds lines to the game's talk table in the top-level `.toml` files of its `text/` folder. Each file has one table, `[lines]`, of keys and texts:
 
@@ -217,7 +263,7 @@ spelldesc = "@sith-bleed.description"
 
 ---
 
-## 7. Scripts (`*.nss`, KOTOR 1 & TSL Only)
+## 8. Scripts (`*.nss`, KOTOR 1 & TSL Only)
 
 kjk compiles a mod folder's NWScript source when it loads the profile. It compiles the `.nss` files at the top of the mod folder and in `override/`, and in TSL also those one folder deeper in `override/`. A file without `main` or `StartingConditional` is an include, and only scripts that include it compile it. The mod needs no `.ncs` files, and the repository refuses them.
 
@@ -242,7 +288,7 @@ A name the script defines itself wins over a row name. A row name that matches n
 
 ---
 
-## 8. Legacy `tsl_patch` Layers & Save Survival
+## 9. Legacy `tsl_patch` Layers & Save Survival
 
 In `profiles/<name>.toml`, existing TSLPatcher mods mount cleanly without touching the base install (`k1` and `tsl` only):
 
@@ -261,13 +307,14 @@ Saves persist `spells.2da` and `feat.2da` row-label maps (`power_labels`, `feat_
 
 ---
 
-## 9. Offline Validation vs Install-Time Checks
+## 10. Offline Validation vs Install-Time Checks
 
 `kjk mod check` runs **offline** for everything except scripts. It verifies:
 - `mod.toml` schema, normalized IDs, `engine_api`, `tier`, game key, and `[capabilities]` warnings.
 - Profile schema, layer paths (`mod_folder` and `tsl_patch` directories and `tslpatchdata`/INI presence), dependency solving, conflicts, and cycle detection.
 - Top-level `rules/*.toml` syntax and min/max range bounds, and that `mods.*` keys use the mod's own ID.
 - `text/*.toml` syntax, keys and characters, and that every text key in a record names a defined line.
+- `styles/*.toml` syntax, keys, IDs, base styles, multiplier ranges and `who` rows. It refuses an empty or blank name in `who.templates` or `who.tags`, and any style file on a mod for Jedi Academy. It warns about a style ID that two mods declare. Where Movie Duels is installed, it warns about a skeleton that names none of its skeletons.
 - `powers/*.toml` syntax, keys, shape names and levels. It refuses a shape that a mod row may not take, and a first-party row that the engine already casts as a power. Checking a single mod only warns about a label that no record patch and no first-party row defines, because another mod may define it. Checking a profile reads the profile's merged `spells.2da` when the game is installed. A label that this table has passes, whether a `tsl_patch` layer, a loose `spells.2da` or the game's own table defines it. A label that the table lacks fails. Without an install the check warns about the label and does not fail.
 - `records/*.rec.toml` syntax, game key match, offline patch validity (rejecting 2DA `{ add/remove }` list ops, non-scalar 2DA edits, and GFF field labels over 16 bytes), and cross-mod static field conflicts.
 
@@ -281,7 +328,7 @@ Opening the profile against an actual game install additionally checks install-d
 
 ---
 
-## 10. CLI Reference (`kjk mod`)
+## 11. CLI Reference (`kjk mod`)
 
 - `kjk mod new <dir> --template <tier1-rules|tier1-records|tier1-hybrid> [--game <k1|tsl|ja>] [--id <id>] [--name <name>]`
   - Scaffolds a starter Tier-1 mod directory. Exits `2` if `<dir>` already exists and is non-empty, or if `--game ja` is passed with `tier1-records` or `tier1-hybrid`.

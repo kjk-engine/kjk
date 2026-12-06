@@ -1007,7 +1007,7 @@ impl SimWorld {
     pub fn set_saber_rules(&mut self, rules: crate::combat::saber::SaberRules) {
         let before = self.saber_rules();
         self.world.resource_mut::<Rules>().0 = rules;
-        if before.duel() != rules.duel() {
+        if before.stance_sets() != rules.stance_sets() {
             self.restance();
         }
     }

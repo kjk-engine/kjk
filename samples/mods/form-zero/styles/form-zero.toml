@@ -1,0 +1,12 @@
+# Form Zero is a variant of the medium style. A character in Form Zero
+# deals 90% of the medium style's damage, takes 110% of its time for each
+# swing, and spends 80% of its block points on each block. The player's
+# character and every creature whose tag contains "sith" fight in it.
+[[style]]
+id = "form_zero"
+base = "medium"
+skeleton = "_humanoid_kotor"
+damage_permille = 900
+swing_time_permille = 1100
+block_cost_permille = 800
+who = { player = true, tags = ["*sith*"] }

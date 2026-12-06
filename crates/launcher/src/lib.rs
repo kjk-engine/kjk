@@ -52,6 +52,8 @@ mod gui_verbs;
 #[cfg(feature = "probes")]
 mod power_registry_probes;
 #[cfg(feature = "probes")]
+mod saber_styles_probes;
+#[cfg(feature = "probes")]
 mod sample_mods;
 #[cfg(feature = "probes")]
 mod sith_bleed_probes;

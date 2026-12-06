@@ -203,6 +203,7 @@ crates/sim/src/combat/saber/look.rs ROLL  # an axis index
 crates/sim/src/combat/saber/look.rs YAW  # an axis index
 crates/sim/src/combat/saber/duel/aim.rs PART_MS  # the length of a part of the camera turn, which is one step at the sim's rate (rate::TICK_HZ)
 crates/sim/src/combat/saber/duel/exchange.rs NO_ODDS  # the blank a side whose swing no rule weighs carries, not a chance the game plays by
+crates/sim/src/combat/saber/duel/exchange.rs PLAIN_BLOCK_COST  # a unit: the factor of 1000 thousandths that leaves a block's cost as it is
 crates/sim/src/combat/saber/duel/shots.rs EDGE_SLACK  # the rounding a bolt exactly on an arc's edge may fall short by, not a rule the game plays by
 crates/sim/src/combat/saber/mod.rs ALL  # a table of the blocked states (an enum's values, wire order)
 crates/sim/src/combat/saber/mod.rs REFLEX  # a save's index
@@ -504,11 +505,13 @@ crates/sim/src/remote.rs KIT_SONIC  # an index into a droid's cooldowns
 crates/sim/src/replay.rs VERSION  # format version
 crates/sim_core/src/hooks.rs ABSORB  # a bit flag: Force Absorb runs on a character an enemy tactic hook sees
 crates/sim_core/src/hooks.rs FLOORED  # a bit flag: a character an enemy tactic hook sees is knocked down
+crates/sim_core/src/hooks.rs LEAST_MOVE_PERMILLE  # a bound on what a mod hook may change
 crates/sim_core/src/hooks.rs MOST_AI_SEEN  # a buffer's size: the characters an enemy tactic hook sees
 crates/sim_core/src/hooks.rs MOST_AI_SPELLS  # a buffer's size: the effects an enemy tactic hook sees on one character
 crates/sim_core/src/hooks.rs MOST_BID_PERMILLE  # a bound on what a mod hook may change
 crates/sim_core/src/hooks.rs MOST_CAST_TARGETS  # a buffer's size: the targets a cast names to a mod hook
 crates/sim_core/src/hooks.rs MOST_EFFECT_CMDS  # a buffer's size: the commands a mod hook may give
+crates/sim_core/src/hooks.rs MOST_MOVE_PERMILLE  # a bound on what a mod hook may change
 crates/sim_core/src/hooks.rs MOST_SCALE_PERMILLE  # a bound on what a mod hook may change
 crates/sim_core/src/hooks.rs MOST_STAT_DELTA  # a bound on what a mod hook may change
 crates/sim/src/hooks.rs MOD_MODIFIES  # a list: the kinds of lasting effect a mod hook may put on

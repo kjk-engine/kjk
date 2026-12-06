@@ -895,7 +895,7 @@ pub(crate) struct Gauges {
 /// every character has Stamina, whatever they hold in their hands, and the
 /// second bar is drawn only for a Force user, as Force points.
 pub(crate) fn gauges(rules: sim::combat::saber::SaberRules, sheet: &sim::combat::Sheet) -> Gauges {
-    let advanced = rules.duel();
+    let advanced = rules.block_points();
     Gauges {
         second: !advanced || sheet.max_fp > 0,
         stamina: advanced,

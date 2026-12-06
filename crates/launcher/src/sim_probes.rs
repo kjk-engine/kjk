@@ -281,6 +281,7 @@ const GROUPS: &[Group] = &[
     ("real mods", crate::real_mods_probes::probes),
     ("sith bleed", crate::sith_bleed_probes::probes),
     ("power registry", crate::power_registry_probes::probes),
+    ("saber styles", crate::saber_styles_probes::probes),
 ];
 
 /// The scripts' and conversations' clips (`session::clip_probes`), on K1's

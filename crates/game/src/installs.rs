@@ -35,6 +35,9 @@ pub struct Install {
     /// The power shapes the profile's mods declare (`powers/*.toml`), in
     /// load order.
     power_shapes: Arc<[record::PowerShape]>,
+    /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
+    /// in load order.
+    saber_styles: Arc<[record::SaberStyle]>,
     purity: InstallPurity,
     fingerprint: OnceLock<Fingerprint>,
     pre_base: Mutex<Option<Resolver>>,
@@ -158,15 +161,17 @@ fn opened(
     let started = Instant::now();
     let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
     let index_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let power_shapes: Vec<record::PowerShape> = match &profile {
+    let (power_shapes, saber_styles) = match &profile {
         Some((_, _, solved_mods, _)) => {
-            let mut shapes = Vec::new();
+            let (mut shapes, mut styles) = (Vec::new(), Vec::new());
             for solved in solved_mods.iter() {
-                shapes.extend(record::mod_power_shapes(&solved.root, &solved.manifest.id)?);
+                let (root, id) = (&solved.root, &solved.manifest.id);
+                shapes.extend(record::mod_power_shapes(root, id)?);
+                styles.extend(record::mod_saber_styles(root, id)?);
             }
-            shapes
+            (shapes, styles)
         }
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     let (profile_mount, profile_digest, record_db, purity, patch_errors, pre_base) = match profile {
         Some((_, mut mount, solved_mods, store)) => {
@@ -220,6 +225,7 @@ fn opened(
         profile_digest,
         record_db,
         power_shapes: power_shapes.into(),
+        saber_styles: saber_styles.into(),
         purity,
         fingerprint: OnceLock::new(),
         pre_base: Mutex::new(pre_base),
@@ -769,6 +775,7 @@ impl Install {
                     base.talk = base.talk.adding(lines.into());
                 }
                 base.power_shapes = self.power_shapes.clone();
+                base.saber_styles = self.saber_styles.clone();
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
                     lend_kotor2_powers(base);

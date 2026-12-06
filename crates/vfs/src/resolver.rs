@@ -388,6 +388,9 @@ pub struct Resolver {
     /// The power shapes the profile's mods declare (`powers/*.toml`), in
     /// load order; none without a mod that declares any.
     pub power_shapes: Arc<[crate::profile::PowerShape]>,
+    /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
+    /// in load order; none without a mod that declares any.
+    pub saber_styles: Arc<[crate::profile::SaberStyle]>,
 }
 
 struct ModuleSources<'a> {
@@ -777,6 +780,7 @@ impl Resolver {
             rows: Arc::default(),
             overlay_dirs: overlay_indices.clone(),
             power_shapes: Arc::default(),
+            saber_styles: Arc::default(),
         };
 
         let chitin =
@@ -1078,6 +1082,12 @@ impl Resolver {
         shapes
             .map(|shape| (shape.row.clone(), shape.shape.clone(), shape.level))
             .collect()
+    }
+
+    /// The lightsaber styles its mods declare (`saber_styles`), each as a
+    /// row (`SaberStyle::row`).
+    pub fn saber_style_rows(&self) -> Vec<crate::profile::StyleRow> {
+        self.saber_styles.iter().map(|style| style.row()).collect()
     }
 
     /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2

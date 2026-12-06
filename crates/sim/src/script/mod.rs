@@ -814,6 +814,8 @@ pub struct Library {
     /// The power shapes that mods give their own `spells.2da` rows
     /// (`with_shapes`).
     shapes: crate::combat::force::Shapes,
+    /// The lightsaber styles that mods declare (`with_styles`).
+    styles: crate::combat::saber::styles::ModStyles,
 }
 
 /// A script library's digest, and the digests of parts of it. A co-op
@@ -991,6 +993,7 @@ impl Library {
             power_labels: Vec::new(),
             feat_labels: Vec::new(),
             shapes: crate::combat::force::Shapes::new(),
+            styles: crate::combat::saber::styles::ModStyles::new(),
         }
     }
 
@@ -1018,6 +1021,26 @@ impl Library {
     /// (`with_shapes`).
     pub fn shapes(&self) -> &crate::combat::force::Shapes {
         &self.shapes
+    }
+
+    /// The lightsaber styles that mods declare, in the digest when there
+    /// are any. Two co-op peers whose mods declare different styles
+    /// therefore have different level digests.
+    pub fn with_styles(mut self, styles: crate::combat::saber::styles::ModStyles) -> Library {
+        if styles.is_empty() {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        styles.digest(&mut hasher);
+        self.styles = styles;
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// The lightsaber styles that mods declare (`with_styles`).
+    pub fn styles(&self) -> &crate::combat::saber::styles::ModStyles {
+        &self.styles
     }
 
     /// Attaches canonical `spells.2da` and `feat.2da` row labels for save
