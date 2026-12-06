@@ -1202,6 +1202,8 @@ impl Stack {
             self.held.clear();
             self.before = None;
             self.later.clear();
+            self.presses.clear();
+            self.row_clicks.clear();
         }
     }
 
@@ -1375,14 +1377,24 @@ impl Stack {
         }
     }
 
-    /// Activates `tag` on the top screen next frame.
-    pub fn press(&mut self, tag: &str) {
+    /// Activates `tag` on the top screen next frame. With no screen open,
+    /// nothing takes the press, and it is dropped: whether it was kept.
+    pub fn press(&mut self, tag: &str) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
         self.presses.push(tag.to_string());
+        true
     }
 
-    /// Activates `tag` on the top screen once `seconds` have passed.
-    pub fn press_after(&mut self, tag: &str, seconds: f32) {
+    /// Activates `tag` on the top screen once `seconds` have passed. With no
+    /// screen open, the press is dropped, as `press` drops it.
+    pub fn press_after(&mut self, tag: &str, seconds: f32) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
         self.later.push((tag.to_string(), self.clock + seconds));
+        true
     }
 
     /// Double-clicks row `row` of the top screen's list `tag` next frame,
