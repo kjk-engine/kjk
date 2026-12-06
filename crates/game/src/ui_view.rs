@@ -736,9 +736,17 @@ fn requests(
                     Err(why) => warn!(target: "console", "ui capture: {why}"),
                 }
             }
-            ["press", tag] => ui.stack.press(tag),
+            ["press", tag] => {
+                if !ui.stack.press(tag) {
+                    warn!(target: "console", "ui press {tag}: no menu is open, so the press is dropped");
+                }
+            }
             ["press", tag, after] => match seconds(after) {
-                Some(seconds) => ui.stack.press_after(tag, seconds),
+                Some(seconds) => {
+                    if !ui.stack.press_after(tag, seconds) {
+                        warn!(target: "console", "ui press {tag}: no menu is open, so the press is dropped");
+                    }
+                }
                 None => warn!(target: "console", "ui press: {after} is not a time like 300ms"),
             },
             ["double", tag, row] => match row.parse() {

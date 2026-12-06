@@ -2842,6 +2842,67 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     })]
 }
 
+/// Input that reaches the graphics menu's stack when nothing should take
+/// it:
+/// - A press sent while no screen is open is dropped. The options page that
+///   Escape opens next does not take it.
+/// - A press queued when every screen closes is dropped with them.
+pub(super) fn graphics_stray_input() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets
+        .layouts
+        .insert("kjk:graphics_page", graphics_layout());
+    assets
+        .layouts
+        .insert("kjk:graphics_datapad", graphics_layout());
+    let mut options = options_in_game();
+    options.controls.push(linked("BTN_GRAPHICS", 7, 280, 3, 10));
+    assets.layouts.insert("optionsingame", options);
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..ViewModel::default()
+    };
+    let frame = |pressed: &[Key]| UiInput {
+        window: (1920.0, 1080.0),
+        ..keys(pressed)
+    };
+    let tops = |stack: &Stack| stack.screens().map(|screen| screen.0).collect::<Vec<_>>();
+
+    let mut stack = Stack::new(crate::screens::open);
+    let kept = (
+        stack.press("BTN_GRAPHICS"),
+        stack.press_after("BTN_GRAPHICS", 0.1),
+    );
+    stack.open("options_in_game", &playing);
+    for _ in 0..20 {
+        stack.step(&mut assets, &playing, &frame(&[]));
+    }
+    let with_none_open = (kept, tops(&stack));
+    stack.press("BTN_GRAPHICS");
+    stack.clear();
+    stack.open("options_in_game", &playing);
+    for _ in 0..20 {
+        stack.step(&mut assets, &playing, &frame(&[]));
+    }
+    let after_close = tops(&stack);
+
+    vec![check("graphics_stray_input", {
+        expect(
+            &format!("a press with no screen open is dropped, and the options page Escape opens stays on top: {with_none_open:?}"),
+            with_none_open == ((false, false), vec!["options_in_game"]),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("a press queued when every screen closes is dropped: {after_close:?}"),
+                after_close == ["options_in_game"],
+            )
+        })
+        .map(|()| {
+            "presses with no screen open, and presses at a close".into()
+        })
+    })]
+}
+
 /// The Feedback page's layout as the probes make it (`optfeedback`): the
 /// list of option rows with a check box for its row, the description box,
 /// Back and Default. Eight rows 43 tall overflow the list, as they can at a
