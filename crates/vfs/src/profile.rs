@@ -72,6 +72,79 @@ pub struct ProfileLayer {
     pub enabled: bool,
 }
 
+/// One `[[power]]` entry of a Tier-1 mod's `powers/*.toml` file: the
+/// `spells.2da` row labelled `row` casts as the engine's power shape named
+/// `shape`, at `level` (1 to 3). The `record` crate reads these files, and
+/// the level's script library turns the labels into row numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerShape {
+    pub row: String,
+    pub shape: String,
+    pub level: u8,
+    /// The id of the mod that declares it.
+    pub by: String,
+}
+
+/// One `[[style]]` entry of a Tier-1 mod's `styles/*.toml` file: a
+/// lightsaber style `id` that varies the base style `base` (`fast`,
+/// `medium`, `strong`, `dual` or `staff`). Its characters stand in a copy of
+/// the stance set `skeleton`. Each multiplier is in thousandths of the base
+/// style's number. `player`, `templates` and `tags` name the characters who
+/// take it, as a row of `data/duel_stances.toml` does. The `record` crate
+/// reads these files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaberStyle {
+    pub id: String,
+    pub base: String,
+    pub skeleton: String,
+    pub damage_permille: u32,
+    pub swing_time_permille: u32,
+    pub block_cost_permille: u32,
+    pub player: bool,
+    pub templates: Vec<String>,
+    pub tags: Vec<String>,
+    /// The id of the mod that declares it.
+    pub by: String,
+    /// The position of that mod in the profile's load order. It orders the
+    /// style among the mods' hooks (`sim::hooks::HookKey::mod_index`).
+    pub load_index: u32,
+}
+
+impl SaberStyle {
+    /// The style as a row: the ID, the base style, the skeleton, the three
+    /// multipliers (damage, swing time, block cost), whether a player's
+    /// character takes it, its templates, its tags, and the declaring mod
+    /// with its position in the load order.
+    pub fn row(&self) -> StyleRow {
+        (
+            self.id.clone(),
+            self.base.clone(),
+            self.skeleton.clone(),
+            [
+                self.damage_permille,
+                self.swing_time_permille,
+                self.block_cost_permille,
+            ],
+            self.player,
+            self.templates.clone(),
+            self.tags.clone(),
+            (self.by.clone(), self.load_index),
+        )
+    }
+}
+
+/// A lightsaber style as a row (`SaberStyle::row`).
+pub type StyleRow = (
+    String,
+    String,
+    String,
+    [u32; 3],
+    bool,
+    Vec<String>,
+    Vec<String>,
+    (String, u32),
+);
+
 /// Serializable mod-staging profile (`profiles/<name>.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Profile {
@@ -732,6 +805,53 @@ impl ProfileMount {
             }
         }
         Ok(Some(*hasher.finalize().as_bytes()))
+    }
+}
+
+/// A digest of the path, size and modification time of every file under
+/// each of `folders`, each folder once, in path order. A file written again
+/// in place changes it, and reading it opens no file. A folder reached
+/// through a link is not entered.
+pub fn folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
+    let folders: std::collections::BTreeSet<&Path> = folders.into_iter().collect();
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-folders-stamp-v1\n");
+    for folder in folders {
+        hasher.update(folder.as_os_str().as_encoded_bytes());
+        hasher.update(b"\n");
+        stamp_folder(&mut hasher, folder);
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// Adds the path, size and modification time of each file under `dir` to
+/// `hasher`, in name order (`folders_stamp`).
+fn stamp_folder(hasher: &mut blake3::Hasher, dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        hasher.update(b"unreadable\n");
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    paths.sort();
+    for path in paths {
+        let Ok(link) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if link.is_dir() {
+            stamp_folder(hasher, &path);
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        hasher.update(path.as_os_str().as_encoded_bytes());
+        hasher.update(&meta.len().to_le_bytes());
+        hasher.update(&modified.to_le_bytes());
     }
 }
 

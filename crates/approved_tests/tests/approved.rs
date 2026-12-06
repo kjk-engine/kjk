@@ -5544,7 +5544,8 @@ fn choice_effects() {
         ("heal below the limit", FORCE_POWER_HEAL, limit - 0.01, true),
     ];
     for (what, row, health, wanted) in wise {
-        assert_eq!(wise_for(row, health), wanted, "{what}");
+        let none = sim::combat::force::Shapes::none();
+        assert_eq!(wise_for(row, health, none), wanted, "{what}");
     }
     // A rank is outranked when the character knows a rank that lists it
     // as a prerequisite in `spells.2da`. Force Barrier (135) is needed by
@@ -5560,9 +5561,10 @@ fn choice_effects() {
         FORCE_POWER_MASTER_FORCE_BARRIER,
     );
     // Master Energy Resistance (133) needs Resist Energy 2 (40) and Resist
-    // Energy 1 (42). `force::of_row` orders only Resist Energy 1 and 2.
-    // Mass Stasis (44) needs Stun (46) and Stasis (29), and `force::of_row`
-    // puts all three on one line of the same level.
+    // Energy 1 (42). The first-party shapes order only Resist Energy 1 and
+    // 2. Mass Stasis (44) needs Stun (46) and Stasis (29), and the
+    // first-party shapes put all three on one line of the same level.
+    let none = sim::combat::force::Shapes::none();
     use sim::combat::spells::{
         FORCE_POWER_MASS_STASIS, FORCE_POWER_MASTER_ENERGY_RESISTANCE, FORCE_POWER_RESIST_ENERGY_1,
         FORCE_POWER_RESIST_ENERGY_2, FORCE_POWER_STASIS,
@@ -5635,7 +5637,7 @@ fn choice_effects() {
     ];
     for (what, row, known, wanted) in ranks {
         assert_eq!(
-            outranked(row, |r| known.contains(&r), &needs),
+            outranked(row, |r| known.contains(&r), &needs, none),
             wanted,
             "{what}"
         );
@@ -5684,7 +5686,7 @@ fn choice_effects() {
     ];
     for (what, row, known, wanted) in highest {
         assert_eq!(
-            highest_known(row, &knowing(known), Some(&needs)),
+            highest_known(row, &knowing(known), Some(&needs), none),
             wanted,
             "{what}"
         );
@@ -5914,6 +5916,7 @@ fn choice_ranks() {
         kind,
         droids_only: false,
         running: false,
+        heals_caster: false,
     };
     let target = Target {
         in_reach: false,
@@ -6070,6 +6073,71 @@ fn real_mods() {
         // mod it lacks are left out and named on the standard error.
         probed("real mods", &kjk::probes::real_mods(), 3 * named);
     }
+}
+
+/// Force Bleed, the sample mod in `samples/mods/sith-bleed`
+/// (`kjk::probes::sith_bleed`, `kjk sim probes --only "sith bleed"`): its
+/// rows merged, its compiled script up to date, its menu, level-up and
+/// level-up chart, its place on the power wheel and its icon, cast, damage
+/// over time, save, status icon, an enemy's cast, a save and load and a
+/// co-op client's copy of the bleeding target. Native mod hooks add the
+/// lightsaber bonus, a second mock mod's damage hook runs beside it in both
+/// load orders, the same scene with both hooks ends with the same hash
+/// twice, and a test status hook and a test power hook change the target's
+/// vitality by their exact amounts. An enemy who knows the power waits
+/// until the target has stopped bleeding before it casts the power again.
+/// With a test enemy tactic hook that bids for the power, the enemy recasts
+/// it only when the bleed has at most 1 second left. A test enemy tactic
+/// hook's bid is cast, and two bids of the same score follow the tie rule.
+/// A test hook's bid for a heal while nobody is hurt is refused and not
+/// cast. No check is marked as expected to fail (`samples/mods/sith-bleed/GAPS.md`),
+/// and a check that cannot reach its assertion fails. Without a KOTOR 2
+/// install every check is skipped and says so. Needs `--features rig`.
+/// (proposed 2026-12-05, amended 2026-12-05, awaiting approval)
+#[test]
+fn sith_bleed() {
+    #[cfg(not(feature = "rig"))]
+    println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("sith bleed", &kjk::probes::sith_bleed(), 29);
+}
+
+/// Storm Bolt, the sample mod in `samples/mods/storm-bolt`
+/// (`kjk::probes::power_registry`, `kjk sim probes --only "power
+/// registry"`). The mod's row casts as Force Lightning at level 2, for a
+/// player and for an enemy, and a save made during its channel loads. The
+/// level's digest differs without the mod's power file, and `kjk mod check`
+/// refuses each bad power file. Without a KOTOR 2 install every check is
+/// skipped and says so. Needs `--features rig`. (proposed 2026-12-05,
+/// awaiting approval)
+#[test]
+fn power_registry() {
+    #[cfg(not(feature = "rig"))]
+    println!("power_registry skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("power registry", &kjk::probes::power_registry(), 7);
+}
+
+/// Form Zero, the sample mod in `samples/mods/form-zero`
+/// (`kjk::probes::saber_styles`, `kjk sim probes --only "saber styles"`).
+/// Seven checks run duels of made-up fighters on made-up stance sets and
+/// need no game data. A player and an enemy matched by a `tags` row stand
+/// in the style's set. A style with 900 thousandths of damage deals 90% of
+/// the base style's first blow, one with 1100 thousandths of swing time
+/// takes 110% of its first swing's ticks, and one with 800 thousandths of
+/// block cost spends 80% of its first block's points. Five checks load the
+/// mod over the clean KOTOR 2 install: the level's library has the style,
+/// the level's digest differs without the mod, a save made with the mod
+/// loads, and `kjk mod check` refuses each bad style file. Without a KOTOR 2
+/// install those five are skipped and say so. The check of the player's
+/// stance set on game data is skipped without Movie Duels. Needs
+/// `--features rig`. (proposed 2026-12-05, awaiting approval)
+#[test]
+fn saber_styles() {
+    #[cfg(not(feature = "rig"))]
+    println!("saber_styles skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("saber styles", &kjk::probes::saber_styles(), 12);
 }
 
 /// TSL's workbench, lab station and upgrade bench (`kjk sim probes --only
@@ -6583,11 +6651,14 @@ fn choice_scores() {
     let offer = |choice: Choice| {
         let (Choice::Power(row) | Choice::Item(row) | Choice::Grenade(row)) = choice;
         let (kind, droids_only) = kind_of(row, None).expect("a listed row");
+        let none = sim::combat::force::Shapes::none();
         Option_ {
             choice,
             kind,
             droids_only,
             running: false,
+            heals_caster: matches!(choice, Choice::Power(row)
+                if sim::combat::choose::heals_caster(row, none, true)),
         }
     };
     let running = |choice: Choice| Option_ {
@@ -6599,6 +6670,7 @@ fn choice_scores() {
         kind: Kind::Buff,
         droids_only: false,
         running: false,
+        heals_caster: false,
     };
     let foe = Target {
         in_reach: false,
@@ -8141,7 +8213,11 @@ fn pazaak() {
 /// was proposed on 2026-11-17. A double weapon counts as its own balanced
 /// off-hand weapon, so Master Two-Weapon Fighting leaves 0 to hit on the
 /// main end and -2 on the off end. A quarterstaff counts as a double
-/// weapon, so an untrained character takes -4 and -10.
+/// weapon, so an untrained character takes -4 and -10. The `power_chart`
+/// check was amended on 2026-12-05 (awaiting approval). A mod's power that
+/// needs only Force Wound, as Force Choke does, begins a row of its own on
+/// the power chart, and Force Choke stays between Force Wound and Force
+/// Kill.
 #[test]
 fn feats() {
     probed("feats", &sim::feats::probes(), 20);
@@ -9472,8 +9548,9 @@ fn console_page() {
 
 /// The rulebook (`data/rules/`, proposed 2026-10-24): `docs/RULEBOOK.md`
 /// is the page `cargo xtask rulebook` writes from it; every rule is read by
-/// the code; every literal constant in `crates/sim` is a rule's alias or
-/// listed in `data/rules/not-rules.txt` (`rules::audit`); a table change
+/// the code; every literal constant in `crates/sim` and `crates/sim_core`
+/// is a rule's alias or listed in `data/rules/not-rules.txt`
+/// (`rules::audit`); a table change
 /// changes its cell (`vfs::resolver::change_cell`) and, for each game
 /// installed, names a row and a column its table has.
 #[test]
@@ -10603,6 +10680,8 @@ fn synthetic_layered_resolver(
         lent: None,
         rows: Arc::default(),
         overlay_dirs: Vec::new(),
+        power_shapes: Arc::default(),
+        saber_styles: Arc::default(),
     }
 }
 

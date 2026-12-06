@@ -572,14 +572,29 @@ pub(crate) fn immune_effect(c: &Character, immunity: u8, now: u64) -> bool {
         })
 }
 
+/// Whether the engine's chooser can cast the power or item spell of `row`
+/// (`Engine::leaves_talent_to_chooser`). These are the first-party powers
+/// and item spells it knows by row, and a row its kind of power can be read
+/// for (`choose::kind_of`) that casts by its impact script alone
+/// (`force::scripted`) or that a mod gave a shape (`force::Shapes`).
+pub(crate) fn chooser_casts(library: &Library, row: u16) -> bool {
+    use crate::combat::{choose, force, items, spells};
+    let shaped = library.shapes().of_row(row).is_some();
+    spells::kind_of_row(row).is_some()
+        || items::use_of(row).is_some()
+        || ((shaped || force::scripted(Some(library), row))
+            && choose::kind_of(row, library.spell_facts(row)).is_some())
+}
+
 /// What power `row` costs `thing`, a character, now (hundredths of FP;
 /// `ModuleData::power_cost`: TSL's adjustments by alignment, Charisma, the
 /// room's Force rating where it stands and the Form in use, K1's row as
-/// listed); `None` for a row the table lacks.
-pub(super) fn cast_cost(view: &View, thing: &Thing, row: u16) -> Option<i32> {
+/// listed); `None` for a row the table lacks. `library` says which power
+/// each row casts as (`force::Shapes`).
+pub(super) fn cast_cost(view: &View, thing: &Thing, row: u16, library: &Library) -> Option<i32> {
     let c = thing.character.as_ref()?;
     view.module
-        .power_cost(row, &c.sheet, c.party, thing.position)
+        .power_cost(row, &c.sheet, c.party, thing.position, library.shapes())
         .map(|cost| cost * HUNDREDTHS)
 }
 
@@ -588,7 +603,7 @@ pub(super) fn cast_cost(view: &View, thing: &Thing, row: u16) -> Option<i32> {
 /// share there and as much from more than its last hit point
 /// (`effects::can_pay`), as `GetHasSpell` and the check a combat round
 /// makes before it casts have it (one it cannot pay for is not cast).
-pub(super) fn can_cast(view: &View, thing: &Thing, row: u16) -> bool {
+pub(super) fn can_cast(view: &View, thing: &Thing, row: u16, library: &Library) -> bool {
     let Some(c) = thing
         .character
         .as_ref()
@@ -597,7 +612,7 @@ pub(super) fn can_cast(view: &View, thing: &Thing, row: u16) -> bool {
         return false;
     };
     let hp = thing.hp.map_or(0, |(hp, _)| hp * HUNDREDTHS);
-    cast_cost(view, thing, row).is_some_and(|cost| {
+    cast_cost(view, thing, row, library).is_some_and(|cost| {
         crate::combat::effects::can_pay(&c.lasting, (c.fp, hp), cost, view.now_ms)
     })
 }
@@ -1298,7 +1313,7 @@ impl Engine<'_> {
     fn can_cast(&self, who: ObjectId, row: u16) -> bool {
         self.view
             .thing(who)
-            .is_some_and(|thing| can_cast(self.view, thing, row))
+            .is_some_and(|thing| can_cast(self.view, thing, row, self.library))
     }
 
     /// Whether `who` has `talent` and can use it now: a power it knows and
@@ -1917,7 +1932,7 @@ impl Engine<'_> {
     /// it chooses nothing.
     fn leaves_talent_to_chooser(&self, who: ObjectId, talent: Use) -> bool {
         use crate::combat::bar::FeatLine;
-        use crate::combat::{choose, force, items, spells};
+        use crate::combat::{items, spells};
         if self.event.ai != Some(who) {
             return false;
         }
@@ -1932,11 +1947,7 @@ impl Engine<'_> {
             Use::Feat(row) => FeatLine::of(row).is_some() && (party || generic()),
             Use::Power(row) if spells::droid_weapon(row) => false,
             Use::Power(row) => {
-                let handled = spells::kind_of_row(row).is_some()
-                    || items::use_of(row).is_some()
-                    || (force::scripted(Some(self.library), row)
-                        && choose::kind_of(row, self.library.spell_facts(row)).is_some());
-                if !handled {
+                if !chooser_casts(self.library, row) {
                     return false;
                 }
                 if party {

@@ -46,7 +46,7 @@ area you touch.
 | [`IMPORT.md`](IMPORT.md) | the engine's principles, the import step (installs into our own formats, once) and the store every worktree shares; `kjk store` | touching how game data is read, imported, cached or stored |
 | [`WORLD-STATE.md`](WORLD-STATE.md) | items, inventories, equipment, gold, locks and Security, the party table, the journal, XP and levels as scripts drive them; `kjk script items`, `kjk script party`, `kjk script security`, `kjk script journal`, `kjk script xp`, `kjk script levels` | touching items, inventories or what scripts keep about the world |
 | [`EDIT.md`](EDIT.md) | the save edit API (`crates/edit`) the save editor stands on: opening a save or refusing it by format, its characters, edits through kjk's own rules (items, equipment, feats, powers, stats, quests, globals), party changes queued as routine runs, the checks before a write | touching the save editor or a rule it calls from outside play |
-| [`SIM.md`](SIM.md) | the sim funnel: `step`, snapshots, inputs, RNG, tick rate, saves, replay; the rules systems keep; `kjk sim` | touching game state, saves, replay or the tick rate |
+| [`SIM.md`](SIM.md) | the sim funnel: `step`, snapshots, inputs, RNG, tick rate, saves, replay; the rules systems keep; the core crate `sim_core` and what belongs in it; `kjk sim` | touching game state, saves, replay or the tick rate |
 | [`SKELETON.md`](SKELETON.md) | JA animation on KOTOR characters: the Ghoul2 player, retarget, grip, saber; `kjk rig`, its measures, how to check a change | touching animation, retargeting or sabers |
 | [`SKELETON-SIM.md`](SKELETON-SIM.md) | the sim's skeleton: hand and blade bolts as JA's server finds them, bit-identical everywhere (`sim::skeleton`), every divergence; `kjk sim skeleton` | touching where blades are for hits, or the sim's poses |
 | [`SOUND.md`](SOUND.md) | the view's sound: files, how a sound is placed (JA's rules), slots, the window's device and the headless capture, `record`, `clip` | touching what sounds or how it is heard |
@@ -55,6 +55,8 @@ area you touch.
 | [`UI.md`](UI.md) | the game's screens: layouts, fonts, the paint and the stack, view-models, the HUD, actions and notices over the network; `kjk gui`, the `ui` console verbs | touching a screen, the menu, the HUD or what the UI sends |
 | [`UI-GUIDELINES.md`](UI-GUIDELINES.md) | the principles that keep a screen feeling like KOTOR, the five sizes and three distances screens are checked at, and the numbered rules the lint and the reviews use | before changing how a screen looks or works |
 | [`VFS.md`](VFS.md) | finding installs, archive formats, KOTOR and JA precedence, `ls`/`extract`/`check`, the fingerprint | a resource resolves to the wrong file, a game is not found |
+| [`WASM.md`](WASM.md) | WASM mods: the value types' crate `mod_abi`, the host crate `wasm_host`, what a mod's module must be, the hook functions and their bytes, the reset before each call, fuel, faults, the compiled-module cache, the test guests and the three-system workflow | touching `mod_abi` or `wasm_host`, or writing a WASM mod |
+| [`wasm-host-findings.md`](wasm-host-findings.md) | how much time WASM hooks add to the sim's step on this Mac and on the three CI runners, the answer to the 5% rule for moving first-party code into a guest, the `dist` comparison of Phase 2A, and the fuel limit for mods | changing the WASM host's limits, or asking whether a subsystem should run as a guest |
 
 Living maps outside `docs/`:
 

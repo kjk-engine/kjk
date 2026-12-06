@@ -392,12 +392,21 @@ pub struct StanceRow {
     pub set: u8,
 }
 
+/// The digest and count of the sets that existed before mod style sets were
+/// added (`StanceSets::with_more`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Base {
+    digest: [u8; 32],
+    count: usize,
+}
+
 /// A level's stance sets and the table that gives each character one.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct StanceSets {
     sets: Vec<StanceSet>,
     rows: Vec<StanceRow>,
     default: u8,
+    base: Option<Base>,
 }
 
 impl StanceSets {
@@ -409,6 +418,7 @@ impl StanceSets {
             sets,
             rows,
             default,
+            base: None,
         }
     }
 
@@ -429,6 +439,16 @@ impl StanceSets {
     /// The name and the digest of every set, in order.
     pub fn ids(&self) -> Vec<(String, [u8; 32])> {
         self.sets
+            .iter()
+            .map(|set| (set.name.clone(), set.digest))
+            .collect()
+    }
+
+    /// The name and the digest of every set from before mod style sets were
+    /// added (`with_more`), in order.
+    pub fn base_ids(&self) -> Vec<(String, [u8; 32])> {
+        let count = self.base.map_or(self.sets.len(), |base| base.count);
+        self.sets[..count]
             .iter()
             .map(|set| (set.name.clone(), set.digest))
             .collect()
@@ -465,15 +485,82 @@ impl StanceSets {
         *h.finalize().as_bytes()
     }
 
+    /// The digest of the sets and rows from before mod style sets were added
+    /// (`with_more`). Co-op peers compare this digest in the handshake so a
+    /// mod style's sets do not prevent joining.
+    pub fn base_digest(&self) -> [u8; 32] {
+        self.base.map_or_else(|| self.digest(), |base| base.digest)
+    }
+
+    /// A copy of the set named `name` (any case) under the name `as_name`,
+    /// with the same sequences and a digest that mixes in `as_name`. None when
+    /// no set has the name.
+    pub fn copy_of(&self, name: &str, as_name: String) -> Option<StanceSet> {
+        let set = self
+            .sets
+            .iter()
+            .find(|set| set.name.eq_ignore_ascii_case(name))?;
+        let mut h = collision::Digester::new();
+        h.update(b"KJK stance set copy 1");
+        h.update(&set.digest);
+        h.update(&(as_name.len() as u32).to_le_bytes());
+        h.update(as_name.as_bytes());
+        Some(StanceSet {
+            name: as_name,
+            digest: *h.finalize().as_bytes(),
+            ..set.clone()
+        })
+    }
+
+    /// The number (counted from 1) of the set named `name`, in any case.
+    pub fn number_of(&self, name: &str) -> Option<u8> {
+        let at = self
+            .sets
+            .iter()
+            .position(|set| set.name.eq_ignore_ascii_case(name))?;
+        u8::try_from(at + 1).ok()
+    }
+
+    /// These sets with `sets` added after their own, and `rows` before the
+    /// table's own rows. Sets past `MAX_SETS` are dropped. The digest and set
+    /// IDs from before the first addition are kept (`base_digest`, `base_ids`).
+    pub fn with_more(&self, sets: Vec<StanceSet>, rows: Vec<StanceRow>) -> StanceSets {
+        if sets.is_empty() && rows.is_empty() {
+            return self.clone();
+        }
+        let base = self.base.unwrap_or_else(|| Base {
+            digest: self.digest(),
+            count: self.sets.len(),
+        });
+        let mut all = self.sets.clone();
+        all.extend(sets);
+        all.truncate(MAX_SETS);
+        let mut table = rows;
+        table.extend(self.rows.iter().cloned());
+        StanceSets {
+            sets: all,
+            rows: table,
+            default: self.default,
+            base: Some(base),
+        }
+    }
+
     /// The set the table gives a character. The first row that matches it
-    /// decides, and the default decides when no row does.
+    /// decides, and the default decides when no row does. A player's
+    /// character matches only a row with `player` set. Any other character
+    /// matches a row by its template or its tag. An empty or blank name in a
+    /// row matches no character.
     pub fn row_for(&self, template: &str, tag: &str, player: bool) -> u8 {
+        let named = |patterns: &[String], name: &str| {
+            patterns
+                .iter()
+                .any(|pattern| !pattern.trim().is_empty() && glob(pattern, name))
+        };
         self.rows
             .iter()
-            .find(|row| {
-                (player && row.player)
-                    || row.templates.iter().any(|t| glob(t, template))
-                    || row.tags.iter().any(|t| glob(t, tag))
+            .find(|row| match player {
+                true => row.player,
+                false => named(&row.templates, template) || named(&row.tags, tag),
             })
             .map_or(self.default, |row| row.set)
     }

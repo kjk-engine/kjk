@@ -36,6 +36,127 @@ A power or feat that a mod adds at a place in the table where the game
 already has one keeps working. kjk finds the powers and feats its own rules
 know by their names in the table, not by their place in it.
 
+## New powers that act as the game's own
+
+A mod made for kjk can add a power that kjk casts as one of the game's own
+powers. For example, the sample mod Storm Bolt adds a power that kjk casts
+as Force Lightning. Storm Bolt deals the same damage as Force Lightning,
+but it uses 15 Force points instead of 20. Enemies who know Storm Bolt use
+it as they use Force Lightning.
+
+Such a mod lists its powers in a `powers` folder, as
+`docs/modding-sdk/tier1-spec.md` describes. A mod cannot change how kjk
+casts the game's own powers. When two mods make the same power act as
+different game powers, the mod loaded last decides.
+
+## New lightsaber styles
+
+A mod made for kjk can add a lightsaber style. A mod's style is a variant
+of one of the five styles the game has: the fast, medium, strong, dual and
+staff styles. The mod sets three numbers for its style, each as a part of
+the base style's number. The first is the damage of each blow. The second
+is the time each swing takes. The third is the block points each block of
+a blade blow spends. Blocks of blaster bolts and of beasts' attacks
+spend the base style's block points. Each number may be from half to twice the base style's. For
+example, the sample mod Form Zero adds a variant of the medium style that
+deals 90% of its damage, takes 110% of its time for each swing, and spends
+80% of its block points on each block.
+
+The mod also names the characters who fight in its style: the player's
+character, creatures by their template, or creatures by their tag. Such a
+character fights in the style while it holds any melee blade in the base
+style. That includes lightsabers, vibroblades, swords, and quarterstaffs.
+A style that does not name the player's character never applies to it.
+
+A mod's style needs the Advanced combat rules and Movie Duels, because the
+style stands in a copy of one of Movie Duels' stance sets. Without Movie
+Duels no character fights in a mod's style. A mod cannot give its style
+moves or animations of its own. When two mods add a style with the same
+name, the mod loaded last decides.
+
+Such a mod lists its styles in a `styles` folder, as
+`docs/modding-sdk/tier1-spec.md` describes.
+
+## Scripts, text and numbers in a mod made for kjk
+
+A mod made for kjk can ship its scripts as source code. kjk compiles every
+`.nss` file in the mod's folder and in its `override` folder when it loads
+the mod, so the mod needs no compiled `.ncs` files. When a script does not
+compile, kjk does not load the mod and names the file and the line.
+
+A script can name a row that a mod adds to a table by the row's label. For
+example, `ROW_POISON_SITH_BLEED` is the number of the row `SITH_BLEED` in
+`poison.2da`. kjk writes in the number the row has after every mod's rows
+are added, so a second mod that adds rows to the same table does not break
+the script.
+
+A mod can add its own text to the game. It lists the lines in a `text`
+folder, and its table rows name them:
+
+```toml
+# text/strings.toml
+[lines]
+name = "Force Bleed"
+
+# records/spells.rec.toml
+record = "tsl:2da/spells/SITH_BLEED"
+[fields]
+name = "@sith-bleed.name"
+```
+
+A mod can also keep numbers of its own in its rule files, under its own
+name:
+
+```toml
+# rules/balance.toml
+[mods.sith-bleed]
+saber_bonus = 10
+```
+
+The sample mod Sith Bleed in `samples/mods/sith-bleed` uses all three.
+`docs/modding-sdk/tier1-spec.md` describes the rules.
+
+## Code in a mod made for kjk
+
+A mod made for kjk can bring code that runs inside the game's rules. The
+code is a WebAssembly module, built from Rust or another language that
+compiles to WebAssembly. It can change the damage of a hit, deal damage
+over time from a lasting effect, add to what a Force power does, bid for
+the power an enemy casts, and change the numbers of a lightsaber move.
+`docs/WASM.md` describes what a module may do, and
+`docs/modding-sdk/tier3-spec.md` describes how a mod declares it.
+
+The mod names its module and the hook functions it offers in a `[wasm]`
+section of its `mod.toml`:
+
+```toml
+[capabilities]
+wasm = true
+
+[wasm]
+module = "sith_bleed.wasm"
+rules = ["saber_bonus"]
+rows = ["spells.SITH_BLEED"]
+
+[wasm.hooks]
+kjk_on_damage = 0
+```
+
+`rules` names numbers from the mod's rule files, and `rows` names rows of
+the merged tables by their labels. kjk passes these numbers to the module
+once, when it loads the module. `kjk mod build <folder>` builds the module
+from the Rust crate in the mod's `wasm` folder. `kjk mod check <folder>`
+checks that the module is valid and exports every hook function the
+section lists.
+
+The game runs the code the same way on every computer, so co-op peers and
+replays agree. A module that misbehaves is stopped, and the game goes on
+as if its hook had not run. Release builds of kjk run such mods. A build
+made without the cargo feature `wasm-mods` refuses a profile with such a
+mod and says so.
+
+The sample mod Sith Bleed adds its lightsaber bonus with such a module.
+
 ## KOTOR 2's powers and feats in a modded KOTOR 1
 
 kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are
@@ -159,6 +280,16 @@ scripts must appear in `kjkconsole.2da` to be loadable.
 Co-op needs the same mods, installed in the same order, on both
 computers. kjk compares the game data of both computers, and a computer
 with other mods cannot join.
+
+A mod with a WebAssembly module must have the same module on both
+computers, byte for byte. A computer with another build of the module
+cannot join. The message says that the WASM code of the profile's mods
+differs. It does not name the mod, so check every mod with a WebAssembly
+module. A replay
+of a recording also needs the profile the recording was made with.
+`kjk sim replay --profile <file>` replays a recording with a profile.
+A replay without that profile, or with another one, stops before the first
+tick. Its message names the two profiles' digests.
 
 ## Saves
 

@@ -77,6 +77,10 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
     if let Some(script) = args.lobby_script {
         kjk_game::lobby_guest::script(script);
     }
+    let profile = match crate::cli_profile::load_flag(args.profile.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(code) => return code,
+    };
     if args.headless
         && args.cmds.is_none()
         && args.lobby_script.is_none()
@@ -89,12 +93,9 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
             conditions,
             bots: args.bots.max(1),
             seconds: args.seconds.unwrap_or(60),
+            profile,
         });
     }
-    let profile = match crate::cli_profile::load_flag(args.profile.as_deref()) {
-        Ok(loaded) => loaded,
-        Err(code) => return code,
-    };
     // Only a player's game keeps its seat's token for the next start.
     let player = kjk_game::crash::PlayerRun::of(args.headless, args.cmds.as_deref().unwrap_or(""));
     let spec = JoinSpec {

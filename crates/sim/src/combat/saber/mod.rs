@@ -14,7 +14,8 @@
 //! - `lock`: saber locks;
 //! - `throw`: the thrown saber, and a saber knocked away;
 //! - `kick`: the staff's kicks and the roll get-ups;
-//! - `duel`: the rules the blades play by (JA's, or a duel mode).
+//! - `duel`: the rules the blades play by (JA's, or a duel mode);
+//! - `styles`: the lightsaber styles that mods declare.
 
 pub mod blades;
 pub mod clash;
@@ -26,6 +27,7 @@ pub mod lock;
 pub mod look;
 pub mod moves;
 pub mod power;
+pub mod styles;
 pub mod sweep;
 pub mod throw;
 
@@ -92,6 +94,22 @@ impl Style {
             Style::Dual => 3,
             Style::Staff => 4,
         }
+    }
+
+    /// Every style, in the order of their numbers.
+    pub const ALL: [Style; 5] = [
+        Style::Fast,
+        Style::Medium,
+        Style::Strong,
+        Style::Dual,
+        Style::Staff,
+    ];
+
+    /// The style `name` names (`Style::name`), in any case.
+    pub fn named(name: &str) -> Option<Style> {
+        Style::ALL
+            .into_iter()
+            .find(|style| style.name().eq_ignore_ascii_case(name))
     }
 
     pub fn name(self) -> &'static str {

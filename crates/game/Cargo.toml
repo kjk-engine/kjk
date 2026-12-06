@@ -91,6 +91,11 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [features]
+# WASM mods (`session/wasm-mods`, `wasm_host`, docs/WASM.md): the only way
+# Wasmtime enters the game's build. `launcher` turns it on by default and
+# for the players' build. Without it the game refuses a profile with a WASM
+# mod (`mod_hooks::unsupported`).
+wasm-mods = ["session/wasm-mods"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
 # NVIDIA DLSS as an anti-aliasing choice (`temporal`): Vulkan on Windows and

@@ -362,6 +362,8 @@ impl Rig {
                     drew: false,
                     rules: Default::default(),
                     targeted: false,
+                    id: crate::snapshot::SimId(0),
+                    moves: crate::hooks::MoveSite::none(),
                 };
                 match stepped {
                     None => motion::move_body(

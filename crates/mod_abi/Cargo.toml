@@ -1,0 +1,16 @@
+[package]
+name = "mod_abi"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+publish = false
+
+# No dependencies and no `std`: a WASM mod builds against this crate alone
+# (`docs/WASM.md`). The package fields and lints are written out rather than
+# inherited from the workspace, so a standalone copy of `crates/mod_abi`
+# builds outside the kjk repository.
+[dependencies]
+
+[lints.clippy]
+unwrap_or_default = "allow"
