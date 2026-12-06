@@ -9717,6 +9717,16 @@ fn old_saves_load() {
             .to_string();
         assert!(error.contains(says), "{what}: {error}");
     }
+    // A save that v0.25.0-rc.2 wrote after loading one of rc.1: its
+    // companion's template still in rc.1's layout. It loads, and the
+    // template is written in this build's layout from then on.
+    let (resaved, template) = sim::fixtures::resaved_companion(&sink);
+    let save = sim::Save::decode(&resaved).expect("a save rc.2 wrote from one of rc.1 loads");
+    assert_eq!(
+        save.script.party.available[&0].template_data.as_deref(),
+        Some(&template[..]),
+        "the companion's template is re-encoded in this build's layout"
+    );
     // The network's snapshots stay at this build's version alone
     // (`Snapshot::decode`): checked once a stored snapshot is older than
     // this build's, which no fixture is yet.
