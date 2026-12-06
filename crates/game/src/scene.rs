@@ -651,6 +651,18 @@ struct DerivedCameraFlags {
 }
 
 impl SceneCameraFeatures<'_> {
+    /// Whether the cameras upscale with DLSS or FSR, or FSR is starting. FSR
+    /// keeps one history for every camera, so a second camera that draws
+    /// beside the scene's would show in the scene's frames. DLSS makes a
+    /// context for each camera, which takes time and memory.
+    pub(crate) fn vendor_upscaler(&self) -> bool {
+        use crate::temporal::{Antialias, Upscaler};
+        matches!(
+            self.temporal.used,
+            Antialias::Upscale(Upscaler::Dlss | Upscaler::Fsr, _)
+        ) || self.temporal.fsr_starting.is_some()
+    }
+
     fn derive(&self) -> DerivedCameraFlags {
         let used = self.temporal.used;
         let dlss = matches!(
