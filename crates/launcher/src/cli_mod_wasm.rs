@@ -93,10 +93,18 @@ pub fn cargo_build(source: &Path, target_dir: &Path) -> Result<PathBuf, String> 
         .ok_or_else(|| format!("cargo build in {} made no .wasm file", source.display()))
 }
 
-/// The folder cargo builds the mod `id` in: outside the mod's folder, so
-/// that the build's files are not part of the mod.
-pub fn target_dir(id: &str) -> PathBuf {
-    std::env::temp_dir().join("kjk-mod-build").join(id)
+/// The folder cargo builds the mod `id` from `source` in: outside the mod's
+/// folder, so that the build's files are not part of the mod, and keyed by
+/// the canonical source path so two folders with the same mod ID never share
+/// cargo fingerprints.
+pub fn target_dir(id: &str, source: &Path) -> PathBuf {
+    let real = source
+        .canonicalize()
+        .unwrap_or_else(|_| source.to_path_buf());
+    let key = blake3::hash(real.to_string_lossy().as_bytes()).to_hex();
+    std::env::temp_dir()
+        .join("kjk-mod-build")
+        .join(format!("{id}-{}", &key[..16]))
 }
 
 /// The manifest of the mod in `dir` and its `[wasm]` section.
@@ -265,7 +273,7 @@ pub fn build(dir: &Path) -> Result<String, String> {
             source.display()
         ));
     }
-    let built = cargo_build(&source, &target_dir(&manifest.id))?;
+    let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
     let bytes = built_bytes(&built)?;
     let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, &section)?;
     let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
@@ -300,7 +308,7 @@ pub fn module_bytes(
             module.display()
         ));
     }
-    let built = cargo_build(&source, &target_dir(&manifest.id)).map_err(|why| {
+    let built = cargo_build(&source, &target_dir(&manifest.id, &source)).map_err(|why| {
         format!(
             "{}: the module is not built, and building it failed: {why}",
             manifest.id

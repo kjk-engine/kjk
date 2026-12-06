@@ -2,7 +2,7 @@
 //! (`docs/wasm-host-findings.md`). It needs no game data, so the workflow
 //! `wasm-determinism` runs it on Linux, Windows and macOS.
 //!
-//! Both scenes are the proving ground with 40 and with 160 characters
+//! All three scenes use the proving ground with 40 and with 160 characters
 //! (`sim::timing::crowd`). Every character starts with one lasting effect
 //! that changes nothing.
 //! - In the status scene the creatures are neutral. A status hook runs
@@ -10,32 +10,46 @@
 //!   to the effect's third number. The WASM guest is
 //!   `crates/wasm_host/guests/tally`, and the native hook is a closure that
 //!   does the same.
-//! - In the fight scene the creatures are hostile Jedi who attack the four
-//!   players with lightsabers. The damage hook is Sith Bleed's: its module
-//!   from `samples/mods/sith-bleed/wasm`, and its native copy. The lasting
-//!   effect has Sith Bleed's power row, so every lightsaber hit deals 10%
-//!   more damage.
+//! - In the fight scene with Sith Bleed's damage hook, the creatures are
+//!   hostile Jedi who attack the four players with lightsabers. The damage
+//!   hook is Sith Bleed's module from `samples/mods/sith-bleed/wasm` and
+//!   its native copy. The lasting effect has Sith Bleed's power row, so
+//!   every lightsaber hit deals 10% more damage.
+//! - In the fight scene with a lightsaber move hook, the same hostile Jedi
+//!   attack the four players with lightsabers. The move hook is the test
+//!   guest `crates/wasm_host/guests/doubler` (`kjk_eval_move`) and its
+//!   native copy. Unlike the other four hook sites, the lightsaber move
+//!   hook also runs during prediction ticks, so this scene measures its
+//!   cost inside the 50-tick client rewind as well.
 //!
 //! The tests assert that the hook ran at least once, and that the native
-//! hook and the guest end with the same hash. In the status scene they also
-//! assert that the native hook ends with another hash than the unhooked run.
-//! In the fight scene the four players are immortal and all four can reach 1
-//! vitality point in both runs over 10 seconds, so the final hash is not
-//! required to differ from the unhooked run. They never fail on a time.
-//! Without `KJK_WASM_TIMING` each scene runs one short run as that check.
-//! With `KJK_WASM_TIMING` set to a file, each runs the full measurement,
-//! prints its table and appends the table to the file. The workflow sets the
-//! file to the job's summary. The hook's calls are counted in a run of their
-//! own, so that the timed native hook does no more than the guest does.
+//! hook and the guest end with the same hash. For the lightsaber move hook,
+//! the test also asserts that the hook ran during both authority steps and
+//! rewind prediction steps. In the status and move-hook scenes the tests
+//! assert that the native hook ends with another hash than the unhooked
+//! run. In the Sith Bleed fight scene the four players are immortal and all
+//! four can reach 1 vitality point in both runs over 10 seconds, so the
+//! final hash is not required to differ from the unhooked run. They never
+//! fail on a time. Without `KJK_WASM_TIMING` each scene runs one short run
+//! as that check. With `KJK_WASM_TIMING` set to a file, each runs the full
+//! measurement, prints its table and appends the table to the file. The
+//! workflow sets the file to the job's summary. The hook's calls are
+//! counted in a run of their own, so that the timed native hook does no
+//! more than the guest does.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use sim::determinism::pilot;
-use sim::hooks::{DamageCtx, DamageHook, DamageMod, HookKey, Hooks, LastingView, StatDelta};
+use sim::hooks::{
+    DamageCtx, DamageHook, DamageMod, HookKey, HookList, Hooks, LastingView, MoveActor, MoveMod,
+    SaberMove, StatDelta, StatusEffect,
+};
 use sim::timing::{Case, Input, Scene, WARM_UP_SECONDS, crowd, header, rows, time};
 use sim::{SimWorld, TickRate};
-use wasm_host::{Guest, GuestHandle, Host, WasmDamageHook, WasmStatusEffect, validate};
+use wasm_host::{
+    Guest, GuestHandle, Host, WasmDamageHook, WasmSaberMove, WasmStatusEffect, validate,
+};
 
 /// The character counts measured: the 4 players and the creatures.
 const COUNTS: [u32; 2] = [40, 160];
@@ -63,26 +77,11 @@ const KEY: HookKey = HookKey {
     entry: 0,
 };
 
-/// Hooks with `status` as the one status hook, or `damage` as the one
-/// damage hook.
-fn one_hook(
-    status: Option<Box<dyn sim::hooks::StatusEffect>>,
-    damage: Option<Box<dyn DamageHook>>,
-) -> Hooks {
-    let mut hooks = Hooks::default();
-    if let Some(hook) = status {
-        hooks
-            .status
-            .insert(KEY, hook)
-            .expect("an empty list takes a hook");
-    }
-    if let Some(hook) = damage {
-        hooks
-            .damage
-            .insert(KEY, hook)
-            .expect("an empty list takes a hook");
-    }
-    hooks
+/// A hook list with only `hook`, at `KEY`.
+fn listed<H: ?Sized>(hook: Box<H>) -> HookList<H> {
+    let mut list = HookList::new();
+    list.insert(KEY, hook).expect("an empty list takes a hook");
+    list
 }
 
 /// A validated, loaded module.
@@ -106,9 +105,15 @@ struct Hooked<'a> {
     row: u16,
     /// Whether the hooked run must end with another hash than the unhooked
     /// run. True for the status scene, where every slot's third number grows
-    /// each step. False for the fight scene, where the four immortal players
-    /// can all reach 1 vitality point in both runs over 10 seconds.
+    /// each step, and for the lightsaber move scene, where swing timing
+    /// changes. False for Sith Bleed's damage hook in the fight scene, where
+    /// the four immortal players can all reach 1 vitality point in both runs
+    /// over 10 seconds.
     changes_end: bool,
+    /// Whether this kind of hook also runs during a rewind's prediction
+    /// steps. True for the lightsaber move hook, and false for the status
+    /// and damage hooks.
+    runs_in_rewind: bool,
     native: &'a dyn Fn(Option<Arc<AtomicU64>>) -> Hooks,
     wasm: &'a dyn Fn() -> Hooks,
     handle: &'a GuestHandle,
@@ -160,9 +165,6 @@ fn measure(hooked: &Hooked) {
             },
         ];
         let timed = time(&scene, &cases, runs);
-        // A rewind's steps are predictions, and a prediction runs neither
-        // kind of hook (`world::harm::hurt` returns at once), so only the
-        // authority's steps, the warm-up's included, are counted.
         let calls = Arc::new(AtomicU64::new(0));
         let counted = || (hooked.native)(Some(calls.clone()));
         let counting = [Case {
@@ -171,25 +173,63 @@ fn measure(hooked: &Hooked) {
         }];
         let check = time(&scene, &counting, 1);
         let steps = u64::from(rate.hz()) * WARM_UP_SECONDS + ticks;
-        let made = calls.load(Ordering::Relaxed);
-        let calls = format!(
-            "{count} characters: {:.2} hook calls in a step of the authority",
-            made as f64 / steps as f64
-        );
-        assert!(made > 0, "{calls}: the hook ran");
+        let total = calls.load(Ordering::Relaxed);
+        let (authority, rewind) = if hooked.runs_in_rewind {
+            // Count authority calls in a second un-timed pass with no rewind
+            // so the timed runs carry no atomic counter overhead.
+            let authority_calls = Arc::new(AtomicU64::new(0));
+            let counted_authority = || (hooked.native)(Some(authority_calls.clone()));
+            let no_rewind = Scene { rewind: 0, ..scene };
+            let counting_authority = [Case {
+                name: "native hook, authority only",
+                hooks: &counted_authority,
+            }];
+            let authority_check = time(&no_rewind, &counting_authority, 1);
+            assert_eq!(
+                timed[1].end, authority_check[0].end,
+                "skipping the rewind changes nothing in the authority steps"
+            );
+            let authority = authority_calls.load(Ordering::Relaxed);
+            let rewind = total
+                .checked_sub(authority)
+                .expect("a run with a rewind makes at least as many calls as one without");
+            (authority, rewind)
+        } else {
+            // A rewind's steps are predictions, and a prediction runs neither
+            // status nor damage hooks (`world::harm::hurt` returns at once),
+            // so only the authority's steps, the warm-up's included, are
+            // counted.
+            (total, 0)
+        };
+        let summary = if hooked.runs_in_rewind {
+            format!(
+                "With {count} characters, the hook ran {authority} times across {steps} authority steps ({:.2} per step) and {rewind} times across {REWIND} rewind steps ({:.2} per step)",
+                authority as f64 / steps as f64,
+                rewind as f64 / REWIND as f64
+            )
+        } else {
+            format!(
+                "{count} characters: {:.2} hook calls in a step of the authority",
+                authority as f64 / steps as f64
+            )
+        };
+        assert!(authority > 0, "{summary}: the hook ran on the authority");
+        if hooked.runs_in_rewind {
+            assert!(rewind > 0, "{summary}: the hook ran during the rewind");
+        }
         if hooked.changes_end {
             assert_ne!(
                 timed[0].end, timed[1].end,
-                "{calls}: the native hook changes the world"
+                "{summary}: the native hook changes the world"
             );
         }
         assert_eq!(
             timed[1].end, timed[2].end,
-            "{calls}: the native hook and the guest end alike"
+            "{summary}: the native hook and the guest end alike"
         );
         assert_eq!(
             timed[1].end, check[0].end,
-            "{calls}: counting the calls changes nothing"
+            "{summary}: counting the calls changes nothing"
         );
         let handle = hooked.handle;
         assert_eq!(
@@ -199,7 +239,7 @@ fn measure(hooked: &Hooked) {
             handle.last_fault()
         );
         table.push_str(&rows(count as usize, &timed));
-        calls_per_step.push(calls);
+        calls_per_step.push(summary);
     }
     let table = format!("{table}\n{}.\n\n", calls_per_step.join(". "));
     print!("{table}");
@@ -231,17 +271,24 @@ fn status_hook_step_time() {
             }
             slot.third = slot.third.wrapping_add(dt_ms);
         };
-        one_hook(Some(Box::new(tally)), None)
+        Hooks {
+            status: listed(Box::new(tally) as Box<dyn StatusEffect>),
+            ..Hooks::default()
+        }
     };
     let wasm = || {
         let hook = WasmStatusEffect::new(&handle).expect("the guest exports `kjk_tick`");
-        one_hook(Some(Box::new(hook)), None)
+        Hooks {
+            status: listed(Box::new(hook) as Box<dyn StatusEffect>),
+            ..Hooks::default()
+        }
     };
     measure(&Hooked {
         title: "Status hook on every character",
         fight: false,
         row: 0,
         changes_end: true,
+        runs_in_rewind: false,
         native: &native,
         wasm: &wasm,
         handle: &handle,
@@ -274,17 +321,75 @@ fn sith_bleed_fight_step_time() {
                 },
             ),
         };
-        one_hook(None, Some(hook))
+        Hooks {
+            damage: listed(hook),
+            ..Hooks::default()
+        }
     };
     let wasm = || {
         let hook = WasmDamageHook::new(&handle).expect("the module exports `kjk_on_damage`");
-        one_hook(None, Some(Box::new(hook)))
+        Hooks {
+            damage: listed(Box::new(hook) as Box<dyn DamageHook>),
+            ..Hooks::default()
+        }
     };
     measure(&Hooked {
         title: "Sith Bleed's damage hook in a lightsaber fight",
         fight: true,
         row: BLEED_ROW,
         changes_end: false,
+        runs_in_rewind: false,
+        native: &native,
+        wasm: &wasm,
+        handle: &handle,
+    });
+}
+
+/// The fight scene with a lightsaber move hook: native and as the WASM
+/// guest `doubler` (`kjk_eval_move`). Unlike the other four hook sites, the
+/// lightsaber move hook runs during prediction ticks as well, so this test
+/// asserts that the hook runs in both authority steps and the 50-tick
+/// client rewind, changes the end hash relative to an unhooked run, and
+/// ends with the same hash natively and in WASM. With `KJK_WASM_TIMING`
+/// set, the step and rewind times are printed and appended to the file it
+/// names. (proposed 2026-12-06, awaiting approval)
+#[test]
+fn saber_move_hook_rewind_time() {
+    let Some(handle) = guest("doubler") else {
+        return;
+    };
+    let eval = |actor: &MoveActor, factors: &mut MoveMod| {
+        factors.damage_permille *= 2;
+        factors.swing_time_permille =
+            900 + 10 * u32::from(actor.style) + u32::from(actor.stance_set);
+        factors.block_cost_permille += u32::from(actor.saber_move);
+    };
+    let native = |calls: Option<Arc<AtomicU64>>| {
+        let hook: Box<dyn SaberMove> = match calls {
+            None => Box::new(eval),
+            Some(calls) => Box::new(move |actor: &MoveActor, factors: &mut MoveMod| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                eval(actor, factors);
+            }),
+        };
+        Hooks {
+            saber_move: listed(hook),
+            ..Hooks::default()
+        }
+    };
+    let wasm = || {
+        let hook = WasmSaberMove::new(&handle).expect("the guest exports `kjk_eval_move`");
+        Hooks {
+            saber_move: listed(Box::new(hook) as Box<dyn SaberMove>),
+            ..Hooks::default()
+        }
+    };
+    measure(&Hooked {
+        title: "Lightsaber move hook in a lightsaber fight and rewind",
+        fight: true,
+        row: 0,
+        changes_end: true,
+        runs_in_rewind: true,
         native: &native,
         wasm: &wasm,
         handle: &handle,

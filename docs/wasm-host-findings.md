@@ -229,7 +229,7 @@ authority. A client's rewind therefore runs a mod's lightsaber move hook
 again for every tick it steps again. The first version of this document
 said that a rewind runs no hook, which was wrong for that hook.
 
-The scenes measured here register no lightsaber move hook. Their rewinds
+The status and fight scenes register no lightsaber move hook. Their rewinds
 therefore ran no hook. Every rewind time is within 3% of the case with no
 hooks on this Mac. On the runners, some rewinds differ by 5% to 14% in
 either direction, which is noise, since the same hooks did not run. A
@@ -237,9 +237,29 @@ rewind of 50 ticks takes 41.2 ms in the status scene at 160 characters on
 this Mac, with or without hooks. That time comes from the scene and not
 from the mods.
 
-A mod with a lightsaber move hook was not timed in a rewind. Its hook runs
-once for each character that starts a lightsaber move in a tick. That is
-far less often than once for each character in each tick.
+The third test in `phase2a3_wasm_timing` (`saber_move_hook_rewind_time`)
+measures a lightsaber move hook in the fight scene and in its 50-tick
+rewind, using `doubler`'s `kjk_eval_move` and an identical native Rust
+closure. On this Mac (median of 7 release runs at 125 Hz, 1,250 timed ticks
+and a 50-tick rewind), the hook ran 531 times across 1,375 authority steps
+and 6 times across the 50 rewind ticks at 40 characters. At 160 characters
+it ran 2,424 times across 1,375 authority steps and 24 times across the 50
+rewind ticks. The native hook and the WASM guest ended with the same
+snapshot hash at both sizes.
+
+| Characters | Case | Step (µs) | Rewind of 50 ticks (µs) | Rewind added |
+|---|---|---|---|---|
+| 40 | No hooks | 441.8 | 13914 | +0.0% |
+| 40 | Native hook | 431.7 | 15904 | +14.3% |
+| 40 | WASM hook | 408.3 | 15472 | +11.2% |
+| 160 | No hooks | 2659.1 | 91441 | +0.0% |
+| 160 | Native hook | 2507.0 | 96398 | +5.4% |
+| 160 | WASM hook | 2665.6 | 95029 | +3.9% |
+
+Both the native hook and the WASM hook shorten swing times in that scene, so
+the fighters start slightly more swings during the rewind than with no
+hooks. The WASM guest adds no measurable overhead over the native hook in
+the 50-tick rewind.
 
 ## Step time with no mod
 
@@ -360,6 +380,18 @@ repeated after this change.
   it out.
 - **`kjk mod test --verify-determinism`.** Pull request 2A.3b left it out.
   It would check that a mod's hooks make the sim step alike on every run.
-- **Not verified.** A real co-op join between two builds with a WASM mod,
-  `kjk mod build` outside the repository, and a lightsaber move hook timed
-  in a rewind.
+- **Verified locally on this Mac.** Two headless processes (`kjk host
+  --headless --profile` and `kjk join --headless --profile`) joined over
+  UDP on `127.0.0.1` in KOTOR 2's `202tel` with both `sith-bleed` (WASM)
+  and `form-zero` (mod lightsaber style) loaded, exchanged live snapshots,
+  and refused a guest with altered `.wasm` bytes with `GameData` naming
+  `["profile", "wasm"]`. `kjk mod build` built cleanly from folders outside
+  the repository with an absolute path to `mod_abi`, a standalone vendored
+  copy of `mod_abi`, and a `git` dependency, producing the same 491-byte
+  module in all three modes. The lightsaber move hook was timed in a
+  50-tick rewind (above), and `kjk sim probes --only "sith bleed"` ran all
+  five hooks as WASM on KOTOR 2 `202tel` data with native hash parity.
+- **Not yet verified.** Two-machine co-op across different operating
+  systems, and live co-op binding of a mod lightsaber style on a machine
+  with Movie Duels skeletons installed (this Mac has no Movie Duels
+  skeletons).

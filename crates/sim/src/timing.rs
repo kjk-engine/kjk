@@ -23,7 +23,8 @@
 //! once), the power hook (`scripts::scripts` runs only on the authority)
 //! and the enemy tactic hook (`minds::think` runs only on the authority).
 //! The lightsaber move hook runs in a prediction too, in `move_actors` and
-//! `sabers::sabers`. The scenes here register no lightsaber move hook.
+//! `sabers::sabers`. The move-hook test in `phase2a3_wasm_timing` registers
+//! one to measure its cost in a rewind.
 
 use std::time::{Duration, Instant};
 

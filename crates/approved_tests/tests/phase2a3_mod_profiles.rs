@@ -994,3 +994,180 @@ fn mod_build_replaces_symlink_at_module_path() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Removes scratch folders when a test returns or panics.
+#[cfg(feature = "rig")]
+struct TempCleanup(Vec<PathBuf>);
+
+#[cfg(feature = "rig")]
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+/// Escapes `path` for a double-quoted TOML string.
+#[cfg(feature = "rig")]
+fn toml_path(path: &std::path::Path) -> String {
+    path.to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+}
+
+/// Copies the sample mod into `dest` without its `Cargo.lock`, rewrites its
+/// mod ID to `id`, and points its `mod_abi` dependency at `mod_abi_dep`.
+#[cfg(feature = "rig")]
+fn stage_external_mod(
+    sample: &std::path::Path,
+    dest: &std::path::Path,
+    id: &str,
+    mod_abi_dep: &str,
+) {
+    std::fs::create_dir_all(dest).expect("the external mod folder");
+    copy_folder(&sample.join("wasm"), &dest.join("wasm"));
+    let _ = std::fs::remove_file(dest.join("wasm/Cargo.lock"));
+    copy_folder(&sample.join("rules"), &dest.join("rules"));
+
+    let manifest = std::fs::read_to_string(sample.join("mod.toml"))
+        .expect("the sample's manifest")
+        .replace("id = \"sith-bleed\"", &format!("id = \"{id}\""))
+        .replace("records = true", "records = false")
+        .replace("assets = true", "assets = false");
+    std::fs::write(dest.join("mod.toml"), manifest).expect("the external mod's manifest");
+
+    let rules = std::fs::read_to_string(dest.join("rules/balance.toml"))
+        .expect("the sample's rule file")
+        .replace("[mods.sith-bleed]", &format!("[mods.{id}]"));
+    std::fs::write(dest.join("rules/balance.toml"), rules).expect("the external mod's rule file");
+
+    let cargo_toml = std::fs::read_to_string(dest.join("wasm/Cargo.toml"))
+        .expect("the sample's module manifest")
+        .replace("../../../../crates/mod_abi", mod_abi_dep);
+    std::fs::write(dest.join("wasm/Cargo.toml"), cargo_toml)
+        .expect("the external mod's module manifest");
+}
+
+/// `kjk mod build` builds a mod stored outside the kjk repository when it
+/// depends on a standalone vendored copy of `mod_abi` or on an absolute path
+/// to `crates/mod_abi`. Both builds start without a `Cargo.lock`, rebuild
+/// cleanly once Cargo writes one, leave no `target` folder inside the mod
+/// folder, pass `kjk mod check`, and produce identical module bytes.
+/// (proposed 2026-12-06, awaiting approval)
+#[cfg(feature = "rig")]
+#[test]
+fn mod_build_works_outside_the_repository() {
+    let workspace = approved_tests::workspace();
+    let sample = workspace.join("samples/mods/sith-bleed");
+    if let Err(why) = kjk::cli_mod_wasm::target_ready(&sample.join("wasm")) {
+        eprintln!("skipped: {why}");
+        return;
+    }
+
+    let vendored_id = format!("sith-bleed-ext-vendored-{}", std::process::id());
+    let path_id = format!("sith-bleed-ext-path-{}", std::process::id());
+    let root = std::env::temp_dir().join(format!("kjk-ext-mod-build-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).expect("the external scratch folder");
+    let mut cleanup = TempCleanup(vec![root.clone()]);
+
+    let workspace_real = workspace.canonicalize().expect("the repository path");
+    let root_real = root.canonicalize().expect("the external scratch path");
+    assert!(
+        !root_real.starts_with(&workspace_real),
+        "scratch folder {} must sit outside the repository {}",
+        root_real.display(),
+        workspace_real.display()
+    );
+
+    let vendored_mod = root.join("vendored-mod");
+    stage_external_mod(&sample, &vendored_mod, &vendored_id, "../vendor/mod_abi");
+    cleanup.0.push(kjk::cli_mod_wasm::target_dir(
+        &vendored_id,
+        &vendored_mod.join("wasm"),
+    ));
+    copy_folder(
+        &workspace.join("crates/mod_abi"),
+        &vendored_mod.join("vendor/mod_abi"),
+    );
+
+    let first_build = kjk::cli_mod_wasm::build(&vendored_mod)
+        .expect("external mod with vendored mod_abi builds without Cargo.lock");
+    assert!(first_build.contains("kjk_on_damage"), "{first_build}");
+    let vendored_wasm = vendored_mod.join("sith_bleed.wasm");
+    assert!(vendored_wasm.is_file(), "the built module exists");
+    assert!(
+        vendored_mod.join("wasm/Cargo.lock").is_file(),
+        "cargo wrote Cargo.lock on the first build"
+    );
+    assert!(
+        !vendored_mod.join("target").exists() && !vendored_mod.join("wasm/target").exists(),
+        "no target folder is created inside the vendored mod folder"
+    );
+    let vendored_bytes = std::fs::read(&vendored_wasm).expect("the vendored module's bytes");
+
+    kjk::cli_mod_wasm::build(&vendored_mod)
+        .expect("external mod with vendored mod_abi rebuilds with Cargo.lock");
+    assert_eq!(
+        std::fs::read(&vendored_wasm).expect("rebuilt module bytes"),
+        vendored_bytes,
+        "rebuilding with Cargo.lock produces the same module bytes"
+    );
+
+    let (check_code, check_output) =
+        kjk::cli_mod::exec_check(&vendored_mod, kjk::cli_mod::OutputFormat::Text, true);
+    assert_eq!(
+        check_code,
+        std::process::ExitCode::SUCCESS,
+        "kjk mod check passes on the external vendored mod: {check_output}"
+    );
+    let manifest =
+        ModManifest::from_file(&vendored_mod.join("mod.toml")).expect("the vendored mod manifest");
+    let mut book = RuleBook::defaults();
+    book.apply_mod_toml(
+        &format!("[mods.{vendored_id}]\nsaber_bonus = 10\n"),
+        &vendored_id,
+    )
+    .expect("the vendored mod rule");
+    let checked = kjk::cli_mod_wasm::checked(&manifest, &vendored_mod, &book)
+        .expect("wasm validation passes on the external vendored mod");
+    assert_eq!(
+        checked,
+        Some((vec!["kjk_on_damage".to_string()], "the module file"))
+    );
+
+    let abs_mod_abi = workspace
+        .join("crates/mod_abi")
+        .canonicalize()
+        .expect("crates/mod_abi path");
+    let path_mod = root.join("another-external-mod");
+    stage_external_mod(&sample, &path_mod, &path_id, &toml_path(&abs_mod_abi));
+    cleanup.0.push(kjk::cli_mod_wasm::target_dir(
+        &path_id,
+        &path_mod.join("wasm"),
+    ));
+
+    let second_build = kjk::cli_mod_wasm::build(&path_mod)
+        .expect("external mod with absolute mod_abi path builds");
+    assert!(second_build.contains("kjk_on_damage"), "{second_build}");
+    let path_wasm = path_mod.join("sith_bleed.wasm");
+    assert!(path_wasm.is_file(), "the second built module exists");
+    assert!(
+        !path_mod.join("target").exists() && !path_mod.join("wasm/target").exists(),
+        "no target folder is created inside the second external mod folder"
+    );
+    let path_bytes = std::fs::read(&path_wasm).expect("the second module's bytes");
+    assert_eq!(
+        vendored_bytes, path_bytes,
+        "two external folders produce identical deterministic module bytes"
+    );
+
+    let (second_check_code, second_check_output) =
+        kjk::cli_mod::exec_check(&path_mod, kjk::cli_mod::OutputFormat::Text, true);
+    assert_eq!(
+        second_check_code,
+        std::process::ExitCode::SUCCESS,
+        "kjk mod check passes on the second external mod: {second_check_output}"
+    );
+}
