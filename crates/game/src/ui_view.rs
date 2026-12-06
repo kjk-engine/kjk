@@ -2065,13 +2065,14 @@ fn rest_scene(
     }
 }
 
-/// The graphics menu's datapad body is made ahead on another thread when
-/// the options page opens during play on a window the datapad docks in,
-/// and let go once neither the options page nor the graphics menu is open
-/// (`ui::components::datapad`).
+/// The datapad's body is made ahead on another thread when a page that a
+/// screen drawn in the datapad opens from opens during play, on a window
+/// the datapad docks in. It is let go once neither that page nor a screen
+/// drawn in the datapad is open (`ui::components::datapad`).
 fn datapad_art(mut ui: ResMut<Ui>, mut open: Local<bool>) {
-    let in_game = ui.stack.has("options_in_game");
-    let now = in_game || ui.stack.has("options_graphics");
+    let open_any = |names: &[&str]| names.iter().any(|name| ui.stack.has(name));
+    let in_game = open_any(&ui::screens::DATAPAD_FROM);
+    let now = in_game || open_any(&ui::screens::IN_DATAPAD);
     if now == *open {
         return;
     }

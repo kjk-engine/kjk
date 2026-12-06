@@ -50,6 +50,12 @@ pub mod upgrade;
 pub mod wheel;
 pub mod workbench;
 
+/// The screens drawn in the datapad during play (`components::datapad`).
+pub const IN_DATAPAD: [&str; 1] = [graphics::GRAPHICS];
+/// The pages a screen drawn in the datapad opens from during play. While
+/// one is open, the datapad's body is made ahead and kept.
+pub const DATAPAD_FROM: [&str; 1] = ["options_in_game"];
+
 use crate::intent::Intent;
 use crate::screen::{Screen, ScreenId};
 use crate::vm::ViewModel;
@@ -175,7 +181,7 @@ pub const SCREENS: &[Registered] = &[
     screen("options_keymap", |vm| {
         boxed(key_mapping::KeyMapping::new(vm))
     }),
-    screen("options_graphics", |vm| boxed(graphics::Graphics::new(vm)))
+    screen(graphics::GRAPHICS, |vm| boxed(graphics::Graphics::new(vm)))
         .stands_in(graphics::stand_in),
     screen(keep_settings::KEEP_SETTINGS, |vm| {
         boxed(keep_settings::KeepSettings::new(vm))

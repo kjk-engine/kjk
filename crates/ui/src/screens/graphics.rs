@@ -47,7 +47,7 @@ use crate::intent::{GuiSound, Intent};
 use crate::layout_files::Numbered;
 use crate::motion::{Motion, Move};
 use crate::paint::{ControlState, ListView, Look, Row as ListRow};
-use crate::screen::{Pointer, Screen, ScreenId, Visit};
+use crate::screen::{Pointer, Remembered, Screen, ScreenId, Visit};
 use crate::screens::key_mapping;
 use crate::screens::options::{
     ANISOTROPY_KEY, ANTIALIAS, AO_KEY, BAKED, CLOTH_KEY, FRAME_LIMIT, LIGHTING_KEY, SHADOWS_KEY,
@@ -57,21 +57,13 @@ use crate::skin::Source;
 use crate::strings;
 use crate::vm::{DisplayChoice, ViewModel};
 
+/// The graphics menu's screen.
+pub const GRAPHICS: &str = "options_graphics";
+
 const DATAPAD: &str = "kjk:graphics_datapad";
 const PAGE: &str = "kjk:graphics_page";
 
-/// The narrowest window, as its width over its height, that the datapad is
-/// drawn in. A narrower one, such as a 4:3 window, leaves too little of the
-/// world beside it, so the menu is the page there.
-const DATAPAD_SHAPE: f32 = 1.5;
-
-/// Whether the graphics menu docks as the datapad beside the world on a
-/// window of `window` pixels: the window is at least `DATAPAD_SHAPE` wide,
-/// and no conversation or cutscene holds the screen. A window with no
-/// height, as one not yet sized, has no datapad.
-pub fn docks(window: (f32, f32), vm: &ViewModel) -> bool {
-    window.1 > 0.0 && window.0 >= window.1 * DATAPAD_SHAPE && vm.dialog.is_none() && !vm.camera_feed
-}
+pub use crate::components::datapad::docks;
 
 /// The tabs, their buttons, and what each one's Defaults button resets
 /// (`game::settings`).
@@ -1753,7 +1745,7 @@ const ARROW_REACH: i32 = 30;
 
 impl Screen for Graphics {
     fn id(&self) -> ScreenId {
-        ScreenId("options_graphics")
+        ScreenId(GRAPHICS)
     }
 
     fn layout(&self) -> &str {
@@ -1768,9 +1760,9 @@ impl Screen for Graphics {
     }
 
     fn recall(&mut self, visit: &Visit) {
-        self.page_chosen = visit.graphics_page;
+        self.page_chosen = visit.page(GRAPHICS);
         if !self.placed {
-            self.tab = visit.graphics_tab.min(TABS.len() - 1);
+            self.tab = visit.tab(GRAPHICS).min(TABS.len() - 1);
         }
     }
 
@@ -1979,9 +1971,10 @@ impl Screen for Graphics {
         if let Some(tab) = TABS.iter().position(|(button, ..)| *button == tag) {
             if tab != self.tab {
                 self.open_tab(tab);
-                out.push(Intent::Remember(Visit {
-                    graphics_page: self.page_chosen,
-                    graphics_tab: tab,
+                out.push(Intent::Remember(Remembered {
+                    screen: GRAPHICS,
+                    page: self.page_chosen,
+                    tab,
                 }));
             }
             return;
@@ -2018,9 +2011,10 @@ impl Screen for Graphics {
                 self.refocus = "BTN_VIEW";
                 self.refocus_row = self.focus.is_some();
                 self.page_chosen = page;
-                out.push(Intent::Remember(Visit {
-                    graphics_page: page,
-                    graphics_tab: self.tab,
+                out.push(Intent::Remember(Remembered {
+                    screen: GRAPHICS,
+                    page,
+                    tab: self.tab,
                 }));
                 if page {
                     self.view = View::PageInPlay;

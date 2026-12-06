@@ -352,7 +352,7 @@ pub enum Intent {
     CloseAll,
     /// What the player chose in this visit to the menus, kept until the
     /// last screen closes (`screen::Visit`).
-    Remember(crate::screen::Visit),
+    Remember(crate::screen::Remembered),
     Session(SessionIntent),
     /// Something a player did in the co-op lobby (`screens::lobby`).
     Lobby(LobbyIntent),

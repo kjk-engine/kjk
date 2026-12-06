@@ -493,7 +493,7 @@ impl Run<'_> {
         if !allowed {
             self.breaks.push(format!("{when}: stack {screens:?}"));
         }
-        if !self.stack.is_open() && self.stack.visit().graphics_page {
+        if !self.stack.is_open() && self.stack.visit().page("options_graphics") {
             self.breaks
                 .push(format!("{when}: play resumed with the page remembered"));
         }
@@ -544,7 +544,7 @@ impl Run<'_> {
                 .find(|(screen, _)| screen.0 == GRAPHICS)
                 .map(|(_, layout)| layout.to_string());
             let wide = ui::screens::graphics::docks(self.window, &self.vm);
-            let page = self.stack.visit().graphics_page;
+            let page = self.stack.visit().page("options_graphics");
             let want = if self.playing && wide && !page {
                 DATAPAD
             } else {
@@ -651,7 +651,7 @@ pub fn monkey(
                         "{at}: {described} -> {:?} {:?} page {} motion {:?} window {:?}",
                         run.screens(),
                         run.stack.layouts().last(),
-                        run.stack.visit().graphics_page,
+                        run.stack.visit().page("options_graphics"),
                         run.stack.motion().map(|motion| motion.kind),
                         run.window
                     );
@@ -775,7 +775,7 @@ fn replay_steps(
             "{step} -> {:?} {:?} page {} motion {:?}",
             run.screens(),
             run.stack.layouts().last(),
-            run.stack.visit().graphics_page,
+            run.stack.visit().page("options_graphics"),
             run.stack
                 .motion()
                 .map(|motion| (motion.kind, motion.out, motion.beside, motion.hud))

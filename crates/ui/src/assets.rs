@@ -291,6 +291,9 @@ pub struct FontSheet {
 
 pub struct GuiAssets {
     pub game: Game,
+    /// What the datapad keeps of its body while the options pages are open
+    /// during play (`components::datapad::Cache`).
+    datapad: crate::components::datapad::Cache,
     skin: Option<Skin>,
     /// The install's files, its resolver without a module, and the module
     /// whose own files count too.
@@ -431,6 +434,7 @@ impl GuiAssets {
             font_faults: Default::default(),
             sizing: Sizing::default(),
             overrides: false,
+            datapad: crate::components::datapad::Cache::default(),
         }
     }
 
@@ -690,17 +694,28 @@ impl GuiAssets {
     /// for one of the campaign's own world (`skin::own`), which a KOTOR 2
     /// campaign names as KOTOR 2 does (`skin::moved`).
     pub fn screen_layout(&self, name: &str) -> Result<(Gui, Source), String> {
+        self.placed_screen_layout(name)
+            .map(|(gui, source, _)| (gui, source))
+    }
+
+    /// `screen_layout`, with where a standalone layout is placed in the
+    /// window when its file says (`layout_files::Dock`).
+    pub fn placed_screen_layout(
+        &self,
+        name: &str,
+    ) -> Result<(Gui, Source, Option<layout_files::Dock>), String> {
         if let Some(read) = layout_files::standalone_text(name) {
-            return Ok((self.standalone_layout(read?)?, Source::Skin));
+            let (gui, dock) = self.standalone_layout(read?)?;
+            return Ok((gui, Source::Skin, dock));
         }
         if skin::own(name) {
             let mut gui = GuiAssets::layout(self, &self.own_layout_name(name))?;
             self.override_layout(name, &mut gui)?;
-            return Ok((gui, Source::Campaign));
+            return Ok((gui, Source::Campaign, None));
         }
         let mut gui = self.skin_layout(name)?;
         self.override_layout(name, &mut gui)?;
-        Ok((gui, Source::Skin))
+        Ok((gui, Source::Skin, None))
     }
 
     /// Whether kjk's overrides of KOTOR's layouts are applied from now on.
@@ -769,15 +784,23 @@ impl GuiAssets {
     }
 
     /// The layout of the standalone file `label` of text `text`
-    /// (`layout_files::standalone_text`), built from KOTOR 2's parts.
-    fn standalone_layout(&self, (label, text): (String, String)) -> Result<Gui, String> {
+    /// (`layout_files::standalone_text`), built from KOTOR 2's parts, and
+    /// where the file places it in the window.
+    fn standalone_layout(
+        &self,
+        (label, text): (String, String),
+    ) -> Result<(Gui, Option<layout_files::Dock>), String> {
         let tokens = layout_files::Tokens::read()?;
         let file = layout_files::parse(&label, &text, &tokens)?;
         let gui = layout_files::standalone_gui(&label, &file, &tokens, &mut |part| {
             self.skin_layout(part)
         })?;
         self.check_fonts(&label, &gui, &tokens, None)?;
-        Ok(gui)
+        let dock = match &file {
+            layout_files::File::Standalone { root, .. } => root.dock,
+            layout_files::File::Override { .. } => None,
+        };
+        Ok((gui, dock))
     }
 
     /// The name the campaign's own layout for `name` has: `name` where the
@@ -901,14 +924,14 @@ impl GuiAssets {
     /// Makes the datapad's body for a window `high` physical pixels high
     /// ahead of its first frame (`components::datapad::prepare`).
     pub fn prepare_datapad(&self, high: u32) {
-        crate::components::datapad::prepare(self.recoloured(Source::Skin), high);
+        self.datapad.prepare(self.recoloured(Source::Skin), high);
     }
 
     /// The datapad's bodies let go. Each is a few megabytes, made for one
     /// window height, and the game draws none once the options pages close.
     pub fn release_datapad(&mut self) {
         self.release_made(is_datapad_sized);
-        crate::components::datapad::release();
+        self.datapad.release();
     }
 
     /// The datapad's bodies made so far let go, as `release_datapad` does,
@@ -1699,9 +1722,11 @@ impl GuiAssets {
         // A pad's buttons and the headgear eye are drawn here, not read
         // (`icons::MADE`). A mod's own picture of the datapad wins over
         // kjk's.
+        let recoloured = self.recoloured(Source::Skin);
         let drawn = self
             .datapad_mod(source, name)
-            .or_else(|| crate::icons::made(name, self.recoloured(Source::Skin)));
+            .or_else(|| self.datapad.made(name, recoloured))
+            .or_else(|| crate::icons::made(name, recoloured));
         if let Some((width, height, rgba)) = drawn {
             return Some((
                 Loaded {
@@ -1824,21 +1849,26 @@ pub trait Assets: Textures {
     fn layout_is_mod(&self, _name: &str, _source: Source) -> bool {
         false
     }
-    /// Where the standalone layout `name` is placed in the window, when its
-    /// file says (`layout_files::Dock`).
-    fn layout_dock(&self, name: &str) -> Option<layout_files::Dock> {
-        let (label, text) = layout_files::standalone_text(name)?.ok()?;
-        let tokens = layout_files::Tokens::read().ok()?;
-        match layout_files::parse(&label, &text, &tokens).ok()? {
-            layout_files::File::Standalone { root, .. } => root.dock,
-            layout_files::File::Override { .. } => None,
-        }
+    /// `layout`, with where the layout is placed in the window when a
+    /// standalone layout's file says (`layout_files::Dock`), read with it.
+    fn placed_layout(
+        &mut self,
+        name: &str,
+    ) -> Result<(Gui, Source, Option<layout_files::Dock>), String> {
+        self.layout(name).map(|(gui, source)| (gui, source, None))
     }
 }
 
 impl Assets for GuiAssets {
     fn layout(&mut self, name: &str) -> Result<(Gui, Source), String> {
         self.screen_layout(name)
+    }
+
+    fn placed_layout(
+        &mut self,
+        name: &str,
+    ) -> Result<(Gui, Source, Option<layout_files::Dock>), String> {
+        self.placed_screen_layout(name)
     }
 
     /// The skin reads `name` by its KOTOR 2 name alone; the campaign reads

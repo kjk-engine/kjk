@@ -310,15 +310,60 @@ pub trait Screen: Send + Sync {
 }
 
 /// What the player chose earlier in one visit to the menus, from the first
-/// screen opened to the last one closed. The stack forgets it when the last
-/// screen closes, except `graphics_tab`, which lasts until the game closes.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// screen opened to the last one closed, for each screen by its name. The
+/// stack forgets the pages chosen when the last screen closes. The tabs
+/// last until the game closes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Visit {
-    /// The player chose the graphics menu's full-screen page over its
+    /// The screens whose full-screen page the player chose over their
     /// datapad (`screens::graphics`).
-    pub graphics_page: bool,
-    /// The graphics menu's tab that was open last.
-    pub graphics_tab: usize,
+    pages: std::collections::BTreeSet<&'static str>,
+    /// The tab that was open last on each screen with tabs.
+    tabs: std::collections::BTreeMap<&'static str, usize>,
+}
+
+impl Visit {
+    /// Whether the player chose `screen`'s full-screen page over its
+    /// datapad.
+    pub fn page(&self, screen: &str) -> bool {
+        self.pages.contains(screen)
+    }
+
+    /// The tab that was open last on `screen`, or its first.
+    pub fn tab(&self, screen: &str) -> usize {
+        self.tabs.get(screen).copied().unwrap_or(0)
+    }
+
+    /// Notes what the player chose on a screen (`Remembered`).
+    pub fn remember(&mut self, chose: Remembered) {
+        if chose.page {
+            self.pages.insert(chose.screen);
+        } else {
+            self.pages.remove(chose.screen);
+        }
+        if chose.tab == 0 {
+            self.tabs.remove(chose.screen);
+        } else {
+            self.tabs.insert(chose.screen, chose.tab);
+        }
+    }
+
+    /// The visit after the last screen closed: only the tabs are kept.
+    fn ended(&self) -> Visit {
+        Visit {
+            tabs: self.tabs.clone(),
+            ..Visit::default()
+        }
+    }
+}
+
+/// What the player chose on one screen in a visit to the menus
+/// (`Intent::Remember`): its full-screen page or its datapad, and its tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Remembered {
+    pub screen: &'static str,
+    pub page: bool,
+    pub tab: usize,
 }
 
 /// The pointer in a frame, as a screen that drags hears it
@@ -1210,10 +1255,7 @@ impl Stack {
     /// the player chose in it is forgotten (`Visit`).
     fn forget_if_closed(&mut self) {
         if self.entries.is_empty() {
-            self.visit = Visit {
-                graphics_tab: self.visit.graphics_tab,
-                ..Visit::default()
-            };
+            self.visit = self.visit.ended();
             self.motion = None;
             self.held.clear();
             self.before = None;
@@ -1224,8 +1266,8 @@ impl Stack {
     }
 
     /// What the player chose in this visit to the menus.
-    pub fn visit(&self) -> Visit {
-        self.visit
+    pub fn visit(&self) -> &Visit {
+        &self.visit
     }
 
     /// How the top screen moves in or out this frame, while it moves
@@ -1624,8 +1666,8 @@ impl Stack {
             }
             if entry.gui.is_none() {
                 entry.text_size = text_size;
-                match assets.layout(entry.screen.layout()) {
-                    Ok((mut gui, source)) => {
+                match assets.placed_layout(entry.screen.layout()) {
+                    Ok((mut gui, source, dock)) => {
                         match entry
                             .screen
                             .under()
@@ -1636,7 +1678,7 @@ impl Stack {
                             None => {}
                         }
                         entry.screen.shape(&mut gui);
-                        entry.dock = assets.layout_dock(entry.screen.layout());
+                        entry.dock = dock;
                         // The conversation is drawn outside the stack, and
                         // KOTOR 2 does not stretch its box either.
                         let name = entry.screen.layout();
@@ -1742,7 +1784,7 @@ impl Stack {
             .extend(due.into_iter().map(|(tag, _): (String, f32)| tag));
         let mut frame = Frame::default();
         let placed = Placement::of(vm, input.window);
-        let visit = self.visit;
+        let visit = self.visit.clone();
         for entry in &mut self.entries {
             entry.screen.recall(&visit);
             entry.screen.window(input.window, vm);
@@ -1834,7 +1876,7 @@ impl Stack {
                     }
                 }
                 Intent::CloseAll => self.clear(),
-                Intent::Remember(visit) => self.visit = visit,
+                Intent::Remember(chose) => self.visit.remember(chose),
                 Intent::Sound(sound) => frame.sounds.push(sound),
                 other => frame.intents.push(other),
             }

@@ -76,7 +76,10 @@ fn palettes(tokens: &Path) -> String {
         }
         let alpha = at["$value"]["alpha"].as_f64().unwrap_or(1.0);
         let rgb = colour(path);
-        format!("[{}, {alpha:?}]", rgb.trim_start_matches('[').trim_end_matches(']'))
+        format!(
+            "[{}, {alpha:?}]",
+            rgb.trim_start_matches('[').trim_end_matches(']')
+        )
     };
     for (token, name) in [
         ("datapad.glass", "DATAPAD_GLASS"),

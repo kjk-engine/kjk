@@ -2729,7 +2729,10 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     let arrived = (top_layout_and_move(&stack), arrived_frame.over.is_some());
 
     press(&mut stack, &mut step, "BTN_VIEW");
-    let fullscreen = (top_layout_and_move(&stack), stack.visit().graphics_page);
+    let fullscreen = (
+        top_layout_and_move(&stack),
+        stack.visit().page("options_graphics"),
+    );
     press(&mut stack, &mut step, "BTN_BACK");
     let back_at_once = top_layout_and_move(&stack);
     press(&mut stack, &mut step, "BTN_GRAPHICS");
@@ -2739,7 +2742,7 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     let viewing = (
         top_layout_and_move(&stack),
         viewing_frame.over.is_some(),
-        stack.visit().graphics_page,
+        stack.visit().page("options_graphics"),
     );
     let fading_frame = step(&mut stack, &[]);
     let fading = (top_layout_and_move(&stack), fading_frame.over.is_some());
@@ -2795,7 +2798,7 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     last_of_quiet_seconds(&mut stack, &mut step, 0.15);
     let hud = stack.motion().map(|motion| motion.hud);
     last_of_quiet_seconds(&mut stack, &mut step, 0.1);
-    let quit = (stack.is_open(), stack.visit());
+    let quit = (stack.is_open(), stack.visit().clone());
 
     stack.open("options_in_game", &playing);
     step(&mut stack, &[]);
@@ -2804,7 +2807,7 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     press(&mut stack, &mut step, "BTN_VIEW");
     press(&mut stack, &mut step, "BTN_BACK");
     press(&mut stack, &mut step, "BTN_EXIT");
-    let closed = (stack.is_open(), stack.visit());
+    let closed = (stack.is_open(), stack.visit().clone());
     stack.open("options_in_game", &playing);
     step(&mut stack, &[]);
     press(&mut stack, &mut step, "BTN_GRAPHICS");
@@ -3660,7 +3663,7 @@ pub(super) fn graphics_stray_input() -> Vec<Check> {
                 (frame.intents.into_iter()).filter(|intent| matches!(intent, Intent::Setting(..))),
             );
         }
-        quit_ends.push((key, stack.is_open(), stack.visit(), settings));
+        quit_ends.push((key, stack.is_open(), stack.visit().clone(), settings));
     }
 
     let mut back_in_move = Vec::new();
