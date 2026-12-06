@@ -407,7 +407,9 @@ fn composite(
         let fits = entry.still.as_ref().is_some_and(|still| {
             still.texture.size() == main.size() && still.texture.format() == main.format()
         });
-        if !fits {
+        if !fits && !composite.keep_world {
+            entry.still = None;
+        } else if !fits {
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("ui_composite_world_still"),
                 size: main.size(),

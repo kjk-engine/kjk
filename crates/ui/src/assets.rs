@@ -907,7 +907,7 @@ impl GuiAssets {
     /// The datapad's bodies let go. Each is a few megabytes, made for one
     /// window height, and the game draws none once the options pages close.
     pub fn release_datapad(&mut self) {
-        self.release_datapad_bodies();
+        self.release_made(is_datapad_sized);
         crate::components::datapad::release();
     }
 
@@ -921,9 +921,14 @@ impl GuiAssets {
     }
 
     fn release_datapad_bodies(&mut self) {
+        self.release_made(is_datapad_body);
+    }
+
+    /// The made textures `named` picks let go.
+    fn release_made(&mut self, named: fn(&str) -> bool) {
         let loaded = &mut self.loaded;
         self.names.retain(|(_, _, _, name), id| {
-            let made = is_datapad_body(name);
+            let made = named(name);
             if made && let Some(slot) = id.and_then(|id| loaded.get_mut(id.0 as usize - 1)) {
                 *slot = None;
             }
@@ -1723,6 +1728,15 @@ impl GuiAssets {
 fn is_datapad_body(name: &str) -> bool {
     name.strip_prefix(crate::components::datapad::PREFIX)
         .is_some_and(|name| name.starts_with(crate::components::datapad::BODY_NAME))
+}
+
+/// Whether the texture `name` is one the datapad makes for one window
+/// height: a body or the screen's scan lines (`components::datapad`).
+fn is_datapad_sized(name: &str) -> bool {
+    is_datapad_body(name)
+        || name
+            .strip_prefix(crate::components::datapad::PREFIX)
+            .is_some_and(|name| name.starts_with(crate::components::datapad::LINES))
 }
 
 /// Whether `font`'s upper-byte glyphs (`0xC0..=0xFF`, used for Cyrillic and
