@@ -2356,6 +2356,10 @@ impl Screen for Graphics {
         }
     }
 
+    fn back_button(&self) -> Option<&str> {
+        Some("BTN_BACK")
+    }
+
     /// The pad's X presses Fullscreen or View in Game.
     fn pad_x(&self) -> Option<&str> {
         Some("BTN_VIEW")
