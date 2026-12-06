@@ -38,10 +38,12 @@ pub(crate) struct Staged<'q, W> {
 }
 
 impl<'q, W: Transforms> Staged<'q, W> {
+    /// Starts with room for 64 nodes, about as many as a character's pose
+    /// writes, so the map seldom has to grow while a character is posed.
     pub(crate) fn new(world: &'q W) -> Self {
         Staged {
             world,
-            written: EntityHashMap::default(),
+            written: EntityHashMap::with_capacity(64),
         }
     }
 
