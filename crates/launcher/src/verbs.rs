@@ -2489,6 +2489,20 @@ pub(crate) enum SimVerb {
         /// of the same digest.
         #[arg(long)]
         profile: Option<std::path::PathBuf>,
+        /// Write the snapshot's bytes at every checkpoint, after every module
+        /// install, and at the end into this folder, for the converted replay
+        /// corpus check (`docs/EQUIVALENCE.md`).
+        #[arg(long)]
+        keep_checkpoints: Option<std::path::PathBuf>,
+        /// With `--keep-checkpoints`, keep every Nth periodic tick checkpoint
+        /// (module installs and the end are always kept).
+        #[arg(long, default_value_t = 1)]
+        keep_every: usize,
+        /// Decode an older recording with the converting reader and compare
+        /// `Snapshot::first_party_hash` against converted checkpoint snapshots
+        /// in this folder (`docs/EQUIVALENCE.md`).
+        #[arg(long)]
+        converted: Option<std::path::PathBuf>,
     },
     /// Step scripted commands, save, and print the hash a load must reach.
     Save {
@@ -2696,12 +2710,23 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
             world,
         } => sim_verbs::determinism(&world.setup(), ticks, expect.as_deref()),
         SimVerb::Record { file, ticks, world } => sim_verbs::record(&world.setup(), ticks, &file),
-        SimVerb::Replay { file, profile } => {
-            match crate::cli_profile::load_flag(profile.as_deref()) {
-                Ok(profile) => sim_verbs::replay(&discover(), &file, profile),
-                Err(code) => code,
-            }
-        }
+        SimVerb::Replay {
+            file,
+            profile,
+            keep_checkpoints,
+            keep_every,
+            converted,
+        } => match crate::cli_profile::load_flag(profile.as_deref()) {
+            Ok(profile) => sim_verbs::replay(
+                &discover(),
+                &file,
+                profile,
+                keep_checkpoints.as_deref(),
+                keep_every,
+                converted.as_deref(),
+            ),
+            Err(code) => code,
+        },
         SimVerb::Save {
             file,
             ticks,

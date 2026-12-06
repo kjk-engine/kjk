@@ -89,7 +89,7 @@ pub use install::{Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WID
 pub use install::{origin_at, probe_party_place};
 pub use instance::Instances;
 pub use rate::{Accumulator, MAX_CATCH_UP, TICK_HZ, TickRate};
-pub use replay::{Divergence, RecordedTick, Recorder, Recording};
+pub use replay::{CheckpointPoint, Divergence, RecordedTick, Recorder, Recording};
 pub use rules::RuleBook;
 pub use save::{FORMAT as SAVE_FORMAT, OLDEST as SAVE_OLDEST, Save, ScriptVmState, StoredVersions};
 #[cfg(feature = "probes")]

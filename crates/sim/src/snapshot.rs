@@ -1353,6 +1353,29 @@ impl Stash {
         }
     }
 
+    /// The BLAKE3 of their encoding with Phase 2B's added fields left out
+    /// (`Snapshot::first_party_hash`). Used only by the converted replay
+    /// check, never on the hot tick path.
+    pub fn first_party_digest(&self) -> [u8; 32] {
+        match self {
+            Stash::Full(left) => {
+                if left.modules.is_empty() {
+                    return Self::empty_digest();
+                }
+                let mut out = Writer::default();
+                out.u32(u32::try_from(left.modules.len()).expect("fewer than 2^32 modules"));
+                for stashed in &left.modules {
+                    encode_place_first_party(Some(&stashed.place), &mut out);
+                    encode_entities_first_party(&stashed.entities, &mut out);
+                    encode_spawned(&stashed.spawned, &mut out);
+                    crate::reconcile::encode(stashed.roster.as_deref(), &mut out);
+                }
+                *blake3::hash(&out.0).as_bytes()
+            }
+            Stash::DigestOnly { digest, .. } => *digest,
+        }
+    }
+
     /// Their encoding (`Snapshot::encode`'s last bytes); empty for `DigestOnly`.
     pub fn bytes(&self) -> &[u8] {
         match self {
@@ -1754,6 +1777,17 @@ impl Snapshot {
     /// the tail), so it costs the live state, however many modules are left.
     pub fn hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_state()).as_bytes())
+    }
+
+    /// BLAKE3 of the first-party state, leaving out the snapshot format
+    /// version and the fields Phase 2B adds so the converted replay check
+    /// can compare a branch against a corpus recorded on its base
+    /// (`docs/EQUIVALENCE.md`).
+    ///
+    /// Fields left out of this hash:
+    /// - Head `VERSION`: format bumps always move the version number.
+    pub fn first_party_hash(&self) -> SnapshotHash {
+        SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
     }
 
     /// The screen as a loaded game shows it: a covering fade lifts over
@@ -2434,6 +2468,16 @@ impl Snapshot {
         out.0
     }
 
+    /// The encoding up to the stash's bytes for `first_party_hash`: omits the
+    /// head version and every field listed on `Snapshot::first_party_hash`.
+    fn encode_first_party_state(&self) -> Vec<u8> {
+        let mut out = Writer::default();
+        self.encode_head_first_party(&mut out);
+        encode_entities_first_party(&self.entities, &mut out);
+        self.encode_tail_first_party(&mut out);
+        out.0
+    }
+
     /// The encoding cut where the network diffs it (`Parts`); `join` makes
     /// the same snapshot again.
     pub fn split(&self) -> Parts {
@@ -2484,13 +2528,26 @@ impl Snapshot {
     fn encode_head(&self, out: &mut Writer) {
         out.bytes(MAGIC);
         out.u32(VERSION);
+        self.encode_head_body(false, out);
+    }
+
+    fn encode_head_first_party(&self, out: &mut Writer) {
+        out.bytes(MAGIC);
+        self.encode_head_body(true, out);
+    }
+
+    fn encode_head_body(&self, first_party: bool, out: &mut Writer) {
         out.u64(self.tick);
         out.u64(self.time_ms);
         self.shared.encode(out);
         self.authority.encode(out);
         out.u32(self.next_id);
         out.u8(self.seats_held);
-        encode_place(self.place.as_ref(), out);
+        if first_party {
+            encode_place_first_party(self.place.as_ref(), out);
+        } else {
+            encode_place(self.place.as_ref(), out);
+        }
         self.area_sound.encode(out);
         write_fixed(out, self.fade.as_ref(), &Fade::BLANK, Fade::encode);
         out.u8(self.world_fade_in as u8);
@@ -2506,7 +2563,18 @@ impl Snapshot {
         }
     }
 
+    fn encode_tail_first_party(&self, out: &mut Writer) {
+        self.encode_tail_hot_inner(&self.stash.first_party_digest(), true, out);
+        for cold in self.encode_tail_cold_parts() {
+            out.bytes(&cold);
+        }
+    }
+
     fn encode_tail_hot(&self, out: &mut Writer) {
+        self.encode_tail_hot_inner(&self.stash.digest(), false, out);
+    }
+
+    fn encode_tail_hot_inner(&self, stash_digest: &[u8; 32], first_party: bool, out: &mut Writer) {
         match &self.transition {
             Some(transition) => {
                 out.u8(1);
@@ -2517,7 +2585,7 @@ impl Snapshot {
             }
             None => out.u8(0),
         }
-        out.bytes(&self.stash.digest());
+        out.bytes(stash_digest);
         self.talk.encode(out);
         write_fixed(out, self.lost.as_ref(), &0, |ms, out| out.u64(*ms));
         out.u8(u8::from(self.in_combat));
@@ -2556,7 +2624,11 @@ impl Snapshot {
         crate::visuals::encode(&self.visuals, out);
         out.u32(u32::try_from(self.departing.len()).expect("fewer than 2^32 departing"));
         for going in &self.departing {
-            encode_entity(&going.entity, out);
+            if first_party {
+                encode_entity_first_party(&going.entity, out);
+            } else {
+                encode_entity(&going.entity, out);
+            }
             out.u32(going.left_ms);
             out.u32(going.fade_ms);
         }
@@ -2594,6 +2666,13 @@ impl Snapshot {
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         Snapshot::read(bytes, None, VERSION, &mut { Versions::THIS_BUILD })
+    }
+
+    /// Decodes a snapshot of any version from `OLDEST` to `VERSION`, for the
+    /// converted replay check (`Recording::decode_converting` and
+    /// `kjk sim replay --converted`).
+    pub fn decode_any(bytes: &[u8]) -> Result<Self, DecodeError> {
+        Snapshot::read(bytes, None, OLDEST, &mut { Versions::THIS_BUILD })
     }
 
     /// Decodes a save's snapshot, which may be of any version from
@@ -3661,6 +3740,10 @@ fn encode_place(place: Option<&Place>, out: &mut Writer) {
     }
 }
 
+fn encode_place_first_party(place: Option<&Place>, out: &mut Writer) {
+    encode_place(place, out);
+}
+
 /// Whether the session plays with targeted blocks
 /// (`Snapshot::targeted_blocks`). A snapshot from before the flag reads it as
 /// off.
@@ -3705,9 +3788,20 @@ fn encode_entities(entities: &[EntityState], out: &mut Writer) {
     }
 }
 
+fn encode_entities_first_party(entities: &[EntityState], out: &mut Writer) {
+    out.u32(u32::try_from(entities.len()).expect("fewer than 2^32 entities"));
+    for entity in entities {
+        encode_entity_first_party(entity, out);
+    }
+}
+
 fn encode_entity(entity: &EntityState, out: &mut Writer) {
     encode_entity_hot(entity, out);
     encode_entity_cold(entity, out);
+}
+
+fn encode_entity_first_party(entity: &EntityState, out: &mut Writer) {
+    encode_entity(entity, out);
 }
 
 fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {

@@ -44,10 +44,16 @@ use serde_json::{Value, json};
 
 use crate::repo_root;
 
-const USAGE: &str = "usage: cargo xtask replay-corpus record --out DIR | check --from DIR [--only NAME,...] [--kjk PATH] [--jobs N]";
+const USAGE: &str = "usage: cargo xtask replay-corpus record --out DIR | check --from DIR [--converted] [--only NAME,...] [--kjk PATH] [--jobs N]";
 
 /// The step time measure stored in the manifest (`kjk sim rates`).
 const RATES: [&str; 6] = ["sim", "rates", "--hz", "125", "--entities", "40,160"];
+
+/// Keep every 50th periodic tick checkpoint (every 5,000 ticks, about 40 s of
+/// sim time), plus every module install and the end, LZ4-compressed. Keeping
+/// every 100-tick checkpoint uncompressed filled >25 GiB on disk because
+/// late-game snapshots include the full visited-module stash.
+const KEEP_EVERY: usize = 50;
 
 /// The options both halves take.
 struct Options {
@@ -55,6 +61,7 @@ struct Options {
     only: Option<BTreeSet<String>>,
     kjk: Option<PathBuf>,
     jobs: usize,
+    converted: bool,
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -69,9 +76,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         only: None,
         kjk: None,
         jobs: std::thread::available_parallelism().map_or(1, |cores| (cores.get() / 2).max(1)),
+        converted: false,
     };
     let mut words = rest.iter();
     while let Some(flag) = words.next() {
+        if flag == "--converted" {
+            if verb != "check" {
+                return Err(format!("--converted is only an option of check\n{USAGE}"));
+            }
+            options.converted = true;
+            continue;
+        }
         let value = words
             .next()
             .ok_or_else(|| format!("{flag} needs a value"))?;
@@ -299,6 +314,7 @@ struct Replayed {
     same: bool,
     end: String,
     ticks: u64,
+    checkpoints_checked: usize,
     divergence: Option<u64>,
     seconds: f64,
     output: String,
@@ -313,17 +329,37 @@ fn facts_of(ran: &Ran) -> Value {
         .unwrap_or(Value::Null)
 }
 
+enum ReplayMode<'a> {
+    Exact,
+    KeepCheckpoints(&'a Path),
+    Converted(&'a Path),
+}
+
 fn replay(
     kjk: &Path,
     file: &Path,
     env: &BTreeMap<String, String>,
     saves: &Path,
+    mode: ReplayMode<'_>,
 ) -> Result<Replayed, String> {
-    let args = [
+    let mut args = vec![
         "sim".to_string(),
         "replay".to_string(),
         file.display().to_string(),
     ];
+    match mode {
+        ReplayMode::Exact => {}
+        ReplayMode::KeepCheckpoints(dir) => {
+            args.push("--keep-checkpoints".to_string());
+            args.push(dir.display().to_string());
+            args.push("--keep-every".to_string());
+            args.push(KEEP_EVERY.to_string());
+        }
+        ReplayMode::Converted(dir) => {
+            args.push("--converted".to_string());
+            args.push(dir.display().to_string());
+        }
+    }
     let ran = kjk_run(kjk, &args, env, saves);
     // A recording refused before it plays (its level cannot be made) leaves
     // no facts. It counts as diverged, and the output says why.
@@ -342,10 +378,47 @@ fn replay(
         same,
         end: facts["end"].as_str().unwrap_or("").to_string(),
         ticks: facts["ticks"].as_u64().unwrap_or(0),
+        checkpoints_checked: facts["checkpoints_checked"].as_u64().unwrap_or(0) as usize,
         divergence: facts["divergence_tick"].as_u64(),
         seconds: ran.seconds,
         output: ran.output,
     })
+}
+
+/// Total bytes of files under `dir`, split into `(non_checkpoint_bytes, checkpoint_bytes)`.
+fn corpus_disk_bytes(dir: &Path) -> (u64, u64) {
+    fn walk(path: &Path, in_checkpoints: bool, base: &mut u64, checkpoints: &mut u64) {
+        let Ok(entries) = std::fs::read_dir(path) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                let is_cp = in_checkpoints
+                    || p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(".checkpoints"));
+                walk(&p, is_cp, base, checkpoints);
+            } else if let Ok(meta) = entry.metadata() {
+                if in_checkpoints {
+                    *checkpoints += meta.len();
+                } else {
+                    *base += meta.len();
+                }
+            }
+        }
+    }
+    let (mut base, mut checkpoints) = (0, 0);
+    walk(dir, false, &mut base, &mut checkpoints);
+    (base, checkpoints)
+}
+
+fn dir_has_checkpoints(dir: &Path) -> bool {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .any(|entry| entry.path().extension().is_some_and(|ext| ext == "kjks"))
 }
 
 /// The step times of `kjk sim rates`, read from its `facts.json`.
@@ -490,9 +563,26 @@ fn record(options: &Options, kjk: &Path) -> Result<(), String> {
             });
         }
     }
-    println!("record: replaying {} recording(s)", made.len());
+    println!("record: replaying {} recording(s) (keeping checkpoints)", made.len());
     let replayed = parallel(options.jobs, &made, |made| {
-        replay(kjk, &made.copy, &made.entry.replay_env, &saves)
+        let cp_dir = options
+            .dir
+            .join(&made.entry.name)
+            .join(corpus::checkpoints_dir(&made.file));
+        let _ = std::fs::remove_dir_all(&cp_dir);
+        let result = replay(
+            kjk,
+            &made.copy,
+            &made.entry.replay_env,
+            &saves,
+            ReplayMode::KeepCheckpoints(&cp_dir),
+        );
+        if let Ok(ref rep) = result
+            && !rep.same
+        {
+            let _ = std::fs::remove_dir_all(&cp_dir);
+        }
+        result
     })
     .into_iter()
     .collect::<Result<Vec<_>, String>>()?;
@@ -553,11 +643,14 @@ fn record(options: &Options, kjk: &Path) -> Result<(), String> {
         Some(old) => corpus::merged(old, &commit, fresh)?,
         None => fresh,
     };
+    let (base_bytes, cp_bytes) = corpus_disk_bytes(&options.dir);
     let manifest = json!({
         "commit": commit,
         "changed_files": git_text(&["status", "--porcelain", "--untracked-files=no"]),
         "kjk": kjk.display().to_string(),
         "seconds": began.elapsed().as_secs_f64(),
+        "corpus_bytes": base_bytes,
+        "checkpoints_bytes": cp_bytes,
         "rates": corpus::costs_json(&RATES.join(" "), &costs),
         "entries": entries_json,
     });
@@ -575,10 +668,14 @@ fn record(options: &Options, kjk: &Path) -> Result<(), String> {
         .flatten()
         .map(|entry| entry["recordings"].as_array().map_or(0, Vec::len))
         .sum();
+    let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
     println!(
-        "record: {count} recording(s) in the manifest, {} entries run in {:.0} s; manifest {}",
+        "record: {count} recording(s) in the manifest, {} entries run in {:.0} s; disk {:.1} MiB without checkpoints, {:.1} MiB checkpoints ({:.1} MiB total); manifest {}",
         entries.len(),
         began.elapsed().as_secs_f64(),
+        mb(base_bytes),
+        mb(cp_bytes),
+        mb(base_bytes + cp_bytes),
         path.display()
     );
     if unstable.is_empty() {
@@ -606,15 +703,84 @@ fn check(options: &Options, kjk: &Path) -> Result<(), String> {
     let saves = options.dir.join("saves");
     std::fs::create_dir_all(&saves).map_err(|e| format!("{}: {e}", saves.display()))?;
     println!(
-        "check: recordings made on {}, replayed on {}, {} at once",
+        "check{}: recordings made on {}, replayed on {}, {} at once",
+        if options.converted { " --converted" } else { "" },
         manifest["commit"].as_str().unwrap_or("?"),
         git_text(&["rev-parse", "HEAD"]),
         options.jobs
     );
     let began = Instant::now();
+    if options.converted {
+        let results = parallel(options.jobs, &planned, |planned| {
+            let entry_dir = options.dir.join(&planned.entry);
+            let full = entry_dir.join(&planned.file);
+            let cp_dir = entry_dir.join(corpus::checkpoints_dir(&planned.file));
+            if !dir_has_checkpoints(&cp_dir) {
+                return Ok((false, None));
+            }
+            replay(
+                kjk,
+                &full,
+                &planned.replay_env,
+                &saves,
+                ReplayMode::Converted(&cp_dir),
+            )
+            .map(|rep| (true, Some(rep)))
+        });
+        let (mut same, mut diverged, mut missing) = (0usize, Vec::new(), Vec::new());
+        for (planned, result) in planned.iter().zip(results) {
+            let (has_cp, replayed) = result?;
+            let label = format!("{}/{}", planned.entry, planned.file);
+            let outcome = match replayed {
+                Some(ref rep) => corpus::judge_converted(
+                    has_cp,
+                    rep.same,
+                    rep.ticks,
+                    rep.checkpoints_checked,
+                    rep.divergence,
+                    &rep.output,
+                ),
+                None => corpus::ConvertedOutcome::MissingCheckpoints,
+            };
+            match outcome {
+                corpus::ConvertedOutcome::Same { ticks, checkpoints } => {
+                    same += 1;
+                    let seconds = replayed.as_ref().map_or(0.0, |r| r.seconds);
+                    println!(
+                        "  {label}: same (first-party, {checkpoints} checkpoints), {ticks} ticks ({seconds:.1} s)"
+                    );
+                }
+                corpus::ConvertedOutcome::MissingCheckpoints => {
+                    println!("  {label}: NOT REPLAYED: missing checkpoints");
+                    missing.push(label);
+                }
+                corpus::ConvertedOutcome::Diverged { tick, detail } => {
+                    match tick {
+                        Some(_) => println!("  {label}: {detail}"),
+                        None => println!("  {label}: NOT REPLAYED: {detail}"),
+                    }
+                    diverged.push(label);
+                }
+            }
+        }
+        println!(
+            "check: kjk --mute {} (the manifest's beside this build's)",
+            RATES.join(" ")
+        );
+        for line in corpus::compare(&manifest["rates"], &rates(kjk, &saves)?) {
+            println!("  {line}");
+        }
+        println!(
+            "check --converted: {same} recording(s) the same, {} diverged, {} missing checkpoints, in {:.0} s",
+            diverged.len(),
+            missing.len(),
+            began.elapsed().as_secs_f64()
+        );
+        return corpus::converted_verdict(same, &diverged, &missing);
+    }
     let replayed = parallel(options.jobs, &planned, |planned| {
         let full = options.dir.join(&planned.entry).join(&planned.file);
-        replay(kjk, &full, &planned.replay_env, &saves)
+        replay(kjk, &full, &planned.replay_env, &saves, ReplayMode::Exact)
     });
     let (mut same, mut diverged) = (0usize, Vec::new());
     for (planned, replayed) in planned.iter().zip(replayed) {
