@@ -2,9 +2,15 @@
 
 This document records how much time WASM mods add to the sim's step, on this
 Mac and on the three CI runners. It answers the question of whether a
-first-party subsystem should ever move into a WASM guest. It also sets the
-limits that the host places on a mod. The host itself is described in
-`docs/WASM.md`.
+first-party subsystem should ever move into a WASM guest. It also describes
+the fuel limit that the host places on each call. The host itself is
+described in `docs/WASM.md`.
+
+Every number in this document says where it was measured. "This Mac" means
+the developer's Apple M4 Pro, where the numbers were measured by hand for
+this version of the document. "Linux runner", "Windows runner" and "macOS runner" mean the
+GitHub runners of the workflow `wasm-determinism`, which measured the same
+test on commit `7276a71a7`.
 
 ## The answer to the 5% rule
 
@@ -12,21 +18,60 @@ The owner decided that the base game stays native. One question remained.
 A first-party subsystem may move into a guest only if the guest adds less
 than 5% to the step time at 160 characters on every runner.
 
-The answer is no. A status hook that runs once for every character in every
-step adds the following time at 160 characters, compared with the same scene
-with no hooks.
+The answer is still no. No first-party code moves into a guest, and this
+pull request moves none. There are three reasons.
 
-| Machine | No hooks (µs) | WASM hook (µs) | Time added |
-|---|---|---|---|
-| This Mac (Apple M4 Pro) | 1178.0 | 1278.0 | +8.5% |
-| Linux runner | 2191.4 | 2479.8 | +13.2% |
-| Windows runner | 2483.9 | 2772.7 | +11.6% |
-| macOS runner | 2639.7 | 2889.0 | +9.4% |
+1. The first-party code that a status hook would replace cannot be written
+   as a status hook. That code is `combat::effects::settle`. It frees the
+   slot of a faction change that ended, ends Fury, and sets the character's
+   Force state to the highest state that still runs. A status hook only
+   sees the effects that still run. It cannot free a slot, and it cannot
+   write a character's faction, Fury or Force state. The measured guest is
+   therefore not a port of `settle`. It is the test guest `tally`, which
+   adds the step's milliseconds to one number of each effect. That is
+   nearly no work, so the measured time is the least that any status guest
+   adds.
+2. In the measured scene the guest stays under 5%, but that scene is slow.
+   With the batched status hook, the guest adds between 2.2% and 3.5% at 160
+   characters on the four machines. The scene with no hooks takes 1,154 µs
+   per step on this Mac, because its 160 characters stand 0.5 m apart and
+   collide all the time. The step that `kjk sim rates` measures with 160
+   characters takes 69.4 µs on this Mac. The guest adds 40.8 µs to a step
+   on this Mac. Against the lighter step, that would be 59%.
+3. Most of the 40.8 µs is the hook site's own work, which a native hook
+   also does. The native hook adds 23.6 µs on this Mac. The guest adds 17.2
+   µs more than the native hook. Against the lighter step, 17.2 µs is 25%.
 
-The guest adds more than 5% on every machine. The macOS runner was
-measured three times, and the guest added 9.4%, 18.1% and 16.7%. The
-section on limits explains why the macOS runner's numbers vary. No first-party code moves
-into a guest, and this pull request moves none.
+The rule as the owner wrote it compares with the measured scene, and by
+that comparison the guest now passes on every machine. The answer stays no
+because no guest can do what `settle` does, and because the passing
+percentage comes from a slow scene. On this Mac the guest took between 6
+and 17 µs longer than the native hook for 160 effects. That is between 9%
+and 25% of a light step.
+
+## What changed since the first measurement
+
+The first measurement of this pull request found that the guest added
+between 8.5% and 13.2% at 160 characters, which is between 112 and 311 µs
+in a step. Those numbers were too high for three reasons.
+
+- The host called the status hook once for each effect. A step with 160
+  effects made 160 guest calls. Pull request 2A.2c made the status hook
+  take a whole step's effects at once, and pull request 2A.3a made the host
+  pass up to 85 effects in one guest call. A step with 160 effects now
+  makes 2 guest calls.
+- The host read the clock twice and added to a shared counter on every
+  guest call. That counter fed a warning when a mod's calls took longer
+  than 500 µs in one step. This pull request removes the counter, the clock
+  readings and the warning. The game no longer times a mod's calls at all.
+  Only the step-time measurement reads the clock, and only around whole
+  steps.
+- The measurement timed each step together with the snapshot made after
+  it. It now times the step alone. The snapshots that the inputs and the
+  rewind need are made outside the timed part.
+
+The old numbers are kept in the history of this file. They should not be
+compared with the numbers below.
 
 ## What was measured
 
@@ -37,11 +82,11 @@ same hook as a WASM guest.
 
 - **The status scene.** The four players and their creatures stand on the
   proving ground. The creatures are neutral and do not fight. Every
-  character has one lasting effect that changes nothing. A status hook runs
-  once for each character in each step. It adds the step's milliseconds to
-  the effect's third number. The guest is the test guest
-  `crates/wasm_host/guests/tally`. The native hook is a closure that does the
-  same thing.
+  character has one lasting effect that changes nothing. The status hook
+  runs once in each step with one entry for each character. The guest is
+  the test guest `crates/wasm_host/guests/tally`. For every entry it adds
+  the step's milliseconds to the effect's third number. The native hook is
+  a closure that does the same thing.
 - **The fight scene.** The scene is the same, except that the creatures are
   hostile Jedi who attack the four players with lightsabers. The players
   cannot die. The hook is Sith Bleed's damage hook. The guest is the mod's
@@ -53,10 +98,6 @@ same hook as a WASM guest.
   (`202tel`), with the mod loaded from its profile. This scene needs game
   data, so the runners cannot run it.
 
-Each case was also timed for a rewind. A rewind restores the snapshot taken
-50 ticks before the end of the run, and steps those 50 ticks again as a
-prediction.
-
 The scenes are built in `crates/sim/src/timing.rs`. The test
 `crates/approved_tests/tests/phase2a3_wasm_timing.rs` runs them. It checks
 that the hook ran, and that the native hook and the guest end with the same
@@ -64,12 +105,28 @@ hash. It never fails on a time.
 
 ## Method
 
-- Every run steps 10 seconds of sim time at 125 Hz, which is 1,250 ticks.
+- Each run builds a new world and sets the case's hooks.
+- Each run first steps 1 second of sim time without timing it, as
+  `kjk sim rates` does. This keeps the world's first ticks out of the
+  measurement.
+- Each run then times 10 seconds of sim time at 125 Hz, which is 1,250
+  ticks. The clock is read before and after each step and nowhere else.
+  The time of a step is the time of `SimWorld::advance_only`, which steps
+  the world and makes no snapshot.
+- In the status scene and the fight scene, each tick's input comes from the
+  tick's number, so no snapshot is made during the run. In the KOTOR 2
+  scene the input aims at the target, so a snapshot is made before each
+  step, outside the timed part.
 - Each scene is run 7 times. The order of the three cases is reversed in
   every second run, so that no case always runs first or last.
 - Each table shows the median of the 7 runs. The step time is the mean time
-  of one step in a run. The rewind time is the time of the 50 ticks of the
-  rewind.
+  of one step in a run.
+- The hook's calls are counted in one more run of the native hook. The
+  timed cases do not count anything, so the native case does no more work
+  than its hook.
+- After its timed steps, each run restores the snapshot of 50 ticks before
+  the end and steps those 50 ticks again as a prediction. That rewind is
+  timed too.
 - The workflow `wasm-determinism` runs the test with `KJK_WASM_TIMING` set.
   The step is marked `continue-on-error`, so a slow runner never fails a
   run. The tables are written to the job's summary.
@@ -86,102 +143,122 @@ hash. It never fails on a time.
 
 ## The status scene
 
-The time added is compared with the case with no hooks. A status hook runs
-40 times in a step with 40 characters and 160 times in a step with 160
-characters.
+The time added is compared with the case with no hooks. A step with 40
+characters passes 40 entries to the status hook, in one guest call. A step
+with 160 characters passes 160 entries, in two guest calls.
 
-| Machine | Characters | No hooks (µs) | Native hook (µs) | WASM hook (µs) | WASM added | Time of one guest call (µs) |
-|---|---|---|---|---|---|---|
-| This Mac | 40 | 218.3 | 220.7 | 251.5 | +15.2% | 0.77 |
-| This Mac | 160 | 1178.0 | 1166.1 | 1278.0 | +8.5% | 0.70 |
-| Linux runner | 40 | 429.1 | 431.4 | 504.6 | +17.6% | 1.83 |
-| Linux runner | 160 | 2191.4 | 2192.9 | 2479.8 | +13.2% | 1.79 |
-| Windows runner | 40 | 491.9 | 491.7 | 563.4 | +14.5% | 1.79 |
-| Windows runner | 160 | 2483.9 | 2479.3 | 2772.7 | +11.6% | 1.83 |
-| macOS runner | 40 | 401.7 | 386.3 | 530.4 | +32.0% | 3.60 |
-| macOS runner | 160 | 2639.7 | 2577.8 | 2889.0 | +9.4% | 1.95 |
+| Machine | Characters | No hooks (µs) | Native hook (µs) | WASM hook (µs) | WASM added | WASM added (µs) | WASM minus native (µs) |
+|---|---|---|---|---|---|---|---|
+| This Mac | 40 | 207.4 | 218.2 | 223.1 | +7.5% | 15.7 | 4.9 |
+| This Mac | 160 | 1154.0 | 1177.6 | 1194.8 | +3.5% | 40.8 | 17.2 |
+| Linux runner | 40 | 211.6 | 218.8 | 219.5 | +3.7% | 7.9 | 0.7 |
+| Linux runner | 160 | 1164.9 | 1184.9 | 1190.4 | +2.2% | 25.5 | 5.5 |
+| Windows runner | 40 | 263.2 | 269.0 | 276.5 | +5.0% | 13.3 | 7.5 |
+| Windows runner | 160 | 1426.5 | 1462.8 | 1472.8 | +3.2% | 46.3 | 10.0 |
+| macOS runner | 40 | 596.3 | 498.5 | 497.6 | -16.6% | -98.7 | -0.9 |
+| macOS runner | 160 | 2133.8 | 2145.2 | 2195.8 | +2.9% | 62.0 | 50.6 |
 
-The time of one guest call is the WASM hook's step time minus the native
-hook's step time, divided by the number of calls in a step. It includes the
-reset of the guest's memory before each call (`docs/WASM.md`).
+At 160 characters the guest adds between 25.5 and 62.0 µs to a step on the
+four machines. The native hook adds between 11.4 and 36.3 µs. The
+difference is the hook site's own work: it lists each character's effects,
+sorts them and adds each character's change to its points. The site does
+that work for a native hook too, so it is not time that WASM adds.
 
-The native hook adds less than 1.5% on this Mac, on the Linux runner and on
-the Windows runner. Some native rows are faster than the rows with no
-hooks. That difference is noise between runs.
+This Mac ran the status scene four times. The guest added 4.6%, 3.3%, 3.2%
+and 3.5% at 160 characters. The guest's time minus the native hook's time
+was 15.7, 9.7, 6.3 and 17.2 µs. The table shows the fourth run. During the
+first run another session was building on the machine, and during the
+fourth run the machine's load was lowest. The micro-benchmark of pull
+request 2A.3a times the two guest calls alone, and it found 2.3 to 2.5 µs
+for 160 entries on this Mac. The rest of the 6 to 17 µs is the difference
+between two medians of a 1,154 µs step, so it is partly noise.
 
-The macOS runner's rows come from the first of its three runs, the one in
-which the native hook changed the step time by less than 3%. The two later
-runs gave these numbers at 160 characters.
-
-| Run | No hooks (µs) | Native hook (µs) | WASM hook (µs) | Native added | WASM added |
-|---|---|---|---|---|---|
-| Second | 2212.2 | 2628.9 | 2613.0 | +18.8% | +18.1% |
-| Third | 2139.0 | 2424.2 | 2496.1 | +13.3% | +16.7% |
-
-A native hook that adds a number cannot add 13% to 19% to a step. These two
-runs therefore measured mostly the runner's own noise.
+On the macOS runner at 40 characters, both hooks were 16% faster than no
+hooks. A hook cannot make a step faster, so that row measured the runner's
+own noise.
 
 ## The fight scene
 
 | Machine | Characters | No hooks (µs) | Native hook (µs) | WASM hook (µs) | WASM added |
 |---|---|---|---|---|---|
-| This Mac | 40 | 392.6 | 393.5 | 392.8 | +0.0% |
-| This Mac | 160 | 2467.2 | 2484.8 | 2471.4 | +0.2% |
-| Linux runner | 40 | 792.0 | 790.8 | 791.3 | -0.1% |
-| Linux runner | 160 | 4477.3 | 4469.7 | 4473.7 | -0.1% |
-| Windows runner | 40 | 895.6 | 908.0 | 906.8 | +1.3% |
-| Windows runner | 160 | 5068.4 | 5113.5 | 5109.9 | +0.8% |
-| macOS runner | 40 | 982.8 | 1058.5 | 1062.0 | +8.1% |
-| macOS runner | 160 | 6001.9 | 5924.5 | 5887.7 | -1.9% |
+| This Mac | 40 | 367.8 | 370.3 | 373.9 | +1.7% |
+| This Mac | 160 | 2524.4 | 2547.2 | 2545.0 | +0.8% |
+| Linux runner | 40 | 424.1 | 422.7 | 421.1 | -0.7% |
+| Linux runner | 160 | 2806.2 | 2804.1 | 2790.8 | -0.6% |
+| Windows runner | 40 | 520.0 | 513.4 | 513.5 | -1.2% |
+| Windows runner | 160 | 3325.4 | 3342.9 | 3356.9 | +0.9% |
+| macOS runner | 40 | 661.0 | 669.6 | 681.2 | +3.1% |
+| macOS runner | 160 | 4870.2 | 4949.6 | 5031.3 | +3.3% |
 
 The damage hook runs only when something deals damage, which in this scene
-is a lightsaber hit. It ran 0.02 times in a step
-with 40 characters and 0.11 times in a step with 160 characters. At that
-rate the guest adds no time that the measurement can tell apart from noise.
-On the macOS runner at 40 characters the native hook and the guest both
-show about 8%, which is the runner's noise. The macOS runner's fight rows
-come from its third run, because the first run's fight test stopped on a
-check that was later changed.
+is a lightsaber hit. It ran 0.01 times in a step with 40 characters and
+0.09 times in a step with 160 characters. At that rate the guest adds no
+time that the measurement can tell apart from noise. The native hook and
+the guest differ by less than 2% on every machine.
 
 ## The KOTOR 2 scene
 
-This scene has 19 characters. The damage hook ran 336 times in 14,000 steps,
-which is 0.024 times in a step.
+This scene ran on this Mac only. It has 19 characters. The damage hook ran
+52 times in 2,125 steps, which is 0.024 times in a step.
 
 | Case | Step (µs) | Added | Rewind of 50 ticks (µs) | Added |
 |---|---|---|---|---|
-| No hooks | 134.6 | +0.0% | 3911 | +0.0% |
-| Native Sith Bleed damage hook | 133.5 | -0.8% | 4098 | +4.8% |
-| WASM Sith Bleed damage hook | 133.8 | -0.6% | 3954 | +1.1% |
+| No hooks | 97.7 | +0.0% | 2202 | +0.0% |
+| Native Sith Bleed damage hook | 97.6 | -0.0% | 2203 | +0.0% |
+| WASM Sith Bleed damage hook | 97.6 | -0.1% | 2198 | -0.2% |
+
+The first measurement found 134.6 µs for a step of this scene with no
+hooks. The difference is the snapshot, which that measurement timed with
+each step.
 
 ## Rewinds
 
-A rewind's 50 ticks are predictions. A prediction never runs the code that
-deals damage (`world::harm::hurt`), and the status and damage hooks run only
-there. A rewind therefore runs no hook. Every rewind time in the runs is
-within 5% of the case with no hooks, except where the runs were noisy. A
-rewind of 50 ticks takes 42.8 ms at 160 characters on this Mac and 79.7 ms
-on the Linux runner, with or without hooks. That time comes from the scene
-and not from the mods.
+A rewind steps its ticks as predictions. Four of the five hook sites do not
+run in a prediction.
 
-## Whether the status hook needs one batched call per tick
+- The status and damage hooks do not run, because `world::harm::hurt` and
+  `world::objects` return at once in a prediction.
+- The power hook does not run, because `scripts::scripts` runs only on the
+  authority.
+- The enemy tactic hook does not run, because `minds::think` runs only on
+  the authority.
 
-The host calls a status hook once for each lasting effect in each step. One
-call takes 0.7 µs on this Mac and between 1.8 and 2 µs on the runners.
-Nearly all of that time is spent entering the guest and resetting its
-memory, because the hook itself adds a number.
+The lightsaber move hook does run in a prediction. It runs in
+`move_actors` and in `sabers::sabers`, and neither runs only on the
+authority. A client's rewind therefore runs a mod's lightsaber move hook
+again for every tick it steps again. The first version of this document
+said that a rewind runs no hook, which was wrong for that hook.
 
-- For a mod, an unbatched hook is acceptable. Sith Bleed's bleed lasts 12
-  seconds on one target, so its status hook would run once in a step. A
-  mod that puts an effect on every one of 160 characters adds between 112
-  and 287 µs to a step. That is under the step-time allowance below.
-- For a first-party subsystem, the hook would need one batched call per
-  tick. A batched call would pass every effect of the step to the guest at
-  once. It would replace 160 calls with one. This was not built or measured,
-  so its cost is not known. It is open work, and it is the first thing to
-  build if the 5% question is asked again.
+The scenes measured here register no lightsaber move hook. Their rewinds
+therefore ran no hook. Every rewind time is within 3% of the case with no
+hooks on this Mac. On the runners, some rewinds differ by 5% to 14% in
+either direction, which is noise, since the same hooks did not run. A
+rewind of 50 ticks takes 41.2 ms in the status scene at 160 characters on
+this Mac, with or without hooks. That time comes from the scene and not
+from the mods.
+
+A mod with a lightsaber move hook was not timed in a rewind. Its hook runs
+once for each character that starts a lightsaber move in a tick. That is
+far less often than once for each character in each tick.
+
+## Step time with no mod
+
+The removal of the per-call clock and the earlier changes of this pull
+request do not touch the step when no mod is loaded. `kjk --mute --headless
+sim rates --hz 125 --entities 40,160` ran 6 times on this Mac for this
+branch and for the branch below it (`9ce68f12d`), alternating between the
+two. The table shows the median of the 6 mean step times.
+
+| Characters | Branch below (µs) | This branch (µs) | Change |
+|---|---|---|---|
+| 40 | 48.25 | 48.2 | -0.1% |
+| 160 | 69.5 | 69.4 | -0.1% |
 
 ## The players' build
+
+This comparison was measured once, on an earlier commit of this pull
+request (`861830aee`). It was not repeated, because this pull request's
+later changes do not touch the step when no mod is loaded.
 
 The `dist` profile is the build that players download. It uses full
 link-time optimisation. Pull requests 2A.1 and 2A.2 measured steps up to
@@ -189,9 +266,10 @@ link-time optimisation. Pull requests 2A.1 and 2A.2 measured steps up to
 see any of that.
 
 The base is `main` at the start of the Phase 2A stack (`ae5f01323`). The tip
-is this branch. Each binary ran `kjk --mute sim rates --hz 125 --entities
-40,160` 7 times, alternating between the base and the tip. No mod was
-loaded. The table shows the median of the 7 mean step times.
+was this branch at `861830aee`. Each binary ran `kjk --mute sim rates --hz
+125 --entities 40,160` 7 times on this Mac, alternating between the base
+and the tip. No mod was loaded. The table shows the median of the 7 mean
+step times.
 
 | Profile | Characters | Base (µs) | Tip (µs) | Change |
 |---|---|---|---|---|
@@ -203,8 +281,8 @@ loaded. The table shows the median of the 7 mean step times.
 In the `dist` profile the tip is as fast as the base. The differences are
 smaller than the spread between runs, which is about 2 µs at 40 characters
 and 4 µs at 160 characters. Players therefore see no slowdown from Phase 2A
-when no mod is loaded. In the `release` profile the tip is 2% to 4% slower,
-as pull requests 2A.1 and 2A.2 measured.
+when no mod is loaded. In the `release` profile the tip was 2% to 4%
+slower, as pull requests 2A.1 and 2A.2 measured.
 
 `cargo xtask dist` builds without the `probes` feature, and `kjk sim rates`
 needs it. Both `dist` binaries were therefore built with `cargo build
@@ -212,97 +290,76 @@ needs it. Both `dist` binaries were therefore built with `cargo build
 `probes` feature, and the tip had `probes` and `wasm-mods`. Steam was off
 in both.
 
-## The limits for mods
-
-### Fuel for each call
+## The fuel limit for mods
 
 The fuel for each call stays at 1,000,000 units (`CALL_FUEL`). The largest
 call of the test guests uses 1,287 units, so a call has more than 700 times
 the fuel it needs. A guest that loops forever runs out of fuel after about
-45 µs on this Mac. That is about 60 calls' worth of ordinary work. A lower
-limit would not make a looping mod much less harmful, and it would make a
-mod that does real work more likely to run out. Fuel counts WebAssembly
-instructions, so it stops a call at the same instruction on every peer.
+45 µs on this Mac. A lower limit would not make a looping mod much less
+harmful, and it would make a mod that does real work more likely to run
+out. Fuel counts WebAssembly instructions, so it stops a call at the same
+instruction on every peer.
 
-### Time for each mod in each step
-
-A mod's calls may take 500 µs in one step (`wasm_host::STEP_ALLOWANCE`).
-The game measures the time with the machine's clock. When a mod's calls in
-one step take longer, the game counts the step and prints this warning the
-first time:
-
-```text
-The WASM mod <id> took <n> microseconds in one step, and a mod may take 500 microseconds in one step. The game may run slowly while this mod is loaded. Later steps over the limit are counted and not printed.
-```
-
-These are the reasons for 500 µs.
-
-- A tick at 125 Hz is 8,000 µs long. 500 µs is 6.25% of it.
-- The heaviest mod measured here, a status hook on all 160 characters, takes
-  112 µs in a step on this Mac and 287 µs on the Linux runner. Both are under
-  the limit, so an ordinary mod does not trigger the warning.
-- About 11 calls that each run out of fuel take more than 500 µs. A mod that
-  goes over the limit is therefore either broken or doing far more work than
-  any mod measured here.
-
-The warning changes nothing in the sim. The clock's readings go only into
-the warning and the count. A hook's output, the sim's state and a
-snapshot's hash never depend on them, so two peers on machines of
-different speeds still step alike. A peer on a slow machine may print the
-warning when a peer on a fast machine does not.
-
-The two numbers are constants in `crates/wasm_host`. They are not in the
-rule book (`data/rules/*.toml`) and not in `data/rules/not-rules.txt`. The
-`rulebook` test scans only the crates that hold game rules, and
-`wasm_host` is not one of them. Neither number changes how the game plays.
+The game sets no limit on a mod's time in one step. The first version of
+this pull request warned in the log when a mod's calls took longer than
+500 µs in one step. To know that, the host read the clock around every
+guest call, which slowed every call. The warning is removed. Fuel still
+stops any single call that runs too long.
 
 ## Replaying a recording made with a mod
 
-`kjk sim replay --profile` was checked by hand with a recording made under
-the Sith Bleed profile. The Sith Bleed probes write the recording and the
-profile when `KJK_SITH_BLEED_EXPORT` names a folder. The recording replays
-with `KJK_REPLAY_STAGE=202tel KJK_REPLAY_HOSTILE=guard`, which builds the
-probes' level.
+`kjk sim replay` builds the recording's level, checks it, and then plays
+the recording. A mod changes the level's data, so a recording made with a
+mod fails the check of the level's data in a level built without the mod.
+The check of the mod profile now comes first, so the refusal names the two
+profiles' digests and says to replay with the profile the recording was
+made with.
 
-- With the profile it was made with, the recording ends with the hash it
-  recorded.
-- With no profile, and with a profile in which the mod is turned off, the
-  replay is refused at tick 0. The message names both profiles' digests and
-  says to replay with the profile the recording was made with.
+The three checks are in one place, `Recording::check_level`. It checks the
+mod profile, then the level's data (`LevelId::check`), then the stance
+sets. `kjk sim replay`, `kjk sim view --replay`, the reports' replays, the
+game's replay and `Recording::play_checked` all use it. Before this change,
+`kjk sim replay` without `KJK_REPLAY_STAGE` checked the level's data while
+it built the level, so a modded recording was refused for its data before
+the profile was ever checked.
 
-The replay used to check the level's data before the profile. A mod changes
-the level's data too, so the refusal said only that the data differed. The
-profile is now checked first, so the message names the profile.
+The approved test `phase2a3_mod_profiles` checks that a level whose data
+and profile both differ from the recording's is refused for its profile.
+The Sith Bleed probe `replay_profile` checks that a recording of the
+modded scene replays with its profile and is refused without it. A replay
+by hand of a modded recording through `kjk sim replay --profile` was not
+repeated after this change.
 
 ## Limits of the measurement
 
-- The runners are shared virtual machines. Their times move by 10% or more
-  between runs of the same commit. The status scene's guest added 16.4% at
-  160 characters on the Linux runner in one run and 13.2% in another. The
-  macOS runner was the noisiest, as its section shows. The answer to the 5%
-  rule holds in every run, because the guest never added less than 8.5%
-  in any run on any machine.
-- The time of one guest call on the macOS runner, 3.60 µs at 40
-  characters and 1.95 µs at 160 characters, is less exact than on the other
-  machines for the same reason.
+- The runners are shared virtual machines, and their times move by 10% or
+  more between runs. Each runner ran the measurement once, on one commit.
+- The macOS runner was the noisiest. Its row at 40 characters in the status
+  scene shows both hooks 16% faster than no hooks.
 - The scenes are built in code, because the runners have no game data. Their
-  creatures run no scripts. In a real module the game's scripts make each
-  step take longer, so the same hook adds a smaller percentage there.
-- The fight scene's damage hook ran too rarely to measure. A fight with more
-  hits would show more. Each hit makes one guest call, which takes about 1
-  to 2 µs.
-- The time of one guest call is a difference between two medians. It is
-  close to the cost of one call, but it is not measured call by call.
-- A batched status hook was not built, so its cost is an estimate.
-- The `dist` comparison ran only on this Mac.
+  creatures run no scripts. The status scene's 160 creatures stand 0.5 m
+  apart, which makes its step about 17 times as long as the step of `kjk
+  sim rates` with 160 characters. The same hook therefore adds a much
+  smaller percentage in this scene than in a light one.
+- The status guest does almost nothing. A guest that did the work of
+  `settle` would take longer.
+- The fight scene's damage hook ran too rarely to measure. Each hit makes
+  one guest call.
+- The guest's own cost is a difference between two medians. The
+  micro-benchmark of pull request 2A.3a measures the guest calls alone.
+- The light step of `kjk sim rates` was measured on this Mac only.
+- The `dist` comparison ran only on this Mac, on an earlier commit.
 
 ## Open work
 
-- **One batched call per tick for status hooks.** It is needed before any
-  first-party status system could move into a guest. See above.
+- **A status hook that can express `settle`.** It would need to see effects
+  that ended, free slots, and write a character's faction, Fury and Force
+  state. It is needed before the 5% question can be asked again for that
+  code.
 - **The `wasm-power` template for `kjk mod new`.** Pull request 2A.3b left
   it out.
 - **`kjk mod test --verify-determinism`.** Pull request 2A.3b left it out.
   It would check that a mod's hooks make the sim step alike on every run.
 - **Not verified.** A real co-op join between two builds with a WASM mod,
-  and `kjk mod build` outside the repository.
+  `kjk mod build` outside the repository, and a lightsaber move hook timed
+  in a rewind.

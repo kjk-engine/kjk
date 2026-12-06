@@ -88,6 +88,7 @@ impl Installers {
     /// arena, the movement course, or its module, planned for `seats`
     /// players; refused unless it is the very level named
     /// (`LevelId::check`).
+    #[cfg(feature = "probes")]
     pub(crate) fn level_named(
         &mut self,
         discovery: &vfs::Discovery,
