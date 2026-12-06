@@ -17,7 +17,7 @@
 //! `PREFIX`. The body is read from a render at twice the size for a 1080p
 //! window and scaled to the window's pixels, so it is sharp at every size.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 
 use fmt_odyssey::gui::{Component as Placed, Control};
 
@@ -76,7 +76,7 @@ const EDGES: &str = "edges";
 const SHADOW: &str = "shadow";
 const TINT: &str = "tint";
 const LINES: &str = "lines_";
-const BODY_NAME: &str = "body_";
+pub const BODY_NAME: &str = "body_";
 
 impl Component for Datapad {
     fn name(&self) -> &'static str {
@@ -239,18 +239,68 @@ fn soft(width: u32, height: u32, alpha: impl Fn(f32, f32) -> f32) -> crate::icon
     (width, height, bytes)
 }
 
-/// The body for a window `high` pixels high: the render scaled down, or
-/// up, to that height, its width in proportion.
+/// A render decoded with its opening clear (`decode`).
+type Render = Arc<(u32, u32, Vec<u8>)>;
+
+/// The render of one game's body, decoded, while the options pages are open
+/// during play. It is about 20 MB.
+static RENDER: Mutex<Option<(bool, Render)>> = Mutex::new(None);
+/// A body made ahead of the datapad's first frame, for one game and one
+/// height (`prepare`).
+static PREPARED: Mutex<Option<(bool, u32, crate::icons::Drawn)>> = Mutex::new(None);
+
+/// Makes the body of a window `high` pixels high on another thread, so
+/// that the datapad's first frame does not wait for it. The game calls it
+/// when the options page opens during play.
+pub fn prepare(recoloured: bool, high: u32) {
+    std::thread::spawn(move || {
+        if let Some(drawn) = make_body(recoloured, high)
+            && let Ok(mut prepared) = PREPARED.lock()
+        {
+            *prepared = Some((recoloured, high, drawn));
+        }
+    });
+}
+
+/// Lets go of the render and of a body made ahead and not drawn.
+pub fn release() {
+    if let Ok(mut render) = RENDER.lock() {
+        *render = None;
+    }
+    if let Ok(mut prepared) = PREPARED.lock() {
+        *prepared = None;
+    }
+}
+
+/// The body for a window `high` pixels high, made ahead or made now.
 fn body(recoloured: bool, high: u32) -> Option<crate::icons::Drawn> {
-    static K1: OnceLock<Option<(u32, u32, Vec<u8>)>> = OnceLock::new();
-    static TSL: OnceLock<Option<(u32, u32, Vec<u8>)>> = OnceLock::new();
-    let (cell, bytes) = if recoloured {
-        (&K1, BODY_K1)
-    } else {
-        (&TSL, BODY_TSL)
+    let made_ahead = PREPARED.lock().ok().and_then(|mut prepared| {
+        prepared
+            .take_if(|(game, at, _)| *game == recoloured && *at == high)
+            .map(|(_, _, drawn)| drawn)
+    });
+    made_ahead.or_else(|| make_body(recoloured, high))
+}
+
+/// The render scaled down, or up, to `high` pixels, its width in
+/// proportion.
+fn make_body(recoloured: bool, high: u32) -> Option<crate::icons::Drawn> {
+    let render = {
+        let mut kept = RENDER.lock().ok()?;
+        match &*kept {
+            Some((game, render)) if *game == recoloured => render.clone(),
+            _ => {
+                let render = Arc::new(decode(if recoloured { BODY_K1 } else { BODY_TSL })?);
+                *kept = Some((recoloured, render.clone()));
+                render
+            }
+        }
     };
-    let (width, height, rgba) = cell.get_or_init(|| decode(bytes)).as_ref()?;
+    let (width, height, rgba) = &*render;
     let wide = ((*width as f32 * high as f32 / *height as f32).round() as u32).max(1);
+    if (wide, high) == (*width, *height) {
+        return Some((wide, high, rgba.clone()));
+    }
     Some((wide, high, resample(rgba, (*width, *height), (wide, high))))
 }
 
@@ -272,7 +322,8 @@ fn open_screen(rgba: &mut [u8], width: u32, height: u32) {
     let scale = height as f32 / BODY[1];
     let [x0, y0, x1, y1] = OPENING.map(|at| at * scale);
     let radius = CORNER * scale;
-    // How far a point is outside the opening, in pixels: negative inside.
+    // How far a point is outside the opening, in pixels. It is negative
+    // inside.
     let outside = |x: f32, y: f32| {
         let dx = (x0 + radius - x).max(x - (x1 - radius)).max(0.0);
         let dy = (y0 + radius - y).max(y - (y1 - radius)).max(0.0);

@@ -71,6 +71,9 @@ pub struct UiComposite {
     /// The world is not drawn this frame, and the still kept last shows in
     /// its place.
     pub show_still: bool,
+    /// A menu is docked beside the world. The still is kept for as long, and
+    /// freed once no menu is docked.
+    pub docked: bool,
 }
 
 impl UiComposite {
@@ -122,6 +125,7 @@ impl UiComposite {
             bare: false,
             keep_world: false,
             show_still: false,
+            docked: false,
         }
     }
 }
@@ -398,7 +402,7 @@ fn composite(
             bind_groups: Vec::with_capacity(4),
             still: None,
         });
-    if composite.uses_still() {
+    if composite.docked {
         let main = target.main_texture();
         let fits = entry.still.as_ref().is_some_and(|still| {
             still.texture.size() == main.size() && still.texture.format() == main.format()
