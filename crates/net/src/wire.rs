@@ -87,7 +87,7 @@ pub const MAX_GAMES: usize = 4;
 /// The most groups per game in a `Credentials`, and in a
 /// `Refusal::GameData`.
 pub const MAX_GROUPS: usize = 8;
-/// The name of the game entry that carries `StanceSets::digest` in
+/// The name of the game entry that carries `StanceSets::base_digest` in
 /// `Credentials::games`. It has no groups.
 pub const STANCE_GAME: &str = "movie-duels-stances";
 /// The most stance sets a `Refusal::Stances` names.

@@ -383,17 +383,47 @@ impl Swing {
         whole_ms: u32,
         now: u64,
     ) -> Swing {
+        Self::begin_scaled(last, saber_move, flip, hold_ms, whole_ms, now, 1000)
+    }
+
+    /// [`Swing::begin`] when a mod style or a move hook scales swing duration
+    /// by `swing_time_permille` thousandths (`hooks::MoveSite`). Both the time
+    /// since the last attack and `hold_ms` are scaled back by that factor
+    /// before the `whole_ms` cap, so the swing-time factor changes how fast
+    /// swings come without changing what each blow deals.
+    pub fn begin_scaled(
+        last: &Swing,
+        saber_move: Move,
+        flip: bool,
+        hold_ms: u32,
+        whole_ms: u32,
+        now: u64,
+        swing_time_permille: u32,
+    ) -> Swing {
+        let permille = match swing_time_permille {
+            0 => 1000,
+            value => u64::from(value),
+        };
+        let unscale = |ms: u64| {
+            if permille == 1000 {
+                ms
+            } else {
+                ms.saturating_mul(1000) / permille
+            }
+        };
+        let hold = if hold_ms == 0 {
+            0
+        } else {
+            unscale(u64::from(hold_ms)).max(1)
+        };
         let (cadence_ms, struck_ms) = if saber_move.attack() {
             let since = match last.struck_ms {
                 0 => u64::MAX,
-                then => now.saturating_sub(then),
+                then => unscale(now.saturating_sub(then)),
             };
-            (
-                since.min(u64::from(whole_ms)).max(u64::from(hold_ms)) as u32,
-                now,
-            )
+            (since.min(u64::from(whole_ms)).max(hold) as u32, now)
         } else {
-            (hold_ms, last.struck_ms)
+            (hold as u32, last.struck_ms)
         };
         Swing {
             saber_move,

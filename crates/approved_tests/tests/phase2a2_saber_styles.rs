@@ -13,8 +13,10 @@ use sim::combat::saber::duel::exchange::{
 };
 use sim::combat::saber::moves::Move;
 use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
+use sim::combat::saber::sweep::Swing;
 use sim::hooks::{HookKey, HookList, MoveMod, MoveSite, SaberMove};
 use sim::skeleton::stance::{SEQUENCES, StanceSet, StanceSets};
+use sim::{Level, SimWorld, WorldConfig};
 
 /// A side of an exchange with `points` block points that guards by `guard`.
 /// Its swing would hit one time in two and is no critical hit, so a block
@@ -285,6 +287,119 @@ fn binding_twice_is_binding_once() {
     assert_eq!(once.0.len(), 4);
     assert_eq!(once.0.digest(), twice.0.digest());
     assert_eq!(once.1, twice.1);
+}
+
+/// Binding mod styles keeps the pre-binding stance digest and base set IDs
+/// unchanged, while the full set list and digest include the added style sets.
+/// Co-op hosts and guests compare the base digest so a mod style does not
+/// block joining. (proposed 2026-12-06, awaiting approval)
+#[test]
+fn binding_keeps_base_stance_fingerprint() {
+    let base = StanceSets::new(vec![set("a"), set("b")], Vec::new(), 1);
+    let base_digest = base.digest();
+    let base_ids = base.ids();
+    assert_eq!(base.base_digest(), base_digest);
+    assert_eq!(base.base_ids(), base_ids);
+
+    let player = Who {
+        player: true,
+        ..Who::default()
+    };
+    let styles = ModStyles::of([style("form_zero", player, 0)]);
+    let (bound, _) = styles.bind(&base);
+    assert_eq!(bound.base_digest(), base_digest);
+    assert_eq!(bound.base_ids(), base_ids);
+    assert_ne!(bound.digest(), base_digest);
+    assert_eq!(bound.ids().len(), 3);
+    assert_eq!(bound.ids()[2].0, "a+form_zero");
+
+    let (again, _) = styles.bind(&bound);
+    assert_eq!(again.base_digest(), base_digest);
+    assert_eq!(again.base_ids(), base_ids);
+}
+
+/// A copied stance set gets a digest that mixes in its new name, so two copies
+/// differ from the base set and from each other. When a save made with a mod
+/// style is fitted to the base sets without that mod, the missing style set is
+/// reported as gone instead of matching the base set. (proposed 2026-12-06,
+/// awaiting approval)
+#[test]
+fn copied_stance_set_has_distinct_digest_and_is_reported_gone() {
+    let base = StanceSets::new(vec![set("a"), set("b")], Vec::new(), 1);
+    let first = base.copy_of("a", "a+form_zero".to_string()).unwrap();
+    let second = base.copy_of("a", "a+other".to_string()).unwrap();
+    assert_ne!(first.digest, base.set(1).unwrap().digest);
+    assert_ne!(second.digest, base.set(1).unwrap().digest);
+    assert_ne!(first.digest, second.digest);
+
+    let player = Who {
+        player: true,
+        ..Who::default()
+    };
+    let (with_style, _) = ModStyles::of([style("form_zero", player, 0)]).bind(&base);
+    let mut snapshot = SimWorld::new(WorldConfig::one_seat(), Level::arena())
+        .expect("arena world builds")
+        .snapshot();
+    let fighter = snapshot
+        .entities
+        .iter_mut()
+        .find_map(|entity| entity.fighter.as_mut())
+        .expect("arena has a player fighter");
+    fighter.stance_set = 3;
+
+    let gone = snapshot.fit_stances(&with_style.ids(), &base.ids(), 0);
+    assert_eq!(gone, vec!["a+form_zero".to_string()]);
+    let after = snapshot
+        .entities
+        .iter()
+        .find_map(|entity| entity.fighter.as_ref())
+        .expect("arena still has a player fighter");
+    assert_eq!(after.stance_set, 0);
+}
+
+/// `Swing::begin_scaled` scales the elapsed time since the last attack and the
+/// hold back by `swing_time_permille` before capping at `whole_ms`. Slower and
+/// faster styles therefore receive the base style's cadence on chained swings,
+/// and a zero factor is guarded without panicking. (proposed 2026-12-06,
+/// awaiting approval)
+#[test]
+fn swing_begin_scaled_unscales_before_cap() {
+    let whole_ms = 750;
+    let first = Swing::begin_scaled(
+        &Swing::default(),
+        Move::A_TL2BR,
+        false,
+        450,
+        whole_ms,
+        1000,
+        1500,
+    );
+    assert_eq!(first.cadence_ms, whole_ms);
+
+    // A 1.5x slower style chaining 600 ms after the previous attack (400 ms in
+    // base time) gets 400 ms cadence, not 600 ms.
+    let slow_chain = Swing::begin_scaled(&first, Move::A_BR2TL, false, 300, whole_ms, 1600, 1500);
+    assert_eq!(slow_chain.cadence_ms, 400);
+
+    // A 1.5x slower style chaining 900 ms after the previous attack (600 ms in
+    // base time) is unscaled before the 750 ms cap, giving 600 ms.
+    let slow_over_cap =
+        Swing::begin_scaled(&first, Move::A_BR2TL, false, 300, whole_ms, 1900, 1500);
+    assert_eq!(slow_over_cap.cadence_ms, 600);
+
+    // A 0.6x faster style chaining 240 ms after the previous attack (400 ms in
+    // base time) gets 400 ms cadence, not 240 ms.
+    let fast_chain = Swing::begin_scaled(&first, Move::A_BR2TL, false, 120, whole_ms, 1240, 600);
+    assert_eq!(fast_chain.cadence_ms, 400);
+
+    // A 0.6x faster style starting a fresh attack 600 ms later (1000 ms in base
+    // time) caps at 750 ms.
+    let fast_fresh = Swing::begin_scaled(&first, Move::A_BR2TL, false, 120, whole_ms, 1600, 600);
+    assert_eq!(fast_fresh.cadence_ms, whole_ms);
+
+    // A zero factor is treated as unscaled and never divides by zero.
+    let zero = Swing::begin_scaled(&first, Move::A_BR2TL, false, 200, whole_ms, 1200, 0);
+    assert_eq!(zero.cadence_ms, 200);
 }
 
 /// One entry of a lightsaber move site, in the order of the site's keys.
