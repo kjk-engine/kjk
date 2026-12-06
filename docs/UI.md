@@ -751,6 +751,9 @@ Running and checking:
 - `kjk gui probes` runs the checks the approved test `gui_layouts` asserts.
   `kjk gui render k1 <layout>` draws one layout; `kjk gui sweep` paints
   every layout of each install; `kjk gui sheet` makes a contact sheet.
+  `kjk gui monkey k1` sends random input to the graphics menu from fixed
+  seeds and checks the rules of its flow after every step
+  (`--first`, `--seeds`, `--steps`).
 - **Control trees** is described in docs/UI-CATALOGUE.md, "Control trees".
 - **UI catalogue** is described in docs/UI-CATALOGUE.md.
 - **Captures of play** is described in docs/UI-CATALOGUE.md, "Captures of play".
