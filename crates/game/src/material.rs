@@ -398,6 +398,20 @@ pub(crate) fn prune_room_nodes_enabled() -> bool {
     *ENABLED.get_or_init(|| env_enabled("KJK_PRUNE_ROOM_NODES"))
 }
 
+/// Whether adjacent full-screen `PostProcess` passes (`rolloff`, `sharpen`, `ui_composite`)
+/// fuse into a single full-screen pass (`KJK_FUSE_POST=off` disables).
+pub(crate) fn fuse_post_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_FUSE_POST"))
+}
+
+/// Whether `heat_haze` skips its pre-transparent full-screen `ViewTransmissionTexture` copy
+/// when neither modern water nor speed blur is active (`KJK_SKIP_IDLE_TRANSMISSION=off` disables).
+pub(crate) fn skip_idle_transmission_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_SKIP_IDLE_TRANSMISSION"))
+}
+
 /// The alpha a punch-through texel must be above to be drawn. Both games'
 /// executables draw a texture whose TXI says `blending punchthrough` with
 /// the alpha test "greater than 0.35", and every other texture with
@@ -2334,6 +2348,12 @@ impl OdysseyMaterial {
             Some((bump, alpha)) => self.water(bump, alpha),
             None => self,
         }
+    }
+
+    /// Whether the material is water (`water`). Under modern water, such a
+    /// surface reads the frame behind it to refract it (`heat_haze`).
+    pub(crate) fn is_water(&self) -> bool {
+        self.params.flags & WATER != 0
     }
 
     /// Marks an opaque ocean/water mesh (`wateralpha 1` with bump + envmap)

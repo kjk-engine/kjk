@@ -1,14 +1,36 @@
 // Filmic tonemapping + sRGB encode (`rolloff.rs`), and pre-bloom linear
 // decode (`decode_linear`) for Enhanced cameras using multi-sample MSAA.
+//
+// With `FUSE_UI`, the tonemap pass also draws the screens over the frame
+// (`fragment_ui`). It is used when no sharpening pass runs after the tonemap.
+// The frame then reaches the screen in one full-screen pass instead of two.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import kjk::lighting::{decode_22, encode, encode_22};
+@if(FUSE_UI) import kjk::ui_over::screens_over;
 
+@if(FUSE_UI) {
+struct FusedUiParams {
+    // x: tonemap mode, y: bitcast exposure scale, zw: unused.
+    roll: vec4<u32>,
+    // The screens' settings, as `ui_over::screens_over` reads them.
+    ui_params: vec4<f32>,
+    // rgb: incoming campaign accent glow along wipe edge.
+    ui_tint: vec4<f32>,
+};
+
+@group(0) @binding(0) var scene: texture_2d<f32>;
+@group(0) @binding(1) var screens: texture_2d<f32>;
+@group(0) @binding(2) var previous: texture_2d<f32>;
+@group(0) @binding(3) var nearest: sampler;
+@group(0) @binding(4) var<uniform> fused: FusedUiParams;
+} @else {
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var nearest: sampler;
 // `params.x`: 0 = AgX, 1 = AgX Punchy, 2 = ACES Narkowicz, 3 = Classic Roll-Off, 4 = Off (Original).
 // `params.y`: bitcast float exposure scale (`exp2(exposure_bias)`), 0u => 1.0.
 @group(0) @binding(2) var<uniform> params: vec4<u32>;
+}
 
 const KNEE: f32 = 0.9;
 
@@ -45,7 +67,7 @@ fn agx(value: vec3<f32>, punchy: bool) -> vec3<f32> {
     var out = encode_22(mapped);
     // Luminance-gated Hermite S-curve deepens mid-shadows and lifts crisp highlights
     // while leaving deep shadow detail (< 0.08 sRGB, e.g. dim ship interiors) untouched.
-    let luma = dot(out, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let luma =dot(out, vec3<f32>(0.2126, 0.7152, 0.0722));
     let contrast_k = select(0.28, 0.46, punchy) * smoothstep(0.08, 0.26, luma);
     let hermite = out * out * (vec3<f32>(3.0) - 2.0 * out);
     out = clamp(mix(out, hermite, contrast_k), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -76,6 +98,37 @@ fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
 }
 
+fn tonemap_rgb(raw_rgb: vec3<f32>, mode: u32, raw_exposure_bits: u32) -> vec3<f32> {
+    let raw_exposure = select(bitcast<f32>(raw_exposure_bits), 1.0, raw_exposure_bits == 0u);
+    let exposure = select(1.0, raw_exposure, raw_exposure >= 0.0 && raw_exposure < 1e10);
+    let linear = sanitize_hdr(raw_rgb) * exposure;
+    var out: vec3<f32>;
+    if mode == 0u {
+        out = agx(linear, false);
+    } else if mode == 1u {
+        out = agx(linear, true);
+    } else if mode == 2u {
+        out = aces(linear);
+    } else if mode == 3u {
+        out = roll_off(encode_22(linear));
+    } else if mode == 4u {
+        out = encode_22(linear);
+    } else {
+        out = linear;
+    }
+    let valid_out = (out >= vec3<f32>(0.0)) & (out < vec3<f32>(1e20));
+    return select(vec3<f32>(0.0), clamp(out, vec3<f32>(0.0), vec3<f32>(1.0)), valid_out);
+}
+
+@if(FUSE_UI) {
+@fragment
+fn fragment_ui(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
+    let drawn = textureSample(scene, nearest, in.uv);
+    let below = tonemap_rgb(drawn.rgb, fused.roll.x, fused.roll.y);
+    let shown = screens_over(screens, previous, nearest, in.uv, fused.ui_params, fused.ui_tint.rgb, below);
+    return vec4<f32>(shown, drawn.a);
+}
+} @else {
 @fragment
 fn decode_linear(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let drawn = textureSample(scene, nearest, in.uv);
@@ -92,23 +145,7 @@ fn encode_classic_srgb(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let drawn = textureSample(scene, nearest, in.uv);
-    let raw_exposure = select(bitcast<f32>(params.y), 1.0, params.y == 0u);
-    let exposure = select(1.0, raw_exposure, raw_exposure >= 0.0 && raw_exposure < 1e10);
-    let linear = sanitize_hdr(drawn.rgb) * exposure;
-    var out: vec3<f32>;
-    if params.x == 0u {
-        out = agx(linear, false);
-    } else if params.x == 1u {
-        out = agx(linear, true);
-    } else if params.x == 2u {
-        out = aces(linear);
-    } else if params.x == 3u {
-        out = roll_off(encode_22(linear));
-    } else if params.x == 4u {
-        out = encode_22(linear);
-    } else {
-        out = linear;
-    }
-    let valid_out = (out >= vec3<f32>(0.0)) & (out < vec3<f32>(1e20));
-    return vec4<f32>(select(vec3<f32>(0.0), clamp(out, vec3<f32>(0.0), vec3<f32>(1.0)), valid_out), drawn.a);
+    let out = tonemap_rgb(drawn.rgb, params.x, params.y);
+    return vec4<f32>(out, drawn.a);
+}
 }

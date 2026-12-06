@@ -56,7 +56,7 @@ use crate::temporal::{Antialias, Temporal};
 const DEPTH_SHADER: Handle<Shader> = uuid_handle!("6e2b4d91-3a57-4c80-b1f2-8a4d7c9e2b51");
 const DEPTH_DEBUG_SHADER: Handle<Shader> = uuid_handle!("2c8f5e14-7b39-4d62-a0e8-9f1b4c6d3e72");
 
-fn depth_debug_enabled() -> bool {
+pub(crate) fn depth_debug_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::var("KJK_RESHADE_DEPTH_DEBUG")
