@@ -2062,8 +2062,9 @@ pub(super) fn options() -> Vec<Check> {
 /// (`screens::graphics`) has its three tabs, which the bumpers change too,
 /// with the rows of each. The anti-aliasing is two rows: each value of
 /// `display.msaa` is one method and one upscaling tier, and back again. A
-/// step of the method passes the methods this machine does not offer and
-/// keeps the tier between TAA and DLSS. A locked row says "(locked)" after
+/// step of the method passes the methods this machine does not offer. TAA
+/// and DLSS each come back at their own tier, whatever was chosen between.
+/// A locked row says "(locked)" after
 /// its name, changes nothing, and its description first says why. The
 /// window's mode and size change only when Apply is pressed, and Apply
 /// shows on the Display tab alone. A slider steps its setting and lights its
@@ -2201,6 +2202,32 @@ pub(super) fn display_options() -> Vec<Check> {
         ..balanced.clone()
     };
     let to_dlss = stepped(&with_dlss, 1, 2, Key::Right);
+    let all_tiers = |msaa: &str| ViewModel {
+        antialias: offered(&[
+            "1",
+            "taa",
+            "taa_quality",
+            "dlaa",
+            "dlss_quality",
+            "dlss_balanced",
+        ]),
+        ..vm_with(&[("display.msaa", msaa)])
+    };
+    let (mut native, mut native_assets) = at_row(&all_tiers("taa"), 1, 2);
+    let mut through_dlss = Vec::new();
+    for (now, pressed) in [
+        ("taa", vec![Key::Right]),
+        ("dlaa", vec![Key::Right]),
+        ("dlss_quality", vec![Key::Down, Key::Right, Key::Up]),
+        ("dlss_balanced", vec![Key::Left]),
+        ("dlaa", vec![Key::Left]),
+    ] {
+        let vm = all_tiers(now);
+        let intents: Vec<Intent> = (pressed.iter())
+            .flat_map(|key| native.step(&mut native_assets, &vm, &keys(&[*key])).intents)
+            .collect();
+        through_dlss.push(settings_of(&intents));
+    }
 
     let classic = vm_with(&[("display.lighting", "classic")]);
     let (locked, _) = at_row(&classic, 2, 0);
@@ -2349,6 +2376,21 @@ pub(super) fn display_options() -> Vec<Check> {
                     ),
                     past_unoffered.is_empty()
                         && tier_on == vec![setting("display.msaa", "taa_performance")],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "TAA at Native, through DLSS at Balanced and back, is TAA at Native: {through_dlss:?}"
+                    ),
+                    through_dlss
+                        == [
+                            vec![setting("display.msaa", "dlaa")],
+                            vec![setting("display.msaa", "dlss_quality")],
+                            vec![setting("display.msaa", "dlss_balanced")],
+                            vec![setting("display.msaa", "dlaa")],
+                            vec![setting("display.msaa", "taa")],
+                        ],
                 )
             })
             .and_then(|()| {
