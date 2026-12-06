@@ -2947,8 +2947,8 @@ pub(super) fn graphics_flow() -> Vec<Check> {
 /// - A press queued when every screen closes is dropped with them.
 /// - In the frame the Quit move ends, the datapad takes no key. The pad's X
 ///   there does not remember the page, and its Y does not reset a tab.
-/// - Back pressed during the move back to the options page is kept, and
-///   the options page takes it once the move ends: play resumes.
+/// - Back pressed during the move back to the options page is kept. The
+///   options page takes it once the move ends, and play resumes.
 pub(super) fn graphics_stray_input() -> Vec<Check> {
     let mut assets = Fake::new();
     assets
@@ -3271,7 +3271,7 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
     )]
 }
 
-/// The datapad keeps one body, made for the window's height: a body for
+/// The datapad keeps one body, made for the window's height. A body for
 /// another height lets go of the one before, and the options pages closing
 /// let go of the last.
 pub(super) fn datapad_one_body() -> Vec<Check> {

@@ -519,19 +519,7 @@ impl Catalogue {
         }
         let (stack, vm) = self.staged.stack_mut();
         match words.as_slice() {
-            ["press", tag] => {
-                if !stack.press(tag) {
-                    warn!(target: "console", "ui press {tag}: no menu is open, so the press is dropped");
-                }
-            }
-            ["press", tag, after] => match crate::ui_view::seconds(after) {
-                Some(seconds) => {
-                    if !stack.press_after(tag, seconds) {
-                        warn!(target: "console", "ui press {tag}: no menu is open, so the press is dropped");
-                    }
-                }
-                None => warn!(target: "console", "ui press: {after} is not a time like 300ms"),
-            },
+            ["press", tag, after @ ..] => crate::ui_view::press(stack, tag, after.first().copied()),
             ["double", tag, row] => match row.parse() {
                 Ok(row) => stack.double(tag, row),
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),

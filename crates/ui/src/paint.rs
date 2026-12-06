@@ -1967,7 +1967,6 @@ pub fn wrap(font: &asset_odyssey::font::Font, bytes: &[u8], width: f32) -> Vec<V
             if !line.is_empty() {
                 lines.push(std::mem::take(&mut line));
             }
-            // A word too long for a line breaks after a hyphen first.
             for piece in word.split_inclusive(|&byte| byte == b'-') {
                 if font.measure(&line) + font.measure(piece) <= width {
                     line.extend_from_slice(piece);

@@ -1,9 +1,11 @@
-//! `kjk gui monkey`: random input to the graphics menu's screens on a
-//! game's own data, from fixed seeds, with the rules of the menu's flow
-//! checked after every step. The game around the menu is played by hand:
-//! Escape opens the options page, a setting is applied to the settings, a
-//! window size applied resizes the window, and the box that asks to keep a
-//! change is opened at random and answered as the game answers it.
+//! `kjk gui monkey` sends random input to the graphics menu's screens on a
+//! game's own data, from fixed seeds. It checks the rules of the menu's
+//! flow after every step. The test stands in for the game around the menu.
+//! Escape opens the options page, and a setting is applied to the
+//! settings. A window size applied resizes the window. The box that asks to
+//! keep a change is opened at random and answered as the game answers it.
+//! `KJK_MONKEY_STEPS` replays steps written out instead of random ones, and
+//! `KJK_MONKEY_TRACE` prints the stack after every random step.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
@@ -32,7 +34,6 @@ const SIZES: [(u32, u32); 5] = [
 ];
 const TEXT_SCALES: [&str; 3] = ["100", "125", "150"];
 const SLOW_STEP: Duration = Duration::from_secs(2);
-const KEEP_FOR: f32 = 15.0;
 const BUTTONS: [&str; 12] = [
     "BTN_TAB0",
     "BTN_TAB1",
@@ -79,12 +80,12 @@ impl Rng {
         (self.next() % n as u64) as usize
     }
 
-    fn share(&mut self) -> f32 {
+    fn fraction(&mut self) -> f32 {
         (self.next() >> 40) as f32 / (1u64 << 24) as f32
     }
 
     fn chance(&mut self, share: f32) -> bool {
-        self.share() < share
+        self.fraction() < share
     }
 }
 
@@ -112,7 +113,55 @@ struct Run<'a> {
     detours: BTreeMap<String, usize>,
 }
 
+/// Whether a seed's run is the menu over play. One seed in four is over
+/// the main menu.
+fn over_play(seed: u64) -> bool {
+    seed % 4 != 3
+}
+
+impl<'a> Run<'a> {
+    /// A run over play when `playing`, else over the main menu, with the
+    /// default settings and every value in `seen` counted as seen.
+    fn new(
+        staged: &'a mut Staged,
+        mut vm: ViewModel,
+        game: Game,
+        playing: bool,
+        seen: BTreeMap<String, BTreeSet<String>>,
+    ) -> Run<'a> {
+        let settings = Settings::defaults();
+        vm.settings = settings.values_shown();
+        if !playing {
+            vm.hud = None;
+        }
+        let mut stack = Stack::new(ui::screens::open);
+        stack.palette = ui::paint::Palette::of(game);
+        Run {
+            staged,
+            vm,
+            stack,
+            settings,
+            window: (1920.0, 1080.0),
+            playing,
+            pointer: [960.0, 540.0],
+            asked_about: None,
+            log: Vec::new(),
+            breaks: Vec::new(),
+            seen,
+            refusals: BTreeSet::new(),
+            unhandled: BTreeMap::new(),
+            tops: BTreeMap::new(),
+            detours: BTreeMap::new(),
+        }
+    }
+}
+
 impl Run<'_> {
+    /// The options page Escape opens.
+    fn options(&self) -> &'static str {
+        if self.playing { IN_GAME } else { MAIN_OPTIONS }
+    }
+
     fn input(&self, keys: Vec<Key>, dt: f32) -> UiInput {
         UiInput {
             keys,
@@ -160,8 +209,7 @@ impl Run<'_> {
         for intent in frame.intents {
             match intent {
                 Intent::Setting(key, value) => {
-                    changed |= Self::graphics_keys().any(|known| known == key)
-                        || key == "reset" && value.starts_with("options_graphics_");
+                    changed |= kjk_game::graphics_guard::is_graphics_change(&key, &value);
                     self.apply(&key, &value);
                 }
                 Intent::KeepGraphics(keep) => self.answer(keep),
@@ -196,12 +244,7 @@ impl Run<'_> {
             {
                 self.apply(&key, &value);
             }
-            let back = self.graphics_values();
-            let wrong: Vec<String> = before
-                .iter()
-                .filter(|(key, value)| back.get(*key) != Some(*value))
-                .map(|(key, value)| format!("{key} {value:?} -> {:?}", back.get(key)))
-                .collect();
+            let wrong = kjk_game::graphics_guard::not_put_back(&before, &self.graphics_values());
             if !wrong.is_empty() {
                 self.breaks.push(format!(
                     "undo did not put back: {} (before {:?}, after the change {:?})",
@@ -222,7 +265,7 @@ impl Run<'_> {
             return;
         }
         self.asked_about = Some(self.graphics_values());
-        self.vm.keep_graphics = Some(KEEP_FOR);
+        self.vm.keep_graphics = Some(kjk_game::graphics_guard::ASK_FOR);
         self.stack.sync(KEEP_SETTINGS, true, &self.vm);
     }
 
@@ -230,18 +273,18 @@ impl Run<'_> {
         self.stack.screens().map(|screen| screen.0).collect()
     }
 
-    /// One random step, and the time it moves the clock by.
+    /// One random step, and the words that describe it.
     fn step(&mut self, rng: &mut Rng) -> String {
         let dt = rng.below(301) as f32 / 1000.0;
         let pick = rng.below(100);
         let mut keys = Vec::new();
         let mut input;
-        let said;
+        let described;
         if pick < 30 {
             let key = KEYS[rng.below(KEYS.len())];
-            said = format!("key {key:?}");
+            described = format!("key {key:?}");
             if !self.stack.is_open() && key == Key::Back {
-                let options = if self.playing { IN_GAME } else { MAIN_OPTIONS };
+                let options = self.options();
                 self.stack.open(options, &self.vm);
             } else {
                 keys.push(key);
@@ -261,18 +304,21 @@ impl Run<'_> {
                 _ => "BTN_BACK",
             };
             if self.stack.is_open() {
-                said = format!("press {tag}");
+                described = format!("press {tag}");
                 self.stack.press(tag);
             } else {
-                said = "escape".into();
-                let options = if self.playing { IN_GAME } else { MAIN_OPTIONS };
+                described = "escape".into();
+                let options = self.options();
                 self.stack.open(options, &self.vm);
             }
             input = self.input(Vec::new(), dt);
         } else if pick < 66 {
-            self.pointer = [rng.share() * self.window.0, rng.share() * self.window.1];
+            self.pointer = [
+                rng.fraction() * self.window.0,
+                rng.fraction() * self.window.1,
+            ];
             let click = rng.chance(0.6);
-            said = format!(
+            described = format!(
                 "pointer {:.0} {:.0}{}",
                 self.pointer[0],
                 self.pointer[1],
@@ -284,7 +330,7 @@ impl Run<'_> {
             input.held = click || rng.chance(0.2);
         } else if pick < 72 {
             let notches = if rng.chance(0.5) { 1.0 } else { -1.0 } * (1 + rng.below(3)) as f32;
-            said = format!("wheel {notches}");
+            described = format!("wheel {notches}");
             input = self.input(Vec::new(), dt);
             input.wheel = notches;
         } else if pick < 80 {
@@ -295,38 +341,38 @@ impl Run<'_> {
                 .get(key)
                 .map_or_else(Vec::new, |seen| seen.iter().collect());
             if values.is_empty() {
-                said = "nothing".into();
+                described = "nothing".into();
             } else {
                 let value = values[rng.below(values.len())].clone();
-                said = format!("set {key} {value}");
+                described = format!("set {key} {value}");
                 self.apply(key, &value);
             }
             input = self.input(Vec::new(), dt);
         } else if pick < 84 {
             let (width, height) = SIZES[rng.below(SIZES.len())];
-            said = format!("size {width}x{height}");
+            described = format!("size {width}x{height}");
             self.window = (width as f32, height as f32);
             input = self.input(Vec::new(), dt);
         } else if pick < 87 {
             let scale = TEXT_SCALES[rng.below(TEXT_SCALES.len())];
-            said = format!("text scale {scale}");
+            described = format!("text scale {scale}");
             self.apply("display.text_scale", scale);
             input = self.input(Vec::new(), dt);
         } else if pick < 91 {
-            said = "keep box asks".into();
+            described = "keep box asks".into();
             self.ask();
             input = self.input(Vec::new(), dt);
         } else {
-            said = format!("wait {:.0} ms", dt * 1000.0);
+            described = format!("wait {:.0} ms", dt * 1000.0);
             input = self.input(Vec::new(), dt);
         }
         self.frame(&input);
-        said
+        described
     }
 
     /// One step written out, as `KJK_MONKEY_STEPS` gives them: `escape`,
     /// `press TAG`, `key NAME [MS]`, `wait MS`, `click X Y [MS]`,
-    /// `size WxH`, `set KEY VALUE`, `ask` or `rest`.
+    /// `size WxH`, `set KEY VALUE`, `show KEY`, `ask` or `rest`.
     fn replay(&mut self, step: &str) -> Result<(), String> {
         let words: Vec<&str> = step.split_whitespace().collect();
         let ms = |at: usize, or: f32| -> f32 {
@@ -338,7 +384,7 @@ impl Run<'_> {
         };
         let input = match words.as_slice() {
             ["escape"] => {
-                let options = if self.playing { IN_GAME } else { MAIN_OPTIONS };
+                let options = self.options();
                 self.stack.open(options, &self.vm);
                 self.input(Vec::new(), 0.016)
             }
@@ -403,7 +449,7 @@ impl Run<'_> {
 
     /// The rules that hold after every step.
     fn check(&mut self, when: &str) {
-        let options = if self.playing { IN_GAME } else { MAIN_OPTIONS };
+        let options = self.options();
         let flow = [options, GRAPHICS, KEEP_SETTINGS];
         let mut tries = 0;
         while let Some(top) = self.stack.top().map(|screen| screen.0)
@@ -491,7 +537,7 @@ impl Run<'_> {
                 .zip(self.stack.layouts())
                 .find(|(screen, _)| screen.0 == GRAPHICS)
                 .map(|(_, layout)| layout.to_string());
-            let wide = self.window.0 / self.window.1 >= 1.5;
+            let wide = ui::screens::graphics::docks(self.window, &self.vm);
             let page = self.stack.visit().graphics_page;
             let want = if self.playing && wide && !page {
                 DATAPAD
@@ -517,9 +563,9 @@ impl Run<'_> {
     }
 }
 
-pub struct Totals {
-    pub steps: usize,
-    pub breaks: usize,
+struct Totals {
+    steps: usize,
+    breaks: usize,
 }
 
 /// `seeds` runs from `first`, of `steps` steps each, on `game`.
@@ -564,7 +610,7 @@ pub fn monkey(
         staged.assets().game
     );
     if let Ok(steps) = std::env::var("KJK_MONKEY_STEPS") {
-        return replay_steps(&mut staged, base, game, first % 4 != 3, &steps);
+        return replay_steps(&mut staged, base, game, over_play(first), &steps);
     }
     let trace = std::env::var_os("KJK_MONKEY_TRACE").is_some();
     let mut totals = Totals {
@@ -576,15 +622,7 @@ pub fn monkey(
     let mut unhandled_all: BTreeMap<String, usize> = BTreeMap::new();
     for seed in first..first + seeds {
         let mut rng = Rng(seed ^ 0x6B6A_6B00);
-        let playing = seed % 4 != 3;
-        let mut vm = base.clone();
-        let settings = Settings::defaults();
-        vm.settings = settings.values_shown();
-        if !playing {
-            vm.hud = None;
-        }
-        let mut stack = Stack::new(ui::screens::open);
-        stack.palette = ui::paint::Palette::of(game);
+        let playing = over_play(seed);
         let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for preset in ["classic", "low", "medium", "high", "ultra"] {
             let mut each = Settings::defaults();
@@ -593,34 +631,18 @@ pub fn monkey(
                 seen.entry(key).or_default().insert(value);
             }
         }
-        let mut run = Run {
-            staged: &mut staged,
-            vm,
-            stack,
-            settings,
-            window: (1920.0, 1080.0),
-            playing,
-            pointer: [960.0, 540.0],
-            asked_about: None,
-            log: Vec::new(),
-            breaks: Vec::new(),
-            seen,
-            refusals: BTreeSet::new(),
-            unhandled: BTreeMap::new(),
-            tops: BTreeMap::new(),
-            detours: BTreeMap::new(),
-        };
+        let mut run = Run::new(&mut staged, base.clone(), game, playing, seen);
         let started = Instant::now();
         let mut ran = 0;
         let mut first_break = None;
         for at in 0..steps {
             let began = Instant::now();
             let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                let said = run.step(&mut rng);
-                let when = format!("seed {seed} step {at} ({said})");
+                let described = run.step(&mut rng);
+                let when = format!("seed {seed} step {at} ({described})");
                 if trace {
                     outln!(
-                        "{at}: {said} -> {:?} {:?} page {} motion {:?} window {:?}",
+                        "{at}: {described} -> {:?} {:?} page {} motion {:?} window {:?}",
                         run.screens(),
                         run.stack.layouts().last(),
                         run.stack.visit().graphics_page,
@@ -628,7 +650,7 @@ pub fn monkey(
                         run.window
                     );
                 }
-                run.log.push(said);
+                run.log.push(described);
                 if run.log.len() > 40 {
                     run.log.remove(0);
                 }
@@ -675,13 +697,13 @@ pub fn monkey(
             run.tops,
             run.detours
         );
-        let mut kinds: BTreeMap<String, (usize, &String)> = BTreeMap::new();
+        let mut by_message: BTreeMap<String, (usize, &String)> = BTreeMap::new();
         for why in &run.breaks {
             let kind = why.split_once("): ").map_or(why.as_str(), |(_, kind)| kind);
             let kind: String = kind.chars().take(60).collect();
-            kinds.entry(kind).or_insert((0, why)).0 += 1;
+            by_message.entry(kind).or_insert((0, why)).0 += 1;
         }
-        for (count, why) in kinds.values() {
+        for (count, why) in by_message.values() {
             outln!("  BREAK x{count}, first: {why}");
         }
         if let Some((at, log)) = first_break {
@@ -727,35 +749,12 @@ pub fn monkey(
 /// the stack printed after each.
 fn replay_steps(
     staged: &mut Staged,
-    mut vm: ViewModel,
+    vm: ViewModel,
     game: Game,
     playing: bool,
     steps: &str,
 ) -> std::process::ExitCode {
-    let settings = Settings::defaults();
-    vm.settings = settings.values_shown();
-    if !playing {
-        vm.hud = None;
-    }
-    let mut stack = Stack::new(ui::screens::open);
-    stack.palette = ui::paint::Palette::of(game);
-    let mut run = Run {
-        staged,
-        vm,
-        stack,
-        settings,
-        window: (1920.0, 1080.0),
-        playing,
-        pointer: [960.0, 540.0],
-        asked_about: None,
-        log: Vec::new(),
-        breaks: Vec::new(),
-        seen: BTreeMap::new(),
-        refusals: BTreeSet::new(),
-        unhandled: BTreeMap::new(),
-        tops: BTreeMap::new(),
-        detours: BTreeMap::new(),
-    };
+    let mut run = Run::new(staged, vm, game, playing, BTreeMap::new());
     for step in steps
         .split(';')
         .map(str::trim)
@@ -766,11 +765,6 @@ fn replay_steps(
             return std::process::ExitCode::from(2);
         }
         run.check(step);
-        if std::env::var_os("KJK_MONKEY_EXTENT").is_some() {
-            for tag in ["BTN_GRAPHICS", "BTN_EXIT", "BTN_VIEW", "BTN_QUIT"] {
-                outln!("  {tag} at {:?}", run.stack.extent_of(tag));
-            }
-        }
         outln!(
             "{step} -> {:?} {:?} page {} motion {:?}",
             run.screens(),

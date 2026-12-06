@@ -61,7 +61,7 @@ const TIME_FOR: f32 = 0.75;
 /// The fewest frames timed, however slow each of them is.
 const LEAST_FRAMES: usize = 5;
 /// The seconds the box waits for an answer.
-const ASK_FOR: f32 = 15.0;
+pub const ASK_FOR: f32 = 15.0;
 
 pub struct GraphicsGuardPlugin;
 
@@ -194,6 +194,12 @@ struct Change {
 /// them (`settings::page_keys`).
 const GRAPHICS_PAGES: &str = "options_graphics_";
 
+/// Whether setting `key` to `value` changes a graphics setting: one of the
+/// graphics menu's rows, or Defaults on one of its tabs.
+pub fn is_graphics_change(key: &str, value: &str) -> bool {
+    keys().any(|known| known == key) || key == "reset" && value.starts_with(GRAPHICS_PAGES)
+}
+
 /// The values of `before` that `now` has changed, as `settings::RESTORE`
 /// takes them, or None when `now` changed none.
 fn put_back(before: BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<String> {
@@ -220,6 +226,19 @@ fn undo_note(before: &BTreeMap<String, String>, now: &BTreeMap<String, String>) 
 /// back does not bundle its settings over the others put back.
 pub fn undone(before: BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<Intent> {
     put_back(before, now).map(|values| Intent::Setting(crate::settings::RESTORE.into(), values))
+}
+
+/// Each setting of `before` that `back` does not hold as it was, with the
+/// value it holds instead, for a check that Undo put everything back.
+pub fn not_put_back(
+    before: &BTreeMap<String, String>,
+    back: &BTreeMap<String, String>,
+) -> Vec<String> {
+    before
+        .iter()
+        .filter(|(key, value)| back.get(*key) != Some(*value))
+        .map(|(key, value)| format!("{key} {value:?} -> {:?}", back.get(key)))
+        .collect()
 }
 
 /// The setting that clears the settings file's note of what the box's Undo
@@ -280,9 +299,8 @@ fn guard(
             answer = Some(*keep);
             false
         }
-        Intent::Setting(key, page) => {
-            changed |= keys().any(|known| known == key)
-                || key == "reset" && page.starts_with(GRAPHICS_PAGES);
+        Intent::Setting(key, value) => {
+            changed |= is_graphics_change(key, value);
             true
         }
         _ => true,
@@ -410,11 +428,7 @@ pub(crate) fn undo_probe() -> Result<String, String> {
         {
             settings.apply(&key, &value);
         }
-        let back = graphics(settings);
-        let wrong: Vec<String> = (before.iter())
-            .filter(|(key, value)| back.get(*key) != Some(*value))
-            .map(|(key, value)| format!("{key} {value} -> {:?}", back.get(key)))
-            .collect();
+        let wrong = not_put_back(before, &graphics(settings));
         if wrong.is_empty() { Ok(()) } else { Err(wrong) }
     };
 

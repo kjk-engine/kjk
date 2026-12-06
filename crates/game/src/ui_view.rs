@@ -737,19 +737,7 @@ fn requests(
                     Err(why) => warn!(target: "console", "ui capture: {why}"),
                 }
             }
-            ["press", tag] => {
-                if !ui.stack.press(tag) {
-                    warn!(target: "console", "ui press {tag}: no menu is open, so the press is dropped");
-                }
-            }
-            ["press", tag, after] => match seconds(after) {
-                Some(seconds) => {
-                    if !ui.stack.press_after(tag, seconds) {
-                        warn!(target: "console", "ui press {tag}: no menu is open, so the press is dropped");
-                    }
-                }
-                None => warn!(target: "console", "ui press: {after} is not a time like 300ms"),
-            },
+            ["press", tag, after @ ..] => press(&mut ui.stack, tag, after.first().copied()),
             ["double", tag, row] => match row.parse() {
                 Ok(row) => ui.stack.double(tag, row),
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),
@@ -901,6 +889,22 @@ fn requests(
             }
             other => warn!(target: "console", "ui: {other:?} is not a ui request"),
         }
+    }
+}
+
+/// The console's `ui press TAG [AFTER]`: `tag` pressed on the top screen
+/// next frame, or after the time `after` names, such as 300ms.
+pub(crate) fn press(stack: &mut ui::screen::Stack, tag: &str, after: Option<&str>) {
+    let kept = match after.map(|after| (after, seconds(after))) {
+        None => stack.press(tag),
+        Some((_, Some(seconds))) => stack.press_after(tag, seconds),
+        Some((after, None)) => {
+            warn!(target: "console", "ui press: {after} is not a time like 300ms");
+            return;
+        }
+    };
+    if !kept {
+        warn!(target: "console", "ui press {tag}: no menu is open, so the press is dropped");
     }
 }
 
