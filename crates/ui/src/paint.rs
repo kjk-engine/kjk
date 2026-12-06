@@ -92,6 +92,10 @@ const FLOW_ICON: f32 = 0.8;
 /// height, a button's, the room after the last hint, between a hint's
 /// buttons and words, and between hints; their font.
 const HINT_BAR: f32 = 22.0;
+/// The bar under a row's selected tab (`Look::tab`): its height, and how
+/// far in from each end of the tab it stops, in layout pixels.
+const TAB_BAR: f32 = 2.0;
+const TAB_BAR_INSET: f32 = 10.0;
 const HINT_ICON: f32 = 17.0;
 const HINT_END: f32 = 14.0;
 const HINT_GAP: f32 = 4.0;
@@ -384,6 +388,10 @@ pub struct Look {
     /// colour alone. The graphics menu's open tab looks so, so that only
     /// the control with the focus has the highlight frame.
     pub chosen_words: bool,
+    /// A tab of a row of tabs inside a page. The selected one, while it
+    /// does not have the focus, shows a thin bar under its words in the
+    /// highlight colour, so it does not rest on its colour alone.
+    pub tab: bool,
 }
 
 /// What a screen says of a control this frame.
@@ -1238,6 +1246,19 @@ impl<'a> Painter<'a> {
             self.frame(&border, state.fill.as_deref(), rect, tint, out);
         } else if let Some(fill) = &state.fill {
             self.image(Source::Campaign, fill, rect, rgba([1.0; 3], alpha), out);
+        }
+        if state.look.tab && state.selected && !state.focused {
+            let [left, top, width, height] = rect;
+            let inset = (width * 0.1).min(TAB_BAR_INSET);
+            out.quads.push(Quad::solid(
+                [
+                    left + inset,
+                    top + height - 2.0 * TAB_BAR,
+                    width - 2.0 * inset,
+                    TAB_BAR,
+                ],
+                rgba(self.palette.hilight, 1.0),
+            ));
         }
         if can_hover
             && !whole

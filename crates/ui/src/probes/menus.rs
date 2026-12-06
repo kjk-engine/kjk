@@ -2331,7 +2331,13 @@ pub(super) fn display_options() -> Vec<Check> {
         in_play.layouts().last().map(str::to_string),
         in_play.docked_width((1920.0, 1080.0)),
         in_play.covers_world(),
-        wide.layers.first().map(|layer| layer.quads.len()),
+        // The black quads of a veil or of bars beside the frame, which the
+        // datapad leaves out so the world shows.
+        wide.layers.first().map(|layer| {
+            (layer.quads.iter())
+                .filter(|quad| quad.color[..3] == [0.0, 0.0, 0.0] && quad.color[3] > 0.0)
+                .count()
+        }),
     );
     in_play.step(&mut play_assets, &playing, &window(1440.0, 1080.0));
     let narrow = (

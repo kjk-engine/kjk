@@ -671,6 +671,7 @@ impl Screen for Graphics {
                 selected: at == self.tab,
                 look: Look {
                     chosen_words: true,
+                    tab: true,
                     ..Look::default()
                 },
                 ..text(TABS[at].1)
