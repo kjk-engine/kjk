@@ -343,6 +343,10 @@ pub struct ListView {
     /// Layout pixels kept clear under read rows, at the list's foot. The
     /// rows are cut there and scroll in the height above it.
     pub foot: i32,
+    /// Read rows show whole lines only: a line that would be cut at the
+    /// list's foot is left for the next scroll, so no letter is cut
+    /// through.
+    pub whole_lines: bool,
 }
 
 impl ListView {
@@ -1421,7 +1425,26 @@ impl<'a> Painter<'a> {
         };
         let height = proto_height(proto, Some(view));
         let [left, top, width, tall] = rect_of(list);
-        let clip = [left, top, width, tall - view.foot as f32];
+        let mut clip = [left, top, width, tall - view.foot as f32];
+        if view.whole_lines
+            && view.reads()
+            && let Some(font) = proto.text.as_ref().map(|words| words.font.clone())
+            && let Some((_, font)) = font_at(
+                &mut *self.textures,
+                self.source,
+                &font,
+                proto.own.text_size.unwrap_or(1.0),
+            )
+        {
+            let line = font.line_height();
+            let rect = rect_of(proto);
+            let inside = (proto.border.as_ref()).map_or(rect, |border| {
+                inner(rect, dimension(&*self.textures, border))
+            });
+            let first_line = inside[1] - view.offset as f32;
+            let lines = ((top + clip[3] - first_line) / line + 0.01).floor();
+            clip[3] = (first_line + lines * line - top).clamp(0.0, clip[3]);
+        }
         let mut top = -view.offset;
         let mut first = view.first;
         let mut each = |row: &Row| {

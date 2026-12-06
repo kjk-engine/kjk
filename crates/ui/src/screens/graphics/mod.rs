@@ -693,6 +693,7 @@ impl Screen for Graphics {
                         fit: true,
                         bar_room,
                         foot,
+                        whole_lines: true,
                         ..ListView::default()
                     }),
                     ..text(&self.description(vm))

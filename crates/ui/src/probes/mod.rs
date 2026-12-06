@@ -69,6 +69,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(draw::rasters());
     checks.extend(paint::all());
     checks.extend(paint::toggle_pictures());
+    checks.extend(paint::whole_lines());
     checks.extend(tree::all());
     checks.extend(stack::all());
     checks.extend(stack::mod_layouts());
@@ -129,6 +130,11 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::graphics_words_shown());
     checks.extend(menus::graphics_datapad_grid());
     checks.extend(menus::graphics_arrow_reach());
+    checks.extend(menus::graphics_staged_display());
+    checks.push(check(
+        "datapad_cache",
+        crate::components::datapad::cache_probe(),
+    ));
     checks.extend(menus::datapad_one_body());
     checks.extend(menus::interface_options());
     checks.extend(menus::saber_options());
