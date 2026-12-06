@@ -131,7 +131,7 @@ impl Run<'_> {
     fn graphics_values(&self) -> BTreeMap<String, String> {
         Self::graphics_keys()
             .map(|key| {
-                let value = self.vm.settings.get(key).cloned().unwrap_or_default();
+                let value = self.vm.settings.get(key).cloned().unwrap_or(String::new());
                 (key.to_string(), value)
             })
             .collect()
@@ -175,9 +175,7 @@ impl Run<'_> {
         }
         if let Some(left) = self.vm.keep_graphics.as_mut() {
             *left -= input.dt;
-            if *left <= 0.0 {
-                self.answer(false);
-            } else if !self.stack.has(KEEP_SETTINGS) {
+            if *left <= 0.0 || !self.stack.has(KEEP_SETTINGS) {
                 self.answer(false);
             }
         }
@@ -295,8 +293,7 @@ impl Run<'_> {
             let values: Vec<&String> = self
                 .seen
                 .get(key)
-                .map(|seen| seen.iter().collect())
-                .unwrap_or_default();
+                .map_or_else(Vec::new, |seen| seen.iter().collect());
             if values.is_empty() {
                 said = "nothing".into();
             } else {
@@ -646,7 +643,7 @@ pub fn monkey(
                     .downcast_ref::<String>()
                     .cloned()
                     .or_else(|| panic.downcast_ref::<&str>().map(|why| why.to_string()))
-                    .unwrap_or_default();
+                    .unwrap_or(String::new());
                 run.breaks
                     .push(format!("seed {seed} step {at}: panic {why}"));
             }
