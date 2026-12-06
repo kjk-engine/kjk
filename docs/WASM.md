@@ -6,9 +6,13 @@ stays native Rust. WebAssembly is only for mods. The crate `wasm_host`
 loads and runs such a module in Wasmtime, and its adapters put the module's
 hooks into a `HookList` beside native hooks.
 
-Nothing in the game loads a WASM mod yet. The game reaches `wasm_host` only
-through its cargo feature `wasm-mods`, which is off by default. Without the
-feature, Wasmtime is not part of the game's build.
+A mod declares its module in the `[wasm]` section of its `mod.toml`, and
+the game loads the module when it loads the mod profile (section "Mods in
+a profile" below). The game reaches `wasm_host` only through its cargo
+feature `wasm-mods`. The launcher `kjk` turns it on by default, and so do
+the release builds (`cargo xtask dist`). Without the feature, Wasmtime is
+not part of the game's build, and the game refuses a profile with a WASM
+mod.
 
 ## The crates
 
@@ -113,7 +117,7 @@ The names are constants in `mod_abi::wasm`.
 | Export | C signature | What it does |
 |---|---|---|
 | `memory` | | The module's memory. |
-| `init_post_load` | `void init_post_load(void)` | Runs once after loading, with 100,000,000 units of fuel. The host saves the module's image after it. |
+| `init_post_load` | `void init_post_load(void)` | Runs once after loading, with 100,000,000 units of fuel. The init numbers are in the I/O buffer while it runs (section "Init numbers"). The host saves the module's image after it. |
 | `io_buffer` | `uint8_t *io_buffer(void)` | Returns the address of the I/O buffer: 4,096 bytes (`IO_BYTES`), at an address that is a multiple of 8. `mod_abi::export_io_buffer!()` defines it. |
 | `kjk_on_damage` | `int32_t kjk_on_damage(const uint8_t *input, uint32_t input_len, uint8_t *output, uint32_t output_len)` | The input is a `DamageCtx` (24 bytes) followed by the target's running effects as `LastingView`s (32 bytes each, at most 126). The output is a `DamageMod` (16 bytes). |
 | `kjk_tick` | the same | The input is a `StatusStep` (16 bytes): the step's end `now_ms`, its length `dt_ms`, and the number of entries `count`. The output is `count` `StatusEntry`s (40 bytes each) followed by `count` `StatDelta`s (8 bytes each), at most 85 of each (`MOST_STATUS_ENTRIES`). |
@@ -186,12 +190,41 @@ test calls the three imports with infinities and NaNs, one of them with the
 sign bit and a payload, and the digest of the results is pinned on all
 three systems.
 
+## Init numbers
+
+Before the host runs `init_post_load`, it writes the mod's init numbers at
+the start of the I/O buffer. The first 4 bytes are the count as a
+little-endian `uint32_t`, and the next 4 bytes are 0. The numbers follow
+from offset 8 (`INIT_NUMBERS_AT`), each a little-endian `double`. There
+are at most 64 (`MOST_INIT_NUMBERS`).
+
+The numbers are the ones the mod's `[wasm]` section asks for. First come
+the mod's own rule numbers that `rules` names, in that order, as the rule
+book has them after every rule file of the profile is read
+(`mods.<mod id>.<name>`). Then come the row numbers of the labels that
+`rows` names, in that order, each in the merged table after every mod's
+rows are added. A rule or a label that is not there is NaN, and
+`kjk mod check` fails on it, so a typo in `rules` or `rows` does not reach a
+player.
+
+The first hook call overwrites the buffer, so a mod copies the numbers it
+needs into its own statics in `init_post_load`. The host saves the image
+after `init_post_load`, so the statics keep these values in every call.
+`mod_abi::export_io_buffer!()` also defines `kjk_init_numbers()`, which
+reads them. Rust mods use `mod_abi::wasm::init_numbers` through it.
+
 ## Loading and calling
 
-`Guest::load(&host, &validated)` compiles the module, instantiates it, runs
-`init_post_load`, asks `io_buffer` for the buffer's address, and saves the
-image. The image is the whole memory and the value of every exported
-mutable global, in the order of the export names.
+`Compiled::new(&host, &validated, &numbers)` compiles the module (through
+the compiled-module cache) and links its imports. It keeps the init
+numbers `numbers`. `Compiled::guest()` starts a new guest from it: it
+instantiates the module, asks `io_buffer` for the buffer's address, writes
+the init numbers at the start of the buffer, runs `init_post_load`, and
+saves the image. Starting a guest compiles nothing. `Guest::load_with(&host,
+&validated, &numbers)` does both steps for one guest, and
+`Guest::load(&host, &validated)` does the same with no numbers. The image is
+the whole memory and the value of every exported mutable global, in the
+order of the export names.
 
 `Guest::call(export, input, output)` puts the image back, writes the input
 and the output, sets the fuel to `CALL_FUEL`, and calls the export. When the
@@ -273,8 +306,145 @@ that does not export the hook's function. Several adapters of one module
 use one handle.
 
 The hook traits take `&self`, so a handle keeps its `Guest` behind a
-`Mutex`. The sim calls hooks from one thread, so the lock is never waited
-for.
+`Mutex`. Each world has guests of its own (section "Mods in a profile"),
+and a world calls its hooks from one thread, so the lock is never waited
+for. The fault count and the last fault belong to one world's guest.
+
+## Mods in a profile
+
+A mod that has code declares it in its `mod.toml`:
+
+```toml
+[capabilities]
+wasm = true
+
+[wasm]
+module = "sith_bleed.wasm"
+rules = ["saber_bonus"]
+rows = ["spells.SITH_BLEED"]
+
+[wasm.hooks]
+kjk_on_damage = 0
+```
+
+- `module` is the module's file, a `.wasm` file inside the mod's folder.
+- `[wasm.hooks]` lists each hook function the module offers, with its
+  priority. A hook with a lower priority runs first. The section must list
+  at least one function, and only the five names of the table above.
+- `rules` and `rows` name the init numbers (section "Init numbers").
+  Together they may name at most 64.
+
+`capabilities.wasm = true` and the `[wasm]` section go together. A manifest
+with only one of them is refused.
+
+When the game opens an install with a mod profile
+(`kjk_game::installs::Install`), it reads each WASM mod's module
+(`session::mod_hooks::wasm_mods`, with `record::read_wasm_module`). The
+module's path, after links are followed, must be inside the mod's folder,
+and the file may be at most 8 MiB (`record::MOST_WASM_BYTES`). The game
+checks the size before it reads more than that. The manifest refuses a
+module path with a `\` or a `:` (a drive letter) on every system. The first
+level the install plans loads the modules (`mod_hooks::hooks_of`): it
+validates each one, checks that it exports every hook function its section
+lists, compiles it with its init numbers (`wasm_host::Compiled`), and
+starts it once to check that `init_post_load` runs. A profile with no WASM
+mod makes no Wasmtime engine. The result, a `ProfileMods`, implements
+`sim::hooks::ModHooks`, and `Installer::prepare_with` puts it on every level
+it plans (`sim::Level::with_mods`). A load that fails is not kept, so the
+next level the install plans tries again.
+
+`ProfileMods::hooks` starts new guests from the compiled modules, one per
+module, each time a world takes the level's hooks. Starting a guest
+compiles nothing. Two worlds of the same level, such as the live world and
+a co-op client's rebase thread, therefore have guests of their own. They
+never wait for each other's lock and never count each other's faults.
+
+The game keeps each opened install for the rest of the process. The key of
+an install opened with a profile has the profile's text, the profile's rule
+book, and a stamp of the path, size and modification time of every file in
+the profile's folders and its mods' folders (`vfs::profile::folders_stamp`).
+When a mod's module is rebuilt in place, the stamp changes, so the next open
+reads the mod again and serves the new module.
+
+`SimWorld::from_snapshot_with_rules` gives a world built in such a level
+the hooks of the level's mods. Every world of a level is built through it:
+a new game, a loaded save, a level change, a co-op host's world and a
+co-op client's world, and every replay (`Recording::play` and its variants,
+and `kjk sim replay`). A level without mods gives a world no hooks, as
+before.
+
+`SimWorld::restore_from` changes a world's hooks exactly when the level's
+mods change. When the new level was built with other mods than the world's
+level (`Level::same_mods`, which compares the loaded profile, not only its
+digest), the world takes the new level's hooks, or no hooks when the new
+level has no mods. When both levels have the same mods, or both have none,
+the world keeps its hooks, also hooks set with `SimWorld::set_hooks`.
+
+A replay plays by the rule book of the profile its levels were built with
+(`Recording::play_checked` takes it, and `kjk sim replay --profile` passes
+the profile's). A module change (`SimWorld::install`) keeps the world's rule
+book.
+
+Each hook's key (`HookKey`) is the priority its `[wasm.hooks]` entry
+names, the mod's position in the profile's load order as `mod_index`, and
+`entry` 0. A mod's lightsaber styles (`styles/*.toml`) use the same
+`mod_index`, so the hooks of two mods run in the order the profile loads
+them.
+
+### What peers and replays compare
+
+- The profile's digest (`ProfileMount::content_digest`) hashes every file
+  in each mod's folder, so it includes each module's bytes. Co-op peers
+  compare it as the world group `profile`.
+- The WASM modules of all the profile's mods are also one world group,
+  `wasm`. Its digest hashes each WASM mod's ID and the BLAKE3 hash of its
+  module's bytes, in load order. When two peers have different builds of a
+  mod, the refusal says "The WASM code of the profile's mods differs". It
+  does not name the mod, so it never names the wrong one, and twelve WASM
+  mods take one of the 8 groups a game may have. When the 8 groups are full,
+  game folders make room under the group `more/data` ("other game data"),
+  and the groups `kotor2-lent`, `profile` and `wasm` always keep their own
+  places.
+- A mod's ID is at most 64 bytes long (`record::MOST_MOD_ID_BYTES`), so that
+  an ID with a group prefix fits in a co-op refusal (96 bytes) and in a join
+  request (128 bytes).
+- A recording names the digest of the profile its level was built with
+  (`Recording::profile`). The file has it as an extra part after the
+  installs, which starts with the tag `PROF`. A recording made without a
+  profile has no such part, so its file is the same as before, and older
+  recordings read as made without a profile. The format's version did not
+  change. A replay in a level built with another profile, or without the
+  recording's, stops before the first step with a message that says which
+  profile the recording needs. `kjk sim replay --profile <file>` replays a
+  recording with a profile.
+
+### Building a mod's module
+
+`kjk mod build <folder>` builds the Rust crate in the mod's `wasm` folder
+with `cargo build --release --target wasm32-unknown-unknown`, into a folder
+outside the mod's folder. It checks the module before it writes it, so a
+module that fails the check is not written. It then writes the module to
+the file `[wasm].module` names, makes the folders on the way, and prints
+the module's size and BLAKE3 hash. The crate needs the link options of the
+section "What a mod's module must be", in its own `.cargo/config.toml`.
+
+`kjk mod check <folder>` checks the module with `wasm_host::validate` and
+checks that it exports every hook function the section lists. Each key of
+`rules` must be a number the mod's rule files set. Each label of `rows`
+must be in the merged table when a game install is found. When the
+module's file is not there but the mod has a `wasm` crate, it builds the
+crate outside the mod's folder and checks the result. The repository keeps
+only the source of the sample's module, so the check of the sample builds
+it.
+
+### Builds without the feature
+
+A build without the cargo feature `wasm-mods` refuses to open a profile
+with a WASM mod, and `kjk mod check` refuses such a mod. The message names
+the mod and the feature. The release build of `kjk` turns the feature on.
+With it, the release binary of `kjk` on an Apple M-series Mac is 238,578,944
+bytes, 11,497,888 bytes (5.1%) more than the 227,081,056 bytes without it
+(December 2026, `cargo build --release -p launcher`).
 
 ## The compiled-module cache
 

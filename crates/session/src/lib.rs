@@ -25,6 +25,7 @@ mod library;
 pub mod links;
 pub mod lobby;
 mod minigame;
+pub mod mod_hooks;
 pub use minigame::probes as minigame_probes;
 mod objects;
 mod pazaak;

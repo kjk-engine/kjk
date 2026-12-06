@@ -60,8 +60,6 @@ lz4_flex.workspace = true
 winit = { version = "0.30", default-features = false }
 tracing-chrome.workspace = true
 rfd.workspace = true
-# WASM mods, only with the `wasm-mods` feature.
-wasm_host = { workspace = true, optional = true }
 # AMD FSR 3.1 upscaling (`src/fsr_pass.rs`), a Rust and WGSL port of the
 # FidelityFX SDK and its wgpu backend. Pinned exactly, so that a new release
 # never changes the picture without a review.
@@ -93,9 +91,11 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [features]
-# WASM mods (`wasm_host`, docs/WASM.md): the only way Wasmtime enters the
-# game's build. Off by default, because nothing loads a WASM mod yet.
-wasm-mods = ["dep:wasm_host"]
+# WASM mods (`session/wasm-mods`, `wasm_host`, docs/WASM.md): the only way
+# Wasmtime enters the game's build. `launcher` turns it on by default and
+# for the players' build. Without it the game refuses a profile with a WASM
+# mod (`mod_hooks::unsupported`).
+wasm-mods = ["session/wasm-mods"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
 # NVIDIA DLSS as an anti-aliasing choice (`temporal`): Vulkan on Windows and

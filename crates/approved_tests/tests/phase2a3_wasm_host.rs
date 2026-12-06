@@ -16,7 +16,6 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -45,67 +44,26 @@ use wasm_host::{
 /// named.
 const GUESTS: [&str; 4] = ["doubler", "counter", "spin", "trig"];
 
-/// The folder of the built guests, or why they could not be built.
-fn built_guests() -> &'static Result<PathBuf, String> {
-    static BUILT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
-    BUILT.get_or_init(build_guests)
+/// The folder of the built guests, or `None` (with a message) where they
+/// cannot be built (`approved_tests::build_wasm`). They are built once per
+/// run, into the test's scratch folder.
+fn built_guests() -> Option<&'static PathBuf> {
+    static BUILT: OnceLock<Option<PathBuf>> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            approved_tests::build_wasm(
+                &approved_tests::workspace().join("crates/wasm_host/guests"),
+                &PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wasm-guests"),
+            )
+        })
+        .as_ref()
 }
 
-/// Builds the guests into the test's scratch folder.
-fn build_guests() -> Result<PathBuf, String> {
-    let sysroot = Command::new("rustc")
-        .args(["--print", "sysroot"])
-        .output()
-        .map_err(|error| format!("rustc could not be run: {error}"))?;
-    let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot.stdout).trim());
-    if !sysroot.join("lib/rustlib/wasm32-unknown-unknown").is_dir() {
-        return Err("the Rust target wasm32-unknown-unknown is not installed \
-             (rustup target add wasm32-unknown-unknown)"
-            .to_string());
-    }
-    let target_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("wasm-guests");
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-    // The guests' link options are in their `.cargo/config.toml`, which
-    // cargo reads from the folder it runs in. A `RUSTFLAGS` of the outer
-    // build would replace them, so it is removed.
-    let built = Command::new(cargo)
-        .current_dir(approved_tests::workspace().join("crates/wasm_host/guests"))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "--target",
-            "wasm32-unknown-unknown",
-        ])
-        .arg("--target-dir")
-        .arg(&target_dir)
-        .env_remove("RUSTFLAGS")
-        .env_remove("CARGO_ENCODED_RUSTFLAGS")
-        .env_remove("CARGO_BUILD_RUSTFLAGS")
-        .output()
-        .map_err(|error| format!("cargo could not be run: {error}"))?;
-    if !built.status.success() {
-        panic!(
-            "the test guests did not build:\n{}",
-            String::from_utf8_lossy(&built.stderr)
-        );
-    }
-    Ok(target_dir.join("wasm32-unknown-unknown/release"))
-}
-
-/// The bytes of the guest `name`, or `None` (with a message) where the
-/// guests cannot be built.
+/// The bytes of the guest `name`, or `None` where the guests cannot be
+/// built.
 fn guest_bytes(name: &str) -> Option<Vec<u8>> {
-    match built_guests() {
-        Ok(dir) => Some(std::fs::read(dir.join(format!("{name}.wasm"))).expect("a built guest")),
-        Err(why) if std::env::var("KJK_WASM_TESTS").as_deref() == Ok("required") => {
-            panic!("the WASM tests are required here, and {why}")
-        }
-        Err(why) => {
-            eprintln!("skipped: {why}");
-            None
-        }
-    }
+    let dir = built_guests()?;
+    Some(std::fs::read(dir.join(format!("{name}.wasm"))).expect("a built guest"))
 }
 
 /// A host without a compiled-module cache.

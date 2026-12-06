@@ -116,6 +116,47 @@ saber_bonus = 10
 The sample mod Sith Bleed in `samples/mods/sith-bleed` uses all three.
 `docs/modding-sdk/tier1-spec.md` describes the rules.
 
+## Code in a mod made for kjk
+
+A mod made for kjk can bring code that runs inside the game's rules. The
+code is a WebAssembly module, built from Rust or another language that
+compiles to WebAssembly. It can change the damage of a hit, deal damage
+over time from a lasting effect, add to what a Force power does, bid for
+the power an enemy casts, and change the numbers of a lightsaber move.
+`docs/WASM.md` describes what a module may do, and
+`docs/modding-sdk/tier3-spec.md` describes how a mod declares it.
+
+The mod names its module and the hook functions it offers in a `[wasm]`
+section of its `mod.toml`:
+
+```toml
+[capabilities]
+wasm = true
+
+[wasm]
+module = "sith_bleed.wasm"
+rules = ["saber_bonus"]
+rows = ["spells.SITH_BLEED"]
+
+[wasm.hooks]
+kjk_on_damage = 0
+```
+
+`rules` names numbers from the mod's rule files, and `rows` names rows of
+the merged tables by their labels. kjk passes these numbers to the module
+once, when it loads the module. `kjk mod build <folder>` builds the module
+from the Rust crate in the mod's `wasm` folder. `kjk mod check <folder>`
+checks that the module is valid and exports every hook function the
+section lists.
+
+The game runs the code the same way on every computer, so co-op peers and
+replays agree. A module that misbehaves is stopped, and the game goes on
+as if its hook had not run. Release builds of kjk run such mods. A build
+made without the cargo feature `wasm-mods` refuses a profile with such a
+mod and says so.
+
+The sample mod Sith Bleed adds its lightsaber bonus with such a module.
+
 ## KOTOR 2's powers and feats in a modded KOTOR 1
 
 kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are
@@ -239,6 +280,14 @@ scripts must appear in `kjkconsole.2da` to be loadable.
 Co-op needs the same mods, installed in the same order, on both
 computers. kjk compares the game data of both computers, and a computer
 with other mods cannot join.
+
+A mod with a WebAssembly module must have the same module on both
+computers, byte for byte. A computer with another build of the module
+cannot join. The message says that the WASM code of the profile's mods
+differs. It does not name the mod, so check every mod with a WebAssembly
+module. A replay
+of a recording also needs the profile the recording was made with.
+`kjk sim replay --profile <file>` replays a recording with a profile.
 
 ## Saves
 

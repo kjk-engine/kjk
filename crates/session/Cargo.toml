@@ -18,6 +18,15 @@ rules.workspace = true
 store.workspace = true
 miniz_oxide.workspace = true
 lz4_flex.workspace = true
+# A profile's WASM mods (`mod_hooks`).
+blake3.workspace = true
+record.workspace = true
+wasm_host = { workspace = true, optional = true }
+
+[features]
+# WASM mods (`wasm_host`, docs/WASM.md). Without it `mod_hooks` refuses a
+# profile with a WASM mod.
+wasm-mods = ["dep:wasm_host"]
 
 [lints]
 workspace = true

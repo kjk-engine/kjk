@@ -583,7 +583,7 @@ pub fn run(setup: &Setup, ticks: u64) -> Report {
     let mut recorder = Recorder::new(
         hz,
         a.last.clone(),
-        levels.arena.id(),
+        &levels.arena,
         RECORD_EVERY,
         a.world.stance_ids(),
     );

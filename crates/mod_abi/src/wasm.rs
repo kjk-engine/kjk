@@ -148,6 +148,54 @@ pub const fn output_offset(input_len: usize) -> usize {
     input_len.div_ceil(8) * 8
 }
 
+/// The most numbers the host passes to `init_post_load`.
+///
+/// Before the host runs `init_post_load`, it writes the mod's init numbers
+/// at the start of the I/O buffer. The first 4 bytes are the count as a
+/// little-endian `u32`, and the next 4 bytes are 0. Each number follows as
+/// a little-endian `f64`, at offset `INIT_NUMBERS_AT + 8 * index`. The
+/// numbers are the mod's rule numbers that `mod.toml` lists in
+/// `[wasm].rules`, in that order, followed by the row numbers of the labels
+/// it lists in `[wasm].rows`, in that order. A rule that the rule book does
+/// not have is written as NaN, and so is a label that no row has.
+///
+/// The buffer is overwritten by the first hook call, so a mod copies the
+/// numbers it needs into its own statics in `init_post_load`. The host
+/// saves the module's image after `init_post_load`, so the statics keep
+/// these values in every call.
+pub const MOST_INIT_NUMBERS: usize = 64;
+
+/// The offset in the I/O buffer of the first init number.
+pub const INIT_NUMBERS_AT: usize = 8;
+
+/// The init numbers in `buffer`, the start of a module's I/O buffer as the
+/// host leaves it before `init_post_load`: the count, then each number.
+/// A count above `MOST_INIT_NUMBERS` reads as `MOST_INIT_NUMBERS`.
+pub fn init_numbers(buffer: &[u8; IO_BYTES]) -> impl Iterator<Item = f64> + '_ {
+    let mut count = [0; 4];
+    count.copy_from_slice(&buffer[..4]);
+    let count = (u32::from_le_bytes(count) as usize).min(MOST_INIT_NUMBERS);
+    (0..count).map(|index| {
+        let at = INIT_NUMBERS_AT + 8 * index;
+        let mut number = [0; 8];
+        number.copy_from_slice(&buffer[at..at + 8]);
+        f64::from_le_bytes(number)
+    })
+}
+
+/// Writes `numbers` as the init numbers at the start of `buffer`, as the
+/// host does before `init_post_load`. Numbers past `MOST_INIT_NUMBERS` are
+/// left out.
+pub fn put_init_numbers(buffer: &mut [u8], numbers: &[f64]) {
+    let numbers = &numbers[..numbers.len().min(MOST_INIT_NUMBERS)];
+    buffer[..4].copy_from_slice(&(numbers.len() as u32).to_le_bytes());
+    buffer[4..INIT_NUMBERS_AT].fill(0);
+    for (index, number) in numbers.iter().enumerate() {
+        let at = INIT_NUMBERS_AT + 8 * index;
+        buffer[at..at + 8].copy_from_slice(&number.to_le_bytes());
+    }
+}
+
 /// The trig functions that the host provides, for a mod to call.
 #[cfg(target_arch = "wasm32")]
 pub mod host {
@@ -201,6 +249,16 @@ macro_rules! export_io_buffer {
         #[unsafe(no_mangle)]
         pub extern "C" fn io_buffer() -> *mut u8 {
             (&raw mut KJK_IO_BUFFER).cast()
+        }
+
+        /// The init numbers the host wrote into the I/O buffer before
+        /// `init_post_load` (`mod_abi::wasm::init_numbers`). They are there
+        /// only while `init_post_load` runs.
+        #[allow(dead_code)]
+        fn kjk_init_numbers() -> impl Iterator<Item = f64> {
+            // SAFETY: the guest runs on one thread, and the host does not
+            // touch the buffer while the guest runs.
+            $crate::wasm::init_numbers(unsafe { &(*(&raw const KJK_IO_BUFFER)).0 })
         }
     };
 }

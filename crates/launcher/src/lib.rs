@@ -18,6 +18,7 @@ pub mod anim_audit;
 mod cli_host;
 mod cli_join;
 pub mod cli_mod;
+pub mod cli_mod_wasm;
 mod cli_play;
 mod cli_profile;
 mod commands_verb;

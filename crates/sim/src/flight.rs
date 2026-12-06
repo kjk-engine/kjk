@@ -154,6 +154,8 @@ pub fn read(bytes: &[u8]) -> Result<Recording, DecodeError> {
         // recording's sets are not known. A checked replay does not check
         // them.
         stances: None,
+        // Nor does it carry the mod profile, which is not checked either.
+        profile: None,
     };
     while let Some((TICKS, payload)) = next_chunk(&mut input) {
         let Ok((ticks, at)) = read_ticks(payload) else {

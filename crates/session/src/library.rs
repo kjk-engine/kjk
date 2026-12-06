@@ -125,23 +125,19 @@ pub fn mod_power_shapes(source: &dyn Source) -> sim::combat::force::Shapes {
 
 /// The lightsaber styles the profile's mods declare
 /// (`Source::saber_styles`). Each style's key puts it in the order of the
-/// lightsaber move hooks: priority 0, then the position of its mod among the
-/// mods that declare styles, in load order, then its place among that mod's
-/// styles. A style whose base style the engine does not know is left out,
-/// and `kjk mod check` reports it.
+/// lightsaber move hooks: priority 0, then the position of its mod in the
+/// profile's load order, as the mods' code hooks have it
+/// (`crate::mod_hooks`), then its place among that mod's styles. A style
+/// whose base style the engine does not know is left out, and `kjk mod
+/// check` reports it.
 fn saber_styles(source: &dyn Source) -> sim::combat::saber::styles::ModStyles {
     use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
     let declared = source.saber_styles();
-    let mut mods: Vec<&str> = Vec::new();
     let mut styles = Vec::new();
-    for (id, base, skeleton, [damage, swing, block], player, templates, tags, by) in &declared {
-        let mod_index = match mods.iter().position(|seen| seen == by) {
-            Some(at) => at,
-            None => {
-                mods.push(by);
-                mods.len() - 1
-            }
-        };
+    for (id, base, skeleton, [damage, swing, block], player, templates, tags, (_, mod_index)) in
+        &declared
+    {
+        let mod_index = *mod_index as usize;
         let entry = styles
             .iter()
             .filter(|style: &&ModStyle| style.key.mod_index == mod_index as u32)
