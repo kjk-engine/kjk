@@ -632,7 +632,26 @@ impl Step<'_> {
             }
             let hold_ms = man.f.weapon_wait_ms.max(1) as u32;
             let whole_ms = Kit::whole_ms_with_rules(man.f.saber.style, self.book);
-            man.f.swing = Swing::begin(&man.f.swing, mv, flip, hold_ms, whole_ms, self.now);
+            // A mod style or a move hook stretches each swing by its swing-time
+            // factor (`motion::saber`). Scale the elapsed time and hold back by
+            // that factor before the whole-cadence cap so swing speed does not
+            // change per-blow damage on chained swings.
+            let swing_time_permille = (mv.attack() || mv.start())
+                .then(|| {
+                    self.moves
+                        .eval(man.id, man.f.saber.style, man.f.stance_set, mv)
+                })
+                .flatten()
+                .map_or(1000, |moves| moves.swing_time_permille);
+            man.f.swing = Swing::begin_scaled(
+                &man.f.swing,
+                mv,
+                flip,
+                hold_ms,
+                whole_ms,
+                self.now,
+                swing_time_permille,
+            );
         }
         for (by, delivery, swung) in due {
             self.strike(by, delivery, swung);

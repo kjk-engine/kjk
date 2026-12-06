@@ -10,7 +10,7 @@ use sim::combat::choose::{
 use sim::combat::effects::{Effects, Lasting, Modifies};
 use sim::hooks::{
     AiTactic, AiView, HookKey, HookList, MOST_BID_PERMILLE, RENEW_WITHIN_MS, TacticBid, TacticBids,
-    best_bid,
+    best_bid, winning_bid,
 };
 
 /// A power of `kind` at row `row`.
@@ -52,11 +52,12 @@ fn scene() -> Scene {
     }
 }
 
-/// The first-party rows of the cases: Force Shock deals damage, Cure heals,
-/// Burst of Speed is a buff, Stun disables, and Throw Lightsaber is thrown.
+/// The first-party rows of the cases: Force Shock deals damage, Cure and
+/// Heal heal, Burst of Speed is a buff, Stun disables, and Throw Lightsaber
+/// is thrown.
 use sim::combat::spells::{
-    FORCE_POWER_CURE as HEAL, FORCE_POWER_LIGHT_SABER_THROW as THROW, FORCE_POWER_SHOCK as DAMAGE,
-    FORCE_POWER_SPEED_BURST as BUFF, FORCE_POWER_STUN as DISABLE,
+    FORCE_POWER_CURE as HEAL, FORCE_POWER_HEAL as HEAL_TWO, FORCE_POWER_LIGHT_SABER_THROW as THROW,
+    FORCE_POWER_SHOCK as DAMAGE, FORCE_POWER_SPEED_BURST as BUFF, FORCE_POWER_STUN as DISABLE,
 };
 
 type BidCase = (&'static str, Option_, Scene, u32, Option<Refusal>);
@@ -328,6 +329,83 @@ fn bid_scores_are_bounded() {
         MOST_BID_PERMILLE,
         "the highest score the caller saw"
     );
+}
+
+/// Only bids that would replace the engine's own choice compete to win.
+/// When the engine chose a heal at 600, a damage bid at 1000 is filtered
+/// out before ranking, so a heal bid at 800 wins. Among qualifying heal
+/// bids of the same score, the mod with the lower load index still wins.
+/// When the engine chose a non-heal at 600, both Damage 1000 and Heal 800
+/// qualify, and the higher score (Damage 1000) wins because `best_bid` does
+/// not rank heals ahead of other qualifying bids. When the engine chose a
+/// non-heal at 900, Damage 850 cannot replace it, so Heal 800 wins. When
+/// the engine chose a heal at 600 and a mod bids Damage 1000 and Heal 600,
+/// neither qualifies and no bid wins.
+#[test]
+fn non_heal_bid_does_not_block_heal_bid() {
+    let book = &rules::DEFAULTS;
+    let view = AiView::default();
+    let hurt = Scene {
+        lowest_ally_health: 0.4,
+        ..scene()
+    };
+    let options = [
+        power(DAMAGE, Kind::Damage),
+        power(HEAL, Kind::Heal),
+        power(HEAL_TWO, Kind::Heal),
+    ];
+    let option = |row: u16| {
+        options
+            .iter()
+            .find(|option| option.choice == Choice::Power(row))
+    };
+    type Case = (
+        &'static str,
+        &'static [ModBids],
+        Option<Side>,
+        Option<(u16, u32)>,
+    );
+    let cases: [Case; 5] = [
+        (
+            "damage 1000 does not block heal 800 against engine heal 600",
+            &[(0, &[(DAMAGE, 1000), (HEAL, 800)])],
+            Some((true, 600)),
+            Some((HEAL, 800)),
+        ),
+        (
+            "lower mod index still wins among tied qualifying heals",
+            &[(1, &[(DAMAGE, 1000), (HEAL, 800)]), (0, &[(HEAL_TWO, 800)])],
+            Some((true, 600)),
+            Some((HEAL_TWO, 800)),
+        ),
+        (
+            "highest score wins when both damage and heal replace engine non-heal",
+            &[(0, &[(DAMAGE, 1000), (HEAL, 800)])],
+            Some((false, 600)),
+            Some((DAMAGE, 1000)),
+        ),
+        (
+            "lower damage bid does not block heal bid against high engine non-heal",
+            &[(0, &[(DAMAGE, 850), (HEAL, 800)])],
+            Some((false, 900)),
+            Some((HEAL, 800)),
+        ),
+        (
+            "tied heal bid does not beat engine heal 600 even beside damage 1000",
+            &[(0, &[(DAMAGE, 1000), (HEAL, 600)])],
+            Some((true, 600)),
+            None,
+        ),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter_map(|(name, hooks, own, wanted)| {
+            let got = winning_bid(&tactics(hooks), &view, &option, &hurt, *own, book)
+                .map(|bid| (bid.row, bid.score_permille));
+            (got != *wanted).then_some((*name, got, *wanted))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "wrong (case, got, wanted): {wrong:?}");
 }
 
 /// Lasting effects of `(row, until)` in slot order.

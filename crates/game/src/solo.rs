@@ -472,12 +472,12 @@ impl Solo {
         if let Some(sets) = stances {
             credentials.games.push(net::handshake::GameFingerprint {
                 game: net::wire::STANCE_GAME.to_string(),
-                digest: sets.digest(),
+                digest: sets.base_digest(),
                 groups: Vec::new(),
             });
         }
         let config = ServerConfig {
-            stances: stances.map_or_else(Vec::new, |sets| sets.ids()),
+            stances: stances.map_or_else(Vec::new, |sets| sets.base_ids()),
             ..server_config(start.seats(), rate, hosting, join_key, credentials.clone())
         };
         let (hosted, client_end, net, address, recv_buffer) = match socket {

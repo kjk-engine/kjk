@@ -683,7 +683,7 @@ pub fn join_session(
         if let Some(sets) = anims.stances().filter(|sets| !sets.is_empty()) {
             data.push(net::handshake::GameFingerprint {
                 game: net::wire::STANCE_GAME.to_string(),
-                digest: sets.digest(),
+                digest: sets.base_digest(),
                 groups: Vec::new(),
             });
         }

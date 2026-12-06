@@ -2558,8 +2558,9 @@ fn run_chooser(
 /// The option a character uses when its enemy tactic hooks bid, given the
 /// engine's own choice `used`. A chooser with no power it can cast now
 /// (`doable`) runs no hook and keeps `used`. A bid counts only when it names
-/// such a power and `choose::bid_refusal` does not refuse it. The best bid
-/// (`hooks::best_bid`) replaces `used` when `choose::bid_wins` says so.
+/// such a power, `choose::bid_refusal` does not refuse it, and
+/// `choose::bid_wins` says it replaces `used`. The highest qualifying bid
+/// (`hooks::winning_bid`) replaces `used`.
 fn tactic_choice<'o>(
     ctx: &ChoiceStep<'_>,
     options: &'o [(choose::Option_, Cast)],
@@ -2581,7 +2582,7 @@ fn tactic_choice<'o>(
     }
     // A healing power works on the living, not on droids, so a heal bid
     // needs a hurt character that is not a droid within its reach.
-    let own = if scene.own_droid {
+    let own_health = if scene.own_droid {
         1.0
     } else {
         scene.own_health
@@ -2590,32 +2591,22 @@ fn tactic_choice<'o>(
     let heal_scene = choose::Scene {
         lowest_ally_health: choices::lowest_ally_health(
             ctx.sheet,
-            (ctx.ps.origin, own),
+            (ctx.ps.origin, own_health),
             ctx.seen,
             &living,
             (shapes, ctx.book),
         ),
         ..*scene
     };
-    let accepts = |bid: &crate::hooks::TacticBid| {
-        power(bid.row).is_some_and(|(option, _)| {
-            choose::bid_refusal(option, &heal_scene, bid.score_permille, ctx.book).is_none()
-        })
-    };
-    let view = tactic_view(ctx, ally);
-    let Some(bid) = crate::hooks::best_bid(ctx.tactics, &view, &accepts) else {
-        return used;
-    };
-    let heals = |option: &choose::Option_| option.kind == choose::Kind::Heal;
     let own = used.map(|(option, _)| {
         let score = choose::score_with_rules(option, scene, ctx.book);
-        (heals(option), choose::permille(score))
+        (option.kind == choose::Kind::Heal, choose::permille(score))
     });
-    let chosen = power(bid.row);
-    match chosen {
-        Some((option, _)) if choose::bid_wins((heals(option), bid.score_permille), own) => chosen,
-        _ => used,
-    }
+    let view = tactic_view(ctx, ally);
+    let option = |row: u16| power(row).map(|(option, _)| option);
+    crate::hooks::winning_bid(ctx.tactics, &view, &option, &heal_scene, own, ctx.book)
+        .and_then(|bid| power(bid.row))
+        .or(used)
 }
 
 /// Switches feat lines or single-blade saber styles of the mind's own choice,

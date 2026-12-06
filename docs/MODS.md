@@ -56,7 +56,7 @@ of one of the five styles the game has: the fast, medium, strong, dual and
 staff styles. The mod sets three numbers for its style, each as a part of
 the base style's number. The first is the damage of each blow. The second
 is the time each swing takes. The third is the block points each block of
-a lightsaber blow spends. Blocks of blaster bolts and of beasts' attacks
+a blade blow spends. Blocks of blaster bolts and of beasts' attacks
 spend the base style's block points. Each number may be from half to twice the base style's. For
 example, the sample mod Form Zero adds a variant of the medium style that
 deals 90% of its damage, takes 110% of its time for each swing, and spends
@@ -64,9 +64,9 @@ deals 90% of its damage, takes 110% of its time for each swing, and spends
 
 The mod also names the characters who fight in its style: the player's
 character, creatures by their template, or creatures by their tag. Such a
-character fights in the style while it holds a lightsaber in the base
-style. A style that does not name the player's character never applies to
-it.
+character fights in the style while it holds any melee blade in the base
+style. That includes lightsabers, vibroblades, swords, and quarterstaffs.
+A style that does not name the player's character never applies to it.
 
 A mod's style needs the Advanced combat rules and Movie Duels, because the
 style stands in a copy of one of Movie Duels' stance sets. Without Movie
