@@ -367,6 +367,11 @@ pub struct Look {
     /// to the opacity `DIMMED` and in shades of grey. The HUD dims an action
     /// bar slot that the character cannot use now.
     pub dimmed: bool,
+    /// Chosen (`ControlState::selected`) without the focus, it keeps its
+    /// plain border and shows the choice by its words in the highlight
+    /// colour alone. The graphics menu's open tab looks so, so that only
+    /// the control with the focus has the highlight frame.
+    pub chosen_words: bool,
 }
 
 /// What a screen says of a control this frame.
@@ -1174,7 +1179,7 @@ impl<'a> Painter<'a> {
             }
             .or(control.border.as_ref())
         } else {
-            (state.focused || state.selected)
+            (state.focused || (state.selected && !state.look.chosen_words))
                 .then(|| textured(&control.hilight))
                 .flatten()
                 .or(control.border.as_ref())
