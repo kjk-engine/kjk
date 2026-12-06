@@ -15,7 +15,7 @@ use crate::combat::bar::FeatLine;
 use crate::combat::choose::{
     self, Choice, ChoiceWhy, FeatSight, FeatWhy, Foes, Kind, Member, Option_, Reason, Scene, Target,
 };
-use crate::combat::force::{self, Power};
+use crate::combat::force::{self, Power, Shapes};
 use crate::combat::gear;
 use crate::combat::picks::{self, Picks};
 use crate::combat::saber::{Kit, Style};
@@ -42,6 +42,8 @@ pub(super) struct Chooser<'a> {
     /// What a power costs it (hundredths of a Force point).
     pub cost: &'a dyn Fn(u16) -> Option<i32>,
     pub scripted: ai::Scripted<'a>,
+    /// Which power each row casts as.
+    pub shapes: &'a Shapes,
     /// The talent facts' `hostile` and `category` for a row, where the
     /// scripts' library has the row.
     pub spell_facts: &'a dyn Fn(u16) -> Option<choose::SpellFacts>,
@@ -66,7 +68,9 @@ impl Chooser<'_> {
     /// (`choose::highest_known`). It has the Force points for the power,
     /// and the power's own wait is over. A power used
     /// on an enemy reaches its target and would do something to it
-    /// (`choose::does_something`). Revitalize is listed only when a fallen
+    /// (`choose::does_something`). A hostile power that only its script
+    /// casts is not listed while a lasting effect of its row runs on the
+    /// target (`choose::repeats`). Revitalize is listed only when a fallen
     /// member of its party is within the power's reach.
     fn powers(&self) -> Vec<(Option_, Cast)> {
         let powers = force::known_powers(self.sheet);
@@ -75,26 +79,34 @@ impl Chooser<'_> {
             + crate::motion::HALF_WIDTH;
         let mut listed: Vec<(Option_, Cast)> = powers
             .rows()
-            .filter(|&row| choose::highest_known(row, &powers, self.prerequisites))
-            .filter(|&row| force::of_row(row).is_none_or(|(power, _)| self.power_ready(power)))
+            .filter(|&row| choose::highest_known(row, &powers, self.prerequisites, self.shapes))
             .filter(|&row| {
-                choose::wise_for_with_rules(row, health(self.fighter, self.sheet), self.book)
+                self.shapes
+                    .of_row(row)
+                    .is_none_or(|(power, _)| self.power_ready(power))
+            })
+            .filter(|&row| {
+                let health = health(self.fighter, self.sheet);
+                choose::wise_for_with_rules(row, health, self.shapes, self.book)
             })
             .filter_map(|row| {
                 let (kind, droids_only) =
                     choose::kind_of_with_rules(row, (self.spell_facts)(row), self.book)?;
                 let at_enemy = matches!(kind, Kind::Disable | Kind::Damage | Kind::AreaDamage);
-                let reach = match force::of_row(row) {
+                let reach = ai::power_reach_with_rules(row, self.scripted, self.shapes, self.book);
+                let reach = match self.shapes.of_row(row) {
                     Some((Power::Push | Power::Pull, _)) if (self.scripted)(row).is_none() => {
-                        0.5 * ai::power_reach_with_rules(row, self.scripted, self.book)
+                        0.5 * reach
                     }
-                    _ => ai::power_reach_with_rules(row, self.scripted, self.book),
+                    _ => reach,
                 };
                 let is_throw = crate::combat::saber::throw::is_throw(row);
-                let works = |&(distance, mark): &(f32, choose::Mark)| {
-                    distance <= reach
-                        && (!is_throw || distance > throw_clear)
-                        && choose::does_something(row, mark)
+                let scripted = (self.scripted)(row).is_some();
+                let works = |(distance, mark): &(f32, choose::Mark)| {
+                    *distance <= reach
+                        && (!is_throw || *distance > throw_clear)
+                        && choose::does_something(row, *mark)
+                        && !(scripted && choose::repeats(row, mark))
                 };
                 if at_enemy && !self.target.as_ref().is_some_and(works) {
                     return None;
@@ -108,7 +120,7 @@ impl Chooser<'_> {
                     self.sheet,
                     self.fighter,
                     self.cost,
-                    self.scripted,
+                    (self.scripted, self.shapes),
                     self.book,
                 )?;
                 let option = Option_ {
@@ -116,11 +128,16 @@ impl Chooser<'_> {
                     kind,
                     droids_only,
                     running: self.row_running(row),
+                    heals_caster: choose::heals_caster(
+                        row,
+                        self.shapes,
+                        (self.scripted)(row).is_some(),
+                    ),
                 };
                 Some((option, cast))
             })
             .collect();
-        if let Some((_, level)) = force::best(&powers, Power::Pull)
+        if let Some((_, level)) = force::best(&powers, Power::Pull, self.shapes)
             && self.power_ready(Power::Pull)
         {
             let reach = ai::pull_reach_with_rules(level, self.book);
@@ -134,7 +151,7 @@ impl Chooser<'_> {
                     self.sheet,
                     self.fighter,
                     self.cost,
-                    self.scripted,
+                    (self.scripted, self.shapes),
                     self.book,
                 )
             {
@@ -144,6 +161,7 @@ impl Chooser<'_> {
                         kind: Kind::Damage,
                         droids_only: false,
                         running: false,
+                        heals_caster: false,
                     },
                     cast,
                 ));
@@ -162,7 +180,10 @@ impl Chooser<'_> {
     /// Like that routine, it counts any running effect from the row, of
     /// whatever kind and from whichever caster.
     fn row_running(&self, row: u16) -> bool {
-        let own = force::of_row(row).is_some_and(|(power, _)| self.running(power));
+        let own = self
+            .shapes
+            .of_row(row)
+            .is_some_and(|(power, _)| self.running(power));
         own || (self.fighter.effects.running(self.now))
             .any(|effect| choose::covers(effect.spell, row, self.prerequisites))
     }
@@ -233,7 +254,7 @@ impl Chooser<'_> {
                 let own = pack.not_yet_taken(self.sheet, carried.row, self.now);
                 let left = carried.count.saturating_sub(own);
                 let used = items::use_of_with_rules(carried.row, self.book)?;
-                let grenade = used == items::Use::Grenade;
+                let grenade = used.thrown();
                 let unthrown = left.saturating_sub((self.untaken)(carried.row));
                 let spendable = choose::may_spend_with_rules(u32::from(unthrown), self.book);
                 let allowed = if self.companion {
@@ -271,6 +292,7 @@ impl Chooser<'_> {
                         items::Use::Shield { .. } => pack.shield.is_some(),
                         _ => false,
                     },
+                    heals_caster: false,
                 };
                 Some((option, cast))
             })
@@ -363,16 +385,16 @@ pub(super) fn target(
 /// the caster's side. It heals every hurt ally within its reach, and the
 /// caster too (`world::powers`). Without a healing power it is the mind's
 /// own health. The healing powers are Cure, Heal and Master Heal
-/// (`Power::Heal`). Revitalize is not one of them, because it only raises
-/// the fallen.
+/// (`Power::Heal`), and the mod rows of that shape (`shapes`). Revitalize is
+/// not one of them, because it only raises the fallen.
 pub(super) fn lowest_ally_health(
     sheet: &Sheet,
     (at, own): (Vec3, f32),
     seen: &[Seen],
     ally: &dyn Fn(&Seen) -> bool,
-    book: &rules::RuleBook,
+    (shapes, book): (&Shapes, &rules::RuleBook),
 ) -> f32 {
-    let Some((_, level)) = force::best(&sheet.powers, Power::Heal) else {
+    let Some((_, level)) = force::best(&sheet.powers, Power::Heal, shapes) else {
         return own;
     };
     let reach = book.force.heal.reach[usize::from(level.clamp(1, 3) - 1)];
@@ -383,10 +405,15 @@ pub(super) fn lowest_ally_health(
 }
 
 /// What the hostiles in its fight fight with (`choose::Foes`). `in_fight`
-/// says whether a creature it sees is a living hostile in its fight.
+/// says whether a creature it sees is a living hostile in its fight,
+/// `shapes` which power each row casts as, and `spell_facts` the
+/// `spells.2da` facts of a row. A hostile fights with the Force when it
+/// knows a first-party power used on enemies, or a mod's own row
+/// (`rules::rows::spells::K2_ROWS` or past it) whose facts make it one.
 pub(super) fn foes(
     seen: &[Seen],
     in_fight: &dyn Fn(&Seen) -> bool,
+    (shapes, spell_facts): (&Shapes, &dyn Fn(u16) -> Option<choose::SpellFacts>),
     book: &rules::RuleBook,
 ) -> Foes {
     use crate::combat::effects::RESIST_TYPES;
@@ -398,11 +425,8 @@ pub(super) fn foes(
     let resisted = (RESIST_TYPES.iter().chain([&type_rows::ENERGY]))
         .fold(0u16, |types, row| types | type_bit(*row));
     let knows = |entry: &Seen, power: &dyn Fn(u16) -> bool| entry.sheet.powers.rows().any(power);
-    let lightning = |row: u16| matches!(force::of_row(row), Some((Power::Lightning, _)));
-    let at_foes = |row: u16| {
-        let kind = choose::kind_of_with_rules(row, None, book).map(|(kind, _)| kind);
-        matches!(kind, Some(Kind::Disable | Kind::Damage | Kind::AreaDamage))
-    };
+    let lightning = |row: u16| matches!(shapes.of_row(row), Some((Power::Lightning, _)));
+    let at_foes = |row: u16| choose::used_on_foes(row, spell_facts(row), book);
     (seen.iter().filter(|entry| in_fight(entry))).fold(Foes::default(), |foes, entry| Foes {
         energy: foes.energy || entry.damage & resisted != 0 || knows(entry, &lightning),
         physical: foes.physical
@@ -569,6 +593,7 @@ pub(in crate::world) fn probe_choice(sheet: &Sheet, fighter: &Fighter, now: u64)
         untaken: &|_| 0,
         cost: &|_| Some(0),
         scripted: &ai::no_scripted,
+        shapes: Shapes::none(),
         spell_facts: &|_| None,
         prerequisites: None,
         fallen: None,

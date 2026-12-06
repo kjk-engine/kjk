@@ -24,6 +24,7 @@ pub fn probes() -> Checks {
             "resting pose on the games' bodies",
             super::rest_probes::rest_poses(),
         ),
+        ("resting pose on the robes", super::rest_probes::robes()),
         (
             "resting pose survey across the games' bodies",
             super::rest_probes::survey(),

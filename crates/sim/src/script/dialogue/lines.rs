@@ -196,6 +196,7 @@ impl Step<'_> {
             c.locked |= story_line(library, dlg, entry);
             c.angle = c.entry_angle(entry, node);
         }
+        let prev_pair = self.state.talk.conversations[at].pair;
         let listener = self.listener_for(node, speaker, &self.state.talk.conversations[at], player);
         self.says(at, speaker, listener);
         self.line(Line::Entry {
@@ -208,6 +209,22 @@ impl Step<'_> {
         });
         self.progress(node);
         self.node_fade(&node.fade);
+        if !dlg.animated_cut && !dlg.staged() {
+            let mut seen = [ObjectId::INVALID; 4];
+            let mut count = 0;
+            for who in [prev_pair.0, prev_pair.1, speaker, listener] {
+                if who == ObjectId::INVALID || seen[..count].contains(&who) {
+                    continue;
+                }
+                seen[count] = who;
+                count += 1;
+                if !gestures.iter().any(|&(g, _)| g == who) {
+                    self.out
+                        .changes
+                        .push(crate::script::Change::ResetDialogPose { who });
+                }
+            }
+        }
         for (who, animation) in before {
             if !gestures.contains(&(who, animation)) {
                 self.out
@@ -236,7 +253,7 @@ impl Step<'_> {
             self.out.changes.push(change);
         }
         for call in [&node.script, &node.script2] {
-            self.call(call, id, owner, pc);
+            self.call_action(call, id, owner, pc);
         }
     }
 
@@ -458,7 +475,8 @@ impl Step<'_> {
 
     /// How `who`, a body, turns to `to` at a line's start (S2), if it
     /// turns: not on the lock-orientation list (`lock_turn`), nor kept from
-    /// turning (TSL's `SetOrientOnClick`, `State::unoriented`); with a head
+    /// turning (`SetOrientOnClick`, `State::orient_on_click`, or the creature
+    /// file's `NotReorienting` until a script turns it on); with a head
     /// arc (its template's `Body::head_arc_h`, a player's by its persona's
     /// appearance, `Library::head_arc`) its head may follow, only by
     /// θ − (arc + 1°) where the angle θ to `to` is past the arc, not at all
@@ -476,7 +494,12 @@ impl Step<'_> {
             || !body
             || c.lock_turn.contains(&who)
             || self.state.lock_turn.contains(&who.0)
-            || self.state.unoriented.contains(&who.0)
+            || !self.state.turns_on_click(
+                who.0,
+                self.view
+                    .facts(who)
+                    .is_some_and(|facts| facts.not_reorienting),
+            )
         {
             return None;
         }

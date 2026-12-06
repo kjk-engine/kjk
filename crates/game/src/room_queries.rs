@@ -40,9 +40,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bevy::camera::primitives::{Aabb, Frustum};
+use bevy::camera::{MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::Core3d;
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::prelude::*;
+use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::{
@@ -53,7 +55,7 @@ use bevy::render::render_resource::{
     VertexFormat, VertexStepMode,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
-use bevy::render::view::{ExtractedView, Msaa, ViewDepthTexture};
+use bevy::render::view::{ExtractedView, Msaa, ViewDepthStencilTexture};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderSystems};
 
 /// How far each room's box is grown, in metres, so a room an opening
@@ -72,10 +74,26 @@ const MAX_AGE: u32 = 30;
 
 /// A camera that moves farther than this in one frame, in metres, has cut
 /// to a new view. Every room is then drawn until fresh answers arrive.
-const CUT_DISTANCE: f32 = 2.0;
+const CUT_DISTANCE: f32 = 1.0;
 
 /// A camera that turns farther than this in one frame, in radians, has cut.
-const CUT_TURN: f32 = 0.5;
+const CUT_TURN: f32 = 0.18;
+
+/// Minimum angular velocity (radians/frame) that triggers predictive frustum
+/// inflation for off-screen rooms.
+const ANGULAR_LOOKAHEAD_MIN: f32 = 0.04;
+
+/// Maximum predicted eye advance distance (metres) used to pre-reveal rooms.
+const PREDICT_MAX_MOVE: f32 = 3.0;
+
+/// Consecutive frames of zero occlusion before auto-bypass engages in open areas.
+const BYPASS_AFTER_FRAMES: u32 = 60;
+
+/// Frames between periodic occlusion re-probes while auto-bypassed.
+const BYPASS_REPROBE_FRAMES: u32 = 30;
+
+/// Camera travel distance (metres) that wakes an auto-bypassed occlusion check early.
+const BYPASS_MOVE_DIST: f32 = 4.0;
 
 /// How many rooms a frame asks about at most. A room past it is drawn.
 const MAX_QUERIES: u32 = 256;
@@ -128,6 +146,16 @@ fn enabled() -> bool {
     std::env::var("KJK_ROOM_QUERIES").as_deref() != Ok("off")
 }
 
+fn read_only_depth_enabled() -> bool {
+    static RO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *RO.get_or_init(|| std::env::var("KJK_ROOM_QUERIES_RO_DEPTH").as_deref() != Ok("off"))
+}
+
+fn auto_bypass_enabled() -> bool {
+    static BYPASS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *BYPASS.get_or_init(|| std::env::var("KJK_ROOM_QUERIES_BYPASS").as_deref() != Ok("off"))
+}
+
 /// The box's 8 corners. Bit 0 of a corner's index picks the high x, bit 1
 /// the high y and bit 2 the high z.
 pub(crate) fn corners(low: Vec3, high: Vec3) -> [Vec3; 8] {
@@ -142,9 +170,10 @@ pub(crate) fn corners(low: Vec3, high: Vec3) -> [Vec3; 8] {
 
 /// Marks the scene camera, whose view the rooms are asked about from.
 #[derive(Component, Clone, ExtractComponent)]
+#[extract_app(bevy::render::RenderApp)]
 pub(crate) struct QueryView;
 
-fn mark_view(add: On<Add, crate::scene::FlyCamera>, mut commands: Commands) {
+fn mark_view(add: On<Add<crate::scene::FlyCamera>>, mut commands: Commands) {
     commands.entity(add.entity).insert(QueryView);
 }
 
@@ -202,9 +231,11 @@ pub(crate) struct RoomQueries {
     /// space. `None` for a room without bounds.
     grown: Vec<Option<(Vec3, Vec3)>>,
     boxes: Vec<Option<(Vec3, Vec3)>>,
-    /// The camera's place and rotation last frame, to tell a cut.
+    /// The camera's place and rotation last frame, to tell a cut and velocities.
     camera: Option<(Vec3, Quat)>,
-    /// How many more frames count as a cut after a door opened or closed.
+    /// The eye's position in game space last frame, for corner-entry lookahead.
+    prev_eye: Option<Vec3>,
+    /// How many more frames count as a cut after a door opened or dynamic occluder moved.
     door_cut: u32,
     /// For each room, the frame it last started being asked about, or the
     /// last cut. An answer to a query made before it cannot hide the room.
@@ -217,6 +248,16 @@ pub(crate) struct RoomQueries {
     asked: Vec<bool>,
     /// The frames between a query and its answer, last time.
     lag: Option<u32>,
+    /// Open-area auto-bypass state.
+    zero_occluded_streak: u32,
+    bypassed: bool,
+    bypass_probe_countdown: u32,
+    last_bypass_eye: Vec3,
+    last_bypass_picked_hash: u64,
+    /// Diagnostic counters for `DumpFacts`.
+    last_asked_count: u32,
+    last_predicted_reveals: u32,
+    last_cut_triggers: u32,
 }
 
 impl RoomQueries {
@@ -228,12 +269,21 @@ impl RoomQueries {
             grown: Vec::new(),
             boxes: Vec::new(),
             camera: None,
+            prev_eye: None,
             door_cut: 0,
             fresh_from: Vec::new(),
             answered: Vec::new(),
             seen_until: Vec::new(),
             asked: Vec::new(),
             lag: None,
+            zero_occluded_streak: 0,
+            bypassed: false,
+            bypass_probe_countdown: 0,
+            last_bypass_eye: Vec3::ZERO,
+            last_bypass_picked_hash: 0,
+            last_asked_count: 0,
+            last_predicted_reveals: 0,
+            last_cut_triggers: 0,
         }
     }
 
@@ -258,12 +308,21 @@ impl RoomQueries {
             })
             .collect();
         self.camera = None;
+        self.prev_eye = None;
         self.door_cut = 0;
         self.fresh_from = vec![self.frame; rooms];
         self.answered = vec![None; rooms];
         self.seen_until = vec![0; rooms];
         self.asked = vec![false; rooms];
         self.lag = None;
+        self.zero_occluded_streak = 0;
+        self.bypassed = false;
+        self.bypass_probe_countdown = 0;
+        self.last_bypass_eye = Vec3::ZERO;
+        self.last_bypass_picked_hash = 0;
+        self.last_asked_count = 0;
+        self.last_predicted_reveals = 0;
+        self.last_cut_triggers = 0;
     }
 
     /// Whether room `room`'s newest answer hides it this frame.
@@ -292,6 +351,182 @@ impl RoomQueries {
     }
 }
 
+fn picked_signature(picked: &[bool], exempt: &[bool]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for (&p, &e) in picked.iter().zip(exempt) {
+        let byte = (u64::from(p)) | (u64::from(e) << 1);
+        hash ^= byte;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn box_contains(low: Vec3, high: Vec3, p: Vec3) -> bool {
+    p.cmpge(low).all() && p.cmple(high).all()
+}
+
+fn box_distance_sq(low: Vec3, high: Vec3, p: Vec3) -> f32 {
+    let clamped = p.clamp(low, high);
+    p.distance_squared(clamped)
+}
+
+impl RoomQueries {
+    #[allow(clippy::too_many_arguments)]
+    fn decide_inner(
+        &mut self,
+        picked: &[bool],
+        exempt: &[bool],
+        eye: Vec3,
+        (camera, frustum): ((Vec3, Quat), &Frustum),
+        occluders_changed: bool,
+        bypass_allowed: bool,
+        boxes_out: &mut Vec<(u16, Vec3, Vec3)>,
+    ) -> Vec<bool> {
+        self.frame = self.frame.wrapping_add(1);
+        let frame = self.frame;
+        boxes_out.clear();
+        if self.asked.len() != picked.len() {
+            return picked.to_vec();
+        }
+        if occluders_changed {
+            self.door_cut = HOLD;
+        }
+        let cam_delta = self
+            .camera
+            .map_or(0.0, |(place, _)| place.distance(camera.0));
+        let ang_vel = self
+            .camera
+            .map_or(0.0, |(_, turn)| turn.angle_between(camera.1));
+        let cut = self.door_cut > 0 || cam_delta > CUT_DISTANCE || ang_vel > CUT_TURN;
+        if cut {
+            self.last_cut_triggers = self.last_cut_triggers.saturating_add(1);
+        }
+        let ahead = (self.lag.unwrap_or(2).min(6) + 1) as f32;
+        let eye_vel = self.prev_eye.map_or(Vec3::ZERO, |prev| eye - prev);
+        let eye_advance = (eye_vel * ahead).clamp_length_max(PREDICT_MAX_MOVE);
+        let predicted_eye = eye + eye_advance;
+        let cam_vel = self.camera.map_or(Vec3::ZERO, |(prev, _)| camera.0 - prev);
+        let cam_advance = (cam_vel * ahead).clamp_length_max(PREDICT_MAX_MOVE);
+
+        self.camera = Some(camera);
+        self.prev_eye = Some(eye);
+        self.door_cut = self.door_cut.saturating_sub(1);
+
+        let picked_hash = picked_signature(picked, exempt);
+        if self.bypassed && bypass_allowed && self.on {
+            let wake_for_state = occluders_changed
+                || cut
+                || picked_hash != self.last_bypass_picked_hash
+                || eye.distance(self.last_bypass_eye) > BYPASS_MOVE_DIST;
+            let wake_for_probe = self.bypass_probe_countdown == 0;
+            if !wake_for_state && !wake_for_probe {
+                self.bypass_probe_countdown -= 1;
+                self.asked.fill(false);
+                self.last_asked_count = 0;
+                return picked.to_vec();
+            }
+            self.bypassed = false;
+            self.last_bypass_eye = eye;
+            self.last_bypass_picked_hash = picked_hash;
+            self.zero_occluded_streak = if wake_for_state {
+                0
+            } else {
+                BYPASS_AFTER_FRAMES.saturating_sub(6)
+            };
+        }
+
+        let mut occluded_count = 0u32;
+        let mut asked_count = 0u32;
+        let result: Vec<bool> = (0..picked.len())
+            .map(|room| {
+                let in_eye_now =
+                    self.grown[room].is_some_and(|(low, high)| box_contains(low, high, eye));
+                let in_eye_pred = self.grown[room]
+                    .is_some_and(|(low, high)| box_contains(low, high, predicted_eye));
+                let near_corner_peek = eye_advance.length_squared() > 0.04
+                    && self.grown[room].is_some_and(|(low, high)| {
+                        let reach = eye_advance.length() + MARGIN + 0.5;
+                        box_distance_sq(low, high, eye) <= reach * reach
+                    });
+
+                let (in_frustum, in_pred_frustum) =
+                    self.boxes[room].map_or((false, false), |(low, high)| {
+                        let cur = frustum.intersects_obb_identity(&Aabb::from_min_max(low, high));
+                        if cur {
+                            (true, true)
+                        } else {
+                            let shift_low = low + (-cam_advance).min(Vec3::ZERO);
+                            let shift_high = high + (-cam_advance).max(Vec3::ZERO);
+                            let ang_pad = if ang_vel > ANGULAR_LOOKAHEAD_MIN && !cut {
+                                let center = (low + high) * 0.5;
+                                let dist = center.distance(camera.0);
+                                let sweep = (dist * (ang_vel * ahead).min(0.6).tan()).min(12.0);
+                                Vec3::splat(sweep)
+                            } else {
+                                Vec3::ZERO
+                            };
+                            let pred = frustum.intersects_obb_identity(&Aabb::from_min_max(
+                                shift_low - ang_pad,
+                                shift_high + ang_pad,
+                            ));
+                            (false, pred)
+                        }
+                    });
+
+                let asked = picked[room]
+                    && self.on
+                    && !exempt[room]
+                    && boxes_out.len() < MAX_QUERIES as usize
+                    && !in_eye_now
+                    && (in_frustum || in_pred_frustum);
+
+                let pred_reveal =
+                    !cut && (in_eye_pred || near_corner_peek || (!in_frustum && in_pred_frustum));
+                if cut || (asked && !self.asked[room]) || (pred_reveal && self.hides(room)) {
+                    if pred_reveal && !cut && self.hides(room) {
+                        self.last_predicted_reveals = self.last_predicted_reveals.saturating_add(1);
+                    }
+                    self.fresh_from[room] = frame;
+                }
+                self.asked[room] = asked;
+                if !asked {
+                    return picked[room];
+                }
+                asked_count += 1;
+                if in_frustum && let Some((low, high)) = self.boxes[room] {
+                    boxes_out.push((room as u16, low, high));
+                }
+                if in_eye_pred || near_corner_peek {
+                    return true;
+                }
+                let shown = !self.hides(room);
+                if !shown {
+                    occluded_count += 1;
+                }
+                shown
+            })
+            .collect();
+
+        self.last_asked_count = asked_count;
+        if bypass_allowed && self.on && asked_count > 0 && !cut {
+            if occluded_count == 0 {
+                self.zero_occluded_streak = self.zero_occluded_streak.saturating_add(1);
+                if self.zero_occluded_streak >= BYPASS_AFTER_FRAMES {
+                    self.bypassed = true;
+                    self.bypass_probe_countdown = BYPASS_REPROBE_FRAMES;
+                    self.last_bypass_eye = eye;
+                    self.last_bypass_picked_hash = picked_hash;
+                }
+            } else {
+                self.zero_occluded_streak = 0;
+            }
+        } else if occluded_count > 0 || cut {
+            self.zero_occluded_streak = 0;
+        }
+        result
+    }
+}
+
 /// The culling's use of the occlusion queries (`scene::cull_rooms`).
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Occlusion<'w> {
@@ -303,6 +538,22 @@ pub(crate) struct Occlusion<'w> {
 impl Occlusion<'_> {
     pub(crate) fn on(&self) -> bool {
         self.queries.on
+    }
+
+    pub(crate) fn bypassed(&self) -> bool {
+        self.queries.bypassed
+    }
+
+    pub(crate) fn asked_count(&self) -> u32 {
+        self.queries.last_asked_count
+    }
+
+    pub(crate) fn predicted_reveals(&self) -> u32 {
+        self.queries.last_predicted_reveals
+    }
+
+    pub(crate) fn cut_triggers(&self) -> u32 {
+        self.queries.last_cut_triggers
     }
 
     /// The frames between a query and its answer, last time.
@@ -321,25 +572,17 @@ impl Occlusion<'_> {
     /// rest for the frames to come. `exempt` rooms are always drawn. The
     /// eye at `eye` (game space) draws every room whose grown box holds it.
     /// `camera` is the camera's place and rotation, to tell a cut, and
-    /// `frustum` its view. `doors_moved` is true when a door opened or
-    /// closed since the last frame.
+    /// `frustum` its view. `occluders_changed` is true when a door or
+    /// dynamic occluder moved since the last frame.
     pub(crate) fn decide(
         &mut self,
         picked: &[bool],
         exempt: &[bool],
         eye: Vec3,
-        (camera, frustum): ((Vec3, Quat), &Frustum),
-        doors_moved: bool,
+        camera_frustum: ((Vec3, Quat), &Frustum),
+        occluders_changed: bool,
     ) -> Vec<bool> {
         let queries = &mut *self.queries;
-        queries.frame = queries.frame.wrapping_add(1);
-        let frame = queries.frame;
-        self.boxes.scene = queries.scene;
-        self.boxes.frame = frame;
-        self.boxes.boxes.clear();
-        if queries.asked.len() != picked.len() {
-            return picked.to_vec();
-        }
         if let Ok(mut waiting) = self.answers.0.lock() {
             for answer in waiting.drain(..) {
                 if answer.scene == queries.scene {
@@ -347,40 +590,18 @@ impl Occlusion<'_> {
                 }
             }
         }
-        if doors_moved {
-            queries.door_cut = HOLD;
-        }
-        let cut = queries.door_cut > 0
-            || queries.camera.is_some_and(|(place, turn)| {
-                place.distance(camera.0) > CUT_DISTANCE || turn.angle_between(camera.1) > CUT_TURN
-            });
-        queries.camera = Some(camera);
-        queries.door_cut = queries.door_cut.saturating_sub(1);
-        (0..picked.len())
-            .map(|room| {
-                let asked = picked[room]
-                    && queries.on
-                    && !exempt[room]
-                    && self.boxes.boxes.len() < MAX_QUERIES as usize
-                    && (queries.grown[room]).is_some_and(|(low, high)| {
-                        !(eye.cmpge(low).all() && eye.cmple(high).all())
-                    })
-                    && (queries.boxes[room]).is_some_and(|(low, high)| {
-                        frustum.intersects_obb_identity(&Aabb::from_min_max(low, high))
-                    });
-                if cut || (asked && !queries.asked[room]) {
-                    queries.fresh_from[room] = frame;
-                }
-                queries.asked[room] = asked;
-                if !asked {
-                    return picked[room];
-                }
-                if let Some((low, high)) = queries.boxes[room] {
-                    self.boxes.boxes.push((room as u16, low, high));
-                }
-                !queries.hides(room)
-            })
-            .collect()
+        self.boxes.scene = queries.scene;
+        let out = queries.decide_inner(
+            picked,
+            exempt,
+            eye,
+            camera_frustum,
+            occluders_changed,
+            auto_bypass_enabled(),
+            &mut self.boxes.boxes,
+        );
+        self.boxes.frame = queries.frame;
+        out
     }
 }
 
@@ -438,7 +659,7 @@ impl QueryGpu {
                 module: shader,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
-                buffers: &[RawVertexBufferLayout {
+                buffers: &[Some(RawVertexBufferLayout {
                     array_stride: 16,
                     step_mode: VertexStepMode::Vertex,
                     attributes: &[VertexAttribute {
@@ -446,7 +667,7 @@ impl QueryGpu {
                         offset: 0,
                         shader_location: 0,
                     }],
-                }],
+                })],
             },
             primitive: PrimitiveState {
                 topology: PrimitiveTopology::TriangleList,
@@ -518,10 +739,18 @@ impl QueryGpu {
     }
 }
 
+type RoomQueryView<'w> = (
+    &'w ExtractedView,
+    &'w ExtractedCamera,
+    &'w ViewDepthStencilTexture,
+    &'w Msaa,
+    Option<&'w MainPassResolutionOverride>,
+);
+
 /// Draws each asked room's box against the opaque depth inside its own
 /// occlusion query, then copies the answers where the CPU can read them.
 fn query_rooms(
-    view: ViewQuery<(&ExtractedView, &ViewDepthTexture, &Msaa), With<QueryView>>,
+    view: ViewQuery<RoomQueryView<'_>, With<QueryView>>,
     boxes: Res<QueryBoxes>,
     mut gpu: ResMut<QueryGpu>,
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
@@ -530,7 +759,8 @@ fn query_rooms(
     if boxes.boxes.is_empty() {
         return;
     }
-    let (extracted, depth, msaa) = view.into_inner();
+    let (extracted, camera, depth, msaa, resolution) = view.into_inner();
+    let viewport = Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution);
     let Some(index) = gpu.free_slot(&device) else {
         return;
     };
@@ -548,7 +778,7 @@ fn query_rooms(
             }
         }
     }
-    let format = depth.texture.format();
+    let format = depth.texture().format();
     let pipeline = gpu.pipeline(&device, msaa.samples(), format).clone();
     let slot = &mut gpu.slots[index];
     queue.write_buffer(&slot.vertices, 0, &gpu.bytes);
@@ -561,8 +791,8 @@ fn query_rooms(
             label: Some("room_queries"),
             color_attachments: &[],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
-                view: depth.view(),
-                depth_ops: Some(Operations {
+                view: depth.attachment.depth_stencil_views().attachment_view(),
+                depth_ops: (!read_only_depth_enabled()).then_some(Operations {
                     load: LoadOp::Load,
                     store: StoreOp::Store,
                 }),
@@ -572,6 +802,16 @@ fn query_rooms(
             occlusion_query_set: Some(&slot.set),
             multiview_mask: None,
         });
+        if let Some(vp) = &viewport {
+            pass.set_viewport(
+                vp.physical_position.x as f32,
+                vp.physical_position.y as f32,
+                vp.physical_size.x as f32,
+                vp.physical_size.y as f32,
+                vp.depth.start,
+                vp.depth.end,
+            );
+        }
         pass.set_pipeline(&pipeline);
         pass.set_vertex_buffer(0, *slot.vertices.slice(..));
         let per_box = BOX_TRIANGLES.len() as u32;
@@ -612,21 +852,234 @@ fn map_answers(gpu: Res<QueryGpu>, answers: Res<Answers>) {
             .slice(..bytes)
             .map_async(MapMode::Read, move |result| {
                 if result.is_ok() {
-                    let visible = {
-                        let data = read.slice(..bytes).get_mapped_range();
+                    let visible = read.slice(..bytes).get_mapped_range().ok().map(|data| {
                         (data.as_chunks::<8>().0.iter())
                             .map(|answer| answer.iter().any(|byte| *byte != 0))
                             .collect()
-                    };
-                    read.unmap();
-                    answers.push(Answer {
-                        scene,
-                        frame,
-                        rooms,
-                        visible,
                     });
+                    read.unmap();
+                    if let Some(visible) = visible {
+                        answers.push(Answer {
+                            scene,
+                            frame,
+                            rooms,
+                            visible,
+                        });
+                    }
                 }
                 state.store(FREE, Ordering::Release);
             });
     }
+}
+
+#[cfg(feature = "probes")]
+pub fn probes() -> sim::probe::Checks {
+    use crate::probe_kit::check;
+    use bevy::camera::CameraProjection;
+
+    fn test_frustum(pos: Vec3, rot: Quat) -> Frustum {
+        let proj = PerspectiveProjection::default();
+        proj.compute_frustum(&GlobalTransform::from(Transform {
+            translation: pos,
+            rotation: rot,
+            scale: Vec3::ONE,
+        }))
+    }
+
+    // Room 0: current eye room around origin; Room 1: ahead along -Z (Bevy forward)
+    let bounds = vec![
+        Some((Vec3::new(-5.0, -5.0, -2.0), Vec3::new(5.0, 5.0, 4.0))),
+        Some((Vec3::new(-5.0, 10.0, -2.0), Vec3::new(5.0, 20.0, 4.0))),
+    ];
+    let picked = [true, true];
+    let exempt = [true, false];
+
+    // 1. cut_on_fast_turn: 0.20 rad/frame invalidates hidden rooms immediately.
+    let mut rq = RoomQueries::new(true);
+    rq.reset(&bounds);
+    let mut boxes = Vec::new();
+    let cam0 = (Vec3::ZERO, Quat::IDENTITY);
+    let _ = rq.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::ZERO,
+        (cam0, &test_frustum(cam0.0, cam0.1)),
+        false,
+        false,
+        &mut boxes,
+    );
+    let q_frame = rq.frame;
+    rq.learn(&Answer {
+        scene: rq.scene,
+        frame: q_frame,
+        rooms: vec![1],
+        visible: vec![false],
+    });
+    let cam_slow = (Vec3::ZERO, Quat::from_rotation_y(0.02));
+    let shown_before_cut = rq.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::ZERO,
+        (cam_slow, &test_frustum(cam_slow.0, cam_slow.1)),
+        false,
+        false,
+        &mut boxes,
+    );
+    let cam_fast = (Vec3::ZERO, Quat::from_rotation_y(0.22));
+    let shown_after_cut = rq.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::ZERO,
+        (cam_fast, &test_frustum(cam_fast.0, cam_fast.1)),
+        false,
+        false,
+        &mut boxes,
+    );
+    let c1 = check(
+        !shown_before_cut[1] && shown_after_cut[1],
+        format!("before={shown_before_cut:?}, after={shown_after_cut:?}"),
+    );
+
+    // 2. predicted_eye_entry_wakes_room: moving toward hidden room reveals it before entry.
+    let mut rq2 = RoomQueries::new(true);
+    rq2.reset(&bounds);
+    let _ = rq2.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::new(0.0, 7.0, 0.0),
+        (cam0, &test_frustum(cam0.0, cam0.1)),
+        false,
+        false,
+        &mut boxes,
+    );
+    let f2 = rq2.frame;
+    rq2.learn(&Answer {
+        scene: rq2.scene,
+        frame: f2,
+        rooms: vec![1],
+        visible: vec![false],
+    });
+    // Step 0.55 m/frame toward room 1 (grown starts at y = 9.5; ahead = 3 * 0.55 = 1.65 -> 9.20, near corner)
+    let _ = rq2.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::new(0.0, 7.55, 0.0),
+        (cam0, &test_frustum(cam0.0, cam0.1)),
+        false,
+        false,
+        &mut boxes,
+    );
+    let shown_peek = rq2.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::new(0.0, 8.10, 0.0),
+        (cam0, &test_frustum(cam0.0, cam0.1)),
+        false,
+        false,
+        &mut boxes,
+    );
+    let c2 = check(shown_peek[1], format!("shown_peek={shown_peek:?}"));
+
+    // 3. dynamic_occluder_change_wakes_room: occluders_changed=true sets door_cut and reveals room.
+    let mut rq3 = RoomQueries::new(true);
+    rq3.reset(&bounds);
+    let _ = rq3.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::ZERO,
+        (cam0, &test_frustum(cam0.0, cam0.1)),
+        false,
+        false,
+        &mut boxes,
+    );
+    let f3 = rq3.frame;
+    rq3.learn(&Answer {
+        scene: rq3.scene,
+        frame: f3,
+        rooms: vec![1],
+        visible: vec![false],
+    });
+    let shown_hidden = rq3.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::ZERO,
+        (cam0, &test_frustum(cam0.0, cam0.1)),
+        false,
+        false,
+        &mut boxes,
+    );
+    let shown_opened = rq3.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::ZERO,
+        (cam0, &test_frustum(cam0.0, cam0.1)),
+        true,
+        false,
+        &mut boxes,
+    );
+    let c3 = check(
+        !shown_hidden[1] && shown_opened[1] && rq3.door_cut > 0,
+        format!(
+            "hidden={shown_hidden:?}, opened={shown_opened:?}, door_cut={}",
+            rq3.door_cut
+        ),
+    );
+
+    // 4. open_area_bypass_and_wakeup: 60 frames of 0 occlusion engages bypass and clears boxes;
+    // moving > 4 m wakes it back up.
+    let mut rq4 = RoomQueries::new(true);
+    rq4.reset(&bounds);
+    let frustum0 = test_frustum(cam0.0, cam0.1);
+    for _ in 0..BYPASS_AFTER_FRAMES {
+        let _ = rq4.decide_inner(
+            &picked,
+            &exempt,
+            Vec3::ZERO,
+            (cam0, &frustum0),
+            false,
+            true,
+            &mut boxes,
+        );
+        let f = rq4.frame;
+        rq4.learn(&Answer {
+            scene: rq4.scene,
+            frame: f,
+            rooms: vec![1],
+            visible: vec![true],
+        });
+    }
+    let bypassed_now = rq4.bypassed;
+    let _ = rq4.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::ZERO,
+        (cam0, &frustum0),
+        false,
+        true,
+        &mut boxes,
+    );
+    let boxes_while_bypassed = boxes.len();
+    let _ = rq4.decide_inner(
+        &picked,
+        &exempt,
+        Vec3::new(5.0, 0.0, 0.0),
+        ((Vec3::new(5.0, 0.0, 0.0), Quat::IDENTITY), &frustum0),
+        false,
+        true,
+        &mut boxes,
+    );
+    let woke_after_move = !rq4.bypassed && !boxes.is_empty();
+    let c4 = check(
+        bypassed_now && boxes_while_bypassed == 0 && woke_after_move,
+        format!(
+            "bypassed_now={bypassed_now}, boxes_while_bypassed={boxes_while_bypassed}, woke_after_move={woke_after_move}"
+        ),
+    );
+
+    vec![
+        ("cut_on_fast_turn", c1),
+        ("predicted_eye_entry_wakes_room", c2),
+        ("dynamic_occluder_change_wakes_room", c3),
+        ("open_area_bypass_and_wakeup", c4),
+    ]
 }

@@ -548,6 +548,8 @@ pub(crate) fn bags(tables: &mut Tables, talk: Option<&Tlk>) -> Vec<sim::remains:
 /// whether it is interruptable.
 fn creature(tables: &mut Tables, root: &GffStruct, object: &mut ObjectData) {
     object.interruptable = root.int("Interruptable").is_none_or(|flag| flag != 0);
+    object.not_reorienting = root.int("NotReorienting").is_some_and(|flag| flag != 0);
+    object.will_not_render = root.int("WillNotRender").is_some_and(|flag| flag != 0);
     object.inventory = items::held(tables, root, false);
     object.sheet = sheet(tables, root, &object.inventory);
     object.senses = senses(tables, root);
@@ -938,6 +940,7 @@ pub(crate) fn creature_template(tables: &mut Tables, template: &str) -> Option<O
         opens: Opens::Never,
         state: 0,
         ways: sim::module::Ways::One,
+        open_ms: 0,
         scripts: asset_odyssey::module::scripts(&utc.root),
         sheet: None,
         senses: None,
@@ -962,6 +965,8 @@ pub(crate) fn creature_template(tables: &mut Tables, template: &str) -> Option<O
         trap: None,
         conversation: utc.root.resref("Conversation").unwrap_or_else(String::new),
         interruptable: true,
+        not_reorienting: false,
+        will_not_render: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -1017,6 +1022,7 @@ pub(crate) fn placeable_template(tables: &mut Tables, template: &str) -> Option<
                 .unwrap_or(0),
         ),
         ways: sim::module::Ways::One,
+        open_ms: 0,
         scripts: asset_odyssey::module::scripts(root),
         sheet: None,
         senses: None,
@@ -1050,6 +1056,8 @@ pub(crate) fn placeable_template(tables: &mut Tables, template: &str) -> Option<
         body: None,
         map_note: None,
         interruptable: true,
+        not_reorienting: false,
+        will_not_render: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -1092,6 +1100,7 @@ fn marker(kind: ObjectKind, template: &str, root: &GffStruct) -> ObjectData {
         opens: Opens::Never,
         state: 0,
         ways: sim::module::Ways::One,
+        open_ms: 0,
         transitions: Vec::new(),
         drawn: Default::default(),
         scripts: Vec::new(),
@@ -1118,6 +1127,8 @@ fn marker(kind: ObjectKind, template: &str, root: &GffStruct) -> ObjectData {
         body: None,
         map_note: None,
         interruptable: true,
+        not_reorienting: false,
+        will_not_render: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -1666,6 +1677,7 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
     let abilities = ["Str", "Dex", "Con", "Int", "Wis", "Cha"].map(score);
     let (mut level, mut bab, mut saves, mut class_ac) = (0i64, 0i64, [0i64; 3], 0i64);
     let mut weapon_master_level = 0u8;
+    let mut mastery = 0u8;
     let mut has_force = false;
     let mut powers = sim::combat::sheet::Powers::default();
     for class in root.list("ClassList") {
@@ -1674,6 +1686,10 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
         };
         let (row, levels) = (usize::try_from(row).ok()?, levels.max(0));
         level += levels;
+        mastery |= sim::combat::sheet::mastery::of_classes(
+            &[(row.min(255) as u8, levels.clamp(0, 255) as u8)],
+            false,
+        );
         if row == usize::from(sim::levels::JEDI_WEAPON_MASTER) {
             weapon_master_level = weapon_master_level.saturating_add(levels.clamp(0, 255) as u8);
         }
@@ -1786,6 +1802,7 @@ fn sheet(tables: &mut Tables, root: &GffStruct, held: &[Held]) -> Option<Sheet> 
             .map(|label| root.int(label).unwrap_or(0).clamp(-128, 127) as i8),
         form: root.int("CurrentForm").unwrap_or(0).clamp(0, 65535) as u16,
         weapon_master_level,
+        mastery,
         picks: Default::default(),
         bar: Default::default(),
     };

@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use toml_edit::{DocumentMut, Table};
 
@@ -27,6 +28,8 @@ pub enum LayerKind {
     MovieDuels,
     /// Virtual staged mod folder layered over base install & Workshop.
     ModFolder,
+    /// Declarative TSLPatcher mod folder materialized virtually into `store::Store`.
+    TslPatch,
 }
 
 impl LayerKind {
@@ -38,6 +41,7 @@ impl LayerKind {
             LayerKind::Workshop => "workshop",
             LayerKind::MovieDuels => "movie_duels",
             LayerKind::ModFolder => "mod_folder",
+            LayerKind::TslPatch => "tsl_patch",
         }
     }
 
@@ -49,6 +53,7 @@ impl LayerKind {
             "workshop" => Ok(LayerKind::Workshop),
             "movie_duels" | "movie-duels" | "movieduels" => Ok(LayerKind::MovieDuels),
             "mod_folder" | "mod-folder" | "modfolder" => Ok(LayerKind::ModFolder),
+            "tsl_patch" | "tsl-patch" | "tslpatch" | "tslpatcher" => Ok(LayerKind::TslPatch),
             other => Err(format!("unknown layer kind: {other:?}")),
         }
     }
@@ -60,10 +65,81 @@ impl LayerKind {
 pub struct ProfileLayer {
     pub name: String,
     pub kind: LayerKind,
-    /// Path to a virtual mod folder / archive (required for `ModFolder`).
+    /// Path to a virtual mod folder / archive (required for `ModFolder` and `TslPatch`).
     pub path: Option<PathBuf>,
+    /// Optional `namespaces.ini` selection name for `TslPatch` layers.
+    pub namespace: Option<String>,
     pub enabled: bool,
 }
+
+/// One `[[power]]` entry of a Tier-1 mod's `powers/*.toml` file: the
+/// `spells.2da` row labelled `row` casts as the engine's power shape named
+/// `shape`, at `level` (1 to 3). The `record` crate reads these files, and
+/// the level's script library turns the labels into row numbers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerShape {
+    pub row: String,
+    pub shape: String,
+    pub level: u8,
+    /// The id of the mod that declares it.
+    pub by: String,
+}
+
+/// One `[[style]]` entry of a Tier-1 mod's `styles/*.toml` file: a
+/// lightsaber style `id` that varies the base style `base` (`fast`,
+/// `medium`, `strong`, `dual` or `staff`). Its characters stand in a copy of
+/// the stance set `skeleton`. Each multiplier is in thousandths of the base
+/// style's number. `player`, `templates` and `tags` name the characters who
+/// take it, as a row of `data/duel_stances.toml` does. The `record` crate
+/// reads these files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaberStyle {
+    pub id: String,
+    pub base: String,
+    pub skeleton: String,
+    pub damage_permille: u32,
+    pub swing_time_permille: u32,
+    pub block_cost_permille: u32,
+    pub player: bool,
+    pub templates: Vec<String>,
+    pub tags: Vec<String>,
+    /// The id of the mod that declares it.
+    pub by: String,
+}
+
+impl SaberStyle {
+    /// The style as a row: the ID, the base style, the skeleton, the three
+    /// multipliers (damage, swing time, block cost), whether a player's
+    /// character takes it, its templates, its tags and the declaring mod.
+    pub fn row(&self) -> StyleRow {
+        (
+            self.id.clone(),
+            self.base.clone(),
+            self.skeleton.clone(),
+            [
+                self.damage_permille,
+                self.swing_time_permille,
+                self.block_cost_permille,
+            ],
+            self.player,
+            self.templates.clone(),
+            self.tags.clone(),
+            self.by.clone(),
+        )
+    }
+}
+
+/// A lightsaber style as a row (`SaberStyle::row`).
+pub type StyleRow = (
+    String,
+    String,
+    String,
+    [u32; 3],
+    bool,
+    Vec<String>,
+    Vec<String>,
+    String,
+);
 
 /// Serializable mod-staging profile (`profiles/<name>.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -183,6 +259,11 @@ impl Profile {
                 push_toml_string(&mut out, path.to_string_lossy().as_ref());
                 out.push('\n');
             }
+            if let Some(ref namespace) = layer.namespace {
+                out.push_str("namespace = ");
+                push_toml_string(&mut out, namespace);
+                out.push('\n');
+            }
             out.push_str("enabled = ");
             out.push_str(if layer.enabled { "true\n" } else { "false\n" });
         }
@@ -247,9 +328,21 @@ fn parse_layer(index: usize, tbl: &Table) -> Result<ProfileLayer, String> {
         }
     };
 
-    if kind == LayerKind::ModFolder && path.is_none() {
+    let namespace = match tbl.get("namespace") {
+        None => None,
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| format!("profile layer {name:?} `namespace` must be a string"))?;
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+    };
+
+    if matches!(kind, LayerKind::ModFolder | LayerKind::TslPatch) && path.is_none() {
         return Err(format!(
-            "profile layer {name:?} with kind `mod_folder` requires a `path`"
+            "profile layer {name:?} with kind `{}` requires a `path`",
+            kind.as_str()
         ));
     }
 
@@ -257,6 +350,7 @@ fn parse_layer(index: usize, tbl: &Table) -> Result<ProfileLayer, String> {
         name,
         kind,
         path,
+        namespace,
         enabled,
     })
 }
@@ -472,6 +566,8 @@ pub struct MountedLayer {
     pub name: String,
     pub kind: LayerKind,
     pub path: PathBuf,
+    pub namespace: Option<String>,
+    pub materialized_path: Option<PathBuf>,
 }
 
 /// Scoped virtual mount state for a [`Profile`].
@@ -483,12 +579,15 @@ pub struct ProfileMount {
     pub profile: Profile,
     pub base_dir: Option<PathBuf>,
     pub active_layers: Vec<MountedLayer>,
+    /// Materialized cache/generated virtual overlay roots attached above `ModFolder`
+    /// layers (for example `LayerKind::TslPatch` outputs stored in `store::Store`).
+    pub materialized_overlays: Vec<(String, PathBuf)>,
     pub purity: InstallPurity,
 }
 
 impl ProfileMount {
     /// Stages a [`Profile`] against `install_root` read-only, verifying enabled
-    /// `ModFolder` directories exist on disk and checking install purity.
+    /// `ModFolder` and `TslPatch` directories exist on disk and checking install purity.
     pub fn stage(
         profile: Profile,
         base_dir: Option<&Path>,
@@ -513,11 +612,15 @@ impl ProfileMount {
                 LayerKind::Install | LayerKind::Override | LayerKind::Workshop => {
                     install_root.to_path_buf()
                 }
-                LayerKind::ModFolder => {
+                LayerKind::ModFolder | LayerKind::TslPatch => {
                     let raw = layer.path.as_ref().ok_or_else(|| {
                         io::Error::new(
                             io::ErrorKind::InvalidInput,
-                            format!("mod_folder layer {:?} missing path", layer.name),
+                            format!(
+                                "{} layer {:?} missing path",
+                                layer.kind.as_str(),
+                                layer.name
+                            ),
                         )
                     })?;
                     let path = resolve_layer_path(base_dir, raw);
@@ -525,7 +628,8 @@ impl ProfileMount {
                         return Err(io::Error::new(
                             io::ErrorKind::NotFound,
                             format!(
-                                "virtual mod folder {:?} not found: {}",
+                                "virtual {} folder {:?} not found: {}",
+                                layer.kind.as_str(),
                                 layer.name,
                                 path.display()
                             ),
@@ -542,6 +646,8 @@ impl ProfileMount {
                 name: layer.name.clone(),
                 kind: layer.kind,
                 path: resolved,
+                namespace: layer.namespace.clone(),
+                materialized_path: None,
             });
         }
 
@@ -549,6 +655,7 @@ impl ProfileMount {
             profile,
             base_dir: base_dir.map(Path::to_path_buf),
             active_layers,
+            materialized_overlays: Vec::new(),
             purity,
         })
     }
@@ -561,27 +668,127 @@ impl ProfileMount {
             .map(|layer| (layer.name.as_str(), layer.path.as_path()))
     }
 
+    /// Returns enabled virtual `TslPatch` layers `(name, path, namespace)` in ascending precedence.
+    pub fn tsl_patches(&self) -> impl Iterator<Item = (&str, &Path, Option<&str>)> {
+        self.active_layers
+            .iter()
+            .filter(|layer| layer.kind == LayerKind::TslPatch)
+            .map(|layer| {
+                (
+                    layer.name.as_str(),
+                    layer.path.as_path(),
+                    layer.namespace.as_deref(),
+                )
+            })
+    }
+
+    /// Returns a prefix mount containing only the first `end` active layers
+    /// (used to evaluate a `TslPatch` layer against strictly preceding layers).
+    pub fn prefix_mount(&self, end: usize) -> ProfileMount {
+        let active_layers = self.active_layers[..end].to_vec();
+        let materialized_overlays = active_layers
+            .iter()
+            .filter_map(|layer| {
+                (layer.kind == LayerKind::TslPatch)
+                    .then(|| {
+                        layer
+                            .materialized_path
+                            .as_ref()
+                            .map(|path| (layer.name.clone(), path.clone()))
+                    })
+                    .flatten()
+            })
+            .collect();
+        ProfileMount {
+            profile: self.profile.clone(),
+            base_dir: self.base_dir.clone(),
+            active_layers,
+            materialized_overlays,
+            purity: self.purity.clone(),
+        }
+    }
+
+    /// Attaches a materialized virtual overlay directory to the `TslPatch` layer
+    /// at `active_idx` in `active_layers`, preserving exact profile layer ordering.
+    pub fn attach_tsl_patch_overlay(&mut self, active_idx: usize, path: PathBuf) {
+        let layer = &mut self.active_layers[active_idx];
+        layer.materialized_path = Some(path.clone());
+        self.materialized_overlays.push((layer.name.clone(), path));
+    }
+
+    /// Attaches a materialized virtual overlay directory (such as cached `patcher` output)
+    /// to the matching unmaterialized `TslPatch` layer without writing to the base game install.
+    pub fn with_materialized_overlay(&mut self, name: impl Into<String>, path: PathBuf) {
+        let name = name.into();
+        let target_idx = self
+            .active_layers
+            .iter()
+            .position(|l| {
+                l.kind == LayerKind::TslPatch && l.materialized_path.is_none() && l.name == name
+            })
+            .or_else(|| {
+                self.active_layers
+                    .iter()
+                    .position(|l| l.kind == LayerKind::TslPatch && l.materialized_path.is_none())
+            });
+        if let Some(idx) = target_idx {
+            self.active_layers[idx].materialized_path = Some(path.clone());
+        }
+        self.materialized_overlays.push((name, path));
+    }
+
+    /// Returns all active virtual overlay directories (`ModFolder` layers and
+    /// materialized `TslPatch` layers) in ascending profile precedence.
+    pub fn overlay_dirs(&self) -> impl Iterator<Item = (&str, &Path)> {
+        self.active_layers
+            .iter()
+            .filter_map(|layer| match layer.kind {
+                LayerKind::ModFolder => Some((layer.name.as_str(), layer.path.as_path())),
+                LayerKind::TslPatch => layer
+                    .materialized_path
+                    .as_deref()
+                    .map(|path| (layer.name.as_str(), path)),
+                _ => None,
+            })
+    }
+
     /// Deterministic BLAKE3 digest of all active virtual world overlays (`override`
-    /// / `workshop` toggles and enabled `ModFolder` files in ascending precedence).
+    /// / `workshop` toggles, enabled `ModFolder` files, and materialized virtual overlays
+    /// in ascending precedence).
     ///
     /// Returns `Ok(None)` when the profile is equivalent to an unprofiled stock mount
-    /// (`uses_override() && uses_workshop() && no mod_folders`), so stock-equivalent
+    /// (`uses_override() && uses_workshop() && no overlay_dirs`), so stock-equivalent
     /// profiles remain wire-compatible with unprofiled sessions.
     pub fn content_digest(&self) -> io::Result<Option<[u8; 32]>> {
+        self.content_digest_with(&BTreeMap::new())
+    }
+
+    /// Like [`Self::content_digest`], reusing any prebuilt [`DirIndex`] entries
+    /// keyed by overlay directory path to avoid redundant directory scans.
+    pub fn content_digest_with(
+        &self,
+        built: &BTreeMap<PathBuf, Arc<DirIndex>>,
+    ) -> io::Result<Option<[u8; 32]>> {
         let uses_override = self.profile.uses_override();
         let uses_workshop = self.profile.uses_workshop();
-        let mod_folders: Vec<(&str, &Path)> = self.mod_folders().collect();
-        if uses_override && uses_workshop && mod_folders.is_empty() {
+        let overlay_dirs: Vec<(&str, &Path)> = self.overlay_dirs().collect();
+        if uses_override && uses_workshop && overlay_dirs.is_empty() {
             return Ok(None);
         }
 
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"kjk-profile-world-v1\0");
         hasher.update(&[u8::from(uses_override), u8::from(uses_workshop)]);
-        for (idx, (_, dir)) in mod_folders.iter().enumerate() {
+        for (idx, (_, dir)) in overlay_dirs.iter().enumerate() {
             hasher.update(b"layer\0");
             hasher.update(&(idx as u32).to_le_bytes());
-            let index = DirIndex::build(dir)?;
+            let owned_index;
+            let index = if let Some(cached) = built.get(*dir) {
+                cached.as_ref()
+            } else {
+                owned_index = DirIndex::build(dir)?;
+                &owned_index
+            };
             for (rel, disk_path) in index.iter() {
                 if let Some(name) = rel.rsplit('/').next()
                     && crate::system_file(name)

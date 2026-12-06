@@ -111,10 +111,32 @@ pub fn set_adapter(adapter: &str) {
     }
 }
 
+/// What the run learned on its way that a crash and a report carry, a line
+/// each (`note_fact`).
+static LEARNED: Mutex<String> = Mutex::new(String::new());
+
+/// Adds a line to the facts a crash and a bug report carry, such as a
+/// graphics feature that failed and why.
+pub fn note_fact(line: &str) {
+    if let Ok(mut learned) = LEARNED.lock() {
+        learned.push_str(line);
+        learned.push('\n');
+    }
+    if let Ok(mut hooked) = HOOKED.lock()
+        && let Some((_, facts)) = hooked.as_mut()
+    {
+        facts.push_str(line);
+        facts.push('\n');
+    }
+}
+
 /// The facts of this build and machine a crash and a report carry.
 pub fn facts() -> String {
+    let learned = LEARNED
+        .lock()
+        .map_or_else(|_| String::new(), |learned| learned.clone());
     format!(
-        "kjk {} ({})\nos {} {}\n",
+        "kjk {} ({})\nos {} {}\n{learned}",
         env!("KJK_VERSION"),
         env!("KJK_GIT_SHA"),
         std::env::consts::OS,
@@ -139,14 +161,19 @@ pub fn install_hook(folder: PathBuf, facts: String) {
     native::install();
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if CAUGHT.with(|caught| caught.borrow().is_some()) {
+            let said = format!(
+                "{} at {}",
+                panic_text(info.payload()),
+                info.location()
+                    .map_or_else(|| "an unknown place".into(), ToString::to_string)
+            );
+            CAUGHT.with(|caught| *caught.borrow_mut() = Some(Some(said)));
+            return;
+        }
         let hooked = HOOKED.try_lock().ok().and_then(|hooked| hooked.clone());
         if let Some((folder, facts)) = hooked {
-            let message = info
-                .payload()
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-                .or_else(|| info.payload().downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "a panic with no message".into());
+            let message = panic_text(info.payload());
             let location = info
                 .location()
                 .map_or_else(|| "unknown".into(), ToString::to_string);
@@ -184,6 +211,33 @@ pub fn install_hook(folder: PathBuf, facts: String) {
         }
         default(info);
     }));
+}
+
+thread_local! {
+    /// Set while `catch_panic` runs work on this thread. The inner value is
+    /// the caught panic's message and place, once the hook has seen it.
+    static CAUGHT: std::cell::RefCell<Option<Option<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A panic's message, or a note that it has none.
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".into())
+}
+
+/// Runs `work` and turns a panic inside it into an error. The error holds
+/// the panic's message and the place in the source where it happened. A
+/// caught panic writes no `crash.txt`, because the game goes on without the
+/// work. The caller logs the error.
+pub fn catch_panic<R>(work: impl FnOnce() -> R) -> Result<R, String> {
+    CAUGHT.with(|caught| *caught.borrow_mut() = Some(None));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    let said = CAUGHT.with(|caught| caught.borrow_mut().take().flatten());
+    result.map_err(|payload| said.unwrap_or_else(|| panic_text(&*payload)))
 }
 
 /// Ends the process at once, once the render device is lost. The other
@@ -290,7 +344,7 @@ fn hold_queue(
     device: bevy::prelude::Res<bevy::render::renderer::RenderDevice>,
     queue: bevy::prelude::Res<bevy::render::renderer::RenderQueue>,
 ) {
-    let held = (device.wgpu_device().clone(), (**queue.0).clone());
+    let held = (device.wgpu_device().clone(), (**queue).clone());
     commands.insert_resource(QueueAtExit(Some(held)));
 }
 

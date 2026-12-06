@@ -479,11 +479,12 @@ fn flare(
     })
 }
 
-/// Whether `entity` holds a lightsaber in its hand out, and a staff.
+/// Whether `entity` has a lightsaber drawn with its hand out (`Kit::saber`),
+/// and whether it is a staff.
 fn held_saber(entity: &EntityState, objects: &Instances) -> Option<bool> {
     let f = entity.fighter?;
-    let blade = Kit::of(&cast::sheet(entity, objects)).blade(f.hand)?;
-    blade.saber.then_some(blade.double)
+    let saber = Kit::of(&cast::sheet(entity, objects)).saber(f.hand)?;
+    Some(saber.double)
 }
 
 type Out<'a> = (&'a mut Vec<Cue>, &'a mut Vec<Burst>);
@@ -537,7 +538,7 @@ fn follow(blades: &mut Blades, met: Met, level: &Level, seat: Seat, out: &mut Ou
 /// is new since `seen`, and when they made it. None under Jedi Academy's
 /// rules, where no block is perfect.
 fn perfect_blocks(seen: &BTreeMap<SimId, Seen>, snapshot: &Snapshot) -> Vec<(SimId, u64)> {
-    if !snapshot.saber_rules.duel() {
+    if !snapshot.saber_rules.perfect_blocks() {
         return Vec::new();
     }
     (snapshot.entities.iter())

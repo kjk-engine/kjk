@@ -38,7 +38,7 @@ fn playing(rules: SaberRules, level: &Level) -> Option<&StanceSets> {
     level
         .anims()
         .stances()
-        .filter(|sets| rules.duel() && !sets.is_empty())
+        .filter(|sets| rules.stance_sets() && !sets.is_empty())
 }
 
 /// The first frame the stance sets lend to `level`'s skeleton, which is the
@@ -140,7 +140,7 @@ fn restance(f: &mut Fighter, sets: Option<(&StanceSets, Named)>, lent: i32) {
 /// (`SimWorld::restance`). A save's load fits the same three places
 /// (`Snapshot::fit_stances`).
 pub(crate) fn restance_snapshot(snapshot: &mut Snapshot, level: &Level) {
-    if !snapshot.saber_rules.duel() {
+    if !snapshot.saber_rules.stance_sets() {
         return;
     }
     let sets = playing(snapshot.saber_rules, level);
@@ -320,5 +320,35 @@ impl SimWorld {
 
     pub(crate) fn stances_gone_with(&mut self, names: Vec<String>) {
         self.world.resource_mut::<Module>().stances_gone = names;
+    }
+
+    /// `spells.2da` `(row, lowercase label)` pairs held by this world's level.
+    pub fn power_labels(&self) -> Vec<(u16, String)> {
+        self.level().power_labels()
+    }
+
+    /// `feat.2da` `(row, lowercase label)` pairs held by this world's level.
+    pub fn feat_labels(&self) -> Vec<(u16, String)> {
+        self.level().feat_labels()
+    }
+
+    /// The lowercase labels of Force powers from the loaded save that are
+    /// absent from this level's `spells.2da`.
+    pub fn powers_gone(&self) -> &[String] {
+        &self.world.resource::<Module>().powers_gone
+    }
+
+    /// The lowercase labels of feats from the loaded save that are absent from
+    /// this level's `feat.2da`.
+    pub fn feats_gone(&self) -> &[String] {
+        &self.world.resource::<Module>().feats_gone
+    }
+
+    pub(crate) fn powers_gone_with(&mut self, names: Vec<String>) {
+        self.world.resource_mut::<Module>().powers_gone = names;
+    }
+
+    pub(crate) fn feats_gone_with(&mut self, names: Vec<String>) {
+        self.world.resource_mut::<Module>().feats_gone = names;
     }
 }

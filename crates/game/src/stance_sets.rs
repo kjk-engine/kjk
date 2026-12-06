@@ -137,7 +137,7 @@ pub fn wishes(
     let Some(sets) = level
         .anims()
         .stances()
-        .filter(|sets| snapshot.saber_rules.duel() && !sets.is_empty())
+        .filter(|sets| snapshot.saber_rules.stance_sets() && !sets.is_empty())
     else {
         return Vec::new();
     };
@@ -509,6 +509,363 @@ fn read_lenders_parallel<'a>(
         .collect()
 }
 
+const CACHE_KIND: &str = "import/ja/stance-sets-v1";
+const CACHE_FORMAT: &str = "stance-sets-v1";
+const CACHE_MAGIC: &[u8; 8] = b"KJKSTNC1";
+/// Cap uncompressed cache size before LZ4 allocation so corrupt files fail
+/// cleanly instead of over-allocating.
+const MAX_CACHE_BYTES: usize = 256 * 1024 * 1024;
+
+struct Cached {
+    /// Lent view frame indices, stored relative to the base GLA's pool length.
+    view_frames: Vec<u32>,
+    view_pool: Vec<[u16; 7]>,
+    sim_keys: Vec<u32>,
+    sim_pool: Vec<[u16; 7]>,
+    sets: Vec<StanceSet>,
+    rows: Vec<StanceRow>,
+    default_set: u8,
+    notes: Vec<String>,
+}
+
+struct CachedRef<'a> {
+    base_pool_len: usize,
+    view_frames: &'a [u32],
+    view_pool: &'a [[u16; 7]],
+    sim_keys: &'a [u32],
+    sim_pool: &'a [[u16; 7]],
+    sets: &'a [StanceSet],
+    rows: &'a [StanceRow],
+    default_set: u8,
+    notes: &'a [String],
+}
+
+impl Cached {
+    fn valid_for(&self, gla: &Gla, data: &SkeletonData) -> bool {
+        let view_bones = gla.bones.len();
+        let sim_bones = data.bones().len();
+        if view_bones == 0 || sim_bones == 0 {
+            return false;
+        }
+        if !self.view_frames.len().is_multiple_of(view_bones)
+            || !self.sim_keys.len().is_multiple_of(sim_bones)
+        {
+            return false;
+        }
+        if self.view_frames.len() / view_bones != self.sim_keys.len() / sim_bones {
+            return false;
+        }
+        let Ok(base_pool) = u32::try_from(gla.pool.len()) else {
+            return false;
+        };
+        if u64::from(base_pool) + self.view_pool.len() as u64 > u64::from(u32::MAX) {
+            return false;
+        }
+        let view_pool_len = self.view_pool.len();
+        let sim_pool_len = self.sim_pool.len();
+        self.view_frames
+            .iter()
+            .all(|&idx| (idx as usize) < view_pool_len)
+            && self
+                .sim_keys
+                .iter()
+                .all(|&idx| (idx as usize) < sim_pool_len)
+    }
+
+    fn into_loaded(self, gla: &Gla, data: SkeletonData) -> Result<Loaded, String> {
+        let base_pool = gla.pool.len() as u32;
+        let lent_frames = self.view_frames.len() / gla.bones.len();
+        let mut view = gla.clone();
+        view.pool.extend(self.view_pool);
+        view.frames
+            .extend(self.view_frames.into_iter().map(|rel| base_pool + rel));
+        view.frame_count += lent_frames;
+        let skeleton = data
+            .with_lent(self.sim_keys, self.sim_pool)
+            .map_err(|error| error.to_string())?;
+        Ok(Loaded {
+            gla: view,
+            skeleton,
+            sets: StanceSets::new(self.sets, self.rows, self.default_set),
+            notes: self.notes,
+        })
+    }
+}
+
+fn cache_key(
+    files: &Files,
+    folders: &[String],
+    gla: &Gla,
+    bones: &[usize],
+    own_frames: u32,
+) -> store::Key {
+    let mut base = Vec::new();
+    push_u32(&mut base, MAX_SETS as u32);
+    push_u32(&mut base, SEQUENCES as u32);
+    for place in 0..SEQUENCES {
+        push_str(&mut base, &stance::place_name(place));
+        base.push(u8::from(stance::swaps(place)));
+    }
+    base.extend_from_slice(&(gla.frame_count as u64).to_le_bytes());
+    base.extend_from_slice(&(gla.pool.len() as u64).to_le_bytes());
+    push_u32(&mut base, own_frames);
+    push_u32(&mut base, gla.bones.len() as u32);
+    for bone in &gla.bones {
+        push_str(&mut base, &bone.name);
+    }
+    push_u32(&mut base, bones.len() as u32);
+    for &bone in bones {
+        push_u32(&mut base, bone as u32);
+    }
+    let mut folder_bytes = Vec::new();
+    let mut paths = Vec::with_capacity(folders.len() * 3);
+    push_u32(&mut folder_bytes, folders.len() as u32);
+    for folder in folders {
+        push_str(&mut folder_bytes, folder);
+        let dir = format!("models/players/{folder}");
+        paths.push(format!("{dir}/_humanoid.gla"));
+        paths.push(format!("{dir}/{folder}.gla"));
+        paths.push(format!("{dir}/animation.cfg"));
+    }
+    let identities = files.file_identities(&paths);
+    store::Key::of(
+        CACHE_FORMAT,
+        &[TABLE.as_bytes(), &base, &folder_bytes, &identities],
+    )
+}
+
+fn push_u32(out: &mut Vec<u8>, value: u32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_i32(out: &mut Vec<u8>, value: i32) {
+    out.extend_from_slice(&value.to_le_bytes());
+}
+
+fn push_str(out: &mut Vec<u8>, value: &str) {
+    push_u32(out, value.len() as u32);
+    out.extend_from_slice(value.as_bytes());
+}
+
+fn push_strings(out: &mut Vec<u8>, values: &[String]) {
+    push_u32(out, values.len() as u32);
+    for value in values {
+        push_str(out, value);
+    }
+}
+
+fn push_pool(out: &mut Vec<u8>, pool: &[[u16; 7]]) {
+    push_u32(out, pool.len() as u32);
+    for entry in pool {
+        for &word in entry {
+            out.extend_from_slice(&word.to_le_bytes());
+        }
+    }
+}
+
+fn encode_cached(cached: &CachedRef<'_>) -> Vec<u8> {
+    let estimate = CACHE_MAGIC.len()
+        + 64
+        + cached.view_frames.len() * 4
+        + cached.view_pool.len() * 14
+        + cached.sim_keys.len() * 4
+        + cached.sim_pool.len() * 14
+        + cached.sets.len() * 1024;
+    let mut raw = Vec::with_capacity(estimate);
+    raw.extend_from_slice(CACHE_MAGIC);
+    let base_pool = cached.base_pool_len as u32;
+    push_u32(&mut raw, cached.view_frames.len() as u32);
+    for &at in cached.view_frames {
+        push_u32(&mut raw, at - base_pool);
+    }
+    push_pool(&mut raw, cached.view_pool);
+    push_u32(&mut raw, cached.sim_keys.len() as u32);
+    for &key in cached.sim_keys {
+        push_u32(&mut raw, key);
+    }
+    push_pool(&mut raw, cached.sim_pool);
+    push_u32(&mut raw, SEQUENCES as u32);
+    push_u32(&mut raw, cached.sets.len() as u32);
+    for set in cached.sets {
+        push_str(&mut raw, &set.name);
+        raw.extend_from_slice(&set.digest);
+        for slot in &set.sequences {
+            match slot {
+                None => raw.push(0),
+                Some(seq) => {
+                    raw.push(1);
+                    push_i32(&mut raw, seq.first_frame);
+                    push_i32(&mut raw, seq.frames);
+                    push_i32(&mut raw, seq.frame_lerp);
+                    raw.push(u8::from(seq.looping));
+                }
+            }
+        }
+    }
+    push_u32(&mut raw, cached.rows.len() as u32);
+    for row in cached.rows {
+        push_strings(&mut raw, &row.templates);
+        push_strings(&mut raw, &row.tags);
+        raw.push(u8::from(row.player));
+        raw.push(row.set);
+    }
+    raw.push(cached.default_set);
+    push_strings(&mut raw, cached.notes);
+    lz4_flex::compress_prepend_size(&raw)
+}
+
+struct CacheReader<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> CacheReader<'a> {
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        if self.bytes.len() < len {
+            return None;
+        }
+        let (head, tail) = self.bytes.split_at(len);
+        self.bytes = tail;
+        Some(head)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+
+    fn bool(&mut self) -> Option<bool> {
+        match self.u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        let bytes: [u8; 4] = self.take(4)?.try_into().ok()?;
+        Some(u32::from_le_bytes(bytes))
+    }
+
+    fn i32(&mut self) -> Option<i32> {
+        let bytes: [u8; 4] = self.take(4)?.try_into().ok()?;
+        Some(i32::from_le_bytes(bytes))
+    }
+
+    fn str(&mut self) -> Option<String> {
+        let len = self.u32()? as usize;
+        let bytes = self.take(len)?;
+        std::str::from_utf8(bytes).ok().map(str::to_string)
+    }
+
+    fn strings(&mut self) -> Option<Vec<String>> {
+        let count = self.u32()? as usize;
+        if count > self.bytes.len() / 4 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            out.push(self.str()?);
+        }
+        Some(out)
+    }
+
+    fn u32s(&mut self) -> Option<Vec<u32>> {
+        let count = self.u32()? as usize;
+        let slice = self.take(count.checked_mul(4)?)?;
+        let mut out = Vec::with_capacity(count);
+        for chunk in slice.as_chunks::<4>().0 {
+            out.push(u32::from_le_bytes(*chunk));
+        }
+        Some(out)
+    }
+
+    fn pool(&mut self) -> Option<Vec<[u16; 7]>> {
+        let count = self.u32()? as usize;
+        let slice = self.take(count.checked_mul(14)?)?;
+        let mut out = Vec::with_capacity(count);
+        for chunk in slice.as_chunks::<14>().0 {
+            out.push(std::array::from_fn(|i| {
+                u16::from_le_bytes([chunk[i * 2], chunk[i * 2 + 1]])
+            }));
+        }
+        Some(out)
+    }
+}
+
+fn decode_cached(compressed: &[u8]) -> Option<Cached> {
+    let header: [u8; 4] = compressed.get(..4)?.try_into().ok()?;
+    let uncompressed_len = u32::from_le_bytes(header) as usize;
+    if uncompressed_len > MAX_CACHE_BYTES {
+        return None;
+    }
+    let raw = lz4_flex::decompress_size_prepended(compressed).ok()?;
+    let mut r = CacheReader { bytes: &raw };
+    if r.take(CACHE_MAGIC.len())? != CACHE_MAGIC {
+        return None;
+    }
+    let view_frames = r.u32s()?;
+    let view_pool = r.pool()?;
+    let sim_keys = r.u32s()?;
+    let sim_pool = r.pool()?;
+    if r.u32()? as usize != SEQUENCES {
+        return None;
+    }
+    let set_count = r.u32()? as usize;
+    if set_count > MAX_SETS {
+        return None;
+    }
+    let mut sets = Vec::with_capacity(set_count);
+    for _ in 0..set_count {
+        let name = r.str()?;
+        let digest: [u8; 32] = r.take(32)?.try_into().ok()?;
+        let mut sequences: [Option<sim::skeleton::Sequence>; SEQUENCES] = [None; SEQUENCES];
+        for slot in &mut sequences {
+            *slot = match r.u8()? {
+                0 => None,
+                1 => Some(sim::skeleton::Sequence {
+                    first_frame: r.i32()?,
+                    frames: r.i32()?,
+                    frame_lerp: r.i32()?,
+                    looping: r.bool()?,
+                }),
+                _ => return None,
+            };
+        }
+        sets.push(StanceSet {
+            name,
+            sequences,
+            digest,
+        });
+    }
+    let row_count = r.u32()? as usize;
+    if row_count > r.bytes.len() / 10 {
+        return None;
+    }
+    let mut rows = Vec::with_capacity(row_count);
+    for _ in 0..row_count {
+        rows.push(StanceRow {
+            templates: r.strings()?,
+            tags: r.strings()?,
+            player: r.bool()?,
+            set: r.u8()?,
+        });
+    }
+    let default_set = r.u8()?;
+    let notes = r.strings()?;
+    if !r.bytes.is_empty() {
+        return None;
+    }
+    Some(Cached {
+        view_frames,
+        view_pool,
+        sim_keys,
+        sim_pool,
+        sets,
+        rows,
+        default_set,
+        notes,
+    })
+}
+
 /// Reads `data/duel_stances.toml` and every offered skeleton of `files`
 /// (the whole stack's, Movie Duels' among them), in sorted order. `gla`,
 /// `cfg` and `data` are JA's own, from `Files::base`.
@@ -519,12 +876,39 @@ pub fn load(
     data: SkeletonData,
 ) -> Result<Loaded, String> {
     let started = std::time::Instant::now();
-    let rows = rows(TABLE).map_err(|error| format!("data/duel_stances.toml: {error}"))?;
     let folders = offered(files);
-    // Read and parse every offered skeleton in parallel; `build` still walks
-    // `folders` in sorted order so results, digests and notes are unchanged.
+    let cache = if !folders.is_empty()
+        && let Some(store) = files.store()
+    {
+        let bones = sim_bones(gla, &data)?;
+        own_frames_kept(gla, cfg, &data)?;
+        let key = cache_key(files, &folders, gla, &bones, data.own_frame_count());
+        if let Some(cached) = store
+            .get(CACHE_KIND, &key)
+            .and_then(|bytes| decode_cached(&bytes))
+            .filter(|cached| cached.valid_for(gla, &data))
+        {
+            let mut loaded = cached.into_loaded(gla, data)?;
+            if let Ok(mut here) = HERE.lock() {
+                *here = loaded.sets.ids();
+            }
+            loaded.notes.push(format!(
+                "stance sets: {} sets loaded in {} ms (cached)",
+                loaded.sets.len(),
+                started.elapsed().as_millis()
+            ));
+            return Ok(loaded);
+        }
+        Some((store, key))
+    } else {
+        None
+    };
+    let rows = rows(TABLE).map_err(|error| format!("data/duel_stances.toml: {error}"))?;
+    // Read and parse every offered skeleton in parallel; `build_with_cache`
+    // still walks `folders` in sorted order so results, digests and notes are
+    // unchanged.
     let mut preloaded = read_lenders_parallel(files, &folders);
-    let mut loaded = build(
+    let (mut loaded, encoded) = build_with_cache(
         &rows,
         &folders,
         |folder| {
@@ -534,7 +918,11 @@ pub fn load(
         },
         (gla, cfg),
         data,
+        cache.is_some(),
     )?;
+    if let (Some((store, key)), Some(bytes)) = (cache, encoded) {
+        let _ = store.put(CACHE_KIND, &key, &bytes);
+    }
     if let Ok(mut here) = HERE.lock() {
         *here = loaded.sets.ids();
     }
@@ -586,13 +974,25 @@ struct Planned {
 /// `load` with each skeleton read by `read` (a folder), against `rows` and
 /// the offered `folders` in sorted order. `base` is JA's own skeleton and
 /// its `animation.cfg`, and `data` is the sim's skeleton made from them.
+#[cfg(feature = "probes")]
 fn build(
+    rows: &[Row],
+    folders: &[String],
+    read: impl FnMut(&str) -> Result<Lender, String>,
+    base: (&Gla, &AnimationConfig),
+    data: SkeletonData,
+) -> Result<Loaded, String> {
+    build_with_cache(rows, folders, read, base, data, false).map(|(loaded, _)| loaded)
+}
+
+fn build_with_cache(
     rows: &[Row],
     folders: &[String],
     mut read: impl FnMut(&str) -> Result<Lender, String>,
     (gla, cfg): (&Gla, &AnimationConfig),
     data: SkeletonData,
-) -> Result<Loaded, String> {
+    want_cache: bool,
+) -> Result<(Loaded, Option<Vec<u8>>), String> {
     let bones = sim_bones(gla, &data)?;
     own_frames_kept(gla, cfg, &data)?;
     let mut notes = Vec::new();
@@ -706,9 +1106,10 @@ fn build(
         }
         any
     });
-    let (view, sim, sequences) = lend(gla, &bones, &planned);
+    let (view, (sim_keys, sim_pool), sequences) = lend(gla, &bones, &planned);
+    let sim_snapshot = want_cache.then(|| (sim_keys.clone(), sim_pool.clone()));
     let skeleton = data
-        .with_lent(sim.0, sim.1)
+        .with_lent(sim_keys, sim_pool)
         .map_err(|error| error.to_string())?;
     let sets: Vec<StanceSet> = planned
         .iter()
@@ -761,12 +1162,28 @@ fn build(
             set,
         });
     }
-    Ok(Loaded {
-        gla: view,
-        skeleton,
-        sets: StanceSets::new(sets, table, default_set),
-        notes,
-    })
+    let encoded = sim_snapshot.map(|(sim_keys, sim_pool)| {
+        encode_cached(&CachedRef {
+            base_pool_len: gla.pool.len(),
+            view_frames: &view.frames[gla.frames.len()..],
+            view_pool: &view.pool[gla.pool.len()..],
+            sim_keys: &sim_keys,
+            sim_pool: &sim_pool,
+            sets: &sets,
+            rows: &table,
+            default_set,
+            notes: &notes,
+        })
+    });
+    Ok((
+        Loaded {
+            gla: view,
+            skeleton,
+            sets: StanceSets::new(sets, table, default_set),
+            notes,
+        },
+        encoded,
+    ))
 }
 
 /// No sequences.

@@ -83,7 +83,7 @@ pub use history::REWIND_MS;
 pub(crate) mod covert;
 mod minds;
 #[cfg(feature = "probes")]
-pub use minds::{battle_ring_probes, probes as minds_probes};
+pub use minds::{battle_ring_probes, probes as minds_probes, tactic_probes};
 #[cfg(feature = "probes")]
 #[allow(
     clippy::disallowed_methods,
@@ -134,6 +134,8 @@ pub mod pair_probes;
 pub mod party;
 #[cfg(feature = "probes")]
 pub mod party_fights_probes;
+#[cfg(feature = "probes")]
+pub mod persuade_roll_probes;
 #[cfg(feature = "probes")]
 pub mod picks_probes;
 #[cfg(feature = "probes")]
@@ -207,6 +209,7 @@ mod movement;
 #[cfg(feature = "probes")]
 pub mod push_probes;
 mod shut_in;
+mod stages;
 pub(crate) mod state;
 #[cfg(feature = "probes")]
 pub mod step_down_probes;
@@ -216,6 +219,9 @@ pub(crate) use movement::*;
 #[cfg(feature = "probes")]
 pub(crate) use sabers::parries_held;
 pub use sabers::seen_cuts;
+pub use stages::{Phase, Stage};
+#[cfg(feature = "probes")]
+pub use stages::{ScheduledSystem, scheduled_systems, stage_order};
 use {bolts::*, harm::*, state::*};
 pub use {firing::*, interaction::*, level::*};
 
@@ -427,6 +433,11 @@ struct Module {
     /// the world loaded from a save (`SimWorld::stances_gone`). This is not
     /// state.
     stances_gone: Vec<String>,
+    /// The lowercase labels of the Force powers and feats the save named
+    /// that this level lacks (`SimWorld::powers_gone`, `SimWorld::feats_gone`).
+    /// This is not state.
+    powers_gone: Vec<String>,
+    feats_gone: Vec<String>,
     /// Where the party stood instead of an arrival over no floor, as it
     /// entered the module (`SimWorld::arrival_fallback`): not state.
     arrival_fallback: Option<String>,
@@ -996,7 +1007,7 @@ impl SimWorld {
     pub fn set_saber_rules(&mut self, rules: crate::combat::saber::SaberRules) {
         let before = self.saber_rules();
         self.world.resource_mut::<Rules>().0 = rules;
-        if before.duel() != rules.duel() {
+        if before.stance_sets() != rules.stance_sets() {
             self.restance();
         }
     }
@@ -1060,6 +1071,7 @@ impl SimWorld {
             .filter(|classes| !classes.classes.is_empty())
             .ok_or("no classes in this level")?;
         // The made character starts in the stance set its table row gives.
+        let tsl = self.level().game() == crate::combat::passive::Game::Tsl;
         let stance = stances::made_with(self.saber_rules(), self.level(), stances::SEAT);
         let mut players = self
             .world
@@ -1069,9 +1081,13 @@ impl SimWorld {
             .find(|(_, avatar, ..)| avatar.0 == seat)
             .map(|(id, _, sheet, fighting)| (id.0, sheet, fighting))
             .ok_or(format!("seat {} has no character", seat.0))?;
-        let (made, career, unspent) =
+        let (mut made, career, unspent) =
             crate::creation::sheet(&classes, creation, sheet.0.faction)
                 .map_err(|refused| format!("creation refused: {refused:?}"))?;
+        if tsl {
+            made.flags |= crate::combat::sheet::flags::TSL;
+        }
+        made.mastery = crate::combat::sheet::mastery::of_classes(&career, true);
         sheet.0 = made;
         fighting.0 = Fighter::of(&made);
         fighting.0.stance_set = stance;
@@ -1180,6 +1196,7 @@ impl SimWorld {
         made.bonus_fp = was.bonus_fp;
         made.save_bonus = was.save_bonus;
         made.weapon_master_level = was.weapon_master_level;
+        made.mastery = was.mastery;
         sheet.0 = crate::inventory::dress(made, worn.iter().map(|(slot, facts)| (*slot, facts)));
         fighting.0 = Fighter::of(&sheet.0);
         self.set_script_state(state);
@@ -1351,8 +1368,8 @@ impl SimWorld {
         let heard = |object: SimId, by: SimId, came: UseCame| UseHeard { object, by, came };
         used.iter()
             .map(|&(object, by)| heard(object, by, UseCame::Used))
-            .chain(opened.iter().filter_map(|&(object, by, ok)| {
-                let came = if ok {
+            .chain(opened.iter().filter_map(|&(object, by, opening)| {
+                let came = if opening.opened() {
                     UseCame::Opened
                 } else {
                     UseCame::Refused

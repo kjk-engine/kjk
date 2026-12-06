@@ -879,3 +879,61 @@ fn walk(destroyed: bool) -> Result<Walked, String> {
     }
     Ok(walked)
 }
+
+/// T5 probe: an entity with `Going::Departs` (`DestroyObject` called on the
+/// same tick a module transition leaves the area) is dropped when stashing the
+/// module so it does not reappear on returning to the module.
+pub fn departing_object_dropped_from_stash_probes() -> Checks {
+    let run = || -> Result<(bool, bool), String> {
+        let ground_a = crate::determinism::proving_ground_named("mod_a");
+        let mut data_a = (**ground_a.module().ok_or("mod_a has no module")?).clone();
+        let b4d4_pos = crate::determinism::ground_point(1.5, 0.0, 0.0);
+        let first = data_a.placements.len() as u32;
+        data_a.placements.push(Placement::Own(ObjectData::creature(
+            "203_b4d4",
+            "203_b4d4",
+            b4d4_pos,
+            Sheet::commoner(),
+        )));
+        let level_a = ground_a.with_module(data_a).with_scripts(scripts());
+        let level_b = crate::determinism::proving_ground_named("mod_b").with_scripts(scripts());
+
+        let mut world = SimWorld::new(crate::WorldConfig::one_seat(), level_a.clone())
+            .map_err(|e| e.to_string())?;
+        let b4d4_id = ids(&mut world, first, 1)?[0];
+        let mut tick = 1u64;
+        let _ = step(&mut world, tick, &TickInput::default());
+
+        // Destroy with fade (`bNoFade = FALSE`, delay 0) so `203_b4d4` is
+        // removed as a world object with `Going::Departs`.
+        let mut st = world.script_state().clone();
+        st.pending
+            .push(Pending::new("probe_plain", ObjectId(b4d4_id)));
+        world.set_script_state(st);
+        tick += 1;
+        let after_destroy = step(&mut world, tick, &TickInput::default());
+        let departed_in_before = after_destroy.entities.iter().any(|e| {
+            matches!(e.kind, Kind::Object(_, at) if at == first)
+                && matches!(e.going, Some(crate::snapshot::Going::Departs(_)))
+        });
+
+        world.install(level_b, None).map_err(|e| e.to_string())?;
+        let returned = world.install(level_a, None).map_err(|e| e.to_string())?;
+        let present_on_return = returned
+            .entities
+            .iter()
+            .any(|e| matches!(e.kind, Kind::Object(_, at) if at == first));
+        Ok((departed_in_before, present_on_return))
+    };
+
+    vec![match run() {
+        Ok((departed, present)) => (
+            "departing_object_dropped_from_stash",
+            check(
+                departed && !present,
+                format!("departed={departed}, present_on_return={present}"),
+            ),
+        ),
+        Err(why) => ("departing_object_dropped_from_stash", Err(why)),
+    }]
+}

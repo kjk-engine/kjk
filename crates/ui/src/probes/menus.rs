@@ -2124,7 +2124,7 @@ pub(super) fn options() -> Vec<Check> {
 /// shadows, ambient occlusion, anisotropy, gamma, frame rate limit, sharpening,
 /// section skipping, contextual greying, and the screen resolution's list.
 pub(super) fn display_options() -> Vec<Check> {
-    use crate::screens::options::{FRAME_LIMIT, SHARPENING};
+    use crate::screens::options::{CLOTH_KEY, FRAME_LIMIT, SHARPENING};
     use crate::vm::DisplayChoice;
     let mut assets = Fake::new();
     assets.layouts.insert(
@@ -2317,6 +2317,52 @@ pub(super) fn display_options() -> Vec<Check> {
             14,
             Key::Right,
         ) == vec![setting(SHARPENING, "0.4")];
+    let cloth_shown = row_text(&graphics, &vm, 36);
+    let cloth_to_high = on_row(&vm, 36, Key::Right);
+
+    let aa_help = |view: &ViewModel| {
+        let mut local = Fake::new();
+        local.layouts.insert("optfeedback", option_list_layout());
+        let mut page = opened("options_graphics", &mut local, view);
+        while page.list_at("LB_OPTIONS").map(|(_, r)| r) != Some(13) {
+            let before = page.list_at("LB_OPTIONS").map(|(_, r)| r);
+            page.step(&mut local, view, &keys(&[Key::Down]));
+            if page.list_at("LB_OPTIONS").map(|(_, r)| r) == before {
+                break;
+            }
+        }
+        page.state_of("LB_DESC", view)
+            .and_then(|s| s.text)
+            .map_or_else(String::new, |b| String::from_utf8_lossy(&b).into_owned())
+    };
+    let temporal_ao_high = ViewModel {
+        settings: [
+            setting("display.msaa", "taa_quality"),
+            setting("display.lighting", "enhanced"),
+            setting("display.ambient_occlusion", "high"),
+        ]
+        .into_iter()
+        .collect(),
+        ..vm.clone()
+    };
+    let msaa_ao_high = ViewModel {
+        settings: [
+            setting("display.msaa", "4"),
+            setting("display.lighting", "enhanced"),
+            setting("display.ambient_occlusion", "high"),
+        ]
+        .into_iter()
+        .collect(),
+        ..vm.clone()
+    };
+    let ao_note_shown =
+        aa_help(&temporal_ao_high).contains(crate::strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
+    let ao_note_hidden_when_ao_off =
+        !aa_help(&upscaled).contains(crate::strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
+    let ao_note_hidden_when_msaa =
+        !aa_help(&msaa_ao_high).contains(crate::strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
+    let aa_step_leaves_ao =
+        on_row(&msaa_ao_high, 13, Key::Activate) == vec![setting("display.msaa", "taa")];
 
     // Section navigation + pointer hover/click on section row 0 must skip sections.
     let mut nav = opened("options_graphics", &mut assets, &vm);
@@ -2597,8 +2643,26 @@ pub(super) fn display_options() -> Vec<Check> {
             })
             .and_then(|()| {
                 expect(
+                    &format!("Cloth Physics defaults to Medium and steps to High: {cloth_shown:?} {cloth_to_high:?}"),
+                    cloth_shown.as_deref() == Some("Cloth Physics: Medium")
+                        && cloth_to_high == vec![setting(CLOTH_KEY, "high")],
+                )
+            })
+            .and_then(|()| {
+                expect(
                     &format!("Default resets options_graphics: {reset:?}"),
                     reset == [Intent::Setting("reset".into(), "options_graphics".into())],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!(
+                        "AA help notes active AO without changing it: shown={ao_note_shown} off={ao_note_hidden_when_ao_off} msaa={ao_note_hidden_when_msaa} leaves_ao={aa_step_leaves_ao}"
+                    ),
+                    ao_note_shown
+                        && ao_note_hidden_when_ao_off
+                        && ao_note_hidden_when_msaa
+                        && aa_step_leaves_ao,
                 )
             })
             .map(|()| "sections skipped, gamma, frame limit, sharpening, contextual greying, reset".into())

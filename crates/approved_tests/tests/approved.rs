@@ -127,7 +127,7 @@ fn collision_probes() {
 /// approved 2026-11-16.
 #[test]
 fn surface_probes() {
-    probed("surfaces", &collision_odyssey::probes::probes(), 21);
+    probed("surfaces", &collision_odyssey::probes::probes(), 22);
 }
 
 /// `audio::probes`: a stereo signal through the code that fills the sound
@@ -172,6 +172,45 @@ fn ragdoll_physics() {
     assert!(
         probes.iter().all(|probe| probe.pass),
         "ragdoll probes failed"
+    );
+}
+
+/// `loose::probes` on rigs made there (docs/RAGDOLLS.md, "Robes and
+/// capes"): the solver of robes and capes through a spin, a flip, hanging
+/// upside down, a hard stop and a teleport, on a chain and on a tree, and
+/// a chain kept out of capsules that move through it. Four probes hold the
+/// faults that once left a robe flared or bunched in play: a capsule over a
+/// pinned root, a point outside its maximum distance, a turn of the placed
+/// node that the bones undo, and a spin of the trunk inside a still
+/// skeleton. One more checks that a target can hang straight down, and
+/// one that a chain leans along a wind and hangs straight without one,
+/// one that the wind's gusts keep it moving, one that they change
+/// smoothly while the wind turns, and one that a blast of air throws it.
+/// Another hangs a strip of hair on the strand solver through a spin and
+/// a flip. It
+/// prints what one body's solve costs on this machine and
+/// does not judge it.
+#[test]
+fn loose_parts() {
+    let probes = loose::probes::all();
+    for probe in &probes {
+        println!(
+            "{} {}: {} ({})",
+            if probe.pass { "ok  " } else { "FAIL" },
+            probe.name,
+            probe.expect,
+            probe.measured
+        );
+    }
+    let cost = loose::probes::cost(2400);
+    println!(
+        "cost: {} points and {} capsules, {:.1} ns per point per substep, {:.1} µs per body per frame at 60 frames a second",
+        cost.points, cost.capsules, cost.per_point_substep_ns, cost.per_body_frame_us
+    );
+    assert_eq!(probes.len(), 28);
+    assert!(
+        probes.iter().all(|probe| probe.pass),
+        "loose part probes failed"
     );
 }
 
@@ -414,6 +453,18 @@ fn photo_camera() {
     probed("photo camera", &kjk_game::photo_mode::camera_probes(), 18);
 }
 
+/// Report capture and `camera.txt` (`kjk_game::report::probes`): `camera.txt`
+/// records the live `SceneCamera` pose across all four yaw quadrants and
+/// positive/negative pitch without `scene::fly` overwriting it with stale
+/// `FlyCamera` angles. Needs `--features rig`; no installs.
+#[test]
+fn report_camera() {
+    #[cfg(not(feature = "rig"))]
+    println!("report_camera skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("report", &kjk_game::report::probes(), 13);
+}
+
 /// Both blades of a double-bladed lightsaber whose blade nodes share one
 /// name (`kjk_game::weapons::blade_probes`). Lightsaber Hilt Variety names
 /// all eight blade nodes of its double-bladed hilts `plane239`, and kjk
@@ -471,7 +522,7 @@ fn hilt_stow() {
     #[cfg(not(feature = "rig"))]
     println!("hilt_stow skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("hilt stow", &kjk_game::hilt_stow::probes(), 12);
+    probed("hilt stow", &kjk_game::hilt_stow::probes(), 18);
 }
 
 /// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).
@@ -720,8 +771,10 @@ fn sim_worker_queue() {
 /// Verifies monotonic render time under slow/burst ticks, no extrapolation with
 /// `view_held_frames`, safe equal-`time_ms` handling across paused ticks,
 /// slow-motion/pause invariance, queue-mode leave/re-enter continuity,
-/// saturated slow-sim pacing, `ViewMode` state transitions, upper-envelope pacing,
-/// rate-independent `in_flight_ms`, and host-level `sim_host::advance` latency when
+/// saturated slow-sim pacing, `ViewMode` state transitions, frame-cadence pacing,
+/// hitches that do not hold the picture back, caught-up pacing, frames that
+/// alternate between waiting and not waiting, rate-independent
+/// `in_flight_ms`, and host-level `sim_host::advance` latency when
 /// `Snapshot::time_ms` diverges from `rate.time_ms(tick)`.
 /// Needs `--features rig`; no installs (proposed 2026-11-28, awaiting approval).
 #[test]
@@ -729,7 +782,7 @@ fn view_clock() {
     #[cfg(not(feature = "rig"))]
     println!("view_clock skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 14);
+    probed("view clock", &kjk_game::sim_host::view_clock_probes(), 17);
 }
 
 /// The headgear a conversation hides (`kjk_game::headgear::probes`): a DLG
@@ -837,15 +890,16 @@ fn held_node_straightened() {
 /// 309). A creature with no `appearance.2da` row keeps nothing. Dark side
 /// Bastila's template ships only in the Temple Summit. Placed on the Star
 /// Forge from her kept appearance and worn items, she is drawn with the
-/// same models as the Temple Summit draws her with. Needs `--features
-/// rig`; the second check needs a K1 install, else it is skipped.
+/// same models as the Temple Summit draws her with, and keeps her
+/// portrait from the Temple Summit (`kept_companion_portrait`). Needs
+/// `--features rig`; the K1 checks need a K1 install, else they are skipped.
 /// (proposed 2026-11-11)
 #[test]
 fn kept_companion_drawn() {
     #[cfg(not(feature = "rig"))]
     println!("kept_companion_drawn skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("kept companion drawn", &kjk::probes::kept_companion(), 2);
+    probed("kept companion drawn", &kjk::probes::kept_companion(), 3);
 }
 
 /// A character's look follows its alignment as both executables dress one
@@ -943,7 +997,28 @@ fn capsule_shadows() {
     #[cfg(not(feature = "rig"))]
     println!("capsule_shadows skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("capsule shadows", &kjk::probes::capsule_shadows(), 9);
+    probed("capsule shadows", &kjk::probes::capsule_shadows(), 13);
+}
+
+/// The lights of lasting script effects (`kjk::probes::stacked_effect_lights`),
+/// on effects made in the test. Eleven copies of one effect stacked on a
+/// creature, as eleven conversations leave the damaged HK-47's sparks in
+/// TSL's Ebon Hawk, give one light for each of the effect's models. Two
+/// different effects on one creature keep a light each, and so do effects
+/// with no key. An effect's end model keeps its own light. A hidden copy
+/// gives no light, and a copy that glows is preferred to one that does not.
+/// Needs `--features rig`. It reads no installs. (proposed 2026-12-05 for
+/// https://github.com/kjk-engine/kjk/issues/1025, approved on 2026-12-05)
+#[test]
+fn stacked_effect_lights() {
+    #[cfg(not(feature = "rig"))]
+    println!("stacked_effect_lights skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "stacked effect lights",
+        &kjk::probes::stacked_effect_lights(),
+        6,
+    );
 }
 
 /// A lighting bake's fingerprint (`kjk_game::bake_fingerprint::probes`),
@@ -4136,6 +4211,22 @@ fn creatures_without_a_template() {
     );
 }
 
+/// A trigger leads to the module it names only when its `Type` is 1 (an
+/// area transition), or when it has no `Type`. Any other trigger runs its
+/// `OnEnter`, as both executables do. No installs. The bug was KOTOR 1
+/// Restoration's conversation triggers in the Vulkar base, which were
+/// taken for exits (https://github.com/kjk-engine/kjk/issues/1054).
+/// The test was proposed on 2026-12-05, and David approved it on
+/// 2026-12-05.
+#[test]
+fn triggers_lead_out_by_type() {
+    probed(
+        "triggers lead out by type",
+        &asset_odyssey::module::transition_probes(),
+        1,
+    );
+}
+
 /// A room's grass faces and clusters (`docs/GRASS-WEATHER.md`): from
 /// a room model made here, the faces of its AABB mesh whose material is grassy
 /// (none without the AABB or a grassy material), at the node's offset; on each
@@ -4253,6 +4344,20 @@ fn talk_lines_digest() {
 #[test]
 fn dialogue_state() {
     passed("dialogue state", &sim::script::dialogue_probes::kept(), 4);
+}
+
+/// K1's Sandral and Matale quarrel (`sim::persuade_roll_probes`, also
+/// `kjk sim probes --only "persuade roll"`, `QUIRKS.md` Q-0764), on the
+/// proving ground with a conversation shaped as `dan14_cutscene` is. With
+/// the persuade roll set to fail, `dan14_cutscene` shows "[Failure]" and
+/// goes on. The same conversation under another name ends after
+/// "[Success]". With the roll set to pass, both show "[Success]" and then
+/// Rahasia's line. A `dan14_cutscene` whose persuade reply has another
+/// talk-table line is left as it is. Proposed 2026-12-04, awaiting
+/// approval. The sim alone.
+#[test]
+fn persuade_roll() {
+    probed("persuade roll", &sim::persuade_roll_probes::probes(), 5);
 }
 
 /// A save against a module whose placements changed: where each old number
@@ -4688,7 +4793,10 @@ fn destroy_fades() {
 /// Using an object (`docs/UI.md`): a seat's
 /// `Action::Use` round-trips on the wire; on the proving ground the host
 /// opens and closes the door within reach and not from afar, drops a
-/// stale verb, opens a container, fails a locked one (its script and the
+/// stale verb, runs the door's `OnOpen` once since the player's later
+/// reopening of the door they closed is quiet (`QUIRKS.md` Q-0330a;
+/// amended 2026-12-04 for issue 635, awaiting approval), opens a
+/// container, fails a locked one (its script and the
 /// "locked" line), uses a placeable, talks to a creature at conversation
 /// range, and one behind a wall within it (KOTOR's conversation needs
 /// no sight: Dantooine's Administrator across her desk), one on a ledge
@@ -4831,7 +4939,7 @@ fn use_scripts() {
 /// within a talk's reach, and not past it (issue 204). The sim alone.
 #[test]
 fn use_walk() {
-    probed("walk", &sim::uses::walk_probes(), 9);
+    probed("walk", &sim::uses::walk_probes(), 10);
 }
 
 /// Security in one press (owner's playtest, 2026-10-25: "Security
@@ -4963,7 +5071,7 @@ fn holster_weapon() {
 /// (approved 2026-10-25)
 #[test]
 fn dual_pistols() {
-    probed("dual pistols", &sim::pair_probes::probes(), 12);
+    probed("dual pistols", &sim::pair_probes::probes(), 18);
 }
 
 /// Hold to aim (`sim::aim_probes`). A player's shots go where the middle of
@@ -5436,7 +5544,8 @@ fn choice_effects() {
         ("heal below the limit", FORCE_POWER_HEAL, limit - 0.01, true),
     ];
     for (what, row, health, wanted) in wise {
-        assert_eq!(wise_for(row, health), wanted, "{what}");
+        let none = sim::combat::force::Shapes::none();
+        assert_eq!(wise_for(row, health, none), wanted, "{what}");
     }
     // A rank is outranked when the character knows a rank that lists it
     // as a prerequisite in `spells.2da`. Force Barrier (135) is needed by
@@ -5452,9 +5561,10 @@ fn choice_effects() {
         FORCE_POWER_MASTER_FORCE_BARRIER,
     );
     // Master Energy Resistance (133) needs Resist Energy 2 (40) and Resist
-    // Energy 1 (42). `force::of_row` orders only Resist Energy 1 and 2.
-    // Mass Stasis (44) needs Stun (46) and Stasis (29), and `force::of_row`
-    // puts all three on one line of the same level.
+    // Energy 1 (42). The first-party shapes order only Resist Energy 1 and
+    // 2. Mass Stasis (44) needs Stun (46) and Stasis (29), and the
+    // first-party shapes put all three on one line of the same level.
+    let none = sim::combat::force::Shapes::none();
     use sim::combat::spells::{
         FORCE_POWER_MASS_STASIS, FORCE_POWER_MASTER_ENERGY_RESISTANCE, FORCE_POWER_RESIST_ENERGY_1,
         FORCE_POWER_RESIST_ENERGY_2, FORCE_POWER_STASIS,
@@ -5527,7 +5637,7 @@ fn choice_effects() {
     ];
     for (what, row, known, wanted) in ranks {
         assert_eq!(
-            outranked(row, |r| known.contains(&r), &needs),
+            outranked(row, |r| known.contains(&r), &needs, none),
             wanted,
             "{what}"
         );
@@ -5576,7 +5686,7 @@ fn choice_effects() {
     ];
     for (what, row, known, wanted) in highest {
         assert_eq!(
-            highest_known(row, &knowing(known), Some(&needs)),
+            highest_known(row, &knowing(known), Some(&needs), none),
             wanted,
             "{what}"
         );
@@ -5765,8 +5875,8 @@ fn unthrowable_grenades_forgotten() {
     const FRAG: u16 = 87;
     const ROCKET: u16 = 185;
     let carried = |row: u16| Carried { row, count: 1 };
-    let items = [Some(carried(FRAG)), Some(carried(ROCKET)), None, None];
-    let only_rockets = [Some(carried(ROCKET)), None, None, None];
+    let items = [Some(carried(FRAG)), Some(carried(ROCKET)), None, None, None];
+    let only_rockets = [Some(carried(ROCKET)), None, None, None, None];
     let rows = [
         ("a rocket, no launcher", ROCKET, items, false, None),
         ("a frag, none carried", FRAG, only_rockets, true, None),
@@ -5806,6 +5916,7 @@ fn choice_ranks() {
         kind,
         droids_only: false,
         running: false,
+        heals_caster: false,
     };
     let target = Target {
         in_reach: false,
@@ -5964,6 +6075,71 @@ fn real_mods() {
     }
 }
 
+/// Force Bleed, the sample mod in `samples/mods/sith-bleed`
+/// (`kjk::probes::sith_bleed`, `kjk sim probes --only "sith bleed"`): its
+/// rows merged, its compiled script up to date, its menu, level-up and
+/// level-up chart, its place on the power wheel and its icon, cast, damage
+/// over time, save, status icon, an enemy's cast, a save and load and a
+/// co-op client's copy of the bleeding target. Native mod hooks add the
+/// lightsaber bonus, a second mock mod's damage hook runs beside it in both
+/// load orders, the same scene with both hooks ends with the same hash
+/// twice, and a test status hook and a test power hook change the target's
+/// vitality by their exact amounts. An enemy who knows the power waits
+/// until the target has stopped bleeding before it casts the power again.
+/// With a test enemy tactic hook that bids for the power, the enemy recasts
+/// it only when the bleed has at most 1 second left. A test enemy tactic
+/// hook's bid is cast, and two bids of the same score follow the tie rule.
+/// A test hook's bid for a heal while nobody is hurt is refused and not
+/// cast. No check is marked as expected to fail (`samples/mods/sith-bleed/GAPS.md`),
+/// and a check that cannot reach its assertion fails. Without a KOTOR 2
+/// install every check is skipped and says so. Needs `--features rig`.
+/// (proposed 2026-12-05, amended 2026-12-05, awaiting approval)
+#[test]
+fn sith_bleed() {
+    #[cfg(not(feature = "rig"))]
+    println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("sith bleed", &kjk::probes::sith_bleed(), 26);
+}
+
+/// Storm Bolt, the sample mod in `samples/mods/storm-bolt`
+/// (`kjk::probes::power_registry`, `kjk sim probes --only "power
+/// registry"`). The mod's row casts as Force Lightning at level 2, for a
+/// player and for an enemy, and a save made during its channel loads. The
+/// level's digest differs without the mod's power file, and `kjk mod check`
+/// refuses each bad power file. Without a KOTOR 2 install every check is
+/// skipped and says so. Needs `--features rig`. (proposed 2026-12-05,
+/// awaiting approval)
+#[test]
+fn power_registry() {
+    #[cfg(not(feature = "rig"))]
+    println!("power_registry skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("power registry", &kjk::probes::power_registry(), 7);
+}
+
+/// Form Zero, the sample mod in `samples/mods/form-zero`
+/// (`kjk::probes::saber_styles`, `kjk sim probes --only "saber styles"`).
+/// Seven checks run duels of made-up fighters on made-up stance sets and
+/// need no game data. A player and an enemy matched by a `tags` row stand
+/// in the style's set. A style with 900 thousandths of damage deals 90% of
+/// the base style's first blow, one with 1100 thousandths of swing time
+/// takes 110% of its first swing's ticks, and one with 800 thousandths of
+/// block cost spends 80% of its first block's points. Five checks load the
+/// mod over the clean KOTOR 2 install: the level's library has the style,
+/// the level's digest differs without the mod, a save made with the mod
+/// loads, and `kjk mod check` refuses each bad style file. Without a KOTOR 2
+/// install those five are skipped and say so. The check of the player's
+/// stance set on game data is skipped without Movie Duels. Needs
+/// `--features rig`. (proposed 2026-12-05, awaiting approval)
+#[test]
+fn saber_styles() {
+    #[cfg(not(feature = "rig"))]
+    println!("saber_styles skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("saber styles", &kjk::probes::saber_styles(), 12);
+}
+
 /// TSL's workbench, lab station and upgrade bench (`kjk sim probes --only
 /// workbench`): breakdowns and the yield by skill, items made, refusals with
 /// the game's lines, components as a count, and the upgrade bench's
@@ -6086,6 +6262,8 @@ fn save(root: &std::path::Path, world: &mut sim::SimWorld, slot: Option<&str>) -
         script: world.script_state().clone(),
         snapshot,
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     saves::write(root, slot, &save, &meta).expect("the save is written")
 }
@@ -6207,10 +6385,15 @@ fn dialogue_coop() {
 /// (`load_fades_in`), both issue 645, await approval. The check that a
 /// looping animation played until stopped outlives a `ClearAllActions` on
 /// its body (`loop_outlives_a_clear`, the broken droid 3CFD on Peragus)
-/// awaits approval.
+/// awaits approval. The checks that a creature whose file says
+/// `NotReorienting` does not turn at a line's start until a script calls
+/// `SetOrientOnClick` with TRUE on it, and that `SetOrientOnClick` with
+/// FALSE stops any creature from turning (`not_reorienting_no_turn`,
+/// `orient_on_click_over_file`, `orient_off_without_file`, issue 1003, the
+/// Exile's body on the Ebon Hawk's medbay bed), await approval.
 #[test]
 fn scene_mode() {
-    probed("scene", &sim::scene_probes::all(), 82);
+    probed("scene", &sim::scene_probes::all(), 164);
 }
 
 /// The party's calls (I31): `sim::party::probes`, among them in combat,
@@ -6373,6 +6556,17 @@ fn item_uses() {
     probed("item uses", &sim::item_uses::probes(), 30);
 }
 
+/// Creatures whose both weapon hands are locked (TSL's B4-D4 / Remote)
+/// cannot ready grenades or use consumables.
+#[test]
+fn hands_locked_blocks_consumables() {
+    probed(
+        "hands locked consumables",
+        &sim::item_uses::hands_locked_probes(),
+        2,
+    );
+}
+
 /// The rulebook's kinds of `spells.2da` rows (`ai.choices.kinds`). Every
 /// listed row is a row the engine names, and no row is in two kinds. Every
 /// row that works only on droids also has a kind. A row that is never
@@ -6457,11 +6651,14 @@ fn choice_scores() {
     let offer = |choice: Choice| {
         let (Choice::Power(row) | Choice::Item(row) | Choice::Grenade(row)) = choice;
         let (kind, droids_only) = kind_of(row, None).expect("a listed row");
+        let none = sim::combat::force::Shapes::none();
         Option_ {
             choice,
             kind,
             droids_only,
             running: false,
+            heals_caster: matches!(choice, Choice::Power(row)
+                if sim::combat::choose::heals_caster(row, none, true)),
         }
     };
     let running = |choice: Choice| Option_ {
@@ -6473,6 +6670,7 @@ fn choice_scores() {
         kind: Kind::Buff,
         droids_only: false,
         running: false,
+        heals_caster: false,
     };
     let foe = Target {
         in_reach: false,
@@ -7870,7 +8068,7 @@ fn worn_items_activate() {
 /// lasting; TSL's upgrade slots; the encodings. The sim alone, no install.
 #[test]
 fn item_properties() {
-    probed("item properties", &sim::inventory::probes::probes(), 27);
+    probed("item properties", &sim::inventory::probes::probes(), 30);
 }
 
 /// `SwitchPlayerCharacter` (K1's Leviathan, TSL's many): `sim::switch::probes`,
@@ -7941,11 +8139,18 @@ fn minigame_coop() {
 /// A swoop's sideways motion and hits as both executables have them
 /// (`sim::minigame::swoop_probes`, docs/MINIGAMES.md): the drift after a
 /// second of full and half steering, the walls (K1 keeps the drift, TSL
-/// stops a fast one), a pad's reach counting the swoop's height, a buoy met
-/// only by the swoop's middle; no install.
+/// stops a fast one), a pad's reach counting the swoop's height, an accel
+/// pad met over its drawn width (QUIRKS.md Q-0766), a buoy met only by the
+/// swoop's middle; no install. The accel pad check was added on 2026-12-05
+/// for https://github.com/kjk-engine/kjk/issues/1052 and approved by David
+/// on 2026-12-05. Two more accel pad checks were proposed on 2026-12-05
+/// and await approval. `accel_pad_sphere_set_by_script` checks that a
+/// script that sets a pad's sphere turns the pad's reach off.
+/// `accel_pad_old_snapshot` checks that a snapshot from before the accel
+/// pad reach reads every reach as 0.
 #[test]
 fn minigame_swoop() {
-    probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 7);
+    probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 10);
 }
 
 /// The galaxy map and the game's end: `sim::galaxy::probes`, on the
@@ -7955,10 +8160,10 @@ fn minigame_swoop() {
 /// and on no planet where the script asks for -1 (leaving Yavin); the
 /// guest's travel and the host's to a planet not selectable run nothing,
 /// the host's runs the travel script, which hears the planet;
-/// `EndGame(TRUE)` and K1's argument-less `EndGame()` lose the game,
-/// `EndGame(FALSE)` shows both the end, after the credits when
-/// `StartCreditSequence` started them or TSL's ending movie rolled them;
-/// the sim alone.
+/// `EndGame(TRUE)`, K1's argument-less `EndGame()`, and `EndGame(FALSE)`
+/// without credits or an ending movie lose the game; `EndGame(FALSE)`
+/// after `StartCreditSequence` or a credits-rolling ending movie shows the
+/// end; the sim alone.
 #[test]
 fn galaxy_and_end() {
     probed("galaxy and end", &sim::galaxy::probes(), 9);
@@ -8008,7 +8213,11 @@ fn pazaak() {
 /// was proposed on 2026-11-17. A double weapon counts as its own balanced
 /// off-hand weapon, so Master Two-Weapon Fighting leaves 0 to hit on the
 /// main end and -2 on the off end. A quarterstaff counts as a double
-/// weapon, so an untrained character takes -4 and -10.
+/// weapon, so an untrained character takes -4 and -10. The `power_chart`
+/// check was amended on 2026-12-05 (awaiting approval). A mod's power that
+/// needs only Force Wound, as Force Choke does, begins a row of its own on
+/// the power chart, and Force Choke stays between Force Wound and Force
+/// Kill.
 #[test]
 fn feats() {
     probed("feats", &sim::feats::probes(), 20);
@@ -8142,7 +8351,11 @@ fn net_checks(probes: net::probes::Probes) -> Vec<(String, Result<String, String
 /// challenges and never accepts times out with the host heard. The check
 /// "actions: held until the host hears the player loaded" was added on
 /// 2026-11-26. A real client holds an action made before the host heard it
-/// loaded the world the action names, and sends it right after.
+/// loaded the world the action names, and sends it right after. The check
+/// "actions: taken again after an abandoned install" was proposed on
+/// 2026-12-05 for https://github.com/kjk-engine/kjk/issues/1054 and
+/// approved by David on 2026-12-05. An action made after the host abandons
+/// an install, as it does when the module fails to load, reaches the host.
 #[test]
 fn net_core() {
     for (name, run) in net::probes::groups() {
@@ -9335,8 +9548,9 @@ fn console_page() {
 
 /// The rulebook (`data/rules/`, proposed 2026-10-24): `docs/RULEBOOK.md`
 /// is the page `cargo xtask rulebook` writes from it; every rule is read by
-/// the code; every literal constant in `crates/sim` is a rule's alias or
-/// listed in `data/rules/not-rules.txt` (`rules::audit`); a table change
+/// the code; every literal constant in `crates/sim` and `crates/sim_core`
+/// is a rule's alias or listed in `data/rules/not-rules.txt`
+/// (`rules::audit`); a table change
 /// changes its cell (`vfs::resolver::change_cell`) and, for each game
 /// installed, names a row and a column its table has.
 #[test]
@@ -9503,6 +9717,16 @@ fn old_saves_load() {
             .to_string();
         assert!(error.contains(says), "{what}: {error}");
     }
+    // A save that v0.25.0-rc.2 wrote after loading one of rc.1: its
+    // companion's template still in rc.1's layout. It loads, and the
+    // template is written in this build's layout from then on.
+    let (resaved, template) = sim::fixtures::resaved_companion(&sink);
+    let save = sim::Save::decode(&resaved).expect("a save rc.2 wrote from one of rc.1 loads");
+    assert_eq!(
+        save.script.party.available[&0].template_data.as_deref(),
+        Some(&template[..]),
+        "the companion's template is re-encoded in this build's layout"
+    );
     // The network's snapshots stay at this build's version alone
     // (`Snapshot::decode`): checked once a stored snapshot is older than
     // this build's, which no fixture is yet.
@@ -10182,10 +10406,14 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 8] = [
+const PREPASS_READERS: [(&str, &str); 9] = [
     (
         "dlss_pass.rs",
         "kjk's DLSS pass reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",
+    ),
+    (
+        "fsr_pass/render.rs",
+        "The FSR pass reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",
     ),
     (
         "upscale.rs",
@@ -10196,11 +10424,11 @@ const PREPASS_READERS: [(&str, &str); 8] = [
         "ReShade depth rescaling reads the sub-viewport prepass depth only while upscaling is active (`drawn != full`), for which `temporal::apply` declares `Need::TEMPORAL`.",
     ),
     (
-        "odyssey.wgsl",
+        "odyssey.wesl",
         "Ambient occlusion reads the depth, and its debug view of the normals reads the normals (`ambient_occlusion::mark` declares `Need::AMBIENT_OCCLUSION` for both); `rolloff::mark` also declares the depth prepass for contact shadows, modern water, and soft particles.",
     ),
     (
-        "motion_debug.wgsl",
+        "motion_debug.wesl",
         "The motion debug view reads the motion. `temporal::motion_debug` declares `Need::TEMPORAL` for it.",
     ),
     (
@@ -10217,11 +10445,12 @@ const PREPASS_READERS: [(&str, &str); 8] = [
     ),
 ];
 
-const PREPASS_READS: [&str; 5] = [
+const PREPASS_READS: [&str; 6] = [
     "depth_prepass_texture",
     "normal_prepass_texture",
     "motion_vector_prepass_texture",
     "prepass_utils::",
+    "prepass::utils::",
     "ViewPrepassTextures",
 ];
 
@@ -10235,7 +10464,7 @@ fn prepass_readers_declared() {
                 walk(&path, files);
             } else if path
                 .extension()
-                .is_some_and(|ext| ext == "rs" || ext == "wgsl")
+                .is_some_and(|ext| ext == "rs" || ext == "wesl")
             {
                 files.push(path);
             }
@@ -10388,6 +10617,120 @@ fn ported_armor_ankle_bind_rotation() {
     kjk_game::cast::ported_armor_ankle_bind_probe();
 }
 
+/// JA's `_humanoid.gla` splays both legs ~15° outward in base pose while KOTOR
+/// feet rest flat: un-splaying into a standing or combat pose must keep
+/// `rfoot_g`/`lfoot_g` level instead of rolling boots onto their outer edges.
+#[test]
+fn ja_splayed_base_pose_feet_stay_level() {
+    #[cfg(not(feature = "rig"))]
+    println!("ja_splayed_base_pose_feet_stay_level skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    kjk_game::cast::ja_splayed_base_pose_feet_probe();
+}
+
+/// Modded Odyssey MDLs occasionally ship zero-length or non-finite vertex
+/// normals (e.g. shoulder pads in TSL armor remodels): `ModelIr::from_model`
+/// repairs degenerate normals from incident face normals while keeping valid
+/// authored normals untouched.
+#[test]
+fn model_ir_repairs_zero_vertex_normals() {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node};
+
+    let mesh = Mesh {
+        bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        textures: ["tex".into(), "".into(), "".into(), "".into()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: false,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+        normals: vec![
+            [0.6, 0.8, 0.0],      // valid authored normal -> keep
+            [0.0, 0.0, 0.0],      // zero normal on XY face -> repair to +Z
+            [f32::NAN, 0.0, 0.0], // non-finite normal on XY face -> repair to +Z
+            [0.0, 0.0, 0.0],      // zero normal on degenerate face -> fallback +Z
+        ],
+        uv1: vec![[0.0; 2]; 4],
+        uv2: Vec::new(),
+        faces: vec![
+            Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [u16::MAX; 3],
+                vertices: [0, 1, 2],
+            },
+            Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [u16::MAX; 3],
+                vertices: [3, 3, 3],
+            },
+        ],
+        indices: vec![0, 1, 2, 3, 3, 3],
+        skin: None,
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let root = Node {
+        flags: 0,
+        number: 0,
+        name: "pad".into(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: Some(mesh),
+        children: Vec::new(),
+        animated: false,
+    };
+    let ir = ModelIr::from_model(&Model {
+        name: "pad".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    });
+    let normals = &ir.meshes[0].normals;
+    assert_eq!(
+        normals[0],
+        [0.6, 0.8, 0.0],
+        "valid authored normal preserved"
+    );
+    assert_eq!(
+        normals[1],
+        [0.0, 0.0, 1.0],
+        "zero normal repaired from face"
+    );
+    assert_eq!(normals[2], [0.0, 0.0, 1.0], "NaN normal repaired from face");
+    assert_eq!(
+        normals[3],
+        [0.0, 0.0, 1.0],
+        "degenerate-face zero normal gets unit fallback"
+    );
+}
+
 /// Helper to serialize a minimal `TwoDa` table into binary 2DA V2.b bytes.
 fn synthetic_twoda(columns: &[&str], rows: &[Vec<&str>]) -> Vec<u8> {
     fmt_odyssey::twoda::TwoDa {
@@ -10447,6 +10790,7 @@ fn synthetic_layered_resolver(
             name,
             rank,
             resources: map,
+            hidden: Default::default(),
         })
     };
     Resolver {
@@ -10459,6 +10803,9 @@ fn synthetic_layered_resolver(
         talk,
         lent: None,
         rows: Arc::default(),
+        overlay_dirs: Vec::new(),
+        power_shapes: Arc::default(),
+        saber_styles: Arc::default(),
     }
 }
 
@@ -10907,6 +11254,592 @@ fn lent_powers_deduplicate_master_force_barrier_by_display_name() {
     );
 }
 
+/// The loose bones of every character model of both games
+/// (`asset_ja::loose`): the trees of bones that move a robe skirt, a cape,
+/// a hood, a sleeve or a flap, their roots and anchors, the kind of
+/// garment, the tip length of each last bone, and the links between
+/// neighbouring strands. The list is read from every model of each
+/// install, the module archives included, and must match `LOOSE_K1` and
+/// `LOOSE_K2` word for word. Every point has finite values, every root is
+/// pinned and every other point is free, and a hood is held at least 5
+/// times tighter than a cape. A game that is not installed is skipped.
+/// (proposed 2026-11-19)
+#[test]
+fn loose_bones() {
+    use asset_ja::loose;
+    use asset_odyssey::model::ModelIr;
+
+    let discovery = discovery();
+    for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
+        let Some(install) = discovery.get(game) else {
+            println!("{}: no install, skipped", game.key());
+            continue;
+        };
+        let index = vfs::DirIndex::of_install(install).expect("the install indexes");
+        let base = vfs::resolver::Resolver::base(game, &index, vfs::resolver::TextureQuality::High)
+            .expect("the install opens");
+        let (rigs, flourishes) = loose_parts::rigs(&base, &index);
+        let listing = loose_parts::listing(&rigs);
+        println!("{} loose bones:\n{listing}", game.key());
+        for name in ["pmbim", "n_darthrevan", "p_kreiabb", "n_darthnihilus"] {
+            if let Some((ir, rig)) = rigs.get(name) {
+                println!("{name} physics:\n{}", loose_parts::physics(ir, rig));
+            }
+        }
+        let bodies: Vec<&(ModelIr, loose::Rig)> = rigs
+            .iter()
+            .filter(|(name, _)| !loose_parts::menu(name))
+            .map(|(_, rig)| rig)
+            .collect();
+        println!(
+            "{}: {} character models with loose bones, {} trees, {} points, {} links (and {} menu scenes)",
+            game.key(),
+            bodies.len(),
+            bodies.iter().map(|(_, rig)| rig.trees.len()).sum::<usize>(),
+            bodies
+                .iter()
+                .flat_map(|(_, rig)| &rig.trees)
+                .map(|tree| tree.points.len())
+                .sum::<usize>(),
+            bodies.iter().map(|(_, rig)| rig.links.len()).sum::<usize>(),
+            rigs.len() - bodies.len(),
+        );
+        for (name, (_, rig)) in &rigs {
+            loose_parts::check_values(name, rig);
+        }
+        let flourishes: Vec<&str> = flourishes
+            .iter()
+            .map(String::as_str)
+            .filter(|flourish| !loose_parts::menu(flourish.split(' ').next().unwrap_or("")))
+            .collect();
+        let expected = match game {
+            vfs::Game::Kotor1 => &[][..],
+            _ => &loose_parts::FLOURISHES_K2[..],
+        };
+        assert_eq!(
+            flourishes,
+            expected,
+            "{}: the clips that pull a hood up or down are the only flourishes",
+            game.key()
+        );
+        let expected = match game {
+            vfs::Game::Kotor1 => loose_parts::LOOSE_K1,
+            _ => loose_parts::LOOSE_K2,
+        };
+        let differ: Vec<String> = listing
+            .lines()
+            .zip(expected.lines())
+            .filter(|(got, want)| got != want)
+            .map(|(got, want)| format!("got {got:?}, approved {want:?}"))
+            .take(10)
+            .collect();
+        assert!(
+            differ.is_empty() && listing.lines().count() == expected.lines().count(),
+            "{}: the loose bones differ from the approved list ({} lines against {}): {differ:#?}",
+            game.key(),
+            listing.lines().count(),
+            expected.lines().count()
+        );
+    }
+    let (hood, cape) = (
+        loose::physics::defaults(loose::Kind::Hood),
+        loose::physics::defaults(loose::Kind::Cape),
+    );
+    assert!(hood.max_distance * 5.0 <= cape.max_distance);
+    assert!(hood.drive * 5.0 <= cape.drive);
+    assert!(hood.bend * 5.0 <= cape.bend);
+    assert!(hood.inertia * 5.0 <= cape.inertia);
+}
+
+mod loose_parts {
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    use asset_ja::loose::{self, Rig};
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::ResType;
+    use fmt_odyssey::mdl::Model;
+    use vfs::resolver::Resolver;
+
+    fn parse(mdl: &[u8], mdx: &[u8]) -> Option<ModelIr> {
+        Model::parse(mdl, mdx)
+            .ok()
+            .map(|model| ModelIr::from_model(&model))
+    }
+
+    /// The MDL and MDX bytes of `name` as the game reads them. A model
+    /// without an MDX reads as one with an empty MDX.
+    fn bytes(base: &Resolver, name: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+        let mdl = base.find(name, ResType::MDL)?.location.read().ok()?;
+        let mdx = base
+            .find(name, ResType::MDX)
+            .and_then(|found| found.location.read().ok())
+            .unwrap_or_else(Vec::new);
+        Some((mdl, mdx))
+    }
+
+    /// Every model's rig, with the clips of its supermodels, and the
+    /// flourishes among those clips, as "model clip".
+    pub fn rigs(
+        base: &Resolver,
+        index: &vfs::DirIndex,
+    ) -> (BTreeMap<String, (ModelIr, Rig)>, BTreeSet<String>) {
+        let mut models: BTreeMap<String, (Vec<u8>, Vec<u8>)> = BTreeMap::new();
+        for layer in base.every_layer(index).iter() {
+            for ((name, restype), location) in &layer.resources {
+                let name = name.to_ascii_lowercase();
+                if *restype != ResType::MDL || models.contains_key(&name) {
+                    continue;
+                }
+                let read = bytes(base, &name).or_else(|| {
+                    let mdx = layer
+                        .resources
+                        .get(&(name.clone(), ResType::MDX))
+                        .and_then(|found| found.read().ok())
+                        .unwrap_or_else(Vec::new);
+                    Some((location.read().ok()?, mdx))
+                });
+                let Some((mdl, mdx)) = read else { continue };
+                let humanoid = Model::node_names(&mdl).is_ok_and(|names| {
+                    asset_ja::rig::humanoid_names(names.iter().map(String::as_str))
+                });
+                if humanoid {
+                    models.insert(name, (mdl, mdx));
+                }
+            }
+        }
+        let mut supermodels: HashMap<String, Option<ModelIr>> = HashMap::new();
+        let mut out = BTreeMap::new();
+        let mut flourishes = BTreeSet::new();
+        for (name, (mdl, mdx)) in models {
+            let Some(ir) = parse(&mdl, &mdx) else {
+                continue;
+            };
+            if loose::rig(&ir, &[]).trees.is_empty() {
+                continue;
+            }
+            let mut chain = Vec::new();
+            let mut next = ir.supermodel.clone();
+            while let Some(up) = next.map(|n| n.to_ascii_lowercase()) {
+                if up == "null" || up.is_empty() || chain.contains(&up) || chain.len() > 8 {
+                    break;
+                }
+                let model = supermodels
+                    .entry(up.clone())
+                    .or_insert_with(|| bytes(base, &up).and_then(|(mdl, mdx)| parse(&mdl, &mdx)));
+                next = model.as_ref().and_then(|m| m.supermodel.clone());
+                chain.push(up);
+            }
+            let clips: Vec<_> = std::iter::once(&ir)
+                .chain(chain.iter().filter_map(|up| supermodels[up].as_ref()))
+                .flat_map(|model| model.animations.iter())
+                .collect();
+            let rig = loose::rig(&ir, &clips);
+            flourishes.extend(
+                (clips.iter())
+                    .filter(|clip| rig.flourish(&ir, clip))
+                    .map(|clip| format!("{name} {}", clip.name.to_ascii_lowercase())),
+            );
+            out.insert(name, (ir, rig));
+        }
+        (out, flourishes)
+    }
+
+    /// The flourishes of KOTOR 2, by model and clip: the clips that pull a
+    /// hood up or down. `p_kreia1hstunt01` is a cutscene copy of Kreia's
+    /// body that plays the same two clips.
+    pub const FLOURISHES_K2: [&str; 16] = [
+        "p_handmaidenbb offhood",
+        "p_handmaidenbb onhood",
+        "p_handmaidenbd offhood",
+        "p_handmaidenbd onhood",
+        "p_kreia1hbb offhood",
+        "p_kreia1hbb onhood",
+        "p_kreia1hstunt01 offhood",
+        "p_kreia1hstunt01 onhood",
+        "p_kreiabb offhood",
+        "p_kreiabb onhood",
+        "p_kreiaevil02 cut001w",
+        "p_kreiaevil02 cut002wl",
+        "p_kreiaevil02 cut003w",
+        "p_kreiaevil02 cut004w",
+        "p_kreiaevilbb offhood",
+        "p_kreiaevilbb onhood",
+    ];
+
+    /// The main menus' scenes, which hold copies of the characters.
+    pub fn menu(name: &str) -> bool {
+        name == "3dgui" || name.starts_with("mainmenu")
+    }
+
+    /// Every value a finite number of at least 0 in its range, and every
+    /// place finite. Each root is pinned and still, and every other point is
+    /// free and comes after its parent. Each link joins two points that
+    /// exist. The flat numbering and the list of bones agree with the trees.
+    pub fn check_values(name: &str, rig: &Rig) {
+        for tree in &rig.trees {
+            for (index, point) in tree.points.iter().enumerate() {
+                let p = &point.physics;
+                let values = [
+                    p.freedom,
+                    p.max_distance,
+                    p.stretch,
+                    p.bend,
+                    p.drive.unwrap_or(0.0),
+                    p.damping,
+                    p.inertia,
+                    p.radius,
+                    point.along,
+                ];
+                assert!(
+                    values.iter().all(|v| v.is_finite() && *v >= 0.0)
+                        && p.freedom <= 1.0
+                        && p.inertia <= 1.0,
+                    "{name}: a value out of its range: {point:?}"
+                );
+                assert!(
+                    point
+                        .offset
+                        .iter()
+                        .chain(&point.rest)
+                        .all(|v| v.is_finite()),
+                    "{name}: a place that is not finite: {point:?}"
+                );
+                match point.parent {
+                    None => assert!(
+                        index == 0 && p.freedom == 0.0 && p.max_distance == 0.0,
+                        "{name}: a root that is not pinned"
+                    ),
+                    Some(parent) => assert!(
+                        parent < index && p.freedom > 0.0 && p.max_distance > 0.0,
+                        "{name}: a free point that is pinned, or before its parent"
+                    ),
+                }
+            }
+        }
+        let points: usize = rig.trees.iter().map(|tree| tree.points.len()).sum();
+        for link in &rig.links {
+            for (tree, point) in [link.a, link.b] {
+                assert!(
+                    rig.trees.get(tree).is_some_and(|t| point < t.points.len()),
+                    "{name}: a link to no point"
+                );
+            }
+            assert!(
+                rig.flat(link.a) != rig.flat(link.b) && rig.flat(link.b) < points,
+                "{name}: {link:?}"
+            );
+        }
+        let joints = rig
+            .trees
+            .iter()
+            .flat_map(|tree| &tree.points)
+            .filter(|point| !point.tip)
+            .count();
+        assert_eq!(rig.bones().len(), joints, "{name}: the list of bones");
+    }
+
+    pub fn listing(rigs: &BTreeMap<String, (ModelIr, Rig)>) -> String {
+        rigs.iter()
+            .map(|(name, (ir, rig))| format!("{name}\n{}", rig.describe(ir)))
+            .collect()
+    }
+
+    /// Each point's values, one line each.
+    pub fn physics(ir: &ModelIr, rig: &Rig) -> String {
+        let mut text = String::new();
+        for tree in &rig.trees {
+            for point in &tree.points {
+                let p = &point.physics;
+                text += &format!(
+                    "  {:<6} {:<14} {:<4} along {:.2} m, max {:.2} m, freedom {:.2}, bend {:.0e}, drive {:.0e}, damping {:.1}, inertia {:.2}, radius {:.3}\n",
+                    tree.kind.name().split(' ').next().unwrap_or(""),
+                    ir.nodes[point.node].name,
+                    if point.tip { "tip" } else { "" },
+                    point.along,
+                    p.max_distance,
+                    p.freedom,
+                    p.bend,
+                    p.drive.unwrap_or(0.0),
+                    p.damping,
+                    p.inertia,
+                    p.radius,
+                );
+            }
+        }
+        text
+    }
+
+    /// The approved list for KOTOR 1 (`Rig::describe` of each model).
+    pub const LOOSE_K1: &str = "\
+3dgui
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (52 cm)
+m40ab_c03_char01
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (25 cm)
+m40ad_c01_char01
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (25 cm)
+m44ac_c01_char01
+  flap from lthigh_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (10 cm)
+  flap from rthigh_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (10 cm)
+  robe skirt from pelvis_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (10 cm)
+  robe skirt from pelvis_g: bflap01_g > bflap02_g > bflap03_g > bflap04_g > bflap05_g (10 cm)
+  flap from torsoupr_g: lshldr01_g > lshldr02_g > lshldr03_g (15 cm)
+  flap from torsoupr_g: rshldr01_g > rshldr02_g > rshldr03_g (15 cm)
+  links: near lshldr01_g~rshldr01_g x3
+mainmenu
+  robe skirt from pelvis_g: fflap01_g > fflap02_g > fflap03_g > fflap04_g (21 cm)
+  robe skirt from pelvis_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (25 cm)
+  robe skirt from pelvis_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (27 cm)
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (51 cm)
+  links: near fflap01_g~lflap01_g x5, near fflap01_g~rflap01_g x5
+mainmenu_model
+  robe skirt from pelvis_g: fflap01_g > fflap02_g > fflap03_g > fflap04_g (22 cm)
+  robe skirt from pelvis_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (25 cm)
+  robe skirt from pelvis_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (27 cm)
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (52 cm)
+  links: near fflap01_g~lflap01_g x5, near fflap01_g~rflap01_g x5
+n_darthmalak
+  robe skirt from pelvis_g: cloth_15_g > [cloth_16_g > cloth_18_g (40 cm) | cloth_26_g > cloth_27_g (40 cm)]
+  robe skirt from pelvis_g: cloth_9_g > [cloth_10_g > cloth_11_g > cloth_17_g (40 cm) | cloth_20_g > cloth_21_g > cloth_22_g (43 cm)]
+  robe skirt from pelvis_g: cloth_12_g > [cloth_23_g > cloth_24_g > cloth_25_g (38 cm) | cloth_13_g > cloth_14_g > cloth_19_g (35 cm)]
+  cape from torsoupr_g: cloth_1_g > [cloth_2_g > cloth_4_g > cloth_6_g (60 cm) | cloth_3_g > cloth_5_g > cloth_7_g > cloth_8_g (35 cm)]
+  links: branch cloth_10_g|cloth_20_g x1, branch cloth_16_g|cloth_26_g x1, branch cloth_23_g|cloth_13_g x1, branch cloth_2_g|cloth_3_g x1, root cloth_12_g x4, root cloth_15_g x3, root cloth_1_g x5, root cloth_9_g x4
+n_darthmalak02
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (49 cm)
+n_darthmalak03
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (49 cm)
+n_darthrevan
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  hood from head_g: hoodl_g (6 cm)
+  hood from head_g: hood_g (11 cm)
+  hood from head_g: hoodr_g (9 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+  links: near hoodl_g~hood_g x1
+n_darthrevanf
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+n_darthrevanm
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+n_mandalorian
+  other from rbicep_g: rshldrplate_g (18 cm)
+  other from lbicep_g: lshldrplate_g (26 cm)
+p_bastilabb02
+  flap from lthigh_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (12 cm)
+  flap from rthigh_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (12 cm)
+  robe skirt from pelvis_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (10 cm)
+  robe skirt from pelvis_g: bflap01_g > bflap02_g > bflap03_g > bflap04_g > bflap05_g (10 cm)
+  flap from torsoupr_g: lshldr01_g > lshldr02_g > lshldr03_g (10 cm)
+  flap from torsoupr_g: rshldr01_g > rshldr02_g > rshldr03_g (10 cm)
+  links: near lshldr01_g~rshldr01_g x3
+";
+
+    /// The approved list for KOTOR 2.
+    pub const LOOSE_K2: &str = "\
+3dgui
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (52 cm)
+mainmenu
+  robe skirt from pelvis_g: fflap01_g > fflap02_g > fflap03_g > fflap04_g (21 cm)
+  robe skirt from pelvis_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (25 cm)
+  robe skirt from pelvis_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (27 cm)
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (51 cm)
+  links: near fflap01_g~lflap01_g x5, near fflap01_g~rflap01_g x5
+mainmenu03
+  cape from torsoupr_g: lcape01 > lcape02 > lcape03 > lcape04 (46 cm)
+  cape from torsoupr_g: rcape01 > rcape02 > rcape03 > rcape04 (40 cm)
+  cape from torsoupr_g: mcape01 > mcape02 > mcape03 > mcape04 (43 cm)
+  links: skin lcape01~mcape01 x4, skin rcape01~mcape01 x4
+mainmenu04
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+mainmenu06
+  cape from torsoupr_g: lcape01 > lcape02 > lcape03 > lcape04 (46 cm)
+  cape from torsoupr_g: rcape01 > rcape02 > rcape03 > rcape04 (40 cm)
+  cape from torsoupr_g: mcape01 > mcape02 > mcape03 > mcape04 (43 cm)
+  links: skin lcape01~mcape01 x4, skin rcape01~mcape01 x4
+mainmenu_model
+  robe skirt from pelvis_g: fflap01_g > fflap02_g > fflap03_g > fflap04_g (22 cm)
+  robe skirt from pelvis_g: rflap01_g > rflap02_g > rflap03_g > rflap04_g > rflap05_g (25 cm)
+  robe skirt from pelvis_g: lflap01_g > lflap02_g > lflap03_g > lflap04_g > lflap05_g (27 cm)
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (52 cm)
+  links: near fflap01_g~lflap01_g x5, near fflap01_g~rflap01_g x5
+n_darkjhif
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (33 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (40 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (40 cm)
+  links: skin mrobe1_g~lrobe1_g x3, skin mrobe1_g~rrobe1_g x3
+n_darkjhim
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (42 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (43 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (40 cm)
+  links: skin lrobe1_g~mrobe1_g x3, skin rrobe1_g~mrobe1_g x3
+n_darthmalak
+  robe skirt from pelvis_g: cloth_15_g > [cloth_16_g > cloth_18_g (40 cm) | cloth_26_g > cloth_27_g (40 cm)]
+  robe skirt from pelvis_g: cloth_9_g > [cloth_10_g > cloth_11_g > cloth_17_g (40 cm) | cloth_20_g > cloth_21_g > cloth_22_g (43 cm)]
+  robe skirt from pelvis_g: cloth_12_g > [cloth_23_g > cloth_24_g > cloth_25_g (38 cm) | cloth_13_g > cloth_14_g > cloth_19_g (35 cm)]
+  cape from torsoupr_g: cloth_1_g > [cloth_2_g > cloth_4_g > cloth_6_g (60 cm) | cloth_3_g > cloth_5_g > cloth_7_g > cloth_8_g (35 cm)]
+  links: branch cloth_10_g|cloth_20_g x1, branch cloth_16_g|cloth_26_g x1, branch cloth_23_g|cloth_13_g x1, branch cloth_2_g|cloth_3_g x1, root cloth_12_g x4, root cloth_15_g x3, root cloth_1_g x5, root cloth_9_g x4
+n_darthmalak02
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (49 cm)
+n_darthmalak03
+  cape from torsoupr_g: cape01_g > cape02_g > cape02_g01 > cape02_g02 > cape02_g03 (49 cm)
+n_darthnihilus
+  cape from torsoupr_g: lcape01 > lcape02 > lcape03 > lcape04 (46 cm)
+  cape from torsoupr_g: rcape01 > rcape02 > rcape03 > rcape04 (40 cm)
+  cape from torsoupr_g: mcape01 > mcape02 > mcape03 > mcape04 (43 cm)
+  links: skin lcape01~mcape01 x4, skin rcape01~mcape01 x4
+n_darthrevan
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  hood from head_g: hoodl_g (6 cm)
+  hood from head_g: hood_g (11 cm)
+  hood from head_g: hoodr_g (9 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+  links: near hoodl_g~hood_g x1
+n_darthrevanf
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+n_darthrevanm
+  cape from torsoupr_g: cape01_g > cape02_g > cape03_g > cape04_g > cape05_g (41 cm)
+  flap from lshin_g: l_robe_g (14 cm)
+  flap from rshin_g: r_robe_g (14 cm)
+  flap from pelvis_g: belt01_g > belt02_g > belt03_g > belt04_g > belt05_g (20 cm)
+n_jedirobem
+  robe skirt from pelvis_g: mrobe1_g > mrobe2_g > mrobe3_g (32 cm)
+  robe skirt from pelvis_g: lrobe1_g > lrobe2_g > lrobe3_g (33 cm)
+  robe skirt from pelvis_g: rrobe1_g > rrobe2_g > rrobe3_g (36 cm)
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (23 cm)
+  sleeve from rforearm_g: rsleeve1_g (22 cm)
+  sleeve from lforearm_g: lsleeve1_g (22 cm)
+  links: skin lrobe1_g~frobe1_g x3, skin mrobe1_g~lrobe1_g x3, skin mrobe1_g~rrobe1_g x3, skin rrobe1_g~frobe1_g x3
+n_mandalorian
+  other from rbicep_g: rshldrplate_g (18 cm)
+  other from lbicep_g: lshldrplate_g (26 cm)
+n_talia
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (29 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (8 cm)
+p_atrisbb
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (7 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (7 cm)
+p_handmaidenbb
+  hood from head_g: mhood_g > mfhood_g (16 cm)
+  hood from head_g: rhood_g (21 cm)
+  hood from head_g: lhood_g (21 cm)
+  links: skin mhood_g~lhood_g x2, skin mhood_g~rhood_g x2
+p_handmaidenbd
+  hood from head_g: mhood_g > mfhood_g (16 cm)
+  hood from head_g: rhood_g (21 cm)
+  hood from head_g: lhood_g (21 cm)
+  links: skin mhood_g~lhood_g x2, skin mhood_g~rhood_g x2
+p_kreia1hbb
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near lhood_g~rhood_g x1, near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreia1hstunt01
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreiabb
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreiaevil02
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreiaevil0hbb
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreiaevilbb
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  hood from head_g: rhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near mhood_g~rhood_g x2
+p_kreiastunt
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (11 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (11 cm)
+  hood from head_g: rhood_g (10 cm)
+  hood from head_g: mhood_g > mfhood_g (15 cm)
+  hood from head_g: lhood_g (10 cm)
+  links: near mhood_g~lhood_g x2, near rhood_g~mhood_g x2
+pfbim
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (24 cm)
+  sleeve from rforearm_g: rsleeve1_g (7 cm)
+  sleeve from lforearm_g: lsleeve1_g (15 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (43 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (46 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (46 cm)
+  links: skin mrobe1_g~lrobe1_g x3, skin mrobe1_g~rrobe1_g x3, around frobe1_g~lrobe1_g x3, around frobe1_g~rrobe1_g x3
+pfbl
+  robe skirt from torso_g: mrobe1_g > mrobe2_g (20 cm)
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (17 cm)
+pfbmm
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (5 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (8 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (8 cm)
+  links: skin mrobe1_g~lrobe1_g x3, skin mrobe1_g~rrobe1_g x3
+pfbnm
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (27 cm)
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (8 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (8 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (33 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (37 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (38 cm)
+  links: skin mrobe1_g~lrobe1_g x3, skin mrobe1_g~rrobe1_g x3, around frobe1_g~lrobe1_g x3, around frobe1_g~rrobe1_g x3
+pmbim
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (20 cm)
+  sleeve from rforearm_g: rsleeve1_g (21 cm)
+  sleeve from lforearm_g: lsleeve1_g (21 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (38 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (41 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (41 cm)
+  links: skin lrobe1_g~mrobe1_g x3, skin rrobe1_g~mrobe1_g x3, around frobe1_g~lrobe1_g x3, around frobe1_g~rrobe1_g x3
+pmbmm
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (6 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (7 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (5 cm)
+  links: skin lrobe1_g~mrobe1_g x3, skin rrobe1_g~mrobe1_g x3
+pmbnm
+  robe skirt from pelvis_g: frobe1_g > frobe2_g (23 cm)
+  sleeve from rforearm_g: rsleeve1_g > rsleeve2_g (13 cm)
+  sleeve from lforearm_g: lsleeve1_g > lsleeve2_g (13 cm)
+  robe skirt from torso_g: rrobe1_g > rrobe2_g > rrobe3_g (39 cm)
+  robe skirt from torso_g: lrobe1_g > lrobe2_g > lrobe3_g (41 cm)
+  robe skirt from torso_g: mrobe1_g > mrobe2_g > mrobe3_g (41 cm)
+  links: skin lrobe1_g~mrobe1_g x3, skin rrobe1_g~mrobe1_g x3, around frobe1_g~lrobe1_g x3, around frobe1_g~rrobe1_g x3
+";
+}
+
 #[test]
 fn cut_clip_separates_body_29_from_camera_39() {
     use fmt_odyssey::dlg::{camera_cut_clip, cut_clip};
@@ -10920,4 +11853,509 @@ fn cut_clip_separates_body_29_from_camera_39() {
     assert_eq!(camera_cut_clip(1628), Some(("cut039wl".into(), true)));
     assert_eq!(cut_clip(1038), Some(("cut039".into(), false)));
     assert_eq!(camera_cut_clip(1038), Some(("cut039".into(), false)));
+}
+
+#[test]
+fn airborne_shotgun_spread_stays_fixed() {
+    probed(
+        "airborne shotgun spread",
+        &sim::bloom_shot_probes::airborne_shotgun_spread_probes(),
+        1,
+    );
+}
+
+#[test]
+fn back_attack_hostile_only() {
+    probed(
+        "back attack hostile only",
+        &sim::talk_end_probes::back_attack_hostile_only_probes(),
+        1,
+    );
+}
+
+#[test]
+fn blackout_gap_holds_attacks() {
+    probed(
+        "blackout gap holds attacks",
+        &sim::talk_end_probes::blackout_holds_attack_probes(),
+        1,
+    );
+}
+
+#[test]
+fn key_required_unlock_action() {
+    probed(
+        "key required unlock action",
+        &sim::uses::key_required_unlock_action_probes(),
+        1,
+    );
+}
+
+#[test]
+fn door_opening_blocks_until_clear() {
+    probed(
+        "door opening blocks until clear",
+        &sim::uses::door_opening_blocks_probes(),
+        1,
+    );
+}
+
+#[test]
+fn seen_templates_persist_after_loss() {
+    probed(
+        "seen templates persist after loss",
+        &sim::inventory::probes::seen_templates_probes(),
+        1,
+    );
+}
+
+#[test]
+fn single_player_pick_records_reply() {
+    probed(
+        "single player pick records reply",
+        &sim::talk_end_probes::single_player_pick_records_reply_probes(),
+        1,
+    );
+}
+
+#[test]
+fn picked_reply_survives_recording() {
+    probed(
+        "picked reply survives recording",
+        &sim::talk_end_probes::picked_reply_survives_recording_probes(),
+        2,
+    );
+}
+
+#[test]
+fn current_planet_travel_refused() {
+    probed(
+        "current planet travel refused",
+        &sim::galaxy::current_planet_travel_refused_probes(),
+        1,
+    );
+}
+
+#[test]
+fn scripted_attack_damaged_during_held() {
+    probed(
+        "scripted attack damaged during held",
+        &sim::held_probes::scripted_attack_damaged_during_held_probes(),
+        1,
+    );
+}
+
+#[test]
+fn companion_door_walk_during_held() {
+    probed(
+        "companion door walk during held",
+        &sim::uses::companion_door_walk_during_held_probes(),
+        1,
+    );
+}
+
+#[test]
+fn zero_reply_dlg_barks_without_entering_conversation() {
+    probed(
+        "zero reply dlg barks without entering conversation",
+        &sim::talk_end_probes::zero_reply_dlg_barks_without_entering_conversation_probes(),
+        1,
+    );
+}
+
+#[test]
+fn departing_object_dropped_from_stash() {
+    probed(
+        "departing object dropped from stash",
+        &sim::destroys::departing_object_dropped_from_stash_probes(),
+        1,
+    );
+}
+
+#[test]
+fn range_falloff_uses_inverse_distance_curve() {
+    probed("range falloff", &audio::probes::range_falloff_probes(), 1);
+}
+
+#[test]
+fn shotgun_aim_and_crouch_narrow_pellets_while_jump_adds_sway() {
+    use sim::combat::bloom::shot_spread_and_sway_with_rules;
+    use sim::combat::sheet::Blaster;
+    use sim::combat::specials::Shooting;
+    use sim::combat::weapons::primary;
+    use sim::motion::{MotionState, motion_flags};
+
+    let base_spread = primary(Blaster::Sonic).spread;
+    let standing = MotionState {
+        ground: Some(sim::motion::Ground::World),
+        ..MotionState::standing([0.0; 3], 0.0)
+    };
+    let shooting = Shooting::default();
+    let aiming = Shooting {
+        aiming: true,
+        ..Shooting::default()
+    };
+    let crouched = MotionState {
+        flags: motion_flags::DUCKED,
+        ..standing
+    };
+    let airborne = MotionState {
+        ground: None,
+        ..standing
+    };
+
+    let (hip_cone, hip_sway) = shot_spread_and_sway_with_rules(
+        &standing,
+        &shooting,
+        Blaster::Sonic,
+        6,
+        base_spread,
+        0,
+        &rules::DEFAULTS,
+    );
+    let (aim_cone, aim_sway) = shot_spread_and_sway_with_rules(
+        &standing,
+        &aiming,
+        Blaster::Sonic,
+        6,
+        base_spread,
+        0,
+        &rules::DEFAULTS,
+    );
+    let (crouch_cone, crouch_sway) = shot_spread_and_sway_with_rules(
+        &crouched,
+        &shooting,
+        Blaster::Sonic,
+        6,
+        base_spread,
+        0,
+        &rules::DEFAULTS,
+    );
+    let (crouch_aim_cone, crouch_aim_sway) = shot_spread_and_sway_with_rules(
+        &crouched,
+        &aiming,
+        Blaster::Sonic,
+        6,
+        base_spread,
+        0,
+        &rules::DEFAULTS,
+    );
+    let (jump_cone, jump_sway) = shot_spread_and_sway_with_rules(
+        &airborne,
+        &shooting,
+        Blaster::Sonic,
+        6,
+        base_spread,
+        0,
+        &rules::DEFAULTS,
+    );
+
+    assert!(aim_cone < hip_cone);
+    assert!(crouch_cone < hip_cone);
+    assert!(crouch_aim_cone < aim_cone);
+    assert_eq!(aim_sway, 0.0);
+    assert!(crouch_sway > 0.0 && crouch_sway < hip_sway);
+    assert_eq!(crouch_aim_sway, 0.0);
+    assert_eq!(jump_cone, hip_cone);
+    assert!(jump_sway > hip_sway);
+}
+
+#[test]
+fn door_zero_open_ms_does_not_block() {
+    let door = sim::ObjectState {
+        state: 1,
+        opening_ms: 0,
+        ..sim::ObjectState::GONE
+    };
+    assert!(!door.blocking_opening(0));
+    assert!(!door.blocking_opening(1000));
+    let active = sim::ObjectState {
+        opening_ms: 900,
+        ..door
+    };
+    assert!(!active.blocking_opening(0));
+    assert!(active.blocking_opening(1000));
+}
+
+#[test]
+fn dual_wield_baton_hits() {
+    probed(
+        "dual wield baton hits",
+        &sim::strikes::dual_wield_baton_probes(),
+        2,
+    );
+}
+
+#[test]
+fn covers_world_distinguishes_opaque_menus_popups_and_quiet_screens() {
+    use std::sync::Arc;
+
+    use fmt_odyssey::gui::{Gui, Rect};
+    use ui::assets::Assets;
+    use ui::draw::{Sizing, TextureId, Textures};
+    use ui::input::UiInput;
+    use ui::screen::Stack;
+    use ui::skin::Source;
+    use ui::vm::ViewModel;
+
+    struct TestAssets {
+        layouts: std::collections::HashMap<String, Gui>,
+        sizing: Sizing,
+    }
+
+    impl Textures for TestAssets {
+        fn texture(&mut self, _: Source, _: &str) -> Option<TextureId> {
+            None
+        }
+        fn size(&self, _: TextureId) -> (u32, u32) {
+            (16, 16)
+        }
+        fn additive(&self, _: TextureId) -> bool {
+            false
+        }
+        fn font(
+            &mut self,
+            _: Source,
+            _: &str,
+        ) -> Option<(TextureId, Arc<asset_odyssey::font::Font>)> {
+            None
+        }
+        fn text(&self, _: Source, _: u32) -> Option<Vec<u8>> {
+            None
+        }
+        fn sizing(&self) -> Sizing {
+            self.sizing
+        }
+        fn set_sizing(&mut self, sizing: Sizing) {
+            self.sizing = sizing;
+        }
+    }
+
+    impl Assets for TestAssets {
+        fn layout(&mut self, name: &str) -> Result<(Gui, Source), String> {
+            self.layouts
+                .get(name)
+                .cloned()
+                .map(|gui| (gui, Source::Skin))
+                .ok_or_else(|| format!("{name}: missing"))
+        }
+        fn layout_in(&mut self, name: &str, _: Source) -> Result<Gui, String> {
+            self.layout(name).map(|(gui, _)| gui)
+        }
+        fn layout_is_mod(&self, _: &str, _: Source) -> bool {
+            false
+        }
+    }
+
+    let root_gui = |width: i32, height: i32| Gui {
+        tag: "TGuiPanel".into(),
+        extent: Rect {
+            left: 0,
+            top: 0,
+            width,
+            height,
+        },
+        border: None,
+        color: None,
+        alpha: None,
+        controls: Vec::new(),
+        unread: Vec::new(),
+    };
+
+    let mut assets = TestAssets {
+        layouts: std::collections::HashMap::from([
+            ("top".into(), root_gui(800, 600)),
+            ("inventory".into(), root_gui(800, 600)),
+            ("loadscreen".into(), root_gui(800, 600)),
+        ]),
+        sizing: Sizing::default(),
+    };
+    let vm = ViewModel::default();
+    let input = UiInput {
+        window: (800.0, 600.0),
+        scale_factor: 1.0,
+        ..UiInput::default()
+    };
+
+    let mut stack = Stack::new(ui::screens::open);
+    stack.step(&mut assets, &vm, &input);
+    assert!(!stack.covers_world());
+
+    assert!(stack.open("loading", &vm));
+    stack.step(&mut assets, &vm, &input);
+    assert!(!stack.covers_world());
+    stack.clear();
+
+    assert!(stack.open("inventory", &vm));
+    stack.step(&mut assets, &vm, &input);
+    assert!(stack.covers_world());
+}
+
+/// A character's streamed lightning and drain strikes (`ForceState::streams`)
+/// come back from a snapshot exactly as they were, and go on exactly as in
+/// the world that made the snapshot. Each case is a list of steps. A step
+/// starts a strike's stream or deals the slices that are due. One state
+/// takes the steps alone. A second state takes the same steps and goes
+/// through a snapshot's bytes after each one. Every step must return the
+/// same slices from both, and the two states must stay equal. Two worlds,
+/// one restored from the case's last snapshot and one from its decoded
+/// bytes, are then stepped for three seconds and must stay equal.
+#[test]
+fn streams_survive_a_snapshot() {
+    use sim::combat::force::{Flow, ForceState};
+
+    const EVERY_MS: u64 = 250;
+    const SLICES: u8 = 8;
+    const TOTAL: i32 = 800;
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        /// A strike from this caster of this kind, at this time.
+        Start(u32, Flow, u64),
+        /// The slices due by this time.
+        Deal(u64),
+    }
+    use Step::{Deal, Start};
+
+    fn take(state: &mut ForceState, step: Step) -> Vec<(sim::SimId, Flow, i32)> {
+        match step {
+            Start(by, flow, at) => {
+                let by = sim::SimId(by);
+                let first = state.stream(by, flow, TOTAL, SLICES, (at, EVERY_MS));
+                vec![(by, flow, first)]
+            }
+            Deal(until) => state.due_slices(until, EVERY_MS),
+        }
+    }
+
+    let hurt = Flow::Hurt(None);
+    let cases: [(&str, &[Step]); 5] = [
+        (
+            "one stream runs out",
+            &[Start(1, hurt, 0), Deal(250), Deal(1750), Deal(4000)],
+        ),
+        (
+            "the first of two ends, then a third starts",
+            &[
+                Start(1, hurt, 0),
+                Start(2, hurt, 1000),
+                Deal(1750),
+                Start(3, hurt, 1800),
+                Deal(2050),
+                Deal(5000),
+            ],
+        ),
+        (
+            "the middle of three ends, then a fourth starts",
+            &[
+                Start(1, Flow::Heal, 0),
+                Start(2, hurt, 100),
+                Start(3, Flow::Pool, 200),
+                Start(1, Flow::Heal, 1000),
+                Deal(1850),
+                Start(4, hurt, 1900),
+                Deal(2150),
+                Deal(6000),
+            ],
+        ),
+        (
+            "two end at once, then two start",
+            &[
+                Start(1, hurt, 0),
+                Start(2, hurt, 0),
+                Start(3, hurt, 500),
+                Start(1, Flow::Heal, 500),
+                Deal(1750),
+                Start(2, Flow::Pool, 1800),
+                Start(3, Flow::Heal, 1800),
+                Deal(2300),
+                Deal(6000),
+            ],
+        ),
+        (
+            "a fifth strike finds every slot taken",
+            &[
+                Start(1, hurt, 0),
+                Start(2, hurt, 0),
+                Start(3, hurt, 0),
+                Start(0, hurt, 0),
+                Start(1, Flow::Heal, 0),
+                Deal(500),
+                Deal(1750),
+                Start(1, Flow::Heal, 1800),
+                Deal(6000),
+            ],
+        ),
+    ];
+
+    let setup = Setup::pinned();
+    let arena = sim::Level::arena();
+    let base = sim::SimWorld::new(setup.world, arena.clone())
+        .expect("an arena world")
+        .snapshot();
+    let target = base
+        .entities
+        .iter()
+        .position(|entity| entity.fighter.is_some())
+        .expect("a fighter in the arena");
+    // The state inside a snapshot, and inside the snapshot its bytes decode to.
+    let stored = |state: ForceState| {
+        let mut snapshot = base.clone();
+        snapshot.entities[target]
+            .fighter
+            .as_mut()
+            .expect("a fighter")
+            .force = state;
+        let decoded = sim::Snapshot::decode(&snapshot.encode()).expect("its own bytes");
+        (snapshot, decoded)
+    };
+
+    for (name, steps) in cases {
+        let mut live = ForceState::default();
+        let mut loaded = ForceState::default();
+        for (at, step) in steps.iter().enumerate() {
+            assert_eq!(
+                take(&mut live, *step),
+                take(&mut loaded, *step),
+                "{name}: step {at} ({step:?}) dealt other slices after a snapshot"
+            );
+            let (snapshot, decoded) = stored(loaded);
+            assert_eq!(
+                decoded, snapshot,
+                "{name}: the snapshot after step {at} ({step:?}) did not come back as it was"
+            );
+            loaded = decoded.entities[target].fighter.expect("a fighter").force;
+            assert_eq!(
+                loaded, live,
+                "{name}: the streams after step {at} ({step:?}) changed in a snapshot"
+            );
+        }
+
+        // The streams as they stood before the case's last two steps, in
+        // two worlds that deal them out.
+        let mut state = ForceState::default();
+        for step in &steps[..steps.len() - 2] {
+            take(&mut state, *step);
+        }
+        let (snapshot, decoded) = stored(state);
+        let mut worlds = [snapshot, decoded].map(|start| {
+            sim::SimWorld::from_snapshot(&start, arena.clone()).expect("a world from a snapshot")
+        });
+        let from = base.tick;
+        for tick in from + 1..=from + 375 {
+            let [made, restored] = worlds.each_mut().map(|world| {
+                sim::step(
+                    world,
+                    tick,
+                    &sim::TickInput::default(),
+                    setup.rate.msec(tick),
+                    sim::StepReason::Authority,
+                )
+            });
+            assert_eq!(
+                restored, made,
+                "{name}: the world restored from the snapshot's bytes went another way at tick {tick}"
+            );
+        }
+    }
 }

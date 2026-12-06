@@ -135,18 +135,22 @@ impl<'a> Duel<'a> {
         let fp_before = self.fighter.fp;
         self.now += u64::from(MSEC);
         let world = Bodies::new(self.world, &bodies);
+        let is_hostile = |_: u32| true;
         let mut arms = Arms {
             fighter: &mut self.fighter,
             kit: &self.kit,
             player: true,
             keyed: true,
             others: &others,
+            is_hostile: &is_hostile,
             rng: &mut self.rng,
             enemy: None,
             at_rest: false,
             drew: false,
             rules: Default::default(),
             targeted: false,
+            id: sim::SimId(0),
+            moves: sim::hooks::MoveSite::none(),
         };
         motion::move_body(
             &mut self.ps,

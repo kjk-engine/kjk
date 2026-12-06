@@ -14,7 +14,8 @@
 //! - `lock`: saber locks;
 //! - `throw`: the thrown saber, and a saber knocked away;
 //! - `kick`: the staff's kicks and the roll get-ups;
-//! - `duel`: the rules the blades play by (JA's, or a duel mode).
+//! - `duel`: the rules the blades play by (JA's, or a duel mode);
+//! - `styles`: the lightsaber styles that mods declare.
 
 pub mod blades;
 pub mod clash;
@@ -26,6 +27,7 @@ pub mod lock;
 pub mod look;
 pub mod moves;
 pub mod power;
+pub mod styles;
 pub mod sweep;
 pub mod throw;
 
@@ -92,6 +94,22 @@ impl Style {
             Style::Dual => 3,
             Style::Staff => 4,
         }
+    }
+
+    /// Every style, in the order of their numbers.
+    pub const ALL: [Style; 5] = [
+        Style::Fast,
+        Style::Medium,
+        Style::Strong,
+        Style::Dual,
+        Style::Staff,
+    ];
+
+    /// The style `name` names (`Style::name`), in any case.
+    pub fn named(name: &str) -> Option<Style> {
+        Style::ALL
+            .into_iter()
+            .find(|style| style.name().eq_ignore_ascii_case(name))
     }
 
     pub fn name(self) -> &'static str {
@@ -590,6 +608,20 @@ impl Kit {
             Held::Blade(blade) => Some(blade),
             _ => None,
         }
+    }
+
+    /// The lightsaber drawn with `hand`'s weapon, if any. It is that hand's
+    /// own lightsaber. When that hand holds another blade, it is the other
+    /// hand's lightsaber, because two blades always fight in the dual style
+    /// and both are drawn and lit together (`blades::slots`). A lightsaber in
+    /// the left hand beside a vibroblade in the right hums and sounds as a
+    /// lightsaber (issue 1067).
+    pub fn saber(&self, hand: u8) -> Option<Blade> {
+        let blade = self.blade(hand)?;
+        if blade.saber {
+            return Some(blade);
+        }
+        self.blade(1 - hand.min(1)).filter(|other| other.saber)
     }
 
     /// The style `hand`'s blade forces: the staff for a two-bladed one, the

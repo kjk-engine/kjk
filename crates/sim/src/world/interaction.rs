@@ -90,8 +90,9 @@ pub(super) fn interact(
     let unclickable = |kind: ObjectKind, verb: Verb| {
         no_clicks && (kind == ObjectKind::Placeable || verb == Verb::Talk)
     };
+    let is_avatar = |by: SimId| players.iter().any(|(id, ..)| id.0 == by);
     let party_body = |by: SimId| {
-        players.iter().any(|(id, ..)| id.0 == by)
+        is_avatar(by)
             || creatures
                 .iter()
                 .any(|(id, _, fighting)| id.0 == by && fighting.0.mind.leader.is_some())
@@ -126,25 +127,35 @@ pub(super) fn interact(
     // too, its link a player's use's, `walk::passable`), as its opener, away
     // from it; a party member not while the world is held.
     for &(by, entity) in &bumped.0 {
-        if held && party_body(by) {
+        let opens_held = !is_avatar(by)
+            && crate::script::actions::walks_to_doors(scripts.state.actions.get(&by.0), true);
+        if held && party_body(by) && !opens_held {
             continue;
         }
         if let Some(at) = find(&objects, entity) {
             let door = objects[at].0.0;
             let object = &mut objects[at].1;
-            let opening = object
+            let (opening, open_ms) = object
                 .facts
                 .as_ref()
                 .filter(|facts| object.state.opens(facts.opens))
-                .map(|facts| facts.opening(body_at(by)));
+                .map(|facts| (facts.opening(body_at(by)), facts.open_ms))
+                .unzip();
             if object.kind != ObjectKind::Door || object.state.state != 0 {
                 continue;
             }
             // Blocked by it, as KOTOR's walker is: its `OnBlocked` hears.
             blocked.0.push((by, door));
-            if let Some(state) = opening {
-                object.state.state = state;
-                opened.0.push((door, Some(by), true));
+            // A party member following through a door a player closed opens
+            // it quietly, as a player does (`ObjectState::player_closed`).
+            if let (Some(state), Some(open_ms)) = (opening, open_ms) {
+                let opening = if party_body(by) && object.state.reopen_by_player(state, open_ms) {
+                    scripts::Opening::Reopened
+                } else {
+                    object.state.open_by_other(state, open_ms);
+                    scripts::Opening::Opened
+                };
+                opened.0.push((door, Some(by), opening));
             }
         }
     }
@@ -263,7 +274,9 @@ pub(super) fn interact(
                 );
                 match outcome {
                     uses::Outcome::Leave(link) => asks.push(ask(id, &link, seat, None)),
-                    uses::Outcome::Locked => opened.0.push((id.0, Some(who.0), false)),
+                    uses::Outcome::Locked => {
+                        opened.0.push((id.0, Some(who.0), scripts::Opening::Failed))
+                    }
                     uses::Outcome::Done => {}
                 }
             }
@@ -350,7 +363,9 @@ pub(super) fn interact(
             );
             match outcome {
                 uses::Outcome::Leave(link) => asks.push(ask(id, &link, seat, None)),
-                uses::Outcome::Locked => opened.0.push((id.0, Some(who.0), false)),
+                uses::Outcome::Locked => {
+                    opened.0.push((id.0, Some(who.0), scripts::Opening::Failed))
+                }
                 uses::Outcome::Done => {}
             }
         }

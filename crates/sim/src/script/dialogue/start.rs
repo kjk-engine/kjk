@@ -52,21 +52,22 @@ impl Step<'_> {
                         .zip(start.cue)
                         .is_some_and(|(a, b)| a.trigger == b.trigger)
             };
-            let already_playing = self
+            let already_playing = self.state.talk.conversations.iter().any(|c| {
+                same_call(c.owner, &c.dialog, None)
+                    || (Some(c.id) == start.after_talk
+                        && c.dialog.eq_ignore_ascii_case(&start.dialog))
+            }) || self
                 .state
                 .talk
-                .conversations
+                .asked
                 .iter()
-                .any(|c| Some(c.id) != start.after_talk && same_call(c.owner, &c.dialog, None))
-                || self
-                    .state
-                    .talk
-                    .asked
-                    .iter()
-                    .any(|a| same_call(a.owner, &a.dialog, a.cue));
-            let waiting_on_parent = start
-                .after_talk
-                .is_some_and(|id| self.state.talk.conversations.iter().any(|c| c.id == id));
+                .any(|a| same_call(a.owner, &a.dialog, a.cue));
+            let waiting_on_parent = start.after_talk.is_some_and(|id| {
+                self.state.talk.conversations.iter().any(|c| {
+                    c.id == id
+                        && !(c.until_ms == u64::MAX && !c.replies.is_empty() && c.chosen.is_none())
+                })
+            });
             if (self.view.guest_call(start.cue) || waiting_on_parent) && !already_playing {
                 self.state.talk.asked.push(start);
                 return;
@@ -132,10 +133,13 @@ impl Step<'_> {
             && !says_nothing(library, node)
             && node.wait_flags == 0
             && node.fade.kind == 0
-            && replies.len() == 1
-            && {
-                let reply = &dlg.replies[replies[0] as usize];
-                says_nothing(library, reply) && reply.links.is_empty()
+            && match replies.as_slice() {
+                [] => true,
+                [first] => {
+                    let reply = &dlg.replies[*first as usize];
+                    says_nothing(library, reply) && reply.links.is_empty()
+                }
+                _ => false,
             };
         if start.bark || one_liner {
             self.progress(node);
@@ -159,9 +163,14 @@ impl Step<'_> {
             // reply's too, taken as it ends; a bark (`SpeakOneLiner…`) only
             // speaks.
             if one_liner && !start.bark {
-                let reply = &dlg.replies[replies[0] as usize];
-                for call in [&node.script, &node.script2, &reply.script, &reply.script2] {
+                for call in [&node.script, &node.script2] {
                     self.call(call, id, start.owner, start.pc);
+                }
+                if let Some(&first) = replies.first() {
+                    let reply = &dlg.replies[first as usize];
+                    for call in [&reply.script, &reply.script2] {
+                        self.call(call, id, start.owner, start.pc);
+                    }
                 }
                 let heard = (false, Heard::Owner);
                 self.finish(id, (start.owner, start.pc), &start.dialog, heard);

@@ -614,7 +614,7 @@ fn wielders(view: Res<View>, mut wielders: ResMut<crate::blade_fx::Wielders>) {
 }
 
 #[derive(Resource)]
-struct View {
+pub(crate) struct View {
     cast: Cast,
     level: sim::Level,
     camera_mode: CameraMode,
@@ -725,6 +725,8 @@ struct View {
     stunt_clips: std::sync::Mutex<StuntClips>,
     /// How far each participant's stunt clip was heard (`stage_stunts`).
     stunts_heard: StuntsHeard,
+    /// The staged line shown last frame (`staged_line`).
+    staged: Option<(String, u32, u64)>,
     /// The module's creatures gone from the world, their bodies hidden.
     departed: BTreeSet<u32>,
 }
@@ -860,6 +862,7 @@ const TRACED: [&str; 11] = [
 
 impl Plugin for PlayViewPlugin {
     fn build(&self, app: &mut App) {
+        app.add_plugins(crate::loose_parts::LoosePartsPlugin);
         // Empty until a session is installed; the sounds read them meanwhile.
         app.init_resource::<Guns>()
             .init_resource::<crate::headgear::TalkHides>()
@@ -1066,6 +1069,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             keyed: Vec::new(),
             stunt_clips: std::sync::Mutex::default(),
             stunts_heard: StuntsHeard::default(),
+            staged: None,
             departed: BTreeSet::new(),
             dialog_shot: std::sync::Mutex::default(),
             sides: std::sync::Mutex::default(),
@@ -1856,6 +1860,11 @@ impl View {
         }
     }
 
+    /// Whether a `camera` command or walk mode holds the camera (`fixed`).
+    pub(crate) fn is_fixed(&self) -> bool {
+        self.fixed
+    }
+
     /// Starts over in a new world, in a new scene or the same one: the
     /// characters, the snapshots, the camera. Blades' indices returned to
     /// retire.
@@ -2242,9 +2251,10 @@ fn draw(
         mut cues,
         mut cuts,
         mut hooks,
-        (mut body_clips, mut staged_models),
+        (mut body_clips, mut staged_models, mut posed_feet, mut clip_step_walkers),
         mut steps,
         doors,
+        mut loose,
     ): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
@@ -2254,9 +2264,12 @@ fn draw(
         (
             Option<ResMut<crate::own_fx::BodyClips>>,
             Option<ResMut<crate::own_fx::StagedModels>>,
+            Option<ResMut<crate::ambience::PosedFeet>>,
+            Option<ResMut<crate::ambience::ClipStepWalkers>>,
         ),
         ResMut<crate::ambience::ClipSteps>,
         Res<crate::sim_host::PresentedDoors>,
+        ResMut<crate::loose_parts::Solving>,
     ),
     mut commands: Commands,
 ) {
@@ -2375,6 +2388,7 @@ fn draw(
         let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
             .walking(redress.gait)
             .with_acted(redress.acted)
+            .wearing(redress.loose)
             .with_head_arc_v(redress.head_arc_v);
         let rig = Arc::new(rig);
         let id = newest.own(seat).map(|entity| entity.id);
@@ -2571,6 +2585,12 @@ fn draw(
     if let Some(body_clips) = &mut body_clips {
         body_clips.0 = std::mem::take(&mut view.cast.body_clips);
     }
+    if let Some(posed_feet) = &mut posed_feet {
+        posed_feet.0 = std::mem::take(&mut view.cast.posed_feet);
+    }
+    if let Some(clip_step_walkers) = &mut clip_step_walkers {
+        clip_step_walkers.0 = std::mem::take(&mut view.cast.clip_step_walkers);
+    }
     if let Some(staged_models) = &mut staged_models {
         staged_models.0.clear();
     }
@@ -2585,6 +2605,19 @@ fn draw(
     // stunts too.
     view.cast
         .hang_hilts(ms, &mut transforms, &globals, root.iter().next());
+    // A cutscene's next staged line is a cut, which puts every robe back on
+    // its target.
+    let line = staged_line(view);
+    loose.posed(
+        (
+            std::mem::take(&mut view.cast.worn),
+            &view.history,
+            own.as_ref(),
+        ),
+        line != view.staged,
+        camera.map(|_| crate::loose_parts::Seen { eye, sees }),
+    );
+    view.staged = line;
     // What KOTOR's clips' own events bring as drawn (`clip_events`): the
     // scripts' and rounds' clips, and a cutscene's stunts.
     let mut heard = view.cast.heard();
@@ -2647,6 +2680,7 @@ fn draw(
 
     let soles = cast::soles(at.origin);
     taken_shot.soles = soles;
+    let camera_soles = side_camera_on_foe(&view.history, ms, (view.me, at.origin)).unwrap_or(soles);
     // The pose is made from where the body is drawn, lowered for its feet
     // (`foot_plant`).
     let drawn_soles = soles - Vec3::Z * view.me.map_or(0.0, |me| view.cast.lowered_by(me));
@@ -2812,7 +2846,7 @@ fn draw(
     let (shot, aimed) = place_camera(
         view,
         (photo, talk, first),
-        (soles, fov, shaken),
+        (camera_soles, fov, shaken),
         &mut transforms,
         &mut cameras,
     );
@@ -3964,7 +3998,9 @@ impl LineShots {
 /// `camerahook` as last drawn (`Cast::camera_node`), else its soles raised
 /// by its model's height (`Cast::model_height`, the top of its meshes at
 /// rest; KOTOR raises the body's position by 0.1 m and a height of the
-/// model's own [verify]), else by a human's (`cast::HEAD_M`). The own body
+/// model's own [verify]), else by a human's (`cast::HEAD_M`). A model's own
+/// hook stays at the standing head height in any pose, so it is lowered by
+/// how far the drawn head has dropped below its rest height. The own body
 /// stands at `soles`, as predicted.
 fn head_point(
     view: &View,
@@ -3980,7 +4016,10 @@ fn head_point(
             None => Vec3::from_array(cast::entity(view.history.last()?, id)?.position),
         }
     };
-    let hook = view.cast.camera_node(id).and_then(drawn);
+    let hook = view.cast.camera_node(id).and_then(drawn).map(|hook| {
+        let head_drop = view.cast.head_drop(id, drawn).unwrap_or(0.0);
+        hook - Vec3::Z * head_drop.max(0.0)
+    });
     let height = view.cast.model_height(id).unwrap_or(cast::HEAD_M);
     Some(
         hook.filter(|hook| hook.distance(feet) <= HOOK_REACH)
@@ -4757,12 +4796,34 @@ fn stage_stunts(
                 .or_insert_with(|| model.animation(&name).cloned().map(Arc::new))
                 .clone()
         };
+        let stunt_name = stunt.to_ascii_lowercase();
+        let own_index = if stunt_name.is_empty() {
+            id.and_then(|id| view.cast.drawn_body(id)?.kotor.map(|(index, _)| index))
+                .or_else(|| {
+                    objects
+                        .placements()
+                        .find(|(_, o)| o.tag.eq_ignore_ascii_case(tag))
+                        .and_then(|(number, _)| scene.instance_models.get(&number).copied())
+                })
+        } else {
+            None
+        };
+        let resolved: Option<(String, &ModelIr)> = if stunt_name.is_empty() {
+            own_index
+                .and_then(|index| scene.models.get(index))
+                .map(|placed| (placed.ir.name.to_ascii_lowercase(), &placed.ir))
+        } else {
+            scene
+                .cutscene_models
+                .get(&stunt_name)
+                .map(|model| (stunt_name, model.as_ref()))
+        };
         let Some(StuntMark {
             clip,
             at_clip,
             place,
             turn,
-        }) = stunt_mark(&scene.cutscene_models, line, (tag, stunt), clip_of, seconds)
+        }) = resolved.and_then(|(key, model)| stunt_mark(&key, model, line, tag, clip_of, seconds))
         else {
             continue;
         };
@@ -4831,6 +4892,15 @@ fn stage_stunts(
     heard
 }
 
+/// The staged line `seat`'s screen shows (`stage_stunts`): its
+/// conversation, its entry and when it showed.
+fn staged_line(view: &View) -> Option<(String, u32, u64)> {
+    let talk = talk_shown(view, view.cast.seat)?;
+    let dlg = view.level.scripts()?.dialogue(&talk.dialog)?;
+    dlg.staged()
+        .then(|| (talk.dialog.clone(), talk.entry, talk.shown_ms))
+}
+
 /// Where a staged line's stunt stands: its clip, the time into it, and its
 /// `cutscenedummy`'s place and turn.
 struct StuntMark {
@@ -4840,14 +4910,15 @@ struct StuntMark {
     turn: Quat,
 }
 
-/// The mark of participant `tag`'s stunt (`stunt`, a model of `models`) for
-/// `line`, `seconds` after it showed: its line's clip (its `AnimList` entry,
-/// else the camera's, by `clip_of`: the stunt's name, the clip's, its
-/// model), held at its end, played at scale 1 as reone plays stunts.
+/// The mark of participant `tag`'s stunt (`stunt`, `model`) for `line`,
+/// `seconds` after it showed: its line's clip (its `AnimList` entry, else the
+/// camera's, by `clip_of`: the stunt's name, the clip's, its model), held at
+/// its end, played at scale 1 as reone plays stunts.
 fn stunt_mark(
-    models: &BTreeMap<String, Arc<ModelIr>>,
+    stunt: &str,
+    model: &ModelIr,
     line: &fmt_odyssey::dlg::Node,
-    (tag, stunt): (&str, &str),
+    tag: &str,
     clip_of: impl FnOnce(String, String, &ModelIr) -> Option<Arc<AnimationIr>>,
     seconds: f32,
 ) -> Option<StuntMark> {
@@ -4855,10 +4926,8 @@ fn stunt_mark(
         let clip = fmt_odyssey::dlg::cut_clip(*animation)?;
         fmt_odyssey::dlg::same_participant(who, tag).then_some(clip.0)
     });
-    let stunt = stunt.to_ascii_lowercase();
-    let model = models.get(&stunt)?;
     let name = own.or_else(|| sim::script::camera_clip_name(line.camera_animation))?;
-    let clip = clip_of(stunt, name, model)?;
+    let clip = clip_of(stunt.to_string(), name, model)?;
     let dummy = model.node_index(hooks::CUTSCENE_DUMMY)?;
     let at_clip = seconds.min(clip.length);
     let (_, turn, place) =
@@ -4873,13 +4942,15 @@ fn stunt_mark(
 
 /// Where the view draws the participants of `talk`'s staged line at `ms`
 /// (`stage_stunts`): each one the scene names, by its stunt model of
-/// `models`, on its mark (game space, metres; its soles). None where the
-/// line is not staged.
+/// `models` (or `own` when the stunt entry leaves its model empty, meaning the
+/// participant's own model), on its mark (game space, metres; its soles).
+/// None where the line is not staged.
 pub fn staged_places(
     level: &sim::Level,
     snapshot: &Snapshot,
     talk: &sim::script::dialogue::Conversation,
     models: &BTreeMap<String, Arc<ModelIr>>,
+    mut own: impl FnMut(SimId) -> Option<Arc<ModelIr>>,
     ms: f64,
 ) -> Vec<(SimId, Vec3)> {
     let Some(dlg) = level
@@ -4906,7 +4977,15 @@ pub fn staged_places(
                 (SimId(talk.owner.0), SimId(talk.pc.0)),
                 |tag| cast::tagged(snapshot, &objects, tag),
             )?;
-            let mark = stunt_mark(models, line, (tag, stunt), clip_of, seconds)?;
+            let stunt_name = stunt.to_ascii_lowercase();
+            let owned;
+            let model = if stunt_name.is_empty() {
+                owned = own(id)?;
+                owned.as_ref()
+            } else {
+                models.get(&stunt_name)?.as_ref()
+            };
+            let mark = stunt_mark(&stunt_name, model, line, tag, clip_of, seconds)?;
             Some((id, mark.place))
         })
         .collect()
@@ -5091,6 +5170,49 @@ fn framed_fov(camera: &ThirdPerson, tune: &crate::camera_tune::CameraTune) -> f3
     framing.vertical_fov(FOV_DEGREES)
 }
 
+/// Where `--camera side` stands, from `KJK_SIDE_CAM="yaw,distance,height,
+/// pitch,fov"`: the yaw in degrees around the player from the side, the
+/// distance and the height above the player's soles in metres, the pitch
+/// and the field of view in degrees. The camera still follows the player.
+/// It is a recording aid, so that a robe can be watched from behind.
+fn side_camera() -> Option<[f32; 5]> {
+    static SIDE: std::sync::OnceLock<Option<[f32; 5]>> = std::sync::OnceLock::new();
+    *SIDE.get_or_init(|| {
+        let given: Vec<f32> = std::env::var("KJK_SIDE_CAM")
+            .ok()?
+            .split(',')
+            .filter_map(|word| word.trim().parse().ok())
+            .collect();
+        given.try_into().ok()
+    })
+}
+
+/// With `KJK_SIDE_CAM_FOE` set, the soles of the living character nearest
+/// the watched one (`me` at `origin`), a foe or a party member, whom the
+/// fixed cameras (side, arc and flank) then follow instead. It is a
+/// recording aid, so that a foe's robe can be watched close while the main
+/// character casts at it.
+fn side_camera_on_foe(
+    history: &[Arc<Snapshot>],
+    ms: f64,
+    (me, origin): (Option<SimId>, [f32; 3]),
+) -> Option<Vec3> {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var_os("KJK_SIDE_CAM_FOE").is_some()) {
+        return None;
+    }
+    let newest = history.last()?;
+    let apart = |at: [f32; 3]| {
+        let d: [f32; 3] = std::array::from_fn(|i| at[i] - origin[i]);
+        sim::math::dot(d, d)
+    };
+    let foe = (newest.entities.iter())
+        .filter(|e| e.fighter.is_some() && Some(e.id) != me)
+        .filter_map(|e| cast::blended(history, e.id, ms).filter(|b| b.alive))
+        .min_by(|a, b| apart(a.origin).total_cmp(&apart(b.origin)))?;
+    Some(cast::soles(foe.origin))
+}
+
 /// Where the camera stands, how it is turned and how wide it sees (degrees
 /// up and down, `fov` unless a conversation's shot says otherwise), and the
 /// line the player aims along from it. The `photo` camera's shot comes
@@ -5130,11 +5252,25 @@ fn camera_shot(
             }
             (from, camera.looking(), fov)
         }
-        (None, None, CameraMode::Side(distance)) => (
-            [soles.x + distance, soles.y, soles.z + 1.5],
-            [14.0, 180.0, 0.0],
-            fov,
-        ),
+        (None, None, CameraMode::Side(distance)) => match side_camera() {
+            Some([yaw, away, height, pitch, fov]) => {
+                let turn = yaw.to_radians();
+                (
+                    [
+                        soles.x + away * turn.cos(),
+                        soles.y + away * turn.sin(),
+                        soles.z + height,
+                    ],
+                    [pitch, yaw + 180.0, 0.0],
+                    fov,
+                )
+            }
+            None => (
+                [soles.x + distance, soles.y, soles.z + 1.5],
+                [14.0, 180.0, 0.0],
+                fov,
+            ),
+        },
         (None, None, CameraMode::Arc(distance)) => {
             ([soles.x + distance, soles.y, 1.1], [4.0, 180.0, 0.0], fov)
         }

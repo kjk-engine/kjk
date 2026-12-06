@@ -451,6 +451,8 @@ pub fn save(setup: &Setup, ticks: u64, then: u64, file: &Path) -> ExitCode {
         snapshot: run.last.clone(),
         script: ScriptVmState::default(),
         stances: run.world.stance_ids(),
+        power_labels: run.world.power_labels(),
+        feat_labels: run.world.feat_labels(),
     };
     let bytes = save.encode();
     if let Err(error) = std::fs::write(file, &bytes) {
@@ -611,17 +613,101 @@ pub fn load(
     }
 }
 
+/// How `rates` measures each cell: the sim time of one round, the rounds,
+/// and the seed of the scripted commands.
+pub struct Measure {
+    pub seconds: u64,
+    pub rounds: u32,
+    pub pilot_seed: u64,
+}
+
+/// One round's step times of a cell, in microseconds, and the mean size of
+/// the snapshots sampled.
+struct Round {
+    mean: f64,
+    p99: f64,
+    max: f64,
+    snapshot: usize,
+}
+
+/// One second of sim time stepped before the timed steps, so that the
+/// world's first ticks (its scripts and caches starting) are not timed.
+const WARM_UP_SECONDS: u64 = 1;
+
+/// Every this many ticks the snapshot is encoded to measure its size. The
+/// step after an encoding is not timed, because the encoding leaves the
+/// processor's caches full of the snapshot instead of the world.
+const SIZE_EVERY: u64 = 50;
+
+/// One round of a cell: a fresh world of `count` entities stepped at `rate`.
+fn round(count: u32, rate: TickRate, measure: &Measure) -> Round {
+    let seats = 4u8;
+    let setup = Setup {
+        world: WorldConfig {
+            seed: 1,
+            seats,
+            wanderers: count.saturating_sub(u32::from(seats)),
+            spawn: [0.0; 3],
+            yaw: 90.0,
+            sheet: sim::combat::Sheet::dev_soldier(),
+            guests: sim::Guests::Avatars,
+        },
+        rate,
+        pilot: measure.pilot_seed,
+    };
+    let mut run = Run::new(&setup);
+    let warm = u64::from(rate.hz()) * WARM_UP_SECONDS;
+    let ticks = u64::from(rate.hz()) * measure.seconds;
+    let mut times: Vec<Duration> = Vec::with_capacity(ticks as usize);
+    let (mut bytes, mut sizes) = (0, 0);
+    let mut after_encode = false;
+    for tick in 1..=warm + ticks {
+        let input = pilot(measure.pilot_seed, tick, seats);
+        let started = Instant::now();
+        run.step(&input, StepReason::Authority);
+        let took = started.elapsed();
+        if tick > warm && !after_encode {
+            times.push(took);
+        }
+        after_encode = tick > warm && tick % SIZE_EVERY == 0;
+        if after_encode {
+            bytes += run.last.encode().len();
+            sizes += 1;
+        }
+    }
+    times.sort();
+    let micros = |duration: Duration| duration.as_secs_f64() * 1e6;
+    Round {
+        mean: times.iter().map(|time| micros(*time)).sum::<f64>() / times.len() as f64,
+        p99: micros(times[times.len() * 99 / 100]),
+        max: micros(times[times.len() - 1]),
+        snapshot: bytes / sizes.max(1),
+    }
+}
+
+/// The median of `values` (the upper one of an even count).
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
 /// Timing of candidate tick rates: what a step costs at several entity
 /// counts, how many whole milliseconds each rate's ticks cover, and how the
 /// fixed step meets display frames.
-pub fn rates(rates: &[TickRate], entities: &[u32], seconds: u64, pilot_seed: u64) -> ExitCode {
-    let seats = 4u8;
+pub fn rates(rates: &[TickRate], entities: &[u32], measure: Measure) -> ExitCode {
+    let Measure {
+        seconds,
+        rounds,
+        pilot_seed,
+    } = measure;
     let profile = if cfg!(debug_assertions) {
         "debug"
     } else {
         "release"
     };
-    outln!("tick rates ({profile} build; {seconds} s of sim time per cell)");
+    outln!(
+        "tick rates ({profile} build; {WARM_UP_SECONDS} s of sim time to warm up, then {seconds} s timed per round, {rounds} rounds per cell)"
+    );
 
     outln!("milliseconds per tick (the first 12 ticks):");
     let mut schedules = Vec::new();
@@ -641,7 +727,9 @@ pub fn rates(rates: &[TickRate], entities: &[u32], seconds: u64, pilot_seed: u64
         schedules.push(serde_json::json!({ "hz": rate.hz(), "msec": msecs, "uneven": uneven }));
     }
 
-    outln!("step cost (step + snapshot), microseconds; core share = mean x rate:");
+    outln!(
+        "step cost (step + snapshot), microseconds, the median of the rounds; core share = mean x rate:"
+    );
     outln!(
         "  {:>8} {:>5} {:>8} {:>8} {:>8} {:>7} {:>9} {:>11}",
         "entities",
@@ -656,37 +744,11 @@ pub fn rates(rates: &[TickRate], entities: &[u32], seconds: u64, pilot_seed: u64
     let mut costs = Vec::new();
     for &count in entities {
         for rate in rates {
-            let setup = Setup {
-                world: WorldConfig {
-                    seed: 1,
-                    seats,
-                    wanderers: count.saturating_sub(u32::from(seats)),
-                    spawn: [0.0; 3],
-                    yaw: 90.0,
-                    sheet: sim::combat::Sheet::dev_soldier(),
-                    guests: sim::Guests::Avatars,
-                },
-                rate: *rate,
-                pilot: pilot_seed,
-            };
-            let mut run = Run::new(&setup);
-            let ticks = u64::from(rate.hz()) * seconds;
-            let mut times: Vec<Duration> = Vec::with_capacity(ticks as usize);
-            let mut bytes = 0;
-            for tick in 1..=ticks {
-                let input = pilot(pilot_seed, tick, seats);
-                let started = Instant::now();
-                run.step(&input, StepReason::Authority);
-                times.push(started.elapsed());
-                bytes += run.last.encode().len();
-            }
-            times.sort();
-            let micros = |duration: Duration| duration.as_secs_f64() * 1e6;
-            let mean = times.iter().map(|time| micros(*time)).sum::<f64>() / times.len() as f64;
-            let p99 = micros(times[times.len() * 99 / 100]);
-            let max = micros(times[times.len() - 1]);
+            let measured: Vec<Round> = (0..rounds).map(|_| round(count, *rate, &measure)).collect();
+            let of = |figure: fn(&Round) -> f64| median(measured.iter().map(figure).collect());
+            let (mean, p99, max) = (of(|r| r.mean), of(|r| r.p99), of(|r| r.max));
             let share = mean * f64::from(rate.hz()) / 1e4;
-            let snapshot = bytes / ticks as usize;
+            let snapshot = measured[0].snapshot;
             let rate_kb = snapshot as f64 * f64::from(rate.hz()) / 1000.0;
             outln!(
                 "  {count:>8} {:>5} {mean:>8.1} {p99:>8.1} {max:>8.1} {share:>7.3} {snapshot:>9} {rate_kb:>11.1}",
@@ -698,6 +760,7 @@ pub fn rates(rates: &[TickRate], entities: &[u32], seconds: u64, pilot_seed: u64
                 "mean_us": mean,
                 "p99_us": p99,
                 "max_us": max,
+                "round_means_us": measured.iter().map(|r| r.mean).collect::<Vec<_>>(),
                 "core_percent": share,
                 "snapshot_bytes": snapshot,
                 "full_snapshot_kb_per_s": rate_kb,
@@ -778,6 +841,8 @@ pub fn rates(rates: &[TickRate], entities: &[u32], seconds: u64, pilot_seed: u64
         "verb": "sim rates",
         "profile": profile,
         "seconds": seconds,
+        "warm_up_seconds": WARM_UP_SECONDS,
+        "rounds": rounds,
         "schedules": schedules,
         "costs": costs,
         "frames": frames_report,

@@ -30,6 +30,7 @@ pub(in crate::world) fn apply(
     mut players: Query<(&Id, &mut Player)>,
     mut objects: Query<(&Id, &mut Object)>,
     mut fighters: Query<(&Id, &mut Fighting)>,
+    mut sheets: Query<(&Id, &mut PlayerSheet)>,
     (lives, mut placed, mut shut): (
         Query<&crate::world::Lifetime>,
         Query<(&Id, &mut Placed), Without<Player>>,
@@ -188,7 +189,7 @@ pub(in crate::world) fn apply(
             .scripts()
             .filter(|_| made.kept.is_none() && !joining.contains(&made.id))
             .and_then(|library| library.experience().balance(made.facts.multiplier_set));
-        let sheet = balance.map_or(sheet, |set| {
+        let mut sheet = balance.map_or(sheet, |set| {
             set.scaled_with_rules(sheet, scripts.state.pc_level(), &rulebook.0)
         });
         // Where the safe-location search stands it, as a jump's
@@ -236,6 +237,12 @@ pub(in crate::world) fn apply(
                 }
                 _ => fighter.faction = script::faction_step(fighter.faction, change, made.id),
             }
+        }
+        if fighter.mind.leader.is_some() && sheet.flags & crate::combat::sheet::flags::TSL != 0 {
+            sheet.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
+        }
+        if let Some(career) = scripts.state.careers.get(&made.id.0) {
+            sheet.mastery = crate::combat::sheet::mastery::with_classes(sheet.mastery, career);
         }
         // An animation a script played on it as it was made (TSL's medbay
         // body, made lying dead) is its from the start, as a trap's bits
@@ -475,6 +482,13 @@ pub(in crate::world) fn apply(
                     fighting.0.acting = None;
                 }
             }
+            Change::ResetDialogPose { who } => {
+                if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && !fighting.0.debilitated(clock.time_ms)
+                {
+                    fighting.0.acting = None;
+                }
+            }
             // A creature keeps the flag on its fighter, a door or a
             // placeable on its object state.
             Change::Render { who, enabled } => {
@@ -688,10 +702,17 @@ pub(in crate::world) fn apply(
                     .find(|(id, _)| id.0.0 == by.0 && by != door)
                     .map(|(_, player)| scale(player.0.origin, collision::UNIT));
                 let facts = area.instances.get(object.index);
-                object.state.state = match facts {
+                let state = match facts {
                     Some(facts) if open => facts.opening(from),
                     _ => u8::from(open),
                 };
+                if open {
+                    let open_ms = facts.map_or(0, |facts| facts.open_ms);
+                    object.state.open_by_other(state, open_ms);
+                } else {
+                    object.state.state = state;
+                    object.state.opening_ms = 0;
+                }
                 if !open {
                     shut.0 = true;
                 }
@@ -745,11 +766,24 @@ pub(in crate::world) fn apply(
                 {
                     join(&mut fighting.0, joins);
                 }
+                if let Some((_, mut ps)) = sheets.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                    && ps.0.flags & crate::combat::sheet::flags::TSL != 0
+                {
+                    if joins {
+                        ps.0.mastery |= crate::combat::sheet::mastery::ELIGIBLE;
+                    } else {
+                        ps.0.mastery &= !crate::combat::sheet::mastery::ELIGIBLE;
+                    }
+                }
             }
             Change::Faction { who, faction } => {
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     fighting.0.faction = Some(faction);
+                } else if let Some((_, mut object)) =
+                    objects.iter_mut().find(|(id, _)| id.0.0 == who.0)
+                {
+                    object.state.faction = Some(faction);
                 }
             }
             Change::Hand { who, ms } => {

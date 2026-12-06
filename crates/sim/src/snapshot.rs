@@ -11,6 +11,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use script_ncs::vm::ObjectId;
+pub use sim_core::{SimId, SnapshotHash};
 
 use crate::combat::fighter::Life;
 use crate::combat::{Fighter, Missile, Sheet};
@@ -458,7 +459,31 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// power it paid for (`ForceState::cast_pause_until`). Old saves: old saves
 /// read `cast_pause_until = 0`: no character in an old save is in the pause
 /// after a power.
-pub const VERSION: u32 = 129 + crate::pending::SNAPSHOT;
+/// 130: a door keeps whether a player closed it (`ObjectState::player_closed`).
+/// Old saves: old saves read `player_closed = false`: no door in an old save
+/// was closed by a player.
+/// 131: a placed object keeps a script-assigned faction override
+/// (`ObjectState::faction`). Old saves: old saves read `faction = None`: the
+/// object uses its template faction (and any script faction override is
+/// restored from script state on load).
+/// 132: a fighter sheet carries its alignment mastery mask (`Sheet::mastery`),
+/// `Picks::item` carries a fifth Wrist Launcher slot, `Bar` encodes
+/// `Shelf::Launcher`, and `Progress::unjoined_switch` marks an unjoined
+/// switched NPC. Old saves: old snapshots read `mastery = 0` (recomputed from
+/// live careers and templates when the world steps), the fifth `Picks::item`
+/// slot as `None`, and `unjoined_switch = false`..
+/// 133: an object keeps how much of a door's opening animation remains
+/// (`ObjectState::opening_ms`), dialogue snapshots carry the last picked reply
+/// (`Told::picked`), and party goods track previously carried datapad templates
+/// (`Goods::seen_templates`). Old saves: old saves read `opening_ms = 0`,
+/// `Told::picked = None`, and empty `Goods::seen_templates`.
+/// 134: a swoop race's follower carries its own accel pad reach
+/// (`Mover::reach`). Old saves: old saves read `reach = 0`: a race saved before
+/// this change keeps the two spheres alone until it starts again.
+/// 135: a fighter's Force state carries the strikes still being dealt out to it
+/// (`ForceState::streams`). Old saves: old saves read no streams: a strike
+/// saved mid-way was already dealt whole.
+pub const VERSION: u32 = 135 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -503,11 +528,6 @@ pub(crate) const PRERELEASES: &[crate::wire::Prerelease] = &[
         early: &[crate::wire::Early::FirstPacing],
     },
 ];
-
-/// An entity's identity in the sim, stable across save, load and replay.
-/// Handed out in order and never reused, so ordering by it is canonical.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SimId(pub u32);
 
 /// What an entity is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -562,6 +582,18 @@ pub struct ObjectState {
     pub trap: u8,
     /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
     pub hidden: bool,
+    /// A door a player closed (`world::uses`). When a player or a companion
+    /// in the party opens it again, its `OnOpen` does not run. Anything else
+    /// that opens it clears this: a script, a character outside the party, a
+    /// key or a blow.
+    pub player_closed: bool,
+    /// A door's or placeable's faction a script set
+    /// (`ChangeToStandardFaction`), so views on snapshots see it without
+    /// reading script state; `None` keeps its template's `faction`.
+    pub faction: Option<u8>,
+    /// Remaining duration (ms) of a door's opening animation after
+    /// transitioning from closed to open; counts down to 0 each running step.
+    pub opening_ms: u16,
 }
 
 /// `ObjectState::trap`'s bits.
@@ -597,7 +629,56 @@ impl ObjectState {
         damage: 0,
         trap: 0,
         hidden: false,
+        player_closed: false,
+        faction: None,
+        opening_ms: 0,
     };
+
+    fn start_opening(&mut self, open_ms: u16) {
+        // Only hold opening collision/visibility for doors that actually have an
+        // `opening1` clip duration (`open_ms > 0`); doors with `open_ms == 0`
+        // have no opening clip and open immediately.
+        self.opening_ms = open_ms;
+    }
+
+    /// Whether an opening door still blocks collision and visibility until
+    /// `DOOR_CLEAR_FRACTION` of its opening duration has elapsed.
+    pub fn blocking_opening(&self, open_ms: u16) -> bool {
+        if self.state == 0 || self.opening_ms == 0 || open_ms == 0 {
+            return false;
+        }
+        let clear_remaining = ((1.0 - rules::interaction::using::DOOR_CLEAR_FRACTION)
+            * f32::from(open_ms))
+        .round() as u16;
+        self.opening_ms > clear_remaining
+    }
+
+    /// A door opened to `state` by anything but a player's use. The door
+    /// forgets that a player closed it.
+    pub fn open_by_other(&mut self, state: u8, open_ms: u16) {
+        if self.state == 0 && state != 0 {
+            self.start_opening(open_ms);
+        }
+        self.state = state;
+        self.player_closed = false;
+    }
+
+    /// A door a player closes.
+    pub(crate) fn close_by_player(&mut self) {
+        self.state = 0;
+        self.opening_ms = 0;
+        self.player_closed = true;
+    }
+
+    /// A door a player opens: whether it opens quietly, which it does when
+    /// a player closed it last.
+    pub(crate) fn reopen_by_player(&mut self, state: u8, open_ms: u16) -> bool {
+        if self.state == 0 && state != 0 {
+            self.start_opening(open_ms);
+        }
+        self.state = state;
+        std::mem::take(&mut self.player_closed)
+    }
 
     /// Whether the door or placeable is locked: as it was last locked or
     /// unlocked, else as placed.
@@ -982,6 +1063,18 @@ impl Fade {
         } else {
             self.from * (1.0 - done)
         }
+    }
+
+    /// Opacity threshold at which a fade holds the screen completely black.
+    const FULL_BLACK: f32 = 0.99;
+
+    /// Whether this fade currently holds the screen black (actively fading
+    /// out, or paused before fading in from full black).
+    pub fn holds_black(&self, now_ms: u64) -> bool {
+        self.out
+            || (self.wait_ms > 0
+                && now_ms < self.start_ms + u64::from(self.wait_ms)
+                && self.from >= Self::FULL_BLACK)
     }
 
     /// Whether the screen is clear at `now_ms` and stays so: a fade in run
@@ -1656,30 +1749,6 @@ pub struct Kept {
     pub at_ms: u64,
 }
 
-/// BLAKE3 of a snapshot's encoding but the stash's bytes, which the
-/// stash's digest in its tail stands for: equal hashes mean equal states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SnapshotHash(pub [u8; 32]);
-
-impl SnapshotHash {
-    /// The first 8 bytes in hex, enough to tell runs apart in a report.
-    pub fn short(&self) -> String {
-        self.0[..8]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-}
-
-impl fmt::Display for SnapshotHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
-}
-
 impl Snapshot {
     /// BLAKE3 of the encoding up to the stash's bytes (their digest is in
     /// the tail), so it costs the live state, however many modules are left.
@@ -1767,6 +1836,30 @@ impl Snapshot {
             self.stash = Stash::new(stashed);
         }
         gone
+    }
+
+    /// Remaps every [`EntityState`] stored in this snapshot
+    /// (live entities, departing entities, and stashed visited modules).
+    /// The callback returns whether the entity was modified.
+    pub(crate) fn remap_entities(&mut self, mut remap: impl FnMut(&mut EntityState) -> bool) {
+        for entity in &mut self.entities {
+            remap(entity);
+        }
+        for going in &mut self.departing {
+            remap(&mut going.entity);
+        }
+        if let Stash::Full(left) = &self.stash {
+            let mut stashed = left.modules.to_vec();
+            let mut changed = false;
+            for entry in &mut stashed {
+                for entity in &mut entry.entities {
+                    changed |= remap(entity);
+                }
+            }
+            if changed {
+                self.stash = Stash::new(stashed);
+            }
+        }
     }
 
     pub fn get(&self, id: SimId) -> Option<&EntityState> {
@@ -1950,7 +2043,16 @@ impl Snapshot {
     /// the level rather than foretelling a creature hit.
     pub fn shootable_mines(
         &self,
+        level_and_instances: (&crate::Level, &crate::Instances),
+    ) -> Vec<collision::Body> {
+        self.shootable_mines_with_rules(level_and_instances, &rules::DEFAULTS)
+    }
+
+    /// [`shootable_mines`] reading a live [`rules::RuleBook`].
+    pub fn shootable_mines_with_rules(
+        &self,
         (level, instances): (&crate::Level, &crate::Instances),
+        book: &rules::RuleBook,
     ) -> Vec<collision::Body> {
         use crate::module::ObjectKind;
         use crate::script::{Holder, Hook};
@@ -1967,7 +2069,7 @@ impl Snapshot {
                 let row = table.get(usize::from(found.row));
                 crate::traps::shootable(state.trap, false, own, row).then_some(())?;
                 let middle = crate::traps::floor_middle(level, &facts.geometry, entity.position);
-                let (min, max) = crate::traps::shot_box(middle);
+                let (min, max) = crate::traps::shot_box_with_rules(middle, book);
                 Some(collision::Body {
                     entity: entity.id.0,
                     min,
@@ -2823,6 +2925,10 @@ pub struct Progress {
     /// (`State::party.available`), so the character and level-up screens know
     /// which companion column applies without tag matching.
     pub companions: std::collections::BTreeMap<u32, u8>,
+    /// Whether the first seat is switched to an unjoined object-added NPC
+    /// (`State::is_object_switch`, e.g. TSL's B-4D4 or Remote, excluding
+    /// template switches such as T3-M4 in TSL's prologue).
+    pub unjoined_switch: bool,
 }
 
 /// A line of feedback floating over an object (`DisplayFeedBackText`: a
@@ -3095,6 +3201,7 @@ impl Progress {
             out.u32(*id);
             out.u8(*npc);
         }
+        out.u8(u8::from(self.unjoined_switch));
     }
 
     fn decode(input: &mut Reader) -> Result<Progress, DecodeError> {
@@ -3165,6 +3272,9 @@ impl Progress {
                 companions.insert(id, input.u8()?);
             }
         }
+        let unjoined_switch = input
+            .since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05)
+            && input.u8()? != 0;
         Ok(Progress {
             journal,
             xp,
@@ -3174,6 +3284,7 @@ impl Progress {
             statuses,
             feedback,
             companions,
+            unjoined_switch,
         })
     }
 }
@@ -3657,6 +3768,15 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
             out.u16(object.damage);
             out.u8(object.trap);
             out.u8(u8::from(object.hidden));
+            out.u8(u8::from(object.player_closed));
+            match object.faction {
+                Some(faction) => {
+                    out.u8(1);
+                    out.u8(faction);
+                }
+                None => out.u8(0),
+            }
+            out.u16(object.opening_ms);
         }
         None => out.u8(0),
     }
@@ -3705,12 +3825,17 @@ pub(crate) fn encode_sheet(sheet: &Sheet, out: &mut Writer) {
 pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::wire::Versions) {
     sheet.encode_as(out, versions);
     let player = versions.snapshot >= crate::since::snapshot::AI_CHOICES.1;
-    sheet.picks.encode_as(out, player);
+    let launcher =
+        versions.snapshot >= crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1;
+    sheet.picks.encode_as(out, player, launcher);
     if versions.snapshot >= crate::since::snapshot::FEAT_ACTION_BAR.1 {
         sheet.bar.encode_as(out, versions);
     }
     if versions.snapshot >= crate::since::snapshot::FEAT_MISSING_FEATS.1 {
         out.u8(sheet.weapon_master_level);
+    }
+    if launcher {
+        out.u8(sheet.mastery);
     }
 }
 
@@ -3718,6 +3843,7 @@ pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::
 /// that part as empty.
 pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     let mut sheet = Sheet::decode(input)?;
+    let with_launcher = input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05);
     if input.since(crate::since::snapshot::FEAT_CYCLE) {
         let items = input.since(crate::since::snapshot::ITEM_CYCLE);
         sheet.picks = crate::combat::picks::Picks::decode(
@@ -3725,6 +3851,7 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
             items,
             input.since(crate::since::snapshot::FIX_FORCE_CYCLE),
             input.since(crate::since::snapshot::AI_CHOICES),
+            with_launcher,
         )?;
     }
     if input.since(crate::since::snapshot::FEAT_ACTION_BAR) {
@@ -3732,6 +3859,9 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     }
     if input.since(crate::since::snapshot::FEAT_MISSING_FEATS) {
         sheet.weapon_master_level = input.u8()?;
+    }
+    if with_launcher {
+        sheet.mastery = input.u8()?;
     }
     Ok(sheet)
 }
@@ -3828,6 +3958,26 @@ fn decode_entity(
             } else {
                 false
             },
+            player_closed: if input.since(crate::since::snapshot::DOOR_REOPEN_QUIET) {
+                input.u8()? != 0
+            } else {
+                false
+            },
+            faction: if input.since(crate::since::snapshot::CUTSCENE_FIXES) {
+                let at = input.at();
+                match input.u8()? {
+                    0 => None,
+                    1 => Some(input.u8()?),
+                    _ => return Err(input.invalid("object faction flag", at)),
+                }
+            } else {
+                None
+            },
+            opening_ms: if input.since(crate::since::snapshot::PERAGUS_TELOS_2026_12_04) {
+                input.u16()?
+            } else {
+                0
+            },
         }),
         _ => return Err(input.invalid("object flag", at)),
     };
@@ -3852,6 +4002,13 @@ fn decode_entity(
         let missile = decode_entity_missile(input, kind)?;
         (sheet, missile)
     };
+    let mut fighter = fighter;
+    if !input.since(crate::since::snapshot::POWER_REGISTRY_CHANNEL_ROW)
+        && let (Some(fighter), Some(sheet)) = (fighter.as_mut(), sheet.as_ref())
+        && let Some(channel) = fighter.force.channel.as_mut()
+    {
+        *channel = channel.with_row_before(&crate::combat::force::known_powers(sheet));
+    }
     Ok(EntityState {
         id,
         kind,

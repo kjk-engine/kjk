@@ -1,0 +1,9 @@
+# The mod's own numbers. A mod may define numbers only under its own ID,
+# in the table `mods."<mod id>"`. The engine's own rules are unchanged.
+# Change one of them here as well if the mod needs it, for example:
+#
+#   [movement.ground]
+#   base_speed = 300.0
+
+[mods."{{ID}}"]
+spark_damage = 6

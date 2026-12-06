@@ -412,7 +412,7 @@ fn cover(
     commands: &mut Commands,
 ) {
     for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
-        let Ok((mesh, made, skin, _)) = meshes.get(entity) else {
+        let Ok((mesh, made, skin, ..)) = meshes.get(entity) else {
             continue;
         };
         let outlined = odyssey.get(&made.0).is_some_and(|made| {

@@ -84,9 +84,9 @@ fn planets(asm: &mut script_ncs::probes::Asm, calls: &[(u16, u8)]) {
     }
 }
 
-/// The map's spawn script, the map shown on Dantooine.
+/// The map's spawn script, the map shown on Taris (so travelling to Dantooine changes planets).
 fn map() -> Ncs {
-    map_on(i32::from(DANTOOINE))
+    map_on(i32::from(TARIS))
 }
 
 /// The map's spawn script, the map shown on `planet`.
@@ -242,10 +242,10 @@ fn told(notices: &[Vec<(Seat, Notice)>], wanted: impl Fn(&Notice) -> bool) -> Ve
         .collect()
 }
 
-/// The map shown on Dantooine: Taris and Dantooine available, the `live`
+/// The map shown on Taris: Taris and Dantooine available, the `live`
 /// planets too, Dantooine selectable.
 fn map_shown(live: u32) -> Notice {
-    map_shown_on(Some(DANTOOINE), live)
+    map_shown_on(Some(TARIS), live)
 }
 
 /// The same map shown on `planet`.
@@ -336,8 +336,8 @@ fn ending() -> Checks {
             "end_without_death_screen",
             Before::Nothing,
             Some(0),
-            false,
-            both(&[Screen::End]),
+            true,
+            Vec::new(),
         ),
         (
             "end_after_credits",
@@ -386,4 +386,22 @@ pub fn probes() -> Checks {
     let mut checks = galaxy();
     checks.extend(ending());
     checks
+}
+
+/// Travelling to `galaxy.current` (e.g. Ebon Hawk in `001ebo` when marked
+/// selectable) is refused at the sim layer as well as in the UI.
+pub fn current_planet_travel_refused_probes() -> Checks {
+    let mut steps = vec![Vec::new(); STEPS];
+    steps[4] = vec![(0, Action::Travel(DANTOOINE))];
+    let ran = run("tsl", map_on(i32::from(DANTOOINE)), &steps);
+    let check_res = ran.and_then(|(_, notices)| {
+        let travelled = told(&notices, |notice| {
+            *notice == Notice::Said(DANTOOINE.to_string())
+        });
+        check(
+            travelled.is_empty(),
+            format!("expected travel to current planet refused, got {travelled:?}"),
+        )
+    });
+    vec![("current_planet_travel_refused", check_res)]
 }

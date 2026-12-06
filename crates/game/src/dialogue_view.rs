@@ -208,6 +208,7 @@ impl Plugin for DialogueViewPlugin {
                 PostUpdate,
                 // The mouth over the face its body's clips posed (`face`).
                 lips.run_if(in_play)
+                    .in_set(crate::loose_parts::PosesBones)
                     .after(crate::play_view::Drawn)
                     .before(bevy::transform::TransformSystems::Propagate),
             );
@@ -816,6 +817,13 @@ pub(crate) fn computer(swap: &SceneSwap, talk: &Conversation) -> bool {
         .is_some_and(|dlg| dlg.kind == fmt_odyssey::dlg::Kind::Computer)
 }
 
+#[derive(Default)]
+struct LoggedPick {
+    generation: Option<u32>,
+    seq: u32,
+    chosen_reply: Option<(u32, u32)>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn show(
     screen: Option<ResMut<Screen>>,
@@ -832,15 +840,22 @@ fn show(
     ),
     (input, watching, map): (Res<ReplyInput>, Res<Watching>, Prompts),
     mut logged: Local<Option<(u32, u32, bool)>>,
+    mut logged_pick: Local<LoggedPick>,
 ) {
     let (Some(mut screen), Some(own), Some(swap)) = (screen, own, swap) else {
         return;
     };
     let snapshot = authority_or_presented(authority.as_deref(), &presented);
+    if logged_pick.generation != Some(swap.generation) {
+        logged_pick.generation = Some(swap.generation);
+        logged_pick.seq = snapshot.talk.picked.as_ref().map_or(0, |picked| picked.seq);
+        logged_pick.chosen_reply = None;
+        *logged = None;
+    }
     let talk = shown(snapshot, own.0, watching.0);
     let leaves = talk.and_then(|talk| snapshot.may_leave(own.0, talk));
     let objects = sim::Instances::in_snapshot(&swap.level, snapshot);
-    let entry_said = talk.map(|talk| {
+    let entry_said = talk.filter(|talk| talk.shown_ms != 0).map(|talk| {
         let fill = Fill::to(snapshot, talk.pc);
         let (raw, _) = words(&screen, talk, &swap, fill);
         screen
@@ -899,6 +914,44 @@ fn show(
         }
     }
     if let Some(mut ui) = ui {
+        let push_line = |log: &mut Vec<String>, by: ObjectId, text: &[u8]| {
+            if text.is_empty() {
+                return;
+            }
+            let who = name_of(snapshot, &objects, by);
+            let (who, text) = (fmt_odyssey::code_page(&who), fmt_odyssey::code_page(text));
+            let formatted = if who.is_empty() {
+                text
+            } else {
+                format!("{who}: {text}")
+            };
+            crate::message_log::push(log, formatted);
+        };
+        // Log any newly applied player reply (single-player immediate picks
+        // skip `talk.chosen`, and may end the conversation on the same tick)
+        // before logging the NPC's next entry so chronological order holds.
+        match &snapshot.talk.picked {
+            None => logged_pick.seq = 0,
+            Some(picked) if picked.seq != logged_pick.seq => {
+                logged_pick.seq = picked.seq;
+                let from_chosen =
+                    logged_pick.chosen_reply.take() == Some((picked.id, picked.reply));
+                if !from_chosen
+                    && let Some(dlg) = swap
+                        .level
+                        .scripts()
+                        .and_then(|library| library.dialogue(&picked.dialog))
+                        .filter(|dlg| dlg.kind != fmt_odyssey::dlg::Kind::Computer)
+                    && let Some(node) = dlg.replies.get(picked.reply as usize)
+                {
+                    let tlk = screen.tlk.as_deref();
+                    let tlk = |strref| tlk?.text(strref).map(<[u8]>::to_vec);
+                    let text = node_text(node, &tlk, Fill::to(snapshot, picked.by));
+                    push_line(&mut ui.vm.dialog_log, picked.by, &text);
+                }
+            }
+            Some(_) => {}
+        }
         // Each line said goes to the messages page's dialog log, once: an
         // entry, and a reply shown before it runs.
         let said = talk
@@ -910,16 +963,13 @@ fn show(
                 if *logged != Some((talk.id, talk.entry, talk.chosen.is_some())) =>
             {
                 *logged = Some((talk.id, talk.entry, talk.chosen.is_some()));
-                if !said.is_empty() {
-                    let who = name_of(snapshot, &objects, by);
-                    let (who, said) = (fmt_odyssey::code_page(&who), fmt_odyssey::code_page(said));
-                    let line = if who.is_empty() {
-                        said
-                    } else {
-                        format!("{who}: {said}")
-                    };
-                    crate::message_log::push(&mut ui.vm.dialog_log, line);
+                if talk.chosen.is_some() {
+                    logged_pick.chosen_reply = talk
+                        .chosen
+                        .and_then(|chosen| talk.replies.get(usize::from(chosen.nth)))
+                        .map(|reply| (talk.id, *reply));
                 }
+                push_line(&mut ui.vm.dialog_log, by, said);
             }
             None => *logged = None,
             Some(_) => {}
@@ -990,6 +1040,11 @@ fn show(
         }
     }
     let key = (talk.id, talk.entry, talk.shown_ms, talk.auto);
+    if talk.shown_ms == 0 {
+        screen.showing = Some(key);
+        facts.0.remove("dialogue");
+        return;
+    }
     if screen.showing == Some(key) {
         if let Some(fact) = facts.0.get_mut("dialogue") {
             fact["answering"] = serde_json::json!(answering(talk));

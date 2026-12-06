@@ -36,6 +36,86 @@ A power or feat that a mod adds at a place in the table where the game
 already has one keeps working. kjk finds the powers and feats its own rules
 know by their names in the table, not by their place in it.
 
+## New powers that act as the game's own
+
+A mod made for kjk can add a power that kjk casts as one of the game's own
+powers. For example, the sample mod Storm Bolt adds a power that kjk casts
+as Force Lightning. Storm Bolt deals the same damage as Force Lightning,
+but it uses 15 Force points instead of 20. Enemies who know Storm Bolt use
+it as they use Force Lightning.
+
+Such a mod lists its powers in a `powers` folder, as
+`docs/modding-sdk/tier1-spec.md` describes. A mod cannot change how kjk
+casts the game's own powers. When two mods make the same power act as
+different game powers, the mod loaded last decides.
+
+## New lightsaber styles
+
+A mod made for kjk can add a lightsaber style. A mod's style is a variant
+of one of the five styles the game has: the fast, medium, strong, dual and
+staff styles. The mod sets three numbers for its style, each as a part of
+the base style's number. The first is the damage of each blow. The second
+is the time each swing takes. The third is the block points each block of
+a blade blow spends. Blocks of blaster bolts and of beasts' attacks
+spend the base style's block points. Each number may be from half to twice the base style's. For
+example, the sample mod Form Zero adds a variant of the medium style that
+deals 90% of its damage, takes 110% of its time for each swing, and spends
+80% of its block points on each block.
+
+The mod also names the characters who fight in its style: the player's
+character, creatures by their template, or creatures by their tag. Such a
+character fights in the style while it holds any melee blade in the base
+style. That includes lightsabers, vibroblades, swords, and quarterstaffs.
+A style that does not name the player's character never applies to it.
+
+A mod's style needs the Advanced combat rules and Movie Duels, because the
+style stands in a copy of one of Movie Duels' stance sets. Without Movie
+Duels no character fights in a mod's style. A mod cannot give its style
+moves or animations of its own. When two mods add a style with the same
+name, the mod loaded last decides.
+
+Such a mod lists its styles in a `styles` folder, as
+`docs/modding-sdk/tier1-spec.md` describes.
+
+## Scripts, text and numbers in a mod made for kjk
+
+A mod made for kjk can ship its scripts as source code. kjk compiles every
+`.nss` file in the mod's folder and in its `override` folder when it loads
+the mod, so the mod needs no compiled `.ncs` files. When a script does not
+compile, kjk does not load the mod and names the file and the line.
+
+A script can name a row that a mod adds to a table by the row's label. For
+example, `ROW_POISON_SITH_BLEED` is the number of the row `SITH_BLEED` in
+`poison.2da`. kjk writes in the number the row has after every mod's rows
+are added, so a second mod that adds rows to the same table does not break
+the script.
+
+A mod can add its own text to the game. It lists the lines in a `text`
+folder, and its table rows name them:
+
+```toml
+# text/strings.toml
+[lines]
+name = "Force Bleed"
+
+# records/spells.rec.toml
+record = "tsl:2da/spells/SITH_BLEED"
+[fields]
+name = "@sith-bleed.name"
+```
+
+A mod can also keep numbers of its own in its rule files, under its own
+name:
+
+```toml
+# rules/balance.toml
+[mods.sith-bleed]
+saber_bonus = 10
+```
+
+The sample mod Sith Bleed in `samples/mods/sith-bleed` uses all three.
+`docs/modding-sdk/tier1-spec.md` describes the rules.
+
 ## KOTOR 2's powers and feats in a modded KOTOR 1
 
 kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are
@@ -162,8 +242,4 @@ with other mods cannot join.
 
 ## Saves
 
-A kjk save names powers and feats by their place in kjk's own numbering.
-When you install or remove a mod that adds powers or feats, a save made
-before may name other powers or feats than the ones the character had.
-Saves made before kjk's version of 17 November 2026 on a game with such
-mods installed may do the same.
+A kjk save records the campaign's power and feat table labels alongside each character's known powers, feats, active Force form, action bar slots, item-use picks, worn gear bonuses, companions, and carried items. When you add, reorder, or remove a mod that changes powers or feats and load an earlier save, kjk matches each saved power and feat back to its new row by table label instead of letting your character's powers shift. Any power or feat whose mod was removed is cleared cleanly and logged in `kjk.log`. Saves written before this update have no label table attached and continue to load using their saved row numbers.

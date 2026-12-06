@@ -348,18 +348,22 @@ impl Rig {
                 }
             },
             Some(fight) => {
+                let is_hostile = |_: u32| true;
                 let mut arms = Arms {
                     fighter: &mut fight.fighter,
                     kit: &fight.kit,
                     player: fight.player,
                     keyed: fight.player,
                     others: &fight.others,
+                    is_hostile: &is_hostile,
                     rng: &mut fight.rng,
                     enemy: fight.enemy,
                     at_rest: false,
                     drew: false,
                     rules: Default::default(),
                     targeted: false,
+                    id: crate::snapshot::SimId(0),
+                    moves: crate::hooks::MoveSite::none(),
                 };
                 match stepped {
                     None => motion::move_body(

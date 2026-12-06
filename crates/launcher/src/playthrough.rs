@@ -1422,6 +1422,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                         snapshot: last.clone(),
                         script: world.script_state().clone(),
                         stances: world.stance_ids(),
+                        power_labels: world.power_labels(),
+                        feat_labels: world.feat_labels(),
                     };
                     // Whole or not at all: a chain starts the route after
                     // it as soon as the file is there.
@@ -2788,6 +2790,15 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                             Some(d) if d.toughness.hostile => {
                                                 state.state != sim::look::DEFAULT
                                             }
+                                            Some(d) if d.kind == ObjectKind::Door => {
+                                                // Force fields with `KeyRequired` (such as `233tel`
+                                                // `TelosDoor2` opened via `a_ffield_baodur`) keep
+                                                // `Locked = 1` when `ActionUnlockObject` rejects
+                                                // `KeyRequired` and `ActionOpenDoor` opens them.
+                                                state.lock == sim::lock::UNLOCKED
+                                                    || (d.lock.as_ref().is_some_and(|l| l.key_required)
+                                                        && state.state != 0)
+                                            }
                                             _ => state.lock == sim::lock::UNLOCKED,
                                         };
                                     }
@@ -3127,7 +3138,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             let keeping: Vec<sim::SimId> = at_hand.iter().map(|keeper| keeper.id).collect();
                             let foes =
                                 fight_foes(hostiles(&here, &world, me.position, reach_m), [me.position, from], *radius, &keeping);
-                            let foe = chase.pick(me.position, foes, |foe| {
+                            let foe = chase.pick(me.position, swing_reach_m(&me), foes, |foe| {
                                 !in_way_out(foe.1)
                                     && !chase.given_up(&here, &player, foe.0)
                                     && reach.gettable(&here, &player, me.position, *foe, now)
@@ -3142,6 +3153,20 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                             }
                             let coming = talk_coming(&world.script_state().actions, &party);
                             match foe {
+                                // A post-fight conversation when the fight has already taken place
+                                // and the route's next goal (past any queued `say`/`pick`) is a `talk`:
+                                // hand off to the route's `say`/`talk` goals instead of swallowing the
+                                // conversation (and any chained scenes after it) inside `fight`
+                                // (Khoonda's `k_battle_death` starts Terena's talk 2.1 s after the last
+                                // mercenary falls, just past `QUIET_MS`, and chains into Vrook and
+                                // `lrn_form`).
+                                None if !fight_first
+                                    && fought
+                                    && next_is_talk
+                                    && (talking.is_some() || coming) =>
+                                {
+                                    met = true;
+                                }
                                 // A scene's conversation still playing, or
                                 // coming: its end may start the fight (a
                                 // raid's "Attack!"), so no quiet yet.
@@ -3470,7 +3495,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     };
                     let foe_back = (!matches!(goal, Goal::Fight(_)) && talking.is_none())
                         .then(|| hostiles(&here, &world, me.position, reach_back))
-                        .and_then(|foes| back.pick(me.position, foes,|(id, at)| {
+                        .and_then(|foes| back.pick(me.position, swing_reach_m(&me), foes, |(id, at)| {
                             let d = flat(*at, me.position);
                             let near = d <= BLOCKER_M;
                             // Beyond `FIGHT_NEAR_M` only one at close

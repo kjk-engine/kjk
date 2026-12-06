@@ -116,6 +116,8 @@ pub fn kitchen_sink() -> (Level, Save) {
         snapshot: run.world.snapshot(),
         script: run.world.script_state().clone(),
         stances: run.world.stance_ids(),
+        power_labels: run.world.power_labels(),
+        feat_labels: run.world.feat_labels(),
     };
     fill(&mut save, &ground);
     (ground, save)
@@ -213,11 +215,14 @@ fn fill(save: &mut Save, ground: &Level) {
     script.heartless.insert(2);
     script.listening.insert(2);
     script.uncommandable.insert(2);
-    script.unoriented.insert(2);
+    script.orient_on_click.insert(2, false);
+    script.orient_on_click.insert(3, true);
     script.lock_turn.insert(2);
     script.lock_head.insert(2);
     script.always_update.insert(2);
     script.pazaak_won = true;
+    script.credits_started = true;
+    script.seen_templates.insert("g_i_datapad001".into());
     script.last_detect_ms = 2_000;
     script.next = 9;
     script.next_effect = 3;
@@ -229,6 +234,7 @@ fn fill(save: &mut Save, ground: &Level) {
     script.galaxy.available.extend([1, 2]);
     script.galaxy.selectable.insert(1);
     script.galaxy.selected = Some(1);
+    script.galaxy.current = Some(2);
     script.stealth_xp.insert(
         GROUND.into(),
         crate::script::StealthXp {
@@ -275,6 +281,32 @@ fn fill(save: &mut Save, ground: &Level) {
             template_data: Some(crate::pack::creature_bytes(&facts).into()),
         },
     );
+}
+
+/// The kitchen sink `sink` as v0.25.0-rc.2 saved a game that it had loaded
+/// from v0.25.0-rc.1, and the template its companion should have once that
+/// save is loaded. The companion's template has a sheet, written in the
+/// layout from before the Wrist Launcher's item slot, but the save is
+/// written with this build's versions. rc.2 left such templates as they
+/// were, then could not read them back (`migrate::save`).
+pub fn resaved_companion(sink: &Save) -> (Vec<u8>, Vec<u8>) {
+    let mut save = sink.clone();
+    let npc = save
+        .script
+        .party
+        .available
+        .get_mut(&0)
+        .expect("the kitchen sink keeps a companion");
+    let bytes = npc.template_data.as_deref().expect("its template");
+    let mut facts = crate::pack::creature_of(bytes, crate::wire::Versions::THIS_BUILD)
+        .expect("its template reads");
+    facts.sheet = Some(crate::combat::sheet::Sheet::dev_soldier());
+    let before = crate::wire::Versions {
+        snapshot: crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1 - 1,
+        ..crate::wire::Versions::THIS_BUILD
+    };
+    npc.template_data = Some(crate::pack::creature_bytes_as(&facts, before).into());
+    (save.encode(), crate::pack::creature_bytes(&facts))
 }
 
 /// The module the kitchen sink left before the proving ground, kept in its
@@ -429,7 +461,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         locations: _,
         last: _,
         uncommandable: _,
-        unoriented: _,
+        orient_on_click: _,
         lock_turn: _,
         lock_head: _,
         always_update: _,
@@ -496,10 +528,14 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         button_mash: _,
         subscreen: _,
         hints: _,
+        credits_started: _,
+        seen_templates: _,
+        seed_seen_datapads: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
-        delayed, next, bench_up, actions, locations, last, uncommandable, unoriented,
+        delayed, next, bench_up, actions, locations, last, uncommandable,
+        orient_on_click,
         lock_turn, lock_head, always_update, occupants, spawned, perceived, rounds, effects,
         spell_events, applied,
         removed, bashes, next_effect, listening, patterns, items, next_item,
@@ -509,7 +545,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         perception, stealth_xp, stealth_loss, pazaak, pazaak_won, components,
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
-        cost_multipliers, button_mash, subscreen, hints,
+        cost_multipliers, button_mash, subscreen, hints, credits_started, seen_templates,
     );
     out
 }

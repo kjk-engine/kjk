@@ -43,7 +43,7 @@ pub struct Quad {
 }
 
 /// A pixel's luminance (Rec. 601), which a grey quad (`Quad::grey`) shows
-/// in place of its colour. The game's shader (`ui.wgsl`) uses the same
+/// in place of its colour. The game's shader (`ui.wesl`) uses the same
 /// weights.
 pub const LUMINANCE: [f32; 3] = [0.299, 0.587, 0.114];
 

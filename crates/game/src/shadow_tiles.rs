@@ -3,7 +3,7 @@
 //! the lamps and the sun that light them most (`shadows::tile_lights`). The
 //! placeables get kept tiles under the area's lamps and sun that light them
 //! most (`shadows::kept_lights`). The surface shader reads a tile instead of
-//! tracing a character's capsules or a placeable's box (`odyssey.wgsl`'s
+//! tracing a character's capsules or a placeable's box (`odyssey.wesl`'s
 //! `tile_visibility`). A tile is drawn from the caster's own meshes, so a
 //! character's shadow has hands, a weapon and a robe, and a plant's has
 //! leaves.
@@ -87,6 +87,7 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::render::MainWorld;
 use bevy::render::diagnostic::RecordDiagnostics;
+use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy::render::mesh::allocator::MeshAllocator;
 use bevy::render::mesh::{RenderMesh, RenderMeshBufferInfo};
 use bevy::render::render_asset::RenderAssets;
@@ -96,11 +97,12 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
     BufferId, BufferUsages, CachedRenderPipelineId, CompareFunction, DepthStencilState, Extent3d,
-    FragmentState, LoadOp, Operations, PipelineCache, PrimitiveState, RawBufferVec,
-    RenderPassDepthStencilAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
-    SamplerBindingType, ShaderStages, StoreOp, TextureDimension, TextureFormat, TextureId,
-    TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
-    VertexFormat, VertexState, VertexStepMode,
+    FragmentState, LoadOp, MultisampleState, Operations, PipelineCache, PrimitiveState,
+    RawBufferVec, RawRenderPipelineDescriptor, RawVertexState, RenderPassDepthStencilAttachment,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, SamplerBindingType,
+    ShaderModuleDescriptor, ShaderSource, ShaderStages, StoreOp, TextureDimension, TextureFormat,
+    TextureId, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
+    TextureViewDimension, VertexFormat, VertexState, VertexStepMode,
 };
 use bevy::render::renderer::{
     RenderContext, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
@@ -119,11 +121,69 @@ const SHADER: Handle<Shader> = uuid_handle!("6d2f8a41-c3b7-4e95-a0d1-58e7b9f2c34
 /// The tiles' atlas, which every Odyssey material reads.
 pub const ATLAS: Handle<Image> = uuid_handle!("e4a19c73-2b85-4f0d-9c6e-17d3a8b5f902");
 
-/// How many texels a side each layer of the atlas has.
+/// How many texels a side each layer of the default atlas has.
 pub const ATLAS_SIZE: u32 = 2048;
 
-/// How many texels a side a character's tile has.
+/// How many texels a side a character's tile has in the default atlas.
 pub const TILE_SIZE: u32 = 256;
+
+/// VRAM-tiered configuration for the shadow tile atlas (`ATLAS`).
+#[derive(Resource, ExtractResource, Clone, Copy, Debug, PartialEq, Eq)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct ShadowAtlasConfig {
+    pub atlas_size: u32,
+    pub tile_size: u32,
+    pub least_kept: u32,
+    pub most_kept: u32,
+}
+
+impl Default for ShadowAtlasConfig {
+    fn default() -> Self {
+        Self::from_env()
+    }
+}
+
+impl ShadowAtlasConfig {
+    pub fn high_tier() -> Self {
+        Self {
+            atlas_size: 2048,
+            tile_size: 256,
+            least_kept: 64,
+            most_kept: 256,
+        }
+    }
+
+    pub fn low_vram_tier() -> Self {
+        Self {
+            atlas_size: 1024,
+            tile_size: 128,
+            least_kept: 32,
+            most_kept: 128,
+        }
+    }
+
+    pub fn from_env() -> Self {
+        let low_vram = std::env::var("KJK_LOW_VRAM").as_deref() == Ok("1")
+            || std::env::var("KJK_SHADOW_ATLAS_SIZE").as_deref() == Ok("1024");
+        if low_vram {
+            Self::low_vram_tier()
+        } else {
+            Self::high_tier()
+        }
+    }
+
+    pub fn atlas_bytes(self) -> u64 {
+        // Depth16Unorm (2 bytes/texel) * 2 array layers.
+        u64::from(self.atlas_size) * u64::from(self.atlas_size) * 4
+    }
+}
+
+pub(crate) fn dirty_cache_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("KJK_TILE_DIRTY_CACHE").as_deref() != Ok("off"))
+}
+
+const CLEAR_SHADER: &str = "@vertex fn main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> { let x = f32(i32(i) & 1) * 4.0 - 1.0; let y = f32(i32(i) & 2) * 2.0 - 1.0; return vec4<f32>(x, y, 1.0, 1.0); }";
 
 /// The atlas's layer of the characters' tiles, drawn every frame.
 pub const CHARACTERS_LAYER: u32 = 0;
@@ -139,12 +199,30 @@ const DEPTH: TextureFormat = TextureFormat::Depth16Unorm;
 /// few frames after it is first asked for.
 const KEPT_WAIT: u32 = 120;
 
-/// Where character tile `slot` lies in the atlas: x and y its corner, z and
-/// w its size, in texels. The slots fill the layer row by row.
-pub fn slot_rect(slot: usize) -> UVec4 {
-    let across = (ATLAS_SIZE / TILE_SIZE) as usize;
+/// Where character tile `slot` lies in the atlas for `cfg`: x and y its
+/// corner, z and w its size, in texels. The slots fill the layer row by row.
+pub fn slot_rect_for(slot: usize, cfg: ShadowAtlasConfig) -> UVec4 {
+    let across = (cfg.atlas_size / cfg.tile_size).max(1) as usize;
     let (column, row) = ((slot % across) as u32, (slot / across) as u32);
-    UVec4::new(column * TILE_SIZE, row * TILE_SIZE, TILE_SIZE, TILE_SIZE)
+    UVec4::new(
+        column * cfg.tile_size,
+        row * cfg.tile_size,
+        cfg.tile_size,
+        cfg.tile_size,
+    )
+}
+
+/// Where character tile `slot` lies in the default 2048 atlas.
+pub fn slot_rect(slot: usize) -> UVec4 {
+    slot_rect_for(slot, ShadowAtlasConfig::high_tier())
+}
+
+fn slot_index_of(rect: UVec4, cfg: ShadowAtlasConfig) -> Option<usize> {
+    let across = (cfg.atlas_size / cfg.tile_size).max(1);
+    let col = rect.x / cfg.tile_size.max(1);
+    let row = rect.y / cfg.tile_size.max(1);
+    let idx = (row * across + col) as usize;
+    (idx < crate::shadows::TILES).then_some(idx)
 }
 
 /// The CPU time one step of the tile pass took, added up since the dump
@@ -199,6 +277,10 @@ static STALE: AtomicBool = AtomicBool::new(false);
 static KEPT_DRAWN: AtomicU64 = AtomicU64::new(0);
 /// The draw calls the kept layer took when last drawn.
 static KEPT_CALLS: AtomicU64 = AtomicU64::new(0);
+static L0_TILES_DRAWN: AtomicU64 = AtomicU64::new(0);
+static L0_TILES_REUSED: AtomicU64 = AtomicU64::new(0);
+static L0_PARTIAL_PASSES: AtomicU64 = AtomicU64::new(0);
+static L0_FULL_PASSES: AtomicU64 = AtomicU64::new(0);
 
 /// How a draw's vertices are placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -225,6 +307,8 @@ struct TileDraw {
     /// one, where it is placed. A skinned mesh has one for each joint. A
     /// shadow mesh has one for each node of its model that places a vertex.
     first: u32,
+    /// How many matrices in `matrices` belong to this draw.
+    mat_count: u16,
     /// The texture whose alpha cuts the mesh's shadow (`casts`).
     cut: Option<AssetId<Image>>,
 }
@@ -615,8 +699,8 @@ fn track_meshes(
     }
     for (entity, tag) in &tagged {
         models.forget(entity);
-        if tag.0 & OWNER_TAG != 0 {
-            let model = tag.0 & !OWNER_TAG;
+        if tag.value & OWNER_TAG != 0 {
+            let model = tag.value & !OWNER_TAG;
             models.of.entry(model).or_default().push(entity);
             models.model_of.insert(entity, model);
         }
@@ -627,13 +711,16 @@ pub struct ShadowTilesPlugin;
 
 impl Plugin for ShadowTilesPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "shadow_tiles.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "shadow_tiles.wesl", crate::shader_checks::wesl);
         skin_once::build(app);
+        let cfg = ShadowAtlasConfig::from_env();
         let _ = app
             .world_mut()
             .resource_mut::<Assets<Image>>()
-            .insert(&ATLAS, atlas());
-        app.init_resource::<TileJobs>()
+            .insert(&ATLAS, atlas_for(cfg));
+        app.insert_resource(cfg)
+            .add_plugins(ExtractResourcePlugin::<ShadowAtlasConfig>::default())
+            .init_resource::<TileJobs>()
             .init_resource::<KeptJobs>()
             .init_resource::<ModelMeshes>()
             .init_resource::<HeldReach>()
@@ -659,9 +746,14 @@ impl Plugin for ShadowTilesPlugin {
             .add_systems(ExtractSchedule, extract)
             .add_systems(RenderStartup, (init, skin_once::init))
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareBindGroups))
+            // The GPU load meter's first timestamp is queued in `Begin`. The
+            // atlas pass must be queued after it, or the meter leaves the pass
+            // out of the frame's GPU time. The two systems share no data, so
+            // only this explicit order keeps them in turn on Bevy 0.20.
             .add_systems(
                 RenderGraph,
                 draw.in_set(RenderGraphSystems::Render)
+                    .after(RenderGraphSystems::Begin)
                     .before(bevy::core_pipeline::schedule::camera_driver),
             );
     }
@@ -670,11 +762,11 @@ impl Plugin for ShadowTilesPlugin {
 /// The atlas: a depth texture of two layers that the pass draws into and
 /// the surface shader reads through a comparison sampler. A texel left
 /// clear is at depth 1, where nothing blocks the light.
-fn atlas() -> Image {
+fn atlas_for(cfg: ShadowAtlasConfig) -> Image {
     let mut image = Image::new_uninit(
         Extent3d {
-            width: ATLAS_SIZE,
-            height: ATLAS_SIZE,
+            width: cfg.atlas_size,
+            height: cfg.atlas_size,
             depth_or_array_layers: 2,
         },
         TextureDimension::D2,
@@ -753,9 +845,10 @@ struct Sources<'w, 's> {
 #[allow(clippy::type_complexity)]
 fn gather(
     (plan, kept_plan, kept): (Res<TilePlan>, Res<KeptPlan>, Res<KeptJobs>),
-    (slots, rays): (
+    (slots, rays, cfg): (
         Res<CasterSlots>,
         Option<Res<crate::ray_structures::RayQueries>>,
+        Res<ShadowAtlasConfig>,
     ),
     sources: Sources,
     mut jobs: ResMut<TileJobs>,
@@ -768,6 +861,10 @@ fn gather(
     jobs.draws.clear();
     jobs.matrices.clear();
     jobs.rays.clear();
+    crate::render_facts::note(
+        crate::render_facts::Fact::ShadowAtlasKib,
+        (cfg.atlas_bytes() / 1024) as u32,
+    );
     // While the structures are traced, every caster's meshes are listed
     // for its structure. No caster has tiles then.
     let casters: &[usize] = if rays.is_some_and(|rays| rays.traced) {
@@ -782,6 +879,7 @@ fn gather(
             (true, casters),
             (&mut jobs.tiles, &mut jobs.draws, &mut jobs.matrices),
             &mut jobs.rays,
+            cfg.atlas_size,
         );
     }
     // The same draws as the frame before keep the render world's draw
@@ -801,6 +899,8 @@ fn gather(
         facts.0.insert(
             "shadow_tiles".into(),
             serde_json::json!({
+                "atlas_size": cfg.atlas_size,
+                "atlas_bytes": cfg.atlas_bytes(),
                 "tiles": jobs.tiles.len(),
                 "draws": jobs.draws.len(),
                 "skinned_draws": of(Kind::Skinned),
@@ -816,7 +916,7 @@ fn gather(
                 "cut_draws": cut,
                 // The matrices that place the meshes, past the two of
                 // each tile.
-                "joints": jobs.matrices.len() - 2 * jobs.tiles.len(),
+                "joints": jobs.matrices.len().saturating_sub(2 * jobs.tiles.len()),
                 // Draw calls a frame, over the frames since the last dump.
                 "calls": calls,
                 // How many times the draw calls were made anew since the
@@ -824,6 +924,10 @@ fn gather(
                 // matrix had changed.
                 "remade": REMADE.swap(0, Ordering::Relaxed),
                 "still_frames": STILL.swap(0, Ordering::Relaxed),
+                "l0_tiles_drawn": L0_TILES_DRAWN.swap(0, Ordering::Relaxed),
+                "l0_tiles_reused": L0_TILES_REUSED.swap(0, Ordering::Relaxed),
+                "l0_partial_passes": L0_PARTIAL_PASSES.swap(0, Ordering::Relaxed),
+                "l0_full_passes": L0_FULL_PASSES.swap(0, Ordering::Relaxed),
                 // Each step's mean CPU time since the last dump, in
                 // microseconds: gather on the main thread, the rest on the
                 // render thread.
@@ -850,7 +954,12 @@ fn gather(
 }
 
 /// Lists the kept tiles' meshes when their plan changes.
-fn gather_kept(kept_plan: Res<KeptPlan>, sources: Sources, mut kept: ResMut<KeptJobs>) {
+fn gather_kept(
+    kept_plan: Res<KeptPlan>,
+    cfg: Res<ShadowAtlasConfig>,
+    sources: Sources,
+    mut kept: ResMut<KeptJobs>,
+) {
     if !kept_plan.is_changed() {
         return;
     }
@@ -865,6 +974,7 @@ fn gather_kept(kept_plan: Res<KeptPlan>, sources: Sources, mut kept: ResMut<Kept
         (false, &[]),
         (&mut kept.tiles, &mut kept.draws, &mut kept.matrices),
         &mut Vec::new(),
+        cfg.atlas_size,
     );
     let cut = kept.draws.iter().filter(|draw| draw.cut.is_some()).count();
     kept.counted = (kept.draws.len(), cut);
@@ -896,11 +1006,12 @@ fn draws_of(
     (characters, casters): (bool, &[usize]),
     (tiles, draws, joints): (&mut Vec<(UVec4, Mat4)>, &mut Vec<TileDraw>, &mut Vec<Mat4>),
     rays: &mut Vec<RayDraw>,
+    atlas_size: u32,
 ) {
     tiles.extend(plan.iter().map(|tile| (tile.rect, tile.view_proj)));
     for tile in plan {
         joints.push(tile.view_proj);
-        joints.push(tile_fit(tile.rect));
+        joints.push(tile_fit(tile.rect, atlas_size));
     }
     let mut found: Vec<Found> = Vec::new();
     // Each shadow mesh met, and how many of its meshes cast now. The count
@@ -982,10 +1093,11 @@ fn draws_of(
                 met.2 = 0;
                 continue;
             };
-            let first = match placed_at.iter().find(|placed| placed.0 == root) {
-                Some(&(_, first)) => first,
+            let (first, mat_count) = match placed_at.iter().find(|placed| placed.0 == root) {
+                Some(&(.., first)) => (first, shadow.nodes.len() as u16),
                 None => {
                     let first = joints.len() as u32;
+                    let mat_count = shadow.nodes.len() as u16;
                     joints.extend(shadow.nodes.iter().map(|&node| {
                         sources
                             .bones
@@ -993,7 +1105,7 @@ fn draws_of(
                             .map_or(Mat4::IDENTITY, GlobalTransform::to_matrix)
                     }));
                     placed_at.push((root, first));
-                    first
+                    (first, mat_count)
                 }
             };
             draws.extend(its_tiles.clone().map(|tile| TileDraw {
@@ -1001,6 +1113,7 @@ fn draws_of(
                 mesh: its.mesh.id(),
                 kind: Kind::Baked,
                 first,
+                mat_count,
                 cut: its.cut,
             }));
             rays.extend(number.map(|number| RayDraw {
@@ -1020,16 +1133,17 @@ fn draws_of(
                 continue;
             }
             let first = joints.len() as u32;
-            let kind = match mesh.skin {
+            let (kind, mat_count) = match mesh.skin {
                 None => {
                     joints.push(mesh.placed.to_matrix());
-                    Kind::Rigid
+                    (Kind::Rigid, 1u16)
                 }
                 Some(_) if !characters => continue,
                 Some(skin) => {
                     let Some(inverse) = sources.binds.get(&skin.inverse_bindposes) else {
                         continue;
                     };
+                    let count = skin.joints.len().min(inverse.len()) as u16;
                     for (&joint, inverse) in skin.joints.iter().zip(inverse.iter()) {
                         let placed = sources
                             .bones
@@ -1037,7 +1151,7 @@ fn draws_of(
                             .map_or(Mat4::IDENTITY, GlobalTransform::to_matrix);
                         joints.push(placed * *inverse);
                     }
-                    Kind::Skinned
+                    (Kind::Skinned, count)
                 }
             };
             draws.extend(its_tiles.clone().map(|tile| TileDraw {
@@ -1045,6 +1159,7 @@ fn draws_of(
                 mesh: mesh.mesh,
                 kind,
                 first,
+                mat_count,
                 cut: mesh.cut,
             }));
             rays.extend(number.map(|number| RayDraw {
@@ -1093,10 +1208,10 @@ type GpuDraw = [u32; 2];
 /// atlas's: xy scales it, and zw times w is added. The second is the
 /// tile's rectangle in the atlas's texels: xy its first corner, zw its far
 /// one. The other two are not read.
-fn tile_fit(rect: UVec4) -> Mat4 {
+fn tile_fit(rect: UVec4, atlas_size: u32) -> Mat4 {
     let far = (rect.xy() + rect.zw()).as_vec2();
     Mat4::from_cols(
-        place_of(rect),
+        place_of(rect, atlas_size),
         rect.xy().as_vec2().extend(far.x).extend(far.y),
         Vec4::ZERO,
         Vec4::ZERO,
@@ -1106,8 +1221,8 @@ fn tile_fit(rect: UVec4) -> Mat4 {
 /// The move from a tile's clip space into the atlas's for the tile at
 /// `rect` (texels): the tile's square of clip space becomes its
 /// rectangle's.
-fn place_of(rect: UVec4) -> Vec4 {
-    let atlas = ATLAS_SIZE as f32;
+fn place_of(rect: UVec4, atlas_size: u32) -> Vec4 {
+    let atlas = atlas_size as f32;
     let rect = rect.as_vec4();
     Vec4::new(
         rect.z / atlas,
@@ -1139,6 +1254,7 @@ struct Batch {
 pub(crate) struct Pipelines {
     layout: BindGroupLayoutDescriptor,
     cut_layout: BindGroupLayoutDescriptor,
+    clear_pipeline: RenderPipeline,
     ids: HashMap<(MeshVertexBufferLayoutRef, Kind, bool), Option<CachedRenderPipelineId>>,
     cuts: HashMap<AssetId<Image>, BindGroup>,
 }
@@ -1219,6 +1335,41 @@ impl Layer {
         );
         self.bindings = Some((bindings, made_of));
     }
+
+    /// Writes only `self.draws` and binds it against an existing `matrices`
+    /// buffer (used by partial Layer 0 dirty redraws).
+    fn write_draws_with_matrices(
+        &mut self,
+        matrices: Option<&Buffer>,
+        sway: Option<&Buffer>,
+        pipelines: &Pipelines,
+        (cache, device, queue): (&PipelineCache, &RenderDevice, &RenderQueue),
+    ) {
+        if !self.draws.is_empty() {
+            let room = self.draws.len().next_power_of_two();
+            self.draws.reserve(room, device);
+            self.draws.write_buffer(device, queue);
+        }
+        let (Some(matrices), Some(draws), Some(sway)) = (matrices, self.draws.buffer(), sway)
+        else {
+            self.bindings = None;
+            return;
+        };
+        let made_of = [matrices.id(), draws.id(), sway.id()];
+        if self.bindings.as_ref().is_some_and(|(_, of)| *of == made_of) {
+            return;
+        }
+        let bindings = device.create_bind_group(
+            "shadow_tiles_dirty",
+            &cache.get_bind_group_layout(&pipelines.layout),
+            &BindGroupEntries::sequential((
+                matrices.as_entire_binding(),
+                draws.as_entire_binding(),
+                sway.as_entire_binding(),
+            )),
+        );
+        self.bindings = Some((bindings, made_of));
+    }
 }
 
 /// The characters' layer, ready for the pass. `made_of` is the generation
@@ -1231,14 +1382,39 @@ impl Layer {
 /// meshes for their acceleration structures, made with the draw calls.
 /// `posed` is whether the skin-once pass places the vertices again this
 /// frame, which it does when a matrix has changed.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub(crate) struct Ready {
     layer: Layer,
+    dirty_layer: Layer,
+    dirty_rects: Vec<UVec4>,
+    slot_hashes: [Option<u64>; crate::shadows::TILES],
+    last_atlas_id: Option<TextureId>,
+    sway_epoch: u64,
+    full_clear: bool,
     made_of: Option<u64>,
     live: bool,
     still: bool,
     pieces: Vec<RayPiece>,
     posed: bool,
+}
+
+impl Default for Ready {
+    fn default() -> Ready {
+        Ready {
+            layer: Layer::default(),
+            dirty_layer: Layer::default(),
+            dirty_rects: Vec::new(),
+            slot_hashes: [None; crate::shadows::TILES],
+            last_atlas_id: None,
+            sway_epoch: 0,
+            full_clear: true,
+            made_of: None,
+            live: false,
+            still: false,
+            pieces: Vec::new(),
+            posed: false,
+        }
+    }
 }
 
 impl Ready {
@@ -1370,7 +1546,7 @@ pub(crate) struct LayerViews {
     layers: Vec<TextureView>,
 }
 
-fn init(mut commands: Commands) {
+fn init(mut commands: Commands, device: Res<RenderDevice>) {
     // A binding may not be empty, so each buffer holds at least one entry.
     let layout = BindGroupLayoutDescriptor::new(
         "shadow_tiles",
@@ -1396,9 +1572,40 @@ fn init(mut commands: Commands) {
             ),
         ),
     );
+    let clear_shader = device.create_and_validate_shader_module(ShaderModuleDescriptor {
+        label: Some("shadow_tiles_clear"),
+        source: ShaderSource::Wgsl(CLEAR_SHADER.into()),
+    });
+    let clear_pipeline = device.create_render_pipeline(&RawRenderPipelineDescriptor {
+        label: Some("shadow_tiles_clear"),
+        layout: None,
+        vertex: RawVertexState {
+            module: &clear_shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: PrimitiveState {
+            topology: PrimitiveTopology::TriangleList,
+            cull_mode: None,
+            ..default()
+        },
+        depth_stencil: Some(DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(CompareFunction::Always),
+            stencil: default(),
+            bias: default(),
+        }),
+        multisample: MultisampleState::default(),
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    });
     commands.insert_resource(Pipelines {
         layout,
         cut_layout,
+        clear_pipeline,
         ids: HashMap::new(),
         cuts: HashMap::new(),
     });
@@ -1432,6 +1639,10 @@ fn pipeline(
         attributes.push(crate::dangly::SLOT.at_shader_location(7));
         shader_defs.push("DANGLY".into());
     }
+    if kind == Kind::Skinned && layout.0.contains(crate::dangly::SLOT) {
+        attributes.push(crate::dangly::SLOT.at_shader_location(7));
+        shader_defs.push("CLOTH".into());
+    }
     if kind == Kind::Baked {
         attributes.push(PLACE_1.at_shader_location(4));
         attributes.push(PLACE_2.at_shader_location(5));
@@ -1464,6 +1675,7 @@ fn pipeline(
             ..default()
         },
         fragment: Some(FragmentState {
+            constants: Vec::new(),
             shader: SHADER,
             shader_defs,
             entry_point: None,
@@ -1617,12 +1829,48 @@ fn batches_of(
     (batches, gpu, waiting)
 }
 
+fn hash_u64(hash: &mut u64, v: u64) {
+    *hash ^= v;
+    *hash = hash.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+}
+
+struct HashAcc(u64);
+
+impl std::hash::Hasher for HashAcc {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            hash_u64(&mut self.0, u64::from(b));
+        }
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        hash_u64(&mut self.0, i);
+    }
+}
+
+fn hash_val<T: std::hash::Hash>(hash: &mut u64, v: &T) {
+    let mut acc = HashAcc(*hash);
+    v.hash(&mut acc);
+    *hash = acc.0;
+}
+
+fn hash_mat4(hash: &mut u64, m: &Mat4) {
+    for f in m.to_cols_array() {
+        hash_u64(hash, u64::from(f.to_bits()));
+    }
+}
+
 /// Makes the characters' draw calls when their draws have changed, and
 /// writes the matrices for the shaders when any of them has. Makes and
 /// writes the kept layer's when a new plan is ready.
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     mut jobs: ResMut<TileJobs>,
+    cfg: Res<ShadowAtlasConfig>,
     (meshes, allocator, images): (
         Res<RenderAssets<RenderMesh>>,
         Res<MeshAllocator>,
@@ -1653,18 +1901,33 @@ fn prepare(
     let gpu = (&*cache, &*device, &*queue);
     let ready = &mut *ready;
     let jobs = &mut *jobs;
+    if sway.as_ref().is_some_and(|s| s.sent()) {
+        ready.sway_epoch = ready.sway_epoch.wrapping_add(1);
+    }
+    let atlas_id = images.get(&ATLAS).map(|atlas| atlas.texture.id());
+    let atlas_changed = atlas_id != ready.last_atlas_id;
+    if atlas_changed {
+        ready.last_atlas_id = atlas_id;
+        ready.slot_hashes = [None; crate::shadows::TILES];
+    }
     if meshes.is_changed() {
         skin.stir();
     }
     if STALE.swap(false, Ordering::Relaxed) {
         ready.made_of = None;
+        ready.slot_hashes = [None; crate::shadows::TILES];
     }
     ready.live = false;
     ready.still = false;
     ready.posed = false;
+    ready.full_clear = true;
+    ready.dirty_rects.clear();
     if jobs.draws.is_empty() && jobs.rays.is_empty() {
         skin.rest();
         ready.pieces.clear();
+        ready.slot_hashes = [None; crate::shadows::TILES];
+        crate::render_facts::note(crate::render_facts::Fact::L0TilesDrawn, 0);
+        crate::render_facts::note(crate::render_facts::Fact::L0TilesReused, 0);
     } else {
         let remade = ready.made_of != Some(jobs.generation);
         if remade {
@@ -1677,23 +1940,195 @@ fn prepare(
             ready.layer.take(batches, draws);
             ready.pieces = pieces;
             ready.made_of = (waiting == 0).then_some(jobs.generation);
+            if waiting != 0 {
+                ready.slot_hashes = [None; crate::shadows::TILES];
+            }
             REMADE.fetch_add(1, Ordering::Relaxed);
         }
         if !ready.layer.batches.is_empty() || !ready.pieces.is_empty() {
             ready.live = !ready.layer.batches.is_empty();
             // The same draws and matrices as the frame before: the GPU has
             // them, and the layer has their picture.
-            ready.still = !remade && *ready.layer.matrices.values() == jobs.matrices;
-            if ready.still {
+            let matrices_same =
+                !remade && !atlas_changed && *ready.layer.matrices.values() == jobs.matrices;
+            if matrices_same {
+                ready.still = true;
                 STILL.fetch_add(1, Ordering::Relaxed);
+                let reused = jobs.tiles.len() as u64;
+                L0_TILES_REUSED.fetch_add(reused, Ordering::Relaxed);
+                crate::render_facts::note(crate::render_facts::Fact::L0TilesDrawn, 0);
+                crate::render_facts::note(crate::render_facts::Fact::L0TilesReused, reused as u32);
             } else {
                 ready.posed = true;
                 ready.layer.pose(&mut jobs.matrices);
                 ready.layer.write((remade, list), &pipelines, gpu);
                 // A mesh written anew since its job was made: the draw
                 // calls and the jobs are made anew for the next frame.
-                if !skin.refresh((&meshes, &allocator), ready.layer.matrices.buffer(), gpu) {
+                let read = (ready.layer.matrices.buffer(), list);
+                if !skin.refresh((&meshes, &allocator), read, gpu) {
                     ready.made_of = None;
+                    ready.slot_hashes = [None; crate::shadows::TILES];
+                }
+
+                if dirty_cache_enabled()
+                    && ready.made_of.is_some()
+                    && !atlas_changed
+                    && !jobs.tiles.is_empty()
+                    && jobs.rays.is_empty()
+                {
+                    let mut tile_hashes: Vec<u64> = jobs
+                        .tiles
+                        .iter()
+                        .map(|&(rect, view_proj)| {
+                            let mut h = 0xcbf2_9ce4_8422_2325u64;
+                            for c in rect.to_array() {
+                                hash_u64(&mut h, u64::from(c));
+                            }
+                            hash_mat4(&mut h, &view_proj);
+                            h
+                        })
+                        .collect();
+                    let mats = ready.layer.matrices.values();
+                    for draw in &jobs.draws {
+                        let Some(h) = tile_hashes.get_mut(draw.tile as usize) else {
+                            continue;
+                        };
+                        hash_val(h, &draw.mesh);
+                        hash_u64(h, draw.kind as u64);
+                        hash_u64(h, u64::from(draw.mat_count));
+                        hash_u64(h, draw.cut.is_some() as u64);
+                        if let Some(id) = draw.cut {
+                            hash_val(h, &id);
+                        }
+                        if sway.as_ref().is_some_and(|s| s.run_of(draw.mesh).is_some()) {
+                            hash_u64(h, ready.sway_epoch);
+                        }
+                        let start = draw.first as usize;
+                        let end = start.saturating_add(usize::from(draw.mat_count));
+                        if let Some(slice) = mats.get(start..end) {
+                            for m in slice {
+                                hash_mat4(h, m);
+                            }
+                        }
+                    }
+
+                    let mut dirty_flags = vec![false; jobs.tiles.len()];
+                    let mut dirty_rects = Vec::new();
+                    let mut next_hashes = [None; crate::shadows::TILES];
+                    let mut all_slots_valid = true;
+                    for (t_idx, &(rect, _)) in jobs.tiles.iter().enumerate() {
+                        let Some(atlas_slot) = slot_index_of(rect, *cfg) else {
+                            all_slots_valid = false;
+                            break;
+                        };
+                        let h = tile_hashes[t_idx];
+                        next_hashes[atlas_slot] = Some(h);
+                        if ready.slot_hashes[atlas_slot] != Some(h) {
+                            dirty_flags[t_idx] = true;
+                            dirty_rects.push(rect);
+                        }
+                    }
+
+                    if all_slots_valid {
+                        let dirty_count = dirty_rects.len();
+                        let active_count = jobs.tiles.len();
+                        ready.slot_hashes = next_hashes;
+                        if dirty_count == 0 {
+                            ready.still = true;
+                            ready.full_clear = false;
+                            STILL.fetch_add(1, Ordering::Relaxed);
+                            L0_TILES_REUSED.fetch_add(active_count as u64, Ordering::Relaxed);
+                            crate::render_facts::note(crate::render_facts::Fact::L0TilesDrawn, 0);
+                            crate::render_facts::note(
+                                crate::render_facts::Fact::L0TilesReused,
+                                active_count as u32,
+                            );
+                        } else if dirty_count * 4 >= active_count * 3 {
+                            ready.full_clear = true;
+                            L0_TILES_DRAWN.fetch_add(active_count as u64, Ordering::Relaxed);
+                            L0_FULL_PASSES.fetch_add(1, Ordering::Relaxed);
+                            crate::render_facts::note(
+                                crate::render_facts::Fact::L0TilesDrawn,
+                                active_count as u32,
+                            );
+                            crate::render_facts::note(crate::render_facts::Fact::L0TilesReused, 0);
+                        } else {
+                            let all_draws = ready.layer.draws.values();
+                            let mut dirty_draws = Vec::new();
+                            let mut dirty_batches = Vec::new();
+                            for batch in &ready.layer.batches {
+                                let start = dirty_draws.len() as u32;
+                                let range =
+                                    batch.instances.start as usize..batch.instances.end as usize;
+                                if let Some(slice) = all_draws.get(range) {
+                                    for &[tile_idx, first_mat] in slice {
+                                        if dirty_flags
+                                            .get(tile_idx as usize)
+                                            .copied()
+                                            .unwrap_or(true)
+                                        {
+                                            dirty_draws.push([tile_idx, first_mat]);
+                                        }
+                                    }
+                                }
+                                let end = dirty_draws.len() as u32;
+                                if end > start {
+                                    dirty_batches.push(Batch {
+                                        pipeline: batch.pipeline,
+                                        cut: batch.cut,
+                                        mesh: batch.mesh,
+                                        layout: batch.layout.clone(),
+                                        posed: batch.posed,
+                                        instances: start..end,
+                                    });
+                                }
+                            }
+                            ready.dirty_layer.take(dirty_batches, dirty_draws);
+                            ready.dirty_layer.write_draws_with_matrices(
+                                ready.layer.matrices.buffer(),
+                                list,
+                                &pipelines,
+                                gpu,
+                            );
+                            if ready.dirty_layer.bindings.is_some() {
+                                ready.full_clear = false;
+                                ready.dirty_rects = dirty_rects;
+                                let reused = active_count - dirty_count;
+                                L0_TILES_DRAWN.fetch_add(dirty_count as u64, Ordering::Relaxed);
+                                L0_TILES_REUSED.fetch_add(reused as u64, Ordering::Relaxed);
+                                L0_PARTIAL_PASSES.fetch_add(1, Ordering::Relaxed);
+                                crate::render_facts::note(
+                                    crate::render_facts::Fact::L0TilesDrawn,
+                                    dirty_count as u32,
+                                );
+                                crate::render_facts::note(
+                                    crate::render_facts::Fact::L0TilesReused,
+                                    reused as u32,
+                                );
+                            }
+                        }
+                    } else {
+                        ready.slot_hashes = [None; crate::shadows::TILES];
+                        L0_TILES_DRAWN.fetch_add(jobs.tiles.len() as u64, Ordering::Relaxed);
+                        L0_FULL_PASSES.fetch_add(1, Ordering::Relaxed);
+                        crate::render_facts::note(
+                            crate::render_facts::Fact::L0TilesDrawn,
+                            jobs.tiles.len() as u32,
+                        );
+                        crate::render_facts::note(crate::render_facts::Fact::L0TilesReused, 0);
+                    }
+                } else {
+                    ready.slot_hashes = [None; crate::shadows::TILES];
+                    let active = jobs.tiles.len();
+                    L0_TILES_DRAWN.fetch_add(active as u64, Ordering::Relaxed);
+                    if active > 0 {
+                        L0_FULL_PASSES.fetch_add(1, Ordering::Relaxed);
+                    }
+                    crate::render_facts::note(
+                        crate::render_facts::Fact::L0TilesDrawn,
+                        active as u32,
+                    );
+                    crate::render_facts::note(crate::render_facts::Fact::L0TilesReused, 0);
                 }
             }
         }
@@ -1744,6 +2179,46 @@ fn draw_layer(ctx: &mut RenderContext, view: &TextureView, layer: &Layer, drawer
         occlusion_query_set: None,
         multiview_mask: None,
     });
+    draw_batches(&mut pass, layer, drawer)
+}
+
+fn draw_dirty_layer(
+    ctx: &mut RenderContext,
+    view: &TextureView,
+    layer: &Layer,
+    dirty_rects: &[UVec4],
+    atlas_size: u32,
+    drawer: &Drawer,
+) -> u64 {
+    let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
+        label: Some("shadow_tiles_dirty"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(Operations {
+                load: LoadOp::Load,
+                store: StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_render_pipeline(&drawer.pipelines.clear_pipeline);
+    for &rect in dirty_rects {
+        pass.set_scissor_rect(rect.x, rect.y, rect.z, rect.w);
+        pass.draw(0..3, 0..1);
+    }
+    pass.set_scissor_rect(0, 0, atlas_size, atlas_size);
+    draw_batches(&mut pass, layer, drawer)
+}
+
+fn draw_batches<'a>(
+    pass: &mut bevy::render::render_phase::TrackedRenderPass<'a>,
+    layer: &'a Layer,
+    drawer: &'a Drawer<'a>,
+) -> u64 {
     let Some((bindings, _)) = &layer.bindings else {
         return 0;
     };
@@ -1832,6 +2307,7 @@ pub(crate) fn draw(
     ready: Res<Ready>,
     mut kept: ResMut<Kept>,
     mut views: ResMut<LayerViews>,
+    cfg: Res<ShadowAtlasConfig>,
     (pipelines, skin): (Res<Pipelines>, Res<SkinOnce>),
     cache: Res<PipelineCache>,
     images: Res<RenderAssets<GpuImage>>,
@@ -1880,12 +2356,23 @@ pub(crate) fn draw(
         skin.run(ctx.command_encoder(), &cache);
     }
     if characters {
-        let calls = draw_layer(
-            &mut ctx,
-            &views.layers[CHARACTERS_LAYER as usize],
-            &ready.layer,
-            &drawer,
-        );
+        let calls = if new_atlas || ready.full_clear {
+            draw_layer(
+                &mut ctx,
+                &views.layers[CHARACTERS_LAYER as usize],
+                &ready.layer,
+                &drawer,
+            )
+        } else {
+            draw_dirty_layer(
+                &mut ctx,
+                &views.layers[CHARACTERS_LAYER as usize],
+                &ready.dirty_layer,
+                &ready.dirty_rects,
+                cfg.atlas_size,
+                &drawer,
+            )
+        };
         CALLS.fetch_add(calls, Ordering::Relaxed);
         CALL_FRAMES.fetch_add(1, Ordering::Relaxed);
     }

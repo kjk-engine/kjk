@@ -913,8 +913,7 @@ keeps firing.
 Every few seconds, the creature checks that it can still see its target. If
 it cannot, it runs to a spot with a view of the target and waits a moment
 there before it fires again. It never backs away from an enemy with a melee
-weapon. In a cutscene, and in a fight between creatures outside the party,
-it stands its ground.
+weapon. In a cutscene, it stands its ground.
 """
 applies = ["kind:blaster", "kind:rifle", "kind:pistol", "kind:heavy", "kind:creature", "kind:companion"]
 

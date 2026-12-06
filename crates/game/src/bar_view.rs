@@ -55,6 +55,8 @@ pub struct BarUse {
     pub force: Option<u16>,
     /// The button bits the slot in use holds down (`sim::input::buttons`).
     pub buttons: u16,
+    /// The hold bits the slot in use holds down (`sim::holds`).
+    pub holds: u8,
     /// The actions the slot in use sends this frame.
     pub actions: Vec<Action>,
     /// The slot in use, from 0, whether or not the character can use what
@@ -143,9 +145,19 @@ pub(crate) fn with_bar_of<R>(
     level: &sim::Level,
     run: impl FnOnce(&Means, &Rules) -> R,
 ) -> Option<R> {
-    let sheet = crate::cast::worn_sheet(snapshot, body, level);
+    let mut sheet = crate::cast::worn_sheet(snapshot, body, level);
     let fighter = body.fighter.as_ref()?;
     let library = level.scripts().map(|library| &**library);
+    let persona = match body.kind {
+        sim::Kind::Avatar(seat) => sim::persona::of(&snapshot.personas, seat),
+        _ => None,
+    };
+    let instances = sim::Instances::in_snapshot(level, snapshot);
+    let data = instances.of_entity(body);
+    let hands_locked = sim::script::body_hands_locked(library, fighter.look, data, persona);
+    if hands_locked {
+        sheet.items = Default::default();
+    }
     let mines =
         library.is_some_and(|library| sim::traps::party_has_kit(&snapshot.goods, library.items()));
     let devices = library.map_or(Vec::new(), |library| {
@@ -153,7 +165,12 @@ pub(crate) fn with_bar_of<R>(
         sim::inventory::devices(&snapshot.goods, library.items(), sheet.race, rows)
     });
     let device_rows: Vec<u16> = devices.iter().map(|device| device.row).collect();
-    let cost = |row| level.module()?.power_cost(row, &sheet, true, body.position);
+    let shapes = force::Shapes::of(library);
+    let cost = |row| {
+        level
+            .module()?
+            .power_cost(row, &sheet, true, body.position, shapes)
+    };
     let barred = |row| {
         level
             .module()
@@ -305,7 +322,10 @@ pub fn slot_use(
                 out.actions.push(Action::Grenade(GrenadeOrder::Toggle));
             }
         }
-        Content::Item(shelf) => out.buttons = shelf.button(),
+        Content::Item(shelf) => {
+            out.buttons = shelf.button();
+            out.holds = shelf.holds();
+        }
         // The sim lays a mine and turns stealth on or off as its button
         // goes down (`world::covert`), so the button is held with the key.
         Content::Mine => {
@@ -480,7 +500,8 @@ fn use_bar(
         let target = cast_target(rules, content, foe, means.me.0);
         let usable = usable(content, means);
         let busy = !crate::wheel_view::ready(content, means.fighter, means.now_ms);
-        if pressed && usable && queues(content) && (waiting || busy) {
+        let shapes = sim::combat::force::Shapes::of(rules.library);
+        if pressed && usable && queues(content, shapes) && (waiting || busy) {
             return Some(Err(crate::wheel_view::Due::new(
                 content, means, target, None,
             )));
@@ -517,11 +538,12 @@ fn use_bar(
 /// `Power::Drain`, `Power::Grip`) keep feeding `FORCE_POWER` while their
 /// bar key is held so they start as soon as the hand clears and continue
 /// channeling seamlessly; items stay with the item picker (`pick_view`),
-/// which reads their keys itself.
-fn queues(content: Content) -> bool {
+/// which reads their keys itself. `shapes` says which power each row casts
+/// as.
+fn queues(content: Content, shapes: &sim::combat::force::Shapes) -> bool {
     match content {
         Content::Power(row) => !matches!(
-            sim::combat::force::of_row(row),
+            shapes.of_row(row),
             Some((
                 sim::combat::force::Power::Lightning
                     | sim::combat::force::Power::Drain
@@ -1050,10 +1072,11 @@ pub mod probes {
     }
 
     /// The bar setup screen's description of Stun and of Stasis goes on
-    /// with the rulebook's lines, as the abilities page's does. The line on
-    /// the longest a stun lasts is among them, so the player reads the time
-    /// the game plays by beside the time KOTOR's own description gives
-    /// (Discord report, 2026-11-17). Needs KOTOR's install.
+    /// with the rulebook's lines, as the abilities page's does. The
+    /// paragraph on stuns and holds (`force.crowd`), which says the longest a
+    /// hold lasts, is among them, so the player reads the time the game plays
+    /// by beside the time KOTOR's own description gives (Discord report,
+    /// 2026-11-17). Needs KOTOR's install.
     fn rulebook_in_descriptions() -> Result<String, String> {
         use sim::combat::spells::{FORCE_POWER_STASIS as STASIS, FORCE_POWER_STUN as STUN};
         let discovery = crate::discover();
@@ -1061,7 +1084,7 @@ pub mod probes {
             return check(true, "k1: no install".into());
         };
         let longest = rules::applying("spell:FORCE_POWER_STUN")
-            .find(|entry| entry.path == "force.crowd.hold_ms")
+            .find(|entry| entry.path == "force.crowd")
             .map(|entry| {
                 entry
                     .summary
@@ -1069,7 +1092,7 @@ pub mod probes {
                     .collect::<Vec<_>>()
                     .join(" ")
             })
-            .ok_or("the rulebook has no maximum stun time for Stun")?;
+            .ok_or("the rulebook has no paragraph on how long Stun holds")?;
         let stack = ui::screen::Stack::new(ui::screens::open);
         let mut gui = crate::ui_view::Ui::new(stack, Some(assets), Default::default(), true);
         let (sheet, _) = soldier();
@@ -1079,10 +1102,12 @@ pub mod probes {
             mine: None,
             devices: &[],
         };
+        // The description is in the talk table's encoding, as the game's
+        // fonts draw it (the paragraph's "90°" one byte there).
+        let quoted = crate::rulebook_text::game_bytes(&longest);
         let quotes = [STUN, STASIS].map(|row| {
             let told = crate::hud::bar_description(&mut gui, Content::Power(row), &sheet, stock);
-            told.windows(longest.len())
-                .any(|part| part == longest.as_bytes())
+            told.windows(quoted.len()).any(|part| part == quoted)
         });
         check(
             quotes == [true, true],
@@ -1102,6 +1127,7 @@ pub mod probes {
         BarUse {
             force,
             buttons,
+            holds: 0,
             actions,
             held: None,
             // A mine being laid keeps the character still.
@@ -1272,7 +1298,7 @@ pub mod probes {
             ),
         ];
         // Grenades are readied by their press (the cases above). Every
-        // other kind of item holds its button down while the key is held.
+        // other kind of item holds its buttons or hold bits down while held.
         cases.extend(
             Shelf::ALL
                 .into_iter()
@@ -1285,7 +1311,10 @@ pub mod probes {
                         false,
                         true,
                         None,
-                        uses(None, shelf.button(), vec![]),
+                        BarUse {
+                            holds: shelf.holds(),
+                            ..uses(None, shelf.button(), vec![])
+                        },
                     )
                 }),
         );
@@ -1308,13 +1337,14 @@ pub mod probes {
     }
 
     /// Every kind of content.
-    const CONTENTS: [(Content, bool); 9] = [
+    const CONTENTS: [(Content, bool); 10] = [
         (Content::Power(PUSH), true),
         (Content::Power(HEAL), false),
         (Content::Item(Shelf::Medpac), false),
         (Content::Item(Shelf::Stim), false),
         (Content::Item(Shelf::Shield), false),
         (Content::Item(Shelf::Grenade), false),
+        (Content::Item(Shelf::Launcher), false),
         (Content::Mine, false),
         (Content::Stealth, false),
         (Content::Feat(FeatLine::PowerAttack), false),
@@ -1505,9 +1535,10 @@ pub mod probes {
     }
 
     fn channeled_powers_bypass_queue() -> Result<String, String> {
+        let none = sim::combat::force::Shapes::none();
         let bypass = [STORM, LIGHTNING, DEATH_FIELD, KILL]
             .into_iter()
-            .map(|row| (row, queues(Content::Power(row))))
+            .map(|row| (row, queues(Content::Power(row), none)))
             .collect::<Vec<_>>();
         let queued = [
             Content::Power(PUSH),
@@ -1516,7 +1547,7 @@ pub mod probes {
             Content::Mine,
         ]
         .into_iter()
-        .map(queues)
+        .map(|content| queues(content, none))
         .collect::<Vec<_>>();
         check(
             bypass.iter().all(|&(_, q)| !q) && queued.iter().all(|&q| q),

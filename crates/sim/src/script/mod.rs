@@ -75,6 +75,8 @@ pub mod xp;
 pub use actions::DOOR_REACH;
 #[cfg(feature = "probes")]
 pub(crate) use engine::MOVE_TO_LOCATION_RANGE;
+#[cfg(feature = "probes")]
+pub(crate) use engine::chooser_casts;
 pub(crate) use engine::immune_effect;
 pub use engine::{CONVERSATION_RANGE, bound};
 pub use engine::{last, local};
@@ -647,6 +649,26 @@ pub fn body_row(
         .or(persona.map(|persona| persona.appearance))
 }
 
+/// Whether `row` (an `appearance.2da` row) has both weapon hands locked in
+/// `equipslotslocked` and thus cannot equip weapons, throw grenades, or use
+/// hand-operated consumables.
+pub fn row_hands_locked(library: Option<&Library>, row: Option<u16>) -> bool {
+    library.zip(row).is_some_and(|(library, row)| {
+        crate::inventory::slots::hands_locked(library.locked_slots(row))
+    })
+}
+
+/// Whether a creature's body (`look`, `facts`, `persona`) has both weapon
+/// hands locked in `appearance.2da` (`equipslotslocked`).
+pub fn body_hands_locked(
+    library: Option<&Library>,
+    look: crate::combat::Look,
+    facts: Option<&crate::module::ObjectData>,
+    persona: Option<&crate::persona::Persona>,
+) -> bool {
+    row_hands_locked(library, body_row(look, facts, persona))
+}
+
 /// The key of `weapondischarge.2da`'s rows every body shares
 /// (`Library::discharge`), beside those of one `appearance.2da` row.
 pub const ANY_BODY: u16 = u16::MAX;
@@ -785,6 +807,15 @@ pub struct Library {
     /// The digest before the talk-table lines were added to it
     /// (`with_talk`). It is zeros without a talk table.
     untalked: [u8; 32],
+    /// `spells.2da` and `feat.2da` `(row, lowercase label)` tables captured for
+    /// save-game remapping across mod load-order changes (not part of the level digest).
+    power_labels: Vec<(u16, String)>,
+    feat_labels: Vec<(u16, String)>,
+    /// The power shapes that mods give their own `spells.2da` rows
+    /// (`with_shapes`).
+    shapes: crate::combat::force::Shapes,
+    /// The lightsaber styles that mods declare (`with_styles`).
+    styles: crate::combat::saber::styles::ModStyles,
 }
 
 /// A script library's digest, and the digests of parts of it. A co-op
@@ -959,7 +990,79 @@ impl Library {
             digest: *hasher.finalize().as_bytes(),
             text_digest: [0; 32],
             untalked: [0; 32],
+            power_labels: Vec::new(),
+            feat_labels: Vec::new(),
+            shapes: crate::combat::force::Shapes::new(),
+            styles: crate::combat::saber::styles::ModStyles::new(),
         }
+    }
+
+    /// The power shapes that mods give their own `spells.2da` rows, in the
+    /// digest when there are any. Two co-op peers whose mods shape rows
+    /// differently therefore have different level digests.
+    pub fn with_shapes(mut self, shapes: crate::combat::force::Shapes) -> Library {
+        if shapes.is_empty() {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"shapes");
+        for &(row, power, level) in shapes.rows() {
+            hasher.update(&row.to_le_bytes());
+            hasher.update(crate::combat::force::shape_name(power).as_bytes());
+            hasher.update(&[0, level]);
+        }
+        self.shapes = shapes;
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// The power shapes that mods give their own `spells.2da` rows
+    /// (`with_shapes`).
+    pub fn shapes(&self) -> &crate::combat::force::Shapes {
+        &self.shapes
+    }
+
+    /// The lightsaber styles that mods declare, in the digest when there
+    /// are any. Two co-op peers whose mods declare different styles
+    /// therefore have different level digests.
+    pub fn with_styles(mut self, styles: crate::combat::saber::styles::ModStyles) -> Library {
+        if styles.is_empty() {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        styles.digest(&mut hasher);
+        self.styles = styles;
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// The lightsaber styles that mods declare (`with_styles`).
+    pub fn styles(&self) -> &crate::combat::saber::styles::ModStyles {
+        &self.styles
+    }
+
+    /// Attaches canonical `spells.2da` and `feat.2da` row labels for save
+    /// remapping across mod changes (intentionally omitted from `self.digest`).
+    pub fn with_row_labels(
+        mut self,
+        power_labels: Vec<(u16, String)>,
+        feat_labels: Vec<(u16, String)>,
+    ) -> Library {
+        self.power_labels = power_labels;
+        self.feat_labels = feat_labels;
+        self
+    }
+
+    /// `spells.2da` `(row, lowercase label)` pairs for save remapping.
+    pub fn power_labels(&self) -> &[(u16, String)] {
+        &self.power_labels
+    }
+
+    /// `feat.2da` `(row, lowercase label)` pairs for save remapping.
+    pub fn feat_labels(&self) -> &[(u16, String)] {
+        &self.feat_labels
     }
 
     /// The conversations (by lowercase resref) and their voiced lines'
@@ -975,7 +1078,8 @@ impl Library {
         }
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.digest);
-        for (name, dlg) in dialogues {
+        for (name, mut dlg) in dialogues {
+            dialogue::fixes::apply(&name, &mut dlg);
             let mut out = crate::wire::Writer::default();
             crate::pack::encode_dlg(&dlg, &mut out);
             hasher.update(name.as_bytes());
@@ -2686,14 +2790,15 @@ pub(crate) fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Shee
 }
 
 /// Whether the object `made` starts hidden: the latest `EnableRendering` a
-/// script called on it in the step that made it hid it. The object is put in
-/// the world after the step's changes, so it would miss the change otherwise.
+/// script called on it in the step that made it, or else its template's
+/// `WillNotRender`. The object is put in the world after the step's changes,
+/// so it would miss the change otherwise.
 pub(crate) fn made_hidden(made: &Made, changes: &[Change]) -> bool {
     last_change(changes, |change| match *change {
         Change::Render { who, enabled } if who == made.id => Some(!enabled),
         _ => None,
     })
-    .unwrap_or(false)
+    .unwrap_or(made.facts.will_not_render)
 }
 
 /// A faction set at run time (`None`: the sheet's) after a creature joins
@@ -2770,6 +2875,9 @@ pub enum Change {
     /// `who` stops `animation` if it plays it until stopped (`u32::MAX`): a
     /// conversation's looping gesture whose entry has gone.
     StopAnimating { who: ObjectId, animation: u16 },
+    /// `who` drops any non-debilitated looping pose when entering or leaving a
+    /// normal conversation (`ResetDialogPose`), matching `SetDialogAnimations`.
+    ResetDialogPose { who: ObjectId },
     /// `who` struck by a scene's shot that landed without its bolt, its
     /// answer row `row` (`effects::blows::struck`).
     Struck { who: ObjectId, row: u16 },
@@ -4296,8 +4404,8 @@ impl Step<'_> {
         let talent = self.library.spell(row);
         let ms = talent.cast_ms;
         if starting {
-            let able =
-                thing.character.is_some() && (cheat || engine::can_cast(self.view, thing, row));
+            let able = thing.character.is_some()
+                && (cheat || engine::can_cast(self.view, thing, row, self.library));
             // Both executables' cast action ends at once when the items
             // worn bar the power, a cheat's too; the AI picks such a power
             // as it would any other (`ModuleData::power_barred`).
@@ -4348,7 +4456,9 @@ impl Step<'_> {
             {
                 *fake = true;
             }
-            if let Some(cost) = engine::cast_cost(self.view, thing, row).filter(|_| !cheat) {
+            if let Some(cost) =
+                engine::cast_cost(self.view, thing, row, self.library).filter(|_| !cheat)
+            {
                 self.out.changes.push(Change::Pay { who, cost });
             }
             let (object, at) = match target {
@@ -5035,6 +5145,7 @@ pub fn run_due_with_rules(
     step.levels();
     step.state.dress_changed(library.items(), view, step.out);
     step.summary_closed();
+    step.level_up_dlg();
     // A module a script started: the party leaves it as this step ends,
     // so its leaving's events run now, in the module they belong to.
     if step.out.new_module.is_some() {

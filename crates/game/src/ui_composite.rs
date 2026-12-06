@@ -35,6 +35,7 @@ const SHADER: Handle<Shader> = uuid_handle!("8e0b6a41-27c3-4f5d-9a1e-6c4d2b7f3e9
 /// On the camera that composites: the screens' image, the snapshot image for
 /// seamless menu transitions, and the frame's gamma (1 as drawn).
 #[derive(Component, ExtractComponent, Clone, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
 pub struct UiComposite {
     pub screens: Handle<Image>,
     pub previous: Handle<Image>,
@@ -90,7 +91,7 @@ pub struct UiCompositePlugin;
 
 impl Plugin for UiCompositePlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "ui_composite.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "ui_composite.wesl", crate::shader_checks::wesl);
         app.add_plugins(ExtractComponentPlugin::<UiComposite>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

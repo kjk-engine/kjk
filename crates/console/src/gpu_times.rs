@@ -81,7 +81,7 @@ fn stamp(world: &mut World, begin: bool) {
     }
     world
         .resource_mut::<PendingCommandBuffers>()
-        .push_encoder(encoder);
+        .push_encoder(encoder, "kjk gpu time stamp");
 }
 
 /// Each pass's GPU ms, and the main passes' fragment invocations, per

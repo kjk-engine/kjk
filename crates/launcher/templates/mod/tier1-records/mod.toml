@@ -1,0 +1,16 @@
+[mod]
+id = "{{ID}}"
+name = "{{NAME}}"
+version = "0.1.0"
+game = "{{GAME}}"
+tier = 1
+engine_api = "0.1"
+description = "Tier-1 structured record mod."
+
+[capabilities]
+rules = false
+records = true
+assets = false
+tsl_patch = false
+powers = false
+styles = false

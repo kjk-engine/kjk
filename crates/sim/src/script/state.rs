@@ -168,9 +168,9 @@ pub struct State {
     pub last: BTreeMap<(u32, u8), u32>,
     /// Objects `SetCommandable(FALSE)` made deaf to actions.
     pub uncommandable: BTreeSet<u32>,
-    /// Creatures `SetOrientOnClick(FALSE)` keeps from turning in their
-    /// conversations (TSL).
-    pub unoriented: BTreeSet<u32>,
+    /// Creatures a script called `SetOrientOnClick` on, and whether it
+    /// turned their turning in conversations on or off (`turns_on_click`).
+    pub orient_on_click: BTreeMap<u32, bool>,
     /// Objects `SetLockOrientationInDialog(TRUE)` keeps from turning toward
     /// the listener in conversations; persists across conversations until
     /// `SetLockOrientationInDialog(FALSE)` removes them.
@@ -364,6 +364,16 @@ pub struct State {
     /// The in-game screen a seat shows now (`SUBSCREEN_ID_*`, 0 none), as
     /// `GetSubScreenID` reads it: KOTOR's client keeps it (not saved).
     pub subscreen: u8,
+    /// Whether `StartCreditSequence` or a credits-rolling ending movie has
+    /// started: `EndGame(FALSE)` ends the game to the main menu once credits
+    /// roll, while any other `EndGame` loses the game (`Snapshot::lost`).
+    pub credits_started: bool,
+    /// Lowercased datapad templates previously carried by the party (`PARTY`),
+    /// persisted across module transitions and saves for UI preview toasts.
+    pub seen_templates: BTreeSet<String>,
+    /// True after decoding an older save before `seen_templates` existed so
+    /// the next step with an item catalog seeds carried datapads (not saved).
+    pub(crate) seed_seen_datapads: bool,
 }
 
 /// Where the loading screen's hints stand, as the games save them. Each
@@ -536,12 +546,15 @@ pub struct Galaxy {
     pub available: BTreeSet<u8>,
     pub selectable: BTreeSet<u8>,
     pub selected: Option<u8>,
+    pub current: Option<u8>,
 }
 
 impl Galaxy {
-    /// A player may travel to `planet`: shown and selectable.
+    /// A player may travel to `planet`: shown, selectable, and not already occupied.
     pub fn travels_to(&self, planet: u8) -> bool {
-        self.available.contains(&planet) && self.selectable.contains(&planet)
+        self.current != Some(planet)
+            && self.available.contains(&planet)
+            && self.selectable.contains(&planet)
     }
 
     /// The map `ShowGalaxyMap` opens on `planet` (or none), as the screen
@@ -569,6 +582,16 @@ pub struct Perceived {
 }
 
 impl State {
+    /// Whether `who` turns to face whom it talks with: as a script's last
+    /// `SetOrientOnClick` set it, else unless its file says
+    /// `NotReorienting`.
+    pub fn turns_on_click(&self, who: u32, not_reorienting: bool) -> bool {
+        self.orient_on_click
+            .get(&who)
+            .copied()
+            .unwrap_or(!not_reorienting)
+    }
+
     pub(super) fn defer(
         &mut self,
         due_ms: u64,
@@ -886,9 +909,15 @@ impl State {
             out.u8(*kind);
             out.u32(*by);
         }
-        out.u32(self.unoriented.len() as u32);
-        for object in &self.unoriented {
-            out.u32(*object);
+        for on in [false, true] {
+            let objects: Vec<u32> = (self.orient_on_click.iter())
+                .filter(|&(_, &set)| set == on)
+                .map(|(&object, _)| object)
+                .collect();
+            out.u32(objects.len() as u32);
+            for object in objects {
+                out.u32(object);
+            }
         }
         out.u32(self.always_update.len() as u32);
         for object in &self.always_update {
@@ -1154,6 +1183,13 @@ impl State {
         }
         out.u8(self.hints.gameplay);
         self.hints.story.iter().for_each(|row| out.u8(*row));
+        out.u8(u8::from(self.credits_started));
+        out.u32(self.seen_templates.len() as u32);
+        for template in &self.seen_templates {
+            out.string(template);
+        }
+        out.u8(self.galaxy.current.unwrap_or(u8::MAX));
+        out.u8(u8::from(self.seed_seen_datapads));
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1242,7 +1278,12 @@ impl State {
             state.last.insert(key, input.u32()?);
         }
         for _ in 0..input.u32()? {
-            state.unoriented.insert(input.u32()?);
+            state.orient_on_click.insert(input.u32()?, false);
+        }
+        if input.since(crate::since::save::FIX_1003_NOT_REORIENTING) {
+            for _ in 0..input.u32()? {
+                state.orient_on_click.insert(input.u32()?, true);
+            }
         }
         if input.since(crate::since::save::CLAUDE_TSL_ONDERON) {
             for _ in 0..input.u32()? {
@@ -1502,6 +1543,18 @@ impl State {
             for row in &mut state.hints.story {
                 *row = input.u8()?;
             }
+        }
+        if input.since(crate::since::save::FIX_MANAAN_BUGS) {
+            state.credits_started = input.u8()? != 0;
+        }
+        if input.since(crate::since::save::PERAGUS_TELOS_2026_12_04) {
+            for _ in 0..input.u32()? {
+                state.seen_templates.insert(input.string()?);
+            }
+            state.galaxy.current = Some(input.u8()?).filter(|p| *p != u8::MAX);
+            state.seed_seen_datapads = input.u8()? != 0;
+        } else {
+            state.seed_seen_datapads = true;
         }
         Ok(state)
     }

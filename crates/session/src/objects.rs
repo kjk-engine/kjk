@@ -191,6 +191,7 @@ fn object(instance: &Instance, talk: Option<&Tlk>, tsl: bool) -> ObjectData {
         state,
         // Read with the module's walkmeshes, after (`crate::doors`).
         ways: Ways::One,
+        open_ms: 0,
         scripts: instance.scripts.clone(),
         conversation: instance.conversation.clone(),
         // Read with the module's files, after (`crate::sheets`).
@@ -222,6 +223,8 @@ fn object(instance: &Instance, talk: Option<&Tlk>, tsl: bool) -> ObjectData {
         trap: instance.trap.map(|found| trap(found, held)),
         // A creature's is read with its sheet (`crate::sheets`).
         interruptable: true,
+        not_reorienting: false,
+        will_not_render: false,
         // A sound object's is read with its UTS (`crate::sheets::fill`).
         pitch_variation: 0.0,
         // Read with the module's 2DAs, after (`encounters`).

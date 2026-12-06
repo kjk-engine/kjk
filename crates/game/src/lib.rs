@@ -40,6 +40,7 @@ pub mod bark_view;
 pub mod battle_music;
 pub mod blade_fx;
 mod blaster_view;
+mod blasts;
 pub mod block_reticle_view;
 pub mod block_verdict;
 pub mod body_marks;
@@ -84,6 +85,7 @@ pub mod foot_plant_probes;
 mod force_fx;
 mod force_view;
 mod form_view;
+mod fsr_pass;
 mod fx_model;
 mod gait;
 pub mod glow_shell;
@@ -125,11 +127,16 @@ pub mod lobby_guest;
 pub mod lobby_host;
 pub mod lock_on;
 mod lock_view;
+mod loose_parts;
+mod loose_sim;
+pub mod loose_view;
 mod loot;
 mod made;
 mod map_view;
 pub mod material;
 mod menu_figure;
+#[cfg(feature = "probes")]
+pub use menu_figure::probes as menu_figure_probes;
 mod merchant;
 mod message_log;
 #[cfg(feature = "probes")]
@@ -152,6 +159,7 @@ mod perf;
 pub mod persona;
 pub mod photo_mode;
 pub mod pick_view;
+mod pipeline_disk_cache;
 pub mod placeable_light;
 pub mod play;
 pub mod play_view;
@@ -187,6 +195,7 @@ pub mod story_watch;
 pub mod held_probes;
 pub mod particle_light;
 mod particle_surfaces;
+mod pass_times;
 pub mod ray_structures;
 mod remote_view;
 pub mod render_facts;
@@ -197,6 +206,8 @@ pub mod rig_timeline;
 pub mod rise_probes;
 pub mod rolloff;
 mod room_queries;
+#[cfg(feature = "probes")]
+pub use room_queries::probes as room_query_probes;
 pub mod runtime;
 mod saber_flight;
 mod saber_marks;
@@ -213,6 +224,7 @@ pub use settings::{key_bindings, key_rows};
 pub use warmup::LATE_PIPELINE;
 mod severing;
 pub mod shader_checks;
+pub(crate) mod shader_data;
 pub mod shadow_tiles;
 pub mod shadows;
 pub mod sharpen;
@@ -674,7 +686,7 @@ pub fn join_session(
         if let Some(sets) = anims.stances().filter(|sets| !sets.is_empty()) {
             data.push(net::handshake::GameFingerprint {
                 game: net::wire::STANCE_GAME.to_string(),
-                digest: sets.digest(),
+                digest: sets.base_digest(),
                 groups: Vec::new(),
             });
         }

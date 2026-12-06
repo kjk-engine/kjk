@@ -176,6 +176,193 @@ pub fn of_row(row: u16) -> Option<(Power, u8)> {
     })
 }
 
+/// The shape names a mod's `powers/*.toml` file uses, one for each `Power`.
+pub const SHAPE_NAMES: &[(&str, Power)] = &[
+    ("push", Power::Push),
+    ("pull", Power::Pull),
+    ("lightning", Power::Lightning),
+    ("drain", Power::Drain),
+    ("grip", Power::Grip),
+    ("speed", Power::Speed),
+    ("heal", Power::Heal),
+    ("protect", Power::Protect),
+    ("absorb", Power::Absorb),
+    ("mind_trick", Power::MindTrick),
+    ("stun", Power::Stun),
+    ("rage", Power::Rage),
+    ("sight", Power::Sight),
+    ("valor", Power::Valor),
+    ("resist", Power::Resist),
+    ("slow", Power::Slow),
+    ("dispel", Power::Dispel),
+];
+
+/// The power that the shape name `name` stands for (`SHAPE_NAMES`).
+pub fn shape_named(name: &str) -> Option<Power> {
+    SHAPE_NAMES
+        .iter()
+        .find(|(named, _)| *named == name)
+        .map(|&(_, power)| power)
+}
+
+/// The shape name of `power` (`SHAPE_NAMES`).
+pub fn shape_name(power: Power) -> &'static str {
+    SHAPE_NAMES
+        .iter()
+        .find(|(_, named)| *named == power)
+        .map_or("scripted", |&(name, _)| name)
+}
+
+/// Why a mod's own `spells.2da` row cannot take the shape of `power`, or
+/// `None` when it can. The engine reads facts of specific first-party rows
+/// for the shapes it refuses, so a mod row would not cast as the
+/// first-party rows of that shape do.
+pub fn refusal(power: Power) -> Option<&'static str> {
+    Some(match power {
+        Power::Pull => "Force Pull is cast from Force Push's row and has no row of its own",
+        Power::Stun => {
+            "the crowd control shape chooses its effect, reach and splash by the first-party row"
+        }
+        Power::MindTrick => {
+            "the mind trick shape runs an impact script only for the droid rows and KOTOR 2's own rows, which it finds by their row numbers"
+        }
+        Power::Speed | Power::Protect | Power::Absorb => {
+            "the engine matches the lasting effects of a toggled power to its toggle by the first-party rows alone"
+        }
+        Power::Scripted => "a row with no shape is already cast by its impact script",
+        _ => return None,
+    })
+}
+
+/// The shapes that mods give their own `spells.2da` rows: the row, the
+/// power it casts as and the level it casts at. The level's script library
+/// keeps the table (`Library::shapes`), built from the mods' `powers/*.toml`
+/// files. A row that `of_row` maps keeps its first-party shape, so a mod
+/// cannot change a first-party power.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Shapes {
+    /// Sorted by row, with one entry for each row.
+    rows: Vec<(u16, Power, u8)>,
+}
+
+/// The table with no mod rows.
+static NO_SHAPES: Shapes = Shapes::new();
+
+impl Shapes {
+    /// The table with no mod rows.
+    pub const fn new() -> Shapes {
+        Shapes { rows: Vec::new() }
+    }
+
+    /// The table with no mod rows, for a caller with no script library.
+    #[inline]
+    pub fn none() -> &'static Shapes {
+        &NO_SHAPES
+    }
+
+    /// The table of `library`, or the table with no mod rows without one.
+    #[inline]
+    pub fn of(library: Option<&crate::script::Library>) -> &Shapes {
+        library.map_or(Shapes::none(), crate::script::Library::shapes)
+    }
+
+    /// The table of `rows`, each a row, a power and a level. A later entry
+    /// for a row replaces an earlier one, as a later mod's record replaces
+    /// an earlier mod's. A row that `of_row` maps, a shape that `refusal`
+    /// refuses and a level outside 1 to 3 are left out.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the table falls back to the first-party shapes"
+    )]
+    pub fn from_rows(rows: impl IntoIterator<Item = (u16, Power, u8)>) -> Shapes {
+        let mut kept: Vec<(u16, Power, u8)> = Vec::new();
+        for (row, power, level) in rows {
+            if of_row(row).is_some() || refusal(power).is_some() || !(1..=3).contains(&level) {
+                continue;
+            }
+            kept.retain(|&(old, ..)| old != row);
+            kept.push((row, power, level));
+        }
+        kept.sort_by_key(|&(row, ..)| row);
+        Shapes { rows: kept }
+    }
+
+    /// The table of the shapes the profile's mods declare (`powers/*.toml`),
+    /// each a `spells.2da` label, a shape's name and a level, in load order.
+    /// `row_of` gives the number of the row a label names. A label that no
+    /// row has and a shape name the engine does not know are left out, and
+    /// so is what `from_rows` leaves out. `kjk mod check` reports each.
+    pub fn declared<'a>(
+        declared: impl IntoIterator<Item = (&'a str, &'a str, u8)>,
+        row_of: impl Fn(&str) -> Option<u16>,
+    ) -> Shapes {
+        Shapes::from_rows(
+            declared.into_iter().filter_map(|(label, shape, level)| {
+                Some((row_of(label)?, shape_named(shape)?, level))
+            }),
+        )
+    }
+
+    /// The power and level that row `row` casts as: its first-party shape
+    /// (`of_row`), else the shape a mod gave it.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the table falls back to the first-party shapes"
+    )]
+    #[inline]
+    pub fn of_row(&self, row: u16) -> Option<(Power, u8)> {
+        of_row(row).or_else(|| self.of_mod_row(row))
+    }
+
+    /// The power and level a mod gave row `row`, or `None` for a row that
+    /// no mod gave a shape. First-party rows are never in the table.
+    #[inline]
+    pub fn of_mod_row(&self, row: u16) -> Option<(Power, u8)> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let at = self
+            .rows
+            .binary_search_by_key(&row, |&(row, ..)| row)
+            .ok()?;
+        let (_, power, level) = self.rows[at];
+        Some((power, level))
+    }
+
+    /// Whether a character who knows `powers` knows the first-party row
+    /// `row`, or a mod row that casts as `row` does: the same power at the
+    /// same level. The engine treats such a mod row as the first-party row
+    /// wherever it tests for that row by its number.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the test starts from the first-party row's own shape"
+    )]
+    pub fn knows_as(&self, powers: &Powers, row: u16) -> bool {
+        powers.has(row)
+            || of_row(row).is_some_and(|shape| {
+                (self.rows.iter())
+                    .any(|&(own, power, level)| (power, level) == shape && powers.has(own))
+            })
+    }
+
+    /// Whether row `row` is a throw: it casts as Force Push. These are Force
+    /// Push, Force Whirlwind, Force Wave and a mod's rows of that shape.
+    pub fn is_throw(&self, row: u16) -> bool {
+        matches!(self.of_row(row), Some((Power::Push, _)))
+    }
+
+    /// The mod rows, sorted by row.
+    #[inline]
+    pub fn rows(&self) -> &[(u16, Power, u8)] {
+        &self.rows
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+}
+
 /// Whether `power` is cast on the caster or the caster's side rather than
 /// on an enemy: the heals, speed, protection, absorption, valor, energy
 /// resistance, rage and sight. Push, pull, lightning, drain, grip, mind
@@ -421,8 +608,9 @@ pub mod crowd {
 }
 
 /// The character's best row of `power`'s chain, and its level (push's for
-/// pull); `None` if it knows none.
-pub fn best(powers: &Powers, power: Power) -> Option<(u16, u8)> {
+/// pull); `None` if it knows none. `shapes` says which power each row casts
+/// as.
+pub fn best(powers: &Powers, power: Power, shapes: &Shapes) -> Option<(u16, u8)> {
     let chain = if power == Power::Pull {
         Power::Push
     } else {
@@ -430,27 +618,36 @@ pub fn best(powers: &Powers, power: Power) -> Option<(u16, u8)> {
     };
     (0..Powers::ROWS)
         .filter(|row| powers.has(*row))
-        .filter_map(|row| of_row(row).map(|(known, level)| (row, known, level)))
+        .filter_map(|row| shapes.of_row(row).map(|(known, level)| (row, known, level)))
         .filter(|(_, known, _)| *known == chain)
         .max_by_key(|(_, _, level)| *level)
         .map(|(row, _, level)| (row, level))
 }
 
-/// The row of `power`'s chain at `level` the character knows, else its best
-/// (a channel keeps its level, not its row: the row it runs as).
-pub fn row_at(powers: &Powers, power: Power, level: u8) -> Option<u16> {
-    (0..Powers::ROWS)
-        .find(|&row| powers.has(row) && of_row(row) == Some((power, level)))
-        .or_else(|| best(powers, power).map(|(row, _)| row))
+impl Channel {
+    /// The channel of a snapshot from before channels kept their row, given
+    /// the row it ran as then. That was the lowest row of the channel's
+    /// power and level that the caster knows (`powers`), else the caster's
+    /// best row of the power. Such a snapshot had no mod shapes.
+    pub(crate) fn with_row_before(self, powers: &Powers) -> Channel {
+        let shapes = Shapes::none();
+        let row = (0..Powers::ROWS)
+            .find(|&row| powers.has(row) && shapes.of_row(row) == Some((self.power, self.level)))
+            .or_else(|| best(powers, self.power, shapes).map(|(row, _)| row));
+        Channel {
+            row: row.unwrap_or(0),
+            ..self
+        }
+    }
 }
 
 /// Whether `row` is a power only its impact script casts
 /// (`Power::Scripted`): a row a Force power menu of the game offers
-/// (`Library::offered`) that JA has no shape for (`of_row`), other than the
+/// (`Library::offered`) that has no shape (`Shapes::of_row`), other than the
 /// saber throw. Its impact script finds whom it reaches by its own shapes
 /// (`GetFirstObjectInShape`), as both games' do.
 pub fn scripted(library: Option<&crate::script::Library>, row: u16) -> bool {
-    of_row(row).is_none()
+    Shapes::of(library).of_row(row).is_none()
         && library.is_some_and(|library| library.offered(row) != Menu::None)
         && !crate::combat::saber::throw::is_throw(row)
 }
@@ -504,20 +701,22 @@ pub fn selected(
     exact: bool,
     library: Option<&crate::script::Library>,
 ) -> Option<(Power, u8, u16)> {
+    let shapes = Shapes::of(library);
     if selected == PULL {
-        return best(powers, Power::Pull).map(|(_, level)| (Power::Pull, level, data_row(PULL)));
+        return best(powers, Power::Pull, shapes)
+            .map(|(_, level)| (Power::Pull, level, data_row(PULL)));
     }
     let row = selected;
     if !powers.has(row) {
         return None;
     }
-    let Some((power, level)) = of_row(row) else {
+    let Some((power, level)) = shapes.of_row(row) else {
         return scripted(library, row).then_some((Power::Scripted, 1, row));
     };
     match power {
         Power::Stun => Some((Power::Stun, 1, row)),
         _ if exact => Some((power, level, row)),
-        _ => best(powers, power).map(|(row, level)| (power, level, row)),
+        _ => best(powers, power, shapes).map(|(row, level)| (power, level, row)),
     }
 }
 
@@ -587,7 +786,7 @@ pub fn choices(powers: &Powers, library: Option<&crate::script::Library>) -> Vec
             selected(powers, row, true, library).map(|(power, level, _)| (power, level, row))
         })
         .collect();
-    if best(powers, Power::Push).is_some() {
+    if best(powers, Power::Push, Shapes::of(library)).is_some() {
         rows.push((Power::Pull, 1, PULL));
     }
     rows.sort();
@@ -601,6 +800,10 @@ pub fn choices(powers: &Powers, library: Option<&crate::script::Library>) -> Vec
 pub struct Channel {
     pub power: Power,
     pub level: u8,
+    /// The `spells.2da` row the channel started with. The channel pays this
+    /// row's cost and runs this row's impact script until it ends, even when
+    /// the caster knows another row of the same power and level.
+    pub row: u16,
     /// When it runs out unless held on (sim ms), and its next tick.
     pub until: u64,
     pub next_tick: u64,
@@ -616,6 +819,7 @@ impl Channel {
     const BLANK: Channel = Channel {
         power: Power::Push,
         level: 1,
+        row: 0,
         until: 0,
         next_tick: 0,
         from: 0,
@@ -625,6 +829,7 @@ impl Channel {
     fn encode(&self, out: &mut Writer) {
         out.u8(self.power as u8);
         out.u8(self.level);
+        out.u16(self.row);
         out.u64(self.until);
         out.u64(self.next_tick);
         out.u64(self.from);
@@ -642,13 +847,99 @@ impl Channel {
         if !(1..=3).contains(&level) {
             return Err(input.invalid("channel level", at));
         }
+        // Older snapshots have no row. `snapshot::decode_entity` gives such
+        // a channel the row it ran as then (`Channel::row_before`).
+        let row = if input.since(crate::since::snapshot::POWER_REGISTRY_CHANNEL_ROW) {
+            input.u16()?
+        } else {
+            0
+        };
         Ok(Channel {
             power,
             level,
+            row,
             until: input.u64()?,
             next_tick: input.u64()?,
             from: input.u64()?,
             target: read_fixed(input, &SimId(0), decode_id, "grip target flag")?,
+        })
+    }
+}
+
+/// What a stream of slices takes or gives (`Stream`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    /// Damage of a damage type row (none: untyped), already assessed and
+    /// reduced: its slices skip the target's guards.
+    Hurt(Option<u8>),
+    /// Hit points healed.
+    Heal,
+    /// Force points gained (a positive amount) or lost (a negative one).
+    Pool,
+}
+
+/// What one roll of a lightning or drain power's impact script dealt,
+/// dealt out in equal slices over `force.channel.impact_every_ms`, one
+/// every `force.channel.stream_every_ms` (hundredths left to deal, slices
+/// left, when the next is due and who cast it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stream {
+    pub by: SimId,
+    pub flow: Flow,
+    pub left: i32,
+    pub slices: u8,
+    pub next: u64,
+}
+
+/// How many streams a character can take at once: more casters than this
+/// streaming at one target deal the extra rolls whole.
+pub const STREAMS: usize = 4;
+
+impl Stream {
+    /// The slice due now, if one is: an equal part of what is left, the
+    /// last slice taking what rounding left over.
+    fn take(&mut self, now: u64, every_ms: u64) -> Option<i32> {
+        if self.slices == 0 || self.next > now {
+            return None;
+        }
+        let slice = self.left / i32::from(self.slices);
+        self.left -= slice;
+        self.slices -= 1;
+        self.next += every_ms;
+        Some(slice)
+    }
+
+    fn encode(&self, out: &mut Writer) {
+        encode_id(&self.by, out);
+        let (code, row) = match self.flow {
+            Flow::Hurt(row) => (0, row),
+            Flow::Heal => (1, None),
+            Flow::Pool => (2, None),
+        };
+        out.u8(code);
+        write_fixed(out, row.as_ref(), &0, |row, out| out.u8(*row));
+        out.u32(self.left as u32);
+        out.u8(self.slices);
+        out.u64(self.next);
+    }
+
+    fn decode(input: &mut Reader) -> Result<Stream, DecodeError> {
+        let by = decode_id(input)?;
+        let at = input.at();
+        let code = input.u8()?;
+        let row = read_fixed(input, &0, |input| input.u8(), "stream type flag")?;
+        let flow = match code {
+            0 => Flow::Hurt(row),
+            1 => Flow::Heal,
+            2 => Flow::Pool,
+            _ => return Err(input.invalid("stream flow", at)),
+        };
+        Ok(Stream {
+            by,
+            flow,
+            left: input.u32()? as i32,
+            slices: input.u8()?,
+            next: input.u64()?,
         })
     }
 }
@@ -754,6 +1045,9 @@ pub struct ForceState {
     /// Until when this character's Force points do not regenerate after a
     /// power it paid for (sim ms; `CAST_PAUSE_MS` after the payment).
     pub cast_pause_until: u64,
+    /// The lightning and drain rolls still being dealt out to this
+    /// character in slices (`Stream`).
+    pub streams: [Option<Stream>; STREAMS],
 }
 
 /// How long Force points stop regenerating after a character pays for a
@@ -1006,10 +1300,17 @@ impl ForceState {
     }
 
     /// Whether regeneration stops now: for `CAST_PAUSE_MS` after a power
-    /// was paid for, and while a channel other than drain runs. Toggled
-    /// powers and a Force Jump do not stop it.
+    /// was paid for, while a toggled buff or Force Jump is active, or while
+    /// a channel other than drain runs.
     pub fn pausing(&self, now: u64) -> bool {
         self.cast_pause_until > now
+            || self.speed_until > now
+            || self.protect_until > now
+            || self.absorb_until > now
+            || self.trick_until > now
+            || self.rage_until > now
+            || self.sight_until > now
+            || self.jumping
             || self
                 .channel
                 .is_some_and(|channel| channel.power != Power::Drain)
@@ -1075,6 +1376,69 @@ impl ForceState {
         } else {
             1.0
         }
+    }
+
+    /// Starts dealing out `total` hundredths from `by` in `slices` equal
+    /// slices, one every `every_ms`: returns the first slice, which is due
+    /// now. A stream already running from `by` of the same flow adds what it
+    /// has left to the new one. With no free slot, or a single slice, all of
+    /// it is due now.
+    pub fn stream(
+        &mut self,
+        by: SimId,
+        flow: Flow,
+        total: i32,
+        slices: u8,
+        (now, every_ms): (u64, u64),
+    ) -> i32 {
+        let same = |stream: &Option<Stream>| {
+            stream.is_some_and(|stream| stream.by == by && stream.flow == flow)
+        };
+        let slot = match self.streams.iter().position(same) {
+            Some(at) => Some(at),
+            None => self.streams.iter().position(Option::is_none),
+        };
+        let Some(slot) = slot.filter(|_| slices > 1) else {
+            return total;
+        };
+        let total = total + self.streams[slot].map_or(0, |old| old.left);
+        let mut stream = Stream {
+            by,
+            flow,
+            left: total,
+            slices,
+            next: now,
+        };
+        let first = stream.take(now, every_ms).unwrap_or(total);
+        self.streams[slot] = Some(stream);
+        first
+    }
+
+    /// The slices due by `now` (who cast each, what it does and how much),
+    /// the streams that dealt their last slice ended.
+    ///
+    /// The streams still running then move to the first slots, in the order
+    /// they had. A snapshot writes only the running streams and a load puts
+    /// them in the first slots, so a state with an empty slot before a
+    /// running stream would not come back from a snapshot as it was. The
+    /// next stream would then take another slot in the loaded world than in
+    /// the world that made the snapshot, and the two would deal their
+    /// slices in another order.
+    pub fn due_slices(&mut self, now: u64, every_ms: u64) -> Vec<(SimId, Flow, i32)> {
+        let mut due = Vec::new();
+        let mut running = [None; STREAMS];
+        let mut count = 0;
+        for mut stream in self.streams.into_iter().flatten() {
+            while let Some(slice) = stream.take(now, every_ms) {
+                due.push((stream.by, stream.flow, slice));
+            }
+            if stream.slices > 0 {
+                running[count] = Some(stream);
+                count += 1;
+            }
+        }
+        self.streams = running;
+        due
     }
 
     pub(crate) fn encode(&self, out: &mut Writer) {
@@ -1153,6 +1517,11 @@ impl ForceState {
         out.u8(self.recent);
         out.u64(self.recent_until);
         out.u64(self.cast_pause_until);
+        let streams: Vec<&Stream> = self.streams.iter().flatten().collect();
+        out.u8(streams.len() as u8);
+        for stream in streams {
+            stream.encode(out);
+        }
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<ForceState, DecodeError> {
@@ -1260,6 +1629,16 @@ impl ForceState {
         }
         if input.since(crate::since::snapshot::FORCE_REBALANCE_POINTS) {
             state.cast_pause_until = input.u64()?;
+        }
+        if input.since(crate::since::snapshot::STREAMED_FORCE_CHANNELS) {
+            let at = input.at();
+            let count = usize::from(input.u8()?);
+            if count > STREAMS {
+                return Err(input.invalid("stream count", at));
+            }
+            for slot in &mut state.streams[..count] {
+                *slot = Some(Stream::decode(input)?);
+            }
         }
         Ok(state)
     }

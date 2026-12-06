@@ -1,4 +1,4 @@
-//! KOTOR's shell pass (see `shell.wgsl`; the ProgFX shells, read from the
+//! KOTOR's shell pass (see `shell.wesl`; the ProgFX shells, read from the
 //! K1 executable for behaviour: a character's skinned meshes drawn again,
 //! each vertex pushed out along its normal, in a texture of their own,
 //! blended as the texture says): here the duel mode's red warning shell
@@ -90,7 +90,7 @@ pub struct ShellPlugin;
 
 impl Plugin for ShellPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "shell.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "shell.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<ShellMaterial>::default());
     }
 }

@@ -6,6 +6,11 @@
 //! Key record (24 bytes): resref (16), resource id (u32), type (u16),
 //! reserved (u16). Resource record (8 bytes): data offset, data size. The two
 //! lists run in parallel: key `i` describes resource `i`.
+//!
+//! `write` makes an archive from resources: no localized strings, the key
+//! list after the header, the resource list after it, then the data in the
+//! keys' order. The build date is left at zero, so the same resources make
+//! the same bytes.
 
 use crate::reader::Reader;
 use crate::{ArchiveEntry, FormatError, ResType, resref};
@@ -107,4 +112,85 @@ impl Erf {
             entries,
         })
     }
+}
+
+/// An archive of `kind` holding `resources` (resref, type, bytes), in their
+/// order (above). Refused when a resref is empty, exceeds 16 ASCII bytes,
+/// contains NUL, two resources share a resref and a type, `restype` exceeds
+/// `u16`, or sizes/offsets exceed `u32`.
+pub fn write(kind: ErfKind, resources: &[(String, ResType, Vec<u8>)]) -> Result<Vec<u8>, String> {
+    crate::validate_archive_resources(resources)?;
+
+    let count = resources.len();
+    let count_u32 =
+        u32::try_from(count).map_err(|_| format!("ERF entry count {count} exceeds u32 range"))?;
+    let keys = HEADER_LEN;
+    let keys_u32 = u32::try_from(keys).map_err(|_| "ERF key offset exceeds u32 range")?;
+    let records = count
+        .checked_mul(KEY_RECORD)
+        .and_then(|n| keys.checked_add(n))
+        .ok_or_else(|| "ERF resource list offset overflows usize".to_string())?;
+    let records_u32 =
+        u32::try_from(records).map_err(|_| "ERF resource list offset exceeds u32 range")?;
+    let mut at = count
+        .checked_mul(RESOURCE_RECORD)
+        .and_then(|n| records.checked_add(n))
+        .ok_or_else(|| "ERF data offset overflows usize".to_string())?;
+    let payload_len = resources
+        .iter()
+        .try_fold(0usize, |acc, (_, _, bytes)| acc.checked_add(bytes.len()))
+        .ok_or_else(|| "ERF payload size overflows usize".to_string())?;
+    let total_len = at
+        .checked_add(payload_len)
+        .ok_or_else(|| "ERF total size overflows usize".to_string())?;
+
+    let mut out = Vec::with_capacity(total_len);
+    let tag: &[u8; 4] = match kind {
+        ErfKind::Erf => b"ERF ",
+        ErfKind::Mod => b"MOD ",
+        ErfKind::Sav => b"SAV ",
+        ErfKind::Hak => b"HAK ",
+    };
+    out.extend_from_slice(tag);
+    out.extend_from_slice(b"V1.0");
+    for word in [
+        0,
+        0,
+        count_u32,
+        HEADER_LEN as u32,
+        keys_u32,
+        records_u32,
+        0,
+        0,
+        u32::MAX,
+    ] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    out.resize(HEADER_LEN, 0);
+    for (id, (resref, restype, _)) in resources.iter().enumerate() {
+        let mut name = [0u8; 16];
+        name[..resref.len()].copy_from_slice(resref.to_ascii_lowercase().as_bytes());
+        let id_u32 = u32::try_from(id).map_err(|_| format!("ERF entry id {id} exceeds u32"))?;
+        let restype_u16 = u16::try_from(restype.0)
+            .map_err(|_| format!("restype {restype} ({}) exceeds u16 range", restype.0))?;
+        out.extend_from_slice(&name);
+        out.extend_from_slice(&id_u32.to_le_bytes());
+        out.extend_from_slice(&restype_u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+    }
+    for (_, _, bytes) in resources {
+        let offset_u32 =
+            u32::try_from(at).map_err(|_| format!("ERF data offset {at} exceeds u32 range"))?;
+        let size_u32 = u32::try_from(bytes.len())
+            .map_err(|_| format!("ERF resource size {} exceeds u32 range", bytes.len()))?;
+        out.extend_from_slice(&offset_u32.to_le_bytes());
+        out.extend_from_slice(&size_u32.to_le_bytes());
+        at = at
+            .checked_add(bytes.len())
+            .ok_or_else(|| "ERF data offset overflows usize".to_string())?;
+    }
+    for (_, _, bytes) in resources {
+        out.extend_from_slice(bytes);
+    }
+    Ok(out)
 }

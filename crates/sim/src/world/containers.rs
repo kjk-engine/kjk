@@ -97,7 +97,9 @@ pub(super) fn hold(
 ) {
     if state.tenants == 0 {
         state.state = look::OPEN;
-        opened.0.push((id, Some(who), true));
+        opened
+            .0
+            .push((id, Some(who), super::scripts::Opening::Opened));
     }
     state.tenants |= bit(seat);
 }
@@ -250,7 +252,9 @@ pub(super) fn containers(
         if let Action::Open(_) = action {
             if object.state.locked(facts.opens) {
                 // Its key, or it stays shut (`world::locks`).
-                opened.0.push((id.0, Some(who), false));
+                opened
+                    .0
+                    .push((id.0, Some(who), super::scripts::Opening::Failed));
             } else {
                 hold(id.0, &mut object.state, seat, who, &mut opened);
             }

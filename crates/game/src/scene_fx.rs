@@ -20,7 +20,8 @@ use std::collections::BTreeMap;
 
 use asset_ja::fx::{self, Kind, Rng};
 use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
-use bevy::camera::visibility::NoFrustumCulling;
+use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
@@ -47,7 +48,7 @@ pub struct EffectsPlugin;
 
 impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "refraction.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "refraction.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<RefractionMaterial>::default())
             .add_systems(Startup, keep_transmission)
             .add_systems(
@@ -143,12 +144,12 @@ pub(crate) struct Look {
 }
 
 pub(crate) struct ShaderMeshes {
-    shaders: BTreeMap<String, (QuadList, Look)>,
+    shaders: BTreeMap<String, (Entity, QuadList, Look)>,
     empty: std::collections::BTreeSet<String>,
 }
 
 impl ShaderMeshes {
-    fn new(shaders: BTreeMap<String, (QuadList, Look)>) -> ShaderMeshes {
+    fn new(shaders: BTreeMap<String, (Entity, QuadList, Look)>) -> ShaderMeshes {
         ShaderMeshes {
             empty: shaders.keys().cloned().collect(),
             shaders,
@@ -171,13 +172,18 @@ impl ShaderMeshes {
             let made = material(blend, texture, [1.0; 3]);
             let list = QuadList::new(made, true, (&mut *meshes, &mut *buffers, &mut *materials));
             let (mesh, material) = list.drawn();
-            commands.spawn((
-                Mesh3d(mesh),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                NoFrustumCulling,
-            ));
-            shaders.insert(name.clone(), (list, Look { blend, strip }));
+            let entity = commands
+                .spawn((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(material),
+                    Transform::IDENTITY,
+                    Visibility::Hidden,
+                    Aabb::default(),
+                    NoAutoAabb,
+                    crate::legacy_blend::DynamicLegacyBounds::Empty,
+                ))
+                .id();
+            shaders.insert(name.clone(), (entity, list, Look { blend, strip }));
         }
         ShaderMeshes::new(shaders)
     }
@@ -189,7 +195,7 @@ impl ShaderMeshes {
 
     /// The look of a shader (lower-case), if it has a mesh.
     pub(crate) fn look(&self, shader: &str) -> Option<Look> {
-        self.shaders.get(shader).map(|&(_, look)| look)
+        self.shaders.get(shader).map(|&(_, _, look)| look)
     }
 
     /// Each shader's mesh made of its batch. An alpha-blended batch that
@@ -201,13 +207,40 @@ impl ShaderMeshes {
         mut batches: BTreeMap<String, Batch>,
         light: &mut SpriteLight<impl Fn(Vec3) -> Option<Vec3>>,
         assets: SprayAssets,
+        vis: &mut Query<(
+            &mut Visibility,
+            &mut Aabb,
+            &mut crate::legacy_blend::DynamicLegacyBounds,
+        )>,
     ) {
         let (meshes, buffers, materials) = assets;
-        for (name, (list, look)) in &mut self.shaders {
+        for (name, (entity, list, look)) in &mut self.shaders {
             let mut batch = batches.remove(name).unwrap_or_else(Batch::default);
             let empty = batch.is_empty();
             if empty && self.empty.contains(name) {
                 continue;
+            }
+            let bounds = if empty {
+                crate::legacy_blend::DynamicLegacyBounds::Empty
+            } else {
+                crate::legacy_blend::aabb_from_positions(&batch.positions).map_or(
+                    crate::legacy_blend::DynamicLegacyBounds::Unbounded,
+                    crate::legacy_blend::DynamicLegacyBounds::Box,
+                )
+            };
+            let next_aabb = match bounds {
+                crate::legacy_blend::DynamicLegacyBounds::Box(aabb) => aabb,
+                _ => Aabb::default(),
+            };
+            let next_vis = if empty {
+                Visibility::Hidden
+            } else {
+                Visibility::Inherited
+            };
+            if let Ok((mut visibility, mut aabb, mut dyn_bounds)) = vis.get_mut(*entity) {
+                visibility.set_if_neq(next_vis);
+                aabb.set_if_neq(next_aabb);
+                dyn_bounds.set_if_neq(bounds);
             }
             let material = list.drawn().1;
             if let Some(made) = materials.get(&material)
@@ -300,15 +333,20 @@ pub fn spawn(
         let made = material(blend, textures.get(name.as_str()).cloned(), ambient);
         let list = QuadList::new(made, true, (&mut *meshes, &mut *buffers, &mut *materials));
         let (mesh, material) = list.drawn();
-        commands.spawn((
-            Mesh3d(mesh),
-            MeshMaterial3d(material),
-            Transform::IDENTITY,
-            NoFrustumCulling,
-            SceneEntity,
-        ));
+        let entity = commands
+            .spawn((
+                Mesh3d(mesh),
+                MeshMaterial3d(material),
+                Transform::IDENTITY,
+                Visibility::Hidden,
+                Aabb::default(),
+                NoAutoAabb,
+                crate::legacy_blend::DynamicLegacyBounds::Empty,
+                SceneEntity,
+            ))
+            .id();
         let strip = irs.get(name).and_then(|texture| texture.facts.strip);
-        shaders.insert(name.clone(), (list, Look { blend, strip }));
+        shaders.insert(name.clone(), (entity, list, Look { blend, strip }));
     }
     let refraction = effects.refraction_model.as_ref().map(|_| {
         let mesh = meshes.add(quads(Vec::new(), Vec::new(), Vec::new()));
@@ -364,7 +402,7 @@ pub(crate) fn material(
 /// Quads being gathered for one shader's mesh.
 #[derive(Default)]
 pub(crate) struct Batch {
-    positions: Vec<[f32; 3]>,
+    pub(crate) positions: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
     colours: Vec<[f32; 4]>,
 }
@@ -591,6 +629,11 @@ fn draw_effects(
     cameras: Query<(&GlobalTransform, &Projection, &Camera), crate::lifecycle_view::SceneCamera>,
     mut stores: SprayStores,
     room_light: ParticleLight,
+    mut shader_vis: Query<(
+        &mut Visibility,
+        &mut Aabb,
+        &mut crate::legacy_blend::DynamicLegacyBounds,
+    )>,
 ) {
     let Some(mut drawn) = drawn else { return };
     let Ok((camera, projection, camera_info)) = cameras.single() else {
@@ -676,9 +719,12 @@ fn draw_effects(
             _ => {}
         }
     }
-    drawn
-        .shaders
-        .fill(batches, &mut room_light.sprites(), stores.assets());
+    drawn.shaders.fill(
+        batches,
+        &mut room_light.sprites(),
+        stores.assets(),
+        &mut shader_vis,
+    );
     let (meshes, ..) = stores.assets();
     let empty = refraction_indices.is_empty();
     if let Some(mesh) = &drawn.refraction

@@ -191,11 +191,16 @@ fn extract_dlss(
             .get_entity(entity)
             .expect("Camera entity wasn't synced.");
         if let Some(mut dlss) = dlss
-            && camera.is_active
             && camera_projection.is_perspective()
         {
-            entity_commands.insert(dlss.clone());
-            dlss.reset = false;
+            // Keep `KjkDlssRenderContext` and `MainPassResolutionOverride` alive when
+            // `camera.is_active` is false (e.g. opaque full-screen menu covering the
+            // viewport) so reopening the 3D scene resets DLSS history via `temporal::cut`
+            // instead of paying to rebuild the NGX context.
+            if camera.is_active {
+                entity_commands.insert(dlss.clone());
+                dlss.reset = false;
+            }
         } else if cleanup_query.get(entity) == Ok(true) {
             entity_commands.remove::<(
                 Dlss<DlssSuperResolutionFeature>,
@@ -288,6 +293,12 @@ fn prepare_dlss(
                 )
                 .expect("Failed to create KjkDlssRenderContext");
 
+                // The frame NVIDIA recommends for the mode. Versions of
+                // `dlss_wgpu` before 6.0.1 returned the smallest frame the
+                // runtime accepts. The jitter's cycle and this frame's mip
+                // bias are worked out from it. `temporal::drawn_size` then
+                // sets the frame the camera draws to kjk's own size for
+                // the mode.
                 let render_resolution =
                     DlssSuperResolutionFeature::render_resolution(&dlss_context);
                 temporal_jitter.offset = DlssSuperResolutionFeature::suggested_jitter(

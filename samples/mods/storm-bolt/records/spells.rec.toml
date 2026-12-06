@@ -1,0 +1,52 @@
+# Storm Bolt. The columns are copied from Force Lightning
+# (FORCE_POWER_LIGHTNING), with three changes. The power costs 15 Force
+# points, where Force Lightning costs 20. Its prerequisite is Force Shock.
+# It has no impact script, so the engine's own lightning deals its damage.
+#
+# A Tier-1 mod cannot add lines to the talk table. The name and the
+# description therefore point at Force Lightning's lines (294 and 1235).
+[[records]]
+record = "tsl:2da/spells/STORM_BOLT"
+
+[records.fields]
+name = "294"
+spelldesc = "1235"
+forcepoints = "15"
+goodevil = "E"
+usertype = "1"
+prerequisites = { ref_row = "spells:FORCE_POWER_SHOCK" }
+guardian = "9"
+consular = "9"
+sentinel = "9"
+weapmstr = "9"
+jedimaster = "9"
+watchman = "9"
+marauder = "9"
+sithlord = "9"
+assassin = "9"
+inate = "9"
+maxcr = "6"
+category = "0x8101"
+range = "M"
+iconresref = "ip_lightning"
+conjtime = "170"
+conjanim = "hand"
+castanim = "self"
+casttime = "1330"
+castsound = "v_useforce"
+catchtime = "0"
+proj = "0"
+projtype = "linked"
+projspwnpoint = "hand"
+projorientation = "path"
+immunitytype = "Electricity"
+itemimmunity = "1"
+forcehostile = "5"
+forcepriority = "1"
+dark_recom = "12"
+exclusion = "0x00"
+requireitemmask = "0x0000"
+forbiditemmask = "0x003f"
+pips = "2"
+hostilesetting = "1"
+formmask = "0x1d"

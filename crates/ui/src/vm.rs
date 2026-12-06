@@ -170,6 +170,8 @@ pub struct CharacterView {
     pub saves: [i32; 3],
     /// Good and evil, 0 (dark) to 100 (light); 50 is neutral.
     pub alignment: u8,
+    /// Active alignment mastery summary for `LBL_FORCEMASTERY`, when earned.
+    pub mastery: Option<String>,
     /// Right hand, left hand.
     pub weapons: [Option<Entry>; 2],
     /// Damage range ("3-8") and attack bonus, by hand. A hand that shows
@@ -1710,6 +1712,9 @@ pub struct ViewModel {
     /// Lighting at Enhanced Lightmaps is offered: a lighting download is
     /// installed for the game being played (`display.lighting`).
     pub baked_lighting: bool,
+    /// FSR failed in this run, so the game draws with kjk's own upscaler
+    /// instead. The anti-aliasing row says so beside each FSR choice.
+    pub fsr_failed: bool,
     pub session: SessionView,
     /// The saved games found, the latest first.
     pub saves: Vec<SaveView>,

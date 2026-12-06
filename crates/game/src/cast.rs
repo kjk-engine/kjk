@@ -212,17 +212,7 @@ pub type Rest = [(Option<usize>, Vec3, Quat)];
 
 /// `ir`'s rest pose.
 pub fn rest_of(ir: &ModelIr) -> Vec<(Option<usize>, Vec3, Quat)> {
-    ir.nodes
-        .iter()
-        .map(|n| {
-            let [x, y, z, w] = n.rotation;
-            (
-                n.parent,
-                Vec3::from_array(n.translation),
-                Quat::from_xyzw(x, y, z, w),
-            )
-        })
-        .collect()
+    loose_wear::skin::rest_of(ir)
 }
 
 /// A KOTOR body lined up with JA's skeleton, and its nodes' rest pose.
@@ -240,6 +230,9 @@ pub struct BodyRig {
     pub acted: Vec<(u16, Arc<AnimationIr>)>,
     /// The nodes left as the last clip put them (`held_nodes`).
     pub held: Vec<bool>,
+    /// The solver of its robe skirts and capes, where the solver moves them
+    /// (`loose_parts::worn`).
+    pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
     /// Its head's vertical look arc (`appearance.2da`'s `head_arc_v`).
     pub head_arc_v: Option<f32>,
 }
@@ -283,8 +276,13 @@ impl BodyRig {
             gait: crate::gait::GaitClips::default(),
             acted: Vec::new(),
             held: Vec::new(),
+            loose: None,
             head_arc_v: None,
         }
+    }
+
+    pub(crate) fn wearing(self, loose: Option<Arc<crate::loose_parts::Model>>) -> BodyRig {
+        BodyRig { loose, ..self }
     }
 
     /// Its head's vertical look arc (`appearance.2da`'s `head_arc_v`).
@@ -333,6 +331,7 @@ impl BodyRig {
         let hold = self.gripping_hold(double, dual);
         let gripped = BodyRig {
             held: self.held.clone(),
+            loose: self.loose.clone(),
             ..BodyRig::with_grips(self.ir, rig, hold, grips)
         };
         Some(gripped.walking(self.gait.clone()))
@@ -670,6 +669,15 @@ pub fn is_tagged(entity: &EntityState, objects: &Instances, tag: &str) -> bool {
 /// every K1 droid appearance's `bloodcolr` is the sparks' `S`).
 pub fn droid(entity: &EntityState, objects: &Instances) -> bool {
     sheet(entity, objects).race == sim::combat::sheet::races::DROID
+}
+
+/// Whether a character puts its weapons away out of a fight
+/// (`Hands::carries`). A seat's own character does, and so does every
+/// party member, whether a player leads it or plays it. Everyone else holds
+/// their weapons in hand all the time (issue 1070: Carth held his blasters
+/// out of a fight).
+fn carries(entity: &EntityState, snapshot: &Snapshot) -> bool {
+    matches!(entity.kind, Kind::Avatar(_)) || snapshot.in_party(entity) || snapshot.played(entity)
 }
 
 pub fn entity(snapshot: &Snapshot, id: SimId) -> Option<&EntityState> {
@@ -1665,11 +1673,11 @@ impl Figure {
             self.swapped = duel.contains(&true);
             // A held block's guard (or JA's parry) on the torso over legs
             // that walk or run their own sequence.
-            self.guard_walks = rules.duel()
+            self.guard_walks = rules.block_button()
                 && sim::skeleton::stance::moves(parts[0].anim)
                 && duel[1]
                 && parts[0].plays != parts[1].plays;
-            self.guarding = rules.duel() && duel[1];
+            self.guarding = rules.block_button() && duel[1];
             let played = parts.map(|part| (part.anim, part.plays));
             if self.shown.as_ref().map(|(was, _)| was) != Some(&played) {
                 let name = |(anim, plays): PartPlays| {
@@ -2335,6 +2343,15 @@ impl Look {
     }
 }
 
+/// Where a body's `camerahook` comes from.
+#[derive(Clone, Copy)]
+enum CameraHook {
+    /// The body model's own node.
+    Own(Entity),
+    /// The hung head's node, which moves with the head.
+    Hung(Entity),
+}
+
 /// A character's body in the scene: its model's root and node entities,
 /// how it is posed, and the ragdoll it falls as (`ragdolls`).
 struct Body {
@@ -2345,7 +2362,7 @@ struct Body {
     /// Its `camerahook` node, its model's else the head's hung on it:
     /// where the dialog camera finds its head (`play_view::head_point`);
     /// without one, how high its model stands (`model_height`).
-    camera: Option<Entity>,
+    camera: Option<CameraHook>,
     /// Its own model's `rbullet` and `lbullet` nodes: where a creature with
     /// a built-in gun (a mining droid's lasers, T3-M4's) fires from with
     /// its right and left hand. Both games' executables fire a shot from
@@ -2378,6 +2395,8 @@ struct Body {
     /// droid's or beast's own and a script's over it, a humanoid's
     /// scripted and gait clips; empty when it was not posed.
     playing: Option<Vec<(Arc<AnimationIr>, f32)>>,
+    /// Its robes and capes, where the solver moves them (`loose_parts`).
+    loose: Option<crate::loose_parts::Wearer>,
 }
 
 /// A character's body as drawn (`Cast::drawn_body`).
@@ -2731,6 +2750,16 @@ pub struct Cast {
     /// each (seconds), by its model: what keys its emitters and lights
     /// (`own_fx::BodyClips`).
     pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>,
+    /// Posed `[left, right]` foot lifts (normalized by leg length) per living
+    /// humanoid, used as fallback footsteps (`ambience::PosedFeet`) when a clip
+    /// lacks `snd_Footstep` events.
+    pub posed_feet: BTreeMap<SimId, [f32; 2]>,
+    /// Entities whose active locomotion clip defines authored `snd_Footstep`
+    /// events (`ambience::ClipStepWalkers`), so fallback foot trackers stay off.
+    pub clip_step_walkers: std::collections::BTreeSet<SimId>,
+    /// The bodies posed this frame whose robes or capes the solver moves
+    /// (`loose_parts`).
+    pub(crate) worn: Vec<crate::loose_parts::Worn>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2851,6 +2880,9 @@ impl Cast {
             #[cfg(feature = "probes")]
             talking_pinned: false,
             body_clips: BTreeMap::new(),
+            posed_feet: BTreeMap::new(),
+            clip_step_walkers: std::collections::BTreeSet::new(),
+            worn: Vec::new(),
         }
     }
 
@@ -3054,9 +3086,8 @@ impl Cast {
                 self.members.insert(entity.id, None);
                 continue;
             };
-            let carries = matches!(entity.kind, Kind::Avatar(_));
             let hands = self.fit(
-                (entity.id, carries, droid),
+                (entity.id, carries(entity, snapshot), droid),
                 &mut body,
                 scene,
                 models,
@@ -3126,6 +3157,8 @@ impl Cast {
     /// else its own. Its figure carries on in the new body, which its
     /// weapons now hang from; the body it leaves is hidden (its own kept for
     /// when the disguise comes off). The dead keep the body they fell in.
+    /// A character that joins or leaves the party keeps its body, which is
+    /// fitted again for where its weapons go out of a fight (`carries`).
     pub fn disguise<'v>(
         &mut self,
         (snapshot, level): (&Snapshot, &sim::Level),
@@ -3143,7 +3176,11 @@ impl Cast {
             };
             let wanted = worn(id).filter(|view| models.get(view.body).is_some_and(Option::is_some));
             let wears = member.own.as_ref().map(|_| member.body.model);
-            if wears == wanted.map(|view| view.body) || entity.fighter.is_some_and(|f| f.dead()) {
+            let carries = carries(entity, snapshot);
+            let same_body = wears == wanted.map(|view| view.body);
+            if (same_body && self.holdings.carries(id).is_none_or(|was| was == carries))
+                || entity.fighter.is_some_and(|f| f.dead())
+            {
                 continue;
             }
             let Some(Some(mut member)) = self.members.remove(&id) else {
@@ -3151,12 +3188,24 @@ impl Cast {
             };
             let sheet = sheet(entity, &objects);
             let droid = droid(entity, &objects);
+            if same_body {
+                let hands = self.fit(
+                    (id, carries, droid),
+                    &mut member.body,
+                    scene,
+                    models,
+                    hitboxes,
+                );
+                self.holdings.rehang(id, &sheet, hands, commands);
+                self.grip(&mut member.body, id);
+                self.members.insert(id, Some(member));
+                continue;
+            }
             let body = match wanted {
                 Some(view) => self.body_in(view, droid, scene, models, commands),
                 None => member.own.take(),
             };
             if let Some(mut body) = body {
-                let carries = matches!(entity.kind, Kind::Avatar(_));
                 let hands = self.fit((id, carries, droid), &mut body, scene, models, hitboxes);
                 self.holdings.rehang(id, &sheet, hands, commands);
                 self.grip(&mut body, id);
@@ -3285,7 +3334,21 @@ impl Cast {
 
     /// `id`'s body's `camerahook` node, if it is drawn and has one.
     pub fn camera_node(&self, id: SimId) -> Option<Entity> {
-        self.members.get(&id)?.as_ref()?.body.camera
+        match self.members.get(&id)?.as_ref()?.body.camera? {
+            CameraHook::Own(node) | CameraHook::Hung(node) => Some(node),
+        }
+    }
+
+    /// How far `id`'s drawn head has dropped below its height at rest
+    /// (metres), where its `camerahook` is the body's own and so stays at
+    /// the standing head height whatever the pose. `drawn` is where a node
+    /// of the body is drawn.
+    pub fn head_drop(&self, id: SimId, drawn: impl Fn(Entity) -> Option<Vec3>) -> Option<f32> {
+        let body = &self.members.get(&id)?.as_ref()?.body;
+        let Some(CameraHook::Own(_)) = body.camera else {
+            return None;
+        };
+        Some(drawn(body.root)?.z + body.head_height()? - drawn(body.head_node?)?.z)
     }
 
     /// How high `id`'s body stands over its soles (metres), if it is drawn
@@ -3414,7 +3477,8 @@ impl Cast {
                 .or_insert_with(|| {
                     let hold = placed.clip.as_deref().map_or_else(Vec::new, finger_hold);
                     let rig = BodyRig::new(&placed.ir, &self.rig, hold);
-                    Arc::new(rig.with_acted(view.clips.acted.clone()))
+                    let rig = rig.with_acted(view.clips.acted.clone());
+                    Arc::new(rig.wearing(view.clips.loose.clone()))
                 });
             Look::retargeted(rig.clone(), acting::bind(placed, &view.clips.acted, nodes))
         } else {
@@ -3432,6 +3496,7 @@ impl Cast {
                 acted,
                 strides,
                 creature,
+                ..
             } = &view.clips;
             Look::Clips(Box::new(Clips {
                 clips: [pause, walk, run, die, dead, getup].map(bind),
@@ -3487,6 +3552,10 @@ impl Cast {
             models,
             commands,
         );
+        let hung_nodes = crate::face::hung_head(&scene.models, model).and_then(|head| {
+            let (head_root, head_nodes) = models.get(head)?.as_ref()?;
+            Some((*head_root, head_nodes.clone()))
+        });
         let hung = crate::face::hung_head(&scene.models, model).and_then(|head| {
             let (head_root, head_nodes) = models.get(head)?.as_ref()?;
             let placed = scene.models.get(head)?;
@@ -3501,6 +3570,26 @@ impl Cast {
             })
         });
         let head = head_bone((&placed.ir, &nodes), hung);
+        // Only a humanoid body has robe skirts or capes to move.
+        let loose = match &look {
+            Look::Retargeted { rig, .. } => rig.loose.clone(),
+            _ => None,
+        }
+        .map(|model| {
+            let mut listed = nodes.clone();
+            // A head hung later than the model was made, such as a
+            // disguise's, is left out unless it has as many nodes.
+            if let Some((head_root, head_nodes)) = hung_nodes
+                && model.head_nodes() == Some(head_nodes.len() + 1)
+            {
+                listed.push(head_root);
+                listed.extend(head_nodes);
+            }
+            crate::loose_parts::Wearer {
+                model,
+                nodes: listed.into(),
+            }
+        });
         if let Look::Retargeted { gait: bound, .. } = &mut look {
             *bound = gait.map(|clips| crate::gait::Gait::bound(placed, &clips, &nodes));
         }
@@ -3557,6 +3646,7 @@ impl Cast {
             playing: (scene.own_fx.iter())
                 .any(|own| own.model == model && matches!(own.plays, crate::viewer::Plays::Body))
                 .then(Vec::new),
+            loose,
         })
     }
 
@@ -3605,8 +3695,8 @@ impl Cast {
     /// locations' (into `hitboxes`) and its `camerahook`, the body model's
     /// else the one of the head hung on it (`models` the scene's, by
     /// index); and the hands its weapons hang from, and where it carries one
-    /// not in hand if it `carries` (the players' characters; everyone
-    /// else's stay in hand, `Hands::carries`). A `droid`'s head, or one its
+    /// not in hand if it `carries` (the players' characters and their
+    /// party; everyone else's stay in hand, `Hands::carries`). A `droid`'s head, or one its
     /// models name as a helmet (`bolt_hits::armoured_head`), is armour, and
     /// bolts may burn it (`Hitboxes::1`).
     fn fit(
@@ -3643,7 +3733,9 @@ impl Cast {
             Location::ALL.map(|location| spot(location).nodes.iter().find_map(|name| index(name))),
             index(UPPER_TORSO),
         );
-        body.camera = node(hooks::CAMERA_HOOK).or_else(|| hung_camera(body.model, scene, models));
+        body.camera = node(hooks::CAMERA_HOOK)
+            .map(CameraHook::Own)
+            .or_else(|| hung_camera(body.model, scene, models).map(CameraHook::Hung));
         body.bullets = BULLET_NODES.map(node);
         body.height = model_height(body.model, scene);
         let head = spot(Location::Head)
@@ -4182,6 +4274,14 @@ impl Cast {
             self.floor_states.clone_from(&states);
         }
         self.body_clips.clear();
+        self.posed_feet.clear();
+        self.clip_step_walkers.clear();
+        self.worn.clear();
+        let seat_bodies: Vec<SimId> = newest.map_or_else(Vec::new, |newest| {
+            (0..newest.seats())
+                .filter_map(|seat| Some(newest.body(Seat(seat))?.id))
+                .collect()
+        });
         let render_ms = ms;
         let mut placing = Vec::new();
         for (&id, member) in &mut self.members {
@@ -4204,6 +4304,7 @@ impl Cast {
                 self.ragdolls.rise(id);
             }
             let still = self.ragdolls.still(id);
+            let shared_ms = ms;
             let ms = match own {
                 Some(own) if own.id == id => own.ms,
                 _ => ms,
@@ -4367,6 +4468,7 @@ impl Cast {
                 at,
                 blasted,
                 ms,
+                shared_ms,
                 still,
                 falls,
                 armed,
@@ -4445,16 +4547,34 @@ impl Cast {
             at,
             blasted,
             ms,
+            shared_ms,
             still,
             falls,
             armed,
             drawn,
             sighted,
+            full,
             posed,
             ..
         } in placing
         {
             let moved = posed.as_ref().and_then(|posed| posed.root);
+            if full
+                && !still
+                && let Some(wearer) = &member.body.loose
+            {
+                self.worn.push(crate::loose_parts::Worn {
+                    root: member.body.root,
+                    wearer: wearer.clone(),
+                    ms,
+                    shared_ms,
+                    floor: (member.floor.as_ref())
+                        .and_then(|(_, floor)| floor.as_ref())
+                        .map(|floor| floor.z),
+                    player: seat_bodies.contains(&id),
+                    id,
+                });
+            }
             if !still {
                 if Some(id) == me {
                     self.sight = sighted.and_then(|point| {
@@ -4483,6 +4603,30 @@ impl Cast {
                 {
                     let playing = std::mem::take(playing);
                     self.body_clips.insert(member.body.model, playing);
+                }
+                let has_clip_steps = match &member.body.look {
+                    Look::Retargeted {
+                        gait: Some(gait), ..
+                    } => gait.has_step_events(),
+                    Look::Clips(clips) => clips.has_step_events(),
+                    _ => false,
+                };
+                if at.alive && has_clip_steps {
+                    self.clip_step_walkers.insert(id);
+                }
+                if at.alive
+                    && !has_clip_steps
+                    && let Some(legs) = &member.body.legs
+                    && let Some(lifts) = member.figure.feet.clip_lifts(legs).or_else(|| {
+                        crate::foot_plant::legs_clip_lifts(
+                            legs,
+                            &member.body.nodes,
+                            member.body.root,
+                            transforms,
+                        )
+                    })
+                {
+                    self.posed_feet.insert(id, lifts);
                 }
                 if Some(id) == me {
                     mine = posed;
@@ -4545,7 +4689,7 @@ impl Cast {
 
 /// With fewer, waking the threads and copying each character's transforms
 /// costs about as much time as it saves.
-const PARALLEL_FROM: usize = 8;
+pub(crate) const PARALLEL_FROM: usize = 8;
 
 /// Posing one character never reads what posing another writes, so the
 /// characters can be posed in any order, or in parallel (`Cast::draw`).
@@ -4555,6 +4699,9 @@ struct Placing<'a> {
     at: Blended,
     blasted: Option<u64>,
     ms: f64,
+    /// The game time the other characters are posed at, where `ms` is the
+    /// main character's own (ms).
+    shared_ms: f64,
     still: bool,
     falls: bool,
     armed: bool,
@@ -4813,13 +4960,29 @@ fn held_clip(fighter: &Fighter, ms: f64, ja_body: bool) -> Option<Acting> {
 /// holding or held, plays nothing else: the finisher's clip shows until it
 /// lets go (`sim::world::grapples`), whatever attack round or animation the
 /// body began.
+/// Scripted death pose animations (`ANIMATION_LOOPING_DEAD`, `ANIMATION_LOOPING_DEAD3`).
+const ANIM_LOOPING_DEAD: u16 = 26;
+const ANIM_LOOPING_DEAD3: u16 = 30;
+
+/// What a character's cutscene/script acting plays while held (`held_clip`,
+/// `at_cutscene`): a grapple's poses override it; a scripted death pose
+/// (`dead` / `dead3`) overrides holds like `HORRIFIED` (`105per` Coorta's
+/// hololog); otherwise `held_clip` wins over scripted acting while moving
+/// unless a clip is actively playing.
 pub fn drawn_acting(fighter: &Fighter, moving: bool, ms: f64, ja_body: bool) -> Option<Acting> {
     if fighter.grapple.is_some() {
         return None;
     }
-    held_clip(fighter, ms, ja_body).or(fighter
+    let scripted = fighter
         .acting
-        .filter(|acting| !moving || acting.playing(ms as u64)))
+        .filter(|acting| !moving || acting.playing(ms as u64));
+    // A scripted death pose overrides a cutscene hold such as `HORRIFIED`.
+    if let Some(acting) = scripted
+        && matches!(acting.animation, ANIM_LOOPING_DEAD | ANIM_LOOPING_DEAD3)
+    {
+        return Some(acting);
+    }
+    held_clip(fighter, ms, ja_body).or(scripted)
 }
 
 /// Whether the character at `at` is dead and dying in place
@@ -5076,16 +5239,25 @@ fn gun_aim(
         };
     let frame_ms = figure.aim_ms.map_or(0.0, |was| (ms - was).max(0.0)) as f32;
     figure.aim_ms = Some(ms);
-    let (target, ease_ms) = if holding {
-        (1.0, AIM_EASE_MS)
+    let shots = up.then(|| hand_shots(figure, pair).last);
+    let shooting = shots.is_some_and(|shots| {
+        shots
+            .iter()
+            .flatten()
+            .any(|shot| (0.0..SHOT_AIM_MS).contains(&(ms - shot)))
+    });
+    let (target, ease_ms) = if holding || shooting {
+        (
+            1.0,
+            if shooting {
+                AIM_EASE_MS.min(35.0)
+            } else {
+                AIM_EASE_MS
+            },
+        )
     } else {
         (0.0, HOLSTER_BLEND_MS / 3.0)
     };
-    let shots = hand_shots(figure, pair).last;
-    let shooting = shots
-        .iter()
-        .flatten()
-        .any(|shot| (0.0..SHOT_AIM_MS).contains(&(ms - shot)));
     let firing = firing_of(figure, wielded, (at.alive, eye.is_some()), ms);
     let raised = figure.raise_share(ms);
     let mut ps = at.state;
@@ -5100,9 +5272,6 @@ fn gun_aim(
     for (hand, gun) in guns.into_iter().enumerate() {
         let aim = &mut figure.aim[hand];
         *aim += (target - *aim) * (1.0 - (-frame_ms / ease_ms).exp());
-        if up && shooting {
-            *aim = 1.0;
-        }
         if let Some(drawn) = moving {
             *aim = drawn.aim;
         }
@@ -5670,9 +5839,11 @@ fn plant<T: Transforms>(
     transforms: &mut T,
 ) {
     let (Some(legs), Some(grounding)) = (legs, grounding) else {
+        feet.clear_last();
         return;
     };
     let Some(&drawn) = transforms.read(root) else {
+        feet.clear_last();
         return;
     };
     let share = if on_feet { grounding.near } else { 0.0 };
@@ -5845,7 +6016,7 @@ fn place<T: Transforms>(
                     travel: y.atan2(x).to_degrees(),
                     legs,
                 };
-                gait.follow(wanted, motion, !armed, ms);
+                gait.follow(wanted, motion, !armed, ms, heard);
                 facing = gait.facing();
                 shown.extend(gait.shown());
             }
@@ -5948,7 +6119,7 @@ fn place<T: Transforms>(
             // of a lead-in before its cut.
             let turn = if audit_off("turn") {
                 0.0
-            } else if rules.duel() {
+            } else if rules.duel_attacks() {
                 let saber = at.fighter.as_ref().map(|f| &f.saber);
                 let contact = saber
                     .is_some_and(|saber| in_contact(cutting(saber), saber, ms.max(0.0) as u64));
@@ -6126,7 +6297,7 @@ fn place<T: Transforms>(
             }
             let ja = figure.pose_facing(ms, !turn_root);
             // Under JA's rules the hand always turns with the hilt.
-            let in_fist = if rules.duel() && !audit_off("fist") {
+            let in_fist = if rules.stance_sets() && !audit_off("fist") {
                 figure.duel_share(ms)
             } else {
                 0.0
@@ -6332,6 +6503,7 @@ fn place<T: Transforms>(
                     transforms,
                     playing,
                     face,
+                    heard,
                 );
                 plant(
                     (body.root, body.legs.as_ref(), &body.nodes),
@@ -6393,6 +6565,7 @@ impl Clips {
     /// hit's flinch. The clips it was posed in and how far into each
     /// (seconds) go to `playing`, where its effects want them. Its hung
     /// head's `face` follows them.
+    #[allow(clippy::too_many_arguments)]
     fn pose(
         &mut self,
         figure: &Figure,
@@ -6401,8 +6574,9 @@ impl Clips {
         transforms: &mut impl Transforms,
         mut playing: Option<&mut Vec<(Arc<AnimationIr>, f32)>>,
         face: Option<&crate::face::Face>,
+        heard: &mut Vec<crate::clip_events::Heard>,
     ) {
-        self.pose_own(figure, at, (ms, held, armed), transforms);
+        self.pose_own(figure, at, (ms, held, armed), transforms, heard);
         let own = self
             .shown
             .and_then(|(clip, at)| Some((self.clip(clip)?, at)));
@@ -6453,17 +6627,33 @@ impl Clips {
         at: &Blended,
         (ms, held, armed): (f64, bool, bool),
         transforms: &mut impl Transforms,
+        heard: &mut Vec<crate::clip_events::Heard>,
     ) {
+        let prev = self.shown;
         let Some((clip, seconds)) = self.at(figure, at, (ms, held, armed)) else {
             return;
         };
-        if let Some((old, old_at)) = self.shown.filter(|&(old, _)| old != clip) {
+        if let Some((old, old_at)) = prev.filter(|&(old, _)| old != clip) {
             self.fading = Some((old, old_at, ms));
         }
         self.shown = Some((clip, seconds));
         let Some(animator) = self.clip(clip) else {
             return;
         };
+        let [vx, vy, _] = at.state.velocity;
+        if at.alive
+            && (vx * vx + vy * vy).sqrt() >= STILL_SPEED
+            && Self::cycle_of(clip).is_some()
+            && let Some((old, old_at)) = prev
+            && old == clip
+            && old_at != seconds
+        {
+            heard.extend(
+                crate::model_fx::passed(animator.clip(), old_at, seconds)
+                    .filter_map(crate::clip_events::Heard::of)
+                    .filter(|event| *event == crate::clip_events::Heard::Footstep),
+            );
+        }
         let fade = self.fading.and_then(|(old, old_at, since)| {
             let toward = ((ms - since) as f32 / 1000.0) / animator.transition();
             let from = self.clip(old)?;
@@ -6478,6 +6668,19 @@ impl Clips {
         if fade.is_none() {
             self.fading = None;
         }
+    }
+
+    /// Whether the currently shown locomotion clip defines authored
+    /// `snd_Footstep` events.
+    fn has_step_events(&self) -> bool {
+        self.shown
+            .filter(|(clip, _)| Self::cycle_of(*clip).is_some())
+            .and_then(|(clip, _)| self.clip(clip))
+            .is_some_and(|animator| {
+                animator.clip().events.iter().any(|(_, name)| {
+                    crate::clip_events::Heard::of(name) == Some(crate::clip_events::Heard::Footstep)
+                })
+            })
     }
 
     /// Its clip `index`: one of its own (`PAUSE` to `GETUP`), a wield's
@@ -6590,11 +6793,11 @@ impl Clips {
                 .into_iter()
                 .find(|&clip| self.clip(clip).is_some())
         };
-        // Standing in a fight, a body that is not a creature model holds its
-        // wield's ready stance (reone's pause in combat, `g<wield>r1`).
+        // Standing in a fight, a body that has a bound ready stance for its
+        // wield holds it (`g<wield>r1`); models without one fall back to PAUSE.
         let ready = READY_AT + usize::from(figure.breath.wield);
         let clip = if speed < STILL_SPEED {
-            match armed && at.fighter.is_some() && !self.creature {
+            match armed && at.fighter.is_some() {
                 true => either(ready, PAUSE),
                 false => either(PAUSE, PAUSE),
             }
@@ -6829,4 +7032,157 @@ pub fn ported_armor_ankle_bind_probe() {
         twist_deg < 1.0,
         "ported armor foot net rotation should have <1° twist in neutral stand, got {twist_deg}°"
     );
+}
+
+/// JA's `_humanoid.gla` splays both legs ~15° outward in base pose so standing
+/// and combat clips roll `ltalus`/`rtalus` back by ±15° to plant Kyle's soles
+/// flat. `Retargeter` must align KOTOR's flat rest feet onto that base-pose
+/// splay first so un-splaying into a stance keeps `lfoot_g`/`rfoot_g` level
+/// instead of rolling them ~15° outward onto their edges.
+pub fn ja_splayed_base_pose_feet_probe() {
+    use asset_ja::rig::{Options, Retargeter};
+    use asset_odyssey::model::ModelIr;
+    use fmt_ja::ghoul2::{Bone, Gla};
+    use fmt_odyssey::mdl::{Model, Node};
+
+    let splay_deg = 15.0_f32;
+    let splay = splay_deg.to_radians();
+    let shin_len = 0.40_f32;
+    let dx = shin_len * splay.sin();
+    let dz = shin_len * splay.cos();
+
+    let bone = |name: &str, parent: i32, pos_m: [f32; 3]| -> Bone {
+        let p = pos_m.map(|v| v / asset_ja::UNIT);
+        Bone {
+            name: name.into(),
+            flags: 0,
+            parent,
+            base_pose: [
+                [1.0, 0.0, 0.0, p[0]],
+                [0.0, 1.0, 0.0, p[1]],
+                [0.0, 0.0, 1.0, p[2]],
+            ],
+            base_pose_inverse: [
+                [1.0, 0.0, 0.0, -p[0]],
+                [0.0, 1.0, 0.0, -p[1]],
+                [0.0, 0.0, 1.0, -p[2]],
+            ],
+            children: Vec::new(),
+        }
+    };
+    let gla = Gla {
+        name: "splayed_ja".into(),
+        scale: 1.0,
+        bones: vec![
+            bone("pelvis", -1, [0.0, 0.0, 1.0]),
+            bone("rfemurYZ", 0, [-0.10, 0.0, 0.95]),
+            bone("rtibia", 1, [-0.15, 0.0, 0.50]),
+            bone("rtalus", 2, [-0.15 - dx, 0.0, 0.50 - dz]),
+            bone("lfemurYZ", 0, [0.10, 0.0, 0.95]),
+            bone("ltibia", 4, [0.15, 0.0, 0.50]),
+            bone("ltalus", 5, [0.15 + dx, 0.0, 0.50 - dz]),
+        ],
+        frame_count: 1,
+        frames: vec![0; 7],
+        pool: vec![[0x8000; 7]],
+    };
+    let empty_node = |name: &str, pos: [f32; 3], children: Vec<Node>| Node {
+        flags: 0,
+        number: 0,
+        name: name.into(),
+        position: pos,
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: None,
+        children,
+        animated: false,
+    };
+    let rfoot = empty_node("rfoot_g", [0.0, 0.0, -0.40], Vec::new());
+    let lfoot = empty_node("lfoot_g", [0.0, 0.0, -0.40], Vec::new());
+    let rshin = empty_node("rshin_g", [0.0, 0.0, -0.45], vec![rfoot]);
+    let lshin = empty_node("lshin_g", [0.0, 0.0, -0.45], vec![lfoot]);
+    let rthigh = empty_node("rthigh_g", [0.10, 0.0, -0.05], vec![rshin]);
+    let lthigh = empty_node("lthigh_g", [-0.10, 0.0, -0.05], vec![lshin]);
+    let pelvis = empty_node("pelvis_g", [0.0, 0.0, 1.0], vec![rthigh, lthigh]);
+    let root = empty_node("body", [0.0; 3], vec![pelvis]);
+    let ir = ModelIr::from_model(&Model {
+        name: "body".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    });
+
+    // Un-splay both JA legs back to vertical (as JA standing/combat stances do):
+    // rtibia/rtalus had base up (+sin, 0, +cos) so rotating by -splay about Y brings it to +Z;
+    // ltibia/ltalus had base up (-sin, 0, +cos) so rotating by +splay about Y brings it to +Z.
+    let un_splay_r = Quat::from_rotation_y(-splay);
+    let un_splay_l = Quat::from_rotation_y(splay);
+    let locals = vec![
+        (Quat::IDENTITY, Vec3::ZERO), // pelvis
+        (Quat::IDENTITY, Vec3::ZERO), // rfemurYZ
+        (un_splay_r, Vec3::ZERO),     // rtibia
+        (Quat::IDENTITY, Vec3::ZERO), // rtalus (inherits rtibia's un-splay)
+        (Quat::IDENTITY, Vec3::ZERO), // lfemurYZ
+        (un_splay_l, Vec3::ZERO),     // ltibia
+        (Quat::IDENTITY, Vec3::ZERO), // ltalus (inherits ltibia's un-splay)
+    ];
+
+    let retargeter = Retargeter::new(&ir, &gla, &Options::default());
+    let posed = retargeter.pose(
+        &locals,
+        Vec3::ZERO,
+        (&[], &[], &[]),
+        (&mut Default::default(), 0.0),
+        0.0,
+    );
+    let mut globals: Vec<Quat> = ir
+        .nodes
+        .iter()
+        .map(|n| Quat::from_xyzw(n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]))
+        .collect();
+    for (idx, rot) in posed.rotations {
+        let p_rot = ir.nodes[idx].parent.map_or(Quat::IDENTITY, |p| globals[p]);
+        globals[idx] = (p_rot * rot).normalize();
+    }
+    for name in ["rfoot_g", "lfoot_g"] {
+        let idx = ir.node_index(name).expect(name);
+        let sole_up = globals[idx] * Vec3::Z;
+        let tilt_deg = sole_up.z.clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(
+            tilt_deg < 1.0,
+            "{name} sole should stay level when JA un-splays a {splay_deg}° base pose, got {tilt_deg:.2}° (up={sole_up:?})"
+        );
+    }
+}
+
+#[cfg(feature = "probes")]
+pub(crate) fn death_pose_overrides_horrified_hold_probe() -> Result<String, String> {
+    use sim::combat::force::HoldKind;
+    use sim::combat::idle::Acting;
+    use sim::script::effects::Hold;
+
+    let mut fighter = sim::combat::Fighter::fresh(10, 0);
+    if !fighter.force.hold(1000, 10_000, HoldKind::Story) {
+        return Err("failed to apply story hold".into());
+    }
+    fighter.force.hold = Hold::Fear;
+    fighter.acting = Some(Acting {
+        animation: ANIM_LOOPING_DEAD3,
+        since: 1200,
+        ms: u32::MAX,
+    });
+    let shown = drawn_acting(&fighter, false, 1500.0, false).map(|a| a.animation);
+    sim::probe::check(
+        shown == Some(ANIM_LOOPING_DEAD3),
+        format!("shown={shown:?}"),
+    )
 }

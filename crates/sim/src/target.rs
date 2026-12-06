@@ -238,12 +238,58 @@ pub struct Looker {
 /// the player whose body is `me`.
 pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<Candidate> {
     let instances = Instances::in_snapshot(level, snapshot);
+    let sees_invisible = me.is_some_and(|me| {
+        snapshot.get(me).is_some_and(|entity| {
+            entity
+                .fighter
+                .is_some_and(|f| f.effects.sees_invisible(snapshot.time_ms))
+                || entity
+                    .sheet
+                    .is_some_and(|s| s.gear.has(crate::combat::gear::traits::TRUE_SEEING))
+                || instances
+                    .of_entity(entity)
+                    .and_then(|facts| facts.sheet)
+                    .is_some_and(|s| s.gear.has(crate::combat::gear::traits::TRUE_SEEING))
+        })
+    });
+    // An invisible enemy is left out when the player does not see invisible
+    // creatures. An invisible creature that is not hostile to the party,
+    // such as a neutral character who speaks, stays in. The player can still
+    // talk to it or use it.
+    let standing = level.module().map(|module| snapshot.standings(module));
+    let viewer = crate::module::Side {
+        id: me.map_or(u32::MAX, |me| me.0),
+        faction: crate::combat::sheet::factions::PLAYER,
+        party: true,
+    };
+    let unseen_foe = |entity: &EntityState| {
+        let Some(fighter) = entity.fighter.as_ref() else {
+            return false;
+        };
+        if sees_invisible || !fighter.effects.invisible(snapshot.time_ms).0 {
+            return false;
+        }
+        let faction = fighter.faction.or_else(|| {
+            (entity.sheet)
+                .or_else(|| instances.of_entity(entity).and_then(|facts| facts.sheet))
+                .map(|sheet| sheet.faction)
+        });
+        faction.is_some_and(|faction| {
+            let side = crate::module::Side {
+                id: entity.id.0,
+                faction,
+                party: snapshot.in_party(entity),
+            };
+            crate::module::relation(standing, viewer, side) == crate::combat::Relation::Hostile
+        })
+    };
     snapshot
         .entities
         .iter()
         .filter(|entity| {
             Some(entity.id) != me
                 && !entity.fighter.is_some_and(|f| f.hidden)
+                && !unseen_foe(entity)
                 && !entity.object.is_some_and(|o| o.hidden)
         })
         .filter_map(|entity| {
@@ -272,7 +318,19 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                 ObjectKind::Door if facts.opens != Opens::Never || facts.exit().is_some() => {
                     (DOOR_RADIUS, DOOR_HEIGHT)
                 }
-                ObjectKind::Placeable if facts.useable => (PLACEABLE_RADIUS, PLACEABLE_HEIGHT),
+                ObjectKind::Placeable
+                    if facts.useable || {
+                        let fallback = crate::snapshot::ObjectState::default();
+                        let state = entity.object.as_ref().unwrap_or(&fallback);
+                        hostile_placeable(
+                            facts,
+                            state,
+                            level.module().map(|module| snapshot.standings(module)),
+                        )
+                    } =>
+                {
+                    (PLACEABLE_RADIUS, PLACEABLE_HEIGHT)
+                }
                 ObjectKind::Creature => {
                     entity.fighter.as_ref()?.alive().then_some(())?;
                     (CREATURE_RADIUS, CREATURE_HEIGHT)
@@ -702,6 +760,21 @@ pub struct Demolitions {
     pub lock_mine: bool,
 }
 
+/// Whether `facts` in `state` is a placeable with a `hostile` appearance whose
+/// effective faction is currently hostile to the player under `standing`.
+pub fn hostile_placeable(
+    facts: &crate::module::ObjectData,
+    state: &crate::snapshot::ObjectState,
+    standing: Option<crate::module::Standing>,
+) -> bool {
+    crate::world::objects::attackable(
+        facts,
+        state,
+        state.faction.unwrap_or(facts.faction),
+        standing,
+    )
+}
+
 /// What may be done to an object of `kind` with `facts` in `state`: a
 /// locked door or container is opened (tried with the party's key, else
 /// its fail-to-open script) or unlocked by a character with `security`
@@ -751,6 +824,7 @@ pub fn choices(
             vec![Choice::Close, Choice::Use]
         }
         ObjectKind::Door => vec![Choice::Use],
+        ObjectKind::Placeable if hostile => Vec::new(),
         ObjectKind::Placeable if facts.container && locked => mined(unlock()),
         ObjectKind::Placeable if locked => mined(vec![Choice::Use]),
         ObjectKind::Placeable if facts.container => vec![Choice::Open],

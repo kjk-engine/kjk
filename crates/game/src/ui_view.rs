@@ -516,6 +516,7 @@ impl Plugin for UiViewPlugin {
                 draw,
                 sync_switch,
                 rest_screens,
+                rest_scene,
             )
                 .chain()
                 .in_set(Stepped)
@@ -1526,7 +1527,7 @@ fn corners(quad: &Quad, layer: &DrawList, size: Vec2) -> Option<[([f32; 2], [f32
 }
 
 /// A texture with its mipmaps (each half the last, averaged), so a screen
-/// drawn smaller than its layout reads them (`ui.wgsl`). The levels larger
+/// drawn smaller than its layout reads them (`ui.wesl`). The levels larger
 /// than the GPU takes are left out, as the scene's textures are reduced
 /// (`scene::fit_to_gpu`).
 fn upload(assets: &GuiAssets, id: TextureId, images: &mut Assets<Image>) -> Option<Handle<Image>> {
@@ -1634,6 +1635,26 @@ fn rest_screens(
         && camera.is_active != draws
     {
         camera.is_active = draws;
+    }
+}
+
+/// The 3D world's scene camera rests while an opaque full-screen menu covers
+/// the entire viewport (and pipeline warm-up is not running).
+fn rest_scene(
+    ui: Res<Ui>,
+    scene_hold: Option<Res<crate::lifecycle_view::SceneHold>>,
+    mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
+    mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
+) {
+    let hide = ui.stack.covers_world() && !scene_hold.is_some_and(|hold| hold.0);
+    let active = !hide;
+    for mut camera in &mut cameras {
+        if camera.is_active != active {
+            if active && let Some(cut) = temporal_cut.as_deref_mut() {
+                cut.0 = true;
+            }
+            camera.is_active = active;
+        }
     }
 }
 

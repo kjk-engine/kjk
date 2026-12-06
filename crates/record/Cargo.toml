@@ -1,0 +1,21 @@
+[package]
+name = "record"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Field-level record merging, mod.toml v0.1 manifests, topological load-order solving, and virtual resource synthesis."
+
+[dependencies]
+blake3.workspace = true
+fmt_odyssey.workspace = true
+rules.workspace = true
+script_ncs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
+vfs.workspace = true
+
+[lints]
+workspace = true

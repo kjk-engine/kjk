@@ -215,6 +215,11 @@ pub(super) fn duel_anims(missing: &Missing) -> Result<AnimTable, String> {
     Ok(table.with_skeleton(Arc::new(duel_skeleton()?)))
 }
 
+/// Full duel animation table and synthetic skeleton for world combat probes.
+pub(crate) fn duel_anims_full() -> Result<Arc<AnimTable>, String> {
+    duel_anims(&Missing::None).map(Arc::new)
+}
+
 /// The arena's floor with the made-up skeleton's animations.
 fn duel_level(friendly: FriendlyFire, missing: &Missing, sets: bool) -> Result<Level, String> {
     type Anims = std::sync::OnceLock<Result<Arc<AnimTable>, String>>;
@@ -568,6 +573,8 @@ struct Duel {
     /// The Force powers a creature's script chooses against seat 0, each tick
     /// (`talent WHO ROW`).
     talents: Vec<(String, u16)>,
+    /// The level's mod styles (`style ID BASE SKELETON ...`).
+    styles: Vec<crate::combat::saber::styles::ModStyle>,
 }
 
 impl Duel {
@@ -590,6 +597,7 @@ impl Duel {
             kept: None,
             picks: Vec::new(),
             talents: Vec::new(),
+            styles: Vec::new(),
         }
     }
 
@@ -597,7 +605,8 @@ impl Duel {
         if self.setups.is_empty() {
             return Err("begin: no fighters".to_string());
         }
-        let mut level = duel_level(self.friendly, &self.missing, self.sets)?;
+        let styles = crate::combat::saber::styles::ModStyles::of(self.styles.clone());
+        let mut level = duel_level(self.friendly, &self.missing, self.sets)?.with_styles(&styles);
         if !self.creatures.is_empty() && self.costs.is_none() {
             self.costs = Some(10);
         }
@@ -1160,6 +1169,40 @@ pub fn run(scenario: &Scenario, trace: &mut Trace) -> Result<u64, String> {
     drive(&mut Duel::new(), scenario, Some(trace))
 }
 
+/// The mod style of a `style` directive's words `a`, the `entry`th of the
+/// scenario.
+fn mod_style(a: &[String], entry: usize) -> Result<crate::combat::saber::styles::ModStyle, String> {
+    use crate::combat::saber::styles::{ModStyle, Who};
+    let word = |i: usize| a.get(i).cloned().ok_or("style: too few words".to_string());
+    let base = word(1)?;
+    let base = crate::combat::saber::Style::named(&base)
+        .ok_or_else(|| format!("style: no base style {base}"))?;
+    let mut moves = crate::hooks::MoveMod::default();
+    let mut who = Who::default();
+    for (key, value) in pairs(a.get(3..).unwrap_or(&[])) {
+        match key {
+            "damage" => moves.damage_permille = int(value)?,
+            "time" => moves.swing_time_permille = int(value)?,
+            "block" => moves.block_cost_permille = int(value)?,
+            "player" => who.player = value == "1",
+            "tags" => who.tags = value.split(',').map(str::to_string).collect(),
+            other => return Err(format!("style: no key {other}")),
+        }
+    }
+    Ok(ModStyle {
+        id: word(0)?,
+        base,
+        skeleton: word(2)?,
+        moves,
+        who,
+        key: crate::hooks::HookKey {
+            priority: 0,
+            mod_index: 0,
+            entry: entry as u32,
+        },
+    })
+}
+
 /// Plays the duel scenario `text` (its first) with no trace: every tick's
 /// snapshot, for a probe.
 pub(super) fn play(text: &str) -> Result<Vec<Snapshot>, String> {
@@ -1222,6 +1265,17 @@ fn drive(
                 "synthetic" => duel.sets = true,
                 other => return Err(at(format!("no stances {other} (synthetic)"))),
             },
+            // `style ID BASE SKELETON [damage=N] [time=N] [block=N] [player=1]
+            // [tags=A,B]`: a mod style of the base style BASE in a copy of the
+            // set SKELETON, before `begin` (`combat::saber::styles`). Each
+            // multiplier is in thousandths and is 1000 when left out.
+            "style" => {
+                if duel.world.is_some() {
+                    return Err(at("style: only before begin".into()));
+                }
+                let style = mod_style(a, duel.styles.len()).map_err(at)?;
+                duel.styles.push(style);
+            }
             // `stance SEAT SET`: the seat's stance set, before `begin`.
             "stance" => {
                 if duel.world.is_some() {

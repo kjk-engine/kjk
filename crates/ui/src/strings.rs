@@ -102,6 +102,11 @@ pub const ANTI_ALIASING_DLSS_QUALITY: &str = "DLSS Quality";
 pub const ANTI_ALIASING_DLSS_BALANCED: &str = "DLSS Balanced";
 pub const ANTI_ALIASING_DLSS_PERFORMANCE: &str = "DLSS Performance";
 pub const ANTI_ALIASING_DLSS_ULTRA_PERFORMANCE: &str = "DLSS Ultra Performance";
+pub const ANTI_ALIASING_FSR_NATIVE: &str = "FSR Native";
+pub const ANTI_ALIASING_FSR_QUALITY: &str = "FSR Quality";
+pub const ANTI_ALIASING_FSR_BALANCED: &str = "FSR Balanced";
+pub const ANTI_ALIASING_FSR_PERFORMANCE: &str = "FSR Performance";
+pub const ANTI_ALIASING_FSR_ULTRA_PERFORMANCE: &str = "FSR Ultra Performance";
 /// kjk's combat page, which KOTOR 2's options do not have. These are the
 /// gameplay page's button that opens it, its title, the names of its rows
 /// and the words of their values. A stepped row shows its name and its
@@ -220,6 +225,7 @@ pub const PRESET_HIGH: &str = "High";
 pub const PRESET_ULTRA: &str = "Ultra";
 pub const PRESET_CUSTOM: &str = "Custom";
 pub const ANTI_ALIASING_HELP: &str = "Smooths jagged edges.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer.";
+pub const ANTI_ALIASING_AO_ACTIVE_NOTE: &str = "Ambient Occlusion is active with this Anti-Aliasing mode. On slower graphics cards, set Ambient Occlusion to Off if upscaling does not improve frame rate.";
 pub const V_SYNC: &str = "V-Sync";
 pub const V_SYNC_HELP: &str =
     "Synchronizes frames with your display refresh rate to prevent tearing.";
@@ -341,6 +347,17 @@ pub const ANISOTROPY_16X: &str = "16x";
 pub const ANISOTROPY_HELP: &str = "Keeps floors and walls sharp when the camera sees them at a shallow angle. Higher values are sharper. Lower values can raise the frame rate on slower graphics cards.
 
 A change applies when the next area loads.";
+pub const CLOTH: &str = "Cloth Physics";
+pub const CLOTH_OFF: &str = "Off";
+pub const CLOTH_LOW: &str = "Low";
+pub const CLOTH_MEDIUM: &str = "Medium";
+pub const CLOTH_HIGH: &str = "High";
+pub const CLOTH_HELP: &str = "Sets which characters' robes and capes swing and fly with physics. Physics also keeps a character's legs inside their robe.
+
+Off: robes and capes move as in the original game.
+Low: only your own character's robe or cape moves with physics. In co-op, each player's character does.
+Medium: your own character, and characters within 12 metres of the camera, move with physics. Characters from 12 to 25 metres away move with physics at half the rate. Characters farther away or out of view move as in the original game.
+High: every character moves with physics. This costs the most on the processor.";
 pub const OVERLAY_KEY: &str = "External Overlay Key";
 pub const OVERLAY_OFF: &str = "Off";
 pub const OVERLAY_INSERT: &str = "Insert";
@@ -478,6 +495,23 @@ pub fn percent(value: &str) -> String {
 /// A frame rate as an option's row shows it: "60 FPS".
 pub fn fps(value: &str) -> String {
     format!("{value} FPS")
+}
+
+/// An FSR choice as the anti-aliasing row shows it after FSR failed in
+/// this run: "FSR Quality (failed, using TAA Quality)".
+pub fn fsr_failed_choice(choice: &str, fallback: &str) -> String {
+    format!("{choice} (failed, using {fallback})")
+}
+
+/// What the game tells the player when FSR fails. `at_start` is true when
+/// FSR failed before it drew a frame, and false when it worked at first and
+/// then stopped.
+pub fn fsr_failed_notice(at_start: bool, fallback: &str) -> String {
+    if at_start {
+        format!("FSR could not start on this graphics card, so the game uses {fallback} instead.")
+    } else {
+        format!("FSR stopped working on this graphics card, so the game uses {fallback} instead.")
+    }
 }
 
 /// The co-op lobby's words (`screens::lobby`).

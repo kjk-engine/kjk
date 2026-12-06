@@ -210,9 +210,13 @@ impl Values {
     fn shown(self, vm: &ViewModel, key: &str) -> String {
         match self {
             Values::Named(choices) => choices[chosen(vm, key, choices)].1.to_string(),
-            Values::Choice(choices, default) => choices[choice_index(vm, key, choices, default)]
-                .1
-                .to_string(),
+            Values::Choice(choices, default) => {
+                let (value, label) = choices[choice_index(vm, key, choices, default)];
+                match fsr_fallback(vm, key, value) {
+                    Some(fallback) => strings::fsr_failed_choice(label, antialias_label(fallback)),
+                    None => label.to_string(),
+                }
+            }
             Values::Percents(percents, _) => strings::percent(percents[self.chosen(vm, key).0]),
             Values::Rates(_) => match frame_limit(setting(vm, key)) {
                 Some(rate) => strings::fps(&rate.to_string()),
@@ -434,6 +438,8 @@ const AO_KEY: &str = "display.ambient_occlusion";
 
 /// The anisotropic filtering setting (`game::scene`).
 pub const ANISOTROPY_KEY: &str = "display.anisotropy";
+/// The cloth physics setting (`game::loose_parts::ClothPhysics`).
+pub const CLOTH_KEY: &str = "display.cloth";
 
 /// Whether `value` of `key` may be chosen as far as Movie Duels goes:
 /// every value with Movie Duels installed, and without it only those
@@ -466,6 +472,32 @@ fn offered(vm: &ViewModel, key: &str, value: &str) -> bool {
     movie_duels_offers(vm, key, value)
 }
 
+/// The choice that draws in place of `value` of `key`: TAA or kjk's own
+/// upscaler at FSR's size, when `value` is an FSR choice and FSR failed in
+/// this run (`ViewModel::fsr_failed`).
+fn fsr_fallback(vm: &ViewModel, key: &str, value: &str) -> Option<&'static str> {
+    if key != ANTIALIAS || !vm.fsr_failed {
+        return None;
+    }
+    match value {
+        "fsr_native" => Some("taa"),
+        "fsr_quality" => Some("taa_quality"),
+        "fsr_balanced" => Some("taa_balanced"),
+        "fsr_performance" => Some("taa_performance"),
+        "fsr_ultra_performance" => Some("taa_ultra_performance"),
+        _ => None,
+    }
+}
+
+/// The anti-aliasing row's words for the setting's value `value`: "TAA
+/// Quality" for `taa_quality`. An unknown value shows as it is.
+pub fn antialias_label(value: &str) -> &str {
+    SAMPLES
+        .iter()
+        .find(|(own, _)| *own == value)
+        .map_or(value, |(_, label)| label)
+}
+
 /// Anti-aliasing: the samples a pixel takes, temporal anti-aliasing, kjk's
 /// own upscaler at four sizes, or DLSS (offered where the machine has it,
 /// `ViewModel::antialias`).
@@ -488,6 +520,14 @@ const SAMPLES: &[(&str, &str)] = &[
     (
         "dlss_ultra_performance",
         strings::ANTI_ALIASING_DLSS_ULTRA_PERFORMANCE,
+    ),
+    ("fsr_native", strings::ANTI_ALIASING_FSR_NATIVE),
+    ("fsr_quality", strings::ANTI_ALIASING_FSR_QUALITY),
+    ("fsr_balanced", strings::ANTI_ALIASING_FSR_BALANCED),
+    ("fsr_performance", strings::ANTI_ALIASING_FSR_PERFORMANCE),
+    (
+        "fsr_ultra_performance",
+        strings::ANTI_ALIASING_FSR_ULTRA_PERFORMANCE,
     ),
 ];
 
@@ -683,6 +723,15 @@ const LOOK_CURVES: &[(&str, &str)] = &[
     ("nonlinear", strings::LOOK_CURVE_NONLINEAR),
     ("linear", strings::LOOK_CURVE_LINEAR),
     ("exponential", strings::LOOK_CURVE_EXPONENTIAL),
+];
+
+/// Cloth Physics: which characters' robes and capes move with physics
+/// (`display.cloth`).
+const CLOTH: &[(&str, &str)] = &[
+    ("off", strings::CLOTH_OFF),
+    ("low", strings::CLOTH_LOW),
+    ("medium", strings::CLOTH_MEDIUM),
+    ("high", strings::CLOTH_HIGH),
 ];
 
 const DEAD_ZONES: &[(&str, &str)] = &[
@@ -1681,8 +1730,8 @@ const SHARPENINGS: &[(&str, &str)] = &[
     ("1", "100%"),
 ];
 
-/// Unified Graphics page (`GRAPHICS`): 6 section headers + 32 option rows.
-const GRAPHICS: [Line; 38] = [
+/// Unified Graphics page (`GRAPHICS`): 6 section headers + 33 option rows.
+const GRAPHICS: [Line; 39] = [
     section(strings::SECTION_DISPLAY),
     open_page(
         strings::DISPLAY_RESOLUTION,
@@ -1848,6 +1897,12 @@ const GRAPHICS: [Line; 38] = [
         strings::ANISOTROPY_HELP,
         ANISOTROPY_KEY,
         Values::Choice(ANISOTROPY, "16"),
+    ),
+    stepped(
+        strings::CLOTH,
+        strings::CLOTH_HELP,
+        CLOTH_KEY,
+        Values::Choice(CLOTH, "medium"),
     ),
     section(strings::SECTION_EXTERNAL_TOOLS),
     stepped(
@@ -2274,9 +2329,12 @@ impl Page {
                     true => strings::MOVIE_DUELS_HILTS,
                     false => strings::NEEDS_MOVIE_DUELS,
                 });
+            let ao_note = (line.kind.key() == Some(ANTIALIAS) && ao_can_run(vm) && !ao_is_off(vm))
+                .then_some(strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
             let needs = (line.kind.key())
                 .and_then(|key| session_note(vm, key))
-                .or(needs);
+                .or(needs)
+                .or(ao_note);
             return line.help.state_after(needs, vm);
         }
         let focus = self.focus.as_deref();

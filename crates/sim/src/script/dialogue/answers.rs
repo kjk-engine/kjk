@@ -38,12 +38,25 @@ impl Step<'_> {
             let player = self.player(c);
             let listener = self.listener_for(node, player, c, player);
             self.says(at, player, listener);
+            let seq = self
+                .state
+                .talk
+                .picked
+                .as_ref()
+                .map_or(1, |last| last.seq.wrapping_add(1).max(1));
+            self.state.talk.picked = Some(PickedReply {
+                seq,
+                id,
+                dialog: dialog.clone(),
+                reply,
+                by: player,
+            });
         }
         self.progress(node);
         self.node_fade(&node.fade);
         let assigned = self.out.assigned.len();
         for call in [&node.script, &node.script2] {
-            self.call(call, id, owner, pc);
+            self.call_action(call, id, owner, pc);
         }
         let next = node
             .links
@@ -55,10 +68,24 @@ impl Step<'_> {
             .map(|link| link.index);
         match next {
             // What the reply's scripts assigned is queued before the next
-            // line's script queues its own (`Step::run_assigned`).
+            // line's script queues its own (`Step::run_assigned`). If that
+            // paused the conversation (`ActionPauseConversation`, e.g. a
+            // fade-out script on a transition reply), hold showing the next
+            // entry until `ActionResumeConversation` runs (`pass::advance`).
             Some(entry) => {
                 self.run_assigned(assigned);
-                self.show(id, entry);
+                if let Some(at) = self.state.talk.index(id)
+                    && self.state.talk.conversations[at].on_hold()
+                {
+                    let c = &mut self.state.talk.conversations[at];
+                    c.replies.clear();
+                    c.marks.clear();
+                    c.shown_ms = 0;
+                    c.until_ms = u64::MAX;
+                    self.state.talk.pending_entry.insert(id, entry);
+                } else {
+                    self.show(id, entry);
+                }
             }
             None => self.end(id, false),
         }

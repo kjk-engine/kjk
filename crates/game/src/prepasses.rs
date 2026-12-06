@@ -40,6 +40,7 @@ const MAX_FRAMES_SPANNED: f64 = 2.0;
 #[derive(
     Component, ExtractComponent, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord,
 )]
+#[extract_app(bevy::render::RenderApp)]
 pub enum DepthCoverage {
     #[default]
     None,
@@ -135,6 +136,17 @@ pub struct Prepasses {
 
 #[derive(Resource)]
 pub(crate) struct Forced(pub(crate) Option<DepthCoverage>);
+
+/// The view of a camera's depth texture that a shader reads. The main pass's
+/// depth format has no stencil, so this is the whole texture.
+pub(crate) fn depth_view(
+    depth: &bevy::render::view::ViewDepthStencilTexture,
+) -> &bevy::render::render_resource::TextureView {
+    let views = depth.attachment.depth_stencil_views();
+    views
+        .depth_only_view()
+        .unwrap_or_else(|| views.attachment_view())
+}
 
 fn forced() -> Option<DepthCoverage> {
     let name = std::env::var("KJK_DEPTH_PREPASS").ok()?;
@@ -626,6 +638,7 @@ fn keep_coverage(
     pending: Res<PendingPrepassMeshMaterialQueues>,
     mut opaque: ResMut<ViewBinnedRenderPhases<Opaque3dPrepass>>,
     mut mask: ResMut<ViewBinnedRenderPhases<AlphaMask3dPrepass>>,
+    mut queued: Local<bevy::render::sync_world::MainEntityHashSet>,
 ) {
     for (view, visible, coverage) in &views {
         if *coverage == DepthCoverage::Full {
@@ -638,7 +651,9 @@ fn keep_coverage(
         };
         let mut opaque_phase = opaque.get_mut(&key);
         let mut mask_phase = mask.get_mut(&key);
-        for (_, main_entity) in dirty.iter_to_queue(key, visible, &view_pending.prev_frame) {
+        for (_, main_entity) in
+            dirty.iter_to_queue(key, visible, &view_pending.prev_frame, &mut queued)
+        {
             if let Some(phase) = opaque_phase.as_mut() {
                 phase.remove(*main_entity);
             }

@@ -436,8 +436,8 @@ the games' own compiled scripts; nothing of them is in the repo.
   TSL's tutorials pick their mouse-and-keyboard lines by it), the rumble
   routines do nothing, `SetForceAlwaysUpdate` and the AI levels change
   nothing (every object and mind is stepped every tick here),
-  `EnableRendering` on changes nothing (off is still a gap: no body is
-  hidden yet), `RemoveEffectByID` takes off the lasting visuals of that
+  `EnableRendering` hides or shows a creature, door or placeable (and
+  `WillNotRender` on a creature template starts it hidden), `RemoveEffectByID` takes off the lasting visuals of that
   `visualeffects.2da` row (`k_fab_fade_sp`'s fade-in shimmer; [verify]
   other effects' IDs), `EffectDisguise` lasts as a `Modifies::Disguise`
   (drawn as that appearance, read by `GetAppearanceType`),
@@ -474,7 +474,8 @@ the games' own compiled scripts; nothing of them is in the repo.
   the out-of-combat or in-combat base, the Constitution and Treat Injury
   (a droid's Repair) bonuses, more with the Regenerate feat);
   `SetOrientOnClick` false keeps a creature from turning to whoever talks
-  to it; `IsMeditating` is false (only the meditative stance, which no
+  to it, and true lets it turn again, even one whose creature file says
+  `NotReorienting`; `IsMeditating` is false (only the meditative stance, which no
   action here takes, sets it).
 - TSL's `ActionSwitchWeapons` (the party AI's `GN_CheckRangedPreferred`
   in `k_inc_generic`, compiled into 63 scripts: in Ranged Support it

@@ -134,24 +134,30 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   the campaign's own logo.
 - The main menu is in the game played last (`game::menu_figure`): the
   newer of the newest save (one's own or a copy of a host's) and the note
-  every machine keeps beside the saves of the module it last played and
-  how its game was won (`played.json`, `saves::Played`), so a guest who
-  never saves is kept up to date too. A KOTOR 1 game's menu is in KOTOR
-  1's colours with Malak (`mainmenu`); a KOTOR 2 game's in its own with
-  the story's Sith Lord, as KOTOR 2 picks him from its global
-  `GBL_MAIN_SITH_LORD` (the newest save's: its story, else its world):
-  Sion (`mainmenu01`; its prologue sets 0), Nihilus (`mainmenu03`;
-  meeting Visas sets 2), Traya (`mainmenu02`) once on Malachor V, and
-  after a game won the player's own character standing in the dark
-  side's stance on the empty stage (`mainmenu05`) after a dark-side end,
-  Kreia (`mainmenu04`) after a light-side one. One showing
-  of Nihilus in eight has the Twi'lek dancers KOTOR 2 ships and never
-  shows (`mainmenu06`). The model's smoke and mist play and its lights
-  light it, its ambient-only lights as the view's ambient; seen from its
-  `camerahook` through the 3D screens' lens (`STAGE_FOV` top to bottom)
-  at the layout's scale, its view reaching the window's sides
-  (`ControlState::wide`). `KJK_MENU_FIGURE=<model>`
-  stands a model there whatever the saves say.
+  every machine keeps beside the saves of the module it last played, how
+  its game was won, and how many times KOTOR 2 has been completed
+  (`played.json`, `saves::Played`), so a guest who never saves is kept up
+  to date too. A KOTOR 1 game's menu is in KOTOR 1's colours with Malak
+  (`mainmenu`); a KOTOR 2 game's in its own with the story's Sith Lord,
+  as KOTOR 2 picks him from its global `GBL_MAIN_SITH_LORD` (the newest
+  save's: its story, else its world): Sion (`mainmenu01`; `001EBO` and
+  `101PER` set 0), `mainmenu02` (1; TSLRCM replaces it with Nihilus and
+  the dancing Twi'leks and sets 1 in `k_align_movie` once
+  `GBL_GAME_COMPLETE > 2`), Nihilus (`mainmenu03`; meeting Visas sets 2
+  when `GBL_GAME_COMPLETE <= 2`), Kreia (`mainmenu04`; `262TEL` `atrend3`
+  sets 3 for light or neutral), the player's own dark-side character
+  standing in the dark side's stance on the empty stage (`mainmenu05`;
+  `262TEL` `atrend3` sets 4 for dark side), and `mainmenu06` (5; vanilla's
+  `k_align_movie` sets 5 once `GBL_GAME_COMPLETE > 2`). After a game
+  won, the player's own character stands there after a dark-side end,
+  and Kreia after a light-side one. New KOTOR 2 games seed
+  `GBL_GAME_COMPLETE` from `played.json`'s `tsl_completed` (matching
+  `GameCompleted` in `swkotor2.ini`). The model's smoke and mist play
+  and its lights light it, its ambient-only lights as the view's ambient;
+  seen from its `camerahook` through the 3D screens' lens (`STAGE_FOV`
+  top to bottom) at the layout's scale, its view reaching the window's
+  sides (`ControlState::wide`). `KJK_MENU_FIGURE=<model>` stands a model
+  there whatever the saves say.
 - 3D views (`game::gui_scene`): a screen names one per control
   (`ui::vm::SceneView`: the main menu's turning model, the character
   page's party member, class select's six figures, the upgrade bench's
@@ -307,8 +313,17 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   components. `kjk gui screen tsl workbench` (`chemical`) draws them for a
   stand-in maker; `kjk sim probes --only "tsl workbench"` opens the
   prologue's bench with its own script and makes the tutorial's repair
-  kit; UI probe `bench_screens`. Item names leave out TSL's sort keys in
-  braces (`{cr 02}Crystal, Rubat`, `fmt_odyssey::tlk::unbraced`, as
+  kit. The same probes open the Ebon Hawk's bench while Bao-Dur leads
+  the party, and he makes the upgrade `u_r_targ_01`, which only
+  his skills reach. The bench's maker is the character the player
+  controls, because TSL's panel reads `GetPlayerCreature()`. While the
+  bench's conversation runs, the maker is the player's body that uses
+  the conversation. Otherwise, when a guest's companion used the bench,
+  the maker is that companion. Otherwise the maker is the body the first
+  player acts through, which is the companion leading, while one leads. The
+  maker is not the main character that the benches' scripts pass. UI
+  probe `bench_screens`. Item names leave out TSL's sort keys in braces
+  (`{cr 02}Crystal, Rubat`, `fmt_odyssey::tlk::unbraced`, as
   conversations' lines do; UI probe `item_names_unbraced`), and so do
   objects' names wherever a screen shows one (the target label, a
   speaker, a container, the message log; `ui::strings::name`): a
@@ -526,12 +541,12 @@ The credits (`credits`, KOTOR 2's `credits_p`, skinned), which a script
 starts (`StartCreditSequence`: K1's ending): each `credits.2da` row's
 block of names rises through the list on black (`ListView::roll`, 40
 layout pixels a second [verify]), the music `credits` looping, then the
-main menu; Back goes there at once. The game's end without its death
-screen (`EndGame(FALSE)`) is the main menu at once, unless credits roll;
-both wait for the movies before them. A game won is noted beside the
-saves with each player's own character as it ended (`played.json`), for
-the main menu. With its death screen the game is
-lost: the fall's box (below).
+main menu; Back goes there at once. The game's end (`EndGame(FALSE)`)
+after credits or a credits-rolling ending movie goes to the main menu
+once credits finish, and notes the game won beside the saves with each
+player's own character as it ended (`played.json`); without credits, it
+is lost (the fall's box below). Both wait for the movies before them.
+With its death screen (`EndGame(TRUE)`) the game is lost too.
 
 Pazaak (`pazaak_wager`, `pazaak_setup`, `pazaak_game`;
 `game::pazaak_view`, `docs/PAZAAK.md`) is KOTOR's three screens over
@@ -1042,7 +1057,7 @@ Running and checking:
   rounded rim (its option buttons' `uibit_brdr_16wc`/`16we`) in the
   campaign's colour over a dark fill, "COMBAT DEBUG", then a row per key
   (the key in the highlight colour, what it does, its state at the right:
-  the foe F2 calls in, god mode bright when on).
+  the foe F3 calls in, god mode bright when on).
 The equip page: a slot chosen lists what the party carries that fits it,
 after "None" and, on a line of its own, what the slot holds marked
 "(Equipped)" (choosing that row changes nothing; the list's rows grow to

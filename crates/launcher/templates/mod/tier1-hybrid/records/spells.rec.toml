@@ -1,0 +1,9 @@
+# A new Force power. Its name and description are the mod's own lines in
+# text/strings.toml, named by their text keys.
+[[records]]
+record = "{{GAME}}:2da/spells/kjk_hybrid_spark"
+
+[records.fields]
+name = "@{{ID}}.name"
+spelldesc = "@{{ID}}.description"
+forcepoints = "20"

@@ -4,7 +4,7 @@
 //! (`play_view::cast_shadows`). This module sends them to the GPU each
 //! frame, with one bounding sphere per character.
 //!
-//! `odyssey.wgsl` traces a cone from each fragment toward each light of the
+//! `odyssey.wesl` traces a cone from each fragment toward each light of the
 //! light list, against the capsules of the characters near the fragment.
 //! The cone is as wide as the light's source, so a shadow's edge widens
 //! with its distance from the character. Every light of the list can cast,
@@ -17,7 +17,7 @@
 //! the lightmap. The estimate comes from the light's colour, falloff and
 //! facing, as fixed-function lighting would light a character there. A
 //! shadow never takes more than the lightmap holds, and never takes the
-//! room below its fill light (`odyssey.wgsl`'s `room_shadow`).
+//! room below its fill light (`odyssey.wesl`'s `room_shadow`).
 //!
 //! No shadow is cast through a wall. Each character casts only from the
 //! lights that see it past the level's walls and floors (`Sight`). A fight's
@@ -28,6 +28,7 @@
 use std::collections::HashMap;
 
 use bevy::asset::uuid_handle;
+use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::storage::ShaderBuffer;
@@ -37,12 +38,12 @@ use crate::material::{AreaLights, GpuLight, LIGHT_COMBAT};
 /// The shadows' list, which every Odyssey material reads.
 pub const AREA_SHADOWS: Handle<ShaderBuffer> = uuid_handle!("3c8f1d27-94b6-4e0a-b5d3-6a2e7f90c41b");
 
-/// The most characters that cast at once (`odyssey.wgsl`'s `CASTERS`). The
+/// The most characters that cast at once (`odyssey.wesl`'s `CASTERS`). The
 /// ones nearest the camera cast.
 pub const CASTERS: usize = 32;
 
 /// The most capsules all the casting characters have together
-/// (`odyssey.wgsl`'s `CAPSULES`). A humanoid has 15 and a beast at most 20.
+/// (`odyssey.wesl`'s `CAPSULES`). A humanoid has 15 and a beast at most 20.
 pub const CAPSULES: usize = 512;
 
 /// A light this wide (metres) is the area's sun. It is far off and over all
@@ -62,11 +63,11 @@ const SIGHT_BELOW_TOP: f32 = 0.6;
 /// written when a placeable appears, moves or goes, not every frame.
 pub const AREA_BOXES: Handle<ShaderBuffer> = uuid_handle!("8a41c6e2-5d73-4f19-a0b8-2e7c93d16f54");
 
-/// The most placeables an area has boxes for (`odyssey.wgsl`'s `BoxList`).
+/// The most placeables an area has boxes for (`odyssey.wesl`'s `BoxList`).
 pub const BOXES: usize = 256;
 
 /// The most boxes traced in a frame, the ones nearest the camera
-/// (`odyssey.wgsl`'s `NEAR_BOXES`).
+/// (`odyssey.wesl`'s `NEAR_BOXES`).
 pub const NEAR_BOXES: usize = 64;
 
 /// A placeable whose box is no longer than this on its longest side
@@ -113,7 +114,7 @@ const FILL_GRID: usize = 16;
 pub(crate) const OWNER_TAG: u32 = 1 << 31;
 
 /// How far past a character's sphere its shadow is traced (metres,
-/// `odyssey.wgsl`'s `SHADOW_REACH`), and past a box's (`BOX_REACH`).
+/// `odyssey.wesl`'s `SHADOW_REACH`), and past a box's (`BOX_REACH`).
 const SHADOW_REACH: f32 = 6.0;
 const BOX_REACH: f32 = 3.0;
 
@@ -190,7 +191,7 @@ pub struct GpuTile {
     pub depth: Vec4,
 }
 
-/// The most tiles drawn in a frame (`odyssey.wgsl`'s `ShadowList::tiles`).
+/// The most tiles drawn in a frame (`odyssey.wesl`'s `ShadowList::tiles`).
 pub const TILES: usize = 64;
 
 /// The most characters with tiles, the ones nearest the camera. The rest
@@ -242,7 +243,7 @@ pub struct CasterSlots(pub Vec<usize>);
 #[derive(Resource, Default, PartialEq)]
 pub struct KeptPlan(pub Vec<PlannedTile>);
 
-/// The most kept tiles (`odyssey.wgsl`'s `BoxList::tiles`).
+/// The most kept tiles (`odyssey.wesl`'s `BoxList::tiles`).
 pub const KEPT_TILES: usize = 256;
 
 /// The most lamps with a kept tile of one placeable: the ones that light
@@ -255,17 +256,15 @@ const KEPT_LAMPS: usize = 2;
 pub(crate) const KEPT_LIGHTS: usize = 3;
 
 /// A kept tile's texels a side for each metre of its placeable's radius,
-/// before it is rounded up to a power of two between `LEAST_KEPT` and
-/// `MOST_KEPT`. A placeable 1 m across gets 64.
+/// before it is rounded up to a power of two between `ShadowAtlasConfig::least_kept`
+/// and `ShadowAtlasConfig::most_kept`. A placeable 1 m across gets 64.
 const KEPT_TEXELS: f32 = 128.0;
-const LEAST_KEPT: u32 = 64;
-const MOST_KEPT: u32 = 256;
 
-/// `GpuBox::tiles.z` when the box itself casts (`odyssey.wgsl`'s
+/// `GpuBox::tiles.z` when the box itself casts (`odyssey.wesl`'s
 /// `BOX_CASTS`).
 const BOX_CASTS: u32 = 1;
 /// Set in `GpuBox::tiles.z` when the box casts as the rounded shape that
-/// fits in it (`odyssey.wgsl`'s `BOX_ROUND`, `BOXY_FILL`).
+/// fits in it (`odyssey.wesl`'s `BOX_ROUND`, `BOXY_FILL`).
 const BOX_ROUND: u32 = 2;
 
 /// A capsule as the shader reads it. It is the segment from `a` to `b`
@@ -462,7 +461,7 @@ struct Boxes {
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 pub struct ShadowList {
     /// 1 shows the rooms' shadows alone (`KJK_SHADOW_DEBUG`), for checking
-    /// them. 2 shows how they are made (`odyssey.wgsl`'s `room_shadow`). 3
+    /// them. 2 shows how they are made (`odyssey.wesl`'s `room_shadow`). 3
     /// shows the shadow tiles' atlas over the rooms. 5 shows the
     /// acceleration structures of the characters, placeables and doors
     /// while they are traced, under Ultra (`ray_structures`). 6 shows the
@@ -480,7 +479,7 @@ pub struct ShadowList {
     pub low: u32,
     /// 1 under Shadows at Ultra: each light's shadow is one ray toward it,
     /// traced against the scene's acceleration structures
-    /// (`odyssey.wgsl`'s `ray_visibility`, `ray_structures`).
+    /// (`odyssey.wesl`'s `ray_visibility`, `ray_structures`).
     pub rays: u32,
     /// A sphere holding every caster's reach (`SHADOW_REACH`), and one
     /// holding every near box's reach (`BOX_REACH`). A point outside both
@@ -831,6 +830,184 @@ struct Traced {
     held: usize,
 }
 
+/// Tracks placeable look/animation mutations so Layer 1 kept shadow tiles and
+/// room occlusion queries invalidate cleanly when dynamic placeables change.
+#[derive(Resource, Default)]
+pub(crate) struct PlaceablePoseEpoch {
+    pub global: u64,
+    /// Incremented only on discrete placeable state/look changes (`own_fx::look`),
+    /// never on continuous looping ambient animations (`own_fx::pose`), so kept
+    /// shadow plans and room occlusion queries only invalidate when geometry/state changes.
+    pub discrete_global: u64,
+    pub by_model: HashMap<usize, u64>,
+    pub consecutive_moving: HashMap<usize, u32>,
+}
+
+impl PlaceablePoseEpoch {
+    pub(crate) fn note_changed(&mut self, model: usize, continuous: bool) {
+        if continuous {
+            let count = self.consecutive_moving.entry(model).or_insert(0);
+            *count = count.saturating_add(1);
+            if *count % 4 != 1 {
+                return;
+            }
+        } else {
+            self.consecutive_moving.remove(&model);
+            self.discrete_global = self.discrete_global.wrapping_add(1);
+        }
+        self.global = self.global.wrapping_add(1);
+        let entry = self.by_model.entry(model).or_insert(0);
+        *entry = entry.wrapping_add(1);
+    }
+
+    pub(crate) fn note_idle(&mut self, model: usize) {
+        if let Some(count) = self.consecutive_moving.get_mut(&model) {
+            if *count > 0 {
+                *count = 0;
+                return;
+            }
+            self.consecutive_moving.remove(&model);
+            self.global = self.global.wrapping_add(1);
+            let entry = self.by_model.entry(model).or_insert(0);
+            *entry = entry.wrapping_add(1);
+        }
+    }
+}
+
+/// Persistent LRU allocator for Layer 0 character shadow tile atlas slots so
+/// idle characters keep identical atlas coordinates even as neighbors churn.
+pub(crate) struct StickyTileSlots {
+    frame: u64,
+    assigned: HashMap<(usize, u64), (usize, u64)>,
+    owner: [Option<(usize, u64)>; TILES],
+}
+
+impl Default for StickyTileSlots {
+    fn default() -> Self {
+        Self {
+            frame: 0,
+            assigned: HashMap::new(),
+            owner: [None; TILES],
+        }
+    }
+}
+
+impl StickyTileSlots {
+    pub(crate) fn clear(&mut self) {
+        self.assigned.clear();
+        self.owner = [None; TILES];
+        self.frame = 0;
+    }
+
+    pub(crate) fn begin_frame(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+    }
+
+    pub(crate) fn take(&mut self, model: usize, light_key: u64) -> Option<usize> {
+        let key = (model, light_key);
+        if let Some(&(slot, _)) = self.assigned.get(&key) {
+            self.assigned.insert(key, (slot, self.frame));
+            return Some(slot);
+        }
+        let chosen = if let Some(free) = self.owner.iter().position(Option::is_none) {
+            free
+        } else {
+            let (evict_slot, old_key) = self
+                .owner
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, owner)| {
+                    let k = (*owner)?;
+                    let &(_, last_frame) = self.assigned.get(&k)?;
+                    (last_frame < self.frame).then_some((last_frame, slot, k))
+                })
+                .min_by_key(|&(last_frame, ..)| last_frame)
+                .map(|(_, slot, k)| (slot, k))?;
+            self.assigned.remove(&old_key);
+            evict_slot
+        };
+        self.owner[chosen] = Some(key);
+        self.assigned.insert(key, (chosen, self.frame));
+        Some(chosen)
+    }
+}
+
+fn sticky_light_key(light: &GpuLight, index: usize) -> u64 {
+    if light.kind.z == LIGHT_COMBAT {
+        return (1u64 << 63) | (index as u64);
+    }
+    let [x, y, z, w] = light.position_radius.to_array().map(f32::to_bits);
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for v in [x, y, z, w] {
+        h ^= u64::from(v);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h & !(1u64 << 63)
+}
+
+fn frustum_cull_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("KJK_SHADOW_FRUSTUM_CULL").as_deref() != Ok("off"))
+}
+
+pub(crate) fn reaches_visible_room(unseen: UVec4, shown: &[bool]) -> bool {
+    if shown.is_empty() {
+        return true;
+    }
+    let words = unseen.to_array();
+    shown.iter().enumerate().any(|(room, &is_shown)| {
+        if !is_shown {
+            return false;
+        }
+        if room >= 128 {
+            return true;
+        }
+        let word = words[room / 32];
+        let bit = 1u32 << (room % 32);
+        (word & bit) == 0
+    })
+}
+
+pub(crate) fn shadow_volume_in_frustum(
+    centre: Vec3,
+    radius: f32,
+    reach: f32,
+    lights: &[GpuLight],
+    bits: u32,
+    eye: Vec3,
+    frustum: &Frustum,
+) -> bool {
+    let safe = radius + 2.5;
+    if centre.distance_squared(eye) <= safe * safe {
+        return true;
+    }
+    let pad = Vec3::splat(radius * 1.5);
+    let mut low = centre - pad;
+    let mut high = centre + pad;
+    let mut active = bits;
+    while active != 0 {
+        let i = active.trailing_zeros() as usize;
+        active &= active - 1;
+        if let Some(light) = lights.get(i) {
+            let lpos = light.position_radius.truncate();
+            let dir = (centre - lpos).normalize_or_zero();
+            if dir != Vec3::ZERO {
+                let dist = if is_sun(light) {
+                    reach
+                } else {
+                    let remaining =
+                        (light.position_radius.w + light.way.w - lpos.distance(centre)).max(0.0);
+                    reach.min(remaining)
+                };
+                let tip = centre + dir * dist;
+                low = low.min(tip - pad);
+                high = high.max(tip + pad);
+            }
+        }
+    }
+    frustum.intersects_obb_identity(&Aabb::from_min_max(low, high))
+}
+
 pub struct ShadowsPlugin;
 
 impl Plugin for ShadowsPlugin {
@@ -838,11 +1015,17 @@ impl Plugin for ShadowsPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&AREA_SHADOWS, ShaderBuffer::from(ShadowList::default()));
+            .insert(
+                &AREA_SHADOWS,
+                crate::shader_data::buffer_of(&ShadowList::default()),
+            );
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&AREA_BOXES, ShaderBuffer::from(BoxList::default()));
+            .insert(
+                &AREA_BOXES,
+                crate::shader_data::buffer_of(&BoxList::default()),
+            );
         app.init_resource::<RoomSurfaces>()
             .init_resource::<ShadowSettings>()
             .init_resource::<Casters>()
@@ -850,6 +1033,7 @@ impl Plugin for ShadowsPlugin {
             .init_resource::<TilePlan>()
             .init_resource::<CasterSlots>()
             .init_resource::<KeptPlan>()
+            .init_resource::<PlaceablePoseEpoch>()
             .add_systems(
                 PostUpdate,
                 (place_boxes, upload.in_set(Uploaded))
@@ -941,7 +1125,7 @@ fn outside_box(b: &GpuBox, at: Vec3) -> f32 {
 }
 
 /// The point of `light` nearest `to`: on its line for a bolt in flight,
-/// else the light itself (`odyssey.wgsl`'s `fight_point`).
+/// else the light itself (`odyssey.wesl`'s `fight_point`).
 fn light_point(light: &GpuLight, to: Vec3) -> Vec3 {
     let at = light.position_radius.truncate();
     let half = light.way.w;
@@ -1047,9 +1231,15 @@ struct TileShape {
 type TileLight = (usize, Mat4, TileShape);
 
 /// The tile the shader reads for a tile of `shape` at `rect` (texels) of
-/// `layer`.
-fn gpu_tile(view_proj: Mat4, rect: UVec4, shape: TileShape, layer: u32) -> GpuTile {
-    let atlas = crate::shadow_tiles::ATLAS_SIZE as f32;
+/// `layer` in an atlas of `atlas_size` texels a side.
+fn gpu_tile_for(
+    view_proj: Mat4,
+    rect: UVec4,
+    shape: TileShape,
+    layer: u32,
+    atlas_size: u32,
+) -> GpuTile {
+    let atlas = atlas_size as f32;
     GpuTile {
         view_proj,
         rect: rect.as_vec4() / atlas,
@@ -1061,6 +1251,17 @@ fn gpu_tile(view_proj: Mat4, rect: UVec4, shape: TileShape, layer: u32) -> GpuTi
             shape.reach,
         ),
     }
+}
+
+#[cfg(feature = "probes")]
+fn gpu_tile(view_proj: Mat4, rect: UVec4, shape: TileShape, layer: u32) -> GpuTile {
+    gpu_tile_for(
+        view_proj,
+        rect,
+        shape,
+        layer,
+        crate::shadow_tiles::ATLAS_SIZE,
+    )
 }
 
 /// The light's view and projection for a tile of a caster in the sphere at
@@ -1093,9 +1294,9 @@ fn tile_view(
     };
     if is_sun(light) {
         let eye = centre + to_light * radius * 2.0;
-        let view = Mat4::look_at_rh(eye, centre, up);
+        let view = glam::camera::rh::view::look_at_mat4(eye, centre, up);
         let projection =
-            Mat4::orthographic_rh(-radius, radius, -radius, radius, radius, radius * 3.0);
+            bevy::math::proj::orthographic(-radius, radius, -radius, radius, radius, radius * 3.0);
         return Some((
             projection * view,
             TileShape {
@@ -1116,8 +1317,8 @@ fn tile_view(
         return None;
     };
     let far = distance + radius;
-    let view = Mat4::look_at_rh(at, centre, up);
-    let projection = Mat4::perspective_rh(half * 2.0, 1.0, near, far);
+    let view = glam::camera::rh::view::look_at_mat4(at, centre, up);
+    let projection = bevy::math::proj::perspective(half * 2.0, 1.0, near, far);
     Some((
         projection * view,
         TileShape {
@@ -1251,11 +1452,16 @@ fn place_boxes(
         Option<Res<crate::scene::Culling>>,
         Option<Res<crate::scene::SceneLights>>,
     ),
-    (settings, casters): (Res<ShadowSettings>, Res<Casters>),
+    (settings, casters, pose_epoch, atlas_cfg): (
+        Res<ShadowSettings>,
+        Res<Casters>,
+        Res<PlaceablePoseEpoch>,
+        Res<crate::shadow_tiles::ShadowAtlasConfig>,
+    ),
     rays: Option<Res<crate::ray_structures::RayQueries>>,
     (mut boxes, mut kept): (ResMut<Boxes>, ResMut<KeptPlan>),
     mut buffers: ResMut<Assets<ShaderBuffer>>,
-    mut planned_for: Local<Option<(usize, bool, ShadowSettings)>>,
+    mut planned_for: Local<Option<(usize, bool, ShadowSettings, u64, u64, u32)>>,
 ) {
     let rooms_changed = culling.as_ref().is_some_and(|culling| culling.is_changed());
     let settings = settings.drawn(rays.is_some_and(|rays| rays.traced));
@@ -1266,7 +1472,26 @@ fn place_boxes(
     let all_lights = scene_lights
         .as_deref()
         .map_or(&[][..], |lights| &lights.all[..]);
-    let lights_key = (all_lights.len(), casters.sight.is_some(), settings);
+    let door_hash = casters
+        .sight
+        .as_ref()
+        .and_then(|s| s.doors.as_deref())
+        .map_or(0u64, |doors| {
+            let mut h = 0xcbf2_9ce4_8422_2325u64;
+            for &d in doors {
+                h ^= u64::from(d);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            h
+        });
+    let lights_key = (
+        all_lights.len(),
+        casters.sight.is_some(),
+        settings,
+        door_hash,
+        pose_epoch.discrete_global,
+        atlas_cfg.atlas_size,
+    );
     let mut now: Vec<(Entity, usize, GpuBox, [Option<usize>; 3])> = placed
         .iter()
         .filter(|&(_, _, only, .., shown)| {
@@ -1288,6 +1513,8 @@ fn place_boxes(
     if placed_now == boxes.placed && *planned_for == Some(lights_key) && !rooms_changed {
         return;
     }
+    let state_invalidated =
+        planned_for.is_some_and(|prev| prev.3 != door_hash || prev.4 != pose_epoch.discrete_global);
     *planned_for = Some(lights_key);
     // The room each box stands in, found from the middle of its base.
     for (_, _, gpu, _) in &mut now {
@@ -1302,6 +1529,7 @@ fn place_boxes(
         plan_kept(
             all_lights,
             casters.sight.as_ref(),
+            *atlas_cfg,
             &mut now,
             &mut list,
             &mut plan,
@@ -1317,18 +1545,20 @@ fn place_boxes(
         *slot = *gpu;
     }
     if let Some(mut buffer) = buffers.get_mut(&AREA_BOXES) {
-        buffer.set_data(*list);
+        crate::shader_data::set(&mut buffer, &*list);
     }
     boxes.shown = now;
     boxes.placed = placed_now;
-    kept.set_if_neq(KeptPlan(plan));
+    if state_invalidated || kept.0 != plan {
+        kept.0 = plan;
+    }
 }
 
 /// A kept tile's texels a side for a placeable of `radius` (metres).
-fn kept_size(radius: f32) -> u32 {
+fn kept_size_for(radius: f32, cfg: crate::shadow_tiles::ShadowAtlasConfig) -> u32 {
     ((radius * KEPT_TEXELS).ceil().max(1.0) as u32)
         .next_power_of_two()
-        .clamp(LEAST_KEPT, MOST_KEPT)
+        .clamp(cfg.least_kept, cfg.most_kept)
 }
 
 /// The free squares of a layer of the atlas, for packing kept tiles. Each
@@ -1337,8 +1567,8 @@ fn kept_size(radius: f32) -> u32 {
 struct Packer(Vec<UVec3>);
 
 impl Packer {
-    fn new() -> Packer {
-        Packer(vec![UVec3::new(0, 0, crate::shadow_tiles::ATLAS_SIZE)])
+    fn new_for(atlas_size: u32) -> Packer {
+        Packer(vec![UVec3::new(0, 0, atlas_size)])
     }
 
     /// The corner of a free square of `size` texels, or None when none is
@@ -1369,6 +1599,7 @@ impl Packer {
 fn plan_kept(
     all: &[GpuLight],
     sight: Option<&Sight>,
+    cfg: crate::shadow_tiles::ShadowAtlasConfig,
     boxes: &mut [(Entity, usize, GpuBox, [Option<usize>; 3])],
     list: &mut BoxList,
     plan: &mut Vec<PlannedTile>,
@@ -1379,11 +1610,11 @@ fn plan_kept(
         .filter_map(|(index, (_, _, gpu, _))| {
             let (centre, radius) = (gpu.centre.truncate(), gpu.centre.w);
             let lights = kept_lights(all, centre, radius, sight);
-            (!lights.is_empty()).then(|| (index, kept_size(radius), lights))
+            (!lights.is_empty()).then(|| (index, kept_size_for(radius, cfg), lights))
         })
         .collect();
     wanted.sort_by_key(|a| std::cmp::Reverse(a.1));
-    let mut packer = Packer::new();
+    let mut packer = Packer::new_for(cfg.atlas_size);
     for (index, size, lights) in wanted {
         let first = list.tile_count;
         for (slot, (light, view_proj, shape)) in lights.into_iter().enumerate() {
@@ -1394,8 +1625,13 @@ fn plan_kept(
                 break;
             };
             let rect = UVec4::new(corner.x, corner.y, size, size);
-            list.tiles[list.tile_count as usize] =
-                gpu_tile(view_proj, rect, shape, crate::shadow_tiles::KEPT_LAYER);
+            list.tiles[list.tile_count as usize] = gpu_tile_for(
+                view_proj,
+                rect,
+                shape,
+                crate::shadow_tiles::KEPT_LAYER,
+                cfg.atlas_size,
+            );
             plan.push(PlannedTile {
                 model: boxes[index].1,
                 view_proj,
@@ -1478,24 +1714,35 @@ fn kept_lights(
 fn upload(
     (casters, boxes, mut plan): (Res<Casters>, Res<Boxes>, ResMut<TilePlan>),
     mut slots: ResMut<CasterSlots>,
-    held: Res<crate::shadow_tiles::HeldReach>,
+    (held, atlas_cfg): (
+        Res<crate::shadow_tiles::HeldReach>,
+        Res<crate::shadow_tiles::ShadowAtlasConfig>,
+    ),
     scene_lights: Option<Res<crate::scene::SceneLights>>,
     area: Res<AreaLights>,
     (settings, rays): (
         Res<ShadowSettings>,
         Option<Res<crate::ray_structures::RayQueries>>,
     ),
-    cameras: Query<&GlobalTransform, With<crate::scene::FlyCamera>>,
+    cameras: Query<(&GlobalTransform, Option<&Frustum>), With<crate::scene::FlyCamera>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     mut facts: ResMut<console::DumpFacts>,
     (mut last, mut seen, mut frame): (Local<Box<ShadowList>>, Local<Seen>, Local<u32>),
-    (debug, mut doors): (Local<ShadowDebug>, Local<Option<Vec<u8>>>),
+    (debug, mut doors, mut sticky): (
+        Local<ShadowDebug>,
+        Local<Option<Vec<u8>>>,
+        Local<StickyTileSlots>,
+    ),
     (scene, culling): (
         Option<Res<crate::scene::SceneContent>>,
         Option<Res<crate::scene::Culling>>,
     ),
 ) {
     *frame = frame.wrapping_add(1);
+    if scene.as_ref().is_some_and(|s| s.is_changed()) {
+        sticky.clear();
+    }
+    sticky.begin_frame();
     let settings = settings.drawn(rays.is_some_and(|rays| rays.traced));
     // A door opened or closed: every line is traced again.
     let now_doors = casters.sight.as_ref().and_then(|sight| sight.doors.clone());
@@ -1503,9 +1750,13 @@ fn upload(
         seen.0.clear();
         *doors = now_doors;
     }
-    let eye = cameras
+    let (eye, cam_frustum) = cameras
         .single()
-        .map_or(Vec3::ZERO, GlobalTransform::translation);
+        .map_or((Vec3::ZERO, None), |(xf, f)| (xf.translation(), f));
+    let shown_rooms: &[bool] = culling.as_deref().map_or(&[], crate::scene::Culling::shown);
+    let frustum_cull = frustum_cull_enabled();
+    let mut frustum_culled_casters = 0usize;
+    let mut frustum_culled_boxes = 0usize;
     let lights = &area.0.lights[..(area.0.count as usize).min(area.0.lights.len())];
     let mut list = Box::new(ShadowList {
         debug: debug.0.unwrap_or_else(|| {
@@ -1570,6 +1821,24 @@ fn upload(
             .iter()
             .map(|&(a, b, r)| if a.y < b.y { a } else { b } - Vec3::Y * r)
             .fold(centre, |low, p| if p.y < low.y { p } else { low });
+        let unseen = unseen_from(low, scene.as_deref(), culling.as_deref());
+        if frustum_cull
+            && (!reaches_visible_room(unseen, shown_rooms)
+                || cam_frustum.is_some_and(|frustum| {
+                    !shadow_volume_in_frustum(
+                        centre,
+                        radius,
+                        SHADOW_REACH,
+                        lights,
+                        bits,
+                        eye,
+                        frustum,
+                    )
+                }))
+        {
+            frustum_culled_casters += 1;
+            continue;
+        }
         let in_dump = facts.wanted() && about.len() < 4;
         if in_dump {
             let mut row = lights_about(lights, centre, radius, bits);
@@ -1583,7 +1852,6 @@ fn upload(
                 .collect();
             about.push(row);
         }
-        let unseen = unseen_from(low, scene.as_deref(), culling.as_deref());
         // The dump gives the nearest characters' lowest points and how many
         // rooms their shadows are kept from.
         let described = about.len() <= 4;
@@ -1619,12 +1887,15 @@ fn upload(
                 if slot >= TILES {
                     break;
                 }
-                let rect = crate::shadow_tiles::slot_rect(slot);
-                list.tiles[slot] = gpu_tile(
+                let light_key = sticky_light_key(&lights[index], index);
+                let atlas_slot = sticky.take(caster.model, light_key).unwrap_or(slot);
+                let rect = crate::shadow_tiles::slot_rect_for(atlas_slot, *atlas_cfg);
+                list.tiles[slot] = gpu_tile_for(
                     view_proj,
                     rect,
                     shape,
                     crate::shadow_tiles::CHARACTERS_LAYER,
+                    atlas_cfg.atlas_size,
                 );
                 plan.0.push(PlannedTile {
                     model: caster.model,
@@ -1702,9 +1973,22 @@ fn upload(
         a.1.distance_squared(eye)
             .total_cmp(&b.1.distance_squared(eye))
     });
-    for (slot, &(index, centre, radius, root, model)) in list.near_boxes.iter_mut().zip(&near_boxes)
-    {
+    for &(index, centre, radius, root, model) in &near_boxes {
+        if list.box_count as usize >= NEAR_BOXES {
+            break;
+        }
         let (_, _, gpu, tile_lights) = &boxes.shown[index];
+        if frustum_cull {
+            if !reaches_visible_room(gpu.unseen, shown_rooms) {
+                frustum_culled_boxes += 1;
+                continue;
+            }
+            let dist = centre.distance(eye);
+            if dist > 20.0 && (2.0 * radius / dist) < 0.008 {
+                frustum_culled_boxes += 1;
+                continue;
+            }
+        }
         // A placeable that casts from its tiles alone casts nothing under a
         // fight's light, except under Ultra, where it casts from its meshes.
         let fights = if gpu.tiles.z & BOX_CASTS != 0 || settings == ShadowSettings::Ultra {
@@ -1719,13 +2003,22 @@ fn upload(
             (casters.sight.as_ref(), &mut seen, *frame),
             &mut traced,
         );
+        if frustum_cull
+            && cam_frustum.is_some_and(|frustum| {
+                !shadow_volume_in_frustum(centre, radius, BOX_REACH, lights, bits, eye, frustum)
+            })
+        {
+            frustum_culled_boxes += 1;
+            continue;
+        }
         let mut packed = 0u32;
         for (tile, light) in tile_lights.iter().enumerate() {
             if let Some(at) = light.and_then(listed) {
                 packed |= (at as u32 + 1) << (6 * tile);
             }
         }
-        *slot = UVec4::new(index as u32, bits, model as u32, packed);
+        list.near_boxes[list.box_count as usize] =
+            UVec4::new(index as u32, bits, model as u32, packed);
         list.box_count += 1;
     }
     list.reach = reach_of(
@@ -1758,7 +2051,7 @@ fn upload(
     if **last != *list
         && let Some(mut buffer) = buffers.get_mut(&AREA_SHADOWS)
     {
-        buffer.set_data(*list);
+        crate::shader_data::set(&mut buffer, &*list);
         *last = list;
     }
     if facts.wanted() {
@@ -1819,6 +2112,8 @@ fn upload(
                 "solid_pairs": traced.solid,
                 "deferred_pairs": traced.deferred,
                 "held_lights": traced.held,
+                "frustum_culled_casters": frustum_culled_casters,
+                "frustum_culled_boxes": frustum_culled_boxes,
                 "nearest": about,
             }),
         );

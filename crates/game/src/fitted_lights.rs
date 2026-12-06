@@ -104,7 +104,7 @@ pub fn baked_anywhere(lightmaps: bool) -> bool {
 }
 
 /// Whether the shaders hold the fitted lights and the trials that use them
-/// (`odyssey.wgsl`'s `FITTED_LIGHTS`). They do for the whole run when
+/// (`odyssey.wesl`'s `FITTED_LIGHTS`). They do for the whole run when
 /// `KJK_FITTED_LIGHTS` is set to anything but `off`, under
 /// `KJK_SHADOW_DEBUG=7` (the light kinds' trial), under `KJK_FOUND_LIGHTS`
 /// (whose lights may shine in a cone), and under `KJK_MODEL_LIGHT`. Without
@@ -641,7 +641,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
     }
 }
 
-/// How much of a fight's light is left at a distance (`odyssey.wgsl`,
+/// How much of a fight's light is left at a distance (`odyssey.wesl`,
 /// `fight_falloff`).
 pub(crate) fn falloff(distance: f32, radius: f32) -> f32 {
     if distance >= radius {
@@ -971,7 +971,7 @@ pub fn lights(loaded: &LoadedScene) -> Vec<Light> {
 }
 
 /// What `light` gives a surface at `at` that faces `normal`, by its
-/// strongest channel, as `odyssey.wgsl`'s `fitted_lights` works it out.
+/// strongest channel, as `odyssey.wesl`'s `fitted_lights` works it out.
 fn gives(light: &Light, at: Vec3, normal: Option<Vec3>) -> f32 {
     let away = light.at - at;
     let to = away + light.way * (-away.dot(light.way)).clamp(-light.half, light.half);
@@ -1037,7 +1037,28 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
             else {
                 continue;
             };
+            if mesh.positions.is_empty() || mesh.indices.len() < 3 {
+                continue;
+            }
             let node = frame * to_mat4(&placed.ir.nodes[mesh.node].world);
+            // Exact AABB light cull: `gives()` is identically 0 outside
+            // `light.radius + light.half` of `light.at`.
+            let mut mesh_low = Vec3::splat(f32::INFINITY);
+            let mut mesh_high = Vec3::splat(f32::NEG_INFINITY);
+            for pos in &mesh.positions {
+                let p = node.transform_point3(Vec3::from_array(*pos));
+                mesh_low = mesh_low.min(p);
+                mesh_high = mesh_high.max(p);
+            }
+            let mesh_lights: Vec<(usize, &Light)> = lights
+                .iter()
+                .enumerate()
+                .filter(|(_, light)| {
+                    let reach = light.radius + light.half;
+                    let nearest = light.at.clamp(mesh_low, mesh_high);
+                    nearest.distance_squared(light.at) < reach * reach
+                })
+                .collect();
             let corner = |i: u32| {
                 let at = node.transform_point3(Vec3::from_array(*mesh.positions.get(i as usize)?));
                 let normal = (mesh.normals.get(i as usize))
@@ -1049,10 +1070,11 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
                     continue;
                 };
                 let mut whole = vec![[a, b, c]];
+                let mut emitted = 0usize;
                 while let Some([a, b, c]) = whole.pop() {
                     let front = (b.0 - a.0).cross(c.0 - a.0);
                     let size = 0.5 * front.length();
-                    if size > LEVEL_PIECE && whole.len() < 4096 {
+                    if size > LEVEL_PIECE && emitted + whole.len() < 4096 {
                         let half = |p: (Vec3, Vec2, Vec3), q: (Vec3, Vec2, Vec3)| {
                             ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0, p.2 + q.2)
                         };
@@ -1063,6 +1085,7 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
                     if size <= 1e-6 {
                         continue;
                     }
+                    emitted += 1;
                     // A mesh without normals is lit from every side alike,
                     // as the shader lights it.
                     let (middle, normal) =
@@ -1071,7 +1094,7 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
                     // What the faint lights give it, what the other
                     // fittings do, and what the hidden lamps do.
                     let (mut faint, mut strong, mut fill) = (0.0, 0.0, 0.0);
-                    for (index, light) in lights.iter().enumerate() {
+                    for &(index, light) in &mesh_lights {
                         let given = gives(light, middle, normal);
                         if index >= hidden {
                             fill += given;
@@ -1176,7 +1199,7 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
 
 /// The stored level of light a surface shows, where its baked light is
 /// `baked` and the fitted lights give it `given`
-/// (`odyssey.wgsl`): half of the baked light, and the lights' sum read as a
+/// (`odyssey.wesl`): half of the baked light, and the lights' sum read as a
 /// stored level, added as linear light.
 fn shown(baked: f32, given: f32) -> f32 {
     ((baked / 2.0).powf(2.2) + (0.8 * given).powf(2.2)).powf(1.0 / 2.2)
@@ -1398,7 +1421,7 @@ const PARTS: usize = 48;
 const LAMPS: usize = 96;
 /// A texel whose strongest channel is at least this (0 to 1, as stored) is
 /// part of a lamp's bright face. The trial shader keeps a surface's own
-/// glow from about here up (`dull_glow` in `odyssey.wgsl`).
+/// glow from about here up (`dull_glow` in `odyssey.wesl`).
 const LAMP_TEXEL: f32 = 0.75;
 const LAMP_TOP: f32 = 0.88;
 /// The longest side at which a lamp's texture is read (texels).
@@ -2007,7 +2030,7 @@ fn find(parent: &mut [usize], mut at: usize) -> usize {
     at
 }
 
-/// The fitted lights as the shader reads them (`odyssey.wgsl`, `fitted`):
+/// The fitted lights as the shader reads them (`odyssey.wesl`, `fitted`):
 /// a grid over the area's floor plan, built once when the area loads. Each
 /// cell lists the lights that reach it, so a surface reads only the lights
 /// near it, every light of the area is always lit, and nothing depends on
@@ -2025,7 +2048,7 @@ pub const NO_GRID: bevy::asset::Handle<bevy::render::storage::ShaderBuffer> =
     bevy::asset::uuid_handle!("4ead95fc-2172-45fe-850e-c18e0992c9fb");
 /// Whether `GRID` is made (`fill_grid`).
 static GRID_MADE: AtomicBool = AtomicBool::new(false);
-/// How many 32-bit words the grid's buffer holds. `odyssey.wgsl`'s
+/// How many 32-bit words the grid's buffer holds. `odyssey.wesl`'s
 /// `fitted` is a quarter as many `vec4<u32>`.
 pub const GRID_WORDS: usize = 1 << 21;
 /// Where the rooms' links start (words), after the two heads: four words
@@ -2044,7 +2067,7 @@ const CELL_LIGHTS: usize = 4095;
 /// A light's room where it is in none, and so reaches every room.
 const NO_ROOM: u32 = 255;
 /// A light is left out of a cell where it gives less than this
-/// (`odyssey.wgsl`, `FAINT`).
+/// (`odyssey.wesl`, `FAINT`).
 const FAINT: f32 = 0.002;
 
 /// A fitted light as the grid holds it, in Bevy world space
@@ -2397,12 +2420,12 @@ pub fn fill_grid(
     grid: Vec<u8>,
 ) {
     if let Some(mut buffer) = buffers.get_mut(&GRID) {
-        buffer.data = Some(grid);
+        let _ = crate::shader_data::replace_bytes(&mut buffer, grid);
     } else {
         let _ = buffers.insert(
             &GRID,
             bevy::render::storage::ShaderBuffer::new(
-                &grid,
+                grid,
                 bevy::asset::RenderAssetUsages::default(),
             ),
         );
@@ -2422,7 +2445,7 @@ fn shown_to(light: &GridLight) -> f32 {
 }
 
 /// A direction as three signed bytes in the low bytes of a word, which
-/// `odyssey.wgsl` reads back with `unpack4x8snorm`.
+/// `odyssey.wesl` reads back with `unpack4x8snorm`.
 fn bytes_of(way: Vec3) -> u32 {
     let byte = |v: f32| ((v.clamp(-1.0, 1.0) * 127.0).round() as i8) as u8 as u32;
     let way = way.normalize_or_zero();

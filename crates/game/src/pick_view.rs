@@ -310,6 +310,7 @@ impl Picking {
                 "stim" => Shelf::Stim,
                 "shield" => Shelf::Shield,
                 "grenade" => Shelf::Grenade,
+                "launcher" => Shelf::Launcher,
                 _ => return None,
             })
         };
@@ -529,6 +530,11 @@ pub fn kinds(
     let mut out: [Vec<Kind>; SHELVES] = Default::default();
     for kind in rows {
         let on = kind.kind();
+        if on == sim::combat::items::Use::Launcher
+            && !sheet.gear.has(sim::combat::gear::traits::WRIST_LAUNCHER)
+        {
+            continue;
+        }
         let slot = sheet
             .items
             .iter()
@@ -883,7 +889,7 @@ fn bar_slot_keys() -> Result<String, String> {
         keys: keys(&bar),
         ..Picking::default()
     };
-    let want = [Some(BAR[0]), None, None, Some(BAR[2])];
+    let want = [Some(BAR[0]), None, None, Some(BAR[2]), None];
     let commands: [&[&str]; 4] = [
         &["key", "hold", "grenade"],
         &["key", "hold", "stim"],

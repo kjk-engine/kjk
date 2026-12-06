@@ -11,7 +11,7 @@ pub(super) fn seat_actions(
     state: &mut State,
     library: &script::Library,
     view: &View,
-    inputs: &crate::input::TickInput,
+    (inputs, blacked_out): (&crate::input::TickInput, bool),
     party: &[(crate::input::Seat, ObjectId)],
     notices: &mut Vec<(Option<ObjectId>, crate::notice::Notice)>,
     out: &mut Out,
@@ -27,6 +27,11 @@ pub(super) fn seat_actions(
         let Some(&(_, player)) = party.iter().find(|(of, _)| of == seat) else {
             continue;
         };
+        if blacked_out
+            && (refused(state, catalog, action) || matches!(action, Action::UseItem { .. }))
+        {
+            continue;
+        }
         if state.party.restrict && refused(state, catalog, action) {
             notices.push((
                 Some(player),
@@ -188,7 +193,10 @@ pub(super) fn seat_actions(
                     continue;
                 };
                 out.changes.push(Change::Sheet { who: body, sheet });
-                if shelf == crate::combat::items::Shelf::Grenade {
+                if matches!(
+                    shelf,
+                    crate::combat::items::Shelf::Grenade | crate::combat::items::Shelf::Launcher
+                ) {
                     out.changes.push(Change::DropCharge { who: body });
                 }
                 Ok(())
@@ -570,6 +578,9 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
         pending.asker = Some(user);
         state.pending.push(pending);
     } else if let Some(dialog) = view.conversation(object) {
+        if kind == Some(ObjectKind::Creature) {
+            state.clear_queue(object, host);
+        }
         state.talk.asked.push(script::dialogue::Start {
             owner: object,
             pc: player,

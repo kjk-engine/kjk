@@ -547,6 +547,10 @@ pub fn probes() -> crate::probe::Checks {
     checks.push(("led_companion_faces_the_arrival", led_faces_arrival()));
     checks.push(("xp_gained_while_switched_stays_behind", xp_stays_behind()));
     checks.push(("object_switch_keeps_own_xp", object_switch_keeps_own_xp()));
+    checks.push((
+        "unjoined_switch_cannot_level_up_even_with_high_xp",
+        unjoined_switch_cannot_level_up_even_with_high_xp(),
+    ));
     checks.push(("items_follow_a_switch_in_its_script", items_follow_switch()));
     checks
 }
@@ -711,6 +715,112 @@ fn object_switch_keeps_own_xp() -> Result<String, String> {
         format!(
             "while switched: state xp {during_xp}, progress xp {}, level {level_before}->{level_after}; back: state xp {returned_xp}, progress xp {}",
             switched.progress.xp, back.progress.xp
+        ),
+    )
+}
+
+/// An unjoined object-added switched character (TSL's B-4D4 or Remote) cannot
+/// level up even when the XP pool is high enough (for instance from an older
+/// save or gained while switched), and exposes `progress.unjoined_switch = true`
+/// so the Character screen hides Level Up. An unjoined template-added switch
+/// (like T3-M4 in TSL's prologue) leaves `unjoined_switch = false` and can
+/// still level up.
+fn unjoined_switch_cannot_level_up_even_with_high_xp() -> Result<String, String> {
+    use crate::inventory::PARTY;
+    use crate::levels::{Choices, Class, Classes, SKILLS};
+
+    let (base_level, _) = ground(Some("tsl"))?;
+    let class = Class {
+        hit_die: 8,
+        skill_points: 2,
+        bab: (0..20).collect(),
+        saves: vec![[1, 1, 1]; 20],
+        defence: vec![0; 20],
+        feat_picks: vec![0; 20],
+        power_picks: vec![0; 20],
+        skill_order: (0..SKILLS as u8).collect(),
+        ..Class::default()
+    };
+    let classes = Classes {
+        classes: vec![class],
+        levels: vec![0, 1000, 3000],
+        ..Classes::default()
+    };
+    let level = base_level.with_scripts(library().with_classes(classes));
+    let mut world = SimWorld::new(WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
+    let mut state = world.script_state().clone();
+    state.party.available.remove(&STANDING);
+    state.set_xp(PARTY, 15_000);
+    world.set_script_state(state);
+    run(&mut world, 1, 0);
+
+    queue(&mut world, "probe_droid");
+    run(&mut world, 1, 0);
+    let switched = run(&mut world, 1, 0);
+    let droid_id = switched
+        .body(Seat(0))
+        .map(|e| e.id)
+        .ok_or("no switched body")?;
+    let level_before = switched
+        .get(droid_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+
+    // Force high XP in the switched pool to simulate an older save or XP gain
+    // while controlling B-4D4.
+    let mut state = world.script_state().clone();
+    state.set_xp(PARTY, 15_000);
+    world.set_script_state(state);
+
+    let mut input = TickInput::default();
+    input.insert(Seat(0), Command::default());
+    input.act(Seat(0), crate::action::Action::LevelUp(Choices::default()));
+    let tick = world.tick() + 1;
+    let after_try = crate::step(&mut world, tick, &input, 8, StepReason::Authority);
+    let level_after = after_try
+        .get(droid_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+
+    queue(&mut world, "probe_let_go");
+    run(&mut world, 1, 0);
+    let back = run(&mut world, 1, 0);
+
+    // Now switch to an unjoined template-added NPC (like T3-M4 in TSL's prologue).
+    queue(&mut world, "probe_sw_to2");
+    run(&mut world, 1, 0);
+    let tpl_switched = run(&mut world, 1, 0);
+    let tpl_id = tpl_switched
+        .body(Seat(0))
+        .map(|e| e.id)
+        .ok_or("no template-switched body")?;
+    let tpl_before = tpl_switched
+        .get(tpl_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+    let mut tpl_input = TickInput::default();
+    tpl_input.insert(Seat(0), Command::default());
+    tpl_input.act(Seat(0), crate::action::Action::LevelUp(Choices::default()));
+    let tpl_tick = world.tick() + 1;
+    let tpl_after = crate::step(&mut world, tpl_tick, &tpl_input, 8, StepReason::Authority);
+    let tpl_after_level = tpl_after
+        .get(tpl_id)
+        .and_then(|e| e.sheet)
+        .map_or(0, |s| s.level);
+
+    check(
+        switched.progress.unjoined_switch
+            && after_try.progress.unjoined_switch
+            && !back.progress.unjoined_switch
+            && level_before == level_after
+            && !tpl_switched.progress.unjoined_switch
+            && tpl_after_level == tpl_before + 1,
+        format!(
+            "object unjoined_switch {}->{}/{}, level {level_before}->{level_after}; template unjoined_switch {}, level {tpl_before}->{tpl_after_level}",
+            switched.progress.unjoined_switch,
+            after_try.progress.unjoined_switch,
+            back.progress.unjoined_switch,
+            tpl_switched.progress.unjoined_switch,
         ),
     )
 }
@@ -1210,6 +1320,8 @@ fn saved(ran: &Ran) -> Result<String, String> {
         snapshot: world.snapshot(),
         script: world.script_state().clone(),
         stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
     };
     let loaded = crate::Save::decode(&save.encode()).map_err(|error| error.to_string())?;
     let mut again = loaded.world(&ran.level, 1, None)?;

@@ -31,6 +31,15 @@ pub struct Hands {
     pub paces: [u32; 2],
 }
 
+/// A gun put away is raised. The right gun's timer waits `raise_ms` more
+/// than it still had to run. The left gun's timer (`Shooting::off_ms`)
+/// waits at least as long, so neither gun of a pair fires before the raise
+/// ends.
+pub fn raise(fighter: &mut crate::combat::Fighter, raise_ms: i32) {
+    fighter.weapon_wait_ms = fighter.weapon_wait_ms.max(0) + raise_ms;
+    fighter.shooting.off_ms = fighter.shooting.off_ms.max(fighter.weapon_wait_ms);
+}
+
 /// One step of a pair's trigger, without a special: `main_ms` is the right
 /// gun's timer (`Fighter::weapon_wait_ms`), the left's is `shooting.off_ms`. The
 /// hand that fires, if one does.

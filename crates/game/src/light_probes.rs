@@ -26,12 +26,12 @@
 //! no side sees, so the sides keep their light. The result eases over `EASE_SECONDS` and goes to
 //! the shader in `AREA_PROBES`, one entry per model, which a mesh finds by
 //! the model in its `MeshTag` (`shadows::OWNER_TAG`). In the shader the
-//! probe light replaces the area's flat ambient (`odyssey.wgsl`).
+//! probe light replaces the area's flat ambient (`odyssey.wesl`).
 //!
 //! Each model's entry also gives the strongest direction of its light
 //! (`room_light`), eased the same way. A character or a placeable keeps the
 //! room's light off the floor from that direction, not from straight above
-//! (`odyssey.wgsl`'s `room_light_visibility`, `docs/LIGHTING-PLAN.md` step
+//! (`odyssey.wesl`'s `room_light_visibility`, `docs/LIGHTING-PLAN.md` step
 //! 7b).
 //!
 //! `KJK_PROBES=off` leaves Enhanced lighting without probe light.
@@ -179,7 +179,7 @@ pub fn mode() -> Mode {
 
 /// What `KJK_MODEL_LIGHT` asks for: every surface shows one part of its
 /// light alone, with no texture, as `probe_list.mode` (`TERM_*` in
-/// `odyssey.wgsl`). A room's surface shows its whole light, so a model's
+/// `odyssey.wesl`). A room's surface shows its whole light, so a model's
 /// part can be measured against the floor beside it. The parts are those of
 /// the baked trial (`KJK_FITTED_LIGHTS=baked`). Unset, the game is drawn as
 /// normal.
@@ -267,7 +267,7 @@ pub fn room_shadow() -> RoomShadow {
 /// At 0.6 radians (34 degrees) a body 1.8 m tall throws a shadow 2.7 m long.
 const LEAST_ELEVATION: f32 = 0.6;
 /// The room's light's source spans this many radians across its half where
-/// the light comes from all sides alike. It is `odyssey.wgsl`'s
+/// the light comes from all sides alike. It is `odyssey.wesl`'s
 /// `OVERHEAD_SOURCE`, so an evenly lit room looks as it did with the source
 /// straight above.
 const WIDE_SOURCE: f32 = 0.45;
@@ -615,7 +615,7 @@ fn sun_on_particle(way: Vec3, colour: Vec3, share: f32) -> Vec3 {
 /// the baked trial the shader doubles a probe's stored level
 /// (`stored_fill::GAIN`). Probes that hold linear light without the sun
 /// (`ProbeSun`, and Phase 3 hybrid probes) take the sun's light added as
-/// `odyssey.wgsl` adds it to a surface with no normal. Their sum is turned
+/// `odyssey.wesl` adds it to a surface with no normal. Their sum is turned
 /// into a level by the bake's curve (`stored_fill::level_of`), or for a
 /// hybrid probe by the power 1 / 2.2, as the shader does. A hybrid probe's
 /// light has none of the fitted lights' direct light, which the shader
@@ -1561,7 +1561,7 @@ fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
 /// below black. That light is read off the floor's lightmap, which holds
 /// the lamps. The sides are what the probe sees, and a lamp is a point no
 /// side sees, so they keep their light. A lamp that darkens (a negative
-/// colour) takes nothing out. A lamp's share is what `odyssey.wgsl` adds
+/// colour) takes nothing out. A lamp's share is what `odyssey.wesl` adds
 /// for it to a surface facing up, read at `at` for a mesh whose origin is
 /// `origin` (both Bevy space). A static mesh takes only the lamps meant for
 /// everything, as in the shader. A fight's light is in no lightmap and is
@@ -1758,7 +1758,10 @@ impl Plugin for LightProbesPlugin {
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
-            .insert(&AREA_PROBES, ShaderBuffer::from(ProbeList::default()));
+            .insert(
+                &AREA_PROBES,
+                crate::shader_data::buffer_of(&ProbeList::default()),
+            );
         app.add_systems(
             PostUpdate,
             (own_armed_meshes, light_objects)
@@ -1798,8 +1801,8 @@ fn own_armed_meshes(
                 break;
             }
         }
-        let want = owner.map(|owner| MeshTag(crate::shadows::OWNER_TAG | owner as u32));
-        if want.as_ref().map(|tag| tag.0) != tag.map(|tag| tag.0) {
+        let want = owner.map(|owner| MeshTag::new(crate::shadows::OWNER_TAG | owner as u32));
+        if want.as_ref().map(|tag| tag.value) != tag.map(|tag| tag.value) {
             match want {
                 Some(want) => commands.entity(mesh).insert(want),
                 None => commands.entity(mesh).remove::<MeshTag>(),
@@ -2042,7 +2045,7 @@ fn light_objects(
         )
         .extend(if hybrid { 1.0 } else { 0.0 });
     // Legacy probes-sun.txt sets curve.x >= 1.0; live unbaked sun uses curve.x = 0.0, w = 1.0
-    // so `probe_sun()` in odyssey.wgsl does not apply `probe_sun_curve`.
+    // so `probe_sun()` in odyssey.wesl does not apply `probe_sun_curve`.
     let sun_curve = loaded.probes.sun.map_or_else(
         || {
             if fb_sun1.is_some() {
@@ -2103,7 +2106,7 @@ fn light_objects(
             }
         }
         if let Some(mut buffer) = buffers.get_mut(&AREA_PROBES) {
-            buffer.set_data(*list);
+            crate::shader_data::set(&mut buffer, &*list);
         }
     }
     if facts.wanted() {

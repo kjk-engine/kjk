@@ -41,14 +41,24 @@ pub const RETURN_TO_SHIP: &str = "k_sup_gohawk";
 /// patch `k_hen_heartbt01` rely on it firing for the player too.
 pub const PC_HEARTBEAT: &str = "k_hen_heartbt01";
 
+/// The script TSL's executable runs when the host player character has enough
+/// XP to reach another level (`CSWSCreatureStats::SetExperience` and
+/// `CSWGuiStatusSummary::HandleLevelUpDLG`), once `000_Level_Dlg_Fired` is 0
+/// and no conversation holds the world. K1 has none.
+pub const LEVEL_UP_DLG: &str = "k_level_dlg";
+
+/// The global tracking whether `LEVEL_UP_DLG` has already fired.
+const LEVEL_DLG_FIRED: &str = "000_Level_Dlg_Fired";
+
 /// The scripts the engine runs of its own accord, which a module's library
 /// gathers whoever names them.
-pub const ENGINE_SCRIPTS: [&str; 5] = [
+pub const ENGINE_SCRIPTS: [&str; 6] = [
     SCREEN_OPENED,
     SUMMARY_CLOSED,
     SCREEN_CHANGED,
     RETURN_TO_SHIP,
     PC_HEARTBEAT,
+    LEVEL_UP_DLG,
 ];
 
 /// `difficultyopt.2da`'s Normal row, what play here matches until a
@@ -166,6 +176,34 @@ impl State {
     }
 }
 
+/// Whether `k_level_dlg` is ready to run on the host player's own character
+/// (`CSWSCreatureStats::SetExperience` and `CSWGuiStatusSummary::HandleLevelUpDLG`).
+pub(crate) fn level_up_dlg_due(
+    library: &super::Library,
+    state: &State,
+    view: &super::View,
+) -> bool {
+    if library.program(LEVEL_UP_DLG).is_none()
+        || !declared(view.module, LEVEL_DLG_FIRED, Global::Number)
+        || global(&state.numbers, LEVEL_DLG_FIRED).is_some_and(|&n| n != 0)
+        || state.talk.holds_world(&view.seat_bodies())
+        || state.party.switched.is_some()
+    {
+        return false;
+    }
+    let Some(level) = view
+        .party
+        .first()
+        .and_then(|pc| view.thing(*pc))
+        .and_then(|thing| thing.character)
+        .map(|character| character.worn.level)
+    else {
+        return false;
+    };
+    let xp = state.xp(crate::inventory::PARTY);
+    library.classes().may_level(level, xp)
+}
+
 impl super::Step<'_> {
     /// KOTOR's status summary, as its client shows it: the step's statuses
     /// owe one, which shows once no conversation holds the world (the
@@ -184,6 +222,22 @@ impl super::Step<'_> {
             self.state.pending.push(closed);
             self.run_pending();
         }
+        self.level_up_dlg();
+    }
+
+    /// TSL's `k_level_dlg` hook (`CSWSCreatureStats::SetExperience` and
+    /// `CSWGuiStatusSummary::HandleLevelUpDLG`): fires once when the host
+    /// player's own character (not a switched-in companion) can level up,
+    /// `000_Level_Dlg_Fired` is 0, and no conversation holds the world.
+    pub(super) fn level_up_dlg(&mut self) {
+        if self.out.new_module.is_some() || !level_up_dlg_due(self.library, self.state, self.view) {
+            return;
+        }
+        set_global(&mut self.state.numbers, LEVEL_DLG_FIRED, 1);
+        self.state
+            .pending
+            .push(super::Pending::new(LEVEL_UP_DLG, super::MODULE));
+        self.run_pending();
     }
 }
 
@@ -393,7 +447,11 @@ impl Engine<'_> {
         self.state.movie_runs = run;
         for (movie, skippable) in movies.iter().filter(|(movie, _)| !movie.is_empty()) {
             self.trace(&format!("  plays the queued movie {movie}"));
-            self.tell_all(Notice::Show(Screen::queued_movie(movie, *skippable, run)));
+            let screen = Screen::queued_movie(movie, *skippable, run);
+            if screen.rolls_credits() {
+                self.state.credits_started = true;
+            }
+            self.tell_all(Notice::Show(screen));
         }
         Value::Int(0)
     }

@@ -78,6 +78,101 @@ fn console_scripts(source: &dyn Source) -> Vec<String> {
         .collect()
 }
 
+/// Captures `(row, lowercase label)` pairs from a 2DA table for save-game
+/// remapping across mod load-order changes.
+fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
+    let Some(table) = source
+        .read(table_name, ResType::TWO_DA)
+        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
+    else {
+        return Vec::new();
+    };
+    (0..table.cells.len())
+        .filter_map(|row| {
+            let index = u16::try_from(row).ok()?;
+            let label = table.text(row, "label")?;
+            let trimmed = label.trim();
+            (!trimmed.is_empty() && trimmed != "****")
+                .then(|| (index, trimmed.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
+/// The power shapes the profile's mods declare (`Source::power_shapes`),
+/// each label turned into the number of the `spells.2da` row it labels
+/// (`labels`, from `row_labels`), as `force::Shapes::declared` builds them.
+fn power_shapes(source: &dyn Source, labels: &[(u16, String)]) -> sim::combat::force::Shapes {
+    let declared = source.power_shapes();
+    sim::combat::force::Shapes::declared(
+        declared
+            .iter()
+            .map(|(label, shape, level)| (label.as_str(), shape.as_str(), *level)),
+        |label| {
+            labels
+                .iter()
+                .find(|(_, of)| of.eq_ignore_ascii_case(label))
+                .map(|(row, _)| *row)
+        },
+    )
+}
+
+/// The power shapes the mods of `source`'s profile declare, by the rows of
+/// its `spells.2da`. The level's library reads the same table
+/// (`Library::shapes`). The codex and the game's interface read it here.
+pub fn mod_power_shapes(source: &dyn Source) -> sim::combat::force::Shapes {
+    power_shapes(source, &row_labels(source, "spells"))
+}
+
+/// The lightsaber styles the profile's mods declare
+/// (`Source::saber_styles`). Each style's key puts it in the order of the
+/// lightsaber move hooks: priority 0, then the position of its mod among the
+/// mods that declare styles, in load order, then its place among that mod's
+/// styles. A style whose base style the engine does not know is left out,
+/// and `kjk mod check` reports it.
+fn saber_styles(source: &dyn Source) -> sim::combat::saber::styles::ModStyles {
+    use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
+    let declared = source.saber_styles();
+    let mut mods: Vec<&str> = Vec::new();
+    let mut styles = Vec::new();
+    for (id, base, skeleton, [damage, swing, block], player, templates, tags, by) in &declared {
+        let mod_index = match mods.iter().position(|seen| seen == by) {
+            Some(at) => at,
+            None => {
+                mods.push(by);
+                mods.len() - 1
+            }
+        };
+        let entry = styles
+            .iter()
+            .filter(|style: &&ModStyle| style.key.mod_index == mod_index as u32)
+            .count();
+        let Some(base) = sim::combat::saber::Style::named(base) else {
+            continue;
+        };
+        styles.push(ModStyle {
+            id: id.clone(),
+            base,
+            skeleton: skeleton.clone(),
+            moves: sim::hooks::MoveMod {
+                damage_permille: *damage,
+                swing_time_permille: *swing,
+                block_cost_permille: *block,
+            },
+            who: Who {
+                player: *player,
+                templates: templates.clone(),
+                tags: tags.clone(),
+            },
+            key: sim::hooks::HookKey {
+                priority: 0,
+                mod_index: mod_index as u32,
+                entry: entry as u32,
+            },
+        });
+    }
+    ModStyles::of(styles)
+}
+
 /// The module's compiled scripts and conversations: the scripts its hooks
 /// name (the module's, the area's, its objects') and those `hooked` (the
 /// creature templates' hooks), its traps' rows' scripts, the DLGs its objects speak and those of the
@@ -267,8 +362,13 @@ pub(crate) fn script_library(
             .cloned()
             .collect()
     };
+    let spell_labels = row_labels(source, "spells");
+    let shapes = power_shapes(source, &spell_labels);
     let library = sim::script::Library::new(catalog, gathered.scripts, talents)
         .with_rows(row_maps, lent_scripts.clone())
+        .with_row_labels(spell_labels, row_labels(source, "feat"))
+        .with_shapes(shapes)
+        .with_styles(saber_styles(source))
         .with_lent_icons(lent_icons, lent_scripts)
         .with_dialogues(gathered.dialogues, voices)
         .with_camera_clips(clips)
@@ -1255,6 +1355,7 @@ fn tsl_rows_by_number(source: &dyn Source) -> Result<String, String> {
     let catalog = script_ncs::Catalog::parse(&text).map_err(|e| format!("{e:?}"))?;
     let rows = asset_odyssey::creature::animation_rows(source);
     let library = sim::script::Library::new(catalog, BTreeMap::new(), sheets::talents(source))
+        .with_row_labels(row_labels(source, "spells"), row_labels(source, "feat"))
         .with_animation_rows(played_rows(&rows));
     let cases = [
         (10_316, true, LOOPED + 316),

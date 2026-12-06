@@ -25,6 +25,7 @@ mod own_fields;
 mod paint;
 mod party;
 mod pazaak;
+mod portraits;
 mod reticle;
 mod sizing;
 mod stack;
@@ -105,6 +106,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(debug_character::all());
     checks.extend(galaxy::all());
     checks.extend(party::all());
+    checks.extend(portraits::all());
     checks.extend(lobby::all());
     checks.extend(pazaak::all());
     checks.extend(menus::in_game());

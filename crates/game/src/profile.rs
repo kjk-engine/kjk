@@ -7,13 +7,15 @@ use std::sync::Arc;
 use rules::RuleBook;
 use vfs::profile::{LayerKind, Profile};
 
-/// Validated [`Profile`] paired with its resolved base directory and frozen
-/// runtime [`RuleBook`] built from enabled mod-folder `rules/*.toml` overlays
-/// plus any profile-level `rules_override`.
+/// Validated [`Profile`] paired with its resolved base directory, solved
+/// Tier-1 mods (`mod.toml`), and frozen runtime [`RuleBook`] built from
+/// enabled mod-folder `rules/*.toml` overlays plus any profile-level
+/// `rules_override`.
 #[derive(Clone, Debug)]
 pub struct LoadedProfile {
     pub profile: Profile,
     pub base_dir: PathBuf,
+    pub solved_mods: Vec<record::SolvedMod>,
     pub rules: Arc<RuleBook>,
     pub applied_rule_files: Vec<PathBuf>,
     pub applied_rule_count: usize,
@@ -28,26 +30,92 @@ impl LoadedProfile {
         Self::from_profile(profile, base_dir)
     }
 
-    /// Resolves rule overlays for an already-parsed [`Profile`], using
-    /// `base_dir` (defaulting to `.`) for relative layer and override paths.
+    /// Resolves mod load order and rule overlays for an already-parsed [`Profile`],
+    /// using `base_dir` (defaulting to `.`) for relative layer and override paths.
     pub fn from_profile(profile: Profile, base_dir: Option<&Path>) -> Result<Self, String> {
         let base_dir = base_dir
             .filter(|dir| !dir.as_os_str().is_empty())
             .map(Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
 
+        let mut mod_entries = Vec::new();
+        let mut plain_folders = Vec::new();
+
+        for (idx, layer) in profile.layers.iter().enumerate() {
+            if !layer.enabled {
+                continue;
+            }
+            match layer.kind {
+                LayerKind::ModFolder => {
+                    let Some(rel) = &layer.path else {
+                        continue;
+                    };
+                    let folder = resolve_path(&base_dir, rel);
+                    if !folder.is_dir() {
+                        return Err(format!(
+                            "virtual mod_folder {:?} not found: {}",
+                            layer.name,
+                            folder.display()
+                        ));
+                    }
+                    let manifest_path = folder.join("mod.toml");
+                    if manifest_path.is_file() {
+                        let manifest = record::ModManifest::from_file(&manifest_path)?;
+                        mod_entries.push(record::ModEntry {
+                            manifest,
+                            root: folder,
+                            profile_index: Some(idx),
+                        });
+                    } else {
+                        plain_folders.push((idx, folder));
+                    }
+                }
+                LayerKind::TslPatch => {
+                    let Some(rel) = &layer.path else {
+                        continue;
+                    };
+                    let folder = resolve_path(&base_dir, rel);
+                    if !folder.is_dir() {
+                        return Err(format!(
+                            "virtual tsl_patch folder {:?} not found: {}",
+                            layer.name,
+                            folder.display()
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let solved =
+            record::solve_order(&mod_entries, Some(profile.game)).map_err(|err| err.to_string())?;
+        let solved_mods = solved.mods;
+
+        // Interleave plain folders (without mod.toml) back into solved mod order
+        // at their original profile_index so `rules/*.toml` precedence honors the
+        // player's profile layer order. A mod's folder keeps its ID, under
+        // which its rule files may define numbers of their own (`mods.<id>.*`).
+        let mut ordered_rule_folders: Vec<(PathBuf, Option<&str>)> =
+            Vec::with_capacity(plain_folders.len() + solved_mods.len());
+        let mut plain_iter = plain_folders.into_iter().peekable();
+        for m in &solved_mods {
+            let mod_idx = m.profile_index.unwrap_or(usize::MAX);
+            while let Some(&(plain_idx, _)) = plain_iter.peek() {
+                if plain_idx < mod_idx {
+                    ordered_rule_folders.push((plain_iter.next().expect("peeked").1, None));
+                } else {
+                    break;
+                }
+            }
+            ordered_rule_folders.push((m.root.clone(), Some(m.manifest.id.as_str())));
+        }
+        ordered_rule_folders.extend(plain_iter.map(|(_, path)| (path, None)));
+
         let mut book = RuleBook::defaults();
         let mut applied_rule_files = Vec::new();
         let mut applied_rule_count = 0usize;
 
-        for layer in &profile.layers {
-            if !layer.enabled || layer.kind != LayerKind::ModFolder {
-                continue;
-            }
-            let Some(rel) = &layer.path else {
-                continue;
-            };
-            let folder = resolve_path(&base_dir, rel);
+        for (folder, owner) in ordered_rule_folders {
             let rules_dir = folder.join("rules");
             if !rules_dir.is_dir() {
                 continue;
@@ -67,9 +135,11 @@ impl LoadedProfile {
             for file in entries {
                 let text = fs::read_to_string(&file)
                     .map_err(|err| format!("reading mod rule overlay {}: {err}", file.display()))?;
-                let changed = book
-                    .apply_toml(&text)
-                    .map_err(|err| format!("{}: {err}", file.display()))?;
+                let changed = match owner {
+                    Some(id) => book.apply_mod_toml(&text, id),
+                    None => book.apply_toml(&text),
+                }
+                .map_err(|err| format!("{}: {err}", file.display()))?;
                 applied_rule_files.push(file);
                 applied_rule_count += changed;
             }
@@ -93,6 +163,7 @@ impl LoadedProfile {
         Ok(Self {
             profile,
             base_dir,
+            solved_mods,
             rules: Arc::new(book),
             applied_rule_files,
             applied_rule_count,

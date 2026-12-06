@@ -17,6 +17,7 @@ pub mod anim_audit;
 // touches its command's file alone.
 mod cli_host;
 mod cli_join;
+pub mod cli_mod;
 mod cli_play;
 mod cli_profile;
 mod commands_verb;
@@ -24,6 +25,7 @@ mod headless_net;
 mod installs_report;
 mod levels;
 mod lighting_verbs;
+mod loose_args;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod report_verbs;
@@ -47,6 +49,14 @@ macro_rules! probes {
 mod gui_catalogue;
 #[cfg(feature = "probes")]
 mod gui_verbs;
+#[cfg(feature = "probes")]
+mod power_registry_probes;
+#[cfg(feature = "probes")]
+mod saber_styles_probes;
+#[cfg(feature = "probes")]
+mod sample_mods;
+#[cfg(feature = "probes")]
+mod sith_bleed_probes;
 
 // The verbs that check and measure rather than play (`verbs`), and what
 // only they use.
@@ -161,8 +171,8 @@ use kjk_game::{
 #[cfg(feature = "probes")]
 use kjk_game::{
     acting, alignment_look, cast, character, dangly, fight_rooms, grass, light_probes, material,
-    minigame_bot, model_fx, net_feel, own_fx, pazaak_view, shadows, sim_host, skeleton, sound,
-    stage, transcript, weapons, weather,
+    minigame_bot, model_fx, net_feel, own_fx, pazaak_view, script_fx, shadows, sim_host, skeleton,
+    sound, stage, transcript, weapons, weather,
 };
 
 // What the verbs share with `kjk play` (they take the root's names).
@@ -252,6 +262,11 @@ enum Command {
         /// Check one folder for a game instead: `--check k1 <folder>`
         #[arg(long, num_args = 2, value_names = ["GAME", "FOLDER"])]
         check: Option<Vec<String>>,
+    },
+    /// Scaffold, validate, and parity-check Tier-1 mods. Opens no window.
+    Mod {
+        #[command(subcommand)]
+        cmd: cli_mod::ModCommand,
     },
     /// Inspect and verify mod profiles and install purity. Opens no window.
     Profile {
@@ -343,10 +358,26 @@ enum Command {
         model: String,
         #[arg(long)]
         module: Option<String>,
-        /// ja: an animation.cfg sequence to loop, e.g. BOTH_STAND1, or
-        /// several, comma-separated, played in turn
+        /// k1 or tsl: the name of one clip of the model or of its
+        /// supermodels, e.g. cut013w, played in a loop. ja: an
+        /// animation.cfg sequence to loop, e.g. BOTH_STAND1, or several,
+        /// comma-separated, played in turn
         #[arg(long)]
         clip: Option<String>,
+        /// k1 or tsl: the model whose clip `--clip` names, when it is not
+        /// the viewed model or one of its supermodels. A cutscene's
+        /// stunt model holds the clips of a character that is drawn by
+        /// another model, e.g. `--clip-from m44aa_c02_char02` on
+        /// `n_darthmalak`. The clip's tracks move the nodes of the viewed
+        /// model that have the same names
+        #[arg(long, requires = "clip")]
+        clip_from: Option<String>,
+        /// k1 or tsl: the share of its own speed that the clip plays at,
+        /// e.g. 0.25 for a quarter. A recording's frames follow it too
+        #[arg(long, default_value_t = 1.0)]
+        slow: f32,
+        #[command(flatten)]
+        loose: loose_args::LooseArgs,
         /// ja: a saber for the right hand, e.g. single_1
         #[arg(long)]
         saber: Option<String>,
@@ -362,6 +393,9 @@ enum Command {
     Rig {
         /// a, b or c
         probe: String,
+        /// k1 or tsl: the game that the body and the head come from
+        #[arg(long, default_value = "k1")]
+        game: String,
         /// KOTOR body model
         #[arg(long, default_value = "p_carthbb")]
         body: String,
@@ -400,6 +434,8 @@ enum Command {
         /// (Q-0012 to Q-0014)
         #[arg(long)]
         quirks: bool,
+        #[command(flatten)]
+        loose: loose_args::LooseArgs,
         /// Commands to run, e.g. 'anim 0.5; screenshot; quit'
         #[arg(long)]
         cmds: Option<String>,
@@ -411,6 +447,36 @@ enum Command {
     Anim {
         #[command(subcommand)]
         verb: AnimVerb,
+    },
+    /// Step the robe solver again on a record of play (KJK_LOOSE_RECORD),
+    /// without the game, and count the boot vertices that come out through
+    /// the back of the robe in each frame. The same record gives the same
+    /// count every time, so it weighs a change to the solver
+    LooseReplay {
+        /// k1 or tsl
+        game: String,
+        /// The body model the record moved, e.g. pmbim
+        body: String,
+        /// The record, from KJK_LOOSE_RECORD=<file> kjk play …
+        record: std::path::PathBuf,
+        /// Write each frame's game time and count here (CSV)
+        #[arg(long)]
+        frames: Option<std::path::PathBuf>,
+        /// Write each frame's robe as solved and as skinned, boots, solved
+        /// points and capsules in the world here, one JSON line a frame, to
+        /// plot them
+        #[arg(long)]
+        dump: Option<std::path::PathBuf>,
+        /// Write every frame's skinned body into this folder, as the
+        /// animation poses it and as the solver poses it, for an offline
+        /// renderer or cloth solver
+        #[arg(long)]
+        export: Option<std::path::PathBuf>,
+        /// Count the robe of this export of another build of the same
+        /// record (its --export folder) the same way, frame by frame, to
+        /// compare two builds on one body
+        #[arg(long)]
+        against: Option<std::path::PathBuf>,
     },
     /// Decode a texture (tpc, else tga) and write its first mip as PNG.
     Texture {
@@ -856,20 +922,35 @@ pub fn run() -> ExitCode {
             model,
             module,
             clip,
+            clip_from,
+            slow,
+            loose,
             saber,
             cmds,
             headless,
         }) => match if game.eq_ignore_ascii_case("ja") {
             viewer_ja::load(&discover(), &model, clip.as_deref(), saber.as_deref())
         } else {
-            viewer::load_model(&discover(), &game, &model, module.as_deref())
+            viewer::load_model_playing(
+                &discover(),
+                &game,
+                &model,
+                module.as_deref(),
+                clip.as_deref().map(|clip| (clip, clip_from.as_deref())),
+                loose.loose(slow),
+            )
         } {
-            Ok(loaded) => play(
-                cmds.as_deref().unwrap_or(""),
-                headless,
-                size,
-                runtime::Scene::Loaded(Box::new(loaded)),
-            ),
+            Ok(loaded) => {
+                if let Some(clip) = loaded.models.first().and_then(|model| model.clip.as_ref()) {
+                    eprintln!("clip {} is {:.2} s long", clip.name, clip.length);
+                }
+                play(
+                    cmds.as_deref().unwrap_or(""),
+                    headless,
+                    size,
+                    runtime::Scene::Loaded(Box::new(loaded)),
+                )
+            }
             Err(error) => {
                 eprintln!("{error}");
                 ExitCode::FAILURE
@@ -877,6 +958,7 @@ pub fn run() -> ExitCode {
         },
         Some(Command::Rig {
             probe,
+            game,
             body,
             head,
             moves,
@@ -886,10 +968,21 @@ pub fn run() -> ExitCode {
             hilt,
             color,
             quirks,
+            loose,
             cmds,
             headless,
         }) => {
+            let game = match game.to_ascii_lowercase().as_str() {
+                "k1" => Game::Kotor1,
+                "tsl" | "k2" => Game::Kotor2,
+                other => {
+                    eprintln!("{other}: use k1 or tsl");
+                    return ExitCode::FAILURE;
+                }
+            };
             let options = viewer_rig::Options {
+                game,
+                loose: loose.loose(1.0),
                 probe: &probe,
                 body: &body,
                 head: &head,
@@ -919,6 +1012,7 @@ pub fn run() -> ExitCode {
         }) => anim_audit::cases::run(&args),
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
+        Some(Command::Mod { cmd }) => cli_mod::run(cmd),
         Some(Command::Profile { cmd }) => cli_profile::run(cmd),
         Some(Command::Modules { game, module }) => {
             modules::run(&discover(), &game, module.as_deref())
@@ -948,6 +1042,44 @@ pub fn run() -> ExitCode {
         }) => show::run(&discover(), &game, &resource, module.as_deref()),
         Some(Command::Commands { json }) => commands_verb::run(json),
         Some(Command::Rules { game, out }) => rules_page::run(&discover(), &game, out),
+        Some(Command::LooseReplay {
+            game,
+            body,
+            record,
+            frames,
+            dump,
+            export,
+            against,
+        }) => {
+            let game = match game.to_ascii_lowercase().as_str() {
+                "k1" => Game::Kotor1,
+                "tsl" | "k2" => Game::Kotor2,
+                other => {
+                    eprintln!("{other}: use k1 or tsl");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let options = loose_wear::replay::Options {
+                body: &body,
+                record: &record,
+                frames: frames.as_deref(),
+                dump: dump.as_deref(),
+                export: export.as_deref(),
+                against: against.as_deref(),
+            };
+            let replayed = loose_wear::load::Models::open(&discover(), game)
+                .and_then(|mut models| loose_wear::replay::replay(&mut models, &options));
+            match replayed {
+                Ok(report) => {
+                    println!("{}", report.text());
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Some(Command::Texture {
             game,
             resref,

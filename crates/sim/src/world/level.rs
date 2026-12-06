@@ -37,6 +37,9 @@ pub struct Level {
     /// The party table's companions' templates its scripts lack, by name
     /// (`with_companions`): not the module's, so not in its digest.
     pub(super) companions: Arc<BTreeMap<String, Arc<ObjectData>>>,
+    /// The mod styles of its scripts' library, each bound to the number of
+    /// its own stance set (`ModStyles::bind`). Empty without mod styles.
+    pub(super) styles: Arc<[crate::combat::saber::styles::Bound]>,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -155,6 +158,7 @@ impl Level {
             minigame: None,
             arena: None,
             companions: Arc::default(),
+            styles: Arc::new([]),
             digests: Arc::new(OnceLock::new()),
         }
     }
@@ -204,13 +208,40 @@ impl Level {
     }
 
     /// This level with its module's compiled scripts (its own, or another
-    /// level's shared).
+    /// level's shared), and with the mod styles of the library
+    /// (`with_styles`).
     pub fn with_scripts(self, scripts: impl Into<Arc<crate::script::Library>>) -> Level {
+        let scripts: Arc<crate::script::Library> = scripts.into();
+        let level = self.with_styles(scripts.styles());
         Level {
-            scripts: Some(scripts.into()),
+            scripts: Some(scripts),
             digests: Arc::new(OnceLock::new()),
+            ..level
+        }
+    }
+
+    /// This level with the mod styles `styles`. Each style receives a
+    /// stance set of its own in the level's animation table, and the level
+    /// keeps the styles bound to those sets (`ModStyles::bind`, `styles`). A
+    /// level without stance sets binds no style. A level given the same
+    /// styles twice is the same as a level given them once. The level's digest covers
+    /// the styles only through its script library (`Library::with_styles`).
+    pub fn with_styles(self, styles: &crate::combat::saber::styles::ModStyles) -> Level {
+        let Some(sets) = self.anims.stances().filter(|_| !styles.is_empty()) else {
+            return self;
+        };
+        let (sets, bound) = styles.bind(sets);
+        let anims = (*self.anims).clone().with_stances(Arc::new(sets));
+        Level {
+            anims: Arc::new(anims),
+            styles: bound.into(),
             ..self
         }
+    }
+
+    /// The mod styles bound to their stance sets (`with_scripts`).
+    pub fn styles(&self) -> &[crate::combat::saber::styles::Bound] {
+        &self.styles
     }
 
     /// This level with `globals` declared in its module's catalogue
@@ -518,6 +549,20 @@ impl Level {
             })
     }
 
+    /// `spells.2da` `(row, lowercase label)` pairs held by this level's scripts.
+    pub fn power_labels(&self) -> Vec<(u16, String)> {
+        self.scripts
+            .as_ref()
+            .map_or_else(Vec::new, |lib| lib.power_labels().to_vec())
+    }
+
+    /// `feat.2da` `(row, lowercase label)` pairs held by this level's scripts.
+    pub fn feat_labels(&self) -> Vec<(u16, String)> {
+        self.scripts
+            .as_ref()
+            .map_or_else(Vec::new, |lib| lib.feat_labels().to_vec())
+    }
+
     /// The module this level is, as a snapshot names it.
     pub fn place(&self) -> Option<Place> {
         self.module.as_ref().map(|module| Place {
@@ -550,6 +595,7 @@ impl Level {
                 (Kind::Object(_, index), Some(mut object)) => {
                     if object.state != collision::GONE {
                         object.state = 1;
+                        object.opening_ms = 0;
                     }
                     Some((index, object))
                 }
@@ -575,13 +621,13 @@ impl Level {
             };
             // A placeable's walkmesh stands in every look it takes (open,
             // on, an animloop): only one gone from play lets bodies by.
-            let placeable = self
-                .placed
-                .get(index as usize)
-                .is_some_and(|facts| facts.kind == ObjectKind::Placeable);
+            let placed = self.placed.get(index as usize);
+            let placeable = placed.is_some_and(|facts| facts.kind == ObjectKind::Placeable);
+            let blocking =
+                !placeable && object.blocking_opening(placed.map_or(0, |facts| facts.open_ms));
             states[slot] = match object.state {
                 collision::GONE => collision::GONE,
-                _ if placeable => 0,
+                _ if placeable || blocking => 0,
                 state => state,
             };
         }

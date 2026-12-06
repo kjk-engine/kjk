@@ -469,7 +469,8 @@ pub(crate) enum Verb {
         /// and `enhanced` for the Lighting setting. `effects-high` and
         /// `effects-low` set the Effects Quality setting alone. `ao-off`
         /// and `ao-on` set Ambient Occlusion alone, over TAA and Enhanced
-        /// lighting. `taa`,
+        /// lighting. `cloth-off`, `cloth-low`, `cloth-medium` and
+        /// `cloth-high` set Cloth Physics alone. `taa`,
         /// `taa-quality`, `taa-balanced`, `taa-performance`,
         /// `taa-ultra-performance` and `dlss-performance` set the
         /// anti-aliasing alone. `taa-sharpen-off` is `taa` with the
@@ -2527,6 +2528,10 @@ pub(crate) enum SimVerb {
         /// Sim time per measurement, seconds
         #[arg(long, default_value_t = 10)]
         seconds: u64,
+        /// Measurements of each cell, each with a fresh world; the table
+        /// shows the median of each figure
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..))]
+        rounds: u32,
     },
     /// The sim's skeleton against the renderer's Ghoul2 player over saber
     /// moves (hand bolt, blade tip), its determinism hash, and a bolt's
@@ -2690,6 +2695,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
             hz,
             entities,
             seconds,
+            rounds,
         } => {
             let rates: Option<Vec<sim::TickRate>> = hz
                 .split(',')
@@ -2700,7 +2706,15 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                 .map(|part| part.trim().parse().ok())
                 .collect();
             match (rates, counts) {
-                (Some(rates), Some(counts)) => sim_verbs::rates(&rates, &counts, seconds, 7),
+                (Some(rates), Some(counts)) => sim_verbs::rates(
+                    &rates,
+                    &counts,
+                    sim_verbs::Measure {
+                        seconds,
+                        rounds,
+                        pilot_seed: 7,
+                    },
+                ),
                 _ => {
                     eprintln!("--hz and --entities take comma-separated numbers");
                     ExitCode::from(2)

@@ -58,8 +58,11 @@
 //! `SNEAK_REACH`, not multiplied by a crit (`rules::feats::sneak_attack`). Here "behind" is the target's rear 90°,
 //! "held" is stunned, knocked down or gripped, and "unaware" is a creature
 //! that had no one to fight or has not yet taken in the foe it spotted
-//! (its Awareness, `ai::reaction_ms`). Uncanny Dodge (56, 57) spares a
-//! target the hits from behind.
+//! (its Awareness, `ai::reaction_ms`). A target is also unaware of an
+//! attacker's opener out of stealth mode, and of the opening hit of an
+//! attacker under a normal invisibility that the target does not see
+//! through (`world::harm`). Uncanny Dodge (56, 57) spares a target the hits
+//! from behind.
 
 use std::f32::consts::FRAC_1_SQRT_2;
 
@@ -656,20 +659,22 @@ pub fn pull_with_rules(
                     return None;
                 }
                 shooting.burst -= 1;
-                let gap = book.feats.specials.rapid_shot.gap_ms.min(refire_ms);
+                let rapid = &book.feats.specials.rapid_shot;
+                let floor = rapid.min_cadence_ms;
+                let effective_refire = refire_ms.max(floor);
+                let gap = rapid.gap_ms.min(refire_ms);
                 let wait = if shooting.burst > 0 {
                     gap
                 } else {
                     // From the first shot the gun waits one of its own
-                    // refires in all (with nothing left to wait, ready on
-                    // the next step).
+                    // refires (or the cadence floor) in all.
                     let shots = u32::from(special.burst_with_rules(book));
-                    refire_ms.saturating_sub((shots - 1) * gap)
+                    effective_refire.saturating_sub((shots - 1) * gap)
                 };
                 *timer_ms += wait as i32;
                 return Some(Shot {
                     special: Some(special),
-                    cadence_ms: pace_ms,
+                    cadence_ms: pace_ms.max(floor),
                 });
             }
         }
@@ -719,7 +724,7 @@ pub fn pull_with_rules(
                 shooting.expose_with_rules(special, now, book);
                 return Some(Shot {
                     special: Some(special),
-                    cadence_ms: pace_ms,
+                    cadence_ms: pace_ms.max(book.feats.specials.sniper_shot.min_cadence_ms),
                 });
             }
             // The press pays nothing, and it may come while the gun is still

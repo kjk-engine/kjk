@@ -50,6 +50,12 @@ pub mod save {
     pub const FIX_STORY_BUGS_2026_12_01: crate::Since = crate::Since(crate::Stored::Save, 100);
     pub const AI_CHOICES: crate::Since = crate::Since(crate::Stored::Save, 101);
     pub const TSL_CUTSCENE_VALIDATION: crate::Since = crate::Since(crate::Stored::Save, 102);
+    pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Save, 103);
+    pub const FIX_MANAAN_BUGS: crate::Since = crate::Since(crate::Stored::Save, 104);
+    pub const SAVE_POWER_FEAT_LABELS: crate::Since = crate::Since(crate::Stored::Save, 105);
+    pub const DISCORD_COMBAT_FORCE_RULES_2026_12_05: crate::Since =
+        crate::Since(crate::Stored::Save, 106);
+    pub const PERAGUS_TELOS_2026_12_04: crate::Since = crate::Since(crate::Stored::Save, 107);
     #[allow(unused_imports)]
     pub use crate::pending::since::save::*;
 }
@@ -113,6 +119,13 @@ pub mod snapshot {
     pub const AI_CHOICES: crate::Since = crate::Since(crate::Stored::Snapshot, 127);
     pub const FORCE_REBALANCE_FIXES: crate::Since = crate::Since(crate::Stored::Snapshot, 128);
     pub const FORCE_REBALANCE_POINTS: crate::Since = crate::Since(crate::Stored::Snapshot, 129);
+    pub const DOOR_REOPEN_QUIET: crate::Since = crate::Since(crate::Stored::Snapshot, 130);
+    pub const CUTSCENE_FIXES: crate::Since = crate::Since(crate::Stored::Snapshot, 131);
+    pub const DISCORD_COMBAT_FORCE_RULES_2026_12_05: crate::Since =
+        crate::Since(crate::Stored::Snapshot, 132);
+    pub const PERAGUS_TELOS_2026_12_04: crate::Since = crate::Since(crate::Stored::Snapshot, 133);
+    pub const FIX_1052: crate::Since = crate::Since(crate::Stored::Snapshot, 134);
+    pub const STREAMED_FORCE_CHANNELS: crate::Since = crate::Since(crate::Stored::Snapshot, 135);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }
@@ -123,6 +136,7 @@ pub mod pack {
     pub const COMPANION_THROWS: crate::Since = crate::Since(crate::Stored::Pack, 23);
     pub const FIX_UI_RULES: crate::Since = crate::Since(crate::Stored::Pack, 24);
     pub const FEAT_POWER_ROWS: crate::Since = crate::Since(crate::Stored::Pack, 25);
+    pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Pack, 26);
     #[allow(unused_imports)]
     pub use crate::pending::since::pack::*;
 }

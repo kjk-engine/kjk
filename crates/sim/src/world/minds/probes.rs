@@ -66,7 +66,26 @@ pub fn probes() -> crate::probe::Checks {
             (step.name, result)
         })
         .chain(stops())
-        .chain([("leash_holds_on_its_edge", leash_holds_on_its_edge())])
+        .chain([
+            ("leash_holds_on_its_edge", leash_holds_on_its_edge()),
+            (
+                "gunner_reposition_when_doorframe_blocks_muzzle",
+                gunner_reposition_when_doorframe_blocks_muzzle(),
+            ),
+            (
+                "gunner_spot_fallback_when_target_near_doorway",
+                gunner_spot_fallback_when_target_near_doorway(),
+            ),
+            ("rancor_small_reach_is_capped", rancor_small_reach_is_capped()),
+            (
+                "beast_strike_requires_facing_arc",
+                beast_strike_requires_facing_arc(),
+            ),
+            (
+                "mind_ignores_hidden_and_invisible_foes",
+                mind_ignores_hidden_and_invisible_foes(),
+            ),
+        ])
         .collect()
 }
 
@@ -527,4 +546,825 @@ void ActionAttack(object oAttackee, int bPassive=FALSE);
         ("fighter_stays_inside_exit_trigger", stays_inside),
         ("knockback_still_pushes_out_of_ring", knockback_exits),
     ]
+}
+
+/// Two rooms (`y in 0..4` north, `y in -12..0` south, `x in -4..4`) joined by
+/// a doorway (`x in 0..3`) with solid jambs at `y in -0.4..0.0`. Matches the
+/// Endar Spire `end_door05` geometry where a right-handed gun muzzle clips the
+/// west jamb when the shooter stands just inside the opening at `x = 0.05`.
+fn doorway_level() -> crate::world::Level {
+    use collision::{Contents, LevelBuilder, Tag};
+
+    let cell = 0.5f32;
+    let mut triangles = Vec::new();
+    let nx = (8.0 / cell) as usize;
+    let ny = (16.0 / cell) as usize;
+    for i in 0..nx {
+        for j in 0..ny {
+            let cx = -4.0 + i as f32 * cell;
+            let cy = -12.0 + j as f32 * cell;
+            let a = [cx, cy, 0.0];
+            let b = [cx + cell, cy, 0.0];
+            let c = [cx + cell, cy + cell, 0.0];
+            let d = [cx, cy + cell, 0.0];
+            triangles.push([a, b, c]);
+            triangles.push([a, c, d]);
+        }
+    }
+    let mut builder = LevelBuilder::new();
+    let solid = Tag::level(Contents::SOLID, 1);
+    for &tri in &triangles {
+        builder.triangle(tri, solid);
+    }
+    builder.aabb([-4.0, -0.4, 0.0], [0.0, 0.0, 3.0], solid);
+    builder.aabb([3.0, -0.4, 0.0], [4.0, 0.0, 3.0], solid);
+    let world_level = std::sync::Arc::new(builder.build());
+    let mut nav = collision::nav::NavMesh::build(&triangles, crate::walk::CLEARANCE * UNIT);
+    nav.mark(&world_level);
+    crate::world::Level::new(
+        "doorway_muzzle",
+        world_level,
+        std::sync::Arc::new(crate::motion::AnimTable::stand_in()),
+    )
+    .with_nav(nav)
+}
+
+fn seen_gun_target(id: u32, pos_m: [f32; 2], faction: u8) -> super::Seen {
+    let origin = [pos_m[0] / UNIT, pos_m[1] / UNIT, -SOLE_Z];
+    super::Seen {
+        id: crate::snapshot::SimId(id),
+        ps: MotionState::standing(origin, 90.0),
+        faction,
+        alive: true,
+        downed: false,
+        health: 1.0,
+        boss: false,
+        stunned: false,
+        floored: false,
+        hit_by: None,
+        deaf: false,
+        buff: None,
+        pack: Default::default(),
+        beast: false,
+        droid: false,
+        slowed: false,
+        shielded: false,
+        seat: None,
+        party: false,
+        target: None,
+        stealth: None,
+        hidden: false,
+        invisible: false,
+        still: true,
+        size: 3,
+        bulk: None,
+        space: 0.35,
+        sheet: crate::combat::Sheet::commoner(),
+        arms: crate::combat::pace::Arms::Other,
+        damage: 0,
+        swinging: false,
+        special: false,
+        reeling: false,
+        swing_bounced: false,
+        blocking: false,
+        tired: false,
+        charging_at: None,
+        shot_at: 0,
+        used_at: [0; 5],
+        hurt: false,
+    }
+}
+
+/// `spots` never spots a creature hidden by `EnableRendering(FALSE)` or
+/// `WillNotRender`. It spots an invisible creature only when the watcher sees
+/// invisible creatures. Only True Seeing on worn items beats stealth mode. A
+/// watcher that sees invisible creatures through an effect still has to pass
+/// the spot check against a character in stealth mode.
+fn mind_ignores_hidden_and_invisible_foes() -> Result<String, String> {
+    let ps = MotionState::standing([0.0, 0.0, -SOLE_Z], 0.0);
+    let plain = seen_gun_target(2, [3.0, 0.0], 1);
+    let hidden = super::Seen {
+        hidden: true,
+        ..plain
+    };
+    let invisible = super::Seen {
+        invisible: true,
+        ..plain
+    };
+    let sneaking = super::Seen {
+        stealth: Some(100),
+        ..plain
+    };
+    let eyes = |true_seeing, sees_invisible| super::Eyes {
+        awareness: 0,
+        true_seeing,
+        sees_invisible,
+    };
+    // Plain eyes, eyes that see invisible creatures through an effect, and
+    // eyes with True Seeing on worn items.
+    let (plain_eyes, effect, worn) = (eyes(false, false), eyes(false, true), eyes(true, true));
+    let cases = [
+        ("plain", plain, plain_eyes, true),
+        ("hidden, true seeing", hidden, worn, false),
+        ("invisible", invisible, plain_eyes, false),
+        ("invisible, effect", invisible, effect, true),
+        ("stealth, effect", sneaking, effect, false),
+        ("stealth, true seeing", sneaking, worn, true),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(name, entry, eyes, wanted)| {
+            let spotted = super::spots(&ps, *eyes, false, entry, &rules::DEFAULTS);
+            (spotted != *wanted).then(|| format!("{name}: spots {spotted}"))
+        })
+        .collect();
+    crate::probe::check(
+        wrong.is_empty(),
+        format!("{} cases, wrong: {wrong:?}", cases.len()),
+    )
+}
+
+/// A gunner standing just inside a doorway opening (`x = 0.05 m, y = 0.40 m`)
+/// can see the target chest from its eye, yet its right-hand repeater muzzle
+/// sits behind the west jamb so every shot hits the wall. `shot_clear` detects
+/// the blocked muzzle, `shoot` holds fire and picks a clear spot, and in a
+/// full `SimWorld` NPC-vs-NPC `ActionAttack` fight (`duel = true`), the gunner
+/// repositions (`still: scene`) and damages the target.
+fn gunner_reposition_when_doorframe_blocks_muzzle() -> Result<String, String> {
+    use crate::combat::Sheet;
+    use crate::combat::sheet::{Blaster, Weapon, damage_types, factions, feats};
+    use crate::module::{ObjectData, ObjectKind, Placement, Repute};
+    use crate::{StepReason, TickInput, WorldConfig};
+    use fmt_odyssey::ncs::{Const, Op};
+    use script_ncs::probes::Asm;
+
+    let level = doorway_level();
+    let book = &rules::DEFAULTS;
+    let ps = MotionState::standing([0.05 / UNIT, 0.40 / UNIT, -SOLE_Z], -90.0);
+    let target_entry = seen_gun_target(2, [0.50, -9.50], factions::HOSTILE_1);
+    let eye = mind::eye(&ps);
+    let chest = target_entry.chest();
+
+    let eye_sees = level.sees(None, eye, chest);
+    let muzzle_clear = super::shot_clear(
+        &level,
+        None,
+        (ps.origin, ps.eye_height),
+        chest,
+        (Blaster::Repeater, false),
+        book,
+    );
+    if !eye_sees || muzzle_clear {
+        return Err(format!(
+            "expected eye_sees=true and muzzle_clear=false at doorway, got eye_sees={eye_sees}, muzzle_clear={muzzle_clear}"
+        ));
+    }
+
+    let mut gunner_mind = crate::combat::ai::Mind::default();
+    let gun = super::Gun {
+        reach: f32::MAX,
+        blaster: Blaster::Repeater,
+        pair: false,
+        ally: false,
+        still: false,
+    };
+    let visible = |from, to| level.sees(None, from, to);
+    let doors = |_: u32| crate::snapshot::ObjectState::default();
+    // Pick a think tick for SimId(1): (now + 53) % think_ms < 8.
+    let think_ms = book.ai.tempo.think_ms;
+    let now = think_ms - (53 % think_ms);
+    let cmd = super::shoot(
+        &mut gunner_mind,
+        crate::snapshot::SimId(1),
+        &ps,
+        &target_entry,
+        gun,
+        (now, 8),
+        (&level, None, &doors),
+        (&visible, &[]),
+        book,
+    );
+    let attacked_blocked = cmd.buttons & crate::input::buttons::ATTACK != 0;
+    let Some(spot) = gunner_mind.troop.spot else {
+        return Err("shoot did not choose a repositioning spot when muzzle was blocked".into());
+    };
+    let spot_clear = super::shot_clear(
+        &level,
+        None,
+        (spot, ps.eye_height),
+        chest,
+        (Blaster::Repeater, false),
+        book,
+    );
+    if gunner_mind.troop.sees || attacked_blocked || !spot_clear {
+        return Err(format!(
+            "unit shoot check failed: sees={}, attacked={attacked_blocked}, spot_clear={spot_clear}",
+            gunner_mind.troop.sees
+        ));
+    }
+
+    // Full SimWorld NPC-vs-NPC ActionAttack fight exercising `duel = true` and `still: scene`.
+    let catalog = r#"
+// 0
+object GetObjectByTag(string sTag, int nNth=0);
+// 1
+void ActionAttack(object oAttackee, int bPassive=FALSE);
+"#;
+    let mut attack_asm = Asm::default();
+    attack_asm
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::Int(0)))
+        .op(Op::Const(Const::String(b"target".to_vec())))
+        .op(Op::Action {
+            routine: 0,
+            args: 2,
+        })
+        .op(Op::Action {
+            routine: 1,
+            args: 2,
+        })
+        .op(Op::Retn);
+    let library = crate::probe::library(catalog, [("probe_attack", attack_asm.build())]);
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("no module")?).clone();
+    data.placements.clear();
+    data.repute = Repute::at_war([factions::FRIENDLY_1, factions::HOSTILE_1]);
+
+    let repeater = Weapon::plain(
+        23,
+        1,
+        10,
+        (1, 2),
+        damage_types::ENERGY,
+        [
+            feats::PROFICIENCY_HEAVY_WEAPONS,
+            feats::WEAPON_FOCUS_HEAVY_WEAPONS,
+            feats::WEAPON_SPEC_HEAVY_WEAPONS,
+        ],
+    );
+    let gunner_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Creature,
+        tag: "gunner".into(),
+        sheet: Some(Sheet {
+            bab: 12,
+            faction: factions::FRIENDLY_1,
+            feats: crate::combat::sheet::Rows::default().with(feats::PROFICIENCY_HEAVY_WEAPONS),
+            weapons: [Some(repeater), None],
+            ..Sheet::commoner()
+        }),
+        scripts: vec![
+            ("ScriptSpawn".into(), "probe_attack".into()),
+            ("ScriptEndRound".into(), "probe_attack".into()),
+        ],
+        ..ObjectData::unknown("gunner", [0.05, 0.40, 0.0], -90.0)
+    }));
+    let target_index = data.placements.len() as u32;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Creature,
+        tag: "target".into(),
+        sheet: Some(Sheet {
+            max_hp: 100,
+            defence: 10,
+            faction: factions::HOSTILE_1,
+            ..Sheet::commoner()
+        }),
+        ..ObjectData::unknown("target", [0.50, -9.50, 0.0], 90.0)
+    }));
+    let world_level = level.with_module(data).with_scripts(library);
+    let mut world = crate::world::SimWorld::new(
+        WorldConfig {
+            seed: 1,
+            seats: 1,
+            wanderers: 0,
+            spawn: [-3.0, 3.0, 0.0],
+            yaw: 0.0,
+            sheet: Sheet::commoner(),
+            guests: crate::Guests::Avatars,
+        },
+        world_level,
+    )
+    .map_err(|e| e.to_string())?;
+    let empty = TickInput::default();
+    let mut snap = world.snapshot();
+    for step in 1..=600u64 {
+        snap = crate::step(&mut world, step, &empty, 25, StepReason::Authority);
+    }
+    let gunner_pos = snap
+        .entities
+        .iter()
+        .find(|e| e.kind == crate::Kind::Object(ObjectKind::Creature, gunner_index))
+        .map(|e| e.position)
+        .ok_or("gunner missing")?;
+    let target_hp = snap
+        .entities
+        .iter()
+        .find(|e| e.kind == crate::Kind::Object(ObjectKind::Creature, target_index))
+        .and_then(|e| e.fighter.as_ref().map(|f| f.hp))
+        .ok_or("target missing")?;
+    let (dx, dy) = (gunner_pos[0] - 0.05, gunner_pos[1] - 0.40);
+    let moved = (dx * dx + dy * dy).sqrt() > 0.20;
+    if !moved || target_hp >= 100 * 100 {
+        return Err(format!(
+            "gunner did not clear doorframe and damage target: gunner_pos={gunner_pos:?}, target_hp={target_hp}"
+        ));
+    }
+    Ok(format!(
+        "gunner moved to ({:.2}, {:.2}), target hp {:.2}",
+        gunner_pos[0],
+        gunner_pos[1],
+        target_hp as f32 / 100.0
+    ))
+}
+
+/// When the target stands closer than `ai.gunners.spots.avoid`, `spot_for`
+/// still returns an unobstructed, routable spot via the close sidestep
+/// fallback instead of returning `None`.
+fn gunner_spot_fallback_when_target_near_doorway() -> Result<String, String> {
+    use crate::combat::sheet::{Blaster, factions};
+
+    let level = doorway_level();
+    let book = &rules::DEFAULTS;
+    let ps = MotionState::standing([0.05 / UNIT, 0.40 / UNIT, -SOLE_Z], -90.0);
+    let target_entry = seen_gun_target(2, [0.50, -3.40], factions::HOSTILE_1);
+    let chest = target_entry.chest();
+    let visible = |from, to| level.sees(None, from, to);
+    let clear = |at: crate::math::Vec3| {
+        super::shot_clear(
+            &level,
+            None,
+            (at, ps.eye_height),
+            chest,
+            (Blaster::Repeater, false),
+            book,
+        )
+    };
+    let doors = |_: u32| crate::snapshot::ObjectState::default();
+    let Some(spot) = super::spot_for(
+        &level,
+        &ps,
+        &target_entry,
+        super::SpotChecks {
+            visible: &visible,
+            clear: &clear,
+            others: &[],
+        },
+        &doors,
+        book,
+    ) else {
+        return Err("spot_for returned None when target was closer than avoid".into());
+    };
+    let has_clear = clear(spot);
+    let has_route =
+        crate::walk::route_ways_with_rules(&level, ps.origin, spot, &doors, book).is_some();
+    if !has_clear || !has_route {
+        return Err(format!(
+            "fallback spot invalid: clear={has_clear}, route={has_route}, spot={spot:?}"
+        ));
+    }
+    Ok(format!(
+        "fallback spot ({:.2}, {:.2}) clear and routable",
+        spot[0] * UNIT,
+        spot[1] * UNIT
+    ))
+}
+
+/// The probes of the enemy tactic hooks' view (`tactic_view`). The chooser
+/// stands in the north room of `doorway_level`. Each case puts one
+/// character somewhere and says whether the view lists it. A foe behind the
+/// wall, a foe in stealth mode and a foe past the chooser's sight are left
+/// out, and each is listed once the rule that leaves it out is relaxed. The
+/// view lists the chooser first and then the nearest, and it lists each
+/// running power row once.
+pub fn tactic_probes() -> crate::probe::Checks {
+    vec![
+        (
+            "tactic_view_sees_what_the_chooser_sees",
+            tactic_view_filter(),
+        ),
+        ("tactic_view_lists_each_row_once", tactic_view_rows()),
+    ]
+}
+
+/// The chooser of the tactic probes: ID 1, faction `FRIENDLY_1`, standing at
+/// (1.5 m, 2 m) facing north, with a sight of `TACTIC_SIGHT_M`.
+const TACTIC_ME: [f32; 2] = [1.5, 2.0];
+const TACTIC_SIGHT_M: f32 = 6.0;
+
+/// One case of `tactic_view_filter`: its name, the character's ID, where it
+/// stands (metres), its faction, whether it lives, its Stealth total in
+/// stealth mode, the chooser's sight (metres), and whether the view lists
+/// it.
+type ViewCase = (
+    &'static str,
+    u32,
+    [f32; 2],
+    u8,
+    bool,
+    Option<i16>,
+    f32,
+    bool,
+);
+
+fn tactic_view_filter() -> Result<String, String> {
+    use crate::combat::sheet::factions::{FRIENDLY_1, HOSTILE_1};
+    let far = 20.0;
+    let cases: [ViewCase; 10] = [
+        (
+            "the chooser itself",
+            1,
+            TACTIC_ME,
+            FRIENDLY_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            true,
+        ),
+        (
+            "a foe in sight",
+            2,
+            [1.5, 3.5],
+            HOSTILE_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            true,
+        ),
+        (
+            "an ally in sight",
+            3,
+            [2.5, 3.0],
+            FRIENDLY_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            true,
+        ),
+        (
+            "a foe behind the wall",
+            4,
+            [-3.5, -2.0],
+            HOSTILE_1,
+            true,
+            None,
+            far,
+            false,
+        ),
+        (
+            "a foe through the doorway",
+            5,
+            [1.4, -2.0],
+            HOSTILE_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            true,
+        ),
+        (
+            "a foe in stealth mode",
+            6,
+            [0.5, 3.0],
+            HOSTILE_1,
+            true,
+            Some(100),
+            TACTIC_SIGHT_M,
+            false,
+        ),
+        (
+            "the same foe not in stealth mode",
+            6,
+            [0.5, 3.0],
+            HOSTILE_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            true,
+        ),
+        (
+            "a foe past its sight",
+            7,
+            [1.0, -9.0],
+            HOSTILE_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            false,
+        ),
+        (
+            "the same foe with a longer sight",
+            7,
+            [1.0, -9.0],
+            HOSTILE_1,
+            true,
+            None,
+            far,
+            true,
+        ),
+        (
+            "a dead foe in sight",
+            8,
+            [1.5, 3.0],
+            HOSTILE_1,
+            false,
+            None,
+            TACTIC_SIGHT_M,
+            false,
+        ),
+    ];
+    let level = doorway_level();
+    let book = &rules::DEFAULTS;
+    let me = tactic_me();
+    let visible = |from, to| level.sees(None, from, to);
+    let hostile = |entry: &super::Seen| entry.faction == HOSTILE_1;
+    let ally = |entry: &super::Seen| entry.faction == FRIENDLY_1;
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter_map(
+            |&(name, id, at, faction, alive, stealth, sight_m, listed)| {
+                let entry = super::Seen {
+                    alive,
+                    stealth,
+                    ..seen_gun_target(id, at, faction)
+                };
+                let sees = |entry: &super::Seen| {
+                    super::in_sight(
+                        (&me.ps, sight_m / UNIT),
+                        (super::Eyes::default(), true),
+                        &visible,
+                        entry,
+                        book,
+                    )
+                };
+                let got = super::in_view(me.id, &entry, (&hostile, &ally), &sees).is_some();
+                (got != listed).then_some((name, got))
+            },
+        )
+        .collect();
+    crate::probe::check(
+        wrong.is_empty(),
+        format!("{} cases; wrong (case, listed): {wrong:?}", cases.len()),
+    )
+}
+
+fn tactic_me() -> super::Seen {
+    use crate::combat::sheet::factions::FRIENDLY_1;
+    let mut me = seen_gun_target(1, TACTIC_ME, FRIENDLY_1);
+    me.ps = MotionState::standing(me.ps.origin, 90.0);
+    me
+}
+
+/// A foe with three lasting effects of row 282 and one of row 9, under
+/// Valor and knocked down, and an ally with nothing on it. The view lists
+/// the chooser first, then the ally at 1 m and the foe at 2 m. The foe's
+/// rows are 282 and 9, each once, with the time left of the latest effect
+/// of each, and its statuses are Valor and knocked down.
+fn tactic_view_rows() -> Result<String, String> {
+    use crate::combat::effects::{Lasting, Modifies};
+    use crate::combat::sheet::factions::{FRIENDLY_1, HOSTILE_1};
+    use crate::hooks::status;
+    let now = 10_000;
+    let me = tactic_me();
+    let foe = seen_gun_target(2, [TACTIC_ME[0], TACTIC_ME[1] + 2.0], HOSTILE_1);
+    let ally = seen_gun_target(3, [TACTIC_ME[0] + 1.0, TACTIC_ME[1]], FRIENDLY_1);
+    let mut fighter = crate::combat::Fighter::fresh(100, 100);
+    let slots = [(282, 12_000), (9, 11_000), (282, 13_000), (282, 12_500)];
+    for (slot, (spell, until)) in fighter.effects.lasting.iter_mut().zip(slots) {
+        *slot = Some(Lasting {
+            modifies: Modifies::Visual,
+            amount: 0,
+            of: 0,
+            until,
+            spell,
+            by: 0,
+            id: 0,
+            at: 0,
+            third: 0,
+        });
+    }
+    fighter.effects.valor = (1, now + 5_000);
+    fighter.saber.hand = crate::combat::saber::Hand::Knockdown;
+    let on_them: Vec<super::OnIt> = super::OnIt::of(foe.id, &fighter, now).into_iter().collect();
+    let seen = [foe, me, ally];
+    let listed = |entry: &super::Seen| Some(entry.faction == HOSTILE_1);
+    let view = super::view_of(
+        (now, me.id, me.ps.origin, Some(foe.id)),
+        &seen,
+        &listed,
+        &on_them,
+    );
+    let got: Vec<_> = (view.seen().iter())
+        .map(|seen| {
+            (
+                seen.id,
+                seen.foe,
+                seen.spells().to_vec(),
+                seen.spells_left_ms[..2].to_vec(),
+                seen.statuses,
+            )
+        })
+        .collect();
+    let wanted = vec![
+        (1, 0, vec![], vec![0, 0], 0),
+        (3, 0, vec![], vec![0, 0], 0),
+        (
+            2,
+            1,
+            vec![282, 9],
+            vec![3_000, 1_000],
+            status::VALOR | status::FLOORED,
+        ),
+    ];
+    crate::probe::check(
+        got == wanted && view.target == 2,
+        format!(
+            "listed (id, foe, rows, ms left, statuses): {got:?}, target {}",
+            view.target
+        ),
+    )
+}
+
+/// A wild rancor (`perspace = 1.0`, `hitdist = 7.0`) has its strike reach
+/// capped by `creatures.beasts.max_hit_distance_m` (`1.5 m`) so it reaches
+/// `~2.88 m` rather than `8.38 m`, while a normal beast (`hitdist = 1.0`)
+/// is unchanged.
+fn rancor_small_reach_is_capped() -> Result<String, String> {
+    let rancor = crate::module::Strike {
+        hit_distance: 7.0,
+        ..crate::module::Strike::BLANK
+    };
+    let normal = crate::module::Strike {
+        hit_distance: 1.0,
+        ..crate::module::Strike::BLANK
+    };
+    let rancor_m = crate::world::strikes::strike_reach(&rancor, 1.0) * UNIT;
+    let normal_m = crate::world::strikes::strike_reach(&normal, 0.6) * UNIT;
+    let max_m =
+        1.0 + rules::creatures::beasts::MAX_HIT_DISTANCE_M + crate::motion::HALF_WIDTH * UNIT;
+    let ok = (rancor_m - max_m).abs() < 0.01
+        && rancor_m < 3.0
+        && (normal_m - (1.6 + crate::motion::HALF_WIDTH * UNIT)).abs() < 0.01;
+    let detail =
+        format!("rancor_small {rancor_m:.2} m (cap {max_m:.2} m), kath_hound {normal_m:.2} m");
+    if ok { Ok(detail) } else { Err(detail) }
+}
+
+/// A beast's strike (`Strike`) hits when the target is inside its capped
+/// reach and forward arc, misses when the target stands beyond the capped
+/// reach (`5.0 m` < old `8.38 m`), and misses when the target moves behind
+/// the beast before the hit moment.
+fn beast_strike_requires_facing_arc() -> Result<String, String> {
+    use crate::combat::Sheet;
+    use crate::combat::sheet::{Delivery, Weapon, damage_types, factions};
+    use crate::module::{ObjectData, ObjectKind, Placement, Repute, Strike};
+    use crate::{Guests, StepReason, TickInput, WorldConfig};
+
+    let claw = Weapon {
+        base_item: 83,
+        delivery: Delivery::Melee,
+        dice: 2,
+        die: 6,
+        damage_types: damage_types::SLASHING,
+        proficiency: None,
+        focus: None,
+        specialization: None,
+        ..Weapon::UNARMED
+    };
+    let strike = Strike {
+        weapon: Some(claw),
+        hit_distance: 7.0,
+        hit_ms: 400,
+    };
+    let floor_at = |x: f32, y: f32| crate::determinism::ground_point(x, y, 0.0);
+    let run_case = |player_y: f32| -> Result<(i32, i32), String> {
+        let beast = ObjectData {
+            kind: ObjectKind::Creature,
+            tag: "rancor".into(),
+            personal_space: 1.0,
+            strike: Some(strike),
+            sheet: Some(Sheet {
+                bab: 30,
+                abilities: [18, 10, 14, 4, 10, 6],
+                faction: factions::HOSTILE_1,
+                max_hp: 200,
+                ..Sheet::commoner()
+            }),
+            ..ObjectData::unknown("rancor", floor_at(-4.0, 0.0), 0.0)
+        };
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("no ground module")?).clone();
+        data.entry.position = floor_at(-4.0, player_y);
+        data.placements.push(Placement::Own(beast));
+        data.repute = Repute::at_war([factions::HOSTILE_1, factions::PLAYER]);
+        let level = ground.with_module(data);
+        let mut world = crate::world::SimWorld::new(
+            WorldConfig {
+                seed: 1,
+                seats: 1,
+                wanderers: 0,
+                spawn: floor_at(-4.0, player_y),
+                yaw: 180.0,
+                sheet: Sheet {
+                    faction: factions::PLAYER,
+                    max_hp: 200,
+                    ..Sheet::commoner()
+                },
+                guests: Guests::Avatars,
+            },
+            level,
+        )
+        .map_err(|e| e.to_string())?;
+        let snap0 = world.snapshot();
+        let player_id = snap0.own(crate::Seat(0)).ok_or("no player")?.id;
+        let beast_id = snap0
+            .entities
+            .iter()
+            .find(|e| matches!(e.kind, crate::Kind::Object(ObjectKind::Creature, _)))
+            .map(|e| e.id)
+            .ok_or("no beast entity")?;
+        // Read live origins in JA units so we keep the beast pinned and place
+        // the player behind it cleanly without unit mixups.
+        let (beast_origin, forward_yaw) = {
+            let mut q = world.world.query::<(
+                &crate::world::Id,
+                &mut crate::world::Player,
+                &mut crate::world::Fighting,
+            )>();
+            let mut beast_o = None;
+            let mut player_o = None;
+            for (id, p, mut f) in q.iter_mut(&mut world.world) {
+                if id.0 == beast_id {
+                    f.0.target = Some(player_id);
+                    beast_o = Some(p.0.origin);
+                } else if id.0 == player_id {
+                    player_o = Some(p.0.origin);
+                }
+            }
+            let bo = beast_o.ok_or("beast body missing")?;
+            let po = player_o.ok_or("player body missing")?;
+            let yaw = crate::math::atan2_deg(po[1] - bo[1], po[0] - bo[0]);
+            for (id, mut p, _) in q.iter_mut(&mut world.world) {
+                if id.0 == beast_id {
+                    p.0.face(yaw);
+                }
+            }
+            (bo, yaw)
+        };
+        let mut snap = world.snapshot();
+        let start_hp = snap
+            .entities
+            .iter()
+            .find(|e| e.id == player_id)
+            .and_then(|e| e.fighter)
+            .map_or(0, |f| f.hp);
+        for tick in 1..=250u64 {
+            {
+                let mut q = world
+                    .world
+                    .query::<(&crate::world::Id, &mut crate::world::Player)>();
+                for (id, mut p) in q.iter_mut(&mut world.world) {
+                    if id.0 == beast_id {
+                        p.0.origin = beast_origin;
+                        p.0.face(forward_yaw);
+                    }
+                }
+            }
+            snap = crate::step(
+                &mut world,
+                tick,
+                &TickInput::default(),
+                8,
+                StepReason::Authority,
+            );
+        }
+        let end_hp = snap
+            .entities
+            .iter()
+            .find(|e| e.id == player_id)
+            .and_then(|e| e.fighter)
+            .map_or(0, |f| f.hp);
+        Ok((start_hp, end_hp))
+    };
+    let (s_in, e_in) = run_case(2.0)?;
+    let (s_far, e_far) = run_case(5.0)?;
+    let beast_ps = MotionState::standing([0.0, 0.0, 0.0], 0.0);
+    let front_ok = crate::world::strikes::beast_in_arc_with_rules(
+        &beast_ps,
+        [2.0 / UNIT, 0.0],
+        &rules::DEFAULTS,
+    );
+    let side_ok = !crate::world::strikes::beast_in_arc_with_rules(
+        &beast_ps,
+        [0.0, 2.0 / UNIT],
+        &rules::DEFAULTS,
+    );
+    let behind_ok = !crate::world::strikes::beast_in_arc_with_rules(
+        &beast_ps,
+        [-2.0 / UNIT, 0.0],
+        &rules::DEFAULTS,
+    );
+    let ok = e_in < s_in && e_far == s_far && front_ok && side_ok && behind_ok;
+    let detail = format!(
+        "at 2m: {s_in}->{e_in}, at 5m: {s_far}->{e_far}, arc=(front:{front_ok}, side_miss:{side_ok}, behind_miss:{behind_ok})"
+    );
+    if ok { Ok(detail) } else { Err(detail) }
 }

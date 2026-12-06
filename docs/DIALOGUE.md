@@ -179,10 +179,16 @@ where they part, the choice is ours and named.
   less the arc and 1°, and not at all within the arc (its head follows,
   view side); a body on the head-follow lock list, or with no arc
   ([verify] a 0 arc read as a head that can't follow), turns fully; one
-  on the lock-orientation list does not turn. Between starts nothing turns them, so a script's
-  `SetFacing` holds until the next line. In every conversation, holding
-  the world or not (a body turned short of its listener leaves the rest
-  to its head), the pair's heads turn toward each other within their
+  on the lock-orientation list does not turn. A creature turns by default.
+  A script's `SetOrientOnClick(FALSE)` stops it, and so does a
+  `NotReorienting` of 1 in its creature file
+  (`ObjectData::not_reorienting`). Both games use one flag for the file
+  field and the routine, so `SetOrientOnClick(TRUE)` turns it on again,
+  even for a creature whose file says 1. A script's last call wins over
+  the file (`State::orient_on_click`). Between starts nothing turns them,
+  so a script's `SetFacing` holds until the next line. In every
+  conversation, holding the world or not (a body turned short of its
+  listener leaves the rest to its head), the pair's heads turn toward each other within their
   arcs, view side (`game::cast`'s `Head`): eased at 10 rad/s
   [verify the exe's "10"], after the body's pose, back ahead once the
   line's pair changes; not on the head-follow lock list, nor in an
@@ -193,9 +199,12 @@ where they part, the choice is ours and named.
   no int, does not hold (xoreos; reone holds it): K1's `end_trask01`
   names `k_pend_carth11`, which no archive holds.
 - **One-liners.** A start whose single reply says nothing and leads
-  nowhere is a bark over the speaker, not a conversation (reone); its
-  line's and its reply's scripts run as a conversation's would (Dantooine's
-  courtyard droid opens the Enclave's door so). A `SpeakOneLinerConversation`
+  nowhere — or whose starting entry has zero active replies (either
+  statically or with all replies gated out) — is a bark over the speaker,
+  not a conversation (reone); its line's, its reply's (if any), and the
+  dialogue's end scripts run as a conversation's would (Dantooine's
+  courtyard droid opens the Enclave's door so; a 0-reply DLG never locks
+  the player in an empty dialog box). A `SpeakOneLinerConversation`
   bark only speaks. A bark lasts as long as its voice plays, else 4 s; a
   `BarkString`'s always 4 s (K1's talk table gives no line's voice a
   length) [verify]. Drawn and voiced: `UI.md`, "Barks".
@@ -1148,10 +1157,16 @@ conversation).
     each frame: one a node's script jumps away is followed to where it
     lands (`a_262imprison`'s cell, under its own fade). Each line cuts.
   - *Heads*: a body's `camerahook` as last drawn (its model's, else its
-    head's, `Cast::fit`), else its soles raised by its model's height, the
-    top of its meshes and its head's at rest (`Cast::model_height`;
-    KOTOR raises the body's position by 0.1 m and a height of the model's
-    own [verify]), else 1.7 m.
+    head's, `Cast::fit`). A model's own `camerahook` hangs off the root, so
+    no pose moves it. The camera therefore lowers the aim by how far the
+    posed head node has dropped below its height at rest. A crouching,
+    sitting or kneeling character is framed by its head this way, for
+    example one in the Jedi saber stance. A standing character keeps the
+    hook's height, and the aim is never raised above it. A body with no
+    `camerahook` is aimed at its soles raised by its model's height, the
+    top of its meshes and its head's at rest (`Cast::model_height`; KOTOR
+    raises the body's position by 0.1 m and a height of the model's own
+    [verify]), else by 1.7 m.
   - *Side* (`Sides::side`): chosen as a pair first appears, and remembered
     for four pairs a conversation, the first slot overwritten. The pair
     reversed takes the other side, which keeps the camera on the same

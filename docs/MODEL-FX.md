@@ -46,7 +46,7 @@ lightning and how to see them).
   whole number below its random birthrate, the fraction of a birth kept
   for the next step (QUIRKS Q-0279: the executable's count follows the
   frame rate);
-  `Single` keeps one particle (another when it dies, if it loops);
+  `Single` keeps one particle when `BIRTHRATE` (default 1) truncates to non-zero and `births` holds (another when it dies, if it loops), and deletes any live particle at once when `BIRTHRATE` truncates to zero;
   `Explosion` bursts on a clip's `detonate` event (one at a loop's last
   frame too, as the clip wraps); `Lightning` draws bolts (below).
 - An emitter keeps as many particles as its stream holds, none more
@@ -189,8 +189,9 @@ lightning and how to see them).
   floats the body in its stasis field (19 emitters: `blueupstream`, the
   `OmenEmitter`s' bolts, sparks, `Energy_stream`, the `Bfuel` ribbons on
   their turning dummies); Malak's drain (`k_psta_cutdrainN`, a 201) plays
-  `on2off` (the field flares, `SuperNova` bursts) and the pod stands empty
-  (`off`).
+  `on2off` (the field flares, `SuperNova` bursts), then `off` shows the
+  drained body. Two meshes are named `head03`. The clip keys their alpha
+  separately by MDL node number so the visible torso keeps its own head.
 - Diffuses that move (UVs that scroll, `proceduretype cycle` flip-books)
   move on every model: the scene's, and each placeable and creature made
   in play (`scene::AnimatedMaterials`), and on the copies of their

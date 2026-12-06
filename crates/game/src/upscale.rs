@@ -9,7 +9,7 @@
 //! frame, along a Halton sequence. The sequence is longer for a smaller
 //! frame, so that every pixel of the window is passed over.
 //!
-//! The resolve (`upscale.wgsl`) runs where Bevy's TAA would run. It keeps a
+//! The resolve (`upscale.wesl`) runs where Bevy's TAA would run. It keeps a
 //! history at the window's size. Each frame it moves the history along the
 //! motion vectors, clamps it to the colours of the smaller frame around the
 //! pixel, and mixes in this frame's samples. A sample that fell nearer a
@@ -65,7 +65,7 @@ pub struct UpscalePlugin;
 
 impl Plugin for UpscalePlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "upscale.wgsl", crate::shader_checks::wgsl);
+        load_internal_asset!(app, SHADER, "upscale.wesl", crate::shader_checks::wesl);
         app.add_systems(First, settle_resets);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -202,7 +202,7 @@ fn halton(mut index: u32, base: u32) -> f32 {
 /// What a sample's weight is multiplied by at `scale`, so that the weights
 /// average to 1 over the jitter's positions. A sample's weight is
 /// `exp(-2 d²)`, with `d` its distance from a shown pixel's centre in shown
-/// pixels (`upscale.wgsl`). Over a drawn pixel, which spans `1 / scale`
+/// pixels (`upscale.wesl`). Over a drawn pixel, which spans `1 / scale`
 /// shown pixels on each side, that averages to the square of the mean of
 /// `exp(-2 x²)` along one side.
 fn gain(scale: f32) -> f32 {
@@ -382,6 +382,7 @@ fn resolve(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    pass_times: Option<Res<crate::pass_times::PassTimes>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewUpscaleCache>>,
     mut ctx: RenderContext,
 ) {
@@ -463,6 +464,12 @@ fn resolve(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "taa_upscale");
+    let pairs = pass_times
+        .as_ref()
+        .and_then(|times| times.pairs("taa_upscale", 1));
+    if let (Some(times), Some(pairs)) = (&pass_times, &pairs) {
+        times.tie(ctx.command_encoder(), post.source, pairs);
+    }
     {
         let mut pass = ctx
             .command_encoder()
@@ -483,7 +490,7 @@ fn resolve(
                     }),
                 ],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: pairs.as_ref().map(|pairs| pairs.render(0)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

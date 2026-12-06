@@ -291,6 +291,11 @@ impl GuiScenes {
         self.menu.held
     }
 
+    /// Whether the main menu has finished its initial hold and is visible.
+    pub(crate) fn menu_shown(&self) -> bool {
+        self.menu.done
+    }
+
     /// Whether each 3D view `layers` ask for is read and in its place, or
     /// could not be read. The catalogue's state `views` waits on it, then
     /// on the views being drawn whole (docs/UI.md, "3D views in the
@@ -1637,7 +1642,7 @@ fn spawn(
         commands.entity(root).insert(emitters);
         let lights = stores
             .buffers
-            .add(ShaderBuffer::from(LightList::of(stage.lights)));
+            .add(crate::shader_data::buffer_of(&LightList::of(stage.lights)));
         commands.entity(root).insert(ViewLights(lights));
         if backdrop { Color::BLACK } else { Color::NONE }
     } else {
@@ -1663,6 +1668,9 @@ fn spawn(
     let camera = commands
         .spawn((
             Camera3d::default(),
+            // Its models draw with `OdysseyMaterial`, whose shader reads the
+            // transmission texture (`scene::camera_view`).
+            bevy::pbr::ScreenSpaceTransmission::default(),
             Camera {
                 order: -5,
                 is_active: active,

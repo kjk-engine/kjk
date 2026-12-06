@@ -71,6 +71,8 @@ pub struct Arms<'a> {
     pub keyed: bool,
     /// Sorted by entity number.
     pub others: &'a [Other],
+    /// Whether `entity` (from `others`) is seen as hostile by this actor.
+    pub is_hostile: &'a dyn Fn(u32) -> bool,
     pub rng: &'a mut SimRng,
     /// A creature's enemy's eye (units), where its swings from ready aim.
     pub enemy: Option<math::Vec3>,
@@ -88,6 +90,10 @@ pub struct Arms<'a> {
     /// is set for every body, but only a keyed body uses it, because
     /// `duel_block` and `track_turn` act only when `keyed` is set.
     pub targeted: bool,
+    /// The body's ID, which the lightsaber move hooks see.
+    pub id: crate::snapshot::SimId,
+    /// What scales its lightsaber moves (`hooks::MoveSite`).
+    pub moves: crate::hooks::MoveSite<'a>,
 }
 
 /// Another character, as a saber move's check meets it: its body's entity
@@ -590,14 +596,14 @@ impl Move<'_, '_> {
             // The keys still count while the hands are busy: a kick or an
             // aimed block wants a fresh press once they are free.
             // Under JA's rules the duel state is never touched.
-            let kick = arms.rules.duel() && self.cmd.holds & holds::KICK != 0;
+            let kick = arms.rules.duel_kicks() && self.cmd.holds & holds::KICK != 0;
             let attack = self.attack_held();
             let state = &mut arms.fighter.saber.duel;
             state.kick_held = kick;
             state.aimed &= attack;
             return;
         }
-        if arms.rules.duel() && (self.duel_kick(arms) || self.duel_grab(arms)) {
+        if arms.rules.duel_kicks() && (self.duel_kick(arms) || self.duel_grab(arms)) {
             return;
         }
 
@@ -606,7 +612,9 @@ impl Move<'_, '_> {
         // weapon its player drew stays `Sheath::Drawn`. With a gun,
         // [Feat attack] is an attack too.
         let feat = gun && self.cmd.holds & holds::FEAT != 0;
-        let attack = feat || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0;
+        let attack = feat
+            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
+            || self.power_throw(arms);
         if gun && (arms.drew || (attack && arms.fighter.weapon_away(now))) {
             self.animator.play(
                 self.ps,
@@ -614,8 +622,7 @@ impl Move<'_, '_> {
                 TORSO_RAISEWEAP1,
                 play_flags::OVER_ANY,
             );
-            let timer = arms.fighter.weapon_wait_ms.max(0);
-            arms.fighter.weapon_wait_ms = timer + self.rules.weapons_in_hand.change.raise_ms;
+            crate::combat::pair::raise(arms.fighter, self.rules.weapons_in_hand.change.raise_ms);
             // The gun was down, so a Sniper Shot that was steadying is
             // dropped.
             arms.fighter.shooting.lower();
@@ -851,6 +858,15 @@ impl Move<'_, '_> {
         arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(drop);
     }
 
+    /// Whether the command asks to throw the lightsaber in hand via the
+    /// Force power button (`throw::by_power`).
+    pub(super) fn power_throw(&self, arms: &Arms) -> bool {
+        arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
+            && arms.kit.throw.is_some_and(|known| {
+                crate::combat::saber::throw::by_power(&self.cmd) && self.cmd.force == known.row
+            })
+    }
+
     /// Whether the blade in hand goes away, a sword or vibroblade to its
     /// sheath, a lightsaber out: KOTOR holds a weapon out only in a fight
     /// and puts it away 8 s after the last blow (`COMBAT_MS`) unless it
@@ -864,7 +880,8 @@ impl Move<'_, '_> {
     fn sheathes(&self, arms: &Arms) -> bool {
         let fighter = &*arms.fighter;
         let swinging = !matches!(fighter.saber.current_move, READY | NONE)
-            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0;
+            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
+            || self.power_throw(arms);
         fighter.saber.on
             && fighter.saber.change == Change::None
             && fighter.saber.thrown.is_none()
@@ -1001,7 +1018,7 @@ impl Move<'_, '_> {
         // Under the Advanced rules a tired player cannot use the Force
         // get-up or the acrobatic get-up (`rules::duel::meters::TIRED`).
         // A tired player can still roll away from the ground.
-        let weary = arms.rules.duel() && arms.keyed && arms.fighter.saber.duel.tired();
+        let weary = arms.rules.block_points() && arms.keyed && arms.fighter.saber.duel.tired();
         let knockdown = &self.rules.weapons_in_hand.knockdown;
         let saber = &mut arms.fighter.saber;
         let acrobatic = |saber: &mut SaberState, ps: &mut super::MotionState| {
@@ -1073,7 +1090,7 @@ impl Move<'_, '_> {
             self.lower_weapon(arms);
         }
         let change = arms.fighter.saber.change;
-        if arms.fighter.weapon_wait_ms > 0 {
+        if arms.fighter.weapon_wait_ms > 0 || arms.fighter.shooting.off_ms > 0 {
             if change == Change::None && ready.is_none() {
                 self.torso_follows_legs();
             }

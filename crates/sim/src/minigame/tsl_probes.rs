@@ -493,7 +493,7 @@ void SWMG_StartInvulnerability(object oFollower);
 int GetUserDefinedEventNumber();
 "#;
 
-fn call(asm: &mut Asm, routine: u16, args: u8) {
+pub(super) fn call(asm: &mut Asm, routine: u16, args: u8) {
     asm.op(Op::Action { routine, args });
 }
 
@@ -555,7 +555,7 @@ fn world(
 }
 
 /// `world` with `library` its scripts and conversations.
-fn world_in(
+pub(super) fn world_in(
     rules: &Rules,
     (name, game): (&str, &str),
     placed: Vec<ObjectData>,
@@ -584,7 +584,7 @@ fn world_in(
 
 /// Steps `world` `steps` times from `tick` with seat 0's `input`; the tick
 /// it reached.
-fn advance(world: &mut SimWorld, tick: u64, steps: u64, input: &TickInput) -> u64 {
+pub(super) fn advance(world: &mut SimWorld, tick: u64, steps: u64, input: &TickInput) -> u64 {
     for k in 1..=steps {
         crate::step(world, tick + k, input, MSEC, StepReason::Authority);
     }
@@ -592,7 +592,7 @@ fn advance(world: &mut SimWorld, tick: u64, steps: u64, input: &TickInput) -> u6
 }
 
 /// The course as the world has it.
-fn course_of(world: &mut SimWorld) -> Result<Course, String> {
+pub(super) fn course_of(world: &mut SimWorld) -> Result<Course, String> {
     world.snapshot().minigame.ok_or("no course".into())
 }
 

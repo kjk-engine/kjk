@@ -139,6 +139,8 @@ impl Plugin for AmbiencePlugin {
             .init_resource::<HeardAt>()
             .init_resource::<crate::made::Exploded>()
             .init_resource::<ClipSteps>()
+            .init_resource::<ClipStepWalkers>()
+            .init_resource::<PosedFeet>()
             .add_systems(
                 PostUpdate,
                 (
@@ -147,7 +149,8 @@ impl Plugin for AmbiencePlugin {
                     play.run_if(in_game),
                     menu.run_if(not(resource_exists::<PresentedSnapshot>)),
                 )
-                    .chain(),
+                    .chain()
+                    .after(crate::play_view::Drawn),
             );
     }
 }
@@ -213,6 +216,75 @@ fn menu(
         ambience.menu_game = Some(game);
     }
     looped(ambience, &mut beds, menu_music(game, chargen));
+}
+
+/// Posed `[left, right]` foot lifts (normalized by leg length) per living
+/// humanoid, updated each frame by `play_view` after `cast.draw`.
+#[derive(Resource, Default)]
+pub struct PosedFeet(pub BTreeMap<sim::SimId, [f32; 2]>);
+
+/// Living walkers whose active locomotion clip drives footsteps via authored
+/// `snd_Footstep` events (`ClipSteps`), suppressing `FootTracker` / `footstep_cycle`.
+#[derive(Resource, Default)]
+pub struct ClipStepWalkers(pub BTreeSet<sim::SimId>);
+
+/// Leg-length-normalized lift/plant thresholds for fallback foot tracking:
+/// lifts past ~5.5% of leg length (~4.7 cm on a human) arm a step, and trigger
+/// at sole contact (~1.2% leg length, ~1.0 cm) or local minimum on landing (<=4.5%).
+const FOOT_LIFT_RATIO: f32 = 0.055;
+const FOOT_PLANT_RATIO: f32 = 0.012;
+const FOOT_LOCAL_MIN_RATIO: f32 = 0.045;
+const FOOT_COOLDOWN_MS: f64 = 160.0;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct FootState {
+    lifted: bool,
+    prev_lift: f32,
+    last_ms: f64,
+}
+
+/// Triggers footsteps when posed `lfoot_g` / `rfoot_g` lift past `FOOT_LIFT_RATIO`
+/// and touch down (`<= FOOT_PLANT_RATIO` or local minimum below `FOOT_LOCAL_MIN_RATIO`),
+/// with per-foot hysteresis and cooldown.
+#[derive(Default)]
+struct FootTracker {
+    feet: BTreeMap<(u32, usize), FootState>,
+}
+
+impl FootTracker {
+    fn clear(&mut self) {
+        self.feet.clear();
+    }
+
+    fn reset(&mut self, id: u32) {
+        for side in 0..2 {
+            if let Some(state) = self.feet.get_mut(&(id, side)) {
+                state.lifted = false;
+                state.prev_lift = 0.0;
+            }
+        }
+    }
+
+    fn step(&mut self, id: u32, lifts: [f32; 2], now_ms: f64) -> bool {
+        let mut planted = false;
+        for (side, lift) in lifts.into_iter().enumerate() {
+            let state = self.feet.entry((id, side)).or_default();
+            if lift >= FOOT_LIFT_RATIO {
+                state.lifted = true;
+            } else if state.lifted
+                && (lift <= FOOT_PLANT_RATIO
+                    || (lift <= FOOT_LOCAL_MIN_RATIO && lift >= state.prev_lift))
+            {
+                state.lifted = false;
+                if state.last_ms == 0.0 || now_ms - state.last_ms >= FOOT_COOLDOWN_MS {
+                    state.last_ms = now_ms;
+                    planted = true;
+                }
+            }
+            state.prev_lift = lift;
+        }
+        planted
+    }
 }
 
 /// The footsteps KOTOR clips' own events asked for (`snd_Footstep`,
@@ -734,6 +806,8 @@ pub(crate) struct Ambience {
     appearances: BTreeMap<String, Option<u16>>,
     /// Each character's footstep cycle as last seen, by id.
     cycles: BTreeMap<u32, u8>,
+    /// Posed foot-plant detector for humanoid animations.
+    foot_tracker: FootTracker,
     /// Sounds made, for `dump`: footsteps, doors' and containers' by file.
     steps: u64,
     moves: BTreeMap<String, u32>,
@@ -876,7 +950,11 @@ fn play(
         ResMut<Cues>,
         ResMut<Forget>,
     ),
-    mut clip_steps: ResMut<ClipSteps>,
+    (mut clip_steps, posed_feet, clip_step_walkers): (
+        ResMut<ClipSteps>,
+        Option<Res<PosedFeet>>,
+        Option<Res<ClipStepWalkers>>,
+    ),
     mut added: ResMut<Added>,
     sounding: Res<Sounding>,
     (mut heard, mut heard_at): (ResMut<Heard>, ResMut<HeardAt>),
@@ -914,6 +992,7 @@ fn play(
         ambience.turns.clear();
         ambience.moved.clear();
         ambience.cycles.clear();
+        ambience.foot_tracker.clear();
         ambience.heard.clear();
         ambience.rng = Some(Rng(0x5eed ^ swap.generation as i32));
         // The last area's sounds leave the bank.
@@ -1032,12 +1111,6 @@ fn play(
                 minigame_music,
             );
         }
-        // In a minigame the camera rides the course away from where the
-        // area's sound objects stand: one not positional (the swoop's
-        // engine, gears, countdown) is heard in both ears at its volume
-        // wherever the camera is (xoreos and reone give such a sound no
-        // place).
-        let anywhere = current.minigame.is_some();
         // A co-op race: this seat hears its own run's sound objects (M10).
         let run = current
             .minigame
@@ -1048,14 +1121,18 @@ fn play(
             (&instances, swap.level.module().map(|module| &**module)),
             (current, run),
             now,
-            anywhere,
             (&mut loops, &mut cues),
         );
         footsteps(
             ambience,
             (&swap.level, &instances),
             current,
-            (asked, &landed),
+            StepPoseContext {
+                clip_steps: asked,
+                landed: &landed,
+                posed_feet: posed_feet.as_deref(),
+                clip_step_walkers: clip_step_walkers.as_deref(),
+            },
             (&mut loops, &mut cues),
         );
     }
@@ -1410,7 +1487,6 @@ fn objects(
     (instances, module): (&Instances, Option<&sim::module::ModuleData>),
     (current, run): (&Snapshot, Option<&sim::minigame::Course>),
     now: f64,
-    anywhere: bool,
     (loops, cues): (&mut Loops, &mut Cues),
 ) {
     let made = made_placeables(ambience, (instances, module), current);
@@ -1482,7 +1558,7 @@ fn objects(
                 }
                 if emit(
                     (emitter, tables),
-                    (volume, anywhere && !emitter.positional, fixed),
+                    (volume, !emitter.positional, fixed),
                     at,
                     now,
                     turn,
@@ -1541,8 +1617,10 @@ fn placeable_sound(moves: &Moves, from: u8, to: u8) -> &Option<String> {
 /// in turn; whether one was cued. Each plays at its volume in the group the
 /// executables give it: a looping sound is streamed in the positional or
 /// the area-wide ambients' group, a single sound plays in the positional or
-/// the global single shots' group. The object's own distances replace its
-/// group's.
+/// the global single shots' group. Non-positional sound objects (`!positional`)
+/// use `Falloff::Everywhere`, matching `CSWCSoundObject::SetPositional(0)` in
+/// both executables (`GetWithinRangeOfListener` ignores distance and plays 2D);
+/// positional objects use their own near/far range.
 #[allow(clippy::too_many_arguments)]
 fn emit(
     (emitter, tables): (&Emitter, &Tables),
@@ -1639,6 +1717,13 @@ fn emit(
     true
 }
 
+struct StepPoseContext<'a> {
+    clip_steps: Vec<(sim::SimId, Vec3)>,
+    landed: &'a BTreeSet<sim::SimId>,
+    posed_feet: Option<&'a PosedFeet>,
+    clip_step_walkers: Option<&'a ClipStepWalkers>,
+}
+
 /// Every character's footsteps this frame (and a rolling droid's sound):
 /// the sim's walk's, and those its KOTOR clips' own events ask for
 /// (`clip_steps`, by whom and where, units) where the walk steps nothing,
@@ -1649,9 +1734,15 @@ fn footsteps(
     ambience: &mut Ambience,
     (level, instances): (&sim::Level, &Instances),
     current: &Snapshot,
-    (clip_steps, landed): (Vec<(sim::SimId, Vec3)>, &BTreeSet<sim::SimId>),
+    step_context: StepPoseContext<'_>,
     (loops, cues): (&mut Loops, &mut Cues),
 ) {
+    let StepPoseContext {
+        clip_steps,
+        landed,
+        posed_feet,
+        clip_step_walkers,
+    } = step_context;
     let Some((area, tables)) = &ambience.area else {
         return;
     };
@@ -1722,13 +1813,24 @@ fn footsteps(
             continue;
         }
         // Quake's rule: a step each time the cycle passes 64 or 192, and
-        // none while ducked (crouching or rolling).
+        // none while ducked (crouching or rolling). For humanoids with posed
+        // foot lifts (`PosedFeet`), trigger directly on left/right foot plant
+        // so audio stays synchronized with animation (e.g. Advanced Rules).
         let ducked = player.ducked() || player.flags & sim::motion::motion_flags::ROLLING != 0;
-        if !moving
-            || ducked
-            || cycle == 0
-            || (u16::from(was) + 64) & 128 == (u16::from(cycle) + 64) & 128
-        {
+        let uses_clip_events =
+            clip_step_walkers.is_some_and(|walkers| walkers.0.contains(&entity.id));
+        if !moving || ducked || uses_clip_events {
+            ambience.foot_tracker.reset(entity.id.0);
+            continue;
+        }
+        let planted = if let Some(lifts) = posed_feet.and_then(|pf| pf.0.get(&entity.id).copied()) {
+            ambience
+                .foot_tracker
+                .step(entity.id.0, lifts, current.time_ms as f64)
+        } else {
+            cycle != 0 && (u16::from(was) + 64) & 128 != (u16::from(cycle) + 64) & 128
+        };
+        if !planted {
             continue;
         }
         stepped.push((entity, steps, origin));
@@ -1737,8 +1839,10 @@ fn footsteps(
         let Some(entity) = current.get(id) else {
             continue;
         };
-        let standing = entity.player.as_ref().is_some_and(|player| !moving(player));
-        if let Some(steps) = steps_of(entity).filter(|steps| standing && steps.rolling.is_none()) {
+        let ducked = entity.player.as_ref().is_some_and(|player| {
+            player.ducked() || player.flags & sim::motion::motion_flags::ROLLING != 0
+        });
+        if let Some(steps) = steps_of(entity).filter(|steps| !ducked && steps.rolling.is_none()) {
             stepped.push((entity, steps, origin));
         }
     }
@@ -1883,4 +1987,111 @@ fn step_row(
         },
         _ => None,
     }
+}
+
+/// Non-positional sound objects (`!emitter.positional`, e.g. `302nar`
+/// `blaster.uts`) use `Falloff::Everywhere` regardless of `MaxDistance`, while
+/// positional objects use `Falloff::Range`.
+#[cfg(feature = "probes")]
+pub(crate) fn non_positional_everywhere_probe() -> Result<String, String> {
+    let base = Emitter {
+        active: true,
+        continuous: false,
+        looping: false,
+        positional: false,
+        random_position: false,
+        range: [0.0; 2],
+        random: false,
+        elevation: 0.0,
+        near: 30.0,
+        far: 30.0,
+        interval_ms: 0,
+        interval_variation_ms: 0,
+        pitch_variation: 0.0,
+        sounds: vec!["blaster".into()],
+        volume: 127,
+        volume_variation: 0,
+    };
+    let tables = Tables::default();
+    let clips = BTreeMap::from([("blaster".to_string(), 1.0)]);
+    let mut cues = Cues::default();
+    let mut loops = Loops::default();
+    let mut rng = Rng(1);
+
+    let mut turn_non_pos = Turn {
+        next: Some(0.0),
+        ..Turn::default()
+    };
+    let emitted_non_pos = emit(
+        (&base, &tables),
+        (127, !base.positional, None),
+        Vec3::new(100.0, 0.0, 0.0),
+        0.0,
+        &mut turn_non_pos,
+        &mut rng,
+        &clips,
+        &mut loops,
+        &mut cues,
+    );
+    let pos = Emitter {
+        positional: true,
+        ..base
+    };
+    let mut turn_pos = Turn {
+        next: Some(0.0),
+        ..Turn::default()
+    };
+    let emitted_pos = emit(
+        (&pos, &tables),
+        (127, !pos.positional, None),
+        Vec3::new(100.0, 0.0, 0.0),
+        0.0,
+        &mut turn_pos,
+        &mut rng,
+        &clips,
+        &mut loops,
+        &mut cues,
+    );
+    let non_pos_everywhere = cues
+        .0
+        .first()
+        .is_some_and(|cue| matches!(cue.falloff, Falloff::Everywhere));
+    let pos_ranged = cues
+        .0
+        .get(1)
+        .is_some_and(|cue| matches!(cue.falloff, Falloff::Range { placed: true, .. }));
+    sim::probe::check(
+        emitted_non_pos && emitted_pos && non_pos_everywhere && pos_ranged,
+        format!("non_pos_everywhere={non_pos_everywhere}, pos_ranged={pos_ranged}"),
+    )
+}
+
+#[cfg(feature = "probes")]
+pub(crate) fn foot_tracker_probe() -> Result<String, String> {
+    let mut tracker = FootTracker::default();
+    let rest = !tracker.step(1, [0.0, 0.0], 100.0);
+    let lift_without_plant =
+        !tracker.step(1, [0.10, 0.0], 150.0) && !tracker.step(1, [0.05, 0.0], 200.0);
+    let left_plant = tracker.step(1, [0.01, 0.0], 250.0);
+    let no_double = !tracker.step(1, [0.05, 0.0], 300.0) && !tracker.step(1, [0.005, 0.0], 320.0);
+    let right_local_min = !tracker.step(1, [0.005, 0.12], 350.0)
+        && !tracker.step(1, [0.005, 0.04], 380.0)
+        && tracker.step(1, [0.005, 0.042], 400.0);
+    let cooldown =
+        !tracker.step(1, [0.005, 0.10], 450.0) && !tracker.step(1, [0.005, 0.005], 500.0);
+    let reset_clears = !tracker.step(1, [0.11, 0.0], 550.0) && {
+        tracker.reset(1);
+        !tracker.step(1, [0.005, 0.0], 800.0)
+    };
+    sim::probe::check(
+        rest && lift_without_plant
+            && left_plant
+            && no_double
+            && right_local_min
+            && cooldown
+            && reset_clears,
+        format!(
+            "rest={rest}, lift={lift_without_plant}, left={left_plant}, no_double={no_double}, right={right_local_min}, cooldown={cooldown}, reset={reset_clears}"
+        ),
+    )
 }

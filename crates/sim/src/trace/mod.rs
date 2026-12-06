@@ -30,7 +30,7 @@ pub mod deflection_probes;
 mod diff;
 pub mod duel_probes;
 pub mod duelling_probes;
-mod duels;
+pub(crate) mod duels;
 mod geometry;
 pub mod grapple_probes;
 mod movement;
@@ -41,6 +41,7 @@ pub mod saber_fall_probes;
 mod scenario;
 pub mod stance_probes;
 pub mod stances;
+pub mod style_probes;
 
 use std::path::{Path, PathBuf};
 

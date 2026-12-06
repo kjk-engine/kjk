@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
+# The WASM test guests are a workspace of their own, built for
+# `wasm32-unknown-unknown` by the approved test `phase2a3_wasm_host`.
+# Crates of others that kjk builds with a change live under
+# `third_party/*`; they are listed in third_party/README.md and are not
+# part of the workspace.
+exclude = ["crates/wasm_host/guests", "third_party/*"]
 
 [workspace.package]
 edition = "2024"
@@ -15,6 +21,9 @@ fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
 sim = { path = "crates/sim" }
+sim_core = { path = "crates/sim_core" }
+mod_abi = { path = "crates/mod_abi" }
+wasm_host = { path = "crates/wasm_host" }
 original_find = { path = "crates/original_find" }
 original_hook = { path = "crates/original_hook" }
 collision = { path = "crates/collision" }
@@ -26,15 +35,21 @@ movie = { path = "crates/movie" }
 bink = { path = "crates/bink" }
 script_ncs = { path = "crates/script_ncs" }
 store = { path = "crates/store" }
+patcher = { path = "crates/patcher" }
+record = { path = "crates/record" }
 ui = { path = "crates/ui" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
 game = { path = "crates/game" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
-glam = "0.32.1"
+replay_corpus = { path = "crates/replay_corpus" }
+glam = "0.33.2"
 ragdoll = { path = "crates/ragdoll" }
+loose = { path = "crates/loose" }
+loose_wear = { path = "crates/loose_wear" }
 rapier3d = "0.36"
+wide = "1.7"
 # The view's mixer: a device through cpal, or captured offline; JA's sounds
 # are WAV (PCM) and MP3, movies' MP3 or FLAC. `cpal-realtime` (on in kira's
 # defaults) asks every platform to run the thread that fills the device at
@@ -66,22 +81,30 @@ egui_extras = { version = "0.37", default-features = false }
 save_editor = { path = "crates/save_editor", default-features = false }
 # The sim uses the ECS alone, never the Bevy app; `std` only, so it builds
 # without task pools, reflection and backtraces.
-bevy_ecs = { version = "0.19.1", default-features = false, features = ["std"] }
+bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 console = { path = "crates/console" }
 commands = { path = "crates/commands" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# A Rust parser for `approved_tests::sim_areas`. Bevy's derive macros already
+# build all three, so the lock file gains no crate.
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+quote = { version = "1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
 tracing-chrome = "0.7"
+# The logs of the crates outside the game, which Bevy's own logger shows.
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 clap = { version = "4.6.7", features = ["derive"] }
-bevy = { version = "0.19.1", default-features = false, features = [
+bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_window",
     "bevy_winit",
     "bevy_render",
     "bevy_core_pipeline",
     "bevy_pbr",
     # The shadow maps' depth read through a filtering sampler: the
-    # soft shadows' search for their casters (`odyssey.wgsl`).
+    # soft shadows' search for their casters (`odyssey.wesl`).
     "experimental_pbr_pcss",
     # Temporal anti-aliasing and DLSS (`game::temporal`): the jitter, the
     # motion vectors' resolve; DLSS itself behind the game's `dlss` feature.
@@ -115,7 +138,7 @@ bevy = { version = "0.19.1", default-features = false, features = [
 ] }
 # Its MSAA writeback alone (`scene::ScenePlugin`), not the effects that
 # `bevy`'s `bevy_post_process` feature would add with it.
-bevy_post_process = { version = "0.19.1", default-features = false }
+bevy_post_process = { version = "0.20.1", default-features = false }
 
 # clippy.toml bans `unwrap_or_default()` so every fallback is named; this
 # lint would push the other way.
@@ -148,14 +171,29 @@ incremental = true
 
 # What players get (docs/RELEASE.md): `cargo build --profile dist -p
 # launcher --no-default-features`. Built once, so no incremental state;
-# fat LTO in one codegen unit, no symbols: 67 MB where thin LTO made 99 MB
-# (28 and 33 MB packed), for 16.5 minutes of build where thin took 7.5
-# (macOS arm64, 2026-10-27). Fat LTO is the owner's choice (2026-11-13):
-# the fastest kjk, though its last step runs on one core and took 29.5
-# minutes of the Windows release build of v0.18.1.
+# fat LTO in one codegen unit at opt-level 3 with symbols stripped.
 [profile.dist]
 inherits = "release"
 incremental = false
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# The save editor (`kjk-save-editor`): an egui form app that does not need
+# single-threaded fat LTO; thin LTO across 16 CGUs cuts its build from
+# 15-19 min to ~2-5 min.
+[profile.dist-editor]
+inherits = "dist"
+lto = "thin"
+codegen-units = 16
+
+# sp-fidelity 0.3.4 with two FSR shaders changed so that naga 30 can convert
+# them to SPIR-V for Vulkan, sp-fidelity-wgpu 0.3.4 without wgpu's OpenGL
+# and WebGPU backends and with a persistent wgpu::PipelineCache, and
+# bevy_render / bevy_shader 0.20.1 with parallel shader compilation and a
+# persistent wgpu::PipelineCache (third_party/README.md).
+[patch.crates-io]
+sp-fidelity = { path = "third_party/sp-fidelity" }
+sp-fidelity-wgpu = { path = "third_party/sp-fidelity-wgpu" }
+bevy_render = { path = "third_party/bevy_render" }
+bevy_shader = { path = "third_party/bevy_shader" }
