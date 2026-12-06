@@ -2138,7 +2138,11 @@ fn static_door_opened() -> Result<String, String> {
 /// silent reply still stays up for its reading time. So does an entry whose
 /// only worded reply has a condition that fails, leaving a silent reply.
 pub fn computer_terminal_unvoiced_replies_immediate_probes() -> Checks {
-    let run = || -> Result<(u32, Vec<u32>, Option<u32>, Option<u32>), String> {
+    // The first entry shown and the replies it offers, then the entry shown
+    // after the first pick, and the entry shown once the second entry's
+    // reading time has passed.
+    type Shown = (u32, Vec<u32>, Option<u32>, Option<u32>);
+    let run = || -> Result<Shown, String> {
         use fmt_odyssey::gff::{GffField, GffStruct, GffValue, LocString};
         let field = |label: &str, value| GffField {
             label: label.as_bytes().to_vec(),
