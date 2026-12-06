@@ -10617,6 +10617,120 @@ fn ported_armor_ankle_bind_rotation() {
     kjk_game::cast::ported_armor_ankle_bind_probe();
 }
 
+/// JA's `_humanoid.gla` splays both legs ~15° outward in base pose while KOTOR
+/// feet rest flat: un-splaying into a standing or combat pose must keep
+/// `rfoot_g`/`lfoot_g` level instead of rolling boots onto their outer edges.
+#[test]
+fn ja_splayed_base_pose_feet_stay_level() {
+    #[cfg(not(feature = "rig"))]
+    println!("ja_splayed_base_pose_feet_stay_level skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    kjk_game::cast::ja_splayed_base_pose_feet_probe();
+}
+
+/// Modded Odyssey MDLs occasionally ship zero-length or non-finite vertex
+/// normals (e.g. shoulder pads in TSL armor remodels): `ModelIr::from_model`
+/// repairs degenerate normals from incident face normals while keeping valid
+/// authored normals untouched.
+#[test]
+fn model_ir_repairs_zero_vertex_normals() {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node};
+
+    let mesh = Mesh {
+        bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        textures: ["tex".into(), "".into(), "".into(), "".into()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: false,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+        normals: vec![
+            [0.6, 0.8, 0.0],      // valid authored normal -> keep
+            [0.0, 0.0, 0.0],      // zero normal on XY face -> repair to +Z
+            [f32::NAN, 0.0, 0.0], // non-finite normal on XY face -> repair to +Z
+            [0.0, 0.0, 0.0],      // zero normal on degenerate face -> fallback +Z
+        ],
+        uv1: vec![[0.0; 2]; 4],
+        uv2: Vec::new(),
+        faces: vec![
+            Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [u16::MAX; 3],
+                vertices: [0, 1, 2],
+            },
+            Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [u16::MAX; 3],
+                vertices: [3, 3, 3],
+            },
+        ],
+        indices: vec![0, 1, 2, 3, 3, 3],
+        skin: None,
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let root = Node {
+        flags: 0,
+        number: 0,
+        name: "pad".into(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: Some(mesh),
+        children: Vec::new(),
+        animated: false,
+    };
+    let ir = ModelIr::from_model(&Model {
+        name: "pad".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    });
+    let normals = &ir.meshes[0].normals;
+    assert_eq!(
+        normals[0],
+        [0.6, 0.8, 0.0],
+        "valid authored normal preserved"
+    );
+    assert_eq!(
+        normals[1],
+        [0.0, 0.0, 1.0],
+        "zero normal repaired from face"
+    );
+    assert_eq!(normals[2], [0.0, 0.0, 1.0], "NaN normal repaired from face");
+    assert_eq!(
+        normals[3],
+        [0.0, 0.0, 1.0],
+        "degenerate-face zero normal gets unit fallback"
+    );
+}
+
 /// Helper to serialize a minimal `TwoDa` table into binary 2DA V2.b bytes.
 fn synthetic_twoda(columns: &[&str], rows: &[Vec<&str>]) -> Vec<u8> {
     fmt_odyssey::twoda::TwoDa {

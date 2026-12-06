@@ -213,14 +213,27 @@ struct Fight {
     aimed: Option<SimId>,
     /// Whom the player fights, while the player is in combat.
     fought: Option<SimId>,
+    /// Whether the player sees invisible creatures.
+    sees_invisible: bool,
 }
 
 impl Fight {
+    #[cfg(feature = "probes")]
     fn new(
         (now_ms, me, bodies): (u64, Option<SimId>, &[Body]),
         party: Vec<SimId>,
         aimed: Option<SimId>,
         me_fighter: Option<&Fighter>,
+    ) -> Fight {
+        Self::with_sight((now_ms, me, bodies), party, aimed, me_fighter, false)
+    }
+
+    fn with_sight(
+        (now_ms, me, bodies): (u64, Option<SimId>, &[Body]),
+        party: Vec<SimId>,
+        aimed: Option<SimId>,
+        me_fighter: Option<&Fighter>,
+        true_seeing_gear: bool,
     ) -> Fight {
         Fight {
             now_ms,
@@ -231,6 +244,8 @@ impl Fight {
             fought: me_fighter
                 .filter(|fighter| fighter.in_combat(now_ms))
                 .and_then(|fighter| fighter.target),
+            sees_invisible: true_seeing_gear
+                || me_fighter.is_some_and(|fighter| fighter.effects.sees_invisible(now_ms)),
         }
     }
 
@@ -244,7 +259,13 @@ impl Fight {
         aimed: Option<u32>,
     ) -> Fight {
         let (bodies, _) = crate::battle_music::bodies_and_blows(snapshot, objects);
-        Fight::new(
+        let me_entity = me.and_then(|me| snapshot.entities.iter().find(|entity| entity.id == me));
+        let true_seeing_gear = me_entity.is_some_and(|entity| {
+            crate::cast::sheet(entity, objects)
+                .gear
+                .has(sim::combat::gear::traits::TRUE_SEEING)
+        });
+        Fight::with_sight(
             (snapshot.time_ms, me, &bodies),
             snapshot
                 .entities
@@ -253,15 +274,19 @@ impl Fight {
                 .map(|entity| entity.id)
                 .collect(),
             aimed.and_then(|number| Some(sim::target::entity(snapshot, number)?.id)),
-            me.and_then(|me| snapshot.entities.iter().find(|entity| entity.id == me))
-                .and_then(|entity| entity.fighter.as_ref()),
+            me_entity.and_then(|entity| entity.fighter.as_ref()),
+            true_seeing_gear,
         )
     }
 
     /// Whether bars show over `id`: a living enemy, hostile to the player by
     /// `hostile`, that the player has targeted or fights, or that is in
     /// combat with one of the party. Never a companion, a neutral or a
-    /// civilian, nor one whose fight is over.
+    /// civilian, nor one whose fight is over. Never an enemy the player
+    /// cannot see either. That is one hidden by `EnableRendering(FALSE)` or
+    /// `WillNotRender`, or an invisible one when the player does not see
+    /// invisible creatures. An enemy in stealth mode keeps its bars, because
+    /// the player sees its shimmer and can aim at it.
     fn shows_bars(
         &self,
         id: SimId,
@@ -280,7 +305,10 @@ impl Fight {
                 && fighter
                     .target
                     .is_some_and(|target| self.party.contains(&target)));
+        let unseen =
+            fighter.hidden || (fighter.effects.invisible(self.now_ms).0 && !self.sees_invisible);
         fighter.hp > 0
+            && !unseen
             && foe.id != player.id
             && !foe.party
             && foe.alive
@@ -454,14 +482,21 @@ fn warning(
     let me = crate::cast::me(snapshot, seat);
     let shown =
         options.warning && snapshot.saber_rules.block_points() && snapshot.talk_for(seat).is_none();
+    let sees_invisible = me
+        .and_then(|me| snapshot.get(me))
+        .and_then(|entity| entity.fighter.as_ref())
+        .is_some_and(|fighter| fighter.effects.sees_invisible(snapshot.time_ms));
     let swinging: Vec<SimId> = snapshot
         .entities
         .iter()
         .filter(|entity| shown && Some(entity.id) != me)
         .filter(|entity| {
-            entity
-                .fighter
-                .is_some_and(|fighter| fighter.saber.duel.warn && !fighter.covert.stealth)
+            entity.fighter.is_some_and(|fighter| {
+                fighter.saber.duel.warn
+                    && !fighter.hidden
+                    && !fighter.covert.stealth
+                    && (!fighter.effects.invisible(snapshot.time_ms).0 || sees_invisible)
+            })
         })
         .map(|entity| entity.id)
         .collect();
@@ -668,6 +703,52 @@ pub fn probes() -> sim::probe::Checks {
         rows.push((
             "a neutral made hostile, hitting a companion",
             calm.shows_bars(SimId(7), &fighter(Some(2), true), &hostile),
+            true,
+        ));
+        let mut hidden_foe = fighter(Some(2), true);
+        hidden_foe.hidden = true;
+        rows.push((
+            "a hidden enemy hitting a companion",
+            calm.shows_bars(SimId(4), &hidden_foe, &hostile),
+            false,
+        ));
+        let mut stealthed_foe = fighter(Some(2), true);
+        stealthed_foe.covert.stealth = true;
+        rows.push((
+            "a stealthed enemy hitting a companion",
+            calm.shows_bars(SimId(4), &stealthed_foe, &hostile),
+            true,
+        ));
+        let mut invis_foe = fighter(Some(2), true);
+        invis_foe.effects.add(
+            sim::combat::effects::Lasting {
+                id: 1,
+                modifies: sim::combat::effects::Modifies::Invisibility,
+                amount: sim::combat::effects::INVISIBLE_NORMAL,
+                of: 0,
+                spell: 0,
+                by: 4,
+                at: 0,
+                until: now + 5_000,
+                third: 0,
+            },
+            now,
+        );
+        rows.push((
+            "an invisible enemy hitting a companion",
+            calm.shows_bars(SimId(4), &invis_foe, &hostile),
+            false,
+        ));
+        let ts_fight = Fight::with_sight(
+            (now, Some(SimId(1)), &bodies),
+            vec![SimId(1), SimId(2)],
+            None,
+            Some(&idle),
+            true,
+        );
+        rows.push((
+            "an invisible enemy seen with True Seeing",
+            ts_fight.shows_bars(SimId(4), &invis_foe, &hostile),
             true,
         ));
         rows

@@ -320,6 +320,7 @@ pub fn proving_ground_named(name: &str) -> Level {
         trap: None,
         interruptable: true,
         not_reorienting: false,
+        will_not_render: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
