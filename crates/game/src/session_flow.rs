@@ -236,8 +236,49 @@ impl Plugin for SessionFlowPlugin {
             })
             // After the screen's camera is made, which it draws into.
             .add_systems(PostStartup, crate::warmup::prewarm);
+        } else {
+            // Desktop launch into splash / main menu: wait until the main menu
+            // has shown (so we never delay `hold_menu`), then silently prewarm
+            // the last-played (or new-game) module's pipelines in the
+            // background while the player is in the menu.
+            app.insert_resource(crate::warmup::WarmupModule(menu_prewarm_module()))
+                .insert_resource(MenuPrewarmPending)
+                .add_systems(
+                    Update,
+                    (crate::warmup::prewarm, |mut commands: Commands| {
+                        commands.remove_resource::<MenuPrewarmPending>();
+                    })
+                        .chain()
+                        .run_if(resource_exists::<MenuPrewarmPending>)
+                        .run_if(|headless: Res<crate::scene::Headless>| !headless.0)
+                        .run_if(|scenes: Option<Res<crate::gui_scene::GuiScenes>>| {
+                            scenes.is_some_and(|scenes| scenes.menu_shown())
+                        })
+                        .run_if(
+                            |flow: Res<Flow>, warmup: Option<Res<crate::warmup::Warmup>>| {
+                                flow.job.is_none() && warmup.is_none()
+                            },
+                        ),
+                );
         }
     }
+}
+
+/// Marker cleared once desktop main-menu background pipeline prewarming has started.
+#[derive(Resource)]
+struct MenuPrewarmPending;
+
+/// Module whose remembered pipeline pairs should be prewarmed during the
+/// desktop splash / main menu: the last played module if recorded, else the
+/// default new-game module.
+fn menu_prewarm_module() -> Option<String> {
+    if let Some(root) = crate::save_view::folder()
+        && let Ok(Some(played)) = saves::read_played(&root)
+        && !played.module.is_empty()
+    {
+        return Some(played.module);
+    }
+    Some(new_game(None).to_string())
 }
 
 /// The loading screen alone, with `image`.

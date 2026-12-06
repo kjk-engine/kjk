@@ -291,6 +291,11 @@ impl GuiScenes {
         self.menu.held
     }
 
+    /// Whether the main menu has finished its initial hold and is visible.
+    pub(crate) fn menu_shown(&self) -> bool {
+        self.menu.done
+    }
+
     /// Whether each 3D view `layers` ask for is read and in its place, or
     /// could not be read. The catalogue's state `views` waits on it, then
     /// on the views being drawn whole (docs/UI.md, "3D views in the
