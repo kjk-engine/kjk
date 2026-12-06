@@ -114,7 +114,7 @@ const RECENTRE_HELD_MS: f32 = 2000.0;
 /// the least it takes (ms): a slower glide, never a flick.
 const SWAP_TURN_SLOWER: f32 = 4.0;
 const SWAP_TURN_LEAST_MS: f32 = 700.0;
-const GIVE_PITCH_DEG: f32 = 4.0;
+const GIVE_PITCH_DEG: f32 = 2.0;
 
 /// How fast the character turns across the screen onto the enemy: this
 /// share of the way left each second, eased (`follow`).
@@ -129,9 +129,11 @@ const CATCH_RATE: f32 = 7.0;
 const DRIFT_RATE: f32 = 0.6;
 
 /// How far up the view tilts (degrees) for an enemy right in front of the
-/// player, so that a tall enemy close by stays on the screen. The tilt
-/// shrinks to nothing at `LIFT_RANGE_M`.
-const LIFT_DEG: f32 = 4.0;
+/// player; below 0, how far down. The tilt shrinks to nothing at
+/// `LIFT_RANGE_M`. Down, so a close enemy, which the camera above and
+/// behind the character looks down onto, stays up in the middle of the
+/// screen and not near its bottom.
+const LIFT_DEG: f32 = 0.0;
 const LIFT_RANGE_M: f32 = 6.0;
 
 /// A creature this tall or taller (metres) has four lock points
@@ -418,6 +420,19 @@ impl Eye<'_> {
         self.camera
             .world_to_ndc(self.place, bevy)
             .is_some_and(|ndc| (ndc.x * aspect).abs() <= across && ndc.y.abs() <= SWAP_HOLD_UP)
+    }
+
+    /// How much further down (degrees) the camera would have to look for its
+    /// line to meet `at` (the game's space, metres): the pitch from the camera
+    /// to it, less the pitch the camera looks at. `None` with no line.
+    fn pitch_off(&self, at: [f32; 3]) -> Option<f32> {
+        let to = Vec3::from_array(at) - self.from;
+        let flat = |v: Vec3| Vec2::new(v.x, v.y).length();
+        if flat(to) <= 0.0 || flat(self.forward) <= 0.0 {
+            return None;
+        }
+        let down = |v: Vec3| (-v.z).atan2(flat(v)).to_degrees();
+        Some(down(to) - down(self.forward))
     }
 
     /// The angle (degrees) between the camera's line and the way to `at`.
@@ -935,6 +950,15 @@ fn steer(
     };
     lock.camera_yaw = Some(camera_yaw);
     lock.orbit = Some(sim::combat::mind::turn(camera_yaw, yaw));
+    // The view's pitch: what puts the enemy in the middle of the screen as
+    // the camera truly looks. The camera stands behind and above the
+    // character, and a ceiling may hold it lower, so its line is not the
+    // view's; the view tilts by how far the camera's line is off the way
+    // from the camera to the enemy (`Eye::pitch_off`). Without a camera, the
+    // line from the crosshair.
+    let pitch = eye
+        .pitch_off(point.at)
+        .map_or(pitch, |off| ps.view[0] + off);
     lock.aim = Some(Vec2::new(pitch - lift(away(point.at)), yaw));
     lock.point = Some(point.at);
     note(&mut facts, &dump_due, &lock);
