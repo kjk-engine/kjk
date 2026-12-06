@@ -30,6 +30,13 @@ pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pa
 steps = ["set display.lighting classic", "set display.msaa 4", "press BTN_TAB2", "key Down", "key Down"]
 
 [[story]]
+name = "Datapad, FSR"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["set display.msaa fsr_quality", "press BTN_TAB1", "key Down", "key Down", "key Down"]
+
+[[story]]
 name = "Fullscreen during play"
 screen = "options_graphics"
 capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }

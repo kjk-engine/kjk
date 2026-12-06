@@ -787,13 +787,22 @@ Running and checking:
   switch, the game stopped answering, and the player could not get back to
   the desktop without turning the PC off. Borderless changes no mode and
   is not topmost. A change of display is put to the window once, after its
-  screen is known. The graphics page also has the advanced page's
-  anti-aliasing (off, 2x, 4x, on every
-  camera drawing to the window; TAA, kjk's own upscaler at Quality,
-  Balanced, Performance and Ultra Performance (`game::upscale`), and DLAA
-  and DLSS's four qualities
-  where the build has DLSS and the card offers it, `game::temporal`,
-  README.md), Lighting and v-sync, with Cancel. A row of the
+  screen is known. The graphics page also has the anti-aliasing, Lighting
+  and v-sync, with Cancel. The anti-aliasing is two rows on the Quality
+  tab (`display.msaa`, `game::temporal`, README.md). Anti-Aliasing chooses
+  the method. Off, 2x and 4x take that many samples on every camera
+  drawing to the window. TAA, FSR, DLAA and DLSS blend frames together.
+  FSR is AMD's FSR 3.1 upscaler, offered on every card in a build with
+  FSR. DLAA and DLSS are offered where the build has DLSS and the card
+  offers it. FSR comes after TAA in the list because both work on every
+  card. Upscaling Quality chooses the tier of TAA, FSR or DLSS: Native,
+  Quality, Balanced, Performance or Ultra Performance. TAA below Native is
+  kjk's own upscaler (`game::upscale`). DLSS has no Native and shows
+  Quality in its place. The tier is kept between TAA, FSR and DLSS. A
+  Native that TAA or FSR had comes back after a trip through DLSS. When
+  FSR fails in a run, the game draws with TAA at the same tier. The
+  Anti-Aliasing row then reads "FSR (failed)", and the description of
+  both rows says which TAA draws instead (`ViewModel::fsr_failed`). A row of the
   resolution list is chosen by a click, or by Enter or the pad's A. The
   pointer passing over a row does not choose it. This is a deliberate
   difference from KOTOR 2's other lists, where the row under the pointer is
@@ -824,7 +833,7 @@ Running and checking:
   On darkens the room's light in corners and where characters and objects
   stand close to each other, to walls or to the floor
   (`game::ambient_occlusion`, LIGHTING-PLAN.md). It needs Enhanced lighting,
-  and TAA, DLSS or kjk's own upscaler. Under Classic lighting or
+  and TAA, FSR, DLAA, DLSS or kjk's own upscaler. Under Classic lighting or
   multisampling it has no effect. KOTOR 2 has no such option, so this is
   also a deliberate change.
   Greyed: texture quality,

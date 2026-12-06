@@ -2846,9 +2846,35 @@ pub fn file_probes() -> sim::probe::Checks {
         "graphics change undone when the game stops",
         crate::graphics_guard::undo_at_exit_probe(),
     ));
+    checks.push((
+        "anti-aliasing values the graphics menu knows",
+        antialias_values_probe(),
+    ));
     checks.push(("lighting choice follows the areas", lighting_choice_probe()));
     checks.push(("v0.24.0's saved effects", stale_effects_probe()));
     checks
+}
+
+/// The graphics menu splits every value of `display.msaa` into a method
+/// and a tier (`ui::screens::graphics`). It knows exactly the values the
+/// game has (`temporal::CHOICES`).
+#[cfg(feature = "probes")]
+fn antialias_values_probe() -> Result<String, String> {
+    let game: Vec<&str> = crate::temporal::CHOICES
+        .iter()
+        .map(|(_, value)| *value)
+        .collect();
+    let mut menu = ui::screens::graphics::ANTIALIAS_VALUES.to_vec();
+    let mut sorted = game.clone();
+    sorted.sort_unstable();
+    menu.sort_unstable();
+    if sorted == menu {
+        Ok(format!("{} values", game.len()))
+    } else {
+        Err(format!(
+            "the game has {game:?}, and the menu knows {menu:?}"
+        ))
+    }
 }
 
 /// What a file saved under v0.24.0 holds once this version has read it:
@@ -2932,7 +2958,7 @@ fn graphics_preset_probe() -> Result<String, String> {
         && s.value("display.msaa") == Some("taa");
 
     // Anti-aliasing chosen by hand names Custom. A temporal mode is kept by
-    // High, and any choice is kept by Classic.
+    // High, any choice is kept by Classic, and FSR is kept by Medium.
     s.apply("display.msaa", "dlaa");
     let antialias_flip = s.value("display.preset") == Some("custom");
     s.apply("display.preset", "high");
@@ -2940,7 +2966,10 @@ fn graphics_preset_probe() -> Result<String, String> {
     s.apply("display.msaa", "2");
     s.apply("display.preset", "classic");
     let classic_kept = s.value("display.msaa") == Some("2");
-    let antialias_ok = antialias_flip && temporal_kept && classic_kept;
+    s.apply("display.msaa", "fsr_balanced");
+    s.apply("display.preset", "medium");
+    let fsr_kept = s.value("display.msaa") == Some("fsr_balanced");
+    let antialias_ok = antialias_flip && temporal_kept && classic_kept && fsr_kept;
 
     // Respects baked lighting when active.
     s.apply("display.lighting", crate::lighting_bakes::SETTING_VALUE);

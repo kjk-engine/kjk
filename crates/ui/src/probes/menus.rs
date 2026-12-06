@@ -2063,8 +2063,10 @@ pub(super) fn options() -> Vec<Check> {
 /// with the rows of each. The anti-aliasing is two rows: each value of
 /// `display.msaa` is one method and one upscaling tier, and back again. A
 /// step of the method passes the methods this machine does not offer and
-/// keeps the tier between TAA and DLSS. DLSS has no Native tier, so TAA at
-/// Native comes back at Native after DLSS left at Quality. A locked row
+/// keeps the tier between TAA, FSR and DLSS. DLSS has no Native tier, so
+/// TAA or FSR at Native comes back at Native after DLSS left at Quality.
+/// After FSR failed, the row's value says so, and the description says
+/// what draws instead. A locked row
 /// says "(locked)" after its name, changes nothing, and its description
 /// first says why. The
 /// window's mode and size change only when Apply is pressed, and Apply
@@ -2209,6 +2211,9 @@ pub(super) fn display_options() -> Vec<Check> {
             "taa",
             "taa_quality",
             "taa_balanced",
+            "fsr_native",
+            "fsr_quality",
+            "fsr_balanced",
             "dlaa",
             "dlss_quality",
             "dlss_balanced",
@@ -2219,15 +2224,19 @@ pub(super) fn display_options() -> Vec<Check> {
     let mut through_dlss = Vec::new();
     for (now, pressed) in [
         ("taa", vec![Key::Right]),
+        ("fsr_native", vec![Key::Right]),
         ("dlaa", vec![Key::Right]),
         ("dlss_quality", vec![Key::Left]),
         ("dlaa", vec![Key::Left]),
+        ("fsr_native", vec![Key::Left]),
         ("taa", vec![Key::Down, Key::Right, Key::Up]),
         ("taa_quality", vec![Key::Right]),
+        ("fsr_quality", vec![Key::Right]),
         ("dlaa", vec![Key::Right]),
         ("dlss_quality", vec![Key::Down, Key::Right, Key::Up]),
         ("dlss_balanced", vec![Key::Left]),
         ("dlaa", vec![Key::Left]),
+        ("fsr_balanced", vec![Key::Left]),
     ] {
         let vm = all_tiers(now);
         let intents: Vec<Intent> = (pressed.iter())
@@ -2235,6 +2244,19 @@ pub(super) fn display_options() -> Vec<Check> {
             .collect();
         through_dlss.push(settings_of(&intents));
     }
+    let fsr_words = |failed: bool| {
+        let vm = ViewModel {
+            fsr_failed: failed,
+            ..all_tiers("fsr_quality")
+        };
+        let (menu, _) = at_row(&vm, 1, 2);
+        (
+            words(&menu, &vm, "LBL_VAL2"),
+            words(&menu, &vm, "LBL_VAL3"),
+            words(&menu, &vm, "LB_DESC"),
+        )
+    };
+    let (fsr_working, fsr_failed) = (fsr_words(false), fsr_words(true));
 
     let classic = vm_with(&[("display.lighting", "classic")]);
     let (locked, _) = at_row(&classic, 2, 0);
@@ -2343,7 +2365,11 @@ pub(super) fn display_options() -> Vec<Check> {
             .and_then(|()| {
                 expect(
                     &format!("each anti-aliasing value is a method and a tier and back: {antialias:?}"),
-                    antialias.is_empty(),
+                    antialias.is_empty()
+                        && (crate::screens::graphics::ANTIALIAS_VALUES.iter())
+                            .filter(|value| value.starts_with("fsr_"))
+                            .count()
+                            == 5,
                 )
             })
             .and_then(|()| {
@@ -2388,21 +2414,38 @@ pub(super) fn display_options() -> Vec<Check> {
             .and_then(|()| {
                 expect(
                     &format!(
-                        "TAA at Native, through DLSS and back, is TAA at Native, and a tier chosen under DLSS comes back to TAA: {through_dlss:?}"
+                        "TAA at Native goes to FSR at Native, which comes back at Native through DLSS, and a tier is kept between TAA, FSR and DLSS: {through_dlss:?}"
                     ),
                     through_dlss
                         == [
+                            vec![setting("display.msaa", "fsr_native")],
                             vec![setting("display.msaa", "dlaa")],
                             vec![setting("display.msaa", "dlss_quality")],
                             vec![setting("display.msaa", "dlaa")],
+                            vec![setting("display.msaa", "fsr_native")],
                             vec![setting("display.msaa", "taa")],
                             vec![setting("display.msaa", "taa_quality")],
+                            vec![setting("display.msaa", "fsr_quality")],
                             vec![setting("display.msaa", "dlaa")],
                             vec![setting("display.msaa", "dlss_quality")],
                             vec![setting("display.msaa", "dlss_balanced")],
                             vec![setting("display.msaa", "dlaa")],
+                            vec![setting("display.msaa", "fsr_balanced")],
                             vec![setting("display.msaa", "taa_balanced")],
                         ],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("FSR at Quality, working and failed: {fsr_working:?} {fsr_failed:?}"),
+                    fsr_working.0 == "FSR"
+                        && fsr_working.1 == "Quality"
+                        && !fsr_working.2.contains("failed")
+                        && fsr_failed.0 == "FSR (failed)"
+                        && fsr_failed.1 == "Quality"
+                        && fsr_failed.2.starts_with(
+                            "FSR Quality failed, so the game draws with TAA Quality instead.",
+                        ),
                 )
             })
             .and_then(|()| {
@@ -3140,7 +3183,9 @@ pub(super) fn graphics_in_conversation() -> Vec<Check> {
 /// the menus 4:3 wide, at three text sizes and three window sizes. A word
 /// shows when the lines its words wrap to fit in the box they are set in,
 /// as the painter drops the lines past the box (`Painter::text_sized`).
-/// A row's value stays on one line, with a gap to each of its arrows.
+/// A row's value stays on one line, with a gap to each of its arrows. Each
+/// case is also checked with FSR failed, whose value "FSR (failed)" is the
+/// Anti-Aliasing row's longest.
 pub(super) fn graphics_words_shown() -> Vec<Check> {
     let mut cut = Vec::new();
     let mut crowded = Vec::new();
@@ -3161,10 +3206,14 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
         spacing_r: 1.0,
         spacing_b: 2.0,
     };
-    for (text, layout) in [1.0, 1.5, 2.0]
-        .into_iter()
-        .flat_map(|text| [(text, graphics_layout()), (text, graphics_narrow_layout())])
-    {
+    for (text, layout, failed) in [1.0, 1.5, 2.0].into_iter().flat_map(|text| {
+        [false, true].into_iter().flat_map(move |failed| {
+            [
+                (text, graphics_layout(), failed),
+                (text, graphics_narrow_layout(), failed),
+            ]
+        })
+    }) {
         for window in [
             (1920.0, 1080.0),
             (1440.0, 1080.0),
@@ -3174,13 +3223,18 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
             let mut assets = Fake::new();
             assets.font = std::sync::Arc::new(letters.scaled(text));
             assets.layouts.insert("kjk:graphics_page", layout.clone());
+            let msaa = if failed { "fsr_quality" } else { "4" };
             let vm = ViewModel {
-                settings: [(
-                    crate::draw::MenuWidth::SETTING.to_string(),
-                    "4x3".to_string(),
-                )]
+                settings: [
+                    (
+                        crate::draw::MenuWidth::SETTING.to_string(),
+                        "4x3".to_string(),
+                    ),
+                    ("display.msaa".to_string(), msaa.to_string()),
+                ]
                 .into_iter()
                 .collect(),
+                fsr_failed: failed,
                 displays: vec![crate::vm::DisplayChoice {
                     mode: "fullscreen".into(),
                     size: "3440x1440".into(),
