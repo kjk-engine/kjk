@@ -1045,12 +1045,13 @@ fn show(
         .filter(|row| choices.contains(row))
         .or_else(|| choices.first().copied());
     let material = power.and_then(|row| hud.icons.get(&row));
+    // Set only when changed, so an unchanged part is not marked changed.
     if let Ok((_, mut visibility)) = parts.get_mut(hud.power) {
-        *visibility = if material.is_some() {
+        visibility.set_if_neq(if material.is_some() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
     }
     if let (Some(material), Ok(mut handle)) = (material, icon.get_mut(hud.power))
         && handle.0 != *material
@@ -1060,13 +1061,13 @@ fn show(
     let mut set = |part: Part, place: Option<Transform>, tint: Option<Vec4>, shown: bool| {
         if let Ok((mut transform, mut visibility)) = parts.get_mut(part.entity) {
             if let Some(place) = place {
-                *transform = place;
+                transform.set_if_neq(place);
             }
-            *visibility = if shown {
+            visibility.set_if_neq(if shown {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
-            };
+            });
         }
         if let Some(tint) = tint
             && materials

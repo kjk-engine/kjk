@@ -207,6 +207,36 @@ pub fn in_hands(
     })
 }
 
+/// `in_hands` for each of `ids`, by character, leaving out those with no
+/// blade in hand. From `cast::PARALLEL_FROM` characters on, they are worked
+/// out on the compute threads, a few characters to a task.
+pub fn in_hands_of(
+    level: &sim::Level,
+    (history, ms): (&[Arc<Snapshot>], f64),
+    ids: &[SimId],
+    own: Option<&cast::Own<'_>>,
+) -> BTreeMap<SimId, Vec<(Blade, Hand)>> {
+    let of = |ids: &[SimId]| -> Vec<(SimId, Vec<(Blade, Hand)>)> {
+        (ids.iter())
+            .map(|&id| (id, in_hands(level, (history, ms), id, own)))
+            .filter(|(_, blades)| !blades.is_empty())
+            .collect()
+    };
+    let parallel = ids.len() >= cast::PARALLEL_FROM;
+    match bevy::tasks::ComputeTaskPool::try_get().filter(|_| parallel) {
+        Some(pool) => {
+            let size = ids.len().div_ceil(pool.thread_num() * 4).max(1);
+            let parts = pool.scope(|scope| {
+                for chunk in ids.chunks(size) {
+                    scope.spawn(async move { of(chunk) });
+                }
+            });
+            parts.into_iter().flatten().collect()
+        }
+        None => of(ids).into_iter().collect(),
+    }
+}
+
 fn holds_blade(level: &sim::Level, (history, ms): (&[Arc<Snapshot>], f64), id: SimId) -> bool {
     let has = || {
         let (a, ..) = around(history, ms)?;
