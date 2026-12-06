@@ -1,0 +1,244 @@
+# The graphics menu during play: the menu inside the screen of a datapad, docked
+# to the window's left edge, with the world to its right
+# (https://github.com/kjk-engine/roadmap/issues/27). The screen
+# crates/ui/src/screens/graphics.rs names it as "kjk:graphics_datapad", and lays
+# the rows out again for the size their words are drawn at. The frame is as
+# tall as the window and keeps its shape. docs/UI-LAYOUTS.md describes the
+# format.
+layout = "graphics_datapad"
+frame = [775, 720]
+dock = "left"
+
+# The datapad's shadow and the screen's dark glass, under the menu.
+[[control]]
+tag = "DATAPAD_BACK"
+kind = "label"
+left = 0
+top = 0
+width = 775
+height = 720
+component = "datapad"
+options = { part = "back" }
+
+# The content keeps one grid inside the glass, which is 73.3 to 710.7 across
+# and 42.7 to 658.7 down. Every block runs from 90 to 694 across, with 16.7
+# to the glass on each side. The blocks fill 59 to 642 down, 8 apart. A text
+# starts 12 inside its block, at 102 across.
+
+# The header's box.
+[[control]]
+tag = "LBL_HEADER"
+part = "optionsmain:LBL_TITLE"
+left = 90
+top = 59
+width = 604
+height = 34
+text = ""
+
+# The header's words, without a frame of their own.
+[[control]]
+tag = "LBL_TITLE"
+part = "optionsmain:LBL_TITLE"
+left = 102
+top = 59
+width = 430
+height = 34
+align = "left middle"
+border = { corner = "", edge = "", fill = "", dimension = 0 }
+
+[[control]]
+tag = "BTN_TAB0"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 90
+top = 101
+width = 191
+height = 30
+text = ""
+frames = { dimension = 6 }
+move_to = { left = "BTN_TAB2", right = "BTN_TAB1", down = "BTN_ROW0" }
+
+[[control]]
+tag = "BTN_TAB1"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 289
+top = 101
+width = 191
+height = 30
+text = ""
+frames = { dimension = 6 }
+move_to = { left = "BTN_TAB0", right = "BTN_TAB2", down = "BTN_ROW0" }
+
+[[control]]
+tag = "BTN_TAB2"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 488
+top = 101
+width = 206
+height = 30
+text = ""
+frames = { dimension = 6 }
+move_to = { left = "BTN_TAB1", right = "BTN_TAB0", down = "BTN_ROW0" }
+
+# The rows' outlined box, with 4 of room inside on each side. It draws their
+# scroll bar when they scroll.
+[[control]]
+tag = "LB_ROWBOX"
+part = "optfeedback:LB_OPTIONS"
+kind = "panel"
+component = "scroll"
+left = 90
+top = 139
+width = 604
+height = 318
+
+# The rows. The screen shows as many as fit and hides the rest.
+[[repeat]]
+count = 16
+step = [0, 26]
+
+[[repeat.control]]
+tag = "BTN_ROW#"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 94
+top = 143
+width = 596
+height = 24
+text = ""
+border = { corner = "", edge = "", fill = "" }
+frames = { dimension = 6 }
+
+[[repeat.control]]
+tag = "LBL_NAME#"
+part = "optsound:LBL_MUSIC"
+left = 102
+top = 143
+width = 358
+height = 24
+text = ""
+align = "left middle"
+pulse = false
+lit_by = "BTN_ROW#"
+
+[[repeat.control]]
+tag = "LBL_SUB#"
+part = "optsound:LBL_MUSIC"
+left = 130
+top = 143
+width = 330
+height = 24
+text = ""
+align = "left middle"
+pulse = false
+lit_by = "BTN_ROW#"
+
+[[repeat.control]]
+tag = "LBL_DEC#"
+part = "portcust:BTN_ARRL"
+kind = "label"
+left = 466
+top = 148
+width = 14
+height = 14
+
+[[repeat.control]]
+tag = "LBL_VAL#"
+part = "optsound:LBL_MUSIC"
+left = 486
+top = 143
+width = 176
+height = 24
+text = ""
+align = "centre middle"
+
+[[repeat.control]]
+tag = "SLI_ROW#"
+part = "optsound:SLI_MUSIC"
+kind = "label"
+component = "slider"
+options = { look = "squares" }
+left = 491
+top = 145
+width = 166
+height = 23
+
+[[repeat.control]]
+tag = "LBL_SVAL#"
+part = "optsound:LBL_MUSIC"
+left = 486
+top = 141
+width = 176
+height = 24
+text = ""
+align = "centre middle"
+
+[[repeat.control]]
+tag = "LBL_INC#"
+part = "portcust:BTN_ARRR"
+kind = "label"
+left = 668
+top = 148
+width = 14
+height = 14
+
+# The description of the row with the focus, in a second outlined box.
+[[control]]
+tag = "LB_DESC"
+part = "optfeedback:LB_DESC"
+left = 90
+top = 465
+width = 604
+height = 135
+
+[[control]]
+tag = "BTN_BACK"
+part = "optionsmain:BTN_BACK"
+left = 90
+top = 608
+width = 145
+height = 34
+
+[[control]]
+tag = "BTN_DEFAULT"
+part = "optionsmain:BTN_BACK"
+left = 243
+top = 608
+width = 145
+height = 34
+
+[[control]]
+tag = "BTN_APPLY"
+part = "optionsmain:BTN_BACK"
+left = 396
+top = 608
+width = 145
+height = 34
+
+[[control]]
+tag = "BTN_QUIT"
+part = "optionsmain:BTN_BACK"
+left = 549
+top = 608
+width = 145
+height = 34
+
+# Fullscreen, at the right end of the header, 5 inside it at the top, the
+# right and the bottom.
+[[control]]
+tag = "BTN_VIEW"
+part = "optionsmain:BTN_BACK"
+left = 542
+top = 64
+width = 147
+height = 24
+
+# The screen's tint, darker edges, scan lines and glares over the menu, and
+# the datapad's body over everything.
+[[control]]
+tag = "DATAPAD"
+kind = "label"
+left = 0
+top = 0
+width = 775
+height = 720
+component = "datapad"
+options = { part = "front" }

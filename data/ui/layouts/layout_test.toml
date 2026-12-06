@@ -69,7 +69,18 @@ part = "optgameplay:CB_AUTOSAVE"
 left = 440
 top = 300
 text = "A check box"
-move_to = { up = "SLI_SECOND", down = "BTN_OK", left = "LB_ITEMS" }
+move_to = { up = "SLI_SECOND", down = "SLI_THIRD", left = "LB_ITEMS" }
+
+# A third slider drawn as kjk's slider component in its look of squares
+# (docs/UI-COMPONENTS.md), as the graphics menu draws its sliders.
+[[control]]
+tag = "SLI_THIRD"
+part = "optsound:SLI_MUSIC"
+left = 440
+top = 342
+component = "slider"
+options = { look = "squares" }
+move_to = { up = "CB_OPTION", down = "BTN_OK", left = "LB_ITEMS" }
 
 # Three colour swatches, kjk's swatch component (docs/UI-COMPONENTS.md).
 # Their colours are options, so the screen has no code for them.
@@ -119,4 +130,4 @@ part = "optionsmain:BTN_BACK"
 left = 205
 top = 516
 text = "OK"
-move_to = { up = "CB_OPTION", left = "BTN_BACK" }
+move_to = { up = "SLI_THIRD", left = "BTN_BACK" }

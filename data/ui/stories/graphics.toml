@@ -1,0 +1,106 @@
+# The stories of the screen in crates/ui/src/screens/graphics.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "needs work"
+notes = "The graphics menu of https://github.com/kjk-engine/roadmap/issues/27. During play it is a datapad docked to the left of the world. Its stories open on captures of play, with the play backdrop (F10) showing the world beside it. From the main menu it is KOTOR's own options page."
+
+[[story]]
+name = "Datapad, Display"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+
+[[story]]
+name = "Datapad, Quality"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["press BTN_TAB1"]
+
+[[story]]
+name = "Datapad, Lighting and Effects"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["press BTN_TAB2"]
+
+[[story]]
+name = "Datapad, focus on a row"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["press BTN_TAB1", "key Down", "key Down"]
+
+[[story]]
+name = "Datapad, a window change waiting"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["key Right", "press BTN_TAB1"]
+
+[[story]]
+name = "Datapad, locked rows"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["set display.lighting classic", "set display.msaa 4", "press BTN_TAB2", "key Down", "key Down"]
+
+[[story]]
+name = "Datapad, FSR"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["set display.msaa fsr_quality", "press BTN_TAB1", "key Down", "key Down", "key Down"]
+
+[[story]]
+name = "Fullscreen during play"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["press BTN_VIEW", "press BTN_TAB1"]
+
+[[story]]
+name = "Page, Display"
+screen = "options_graphics"
+
+[[story]]
+name = "Page, Quality"
+screen = "options_graphics"
+steps = ["press BTN_TAB1"]
+
+[[story]]
+name = "Page, Lighting and Effects"
+screen = "options_graphics"
+steps = ["press BTN_TAB2"]
+
+[[story]]
+name = "Datapad, largest text"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["set display.text_scale 150", "set display.lighting classic", "press BTN_TAB2"]
+
+[[story]]
+name = "Datapad, largest text, Display"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["set display.text_scale 150"]
+
+[[story]]
+name = "Page, largest text"
+screen = "options_graphics"
+steps = ["set display.text_scale 150", "set display.lighting classic", "press BTN_TAB2"]
+
+[[story]]
+name = "Page, 4:3 menu width, largest text"
+screen = "options_graphics"
+steps = ["set display.menu_width 4x3", "set display.text_scale 150"]
+
+[[story]]
+name = "Page, 4:3 menu width, largest text, Quality"
+screen = "options_graphics"
+steps = ["set display.menu_width 4x3", "set display.text_scale 150", "press BTN_TAB1"]
+
+[[story]]
+name = "Page, 4:3 menu width, largest text, Lighting and Effects"
+screen = "options_graphics"
+steps = ["set display.menu_width 4x3", "set display.text_scale 150", "press BTN_TAB2"]

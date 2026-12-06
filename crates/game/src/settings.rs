@@ -1310,38 +1310,44 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.rumble",
         ],
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
-        "options_graphics" => &[
+        // The graphics menu's tabs (`ui::screens::graphics`). The window's
+        // mode and size are kept, as the Display tab only applies them.
+        "options_graphics_display" => &[
             "display.vsync",
             ui::screens::options::FRAME_LIMIT,
             "display.gamma",
+            "display.overlay_key",
+        ],
+        "options_graphics_quality" => &[
             "display.preset",
             "display.lighting",
-            "display.tonemap",
-            "display.bloom",
-            "display.exposure_bias",
             "display.msaa",
             ui::screens::options::SHARPENING,
-            "display.pbr",
-            "display.pbr_specular",
             "display.shadows",
-            "display.contact_shadows",
             AMBIENT_OCCLUSION,
             "display.ao_strength",
-            "display.rt_direct",
-            "display.rt_gi",
-            "display.rt_gi_strength",
-            "display.rt_reflections",
-            "display.water",
-            "display.ssr",
-            "display.ssr_strength",
-            "display.volumetrics",
-            "display.volumetrics_strength",
-            "display.soft_particles",
             EFFECTS,
             "display.grass",
             ANISOTROPY,
             CLOTH,
-            "display.overlay_key",
+        ],
+        "options_graphics_lighting" => &[
+            "display.tonemap",
+            "display.bloom",
+            "display.exposure_bias",
+            "display.pbr",
+            "display.pbr_specular",
+            "display.water",
+            "display.ssr",
+            "display.ssr_strength",
+            "display.contact_shadows",
+            "display.volumetrics",
+            "display.volumetrics_strength",
+            "display.soft_particles",
+            "display.rt_direct",
+            "display.rt_gi",
+            "display.rt_gi_strength",
+            "display.rt_reflections",
         ],
         "options_interface" => &[
             ui::draw::MenuWidth::SETTING,
@@ -1405,6 +1411,19 @@ pub(crate) fn file() -> Option<PathBuf> {
         .or_else(|| folder().map(|folder| folder.join("settings.json")))
 }
 
+/// The key whose value, a JSON map of settings, sets each of them as it
+/// is, with no preset bundling or naming. Undo in the "Keep these
+/// settings?" box puts the settings back with it (`graphics_guard`).
+pub const RESTORE: &str = "restore";
+
+/// The key that holds, while the "Keep these settings?" box asks, each
+/// setting its Undo would put back, with the value to put back and the
+/// value the box asks about. A start that finds it puts back each setting
+/// that still holds the value asked about, so a game killed while the box
+/// asked does not keep a change the player never kept (`graphics_guard`).
+/// A setting changed since, by an older build that kept the note, stays.
+pub const UNDO_ON_START: &str = "display.undo_on_start";
+
 /// Graphics keys managed by `display.preset`; changing any of them manually
 /// flips `display.preset` to `"custom"`.
 const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
@@ -1426,6 +1445,26 @@ const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
     "display.grass",
     ANISOTROPY,
 ];
+
+/// Puts back in `read` the settings a "Keep these settings?" box left
+/// unanswered when the game stopped (`UNDO_ON_START`). Returns whether it
+/// changed `read`.
+fn undo_unkept(read: &mut BTreeMap<String, String>) -> bool {
+    let Some(values) = read.remove(UNDO_ON_START) else {
+        return false;
+    };
+    match serde_json::from_str::<BTreeMap<String, (String, String)>>(&values) {
+        Ok(note) => {
+            for (key, (back, asked)) in note {
+                if read.get(&key) == Some(&asked) {
+                    read.insert(key, back);
+                }
+            }
+        }
+        Err(error) => warn!("{UNDO_ON_START}: {error}"),
+    }
+    true
+}
 
 impl Settings {
     fn default_values() -> BTreeMap<String, String> {
@@ -1470,7 +1509,8 @@ impl Settings {
         {
             match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
                 Ok(mut read) => {
-                    changed = relayout(&mut read)
+                    changed = undo_unkept(&mut read)
+                        | relayout(&mut read)
                         | retire_mda(&mut read, movie_duels_found() != vfs::MovieDuels::Absent)
                         | block_on_alt(&mut read);
                     changed |= one_shadow_setting(&mut read)
@@ -1563,6 +1603,21 @@ impl Settings {
             }
         }
         self.values != saved
+    }
+
+    /// Whether each of `keys` the preset bundles still holds the preset's
+    /// value. Custom holds whatever they hold.
+    fn preset_holds(&self, keys: &[&str]) -> bool {
+        let mut preset = Settings {
+            values: self.values.clone(),
+            path: None,
+            held_rules: None,
+        };
+        let named = self.value("display.preset").unwrap_or("custom");
+        !preset.apply_graphics_preset(named)
+            || (keys.iter())
+                .filter(|key| BUNDLED_GRAPHICS_KEYS.contains(key))
+                .all(|key| preset.value(key) == self.value(key))
     }
 
     /// Applies a curated graphics preset (`classic`, `low`, `medium`, `high`,
@@ -1694,6 +1749,32 @@ impl Settings {
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
+        if key == UNDO_ON_START {
+            if value.is_empty() {
+                self.values.remove(key);
+            } else {
+                self.values.insert(key.into(), value.into());
+            }
+            self.save();
+            return;
+        }
+        if key == RESTORE {
+            match serde_json::from_str::<BTreeMap<String, String>>(value) {
+                Ok(values) => {
+                    let (graphics, other): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                        values.into_iter().partition(|(key, _)| {
+                            ui::screens::graphics::keys().any(|known| known == key)
+                        });
+                    if !other.is_empty() {
+                        warn!("{RESTORE}: {:?} are not graphics settings", other.keys());
+                    }
+                    self.values.extend(graphics);
+                    self.save();
+                }
+                Err(error) => warn!("{RESTORE}: {error}"),
+            }
+            return;
+        }
         if key == "display.preset" {
             if self.apply_graphics_preset(value) || value == "custom" {
                 self.values.insert(key.into(), value.into());
@@ -1755,6 +1836,9 @@ impl Settings {
                 for name in page_keys(page) {
                     self.values
                         .insert(name.to_string(), defaults[*name].clone());
+                }
+                if !self.preset_holds(page_keys(page)) {
+                    self.values.insert("display.preset".into(), "custom".into());
                 }
             }
             (name, key)
@@ -1968,6 +2052,7 @@ impl Settings {
     /// run in the setting's place.
     pub fn values_shown(&self) -> BTreeMap<String, String> {
         let mut shown = self.values.clone();
+        shown.remove(UNDO_ON_START);
         if let Some(rules) = self.held_rules {
             shown.insert(SABER_RULES.into(), rules.name().into());
         }
@@ -2669,7 +2754,7 @@ impl Settings {
 }
 
 /// The screens' setting changes, applied, saved and shown back.
-fn apply(
+pub(crate) fn apply(
     (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
     mut settings: ResMut<Settings>,
     (mut keys, mut mouse): (ResMut<KeyMap>, ResMut<MouseFeel>),
@@ -2760,9 +2845,43 @@ pub fn binding_probes() -> sim::probe::Checks {
 pub fn file_probes() -> sim::probe::Checks {
     let mut checks = probes::file_checks();
     checks.push(("graphics presets and reset", graphics_preset_probe()));
+    checks.push((
+        "graphics change undone",
+        crate::graphics_guard::undo_probe(),
+    ));
+    checks.push((
+        "graphics change undone when the game stops",
+        crate::graphics_guard::undo_at_exit_probe(),
+    ));
+    checks.push((
+        "anti-aliasing values the graphics menu knows",
+        antialias_values_probe(),
+    ));
     checks.push(("lighting choice follows the areas", lighting_choice_probe()));
     checks.push(("v0.24.0's saved effects", stale_effects_probe()));
     checks
+}
+
+/// The graphics menu splits every value of `display.msaa` into a method
+/// and a tier (`ui::screens::graphics`). It knows exactly the values the
+/// game has (`temporal::CHOICES`).
+#[cfg(feature = "probes")]
+fn antialias_values_probe() -> Result<String, String> {
+    let game: Vec<&str> = crate::temporal::CHOICES
+        .iter()
+        .map(|(_, value)| *value)
+        .collect();
+    let mut menu = ui::screens::graphics::ANTIALIAS_VALUES.to_vec();
+    let mut sorted = game.clone();
+    sorted.sort_unstable();
+    menu.sort_unstable();
+    if sorted == menu {
+        Ok(format!("{} values", game.len()))
+    } else {
+        Err(format!(
+            "the game has {game:?}, and the menu knows {menu:?}"
+        ))
+    }
 }
 
 /// What a file saved under v0.24.0 holds once this version has read it:
@@ -2845,8 +2964,10 @@ fn graphics_preset_probe() -> Result<String, String> {
         && s.value("display.rt_reflections") == Some(rt)
         && s.value("display.msaa") == Some("taa");
 
-    // Anti-aliasing chosen by hand names Custom. A temporal mode is kept by
-    // High, and any choice is kept by Classic.
+    // Anti-aliasing chosen by hand names Custom. A preset chosen after it
+    // leaves the anti-aliasing as it is in three cases. The High preset
+    // leaves a temporal mode, the Classic preset leaves any mode, and the
+    // Medium preset leaves FSR.
     s.apply("display.msaa", "dlaa");
     let antialias_flip = s.value("display.preset") == Some("custom");
     s.apply("display.preset", "high");
@@ -2854,7 +2975,10 @@ fn graphics_preset_probe() -> Result<String, String> {
     s.apply("display.msaa", "2");
     s.apply("display.preset", "classic");
     let classic_kept = s.value("display.msaa") == Some("2");
-    let antialias_ok = antialias_flip && temporal_kept && classic_kept;
+    s.apply("display.msaa", "fsr_balanced");
+    s.apply("display.preset", "medium");
+    let fsr_kept = s.value("display.msaa") == Some("fsr_balanced");
+    let antialias_ok = antialias_flip && temporal_kept && classic_kept && fsr_kept;
 
     // Respects baked lighting when active.
     s.apply("display.lighting", crate::lighting_bakes::SETTING_VALUE);
@@ -2877,10 +3001,13 @@ fn graphics_preset_probe() -> Result<String, String> {
     s.apply("display.preset", "ultra");
     let tonemap_kept = tonemap_no_flip && s.value("display.tonemap") == Some("off");
 
-    // Resetting options_graphics restores defaults without touching display.mode/size.
+    // Resetting the graphics menu's tabs restores defaults without touching
+    // display.mode/size.
     s.apply("display.mode", "borderless");
     s.apply("display.size", "1920x1080");
-    s.apply("reset", "options_graphics");
+    for tab in ["display", "quality", "lighting"] {
+        s.apply("reset", &format!("options_graphics_{tab}"));
+    }
     let reset_ok = s.value("display.preset") == Some("custom")
         && s.value("display.lighting") == Some("classic")
         && s.value("display.tonemap") == Some("agx")

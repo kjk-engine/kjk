@@ -690,8 +690,8 @@ impl GuiAssets {
     /// for one of the campaign's own world (`skin::own`), which a KOTOR 2
     /// campaign names as KOTOR 2 does (`skin::moved`).
     pub fn screen_layout(&self, name: &str) -> Result<(Gui, Source), String> {
-        if let Some(path) = layout_files::standalone_path(name) {
-            return Ok((self.standalone_layout(name, &path)?, Source::Skin));
+        if let Some(read) = layout_files::standalone_text(name) {
+            return Ok((self.standalone_layout(read?)?, Source::Skin));
         }
         if skin::own(name) {
             let mut gui = GuiAssets::layout(self, &self.own_layout_name(name))?;
@@ -768,11 +768,11 @@ impl GuiAssets {
         Ok(())
     }
 
-    /// The layout of the standalone file `path`, built from KOTOR 2's parts.
-    fn standalone_layout(&self, name: &str, path: &std::path::Path) -> Result<Gui, String> {
+    /// The layout of the standalone file `label` of text `text`
+    /// (`layout_files::standalone_text`), built from KOTOR 2's parts.
+    fn standalone_layout(&self, (label, text): (String, String)) -> Result<Gui, String> {
         let tokens = layout_files::Tokens::read()?;
-        let file = layout_files::read(path, &tokens)?;
-        let label = format!("{}.toml", name.trim_start_matches(layout_files::PREFIX));
+        let file = layout_files::parse(&label, &text, &tokens)?;
         let gui = layout_files::standalone_gui(&label, &file, &tokens, &mut |part| {
             self.skin_layout(part)
         })?;
@@ -894,6 +894,45 @@ impl GuiAssets {
                 *slot = None;
             }
             !art
+        });
+        self.released += 1;
+    }
+
+    /// Makes the datapad's body for a window `high` physical pixels high
+    /// ahead of its first frame (`components::datapad::prepare`).
+    pub fn prepare_datapad(&self, high: u32) {
+        crate::components::datapad::prepare(self.recoloured(Source::Skin), high);
+    }
+
+    /// The datapad's bodies let go. Each is a few megabytes, made for one
+    /// window height, and the game draws none once the options pages close.
+    pub fn release_datapad(&mut self) {
+        self.release_made(is_datapad_sized);
+        crate::components::datapad::release();
+    }
+
+    /// The datapad's bodies made so far let go, as `release_datapad` does,
+    /// with the render they are made from kept.
+    /// Whether the texture `id` is drawn at its own size and never smaller,
+    /// so it needs no mipmaps: the datapad's body, made for the window's
+    /// height.
+    pub fn drawn_at_own_size(&self, id: TextureId) -> bool {
+        (self.names.iter()).any(|((.., name), known)| *known == Some(id) && is_datapad_body(name))
+    }
+
+    fn release_datapad_bodies(&mut self) {
+        self.release_made(is_datapad_body);
+    }
+
+    /// The made textures `named` picks let go.
+    fn release_made(&mut self, named: fn(&str) -> bool) {
+        let loaded = &mut self.loaded;
+        self.names.retain(|(_, _, _, name), id| {
+            let made = named(name);
+            if made && let Some(slot) = id.and_then(|id| loaded.get_mut(id.0 as usize - 1)) {
+                *slot = None;
+            }
+            !made
         });
         self.released += 1;
     }
@@ -1684,6 +1723,22 @@ impl GuiAssets {
     }
 }
 
+/// Whether the texture `name` is a body of the datapad, made for one
+/// window height (`components::datapad`).
+fn is_datapad_body(name: &str) -> bool {
+    name.strip_prefix(crate::components::datapad::PREFIX)
+        .is_some_and(|name| name.starts_with(crate::components::datapad::BODY_NAME))
+}
+
+/// Whether the texture `name` is one the datapad makes for one window
+/// height: a body or the screen's scan lines (`components::datapad`).
+fn is_datapad_sized(name: &str) -> bool {
+    is_datapad_body(name)
+        || name
+            .strip_prefix(crate::components::datapad::PREFIX)
+            .is_some_and(|name| name.starts_with(crate::components::datapad::LINES))
+}
+
 /// Whether `font`'s upper-byte glyphs (`0xC0..=0xFF`, used for Cyrillic and
 /// Western accented letters) hold distinct shapes rather than a repeated
 /// missing-glyph placeholder box.
@@ -1742,6 +1797,16 @@ pub trait Assets: Textures {
     /// does, its pictures not kept in shape (`screen::stretch`).
     fn layout_is_mod(&self, _name: &str, _source: Source) -> bool {
         false
+    }
+    /// Where the standalone layout `name` is placed in the window, when its
+    /// file says (`layout_files::Dock`).
+    fn layout_dock(&self, name: &str) -> Option<layout_files::Dock> {
+        let (label, text) = layout_files::standalone_text(name)?.ok()?;
+        let tokens = layout_files::Tokens::read().ok()?;
+        match layout_files::parse(&label, &text, &tokens).ok()? {
+            layout_files::File::Standalone { root, .. } => root.dock,
+            layout_files::File::Override { .. } => None,
+        }
     }
 }
 
@@ -1808,6 +1873,10 @@ impl Textures for GuiAssets {
         );
         if let Some(known) = self.names.get(&key) {
             return *known;
+        }
+        // One body of the datapad is kept, that of the window's height now.
+        if is_datapad_body(&key.3) {
+            self.release_datapad_bodies();
         }
         let id = self.load(key.0, &key.3, false).map(|(id, _)| id);
         self.names.insert(key, id);

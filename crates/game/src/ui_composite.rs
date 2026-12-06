@@ -23,7 +23,8 @@ use bevy::render::render_resource::{
     BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
     Operations, Origin3d, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
     RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    TexelCopyTextureInfo, TextureAspect, TextureFormat, TextureSampleType,
+    TexelCopyTextureInfo, Texture, TextureAspect, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::GpuImage;
@@ -55,6 +56,15 @@ pub struct UiComposite {
     /// world alone with the brightness still applied (a photo mode
     /// screenshot: `photo_mode::bare_shot`).
     pub bare: bool,
+    /// The world drawn this frame is kept as a still, for the frames it
+    /// rests behind a docked menu (`ui_view::rest_scene`).
+    pub keep_world: bool,
+    /// The world is not drawn this frame, and the still kept last shows in
+    /// its place.
+    pub show_still: bool,
+    /// A menu is docked beside the world. The still is kept for as long, and
+    /// freed once no menu is docked.
+    pub docked: bool,
 }
 
 impl UiComposite {
@@ -69,6 +79,9 @@ impl UiComposite {
             tint: [0.0; 3],
             held: false,
             bare: false,
+            keep_world: false,
+            show_still: false,
+            docked: false,
         }
     }
 }
@@ -165,12 +178,22 @@ fn prepare(
     }
 }
 
+/// The world as last kept (`UiComposite::keep_world`), as large as the
+/// window's main texture and in its format.
+struct Still {
+    texture: Texture,
+    view: TextureView,
+    filled: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn composite(
     view: ViewQuery<(&ViewTarget, &UiComposite, &PipelineId)>,
     pipeline: Res<Pipeline>,
     cache: Res<PipelineCache>,
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
+    mut still: Local<Option<Still>>,
     mut ctx: RenderContext,
 ) {
     let (target, composite, id) = view.into_inner();
@@ -201,7 +224,49 @@ fn composite(
             screens.texture_descriptor.size,
         );
     }
+    if composite.docked {
+        let main = target.main_texture();
+        let fits = still.as_ref().is_some_and(|still| {
+            still.texture.size() == main.size() && still.texture.format() == main.format()
+        });
+        if !fits && !composite.keep_world {
+            *still = None;
+        } else if !fits {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some("ui_composite_world_still"),
+                size: main.size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: main.format(),
+                usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            *still = Some(Still {
+                texture,
+                view,
+                filled: false,
+            });
+        }
+        if composite.keep_world
+            && let Some(still) = still.as_mut()
+        {
+            ctx.command_encoder().copy_texture_to_texture(
+                main.as_image_copy(),
+                still.texture.as_image_copy(),
+                main.size(),
+            );
+            still.filled = true;
+        }
+    } else {
+        *still = None;
+    }
     let post = target.post_process_write();
+    let world = match still.as_ref() {
+        Some(still) if composite.show_still && still.filled => &still.view,
+        _ => post.source,
+    };
     let data = [
         composite.gamma,
         composite.progress,
@@ -224,7 +289,7 @@ fn composite(
         "ui_composite",
         &cache.get_bind_group_layout(&pipeline.layout),
         &BindGroupEntries::sequential((
-            post.source,
+            world,
             &screens.texture_view,
             &previous.texture_view,
             &pipeline.sampler,

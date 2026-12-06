@@ -19,9 +19,11 @@ pub mod feed;
 pub mod filter;
 pub mod floaty;
 pub mod galaxy_map;
+pub mod graphics;
 pub mod hud;
 pub mod join;
 pub mod journal;
+pub mod keep_settings;
 pub mod key_mapping;
 pub mod layout_test;
 pub mod loading;
@@ -38,7 +40,6 @@ pub mod party;
 pub mod pazaak;
 pub mod photo;
 pub mod report;
-pub mod resolution;
 pub mod save_load;
 pub mod status_summary;
 pub mod store;
@@ -174,10 +175,12 @@ pub const SCREENS: &[Registered] = &[
     screen("options_keymap", |vm| {
         boxed(key_mapping::KeyMapping::new(vm))
     }),
-    screen("options_resolution", |vm| {
-        boxed(resolution::Resolution::new(vm))
+    screen("options_graphics", |vm| boxed(graphics::Graphics::new(vm)))
+        .stands_in(graphics::stand_in),
+    screen(keep_settings::KEEP_SETTINGS, |_| {
+        boxed(keep_settings::KeepSettings::default())
     })
-    .stands_in(resolution::stand_in),
+    .stands_in(keep_settings::keep_stand_in),
     screen("main_menu", |_| boxed(main_menu::MainMenu)),
     screen("layout_test", |_| boxed(layout_test::LayoutTest::new())),
     screen("join", |_| boxed(join::Join::new())),
@@ -241,8 +244,6 @@ pub const SCREENS: &[Registered] = &[
     page("options_gameplay"),
     page("options_mouse"),
     page("options_controller"),
-    page("options_graphics"),
-    page("options_graphics_advanced"),
     page("options_interface"),
     page("options_sabers"),
     page("options_sound"),

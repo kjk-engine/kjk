@@ -19,6 +19,16 @@
 //!   them.
 //! - A list whose rows roll (the credits) rises with the frames' time; the
 //!   screen hears when its last row has gone.
+//! - A screen may move in or out (`Screen::motion`, the graphics menu's
+//!   datapad). While it moves, the stack takes no click or pointer move for
+//!   it. A key pressed while it arrives is kept and handled once the move
+//!   ends. A key pressed while it leaves for the screen under it is kept,
+//!   and that screen handles it once the move ends. A key pressed while it
+//!   leaves for play is dropped. A press of a control by its name made
+//!   while the screen leaves goes with the screen. Kept keys are handled
+//!   one a frame, before any press, and a click while they are handled is
+//!   dropped. A press waits for the next frame once a key, a click or
+//!   another press has opened or closed a screen.
 //! - A double click on a list's row presses the screen's button for it
 //!   (`Screen::primary`).
 //! - The controls sound as K1's (`GuiSound`): a click clicks, the focus
@@ -30,12 +40,14 @@ use fmt_odyssey::gui::{Control, Gui, Kind, Rect};
 
 use crate::assets::Assets;
 use crate::draw::{
-    DrawList, MenuWidth, Quad, Sizing, SmallFonts, TextScale, Textures, fit, image_aspect, sized,
-    window_to_layout,
+    DrawList, MenuWidth, Quad, Sizing, SmallFonts, TextScale, Textures, fit, fit_placed,
+    image_aspect, sized, window_to_layout,
 };
 use crate::edit::EditBox;
 use crate::input::{Key, UiInput};
 use crate::intent::{GuiSound, Intent};
+use crate::layout_files::Dock;
+use crate::motion::{Motion, Move};
 use crate::paint::{
     ControlState, Hint, ListView, Painter, Palette, arrow_at, flow_cell_at, proto_height,
     row_height, rows_that_fit,
@@ -124,6 +136,11 @@ pub trait Screen: Send + Sync {
     fn cancels(&self) -> bool {
         false
     }
+    /// The button whose words the pad's hint for Back shows, when Back does
+    /// what that button does. None shows Back or Cancel (`cancels`).
+    fn back_button(&self) -> Option<&str> {
+        None
+    }
     /// The button a pad's Menu presses: its OK, Done or Accept; none found
     /// (`ACCEPTS`), Menu closes it as Back does.
     fn accept(&self) -> Option<&str> {
@@ -193,6 +210,11 @@ pub trait Screen: Send + Sync {
     fn under(&self) -> Option<&str> {
         None
     }
+    /// The window's size in pixels, each frame before the stack loads the
+    /// screen's layout. A screen that draws another layout in a window of
+    /// another shape (the graphics menu, which leaves its datapad on a 4:3
+    /// window) changes what `layout` gives here.
+    fn window(&mut self, _window: (f32, f32), _vm: &ViewModel) {}
     /// Adjusts the layout once it is loaded (a box grown for its text).
     fn shape(&self, _gui: &mut Gui) {}
     /// True when the screen's view changed what `shape` makes (the action
@@ -269,6 +291,34 @@ pub trait Screen: Send + Sync {
     fn grown(&self) -> Vec<(&'static str, Grow)> {
         Vec::new()
     }
+    /// The stack opened it, `over` another screen or over nothing (a
+    /// console's `ui open`, a catalogue's story).
+    fn opened(&mut self, _over: bool) {}
+    /// What the player chose earlier in this visit to the menus. The stack
+    /// gives it when the screen opens and each frame before `window`.
+    fn recall(&mut self, _visit: &Visit) {}
+    /// Moves the screen's move in or out on by `dt` seconds, while it is
+    /// the top screen, and pushes into `out` what the screen does once the
+    /// move ends (closing itself).
+    fn advance(&mut self, _dt: f32, _out: &mut Vec<Intent>) {}
+    /// How the screen is drawn this frame while it moves in or out
+    /// (`crate::motion`). None while it stands still. The stack takes no
+    /// input for it while it moves.
+    fn motion(&self) -> Option<Motion> {
+        None
+    }
+}
+
+/// What the player chose earlier in one visit to the menus, from the first
+/// screen opened to the last one closed. The stack forgets it when the last
+/// screen closes, except `graphics_tab`, which lasts until the game closes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Visit {
+    /// The player chose the graphics menu's full-screen page over its
+    /// datapad (`screens::graphics`).
+    pub graphics_page: bool,
+    /// The graphics menu's tab that was open last.
+    pub graphics_tab: usize,
 }
 
 /// The pointer in a frame, as a screen that drags hears it
@@ -287,6 +337,8 @@ pub struct Pointer<'a> {
     pub press: bool,
     /// The main button is held down.
     pub held: bool,
+    /// The wheel's notches this frame, up positive.
+    pub notches: f32,
 }
 
 /// How far a control has grown beyond its extent in the layout
@@ -365,6 +417,13 @@ struct Entry {
     /// How much wider and taller `stretch` made the layout than it was
     /// read: (1, 1) when it was not stretched.
     stretch: (f32, f32),
+    /// Where its layout file places it in the window, when it says
+    /// (`layout_files::Dock`).
+    dock: Option<Dock>,
+    /// The shares of the window's width and height that a popup over a
+    /// docked screen is centred on. They are the middle of that screen's
+    /// glass, and are set at each step.
+    beside: Option<[f32; 2]>,
     /// `gui` as drawn and hit this frame, with the controls the screen
     /// grows (`Screen::grown`) at their size now; none when it grows none.
     drawn: Option<Gui>,
@@ -450,6 +509,10 @@ impl Placement {
 pub struct Frame {
     /// One list per open screen, bottom first.
     pub layers: Vec<DrawList>,
+    /// A page drawn over the layers while a screen moves in or out
+    /// (`Screen::motion`): the page it arrives from, fading out, or the
+    /// screen under it it leaves for, fading in.
+    pub over: Option<DrawList>,
     pub intents: Vec<Intent>,
     /// The interface sounds this frame made (`GuiSound`), in order.
     pub sounds: Vec<GuiSound>,
@@ -475,6 +538,9 @@ pub struct Stack {
     pub veil_world: bool,
     /// Tags to activate next frame (the console's `ui press`).
     presses: Vec<String>,
+    /// Tags to activate later, with the stack's clock at which each is
+    /// activated (`press_at`).
+    later: Vec<(String, f32)>,
     /// List rows to click next frame, and how many times each: once for a
     /// click, twice for the console's `ui double`.
     row_clicks: Vec<(String, usize, usize)>,
@@ -486,6 +552,18 @@ pub struct Stack {
     covered: bool,
     /// Its frames' layers carry each control's mark (`Stack::mark_controls`).
     marked: bool,
+    /// What the player chose in this visit to the menus (`Visit`).
+    visit: Visit,
+    /// The window's size at the last step, for a screen opened between
+    /// steps (`Screen::window`).
+    window: (f32, f32),
+    /// How the top screen moves this frame, while it moves (`Screen::motion`).
+    motion: Option<Motion>,
+    /// The keys pressed while the top screen moved, for once it stops.
+    held: Vec<Key>,
+    /// The page the top screen arrives from, as drawn the frame its move
+    /// began (`Move::Arrive`'s `from_page`).
+    before: Option<DrawList>,
 }
 
 const PULSE: f32 = 1.6;
@@ -496,6 +574,11 @@ const PULSING_LOW: f32 = 0.4;
 const PULSING_HALF: f32 = 0.75;
 /// How far a key moves a slider.
 const SLIDE: f32 = 0.05;
+/// The longest step, in seconds, that a screen moving in or out moves by
+/// in one frame (`Screen::advance`). A slow frame, such as the one that
+/// draws the world when the datapad arrives, then holds the move back
+/// rather than skipping part of it.
+const MOTION_STEP: f32 = 0.05;
 /// How dark what is under a popup gets, and the live world under the
 /// in-game screens.
 const VEIL: f32 = 0.8;
@@ -633,13 +716,12 @@ fn popup_named(gui: &Gui, name: &str) -> bool {
 /// The popups KOTOR 2's executable centres in the window once it has
 /// stretched them (`stretch`), by their layouts' names here: the message
 /// box (its question and message layout, and the datapad's), the save
-/// name box, the resolution list, the container, the skill information box
+/// name box, the container, the skill information box
 /// and the debug menus.
 const CENTRED: &[&str] = &[
     "confirm",
     "datapad",
     "savename",
-    "optresolution",
     "container",
     "skillinfo",
     "debug",
@@ -1067,11 +1149,17 @@ impl Stack {
             palette: Palette::K1,
             veil_world: false,
             presses: Vec::new(),
+            later: Vec::new(),
             row_clicks: Vec::new(),
             wheel: 0.0,
             down: false,
             covered: false,
             marked: false,
+            visit: Visit::default(),
+            window: (1920.0, 1080.0),
+            motion: None,
+            held: Vec::new(),
+            before: None,
         }
     }
 
@@ -1094,6 +1182,8 @@ impl Stack {
             text_size: 0.0,
             stretched: None,
             stretch: (1.0, 1.0),
+            dock: None,
+            beside: None,
             drawn: None,
             largest: BTreeMap::new(),
             focus: None,
@@ -1108,10 +1198,40 @@ impl Stack {
 
     pub fn pop(&mut self) {
         self.entries.pop();
+        self.forget_if_closed();
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.forget_if_closed();
+    }
+
+    /// The visit to the menus ends when the last screen closes, and what
+    /// the player chose in it is forgotten (`Visit`).
+    fn forget_if_closed(&mut self) {
+        if self.entries.is_empty() {
+            self.visit = Visit {
+                graphics_tab: self.visit.graphics_tab,
+                ..Visit::default()
+            };
+            self.motion = None;
+            self.held.clear();
+            self.before = None;
+            self.later.clear();
+            self.presses.clear();
+            self.row_clicks.clear();
+        }
+    }
+
+    /// What the player chose in this visit to the menus.
+    pub fn visit(&self) -> Visit {
+        self.visit
+    }
+
+    /// How the top screen moves in or out this frame, while it moves
+    /// (`crate::motion`).
+    pub fn motion(&self) -> Option<Motion> {
+        self.motion
     }
 
     /// Whether a screen named `name` is open.
@@ -1123,6 +1243,7 @@ impl Stack {
     /// those over them stay.
     pub fn close(&mut self, name: &str) {
         self.entries.retain(|entry| entry.screen.id().0 != name);
+        self.forget_if_closed();
     }
 
     /// The screen named `name` open when `want`, closed when not (as
@@ -1154,7 +1275,10 @@ impl Stack {
     /// screen.
     pub fn open(&mut self, name: &str, vm: &ViewModel) -> bool {
         match (self.factory)(name, vm) {
-            Some(screen) => {
+            Some(mut screen) => {
+                screen.opened(self.is_open());
+                screen.recall(&self.visit);
+                screen.window(self.window, vm);
                 self.push(screen);
                 true
             }
@@ -1166,8 +1290,11 @@ impl Stack {
     /// when there is no such screen.
     pub fn switch(&mut self, name: &str, vm: &ViewModel) -> bool {
         match (self.factory)(name, vm) {
-            Some(screen) => {
-                self.pop();
+            Some(mut screen) => {
+                self.entries.pop();
+                screen.opened(self.is_open());
+                screen.recall(&self.visit);
+                screen.window(self.window, vm);
                 self.push(screen);
                 true
             }
@@ -1266,9 +1393,25 @@ impl Stack {
         }
     }
 
-    /// Activates `tag` on the top screen next frame.
-    pub fn press(&mut self, tag: &str) {
+    /// Activates `tag` on the top screen next frame. With no screen open,
+    /// nothing takes the press, and it is dropped. Returns whether the press
+    /// was kept.
+    pub fn press(&mut self, tag: &str) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
         self.presses.push(tag.to_string());
+        true
+    }
+
+    /// Activates `tag` on the top screen once `seconds` have passed. With no
+    /// screen open, the press is dropped, as `press` drops it.
+    pub fn press_after(&mut self, tag: &str, seconds: f32) -> bool {
+        if self.entries.is_empty() {
+            return false;
+        }
+        self.later.push((tag.to_string(), self.clock + seconds));
+        true
     }
 
     /// Double-clicks row `row` of the top screen's list `tag` next frame,
@@ -1344,7 +1487,7 @@ impl Stack {
         let gui = entry.shown()?;
         let (width, height) = entry.frame(gui);
         let size = (width as f32, height as f32);
-        let at = window_to_layout(fit(input.window, size), size, input.pointer?)?;
+        let at = window_to_layout(entry.placed(input.window, size), size, input.pointer?)?;
         let at = [
             at[0] - gui.extent.left as f32,
             at[1] - gui.extent.top as f32,
@@ -1390,12 +1533,42 @@ impl Stack {
     /// Whether a screen as big as its frame (not a popup, not one the game
     /// shows by itself) is open.
     pub fn covers_world(&self) -> bool {
-        self.covers()
+        !self.top_docked() && self.has_full_screen()
+    }
+
+    /// How wide, in window pixels, the docked screen is in a window of
+    /// `window` pixels (`docked`). None when no screen is docked.
+    pub fn docked_width(&self, window: (f32, f32)) -> Option<f32> {
+        let entry = &self.entries[self.docked()?];
+        let (width, height) = entry.frame(entry.gui.as_ref()?);
+        let (scale, _) = fit(window, (width as f32, height as f32));
+        Some(width as f32 * scale)
+    }
+
+    /// The place in the stack of the screen docked to an edge of the window,
+    /// with the world visible beside it (`layout_files::Dock`): the top
+    /// screen, or the one under the popups on top. None when that screen
+    /// is not docked.
+    fn docked(&self) -> Option<usize> {
+        let at = self.entries.iter().rposition(|entry| {
+            entry.dock.is_some()
+                || entry.gui.as_ref().is_some_and(|gui| {
+                    let (width, height) = entry.frame(gui);
+                    gui.extent.width >= width && gui.extent.height >= height
+                })
+        })?;
+        self.entries[at].dock.is_some().then_some(at)
+    }
+
+    fn top_docked(&self) -> bool {
+        self.docked().is_some()
     }
 
     /// Whether a screen as big as its frame (not a popup, not one the game
-    /// shows by itself) is open.
-    fn covers(&self) -> bool {
+    /// shows by itself) is open. A docked top screen leaves the world in
+    /// view, and nothing under it is drawn.
+    /// Whether a screen as big as its frame is open, docked or not.
+    fn has_full_screen(&self) -> bool {
         self.entries.iter().any(|entry| {
             !entry.screen.quiet()
                 && entry.gui.as_ref().is_some_and(|gui| {
@@ -1463,6 +1636,7 @@ impl Stack {
                             None => {}
                         }
                         entry.screen.shape(&mut gui);
+                        entry.dock = assets.layout_dock(entry.screen.layout());
                         // The conversation is drawn outside the stack, and
                         // KOTOR 2 does not stretch its box either.
                         let name = entry.screen.layout();
@@ -1558,11 +1732,22 @@ impl Stack {
 
     fn step_at(&mut self, assets: &mut dyn Assets, vm: &ViewModel, input: &UiInput) -> Frame {
         self.clock += input.dt;
+        self.window = input.window;
+        let clock = self.clock;
+        let (due, later) = std::mem::take(&mut self.later)
+            .into_iter()
+            .partition(|(_, at)| *at <= clock);
+        self.later = later;
+        self.presses
+            .extend(due.into_iter().map(|(tag, _): (String, f32)| tag));
         let mut frame = Frame::default();
         let placed = Placement::of(vm, input.window);
+        let visit = self.visit;
+        for entry in &mut self.entries {
+            entry.screen.recall(&visit);
+            entry.screen.window(input.window, vm);
+        }
         self.load(assets, vm, placed, &mut frame, true);
-        let presses = std::mem::take(&mut self.presses);
-        let row_clicks = std::mem::take(&mut self.row_clicks);
         let mut intents = Vec::new();
         self.wheel += input.wheel;
         let notches = self.wheel.trunc();
@@ -1570,18 +1755,65 @@ impl Stack {
         if let Some(entry) = self.entries.last_mut() {
             entry.clock = self.clock;
             entry.regrow();
-            entry.handle(
-                assets,
-                vm,
-                input,
-                notches,
-                (&presses, &row_clicks),
-                &mut intents,
-            );
-            // As KOTOR 2's panels draw after the frame's input, the screen
-            // moves with the focus the input left.
-            let active = entry.active_tag().map(str::to_string);
-            entry.screen.animate(input.dt, active.as_deref());
+            let moving = entry.screen.motion();
+            entry
+                .screen
+                .advance(input.dt.min(MOTION_STEP), &mut intents);
+            // A screen that its move closes this frame takes none of its
+            // input. Keys kept during the move back to the screen under it
+            // are then that screen's.
+            let closing = moving.filter(|motion| motion.kind.closes());
+            match entry.screen.motion().or(closing) {
+                Some(motion) => {
+                    if motion.kind != Move::ToPlay {
+                        self.held.extend(input.keys.iter().cloned());
+                    }
+                    // Presses and row clicks name the closing screen's
+                    // controls, so they go with it.
+                    if closing.is_some() && entry.screen.motion().is_none() {
+                        self.presses.clear();
+                        self.row_clicks.clear();
+                    }
+                }
+                None => {
+                    // Keys kept through a move are handled one a frame,
+                    // before any press or click, so each reaches the screen
+                    // the one before left on top. A click then is dropped,
+                    // as during the move.
+                    let with_held;
+                    let (input, presses, row_clicks) = if self.held.is_empty() {
+                        (
+                            input,
+                            std::mem::take(&mut self.presses),
+                            std::mem::take(&mut self.row_clicks),
+                        )
+                    } else {
+                        let first = self.held.remove(0);
+                        self.held.extend(input.keys.iter().cloned());
+                        with_held = UiInput {
+                            keys: vec![first],
+                            text: String::new(),
+                            raw: Vec::new(),
+                            click: false,
+                            ..input.clone()
+                        };
+                        (&with_held, Vec::new(), Vec::new())
+                    };
+                    let pressed = entry.handle(
+                        assets,
+                        vm,
+                        input,
+                        notches,
+                        (&presses, &row_clicks),
+                        &mut intents,
+                    );
+                    self.presses.splice(0..0, presses.into_iter().skip(pressed));
+                    // As KOTOR 2's panels draw after the frame's input, the
+                    // screen moves with the focus the input left.
+                    let active = entry.active_tag().map(str::to_string);
+                    entry.screen.animate(input.dt, active.as_deref());
+                }
+            }
         }
         for intent in intents {
             match intent {
@@ -1602,6 +1834,7 @@ impl Stack {
                     }
                 }
                 Intent::CloseAll => self.clear(),
+                Intent::Remember(visit) => self.visit = visit,
                 Intent::Sound(sound) => frame.sounds.push(sound),
                 other => frame.intents.push(other),
             }
@@ -1609,9 +1842,14 @@ impl Stack {
         // A screen opened or swapped to this frame is drawn this frame: a
         // tab's swap must not show the world between.
         self.load(assets, vm, placed, &mut frame, false);
+        self.motion = self.entries.last().and_then(|entry| entry.screen.motion());
+        if self.motion.is_none() {
+            self.before = None;
+        }
         // KOTOR's in-game screens over the world: the first one opened and
-        // the last one closed are heard.
-        let covered = self.covers();
+        // the last one closed are heard. The datapad docked over the options
+        // page counts as a menu still open.
+        let covered = self.has_full_screen();
         if covered != self.covered && self.veil_world {
             frame.sounds.push(if covered {
                 GuiSound::PanelAdded
@@ -1624,7 +1862,36 @@ impl Stack {
         let blink = self.clock % 1.0 < 0.5;
         let count = self.entries.len();
         let stepped = assets.sizing();
+        let docked = self.docked();
+        let beside = self
+            .docked_width(input.window)
+            .map(|width| [width / 2.0 / input.window.0.max(1.0), 0.5]);
+        let motion = self.motion;
+        let from_page =
+            motion.is_some_and(|motion| motion.kind == Move::Arrive { from_page: true });
+        // The screen right under a moving docked screen fades over it. That
+        // is the options page it arrives from or leaves for.
+        let fading = motion
+            .filter(|motion| motion.page > 0.0 && !from_page)
+            .and(docked)
+            .and_then(|docked| docked.checked_sub(1));
+        // The docked screen's glass, in window pixels, and the radius of
+        // its corners, once it is drawn.
+        let mut glass: Option<([f32; 4], f32)> = None;
         for (at, entry) in self.entries.iter_mut().enumerate() {
+            entry.beside = beside.filter(|_| docked.is_some_and(|docked| at > docked));
+            // A popup over a datapad is centred on the datapad's screen.
+            if let (Some(_), Some(([x, y, w, h], _))) = (entry.beside, glass) {
+                entry.beside = Some([
+                    (x + w / 2.0) / input.window.0.max(1.0),
+                    (y + h / 2.0) / input.window.1.max(1.0),
+                ]);
+            }
+            // Under a docked screen the world shows, not the screens under it.
+            if docked.is_some_and(|docked| at < docked) && fading != Some(at) {
+                frame.layers.push(DrawList::default());
+                continue;
+            }
             // A press this frame may have loaded another layout, or changed
             // what the screen grows.
             entry.regrow();
@@ -1644,6 +1911,23 @@ impl Stack {
             let mut painter = brush.painter(assets, entry.source);
             painter.pulse = pulse;
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
+            out.left = entry.dock == Some(Dock::Left);
+            out.centre = entry.beside;
+            if docked == Some(at)
+                && let (Some(screen), Some(size)) = (out.glass, size)
+            {
+                let (scale, [x, y]) = fit_placed(input.window, size, out.left, None);
+                let [left, top, width, height] = screen.rect;
+                glass = Some((
+                    [
+                        x + left * scale,
+                        y + top * scale,
+                        width * scale,
+                        height * scale,
+                    ],
+                    screen.radius * scale,
+                ));
+            }
             // A menu narrower or shorter than the window has black bars
             // beside it, and nothing of it shows on them. Nor does anything
             // of a popup stretched in the same frame.
@@ -1654,7 +1938,8 @@ impl Stack {
             if let Some(size) = barred {
                 kept_in_frame(&mut out, size);
             }
-            if let (Some(gui), Some((w, h))) = (&entry.gui, size) {
+            // A docked screen has no veil, so the world shows beside it.
+            if let (Some(gui), Some((w, h)), None) = (&entry.gui, size, entry.dock) {
                 // Past the frame, to the window's edges whatever its shape
                 // and size: a frame is drawn at its own size, so a window
                 // can be many frames wide. A popup's veil over a menu with
@@ -1668,8 +1953,28 @@ impl Stack {
                         .insert(0, Quad::solid(veil(VEIL_REACH), [0.0, 0.0, 0.0, 1.0]));
                 } else if at > 0 && at + 1 == count {
                     let reach = if barred.is_some() { 0.0 } else { VEIL_REACH };
-                    out.quads
-                        .insert(0, Quad::solid(veil(reach), [0.0, 0.0, 0.0, VEIL]));
+                    // Over a datapad the veil covers its screen only, to the
+                    // rounded corners of its glass, so its frame and the
+                    // world beside it stay as bright.
+                    let quads = match (entry.beside, glass) {
+                        (Some(_), Some(([left, top, width, height], radius))) => {
+                            let (scale, [x, y]) =
+                                fit_placed(input.window, (w, h), false, entry.beside);
+                            crate::draw::rounded(
+                                [
+                                    (left - x) / scale,
+                                    (top - y) / scale,
+                                    width / scale,
+                                    height / scale,
+                                ],
+                                radius / scale,
+                                1.0 / scale,
+                                [0.0, 0.0, 0.0, VEIL],
+                            )
+                        }
+                        _ => vec![Quad::solid(veil(reach), [0.0, 0.0, 0.0, VEIL])],
+                    };
+                    out.quads.splice(0..0, quads);
                 } else if at == 0 && self.veil_world {
                     out.quads.insert(
                         0,
@@ -1691,11 +1996,39 @@ impl Stack {
                     .filter_map(|control| control.text.as_ref())
                     .find(|text| text.strref.is_some() || !text.text.is_empty())
                     .and_then(|text| text.color);
-                let reach = if barred.is_some() { 0.0 } else { VEIL_REACH };
+                let reach = if barred.is_some() || entry.dock.is_some() {
+                    0.0
+                } else {
+                    VEIL_REACH
+                };
                 painter.hint_bar((&vm.pad_kind, tint), &hints, size, reach, &mut out);
             }
             frame.refusals.append(&mut painter.refusals);
+            if let Some(motion) = motion {
+                if docked == Some(at) {
+                    crate::motion::place(&mut out, &motion);
+                }
+                if from_page && at + 1 == count && self.before.is_none() {
+                    self.before = Some(out.clone());
+                }
+                if fading == Some(at) {
+                    crate::motion::fade(&mut out, motion.page);
+                    frame.over = Some(out);
+                    frame.layers.push(DrawList::default());
+                    continue;
+                }
+            }
             frame.layers.push(out);
+        }
+        // The page the docked screen arrives from, as it was drawn the
+        // frame the move began, fading over it.
+        if let (Some(motion), Some(before)) = (motion, &self.before)
+            && docked.is_some_and(|docked| docked + 1 == count)
+            && motion.page > 0.0
+        {
+            let mut over = before.clone();
+            crate::motion::fade(&mut over, motion.page);
+            frame.over = Some(over);
         }
         assets.set_sizing(stepped);
         frame
@@ -1746,6 +2079,12 @@ impl Entry {
     /// controls (`drawn`), else as read.
     fn shown(&self) -> Option<&Gui> {
         self.drawn.as_ref().or(self.gui.as_ref())
+    }
+
+    /// Where its layout's frame of `size` sits in a window of `window`
+    /// pixels: its scale and its top left corner (`draw::fit_at`).
+    fn placed(&self, window: (f32, f32), size: (f32, f32)) -> (f32, [f32; 2]) {
+        fit_placed(window, size, self.dock == Some(Dock::Left), self.beside)
     }
 
     /// The frame its layout `gui` is drawn and hit in, in the layout's
@@ -1849,9 +2188,9 @@ impl Entry {
         notches: f32,
         (presses, row_clicks): (&[String], &[(String, usize, usize)]),
         out: &mut Vec<Intent>,
-    ) {
+    ) -> usize {
         let Some((gui, read)) = self.take_shown() else {
-            return;
+            return presses.len();
         };
         if self.screen.lists_anew() {
             self.lists.clear();
@@ -1891,7 +2230,7 @@ impl Entry {
             .map(|(tag, cursor)| (tag.clone(), (cursor.row, cursor.cell)))
             .collect();
         let start = out.len();
-        self.respond(&gui, textures, vm, input, notches, presses, out);
+        let pressed = self.respond(&gui, textures, vm, input, notches, presses, out);
         for (tag, row, clicks) in row_clicks {
             self.click_row(&gui, vm, tag, (*row, *clicks), out);
         }
@@ -1940,6 +2279,7 @@ impl Entry {
         }
         self.sync_lists(&gui, vm);
         self.put_back((gui, read));
+        pressed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1952,7 +2292,7 @@ impl Entry {
         notches: f32,
         presses: &[String],
         out: &mut Vec<Intent>,
-    ) {
+    ) -> usize {
         self.forget_scrolled(gui, vm);
         let targets = self.focusables(gui, vm);
         let valid = |tag: &str| targets.iter().any(|control| control.tag == tag);
@@ -1968,7 +2308,7 @@ impl Entry {
         let (width, height) = self.frame(gui);
         let size = (width as f32, height as f32);
         let pointed = input.pointer.and_then(|point| {
-            let at = window_to_layout(fit(input.window, size), size, point)?;
+            let at = window_to_layout(self.placed(input.window, size), size, point)?;
             Some([at[0] - origin[0], at[1] - origin[1]])
         });
         let under = pointed.and_then(|at| {
@@ -1981,6 +2321,7 @@ impl Entry {
             moved: input.moved,
             press: input.click,
             held: input.held,
+            notches,
         };
         self.screen.pointer(pointer, vm, out);
         // A left click on a control is the control's, not a press to bind.
@@ -1989,7 +2330,7 @@ impl Entry {
             .iter()
             .filter(|key| !(key.as_str() == LEFT_CLICK && under.is_some()));
         if raw.into_iter().any(|key| self.screen.raw(key, vm, out)) {
-            return;
+            return presses.len();
         }
         if input.moved && self.dragged.is_none() {
             self.nav = false;
@@ -2212,7 +2553,12 @@ impl Entry {
                 }
             }
         }
-        for tag in presses {
+        // A press waits for the next frame once this frame has opened or
+        // closed a screen, so that it reaches the screen then on top.
+        for (at, tag) in presses.iter().enumerate() {
+            if out.iter().any(changes_screens) {
+                return at;
+            }
             if gui.find(tag).is_some() {
                 self.focus = Some(tag.clone());
                 self.nav = true;
@@ -2221,6 +2567,7 @@ impl Entry {
                 self.activate(gui, vm, out);
             }
         }
+        presses.len()
     }
 
     /// A click on `tag` after the one before it on the same row and cell:
@@ -2566,12 +2913,19 @@ impl Entry {
             .filter(|control| control.kind == Kind::ListBox)?;
         let proto = list.proto.as_deref()?;
         let view = self.view_of(list, vm, textures).filter(|view| view.fit)?;
+        let (proto, room) = if !view.reads() {
+            (
+                proto.clone(),
+                list.extent.top + list.extent.height - proto.extent.top,
+            )
+        } else {
+            crate::paint::read_proto(textures, self.source, list, proto, &view)
+        };
         let heights = view
             .rows
             .iter()
-            .map(|row| row_height(textures, self.source, proto, true, &row.text) + list.padding)
+            .map(|row| row_height(textures, self.source, &proto, true, &row.text) + list.padding)
             .collect();
-        let room = list.extent.top + list.extent.height - proto.extent.top;
         Some((heights, room))
     }
 
@@ -2650,9 +3004,7 @@ impl Entry {
         let cursor = self.lists.get(tag).copied().unwrap_or(Cursor::default());
         let list = gui.find(tag)?;
         let view = self.view_of(list, vm, textures);
-        let by_lines = view
-            .as_ref()
-            .is_some_and(|view| view.fit && !view.pick && view.roll.is_none());
+        let by_lines = view.as_ref().is_some_and(ListView::reads);
         if by_lines && let Some((heights, room)) = self.fitted(gui, textures, vm, tag) {
             let total = (heights.iter().sum::<i32>() - list.padding).max(0);
             let above: i32 = heights.iter().take(cursor.first).sum();
@@ -2886,12 +3238,17 @@ impl Entry {
         {
             hints.push(hint(&["North"], words));
         }
-        let back = if self.screen.cancels() {
-            strings::CANCEL
-        } else {
-            strings::BACK
-        };
-        hints.push(hint(&["East"], strings::bytes(back)));
+        let back = self
+            .button(gui, vm, self.screen.back_button(), &[])
+            .and_then(|tag| words(&tag))
+            .unwrap_or_else(|| {
+                strings::bytes(if self.screen.cancels() {
+                    strings::CANCEL
+                } else {
+                    strings::BACK
+                })
+            });
+        hints.push(hint(&["East"], back));
         if let Some(words) = self
             .button(gui, vm, self.screen.accept(), ACCEPTS)
             .and_then(|tag| words(&tag))
@@ -3178,4 +3535,12 @@ impl Entry {
         out.size = (width as f32, height as f32);
         out.quads.extend(self.screen.quads(gui, vm, painter));
     }
+}
+
+/// Whether `intent` opens or closes a screen of the stack.
+fn changes_screens(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::Open(_) | Intent::OpenFor(..) | Intent::Close | Intent::Swap(_) | Intent::CloseAll
+    )
 }
