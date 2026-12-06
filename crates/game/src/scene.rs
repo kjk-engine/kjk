@@ -5838,7 +5838,7 @@ fn draw_blades(
                 tint: blade
                     .own
                     .map_or(Vec4::ZERO, |own| Vec3::from_array(own).extend(1.0)),
-                scale: Vec4::new(core_glow, glow, capsule::BEHIND_EMITTER, unit),
+                scale: Vec4::new(core_glow, glow, 0.0, unit),
                 growth: Vec4::new(fatter, 0.0, 0.0, 0.0),
             };
             if let Some(mut made) = capsules.get_mut(material)

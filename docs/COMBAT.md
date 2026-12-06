@@ -1874,10 +1874,11 @@ core quad showed it across its width. The glow is the sum of JA's glow
 sprites along the blade, each the glow texture by the distance from its
 centre, taken at 8 points near the ray. So seen from the side the blade is
 JA's, with the same widths, colours, softness and jitter, and a mod's own
-blade textures carry over. Seen from any other side it stays round, the end
-at the emitter too, and the glow fades out within a third of a sprite's
-radius behind the emitter instead of reaching back over the hilt and the
-hand. When the camera has a depth prepass (for soft particles, ambient
+blade textures carry over. Seen from any other side it stays round. Near
+the emitter the glow's sprites shrink to a quarter of their size, so the
+glow ends in a small rounded cap at the emitter instead of reaching back
+over the hilt and the hand. The sprites reach their full size two sprite
+radii along the blade. When the camera has a depth prepass (for soft particles, ambient
 occlusion or temporal anti-aliasing), the blade hides behind what is nearer
 by it, and its glow fades smoothly where a thumb or the hilt stands in front
 of the blade. Without one (multi-sample anti-aliasing), the shader writes
