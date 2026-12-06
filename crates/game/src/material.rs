@@ -2923,8 +2923,11 @@ pub fn phase5_probes() -> sim::probe::Checks {
             proj,
             Vec3::new(0.0, 0.0, 1.0),
         );
-        let mut state = crate::volumetrics::VolumetricState::default();
-        state.sun_dir = Vec4::new(0.0, 0.0, 1.0, 1.0); // behind camera -> culled
+        let mut state = crate::volumetrics::VolumetricState {
+            sun_dir: Vec4::new(0.0, 0.0, 1.0, 1.0), // behind camera -> culled
+            light_count: 3,
+            ..Default::default()
+        };
         // Light 0: far in-frustum (z=-20, r=2 -> min_dist=18)
         state.lights[0] = crate::volumetrics::VolLight {
             pos_radius: Vec4::new(1.0, 0.0, -20.0, 2.0),
@@ -2943,7 +2946,6 @@ pub fn phase5_probes() -> sim::probe::Checks {
             color_strength: Vec4::ONE,
             aim_cone: Vec4::ZERO,
         };
-        state.light_count = 3;
         let culled = crate::volumetrics::cull_volumetrics(
             &state,
             world_from_view,

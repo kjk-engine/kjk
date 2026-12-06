@@ -741,7 +741,7 @@ fn pack_uniform(
         [frame_count, light_count, debug_mode(), quality],
     );
     for i in 0..MAX_LIGHTS {
-        let light = lights_slice.get(i).copied().unwrap_or_default();
+        let light = lights_slice.get(i).copied().unwrap_or(VolLight::default());
         let to_c = light.pos_radius.truncate() - cam_pos;
         let radius = light.pos_radius.w.max(0.1);
         let c2_minus_r2 = to_c.length_squared() - radius * radius;
