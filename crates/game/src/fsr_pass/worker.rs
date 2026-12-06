@@ -152,13 +152,14 @@ const SHARED_NAMES: [&str; 3] = [
 /// Starts the thread. It runs until the render world drops its sender.
 pub(super) fn spawn(
     device: wgpu::Device,
+    pipeline_cache: Option<std::sync::Arc<wgpu::PipelineCache>>,
     requests: Receiver<Request>,
     contexts: Sender<ContextReply>,
     dispatches: Sender<DispatchReply>,
 ) {
     let spawned = std::thread::Builder::new()
         .name("fsr".into())
-        .spawn(move || run(&device, &requests, &contexts, &dispatches));
+        .spawn(move || run(&device, pipeline_cache, &requests, &contexts, &dispatches));
     if let Err(error) = spawned {
         warn!("fsr: the thread could not start: {error}");
     }
@@ -166,11 +167,15 @@ pub(super) fn spawn(
 
 fn run(
     device: &wgpu::Device,
+    pipeline_cache: Option<std::sync::Arc<wgpu::PipelineCache>>,
     requests: &Receiver<Request>,
     contexts: &Sender<ContextReply>,
     dispatches: &Sender<DispatchReply>,
 ) {
     let (backend, interface) = ffx_get_interface_wgpu(device);
+    if pipeline_cache.is_some() {
+        backend.borrow_mut().set_pipeline_cache(pipeline_cache);
+    }
     if fp16_off() {
         backend.borrow_mut().set_fp16_supported(false);
         info!("fsr: 16-bit shaders are off (KJK_FSR_FP16=off)");
