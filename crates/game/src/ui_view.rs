@@ -2638,7 +2638,12 @@ pub fn world_rest_probes() -> sim::probe::Checks {
     let run = |rest: &mut WorldRest, ms: &[f32], timing: bool, settling: bool| -> Vec<bool> {
         ms.iter()
             .map(|ms| {
-                rest.note_frame(ms / 1000.0, NOW, true, (timing, settling));
+                rest.note_frame(
+                    ms / 1000.0,
+                    NOW,
+                    true,
+                    &crate::graphics_guard::Measuring { timing, settling },
+                );
                 let live = rest.judge();
                 rest.drew_last = true;
                 live

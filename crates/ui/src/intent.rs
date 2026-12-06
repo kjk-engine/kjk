@@ -363,7 +363,7 @@ pub enum Intent {
     /// A setting changed: its key and value.
     Setting(String, String),
     /// The player's answer to "Keep these settings?" after a graphics
-    /// change slowed the game down (`screens::graphics::KeepSettings`):
+    /// change slowed the game down (`screens::keep_settings::KeepSettings`):
     /// true keeps the change, false puts the settings back.
     KeepGraphics(bool),
     /// Show the party's nth member on the in-game pages (`ViewModel::party`).
