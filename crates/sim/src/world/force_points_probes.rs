@@ -315,7 +315,15 @@ fn heal_uses_listed_cost() -> Result<String, String> {
     let caster = Sheet::dev_jedi();
     let got: Vec<Option<i32>> = cases
         .into_iter()
-        .map(|(row, _)| module.power_cost(row, &caster, true, [0.0; 3]))
+        .map(|(row, _)| {
+            module.power_cost(
+                row,
+                &caster,
+                true,
+                [0.0; 3],
+                crate::combat::force::Shapes::none(),
+            )
+        })
         .collect();
     let want = vec![Some(30), Some(30), Some(25), Some(20)];
     check(got == want, format!("costs {got:?}, want {want:?}"))

@@ -1090,6 +1090,11 @@ impl Save {
             &self.feat_labels,
             &level,
         );
+        // The companions' kept templates the level lacks, as `world` and an
+        // install add them, so that a playthrough resumed from a checkpoint
+        // plays as a loaded game does, and its recording replays
+        // (`Recording::play_checked` adds them too).
+        let level = crate::install::with_party_templates(level, &script.party);
         fitted_world(&snapshot, level, script, gone, powers_gone, feats_gone)
     }
 

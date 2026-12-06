@@ -18,6 +18,7 @@ fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
 sim = { path = "crates/sim" }
+sim_core = { path = "crates/sim_core" }
 original_find = { path = "crates/original_find" }
 original_hook = { path = "crates/original_hook" }
 collision = { path = "crates/collision" }
@@ -37,6 +38,7 @@ edit = { path = "crates/edit" }
 game = { path = "crates/game" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
+replay_corpus = { path = "crates/replay_corpus" }
 glam = "0.33.2"
 ragdoll = { path = "crates/ragdoll" }
 loose = { path = "crates/loose" }
@@ -79,6 +81,11 @@ console = { path = "crates/console" }
 commands = { path = "crates/commands" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# A Rust parser for `approved_tests::sim_areas`. Bevy's derive macros already
+# build all three, so the lock file gains no crate.
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+quote = { version = "1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
 tracing-chrome = "0.7"
 # The logs of the crates outside the game, which Bevy's own logger shows.

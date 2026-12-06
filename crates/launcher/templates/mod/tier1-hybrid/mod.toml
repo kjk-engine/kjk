@@ -12,3 +12,4 @@ rules = true
 records = true
 assets = false
 tsl_patch = false
+powers = false

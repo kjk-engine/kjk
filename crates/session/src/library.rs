@@ -591,6 +591,31 @@ fn static_library(
     })
 }
 
+/// The power shapes the profile's mods declare (`Source::power_shapes`),
+/// each label turned into the number of the `spells.2da` row it labels
+/// (`labels`, from `row_labels`), as `force::Shapes::declared` builds them.
+fn power_shapes(source: &dyn Source, labels: &[(u16, String)]) -> sim::combat::force::Shapes {
+    let declared = source.power_shapes();
+    sim::combat::force::Shapes::declared(
+        declared
+            .iter()
+            .map(|(label, shape, level)| (label.as_str(), shape.as_str(), *level)),
+        |label| {
+            labels
+                .iter()
+                .find(|(_, of)| of.eq_ignore_ascii_case(label))
+                .map(|(row, _)| *row)
+        },
+    )
+}
+
+/// The power shapes the mods of `source`'s profile declare, by the rows of
+/// its `spells.2da`. The level's library reads the same table
+/// (`Library::shapes`). The codex and the game's interface read it here.
+pub fn mod_power_shapes(source: &dyn Source) -> sim::combat::force::Shapes {
+    power_shapes(source, &row_labels(source, "spells"))
+}
+
 /// The module's compiled scripts and conversations: the scripts its hooks
 /// name (the module's, the area's, its objects') and those `hooked` (the
 /// creature templates' hooks), its traps' rows' scripts, the DLGs its objects speak and those of the
@@ -782,6 +807,7 @@ pub(crate) fn script_library(
         static_lib.spell_labels.clone(),
         static_lib.feat_labels.clone(),
     )
+    .with_shapes(power_shapes(source, &static_lib.spell_labels))
     .with_lent_icons(static_lib.lent_icons.clone(), lent_scripts)
     .with_dialogues(gathered.dialogues, voices)
     .with_camera_clips(clips)
