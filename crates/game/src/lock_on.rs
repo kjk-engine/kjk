@@ -858,15 +858,16 @@ fn steer(
     // (the line the camera looks along, `sim::combat::mind::crosshair`),
     // tilted up for an enemy close by (`lift`).
     let target = sim::math::scale(point.at, 1.0 / collision::UNIT);
-    let (pitch, _) = sim::combat::mind::aim(sim::combat::mind::crosshair(&ps), target);
+    let (pitch, sight_yaw) = sim::combat::mind::aim(sim::combat::mind::crosshair(&ps), target);
     let (_, yaw) = sim::combat::mind::aim(ps.origin, target);
-    // The camera keeps its own yaw, following the way the character faces
-    // the enemy with its give (`camera_follow`), so it stays behind the
-    // character rather than looking at it and the enemy from the side. It
-    // turns round the character by the difference from the character's
-    // facing (`camera_tune::steer`).
+    // The camera keeps its own yaw, following the line from the crosshair
+    // (the camera's own line, over the shoulder) to the enemy with its give
+    // (`camera_follow`), so the enemy stands in the middle of the screen
+    // whichever shoulder the camera is over. It turns round the character
+    // by the difference from the character's facing, which is the way from
+    // the character to the enemy (`camera_tune::steer`).
     let camera_yaw = lock.camera_yaw.unwrap_or(ps.view[1]);
-    let off = sim::combat::mind::turn(yaw, camera_yaw);
+    let off = sim::combat::mind::turn(sight_yaw, camera_yaw);
     // The lock gone to another enemy: one well inside the screen
     // (`Eye::well_inside`) takes the reticle alone. The camera does not turn
     // onto it, but tracks it where it stands on the screen (`LockOn::hold_off`).
@@ -893,14 +894,14 @@ fn steer(
             let share = if span > 0.0 { done / span } else { 1.0 };
             lock.camera_turn = (done < span).then_some((from, span, done));
             // Toward where the enemy stands now, so a moving one is met.
-            from + sim::combat::mind::turn(yaw, from) * glide(share)
+            from + sim::combat::mind::turn(sight_yaw, from) * glide(share)
         }
         // For an enemy the lock went to well inside the screen, the camera
         // does not turn onto it: it tracks it where it stood on the screen,
         // following its moves with the give as it follows any enemy.
         None => camera_follow(
             camera_yaw,
-            yaw - lock.hold_off.unwrap_or(0.0),
+            sight_yaw - lock.hold_off.unwrap_or(0.0),
             dt_ms / 1000.0,
         ),
     };
