@@ -149,9 +149,9 @@ fn look_toward(
 
 /// The fighting and moving keys a run's commands can hold (`ui key hold
 /// aim`), by the word that names each: [Aim] raises a blaster, [Attack]
-/// fires it, the movement keys move the character, and `switch` exchanges
-/// the weapon sets.
-const SCRIPTED_FIGHT: [(&str, Key); 7] = [
+/// fires it, the movement keys move the character, `switch` exchanges the
+/// weapon sets and `lock_on` locks onto an enemy or lets go (`lock_on`).
+const SCRIPTED_FIGHT: [(&str, Key); 8] = [
     ("aim", Key::Aim),
     ("attack", Key::Attack),
     ("forward", Key::Forward),
@@ -159,6 +159,7 @@ const SCRIPTED_FIGHT: [(&str, Key); 7] = [
     ("left", Key::Left),
     ("right", Key::Right),
     ("switch", Key::SwitchWeapons),
+    ("lock_on", Key::LockOn),
 ];
 
 /// The item key held, the presses due, what the player picked and what the

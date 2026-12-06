@@ -58,7 +58,8 @@ fn vignette(uv: vec2<f32>, amount: f32) -> f32 {
 // average is a half, and it falls to nothing at the reach. Doubled, and
 // raised to the power 1.5, it is the glow's strength. The glow is
 // strongest at the outline and fades out from it, it is never drawn inside
-// the outline, and it is never more than `GLOW_MOST` opaque.
+// the outline, nor over a body in front of the target, and it is never
+// more than `GLOW_MOST` opaque.
 const GLOW_REACH: f32 = 14.0;
 const GLOW_MOST: f32 = 0.75;
 const GLOW_RING_TAPS: i32 = 12;
@@ -71,7 +72,8 @@ fn glow(uv: vec2<f32>) -> vec2<f32> {
     }
     let size = vec2<f32>(textureDimensions(world));
     let reach = GLOW_REACH * size.y / 1080.0;
-    let inside = textureSampleLevel(glow_mask, mask_sampler, uv, 0.0).rg;
+    let here = textureSampleLevel(glow_mask, mask_sampler, uv, 0.0);
+    let inside = here.rg;
     var sum = inside * 0.5;
     var weights = 0.5;
     for (var ring = 1; ring <= 3; ring++) {
@@ -92,7 +94,11 @@ fn glow(uv: vec2<f32>) -> vec2<f32> {
     // Inside the outline the glow is taken away. The mask is read at half
     // the window's size, so the outline's edge is soft over a pixel or two.
     let outside = vec2(1.0) - smoothstep(vec2(0.35), vec2(0.75), inside);
-    return pow(spread, vec2(1.5)) * outside * GLOW_MOST * levels;
+    // Nor is it drawn over a body that stands in front of the target: the
+    // mask's blue channel, where no outline lies over it
+    // (`GlowMaterial::occluder`).
+    let body = smoothstep(0.35, 0.75, here.b) * (1.0 - smoothstep(0.35, 0.75, max(inside.x, inside.y)));
+    return pow(spread, vec2(1.5)) * outside * (1.0 - body) * GLOW_MOST * levels;
 }
 
 // `colour` shone onto `under` as much as `amount`: a screen blend, which

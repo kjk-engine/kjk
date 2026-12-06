@@ -97,6 +97,12 @@ impl Slot {
 #[derive(Resource)]
 struct Glows {
     slots: [Slot; 2],
+    /// Each drawn body that is not a glowing target, and the depth-only
+    /// copies of its meshes (the mesh, its copy) that hide the target's
+    /// outline wherever the body stands in front of it.
+    occluders: std::collections::BTreeMap<Entity, Vec<(Entity, Entity)>>,
+    /// The occluders' material (`GlowMaterial::occluder`).
+    occluder: Option<Handle<GlowMaterial>>,
     camera: Option<Entity>,
     mask: Option<Handle<Image>>,
 }
@@ -105,6 +111,8 @@ impl Default for Glows {
     fn default() -> Glows {
         Glows {
             slots: [Slot::empty(), Slot::empty()],
+            occluders: std::collections::BTreeMap::new(),
+            occluder: None,
             camera: None,
             mask: None,
         }
@@ -177,7 +185,10 @@ fn fade(
         ResMut<Assets<Image>>,
     ),
     mut composites: Query<&mut UiComposite>,
-    mut cameras: Query<&mut Camera, With<MaskCamera>>,
+    (mut cameras, roots): (
+        Query<&mut Camera, With<MaskCamera>>,
+        Option<Res<crate::cast::BodyRoots>>,
+    ),
 ) {
     let glows = &mut *glows;
     let seconds = time.delta_secs();
@@ -217,13 +228,21 @@ fn fade(
             .clone();
         cover(
             root,
-            slot,
-            &material,
+            &mut slot.copies,
+            (&material, false),
             (&children, &meshes, &odyssey),
             &mut commands,
         );
     }
     let showing = glows.slots.iter().any(|slot| slot.level > 0.0);
+    occlude(
+        glows,
+        showing,
+        roots.as_deref(),
+        &mut materials,
+        (&children, &meshes, &odyssey, &copies),
+        &mut commands,
+    );
     if showing && glows.camera.is_none() {
         let mask = images.add(Image::new_target_texture(
             1,
@@ -279,13 +298,69 @@ fn fade(
     }
 }
 
+/// Keeps a depth-only copy (`GlowMaterial::occluder`) on the solid meshes of
+/// every drawn body that is not a glowing target, while a glow shows: the
+/// player's own, the party's and everyone else's. The glow's camera draws
+/// them first, so the target's outline is hidden wherever one of them
+/// stands in front of the target, and the glow is not painted over them.
+/// A body that becomes a target loses its copies, and a body that is no
+/// longer drawn takes its copies with it.
+fn occlude(
+    glows: &mut Glows,
+    showing: bool,
+    roots: Option<&crate::cast::BodyRoots>,
+    materials: &mut Assets<GlowMaterial>,
+    (children, meshes, odyssey, copies): (
+        &Query<&Children>,
+        &SceneMeshes,
+        &Assets<OdysseyMaterial>,
+        &Query<(), With<MaskCopy>>,
+    ),
+    commands: &mut Commands,
+) {
+    let targets: Vec<Entity> = glows.slots.iter().filter_map(|slot| slot.root).collect();
+    let bodies: Vec<Entity> = roots
+        .filter(|_| showing)
+        .map(|roots| roots.0.values().copied().collect())
+        .unwrap_or_default();
+    glows.occluders.retain(|root, covered| {
+        let kept = bodies.contains(root) && !targets.contains(root);
+        if !kept {
+            for (_, copy) in covered.drain(..) {
+                if let Ok(mut copy) = commands.get_entity(copy) {
+                    copy.despawn();
+                }
+            }
+        }
+        kept
+    });
+    if bodies.is_empty() {
+        return;
+    }
+    let material = glows
+        .occluder
+        .get_or_insert_with(|| materials.add(GlowMaterial::occluder()))
+        .clone();
+    for root in bodies.into_iter().filter(|root| !targets.contains(root)) {
+        let covered = glows.occluders.entry(root).or_default();
+        covered.retain(|(_, copy)| copies.contains(*copy));
+        cover(
+            root,
+            covered,
+            (&material, true),
+            (children, meshes, odyssey),
+            commands,
+        );
+    }
+}
+
 /// Puts a mask copy on every mesh under `root` that has none yet. A mesh is
 /// copied when it is solid or blended. A mesh that only adds light (a glow,
 /// a flame, a saber's blade) is not part of the outline.
 fn cover(
     root: Entity,
-    slot: &mut Slot,
-    material: &Handle<GlowMaterial>,
+    covered: &mut Vec<(Entity, Entity)>,
+    (material, solid_only): (&Handle<GlowMaterial>, bool),
     (children, meshes, odyssey): (&Query<&Children>, &SceneMeshes, &Assets<OdysseyMaterial>),
     commands: &mut Commands,
 ) {
@@ -293,10 +368,10 @@ fn cover(
         let Ok((mesh, made, skin, _)) = meshes.get(entity) else {
             continue;
         };
-        let outlined = odyssey
-            .get(&made.0)
-            .is_some_and(|made| made.surface.is_opaque() || made.surface == Surface::Blend);
-        if !outlined || slot.copies.iter().any(|(covered, _)| *covered == entity) {
+        let outlined = odyssey.get(&made.0).is_some_and(|made| {
+            made.surface.is_opaque() || (!solid_only && made.surface == Surface::Blend)
+        });
+        if !outlined || covered.iter().any(|(mesh, _)| *mesh == entity) {
             continue;
         }
         let mut copy = commands.spawn((
@@ -312,7 +387,7 @@ fn cover(
         }
         let copy = copy.id();
         commands.entity(entity).add_child(copy);
-        slot.copies.push((entity, copy));
+        covered.push((entity, copy));
     }
 }
 
