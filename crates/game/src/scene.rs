@@ -400,6 +400,7 @@ impl Plugin for ScenePlugin {
             ))
             .add_plugins((
                 crate::light_probes::LightProbesPlugin,
+                crate::saber_capsule::SaberCapsulePlugin,
                 crate::ray_structures::RayStructuresPlugin,
                 crate::effects_quality::EffectsQualityPlugin,
                 crate::ambient_occlusion::AmbientOcclusionPlugin,
@@ -1457,6 +1458,10 @@ pub(crate) struct Stores<'a> {
     /// Emitters' particle lists (`model_fx::Spray`).
     pub buffers: &'a mut Assets<ShaderBuffer>,
     pub sway: &'a mut crate::dangly::SwaySlots,
+    /// Blades drawn as tubes (`saber_capsule`), and the box and materials
+    /// they share.
+    pub capsules: &'a mut Assets<crate::saber_capsule::CapsuleMaterial>,
+    pub looks: &'a mut crate::saber_capsule::Looks,
 }
 
 /// The asset stores as a system takes them.
@@ -1468,6 +1473,8 @@ pub(crate) struct ModelAssets<'w> {
     bindposes: ResMut<'w, Assets<SkinnedMeshInverseBindposes>>,
     buffers: ResMut<'w, Assets<ShaderBuffer>>,
     sway: ResMut<'w, crate::dangly::SwaySlots>,
+    capsules: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
+    looks: ResMut<'w, crate::saber_capsule::Looks>,
 }
 
 impl ModelAssets<'_> {
@@ -1482,6 +1489,8 @@ impl ModelAssets<'_> {
                 bindposes: &mut self.bindposes,
                 buffers: &mut self.buffers,
                 sway: &mut self.sway,
+                capsules: &mut self.capsules,
+                looks: &mut self.looks,
             },
         )
     }
@@ -2827,7 +2836,33 @@ impl<'t> Spawner<'t> {
         for (mesh, material) in parts {
             glow_parts.push((mesh, material));
         }
-        if !spec.trail_only && shipped.is_empty() {
+        // A blade whose textures are missing keeps JA's sprites, as a tube
+        // would draw a hard white cylinder without them.
+        let capsule_textures = match (
+            self.textures.get(spec.glow.as_str()),
+            self.textures.get(spec.core.as_str()),
+        ) {
+            (Some(glow), Some(core))
+                if !spec.trail_only && shipped.is_empty() && crate::saber_capsule::enabled() =>
+            {
+                Some((glow.clone(), core.clone()))
+            }
+            _ => None,
+        };
+        let capsule = capsule_textures.map(|(glow, core)| {
+            use crate::saber_capsule::Part;
+            (
+                stores.looks.mesh(stores.meshes),
+                Part::ALL.map(|part| {
+                    let material =
+                        stores
+                            .looks
+                            .material(stores.capsules, (&glow, &core), own, part);
+                    (part, material)
+                }),
+            )
+        });
+        if !spec.trail_only && shipped.is_empty() && capsule.is_none() {
             glow_parts.push(glow.drawn());
             glow_parts.push(core.drawn());
         }
@@ -2840,6 +2875,7 @@ impl<'t> Spawner<'t> {
         }
         let mut glow_entities = Vec::with_capacity(glow_parts.len());
         let mut trail_entities = Vec::with_capacity(trail_parts.len());
+        let mut capsule_parts = Vec::new();
         let parent = commands
             .spawn((SceneEntity, Transform::IDENTITY, Visibility::default()))
             .with_children(|blade| {
@@ -2856,6 +2892,26 @@ impl<'t> Spawner<'t> {
                         ))
                         .id();
                     glow_entities.push(id);
+                }
+                if let Some((mesh, parts)) = capsule {
+                    for (part, material) in parts {
+                        let entity = blade
+                            .spawn((
+                                Mesh3d(mesh.clone()),
+                                MeshMaterial3d(material.clone()),
+                                Transform::IDENTITY,
+                                Visibility::Hidden,
+                                UNIT_BOX,
+                                bevy::camera::visibility::NoAutoAabb,
+                                crate::legacy_blend::DynamicLegacyBounds::Empty,
+                            ))
+                            .id();
+                        capsule_parts.push(CapsulePart {
+                            part,
+                            entity,
+                            material,
+                        });
+                    }
                 }
                 for (mesh, material) in trail_parts {
                     let id = blade
@@ -2901,6 +2957,7 @@ impl<'t> Spawner<'t> {
             trail_entities,
             shipped,
             reach: spec.reach,
+            capsule: capsule_parts,
         });
     }
 }
@@ -4457,7 +4514,24 @@ struct Blade {
     shipped: Vec<Shipped>,
     /// How far the shipped blade's core reaches (`BladeSpec::reach`).
     reach: f32,
+    /// The core and the glow drawn as tubes (`saber_capsule`), in place of
+    /// JA's glow sprites and core quad. It is empty when the blade draws
+    /// those.
+    capsule: Vec<CapsulePart>,
 }
+
+/// One tube of a blade drawn by `saber_capsule`.
+struct CapsulePart {
+    part: crate::saber_capsule::Part,
+    entity: Entity,
+    material: Handle<crate::saber_capsule::CapsuleMaterial>,
+}
+
+/// The bounds of `saber_capsule::unit_box`.
+const UNIT_BOX: bevy::camera::primitives::Aabb = bevy::camera::primitives::Aabb {
+    center: bevy::math::Vec3A::ZERO,
+    half_extents: bevy::math::Vec3A::ONE,
+};
 
 /// One mesh of a blade a mod ships: its vertices in the hilt's space, and
 /// the mesh asset each frame writes where the hilt holds them.
@@ -4946,12 +5020,14 @@ fn flicker(seconds: f32, salt: u32) -> f32 {
 /// Draws every saber blade this frame as JA's client draws one: a live
 /// blade grows and shrinks with its ignition and leaves a trail key each
 /// frame, a recorded one follows its clip's length and shown ranges. A lit
-/// blade is a row of camera-facing glow sprites from the tip back to the
-/// hilt, each a little larger than the last, a larger sprite at the hilt,
-/// and a core quad from the tip to a unit behind the hilt turned to face
-/// the eye; the radii jitter a little each frame, and a blade still growing
-/// or shrinking is drawn thicker. A blade its mod ships is its own meshes
-/// instead, stretched along the blade to its length now. Fills
+/// blade is two tubes from the hilt to the tip, a core and a glow
+/// (`saber_capsule`). With `KJK_SABER_BLADE=sprites`, or when its textures
+/// are missing, it is JA's row of camera-facing glow sprites from the tip
+/// back to the hilt, each a little larger than the last, a larger sprite at
+/// the hilt, and a core quad from the tip to a unit behind the hilt turned to
+/// face the eye. The radii jitter a little each frame, and a blade still
+/// growing or shrinking is drawn thicker. A blade its mod ships is its own
+/// meshes instead, stretched along the blade to its length now. Fills
 /// `DrawnBlades` and the `blade_ends` dump fact. Nothing happens without
 /// exactly one scene camera.
 #[allow(clippy::too_many_arguments)]
@@ -4974,6 +5050,7 @@ fn draw_blades(
         Without<FlyCamera>,
     >,
     (mut lights, mut facts): (ResMut<BladeLights>, ResMut<DumpFacts>),
+    mut capsules: ResMut<Assets<crate::saber_capsule::CapsuleMaterial>>,
 ) {
     let Ok(camera) = cameras.single() else {
         return;
@@ -5136,7 +5213,8 @@ fn draw_blades(
                         *asset = blade_mesh(Vec::new(), Vec::new());
                     }
                 }
-                for &entity in &blade.glow_entities {
+                let tubes = blade.capsule.iter().map(|part| part.entity);
+                for entity in blade.glow_entities.iter().copied().chain(tubes) {
                     if let Ok((mut vis, mut xf, mut gxf, mut aabb, mut bounds)) =
                         part_vis.get_mut(entity)
                     {
@@ -5209,6 +5287,40 @@ fn draw_blades(
         };
         // The radii jitter by up to 7.5 %.
         let range = blade.radius * 0.075;
+
+        // The tubes, with JA's sprite and core sizes jittering as they do
+        // below.
+        if !blade.capsule.is_empty() {
+            use crate::saber_capsule::Part;
+            let r = (blade.radius - range + flicker(seconds, salt) * range) * fatter * unit;
+            let w = (blade.radius / 3.0 + flicker(seconds, salt + 2) * range) * fatter * unit;
+            let enhanced = crate::rolloff::enhanced_in_shaders();
+            for tube in &blade.capsule {
+                let (radius, glow) = match tube.part {
+                    Part::Core => (w, BLADE_CORE_GLOW),
+                    Part::Glow => (r, BLADE_GLOW),
+                };
+                let brightness = if enhanced { glow } else { 1.0 };
+                let placed = crate::saber_capsule::placed(origin, start, radius);
+                if let Ok((mut vis, mut xf, mut gxf, mut aabb, mut bounds)) =
+                    part_vis.get_mut(tube.entity)
+                {
+                    vis.set_if_neq(Visibility::Inherited);
+                    xf.set_if_neq(placed);
+                    gxf.set_if_neq(GlobalTransform::from(placed));
+                    aabb.set_if_neq(UNIT_BOX);
+                    bounds.set_if_neq(crate::legacy_blend::DynamicLegacyBounds::Box(UNIT_BOX));
+                }
+                if capsules
+                    .get(&tube.material)
+                    .is_some_and(|made| made.capsule.brightness != brightness)
+                    && let Some(mut made) = capsules.get_mut(&tube.material)
+                {
+                    made.capsule.brightness = brightness;
+                }
+            }
+            continue;
+        }
 
         // The glow: sprites from the tip back to the hilt, then one at it.
         let mut positions = Vec::new();
