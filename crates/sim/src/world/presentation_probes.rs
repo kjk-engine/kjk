@@ -572,6 +572,8 @@ pub fn probes() -> Checks {
         ("door_sound_datapad", objects_check()),
         ("enable_rendering", enable_rendering_check()),
         ("enable_rendering_as_made", made_hidden_check()),
+        ("will_not_render_starts_hidden", will_not_render_check()),
+        ("invisible_sneak_attack", invisible_sneak_attack_check()),
         ("enable_rendering_then_appearance", render_then_look_check()),
         ("pc_heartbeat_applies_feat_bonus", pc_heartbeat_check()),
     ]
@@ -1050,6 +1052,231 @@ fn made_hidden_check() -> Result<String, String> {
     check(
         made.iter().all(|(_, hidden)| *hidden == Some(true)),
         format!("hidden as made: {made:?}"),
+    )
+}
+
+/// A creature whose template sets `WillNotRender` starts hidden and
+/// untargetable, both when placed in the module and when spawned via
+/// `CreateObject`, and `EnableRendering(TRUE)` reveals it.
+fn will_not_render_check() -> Result<String, String> {
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let at = |x, y| crate::determinism::ground_point(x, y, 0.0);
+    let mut placed_assassin = ObjectData::unknown("placed_ass", at(3.0, 0.0), 0.0);
+    placed_assassin.tag = "placed_ass".into();
+    placed_assassin.will_not_render = true;
+    data.placements.push(Placement::Own(placed_assassin));
+
+    let mut made_tpl = ObjectData::unknown("made_ass", [0.0; 3], 0.0);
+    made_tpl.tag = "made_ass".into();
+    made_tpl.will_not_render = true;
+
+    let cat = r#"
+int OBJECT_TYPE_CREATURE = 1;
+object GetObjectByTag(string sTag, int nNth=0);
+location Location(vector vPosition, float fOrientation);
+vector Vector(float x=0.0f, float y=0.0f, float z=0.0f);
+object CreateObject(int nObjectType, string sTemplate, location lLocation, int bUseAppearAnimation=0);
+void EnableRendering(object oObject, int bEnable=1);
+"#;
+    let spawn = {
+        let mut asm = Asm::default();
+        asm.op(int(0));
+        asm.op(float(0.0));
+        asm.op(float(0.0))
+            .op(float(2.0))
+            .op(float(3.0))
+            .op(call(2, 3));
+        asm.op(call(1, 2));
+        asm.op(text("made_ass"));
+        asm.op(int(1));
+        asm.op(call(3, 4)).op(Op::MovSp(-4)).op(Op::Retn);
+        asm.build()
+    };
+    let reveal = {
+        let mut asm = Asm::default();
+        asm.op(int(1));
+        asm.op(int(0)).op(text("placed_ass")).op(call(0, 2));
+        asm.op(call(4, 2));
+        asm.op(int(1));
+        asm.op(int(0)).op(text("made_ass")).op(call(0, 2));
+        asm.op(call(4, 2)).op(Op::Retn);
+        asm.build()
+    };
+    let lib = crate::probe::library(cat, vec![("spawn_ass", spawn), ("reveal_ass", reveal)])
+        .with_creatures(std::collections::BTreeMap::from([(
+            "made_ass".to_string(),
+            std::sync::Arc::new(made_tpl),
+        )]));
+    let level = ground.with_module(data).with_scripts(lib);
+    let mut world = SimWorld::new(
+        crate::WorldConfig {
+            seed: 1,
+            seats: 1,
+            wanderers: 0,
+            spawn: [0.0; 3],
+            yaw: 0.0,
+            sheet: crate::combat::Sheet::dev_soldier(),
+            guests: crate::Guests::Avatars,
+        },
+        level.clone(),
+    )
+    .map_err(|error| error.to_string())?;
+    let (s0, _) = step(&mut world);
+    let placed_idx = s0
+        .entities
+        .iter()
+        .find_map(|e| match e.kind {
+            crate::Kind::Object(ObjectKind::Creature, idx) => Some(idx),
+            _ => None,
+        })
+        .ok_or("no placed assassin")?;
+    let placed_start = (
+        hidden_in(&s0, ObjectKind::Creature, placed_idx),
+        targetable(&level, &s0, ObjectKind::Creature, placed_idx),
+    );
+    run(&mut world, "spawn_ass");
+    let (s1, _) = step(&mut world);
+    let made_idx = s1
+        .entities
+        .iter()
+        .find_map(|e| match e.kind {
+            crate::Kind::Object(ObjectKind::Creature, idx) if idx != placed_idx => Some(idx),
+            _ => None,
+        })
+        .ok_or("no made assassin")?;
+    let made_start = (
+        hidden_in(&s1, ObjectKind::Creature, made_idx),
+        targetable(&level, &s1, ObjectKind::Creature, made_idx),
+    );
+    let (s2, _) = run(&mut world, "reveal_ass");
+    let placed_after = (
+        hidden_in(&s2, ObjectKind::Creature, placed_idx),
+        targetable(&level, &s2, ObjectKind::Creature, placed_idx),
+    );
+    let made_after = (
+        hidden_in(&s2, ObjectKind::Creature, made_idx),
+        targetable(&level, &s2, ObjectKind::Creature, made_idx),
+    );
+    check(
+        placed_start == (Some(true), false)
+            && made_start == (Some(true), false)
+            && placed_after == (Some(false), true)
+            && made_after == (Some(false), true),
+        format!("placed {placed_start:?}->{placed_after:?}, made {made_start:?}->{made_after:?}"),
+    )
+}
+
+/// An invisible attacker (`EffectInvisibility(INVISIBILITY_TYPE_NORMAL)`) is
+/// untargetable by a player without True Seeing, deals sneak attack damage on
+/// its ambush blow even against a player-controlled character, and drops
+/// normal invisibility once the attack lands.
+fn invisible_sneak_attack_check() -> Result<String, String> {
+    use crate::combat::Sheet;
+    use crate::combat::effects::{INVISIBLE_NORMAL, Modifies};
+    use crate::combat::sheet::{factions, feats};
+
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let at = |x, y| crate::determinism::ground_point(x, y, 0.0);
+    let mut assassin = Sheet::dev_soldier();
+    assassin.faction = factions::HOSTILE_1;
+    assassin.bab = 20;
+    assassin.abilities = [10, 14, 14, 10, 10, 10];
+    assassin.feats = feats::SNEAK_ATTACK
+        .iter()
+        .fold(assassin.feats, |all, &row| all.with(row));
+    assassin.weapons = [None; 2];
+    let mut placed = ObjectData::creature("ambusher", "ambusher", at(-2.0, 0.0), assassin);
+    placed.senses = Some(crate::module::Senses {
+        sight: 20.0,
+        hearing: 10.0,
+    });
+    data.entry.position = at(-3.2, 0.0);
+    data.placements.push(Placement::Own(placed));
+    data.repute = crate::module::Repute::at_war([factions::HOSTILE_1, factions::PLAYER]);
+
+    let cat = r#"
+int INVISIBILITY_TYPE_NORMAL = 1;
+object GetObjectByTag(string sTag, int nNth=0);
+effect EffectInvisibility(int nInvisibilityType);
+void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration=0.0f);
+object GetFirstPC();
+void ActionAttack(object oAttackee, int bPassive=0);
+"#;
+    let cloak = {
+        let mut asm = Asm::default();
+        asm.op(float(0.0));
+        asm.op(int(0)).op(text("ambusher")).op(call(0, 2));
+        asm.op(int(i32::from(INVISIBLE_NORMAL))).op(call(1, 1));
+        asm.op(int(2));
+        asm.op(call(2, 4)).op(Op::Retn);
+        asm.build()
+    };
+    let attack = {
+        let mut asm = Asm::default();
+        asm.op(int(0));
+        asm.op(call(3, 0));
+        asm.op(call(4, 2)).op(Op::Retn);
+        asm.build()
+    };
+    let lib = crate::probe::library(cat, vec![("cloak", cloak), ("attack", attack)]);
+    let level = ground.with_module(data).with_scripts(lib);
+    let mut pc_sheet = Sheet::dev_soldier();
+    pc_sheet.faction = factions::PLAYER;
+    pc_sheet.max_hp = 500;
+    pc_sheet.defence = 0;
+    pc_sheet.abilities = [10, 10, 10, 10, 10, 10];
+    let mut world = SimWorld::new(
+        crate::WorldConfig {
+            seed: 7,
+            seats: 1,
+            wanderers: 0,
+            spawn: at(-3.2, 0.0),
+            yaw: 0.0,
+            sheet: pc_sheet,
+            guests: crate::Guests::Avatars,
+        },
+        level.clone(),
+    )
+    .map_err(|error| error.to_string())?;
+    step(&mut world);
+    run(&mut world, "cloak");
+    let (cloaked, _) = step(&mut world);
+    let (ambusher_id, idx) = cloaked
+        .entities
+        .iter()
+        .find_map(|e| match e.kind {
+            crate::Kind::Object(ObjectKind::Creature, idx) => Some((e.id, idx)),
+            _ => None,
+        })
+        .ok_or("no ambusher")?;
+    let untargetable_while_invis = !targetable(&level, &cloaked, ObjectKind::Creature, idx);
+    let pc_before = player(&cloaked).and_then(|e| e.fighter).map_or(0, |f| f.hp);
+    run_for(&mut world, "attack", ObjectId(ambusher_id.0));
+    let mut snap = cloaked;
+    let mut hit_drop = 0i32;
+    let mut broke_invis = false;
+    for _ in 0..400 {
+        snap = step(&mut world).0;
+        let hp = player(&snap).and_then(|e| e.fighter).map_or(0, |f| f.hp);
+        if hp < pc_before {
+            hit_drop = pc_before - hp;
+            broke_invis = object_at(&snap, ObjectKind::Creature, idx)
+                .and_then(|e| e.fighter)
+                .is_some_and(|f| !f.effects.invisible(snap.time_ms).0);
+            break;
+        }
+    }
+    // Bare hands (1d4, STR 10 -> 1..4 HP, at most 800 hundredths even on a
+    // crit) cannot reach 1100; 10d6 Sneak Attack adds +10..60 HP (+1000..6000).
+    let targetable_after = targetable(&level, &snap, ObjectKind::Creature, idx);
+    let _ = Modifies::Invisibility;
+    check(
+        untargetable_while_invis && broke_invis && targetable_after && hit_drop >= 1100,
+        format!(
+            "untargetable {untargetable_while_invis}, broke_invis {broke_invis}, targetable_after {targetable_after}, hit_drop {hit_drop}"
+        ),
     )
 }
 

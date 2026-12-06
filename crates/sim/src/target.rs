@@ -238,12 +238,31 @@ pub struct Looker {
 /// the player whose body is `me`.
 pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<Candidate> {
     let instances = Instances::in_snapshot(level, snapshot);
+    let sees_invisible = me.is_some_and(|me| {
+        snapshot.get(me).is_some_and(|entity| {
+            entity
+                .fighter
+                .is_some_and(|f| f.effects.sees_invisible(snapshot.time_ms))
+                || entity
+                    .sheet
+                    .is_some_and(|s| s.gear.has(crate::combat::gear::traits::TRUE_SEEING))
+                || instances
+                    .of_entity(entity)
+                    .and_then(|facts| facts.sheet)
+                    .is_some_and(|s| s.gear.has(crate::combat::gear::traits::TRUE_SEEING))
+        })
+    });
     snapshot
         .entities
         .iter()
         .filter(|entity| {
             Some(entity.id) != me
-                && !entity.fighter.is_some_and(|f| f.hidden)
+                && !entity.fighter.is_some_and(|f| {
+                    f.hidden
+                        || (f.effects.invisible(snapshot.time_ms).0
+                            && !sees_invisible
+                            && !snapshot.in_party(entity))
+                })
                 && !entity.object.is_some_and(|o| o.hidden)
         })
         .filter_map(|entity| {

@@ -1018,7 +1018,8 @@ fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState {
         let sheet = object.sheet.unwrap_or_else(Sheet::commoner);
         let mut origin = math::scale(object.position, 1.0 / UNIT);
         origin[2] += 0.125 - motion::SOLE_Z;
-        let fighter = Fighter::of(&sheet).hurt_as(object.hit_points, sheet.flags);
+        let mut fighter = Fighter::of(&sheet).hurt_as(object.hit_points, sheet.flags);
+        fighter.hidden = object.will_not_render;
         let motion = if fighter.alive() {
             MotionState::standing(origin, object.yaw)
         } else {
@@ -1040,6 +1041,7 @@ fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState {
         object: Some(ObjectState {
             state: object.state,
             lock: crate::snapshot::lock::PLACED,
+            hidden: object.will_not_render && fighter.is_none(),
             ..ObjectState::default()
         }),
         fighter,

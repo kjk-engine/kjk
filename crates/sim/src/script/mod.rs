@@ -2735,14 +2735,15 @@ pub(crate) fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Shee
 }
 
 /// Whether the object `made` starts hidden: the latest `EnableRendering` a
-/// script called on it in the step that made it hid it. The object is put in
-/// the world after the step's changes, so it would miss the change otherwise.
+/// script called on it in the step that made it, or else its template's
+/// `WillNotRender`. The object is put in the world after the step's changes,
+/// so it would miss the change otherwise.
 pub(crate) fn made_hidden(made: &Made, changes: &[Change]) -> bool {
     last_change(changes, |change| match *change {
         Change::Render { who, enabled } if who == made.id => Some(!enabled),
         _ => None,
     })
-    .unwrap_or(false)
+    .unwrap_or(made.facts.will_not_render)
 }
 
 /// A faction set at run time (`None`: the sheet's) after a creature joins

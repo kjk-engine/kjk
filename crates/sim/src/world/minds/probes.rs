@@ -81,6 +81,10 @@ pub fn probes() -> crate::probe::Checks {
                 "beast_strike_requires_facing_arc",
                 beast_strike_requires_facing_arc(),
             ),
+            (
+                "mind_ignores_hidden_and_invisible_foes",
+                mind_ignores_hidden_and_invisible_foes(),
+            ),
         ])
         .collect()
 }
@@ -609,6 +613,8 @@ fn seen_gun_target(id: u32, pos_m: [f32; 2], faction: u8) -> super::Seen {
         party: false,
         target: None,
         stealth: None,
+        hidden: false,
+        invisible: false,
         still: true,
         size: 3,
         bulk: None,
@@ -627,6 +633,32 @@ fn seen_gun_target(id: u32, pos_m: [f32; 2], faction: u8) -> super::Seen {
         used_at: [0; 5],
         hurt: false,
     }
+}
+
+/// `spots` ignores creatures hidden by `EnableRendering(FALSE)` /
+/// `WillNotRender`, and ignores invisible creatures unless the watcher has
+/// True Seeing.
+fn mind_ignores_hidden_and_invisible_foes() -> Result<String, String> {
+    let ps = MotionState::standing([0.0, 0.0, -SOLE_Z], 0.0);
+    let plain = seen_gun_target(2, [3.0, 0.0], 1);
+    let hidden = super::Seen {
+        hidden: true,
+        ..plain
+    };
+    let invisible = super::Seen {
+        invisible: true,
+        ..plain
+    };
+    let sees_plain = super::spots(&ps, (20, false), false, &plain, &rules::DEFAULTS);
+    let sees_hidden = super::spots(&ps, (20, true), false, &hidden, &rules::DEFAULTS);
+    let sees_invis = super::spots(&ps, (20, false), false, &invisible, &rules::DEFAULTS);
+    let sees_invis_ts = super::spots(&ps, (20, true), false, &invisible, &rules::DEFAULTS);
+    crate::probe::check(
+        sees_plain && !sees_hidden && !sees_invis && sees_invis_ts,
+        format!(
+            "plain {sees_plain}, hidden {sees_hidden}, invisible {sees_invis}, invisible+true_seeing {sees_invis_ts}"
+        ),
+    )
 }
 
 /// A gunner standing just inside a doorway opening (`x = 0.05 m, y = 0.40 m`)

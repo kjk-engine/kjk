@@ -100,9 +100,13 @@ struct Seen {
     /// In the party (a player or a companion), and whom it fights.
     party: bool,
     target: Option<SimId>,
-    /// Its Stealth total while in stealth mode, whether it stands still,
-    /// its `appearance.2da` size (what a spot check reads).
+    /// Its Stealth total while in stealth mode, whether it is hidden by
+    /// `EnableRendering(FALSE)` / `WillNotRender` or invisible
+    /// (`Modifies::Invisibility`), whether it stands still, and its
+    /// `appearance.2da` size (what a spot check reads).
     stealth: Option<i16>,
+    hidden: bool,
+    invisible: bool,
     still: bool,
     size: u8,
     /// Where its model is drawn, if JA does not pose it (`world::body`).
@@ -166,6 +170,9 @@ fn spots(
     entry: &Seen,
     book: &rules::RuleBook,
 ) -> bool {
+    if entry.hidden || (entry.invisible && !true_seeing) {
+        return false;
+    }
     let Some(stealth) = entry.stealth else {
         return true;
     };
@@ -421,6 +428,8 @@ pub(super) fn think(
                 stealth: fighting.0.covert.stealth.then(|| {
                     crate::stealth::total(None, &sheet, &now_sheet, skills::STEALTH).unwrap_or(0)
                 }),
+                hidden: fighting.0.hidden,
+                invisible: fighting.0.effects.invisible(now).0,
                 sheet: now_sheet,
                 arms: match in_hand.delivery {
                     Delivery::Saber(_) => pace::Arms::Saber {
@@ -640,7 +649,8 @@ pub(super) fn think(
         .unwrap_or(0);
         let senses = (
             awareness,
-            me_now.gear.has(crate::combat::gear::traits::TRUE_SEEING),
+            me_now.gear.has(crate::combat::gear::traits::TRUE_SEEING)
+                || fighter.effects.sees_invisible(now),
         );
         // Bare hands punch and a stun baton swings, closer in, and a beast
         // strikes within its own reach (`strikes`): each walks up and stands
@@ -738,7 +748,12 @@ pub(super) fn think(
             .filter(|entry| match intent {
                 Some(intent) if intent.talent.is_none() => entry.alive && entry.id != id.0,
                 Some(_) => hostile(entry),
-                None => hostile(entry) && distance(&entry.ps) <= reach,
+                None => {
+                    hostile(entry)
+                        && !entry.hidden
+                        && (!entry.invisible || senses.1)
+                        && distance(&entry.ps) <= reach
+                }
             });
         // A script's attack keeps its target out of sight too, walking to
         // it, as KOTOR's attack does (reone's follows it until in range): a

@@ -888,10 +888,13 @@ pub(super) fn hurt(
             || actors[at].5.0.grapple.is_some();
         // An invisible attacker its target does not see through
         // (`Modifies::Invisibility`): the target's DEX bonus to Defense is
-        // lost against it.
+        // lost against it, and its opening hit qualifies for a sneak attack.
         let unseen = attacker.filter(|by| *by != at).is_some_and(|by| {
             actors[by].5.0.effects.invisible(clock.time_ms).0
                 && !actors[at].5.0.effects.sees_invisible(clock.time_ms)
+                && !target_sheet
+                    .gear
+                    .has(crate::combat::gear::traits::TRUE_SEEING)
         });
         // What the attacker's feats add to hit for where the fight stands
         // (`Blow::aim`): Dual Strike's when another of its side attacks the
@@ -945,6 +948,7 @@ pub(super) fn hurt(
                         || force.gripped_by.is_some()
                         || fighting.0.saber.floored(),
                     unaware: opener == Some(true)
+                        || unseen
                         || !played
                             && (fighting.0.target.is_none()
                                 || fighting.0.mind.aware_at > clock.time_ms),
