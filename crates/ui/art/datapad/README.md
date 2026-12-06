@@ -15,7 +15,15 @@ of the games.
   height. The render draws the screen's opening black, and the game clears
   that opening when it reads the picture, so the menu shows through it.
 - `datapad-frame-model.blend` is the last model the script saved, for looking
-  at it in Blender. The script does not read it.
+  at it in Blender. The script does not read it. No build reads it either:
+  it is not built into the game and not packed with the `ui` crate.
+- A mod can replace the body with its own render. It puts a picture named
+  `kjk_datapad_body` in the game's override folder, drawn like these renders,
+  with the screen's opening at the same place in proportion. The game clears
+  the opening and resamples the picture to the window's height, as it does
+  with its own. A mod can also replace the screen's other pictures by name:
+  `kjk_datapad_tint`, `kjk_datapad_glare`, `kjk_datapad_edges` and
+  `kjk_datapad_shadow`.
 - The design the owner approved on 2026-12-05 is in the prototype's
   `tools/datapad-frame/reference/` folder, on the branch
   `prototype/graphics-menu`. The `in-game-*` pictures are the datapad with

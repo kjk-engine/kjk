@@ -1671,11 +1671,37 @@ impl GuiAssets {
         Some((texture, txi, modded))
     }
 
+    /// A mod's own picture for the datapad's made texture `name`, from the
+    /// override folder: a texture of the same name, or for a body of one
+    /// window height, the mod's render of the body (`datapad::MOD_BODY`).
+    fn datapad_mod(&self, source: Source, name: &str) -> Option<crate::icons::Drawn> {
+        use crate::components::datapad::{BODY_NAME, MOD_BODY, PREFIX, body_from};
+        let made = name.strip_prefix(PREFIX)?;
+        let body_high = made
+            .strip_prefix(BODY_NAME)
+            .and_then(|high| high.parse::<u32>().ok())
+            .filter(|high| (16..=8640).contains(high));
+        let file = if body_high.is_some() { MOD_BODY } else { name };
+        let (texture, _, modded) = self.read(source, file)?;
+        if !modded {
+            return None;
+        }
+        let (width, height) = (texture.width() as u32, texture.height() as u32);
+        let rgba = texture.rgba(0, 0)?;
+        Some(match body_high {
+            Some(high) => body_from(width, height, rgba, high),
+            None => (width, height, rgba),
+        })
+    }
+
     /// `name` read from `source`; a font's sheet is a shape (`Pixels`).
     fn decode(&self, source: Source, name: &str, font: bool) -> Option<(Loaded, Txi)> {
         // A pad's buttons and the headgear eye are drawn here, not read
-        // (`icons::MADE`).
-        let drawn = crate::icons::made(name, self.recoloured(Source::Skin));
+        // (`icons::MADE`). A mod's own picture of the datapad wins over
+        // kjk's.
+        let drawn = self
+            .datapad_mod(source, name)
+            .or_else(|| crate::icons::made(name, self.recoloured(Source::Skin)));
         if let Some((width, height, rgba)) = drawn {
             return Some((
                 Loaded {

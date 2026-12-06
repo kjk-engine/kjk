@@ -6,6 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 description = "KOTOR's screens without an engine: layouts drawn into a draw list, focus, input and intents."
+# The datapad's Blender model is a source for its renders, kept in the
+# repository, never in a package.
+exclude = ["art/**/*.blend"]
 
 [dependencies]
 serde.workspace = true

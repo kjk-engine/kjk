@@ -352,6 +352,20 @@ fn make_body(recoloured: bool, high: u32, released: Option<u64>) -> Option<crate
     Some((wide, high, resample(rgba, (*width, *height), (wide, high))))
 }
 
+/// The name of a mod's own render of the body, which a mod puts in the
+/// game's override folder in place of kjk's (`body_from`).
+pub const MOD_BODY: &str = "kjk_datapad_body";
+
+/// The body for a window `high` pixels high, from a mod's own render
+/// (`MOD_BODY`) `width` by `height` pixels. The render is drawn as kjk's
+/// are, with the screen's opening at the same place in proportion, and
+/// that opening is made clear.
+pub fn body_from(width: u32, height: u32, mut rgba: Vec<u8>, high: u32) -> crate::icons::Drawn {
+    open_screen(&mut rgba, width, height);
+    let wide = ((width as f32 * high as f32 / height.max(1) as f32).round() as u32).max(1);
+    (wide, high, resample(&rgba, (width, height), (wide, high)))
+}
+
 /// A render, its screen's opening made clear. The render draws the
 /// opening black, and the menu shows through it.
 fn decode(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
