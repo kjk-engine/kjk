@@ -63,6 +63,11 @@ fn outside(pixel: vec2<i32>) -> bool {
 }
 
 fn weighted_average(depth0: f32, depth1: f32, depth2: f32, depth3: f32) -> f32 {
+@if(SS_OPT) {
+    if depth0 == depth1 && depth0 == depth2 && depth0 == depth3 {
+        return depth0;
+    }
+}
     let depth_range_scale_factor = 0.75;
     let effect_radius = depth_range_scale_factor * 0.5 * 1.457;
     let falloff_range = 0.615 * effect_radius;
@@ -187,6 +192,12 @@ fn store_depth_edges(
     depth_top: f32,
     depth_bottom: f32,
 ) {
+@if(SS_OPT) {
+    if depth_center <= 1e-6 {
+        textureStore(depth_differences, pixel_coordinates, vec4<u32>(0u));
+        return;
+    }
+}
     var edge_info = vec4<f32>(depth_left, depth_right, depth_top, depth_bottom) - depth_center;
     let slope_left_right = (edge_info.y - edge_info.x) * 0.5;
     let slope_top_bottom = (edge_info.w - edge_info.z) * 0.5;
@@ -230,6 +241,32 @@ fn calculate_pair_depth_differences(left_px: vec2<i32>, right_px: vec2<i32>, has
         store_depth_edges(right_px, right_depth, left_depth, ur1.y, ur1.w, br0.y);
     }
     return vec2<f32>(left_depth, right_depth);
+}
+
+@if(QUARTER_RES_CHECKER) {
+fn calculate_quad_depth_differences(tl_px: vec2<i32>, has_r: bool, has_b: bool) -> vec4<f32> {
+    let inv_dims = vec2<f32>(1.0) / vec2<f32>(textureDimensions(preprocessed_depth, 0));
+    let uv = vec2<f32>(tl_px) * inv_dims;
+    let ul0 = textureGather(0, preprocessed_depth, point_clamp_sampler, uv);
+    let ur1 = textureGather(0, preprocessed_depth, point_clamp_sampler, uv, vec2<i32>(2i, 0i));
+    let bl0 = textureGather(0, preprocessed_depth, point_clamp_sampler, uv, vec2<i32>(0i, 2i));
+    let br1 = textureGather(0, preprocessed_depth, point_clamp_sampler, uv, vec2<i32>(2i, 2i));
+    let d_tl = ul0.y;
+    let d_tr = ur1.x;
+    let d_bl = bl0.z;
+    let d_br = br1.w;
+    store_depth_edges(tl_px, d_tl, ul0.x, d_tr, ul0.z, d_bl);
+    if has_r {
+        store_depth_edges(tl_px + vec2<i32>(1i, 0i), d_tr, d_tl, ur1.y, ur1.w, d_br);
+    }
+    if has_b {
+        store_depth_edges(tl_px + vec2<i32>(0i, 1i), d_bl, bl0.w, d_br, d_tl, bl0.y);
+    }
+    if has_r && has_b {
+        store_depth_edges(tl_px + vec2<i32>(1i, 1i), d_br, d_bl, br1.z, d_tr, br1.x);
+    }
+    return vec4<f32>(d_tl, d_tr, d_bl, d_br);
+}
 }
 
 fn load_normal_view_space_px(pixel_coordinates: vec2<i32>) -> vec3<f32> {
@@ -323,6 +360,46 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let drawn_i = vec2<i32>(drawn_size);
     var pixel_coordinates = vec2<i32>(global_id.xy);
     var pixel_depth = 0.0;
+@if(QUARTER_RES_CHECKER) {
+    // 2x2 quarter-resolution checkerboard XeGTAO for high-res (>2560px) views:
+    // each thread writes exact full-res depth edge weights for all 4 pixels of
+    // its 2x2 quad and traces 1 active pixel rotating in 4-frame Bayer order,
+    // leaving inactive pixels as `-1.0` for edge-aware bilateral reconstruction
+    // in `spatial_denoise` + 4-frame TAA accumulation.
+    let tl_px = vec2<i32>(i32(global_id.x) * 2i, i32(global_id.y) * 2i);
+    if tl_px.x >= drawn_i.x || tl_px.y >= drawn_i.y {
+        return;
+    }
+    let has_r = tl_px.x + 1i < drawn_i.x;
+    let has_b = tl_px.y + 1i < drawn_i.y;
+    let qd = calculate_quad_depth_differences(tl_px, has_r, has_b);
+    let phase = globals.frame_count & 3u;
+    let want_x = select(0i, 1i, (phase == 1u || phase == 2u) && has_r);
+    let want_y = select(0i, 1i, (phase == 1u || phase == 3u) && has_b);
+    let active_idx = want_x + want_y * 2i;
+    pixel_coordinates = tl_px + vec2<i32>(want_x, want_y);
+    if active_idx == 0i {
+        pixel_depth = qd.x;
+    } else if active_idx == 1i {
+        pixel_depth = qd.y;
+    } else if active_idx == 2i {
+        pixel_depth = qd.z;
+    } else {
+        pixel_depth = qd.w;
+    }
+    if active_idx != 0i {
+        textureStore(ambient_occlusion, tl_px, vec4<f32>(-1.0, 0.0, 0.0, 0.0));
+    }
+    if has_r && active_idx != 1i {
+        textureStore(ambient_occlusion, tl_px + vec2<i32>(1i, 0i), vec4<f32>(-1.0, 0.0, 0.0, 0.0));
+    }
+    if has_b && active_idx != 2i {
+        textureStore(ambient_occlusion, tl_px + vec2<i32>(0i, 1i), vec4<f32>(-1.0, 0.0, 0.0, 0.0));
+    }
+    if has_r && has_b && active_idx != 3i {
+        textureStore(ambient_occlusion, tl_px + vec2<i32>(1i, 1i), vec4<f32>(-1.0, 0.0, 0.0, 0.0));
+    }
+} @else {
 @if(TEMPORAL_JITTER) {
     // Checkerboard XeGTAO: each thread computes full-res depth edge weights for
     // both pixels of its horizontal pair and runs horizon integration on the
@@ -351,8 +428,9 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
     pixel_depth = calculate_neighboring_depth_differences(pixel_coordinates);
 }
+}
     let slice_count = f32(constants::SLICE_COUNT);
-    let samples_per_slice_side = f32(constants::SAMPLES_PER_SLICE_SIDE);
+    let base_samples_per_slice_side = f32(constants::SAMPLES_PER_SLICE_SIDE);
 
     if pixel_depth <= 1e-6 {
         textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(1.0, 0.0, 0.0, 0.0));
@@ -360,17 +438,23 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
     pixel_depth += 0.00001;
 
+    let proj = view.clip_from_view;
+    let is_persp = proj[3][3] < 0.5;
+    let proj22 = proj[2][2];
+    let proj32 = proj[3][2];
+@if(SS_OPT) {
+    if is_persp && (pixel_depth + proj22) < proj32 * (1.0 / 65.0) {
+        textureStore(ambient_occlusion, pixel_coordinates, vec4<f32>(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+}
     let inv_drawn_size = vec2<f32>(1.0) / drawn_size;
     let uv = (vec2<f32>(pixel_coordinates) + 0.5) * inv_drawn_size;
 
-    let proj = view.clip_from_view;
-    let is_persp = proj[3][3] < 0.5;
     let inv_proj00 = 1.0 / proj[0][0];
     let inv_proj11 = 1.0 / proj[1][1];
     let proj20 = proj[2][0];
     let proj21 = proj[2][1];
-    let proj22 = proj[2][2];
-    let proj32 = proj[3][2];
 
     let pixel_position = reconstruct_view_space_position(pixel_depth, uv);
     let cam_z = -pixel_position.z;
@@ -388,6 +472,11 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
     let min_uv = 0.5 * inv_drawn_size;
     let max_uv = vec2<f32>(1.0) - min_uv;
     let uv_to_depth = drawn_size / vec2<f32>(textureDimensions(preprocessed_depth, 0));
+@if(SS_OPT) {
+    let samples_per_slice_side = select(base_samples_per_slice_side, 2.0, base_samples_per_slice_side > 2.0 && cam_z > 30.0);
+} @else {
+    let samples_per_slice_side = base_samples_per_slice_side;
+}
     let inv_samples_per_slice_side = 1.0 / samples_per_slice_side;
     let two_samples = samples_per_slice_side * 2.0;
     let c0 = vec2<f32>(
@@ -432,6 +521,19 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
             let uv1 = uv + sample;
             let d1 = textureSampleLevel(preprocessed_depth, point_clamp_sampler, clamp(uv1, min_uv, max_uv) * uv_to_depth, sample_mip_level).r;
+@if(SS_OPT) {
+            if d1 > 1e-6 {
+                var sample_position_1: vec3<f32>;
+                if is_persp {
+                    let c1 = c0 + s * cs_step;
+                    let nz1 = proj32 / max(d1 + proj22, 1e-7);
+                    sample_position_1 = vec3<f32>(c1.x * nz1, c1.y * nz1, -nz1);
+                } else {
+                    sample_position_1 = reconstruct_view_space_position(d1, uv1);
+                }
+                processSample(sample_position_1 - pixel_position, view_vec, -1.0, n, two_samples, &bitmask);
+            }
+} @else {
             var sample_position_1: vec3<f32>;
             if is_persp {
                 let c1 = c0 + s * cs_step;
@@ -440,9 +542,27 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
             } else {
                 sample_position_1 = reconstruct_view_space_position(d1, uv1);
             }
+            processSample(sample_position_1 - pixel_position, view_vec, -1.0, n, two_samples, &bitmask);
+}
 
             let uv2 = uv - sample;
             let d2 = textureSampleLevel(preprocessed_depth, point_clamp_sampler, clamp(uv2, min_uv, max_uv) * uv_to_depth, sample_mip_level).r;
+@if(SS_OPT) {
+            if d2 > 1e-6 {
+                var sample_position_2: vec3<f32>;
+                if is_persp {
+                    let c2 = c0 - s * cs_step;
+                    let nz2 = proj32 / max(d2 + proj22, 1e-7);
+                    sample_position_2 = vec3<f32>(c2.x * nz2, c2.y * nz2, -nz2);
+                } else {
+                    sample_position_2 = reconstruct_view_space_position(d2, uv2);
+                }
+                processSample(sample_position_2 - pixel_position, view_vec, 1.0, n, two_samples, &bitmask);
+            }
+            if bitmask == 0xFFFFFFFFu {
+                break;
+            }
+} @else {
             var sample_position_2: vec3<f32>;
             if is_persp {
                 let c2 = c0 - s * cs_step;
@@ -451,9 +571,8 @@ fn ssao(@builtin(global_invocation_id) global_id: vec3<u32>) {
             } else {
                 sample_position_2 = reconstruct_view_space_position(d2, uv2);
             }
-
-            processSample(sample_position_1 - pixel_position, view_vec, -1.0, n, two_samples, &bitmask);
             processSample(sample_position_2 - pixel_position, view_vec, 1.0, n, two_samples, &bitmask);
+}
         }
 
         occluded_sample_count += countOneBits(bitmask);
@@ -555,6 +674,25 @@ fn denoise_pixel(
     if fb_cnt > 0.0 {
         return fb_sum / fb_cnt;
     }
+    if top_left_visibility >= 0.0 {
+        fb_sum += top_left_visibility;
+        fb_cnt += 1.0;
+    }
+    if top_right_visibility >= 0.0 {
+        fb_sum += top_right_visibility;
+        fb_cnt += 1.0;
+    }
+    if bottom_left_visibility >= 0.0 {
+        fb_sum += bottom_left_visibility;
+        fb_cnt += 1.0;
+    }
+    if bottom_right_visibility >= 0.0 {
+        fb_sum += bottom_right_visibility;
+        fb_cnt += 1.0;
+    }
+    if fb_cnt > 0.0 {
+        return fb_sum / fb_cnt;
+    }
     return 1.0;
 }
 
@@ -572,13 +710,44 @@ fn spatial_denoise(@builtin(global_invocation_id) global_id: vec3<u32>) {
 
     let uv = vec2<f32>(left_px) / vec2<f32>(textureDimensions(ambient_occlusion_noisy, 0));
 
-    let edges0 = textureGather(0, depth_differences, point_clamp_sampler, uv);
-    let edges1 = textureGather(0, depth_differences, point_clamp_sampler, uv, vec2<i32>(2i, 0i));
-    let edges2 = textureGather(0, depth_differences, point_clamp_sampler, uv, vec2<i32>(1i, 2i));
     let visibility0 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv);
     let visibility1 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv, vec2<i32>(2i, 0i));
     let visibility2 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv, vec2<i32>(0i, 2i));
     let visibility3 = textureGather(0, ambient_occlusion_noisy, point_clamp_sampler, uv, vec2<i32>(2i, 2i));
+
+@if(SS_OPT) {
+    // Uniform-region fast path: when every active tap in the 4x4 neighborhood
+    // agrees within 0.002 (sky, far >65m surfaces, and open flat floors/walls),
+    // any normalized bilateral combination lies within that interval, so skip
+    // all 3 depth_differences gathers, 8 unpack4x8unorm calls, and both 9-tap
+    // bilateral filters.
+    let min_v0 = min(
+        select(vec4<f32>(2.0), visibility0, visibility0 >= vec4<f32>(0.0)),
+        select(vec4<f32>(2.0), visibility1, visibility1 >= vec4<f32>(0.0)),
+    );
+    let min_v1 = min(
+        select(vec4<f32>(2.0), visibility2, visibility2 >= vec4<f32>(0.0)),
+        select(vec4<f32>(2.0), visibility3, visibility3 >= vec4<f32>(0.0)),
+    );
+    let min_v4 = min(min_v0, min_v1);
+    let min_vis = min(min(min_v4.x, min_v4.y), min(min_v4.z, min_v4.w));
+
+    let max_v4 = max(max(visibility0, visibility1), max(visibility2, visibility3));
+    let max_vis = max(max(max_v4.x, max_v4.y), max(max_v4.z, max_v4.w));
+
+    if min_vis <= max_vis && (max_vis - min_vis) <= 0.002 {
+        let uniform_vis = vec4<f32>(0.5 * (min_vis + max_vis), 0.0, 0.0, 0.0);
+        textureStore(ambient_occlusion, left_px, uniform_vis);
+        if has_right {
+            textureStore(ambient_occlusion, right_px, uniform_vis);
+        }
+        return;
+    }
+}
+
+    let edges0 = textureGather(0, depth_differences, point_clamp_sampler, uv);
+    let edges1 = textureGather(0, depth_differences, point_clamp_sampler, uv, vec2<i32>(2i, 0i));
+    let edges2 = textureGather(0, depth_differences, point_clamp_sampler, uv, vec2<i32>(1i, 2i));
 
     let e_l = unpack4x8unorm(edges0.x);
     let e_c0 = unpack4x8unorm(edges0.y);
