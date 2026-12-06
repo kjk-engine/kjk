@@ -1286,6 +1286,20 @@ const RETIRED: [&str; 8] = [
     "lay_mine",
 ];
 
+/// The pages a reset of `page` resets. "options_graphics" names the
+/// graphics menu as one page, as it was before it had tabs, and resets all
+/// three of them.
+fn reset_pages(page: &str) -> Vec<&str> {
+    match page {
+        "options_graphics" => vec![
+            "options_graphics_display",
+            "options_graphics_quality",
+            "options_graphics_lighting",
+        ],
+        page => vec![page],
+    }
+}
+
 /// What a page's Default button puts back.
 fn page_keys(page: &str) -> &'static [&'static str] {
     match page {
@@ -1830,14 +1844,18 @@ impl Settings {
                 }
             }
             ("reset", page) => {
-                if page_keys(page).contains(&SABER_RULES) {
+                let keys: Vec<&str> = reset_pages(page)
+                    .into_iter()
+                    .flat_map(|page| page_keys(page).iter().copied())
+                    .collect();
+                if keys.contains(&SABER_RULES) {
                     self.held_rules = None;
                 }
-                for name in page_keys(page) {
+                for name in &keys {
                     self.values
                         .insert(name.to_string(), defaults[*name].clone());
                 }
-                if !self.preset_holds(page_keys(page)) {
+                if !self.preset_holds(&keys) {
                     self.values.insert("display.preset".into(), "custom".into());
                 }
             }
@@ -3014,6 +3032,16 @@ fn graphics_preset_probe() -> Result<String, String> {
         && s.value("display.mode") == Some("borderless")
         && s.value("display.size") == Some("1920x1080");
 
+    // "options_graphics", the menu before it had tabs, resets all three.
+    s.apply("display.preset", "ultra");
+    s.apply("display.tonemap", "off");
+    s.apply("display.gamma", "0.60");
+    s.apply("reset", "options_graphics");
+    let whole_reset_ok = s.value("display.lighting") == Some("classic")
+        && s.value("display.tonemap") == Some("agx")
+        && s.value("display.gamma") == Settings::defaults().value("display.gamma")
+        && s.value("display.size") == Some("1920x1080");
+
     sim::probe::check(
         low_ok
             && ultra_ok
@@ -3022,9 +3050,10 @@ fn graphics_preset_probe() -> Result<String, String> {
             && baked_kept
             && custom_noop
             && tonemap_kept
-            && reset_ok,
+            && reset_ok
+            && whole_reset_ok,
         format!(
-            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} tonemap_kept={tonemap_kept} reset={reset_ok}"
+            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} tonemap_kept={tonemap_kept} reset={reset_ok} whole_reset={whole_reset_ok}"
         ),
     )
 }
