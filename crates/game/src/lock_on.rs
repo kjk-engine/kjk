@@ -90,7 +90,7 @@ const FLICK_CONE_DEG: f32 = 45.0;
 /// character has none across the screen: it faces the enemy squarely, for
 /// its blows to land (`YAW_RATE`), and the camera turns round it by the
 /// difference (`LockOn::orbit`).
-const GIVE_YAW_DEG: f32 = 6.0;
+const GIVE_YAW_DEG: f32 = 4.2;
 const GIVE_PITCH_DEG: f32 = 4.0;
 
 /// How fast the character turns across the screen onto the enemy: this
@@ -810,11 +810,13 @@ fn steer(
     // with its give (`camera_follow`), and turns round the character by
     // the difference from the character's facing (`camera_tune::steer`).
     let camera_yaw = lock.camera_yaw.unwrap_or(ps.view[1]);
-    // The lock gone to another enemy: the camera turns onto it as the view
-    // turns onto an object stepped to, speeding up to halfway and slowing
-    // after, over the same time for the turn (`target_view::turn_ms`).
-    if lock.swaps != swaps_before {
-        let total = sim::combat::mind::turn(sight_yaw, camera_yaw);
+    // The lock gone to another enemy outside the camera's give: the camera
+    // turns onto it as the view turns onto an object stepped to, speeding
+    // up to halfway and slowing after, over the same time for the turn
+    // (`target_view::turn_ms`). One inside the give, next to the enemy
+    // before, takes the reticle alone: the camera keeps its place.
+    let total = sim::combat::mind::turn(sight_yaw, camera_yaw);
+    if lock.swaps != swaps_before && total.abs() > GIVE_YAW_DEG {
         let span = crate::target_view::turn_ms(Vec2::new(total, 0.0));
         lock.camera_turn = Some((camera_yaw, span, 0.0));
     }
