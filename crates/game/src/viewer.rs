@@ -2978,6 +2978,11 @@ impl Source for ResolverSource<'_> {
 /// headgear, when each is a module's own (`fmt_odyssey::module_of`).
 pub type Owners<'a> = (Option<&'a Resolver>, Option<&'a Resolver>);
 
+/// The archives of the modules that hold a kept creature's armour, its
+/// headgear, and the items in its right and left hands (`Kept::items`),
+/// each when it is a module's own.
+pub type KeptOwners<'a> = [Option<&'a Resolver>; 4];
+
 /// The scene's source, with one module's own item templates behind it. A
 /// party member may wear a module's own armour far from that module (Echoes
 /// of the Republic's robe from Sleheyron's palace). Its template is then
@@ -3720,6 +3725,13 @@ impl Kept {
             good_evil: facts.sheet.map(|sheet| sheet.good_evil),
         })
     }
+
+    /// Its armour, its headgear, and the items in its right and left hands,
+    /// in that order (`KeptOwners` follows the same order).
+    pub fn items(&self) -> [Option<&str>; 4] {
+        let [right, left] = &self.weapons;
+        [&self.armour, &self.headgear, right, left].map(Option::as_deref)
+    }
 }
 
 /// What placing creatures reads once and reports: every model read (by
@@ -3875,23 +3887,24 @@ impl CreatureLoad {
     /// A creature whose template no module of the session ships, placed as
     /// `place` places one of a template. Its look is built from what the
     /// party table keeps of it (`Kept`). `owners` are the archives of the
-    /// modules that hold its armour and headgear when they are a module's
-    /// own (`OwnItems`, `worn_model`). Its sound set is not kept, so it
-    /// has none.
+    /// modules that hold its armour, its headgear and its weapons when they
+    /// are a module's own (`OwnItems`, `worn_model`). Its sound set is not
+    /// kept, so it has none.
     pub fn place_kept(
         &mut self,
         (resolver, game): (&Resolver, Game),
         (object, template, kept): (u32, &str, &Kept),
-        (armour_owner, headgear_owner): Owners<'_>,
+        [armour_owner, headgear_owner, right_owner, left_owner]: KeptOwners<'_>,
         (position, facing): ([f32; 3], f32),
         models: &mut Vec<Placed>,
     ) -> Result<Option<CreatureView>, String> {
         let source = ResolverSource(resolver);
         let tables = &mut self.tables;
-        let dressed = OwnItems {
+        let own = |owner: Option<_>| OwnItems {
             scene: &source,
-            owner: armour_owner.map(ResolverSource),
+            owner: owner.map(ResolverSource),
         };
+        let dressed = own(armour_owner);
         let armour = kept
             .armour
             .as_deref()
@@ -3912,17 +3925,19 @@ impl CreatureLoad {
                 sim::inventory::resref_of(item),
             )
         });
-        let mut model = |item: &Option<String>| {
-            item.as_deref()
-                .map(sim::inventory::resref_of)
-                .and_then(|item| creature::item_model_with(&source, item, tables))
-        };
-        look.right_weapon = model(&kept.weapons[0]);
-        look.left_weapon = model(&kept.weapons[1]);
-        look.weapon_sabers = (kept.weapons.each_ref()).map(|item| {
-            let item = sim::inventory::resref_of(item.as_deref()?);
-            creature::lightsaber(&source, item, tables)
+        // Each hand's model and whether it is a lightsaber, a module's own
+        // weapon read from that module.
+        let hands = [right_owner, left_owner];
+        let [(right, right_saber), (left, left_saber)] = std::array::from_fn(|nth| {
+            let Some(item) = kept.weapons[nth].as_deref() else {
+                return (None, None);
+            };
+            let (item, held) = (sim::inventory::resref_of(item), own(hands[nth]));
+            let model = creature::item_model_with(&held, item, tables);
+            (model, creature::lightsaber(&held, item, tables))
         });
+        (look.right_weapon, look.left_weapon) = (right, left);
+        look.weapon_sabers = [right_saber, left_saber];
         let aligned = aligned_of(game, kept.good_evil);
         self.place_look(
             (resolver, game),

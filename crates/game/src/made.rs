@@ -380,22 +380,11 @@ impl Made {
             move |load, resolver| load.has(resolver, &has),
             move |load, source, models| match kept {
                 Some(kept) if !load.has(source.0, &template) => {
-                    let owner = |item: Option<&str>| {
-                        item.and_then(sim::inventory::module_of)
-                            .zip(installer.as_deref())
-                            .and_then(|(module, installer)| installer.resolver(module).ok())
-                    };
-                    let owners = (
-                        owner(kept.armour.as_deref()),
-                        owner(kept.headgear.as_deref()),
-                    );
-                    load.place_kept(
-                        source,
-                        (index, &template, &kept),
-                        (owners.0.as_ref(), owners.1.as_ref()),
-                        at,
-                        models,
-                    )
+                    let owners = kept
+                        .items()
+                        .map(|item| owner_of(installer.as_deref(), item));
+                    let owners = owners.each_ref().map(Option::as_ref);
+                    load.place_kept(source, (index, &template, &kept), owners, at, models)
                 }
                 _ => load.place(source, (index, &template), at, models),
             },
@@ -413,14 +402,9 @@ impl Made {
             move |load, source, models| {
                 // A module's own armour and headgear are read from that
                 // module.
-                let owner = |item: Option<&str>| {
-                    item.and_then(sim::inventory::module_of)
-                        .zip(installer.as_deref())
-                        .and_then(|(module, installer)| installer.resolver(module).ok())
-                };
                 let owners = (
-                    owner(guise.armour.as_deref()),
-                    owner(guise.headgear.as_deref()),
+                    owner_of(installer.as_deref(), guise.armour.as_deref()),
+                    owner_of(installer.as_deref(), guise.headgear.as_deref()),
                 );
                 let at = ([0.0; 3], 0.0);
                 let body = (
@@ -1347,6 +1331,15 @@ fn track_disguises(
         );
         made.guises.insert((id, guise), guised);
     }
+}
+
+/// The archives of the module whose own template `item` is
+/// (`sim::inventory::module_of`), opened from `installer`. There are none
+/// for an item that is not a module's own, or for a module that does not
+/// open.
+fn owner_of(installer: Option<&Installer>, item: Option<&str>) -> Option<Resolver> {
+    let module = sim::inventory::module_of(item?)?;
+    installer?.resolver(module).ok()
 }
 
 /// The first of `names`' modules (each one's resolver opened the first time

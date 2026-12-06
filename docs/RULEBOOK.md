@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `0c02739a4e869f4e`.
+Edition `0b21e0786ff13981`.
 
 ## Contents
 
@@ -12506,7 +12506,11 @@ with a voice shorter than 0.15 seconds, lasts as long as
 its text takes to read. A line with its own delay lasts for that delay
 instead. If such a line also has its wait flag set, it lasts at least as long
 as its voice. In an animated cutscene, a line with no wait flag and no delay
-lasts only as long as its animation.
+lasts only as long as its animation. On a computer screen, a line with no
+voice, no delay, no wait flag and no placed camera shows its replies after
+0.01 seconds, if at least one of its replies has words and
+no condition. Such a line stays on screen with its replies until the player
+picks one.
 
 <a id="dialogue-lines-read-tenths-ms-per-char"></a>**Reading Time** = **1125** · `dialogue.lines.read_tenths_ms_per_char`
 

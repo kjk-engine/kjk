@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// Whether entry link `link` of `dlg` leads to a reply that is always
+/// offered and has words. The link has no condition, so `Step::holds`
+/// always takes it, and the reply's text is more than developer notes
+/// (`says_nothing`).
+fn always_worded(library: &crate::script::Library, dlg: &Dlg, link: &Link) -> bool {
+    link.active.script.is_empty()
+        && link.active2.script.is_empty()
+        && (dlg.replies.get(link.index as usize)).is_some_and(|reply| !says_nothing(library, reply))
+}
+
 impl Step<'_> {
     /// The replies an entry offers now, in order.
     pub(super) fn offer(
@@ -171,26 +181,25 @@ impl Step<'_> {
                 gestures.iter().filter_map(played).max()
             })
             .flatten();
-        // A computer terminal (`ConversationType` 1) shows its player choices
-        // right away unless the line carries an explicit delay, voice, wait
-        // flag, or placed-camera feed: unvoiced untimed prompts (K1 terminals
-        // and mod terminals like Echoes' bounty boards and Yavin shuttle) must
-        // not hide their replies behind a 30+ second reading timer. Auto-
-        // continue and closing messages with no worded replies still keep
-        // their reading time so lines like "[Searching...]" stay readable.
-        let instant_computer = is_computer(dlg)
+        // A line on a computer screen (`ConversationType` 1) can show its
+        // replies at once. That happens when the line has no delay, no
+        // voice, no wait flag and no placed camera, and when at least one of
+        // its worded replies has no condition. Such a reply is always
+        // offered, so the line stays on screen until the player picks.
+        // Without this, an unvoiced prompt with a long text waits out its
+        // whole reading time with no replies shown (the bounty boards and
+        // the Yavin shuttle in Echoes of the Republic). A line whose worded
+        // replies all have conditions keeps its reading time. Those
+        // conditions run only after the line has played, and they may leave
+        // just a silent reply, which is taken at once. A line with only a
+        // silent reply, such as "[Searching...]", keeps its reading time too.
+        let at_once = is_computer(dlg)
             && node.delay.is_none()
             && !voiced
             && node.wait_flags == 0
-            && clip.is_none()
-            && gestured.is_none()
-            && node.camera_angle != 6
-            && node.links.iter().any(|link| {
-                dlg.replies
-                    .get(link.index as usize)
-                    .is_some_and(|reply| !says_nothing(library, reply))
-            });
-        let timed = if instant_computer {
+            && node.camera_angle != PLACED_CAMERA
+            && (node.links.iter()).any(|link| always_worded(library, dlg, link));
+        let timed = if at_once {
             self.book.dialogue.lines.least_line_ms
         } else {
             line_ms_with_rules(

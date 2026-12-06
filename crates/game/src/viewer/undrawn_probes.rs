@@ -74,7 +74,7 @@ fn unknown_row_named(
     let view = load.place_kept(
         (resolver, game),
         (1, BIB, &kept),
-        (None, None),
+        [None; 4],
         ([0.0; 3], 0.0),
         &mut models,
     )?;

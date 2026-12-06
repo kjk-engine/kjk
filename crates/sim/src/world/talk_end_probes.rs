@@ -1960,61 +1960,96 @@ pub fn zero_reply_dlg_barks_without_entering_conversation_probes() -> Checks {
     }]
 }
 
-/// Static (`Opens::Never`) doors are never targetable even when a leftover
-/// `LinkedToModule` exit is set on the door (Echoes of the Republic's
-/// `sley99ad_dor9` "Static", `sley99ai_dor0`, `tatm17aa/sw_door_tat009`),
-/// whereas normal unlocked and locked transition doors remain targetable.
-pub fn static_linked_door_untargetable_probes() -> Checks {
-    let run = || -> Result<Vec<u32>, String> {
-        let make_door = |tag: &str, opens: crate::module::Opens, x: f32| {
-            let mut d = ObjectData::unknown(tag, by_entry(x, 0.0), 0.0);
-            d.kind = ObjectKind::Door;
-            d.opens = opens;
-            d.link = Some(crate::module::Link {
-                module: "other_mod".into(),
-                tag: "wp_in".into(),
-                destination: None,
-            });
-            d
-        };
+/// A static door (`Opens::Never`) that names another module is an exit the
+/// player can target and use, as a normal door that names one is. K1's
+/// Yavin Space Station (`liv_m99aa`) has only static doors, and its static
+/// door `yavinarea` is the only way back onto the Ebon Hawk. Using the
+/// static door or the normal door from a step in front of it asks for the
+/// transition. Using the locked door does not.
+pub fn static_door_leading_out_probes() -> Checks {
+    // The doors, in order: static, normal and locked, 2 m apart, each one
+    // naming another module.
+    const DOORS: [(&str, Opens); 3] = [
+        ("static_exit", Opens::Never),
+        ("normal_exit", Opens::Yes),
+        ("locked_exit", Opens::Locked),
+    ];
+    let x_of = |nth: usize| 2.0 + 2.0 * nth as f32;
+    let door = |nth: usize| {
+        let (tag, opens) = DOORS[nth];
+        let mut d = ObjectData::unknown(tag, by_entry(x_of(nth), 0.0), 0.0);
+        d.kind = ObjectKind::Door;
+        d.opens = opens;
+        d.link = Some(crate::module::Link {
+            module: "other_mod".into(),
+            tag: "wp_in".into(),
+            destination: None,
+        });
+        d
+    };
+    let world = || {
         let lib = crate::probe::library::<&str>(CATALOG, []);
-        let (mut world, first) = world_with(
-            vec![
-                make_door("static_exit", crate::module::Opens::Never, 2.0),
-                make_door("normal_exit", crate::module::Opens::Yes, 4.0),
-                make_door("locked_exit", crate::module::Opens::Locked, 6.0),
-            ],
-            None,
-            lib,
-        )?;
+        world_with((0..DOORS.len()).map(door).collect(), None, lib)
+    };
+    let targeted = || -> Result<Vec<u32>, String> {
+        let (mut world, first) = world()?;
         let snapshot = step(&mut world, 1, &TickInput::default());
-        let indices: Vec<u32> = crate::target::candidates(world.level(), &snapshot, None)
+        let indices = crate::target::candidates(world.level(), &snapshot, None)
             .into_iter()
             .filter(|c| c.kind == ObjectKind::Door && c.index >= first)
             .map(|c| c.index - first)
             .collect();
         Ok(indices)
     };
+    // Whether the player, a step in front of door `nth`, uses it and is
+    // asked to leave within ten steps.
+    let leaves = |nth: usize| -> Result<bool, String> {
+        let (mut world, first) = world()?;
+        let near = by_entry(x_of(nth) - 1.0, 0.0);
+        let mut players = world.world.query::<(&super::Avatar, &mut super::Player)>();
+        for (_, mut player) in players.iter_mut(&mut world.world) {
+            player.0.origin[0] = near[0] / collision::UNIT;
+            player.0.origin[1] = near[1] / collision::UNIT;
+        }
+        let mut input = TickInput::default();
+        let object = first + nth as u32;
+        let verb = Verb::Open;
+        input.act(Seat(0), Action::Use { object, verb });
+        let mut went = step(&mut world, 1, &input).transition.is_some();
+        for tick in 2..=10 {
+            went |= step(&mut world, tick, &TickInput::default())
+                .transition
+                .is_some();
+        }
+        Ok(went)
+    };
+    let run = || -> Result<(Vec<u32>, Vec<bool>), String> {
+        let used = (0..DOORS.len()).map(leaves).collect::<Result<_, _>>()?;
+        Ok((targeted()?, used))
+    };
     vec![match run() {
-        Ok(indices) => (
-            "static_linked_door_untargetable",
+        Ok((targeted, used)) => (
+            "static_door_leading_out",
             check(
-                indices == vec![1, 2],
-                format!("door candidate offsets={indices:?}, expected [1, 2]"),
+                targeted == vec![0, 1, 2] && used == vec![true, true, false],
+                format!(
+                    "targeted door offsets {targeted:?} (expected [0, 1, 2]), \
+                     transitions after a use {used:?} (expected [true, true, false])"
+                ),
             ),
         ),
-        Err(why) => ("static_linked_door_untargetable", Err(why)),
+        Err(why) => ("static_door_leading_out", Err(why)),
     }]
 }
 
-/// An unvoiced, untimed (`Delay = u32::MAX`) computer terminal entry
-/// (`ConversationType = 1`) with worded player replies offers its replies
-/// right away instead of holding an empty reply list for reading time
-/// (Echoes of the Republic's `tatbnthntrterm`, `corbnthntrterm`, `yavgwing`),
-/// while an auto-continue entry with only a silent reply still holds for its
-/// reading time.
+/// An unvoiced computer terminal entry (`ConversationType = 1`) with no
+/// delay (`Delay = u32::MAX`) offers its replies right away when one of its
+/// worded replies has no condition (Echoes of the Republic's
+/// `tatbnthntrterm`, `corbnthntrterm`, `yavgwing`). An entry with only a
+/// silent reply still stays up for its reading time. So does an entry whose
+/// only worded reply has a condition that fails, leaving a silent reply.
 pub fn computer_terminal_unvoiced_replies_immediate_probes() -> Checks {
-    let run = || -> Result<(u32, Vec<u32>, Option<u32>), String> {
+    let run = || -> Result<(u32, Vec<u32>, Option<u32>, Option<u32>), String> {
         use fmt_odyssey::gff::{GffField, GffStruct, GffValue, LocString};
         let field = |label: &str, value| GffField {
             label: label.as_bytes().to_vec(),
@@ -2029,6 +2064,14 @@ pub fn computer_terminal_unvoiced_replies_immediate_probes() -> Checks {
         let link = |index: u32| GffStruct {
             id: 0,
             fields: vec![field("Index", GffValue::Dword(index))],
+        };
+        // A link whose condition script is missing, which never holds.
+        let failing = |index: u32| GffStruct {
+            id: 0,
+            fields: vec![
+                field("Index", GffValue::Dword(index)),
+                field("Active", GffValue::ResRef(b"no_such_cond".to_vec())),
+            ],
         };
         let node = |fields: Vec<GffField>| GffStruct { id: 0, fields };
         let prompt = "[This is the Bounty Hunter Association terminal. Bounties are distributed \
@@ -2050,6 +2093,11 @@ pub fn computer_terminal_unvoiced_replies_immediate_probes() -> Checks {
                         field("Delay", GffValue::Dword(u32::MAX)),
                         field("RepliesList", GffValue::List(vec![link(2)])),
                     ]),
+                    node(vec![
+                        field("Text", text("[Access denied.]")),
+                        field("Delay", GffValue::Dword(u32::MAX)),
+                        field("RepliesList", GffValue::List(vec![failing(3), link(4)])),
+                    ]),
                 ]),
             ),
             field(
@@ -2060,6 +2108,11 @@ pub fn computer_terminal_unvoiced_replies_immediate_probes() -> Checks {
                         field("EntriesList", GffValue::List(vec![link(1)])),
                     ]),
                     node(vec![field("Text", text("[No.]"))]),
+                    node(vec![
+                        field("Text", text("")),
+                        field("EntriesList", GffValue::List(vec![link(2)])),
+                    ]),
+                    node(vec![field("Text", text("[Slice the lock.]"))]),
                     node(vec![field("Text", text(""))]),
                 ]),
             ),
@@ -2091,33 +2144,48 @@ pub fn computer_terminal_unvoiced_replies_immediate_probes() -> Checks {
             after_talk: None,
         });
         world.set_script_state(st);
-        let mut snap = step(&mut world, tick + 1, &still);
-        tick += 1;
-        for _ in 0..8 {
-            tick += 1;
-            snap = step(&mut world, tick, &still);
-        }
-        let conv = snap
-            .talk
-            .conversations
-            .first()
-            .ok_or("computer conversation did not open")?;
+        // Steps `ticks` times with `input` first, then still; the snapshot
+        // of the last step.
+        let mut wait = |ticks: u32, input: &TickInput| {
+            let mut snap = None;
+            for nth in 0..ticks {
+                tick += 1;
+                snap = Some(step(
+                    &mut world,
+                    tick,
+                    if nth == 0 { input } else { &still },
+                ));
+            }
+            snap.ok_or("no step".to_string())
+        };
+        let entry_of = |snap: &Snapshot| snap.talk.conversations.first().map(|c| c.entry);
+        let snap = wait(9, &still)?;
+        let conv = (snap.talk.conversations.first()).ok_or("computer conversation did not open")?;
         let (entry0, replies0) = (conv.entry, conv.replies.clone());
-        tick += 1;
-        snap = step(&mut world, tick, &picking(Pick::Reply(0)));
-        for _ in 0..20 {
-            tick += 1;
-            snap = step(&mut world, tick, &still);
+        let entry1 = entry_of(&wait(21, &picking(Pick::Reply(0)))?);
+        // "[Searching...]" passes after its reading time, then "[Access
+        // denied.]" shows. Its worded reply's condition fails, so it stays
+        // up for its own reading time and does not end at once.
+        let mut entry2 = None;
+        for _ in 0..400 {
+            entry2 = entry_of(&wait(1, &still)?);
+            if entry2 != Some(1) {
+                break;
+            }
         }
-        let entry1 = snap.talk.conversations.first().map(|c| c.entry);
-        Ok((entry0, replies0, entry1))
+        if entry2 == Some(2) {
+            entry2 = entry_of(&wait(20, &still)?);
+        }
+        Ok((entry0, replies0, entry1, entry2))
     };
     vec![match run() {
-        Ok((entry0, replies0, entry1)) => (
+        Ok((entry0, replies0, entry1, entry2)) => (
             "computer_terminal_unvoiced_replies_immediate",
             check(
-                entry0 == 0 && replies0 == vec![0, 1] && entry1 == Some(1),
-                format!("entry0={entry0}, replies0={replies0:?}, entry1={entry1:?}"),
+                entry0 == 0 && replies0 == vec![0, 1] && entry1 == Some(1) && entry2 == Some(2),
+                format!(
+                    "entry0={entry0}, replies0={replies0:?}, entry1={entry1:?}, entry2={entry2:?}"
+                ),
             ),
         ),
         Err(why) => ("computer_terminal_unvoiced_replies_immediate", Err(why)),

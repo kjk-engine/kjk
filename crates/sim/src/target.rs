@@ -269,7 +269,9 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                 ObjectKind::Door if entity.object.is_some_and(|object| object.state != 0) => {
                     (0.0, DOOR_HEIGHT)
                 }
-                ObjectKind::Door if facts.opens != Opens::Never => (DOOR_RADIUS, DOOR_HEIGHT),
+                ObjectKind::Door if facts.opens != Opens::Never || facts.exit().is_some() => {
+                    (DOOR_RADIUS, DOOR_HEIGHT)
+                }
                 ObjectKind::Placeable
                     if facts.useable || {
                         let fallback = crate::snapshot::ObjectState::default();

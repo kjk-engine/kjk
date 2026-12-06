@@ -1195,8 +1195,6 @@ impl<'a> Painter<'a> {
             let mut glow = hilight.clone();
             if !glow.edge.is_empty() || !glow.corner.is_empty() {
                 glow.fill.clear();
-            } else if let Some(fill) = &state.fill {
-                glow.fill = fill.clone();
             }
             let color = hilight
                 .color

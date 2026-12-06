@@ -893,13 +893,16 @@ fn held_node_straightened() {
 /// same models as the Temple Summit draws her with, and keeps her
 /// portrait from the Temple Summit (`kept_companion_portrait`). Needs
 /// `--features rig`; the K1 checks need a K1 install, else they are skipped.
-/// (proposed 2026-11-11)
+/// (proposed 2026-11-11) A lightsaber that only the Star Forge ships, kept
+/// in her hand, is drawn on the Temple Summit only when its template is
+/// read from the Star Forge (`kept_module_weapon_drawn`, proposed
+/// 2026-12-06, awaiting approval).
 #[test]
 fn kept_companion_drawn() {
     #[cfg(not(feature = "rig"))]
     println!("kept_companion_drawn skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("kept companion drawn", &kjk::probes::kept_companion(), 3);
+    probed("kept companion drawn", &kjk::probes::kept_companion(), 4);
 }
 
 /// A character's look follows its alignment as both executables dress one
@@ -12157,11 +12160,12 @@ fn streams_survive_a_snapshot() {
     }
 }
 
-/// Self-intersecting four-vertex ("bowtie") trigger polygons authored in
-/// Z-order (Echoes of the Republic's `sley99ad/sleycut1`, `740KOR/to_745kor`,
-/// etc.) cover their full intended quad including the centre, while concave
-/// non-self-intersecting triggers (Q-0024) still exclude their concave notch.
-/// No installs (proposed 2026-12-06, awaiting approval).
+/// Some triggers in Echoes of the Republic list their four corners in an
+/// order that makes two edges cross (`sley99ad`'s `sleycut1` and `740KOR`'s
+/// `to_745kor`). Such a trigger covers the whole four-sided area its
+/// corners make, its middle included. A concave trigger whose edges do not
+/// cross still leaves out its notch (QUIRKS Q-0024). No installs (proposed
+/// 2026-12-06, awaiting approval).
 #[test]
 fn bowtie_trigger_outline() {
     use sim::module::inside_outline;
@@ -12211,26 +12215,27 @@ fn bowtie_trigger_outline() {
     assert!(!inside_outline(&l_shape, [3.0, 3.0]));
 }
 
-/// Static (`Opens::Never`) doors are never targetable even when a leftover
-/// `LinkedToModule` exit is set on the door (Echoes of the Republic's
-/// `sley99ad_dor9` "Static", `sley99ai_dor0`, `tatm17aa/sw_door_tat009`),
-/// whereas normal unlocked and locked transition doors remain targetable.
-/// No installs (proposed 2026-12-06, awaiting approval).
+/// A static door that names another module can be targeted and used to
+/// leave, as a normal door that names one can. A locked one cannot be used
+/// to leave. K1's Yavin Space Station has only static doors, and its door
+/// `yavinarea` is the only way back onto the Ebon Hawk. No installs
+/// (proposed 2026-12-06, awaiting approval).
 #[test]
-fn static_linked_door_untargetable() {
+fn static_door_leading_out() {
     probed(
-        "static linked door untargetable",
-        &sim::talk_end_probes::static_linked_door_untargetable_probes(),
+        "static door leading out",
+        &sim::talk_end_probes::static_door_leading_out_probes(),
         1,
     );
 }
 
-/// An unvoiced, untimed (`Delay = u32::MAX`) computer terminal entry
-/// (`ConversationType = 1`) with worded player replies offers its replies
-/// right away instead of holding an empty reply list for reading time
-/// (Echoes of the Republic's `tatbnthntrterm`, `corbnthntrterm`, `yavgwing`),
-/// while an auto-continue entry with only a silent reply still holds for its
-/// reading time. No installs (proposed 2026-12-06, awaiting approval).
+/// An unvoiced computer terminal entry (`ConversationType = 1`) with no
+/// delay (`Delay = u32::MAX`) offers its replies right away when one of its
+/// worded replies has no condition (Echoes of the Republic's
+/// `tatbnthntrterm`, `corbnthntrterm`, `yavgwing`). An entry with only a
+/// silent reply still stays up for its reading time. So does an entry whose
+/// only worded reply has a condition that fails. No installs (proposed
+/// 2026-12-06, awaiting approval).
 #[test]
 fn computer_terminal_unvoiced_replies_immediate() {
     probed(
