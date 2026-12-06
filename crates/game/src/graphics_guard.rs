@@ -1,11 +1,13 @@
-//! The graphics menu's second performance guard
-//! (https://github.com/kjk-engine/roadmap/issues/27). While the menu is
-//! docked beside the world, the game times the frames that draw the world.
-//! When a change the main character's player makes in the menu leaves those
-//! frames at least twice as long as before, the game asks "Keep these
-//! settings?" (`ui::screens::graphics::KeepSettings`) and counts 15 seconds
-//! down. Keep keeps the change. Undo, Back or the end of the countdown puts
-//! back the settings that change touched, and nothing else, and the menu
+//! The "Keep these settings?" guard of the graphics menu
+//! (https://github.com/kjk-engine/roadmap/issues/27). The menu's other
+//! guard draws the world behind it rarely (`ui_view::rest_scene`). While
+//! the menu is docked beside the world, the game times the frames that
+//! draw the world. When a change the player makes in the menu leaves those
+//! frames at least twice as long as when the menu opened, the game asks
+//! "Keep these settings?" (`ui::screens::graphics::KeepSettings`) and
+//! counts `ASK_FOR` seconds down. Keep keeps the change. Undo, Back or the
+//! end of the countdown puts back every graphics setting as it was before
+//! the change, the settings a preset or Defaults bundles too, and the menu
 //! then says the change went back.
 //!
 //! The guard times the world in a few bounded stretches, during which the
@@ -28,16 +30,22 @@ use ui::screens::graphics::{KEEP_SETTINGS, keys};
 use crate::ui_view::{Ui, UiIntents, world_docked};
 
 /// How many times longer a frame that draws the world must take after a
-/// change than before it for the game to ask. `KJK_KEEP_ASK_AT` sets
-/// another, for a test run on a machine no setting slows down.
+/// change than before it for the game to ask. In a build with the probes,
+/// `KJK_KEEP_ASK_AT` sets another, for a test run on a machine no setting
+/// slows down. A release build has no probes, so it never reads it.
 const SLOWER: f32 = 2.0;
+const PRESET: &str = "display.preset";
 
 fn slower() -> f32 {
-    std::env::var("KJK_KEEP_ASK_AT")
+    #[cfg(feature = "probes")]
+    if let Some(at) = std::env::var("KJK_KEEP_ASK_AT")
         .ok()
         .and_then(|value| value.parse::<f32>().ok())
         .filter(|at| *at > 0.0)
-        .unwrap_or(SLOWER)
+    {
+        return at;
+    }
+    SLOWER
 }
 /// The seconds after a change before its frames are timed, while the
 /// shaders it needs are built.
@@ -65,18 +73,21 @@ impl Plugin for GraphicsGuardPlugin {
                     .after(crate::ui_view::Stepped)
                     .before(crate::settings::apply),
             );
+        #[cfg(feature = "probes")]
         if let Some(slow) = world_slow() {
             app.insert_resource(slow).add_systems(Last, slow_world);
         }
     }
 }
 
-/// `KJK_WORLD_SLOW_MS` makes every frame that draws the world take that
-/// many more milliseconds, for a test of the menu beside a world that
-/// draws slowly on a machine where it does not. A second number after a
+/// In a build with the probes, `KJK_WORLD_SLOW_MS` makes every frame that
+/// draws the world take that many more milliseconds, menu or not, for a
+/// test of the menu beside a world that draws slowly on a machine where it
+/// does not. A second number after a
 /// colon, as in `50:150`, is the delay once a setting changed in the menu,
 /// so that the change is the slow one. While the menu is docked, the run
 /// logs the time of every frame.
+#[cfg(feature = "probes")]
 fn world_slow() -> Option<WorldSlow> {
     let value = std::env::var("KJK_WORLD_SLOW_MS").ok()?;
     let ms = |text: &str| -> Option<std::time::Duration> {
@@ -94,6 +105,7 @@ fn world_slow() -> Option<WorldSlow> {
     })
 }
 
+#[cfg(feature = "probes")]
 #[derive(Resource)]
 struct WorldSlow {
     before: std::time::Duration,
@@ -102,16 +114,20 @@ struct WorldSlow {
     revision: Option<u32>,
 }
 
+#[cfg(feature = "probes")]
 fn slow_world(
     mut slow: ResMut<WorldSlow>,
     ui: Option<Res<Ui>>,
     cameras: Query<&Camera, crate::lifecycle_view::SceneCamera>,
     (mut drew, mut last): (Local<bool>, Local<Option<std::time::Instant>>),
 ) {
-    // The main loop's own clock: `Time<Real>` takes its instants from the
-    // render thread, so its frames do not match the main loop's one to one.
+    // The main loop's own clock is read here. `Time<Real>` takes its
+    // instants from the render thread, so its frames do not match the main
+    // loop's one to one.
     let now = std::time::Instant::now();
-    let took = last.replace(now).map_or(0.0, |last| (now - last).as_secs_f32());
+    let took = last
+        .replace(now)
+        .map_or(0.0, |last| (now - last).as_secs_f32());
     let docked = ui
         .as_ref()
         .is_some_and(|ui| world_docked(ui) || ui.stack.has(KEEP_SETTINGS));
@@ -153,7 +169,7 @@ pub(crate) struct Measuring {
 #[derive(Resource, Default)]
 struct Guard {
     /// The last frame drew the world beside the docked menu.
-    drew: bool,
+    drew_last: bool,
     /// The times of the last frames that drew the world, in seconds,
     /// before any change being judged.
     usual: Vec<f32>,
@@ -164,10 +180,31 @@ struct Guard {
 
 /// A change being judged.
 struct Change {
-    /// Each setting the change touched, with its value before.
+    /// Every setting of the graphics menu as it was before the change. A
+    /// preset or Defaults changes settings the menu did not send.
     before: BTreeMap<String, String>,
     since: f32,
     times: Vec<f32>,
+}
+
+/// The start of the names of the graphics menu's tabs, as Defaults resets
+/// them (`settings::page_keys`).
+const GRAPHICS_PAGES: &str = "options_graphics_";
+
+/// The settings that put back `before`, for each one that `now` has
+/// changed. The preset goes last, so that a preset put back sets the
+/// settings it bundles, and a Custom one keeps those put back before it.
+fn undone(
+    before: BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+) -> impl Iterator<Item = Intent> {
+    let (preset, rest): (Vec<_>, Vec<_>) = before
+        .into_iter()
+        .filter(|(key, value)| now.get(key).is_some_and(|now| now != value))
+        .partition(|(key, _)| key == PRESET);
+    rest.into_iter()
+        .chain(preset)
+        .map(|(key, value)| Intent::Setting(key, value))
 }
 
 /// Whether `times` are enough to judge by: `FRAMES` of them, or
@@ -176,8 +213,8 @@ fn enough(times: &[f32]) -> bool {
     times.len() >= FRAMES || times.len() >= LEAST_FRAMES && times.iter().sum::<f32>() >= TIME_FOR
 }
 
-/// The middle of `times`.
-fn median(times: &[f32]) -> f32 {
+/// The middle of `times`, or 0 for none.
+pub(crate) fn median(times: &[f32]) -> f32 {
     let mut sorted = times.to_vec();
     sorted.sort_by(f32::total_cmp);
     sorted.get(sorted.len() / 2).copied().unwrap_or(0.0)
@@ -198,15 +235,15 @@ fn guard(
     let docked = world_docked(&ui) || ui.stack.has(KEEP_SETTINGS);
     let dt = time.delta_secs();
     let mut answer = None;
-    let mut changed = BTreeMap::new();
+    let mut changed = false;
     intents.0.retain(|intent| match intent {
         Intent::KeepGraphics(keep) => {
             answer = Some(*keep);
             false
         }
-        Intent::Setting(key, _) if keys().any(|known| known == key) => {
-            let before = ui.vm.settings.get(key).cloned().unwrap_or_else(String::new);
-            changed.entry(key.clone()).or_insert(before);
+        Intent::Setting(key, page) => {
+            changed |= keys().any(|known| known == key)
+                || key == "reset" && page.starts_with(GRAPHICS_PAGES);
             true
         }
         _ => true,
@@ -225,34 +262,30 @@ fn guard(
         let undo = answer == Some(false) || closed || *left <= 0.0;
         if answer == Some(true) || undo {
             if undo && let Some(change) = guard.change.take() {
-                intents.0.extend(
-                    change
-                        .before
-                        .into_iter()
-                        .map(|(key, value)| Intent::Setting(key, value)),
-                );
+                intents.0.extend(undone(change.before, &ui.vm.settings));
                 ui.vm.graphics_reverted = true;
             }
             guard.asking = None;
             guard.change = None;
             guard.usual.clear();
         }
-    } else if !changed.is_empty() {
+    } else if changed {
         ui.vm.graphics_reverted = false;
         let change = guard.change.get_or_insert_with(|| Change {
-            before: BTreeMap::new(),
+            before: keys()
+                .map(|key| {
+                    let value = ui.vm.settings.get(key).cloned().unwrap_or_else(String::new);
+                    (key.to_string(), value)
+                })
+                .collect(),
             since: 0.0,
             times: Vec::new(),
         });
-        for (key, before) in changed {
-            change.before.entry(key).or_insert(before);
-        }
         change.since = 0.0;
         change.times.clear();
     }
-    // The time of the last frame, when it drew the world.
-    let timed = guard.drew.then_some(dt);
-    guard.drew = cameras.iter().any(|camera| camera.is_active);
+    let timed = guard.drew_last.then_some(dt);
+    guard.drew_last = cameras.iter().any(|camera| camera.is_active);
     if guard.asking.is_none()
         && let Some(time) = timed
     {
@@ -284,10 +317,12 @@ fn guard(
             after * 1000.0,
             if slow { ": asking to keep it" } else { "" }
         );
+        // The times before stay those of when the menu opened, or of the
+        // last answer, so that several changes that each slow the world a
+        // little still ask once they slow it twice over.
         if slow {
             guard.asking = Some(ASK_FOR);
         } else {
-            guard.usual = change.times.clone();
             guard.change = None;
         }
     }
@@ -303,5 +338,46 @@ fn guard(
     if asking != ui.stack.has(KEEP_SETTINGS) {
         let ui = &mut *ui;
         ui.stack.sync(KEEP_SETTINGS, asking, &ui.vm);
+    }
+}
+
+/// Undo after a preset puts back every graphics setting the preset
+/// changed, and a Custom preset with them, not the preset's name alone.
+#[cfg(feature = "probes")]
+pub(crate) fn undo_probe() -> Result<String, String> {
+    let mut settings = crate::settings::Settings::defaults();
+    settings.apply("display.preset", "custom");
+    settings.apply("display.bloom", "0.50");
+    let shown = settings.values_shown();
+    let before: BTreeMap<String, String> = keys()
+        .filter_map(|key| Some((key.to_string(), shown.get(key)?.clone())))
+        .collect();
+    settings.apply("display.preset", "ultra");
+    let changed = settings.values_shown();
+    if before
+        .iter()
+        .all(|(key, value)| changed.get(key) == Some(value))
+    {
+        return Err("the Ultra preset changed none of the graphics settings".into());
+    }
+    for intent in undone(before.clone(), &changed) {
+        if let Intent::Setting(key, value) = intent {
+            settings.apply(&key, &value);
+        }
+    }
+    let back = settings.values_shown();
+    let wrong: Vec<&String> = (before.iter())
+        .filter(|(key, value)| back.get(*key) != Some(*value))
+        .map(|(key, _)| key)
+        .collect();
+    if wrong.is_empty() {
+        Ok(format!(
+            "Undo after the Ultra preset puts back all {} graphics settings",
+            before.len()
+        ))
+    } else {
+        Err(format!(
+            "Undo after the Ultra preset left {wrong:?} changed"
+        ))
     }
 }

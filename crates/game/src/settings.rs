@@ -2766,6 +2766,10 @@ pub fn binding_probes() -> sim::probe::Checks {
 pub fn file_probes() -> sim::probe::Checks {
     let mut checks = probes::file_checks();
     checks.push(("graphics presets and reset", graphics_preset_probe()));
+    checks.push((
+        "graphics change undone",
+        crate::graphics_guard::undo_probe(),
+    ));
     checks.push(("lighting choice follows the areas", lighting_choice_probe()));
     checks.push(("v0.24.0's saved effects", stale_effects_probe()));
     checks
