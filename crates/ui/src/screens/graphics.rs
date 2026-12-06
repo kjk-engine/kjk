@@ -21,7 +21,9 @@
 //!   moves back and the HUD returns.
 //!
 //! The choice of the page lasts for one visit to the menus (`Visit`). Each
-//! visit starts with the datapad.
+//! visit starts with the datapad. The menu opens on the tab it showed last,
+//! until the game closes. Fullscreen and View in Game keep the tab and the
+//! focused row.
 //!
 //! On a pad, X presses Fullscreen or View in Game, and Menu presses Quit on
 //! the datapad and Back on the page.
@@ -861,6 +863,9 @@ pub struct Graphics {
     dragging: Option<usize>,
     /// The control the focus goes to when the layout is loaded again.
     refocus: &'static str,
+    /// The focus goes back to the row `row` when the layout is loaded again
+    /// (`fit_drawn`), as a pad's X swapped the view from it.
+    refocus_row: bool,
     /// What `fit_drawn` measured with changed (the ray-traced rows came or
     /// went), so the layout is laid out again.
     reshape: bool,
@@ -907,6 +912,7 @@ impl Graphics {
             took_click: false,
             dragging: None,
             refocus: "BTN_ROW0",
+            refocus_row: false,
             reshape: false,
             page_chosen: false,
             over: false,
@@ -1629,6 +1635,9 @@ impl Screen for Graphics {
 
     fn recall(&mut self, visit: &Visit) {
         self.page_chosen = visit.graphics_page;
+        if !self.placed {
+            self.tab = visit.graphics_tab.min(TABS.len() - 1);
+        }
     }
 
     fn window(&mut self, window: (f32, f32), vm: &ViewModel) {
@@ -1797,6 +1806,10 @@ impl Screen for Graphics {
         if let Some(tab) = TABS.iter().position(|(button, ..)| *button == tag) {
             if tab != self.tab {
                 self.open_tab(tab);
+                out.push(Intent::Remember(Visit {
+                    graphics_page: self.page_chosen,
+                    graphics_tab: tab,
+                }));
             }
             return;
         }
@@ -1830,9 +1843,11 @@ impl Screen for Graphics {
                     View::PageInPlay | View::PageFromMenu => return,
                 };
                 self.refocus = "BTN_VIEW";
+                self.refocus_row = self.focus.is_some();
                 self.page_chosen = page;
                 out.push(Intent::Remember(Visit {
                     graphics_page: page,
+                    graphics_tab: self.tab,
                 }));
                 if page {
                     self.view = View::PageInPlay;
@@ -2309,6 +2324,10 @@ impl Screen for Graphics {
         self.shown = shown;
         self.places = places;
         self.scroll(0);
+        if std::mem::take(&mut self.refocus_row) {
+            self.first = (self.first.min(self.row)).max((self.row + 1).saturating_sub(shown));
+            self.refocus = ROWS.tag(self.row - self.first);
+        }
         fit_buttons(gui, textures, source);
         fit_view_button(gui, textures, source);
     }

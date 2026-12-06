@@ -2983,6 +2983,159 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     })]
 }
 
+/// The graphics menu opens on the tab it showed last, until the game
+/// closes, on a 1920 by 1080 window:
+/// - The Lighting and Effects tab chosen on the datapad shows again after
+///   Back to Menu and Graphics.
+/// - The pad's X keeps the tab and the focused row on the page, and again
+///   on the datapad.
+/// - Back on the page, then Graphics, shows the tab on the page.
+/// - Quit, then the options page and Graphics, shows the tab on the
+///   datapad.
+/// - From the main menu the page shows the tab too. The Quality tab chosen
+///   there shows on the datapad in play after every menu has closed.
+pub(super) fn graphics_keeps_tab() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets
+        .layouts
+        .insert("kjk:graphics_page", graphics_layout());
+    assets
+        .layouts
+        .insert("kjk:graphics_datapad", graphics_layout());
+    let mut options = options_in_game();
+    options.controls.push(linked("BTN_GRAPHICS", 7, 280, 3, 10));
+    assets.layouts.insert("optionsingame", options);
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..ViewModel::default()
+    };
+    let on_menu = ViewModel::default();
+    let wide = |pressed: &[Key]| UiInput {
+        window: (1920.0, 1080.0),
+        ..keys(pressed)
+    };
+    let mut stack = Stack::new(crate::screens::open);
+    let mut settle = |stack: &mut Stack, vm: &ViewModel, pressed: &[Key]| {
+        stack.step(&mut assets, vm, &wide(pressed));
+        for _ in 0..60 {
+            stack.step(&mut assets, vm, &wide(&[]));
+        }
+    };
+    let seen = |stack: &Stack, vm: &ViewModel| {
+        (
+            stack.layouts().last().map(str::to_string),
+            (0..3).find(|tab| {
+                stack
+                    .state_of(&format!("BTN_TAB{tab}"), vm)
+                    .is_some_and(|state| state.selected)
+            }),
+            stack.focused().map(str::to_string),
+        )
+    };
+    const PAGE: &str = "kjk:graphics_page";
+    const DATAPAD: &str = "kjk:graphics_datapad";
+    let shows = |layout: &str, tab: usize| (Some(layout.to_string()), Some(tab));
+    let layout_and_tab =
+        |seen: &(Option<String>, Option<usize>, Option<String>)| (seen.0.clone(), seen.1);
+
+    stack.open("options_in_game", &playing);
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_GRAPHICS");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_TAB2");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_BACK");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_GRAPHICS");
+    settle(&mut stack, &playing, &[]);
+    let after_back_to_menu = seen(&stack, &playing);
+
+    settle(&mut stack, &playing, &[Key::Down]);
+    settle(&mut stack, &playing, &[Key::Primary]);
+    let fullscreen = seen(&stack, &playing);
+    settle(&mut stack, &playing, &[Key::Primary]);
+    let viewed_in_game = seen(&stack, &playing);
+
+    stack.press("BTN_VIEW");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_BACK");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_GRAPHICS");
+    settle(&mut stack, &playing, &[]);
+    let after_back = seen(&stack, &playing);
+
+    stack.press("BTN_VIEW");
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_QUIT");
+    settle(&mut stack, &playing, &[]);
+    let quit = stack.is_open();
+    stack.open("options_in_game", &playing);
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_GRAPHICS");
+    settle(&mut stack, &playing, &[]);
+    let after_quit = seen(&stack, &playing);
+    stack.clear();
+
+    stack.open("options_in_game", &on_menu);
+    stack.open("options_graphics", &on_menu);
+    settle(&mut stack, &on_menu, &[]);
+    let from_menu = seen(&stack, &on_menu);
+    stack.press("BTN_TAB1");
+    settle(&mut stack, &on_menu, &[]);
+    stack.clear();
+    stack.open("options_in_game", &playing);
+    settle(&mut stack, &playing, &[]);
+    stack.press("BTN_GRAPHICS");
+    settle(&mut stack, &playing, &[]);
+    let in_play_after_menu = seen(&stack, &playing);
+
+    vec![check("graphics_keeps_tab", {
+        expect(
+            &format!("Back to Menu, then Graphics, shows the tab on the datapad: {after_back_to_menu:?}"),
+            layout_and_tab(&after_back_to_menu) == shows(DATAPAD, 2),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the pad's X shows the page with the tab and the focused row: {fullscreen:?}"),
+                fullscreen == (Some(PAGE.into()), Some(2), Some("BTN_ROW1".into())),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("and again brings the datapad back with both: {viewed_in_game:?}"),
+                viewed_in_game == (Some(DATAPAD.into()), Some(2), Some("BTN_ROW1".into())),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Back on the page, then Graphics, shows the tab on the page: {after_back:?}"),
+                layout_and_tab(&after_back) == shows(PAGE, 2),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Quit closes every screen, and Graphics then shows the tab: {quit} {after_quit:?}"),
+                !quit && layout_and_tab(&after_quit) == shows(DATAPAD, 2),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("from the main menu the page shows the tab: {from_menu:?}"),
+                layout_and_tab(&from_menu) == shows(PAGE, 2),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the tab chosen from the main menu shows in play: {in_play_after_menu:?}"),
+                layout_and_tab(&in_play_after_menu) == shows(DATAPAD, 1),
+            )
+        })
+        .map(|()| {
+            "the tab after Back to Menu, the pad's X both ways, Back, Quit and the main menu".into()
+        })
+    })]
+}
+
 /// Input that reaches the graphics menu's stack when nothing should take
 /// it:
 /// - A press sent while no screen is open is dropped. The options page that
