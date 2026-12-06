@@ -373,21 +373,30 @@ impl Hud {
     /// stands at the top centre.
     pub fn target_reticle(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Vec<Quad> {
         use crate::draw::Textures;
-        let Some(target) = frame.vm.target.as_ref() else {
+        // The target's reticle, and the one of the enemy before fading out
+        // where it last stood (`ViewModel::reticle_fading`), with or without
+        // a target now.
+        let drawn: Vec<(crate::vm::TargetReticle, bool)> = (frame.vm.target.as_ref())
+            .and_then(|target| Some((target.reticle?, target.hostile)))
+            .into_iter()
+            .chain(frame.vm.reticle_fading.map(|reticle| (reticle, true)))
+            .collect();
+        if drawn.is_empty() {
             return Vec::new();
-        };
-        let (Some(reticle), hostile) = (target.reticle, target.hostile) else {
-            return Vec::new();
-        };
+        }
         let Some(placed) = self.gui(frame.assets, frame.vm, window) else {
             return Vec::new();
         };
         let (brush, source) = (frame.brush, placed.source);
-        let name = hud::interaction_reticle_texture(frame.assets.game, hostile);
-        let Some(texture) = frame.assets.texture(Source::Campaign, name) else {
-            return Vec::new();
-        };
-        let additive = frame.assets.additive(texture);
+        let game = frame.assets.game;
+        let textures: Vec<_> = drawn
+            .iter()
+            .filter_map(|(reticle, hostile)| {
+                let name = hud::interaction_reticle_texture(game, *hostile);
+                let texture = frame.assets.texture(Source::Campaign, name)?;
+                Some((*reticle, texture, frame.assets.additive(texture)))
+            })
+            .collect();
         // The Dot style's smooth disc and ring.
         let smooth = frame
             .assets
@@ -397,14 +406,21 @@ impl Hud {
         placed
             .sized(frame, window, |assets, sizing| {
                 let tint = brush.painter(assets, source).interface_colour();
-                Some(hud::styled_reticle(
-                    gui_frame,
-                    reticle,
-                    (texture, additive),
-                    smooth,
-                    sizing.pixel,
-                    tint,
-                ))
+                Some(
+                    textures
+                        .iter()
+                        .flat_map(|&(reticle, texture, additive)| {
+                            hud::styled_reticle(
+                                gui_frame,
+                                reticle,
+                                (texture, additive),
+                                smooth,
+                                sizing.pixel,
+                                tint,
+                            )
+                        })
+                        .collect(),
+                )
             })
             .unwrap_or_else(Vec::new)
     }

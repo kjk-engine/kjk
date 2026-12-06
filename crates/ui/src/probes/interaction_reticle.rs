@@ -76,6 +76,8 @@ pub(super) fn all() -> Vec<Check> {
                 tall: 0.1,
                 style,
                 pulse: 0.0,
+                faded: 0.0,
+                locked: true,
             },
             (texture, true),
             smooth,
@@ -132,6 +134,8 @@ pub(super) fn all() -> Vec<Check> {
             tall: 0.1,
             style: ReticleStyle::Dot,
             pulse: 1.0,
+            faded: 0.0,
+            locked: true,
         },
         (texture, true),
         Some((texture, texture)),
@@ -146,6 +150,38 @@ pub(super) fn all() -> Vec<Check> {
             .iter()
             .zip(&smooth[1..])
             .all(|(a, b)| a.rect == b.rect);
+    // The Dot on an enemy looked at without the lock is in the HUD's enemy
+    // red; a reticle half faded is drawn at half its strength.
+    let unlocked = styled_reticle(
+        frame,
+        TargetReticle {
+            at: [0.25, 0.75],
+            tall: 0.1,
+            style: ReticleStyle::Dot,
+            ..TargetReticle::default()
+        },
+        (texture, true),
+        Some((texture, texture)),
+        1.0,
+        [0.0, 1.0, 0.0],
+    );
+    let [red, green, blue] = crate::screens::hud::HOSTILE;
+    let red_ok = unlocked.get(2).map(|dot| dot.color) == Some([red, green, blue, 1.0]);
+    let half_faded = styled_reticle(
+        frame,
+        TargetReticle {
+            at: [0.25, 0.75],
+            tall: 0.1,
+            faded: 0.5,
+            ..TargetReticle::default()
+        },
+        (texture, true),
+        None,
+        1.0,
+        [0.0, 1.0, 0.0],
+    );
+    let fade_ok =
+        half_faded.len() == 1 && (half_faded[0].color[3] - vanilla[0].color[3] * 0.5).abs() < 1e-5;
     let smooth_ok = smooth.len() == 3
         && smooth
             .iter()
@@ -153,7 +189,9 @@ pub(super) fn all() -> Vec<Check> {
             .all(|(quad, radius)| centred_on(quad, radius))
         && smooth[0].color[..3] == [1.0, 1.0, 1.0]
         && smooth[2].color == [0.0, 1.0, 0.0, 1.0]
-        && pulse_ok;
+        && pulse_ok
+        && red_ok
+        && fade_ok;
     vec![
         check(
             "enemy_reticle_styles",
@@ -178,7 +216,7 @@ pub(super) fn all() -> Vec<Check> {
                 ),
                 smooth_ok,
             )
-            .map(|()| "the Dot style drawn from the smooth disc and ring, centred, at its sizes; the ring alone swells in a pulse".into()),
+            .map(|()| "the Dot style drawn from the smooth disc and ring, centred, at its sizes; the ring alone swells in a pulse; red without the lock; faded by its share".into()),
         ),
         check(
             "interaction_reticle_centred",

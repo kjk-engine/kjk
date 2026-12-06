@@ -1031,6 +1031,14 @@ pub struct TargetReticle {
     /// How far the Dot style's ring has swollen just after the lock went to
     /// another enemy, from 0 (its usual size) to 1 (`game::lock_on`).
     pub pulse: f32,
+    /// How far the reticle has faded out, from 0 (drawn in full) to 1 (not
+    /// drawn): an enemy's Vanilla reticle fades in and out as the target
+    /// glow does (`game::target_view::project`).
+    pub faded: f32,
+    /// The reticle is on the enemy locked onto (`game::lock_on`). The Dot
+    /// style is drawn in the interface colour then, and in the HUD's enemy
+    /// red on an enemy looked at without the lock.
+    pub locked: bool,
 }
 
 /// How the interaction reticle round a hostile target is drawn
@@ -1739,6 +1747,11 @@ pub struct ViewModel {
     pub camera_feed: bool,
     /// What the player looks at, for the HUD's target block.
     pub target: Option<TargetView>,
+    /// The reticle of the enemy targeted before, fading out where it last
+    /// stood (`TargetReticle::faded`), while the new target's fades in or
+    /// there is no target: an enemy's Vanilla reticle, as the target glow
+    /// fades (`game::target_view::ReticleFade`).
+    pub reticle_fading: Option<TargetReticle>,
     /// The area the door or exit the player faces leads to, as the
     /// game names it (`screens::transition`).
     pub transition: Option<Vec<u8>>,

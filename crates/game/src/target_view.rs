@@ -796,12 +796,13 @@ pub(crate) fn project(
         Option<Res<OwnSeat>>,
         Option<Res<crate::lock_on::LockOn>>,
     ),
-    (mut last, mut arrow_state, actions, mut swap_seen, real): (
+    (mut last, mut arrow_state, actions, mut swap_seen, real, mut fade): (
         Local<Option<ui::vm::TargetPoint>>,
         Local<ArrowState>,
         Option<Res<crate::pad::Actions>>,
         Local<Option<(u32, f32)>>,
         Option<Res<Time<Real>>>,
+        Local<ReticleFade>,
     ),
 ) {
     // The lock's swaps to another enemy, and how long ago the last one was
@@ -846,6 +847,9 @@ pub(crate) fn project(
     let Some(target) = ui.vm.target.as_mut() else {
         *last = None;
         *arrow_state = ArrowState::default();
+        // With no target, the reticle before still fades out where it last
+        // stood.
+        ui.vm.reticle_fading = fade.step(None, None, false, dt_ms);
         if glow.0.is_some() {
             glow.0 = None;
         }
@@ -943,8 +947,13 @@ pub(crate) fn project(
         .map(|reticle| ui::vm::TargetReticle {
             style,
             pulse: lock_point.map_or(0.0, |_| crate::lock_on::swap_pulse(since_swap)),
+            locked: lock_point.is_some(),
             ..reticle
         });
+    // An enemy's Vanilla reticle fades in, and the one before fades out
+    // where it last stood, as the target glow does (`ReticleFade`).
+    let fades = target.hostile && style == ui::vm::ReticleStyle::Vanilla;
+    let fading = fade.step(targeted.object, target.reticle.as_mut(), fades, dt_ms);
     // The off-screen arrow, while the target has a reticle or a glow and its
     // arrow option is on.
     let arrow_on = shown
@@ -995,9 +1004,10 @@ pub(crate) fn project(
                 "body": body,
                 "from_body": drawn_body.map(game),
                 "reticle": target.reticle.map(|reticle| {
-                    serde_json::json!({ "at": reticle.at, "tall": reticle.tall })
+                    serde_json::json!({ "at": reticle.at, "tall": reticle.tall, "faded": reticle.faded })
                 }),
                 "arrow": target.arrow.map(|arrow| arrow.toward),
+                "fading": fading.map(|reticle| reticle.faded),
                 "off_by": arrow_state.off_by,
                 "hostile": target.hostile,
                 "glow": glow.0.map(|(_, hostile)| if hostile { "enemy" } else { "other" }),
@@ -1018,6 +1028,7 @@ pub(crate) fn project(
         *last = projected;
     }
     target.point = *last;
+    ui.vm.reticle_fading = fading;
 }
 
 /// The head's node, which a creature's reticle is centred on
@@ -1156,6 +1167,69 @@ const SEEN_SHARE: f32 = 0.8;
 /// away again only once the target is back on the screen. A camera moved
 /// back and forth across the edge therefore does not make the arrow flicker.
 const ARROW_BUFFER_DEGREES: f32 = 2.0;
+
+/// How long an enemy's Vanilla reticle takes to fade in, and the reticle of
+/// the target before to fade out (ms), as the target glow does
+/// (`target_glow::FADE_SECONDS`).
+const RETICLE_FADE_MS: f32 = crate::target_glow::FADE_SECONDS * 1000.0;
+
+/// The fade of an enemy's Vanilla reticle: the object it is on, how far it
+/// has faded in (0 to 1), the reticle as last drawn, and the reticle of the
+/// target before fading out where it last stood, with how much of it is
+/// left.
+#[derive(Default)]
+pub(crate) struct ReticleFade {
+    object: Option<u32>,
+    shown: f32,
+    last: Option<ui::vm::TargetReticle>,
+    out: Option<(ui::vm::TargetReticle, f32)>,
+}
+
+impl ReticleFade {
+    /// Moves the fades on by `dt_ms`, for the target `object` and its
+    /// reticle this frame (`reticle`, which it marks as faded), which fades
+    /// while `fades` (an enemy's Vanilla reticle). A new target hands the
+    /// reticle before to the fade out. Returns the reticle fading out, if
+    /// any (`TargetView::fading`).
+    fn step(
+        &mut self,
+        object: Option<u32>,
+        reticle: Option<&mut ui::vm::TargetReticle>,
+        fades: bool,
+        dt_ms: f32,
+    ) -> Option<ui::vm::TargetReticle> {
+        let step = dt_ms / RETICLE_FADE_MS;
+        if self.object != object {
+            if let Some(last) = self.last.take().filter(|_| self.shown > 0.0) {
+                self.out = Some((last, self.shown));
+            }
+            self.object = object;
+            self.shown = 0.0;
+        }
+        match reticle {
+            Some(reticle) if fades => {
+                self.shown = (self.shown + step).min(1.0);
+                reticle.faded = 1.0 - self.shown;
+                self.last = Some(*reticle);
+            }
+            // A reticle that does not fade shows at once, and leaves none
+            // to fade out.
+            Some(_) => {
+                self.shown = 1.0;
+                self.last = None;
+            }
+            None => {}
+        }
+        if let Some((_, left)) = self.out.as_mut() {
+            *left -= step;
+        }
+        self.out = self.out.filter(|(_, left)| *left > 0.0);
+        self.out.map(|(reticle, left)| ui::vm::TargetReticle {
+            faded: 1.0 - left,
+            ..reticle
+        })
+    }
+}
 
 /// What the off-screen arrow kept from the frame before (`offscreen_arrow`).
 #[derive(Debug, Default, Clone, Copy, PartialEq)]

@@ -65,7 +65,7 @@ fn vignette(uv: vec2<f32>, amount: f32) -> f32 {
 // someone before the target, as light behind them would not. The glow is
 // strongest at the outline and fades out from it, it is never drawn inside
 // the outline, and it is never more than `GLOW_MOST` opaque.
-const GLOW_REACH: f32 = 3.0;
+const GLOW_REACH: f32 = 4.0;
 const GLOW_MOST: f32 = 0.75;
 const GLOW_RING_TAPS: i32 = 12;
 // How much nearer than the outline (metres, and a share of its distance) a
