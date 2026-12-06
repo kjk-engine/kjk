@@ -62,6 +62,9 @@ pub struct UiComposite {
     /// The world is not drawn this frame, and the still kept last shows in
     /// its place.
     pub show_still: bool,
+    /// A menu is docked beside the world. The still is kept for as long, and
+    /// freed once no menu is docked.
+    pub docked: bool,
 }
 
 impl UiComposite {
@@ -78,6 +81,7 @@ impl UiComposite {
             bare: false,
             keep_world: false,
             show_still: false,
+            docked: false,
         }
     }
 }
@@ -220,7 +224,7 @@ fn composite(
             screens.texture_descriptor.size,
         );
     }
-    if composite.keep_world || composite.show_still {
+    if composite.docked {
         let main = target.main_texture();
         let fits = still.as_ref().is_some_and(|still| {
             still.texture.size() == main.size() && still.texture.format() == main.format()

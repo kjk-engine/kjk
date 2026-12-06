@@ -522,6 +522,7 @@ impl Plugin for UiViewPlugin {
                 rest_screens,
                 rest_scene,
                 shift_scene,
+                datapad_art,
             )
                 .chain()
                 .in_set(Stepped)
@@ -890,10 +891,8 @@ fn requests(
     }
 }
 
-/// The body of the HUD's `n`th portrait (`MemberView::id`), as the
-/// console's `ui portrait` and `ui watch` name it.
 /// A time such as `300ms` or `1.5s`, in seconds.
-fn seconds(word: &str) -> Option<f32> {
+pub(crate) fn seconds(word: &str) -> Option<f32> {
     let (number, scale) = match word.strip_suffix("ms") {
         Some(number) => (number, 0.001),
         None => (word.strip_suffix('s')?, 1.0),
@@ -902,6 +901,8 @@ fn seconds(word: &str) -> Option<f32> {
     (value.is_finite() && value >= 0.0).then_some(value * scale)
 }
 
+/// The body of the HUD's `n`th portrait (`MemberView::id`), as the
+/// console's `ui portrait` and `ui watch` name it.
 fn member(vm: &ui::vm::ViewModel, n: &str) -> Option<u32> {
     let place = n.parse::<usize>().ok()?.checked_sub(1)?;
     Some(vm.party.get(place)?.id)
@@ -1165,8 +1166,7 @@ fn step(
         );
     }
     let mut layers = frame.layers;
-    // The page that fades over the graphics menu's datapad as it moves.
-    let mut over_layer = frame.over;
+    let mut page_fading_over_datapad = frame.over;
     // The floating target block holds its place under a free pointer
     // (`hud::FloatHold`).
     let free = cursors.iter().next().is_some_and(|cursor| cursor.visible);
@@ -1184,11 +1184,15 @@ fn step(
                 list,
             })
             .collect();
-        screens.extend(over_layer.take().map(|list| ui::over_play::Shown {
-            screen: "motion".into(),
-            layout: String::new(),
-            list,
-        }));
+        screens.extend(
+            page_fading_over_datapad
+                .take()
+                .map(|list| ui::over_play::Shown {
+                    screen: "motion".into(),
+                    layout: String::new(),
+                    list,
+                }),
+        );
         let corner = ui.corner_notices();
         let Ui {
             over,
@@ -1223,13 +1227,17 @@ fn step(
             composed = over.compose(&mut frame, window, state, screens);
         }
         if let Some(hud) = stack.motion().map(|motion| motion.hud) {
-            for layer in composed.layers.iter_mut().filter(|layer| layer.screen == "hud") {
+            for layer in composed
+                .layers
+                .iter_mut()
+                .filter(|layer| layer.screen == "hud")
+            {
                 ui::motion::fade(&mut layer.list, hud);
             }
         }
         layers = composed.layers.drain(..).map(|layer| layer.list).collect();
     }
-    layers.extend(over_layer);
+    layers.extend(page_fading_over_datapad);
     kotor_hud.0 = composed.hud;
     ui.floating.block_at = composed.block_at;
     ui.floating.shown = composed.hud_shown;
@@ -1683,12 +1691,15 @@ fn rest_screens(
 const WORLD_SHARE: f32 = 0.1;
 const WORLD_REFRESH: f32 = 0.25;
 /// How many frames the world is drawn for after a setting or the window
-/// changes. The game is paused under the menu, so the frames before are
-/// still the world's history, and the temporal anti-aliasing keeps them.
+/// changes. Play does not pause under a menu (docs/UI.md, "Real time"),
+/// but a world seen while the main character waits in a menu changes
+/// little. The frames drawn before therefore stay the temporal
+/// anti-aliasing's history, and it keeps them.
 const WORLD_FRAMES: u8 = 3;
 /// The longest time between two redraws while a change waits for its
 /// shaders to build (`graphics_guard::Measuring::settling`), in seconds.
 const SETTLE_REFRESH: f32 = 0.5;
+const COSTS_KEPT: usize = 5;
 
 /// The world behind a docked menu, between the times it is drawn.
 #[derive(Default)]
@@ -1696,20 +1707,20 @@ struct WorldRest {
     resting: bool,
     /// The seconds since the world was last drawn.
     since: f32,
-    /// The frames left to draw.
-    frames: u8,
-    /// The last frame drew the world.
-    drew: bool,
+    frames_to_draw: u8,
+    drew_last: bool,
     /// The times of the frames since the last redraw began, in seconds,
     /// and how many of them drew the world.
     cycle: Vec<f32>,
     cycle_drawn: usize,
     /// The seconds a frame that draws the world costs over one that does
-    /// not, once measured.
-    cost: Option<f32>,
-    /// The settings and the window the world was last drawn with. A change
-    /// to either draws it again.
-    settings: std::collections::BTreeMap<String, String>,
+    /// not, as measured in the last `COSTS_KEPT` redraws. Their middle is
+    /// the cost, so that one hitch does not stretch the time between
+    /// redraws.
+    costs: Vec<f32>,
+    /// The settings' revision and the window the world was last drawn
+    /// with. A change to either draws it again.
+    revision: u32,
     window: (f32, f32),
 }
 
@@ -1725,18 +1736,18 @@ impl WorldRest {
         if drawn == 0 || drawn * 2 > cycle.len() {
             return;
         }
-        let mut sorted = cycle.clone();
-        sorted.sort_by(f32::total_cmp);
-        let menu = sorted[sorted.len() / 2];
+        let menu = crate::graphics_guard::median(&cycle);
         let extra = (cycle.iter().sum::<f32>() - menu * cycle.len() as f32).max(0.0);
-        let cost = extra / drawn as f32;
-        self.cost = Some(self.cost.map_or(cost, |was| (was + cost) / 2.0));
+        if self.costs.len() >= COSTS_KEPT {
+            self.costs.remove(0);
+        }
+        self.costs.push(extra / drawn as f32);
     }
 
     /// The seconds between two redraws at rest: as long as keeps the world
     /// to `WORLD_SHARE` of the time, and no shorter than `WORLD_REFRESH`.
     fn interval(&self) -> f32 {
-        (self.cost.unwrap_or(0.0) / WORLD_SHARE).max(WORLD_REFRESH)
+        (crate::graphics_guard::median(&self.costs) / WORLD_SHARE).max(WORLD_REFRESH)
     }
 }
 
@@ -1792,7 +1803,7 @@ fn rest_scene(
         rest.since += dt;
         if rest.resting {
             rest.cycle.push(dt);
-            if rest.drew {
+            if rest.drew_last {
                 rest.cycle_drawn += 1;
             }
         }
@@ -1805,31 +1816,32 @@ fn rest_scene(
         } else {
             rest.interval()
         };
-        if unkept || rest.settings != ui.vm.settings {
-            rest.frames = WORLD_FRAMES;
-            rest.settings.clone_from(&ui.vm.settings);
+        if unkept || rest.revision != ui.settings_revision {
+            rest.frames_to_draw = WORLD_FRAMES;
+            rest.revision = ui.settings_revision;
             rest.window = ui.floating.window;
-        } else if rest.frames == 0 && motion.is_none() && (timing || rest.since >= interval) {
-            rest.frames = 1;
+        } else if rest.frames_to_draw == 0 && motion.is_none() && (timing || rest.since >= interval)
+        {
+            rest.frames_to_draw = 1;
         }
-        let drawn = rest.frames > 0 && (unkept || !ui.pressed && motion.is_none());
+        let drawn = rest.frames_to_draw > 0 && (unkept || !ui.pressed && motion.is_none());
         if drawn {
-            if !rest.drew {
+            if !rest.drew_last {
                 rest.close_cycle();
             }
-            rest.frames -= 1;
+            rest.frames_to_draw -= 1;
             rest.since = 0.0;
         }
         rest.resting = true;
-        rest.drew = drawn;
+        rest.drew_last = drawn;
         (
             drawn,
-            drawn && (rest.frames == 0 || motion.is_some()),
+            drawn && (rest.frames_to_draw == 0 || motion.is_some()),
             !drawn,
         )
     } else {
         *rest = WorldRest {
-            cost: rest.cost,
+            costs: std::mem::take(&mut rest.costs),
             ..WorldRest::default()
         };
         (!(ui.stack.covers_world() && !held), false, false)
@@ -1847,10 +1859,34 @@ fn rest_scene(
         }
     }
     for mut composite in &mut composites {
-        if composite.keep_world != keep || composite.show_still != still {
+        if composite.keep_world != keep
+            || composite.show_still != still
+            || composite.docked != docked
+        {
             composite.keep_world = keep;
             composite.show_still = still;
+            composite.docked = docked;
         }
+    }
+}
+
+/// The graphics menu's datapad body is made ahead on another thread when
+/// the options page opens during play, and let go once it closes
+/// (`ui::components::datapad`).
+fn datapad_art(mut ui: ResMut<Ui>, mut open: Local<bool>) {
+    let now = ui.stack.has("options_in_game");
+    if now == *open {
+        return;
+    }
+    *open = now;
+    let high = (ui.floating.window.1 * ui.scale_factor).round() as u32;
+    let Some(assets) = ui.assets.as_mut() else {
+        return;
+    };
+    if now {
+        assets.prepare_datapad(high);
+    } else {
+        assets.release_datapad();
     }
 }
 

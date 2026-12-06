@@ -898,6 +898,32 @@ impl GuiAssets {
         self.released += 1;
     }
 
+    /// Makes the datapad's body for a window `high` physical pixels high
+    /// ahead of its first frame (`components::datapad::prepare`).
+    pub fn prepare_datapad(&self, high: u32) {
+        crate::components::datapad::prepare(self.recoloured(Source::Skin), high);
+    }
+
+    /// The datapad's bodies let go. Each is a few megabytes, made for one
+    /// window height, and the game draws none once the options pages close.
+    pub fn release_datapad(&mut self) {
+        let body = format!(
+            "{}{}",
+            crate::components::datapad::PREFIX,
+            crate::components::datapad::BODY_NAME
+        );
+        let loaded = &mut self.loaded;
+        self.names.retain(|(_, _, _, name), id| {
+            let made = name.starts_with(&body);
+            if made && let Some(slot) = id.and_then(|id| loaded.get_mut(id.0 as usize - 1)) {
+                *slot = None;
+            }
+            !made
+        });
+        crate::components::datapad::release();
+        self.released += 1;
+    }
+
     /// Changes each time textures were let go: a view holding copies of
     /// them drops those whose `pixels` are gone.
     pub fn released(&self) -> u32 {
