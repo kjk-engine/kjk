@@ -193,12 +193,9 @@ impl Run<'_> {
         }
         if !keep && let Some(before) = self.asked_about.take() {
             let now = self.vm.settings.clone();
-            let (preset, rest): (Vec<_>, Vec<_>) = before
-                .clone()
-                .into_iter()
-                .filter(|(key, value)| now.get(key).is_some_and(|now| now != value))
-                .partition(|(key, _)| key == "display.preset");
-            for (key, value) in rest.into_iter().chain(preset) {
+            if let Some(Intent::Setting(key, value)) =
+                kjk_game::graphics_guard::undone(before.clone(), &now)
+            {
                 self.apply(&key, &value);
             }
             let back = self.graphics_values();
