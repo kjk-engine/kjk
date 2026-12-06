@@ -718,6 +718,7 @@ pub(crate) fn start(
     refracting: Query<MeshData, (With<MeshMaterial3d<RefractionMaterial>>, Without<StandIn>)>,
     grassy: Query<MeshData, (With<MeshMaterial3d<GrassMaterial>>, Without<StandIn>)>,
     previous: Option<ResMut<Warmup>>,
+    queue: Option<ResMut<PrewarmQueue>>,
     compiled: Option<Res<Compiled>>,
     shapes: Option<Res<Shapes>>,
     features: crate::scene::SceneCameraFeatures,
@@ -743,14 +744,41 @@ pub(crate) fn start(
     }
 
     if let Some(mut prev) = previous {
-        if !prev.scene
-            && prev.camera_key == camera_key
-            && pairs.iter().all(|pair| prev.lines.contains(pair))
-        {
-            prev.scene = true;
-            prev.phase = "pipeline warm-up";
-            prev.frame = compiled.frames();
-            return;
+        let opt = session::load_pace_opt_enabled();
+        if !prev.scene && prev.camera_key == camera_key {
+            let all_covered = pairs.iter().all(|pair| prev.lines.contains(pair));
+            if all_covered || opt {
+                if opt && !all_covered {
+                    let missing: Vec<String> = pairs
+                        .iter()
+                        .filter(|pair| !prev.lines.contains(*pair))
+                        .cloned()
+                        .collect();
+                    if !missing.is_empty() {
+                        // Queue any missing pairs onto PrewarmQueue when one is
+                        // already pacing Metal compilation, or spawn them now
+                        // if prewarm already drained.
+                        if let Some(mut queued) = queue {
+                            queued.0.extend(missing.iter().cloned());
+                        } else {
+                            let spawned = spawn_pair_stand_ins(
+                                &mut commands,
+                                &missing,
+                                false,
+                                &mut meshes,
+                                &mut bindposes,
+                                &mut materials,
+                            );
+                            prev.stand_ins.extend(spawned);
+                        }
+                        prev.lines.extend(missing);
+                    }
+                }
+                prev.scene = true;
+                prev.phase = "pipeline warm-up";
+                prev.frame = compiled.frames();
+                return;
+            }
         }
         for &entity in &prev.stand_ins {
             commands.entity(entity).try_despawn();
@@ -834,7 +862,14 @@ fn finish(
     }
     let counts = &compiled.0;
     let frames = counts.frames.load(Ordering::Relaxed);
-    if frames < warmup.frame + 4 || counts.quiet.load(Ordering::Relaxed) < 2 {
+    let ready = if session::load_pace_opt_enabled() {
+        frames >= warmup.frame + 2
+            && counts.quiet.load(Ordering::Relaxed) >= 1
+            && counts.waiting.load(Ordering::Relaxed) == 0
+    } else {
+        frames >= warmup.frame + 4 && counts.quiet.load(Ordering::Relaxed) >= 2
+    };
+    if !ready {
         return;
     }
     if warmed.camera_key != Some(warmup.camera_key) {

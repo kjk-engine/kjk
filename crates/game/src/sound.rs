@@ -139,13 +139,27 @@ pub fn load(
         .into_iter()
         .map(|name| name.as_ref().to_ascii_lowercase())
         .collect();
-    for name in names {
-        let bytes = files.read(&name).or_else(|| {
-            let stem = name.strip_suffix(".wav")?;
-            files.read(&format!("{stem}.mp3"))
+    if session::load_pace_opt_enabled() && names.len() >= 4 {
+        let sorted: Vec<String> = names.into_iter().collect();
+        let decoded_clips = crate::viewer::par_map(&sorted, |name| {
+            let bytes = files.read(name).or_else(|| {
+                let stem = name.strip_suffix(".wav")?;
+                files.read(&format!("{stem}.mp3"))
+            });
+            bytes.map(|bytes| decoded(store.as_ref(), &bytes))
         });
-        let clip = bytes.map(|bytes| decoded(store.as_ref(), &bytes));
-        bank.put(name, clip);
+        for (name, clip) in sorted.into_iter().zip(decoded_clips) {
+            bank.put(name, clip);
+        }
+    } else {
+        for name in names {
+            let bytes = files.read(&name).or_else(|| {
+                let stem = name.strip_suffix(".wav")?;
+                files.read(&format!("{stem}.mp3"))
+            });
+            let clip = bytes.map(|bytes| decoded(store.as_ref(), &bytes));
+            bank.put(name, clip);
+        }
     }
     if !bank.not_read.is_empty() {
         notes.push(format!("sounds not read: {}", bank.not_read.join(", ")));
@@ -172,11 +186,22 @@ impl Bank {
         notes: &mut Vec<String>,
     ) {
         let lost = self.not_read.len();
-        for resref in resrefs {
-            let clip = resolver
-                .and_then(|r| kotor_file(r, resref))
-                .map(|bytes| Clip::kotor(&bytes));
-            self.put(format!("k1/{}", resref.to_ascii_lowercase()), clip);
+        if session::load_pace_opt_enabled() && resrefs.len() >= 4 {
+            let decoded_clips = crate::viewer::par_map(resrefs, |resref| {
+                resolver
+                    .and_then(|r| kotor_file(r, resref))
+                    .map(|bytes| Clip::kotor(&bytes))
+            });
+            for (resref, clip) in resrefs.iter().zip(decoded_clips) {
+                self.put(format!("k1/{}", resref.to_ascii_lowercase()), clip);
+            }
+        } else {
+            for resref in resrefs {
+                let clip = resolver
+                    .and_then(|r| kotor_file(r, resref))
+                    .map(|bytes| Clip::kotor(&bytes));
+                self.put(format!("k1/{}", resref.to_ascii_lowercase()), clip);
+            }
         }
         if self.not_read.len() > lost {
             notes.push(format!(

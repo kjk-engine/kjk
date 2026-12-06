@@ -10,7 +10,9 @@
 //! code never reads an old gathering.
 
 use fmt_odyssey::ResType;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use asset_odyssey::module::Source;
 use fmt_odyssey::dlg::Dlg;
@@ -78,13 +80,10 @@ fn console_scripts(source: &dyn Source) -> Vec<String> {
         .collect()
 }
 
-/// Captures `(row, lowercase label)` pairs from a 2DA table for save-game
-/// remapping across mod load-order changes.
-fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
-    let Some(table) = source
-        .read(table_name, ResType::TWO_DA)
-        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
-    else {
+/// Captures `(row, lowercase label)` pairs from a parsed 2DA table for
+/// save-game remapping across mod load-order changes.
+fn row_labels_from_table(table: Option<&fmt_odyssey::twoda::TwoDa>) -> Vec<(u16, String)> {
+    let Some(table) = table else {
         return Vec::new();
     };
     (0..table.cells.len())
@@ -96,6 +95,485 @@ fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
                 .then(|| (index, trimmed.to_ascii_lowercase()))
         })
         .collect()
+}
+
+/// Captures `(row, lowercase label)` pairs from a 2DA table for save-game
+/// remapping across mod load-order changes.
+fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
+    let table = source
+        .read(table_name, ResType::TWO_DA)
+        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok());
+    row_labels_from_table(table.as_ref())
+}
+
+/// Maps `f` over `items` in parallel while preserving exact slice order.
+fn par_collect<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if items.len() < 4 {
+        return items.iter().map(f).collect();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(4)
+        .min(items.len())
+        .min(8);
+    if workers <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let next = AtomicUsize::new(0);
+    let mut out: Vec<Option<R>> = std::iter::repeat_with(|| None).take(items.len()).collect();
+    std::thread::scope(|scope| {
+        let f = &f;
+        let next = &next;
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    if i >= items.len() {
+                        break;
+                    }
+                    local.push((i, f(&items[i])));
+                }
+                local
+            }));
+        }
+        for handle in handles {
+            for (i, value) in handle.join().expect("par_collect worker panicked") {
+                out[i] = Some(value);
+            }
+        }
+    });
+    out.into_iter()
+        .map(|slot| slot.expect("every par_collect slot is populated"))
+        .collect()
+}
+
+/// Install-static script-library tables parsed once per install world
+/// fingerprint (when the module does not override any 2DA or `nwscript.nss`).
+struct StaticLibrary {
+    catalog: script_ncs::Catalog,
+    talents: sim::script::Talents,
+    console_scripts: Vec<String>,
+    aliens: Vec<Vec<String>>,
+    gestures: Vec<Option<u16>>,
+    played_rows: Vec<u16>,
+    row_maps: rules::rows::RowMaps,
+    lent_icons: BTreeMap<u16, u16>,
+    spell_labels: Vec<(u16, String)>,
+    feat_labels: Vec<(u16, String)>,
+    body_clips: BTreeMap<(u16, u16), u32>,
+    discharges: BTreeMap<(u16, u16), sim::script::effects::Discharge>,
+    rounds: sim::combat::rounds::Table,
+    head_arcs: Vec<f32>,
+    move_rates: sim::script::MoveRates,
+    drive_walks: Vec<f32>,
+    footsteps: Vec<u8>,
+    grounded: Vec<bool>,
+    appearance_rates: Vec<Option<(f32, f32)>>,
+    regeneration: Option<sim::script::Regeneration>,
+    health_regeneration: Option<sim::script::HealthRegeneration>,
+    influence: Vec<(String, u8)>,
+    presentation: sim::script::Presentation,
+}
+
+type StaticLibraryKey = ([u8; 32], bool, String);
+static STATIC_LIBRARIES: Mutex<Vec<(StaticLibraryKey, Arc<StaticLibrary>)>> =
+    Mutex::new(Vec::new());
+const STATIC_LIBRARY_CAP: usize = 4;
+
+fn parse_twoda(source: &dyn Source, name: &str) -> Option<fmt_odyssey::twoda::TwoDa> {
+    source
+        .read(name, ResType::TWO_DA)
+        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
+}
+
+fn animation_rows_from_table(table: Option<&fmt_odyssey::twoda::TwoDa>) -> Vec<(String, bool)> {
+    let Some(table) = table else {
+        return Vec::new();
+    };
+    (0..table.cells.len())
+        .map(|row| {
+            let name = table.resref(row, "name").unwrap_or_else(String::new);
+            (
+                name.to_ascii_lowercase(),
+                table.int(row, "looping") == Some(1),
+            )
+        })
+        .collect()
+}
+
+fn rounds_from_tables(
+    animations: Option<&fmt_odyssey::twoda::TwoDa>,
+    combat: Option<&fmt_odyssey::twoda::TwoDa>,
+) -> sim::combat::rounds::Table {
+    use sim::combat::rounds::{Answers, CLASSES, NONE, Table};
+    let (Some(animations), Some(combat)) = (animations, combat) else {
+        return Table::default();
+    };
+    let mut rows = BTreeMap::new();
+    let named = (0..animations.cells.len()).filter_map(|row| {
+        let name = animations.resref(row, "name")?.to_ascii_lowercase();
+        let attack = matches!(
+            name.as_bytes(),
+            &[
+                b'c' | b'g' | b'm' | b'f' | b'b',
+                b'0'..=b'9',
+                b'a',
+                b'0'..=b'9'
+            ]
+        );
+        attack.then_some((name, u16::try_from(row).ok()?))
+    });
+    for (name, row) in named {
+        rows.entry(name).or_insert(row);
+    }
+    let cell = |row: usize, column: &str| {
+        combat
+            .int(row, column)
+            .and_then(|value| u16::try_from(value).ok())
+            .unwrap_or(NONE)
+    };
+    let answers = combat
+        .row_labels
+        .iter()
+        .enumerate()
+        .filter_map(|(row, label)| {
+            let attack = String::from_utf8_lossy(label).parse::<u16>().ok()?;
+            let mut cells = [[NONE; 3]; CLASSES];
+            for (class, cells) in cells.iter_mut().enumerate() {
+                *cells =
+                    ["parry", "dodge", "damage"].map(|kind| cell(row, &format!("{kind}{class}")));
+            }
+            let hit_ms = cell(row, "hit1");
+            Some((attack, Answers { hit_ms, cells }))
+        })
+        .collect();
+    Table { rows, answers }
+}
+
+fn speed_map(table: &fmt_odyssey::twoda::TwoDa) -> HashMap<String, Option<(f32, f32)>> {
+    let mut map = HashMap::with_capacity(table.cells.len());
+    for row in 0..table.cells.len() {
+        let Some(label) = table.text(row, "2daname") else {
+            continue;
+        };
+        let key = label.to_ascii_lowercase();
+        map.entry(key)
+            .or_insert_with(|| Some((table.float(row, "walkrate")?, table.float(row, "runrate")?)));
+    }
+    map
+}
+
+fn regeneration_from_table(
+    table: Option<&fmt_odyssey::twoda::TwoDa>,
+) -> (
+    Option<sim::script::Regeneration>,
+    Option<sim::script::HealthRegeneration>,
+) {
+    let Some(table) = table else {
+        return (None, None);
+    };
+    let value = |label: &str| {
+        let row = table
+            .row_labels
+            .iter()
+            .position(|row| row.eq_ignore_ascii_case(label.as_bytes()))?;
+        table.float(row, "value")
+    };
+    let regen = value("timeperhp").map(|time_per_hp| sim::script::Regeneration {
+        time_per_hp,
+        out_of_combat: value("outofcombathpbase").unwrap_or(0.0),
+        in_combat: value("incombathpbase").unwrap_or(0.0),
+        con_bonus: value("conmodbonus").unwrap_or(0.0),
+        skill_bonus: value("skillrankbonus").unwrap_or(0.0),
+        fp: sim::script::FpRegeneration {
+            time: value("fpregentime").unwrap_or(0.0),
+            out_of_combat: value("outofcombatfpbase").unwrap_or(0.0),
+            in_combat: value("incombatfpbase").unwrap_or(0.0),
+            wis_bonus: value("wismodbonus").unwrap_or(0.0),
+        },
+    });
+    let health = table.column("healthregen").map(|_| {
+        let percent = |row: usize| table.float(row, "healthregen").unwrap_or(0.0);
+        sim::script::HealthRegeneration {
+            in_combat: percent(0),
+            out_of_combat: percent(1),
+        }
+    });
+    (regen, health)
+}
+
+struct AppearanceStatic {
+    head_arcs: Vec<f32>,
+    drive_walks: Vec<f32>,
+    footsteps: Vec<u8>,
+    grounded: Vec<bool>,
+    move_rates: sim::script::MoveRates,
+    appearance_rates: Vec<Option<(f32, f32)>>,
+    heads: Vec<i16>,
+    locked: Vec<u32>,
+}
+
+fn appearance_static(
+    appearances: Option<&fmt_odyssey::twoda::TwoDa>,
+    speeds: Option<&fmt_odyssey::twoda::TwoDa>,
+) -> AppearanceStatic {
+    let speed_lookup = speeds.map(speed_map);
+    let move_rates = match &speed_lookup {
+        Some(map) => sim::script::MoveRates {
+            player: map.get("player").copied().flatten(),
+            default: map.get("default").copied().flatten(),
+        },
+        None => sim::script::MoveRates::default(),
+    };
+    let Some(table) = appearances else {
+        return AppearanceStatic {
+            head_arcs: Vec::new(),
+            drive_walks: Vec::new(),
+            footsteps: Vec::new(),
+            grounded: Vec::new(),
+            move_rates,
+            appearance_rates: Vec::new(),
+            heads: Vec::new(),
+            locked: Vec::new(),
+        };
+    };
+    let count = table.cells.len();
+    let mut head_arcs = Vec::with_capacity(count);
+    let mut drive_walks = Vec::with_capacity(count);
+    let mut footsteps = Vec::with_capacity(count);
+    let mut grounded = Vec::with_capacity(count);
+    let mut appearance_rates = Vec::with_capacity(if speed_lookup.is_some() { count } else { 0 });
+    let mut heads = Vec::with_capacity(count);
+    let mut locked = Vec::with_capacity(count);
+    for row in 0..count {
+        head_arcs.push(table.float(row, "head_arc_h").unwrap_or(0.0));
+        drive_walks.push(table.float(row, "driveanimwalk").unwrap_or(0.0));
+        let footstep = table
+            .int(row, "footsteptype")
+            .and_then(|value| u8::try_from(value).ok());
+        footsteps.push(footstep.unwrap_or(sim::script::NO_FOOTSTEPS));
+        let modeltype = table.text(row, "modeltype");
+        let sound = table
+            .int(row, "soundapptype")
+            .and_then(|value| u8::try_from(value).ok());
+        let creature_droid = modeltype.is_some_and(|kind| kind.eq_ignore_ascii_case("L"))
+            && footstep.is_some_and(|step| {
+                rules::movement::body::GROUNDED_DROID_FOOTSTEPS.contains(&step)
+            });
+        let silent_droid =
+            footstep.is_none() && sound == Some(rules::movement::body::SILENT_DROID_SOUND);
+        grounded.push(creature_droid || silent_droid);
+        if let Some(lookup) = &speed_lookup {
+            let rate = table
+                .text(row, "moverate")
+                .and_then(|name| lookup.get(&name.to_ascii_lowercase()).copied().flatten());
+            appearance_rates.push(rate);
+        }
+        heads.push(
+            table
+                .int(row, "normalhead")
+                .and_then(|head| i16::try_from(head).ok())
+                .unwrap_or(-1),
+        );
+        locked.push(
+            table
+                .int(row, "equipslotslocked")
+                .and_then(|mask| u32::try_from(mask).ok())
+                .unwrap_or(0),
+        );
+    }
+    AppearanceStatic {
+        head_arcs,
+        drive_walks,
+        footsteps,
+        grounded,
+        move_rates,
+        appearance_rates,
+        heads,
+        locked,
+    }
+}
+
+fn build_static_library(
+    source: &dyn Source,
+    tsl: bool,
+    bakes: Option<(&Bakes, &str)>,
+) -> Option<StaticLibrary> {
+    let (catalog_part, talents_part, tables_part, anim_part) = std::thread::scope(|scope| {
+        let catalog_part = scope.spawn(|| {
+            let text: String = source
+                .read("nwscript", ResType::NSS)?
+                .iter()
+                .map(|&byte| char::from(byte))
+                .collect();
+            let catalog = script_ncs::Catalog::parse(&text).ok()?;
+            let gestures = dialog_animations(source, &catalog);
+            Some((catalog, gestures))
+        });
+        let talents_part = scope.spawn(|| {
+            let talents = sheets::talents(source);
+            let row_maps = crate::rows::row_maps(source);
+            let lent_icons = source.lent_icon_map();
+            let spell_labels = row_labels(source, "spells");
+            let feat_labels = row_labels(source, "feat");
+            let console = console_scripts(source);
+            (
+                talents,
+                row_maps,
+                lent_icons,
+                spell_labels,
+                feat_labels,
+                console,
+            )
+        });
+        let tables_part = scope.spawn(|| {
+            let appearances = parse_twoda(source, "appearance");
+            let speeds = parse_twoda(source, "creaturespeed");
+            let app = appearance_static(appearances.as_ref(), speeds.as_ref());
+            let tutorial = parse_twoda(source, "tutorial");
+            let feedback = parse_twoda(source, "feedbacktext");
+            let tutorials = tutorial.as_ref().map_or_else(Vec::new, |table| {
+                (0..table.cells.len())
+                    .map(|row| {
+                        table
+                            .int(row, "message_pc0")
+                            .or_else(|| table.int(row, "message0"))
+                            .is_some_and(|strref| strref != 0)
+                    })
+                    .collect()
+            });
+            let feedback_strrefs = feedback.as_ref().map_or_else(Vec::new, |table| {
+                (0..table.cells.len())
+                    .map(|row| {
+                        table
+                            .int(row, "strref")
+                            .and_then(|strref| u32::try_from(strref).ok())
+                            .unwrap_or(0)
+                    })
+                    .collect()
+            });
+            let presentation = sim::script::Presentation {
+                tutorials,
+                feedback: feedback_strrefs,
+                heads: app.heads,
+                locked: app.locked,
+            };
+            let regen_table = parse_twoda(source, "regeneration");
+            let (regeneration, health_regeneration) = regeneration_from_table(regen_table.as_ref());
+            let discharges = discharges(source);
+            let influence = influence(source);
+            let aliens = alien_voices(source);
+            (
+                app.head_arcs,
+                app.move_rates,
+                app.drive_walks,
+                app.footsteps,
+                app.grounded,
+                app.appearance_rates,
+                regeneration,
+                health_regeneration,
+                discharges,
+                influence,
+                aliens,
+                presentation,
+            )
+        });
+        let animations = parse_twoda(source, "animations");
+        let combat = parse_twoda(source, "combatanimations");
+        let rows = if tsl {
+            animation_rows_from_table(animations.as_ref())
+        } else {
+            Vec::new()
+        };
+        let rounds = rounds_from_tables(animations.as_ref(), combat.as_ref());
+        let played = played_rows(&rows);
+        let body_clips = stored_body_clips(source, &rows, bakes);
+        let anim_part = (played, rounds, body_clips);
+        (
+            catalog_part.join().expect("catalog thread does not panic"),
+            talents_part.join().expect("talents thread does not panic"),
+            tables_part.join().expect("tables thread does not panic"),
+            anim_part,
+        )
+    });
+    let (catalog, gestures) = catalog_part?;
+    let (talents, row_maps, lent_icons, spell_labels, feat_labels, console_scripts) = talents_part;
+    let (
+        head_arcs,
+        move_rates,
+        drive_walks,
+        footsteps,
+        grounded,
+        appearance_rates,
+        regeneration,
+        health_regeneration,
+        discharges,
+        influence,
+        aliens,
+        presentation,
+    ) = tables_part;
+    let (played_rows, rounds, body_clips) = anim_part;
+    Some(StaticLibrary {
+        catalog,
+        talents,
+        console_scripts,
+        aliens,
+        gestures,
+        played_rows,
+        row_maps,
+        lent_icons,
+        spell_labels,
+        feat_labels,
+        body_clips,
+        discharges,
+        rounds,
+        head_arcs,
+        move_rates,
+        drive_walks,
+        footsteps,
+        grounded,
+        appearance_rates,
+        regeneration,
+        health_regeneration,
+        influence,
+        presentation,
+    })
+}
+
+fn get_or_build_static_library(
+    source: &dyn Source,
+    tsl: bool,
+    bakes: Option<(&Bakes, &Request)>,
+) -> Option<Arc<StaticLibrary>> {
+    let cacheable = bakes.is_some()
+        && source.own_names(ResType::TWO_DA).is_empty()
+        && source.own_names(ResType::NSS).is_empty();
+    let key = cacheable.then(|| {
+        let (bakes, request) = bakes.expect("checked above");
+        (bakes.world, tsl, request.game.clone())
+    });
+    if let Some(key) = &key {
+        let cache = STATIC_LIBRARIES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, found)) = cache.iter().find(|(k, _)| k == key) {
+            return Some(Arc::clone(found));
+        }
+    }
+    let built = Arc::new(build_static_library(
+        source,
+        tsl,
+        bakes.map(|(bakes, request)| (bakes, request.game.as_str())),
+    )?);
+    if let Some(key) = key {
+        let mut cache = STATIC_LIBRARIES.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|(k, _)| k != &key);
+        if cache.len() >= STATIC_LIBRARY_CAP {
+            cache.remove(0);
+        }
+        cache.push((key, Arc::clone(&built)));
+    }
+    Some(built)
 }
 
 /// The module's compiled scripts and conversations: the scripts its hooks
@@ -119,6 +597,9 @@ pub(crate) fn script_library(
     voiced: Option<&BTreeMap<String, u32>>,
     bakes: Option<(&Bakes, &Request)>,
 ) -> Option<Library> {
+    if crate::load_pace_opt_enabled() {
+        return script_library_fast(source, data, hooked, (spoken, carried), voiced, bakes);
+    }
     let text: String = source
         .read("nwscript", ResType::NSS)?
         .iter()
@@ -318,6 +799,242 @@ pub(crate) fn script_library(
         strings: gathered.strings,
         stored,
     })
+}
+
+/// Fast `script_library`: single-pass 2DA parsing, parallel install-static
+/// table loading (cached across area plans by install fingerprint), and
+/// parallel uncached voice/camera-clip reads.
+fn script_library_fast(
+    source: &dyn Source,
+    data: &sim::module::ModuleData,
+    hooked: Vec<String>,
+    (spoken, carried): (&BTreeMap<String, String>, &[String]),
+    voiced: Option<&BTreeMap<String, u32>>,
+    bakes: Option<(&Bakes, &Request)>,
+) -> Option<Library> {
+    let tsl = sim::combat::passive::Game::named(&data.game) == sim::combat::passive::Game::Tsl;
+    let static_lib = get_or_build_static_library(source, tsl, bakes)?;
+    let scripts = static_lib
+        .talents
+        .impacts
+        .iter()
+        .filter(|name| !name.is_empty())
+        .cloned()
+        .chain(
+            data.module_scripts
+                .iter()
+                .chain(&data.area_scripts)
+                .map(|(_, script)| script.to_ascii_lowercase()),
+        )
+        .chain(data.objects().flat_map(|object| {
+            object
+                .scripts
+                .iter()
+                .map(|(_, script)| script.to_ascii_lowercase())
+                .collect::<Vec<_>>()
+        }))
+        .chain(hooked)
+        .chain(
+            sim::script::ENGINE_SCRIPTS
+                .iter()
+                .map(|name| name.to_string()),
+        )
+        .chain(static_lib.console_scripts.iter().cloned())
+        .chain(
+            data.traps
+                .iter()
+                .filter(|row| !row.script.is_empty())
+                .map(|row| row.script.to_ascii_lowercase()),
+        )
+        .chain(source.override_names(ResType::NCS))
+        .collect();
+    let talks = data
+        .objects()
+        .map(|object| object.conversation.clone())
+        .chain(
+            spoken
+                .iter()
+                .filter(|(template, _)| template.starts_with("p_"))
+                .map(|(_, dialog)| dialog.clone()),
+        )
+        .chain(carried.iter().cloned())
+        .chain(source.override_names(ResType::DLG))
+        .filter(|name| !name.is_empty())
+        .collect();
+    let seeds = Seeds {
+        scripts,
+        talks,
+        spoken,
+    };
+    let place = bakes.map(|(bakes, request)| {
+        let key = store::Key::of(
+            &format!("library-lz4/{}/{GATHERER}", sim::pack::GATHERED_VERSION),
+            &[
+                &bakes.world,
+                request.game.as_bytes(),
+                request.module.as_bytes(),
+                &seeds.bytes(),
+            ],
+        );
+        let kind = format!(
+            "bake/{}/library-v{}",
+            request.game,
+            sim::pack::GATHERED_VERSION
+        );
+        (bakes, kind, key)
+    });
+    let baked = place.as_ref().and_then(|(bakes, kind, key)| {
+        let raw = bakes.store.get(kind, key)?;
+        let (size, _) = raw.split_first_chunk::<4>()?;
+        if u32::from_le_bytes(*size) as usize > raw.len().saturating_mul(255) {
+            return None;
+        }
+        let bytes = lz4_flex::decompress_size_prepended(&raw).ok()?;
+        Gathered::decode(&bytes).ok()
+    });
+    let stored = baked.is_some();
+    let gathered = match baked {
+        Some(gathered) => gathered,
+        None => {
+            let gathered = gather(source, seeds);
+            if let Some((bakes, kind, key)) = &place {
+                let bytes = lz4_flex::compress_prepend_size(&gathered.encode());
+                let _ = bakes.store.put(kind, key, &bytes);
+            }
+            gathered
+        }
+    };
+    let file_ms = |name: &str| {
+        source
+            .voice(name)
+            .and_then(|file| imported::voice_ms(&file))
+    };
+    let mut voices = BTreeMap::new();
+    let mut missing_voices = BTreeSet::new();
+    for dlg in gathered.dialogues.values() {
+        for node in dlg.entries.iter().chain(&dlg.replies) {
+            for name in [&node.sound, &node.vo] {
+                if name.is_empty() || voices.contains_key(name) || missing_voices.contains(name) {
+                    continue;
+                }
+                if let Some(ms) = voiced.and_then(|v| v.get(&name.to_ascii_lowercase()).copied()) {
+                    voices.insert(name.clone(), ms);
+                } else {
+                    missing_voices.insert(name.clone());
+                }
+            }
+        }
+    }
+    let aliens = &static_lib.aliens;
+    for dlg in gathered.dialogues.values() {
+        for node in &dlg.entries {
+            let Some(sound) = sim::script::alien_sound(aliens, dlg, node) else {
+                continue;
+            };
+            for variant in 1..=3 {
+                let name = format!("{sound}{variant}");
+                if !voices.contains_key(&name) {
+                    missing_voices.insert(name);
+                }
+            }
+        }
+    }
+    let (resolved_voices, clips) = std::thread::scope(|scope| {
+        let missing_vec: Vec<String> = missing_voices.into_iter().collect();
+        let voices_handle = scope.spawn(move || {
+            let lengths = par_collect(&missing_vec, |name| file_ms(name));
+            missing_vec
+                .into_iter()
+                .zip(lengths)
+                .filter_map(|(name, ms)| Some((name, ms?)))
+                .collect::<Vec<_>>()
+        });
+        let clips = camera_clips_fast(source, &gathered.dialogues);
+        let resolved_voices = voices_handle.join().expect("voices thread does not panic");
+        (resolved_voices, clips)
+    });
+    for (name, ms) in resolved_voices {
+        voices.insert(name, ms);
+    }
+    let lent_scripts = if static_lib.row_maps.is_identity() && static_lib.lent_icons.is_empty() {
+        BTreeSet::new()
+    } else {
+        gathered
+            .scripts
+            .keys()
+            .filter(|name| source.lent_script(name))
+            .cloned()
+            .collect()
+    };
+    let library = sim::script::Library::new(
+        static_lib.catalog.clone(),
+        gathered.scripts,
+        static_lib.talents.clone(),
+    )
+    .with_rows(static_lib.row_maps.clone(), lent_scripts.clone())
+    .with_row_labels(
+        static_lib.spell_labels.clone(),
+        static_lib.feat_labels.clone(),
+    )
+    .with_lent_icons(static_lib.lent_icons.clone(), lent_scripts)
+    .with_dialogues(gathered.dialogues, voices)
+    .with_camera_clips(clips)
+    .with_clips(static_lib.body_clips.clone())
+    .with_dialog_animations(static_lib.gestures.clone())
+    .with_discharges(static_lib.discharges.clone())
+    .with_rounds(static_lib.rounds.clone())
+    .with_animation_rows(static_lib.played_rows.clone())
+    .with_alien_voices(static_lib.aliens.clone())
+    .with_head_arcs(static_lib.head_arcs.clone())
+    .with_move_rates(static_lib.move_rates)
+    .with_drive_walks(static_lib.drive_walks.clone())
+    .with_footsteps(static_lib.footsteps.clone())
+    .with_grounded(static_lib.grounded.clone())
+    .with_appearance_rates(static_lib.appearance_rates.clone())
+    .with_regeneration(static_lib.regeneration)
+    .with_health_regeneration(static_lib.health_regeneration)
+    .with_influence(static_lib.influence.clone())
+    .with_presentation(static_lib.presentation.clone());
+    Some(Library {
+        library,
+        strings: gathered.strings,
+        stored,
+    })
+}
+
+fn camera_clips_fast(
+    source: &dyn Source,
+    dialogues: &BTreeMap<String, Dlg>,
+) -> BTreeMap<(String, String), u32> {
+    let models: Vec<String> = dialogues
+        .values()
+        .map(|dlg| dlg.camera_model.to_ascii_lowercase())
+        .filter(|model| !model.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let per_model = par_collect(&models, |model| {
+        let Some(mdl) = source.read(model, ResType::MDL) else {
+            return Vec::new();
+        };
+        let Ok((_, timings)) = fmt_odyssey::mdl::Model::timings(&mdl) else {
+            return Vec::new();
+        };
+        timings
+            .into_iter()
+            .map(|timing| {
+                let ms = (timing.length.max(0.0) * 1000.0).round() as u32;
+                (model.clone(), timing.name.to_ascii_lowercase(), ms)
+            })
+            .collect()
+    });
+    let mut clips = BTreeMap::new();
+    for entries in per_model {
+        for (model, name, ms) in entries {
+            clips.insert((model, name), ms);
+        }
+    }
+    clips
 }
 
 /// The `dialoganimations.2da` names no `ANIMATION_…` constant is named
@@ -1053,7 +1770,14 @@ pub fn clip_probes(
     tsl: Option<&dyn Source>,
 ) -> Vec<(&'static str, Result<String, String>)> {
     let mut checks = match k1 {
-        Some(source) => k1_clip_probes(source),
+        Some(source) => {
+            let mut k1_checks = k1_clip_probes(source);
+            k1_checks.push((
+                "k1 static library single-pass equivalence",
+                static_library_equivalence(source, false),
+            ));
+            k1_checks
+        }
         None => vec![("clip names", Ok("skipped: no K1 install".into()))],
     };
     for (name, probe) in [
@@ -1063,6 +1787,9 @@ pub fn clip_probes(
         ("tsl script clip rows", |source| {
             script_clip_rows(source, true)
         }),
+        ("tsl static library single-pass equivalence", |source| {
+            static_library_equivalence(source, true)
+        }),
     ] {
         checks.push((
             name,
@@ -1070,6 +1797,75 @@ pub fn clip_probes(
         ));
     }
     checks
+}
+
+/// Verifies `build_static_library`'s single-pass parallel 2DA extraction matches
+/// the legacy per-table helpers field-for-field.
+fn static_library_equivalence(source: &dyn Source, tsl: bool) -> Result<String, String> {
+    let Some(fast) = build_static_library(source, tsl, None) else {
+        return Err("build_static_library returned None".into());
+    };
+    let mut mismatches = Vec::new();
+    if fast.head_arcs != head_arcs(source) {
+        mismatches.push("head_arcs");
+    }
+    if fast.drive_walks != drive_walks(source) {
+        mismatches.push("drive_walks");
+    }
+    if fast.footsteps != footsteps(source) {
+        mismatches.push("footsteps");
+    }
+    if fast.grounded != grounded(source) {
+        mismatches.push("grounded");
+    }
+    if fast.move_rates != move_rates(source) {
+        mismatches.push("move_rates");
+    }
+    if fast.appearance_rates != appearance_rates(source) {
+        mismatches.push("appearance_rates");
+    }
+    if fast.regeneration != regeneration(source) {
+        mismatches.push("regeneration");
+    }
+    if fast.health_regeneration != health_regeneration(source) {
+        mismatches.push("health_regeneration");
+    }
+    if fast.influence != influence(source) {
+        mismatches.push("influence");
+    }
+    if fast.presentation != presentation(source) {
+        mismatches.push("presentation");
+    }
+    if fast.discharges != discharges(source) {
+        mismatches.push("discharges");
+    }
+    if fast.rounds != rounds(source) {
+        mismatches.push("rounds");
+    }
+    if fast.aliens != alien_voices(source) {
+        mismatches.push("aliens");
+    }
+    let legacy_rows = if tsl {
+        asset_odyssey::creature::animation_rows(source)
+    } else {
+        Vec::new()
+    };
+    if fast.played_rows != played_rows(&legacy_rows) {
+        mismatches.push("played_rows");
+    }
+    if fast.spell_labels != row_labels(source, "spells") {
+        mismatches.push("spell_labels");
+    }
+    if fast.feat_labels != row_labels(source, "feat") {
+        mismatches.push("feat_labels");
+    }
+    checked(
+        mismatches.is_empty(),
+        format!(
+            "single-pass static library matched 16 tables (tsl={tsl}, appearances={}, mismatches={mismatches:?})",
+            fast.head_arcs.len()
+        ),
+    )
 }
 
 /// The gathering on TSL's data, its module 306NAR's archives loaded

@@ -3256,9 +3256,23 @@ pub fn module_scene(
         }
         loaded.insert(name, ir);
     }
-    for (name, (fx, chunks)) in placeable_fx_parts {
-        if let Some(Some(ir)) = loaded.get(&name).cloned() {
-            let clips = crate::placeable_light::clips(loaded, resolver, game, &ir);
+    let opt = session::load_pace_opt_enabled();
+    if opt && placeable_fx_parts.len() >= 4 {
+        let fx_entries: Vec<_> = placeable_fx_parts
+            .into_iter()
+            .filter_map(|(name, (fx, chunks))| {
+                loaded.get(&name)?.as_ref()?;
+                Some((name, fx, chunks))
+            })
+            .collect();
+        let resolved_fx = par_map(&fx_entries, |(name, fx, chunks)| {
+            let ir = loaded[name].as_ref().expect("checked above");
+            let mut extra = BTreeMap::new();
+            let mut lookup = ModelCache::Shared {
+                base: loaded,
+                extra: &mut extra,
+            };
+            let clips = crate::placeable_light::clips_in(&mut lookup, resolver, game, ir);
             let own = (!clips.is_empty() || !fx.emitters.is_empty()).then_some(OwnFx {
                 model: 0,
                 plays: Plays::Look {
@@ -3266,10 +3280,103 @@ pub fn module_scene(
                     placed: sim::look::DEFAULT,
                     clips,
                 },
-                chunks,
-                fx,
+                chunks: chunks.clone(),
+                fx: fx.clone(),
             });
+            (name.clone(), own, extra)
+        });
+        for (name, own, extra) in resolved_fx {
+            for (k, v) in extra {
+                loaded.entry(k).or_insert(v);
+            }
             fx_of.insert(name, own);
+        }
+    } else {
+        for (name, (fx, chunks)) in placeable_fx_parts {
+            if let Some(Some(ir)) = loaded.get(&name).cloned() {
+                let clips = crate::placeable_light::clips(loaded, resolver, game, &ir);
+                let own = (!clips.is_empty() || !fx.emitters.is_empty()).then_some(OwnFx {
+                    model: 0,
+                    plays: Plays::Look {
+                        object: 0,
+                        placed: sim::look::DEFAULT,
+                        clips,
+                    },
+                    chunks,
+                    fx,
+                });
+                fx_of.insert(name, own);
+            }
+        }
+    }
+    type DoorClips = (
+        [Option<Arc<AnimationIr>>; 2],
+        [Option<Arc<AnimationIr>>; 2],
+        Option<Arc<AnimationIr>>,
+    );
+    let mut door_clips_by_model: BTreeMap<String, DoorClips> = BTreeMap::new();
+    if opt {
+        let mut unique_doors: BTreeMap<String, bool> = BTreeMap::new();
+        for instance in &area.instances {
+            if instance.kind == Kind::Door
+                && let Some(name) = &instance.model
+                && loaded.get(name).and_then(Option::as_ref).is_some()
+            {
+                let entry = unique_doors.entry(name.clone()).or_insert(false);
+                *entry |= instance.busted;
+            }
+        }
+        let door_list: Vec<(String, bool)> = unique_doors.into_iter().collect();
+        if door_list.len() >= 4 {
+            let resolved_doors = par_map(&door_list, |(name, need_busted)| {
+                let ir = loaded[name].as_ref().expect("checked above");
+                let mut extra = BTreeMap::new();
+                let mut lookup = ModelCache::Shared {
+                    base: loaded,
+                    extra: &mut extra,
+                };
+                let result = (|| -> Result<DoorClips, String> {
+                    let opening = [
+                        clip_in(&mut lookup, resolver, game, ir, "opening1")?,
+                        clip_in(&mut lookup, resolver, game, ir, "opening2")?,
+                    ];
+                    let closing = [
+                        clip_in(&mut lookup, resolver, game, ir, "closing1")?,
+                        clip_in(&mut lookup, resolver, game, ir, "closing2")?,
+                    ];
+                    let busted = if *need_busted {
+                        clip_in(&mut lookup, resolver, game, ir, "busted")?
+                    } else {
+                        None
+                    };
+                    Ok((opening, closing, busted))
+                })();
+                (name.clone(), result, extra)
+            });
+            for (name, result, extra) in resolved_doors {
+                for (k, v) in extra {
+                    loaded.entry(k).or_insert(v);
+                }
+                door_clips_by_model.insert(name, result?);
+            }
+        } else {
+            for (name, need_busted) in door_list {
+                let ir = loaded[&name].clone().expect("checked above");
+                let opening = [
+                    clip(loaded, resolver, game, &ir, "opening1")?,
+                    clip(loaded, resolver, game, &ir, "opening2")?,
+                ];
+                let closing = [
+                    clip(loaded, resolver, game, &ir, "closing1")?,
+                    clip(loaded, resolver, game, &ir, "closing2")?,
+                ];
+                let busted = if need_busted {
+                    clip(loaded, resolver, game, &ir, "busted")?
+                } else {
+                    None
+                };
+                door_clips_by_model.insert(name, (opening, closing, busted));
+            }
         }
     }
     for (object, instance) in area.instances.iter().enumerate() {
@@ -3285,21 +3392,40 @@ pub fn module_scene(
         if instance.kind == Kind::Door
             && let Some(ir) = loaded[name].clone()
         {
-            let mut clips = |names: [&str; 2]| -> Result<[Option<Arc<AnimationIr>>; 2], String> {
-                Ok([
-                    clip(loaded, resolver, game, &ir, names[0])?,
-                    clip(loaded, resolver, game, &ir, names[1])?,
-                ])
-            };
+            let (opening, closing, busted) =
+                if let Some((opening, closing, busted)) = door_clips_by_model.get(name) {
+                    (
+                        opening.clone(),
+                        closing.clone(),
+                        if instance.busted {
+                            busted.clone()
+                        } else {
+                            None
+                        },
+                    )
+                } else {
+                    let mut clips =
+                        |names: [&str; 2]| -> Result<[Option<Arc<AnimationIr>>; 2], String> {
+                            Ok([
+                                clip(loaded, resolver, game, &ir, names[0])?,
+                                clip(loaded, resolver, game, &ir, names[1])?,
+                            ])
+                        };
+                    (
+                        clips(["opening1", "opening2"])?,
+                        clips(["closing1", "closing2"])?,
+                        match instance.busted {
+                            true => clip(loaded, resolver, game, &ir, "busted")?,
+                            false => None,
+                        },
+                    )
+                };
             doors.push(DoorView {
                 object: object as u32,
                 model: models.len(),
-                opening: clips(["opening1", "opening2"])?,
-                closing: clips(["closing1", "closing2"])?,
-                busted: match instance.busted {
-                    true => clip(loaded, resolver, game, &ir, "busted")?,
-                    false => None,
-                },
+                opening,
+                closing,
+                busted,
                 fx: door_fx.get(name).cloned(),
             });
         }
@@ -4351,7 +4477,7 @@ fn read_into<'c>(
     Ok(cache[name].as_ref())
 }
 
-enum ModelCache<'a, 'b> {
+pub(crate) enum ModelCache<'a, 'b> {
     Owned(&'a mut BTreeMap<String, Option<ModelIr>>),
     Shared {
         base: &'a BTreeMap<String, Option<ModelIr>>,
@@ -4416,7 +4542,7 @@ fn clips_for(game: Game, model: &ModelIr) -> Arc<HashMap<String, Arc<AnimationIr
     arc
 }
 
-fn clip_in(
+pub(crate) fn clip_in(
     cache: &mut ModelCache<'_, '_>,
     resolver: &Resolver,
     game: Game,

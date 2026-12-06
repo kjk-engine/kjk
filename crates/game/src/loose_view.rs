@@ -413,10 +413,11 @@ fn ghost(
     }
 }
 
-/// The overlay's mesh, rebuilt every frame.
+/// The overlay's mesh, rebuilt when its lines change.
 #[derive(Resource, Default)]
 struct Overlay {
     mesh: Option<Handle<Mesh>>,
+    was_empty: bool,
 }
 
 /// A wire capsule from `a` to `b` of `radius`: three rings, four lines along
@@ -467,6 +468,9 @@ fn draw(
     mut overlay: ResMut<Overlay>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
 ) {
+    if session::load_pace_opt_enabled() && bodies.is_empty() && overlay.mesh.is_none() {
+        return;
+    }
     let Some(camera) = cameras.iter().next() else {
         return;
     };
@@ -555,6 +559,11 @@ fn draw(
             );
         }
     }
+    let empty = quads.is_empty();
+    if session::load_pace_opt_enabled() && empty && (overlay.mesh.is_none() || overlay.was_empty) {
+        return;
+    }
+    overlay.was_empty = empty;
     let mesh = quads.mesh();
     match &overlay.mesh {
         Some(handle) => {
@@ -697,6 +706,7 @@ pub(crate) fn debug_overlay(
     cameras: Query<&GlobalTransform, SceneCamera>,
     (mut meshes, mut materials): (ResMut<Assets<Mesh>>, ResMut<Assets<StandardMaterial>>),
     mut overlay: Local<Option<Handle<Mesh>>>,
+    mut was_empty: Local<bool>,
     mut ghosted: Local<Option<Entity>>,
     children: Query<&Children>,
     mut worn: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
@@ -725,6 +735,9 @@ pub(crate) fn debug_overlay(
         }
     }
     if !drawn() {
+        return;
+    }
+    if session::load_pace_opt_enabled() && debug.view.is_none() && overlay.is_none() {
         return;
     }
     let Some(camera) = cameras.iter().next() else {
@@ -796,6 +809,11 @@ pub(crate) fn debug_overlay(
             );
         }
     }
+    let empty = quads.is_empty();
+    if session::load_pace_opt_enabled() && empty && (overlay.is_none() || *was_empty) {
+        return;
+    }
+    *was_empty = empty;
     let mesh = quads.mesh();
     match &*overlay {
         Some(handle) => {
