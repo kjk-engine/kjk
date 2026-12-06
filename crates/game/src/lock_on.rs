@@ -97,8 +97,8 @@ const GIVE_YAW_DEG: f32 = 4.2;
 /// reticle alone moving: one in sight next to the enemy before, however
 /// close by and so far apart in degrees. Nearer the edge or off the screen,
 /// the camera turns onto it.
-const SWAP_HOLD_ACROSS: f32 = 0.75;
-const SWAP_HOLD_UP: f32 = 0.85;
+const SWAP_HOLD_ACROSS: f32 = 0.5;
+const SWAP_HOLD_UP: f32 = 0.7;
 
 /// The widest screen the hold's part of it grows with (16:9): on a wider
 /// one it keeps a 16:9 screen's width in the middle.
