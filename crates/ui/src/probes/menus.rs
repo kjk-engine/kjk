@@ -3012,6 +3012,84 @@ pub(super) fn graphics_in_conversation() -> Vec<Check> {
     })]
 }
 
+/// Every word of the graphics menu shows: the tabs' names, the rows'
+/// names, the header's button and the bottom buttons, on each tab, with
+/// the menus 4:3 wide, at three text sizes and three window sizes. A word
+/// shows when the lines its words wrap to fit in the box they are set in,
+/// as the painter drops the lines past the box (`Painter::text_sized`).
+pub(super) fn graphics_words_shown() -> Vec<Check> {
+    let mut cut = Vec::new();
+    let mut seen = 0;
+    // A font whose letters are as wide as KOTOR's menu font's, about half
+    // their height, where the test font's are one pixel wide.
+    let letters = asset_odyssey::font::Font {
+        texture: "grid".into(),
+        glyphs: vec![
+            asset_odyssey::font::Glyph {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                height: 16.0,
+            };
+            256
+        ],
+        height: 16.0,
+        spacing_r: 1.0,
+        spacing_b: 2.0,
+    };
+    for text in [1.0, 1.5, 2.0] {
+        for window in [(1920.0, 1080.0), (1440.0, 1080.0), (1280.0, 800.0)] {
+            let mut assets = Fake::new();
+            assets.font = std::sync::Arc::new(letters.scaled(text));
+            assets
+                .layouts
+                .insert("kjk:graphics_page", graphics_layout());
+            let vm = ViewModel {
+                settings: [(
+                    crate::draw::MenuWidth::SETTING.to_string(),
+                    "4x3".to_string(),
+                )]
+                .into_iter()
+                .collect(),
+                ..ViewModel::default()
+            };
+            let input = UiInput {
+                window,
+                ..keys(&[])
+            };
+            let mut stack = Stack::new(crate::screens::open);
+            stack.mark_controls();
+            stack.open("options_graphics", &vm);
+            for tab in 0..3 {
+                stack.press(&format!("BTN_TAB{tab}"));
+                stack.step(&mut assets, &vm, &input);
+                let frame = stack.step(&mut assets, &vm, &input);
+                for mark in frame.layers.iter().flat_map(|layer| &layer.marks) {
+                    for words in &mark.words {
+                        seen += 1;
+                        let [_, _, width, height] = words.rect;
+                        let pitch = words.font.line_height().max(1.0);
+                        let lines = crate::paint::wrap(&words.font, &words.bytes, width).len();
+                        if lines > ((height / pitch).floor() as usize).max(1) {
+                            cut.push(format!(
+                                "{} {:?} at text {text} in {window:?}: {lines} lines in {height}",
+                                mark.tag,
+                                String::from_utf8_lossy(&words.bytes)
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    cut.dedup();
+    vec![check(
+        "graphics_words_shown",
+        expect(&format!("words were drawn: {seen}"), seen > 0)
+            .and_then(|()| expect(&format!("no line is cut: {cut:?}"), cut.is_empty()))
+            .map(|()| format!("{seen} blocks of words on the three tabs at 4:3, text 1 to 2")),
+    )]
+}
+
 /// The Feedback page's layout as the probes make it (`optfeedback`): the
 /// list of option rows with a check box for its row, the description box,
 /// Back and Default. Eight rows 43 tall overflow the list, as they can at a
