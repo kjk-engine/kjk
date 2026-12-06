@@ -1823,6 +1823,10 @@ impl Screen for Graphics {
         if let Some(at) = TABS.iter().position(|(tab, ..)| *tab == tag) {
             return ControlState {
                 selected: at == self.tab,
+                look: Look {
+                    chosen_words: true,
+                    ..Look::default()
+                },
                 ..text(TABS[at].1)
             };
         }
@@ -1911,6 +1915,7 @@ impl Screen for Graphics {
                 row.name.to_string()
             };
             ControlState {
+                selected: at == self.row,
                 look,
                 ..text(&name)
             }
@@ -1918,6 +1923,10 @@ impl Screen for Graphics {
         match PARTS[part].tag {
             "BTN_ROW#" => ControlState {
                 selected: at == self.row,
+                look: Look {
+                    chosen_words: true,
+                    ..Look::default()
+                },
                 ..ControlState::default()
             },
             "LBL_NAME#" if !row.sub => name(),
