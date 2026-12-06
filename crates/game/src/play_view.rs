@@ -69,6 +69,15 @@ const CAMERA_BOX: f32 = 4.0;
 /// The steepest the camera looks down or up at its target (degrees): the
 /// view's own pitch limit (`follow_camera`).
 const STEEPEST: f32 = 80.0;
+
+/// Locked on, how much further back the third-person camera stands (a share
+/// of its range) and how high its aim point is over the eye (a share of
+/// its height): further out and lower, so it looks down less steeply at an
+/// enemy close by or off to the side over the shoulder. It eases there over
+/// `LOCK_FRAMING_MS` (ms), and back as the lock goes.
+const LOCK_RANGE: f32 = 1.25;
+const LOCK_HEIGHT: f32 = 0.6;
+const LOCK_FRAMING_MS: f32 = 400.0;
 /// Under this far across (units) from its target the camera keeps its
 /// heading (`ThirdPerson::last_yaw`): straight over or under it, any is
 /// noise.
@@ -636,6 +645,9 @@ struct View {
     /// `lock_on::LockOn::camera_yaw`): the third-person camera looks along it
     /// each frame, whatever the view's yaw has reached.
     lock_yaw: Option<f32>,
+    /// How far the camera has eased into its lock-on framing, from 0 to 1
+    /// (`LOCK_RANGE`, `LOCK_HEIGHT`).
+    lock_framing: f32,
     /// The character may stand with Always Face Forward off
     /// (`camera_tune::Orbit::may_stand`): the camera aims along its own
     /// line, turned or not, and the crosshair is hidden (`Aim`).
@@ -1008,6 +1020,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             orbit: [0.0; 2],
             locked: false,
             lock_yaw: None,
+            lock_framing: 0.0,
             loose: false,
             handed: None,
             hold: None,
@@ -1665,7 +1678,20 @@ impl View {
             }
         }
         let blends = (self.camera.armed, self.camera.gun);
-        let framing = watched_framing(&self.tune, blends, at.fighter.as_ref());
+        let mut framing = watched_framing(&self.tune, blends, at.fighter.as_ref());
+        // Locked on, the camera stands further back and lower (`LOCK_RANGE`,
+        // `LOCK_HEIGHT`), easing there over `LOCK_FRAMING_MS` and back as the
+        // lock goes: an enemy close by, or off to the side over the shoulder,
+        // is looked at less steeply from above.
+        let step = frame_ms / LOCK_FRAMING_MS;
+        self.lock_framing = if self.locked {
+            (self.lock_framing + step).min(1.0)
+        } else {
+            (self.lock_framing - step).max(0.0)
+        };
+        let eased = crate::target_view::eased(self.lock_framing);
+        framing.range *= 1.0 + (LOCK_RANGE - 1.0) * eased;
+        framing.height *= 1.0 + (LOCK_HEIGHT - 1.0) * eased;
         let damps = self.tune.tracking.damps();
         self.camera.framing = framing;
         // The swap key puts the shoulder on the other side.
