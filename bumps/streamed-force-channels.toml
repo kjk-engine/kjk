@@ -1,9 +1,0 @@
-# The sim's hash moves on purpose: a scripted lightning or drain strike is
-# dealt in slices over the strike interval instead of all at once.
-sim = "scripted lightning and drain strikes deal their damage, healing and Force points in slices"
-
-[formats]
-snapshot = "a fighter's Force state carries the strikes still being dealt out to it (`ForceState::streams`)."
-
-[migrations]
-snapshot = "old saves read no streams: a strike saved mid-way was already dealt whole"
