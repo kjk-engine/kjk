@@ -2530,6 +2530,40 @@ fn graphics_layout() -> Gui {
     root(800, 600, controls)
 }
 
+/// `graphics_layout` with the rows as narrow as on KOTOR's options page
+/// (`data/ui/layouts/graphics_page.toml`): the rows' box at the left,
+/// 312 wide, and the description's box beside it.
+fn graphics_narrow_layout() -> Gui {
+    let mut gui = graphics_layout();
+    for control in &mut gui.controls {
+        let rect = &mut control.extent;
+        let tag = control.tag.trim_end_matches(|c: char| c.is_ascii_digit());
+        let (left, width) = match tag {
+            "LB_ROWBOX" => (80, 312),
+            "BTN_ROW" => (86, 302),
+            "LBL_NAME" => (88, 160),
+            "LBL_SUB" => (103, 145),
+            "LBL_DEC" => (252, 12),
+            "LBL_VAL" | "LBL_SVAL" => (266, 104),
+            "SLI_ROW" => (269, 98),
+            "LBL_INC" => (370, 12),
+            "LB_DESC" => {
+                *rect = Rect {
+                    left: 400,
+                    top: 100,
+                    width: 320,
+                    height: 380,
+                };
+                continue;
+            }
+            _ => continue,
+        };
+        rect.left = left;
+        rect.width = width;
+    }
+    gui
+}
+
 /// The flow of the graphics menu during play, as decided on 6 December
 /// 2026 (`screens::graphics`), on a 1920 by 1080 window:
 /// - Graphics on the options page opens the datapad with its move: the
@@ -3059,8 +3093,10 @@ pub(super) fn graphics_in_conversation() -> Vec<Check> {
 /// the menus 4:3 wide, at three text sizes and three window sizes. A word
 /// shows when the lines its words wrap to fit in the box they are set in,
 /// as the painter drops the lines past the box (`Painter::text_sized`).
+/// A row's value stays on one line, with a gap to each of its arrows.
 pub(super) fn graphics_words_shown() -> Vec<Check> {
     let mut cut = Vec::new();
+    let mut crowded = Vec::new();
     let mut seen = 0;
     // A font whose letters are as wide as KOTOR's menu font's, about half
     // their height, where the test font's are one pixel wide.
@@ -3078,13 +3114,19 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
         spacing_r: 1.0,
         spacing_b: 2.0,
     };
-    for text in [1.0, 1.5, 2.0] {
-        for window in [(1920.0, 1080.0), (1440.0, 1080.0), (1280.0, 800.0)] {
+    for (text, layout) in [1.0, 1.5, 2.0]
+        .into_iter()
+        .flat_map(|text| [(text, graphics_layout()), (text, graphics_narrow_layout())])
+    {
+        for window in [
+            (1920.0, 1080.0),
+            (1440.0, 1080.0),
+            (1280.0, 800.0),
+            (3440.0, 1440.0),
+        ] {
             let mut assets = Fake::new();
             assets.font = std::sync::Arc::new(letters.scaled(text));
-            assets
-                .layouts
-                .insert("kjk:graphics_page", graphics_layout());
+            assets.layouts.insert("kjk:graphics_page", layout.clone());
             let vm = ViewModel {
                 settings: [(
                     crate::draw::MenuWidth::SETTING.to_string(),
@@ -3092,6 +3134,12 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
                 )]
                 .into_iter()
                 .collect(),
+                displays: vec![crate::vm::DisplayChoice {
+                    mode: "fullscreen".into(),
+                    size: "3440x1440".into(),
+                    label: "Full Screen 3440x1440".into(),
+                    current: true,
+                }],
                 ..ViewModel::default()
             };
             let input = UiInput {
@@ -3105,7 +3153,44 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
                 stack.press(&format!("BTN_TAB{tab}"));
                 stack.step(&mut assets, &vm, &input);
                 let frame = stack.step(&mut assets, &vm, &input);
-                for mark in frame.layers.iter().flat_map(|layer| &layer.marks) {
+                let marks: Vec<&crate::draw::Mark> =
+                    frame.layers.iter().flat_map(|layer| &layer.marks).collect();
+                let rect_of = |tag: &str| {
+                    (marks.iter())
+                        .find(|mark| mark.tag == tag)
+                        .map(|mark| mark.rect)
+                };
+                for mark in &marks {
+                    let Some(copy) = mark.tag.strip_prefix("LBL_VAL") else {
+                        continue;
+                    };
+                    let (Some([minus, _, minus_width, _]), Some([plus, ..])) = (
+                        rect_of(&format!("LBL_DEC{copy}")),
+                        rect_of(&format!("LBL_INC{copy}")),
+                    ) else {
+                        continue;
+                    };
+                    for words in &mark.words {
+                        let [left, _, width, _] = words.rect;
+                        let wide = words.font.measure(&words.bytes);
+                        let start = left + (width - wide) / 2.0;
+                        let lines = crate::paint::wrap(&words.font, &words.bytes, width).len();
+                        if lines > 1
+                            || start < minus + minus_width + 2.0
+                            || start + wide > plus - 2.0
+                        {
+                            crowded.push(format!(
+                                "{} {:?} at text {text} in {window:?}: {lines} lines, {} to {} between arrows at {} and {plus}",
+                                mark.tag,
+                                String::from_utf8_lossy(&words.bytes),
+                                start,
+                                start + wide,
+                                minus + minus_width,
+                            ));
+                        }
+                    }
+                }
+                for mark in &marks {
                     for words in &mark.words {
                         seen += 1;
                         let [_, _, width, height] = words.rect;
@@ -3124,10 +3209,17 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
         }
     }
     cut.dedup();
+    crowded.dedup();
     vec![check(
         "graphics_words_shown",
         expect(&format!("words were drawn: {seen}"), seen > 0)
             .and_then(|()| expect(&format!("no line is cut: {cut:?}"), cut.is_empty()))
+            .and_then(|()| {
+                expect(
+                    &format!("each value is one line between its arrows: {crowded:?}"),
+                    crowded.is_empty(),
+                )
+            })
             .map(|()| format!("{seen} blocks of words on the three tabs at 4:3, text 1 to 2")),
     )]
 }

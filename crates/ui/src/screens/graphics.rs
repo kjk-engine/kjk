@@ -1302,7 +1302,9 @@ fn every_value(row: &Row) -> Vec<String> {
         Kind::WindowMode => [strings::WINDOWED, strings::BORDERLESS, strings::FULL_SCREEN]
             .map(str::to_string)
             .into(),
-        Kind::Resolution => vec!["3840 x 2160".into()],
+        Kind::Resolution => ["3840 x 2160", "3440 x 1440", "5120 x 2880", "7680 x 4320"]
+            .map(str::to_string)
+            .into(),
         Kind::Method => METHODS.map(str::to_string).into(),
         Kind::Tier => TIERS.map(str::to_string).into(),
     }
@@ -2035,12 +2037,13 @@ impl Screen for Graphics {
         // widens to the widest value, when the names still fit beside it.
         // Otherwise it takes the width that breaks the fewest words, then
         // needs the fewest lines in each row, as near to that width as it
-        // can. Every line a row needs shows.
+        // can. It is never narrower than the widest value, so every value
+        // stays on one line. Every line a row needs shows.
         let preferred = (value.width as f32).max(widest_value + 2.0 * GAP);
         let choose = |reserve: f32| {
             let span = right - reserve - 2.0 * arrow - 3.0 * GAP - name.left as f32;
             let mut best: Option<((usize, usize), f32, f32)> = None;
-            let mut column = 2.0 * GAP + arrow;
+            let mut column = (2.0 * GAP + arrow).max((widest_value + 2.0 * GAP).min(span - 1.0));
             while column < span {
                 let fewest = most_lines(column, reserve);
                 let off = (column - preferred).abs();
