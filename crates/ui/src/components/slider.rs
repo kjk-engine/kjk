@@ -161,15 +161,13 @@ impl Component for Slider {
             let from = state.value_named("centre").unwrap_or(0.0).clamp(0.0, 1.0);
             let count = SQUARES as f32;
             let centred = state.value_named("centre").is_some();
-            let (mut a, mut b) = (
+            let (a, b) = (
                 (from.min(value) * count).round(),
                 (from.max(value) * count).round(),
             );
-            // A value at its normal still lights one square, so the row never reads as empty.
-            if centred && a == b {
-                a = a.min(count - 1.0);
-                b = a + 1.0;
-            }
+            // A value at its normal lights no square. A tick across the
+            // squares marks it, so the row never reads as empty.
+            let at_normal = centred && a == b;
             // With a gap, the squares stand in two halves and the label sits between them.
             let gap =
                 (placed.option("gap").and_then(|gap| gap.parse::<f32>().ok())).unwrap_or(0.0) * w;
@@ -214,6 +212,9 @@ impl Component for Slider {
             }
             if let Some(x) = along(from).filter(|_| centred) {
                 full([x, t + down + line, line, h - down - line], 1.0);
+                if at_normal {
+                    full([x - line, t - 1.0, 3.0 * line, down + 2.0], 1.0);
+                }
             }
             // A dark plate over the middle squares, under a value the screen lays over
             // them. A wider, fainter plate softens its ends.

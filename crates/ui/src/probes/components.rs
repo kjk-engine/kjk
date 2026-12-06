@@ -10,7 +10,8 @@ use crate::paint::{ControlState, Painter, Palette};
 /// The slider in its look of squares (`components::slider`). Its sixteen
 /// squares light from the left end to the value. With a normal value the
 /// screen gives (`centre`), they light from the normal to the value on
-/// either side of it, and one square stays lit at the normal itself. A
+/// either side of it. At the normal itself no square is lit, and a tick
+/// across the squares marks the normal. A
 /// greyed slider draws in the palette's greyed colour. The slider's
 /// default look is KOTOR's wedge, which the painter draws and the
 /// component leaves alone.
@@ -58,15 +59,21 @@ pub(super) fn slider() -> Vec<Check> {
             .quads
             .first()
             .map(|quad| [quad.color[0], quad.color[1], quad.color[2]]);
-        (lefts, colour, out.quads.len())
+        // The middle of each quad drawn whole and as tall as the squares,
+        // which only the tick at the normal is.
+        let ticks: Vec<f32> = (out.quads.iter())
+            .filter(|quad| quad.color[3] >= 0.99 && quad.rect[3] >= 15.0 && quad.rect[2] < 4.0)
+            .map(|quad| quad.rect[0] + quad.rect[2] / 2.0)
+            .collect();
+        (lefts, colour, out.quads.len(), ticks)
     };
     let squares = Some("squares");
-    let (half, _, _) = lit(squares, &state(0.5, None, false));
-    let (above, _, _) = lit(squares, &state(0.75, Some(0.5), false));
-    let (below, _, _) = lit(squares, &state(0.25, Some(0.5), false));
-    let (normal, _, _) = lit(squares, &state(0.5, Some(0.5), false));
-    let (_, greyed, _) = lit(squares, &state(0.5, None, true));
-    let (_, _, wedge) = lit(None, &state(0.5, None, false));
+    let (half, _, _, _) = lit(squares, &state(0.5, None, false));
+    let (above, _, _, off_normal) = lit(squares, &state(0.75, Some(0.5), false));
+    let (below, _, _, _) = lit(squares, &state(0.25, Some(0.5), false));
+    let (normal, _, _, tick) = lit(squares, &state(0.5, Some(0.5), false));
+    let (_, greyed, _, _) = lit(squares, &state(0.5, None, true));
+    let (_, _, wedge, _) = lit(None, &state(0.5, None, false));
     let side = |lefts: &[f32]| lefts.first().copied();
     vec![check("slider_squares", {
         expect(
@@ -87,8 +94,13 @@ pub(super) fn slider() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("at its normal one square stays lit: {normal:?}"),
-                normal.len() == 1,
+                &format!(
+                    "at its normal no square is lit and one tick crosses the squares at the middle: {normal:?} {tick:?}, and none off it: {off_normal:?}"
+                ),
+                normal.is_empty()
+                    && tick.len() == 1
+                    && tick.iter().all(|x| (x - 80.0).abs() < 3.0)
+                    && off_normal.is_empty(),
             )
         })
         .and_then(|()| {
@@ -105,6 +117,6 @@ pub(super) fn slider() -> Vec<Check> {
                 wedge == 0,
             )
         })
-        .map(|()| "squares lit from the end and from a normal, greyed, KOTOR's wedge left alone".into())
+        .map(|()| "squares lit from the end and from a normal, a tick at the normal, greyed, KOTOR's wedge left alone".into())
     })]
 }
