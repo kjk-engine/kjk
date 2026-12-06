@@ -796,12 +796,13 @@ pub(crate) fn project(
         Option<Res<OwnSeat>>,
         Option<Res<crate::lock_on::LockOn>>,
     ),
-    (mut last, mut arrow_state, actions): (
+    (mut last, mut arrow_state, actions, mut swap_seen, real): (
         Local<Option<ui::vm::TargetPoint>>,
         Local<ArrowState>,
         Option<Res<crate::pad::Actions>>,
+        Local<Option<(u32, f32)>>,
+        Option<Res<Time<Real>>>,
     ),
-    (mut swap_seen, real): (Local<Option<(u32, f32)>>, Option<Res<Time<Real>>>),
 ) {
     // The lock's swaps to another enemy, and how long ago the last one was
     // (ms): the Dot style's ring pulses after each (`lock_on::swap_pulse`).
