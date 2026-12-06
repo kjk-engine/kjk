@@ -10,6 +10,7 @@ use kjk_game::lifecycle::Installer;
 /// The level a snapshot is in (its module planned here, entered at its
 /// entry, for `seats` players, its encounters for the players it was
 /// planned for), checked to be the one the snapshot names.
+#[cfg(feature = "probes")]
 pub fn level_of_place(
     installer: &Installer,
     place: &sim::Place,
@@ -101,9 +102,8 @@ impl Installers {
         Ok(level)
     }
 
-    /// The level `recording` starts in, built as `level_named` builds it.
-    /// It is refused unless the recording may play in it
-    /// (`Recording::check_level`). The mod profile is checked before the
+    /// The level `recording` starts in, built unchecked and then checked by
+    /// `Recording::check_level`. The mod profile is checked before the
     /// level's data, so a recording made with other mods is refused with
     /// the profile's message.
     pub(crate) fn recording_level(
@@ -111,7 +111,7 @@ impl Installers {
         discovery: &vfs::Discovery,
         recording: &sim::Recording,
     ) -> Result<Level, String> {
-        let level = self.named_unchecked(
+        let level = self.level(
             discovery,
             &recording.level,
             recording.start.place.as_ref(),
@@ -122,6 +122,7 @@ impl Installers {
     }
 
     /// `level_named` before its check.
+    #[cfg(feature = "probes")]
     fn named_unchecked(
         &mut self,
         discovery: &vfs::Discovery,

@@ -1707,11 +1707,21 @@ fn replay_profile(data: &Bleed) -> Ran {
         .err()
         .and_then(|divergence| divergence.reason)
         .unwrap_or_else(|| "no refusal".to_string());
+    let discovery = kjk_game::discover();
+    let mut installers = crate::levels::Installers::default();
+    let loader_refused = installers
+        .recording_level(&discovery, &read)
+        .err()
+        .unwrap_or_else(|| "no refusal".to_string());
     Ok(check(
-        named && replays && refused.contains("Replay it with the profile it was made with"),
+        named
+            && replays
+            && refused.contains("Replay it with the profile it was made with")
+            && loader_refused.contains("Replay it with the profile it was made with"),
         format!(
             "the recording names the profile: {named}. It replays: {replays}. Without the \
-             profile it is refused with \"{refused}\""
+             profile it is refused with \"{refused}\". Loading it without the profile is \
+             refused with \"{loader_refused}\""
         ),
     ))
 }

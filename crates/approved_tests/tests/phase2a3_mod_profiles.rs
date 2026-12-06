@@ -243,6 +243,47 @@ fn recordings_name_their_profile() {
             .is_err_and(|why| why.contains("made with the mod profile 0101")),
         "a level of other data and another profile: {why:?}"
     );
+    let ground = sim::determinism::proving_ground();
+    let placed = ground.clone().with_mods(Some(Arc::new(Profiled([1; 32]))));
+    let placed_made = recorded_in(
+        &placed,
+        Arc::new(RuleBook::defaults()),
+        &TickInput::default(),
+    );
+    assert!(
+        placed_made.start.place.is_some(),
+        "the start snapshot has a place"
+    );
+    let mut changed_module = (**ground.module().expect("the proving ground has a module")).clone();
+    changed_module.name = "other_ground".to_string();
+    let other_placed = ground
+        .with_module(changed_module)
+        .with_mods(Some(Arc::new(Profiled([2; 32]))));
+    assert_ne!(
+        other_placed.place(),
+        placed_made.start.place,
+        "the place differs"
+    );
+    assert!(
+        SimWorld::from_snapshot(&placed_made.start, other_placed.clone()).is_err(),
+        "from_snapshot refuses the different place"
+    );
+    let placed_why = placed_made.check_level(&other_placed);
+    assert!(
+        placed_why
+            .as_ref()
+            .is_err_and(|why| why.contains("made with the mod profile 0101")),
+        "a placed level of other data and another profile: {placed_why:?}"
+    );
+    let replayed_why = placed_made
+        .play(&other_placed)
+        .err()
+        .and_then(|divergence| divergence.reason)
+        .unwrap_or_else(String::new);
+    assert!(
+        replayed_why.contains("made with the mod profile 0101"),
+        "play refuses a placed level for its profile first: {replayed_why}"
+    );
     for (made, played, refusal) in REPLAYS {
         let recording = recorded(made);
         let bytes = recording.encode();

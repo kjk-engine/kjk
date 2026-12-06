@@ -158,8 +158,10 @@ fn run(scene: &Scene, hooks: Hooks) -> Run {
 ///
 /// In a fight the creatures are hostile Jedi with lightsabers, and the
 /// players are Jedi who cannot die. Otherwise the creatures are neutral
-/// soldiers. Every character starts with one lasting effect of the power row
-/// `row` that changes nothing: a visual effect of row 0 that never ends. A
+/// soldiers. Every character starts with one lasting icon effect
+/// (`Modifies::Icon`) of the power row `row` that never ends. An icon effect
+/// changes no stats on its own, and `Modifies::Icon` is in `MOD_MODIFIES`, so
+/// a status hook's edits to the slot are written back when the step settles. A
 /// status hook therefore runs once for each character in each step, and a
 /// damage hook that looks for the row finds it on every target.
 pub fn crowd(count: u32, fight: bool, row: u16) -> (Level, Snapshot) {
@@ -243,7 +245,7 @@ pub fn crowd(count: u32, fight: bool, row: u16) -> (Level, Snapshot) {
     );
     for fighter in start.entities.iter_mut().filter_map(|e| e.fighter.as_mut()) {
         let lasting = Lasting {
-            modifies: Modifies::Visual,
+            modifies: Modifies::Icon,
             amount: 0,
             of: 0,
             until: u64::MAX,

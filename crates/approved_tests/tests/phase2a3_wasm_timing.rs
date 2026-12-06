@@ -16,14 +16,17 @@
 //!   effect has Sith Bleed's power row, so every lightsaber hit deals 10%
 //!   more damage.
 //!
-//! The tests assert only that the hook ran at least once, and that the
-//! native hook and the guest end with the same hash. They never fail on a
-//! time. Without `KJK_WASM_TIMING` each scene runs one short
-//! run as that check. With `KJK_WASM_TIMING` set to a file, each runs the
-//! full measurement, prints its table and appends the table to the file.
-//! The workflow sets the file to the job's summary. The hook's calls are
-//! counted in a run of their own, so that the timed native hook does no
-//! more than the guest does.
+//! The tests assert that the hook ran at least once, and that the native
+//! hook and the guest end with the same hash. In the status scene they also
+//! assert that the native hook ends with another hash than the unhooked run.
+//! In the fight scene the four players are immortal and all four can reach 1
+//! vitality point in both runs over 10 seconds, so the final hash is not
+//! required to differ from the unhooked run. They never fail on a time.
+//! Without `KJK_WASM_TIMING` each scene runs one short run as that check.
+//! With `KJK_WASM_TIMING` set to a file, each runs the full measurement,
+//! prints its table and appends the table to the file. The workflow sets the
+//! file to the job's summary. The hook's calls are counted in a run of their
+//! own, so that the timed native hook does no more than the guest does.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -101,6 +104,11 @@ struct Hooked<'a> {
     title: &'a str,
     fight: bool,
     row: u16,
+    /// Whether the hooked run must end with another hash than the unhooked
+    /// run. True for the status scene, where every slot's third number grows
+    /// each step. False for the fight scene, where the four immortal players
+    /// can all reach 1 vitality point in both runs over 10 seconds.
+    changes_end: bool,
     native: &'a dyn Fn(Option<Arc<AtomicU64>>) -> Hooks,
     wasm: &'a dyn Fn() -> Hooks,
     handle: &'a GuestHandle,
@@ -169,6 +177,12 @@ fn measure(hooked: &Hooked) {
             made as f64 / steps as f64
         );
         assert!(made > 0, "{calls}: the hook ran");
+        if hooked.changes_end {
+            assert_ne!(
+                timed[0].end, timed[1].end,
+                "{calls}: the native hook changes the world"
+            );
+        }
         assert_eq!(
             timed[1].end, timed[2].end,
             "{calls}: the native hook and the guest end alike"
@@ -227,6 +241,7 @@ fn status_hook_step_time() {
         title: "Status hook on every character",
         fight: false,
         row: 0,
+        changes_end: true,
         native: &native,
         wasm: &wasm,
         handle: &handle,
@@ -269,6 +284,7 @@ fn sith_bleed_fight_step_time() {
         title: "Sith Bleed's damage hook in a lightsaber fight",
         fight: true,
         row: BLEED_ROW,
+        changes_end: false,
         native: &native,
         wasm: &wasm,
         handle: &handle,

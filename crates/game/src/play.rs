@@ -817,6 +817,9 @@ pub fn load_for(
         Ok(resolver) => weapons::sheet_models(resolver, &mut cache, &options.sheet, &[None, None]),
         Err(_) => Ok([None, None]),
     })?;
+    if let Some(recording) = replay {
+        recording.check_level(&stage.level)?;
+    }
     let (mut world, first) = match (replay, saved, options.story) {
         (Some(recording), ..) => {
             let mut world = sim::SimWorld::from_snapshot(&recording.start, stage.level.clone())
@@ -1029,9 +1032,6 @@ pub fn load_for(
         &body,
         stage.model.as_ref(),
     );
-    if let Some(recording) = replay {
-        recording.check_level(&stage.level)?;
-    }
     let level = stage.level.clone();
     // A save's player looks where it looked when saved (the camera too).
     let yaw = saved
