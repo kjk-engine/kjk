@@ -291,13 +291,8 @@ pub(super) fn hurt(
                         let fighter = &mut fighting.0;
                         let mut of = *of;
                         match *modifies {
-                            effects::Modifies::ForcePoints => {
-                                fighter.fp = fighter.fp.saturating_add(i32::from(*amount) * 100);
-                            }
-                            effects::Modifies::Vitality => {
-                                let more = i32::from(*amount) * 100;
-                                fighter.pack.vitality =
-                                    fighter.pack.vitality.saturating_add(more).max(0);
+                            effects::Modifies::ForcePoints | effects::Modifies::Vitality => {
+                                effects::add_temporary_points(fighter, *modifies, *amount);
                             }
                             // Fury's kills are counted afresh.
                             effects::Modifies::Fury => fighter.effects.fury = Some(0),

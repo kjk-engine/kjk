@@ -8,9 +8,12 @@ use script_ncs::vm::ObjectId;
 use sim::SimId;
 use sim::combat::Fighter;
 use sim::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
-use sim::combat::effects::{Lasting, Modifies};
+use sim::combat::effects::{self, Lasting, Modifies, POISON_ID};
 use sim::combat::fighter::Location;
+use sim::combat::force::Power;
+use sim::combat::items::{Course, NO_EFFECT, Poisoned, Shielded};
 use sim::combat::sheet::Sheet;
+use sim::combat::spells;
 use sim::hooks::{
     AiSeen, AiView, CastCtx, CmdKind, DamageCtx, DamageHook, DamageMod, DamageSite, EffectCmd,
     EffectCmds, HookKey, HookList, Hooks, LastingView, MOST_AI_SEEN, MOST_AI_SPELLS,
@@ -685,4 +688,212 @@ fn hooks_survive_restore_from() {
     }
     let fresh = sim::SimWorld::from_snapshot(&in_arena, arena).expect("fresh");
     assert!(fresh.hooks().is_empty());
+}
+
+/// A damage hook status request whose spell row is a first-party Speed,
+/// Protect or Absorb toggle is refused. It adds no lasting effect, starts no
+/// Force toggle, takes no effect ID and does not mark an active Protect
+/// toggle as scripted. (proposed 2026-12-06, awaiting approval)
+#[test]
+fn put_status_refuses_force_toggles() {
+    let toggle_rows = [
+        spells::FORCE_POWER_SPEED_BURST,
+        spells::FORCE_POWER_KNIGHT_SPEED,
+        spells::FORCE_POWER_SPEED_MASTERY,
+        spells::FORCE_POWER_FORCE_AURA,
+        spells::FORCE_POWER_FORCE_SHIELD,
+        spells::FORCE_POWER_FORCE_ARMOR,
+        spells::FORCE_POWER_RESIST_FORCE,
+        spells::FORCE_POWER_FORCE_IMMUNITY,
+    ];
+    for spell in toggle_rows {
+        let mut fighter = Fighter::fresh(100, 50);
+        let mut next = 7;
+        let status = StatusRequest {
+            duration_ms: 5_000,
+            spell,
+            amount: 2,
+            modifies: Modifies::Defence.index(),
+            of: 0,
+            wanted: 1,
+        };
+        put_status(&mut fighter, status, SimId(1), &mut next, 500);
+        assert_eq!(
+            fighter.effects.lasting.iter().flatten().count(),
+            0,
+            "{spell}"
+        );
+        assert_eq!(
+            (
+                fighter.force.speed_until,
+                fighter.force.speed_level,
+                fighter.force.protect_until,
+                fighter.force.protect_level,
+                fighter.force.absorb_until,
+                fighter.force.absorb_level,
+            ),
+            (0, 0, 0, 0, 0, 0),
+            "{spell}"
+        );
+        assert_eq!(next, 7, "{spell}");
+    }
+
+    let mut protected = Fighter::fresh(100, 50);
+    protected.force.protect_until = 5_000;
+    protected.force.protect_level = 2;
+    let mut next = 7;
+    put_status(
+        &mut protected,
+        StatusRequest {
+            duration_ms: 5_000,
+            spell: spells::FORCE_POWER_FORCE_AURA,
+            amount: 2,
+            modifies: Modifies::Defence.index(),
+            of: 0,
+            wanted: 1,
+        },
+        SimId(1),
+        &mut next,
+        500,
+    );
+    assert!(!protected.effects.scripted(Power::Protect, 500));
+    assert_eq!(protected.effects.lasting.iter().flatten().count(), 0);
+    assert_eq!(next, 7);
+
+    let mut plain = Fighter::fresh(100, 50);
+    put_status(
+        &mut plain,
+        StatusRequest {
+            duration_ms: 5_000,
+            spell: 282,
+            amount: 2,
+            modifies: Modifies::Defence.index(),
+            of: 0,
+            wanted: 1,
+        },
+        SimId(1),
+        &mut next,
+        500,
+    );
+    assert_eq!(plain.effects.lasting.iter().flatten().count(), 1);
+    assert_eq!(next, 8);
+}
+
+/// A damage hook status request that adds temporary vitality or temporary
+/// Force points grants those points on the target as well as adding the
+/// lasting effect, held between 0 and `MOST_TEMPORARY_POINTS`. (proposed
+/// 2026-12-06, awaiting approval)
+#[test]
+fn put_status_adds_temporary_points() {
+    let mut fighter = Fighter::fresh(100, 50);
+    let mut next = 1;
+    let request = |modifies: Modifies, amount: i16| StatusRequest {
+        duration_ms: 5_000,
+        spell: 282,
+        amount,
+        modifies: modifies.index(),
+        of: 0,
+        wanted: 1,
+    };
+
+    put_status(
+        &mut fighter,
+        request(Modifies::Vitality, 25),
+        SimId(1),
+        &mut next,
+        500,
+    );
+    assert_eq!(fighter.pack.vitality, 2_500);
+    assert_eq!(fighter.effects.sum(Modifies::Vitality, 500), 25);
+    assert_eq!(fighter.fp, 5_000);
+
+    put_status(
+        &mut fighter,
+        request(Modifies::ForcePoints, 30),
+        SimId(1),
+        &mut next,
+        500,
+    );
+    assert_eq!(fighter.fp, 8_000);
+    assert_eq!(fighter.effects.sum(Modifies::ForcePoints, 500), 30);
+    assert_eq!(fighter.pack.vitality, 2_500);
+
+    let max_centi = i32::from(MOST_TEMPORARY_POINTS) * 100;
+    put_status(
+        &mut fighter,
+        request(Modifies::Vitality, 500),
+        SimId(1),
+        &mut next,
+        500,
+    );
+    assert_eq!(fighter.pack.vitality, 2_500 + max_centi);
+    put_status(
+        &mut fighter,
+        request(Modifies::Vitality, -10),
+        SimId(1),
+        &mut next,
+        500,
+    );
+    assert_eq!(fighter.pack.vitality, 2_500 + max_centi);
+
+    put_status(
+        &mut fighter,
+        request(Modifies::ForcePoints, 500),
+        SimId(1),
+        &mut next,
+        500,
+    );
+    assert_eq!(fighter.fp, 8_000 + max_centi);
+    put_status(
+        &mut fighter,
+        request(Modifies::ForcePoints, -10),
+        SimId(1),
+        &mut next,
+        500,
+    );
+    assert_eq!(fighter.fp, 8_000 + max_centi);
+}
+
+/// A power hook removal command that names the poison ID or an item energy
+/// shield's ID is dropped and does not remove them from the target, while a
+/// normal lasting effect ID is still removed. (proposed 2026-12-06, awaiting
+/// approval)
+#[test]
+fn power_hooks_cannot_remove_poison_or_item_shields() {
+    let mut fighter = Fighter::fresh(100, 50);
+    let course = Course {
+        points: 2,
+        drains: [0; 6],
+        every_ms: 3_000,
+        for_ms: 9_000,
+        dc: 15,
+    };
+    fighter.pack.poison = Some(Poisoned::new(SimId(1), course, 100, None));
+    fighter.pack.shield = Some(Shielded::item(10, 1, 40, 10_000));
+    fighter.effects.lasting[0] = Some(lasting(Modifies::Defence, 2, 0, 9));
+
+    let cmds = vec![
+        EffectCmd {
+            id: POISON_ID,
+            ..EffectCmd::new(CmdKind::RemoveLasting, 2)
+        },
+        EffectCmd {
+            id: NO_EFFECT,
+            ..EffectCmd::new(CmdKind::RemoveLasting, 2)
+        },
+        EffectCmd {
+            id: 9,
+            ..EffectCmd::new(CmdKind::RemoveLasting, 2)
+        },
+    ];
+    let (applied, removed) = powered(vec![giving(cmds)], &[282]);
+    assert!(applied.is_empty());
+    assert_eq!(removed, vec![(2, Some(9), 0)]);
+
+    for (_, id, _) in removed {
+        effects::remove(&mut fighter, id, 100);
+    }
+    assert!(fighter.pack.poison.is_some());
+    assert!(fighter.pack.shield.is_some());
+    assert!(fighter.effects.lasting[0].is_none());
 }
