@@ -3136,6 +3136,148 @@ pub(super) fn graphics_keeps_tab() -> Vec<Check> {
     })]
 }
 
+/// The graphics menu's layout file `name` (`kjk:graphics_datapad` or
+/// `kjk:graphics_page`), each KOTOR part it copies a bare label.
+fn graphics_file_layout(name: &str) -> Result<Gui, String> {
+    use crate::layout_files::{Tokens, parse, standalone_gui, standalone_text};
+    let (file, text) = standalone_text(name).ok_or(format!("no layout file {name}"))??;
+    let tokens = Tokens::read()?;
+    let parsed = parse(&file, &text, &tokens)?;
+    let parts: Vec<(&str, &str)> = text
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("part = \"")?
+                .strip_suffix('"')?
+                .split_once(':')
+        })
+        .collect();
+    standalone_gui(&file, &parsed, &tokens, &mut |layout| {
+        Ok(root(
+            800,
+            600,
+            (parts.iter())
+                .filter(|(of, _)| *of == layout)
+                .map(|(_, tag)| Control {
+                    kind: Kind::Label,
+                    ..button(tag, [0, 0, 10, 10], b"")
+                })
+                .collect(),
+        ))
+    })
+}
+
+/// Each slider's row of squares, and the value over it, is centred on the
+/// line of its row's arrows, within 1 pixel of the window. This holds on
+/// the datapad and on the page, at text 1 and 1.5, at 1280 by 800, 1920 by
+/// 1080 and 3840 by 2160, on the three tabs.
+pub(super) fn graphics_sliders_on_line() -> Vec<Check> {
+    use crate::components::slider::SQUARE_DOWN;
+    let letters = asset_odyssey::font::Font {
+        texture: "grid".into(),
+        glyphs: vec![
+            asset_odyssey::font::Glyph {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                height: 16.0,
+            };
+            256
+        ],
+        height: 16.0,
+        spacing_r: 1.0,
+        spacing_b: 2.0,
+    };
+    let layouts = match (
+        graphics_file_layout("kjk:graphics_datapad"),
+        graphics_file_layout("kjk:graphics_page"),
+    ) {
+        (Ok(datapad), Ok(page)) => (datapad, page),
+        (Err(why), _) | (_, Err(why)) => return vec![check("graphics_sliders_on_line", Err(why))],
+    };
+    let mut off = Vec::new();
+    let mut measured = 0;
+    for text in [1.0, 1.5] {
+        for window in [(1280.0, 800.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+            for in_play in [true, false] {
+                let mut assets = Fake::new();
+                assets.font = std::sync::Arc::new(letters.scaled(text));
+                assets
+                    .layouts
+                    .insert("kjk:graphics_datapad", layouts.0.clone());
+                assets
+                    .layouts
+                    .insert("kjk:graphics_page", layouts.1.clone());
+                let vm = ViewModel {
+                    hud: in_play.then(Default::default),
+                    ..ViewModel::default()
+                };
+                let input = UiInput {
+                    window,
+                    ..keys(&[])
+                };
+                let mut stack = Stack::new(crate::screens::open);
+                stack.mark_controls();
+                stack.open("options_graphics", &vm);
+                for tab in 0..3 {
+                    stack.press(&format!("BTN_TAB{tab}"));
+                    stack.step(&mut assets, &vm, &input);
+                    let frame = stack.step(&mut assets, &vm, &input);
+                    for layer in &frame.layers {
+                        let scale = window.1 / layer.size.1.max(1.0);
+                        let rect_of = |tag: &str| {
+                            (layer.marks.iter())
+                                .find(|mark| mark.tag == tag)
+                                .map(|mark| mark.rect)
+                        };
+                        for mark in &layer.marks {
+                            let Some(copy) = mark.tag.strip_prefix("SLI_ROW") else {
+                                continue;
+                            };
+                            let (Some(minus), Some(value)) = (
+                                rect_of(&format!("LBL_DEC{copy}")),
+                                rect_of(&format!("LBL_SVAL{copy}")),
+                            ) else {
+                                continue;
+                            };
+                            measured += 1;
+                            let [_, top, _, height] = mark.rect;
+                            let line = minus[1] + minus[3] / 2.0;
+                            let squares = top + height * SQUARE_DOWN / 2.0;
+                            let words = value[1] + value[3] / 2.0;
+                            for (what, centre) in [("squares", squares), ("value", words)] {
+                                let by = (centre - line) * scale;
+                                if by.abs() > 1.0 {
+                                    off.push(format!(
+                                        "{what} of {} {by:+.1} px at text {text} in {window:?}, {}",
+                                        mark.tag,
+                                        if in_play { "datapad" } else { "page" },
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    off.dedup();
+    vec![check(
+        "graphics_sliders_on_line",
+        expect(&format!("sliders were drawn: {measured}"), measured > 0)
+            .and_then(|()| {
+                expect(
+                    &format!("each slider is on its arrows' line: {off:?}"),
+                    off.is_empty(),
+                )
+            })
+            .map(|()| {
+                format!(
+                    "{measured} slider rows on the datapad and the page, text 1 and 1.5, three window sizes"
+                )
+            }),
+    )]
+}
+
 /// Input that reaches the graphics menu's stack when nothing should take
 /// it:
 /// - A press sent while no screen is open is dropped. The options page that

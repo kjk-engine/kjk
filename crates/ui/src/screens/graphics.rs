@@ -2222,8 +2222,10 @@ impl Screen for Graphics {
             },
             ..Places::default()
         };
-        // The slider's value is centred on its squares, which take the top
-        // of the slider's height (`components::slider`).
+        // The squares take the top of the slider's height, over its ticks
+        // (`components::slider`). They and the value over them are centred
+        // on the row, as the arrows and the name are, and the ticks hang
+        // below that line.
         let squares = (slider.height as f32 * 0.8).round() as i32;
         for copy in 0..COPIES {
             let top = row.top + copy as i32 * step;
@@ -2283,14 +2285,14 @@ impl Screen for Graphics {
             place(
                 SLID.tag(copy),
                 round(value_left),
-                middle(slider.height),
+                middle(squares),
                 round(column),
                 squares,
             );
             place(
                 SLIDERS.tag(copy),
                 round(slider_left),
-                middle(slider.height),
+                middle(squares),
                 round(slider_width),
                 slider.height,
             );
