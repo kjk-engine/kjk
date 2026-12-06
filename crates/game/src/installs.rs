@@ -698,16 +698,22 @@ impl Install {
                     let index = DirIndex::build(&layer.path).ok()?;
                     hasher.update(&(layer.name.len() as u64).to_le_bytes());
                     hasher.update(layer.name.as_bytes());
-                    for (rel, path) in index.iter() {
-                        let meta = std::fs::metadata(path).ok()?;
-                        let modified = meta
-                            .modified()
-                            .ok()?
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map_or(0, |since| since.as_nanos());
+                    for (rel, path, size, modified) in index.iter_with_meta() {
+                        let (size, modified) = match modified {
+                            Some(modified) => (size, modified),
+                            None => {
+                                let meta = std::fs::metadata(path).ok()?;
+                                let modified = meta
+                                    .modified()
+                                    .ok()?
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map_or(0, |since| since.as_nanos());
+                                (meta.len(), modified)
+                            }
+                        };
                         hasher.update(&(rel.len() as u64).to_le_bytes());
                         hasher.update(rel.as_bytes());
-                        hasher.update(&meta.len().to_le_bytes());
+                        hasher.update(&size.to_le_bytes());
                         hasher.update(&modified.to_le_bytes());
                     }
                 }

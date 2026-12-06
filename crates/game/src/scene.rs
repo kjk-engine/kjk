@@ -633,6 +633,7 @@ struct DerivedCameraFlags {
     msaa: Msaa,
     hdr: bool,
     dlss: bool,
+    fsr: bool,
     enhanced: bool,
     visual: crate::visual_settings::VisualSettings,
     ao_level: Option<bevy::pbr::ScreenSpaceAmbientOcclusionQualityLevel>,
@@ -656,8 +657,13 @@ impl SceneCameraFeatures<'_> {
             used,
             crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Dlss, _)
         );
+        let fsr = matches!(
+            used,
+            crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Fsr, _)
+        );
+        let fsr_hdr = fsr || self.temporal.fsr_starting.is_some();
         let enhanced = self.lighting.as_deref().is_some_and(|l| l.enhanced());
-        let hdr = dlss || enhanced;
+        let hdr = dlss || fsr_hdr || enhanced;
         let msaa = used.msaa();
         let visual = crate::visual_settings::active(self.visual.as_deref());
         let ao_level = crate::ambient_occlusion::active_level(
@@ -673,7 +679,7 @@ impl SceneCameraFeatures<'_> {
         let wanted = enhanced && hdr;
         let legacy_blend = wanted && msaa == Msaa::Off;
         let decode_before_bloom = wanted && msaa != Msaa::Off;
-        let classic_dlss_guard = !enhanced && hdr && dlss;
+        let classic_dlss_guard = !enhanced && hdr && (dlss || fsr);
         let ssr_on = enhanced
             && hdr
             && msaa == Msaa::Off
@@ -687,7 +693,7 @@ impl SceneCameraFeatures<'_> {
             || crate::exposure::reactive_mask_requested())
             && hdr
             && msaa == Msaa::Off
-            && (enhanced || dlss);
+            && (enhanced || dlss || fsr);
         let lighting_mode = self
             .lighting
             .as_deref()
@@ -710,6 +716,7 @@ impl SceneCameraFeatures<'_> {
             msaa,
             hdr,
             dlss,
+            fsr,
             enhanced,
             visual,
             ao_level,
@@ -797,7 +804,14 @@ pub(crate) fn attach_camera_features(camera: &mut EntityCommands, features: &Sce
         d.normals,
         d.motion,
     );
-    crate::rolloff::apply_initial_to_camera(camera, lighting, &d.visual, hdr, msaa, d.dlss);
+    crate::rolloff::apply_initial_to_camera(
+        camera,
+        lighting,
+        &d.visual,
+        hdr,
+        msaa,
+        d.dlss || d.fsr,
+    );
     if d.ssr_on {
         camera.insert(crate::ssr::SsrEnabled);
     }
