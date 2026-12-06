@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sim_core::hooks::wasm::{
     EXPORT_DAMAGE, EXPORT_INIT, EXPORT_IO, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS,
@@ -30,14 +30,15 @@ use sim_core::hooks::{
 };
 use sim_core::hooks::{AiTactic, DamageHook, PowerEffect, SaberMove, StatusEffect};
 use wasm_encoder::{
-    CodeSection, ConstExpr, DataSection, ElementSection, Elements, EntityType, ExportKind,
-    ExportSection, Function, FunctionSection, GlobalSection, GlobalType, HeapType, ImportSection,
-    MemArg, MemArgTarget, MemorySection, MemoryType, Module, RefType, TableSection, TableType,
-    TypeSection, ValType,
+    BlockType, CodeSection, ConstExpr, DataSection, ElementSection, Elements, EntityType,
+    ExportKind, ExportSection, Function, FunctionSection, GlobalSection, GlobalType, HeapType,
+    ImportSection, MemArg, MemArgTarget, MemorySection, MemoryType, Module, RefType, TableSection,
+    TableType, TypeSection, ValType,
 };
 use wasm_host::{
-    CALL_FUEL, Guest, GuestHandle, Host, ModFault, WasmAiTactic, WasmDamageHook, WasmPowerEffect,
-    WasmSaberMove, WasmStatusEffect, validate,
+    CALL_FUEL, Guest, GuestHandle, Host, MOST_EXPORTED_MUTABLE_GLOBALS, MOST_FUNCTIONS,
+    MOST_MEMORY_PAGES, ModFault, WasmAiTactic, WasmDamageHook, WasmPowerEffect, WasmSaberMove,
+    WasmStatusEffect, validate,
 };
 
 /// The test guests' names, as their crates and their `.wasm` files are
@@ -458,6 +459,8 @@ enum Body {
     Trap,
     /// Writes 0xFFFF_FFFF as the length of its output's list.
     LongList,
+    /// Fills 16 MiB of memory in a loop with `memory.fill`.
+    FillMemory,
 }
 
 /// A passive segment that an adversarial module has.
@@ -471,8 +474,15 @@ enum Passive {
 #[derive(Clone, Copy)]
 struct Adversary {
     export_global: bool,
+    /// How many mutable globals the module defines.
+    mutable_globals: u32,
+    /// Extra export names that all point to mutable global 0.
+    extra_global_exports: u32,
+    /// Extra empty functions beyond the five built-in ones.
+    extra_functions: u32,
     /// An import of a function `() -> i32`.
     import: Option<(&'static str, &'static str)>,
+    memory_min: u64,
     memory_max: Option<u64>,
     tables: u32,
     table_max: Option<u64>,
@@ -487,7 +497,11 @@ struct Adversary {
 
 const FAIR: Adversary = Adversary {
     export_global: true,
+    mutable_globals: 1,
+    extra_global_exports: 0,
+    extra_functions: 0,
     import: None,
+    memory_min: 1,
     memory_max: Some(2),
     tables: 1,
     table_max: Some(2),
@@ -524,6 +538,9 @@ fn adversary(shape: Adversary) -> Vec<u8> {
     for ty in [3, 3, 0, 1, shape.hook_type] {
         functions.function(ty);
     }
+    for _ in 0..shape.extra_functions {
+        functions.function(0);
+    }
     module.section(&functions);
     let [add_one, times_three, init, io, hook] = [0, 1, 2, 3, 4].map(|at| at + imported);
 
@@ -540,7 +557,7 @@ fn adversary(shape: Adversary) -> Vec<u8> {
     module.section(&tables);
     let mut memories = MemorySection::new();
     memories.memory(MemoryType {
-        minimum: 1,
+        minimum: shape.memory_min,
         maximum: shape.memory_max,
         memory64: false,
         shared: false,
@@ -548,14 +565,16 @@ fn adversary(shape: Adversary) -> Vec<u8> {
     });
     module.section(&memories);
     let mut globals = GlobalSection::new();
-    globals.global(
-        GlobalType {
-            val_type: ValType::I32,
-            mutable: true,
-            shared: false,
-        },
-        &ConstExpr::i32_const(0),
-    );
+    for _ in 0..shape.mutable_globals {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+    }
     module.section(&globals);
 
     let mut exports = ExportSection::new();
@@ -566,7 +585,16 @@ fn adversary(shape: Adversary) -> Vec<u8> {
     exports.export(EXPORT_IO, ExportKind::Func, io);
     exports.export(shape.hook, ExportKind::Func, hook);
     if shape.export_global {
-        exports.export("leak", ExportKind::Global, 0);
+        for index in 0..shape.mutable_globals {
+            if index == 0 {
+                exports.export("leak", ExportKind::Global, 0);
+            } else {
+                exports.export(&format!("leak_{index}"), ExportKind::Global, index);
+            }
+        }
+    }
+    for index in 0..shape.extra_global_exports {
+        exports.export(&format!("alias_{index}"), ExportKind::Global, 0);
     }
     module.section(&exports);
 
@@ -660,9 +688,24 @@ fn adversary(shape: Adversary) -> Vec<u8> {
         Body::LongList => {
             body.local_get(2).i32_const(-1).i32_store(word).i32_const(0);
         }
+        Body::FillMemory => {
+            body.loop_(BlockType::Empty)
+                .i32_const(0)
+                .i32_const(0x55)
+                .i32_const((MOST_MEMORY_PAGES * 65_536) as i32)
+                .memory_fill(0)
+                .br(0)
+                .end()
+                .i32_const(0);
+        }
     }
     body.end();
     code.function(&f);
+    for _ in 0..shape.extra_functions {
+        let mut empty = Function::new([]);
+        empty.instructions().end();
+        code.function(&empty);
+    }
     module.section(&code);
 
     if let Some(Passive::Data) = shape.passive {
@@ -905,6 +948,105 @@ fn foreign_imports_and_open_memories_are_refused() {
         let validated = validate("trig", &trig).expect("the trig guest imports the trig functions");
         assert_eq!(validated.hooks(), [EXPORT_POWER]);
     }
+}
+
+/// A module with `MOST_FUNCTIONS` (20,000) functions passes validation. A
+/// module with one more function is refused before the engine compiles it.
+/// (proposed 2026-12-06, awaiting approval)
+#[test]
+fn too_many_functions_is_refused() {
+    const BASE_FUNCTIONS: u32 = 5;
+    let at_limit = adversary(Adversary {
+        extra_functions: MOST_FUNCTIONS - BASE_FUNCTIONS,
+        ..FAIR
+    });
+    validate("ok", &at_limit).expect("a module at the function limit is valid");
+
+    let over_limit = adversary(Adversary {
+        extra_functions: MOST_FUNCTIONS - BASE_FUNCTIONS + 1,
+        ..FAIR
+    });
+    assert_refused(
+        "one function past the limit",
+        &over_limit,
+        &format!(
+            "it has {} functions, and a mod may have at most {MOST_FUNCTIONS}",
+            MOST_FUNCTIONS + 1
+        ),
+    );
+}
+
+/// A module with `MOST_EXPORTED_MUTABLE_GLOBALS` (16) mutable global exports
+/// passes validation. A module with one more mutable global export is
+/// refused, both when it defines 17 separate mutable globals and when it
+/// exports one mutable global under 17 names. (proposed 2026-12-06, awaiting
+/// approval)
+#[test]
+fn too_many_exported_mutable_globals_is_refused() {
+    let at_limit = adversary(Adversary {
+        mutable_globals: MOST_EXPORTED_MUTABLE_GLOBALS,
+        ..FAIR
+    });
+    validate("ok", &at_limit).expect("a module at the mutable global export limit is valid");
+
+    let expected = format!(
+        "it has {} mutable global exports, and a mod may have at most {MOST_EXPORTED_MUTABLE_GLOBALS}",
+        MOST_EXPORTED_MUTABLE_GLOBALS + 1
+    );
+    let separate = adversary(Adversary {
+        mutable_globals: MOST_EXPORTED_MUTABLE_GLOBALS + 1,
+        ..FAIR
+    });
+    assert_refused("17 separate mutable globals", &separate, &expected);
+
+    let aliased = adversary(Adversary {
+        mutable_globals: 1,
+        extra_global_exports: MOST_EXPORTED_MUTABLE_GLOBALS,
+        ..FAIR
+    });
+    assert_refused(
+        "one mutable global exported under 17 names",
+        &aliased,
+        &expected,
+    );
+}
+
+/// A hook that fills 16 MiB of memory in a loop with `memory.fill` runs out
+/// of fuel quickly, because Wasmtime 51 charges one unit of fuel for each
+/// byte that `memory.fill` touches. Its output is discarded, and the fault
+/// is `FuelExhausted`. (proposed 2026-12-06, awaiting approval)
+#[test]
+fn memory_fill_loop_runs_out_of_fuel() {
+    let host = host();
+    let handle = load_adversary(
+        &host,
+        Adversary {
+            memory_min: MOST_MEMORY_PAGES,
+            memory_max: Some(MOST_MEMORY_PAGES),
+            body: Body::FillMemory,
+            ..FAIR
+        },
+    );
+    let hook = WasmDamageHook::new(&handle).expect("the damage hook");
+    for run in 0..2 {
+        let mut acc = DamageMod::default();
+        let started = Instant::now();
+        hook.on_damage(&damage_ctx(100), &[], &mut acc);
+        let elapsed = started.elapsed();
+        eprintln!("run {run}: the 16 MiB memory.fill loop stopped after {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "run {run}: expected the 16 MiB memory.fill loop to stop in under 500 ms, took {elapsed:?}"
+        );
+        assert_eq!(acc, DamageMod::default(), "the output is left as it was");
+        assert_eq!(
+            handle.last_fault(),
+            Some(ModFault::FuelExhausted {
+                mod_id: "bad".to_string()
+            })
+        );
+    }
+    assert_eq!(handle.faults(), 2);
 }
 
 /// One output of a pinned call, as text: the guest, the hook, the output's

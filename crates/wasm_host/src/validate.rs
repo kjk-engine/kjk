@@ -33,6 +33,14 @@ pub const MOST_TABLES: u32 = 1;
 /// maximum of at most this many slots.
 pub const MOST_TABLE_SLOTS: u64 = 16_384;
 
+/// The most functions a mod may have, counting both imported and defined
+/// functions.
+pub const MOST_FUNCTIONS: u32 = 20_000;
+
+/// The most mutable global exports a mod may have. Each export name of a
+/// mutable global counts toward this limit.
+pub const MOST_EXPORTED_MUTABLE_GLOBALS: u32 = 16;
+
 /// The hook functions a module may export.
 pub(crate) const HOOK_EXPORTS: [&str; 5] = [
     EXPORT_DAMAGE,
@@ -108,8 +116,13 @@ impl Validated {
 /// - It is not valid WebAssembly with the features of `FEATURES`.
 /// - It imports anything other than the functions `sin_cos_deg`, `sin_cos`
 ///   and `atan2_deg` of the module `kjk`, with their exact types.
+/// - It has more than `MOST_FUNCTIONS` functions, counting both imported
+///   and defined functions.
 /// - It has a mutable global that it does not export. The host could not
 ///   reset it between calls.
+/// - It has more than `MOST_EXPORTED_MUTABLE_GLOBALS` mutable global
+///   exports. Each export name of a mutable global counts toward this
+///   limit, so a module cannot slow down the reset between calls.
 /// - It has a passive data segment or a passive element segment. Such a
 ///   segment can be dropped during a call, and the host could not undo
 ///   that.
@@ -143,6 +156,13 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
         }
     }
 
+    if types.function_count() > MOST_FUNCTIONS {
+        return Err(invalid(format!(
+            "it has {} functions, and a mod may have at most {MOST_FUNCTIONS}",
+            types.function_count()
+        )));
+    }
+
     let exported = exported_globals(bytes).map_err(&invalid)?;
     for index in 0..types.global_count() {
         if types.global_at(index).mutable && !exported.contains(&index) {
@@ -150,6 +170,17 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
                 "its mutable global {index} is not exported, so the host could not reset it"
             )));
         }
+    }
+    let exported_mutable_globals = types
+        .core_exports()
+        .into_iter()
+        .flatten()
+        .filter(|(_, ty)| matches!(ty, EntityType::Global(global) if global.mutable))
+        .count();
+    if exported_mutable_globals > MOST_EXPORTED_MUTABLE_GLOBALS as usize {
+        return Err(invalid(format!(
+            "it has {exported_mutable_globals} mutable global exports, and a mod may have at most {MOST_EXPORTED_MUTABLE_GLOBALS}"
+        )));
     }
     if types.table_count() > MOST_TABLES {
         return Err(invalid(format!(

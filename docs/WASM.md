@@ -64,8 +64,15 @@ The engine (`Host::with_cache`) is configured like this:
 - It imports anything other than the three trig functions below, or imports
   one of them with another type. A module that imports a clock, a random
   number, WASI or a memory is refused.
+- It has more than 20,000 functions (`wasm_host::MOST_FUNCTIONS`), counting
+  both imported and defined functions.
 - It has a mutable global that it does not export. The host could not
   reset it between calls.
+- It has more than 16 mutable global exports
+  (`wasm_host::MOST_EXPORTED_MUTABLE_GLOBALS`). Each export name of a
+  mutable global counts toward this limit, so a module cannot slow down the
+  reset between calls by exporting many mutable globals or one mutable
+  global under many names.
 - It has a passive data segment or a passive element segment. A call
   could drop such a segment, and the host could not undo that.
 - It has more than one table (`wasm_host::MOST_TABLES`), or a table that
@@ -225,10 +232,12 @@ copies the whole memory.
 `CALL_FUEL` is 1,000,000 units for every call, on every peer. Wasmtime 51
 spends one unit for each WebAssembly instruction, except `nop`, `drop`,
 `block`, `loop`, `unreachable`, `return`, `else` and `end`, which cost
-nothing. The largest call of the test guests uses 1,974 units. A guest that
-loops forever stops after about 45 microseconds on an Apple M-series Mac.
-Because the count is in WebAssembly instructions, a call that runs out of
-fuel runs out at the same instruction on every peer.
+nothing. The bulk memory instructions `memory.fill` and `memory.copy` also
+cost one unit per byte they touch. The largest call of the test guests uses
+1,974 units. A guest that loops forever stops after about 45 microseconds
+on an Apple M-series Mac. Because the count depends only on the WebAssembly
+instructions and the bytes they fill or copy, a call that runs out of fuel
+runs out at the same point on every peer.
 
 ## Faults
 
@@ -321,9 +330,12 @@ status entries is checked to give each entry the same result as a step
 of that entry alone.
 
 Other modules are built in the test with `wasm-encoder`. They show that
-these are refused: an unexported mutable global, a passive data segment, a
-passive element segment, two tables, a table without a maximum or with
-more than 16,384 slots, and a hook with `table.set` or `table.grow`. A hook
+these are refused: an unexported mutable global, more than 16 mutable
+global exports (whether separate globals or one global exported under many
+names), more than 20,000 functions, a passive data segment, a passive
+element segment, two tables, a table without a maximum or with more than
+16,384 slots, and a hook with `table.set` or `table.grow`. A hook that
+fills 16 MiB in a loop with `memory.fill` runs out of fuel quickly. A hook
 that grows its memory traps, and so does a hook that runs `unreachable`. A
 hook that writes a list longer than its limit makes a `BadOutput` fault.
 The cache test changes a byte of a cached file, cuts one short and empties
