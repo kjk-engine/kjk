@@ -6,10 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# No dependencies. `cargo xtask publish-check` and the approved test
-# `phase2a1_sim_core` fail when this crate names one. The list of allowed
-# dependencies is `rules::audit::FIREWALLS` (`docs/SIM.md`).
+# Only `mod_abi`. `cargo xtask publish-check` and the approved test
+# `phase2a1_sim_core` fail when this crate names another one. The list of
+# allowed dependencies is `rules::audit::FIREWALLS` (`docs/SIM.md`).
 [dependencies]
+mod_abi.workspace = true
 
 [lints]
 workspace = true

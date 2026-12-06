@@ -231,8 +231,9 @@ depending on `sim`. The crate holds these items:
 - The random number generator `SimRng` and its helpers (`sim_core::rng`).
 - The vector and angle functions (`sim_core::math`).
 - The entity ID `SimId` and the snapshot hash `SnapshotHash`.
-- The mod hooks' traits, their flat values and the ordered hook list
-  (`sim_core::hooks`, see "Hooks" below).
+- The mod hooks' traits and the ordered hook list (`sim_core::hooks`, see
+  "Hooks" below). The hooks' flat values are in the crate `mod_abi`, which
+  `sim_core::hooks` re-exports.
 
 The stages `Stage` and `Phase` stay in `sim`, because their variants name
 the systems of KOTOR's tick.
@@ -245,7 +246,9 @@ writes. The tick rate types in `rate.rs` read `rules::engine::tick`.
 `sim::math` re-exports `collision::trig` beside the functions of
 `sim_core::math`.
 
-`sim_core` has no dependencies. Its small functions are marked
+`sim_core` depends only on `mod_abi`, and `mod_abi` has no dependencies.
+`mod_abi` builds without `std`, so that a WASM mod can depend on it
+(`docs/WASM.md`). The small functions of both crates are marked
 `#[inline]`, because the release build has no link-time optimisation and
 `sim` calls them across the crate boundary on every tick.
 
@@ -257,8 +260,8 @@ not allow. A dependency table at the top of the manifest and one inside a
 `target` table both count. A dependency renamed with a `package` key counts
 by its real name, also when the rename is in the workspace's own
 `Cargo.toml`. The rules audit (`rules::audit`) scans `crates/sim_core/src`
-as well as `crates/sim/src`, so a number the game plays by cannot hide in
-the core crate.
+and `crates/mod_abi/src` as well as `crates/sim/src`, so a number the game
+plays by cannot hide in the core crates.
 
 ## Hooks
 A mod changes the fight through hooks. A hook is a plain function or a
@@ -301,11 +304,12 @@ either, and the enemy tactic site does not build its `AiView`. A world with no h
 hooks existed, and the replay corpus checks that.
 
 The values that cross into a hook are `#[repr(C)]` structs of plain
-numbers and fixed arrays, or slices of them. They refer to no ECS type, no
-`String` and no `Vec`, so that the mod host can copy them into a WASM
-module's memory. The kinds a hook writes back (`CmdKind`, the `modifies`
-of a status) are plain bytes, and the host refuses a byte it does not
-know.
+numbers and fixed arrays, or slices of them. They live in the crate
+`mod_abi`. They refer to no ECS type, no `String` and no `Vec`, so that the
+mod host (`wasm_host`, `docs/WASM.md`) can copy them into a WASM module's
+memory. The approved test `phase2a3_mod_abi_layout` pins their layout.
+The kinds a hook writes back (`CmdKind`, the `modifies` of a status) are
+plain bytes, and the host refuses a byte it does not know.
 
 A mod may use these kinds of lasting effect (`sim::hooks::MOD_MODIFIES`): Ability, Defence, Save, Attack, Damage, Resistance, Damage Immunity, Speed, Skill, Force Resistance, Force points, vitality, the effect icon and concealment. The host refuses every other kind, such as Faction, a KOTOR state and Fury, because those change parts of a character that only the engine may set. A mod's effect adds between 0 and 100 Force points or vitality points. The host refuses a lasting effect with a duration of 0.
 

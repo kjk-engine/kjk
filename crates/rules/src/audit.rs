@@ -1,7 +1,7 @@
 //! What keeps the book whole (the approved test `rulebook`, `cargo xtask
 //! rulebook`): every rule read by the code, and no number the sim plays by
-//! kept outside the book. A literal constant in `crates/sim` or
-//! `crates/sim_core` is either a rule's alias or listed in
+//! kept outside the book. A literal constant in `crates/sim`,
+//! `crates/sim_core` or `crates/mod_abi` is either a rule's alias or listed in
 //! `data/rules/not-rules.txt` with why it is no rule (a table's row, a bit
 //! flag, a format's version).
 
@@ -16,6 +16,8 @@ use crate::{BOOK, Kind};
 pub const SIM: &str = "crates/sim/src";
 /// Where the sources of the sim's core crate are, below the workspace root.
 pub const SIM_CORE: &str = "crates/sim_core/src";
+/// Where the sources of the mods' value types are, below the workspace root.
+pub const MOD_ABI: &str = "crates/mod_abi/src";
 /// The constants that are no rules, below the workspace root.
 pub const NOT_RULES: &str = "data/rules/not-rules.txt";
 /// The workspace's own manifest, below the workspace root.
@@ -36,11 +38,18 @@ pub struct Firewall {
 ///
 /// The mod host and `sim` both build on `sim_core`, so a dependency on a
 /// game crate would tie the mod host to the game (`docs/SIM.md`, section
-/// "The core crate").
-pub const FIREWALLS: [Firewall; 1] = [Firewall {
-    manifest: "crates/sim_core/Cargo.toml",
-    allowed: &[],
-}];
+/// "The core crate"). `sim_core` may depend only on `mod_abi`. A mod
+/// depends on `mod_abi`, so `mod_abi` may depend on nothing (`docs/WASM.md`).
+pub const FIREWALLS: [Firewall; 2] = [
+    Firewall {
+        manifest: "crates/sim_core/Cargo.toml",
+        allowed: &["mod_abi"],
+    },
+    Firewall {
+        manifest: "crates/mod_abi/Cargo.toml",
+        allowed: &[],
+    },
+];
 
 /// The names of the tables that list a crate's dependencies. Cargo accepts
 /// both spellings of the two with a dash.
@@ -102,11 +111,12 @@ fn is_probe(file: &str) -> bool {
     file.contains("probes")
 }
 
-/// The constants `crates/sim` and `crates/sim_core` write as a literal
-/// number (or an array or tuple of them), their probes left out.
+/// The constants `crates/sim`, `crates/sim_core` and `crates/mod_abi` write
+/// as a literal number (or an array or tuple of them), their probes left
+/// out.
 pub fn literal_constants(root: &Path) -> Vec<Literal> {
     let mut out = Vec::new();
-    for path in [SIM, SIM_CORE]
+    for path in [SIM, SIM_CORE, MOD_ABI]
         .iter()
         .flat_map(|dir| sources(&root.join(dir)))
     {

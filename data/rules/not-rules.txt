@@ -1,8 +1,29 @@
-# The literal constants in crates/sim and crates/sim_core that are no
+# The literal constants in crates/sim, crates/sim_core and crates/mod_abi that are no
 # rules: `file NAME  # why`. A table's row, a bit flag, a format's version, a script constant's number,
 # a buffer's size. The approved test `rulebook` fails on a literal constant
 # neither a rule's alias nor listed here, and on a line that names none:
 # a number the game plays by belongs in the book (data/rules/README.md).
+crates/mod_abi/src/lib.rs ABSORB  # a bit flag: Force Absorb runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs FLOORED  # a bit flag: a character an enemy tactic hook sees is knocked down
+crates/mod_abi/src/lib.rs LEAST_MOVE_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_AI_SEEN  # a buffer's size: the characters an enemy tactic hook sees
+crates/mod_abi/src/lib.rs MOST_AI_SPELLS  # a buffer's size: the effects an enemy tactic hook sees on one character
+crates/mod_abi/src/lib.rs MOST_BID_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_CAST_TARGETS  # a buffer's size: the targets a cast names to a mod hook
+crates/mod_abi/src/lib.rs MOST_EFFECT_CMDS  # a buffer's size: the commands a mod hook may give
+crates/mod_abi/src/lib.rs MOST_MOVE_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_SCALE_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_STAT_DELTA  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_TACTIC_BIDS  # a buffer's size: the bids an enemy tactic hook may make
+crates/mod_abi/src/lib.rs PROTECT  # a bit flag: Force Armor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs RENEW_WITHIN_MS  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs RESIST  # a bit flag: Energy Resistance runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs SLOWED  # a bit flag: Slow runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs SPEED  # a bit flag: Burst of Speed runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
+crates/mod_abi/src/lib.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/wasm.rs IO_BYTES  # a buffer's size: the bytes a WASM mod sets aside for one hook call
+crates/mod_abi/src/wasm.rs MOST_STATUS_ENTRIES  # a buffer's size: the status entries one call of a WASM mod's status hook covers
 crates/sim/src/action.rs ALL  # every interaction verb, a list
 crates/sim/src/action.rs ARENA  # a player action's wire tag
 crates/sim/src/action.rs ASSEMBLE  # a player action's wire tag
@@ -503,27 +524,8 @@ crates/sim/src/remote.rs KIT_BOLT  # an index into a droid's cooldowns
 crates/sim/src/remote.rs KIT_DART  # an index into a droid's cooldowns
 crates/sim/src/remote.rs KIT_SONIC  # an index into a droid's cooldowns
 crates/sim/src/replay.rs VERSION  # format version
-crates/sim_core/src/hooks.rs ABSORB  # a bit flag: Force Absorb runs on a character an enemy tactic hook sees
-crates/sim_core/src/hooks.rs FLOORED  # a bit flag: a character an enemy tactic hook sees is knocked down
-crates/sim_core/src/hooks.rs LEAST_MOVE_PERMILLE  # a bound on what a mod hook may change
-crates/sim_core/src/hooks.rs MOST_AI_SEEN  # a buffer's size: the characters an enemy tactic hook sees
-crates/sim_core/src/hooks.rs MOST_AI_SPELLS  # a buffer's size: the effects an enemy tactic hook sees on one character
-crates/sim_core/src/hooks.rs MOST_BID_PERMILLE  # a bound on what a mod hook may change
-crates/sim_core/src/hooks.rs MOST_CAST_TARGETS  # a buffer's size: the targets a cast names to a mod hook
-crates/sim_core/src/hooks.rs MOST_EFFECT_CMDS  # a buffer's size: the commands a mod hook may give
-crates/sim_core/src/hooks.rs MOST_MOVE_PERMILLE  # a bound on what a mod hook may change
-crates/sim_core/src/hooks.rs MOST_SCALE_PERMILLE  # a bound on what a mod hook may change
-crates/sim_core/src/hooks.rs MOST_STAT_DELTA  # a bound on what a mod hook may change
 crates/sim/src/hooks.rs MOD_MODIFIES  # a list: the kinds of lasting effect a mod hook may put on
 crates/sim/src/hooks.rs MOST_TEMPORARY_POINTS  # a bound on what a mod hook may change
-crates/sim_core/src/hooks.rs MOST_TACTIC_BIDS  # a buffer's size: the bids an enemy tactic hook may make
-crates/sim_core/src/hooks.rs PROTECT  # a bit flag: Force Armor runs on a character an enemy tactic hook sees
-crates/sim_core/src/hooks.rs RENEW_WITHIN_MS  # a bound on what a mod hook may change
-crates/sim_core/src/hooks.rs RESIST  # a bit flag: Energy Resistance runs on a character an enemy tactic hook sees
-crates/sim_core/src/hooks.rs SLOWED  # a bit flag: Slow runs on a character an enemy tactic hook sees
-crates/sim_core/src/hooks.rs SPEED  # a bit flag: Burst of Speed runs on a character an enemy tactic hook sees
-crates/sim_core/src/hooks.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
-crates/sim_core/src/hooks.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
 crates/sim_core/src/rng.rs GOLDEN_64  # the generator's constant (SplitMix64)
 crates/sim_core/src/rng.rs MULTIPLIER  # the generator's constant (PCG)
 crates/sim/src/save.rs PACK_BEFORE_RECORDED  # a format version
