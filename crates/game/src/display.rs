@@ -1191,12 +1191,13 @@ fn headless_choice(frame: (f32, f32)) -> DisplayChoice {
 
 /// Whether the area being played has water that Modern Water draws and
 /// grass, for the graphics menu's descriptions. Nothing outside an area.
+/// It is looked at only while a screen is open, as nothing else reads it.
 fn area_has(
     ui: Option<ResMut<Ui>>,
     scene: Option<Res<crate::scene::SceneContent>>,
     materials: Option<Res<crate::scene::AnimatedMaterials>>,
 ) {
-    let Some(mut ui) = ui else {
+    let Some(mut ui) = ui.filter(|ui| ui.stack.is_open()) else {
         return;
     };
     let has = scene.map(|scene| ui::vm::AreaHas {

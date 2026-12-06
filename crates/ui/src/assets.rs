@@ -913,6 +913,13 @@ impl GuiAssets {
 
     /// The datapad's bodies made so far let go, as `release_datapad` does,
     /// with the render they are made from kept.
+    /// Whether the texture `id` is drawn at its own size and never smaller,
+    /// so it needs no mipmaps: the datapad's body, made for the window's
+    /// height.
+    pub fn drawn_at_own_size(&self, id: TextureId) -> bool {
+        (self.names.iter()).any(|((.., name), known)| *known == Some(id) && is_datapad_body(name))
+    }
+
     fn release_datapad_bodies(&mut self) {
         let loaded = &mut self.loaded;
         self.names.retain(|(_, _, _, name), id| {

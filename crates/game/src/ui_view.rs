@@ -1588,7 +1588,11 @@ fn corners(quad: &Quad, layer: &DrawList, size: Vec2) -> Option<[([f32; 2], [f32
 /// (`scene::fit_to_gpu`).
 fn upload(assets: &GuiAssets, id: TextureId, images: &mut Assets<Image>) -> Option<Handle<Image>> {
     let pixels = assets.pixels(id)?;
-    let mut mips = mipmaps(pixels.width, pixels.height, &pixels.rgba);
+    let mut mips = if assets.drawn_at_own_size(id) {
+        vec![pixels.rgba.clone()]
+    } else {
+        mipmaps(pixels.width, pixels.height, &pixels.rgba)
+    };
     let (mut width, mut height) = (pixels.width.max(1), pixels.height.max(1));
     let side = crate::scene::texture_side();
     if width.max(height) > side {
@@ -1615,7 +1619,10 @@ fn upload(assets: &GuiAssets, id: TextureId, images: &mut Assets<Image>) -> Opti
         RenderAssetUsages::RENDER_WORLD,
     );
     image.texture_descriptor.mip_level_count = mips.len() as u32;
-    image.data = Some(mips.concat());
+    image.data = Some(match mips.len() {
+        1 => mips.remove(0),
+        _ => mips.concat(),
+    });
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,

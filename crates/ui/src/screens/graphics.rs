@@ -583,11 +583,10 @@ fn antialias(vm: &ViewModel) -> &str {
         return "1";
     }
     let known = matches!(value, "1" | "2" | "4" | "dlaa")
-        || ["taa", "dlss"].iter().any(|method| {
-            TIER_NAMES
-                .iter()
-                .any(|tier| value == format!("{method}{tier}") && value != "dlss")
-        });
+        || value != "dlss"
+            && ["taa", "dlss"].iter().any(|method| {
+                (value.strip_prefix(method)).is_some_and(|tier| TIER_NAMES.contains(&tier))
+            });
     if known { value } else { "4" }
 }
 
@@ -905,7 +904,12 @@ impl Graphics {
     fn row_of(&self, copy: usize) -> Option<(usize, &'static Row)> {
         let at = self.first + copy;
         (copy < self.shown)
-            .then(|| self.rows().get(at).map(|row| (at, *row)))
+            .then(|| {
+                (PAGES[self.tab].iter())
+                    .filter(|row| self.rays || !row.rays)
+                    .nth(at)
+                    .map(|row| (at, row))
+            })
             .flatten()
     }
 
@@ -2015,7 +2019,6 @@ impl Screen for Graphics {
                 (format!("{} {}", row.name, strings::LOCKED), indent)
             })
             .collect();
-        let values_of: Vec<String> = every.iter().flat_map(|row| every_value(row)).collect();
         // How many words are wider than a width, and so broken inside a
         // part between hyphens, and how many lines the words take in it.
         let lines = |font: &asset_odyssey::font::Font, words: &str, width: f32| {
@@ -2029,16 +2032,13 @@ impl Screen for Graphics {
                 crate::paint::wrap(font, words.as_bytes(), width).len(),
             )
         };
+        // The values need no look, as the column is never narrower than
+        // the widest of them.
         let most_lines = |column: f32, reserve: f32| {
             let room = right - reserve - 2.0 * arrow - 3.0 * GAP - column - name.left as f32;
-            let named = names_of
+            names_of
                 .iter()
-                .map(|(words, indent)| lines(&names, words, room - indent));
-            let valued = values_of
-                .iter()
-                .map(|words| lines(&values, words, column - 2.0 * GAP));
-            named
-                .chain(valued)
+                .map(|(words, indent)| lines(&names, words, room - indent))
                 .fold((0, 1), |(broken, most), (more, lines)| {
                     (broken + more, most.max(lines))
                 })
@@ -2048,24 +2048,28 @@ impl Screen for Graphics {
         // Otherwise it takes the width that breaks the fewest words, then
         // needs the fewest lines in each row, as near to that width as it
         // can. It is never narrower than the widest value, so every value
-        // stays on one line. Every line a row needs shows.
+        // stays on one line. Every line a row needs shows. A wider column
+        // never breaks fewer words or needs fewer lines, so the widths that
+        // do as well as the narrowest end where a halving search finds.
         let preferred = (value.width as f32).max(widest_value + 2.0 * GAP);
         let choose = |reserve: f32| {
             let span = right - reserve - 2.0 * arrow - 3.0 * GAP - name.left as f32;
-            let mut best: Option<((usize, usize), f32, f32)> = None;
-            let mut column = (2.0 * GAP + arrow).max((widest_value + 2.0 * GAP).min(span - 1.0));
-            while column < span {
-                let fewest = most_lines(column, reserve);
-                let off = (column - preferred).abs();
-                if best.is_none_or(|(most, _, nearest)| (fewest, off) < (most, nearest)) {
-                    best = Some((fewest, column, off));
-                }
-                column += 1.0;
+            let narrowest = (2.0 * GAP + arrow).max((widest_value + 2.0 * GAP).min(span - 1.0));
+            if narrowest >= span {
+                return (0, 2, preferred.min(span / 2.0));
             }
-            best.map_or(
-                (0, 2, preferred.min(span / 2.0)),
-                |((broken, lines), column, _)| (broken, lines, column),
-            )
+            let fewest = most_lines(narrowest, reserve);
+            let (mut good, mut bad) = (narrowest, span);
+            while bad - good > 1.0 {
+                let middle = ((good + bad) / 2.0).floor();
+                if most_lines(middle, reserve) == fewest {
+                    good = middle;
+                } else {
+                    bad = middle;
+                }
+            }
+            let column = preferred.clamp(narrowest, good);
+            (fewest.0, fewest.1, column)
         };
         // The rows' box takes width from the description's box beside it
         // while a word of the rows would break. That box keeps half its
