@@ -16,9 +16,9 @@
 //! each the glow texture by the distance from its centre, at a few points
 //! near the ray. So seen from the side the blade is JA's, with the same
 //! widths, colours and softness, and a mod's own blade textures carry over.
-//! Seen from any other side it stays round, the end at the emitter too, and
-//! the glow fades out just behind the emitter instead of reaching back over
-//! the hilt and the hand.
+//! Seen from any other side it stays round. Near the emitter the glow
+//! narrows to a rounded end, instead of reaching back over the hilt and the
+//! hand.
 //!
 //! The shader reads the depth prepass and hides the core behind what is
 //! nearer, and fades the glow where something stands in front of the
@@ -44,11 +44,6 @@ use bevy::shader::ShaderRef;
 use crate::material::{self, Surface};
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("3c9e1f42-7a58-4d06-9b2e-58d1c6a0e7f3");
-
-/// How far behind the emitter, in glow sprite radii, the glow fades out:
-/// JA's sprites reached a radius back over the hilt and the hand. Our
-/// chosen value.
-pub const BEHIND_EMITTER: f32 = 0.35;
 
 /// Whether blades are drawn as capsules: unless `KJK_SABER_BLADE=sprites`.
 pub fn enabled() -> bool {
@@ -83,8 +78,8 @@ pub struct Capsule {
     /// are (`BladeSpec::own`).
     pub tint: Vec4,
     /// x: the core's brightness, y: the glow's (`scene::BLADE_CORE_GLOW`
-    /// and `scene::BLADE_GLOW` under Enhanced), z: `BEHIND_EMITTER`, w: how
-    /// far JA's core quad reached behind the emitter (metres).
+    /// and `scene::BLADE_GLOW` under Enhanced), z: unused, w: how far JA's
+    /// core quad reached behind the emitter (metres).
     pub scale: Vec4,
     /// x: how many times thicker the blade is drawn while it grows or
     /// shrinks (`scene::draw_blades`).

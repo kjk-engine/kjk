@@ -8,7 +8,7 @@
 //   texture by the distance from its centre, taken at a few points along
 //   the blade near the ray.
 // Both are hidden by what the depth prepass holds nearer, and the glow
-// fades out behind the emitter. Like the scene's other added surfaces
+// narrows to a rounded end at the emitter. Like the scene's other added surfaces
 // (`odyssey.wesl`), it samples and outputs stored values.
 
 import bevy_pbr::render::mesh_functions;
@@ -33,6 +33,14 @@ struct Capsule {
 
 // How many points along the blade the glow's sprites are summed at.
 const GLOW_TAPS: u32 = 8u;
+// The glow's sprites are this share of their radius at the emitter, and
+// grow to their full radius `GLOW_TAPER` radii along the blade. JA's
+// full-sized sprites reached a radius back over the hilt and the hand, and
+// cutting them off at the emitter left a flat end. Our chosen values.
+const GLOW_START: f32 = 0.25;
+const GLOW_TAPER: f32 = 2.0;
+// Over how many glow radii a sprite fades out behind something nearer.
+const GLOW_HIDE: f32 = 0.1;
 
 // How far along the ray (metres from the eye) the scene's nearest surface
 // is at this pixel, from the depth prepass; very far without one.
@@ -118,9 +126,9 @@ fn shade(in: VertexOutput) -> Shaded {
     // blade, from the tip back to the emitter, each facing the eye. Their sum
     // at this pixel is taken at `GLOW_TAPS` points within a radius of the
     // ray's nearest point, each weighted for the stretch of blade it stands
-    // for, or the share of it on the blade near its ends. A sprite counts
-    // less the further its pixel lies behind the emitter (none past `scale.z`
-    // radii), and none where something nearer than the sprite hides it.
+    // for, or the share of it on the blade near its ends. Sprites near the
+    // emitter are smaller (`GLOW_START`), and none counts where something
+    // nearer than the sprite hides it.
     let r = capsule.tip.w;
     var glow = vec3<f32>(0.0);
     let stretch = 2.0 * r / f32(GLOW_TAPS);
@@ -135,14 +143,14 @@ fn shade(in: VertexOutput) -> Shaded {
         let centre = a + along * c;
         let depth = max(dot(centre - eye, ray), 0.0);
         let p = eye + ray * depth;
-        let off = length(p - centre) / r;
+        let size = r * mix(GLOW_START, 1.0, smoothstep(0.0, GLOW_TAPER * r, c));
+        let off = length(p - centre) / size;
         if off >= 1.0 {
             continue;
         }
-        let behind = smoothstep(-capsule.scale.z * r, 0.0, dot(p - a, along));
-        let seen = smoothstep(-0.25 * r, 0.25 * r, far - depth);
+        let seen = smoothstep(-GLOW_HIDE * r, GLOW_HIDE * r, far - depth);
         let texel = textureSampleLevel(glow_texture, glow_sampler, vec2<f32>(0.5 + 0.5 * off, 0.5), 0.0);
-        glow += coloured(texel) * (weight * behind * seen);
+        glow += coloured(texel) * (weight * seen);
     }
     glow *= capsule.scale.y;
 
