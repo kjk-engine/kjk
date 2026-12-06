@@ -1028,6 +1028,9 @@ pub struct TargetReticle {
     /// `ReticleStyle::Vanilla`. A hostile one takes the Reticle option
     /// "Enemy reticle style" (`draw::ENEMY_RETICLE_STYLE`).
     pub style: ReticleStyle,
+    /// How far the Dot style's ring has swollen just after the lock went to
+    /// another enemy, from 0 (its usual size) to 1 (`game::lock_on`).
+    pub pulse: f32,
 }
 
 /// How the interaction reticle round a hostile target is drawn

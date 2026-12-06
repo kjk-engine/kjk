@@ -75,6 +75,7 @@ pub(super) fn all() -> Vec<Check> {
                 at: [0.25, 0.75],
                 tall: 0.1,
                 style,
+                pulse: 0.0,
             },
             (texture, true),
             smooth,
@@ -122,13 +123,37 @@ pub(super) fn all() -> Vec<Check> {
             && (width - radius * 2.0).abs() < 0.01
             && (height - radius * 2.0).abs() < 0.01
     };
+    // At the height of the pulse after a swap, only the ring is wider and
+    // fainter: the edge and the dot keep their place and size.
+    let pulsed = styled_reticle(
+        frame,
+        TargetReticle {
+            at: [0.25, 0.75],
+            tall: 0.1,
+            style: ReticleStyle::Dot,
+            pulse: 1.0,
+        },
+        (texture, true),
+        Some((texture, texture)),
+        1.0,
+        [0.0, 1.0, 0.0],
+    );
+    let pulse_ok = pulsed.len() == 3
+        && pulsed[0].rect[2] > smooth.first().map_or(f32::MAX, |ring| ring.rect[2])
+        && pulsed[0].color[3] < smooth.first().map_or(0.0, |ring| ring.color[3])
+        && centred_on(&pulsed[0], pulsed[0].rect[2] / 2.0)
+        && pulsed[1..]
+            .iter()
+            .zip(&smooth[1..])
+            .all(|(a, b)| a.rect == b.rect);
     let smooth_ok = smooth.len() == 3
         && smooth
             .iter()
             .zip(radii)
             .all(|(quad, radius)| centred_on(quad, radius))
         && smooth[0].color[..3] == [1.0, 1.0, 1.0]
-        && smooth[2].color == [0.0, 1.0, 0.0, 1.0];
+        && smooth[2].color == [0.0, 1.0, 0.0, 1.0]
+        && pulse_ok;
     vec![
         check(
             "enemy_reticle_styles",
@@ -153,7 +178,7 @@ pub(super) fn all() -> Vec<Check> {
                 ),
                 smooth_ok,
             )
-            .map(|()| "the Dot style drawn from the smooth disc and ring, centred, at its sizes".into()),
+            .map(|()| "the Dot style drawn from the smooth disc and ring, centred, at its sizes; the ring alone swells in a pulse".into()),
         ),
         check(
             "interaction_reticle_centred",

@@ -983,6 +983,14 @@ pub const RETICLE_GLOW_REACH: f32 = 2.0;
 /// The colour of that glow: white, mostly see-through.
 const RETICLE_GLOW: [f32; 4] = [1.0, 1.0, 1.0, 0.45];
 
+/// How much wider the Dot style's ring grows at the height of its pulse,
+/// as a share of the dot's edge (`TargetReticle::pulse`): its hole then lies
+/// well clear of the dot, a ripple going out.
+pub const PULSE_SWELL: f32 = 1.2;
+
+/// How much of its opacity the ring loses at the height of its pulse.
+const PULSE_FADE: f32 = 0.35;
+
 /// The reticle round a hostile target in the style `reticle.style` asks for
 /// (`vm::ReticleStyle`), in a layout `frame` (width, height) big. `pixel` is
 /// one of the display's physical pixels in layout pixels, and `tint` the
@@ -1024,7 +1032,13 @@ pub fn styled_reticle(
             if let Some((disc, ring_texture)) = smooth {
                 let core = DOT_RADIUS * scale;
                 let edge = (DOT_RADIUS + 1.0) * scale;
-                let outer = edge + RETICLE_GLOW_REACH * scale;
+                // Just after the lock goes to another enemy the ring swells out
+                // and eases back in (`TargetReticle::pulse`), its hole with it,
+                // fading a little as it goes out.
+                let pulse = reticle.pulse.clamp(0.0, 1.0);
+                let outer = edge * (1.0 + PULSE_SWELL * pulse) + RETICLE_GLOW_REACH * scale;
+                let mut glow = RETICLE_GLOW;
+                glow[3] *= 1.0 - PULSE_FADE * pulse;
                 let square = |radius: f32, texture, color| {
                     Quad::image(
                         [
@@ -1038,7 +1052,7 @@ pub fn styled_reticle(
                     )
                 };
                 return vec![
-                    square(outer, ring_texture, RETICLE_GLOW),
+                    square(outer, ring_texture, glow),
                     square(edge, disc, RETICLE_EDGE),
                     square(core, disc, tinted(tint)),
                 ];

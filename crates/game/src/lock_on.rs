@@ -168,6 +168,10 @@ pub struct LockOn {
     /// How long (ms) the camera still has to come back behind the
     /// character (`recentre`).
     recentre_ms: f32,
+    /// How many times the lock has gone to another enemy or another of its
+    /// points (a step or a flick): the Dot style's ring pulses at each
+    /// (`swap_pulse`).
+    pub(crate) swaps: u32,
 }
 
 impl LockOn {
@@ -187,6 +191,27 @@ impl LockOn {
         self.aim = None;
         self.point = None;
         self.unseen_ms = 0.0;
+    }
+}
+
+/// How long the Dot style's ring takes to swell out after the lock goes to
+/// another enemy (ms).
+pub(crate) const PULSE_OUT_MS: f32 = 70.0;
+
+/// How long the whole pulse lasts, out and back to its usual size (ms).
+pub(crate) const PULSE_MS: f32 = 260.0;
+
+/// How far the Dot style's ring has swollen `ms` after a swap, from 0 (its
+/// usual size) to 1: it swells out quickly, then eases back in.
+pub(crate) fn swap_pulse(ms: f32) -> f32 {
+    if !(0.0..PULSE_MS).contains(&ms) {
+        return 0.0;
+    }
+    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+    if ms < PULSE_OUT_MS {
+        smooth(ms / PULSE_OUT_MS)
+    } else {
+        1.0 - smooth((ms - PULSE_OUT_MS) / (PULSE_MS - PULSE_OUT_MS))
     }
 }
 
@@ -688,6 +713,7 @@ fn steer(
     }
     if let Some(next) = moved {
         point = next;
+        lock.swaps = lock.swaps.wrapping_add(1);
         lock.locked = Some(Locked {
             id: next.id,
             object: next.object,
@@ -768,10 +794,33 @@ mod probes {
     use super::*;
     use sim::probe::{Checks, check};
 
+    /// The Dot style's pulse after a swap: at rest at once, full after
+    /// `PULSE_OUT_MS`, easing back to rest by `PULSE_MS`, and at rest after.
+    fn swap_pulse_shape() -> Result<String, String> {
+        let at = [0.0, 35.0, PULSE_OUT_MS, 165.0, PULSE_MS, 400.0].map(swap_pulse);
+        let falls = (0..20)
+            .map(|step| swap_pulse(PULSE_OUT_MS + step as f32 * (PULSE_MS - PULSE_OUT_MS) / 20.0))
+            .collect::<Vec<_>>()
+            .windows(2)
+            .all(|pair| pair[1] <= pair[0]);
+        check(
+            at[0] == 0.0
+                && at[1] > 0.0
+                && (at[2] - 1.0).abs() < 1e-6
+                && at[3] > 0.0
+                && at[3] < 1.0
+                && at[4] == 0.0
+                && at[5] == 0.0
+                && falls,
+            format!("{at:?}, falling {falls}"),
+        )
+    }
+
     pub(super) fn all() -> Checks {
         vec![
             ("lock_on_follow_give", follow_give()),
             ("lock_on_acquire_middle", acquire_middle()),
+            ("lock_on_swap_pulse", swap_pulse_shape()),
             ("lock_on_step_wraps", step_wraps()),
             ("lock_on_flick_direction", flick_direction()),
             ("lock_on_large_points", large_points()),

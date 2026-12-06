@@ -801,7 +801,20 @@ pub(crate) fn project(
         Local<ArrowState>,
         Option<Res<crate::pad::Actions>>,
     ),
+    (mut swap_seen, real): (Local<Option<(u32, f32)>>, Option<Res<Time<Real>>>),
 ) {
+    // The lock's swaps to another enemy, and how long ago the last one was
+    // (ms): the Dot style's ring pulses after each (`lock_on::swap_pulse`).
+    let swaps = lock.as_deref().map(|lock| lock.swaps);
+    let dt_ms = real
+        .as_deref()
+        .map_or(0.0, |real| real.delta_secs() * 1000.0);
+    let since_swap = match (*swap_seen, swaps) {
+        (Some((seen, ms)), Some(swaps)) if seen == swaps => ms + dt_ms,
+        (Some(_), Some(_)) => 0.0,
+        _ => crate::lock_on::PULSE_MS,
+    };
+    *swap_seen = swaps.map(|swaps| (swaps, since_swap));
     // The point the camera swings round as the view turns: the own body's
     // crosshair (the game's space, metres).
     let pivot = presented
@@ -921,7 +934,11 @@ pub(crate) fn project(
         .and(reticle_body)
         .filter(|_| shown && vanilla)
         .and_then(|body| reticle_on_screen(body, &cameras))
-        .map(|reticle| ui::vm::TargetReticle { style, ..reticle });
+        .map(|reticle| ui::vm::TargetReticle {
+            style,
+            pulse: lock_point.map_or(0.0, |_| crate::lock_on::swap_pulse(since_swap)),
+            ..reticle
+        });
     // The off-screen arrow, while the target has a reticle or a glow and its
     // arrow option is on.
     let arrow_on = shown
@@ -979,6 +996,7 @@ pub(crate) fn project(
                 "hostile": target.hostile,
                 "glow": glow.0.map(|(_, hostile)| if hostile { "enemy" } else { "other" }),
                 "locked": lock_point.is_some(),
+                "pulse": target.reticle.map(|reticle| reticle.pulse),
                 "look_turn": look_turn.0.map(|turning| serde_json::json!({
                     "total": [turning.total.x, turning.total.y],
                     "span_ms": turning.span_ms,
