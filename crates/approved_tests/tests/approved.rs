@@ -10409,7 +10409,11 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 9] = [
+const PREPASS_READERS: [(&str, &str); 10] = [
+    (
+        "saber_capsule.wesl",
+        "A lightsaber blade reads the depth to hide itself behind what is nearer, when the camera has the prepass for another reason (soft particles, ambient occlusion, temporal anti-aliasing). It declares no need of its own: without a prepass its shader writes its own depth and the depth test hides it (`saber_capsule`).",
+    ),
     (
         "dlss_pass.rs",
         "kjk's DLSS pass reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",

@@ -1859,12 +1859,31 @@ items, a player's sheet's base items (model variation 1 until the
 inventory). The weapon of the hand out hangs at the right hand's `rhand`
 node (JA's `*r_hand` bolt on `--body ja`), two blades in both hands; a
 blade weapon is gripped JA's way (`asset_ja::rig::Grip`). A K1 hilt's blade
-planes give way to JA's blade (glow sprites and core, `single_1`'s or
-`dual_1`'s length, the planes' colour), lit as the sim lights it
+planes give way to JA's blade (`single_1`'s or `dual_1`'s length and
+radius, the planes' colour), lit as the sim lights it
 (`blades::slots`), growing and trailing per drawn frame; a thrown saber
 flies, spinning, where the snapshots have it. Dumps list each character's
 weapons and lit blades (`characters.roster`), `blade_ends` the blades
 drawn.
+
+A blade is drawn as a round capsule (`game::saber_capsule`), from JA's own
+core and glow textures. For each pixel, the shader finds where the eye's ray
+passes closest to the blade's line, from the emitter to the tip. The core is
+the core texture across the blade by the distance from that line, as JA's
+core quad showed it across its width. The glow is the sum of JA's glow
+sprites along the blade, each the glow texture by the distance from its
+centre, taken at 8 points near the ray. So seen from the side the blade is
+JA's, with the same widths, colours, softness and jitter, and a mod's own
+blade textures carry over. Seen from any other side it stays round, the end
+at the emitter too, and the glow fades out within a third of a sprite's
+radius behind the emitter instead of reaching back over the hilt and the
+hand. When the camera has a depth prepass (for soft particles, ambient
+occlusion or temporal anti-aliasing), the blade hides behind what is nearer
+by it, and its glow fades smoothly where a thumb or the hilt stands in front
+of the blade. Without one (multi-sample anti-aliasing), the shader writes
+its own depth and the depth test hides it. `KJK_SABER_BLADE=sprites` draws
+JA's own blade instead (camera-facing glow sprites from the tip to the hilt
+and a core quad), to compare.
 
 A KOTOR lightsaber can be drawn with a JA hilt instead (the base game's or
 a mod folder's, `docs/VFS.md`; `kjk sabers` lists them; the options offer
