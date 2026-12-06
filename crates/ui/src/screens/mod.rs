@@ -177,8 +177,8 @@ pub const SCREENS: &[Registered] = &[
     }),
     screen("options_graphics", |vm| boxed(graphics::Graphics::new(vm)))
         .stands_in(graphics::stand_in),
-    screen(keep_settings::KEEP_SETTINGS, |_| {
-        boxed(keep_settings::KeepSettings::default())
+    screen(keep_settings::KEEP_SETTINGS, |vm| {
+        boxed(keep_settings::KeepSettings::new(vm))
     })
     .stands_in(keep_settings::keep_stand_in),
     screen("main_menu", |_| boxed(main_menu::MainMenu)),

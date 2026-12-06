@@ -1,6 +1,7 @@
 //! The box that asks "Keep these settings?" over the graphics menu
-//! (https://github.com/kjk-engine/roadmap/issues/27). The game opens and
-//! closes it (`game::graphics_guard`).
+//! (https://github.com/kjk-engine/roadmap/issues/27), after a change that
+//! slowed the game down or a new window mode or resolution. The game opens
+//! and closes it (`game::graphics_guard`).
 
 use fmt_odyssey::gui::{Control, Gui};
 
@@ -16,8 +17,9 @@ use crate::vm::ViewModel;
 pub const KEEP_SETTINGS: &str = "keep_graphics";
 
 /// The box the game opens over the graphics menu when the frame rate falls
-/// to less than half after a change. It asks "Keep these settings?" in
-/// KOTOR's confirmation box. Keep keeps the change. Undo, Back or the end of the
+/// to less than half after a change, or when Apply changes the window mode
+/// or resolution. It asks "Keep these settings?" in KOTOR's confirmation
+/// box. Keep keeps the change. Undo, Back or the end of the
 /// countdown puts the settings back as they were, and the Undo button counts
 /// the seconds left down. The game closes the box once it has the
 /// answer.
@@ -25,10 +27,14 @@ pub struct KeepSettings {
     asked: crate::screens::message::Message,
 }
 
-impl Default for KeepSettings {
-    fn default() -> KeepSettings {
+impl KeepSettings {
+    pub fn new(vm: &ViewModel) -> KeepSettings {
         KeepSettings {
-            asked: crate::screens::message::Message::new(strings::KEEP_SETTINGS_ASK),
+            asked: crate::screens::message::Message::new(if vm.keep_display {
+                strings::KEEP_DISPLAY_ASK
+            } else {
+                strings::KEEP_SETTINGS_ASK
+            }),
         }
     }
 }

@@ -373,6 +373,11 @@ pub const KEEP: &str = "Keep";
 pub const UNDO: &str = "Undo";
 pub const GRAPHICS_REVERTED: &str =
     "The last change went back, because the game ran at less than half its frame rate with it.";
+/// The box that asks whether to keep a new window mode or resolution, and
+/// the graphics menu's note once it went back.
+pub const KEEP_DISPLAY_ASK: &str = "Keep these display settings? Without an answer, the window goes back to how it was in 15 seconds.";
+pub const DISPLAY_REVERTED: &str =
+    "The last window mode or resolution went back, because it was not kept.";
 /// kjk's Interface page, which KOTOR 2's options do not have. These are
 /// its title, the names of its stepped rows and the words of their values,
 /// the names of its check boxes, and its descriptions.

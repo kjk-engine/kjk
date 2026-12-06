@@ -1672,6 +1672,9 @@ pub struct ViewModel {
     /// and the player did not keep it. The graphics menu says so until the
     /// next change.
     pub graphics_reverted: bool,
+    /// The box asks, or last asked, about a new window mode or resolution
+    /// rather than a change that slowed the game down.
+    pub keep_display: bool,
     pub session: SessionView,
     /// The saved games found, the latest first.
     pub saves: Vec<SaveView>,

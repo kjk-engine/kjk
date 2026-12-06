@@ -1242,7 +1242,14 @@ impl Graphics {
             ));
         }
         if vm.graphics_reverted {
-            parts.push(strings::GRAPHICS_REVERTED.into());
+            parts.push(
+                if vm.keep_display {
+                    strings::DISPLAY_REVERTED
+                } else {
+                    strings::GRAPHICS_REVERTED
+                }
+                .into(),
+            );
         }
         let area = vm.area_has.filter(|_| self.view != View::PageFromMenu);
         match row.key {

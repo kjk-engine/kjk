@@ -14,6 +14,10 @@
 //! Undo puts back (`settings::UNDO_ON_START`), so the next start after a
 //! game killed during the countdown puts it back.
 //!
+//! Apply on the Display tab asks at once whenever it changes the window
+//! mode or the resolution, on the datapad and on the page alike, since a
+//! mode the display cannot show can leave the window black.
+//!
 //! The guard times the world in a few bounded stretches, during which the
 //! world is drawn in every frame. While the world is live, these are
 //! ordinary frames. While it rests, the menu runs at the world's frame rate
@@ -187,6 +191,9 @@ struct Guard {
     change: Option<Change>,
     /// The seconds left to answer, while the box asks.
     asking: Option<f32>,
+    /// The box asks about a new window mode or resolution, which it does on
+    /// the page too.
+    display: bool,
 }
 
 /// A change being judged.
@@ -204,6 +211,10 @@ const GRAPHICS: &str = "options_graphics";
 /// The start of the names of the graphics menu's tabs, as Defaults resets
 /// them (`settings::page_keys`).
 const GRAPHICS_PAGES: &str = "options_graphics_";
+
+/// The settings Apply changes on the Display tab. The box asks about every
+/// new value, on every view of the menu.
+const WINDOW_KEYS: [&str; 2] = ["display.mode", "display.size"];
 
 /// The graphics menu's rows that change how often frames are drawn, or
 /// nothing that costs a frame. While a menu is open, frames are held to at
@@ -227,6 +238,18 @@ pub fn is_graphics_change(key: &str, value: &str) -> bool {
 /// the frames timed before the change no longer compare.
 fn is_pacing_change(key: &str) -> bool {
     matches!(key, "display.frame_limit" | "display.vsync")
+}
+
+/// Every setting of the graphics menu as `settings` holds it.
+fn graphics_values(settings: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    keys()
+        .map(|key| {
+            (
+                key.to_string(),
+                settings.get(key).cloned().unwrap_or_else(String::new),
+            )
+        })
+        .collect()
 }
 
 /// The values of `before` that `now` has changed, as `settings::RESTORE`
@@ -328,6 +351,8 @@ fn guard(
     let mut answer = None;
     let mut changed = false;
     let mut paced = false;
+    let mut window_to = BTreeMap::new();
+    let settings = &ui.vm.settings;
     intents.0.retain(|intent| match intent {
         Intent::KeepGraphics(keep) => {
             answer = Some(*keep);
@@ -336,11 +361,38 @@ fn guard(
         Intent::Setting(key, value) => {
             changed |= is_graphics_change(key, value);
             paced |= is_pacing_change(key);
+            if WINDOW_KEYS.contains(&key.as_str()) && settings.get(key) != Some(value) {
+                window_to.insert(key.clone(), value.clone());
+            }
             true
         }
         _ => true,
     });
-    if !docked {
+    if !window_to.is_empty() && guard.asking.is_none() && ui.stack.has(GRAPHICS) {
+        // A change still being judged goes back with the window too.
+        let before = guard
+            .change
+            .take()
+            .map_or_else(|| graphics_values(&ui.vm.settings), |change| change.before);
+        let mut after = before.clone();
+        after.extend(window_to);
+        if let Some(note) = undo_note(&before, &after) {
+            intents
+                .0
+                .push(Intent::Setting(crate::settings::UNDO_ON_START.into(), note));
+        }
+        guard.change = Some(Change {
+            before,
+            since: 0.0,
+            times: Vec::new(),
+        });
+        guard.asking = Some(ASK_FOR);
+        guard.display = true;
+        ui.vm.graphics_reverted = false;
+        ui.vm.keep_display = true;
+        changed = false;
+    }
+    if !docked && !guard.display {
         // The box stops asking when the datapad turns into the page, as a
         // conversation that starts does, and the change goes back. The page
         // then says so, as after Undo.
@@ -378,6 +430,7 @@ fn guard(
             intents.0.push(forget_undo());
             guard.asking = None;
             guard.change = None;
+            guard.display = false;
             // Undo puts back the settings the frames before the change were
             // timed with, so those times still hold.
             if !undo {
@@ -387,12 +440,7 @@ fn guard(
     } else if changed {
         ui.vm.graphics_reverted = false;
         let change = guard.change.get_or_insert_with(|| Change {
-            before: keys()
-                .map(|key| {
-                    let value = ui.vm.settings.get(key).cloned().unwrap_or_else(String::new);
-                    (key.to_string(), value)
-                })
-                .collect(),
+            before: graphics_values(&ui.vm.settings),
             since: 0.0,
             times: Vec::new(),
         });
@@ -402,8 +450,8 @@ fn guard(
     if paced && guard.asking.is_none() {
         guard.usual.clear();
     }
-    let timed = guard.drew_last.then_some(dt);
-    guard.drew_last = cameras.iter().any(|camera| camera.is_active);
+    let timed = guard.drew_last.then_some(dt).filter(|_| docked);
+    guard.drew_last = docked && cameras.iter().any(|camera| camera.is_active);
     if guard.asking.is_none()
         && let Some(time) = timed
     {
@@ -440,6 +488,7 @@ fn guard(
         // little still ask once they slow it twice over.
         if slow {
             guard.asking = Some(ASK_FOR);
+            ui.vm.keep_display = false;
             if let Some(note) = undo_note(&change.before, &ui.vm.settings) {
                 intents
                     .0
@@ -451,8 +500,8 @@ fn guard(
     }
     let settled = guard.change.as_ref().map(|change| change.since >= SETTLE);
     measuring.set_if_neq(Measuring {
-        timing: guard.asking.is_none() && settled.unwrap_or(!enough(&guard.usual)),
-        settling: guard.asking.is_none() && settled == Some(false),
+        timing: docked && guard.asking.is_none() && settled.unwrap_or(!enough(&guard.usual)),
+        settling: docked && guard.asking.is_none() && settled == Some(false),
     });
     if ui.vm.keep_graphics != guard.asking {
         ui.vm.keep_graphics = guard.asking;
