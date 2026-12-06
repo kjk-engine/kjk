@@ -23,6 +23,13 @@ pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pa
 steps = ["press BTN_TAB2"]
 
 [[story]]
+name = "Datapad, a window change waiting"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["key Right", "press BTN_TAB1"]
+
+[[story]]
 name = "Datapad, locked rows"
 screen = "options_graphics"
 capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }

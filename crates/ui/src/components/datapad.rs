@@ -38,8 +38,8 @@ const BODY_TSL: &[u8] = include_bytes!("../../art/datapad/datapad-tsl.png");
 /// in it (left, top, right, bottom), and the radius of the opening's
 /// corners, in its pixels (`crates/ui/art/datapad/README.md`). The body
 /// drawn over the screen cuts what lies under the opening's corners.
-const BODY: [f32; 2] = [1162.0, 1080.0];
-const OPENING: [f32; 4] = [110.0, 64.0, 1066.0, 988.0];
+pub const BODY: [f32; 2] = [1162.0, 1080.0];
+pub const OPENING: [f32; 4] = [110.0, 64.0, 1066.0, 988.0];
 const CORNER: f32 = 44.0;
 /// Where the body's front face ends, in the same pixels. The side wall is
 /// to its right.

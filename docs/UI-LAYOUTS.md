@@ -328,7 +328,26 @@ world shows to its right. The graphics menu's datapad
 docked screen is open, or is under a popup that is open, the stack draws
 none of the screens under it and no veil, and it does not count as
 covering the world. The game then draws the world beside it
-(`Stack::docked_width`). An override cannot set `dock`. A layout that kjk
+(`Stack::docked_width`).
+
+The datapad's menu keeps one grid inside the datapad's screen, its glass.
+The header, the row of tabs, the rows' box, the description's box and the
+row of buttons all have the same left edge and the same right edge. The
+blocks are as far from the glass on the left as on the right, and as far
+at the top as at the bottom. They are 8 layout pixels apart. The title,
+the rows' names and the description's words all start 12 layout pixels
+inside their block. The screen keeps the grid when it lays the layout out
+again for the size its words are drawn at. The rows' box keeps as much
+room under its last row as above its first, and the description's box
+takes the height that the rows' box gives up. The description's words
+give up the room of its scroll bar only while they scroll. The tabs fill
+their row, and each is as wide as its name with the same room on each
+side. The four buttons are equally wide. A button whose words need more
+room is as wide as they need, and the other buttons share what is left
+equally. The probe `graphics_datapad_grid` checks the grid at three window
+sizes and two text sizes.
+
+An override cannot set `dock`. A layout that kjk
 ships inside the game, and not only in the checkout, is listed in
 `layout_files::BUILT_IN`.
 

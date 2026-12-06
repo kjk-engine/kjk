@@ -336,6 +336,13 @@ pub struct ListView {
     pub offset: i32,
     /// The list shows its last rows (a log), until the player scrolls it.
     pub follow: bool,
+    /// Read rows (`fit`) take this many layout pixels more width, the room
+    /// of the list's scroll bar, while their words fit without scrolling
+    /// at that width.
+    pub bar_room: i32,
+    /// Layout pixels kept clear under read rows, at the list's foot. The
+    /// rows are cut there and scroll in the height above it.
+    pub foot: i32,
 }
 
 /// How a control's or a list row's usual look is changed. Any of these may
@@ -467,6 +474,31 @@ pub(crate) fn words_view(textures: &dyn Textures, state: &ControlState) -> Optio
         fit: true,
         ..ListView::default()
     })
+}
+
+/// The prototype that the read rows of `view` (`ListView::fit`) are drawn
+/// with in `list`, and the height they are shown in. The rows take the
+/// view's `bar_room` more width while all of them fit in that height at
+/// that width, and the view's `foot` is left out of the height.
+pub fn read_proto(
+    textures: &mut dyn Textures,
+    source: Source,
+    list: &Control,
+    proto: &Control,
+    view: &ListView,
+) -> (Control, i32) {
+    let room = list.extent.top + list.extent.height - proto.extent.top - view.foot;
+    let mut wide = proto.clone();
+    if view.bar_room > 0 {
+        wide.extent.width += view.bar_room;
+        let total: i32 = (view.rows.iter())
+            .map(|row| row_height(textures, source, &wide, true, &row.text) + list.padding)
+            .sum();
+        if total - list.padding <= room {
+            return (wide, room);
+        }
+    }
+    (proto.clone(), room)
 }
 
 /// What every painter of one frame paints with besides its textures and
@@ -1364,11 +1396,20 @@ impl<'a> Painter<'a> {
         else {
             return;
         };
+        let read = (view.fit && !view.pick && view.roll.is_none())
+            .then(|| read_proto(&mut *self.textures, self.source, list, proto, view));
+        let (proto, room) = match &read {
+            Some((proto, room)) => (proto, *room),
+            None => (
+                proto,
+                list.extent.top + list.extent.height - proto.extent.top,
+            ),
+        };
         let height = proto_height(proto, Some(view));
-        let clip = rect_of(list);
+        let [left, top, width, tall] = rect_of(list);
+        let clip = [left, top, width, tall - view.foot as f32];
         let mut top = -view.offset;
         let mut first = view.first;
-        let room = list.extent.top + list.extent.height - proto.extent.top;
         let mut each = |row: &Row| {
             if view.fit {
                 row_height(&mut *self.textures, self.source, proto, true, &row.text)
