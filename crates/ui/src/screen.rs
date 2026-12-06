@@ -2900,12 +2900,19 @@ impl Entry {
             .filter(|control| control.kind == Kind::ListBox)?;
         let proto = list.proto.as_deref()?;
         let view = self.view_of(list, vm, textures).filter(|view| view.fit)?;
+        let (proto, room) = if view.pick || view.roll.is_some() {
+            (
+                proto.clone(),
+                list.extent.top + list.extent.height - proto.extent.top,
+            )
+        } else {
+            crate::paint::read_proto(textures, self.source, list, proto, &view)
+        };
         let heights = view
             .rows
             .iter()
-            .map(|row| row_height(textures, self.source, proto, true, &row.text) + list.padding)
+            .map(|row| row_height(textures, self.source, &proto, true, &row.text) + list.padding)
             .collect();
-        let room = list.extent.top + list.extent.height - proto.extent.top;
         Some((heights, room))
     }
 

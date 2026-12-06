@@ -2069,8 +2069,9 @@ pub(super) fn options() -> Vec<Check> {
 /// what draws instead. A locked row
 /// says "(locked)" after its name, changes nothing, and its description
 /// first says why. The
-/// window's mode and size change only when Apply is pressed, and Apply
-/// shows on the Display tab alone. A slider steps its setting and lights its
+/// window's mode and size change only when Apply is pressed. Apply shows
+/// on every tab, greyed while no change waits. A change waits through a
+/// change of tab. A slider steps its setting and lights its
 /// squares from its normal value. Defaults resets the open tab. The
 /// ray-traced rows show only on a card that traces rays. From the main
 /// menu the menu is the page, and its view button is greyed. During play on
@@ -2276,7 +2277,16 @@ pub(super) fn display_options() -> Vec<Check> {
         .is_some_and(|state| !state.disabled && !state.hidden);
     let applied = press(&mut display, &mut display_assets, &plain, "BTN_APPLY");
     let (quality, _) = at_row(&plain, 1, 0);
-    let apply_hidden = quality.hidden("BTN_APPLY", &plain);
+    let apply_greyed = quality
+        .state_of("BTN_APPLY", &plain)
+        .is_some_and(|state| state.disabled && !state.hidden);
+    let (mut waiting, mut waiting_assets) = at_row(&plain, 0, 0);
+    waiting.step(&mut waiting_assets, &plain, &keys(&[Key::Right]));
+    press(&mut waiting, &mut waiting_assets, &plain, "BTN_TAB1");
+    let apply_lit = waiting
+        .state_of("BTN_APPLY", &plain)
+        .is_some_and(|state| !state.disabled && !state.hidden);
+    let applied_later = press(&mut waiting, &mut waiting_assets, &plain, "BTN_APPLY");
 
     let gamma = stepped(&plain, 0, 4, Key::Right);
     let (gamma_menu, _) = at_row(&plain, 0, 4);
@@ -2480,7 +2490,12 @@ pub(super) fn display_options() -> Vec<Check> {
                 )
             })
             .and_then(|()| {
-                expect("Apply is on the Display tab alone", apply_hidden)
+                expect(
+                    &format!(
+                        "Apply shows greyed on another tab, and lit there while a change waits: {apply_greyed} {apply_lit} {applied_later:?}"
+                    ),
+                    apply_greyed && apply_lit && applied_later == applied,
+                )
             })
             .and_then(|()| {
                 expect(
@@ -3157,19 +3172,234 @@ fn graphics_file_layout(name: &str) -> Result<Gui, String> {
                 .split_once(':')
         })
         .collect();
+    // KOTOR's list boxes stand in with a row and a scroll bar 12 wide.
+    let part = |tag: &str| match tag {
+        "LB_OPTIONS" | "LB_DESC" => Control {
+            kind: Kind::ListBox,
+            proto: Some(Box::new(Control {
+                kind: Kind::Label,
+                ..button("PROTOITEM", [0, 0, 10, 10], b"")
+            })),
+            scrollbar: Some(Box::new(Control {
+                kind: Kind::ScrollBar,
+                ..button("SCROLLBAR", [0, 0, 12, 10], b"")
+            })),
+            ..button(tag, [0, 0, 10, 10], b"")
+        },
+        _ => Control {
+            kind: Kind::Label,
+            ..button(tag, [0, 0, 10, 10], b"")
+        },
+    };
     standalone_gui(&file, &parsed, &tokens, &mut |layout| {
         Ok(root(
             800,
             600,
             (parts.iter())
                 .filter(|(of, _)| *of == layout)
-                .map(|(_, tag)| Control {
-                    kind: Kind::Label,
-                    ..button(tag, [0, 0, 10, 10], b"")
-                })
+                .map(|(_, tag)| part(tag))
                 .collect(),
         ))
     })
+}
+
+/// The datapad keeps one grid inside its screen's glass, within 1 pixel of
+/// the window, at 1280 by 800, 1920 by 1080 and 3840 by 2160, at text 1 and
+/// 1.5, on the three tabs:
+/// - The header, the row of tabs, the rows' box, the description's box and
+///   the row of buttons have the same left edge and the same right edge.
+/// - They are as far from the glass on the left as on the right, and as far
+///   at the top as at the bottom.
+/// - The gaps between neighbouring blocks are equal.
+/// - The title, the first row's name and the description's words start at
+///   the same place across.
+/// - The gaps between the tabs are equal, and the four buttons are equally
+///   wide.
+pub(super) fn graphics_datapad_grid() -> Vec<Check> {
+    use crate::components::datapad::{BODY, OPENING};
+    let letters = asset_odyssey::font::Font {
+        texture: "grid".into(),
+        glyphs: vec![
+            asset_odyssey::font::Glyph {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                height: 16.0,
+            };
+            256
+        ],
+        height: 16.0,
+        spacing_r: 1.0,
+        spacing_b: 2.0,
+    };
+    let datapad = match graphics_file_layout("kjk:graphics_datapad") {
+        Ok(datapad) => datapad,
+        Err(why) => return vec![check("graphics_datapad_grid", Err(why))],
+    };
+    let mut off = Vec::new();
+    let mut measured = 0;
+    for text in [1.0, 1.5] {
+        for window in [(1280.0, 800.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+            let mut assets = Fake::new();
+            assets.font = std::sync::Arc::new(letters.scaled(text));
+            assets
+                .layouts
+                .insert("kjk:graphics_datapad", datapad.clone());
+            let vm = ViewModel {
+                hud: Some(Default::default()),
+                ..ViewModel::default()
+            };
+            let input = UiInput {
+                window,
+                ..keys(&[])
+            };
+            let mut stack = Stack::new(crate::screens::open);
+            stack.mark_controls();
+            stack.open("options_graphics", &vm);
+            for tab in 0..3 {
+                stack.press(&format!("BTN_TAB{tab}"));
+                stack.step(&mut assets, &vm, &input);
+                let frame = stack.step(&mut assets, &vm, &input);
+                let Some(layer) = (frame.layers.iter())
+                    .find(|layer| layer.marks.iter().any(|mark| mark.tag == "DATAPAD_BACK"))
+                else {
+                    off.push(format!("no datapad at text {text} in {window:?}"));
+                    continue;
+                };
+                measured += 1;
+                let scale = window.1 / layer.size.1.max(1.0);
+                let rect = |tag: &str| {
+                    (layer.marks.iter())
+                        .find(|mark| mark.tag == tag)
+                        .map(|mark| mark.rect.map(|at| at * scale))
+                };
+                let words_left = |tag: &str| {
+                    (layer.marks.iter())
+                        .find(|mark| mark.tag == tag && !mark.words.is_empty())
+                        .map(|mark| mark.words[0].rect[0] * scale)
+                };
+                let case = format!("text {text} in {window:?} on tab {tab}");
+                let (Some(back), Some(header), Some(tab0), Some(tab1), Some(tab2)) = (
+                    rect("DATAPAD_BACK"),
+                    rect("LBL_HEADER").or(rect("LBL_TITLE")),
+                    rect("BTN_TAB0"),
+                    rect("BTN_TAB1"),
+                    rect("BTN_TAB2"),
+                ) else {
+                    off.push(format!("a block is missing at {case}"));
+                    continue;
+                };
+                let (Some(rows), Some(desc), Some(buttons)) = (
+                    rect("LB_ROWBOX"),
+                    rect("LB_DESC"),
+                    ["BTN_BACK", "BTN_DEFAULT", "BTN_APPLY", "BTN_QUIT"]
+                        .iter()
+                        .map(|tag| rect(tag))
+                        .collect::<Option<Vec<_>>>(),
+                ) else {
+                    off.push(format!("a block is missing at {case}"));
+                    continue;
+                };
+                let unit = back[3] / BODY[1];
+                let glass = [
+                    back[0] + OPENING[0] * unit,
+                    back[1] + OPENING[1] * unit,
+                    back[0] + OPENING[2] * unit,
+                    back[1] + OPENING[3] * unit,
+                ];
+                let span = |first: [f32; 4], last: [f32; 4]| {
+                    [first[0], first[1], last[0] + last[2], first[1] + first[3]]
+                };
+                let blocks = [
+                    ("header", span(header, header)),
+                    ("tabs", span(tab0, tab2)),
+                    ("rows", span(rows, rows)),
+                    ("description", span(desc, desc)),
+                    ("buttons", span(buttons[0], buttons[3])),
+                ];
+                let mut near = |what: String, a: f32, b: f32| {
+                    if (a - b).is_nan() || (a - b).abs() > 1.0 {
+                        off.push(format!("{what}: {a:.1} and {b:.1} at {case}"));
+                    }
+                };
+                for (name, [left, _, right, _]) in &blocks[1..] {
+                    near(
+                        format!("left edge of the header and the {name}"),
+                        blocks[0].1[0],
+                        *left,
+                    );
+                    near(
+                        format!("right edge of the header and the {name}"),
+                        blocks[0].1[2],
+                        *right,
+                    );
+                }
+                let [left, top, right, bottom] = glass;
+                near(
+                    "margins to the glass on the left and the right".into(),
+                    blocks[0].1[0] - left,
+                    right - blocks[0].1[2],
+                );
+                near(
+                    "margins to the glass at the top and the bottom".into(),
+                    blocks[0].1[1] - top,
+                    bottom - blocks[4].1[3],
+                );
+                let gaps: Vec<f32> = blocks
+                    .windows(2)
+                    .map(|pair| pair[1].1[1] - pair[0].1[3])
+                    .collect();
+                for (at, gap) in gaps.iter().enumerate().skip(1) {
+                    near(format!("gap {at} and gap 0 between blocks"), gaps[0], *gap);
+                }
+                let starts = [
+                    ("title", words_left("LBL_TITLE")),
+                    ("first row's name", words_left("LBL_NAME0")),
+                    ("description", words_left("PROTOITEM")),
+                ];
+                for (name, start) in &starts[1..] {
+                    near(
+                        format!("start of the title and the {name}"),
+                        starts[0].1.unwrap_or(f32::NAN),
+                        start.unwrap_or(f32::NAN),
+                    );
+                }
+                near(
+                    "gaps between the tabs".into(),
+                    tab1[0] - (tab0[0] + tab0[2]),
+                    tab2[0] - (tab1[0] + tab1[2]),
+                );
+                // A button may be wider for its words, and the others are
+                // then equally wide.
+                let narrowest = buttons
+                    .iter()
+                    .map(|button| button[2])
+                    .fold(f32::MAX, f32::min);
+                let between = buttons[1][0] - buttons[0][0] - buttons[0][2];
+                let even = (blocks[4].1[2] - blocks[4].1[0] - 3.0 * between) / 4.0;
+                for (at, button) in buttons.iter().enumerate() {
+                    if text == 1.0 || button[2] <= even + 1.0 {
+                        near(
+                            format!("widths of the narrowest button and button {at}"),
+                            narrowest,
+                            button[2],
+                        );
+                    }
+                }
+            }
+        }
+    }
+    off.dedup();
+    vec![check(
+        "graphics_datapad_grid",
+        expect(&format!("datapads were drawn: {measured}"), measured > 0)
+            .and_then(|()| {
+                expect(
+                    &format!("the datapad keeps its grid: {off:?}"),
+                    off.is_empty(),
+                )
+            })
+            .map(|()| format!("{measured} datapads, text 1 and 1.5, three window sizes")),
+    )]
 }
 
 /// Each slider's row of squares, and the value over it, is centred on the

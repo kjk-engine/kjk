@@ -46,7 +46,7 @@ use crate::input::Key;
 use crate::intent::{GuiSound, Intent};
 use crate::layout_files::Numbered;
 use crate::motion::{Motion, Move};
-use crate::paint::{ControlState, Look};
+use crate::paint::{ControlState, ListView, Look, Row as ListRow};
 use crate::screen::{Pointer, Screen, ScreenId, Visit};
 use crate::screens::key_mapping;
 use crate::screens::options::{
@@ -99,6 +99,8 @@ const PARTS: [Numbered; 8] = [ROWS, NAMES, SUBS, MINUS, PLUS, VALUES, SLIDERS, S
 /// The box the rows are in, which draws their scroll bar.
 const ROW_BOX: &str = "LB_ROWBOX";
 const DESCRIPTION: &str = "LB_DESC";
+/// The datapad's header box, which holds the title and Fullscreen.
+const HEADER: &str = "LBL_HEADER";
 
 /// What a row shows and changes.
 #[derive(Clone, Copy)]
@@ -882,6 +884,9 @@ pub struct Graphics {
     /// screen is open. A method with no tiers keeps it for the next that
     /// has.
     tier: usize,
+    /// The width the description's scroll bar takes from its words and the
+    /// room kept under them (`fit_under`), on the datapad.
+    desc_room: (i32, i32),
 }
 
 /// The tier to remember on leaving `method` at `tier`, when `kept` was
@@ -919,6 +924,7 @@ impl Graphics {
             placed: false,
             moving: None,
             tier: method_and_tier(antialias(vm)).1,
+            desc_room: (0, 0),
         }
     }
 
@@ -1432,13 +1438,15 @@ fn font_and_room(
     Some((font, 2.0 * border + 2.0))
 }
 
-/// The tabs made as wide as their names where the layout's are narrower.
-/// They keep the span and the gaps of the layout's, and share the span by
-/// their names' widths. A name still too wide for its tab wraps, and the
+/// The tabs made as wide as their names where the layout's are narrower,
+/// and on the datapad (`by_names`) always. They keep the span and the gaps
+/// of the layout's. Each is as wide as its name with the same room each
+/// side of it, and where the names are wider than the span they share it
+/// by their widths. A name still too wide for its tab wraps, and the
 /// tabs grow down until every line of it shows. The boxes under the tabs
 /// move down by as much, and the rows' box and the description's box
 /// lose that much height.
-fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source, by_names: bool) {
     let shown: Vec<(&str, &str, Rect, f32)> = TABS
         .iter()
         .filter_map(|(tag, words, _)| {
@@ -1455,9 +1463,10 @@ fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
         return;
     };
     if shown.len() < 2
-        || shown
-            .iter()
-            .all(|(.., extent, need)| extent.width as f32 >= *need)
+        || (!by_names
+            && shown
+                .iter()
+                .all(|(.., extent, need)| extent.width as f32 >= *need))
     {
         return;
     }
@@ -1486,7 +1495,7 @@ fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
         }
         if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag) {
             control.extent.left = at.round() as i32;
-            control.extent.width = width.round() as i32;
+            control.extent.width = (at + width).round() as i32 - control.extent.left;
         }
         at += width + gap;
     }
@@ -1520,12 +1529,19 @@ fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
 
 /// The buttons along the bottom made as wide as their words where the
 /// layout's are narrower. The first keeps its left edge. The row may then
-/// spread as wide as the header (`LBL_TITLE`), and a last button that ends
+/// spread as wide as the header (`LBL_HEADER`, else `LBL_TITLE`), and a
+/// last button that ends
 /// at the header's right edge keeps that edge. Where the row is then too
 /// wide, the gaps between the buttons shrink first, then the buttons wider
 /// than their words give up their spare width. Where the words are still
 /// too wide, the buttons share the width by their words' widths.
-fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+///
+/// On the datapad (`even`) the buttons fill the header's width with the
+/// layout's gaps and are equally wide. A button whose words need more is
+/// as wide as they need, and the others share what is left equally. Only
+/// where that leaves a button too narrow for its words does the rule above
+/// apply.
+fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source, even: bool) {
     let shown: Vec<(&str, Rect, f32)> = BUTTONS
         .iter()
         .filter_map(|(tag, words)| {
@@ -1537,16 +1553,29 @@ fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
         return;
     };
     if shown.len() < 2
-        || shown
-            .iter()
-            .all(|(_, extent, need)| extent.width as f32 >= *need)
+        || (!even
+            && shown
+                .iter()
+                .all(|(_, extent, need)| extent.width as f32 >= *need))
     {
         return;
     }
     let ends = |rect: Rect| (rect.left + rect.width) as f32;
-    let header = gui.find("LBL_TITLE").map_or(ends(last), |title| {
+    let header = (gui.find(HEADER).or_else(|| gui.find("LBL_TITLE"))).map_or(ends(last), |title| {
         ends(title.extent) - (first.left - title.extent.left) as f32
     });
+    if even && let Some(widths) = shared(&shown, header - first.left as f32) {
+        let gap = (shown[1].1.left - first.left - first.width) as f32;
+        let mut at = first.left as f32;
+        for ((tag, ..), width) in shown.iter().zip(&widths) {
+            if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag) {
+                control.extent.left = at.round() as i32;
+                control.extent.width = (at + width).round() as i32 - control.extent.left;
+            }
+            at += width + gap;
+        }
+        return;
+    }
     let (left, right) = (first.left as f32, header.max(ends(last)));
     let flush = (ends(last) - header).abs() <= 2.0;
     let gaps = (shown.len() - 1) as f32;
@@ -1594,6 +1623,50 @@ fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
     }
 }
 
+/// The widths of `shown`'s buttons when they fill `span` with the gaps the
+/// first two have between them: equal, but where a button's words need
+/// more it is as wide as they need, and the rest share what is left. None
+/// when that leaves one too narrow for its words.
+fn shared(shown: &[(&str, Rect, f32)], span: f32) -> Option<Vec<f32>> {
+    let gap = (shown[1].1.left - shown[0].1.left - shown[0].1.width) as f32;
+    let room = span - (shown.len() - 1) as f32 * gap;
+    let mut grown = vec![false; shown.len()];
+    loop {
+        let fixed: f32 = (shown.iter().zip(&grown))
+            .filter(|(_, grown)| **grown)
+            .map(|((.., need), _)| need)
+            .sum();
+        let rest = grown.iter().filter(|grown| !**grown).count();
+        if rest == 0 {
+            return None;
+        }
+        let share = ((room - fixed) / rest as f32).floor();
+        let mut more = false;
+        for ((.., need), grown) in shown.iter().zip(&mut grown) {
+            if !*grown && *need > share {
+                *grown = true;
+                more = true;
+            }
+        }
+        if !more {
+            // The buttons that share are whole layout pixels wide, and a
+            // grown one takes what is left over.
+            let mut left = room - fixed - share * rest as f32;
+            return Some(
+                (shown.iter().zip(&grown))
+                    .map(|((.., need), grown)| {
+                        if *grown {
+                            need + std::mem::take(&mut left)
+                        } else {
+                            share
+                        }
+                    })
+                    .collect(),
+            );
+        }
+    }
+}
+
 /// The header's button made as wide as its words where the layout's is
 /// narrower. It keeps its right edge.
 fn fit_view_button(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
@@ -1609,6 +1682,75 @@ fn fit_view_button(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
         control.extent.left -= need - control.extent.width;
         control.extent.width = need;
     }
+}
+
+/// What `fit_under` made of the boxes: the rows' box's height, and for the
+/// description's words the width its scroll bar takes and the room under
+/// them (`ListView::bar_room` and `ListView::foot`).
+struct Under {
+    rows: i32,
+    bar: i32,
+    foot: i32,
+}
+
+/// The rows' box and the description's box under it, as the datapad has
+/// them. The rows' box keeps as much room under its last row shown as over
+/// its first, which is `row`'s distance from its top. The description's box
+/// keeps its gap to it and its bottom, and takes the height the rows' box
+/// gives up. Its words start as far inside it as a row's name starts inside
+/// the rows' box (`name_left`), on each side and at the top and the bottom.
+/// Its scroll bar is as far inside it as the rows are inside theirs, at the
+/// top, the right and the bottom, and the words give up its room only while
+/// they scroll.
+fn fit_under(
+    gui: &mut Gui,
+    boxed: Rect,
+    desc: Rect,
+    row: Rect,
+    name_left: i32,
+    (shown, step, height): (usize, i32, i32),
+    pixel: f32,
+) -> Under {
+    let pad = (row.top - boxed.top).max(0);
+    let rows = (2 * pad + shown as i32 * step - (step - height)).min(boxed.height);
+    if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, ROW_BOX) {
+        control.extent.height = rows;
+    }
+    let top = boxed.top + rows + (desc.top - boxed.top - boxed.height);
+    let bottom = desc.top + desc.height;
+    let inset = name_left - boxed.left;
+    let mut under = Under {
+        rows,
+        bar: 0,
+        foot: 0,
+    };
+    let Some(control) = crate::layout_files::find_mut(&mut gui.controls, DESCRIPTION) else {
+        return under;
+    };
+    control.extent.top = top;
+    control.extent.height = bottom - top;
+    let right = control.extent.left + control.extent.width;
+    let bar = control.scrollbar.as_deref_mut().map(|bar| {
+        bar.extent = Rect {
+            left: right - pad - bar.extent.width,
+            top: top + pad,
+            width: bar.extent.width,
+            height: bottom - top - 2 * pad,
+        };
+        bar.extent.left
+    });
+    if let Some(proto) = control.proto.as_deref_mut() {
+        let border = (proto.border.as_ref()).map_or(0, |border| {
+            (border.dimension.max(0) as f32 * pixel).round() as i32
+        });
+        proto.extent.left = desc.left + inset - border;
+        proto.extent.top = top + inset - border;
+        let end = bar.unwrap_or(right);
+        proto.extent.width = end - inset + border - proto.extent.left;
+        under.bar = right - end;
+        under.foot = inset - border;
+    }
+    under
 }
 
 /// The gap, in layout pixels, between a row's name and its minus arrow,
@@ -1686,7 +1828,22 @@ impl Screen for Graphics {
         }
         match tag {
             "LBL_TITLE" => return text(strings::GRAPHICS),
-            DESCRIPTION => return text(&self.description(vm)),
+            DESCRIPTION => {
+                let (bar_room, foot) = self.desc_room;
+                return ControlState {
+                    list: Some(ListView {
+                        rows: vec![ListRow {
+                            text: strings::bytes(&self.description(vm)),
+                            ..ListRow::default()
+                        }],
+                        fit: true,
+                        bar_room,
+                        foot,
+                        ..ListView::default()
+                    }),
+                    ..text(&self.description(vm))
+                };
+            }
             ROW_BOX => {
                 return ControlState {
                     values: vec![
@@ -1712,7 +1869,6 @@ impl Screen for Graphics {
             "BTN_DEFAULT" => return text(strings::DEFAULTS),
             "BTN_APPLY" => {
                 return ControlState {
-                    hidden: self.tab != 0,
                     disabled: !self.staged(vm),
                     ..text(strings::APPLY)
                 };
@@ -2011,7 +2167,7 @@ impl Screen for Graphics {
     /// row is then two lines tall. As many rows as fit in the box are
     /// shown, and the rest scroll, with the box's scroll bar beside them.
     fn fit_drawn(&mut self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
-        fit_tabs(gui, textures, source);
+        fit_tabs(gui, textures, source, self.view == View::Datapad);
         let find = |gui: &Gui, tag: &str| gui.find(tag).map(|control| control.extent);
         let (Some(row), Some(name), Some(sub), Some(minus), Some(value), Some(plus), Some(slider)) = (
             find(gui, "BTN_ROW0"),
@@ -2315,13 +2471,32 @@ impl Screen for Graphics {
                 height,
             });
         }
+        // The scroll bar takes the room the rows gave up, and ends where
+        // their frames end without it.
         if let Some(bar) = crate::layout_files::find_mut(&mut gui.controls, ROW_BOX)
             .and_then(|boxed| boxed.scrollbar.as_deref_mut())
         {
-            bar.extent.left = round(right + GAP);
+            bar.extent.left = round(right) + margin + round(GAP);
             bar.extent.top = row.top;
             bar.extent.height = shown as i32 * step - (step - height);
             places.bar = (reserve > 0.0).then_some(bar.extent);
+        }
+        self.desc_room = (0, 0);
+        if let Some(desc) =
+            find(gui, DESCRIPTION).filter(|desc| desc.top >= boxed.top + boxed.height)
+        {
+            let pixel = textures.sizing().pixel;
+            let room = fit_under(
+                gui,
+                boxed,
+                desc,
+                row,
+                name.left,
+                (shown, step, height),
+                pixel,
+            );
+            places.rows.height = room.rows;
+            self.desc_room = (room.bar, room.foot);
         }
         self.shown = shown;
         self.places = places;
@@ -2330,7 +2505,7 @@ impl Screen for Graphics {
             self.first = (self.first.min(self.row)).max((self.row + 1).saturating_sub(shown));
             self.refocus = ROWS.tag(self.row - self.first);
         }
-        fit_buttons(gui, textures, source);
+        fit_buttons(gui, textures, source, self.view == View::Datapad);
         fit_view_button(gui, textures, source);
     }
 
