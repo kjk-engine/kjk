@@ -92,6 +92,11 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    - Adds `PipelineCache::set_wgpu_pipeline_cache` and forwards it to every
      `create_render_pipeline`, `create_compute_pipeline`, and
      `create_mesh_pipeline` call instead of `cache: None`.
+   - Opens a trace span named `create pipeline`, with the pipeline's label,
+     around the start of each pipeline's creation, and a span named
+     `shader module` around each shader module's compilation. A trace
+     (`KJK_PERF=1`) then shows which pipelines a frame compiled and how long
+     each took. On macOS a pipeline is compiled whole inside its span.
 
 The copies can be removed once upstream Bevy supports persistent
 `wgpu::PipelineCache` and parallel `ShaderCache` compilation.

@@ -415,8 +415,13 @@ struct OverlayPart;
 #[derive(Component)]
 pub struct OverlayCamera;
 
-/// The scene's 3D cameras, not the loading screen's.
-pub type SceneCamera = (With<Camera3d>, Without<OverlayCamera>);
+/// The scene's 3D cameras, not the loading screen's and not a pipeline
+/// pre-warm's.
+pub type SceneCamera = (
+    With<Camera3d>,
+    Without<OverlayCamera>,
+    Without<crate::warmup::PrewarmCamera>,
+);
 
 /// Drawn as it is (the texture, or white, times `tint`), blended by the
 /// tint's alpha, over whatever its camera's target already shows
@@ -469,6 +474,11 @@ fn bar_fill(done: f32) -> Transform {
 /// load exceeds `LOADING_SCREEN_DELAY` (so sub-150 ms in-game transitions
 /// never flash the full screen), or immediately when handed over from the
 /// menu/session loading screen.
+/// Whether the loading screen of the install under way covers the area left.
+pub(crate) fn screen_up(loading: &Loading) -> bool {
+    up(loading, false)
+}
+
 fn up(loading: &Loading, already_open: bool) -> bool {
     loading.active
         && ((loading.screen
