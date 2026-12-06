@@ -136,6 +136,11 @@ pub trait Screen: Send + Sync {
     fn cancels(&self) -> bool {
         false
     }
+    /// The button whose words the pad's hint for Back shows, when Back does
+    /// what that button does. None shows Back or Cancel (`cancels`).
+    fn back_button(&self) -> Option<&str> {
+        None
+    }
     /// The button a pad's Menu presses: its OK, Done or Accept; none found
     /// (`ACCEPTS`), Menu closes it as Back does.
     fn accept(&self) -> Option<&str> {
@@ -3215,12 +3220,17 @@ impl Entry {
         {
             hints.push(hint(&["North"], words));
         }
-        let back = if self.screen.cancels() {
-            strings::CANCEL
-        } else {
-            strings::BACK
-        };
-        hints.push(hint(&["East"], strings::bytes(back)));
+        let back = self
+            .button(gui, vm, self.screen.back_button(), &[])
+            .and_then(|tag| words(&tag))
+            .unwrap_or_else(|| {
+                strings::bytes(if self.screen.cancels() {
+                    strings::CANCEL
+                } else {
+                    strings::BACK
+                })
+            });
+        hints.push(hint(&["East"], back));
         if let Some(words) = self
             .button(gui, vm, self.screen.accept(), ACCEPTS)
             .and_then(|tag| words(&tag))

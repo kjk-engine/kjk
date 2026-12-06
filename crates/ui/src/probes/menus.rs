@@ -2633,6 +2633,8 @@ fn graphics_narrow_layout() -> Gui {
 /// - Close on the options page, and Quit, forget the choice of the page.
 /// - A key pressed during a move is handled once it ends, one a frame.
 /// - The pad's Menu quits from the datapad, and its X shows the page.
+/// - The pad's hint for B says Back to Menu on the datapad and Back on the
+///   page, as the button does.
 /// - From the main menu, and on a 4:3 window, the page opens with no move.
 /// - The setting the choice used to be saved in changes nothing.
 pub(super) fn graphics_flow() -> Vec<Check> {
@@ -2810,11 +2812,13 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     menu.open("options_in_game", &on_menu);
     menu.open("options_graphics", &on_menu);
     menu.step(&mut assets, &on_menu, &wide(&[]));
+    let menu_hints = menu.hints(&mut assets, &on_menu);
     let from_menu = (
         top_layout_and_move(&menu),
-        menu.hints(&mut assets, &on_menu)
+        menu_hints.iter().any(|hint| hint.buttons == ["West"]),
+        menu_hints
             .iter()
-            .any(|hint| hint.buttons == ["West"]),
+            .any(|hint| hint.buttons == ["East"] && hint.words == b"Back"),
     );
     let motion_faults = crate::motion::faults();
 
@@ -2917,9 +2921,10 @@ pub(super) fn graphics_flow() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("on the datapad the pad's X shows the page and its Menu quits: {hints:?}"),
+                &format!("on the datapad the pad's X shows the page, its Menu quits and its B is Back to Menu: {hints:?}"),
                 hints.contains(&(vec!["West"], "Fullscreen".into()))
-                    && hints.contains(&(vec!["Start"], "Quit".into())),
+                    && hints.contains(&(vec!["Start"], "Quit".into()))
+                    && hints.contains(&(vec!["East"], "Back to Menu".into())),
             )
         })
         .and_then(|()| {
@@ -2972,8 +2977,8 @@ pub(super) fn graphics_flow() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("from the main menu it is the page with no move, and X shows nothing: {from_menu:?}"),
-                from_menu == (at_rest("options_graphics", PAGE), false),
+                &format!("from the main menu it is the page with no move, X shows nothing and B is Back: {from_menu:?}"),
+                from_menu == (at_rest("options_graphics", PAGE), false, true),
             )
         })
         .map(|()| {
