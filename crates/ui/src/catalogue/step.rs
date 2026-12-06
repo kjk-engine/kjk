@@ -224,6 +224,16 @@ pub const STEPS: &[Form] = &[
         stage.vm.camera_feed = true;
         Ok(None)
     }),
+    // The "Keep these settings?" box over the graphics menu, with 12
+    // seconds left, as the game opens it after a change that slows the
+    // world down.
+    Form::new("keep asks", |_, stage| {
+        stage.vm.keep_graphics = Some(12.0);
+        stage
+            .stack
+            .open(crate::screens::graphics::KEEP_SETTINGS, stage.vm);
+        Ok(None)
+    }),
     // Photo mode on, its corner lines as it first shows them.
     Form::new("photo on", |_, stage| {
         let pad = stage.playing();

@@ -1869,8 +1869,14 @@ impl Stack {
             .filter(|motion| motion.page > 0.0 && !from_page)
             .and(docked)
             .and_then(|docked| docked.checked_sub(1));
+        // The docked screen's glass, in window pixels, once it is drawn.
+        let mut glass: Option<[f32; 4]> = None;
         for (at, entry) in self.entries.iter_mut().enumerate() {
             entry.beside = beside.filter(|_| docked.is_some_and(|docked| at > docked));
+            // A popup over a datapad is centred on the datapad's screen.
+            if let (Some(_), Some([x, _, w, _])) = (entry.beside, glass) {
+                entry.beside = Some((x + w / 2.0) / input.window.0.max(1.0));
+            }
             // Under a docked screen the world shows, not the screens under it.
             if docked.is_some_and(|docked| at < docked) && fading != Some(at) {
                 frame.layers.push(DrawList::default());
@@ -1897,6 +1903,18 @@ impl Stack {
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
             out.left = entry.dock == Some(Dock::Left);
             out.centre = entry.beside;
+            if docked == Some(at)
+                && let (Some(screen), Some(size)) = (out.glass, size)
+            {
+                let (scale, [x, y]) = fit_placed(input.window, size, out.left, None);
+                let [left, top, width, height] = screen.rect;
+                glass = Some([
+                    x + left * scale,
+                    y + top * scale,
+                    width * scale,
+                    height * scale,
+                ]);
+            }
             // A menu narrower or shorter than the window has black bars
             // beside it, and nothing of it shows on them. Nor does anything
             // of a popup stretched in the same frame.
@@ -1922,8 +1940,23 @@ impl Stack {
                         .insert(0, Quad::solid(veil(VEIL_REACH), [0.0, 0.0, 0.0, 1.0]));
                 } else if at > 0 && at + 1 == count {
                     let reach = if barred.is_some() { 0.0 } else { VEIL_REACH };
+                    // Over a datapad the veil covers its screen only, so its
+                    // frame and the world beside it stay as bright.
+                    let rect = match (entry.beside, glass) {
+                        (Some(_), Some([left, top, width, height])) => {
+                            let (scale, [x, y]) =
+                                fit_placed(input.window, (w, h), false, entry.beside);
+                            [
+                                (left - x) / scale,
+                                (top - y) / scale,
+                                width / scale,
+                                height / scale,
+                            ]
+                        }
+                        _ => veil(reach),
+                    };
                     out.quads
-                        .insert(0, Quad::solid(veil(reach), [0.0, 0.0, 0.0, VEIL]));
+                        .insert(0, Quad::solid(rect, [0.0, 0.0, 0.0, VEIL]));
                 } else if at == 0 && self.veil_world {
                     out.quads.insert(
                         0,
