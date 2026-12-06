@@ -831,6 +831,9 @@ pub struct Graphics {
     placed: bool,
     /// The datapad's move, and how far into it it is, in seconds.
     moving: Option<(Move, f32)>,
+    /// The upscaling tier of the last TAA or DLSS chosen while the screen
+    /// is open. A method with no tiers keeps it for the next that has.
+    tier: usize,
 }
 
 impl Graphics {
@@ -855,6 +858,7 @@ impl Graphics {
             over: false,
             placed: false,
             moving: None,
+            tier: method_and_tier(antialias(vm)).1,
         }
     }
 
@@ -913,6 +917,15 @@ impl Graphics {
     }
 
     /// `row`'s value as the row shows it.
+    /// The upscaling tier the Upscaling Quality row shows: that of TAA or
+    /// DLSS, or the one kept while another method is chosen.
+    fn tier(&self, vm: &ViewModel) -> usize {
+        match method_and_tier(antialias(vm)) {
+            (TAA | DLSS, tier) => tier,
+            _ => self.tier,
+        }
+    }
+
     fn shown(&self, vm: &ViewModel, row: &Row) -> String {
         match row.kind {
             Kind::Step(values) | Kind::Slide(values, _) => values.shown(vm, row.key),
@@ -938,15 +951,7 @@ impl Graphics {
                 |(_, choice)| size_name(choice),
             ),
             Kind::Method => METHODS[method_and_tier(antialias(vm)).0].to_string(),
-            Kind::Tier => {
-                let (method, tier) = method_and_tier(antialias(vm));
-                let tier = if method == TAA || method == DLSS {
-                    tier
-                } else {
-                    0
-                };
-                TIERS[tier].to_string()
-            }
+            Kind::Tier => TIERS[self.tier(vm)].to_string(),
         }
     }
 
@@ -995,7 +1000,9 @@ impl Graphics {
             }
             Kind::Toggle(default) => set((!set_or(vm, row.key, default)).to_string()),
             Kind::Method => {
-                let (method, tier) = method_and_tier(antialias(vm));
+                let method = method_and_tier(antialias(vm)).0;
+                let tier = self.tier(vm);
+                self.tier = tier;
                 let count = METHODS.len();
                 let next = (1..count)
                     .map(|steps| {

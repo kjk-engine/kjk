@@ -2171,9 +2171,23 @@ pub(super) fn display_options() -> Vec<Check> {
 
     let antialias = crate::screens::graphics::antialias_round_trip_faults();
     let four = vm_with(&[("display.msaa", "4")]);
+    let balanced_first = || vm_with(&[("display.msaa", "taa_balanced")]);
     let method_steps = [
         stepped(&four, 1, 2, Key::Right),
         stepped(&four, 1, 2, Key::Left),
+    ];
+    let (mut round, mut round_assets) = at_row(&balanced_first(), 1, 2);
+    let round_trip = [
+        settings_of(
+            &round
+                .step(&mut round_assets, &balanced_first(), &keys(&[Key::Left]))
+                .intents,
+        ),
+        settings_of(
+            &round
+                .step(&mut round_assets, &four, &keys(&[Key::Right]))
+                .intents,
+        ),
     ];
     let (tier_menu, _) = at_row(&four, 1, 3);
     let tier_name = words(&tier_menu, &four, "LBL_SUB3");
@@ -2305,6 +2319,16 @@ pub(super) fn display_options() -> Vec<Check> {
                         == [
                             vec![setting("display.msaa", "taa")],
                             vec![setting("display.msaa", "2")],
+                        ],
+                )
+            })
+            .and_then(|()| {
+                expect(
+                    &format!("TAA at Balanced, down to 4x and back up, is TAA at Balanced again: {round_trip:?}"),
+                    round_trip
+                        == [
+                            vec![setting("display.msaa", "4")],
+                            vec![setting("display.msaa", "taa_balanced")],
                         ],
                 )
             })
