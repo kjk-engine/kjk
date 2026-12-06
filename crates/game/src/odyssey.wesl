@@ -14,7 +14,7 @@ import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
 @if(AO_DEBUG_NORMALS) import bevy_pbr::render::mesh_view_bindings::normal_prepass_texture;
 @if(OCCLUDED) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 @if(OCCLUDED) import bevy_pbr::ssao::utils::ssao_multibounce;
-@if(DEPTH_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @if(MODERN_WATER && VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 
 @if(RAY_QUERIES) enable wgpu_ray_query;
@@ -2854,7 +2854,6 @@ fn screen_contact_shadow(
     pixel_xy: vec2<f32>,
 ) -> f32 {
 @if(DEPTH_PREPASS) {
-@if(!MULTISAMPLED) {
     let cam_dist = length(view.world_position - world_pos);
     if cam_dist > 22.0 || dot(surf_normal, light_dir) <= 0.05 {
         return 1.0;
@@ -2862,7 +2861,7 @@ fn screen_contact_shadow(
     let dist_fade = 1.0 - smoothstep(12.0, 22.0, cam_dist);
     let origin = world_pos + surf_normal * (0.015 + cam_dist * 0.0012);
     let max_len = clamp(0.32 + cam_dist * 0.012, 0.32, 0.65);
-    let cs_steps: u32 = 6u;
+    let cs_steps: u32 = select(6u, 3u, shadows.low != 0u);
     let step_len = max_len / f32(cs_steps);
     let jitter = ign_noise(pixel_xy, 0.0);
     let min_thick = 0.012 + cam_dist * 0.0015;
@@ -2905,9 +2904,6 @@ fn screen_contact_shadow(
         }
     }
     return 1.0 - occluded * 0.36 * dist_fade;
-} @else {
-    return 1.0;
-}
 } @else {
     return 1.0;
 }
@@ -3338,7 +3334,6 @@ fn water_modern_core(
     var has_refraction = false;
     if !is_opaque_water {
 @if(DEPTH_PREPASS) {
-@if(!MULTISAMPLED) {
         let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
         let tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), tex_max);
         let bg_depth = textureLoad(depth_prepass_texture, tap, 0i);
@@ -3398,7 +3393,6 @@ fn water_modern_core(
             has_refraction = true;
 }
         }
-}
 }
     }
 
@@ -3616,8 +3610,30 @@ fn sample_lightmap_bicubic(
     return mix(center, cubic, blend);
 }
 
+@if(OVERDRAW_DEBUG) {
+fn overdraw_colour() -> vec4<f32> {
+@if(OVERDRAW_TRANSPARENT_ONLY) {
+@if(OVERDRAW_CH_OPAQUE) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+}
+}
+@if(OVERDRAW_CH_OPAQUE) {
+    return vec4<f32>(1.0 / f32(constants::OVERDRAW_SCALE), 0.0, 0.0, 1.0);
+} @else {
+@if(OVERDRAW_CH_CUTOUT) {
+    return vec4<f32>(0.0, 1.0 / f32(constants::OVERDRAW_SCALE), 0.0, 1.0);
+} @else {
+    return vec4<f32>(0.0, 0.0, 1.0 / f32(constants::OVERDRAW_SCALE), 1.0);
+}
+}
+}
+}
+
 @if(PARTICLE_SURFACE) {
 fn shade(in: VertexOutput) -> vec4<f32> {
+@if(OVERDRAW_PRE_DISCARD) {
+    return overdraw_colour();
+}
     let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
     let tint = vec4<f32>(params.tint.rgb, params.tint.a * moving.illum_alpha.a);
 @if(VERTEX_UVS_A) {
@@ -3664,6 +3680,9 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     if (params.flags & FOG) == 0u && max3(colour) <= 0.001 {
         discard;
     }
+}
+@if(OVERDRAW_DEBUG) {
+    return overdraw_colour();
 }
 @if(ENHANCED_LIGHTING) {
     let enhanced = (lights.enhanced & ENHANCED_BIT) != 0u;
@@ -3715,7 +3734,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         && (params.flags & ON_TOP) == 0u
     {
 @if(DEPTH_PREPASS) {
-@if(!MULTISAMPLED) {
         if params.glow.w <= 0.5 {
             let sp_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
             let sp_tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), sp_max);
@@ -3726,7 +3744,6 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 alpha = alpha * soft;
             }
         }
-}
 }
         // Particles whose vertex colours hold the room's light already
         // (`particle_light.rs`) skip the area's flat ambient. The numbers
@@ -3821,12 +3838,14 @@ fn finish_surface(
     // Alpha 0 (the vertex's included: a punch-through particle faded out)
     // hides nothing behind it.
 @if(ALPHA_TEST) {
+@if(!ALPHA_TO_COVERAGE) {
     if (params.flags & DISCARD_ZERO_ALPHA) != 0u && alpha == 0.0 {
         discard;
     }
     if (params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT {
         discard;
     }
+}
 }
     // An added surface a clip fades (the swoop's thruster cards, its start
     // lights' flares) adds by the alpha it keys (`faded_additive`).
@@ -3866,6 +3885,9 @@ fn finish_surface(
 }
 
 fn shade(in: VertexOutput) -> vec4<f32> {
+@if(OVERDRAW_PRE_DISCARD) {
+    return overdraw_colour();
+}
 @if(RAY_QUERIES) {
     ray_pixel = floor(in.position.xy);
 }
@@ -3902,6 +3924,20 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         shade = vec4<f32>(1.0, 1.0, 1.0, tint.a);
     }
     let base = texel * shade;
+@if(ALPHA_TO_COVERAGE) {
+    var a2c_alpha = select(base.a, tint.a, (params.flags & ENVMAP) != 0u);
+    a2c_alpha = select(a2c_alpha, 1.0, (params.flags & OPAQUE_ALPHA) != 0u);
+@if(VERTEX_COLORS) {
+    if (params.flags & VERTEX_LIGHT) == 0u && (params.flags & VERTEX_ALPHA) != 0u {
+        a2c_alpha = a2c_alpha * in.color.a;
+    }
+}
+    let a2c_sharpened = clamp(
+        (a2c_alpha - PUNCH_THROUGH_CUT) / max(fwidth(a2c_alpha), 1e-4) + 0.5,
+        0.0,
+        1.0,
+    );
+}
 @if(ENHANCED_LIGHTING) {
     let enhanced = (lights.enhanced & ENHANCED_BIT) != 0u;
 @if(LEGACY_BLEND) {
@@ -3945,7 +3981,16 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         if linear_output {
             plain_rgb = sanitize_hdr(plain_rgb);
         }
-        return vec4<f32>(plain_rgb, plain.a);
+        var plain_a = plain.a;
+@if(ALPHA_TO_COVERAGE) {
+        if (params.flags & PUNCH_THROUGH) != 0u {
+            plain_a = a2c_sharpened;
+        }
+}
+@if(OVERDRAW_DEBUG) {
+        return overdraw_colour();
+}
+        return vec4<f32>(plain_rgb, plain_a);
     }
 }
 }
@@ -4011,6 +4056,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 }
 }
 @if(ALPHA_TEST) {
+@if(!ALPHA_TO_COVERAGE) {
     if (params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH)) != 0u
         && (params.flags & (OPAQUE_ALPHA | ENVMAP | WATER | OPAQUE_WATER | SHORE_WATER)) == 0u
     {
@@ -4026,6 +4072,10 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             discard;
         }
     }
+}
+}
+@if(OVERDRAW_DEBUG) {
+    return overdraw_colour();
 }
 @if(ENHANCED_LIGHTING) {
     if lm_grad_max > 5e-4 {
@@ -5175,6 +5225,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     );
     colour = finished.rgb;
     var alpha = finished.a;
+@if(ALPHA_TO_COVERAGE) {
+    if (params.flags & PUNCH_THROUGH) != 0u {
+        alpha = a2c_sharpened;
+    }
+}
 @if(ENHANCED_LIGHTING) {
 @if(!TRANSPARENT_SURFACE) {
     if linear_output && (lights.enhanced & SSR_BIT) != 0u && !water

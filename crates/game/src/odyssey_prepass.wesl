@@ -91,9 +91,20 @@ fn cut(in: VertexOutput) {
 } @else {
 @if(CUT_ZERO_ALPHA) {
     let alpha = coverage(in);
+@if(A2C_PREPASS) {
+    let sharpened = clamp(
+        (alpha - PUNCH_THROUGH_CUT) / max(fwidth(alpha), 1e-4) + 0.5,
+        0.0,
+        1.0,
+    );
+    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
+        discard;
+    }
+} @else {
     if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
         discard;
     }
+}
 }
 }
 }
