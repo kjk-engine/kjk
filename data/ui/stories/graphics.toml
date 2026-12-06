@@ -72,3 +72,18 @@ steps = ["set display.text_scale 150", "set display.lighting classic", "press BT
 [[story]]
 name = "Keep these settings"
 screen = "keep_graphics"
+
+[[story]]
+name = "Page, 4:3 menu width, largest text"
+screen = "options_graphics"
+steps = ["set display.menu_width 4x3", "set display.text_scale 150"]
+
+[[story]]
+name = "Page, 4:3 menu width, largest text, Quality"
+screen = "options_graphics"
+steps = ["set display.menu_width 4x3", "set display.text_scale 150", "press BTN_TAB1"]
+
+[[story]]
+name = "Page, 4:3 menu width, largest text, Lighting and Effects"
+screen = "options_graphics"
+steps = ["set display.menu_width 4x3", "set display.text_scale 150", "press BTN_TAB2"]

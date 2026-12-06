@@ -1323,6 +1323,24 @@ fn needed(
     tag: &str,
     words: &[&str],
 ) -> Option<f32> {
+    let (font, room) = font_and_room(gui, textures, source, tag)?;
+    Some(
+        words
+            .iter()
+            .map(|words| font.measure(words.as_bytes()) + room)
+            .fold(0.0_f32, f32::max),
+    )
+}
+
+/// The font of the button `tag` of `gui`, and the width its frame's border
+/// takes each side of its words, in layout pixels. None when the button or
+/// its font is missing.
+fn font_and_room(
+    gui: &Gui,
+    textures: &mut dyn Textures,
+    source: Source,
+    tag: &str,
+) -> Option<(std::sync::Arc<asset_odyssey::font::Font>, f32)> {
     let control = gui.find(tag)?;
     let font = (control.text.as_ref())
         .and_then(|text| textures.font(source, &text.font))
@@ -1330,13 +1348,93 @@ fn needed(
     let border = (control.border.as_ref()).map_or(0.0, |border| {
         border.dimension.max(0) as f32 * textures.sizing().pixel
     });
-    let room = 2.0 * border + 2.0;
-    Some(
-        words
+    Some((font, 2.0 * border + 2.0))
+}
+
+/// The tabs made as wide as their names where the layout's are narrower.
+/// They keep the span and the gaps of the layout's, and share the span by
+/// their names' widths. A name still too wide for its tab wraps, and the
+/// tabs grow down until every line of it shows. The boxes under the tabs
+/// move down by as much, and the rows' box and the description's box
+/// lose that much height.
+fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+    let shown: Vec<(&str, &str, Rect, f32)> = TABS
+        .iter()
+        .filter_map(|(tag, words, _)| {
+            let extent = gui.find(tag)?.extent;
+            Some((
+                *tag,
+                *words,
+                extent,
+                needed(gui, textures, source, tag, &[words])?,
+            ))
+        })
+        .collect();
+    let (Some(&(.., first, _)), Some(&(.., last, _))) = (shown.first(), shown.last()) else {
+        return;
+    };
+    if shown.len() < 2
+        || shown
             .iter()
-            .map(|words| font.measure(words.as_bytes()) + room)
-            .fold(0.0_f32, f32::max),
-    )
+            .all(|(.., extent, need)| extent.width as f32 >= *need)
+    {
+        return;
+    }
+    let gaps = (shown.len() - 1) as f32;
+    let gap = (shown[1].2.left - first.left - first.width).max(0) as f32;
+    let span = (last.left + last.width - first.left) as f32 - gaps * gap;
+    let needs: f32 = shown.iter().map(|(.., need)| need).sum();
+    let widths: Vec<f32> = shown
+        .iter()
+        .map(|(.., need)| {
+            if needs <= span {
+                need + (span - needs) / shown.len() as f32
+            } else {
+                need * span / needs
+            }
+        })
+        .collect();
+    let mut tall = first.height as f32;
+    let mut at = first.left as f32;
+    for ((tag, words, ..), width) in shown.iter().zip(&widths) {
+        if let Some((font, room)) = font_and_room(gui, textures, source, tag) {
+            let lines = crate::paint::wrap(&font, words.as_bytes(), width - room).len();
+            if lines > 1 {
+                tall = tall.max(lines as f32 * font.line_height());
+            }
+        }
+        if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag) {
+            control.extent.left = at.round() as i32;
+            control.extent.width = width.round() as i32;
+        }
+        at += width + gap;
+    }
+    let grown = (tall.ceil() as i32 - first.height).max(0);
+    if grown == 0 {
+        return;
+    }
+    let bottom = first.top + first.height;
+    for (tag, ..) in &shown {
+        if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag) {
+            control.extent.height += grown;
+        }
+    }
+    let below = |control: &Control| control.extent.top >= bottom;
+    for tag in ["LBL_BAR1", "LBL_BAR2", "BTN_ROW0", "BTN_ROW1"] {
+        if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag)
+            && below(control)
+        {
+            control.extent.top += grown;
+        }
+    }
+    for tag in [ROW_BOX, DESCRIPTION] {
+        if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag)
+            && below(control)
+        {
+            control.extent.top += grown;
+            control.extent.height -= grown;
+        }
+    }
 }
 
 /// The buttons along the bottom made as wide as their words where the
@@ -1815,6 +1913,7 @@ impl Screen for Graphics {
     /// row is then two lines tall. As many rows as fit in the box are
     /// shown, and the rest scroll, with the box's scroll bar beside them.
     fn fit_drawn(&mut self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+        fit_tabs(gui, textures, source);
         let find = |gui: &Gui, tag: &str| gui.find(tag).map(|control| control.extent);
         let (Some(row), Some(name), Some(sub), Some(minus), Some(value), Some(plus), Some(slider)) = (
             find(gui, "BTN_ROW0"),
@@ -1887,13 +1986,18 @@ impl Screen for Graphics {
             })
             .collect();
         let values_of: Vec<String> = every.iter().flat_map(|row| every_value(row)).collect();
-        // How many lines the longest words take in a width, with no word
-        // broken; none when a word is wider than the width.
+        // How many words are wider than a width, and so broken inside a
+        // part between hyphens, and how many lines the words take in it.
         let lines = |font: &asset_odyssey::font::Font, words: &str, width: f32| {
-            let whole = words
+            let broken = words
                 .split(' ')
-                .all(|word| font.measure(word.as_bytes()) <= width);
-            whole.then(|| crate::paint::wrap(font, words.as_bytes(), width).len())
+                .flat_map(|word| word.split_inclusive('-'))
+                .filter(|part| font.measure(part.as_bytes()) > width)
+                .count();
+            (
+                broken,
+                crate::paint::wrap(font, words.as_bytes(), width).len(),
+            )
         };
         let most_lines = |column: f32, reserve: f32| {
             let room = right - reserve - 2.0 * arrow - 3.0 * GAP - column - name.left as f32;
@@ -1905,33 +2009,76 @@ impl Screen for Graphics {
                 .map(|words| lines(&values, words, column - 2.0 * GAP));
             named
                 .chain(valued)
-                .try_fold(1, |most, lines| Some(most.max(lines?)))
+                .fold((0, 1), |(broken, most), (more, lines)| {
+                    (broken + more, most.max(lines))
+                })
         };
         // The column of values keeps the width the layout gives it, or
         // widens to the widest value, when the names still fit beside it.
-        // Otherwise it takes the width that needs the fewest lines in each
-        // row, as near to that width as it can.
+        // Otherwise it takes the width that breaks the fewest words, then
+        // needs the fewest lines in each row, as near to that width as it
+        // can. Every line a row needs shows.
         let preferred = (value.width as f32).max(widest_value + 2.0 * GAP);
         let choose = |reserve: f32| {
             let span = right - reserve - 2.0 * arrow - 3.0 * GAP - name.left as f32;
-            let mut best: Option<(usize, f32, f32)> = None;
+            let mut best: Option<((usize, usize), f32, f32)> = None;
             let mut column = 2.0 * GAP + arrow;
             while column < span {
-                if let Some(lines) = most_lines(column, reserve) {
-                    let off = (column - preferred).abs();
-                    if best.is_none_or(|(most, _, nearest)| (lines, off) < (most, nearest)) {
-                        best = Some((lines, column, off));
-                    }
+                let fewest = most_lines(column, reserve);
+                let off = (column - preferred).abs();
+                if best.is_none_or(|(most, _, nearest)| (fewest, off) < (most, nearest)) {
+                    best = Some((fewest, column, off));
                 }
                 column += 1.0;
             }
-            best.map_or((2, preferred.min(span / 2.0)), |(lines, column, _)| {
-                (lines, column)
-            })
+            best.map_or(
+                (0, 2, preferred.min(span / 2.0)),
+                |((broken, lines), column, _)| (broken, lines, column),
+            )
         };
-        let fit = |reserve: f32| (right - reserve, 0.0);
+        // The rows' box takes width from the description's box beside it
+        // while a word of the rows would break. That box keeps half its
+        // width, and room for the longest word of the descriptions beside
+        // its scroll bar.
+        let beside = find(gui, DESCRIPTION).filter(|desc| desc.left >= boxed.left + boxed.width);
+        let described = gui.find(DESCRIPTION).and_then(|desc| {
+            let text = desc
+                .proto
+                .as_ref()
+                .map_or(desc.text.as_ref(), |proto| proto.text.as_ref());
+            let font = textures.font(source, &text?.font)?.1;
+            let bar = desc.scrollbar.as_ref().map_or(0, |bar| bar.extent.width);
+            let longest = every
+                .iter()
+                .flat_map(|row| row.help.split([' ', '\n']))
+                .map(|word| font.measure(word.as_bytes()))
+                .fold(0.0_f32, f32::max);
+            Some(longest + bar as f32 + 4.0 * GAP)
+        });
+        let spare = beside.map_or(0.0, |desc| {
+            let width = desc.width as f32;
+            (width / 2.0)
+                .min(width - described.unwrap_or(width / 2.0))
+                .max(0.0)
+        });
+        let with_bar = if bar_width > 0 {
+            bar_width as f32 + GAP
+        } else {
+            0.0
+        };
+        let mut widen = 0.0;
+        let mut fewest = choose(with_bar).0;
+        let mut wider = 0.0;
+        while fewest > 0 && wider < spare {
+            wider = (wider + 8.0_f32).min(spare);
+            let broken = choose(with_bar - wider).0;
+            if broken < fewest {
+                (fewest, widen) = (broken, wider);
+            }
+        }
+        let fit = |reserve: f32| (right - reserve + widen, 0.0);
         let layout_for = |reserve: f32| {
-            let (lines, column) = choose(reserve);
+            let (_, lines, column) = choose(reserve - widen);
             let height = (row.height as f32)
                 .max(lines as f32 * pitch + 2.0 * PAD)
                 .ceil() as i32;
@@ -1955,8 +2102,25 @@ impl Screen for Graphics {
             (slider.width as f32).min(column - 2.0 * (slider.left - value.left) as f32);
         let slider_left = value_left + (column - slider_width) / 2.0;
         let round = |at: f32| at.round() as i32;
+        let widen = round(widen);
+        if widen > 0 {
+            if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, ROW_BOX) {
+                control.extent.width += widen;
+            }
+            if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, DESCRIPTION) {
+                control.extent.left += widen;
+                control.extent.width -= widen;
+                if let Some(proto) = control.proto.as_deref_mut() {
+                    proto.extent.left += widen;
+                    proto.extent.width -= widen;
+                }
+            }
+        }
         let mut places = Places {
-            rows: boxed,
+            rows: Rect {
+                width: boxed.width + widen,
+                ..boxed
+            },
             ..Places::default()
         };
         // The slider's value is centred on its squares, which take the top

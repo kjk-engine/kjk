@@ -10,7 +10,8 @@
 //!   no highlight border to show the focus;
 //! - a glyph is read half a texel inside its cell, so its neighbours on
 //!   the sheet never bleed in;
-//! - text wraps on spaces (a word too long for a line breaks), lines past
+//! - text wraps on spaces (a word too long for a line breaks, after a
+//!   hyphen where it has one), lines past
 //!   the box are dropped, and `ALIGNMENT` is a bit field: 1, 2, 4 left,
 //!   centre, right; 8, 16, 32 top, middle, bottom; lines start on whole
 //!   pixels;
@@ -1966,11 +1967,23 @@ pub fn wrap(font: &asset_odyssey::font::Font, bytes: &[u8], width: f32) -> Vec<V
             if !line.is_empty() {
                 lines.push(std::mem::take(&mut line));
             }
-            for &byte in word {
-                if !line.is_empty() && font.measure(&line) + font.advance(byte) > width {
-                    lines.push(std::mem::take(&mut line));
+            // A word too long for a line breaks after a hyphen first.
+            for piece in word.split_inclusive(|&byte| byte == b'-') {
+                if font.measure(&line) + font.measure(piece) <= width {
+                    line.extend_from_slice(piece);
+                    continue;
                 }
-                line.push(byte);
+                if !line.is_empty() && font.measure(piece) <= width {
+                    lines.push(std::mem::take(&mut line));
+                    line.extend_from_slice(piece);
+                    continue;
+                }
+                for &byte in piece {
+                    if !line.is_empty() && font.measure(&line) + font.advance(byte) > width {
+                        lines.push(std::mem::take(&mut line));
+                    }
+                    line.push(byte);
+                }
             }
         }
         lines.push(line);
