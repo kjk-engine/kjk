@@ -43,6 +43,11 @@ impl Move {
             Move::ToPlay => 0.47,
         }
     }
+
+    /// Whether the screen that moves closes when the move ends.
+    pub fn closes(self) -> bool {
+        matches!(self, Move::ToMenu | Move::ToPlay)
+    }
 }
 
 /// How the moving datapad and what is around it are drawn at one moment.

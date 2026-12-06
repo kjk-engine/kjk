@@ -21,9 +21,14 @@
 //!   screen hears when its last row has gone.
 //! - A screen may move in or out (`Screen::motion`, the graphics menu's
 //!   datapad). While it moves, the stack takes no click or pointer move for
-//!   it. A key pressed while it arrives, or while it leaves for the screen
-//!   under it, is kept and handled once the move ends. A key pressed while
-//!   it leaves for play is dropped.
+//!   it. A key pressed while it arrives is kept and handled once the move
+//!   ends. A key pressed while it leaves for the screen under it is kept,
+//!   and that screen handles it once the move ends. A key pressed while it
+//!   leaves for play is dropped. A press of a control by its name made
+//!   while the screen leaves goes with the screen. Kept keys are handled
+//!   one a frame, before any press, and a click while they are handled is
+//!   dropped. A press waits for the next frame once a key, a click or
+//!   another press has opened or closed a screen.
 //! - A double click on a list's row presses the screen's button for it
 //!   (`Screen::primary`).
 //! - The controls sound as K1's (`GuiSound`): a click clicks, the focus
@@ -1378,7 +1383,8 @@ impl Stack {
     }
 
     /// Activates `tag` on the top screen next frame. With no screen open,
-    /// nothing takes the press, and it is dropped: whether it was kept.
+    /// nothing takes the press, and it is dropped. Returns whether the press
+    /// was kept.
     pub fn press(&mut self, tag: &str) -> bool {
         if self.entries.is_empty() {
             return false;
@@ -1745,30 +1751,44 @@ impl Stack {
             // A screen that its move closes this frame takes none of its
             // input. Keys kept during the move back to the screen under it
             // are then that screen's.
-            let closing =
-                moving.filter(|motion| matches!(motion.kind, Move::ToPlay | Move::ToMenu));
+            let closing = moving.filter(|motion| motion.kind.closes());
             match entry.screen.motion().or(closing) {
                 Some(motion) => {
                     if motion.kind != Move::ToPlay {
                         self.held.extend(input.keys.iter().cloned());
                     }
+                    // Presses and row clicks name the closing screen's
+                    // controls, so they go with it.
+                    if closing.is_some() && entry.screen.motion().is_none() {
+                        self.presses.clear();
+                        self.row_clicks.clear();
+                    }
                 }
                 None => {
-                    let presses = std::mem::take(&mut self.presses);
-                    let row_clicks = std::mem::take(&mut self.row_clicks);
-                    let mut keys = std::mem::take(&mut self.held);
+                    // Keys kept through a move are handled one a frame,
+                    // before any press or click, so each reaches the screen
+                    // the one before left on top. A click then is dropped,
+                    // as during the move.
                     let with_held;
-                    let input = if keys.is_empty() {
-                        input
+                    let (input, presses, row_clicks) = if self.held.is_empty() {
+                        (
+                            input,
+                            std::mem::take(&mut self.presses),
+                            std::mem::take(&mut self.row_clicks),
+                        )
                     } else {
-                        keys.extend(input.keys.iter().cloned());
+                        let first = self.held.remove(0);
+                        self.held.extend(input.keys.iter().cloned());
                         with_held = UiInput {
-                            keys,
+                            keys: vec![first],
+                            text: String::new(),
+                            raw: Vec::new(),
+                            click: false,
                             ..input.clone()
                         };
-                        &with_held
+                        (&with_held, Vec::new(), Vec::new())
                     };
-                    entry.handle(
+                    let pressed = entry.handle(
                         assets,
                         vm,
                         input,
@@ -1776,6 +1796,7 @@ impl Stack {
                         (&presses, &row_clicks),
                         &mut intents,
                     );
+                    self.presses.splice(0..0, presses.into_iter().skip(pressed));
                     // As KOTOR 2's panels draw after the frame's input, the
                     // screen moves with the focus the input left.
                     let active = entry.active_tag().map(str::to_string);
@@ -2111,9 +2132,9 @@ impl Entry {
         notches: f32,
         (presses, row_clicks): (&[String], &[(String, usize, usize)]),
         out: &mut Vec<Intent>,
-    ) {
+    ) -> usize {
         let Some((gui, read)) = self.take_shown() else {
-            return;
+            return presses.len();
         };
         if self.screen.lists_anew() {
             self.lists.clear();
@@ -2153,7 +2174,7 @@ impl Entry {
             .map(|(tag, cursor)| (tag.clone(), (cursor.row, cursor.cell)))
             .collect();
         let start = out.len();
-        self.respond(&gui, textures, vm, input, notches, presses, out);
+        let pressed = self.respond(&gui, textures, vm, input, notches, presses, out);
         for (tag, row, clicks) in row_clicks {
             self.click_row(&gui, vm, tag, (*row, *clicks), out);
         }
@@ -2202,6 +2223,7 @@ impl Entry {
         }
         self.sync_lists(&gui, vm);
         self.put_back((gui, read));
+        pressed
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2214,7 +2236,7 @@ impl Entry {
         notches: f32,
         presses: &[String],
         out: &mut Vec<Intent>,
-    ) {
+    ) -> usize {
         self.forget_scrolled(gui, vm);
         let targets = self.focusables(gui, vm);
         let valid = |tag: &str| targets.iter().any(|control| control.tag == tag);
@@ -2252,7 +2274,7 @@ impl Entry {
             .iter()
             .filter(|key| !(key.as_str() == LEFT_CLICK && under.is_some()));
         if raw.into_iter().any(|key| self.screen.raw(key, vm, out)) {
-            return;
+            return presses.len();
         }
         if input.moved && self.dragged.is_none() {
             self.nav = false;
@@ -2475,7 +2497,12 @@ impl Entry {
                 }
             }
         }
-        for tag in presses {
+        // A press waits for the next frame once this frame has opened or
+        // closed a screen, so that it reaches the screen then on top.
+        for (at, tag) in presses.iter().enumerate() {
+            if out.iter().any(changes_screens) {
+                return at;
+            }
             if gui.find(tag).is_some() {
                 self.focus = Some(tag.clone());
                 self.nav = true;
@@ -2484,6 +2511,7 @@ impl Entry {
                 self.activate(gui, vm, out);
             }
         }
+        presses.len()
     }
 
     /// A click on `tag` after the one before it on the same row and cell:
@@ -3441,4 +3469,12 @@ impl Entry {
         out.size = (width as f32, height as f32);
         out.quads.extend(self.screen.quads(gui, vm, painter));
     }
+}
+
+/// Whether `intent` opens or closes a screen of the stack.
+fn changes_screens(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::Open(_) | Intent::OpenFor(..) | Intent::Close | Intent::Swap(_) | Intent::CloseAll
+    )
 }

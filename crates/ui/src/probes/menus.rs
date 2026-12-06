@@ -2588,7 +2588,7 @@ fn graphics_narrow_layout() -> Gui {
 /// - Quit plays the move to play: the camera moves back and the HUD fades
 ///   in, and every screen closes at the end.
 /// - Close on the options page, and Quit, forget the choice of the page.
-/// - A key pressed during a move is handled once it ends.
+/// - A key pressed during a move is handled once it ends, one a frame.
 /// - The pad's Menu quits from the datapad, and its X shows the page.
 /// - From the main menu, and on a 4:3 window, the page opens with no move.
 /// - The setting the choice used to be saved in changes nothing.
@@ -2708,6 +2708,8 @@ pub(super) fn graphics_flow() -> Vec<Check> {
         }
         step(&mut stack, &[]);
     }
+    // They are handled one a frame.
+    step(&mut stack, &[]);
     let after_keys = (
         top_layout_and_move(&stack),
         stack.focused().map(str::to_string),
