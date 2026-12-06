@@ -405,6 +405,10 @@ pub struct PadFeel {
     /// How far a stick is pushed before it counts (0 to 1).
     pub dead: f32,
     pub rumble: bool,
+    /// How fast the right stick turns the view with the gun raised to aim
+    /// down its sights, as a share of how fast it turns from the hip less
+    /// the narrower view (`aimed_turn`): 1 as the game has it.
+    pub ads: f32,
 }
 
 impl Default for PadFeel {
@@ -414,6 +418,7 @@ impl Default for PadFeel {
             invert: false,
             dead: 0.15,
             rumble: true,
+            ads: 1.0,
         }
     }
 }
@@ -1560,9 +1565,11 @@ pub(crate) fn sample(
     *actions = next;
 }
 
-/// Scale stick look with the camera's field of view as the gun rises or falls.
-pub(crate) fn aimed_turn(turn: Vec2, raised: f32) -> Vec2 {
-    turn * (1.0 + (crate::camera_tune::AIM_FOV - 1.0) * crate::aim_pose::eased(raised))
+/// Scale stick look with the camera's field of view as the gun rises or falls,
+/// and by the ADS look speed (`PadFeel::ads`) with the gun raised.
+pub(crate) fn aimed_turn(turn: Vec2, raised: f32, ads: f32) -> Vec2 {
+    let aimed = crate::camera_tune::AIM_FOV * ads;
+    turn * (1.0 + (aimed - 1.0) * crate::aim_pose::eased(raised))
 }
 
 /// The pad's buttons as the key mapping names them (`South` as `A`,

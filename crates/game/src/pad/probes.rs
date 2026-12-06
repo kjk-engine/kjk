@@ -273,9 +273,9 @@ fn item_step() -> Result<String, String> {
 
 fn stick_turn_while_aiming() -> Result<String, String> {
     let turn = Vec2::new(-8.0, 4.0);
-    let hip = aimed_turn(turn, 0.0);
-    let half = aimed_turn(turn, 0.5);
-    let full = aimed_turn(turn, 1.0);
+    let hip = aimed_turn(turn, 0.0, 1.0);
+    let half = aimed_turn(turn, 0.5, 1.0);
+    let full = aimed_turn(turn, 1.0, 1.0);
     check(
         hip == turn && half == (hip + full) / 2.0 && full == turn * crate::camera_tune::AIM_FOV,
         format!("hip {hip}, raising {half}, fully aimed {full}"),

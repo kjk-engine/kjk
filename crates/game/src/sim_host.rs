@@ -1288,6 +1288,7 @@ pub(crate) struct PlayerInput<'w, 's> {
     summary: Option<Res<'w, crate::progress::SummaryHold>>,
     wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
     photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    pad_feel: Option<Res<'w, crate::pad::PadFeel>>,
     lock: Option<Res<'w, crate::lock_on::LockOn>>,
     time: Option<Res<'w, Time>>,
     /// Aim assist for a controller with a gun in hand (`aim_assist`).
@@ -1405,7 +1406,8 @@ impl PlayerInput<'_, '_> {
                 .and_then(|entity| entity.fighter.as_ref())
                 .filter(|fighter| fighter.alive())
                 .map_or(0.0, |fighter| fighter.shooting.aim_share());
-            crate::pad::aimed_turn(pad, raised)
+            let ads = self.pad_feel.as_deref().map_or(1.0, |feel| feel.ads);
+            crate::pad::aimed_turn(pad, raised, ads)
         };
         let pad = self.assisted(pad, actions.as_ref(), (mouse, look), headless);
         let direct = actions.map_or(Vec2::ZERO, |actions| actions.look);

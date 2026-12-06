@@ -1045,9 +1045,10 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 77] = [
+const DEFAULTS: [(&str, &str); 78] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
+    (ui::screens::options::ADS_SENSITIVITY, "1"),
     ("pad.invert", "false"),
     ("pad.deadzone", "0.15"),
     ("pad.rumble", "true"),
@@ -1362,6 +1363,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
         "options_mouse" => &["mouse.sensitivity"],
         "options_controller" => &[
             "pad.sensitivity",
+            ui::screens::options::ADS_SENSITIVITY,
             "pad.invert",
             "pad.deadzone",
             "pad.rumble",
@@ -1994,6 +1996,11 @@ impl Settings {
                     dead.clamp(0.0, 0.6)
                 }),
             rumble: on("pad.rumble"),
+            ads: self
+                .values
+                .get(ui::screens::options::ADS_SENSITIVITY)
+                .and_then(|value| value.parse::<f32>().ok())
+                .map_or(1.0, |ads| ads.clamp(0.2, 2.0)),
         }
     }
 

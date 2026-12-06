@@ -629,10 +629,80 @@ const ANISOTROPY: &[(&str, &str)] = &[
     ("16", strings::ANISOTROPY_16X),
 ];
 
-const DEAD_ZONES: &[(&str, &str)] = &[
-    ("0.10", strings::DEAD_ZONE_SMALL),
-    ("0.15", strings::DEAD_ZONE_MEDIUM),
-    ("0.25", strings::DEAD_ZONE_LARGE),
+/// The setting of the controller's ADS look speed: how fast the right stick
+/// turns the view with the gun raised to aim down its sights, as a share of
+/// the game's own speed then (`game::pad::PadFeel::ads`). Unset, 1.
+pub const ADS_SENSITIVITY: &str = "pad.ads_sensitivity";
+
+/// The controller's look speeds (`pad.sensitivity`, a share of its range):
+/// 40% to 160% of the default turn, 100% halfway.
+const LOOK_SPEEDS: &[(&str, &str)] = &[
+    ("0.0", "40%"),
+    ("0.125", "55%"),
+    ("0.25", "70%"),
+    ("0.375", "85%"),
+    ("0.5", "100%"),
+    ("0.625", "115%"),
+    ("0.75", "130%"),
+    ("0.875", "145%"),
+    ("1.0", "160%"),
+];
+
+/// The ADS look speeds (`ADS_SENSITIVITY`): shares of the game's own speed
+/// down the sights.
+const ADS_SPEEDS: &[(&str, &str)] = &[
+    ("0.4", "40%"),
+    ("0.55", "55%"),
+    ("0.7", "70%"),
+    ("0.85", "85%"),
+    ("1", "100%"),
+    ("1.15", "115%"),
+    ("1.3", "130%"),
+    ("1.45", "145%"),
+    ("1.6", "160%"),
+];
+
+/// The Controller Options page's rows: the look speed from the hip and down
+/// the sights, the sticks' dead zone, inverted look, vibration, aim assist
+/// and its tuning page.
+const CONTROLLER: [Line; 7] = [
+    stepped_with_arrows(
+        strings::LOOK_SPEED,
+        strings::LOOK_SPEED_HELP,
+        "pad.sensitivity",
+        Values::Choice(LOOK_SPEEDS, "0.5"),
+    ),
+    stepped_with_arrows(
+        strings::ADS_LOOK_SPEED,
+        strings::ADS_LOOK_SPEED_HELP,
+        ADS_SENSITIVITY,
+        Values::Choice(ADS_SPEEDS, "1"),
+    ),
+    stepped_with_arrows(
+        strings::DEAD_ZONE,
+        strings::DEAD_ZONE_HELP,
+        "pad.deadzone",
+        Values::Choice(DEAD_ZONE_SIZES, "0.15"),
+    ),
+    ticked_by(
+        "pad.invert",
+        strings::INVERT_LOOK,
+        strings::INVERT_LOOK_HELP,
+    ),
+    ticked_on_by("pad.rumble", strings::VIBRATION, strings::VIBRATION_HELP),
+    ticked_on_by(AIM_ASSIST, strings::AIM_ASSIST, strings::AIM_ASSIST_HELP),
+    open_page(
+        strings::AIM_ASSIST_TUNING,
+        strings::AIM_ASSIST_TUNING_HELP,
+        "options_aim_assist",
+    ),
+];
+
+/// The sticks' dead zones as the controller page's list names them.
+const DEAD_ZONE_SIZES: &[(&str, &str)] = &[
+    ("0.10", strings::SMALL),
+    ("0.15", strings::MEDIUM),
+    ("0.25", strings::LARGE),
 ];
 
 /// The camera's presets (`camera_tune`): the four sliders at once.
@@ -962,33 +1032,20 @@ const PAGES: [Spec; 15] = [
         first: "SLI_MOUSESEN",
         help: &[("SLI_MOUSESEN", Told(48721))],
     },
+    // Ours, a list on the feedback page's layout (`CONTROLLER`): the
+    // game's graphics layout it used had one slider and, in KOTOR 1, no
+    // room for Aim Assist.
     Spec {
         name: "options_controller",
-        layout: "optgraphics",
+        layout: "optfeedback",
         roles: &[
             ("LBL_TITLE", Text(strings::CONTROLLER_OPTIONS)),
-            ("SLI_GAMMA", Slider("pad.sensitivity")),
-            ("LBL_GAMMA", Text(strings::LOOK_SPEED)),
-            ("BTN_RESOLUTION", Cycle("pad.deadzone", DEAD_ZONES)),
-            ("CB_SHADOWS", ToggleAs("pad.invert", strings::INVERT_LOOK)),
-            ("CB_GRASS", ToggleAs("pad.rumble", strings::VIBRATION)),
-            ("CB_FORCESPEED", ToggleAs(AIM_ASSIST, strings::AIM_ASSIST)),
-            (
-                "BTN_ADVANCED",
-                OpenAs("options_aim_assist", strings::AIM_ASSIST_TUNING),
-            ),
+            ("LB_OPTIONS", List(&CONTROLLER)),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
         ],
-        first: "SLI_GAMMA",
-        help: &[
-            ("SLI_GAMMA", Ours(strings::LOOK_SPEED_HELP)),
-            ("BTN_RESOLUTION", Ours(strings::DEAD_ZONE_HELP)),
-            ("CB_SHADOWS", Told(42453)),
-            ("CB_GRASS", Told(42290)),
-            ("CB_FORCESPEED", Ours(strings::AIM_ASSIST_HELP)),
-            ("BTN_ADVANCED", Ours(strings::AIM_ASSIST_TUNING_HELP)),
-        ],
+        first: "LB_OPTIONS",
+        help: &[],
     },
     // Ours, a list on the feedback page's layout, opened from the
     // controller's page: aim assist's tuning, for testing it in play
