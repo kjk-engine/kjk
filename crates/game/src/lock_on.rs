@@ -6,13 +6,14 @@
 //! screen. Pressing it again lets go. While locked on:
 //!
 //! - The camera follows the enemy, so the player never has to turn it. The
-//!   view turns straight onto the enemy across the screen, and with some
-//!   give up and down (`follow`). The mouse and the right stick do not turn the view, and the
+//!   camera turns toward the enemy with some give (`camera_follow`,
+//!   `follow`): the enemy may drift a few degrees off the middle of the
+//!   screen before the camera catches up, and it drifts back slowly. The mouse and the right stick do not turn the view, and the
 //!   camera's orbit key does nothing (`camera_tune::steer`).
-//! - The character always faces the enemy: the view's yaw is the way from
-//!   the character to the lock point, and the character faces the view's
-//!   yaw, as with Always Face Forward on, whatever that option says
-//!   (`play_view`). So its blows land on the enemy.
+//! - The character always faces the enemy squarely, whatever Always Face
+//!   Forward says, so its blows land: the view's yaw is the way from the
+//!   character to the lock point, and the camera turns round the
+//!   character by the difference to its own yaw (`LockOn::orbit`).
 //! - The enemy has the interaction reticle, in the style of the Reticle
 //!   option "Lock-on reticle style", whatever "Interaction reticle on
 //!   enemies" says (`target_view::project`). The crosshair and the
@@ -84,14 +85,16 @@ const FLICK_COOLDOWN_MS: f32 = 200.0;
 /// lie and still be stepped to.
 const FLICK_CONE_DEG: f32 = 45.0;
 
-/// The give of the camera, in degrees: how far the enemy may drift up or
-/// down the screen before the view tilts to catch up. Across the screen
-/// there is none: the character faces the view's yaw while locked on, and
-/// must face the enemy squarely for its blows to land (`YAW_RATE`).
+/// The give of the camera, in degrees: how far the enemy may drift across
+/// the screen, and up or down it, before the camera turns to catch up. The
+/// character has none across the screen: it faces the enemy squarely, for
+/// its blows to land (`YAW_RATE`), and the camera turns round it by the
+/// difference (`LockOn::orbit`).
+const GIVE_YAW_DEG: f32 = 6.0;
 const GIVE_PITCH_DEG: f32 = 4.0;
 
-/// How fast the view turns across the screen onto the enemy: this share
-/// of the way left each second, eased (`follow`).
+/// How fast the character turns across the screen onto the enemy: this
+/// share of the way left each second, eased (`follow`).
 const YAW_RATE: f32 = 12.0;
 
 /// How fast the view catches up with an enemy past the give: this share of
@@ -160,8 +163,17 @@ pub struct LockOn {
     locked: Option<Locked>,
     /// Where the view should look this frame while locked on (degrees:
     /// pitch down, yaw), which `sim_host::PlayerInput::read` turns it
-    /// toward with the camera's give (`follow`).
+    /// toward (`follow`). Its yaw is the way from the character to the
+    /// enemy, so the character, which faces the view's yaw, faces it.
     pub(crate) aim: Option<Vec2>,
+    /// The camera's own yaw while locked on (degrees), which follows the
+    /// enemy with the camera's give (`camera_follow`), apart from the
+    /// character's facing.
+    camera_yaw: Option<f32>,
+    /// The camera's turn round the character this frame while locked on
+    /// (degrees, as `camera_tune::Orbit::yaw`): from the character's
+    /// facing to the camera's own yaw.
+    pub(crate) orbit: Option<f32>,
     /// The lock point this frame (the game's space, metres), which the
     /// reticle is centred on (`target_view::project`).
     pub(crate) point: Option<[f32; 3]>,
@@ -193,6 +205,8 @@ impl LockOn {
     }
 
     fn release(&mut self) {
+        self.camera_yaw = None;
+        self.orbit = None;
         self.locked = None;
         self.aim = None;
         self.point = None;
@@ -437,6 +451,18 @@ fn next_enemy(
     nearest(true).or_else(|| nearest(false))
 }
 
+/// The camera's own yaw while locked on, from `yaw` toward `aim` (degrees)
+/// in `seconds`, with the camera's give: the enemy may drift
+/// `GIVE_YAW_DEG` across the screen before the camera catches up quickly
+/// (`CATCH_RATE`); inside it, the camera drifts back onto the enemy slowly
+/// (`DRIFT_RATE`). Both ease out as they near.
+fn camera_follow(yaw: f32, aim: f32, seconds: f32) -> f32 {
+    let eased = |rate: f32| 1.0 - (-rate * seconds).exp();
+    let off = sim::combat::mind::turn(aim, yaw);
+    let past = off.signum() * (off.abs() - GIVE_YAW_DEG).max(0.0);
+    yaw + past * eased(CATCH_RATE) + (off - past) * eased(DRIFT_RATE)
+}
+
 /// The turn (degrees: x to the right, y down, as `sim_host::Look::turn`
 /// takes them) that brings a view at `view` (pitch down, yaw) toward `aim`
 /// in `seconds`. Across the screen it turns straight onto the enemy
@@ -524,6 +550,7 @@ fn steer(
     let wheel = crate::pick_view::turned(&mut input.wheel);
     lock.aim = None;
     lock.point = None;
+    lock.orbit = None;
     lock.flick_wait_ms = (lock.flick_wait_ms - dt_ms).max(0.0);
     recentre(&mut lock, orbit.as_deref_mut(), dt_ms);
     // A conversation or a movie lets go. A screen keeps the lock, but
@@ -769,8 +796,15 @@ fn steer(
     // (the line the camera looks along, `sim::combat::mind::crosshair`),
     // tilted up for an enemy close by (`lift`).
     let target = sim::math::scale(point.at, 1.0 / collision::UNIT);
-    let (pitch, _) = sim::combat::mind::aim(sim::combat::mind::crosshair(&ps), target);
+    let (pitch, sight_yaw) = sim::combat::mind::aim(sim::combat::mind::crosshair(&ps), target);
     let (_, yaw) = sim::combat::mind::aim(ps.origin, target);
+    // The camera keeps its own yaw, following the line from the crosshair
+    // with its give (`camera_follow`), and turns round the character by
+    // the difference from the character's facing (`camera_tune::steer`).
+    let camera_yaw = lock.camera_yaw.unwrap_or(ps.view[1]);
+    let camera_yaw = camera_follow(camera_yaw, sight_yaw, dt_ms / 1000.0);
+    lock.camera_yaw = Some(camera_yaw);
+    lock.orbit = Some(sim::combat::mind::turn(camera_yaw, yaw));
     lock.aim = Some(Vec2::new(pitch - lift(away(point.at)), yaw));
     lock.point = Some(point.at);
     note(&mut facts, &dump_due, &lock);
@@ -867,10 +901,25 @@ mod probes {
             ("lock_on_acquire_middle", acquire_middle()),
             ("lock_on_swap_pulse", swap_pulse_shape()),
             ("lock_on_next_enemy", next_enemy_nearest()),
+            ("lock_on_camera_give", camera_give()),
             ("lock_on_step_wraps", step_wraps()),
             ("lock_on_flick_direction", flick_direction()),
             ("lock_on_large_points", large_points()),
         ]
+    }
+
+    /// The camera keeps its give across the screen though the character
+    /// faces the enemy squarely: an enemy inside the give is drifted onto
+    /// slowly, one past it caught up with quickly, the right way round.
+    fn camera_give() -> Result<String, String> {
+        let second = 1.0 / 60.0;
+        let inside = camera_follow(0.0, GIVE_YAW_DEG * 0.5, second);
+        let past = camera_follow(0.0, GIVE_YAW_DEG * 4.0, second);
+        let left = camera_follow(0.0, -GIVE_YAW_DEG * 4.0, second);
+        check(
+            inside > 0.0 && past > inside * 10.0 && (left + past).abs() < 1e-4,
+            format!("inside {inside}, past {past}, left {left}"),
+        )
     }
 
     /// The enemy locked onto gone, the lock goes to the nearest other enemy

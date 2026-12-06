@@ -649,6 +649,17 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.zoom -= actions.turn.y * PAD_ZOOM;
         return;
     }
+    // Locked on, the character faces the enemy and the camera turns round
+    // it to the lock's own yaw, which follows the enemy with some give
+    // (`lock_on::LockOn::orbit`).
+    if let Some(yaw) = input.lock.as_deref().and_then(|lock| lock.orbit) {
+        orbit.yaw = yaw;
+        orbit.pitch = 0.0;
+        orbit.standing = false;
+        orbit.running = false;
+        orbit.loose = false;
+        return;
+    }
     let walking = (input.autopilot.as_deref()).is_some_and(|pilot| pilot.command.is_some());
     orbit.turned = if locked {
         Vec2::ZERO
