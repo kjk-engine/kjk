@@ -245,6 +245,9 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if texel.a <= ALPHA_TEST {
         discard;
     }
+@if(OVERDRAW_DEBUG) {
+    return vec4<f32>(0.0, 1.0 / f32(constants::OVERDRAW_SCALE), 0.0, 1.0);
+}
     let flags = u32(grass.shape.w);
     let has_lightmap = (flags & LIGHTMAPPED) != 0u;
     var mapped = vec3<f32>(1.0);

@@ -536,6 +536,9 @@ fn hold_back(
 ) {
     let (extracted, camera, target, resolution) = view.into_inner();
     held.frame = None;
+    if crate::material::overdraw_debug() != 0 {
+        return;
+    }
     let Some(phase) = phases.get_mut(&extracted.retained_view_entity) else {
         return;
     };
