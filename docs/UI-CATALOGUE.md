@@ -234,7 +234,9 @@ play too, but a capture does not record them, so the catalogue never
 draws them. Photo mode hides everything over play but the power wheel
 and its own lines. The stories of play start from a capture. The
 step `feed on` turns a terminal's camera feed on, as the game does
-while a computer conversation shows a camera. The step `photo on`
+while a computer conversation shows a camera. The step `keep asks`
+opens the "Keep these settings?" box over the graphics menu, as the
+game does after a change that slows the world down. The step `photo on`
 turns photo mode on, with the corner lines it first shows. Some layers
 last a fraction of a second in play, or need a second player, so no
 capture holds them. Steps fill them as the game does, with stand-in
