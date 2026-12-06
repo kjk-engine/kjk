@@ -2062,10 +2062,11 @@ pub(super) fn options() -> Vec<Check> {
 /// (`screens::graphics`) has its three tabs, which the bumpers change too,
 /// with the rows of each. The anti-aliasing is two rows: each value of
 /// `display.msaa` is one method and one upscaling tier, and back again. A
-/// step of the method passes the methods this machine does not offer. TAA
-/// and DLSS each come back at their own tier, whatever was chosen between.
-/// A locked row says "(locked)" after
-/// its name, changes nothing, and its description first says why. The
+/// step of the method passes the methods this machine does not offer and
+/// keeps the tier between TAA and DLSS. DLSS has no Native tier, so TAA at
+/// Native comes back at Native after DLSS left at Quality. A locked row
+/// says "(locked)" after its name, changes nothing, and its description
+/// first says why. The
 /// window's mode and size change only when Apply is pressed, and Apply
 /// shows on the Display tab alone. A slider steps its setting and lights its
 /// squares from its normal value. Defaults resets the open tab. The
@@ -2207,6 +2208,7 @@ pub(super) fn display_options() -> Vec<Check> {
             "1",
             "taa",
             "taa_quality",
+            "taa_balanced",
             "dlaa",
             "dlss_quality",
             "dlss_balanced",
@@ -2217,6 +2219,11 @@ pub(super) fn display_options() -> Vec<Check> {
     let mut through_dlss = Vec::new();
     for (now, pressed) in [
         ("taa", vec![Key::Right]),
+        ("dlaa", vec![Key::Right]),
+        ("dlss_quality", vec![Key::Left]),
+        ("dlaa", vec![Key::Left]),
+        ("taa", vec![Key::Down, Key::Right, Key::Up]),
+        ("taa_quality", vec![Key::Right]),
         ("dlaa", vec![Key::Right]),
         ("dlss_quality", vec![Key::Down, Key::Right, Key::Up]),
         ("dlss_balanced", vec![Key::Left]),
@@ -2381,15 +2388,20 @@ pub(super) fn display_options() -> Vec<Check> {
             .and_then(|()| {
                 expect(
                     &format!(
-                        "TAA at Native, through DLSS at Balanced and back, is TAA at Native: {through_dlss:?}"
+                        "TAA at Native, through DLSS and back, is TAA at Native, and a tier chosen under DLSS comes back to TAA: {through_dlss:?}"
                     ),
                     through_dlss
                         == [
                             vec![setting("display.msaa", "dlaa")],
                             vec![setting("display.msaa", "dlss_quality")],
-                            vec![setting("display.msaa", "dlss_balanced")],
                             vec![setting("display.msaa", "dlaa")],
                             vec![setting("display.msaa", "taa")],
+                            vec![setting("display.msaa", "taa_quality")],
+                            vec![setting("display.msaa", "dlaa")],
+                            vec![setting("display.msaa", "dlss_quality")],
+                            vec![setting("display.msaa", "dlss_balanced")],
+                            vec![setting("display.msaa", "dlaa")],
+                            vec![setting("display.msaa", "taa_balanced")],
                         ],
                 )
             })
