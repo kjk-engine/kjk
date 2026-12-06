@@ -93,8 +93,8 @@ pub struct DrawList {
     /// (a layout file's `dock = "left"`, `layout_files::Dock`).
     pub left: bool,
     /// Centred on this share of the window's width and of its height
-    /// rather than on its middle: a popup over a docked screen, centred on
-    /// that screen's glass.
+    /// rather than on its middle. A popup over a docked screen is centred
+    /// so on that screen's glass.
     pub centre: Option<[f32; 2]>,
     pub quads: Vec<Quad>,
     /// The textures whose quads reach the window's sides past the layout's
@@ -117,7 +117,8 @@ pub struct DrawList {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glass {
     /// The menu's quads in the layer, from the first to the one past the
-    /// last: those drawn between the screen's glass and its front.
+    /// last. They are the quads drawn between the screen's glass and its
+    /// front.
     pub quads: (usize, usize),
     /// The screen's left, top, width and height in layout pixels.
     pub rect: [f32; 4],

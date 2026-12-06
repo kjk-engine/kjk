@@ -390,6 +390,10 @@ impl Drawn {
 /// How many frames the screens' image is drawn after a change.
 const REDRAWN: u8 = 3;
 
+/// The name of the layer of the page that fades over the datapad as it
+/// leaves for play (`ui::motion`). No screen of the stack has this name.
+const PAGE_FADING: &str = "page_fading";
+
 pub struct UiViewPlugin {
     assets: std::sync::Mutex<Option<GuiAssets>>,
     pending: std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>,
@@ -1208,7 +1212,7 @@ fn step(
             page_fading_over_datapad
                 .take()
                 .map(|list| ui::over_play::Shown {
-                    screen: "motion".into(),
+                    screen: PAGE_FADING.into(),
                     layout: String::new(),
                     list,
                 }),
@@ -1250,7 +1254,7 @@ fn step(
             for layer in composed
                 .layers
                 .iter_mut()
-                .filter(|layer| layer.screen == "hud")
+                .filter(|layer| layer.screen == ui::over_play::HUD_LAYER)
             {
                 ui::motion::fade(&mut layer.list, hud);
             }
@@ -1754,22 +1758,25 @@ struct WorldRest {
     /// it rests.
     slow: bool,
     /// The times of the last frames that each followed a frame that drew
-    /// the world, in seconds: in play, while the world is live, and while
-    /// the graphics guard times a resting world.
+    /// the world, in seconds. They are kept in play, while the world is
+    /// live, and while the graphics guard times a resting world.
     times: Vec<f32>,
-    /// The settings' revision and the window with which the world was last
-    /// timed too slow to be live. The costs measured at rest do not make it
-    /// live again with the same ones.
-    slow_at: Option<(u32, (f32, f32))>,
-    /// A still of the world is kept while it rests.
+    /// The settings and the window with which the world was last timed too
+    /// slow to be live. The costs measured at rest do not make it live
+    /// again with the same ones.
+    slow_at: Option<Stamp>,
+    /// The world rested in the last frame, so a still of it is kept.
     resting: bool,
     /// The seconds since the world was last drawn.
     since: f32,
+    /// The frames in a row that will draw the world, after a change or a
+    /// redraw at rest.
     frames_to_draw: u8,
+    /// The last frame drew the world, so this frame's time is the world's.
     drew_last: bool,
-    /// The times of the frames since the last redraw began, in seconds,
-    /// and how many of them drew the world.
+    /// The times of the frames since the last redraw began, in seconds.
     cycle: Vec<f32>,
+    /// How many of the frames in `cycle` drew the world.
     cycle_drawn: usize,
     /// The seconds a frame that draws the world costs over one that does
     /// not, as measured in the last `COSTS_KEPT` redraws. Their middle is
@@ -1781,34 +1788,47 @@ struct WorldRest {
     fresh: usize,
     /// The middle time of a frame of the menu alone, in seconds.
     menu: f32,
-    /// The settings' revision and the window of the last frame. A change to
-    /// either draws the world again.
+    /// The settings and the window of the last frame. A change to either
+    /// draws the world again.
+    stamp: Stamp,
+}
+
+/// The settings' revision and the window's size in one frame.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Stamp {
     revision: u32,
     window: (f32, f32),
 }
 
+/// What changed since the last frame (`WorldRest::note_frame`).
+struct Changed {
+    settings: bool,
+    window: bool,
+}
+
 impl WorldRest {
-    /// Notes a frame that took `dt` seconds, and returns whether the
-    /// settings and whether the window changed since the last one. A frame
-    /// is timed when the frame before it drew the world, unless the world
-    /// rests beside the menu and the graphics guard does not time it
-    /// (`timing`). The frames timed are forgotten while a change waits for
-    /// its shaders (`settling`).
+    /// Notes a frame that took `dt` seconds, and returns what changed
+    /// since the last one. A frame is timed when the frame before it drew
+    /// the world. It is not timed when the world rests beside the menu and
+    /// the graphics guard does not time it. The frames timed are forgotten
+    /// while a change waits for its shaders.
     fn note_frame(
         &mut self,
         dt: f32,
-        (revision, window): (u32, (f32, f32)),
+        stamp: Stamp,
         docked: bool,
-        (timing, settling): (bool, bool),
-    ) -> (bool, bool) {
-        let changed = (self.revision != revision, self.window != window);
-        if changed.0 || changed.1 {
-            self.revision = revision;
-            self.window = window;
+        measuring: &crate::graphics_guard::Measuring,
+    ) -> Changed {
+        let changed = Changed {
+            settings: self.stamp.revision != stamp.revision,
+            window: self.stamp.window != stamp.window,
+        };
+        if changed.settings || changed.window {
+            self.stamp = stamp;
             self.times.clear();
             self.fresh = 0;
         }
-        if settling || docked && self.slow && !timing {
+        if measuring.settling || docked && self.slow && !measuring.timing {
             self.times.clear();
         } else if self.drew_last {
             if self.times.len() >= LIVE_FRAMES {
@@ -1825,7 +1845,7 @@ impl WorldRest {
         let timed = self.times.len() >= LEAST_LIVE_FRAMES
             && (self.times.len() >= LIVE_FRAMES || self.times.iter().sum::<f32>() >= LIVE_TIME);
         let frame = timed.then(|| crate::graphics_guard::median(&self.times));
-        let now = Some((self.revision, self.window));
+        let now = Some(self.stamp);
         if !self.slow {
             if frame.is_some_and(|frame| frame > REST_ABOVE) {
                 self.slow = true;
@@ -1956,15 +1976,22 @@ fn rest_scene(
         && ui.stack.docked_width(ui.floating.window).is_some()
         && !motion.is_some_and(|motion| motion.live());
     let dt = time.delta_secs();
-    let (timing, settling) = measuring.map_or((false, false), |measuring| {
-        (measuring.timing, measuring.settling)
-    });
-    let (revised, resized) = rest.note_frame(
-        dt,
-        (ui.settings_revision, ui.floating.window),
-        docked,
-        (timing, settling),
-    );
+    let measuring = measuring
+        .as_deref()
+        .cloned()
+        .unwrap_or(crate::graphics_guard::Measuring {
+            timing: false,
+            settling: false,
+        });
+    let (timing, settling) = (measuring.timing, measuring.settling);
+    let stamp = Stamp {
+        revision: ui.settings_revision,
+        window: ui.floating.window,
+    };
+    let Changed {
+        settings: revised,
+        window: resized,
+    } = rest.note_frame(dt, stamp, docked, &measuring);
     let (active, keep, still) = if !docked {
         rest.stop_resting();
         let active = !(ui.stack.covers_world() && !held);
@@ -2630,11 +2657,13 @@ pub fn hide_probes() -> sim::probe::Checks {
 /// world of a game others can join.
 #[cfg(feature = "probes")]
 pub fn world_rest_probes() -> sim::probe::Checks {
-    const NOW: (u32, (f32, f32)) = (1, (1920.0, 1080.0));
+    const NOW: Stamp = Stamp {
+        revision: 1,
+        window: (1920.0, 1080.0),
+    };
     let start = |slow: bool| WorldRest {
         slow,
-        revision: NOW.0,
-        window: NOW.1,
+        stamp: NOW,
         drew_last: true,
         ..WorldRest::default()
     };
@@ -2665,7 +2694,7 @@ pub fn world_rest_probes() -> sim::probe::Checks {
     graphics.open("options_graphics", &playing);
     let mut keep = Stack::new(ui::screens::open);
     keep.open("options_graphics", &playing);
-    keep.open(ui::screens::graphics::KEEP_SETTINGS, &playing);
+    keep.open(ui::screens::keep_settings::KEEP_SETTINGS, &playing);
     let mut none = Stack::new(ui::screens::open);
     none.open("computer", &playing);
     let holds = |hosting: bool, stack: &Stack| crate::sim_host::menu_holds_world(hosting, stack);
@@ -2768,7 +2797,10 @@ pub fn world_rest_probes() -> sim::probe::Checks {
                     rest.judge()
                 };
                 let same = measured(Some(NOW));
-                let other = measured(Some((NOW.0 - 1, NOW.1)));
+                let other = measured(Some(Stamp {
+                    revision: NOW.revision - 1,
+                    ..NOW
+                }));
                 sim::probe::check(
                     !same && other,
                     format!("live under the settings timed slow {same}, under others {other}"),

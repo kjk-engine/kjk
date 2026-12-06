@@ -345,6 +345,14 @@ pub struct ListView {
     pub foot: i32,
 }
 
+impl ListView {
+    /// Whether the list shows words to read, each row as tall as its
+    /// lines, rather than rows to pick or the credits' roll.
+    pub fn reads(&self) -> bool {
+        self.fit && !self.pick && self.roll.is_none()
+    }
+}
+
 /// How a control's or a list row's usual look is changed. Any of these may
 /// be set together.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -1401,7 +1409,8 @@ impl<'a> Painter<'a> {
         else {
             return;
         };
-        let read = (view.fit && !view.pick && view.roll.is_none())
+        let read = view
+            .reads()
             .then(|| read_proto(&mut *self.textures, self.source, list, proto, view));
         let (proto, room) = match &read {
             Some((proto, room)) => (proto, *room),
@@ -1536,7 +1545,7 @@ impl<'a> Painter<'a> {
             }
         }
         if let Some(bar) = list.scrollbar.as_deref() {
-            if view.fit && !view.pick && view.roll.is_none() {
+            if view.reads() {
                 // Read words: the bar measures them in layout pixels.
                 let heights: Vec<i32> = view
                     .rows

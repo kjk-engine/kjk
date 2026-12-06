@@ -259,13 +259,13 @@ impl Screen for Message {
 }
 
 impl Message {
-    /// `confirm` laid out evenly about its words and its two buttons, once
-    /// `fit_drawn` has grown it. The list is as tall as the words with as
-    /// much room under them as over them, and its rows have as much room on
-    /// the right as on the left, so the words are centred across the box.
-    /// The two buttons are as tall as the taller of them and centred
-    /// across. The room under the list and under the last button is the
-    /// room over the list. The box keeps its middle.
+    /// Lays out `confirm` evenly about its words and its two buttons, once
+    /// `fit_drawn` has grown it. The list is as tall as the words, with as
+    /// much room under them as over them. Its rows have as much room on the
+    /// right as on the left, so the words are centred across the box. The
+    /// two buttons are as tall as the taller of them, and they are centred
+    /// across. The room under the list and the room under the last button
+    /// are the same as the room over the list. The box keeps its middle.
     pub fn even(&self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
         let Some(lines) = &self.lines else {
             return;

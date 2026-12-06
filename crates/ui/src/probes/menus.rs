@@ -3156,6 +3156,9 @@ pub(super) fn graphics_keeps_tab() -> Vec<Check> {
     })]
 }
 
+/// The windows the datapad's probes lay it out in: 16:10, 1080p and 4K.
+const DATAPAD_WINDOWS: [(f32, f32); 3] = [(1280.0, 800.0), (1920.0, 1080.0), (3840.0, 2160.0)];
+
 /// The graphics menu's layout file `name` (`kjk:graphics_datapad` or
 /// `kjk:graphics_page`), each KOTOR part it copies a bare label.
 fn graphics_file_layout(name: &str) -> Result<Gui, String> {
@@ -3305,7 +3308,7 @@ pub(super) fn graphics_datapad_grid() -> Vec<Check> {
     let mut off = Vec::new();
     let mut measured = 0;
     for text in [1.0, 1.5] {
-        for window in [(1280.0, 800.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+        for window in DATAPAD_WINDOWS {
             let mut assets = Fake::new();
             assets.font = std::sync::Arc::new(letters.scaled(text));
             assets
@@ -3499,7 +3502,7 @@ pub(super) fn graphics_sliders_on_line() -> Vec<Check> {
     let mut off = Vec::new();
     let mut measured = 0;
     for text in [1.0, 1.5] {
-        for window in [(1280.0, 800.0), (1920.0, 1080.0), (3840.0, 2160.0)] {
+        for window in DATAPAD_WINDOWS {
             for in_play in [true, false] {
                 let mut assets = Fake::new();
                 assets.font = std::sync::Arc::new(letters.scaled(text));
