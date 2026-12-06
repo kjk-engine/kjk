@@ -262,7 +262,10 @@ fn resolve_shader(
                 .record_pipeline(pipeline, id);
             Ok(module)
         } else {
-            let compiled = cache.compile_uncached(id, shader_defs);
+            let compiled = {
+                let _span = bevy_log::info_span!("shader module").entered();
+                cache.compile_uncached(id, shader_defs)
+            };
             drop(cache);
             match compiled {
                 Ok((module, deps)) => {
@@ -995,6 +998,11 @@ impl PipelineCache {
     fn process_pipeline(&mut self, cached_pipeline: &mut CachedPipeline, id: usize) {
         match &mut cached_pipeline.state {
             CachedPipelineState::Queued => {
+                let _span = bevy_log::info_span!(
+                    "create pipeline",
+                    name = cached_pipeline_label(&cached_pipeline.descriptor)
+                )
+                .entered();
                 cached_pipeline.state = match &cached_pipeline.descriptor {
                     PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
                         self.start_create_render_pipeline(id, *descriptor.clone())
@@ -1097,6 +1105,15 @@ impl PipelineCache {
             }
         }
     }
+}
+
+fn cached_pipeline_label(descriptor: &PipelineDescriptor) -> &str {
+    let label = match descriptor {
+        PipelineDescriptor::RenderPipelineDescriptor(descriptor) => &descriptor.label,
+        PipelineDescriptor::ComputePipelineDescriptor(descriptor) => &descriptor.label,
+        PipelineDescriptor::MeshPipelineDescriptor(descriptor) => &descriptor.label,
+    };
+    label.as_deref().unwrap_or("(no label)")
 }
 
 fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
