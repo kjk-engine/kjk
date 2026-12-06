@@ -1866,25 +1866,25 @@ flies, spinning, where the snapshots have it. Dumps list each character's
 weapons and lit blades (`characters.roster`), `blade_ends` the blades
 drawn.
 
-A blade is drawn as a round capsule (`game::saber_capsule`), from JA's own
-core and glow textures. For each pixel, the shader finds where the eye's ray
-passes closest to the blade's line, from the emitter to the tip. The core is
-the core texture across the blade by the distance from that line, as JA's
-core quad showed it across its width. The glow is the sum of JA's glow
-sprites along the blade, each the glow texture by the distance from its
-centre, taken at 8 points near the ray. So seen from the side the blade is
-JA's, with the same widths, colours, softness and jitter, and a mod's own
-blade textures carry over. Seen from any other side it stays round. Near
-the emitter the glow's sprites shrink to a quarter of their size, so the
-glow ends in a small rounded cap at the emitter instead of reaching back
-over the hilt and the hand. The sprites reach their full size two sprite
-radii along the blade. When the camera has a depth prepass (for soft particles, ambient
-occlusion or temporal anti-aliasing), the blade hides behind what is nearer
-by it, and its glow fades smoothly where a thumb or the hilt stands in front
-of the blade. Without one (multi-sample anti-aliasing), the shader writes
-its own depth and the depth test hides it. `KJK_SABER_BLADE=sprites` draws
-JA's own blade instead (camera-facing glow sprites from the tip to the hilt
-and a core quad), to compare.
+A blade is drawn as two tubes of glowing haze around the blade's line
+(`game::saber_capsule`): a thin core and a wide glow. For each pixel, the
+shader steps the eye's ray through each tube and adds up its density. The
+core's density is JA's core texture by the distance from the blade's line,
+and the glow's is JA's glow texture. Seen from the side, this adds up to
+JA's core quad and glow sprites, so the blade keeps JA's widths, colours,
+softness and jitter, and a mod's own blade textures carry over. Seen down
+the blade, the ray crosses more of each tube, and the tubes round over at
+the tip and at the emitter. Nothing glows behind the emitter, so no glow
+reaches back over the hilt and the hand.
+
+The steps stop at the scene's depth, so the hilt and the hand hide the part
+of the blade behind them and leave the part in front. A lit blade asks for
+a depth prepass, and the shader reads it under multi-sample anti-aliasing
+too. The core and the glow are also drawn separately, each depth tested
+where the ray enters its tube, so walls still hide the blade when the GPU
+load check drops the prepass. `KJK_SABER_BLADE=sprites` draws JA's own
+blade instead (camera-facing glow sprites from the tip to the hilt and a
+core quad), to compare.
 
 A KOTOR lightsaber can be drawn with a JA hilt instead (the base game's or
 a mod folder's, `docs/VFS.md`; `kjk sabers` lists them; the options offer

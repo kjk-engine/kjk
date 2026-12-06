@@ -3338,13 +3338,14 @@ impl<'t> Spawner<'t> {
         }
         let capsule = (!spec.trail_only && shipped.is_empty() && crate::saber_capsule::enabled())
             .then(|| {
+                let material = crate::saber_capsule::CapsuleMaterial {
+                    glow: self.textures.get(spec.glow.as_str()).cloned(),
+                    core: self.textures.get(spec.core.as_str()).cloned(),
+                    ..Default::default()
+                };
                 (
                     stores.meshes.add(blade_mesh(Vec::new(), Vec::new())),
-                    stores.capsules.add(crate::saber_capsule::CapsuleMaterial {
-                        glow: self.textures.get(spec.glow.as_str()).cloned(),
-                        core: self.textures.get(spec.core.as_str()).cloned(),
-                        ..Default::default()
-                    }),
+                    crate::saber_capsule::Part::ALL.map(|_| stores.capsules.add(material.clone())),
                 )
             });
         if !spec.trail_only && shipped.is_empty() && capsule.is_none() {
@@ -3377,7 +3378,8 @@ impl<'t> Spawner<'t> {
                         .id();
                     glow_entities.push(id);
                 }
-                if let Some((mesh, material)) = &capsule {
+                for material in capsule.iter().flat_map(|(_, parts)| parts) {
+                    let mesh = &capsule.as_ref().expect("a capsule part has a capsule").0;
                     let id = blade
                         .spawn((
                             Mesh3d(mesh.clone()),
@@ -5055,8 +5057,12 @@ struct Blade {
     /// How far the shipped blade's core reaches (`BladeSpec::reach`).
     reach: f32,
     /// The blade drawn as a capsule instead of the glow and core
-    /// (`saber_capsule`): its box and its material.
-    capsule: Option<(Handle<Mesh>, Handle<crate::saber_capsule::CapsuleMaterial>)>,
+    /// (`saber_capsule`): its box, and a material for each part
+    /// (`saber_capsule::Part::ALL`).
+    capsule: Option<(
+        Handle<Mesh>,
+        [Handle<crate::saber_capsule::CapsuleMaterial>; 2],
+    )>,
     /// KOTOR's own colour the capsule recolours JA's textures to
     /// (`BladeSpec::own`).
     own: Option<[f32; 3]>,
@@ -5818,7 +5824,7 @@ fn draw_blades(
 
         // A capsule: its box, and JA's sprite and core sizes, jittering as
         // they do below.
-        if let Some((mesh, material)) = &blade.capsule {
+        if let Some((mesh, parts)) = &blade.capsule {
             use crate::saber_capsule::{self as capsule, Capsule};
             let r = (blade.radius - range + flicker(seconds, salt) * range) * fatter * unit;
             let w = (blade.radius / 3.0 + flicker(seconds, salt + 2) * range) * fatter * unit;
@@ -5839,12 +5845,18 @@ fn draw_blades(
                     .own
                     .map_or(Vec4::ZERO, |own| Vec3::from_array(own).extend(1.0)),
                 scale: Vec4::new(core_glow, glow, 0.0, unit),
-                growth: Vec4::new(fatter, 0.0, 0.0, 0.0),
+                part: Vec4::ZERO,
             };
-            if let Some(mut made) = capsules.get_mut(material)
-                && made.capsule != wanted
-            {
-                made.capsule = wanted;
+            for (part, material) in capsule::Part::ALL.into_iter().zip(parts) {
+                let wanted = Capsule {
+                    part: Vec4::X * (part as u32 as f32),
+                    ..wanted
+                };
+                if let Some(mut made) = capsules.get_mut(material)
+                    && made.capsule != wanted
+                {
+                    made.capsule = wanted;
+                }
             }
             continue;
         }

@@ -1,34 +1,27 @@
-//! A lightsaber blade drawn as a round capsule (`saber_capsule.wesl`), in
-//! place of JA's camera-facing glow sprites and core quad
-//! (`scene::draw_blades`). JA's sprites are flat cards on the blade's line:
-//! the last ones and a larger one at the hilt reached back past the
-//! emitter, so the glow showed around the hilt and over the hand, a thumb
-//! across the blade cut the cards along a hard line, and seen down its
-//! length the blade looked flat. `KJK_SABER_BLADE=sprites` draws JA's
+//! A lightsaber blade drawn as two tubes of glowing haze
+//! (`saber_capsule.wesl`), in place of JA's camera-facing glow sprites and
+//! core quad (`scene::draw_blades`). JA's sprites are flat cards on the
+//! blade's line: the last ones and a larger one at the hilt reached back
+//! past the emitter, so the glow showed around the hilt and over the hand,
+//! a thumb across the blade cut the cards along a hard line, and seen down
+//! its length the blade looked flat. `KJK_SABER_BLADE=sprites` draws JA's
 //! sprites again, to compare.
 //!
-//! The blade is one box around the blade and its glow. For each pixel, the
-//! shader finds where the eye's ray passes closest to the blade's line,
-//! from the emitter to the tip, and draws the blade from JA's own textures
-//! as JA's quads showed them. The core is the core texture across the
-//! blade by the distance from the line, as JA's core quad showed it across
-//! its width. The glow is the sum of JA's glow sprites along the blade,
-//! each the glow texture by the distance from its centre, at a few points
-//! near the ray. So seen from the side the blade is JA's, with the same
-//! widths, colours and softness, and a mod's own blade textures carry over.
-//! Seen from any other side it stays round. Near the emitter the glow
-//! narrows to a rounded end, instead of reaching back over the hilt and the
-//! hand.
+//! The blade is a thin core and a wide glow around the blade's line, from
+//! the emitter to the tip. For each pixel the shader steps the eye's ray
+//! through each tube and adds up its density: JA's core or glow texture by
+//! the distance from the line. Seen from the side this adds up to JA's core
+//! quad and glow sprites, with the same widths, colours and softness, and a
+//! mod's own blade textures carry over. Seen down the blade the ray crosses
+//! more of each tube, and the tubes round over at the tip and the emitter.
+//! Nothing glows behind the emitter, so no glow reaches into the hilt.
 //!
-//! The shader reads the depth prepass and hides the core behind what is
-//! nearer, and fades the glow where something stands in front of the
-//! blade's nearest point. A thumb across the blade then cuts the core along
-//! its real shape, and the glow fades over it smoothly. The blade asks for
-//! no prepass of its own. The box is also depth tested, at the nearest
-//! depth the shader could show, because the prepass is empty when the GPU
-//! load check drops it. A camera without a single-sampled prepass
-//! (multi-sample anti-aliasing, or no effect that needs it) tests the depth
-//! of the core or of the glow's nearest point.
+//! The steps stop at what the depth prepass holds nearer, so the hilt and
+//! the hand hide the parts of the tubes behind them and leave the parts in
+//! front. A lit blade asks for the prepass (`need_depth`), and the shader
+//! reads its first sample under multi-sample anti-aliasing. Each tube is
+//! also drawn on its own and depth tested where the ray enters it (`Part`),
+//! because the prepass is empty when the GPU load check drops it.
 
 use std::sync::OnceLock;
 
@@ -42,8 +35,25 @@ use bevy::render::render_resource::{
 use bevy::shader::ShaderRef;
 
 use crate::material::{self, Surface};
+use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 
 pub(crate) const SHADER: Handle<Shader> = uuid_handle!("3c9e1f42-7a58-4d06-9b2e-58d1c6a0e7f3");
+
+/// The two draws of a blade. A pixel holds one depth, and the core and the
+/// glow each need their own: where the ray enters its tube. A blade's first
+/// centimetre can sit inside the emitter, with the core poking out of the
+/// metal. One depth for both then cut the glow off at the metal, beside the
+/// core it should wrap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Part {
+    Core = 1,
+    Glow = 2,
+}
+
+impl Part {
+    pub const ALL: [Part; 2] = [Part::Core, Part::Glow];
+}
 
 /// Whether blades are drawn as capsules: unless `KJK_SABER_BLADE=sprites`.
 pub fn enabled() -> bool {
@@ -63,7 +73,26 @@ impl Plugin for SaberCapsulePlugin {
             "saber_capsule.wesl",
             crate::shader_checks::wesl
         );
-        app.add_plugins(MaterialPlugin::<CapsuleMaterial>::default());
+        app.add_plugins(MaterialPlugin::<CapsuleMaterial>::default())
+            .add_systems(Last, need_depth.in_set(DeclarePrepassNeeds));
+    }
+}
+
+/// While a blade is lit, the glow's shell needs the scene's depth to stop at
+/// what stands in front of it, such as the hilt and the hand.
+fn need_depth(
+    mut needs: ResMut<PrepassNeeds>,
+    blades: Query<&ViewVisibility, With<MeshMaterial3d<CapsuleMaterial>>>,
+) {
+    if blades.iter().any(|seen| seen.get()) {
+        needs.declare(
+            "lightsaber blades",
+            Need {
+                depth: DepthCoverage::Full,
+                normals: false,
+                motion: false,
+            },
+        );
     }
 }
 
@@ -81,9 +110,8 @@ pub struct Capsule {
     /// and `scene::BLADE_GLOW` under Enhanced), z: unused, w: how far JA's
     /// core quad reached behind the emitter (metres).
     pub scale: Vec4,
-    /// x: how many times thicker the blade is drawn while it grows or
-    /// shrinks (`scene::draw_blades`).
-    pub growth: Vec4,
+    /// x: the `Part` this draw is.
+    pub part: Vec4,
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug, Default)]
