@@ -5,7 +5,7 @@
 //! While the menu is docked beside the world, the game times the frames
 //! that draw the world. When a change the player makes in the menu leaves
 //! those frames at least twice as long as when the menu opened, the game asks
-//! "Keep these settings?" (`ui::screens::graphics::KeepSettings`) and
+//! "Keep these settings?" (`ui::screens::keep_settings::KeepSettings`) and
 //! counts `ASK_FOR` seconds down. Keep keeps the change. Undo, Back or the
 //! end of the countdown puts back every graphics setting as it was before
 //! the change, the settings a preset or Defaults bundles too, and the menu
@@ -34,7 +34,8 @@ use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use ui::intent::Intent;
-use ui::screens::graphics::{KEEP_SETTINGS, keys};
+use ui::screens::graphics::keys;
+use ui::screens::keep_settings::KEEP_SETTINGS;
 
 use crate::ui_view::{Ui, UiIntents, world_docked};
 

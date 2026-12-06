@@ -16,7 +16,7 @@ use kjk_game::story_stage::{Scene, Staged};
 use ui::input::{Key, UiInput};
 use ui::intent::Intent;
 use ui::screen::Stack;
-use ui::screens::graphics::KEEP_SETTINGS;
+use ui::screens::keep_settings::KEEP_SETTINGS;
 use ui::vm::ViewModel;
 use vfs::{Discovery, Game};
 

@@ -231,7 +231,7 @@ pub const STEPS: &[Form] = &[
         stage.vm.keep_graphics = Some(12.0);
         stage
             .stack
-            .open(crate::screens::graphics::KEEP_SETTINGS, stage.vm);
+            .open(crate::screens::keep_settings::KEEP_SETTINGS, stage.vm);
         Ok(None)
     }),
     // Photo mode on, its corner lines as it first shows them.
