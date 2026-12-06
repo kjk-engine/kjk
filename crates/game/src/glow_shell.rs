@@ -82,10 +82,13 @@ pub struct GlowMaterial {
     /// A hologram's depth shell (`Glow::hologram_material`): drawn with the
     /// opaque meshes, writing depth and no colour.
     depth_only: bool,
-    /// A body in front of a target in the glow's mask
-    /// (`GlowMaterial::occluder`): drawn with the opaque meshes, writing
-    /// depth and its tint, unblended.
+    /// A surface of the scene in the glow's mask (`GlowMaterial::occluder`):
+    /// drawn with the opaque meshes, writing depth and its colour, unblended.
     solid: bool,
+    /// Drawn into the target glow's mask (`target_glow`): its tint's red
+    /// and green as they are, and its blue and alpha times how far the
+    /// surface is from the camera (metres).
+    mask: bool,
 }
 
 impl GlowMaterial {
@@ -111,6 +114,7 @@ impl GlowMaterial {
             surface,
             depth_only,
             solid: false,
+            mask: false,
         };
         let glow = Vec4::new(PUSH_M, 0.0, 0.0, 0.0);
         let hologram = Vec4::new(0.0, 0.0, 0.0, 1.0);
@@ -127,7 +131,7 @@ impl GlowMaterial {
 
     /// Index into `GlowMaterial::stand_ins()` for pipeline warm-up.
     pub(crate) fn warmup_index(&self) -> Option<usize> {
-        if self.solid {
+        if self.solid || self.mask {
             None
         } else if self.distorts() {
             Some(Surface::ALL.len())
@@ -139,7 +143,10 @@ impl GlowMaterial {
     }
 
     /// A target's outline in the glow's mask (`target_glow`): the mesh as
-    /// it is drawn, not pushed out, in `tint`, added to what the mask holds.
+    /// it is drawn, not pushed out, added to what the mask holds: `tint`'s
+    /// red and green as they are, its blue times the surface's distance from
+    /// the camera. Hidden behind the scene's surfaces (`occluder`), it shows
+    /// only where the target is seen.
     pub fn silhouette(tint: Vec4) -> GlowMaterial {
         GlowMaterial {
             push: Vec4::ZERO,
@@ -149,24 +156,27 @@ impl GlowMaterial {
             surface: Surface::AddOne,
             depth_only: false,
             solid: false,
+            mask: true,
             sway: crate::dangly::SWAY,
         }
     }
 
-    /// A body that may stand in front of the target, in the glow's mask
-    /// (`target_glow`): the mesh as it is drawn, opaque, writing depth and
-    /// the mask's blue channel. The target's outline is hidden behind it,
-    /// and the glow is not painted where it shows, so the glow is never
-    /// drawn over someone standing in front of the target.
+    /// A surface of the scene that is not the target, in the glow's mask
+    /// (`target_glow`): the mesh as it is drawn, opaque, writing depth and,
+    /// in the mask's alpha, its distance from the camera. The target's
+    /// outline is hidden behind it, and the glow is not painted over a
+    /// surface nearer than the outline it comes from, so it never shows in
+    /// front of a wall or of someone standing before the target.
     pub fn occluder() -> GlowMaterial {
         GlowMaterial {
             push: Vec4::ZERO,
             texture: None,
-            tint: Vec4::new(0.0, 0.0, 1.0, 1.0),
+            tint: Vec4::new(0.0, 0.0, 0.0, 1.0),
             filter: None,
             surface: Surface::Blend,
             depth_only: false,
             solid: true,
+            mask: true,
             sway: crate::dangly::SWAY,
         }
     }
@@ -182,6 +192,7 @@ impl GlowMaterial {
             surface,
             depth_only: false,
             solid: false,
+            mask: false,
             sway: crate::dangly::SWAY,
         }
     }
@@ -215,6 +226,7 @@ pub struct GlowKey {
     hologram: bool,
     depth_only: bool,
     solid: bool,
+    mask: bool,
 }
 
 impl From<&GlowMaterial> for GlowKey {
@@ -224,6 +236,7 @@ impl From<&GlowMaterial> for GlowKey {
             hologram: material.hologram(),
             depth_only: material.depth_only,
             solid: material.solid,
+            mask: material.mask,
         }
     }
 }
@@ -272,6 +285,9 @@ impl Material for GlowMaterial {
         let depth_only = key.bind_group_data.depth_only;
         let solid = key.bind_group_data.solid;
         if let Some(fragment) = descriptor.fragment.as_mut() {
+            if key.bind_group_data.mask {
+                fragment.shader_defs.push("GLOW_MASK".into());
+            }
             for target in fragment.targets.iter_mut().flatten() {
                 if depth_only {
                     target.blend = None;
@@ -376,6 +392,7 @@ impl Glow {
             surface,
             depth_only: false,
             solid: false,
+            mask: false,
             sway: crate::dangly::SWAY,
         });
         Glow::of(material, (frames, fps))
@@ -393,6 +410,7 @@ impl Glow {
             surface: Surface::Blend,
             depth_only: false,
             solid: false,
+            mask: false,
             sway: crate::dangly::SWAY,
         });
         Glow {
@@ -427,6 +445,7 @@ impl Glow {
             surface: Surface::Blend,
             depth_only,
             solid: false,
+            mask: false,
             sway: crate::dangly::SWAY,
         }
     }

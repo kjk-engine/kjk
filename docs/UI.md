@@ -1763,28 +1763,37 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   sight) and does what the use key does; the games' scripts see their
   usual events (`OnOpen`, `OnUsed`, `ScriptDialogue`, `OnClick`, …).
 
-  The target glow (`target_glow`) takes the reticle's place while the
-  Reticle option "Vanilla Reticle Appearance With Non-enemies" or
-  "Vanilla Reticle Appearance With Enemies" is off, for a target of that
-  kind. It is a thin glow round the outline of the target's drawn model:
-  blue round a door, container, corpse or character that is not hostile,
-  and red round a hostile one. It looks like light coming off the target,
-  but it lights nothing. It is strongest at the outline and fades to
-  nothing about 14 pixels out at a 1080-high window, and it is never
-  opaque (at most 75%). A new target's glow fades in over a quarter of a
-  second. The glow of the target the player looked at before fades out
-  over a quarter of a second at the same time.
+  The target glow (`target_glow`) takes the reticle's place for a target
+  that is not hostile while the Reticle option "Vanilla Reticle
+  Appearance With Non-enemies" is off, and for a hostile one while "Enemy
+  reticle style" is Glow. It is a thin glow round the outline of the
+  target's drawn model, in the HUD's own colours: the interface colour
+  (`ui::skin::interface_colour`, KOTOR 1's blue and KOTOR 2's green) round
+  a door, container, corpse or character that is not hostile, and the red
+  of a hostile target's name and bar (`ui::screens::hud::HOSTILE`) round a
+  hostile one. It looks like light coming off the target, but it lights
+  nothing. It is strongest at the outline and fades to nothing about 8
+  pixels out at a 1080-high window, and it is never opaque (at most 75%).
+  A new target's glow fades in over a quarter of a second. The glow of the
+  target the player looked at before fades out over a quarter of a second
+  at the same time.
 
   Each of the target's meshes gets a copy of itself on a layer of its own
-  (`target_glow::MASK_LAYER`). A camera of the glow's own follows the
-  scene's camera and draws only those copies into a mask at half the
-  window's size, the fading-in target in one channel and the fading-out
-  target in another. The pass that puts the screens over the world
-  (`ui_composite.wgsl`) spreads the mask out on three rings round each
-  pixel and shines the glow's colour on the world outside the outline,
-  under the screens, as the low health vignette is drawn. A mesh that
-  only adds light (a glow, a flame, a blade) is not part of the outline.
-  The glow is drawn round the parts of the target that walls hide too.
+  (`target_glow::MASK_LAYER`), and so does every other solid mesh of the
+  scene, as an occluder. A camera of the glow's own follows the scene's
+  camera and draws those copies into a mask of floats at the window's
+  size, with four samples a pixel: the fading-in target in one channel,
+  the fading-out target in another, the target's distance from the camera
+  in a third, and the nearest occluder's distance in the fourth. The
+  target is hidden wherever an occluder stands in front of it. The pass
+  that puts the screens over the world (`ui_composite.wgsl`) spreads the
+  mask out on three rings round each pixel and shines the glow's colour on
+  the world outside the outline, under the screens, as the low health
+  vignette is drawn. A ring's tap counts only while the surface at the
+  pixel is no nearer than the outline it reads, so the glow never shows in
+  front of a wall or of someone standing before the target, the player's
+  own head included. A mesh that only adds light (a glow, a flame, a
+  blade) is not part of the outline.
 
 Approved tests: `use_actions`, `use_scripts`, `use_walk`; the block's
 checks are in `gui_layouts`.

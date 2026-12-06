@@ -10,14 +10,19 @@
 //! 1. Each mesh of the target's model gets a copy of itself, sharing its
 //!    mesh and skin (`glow_shell::GlowMaterial::silhouette`). The copies are
 //!    on a layer of their own (`MASK_LAYER`), which the scene's camera does
-//!    not draw.
+//!    not draw. Every other solid mesh of the scene gets an occluder copy
+//!    (`GlowMaterial::occluder`, `occlude`).
 //! 2. A camera of the glow's own (`MaskCamera`) follows the scene's camera
-//!    and draws only those copies, at half the window's size, into an image
-//!    (the mask). The target that fades in writes the mask's red channel or
-//!    its green one, and the target that fades out writes the other.
+//!    and draws only those copies, at the window's size with four samples a
+//!    pixel, into an image of floats (the mask). The occluders write how far
+//!    away they are, and hide the target where they stand in front of it.
+//!    The target that fades in writes the mask's red channel or its green
+//!    one, and the target that fades out writes the other. Both write the
+//!    target's distance in the blue channel.
 //! 3. The pass that puts the screens over the world reads the mask. Outside
 //!    the target's outline, it spreads the mask out and paints the glow's
-//!    colour there: blue round a target that is not hostile and red round a
+//!    colour there, but not over a surface nearer than the outline the glow
+//!    comes from: blue round a target that is not hostile and red round a
 //!    hostile one. The glow is strongest at the outline and fades to
 //!    nothing a few pixels out, and it is never opaque.
 //!
@@ -42,12 +47,17 @@ pub const MASK_LAYER: usize = 23;
 /// How long a glow takes to fade in, and to fade out (seconds).
 pub const FADE_SECONDS: f32 = 0.25;
 
-/// The glow round a target that is not hostile: a light blue, in the
-/// world's stored (gamma-encoded) values.
-pub const FRIENDLY_GLOW: [f32; 3] = [0.35, 0.7, 1.0];
+/// The glow round a target that is not hostile in `game`, in the world's
+/// stored (gamma-encoded) values: the colour the game's screens and HUD
+/// are drawn in (`ui::skin::interface_colour`), KOTOR 1's blue and KOTOR
+/// 2's green.
+pub fn friendly_glow(game: vfs::Game) -> [f32; 3] {
+    ui::skin::interface_colour(game != vfs::Game::Kotor2)
+}
 
-/// The glow round a hostile target: a warm red, in stored values.
-pub const HOSTILE_GLOW: [f32; 3] = [1.0, 0.2, 0.12];
+/// The glow round a hostile target, in stored values: the red the HUD
+/// draws a hostile target's name and bar in (`ui::screens::hud::HOSTILE`).
+pub const HOSTILE_GLOW: [f32; 3] = ui::screens::hud::HOSTILE;
 
 /// What the glow is drawn round this frame, which `target_view::project`
 /// works out: the entity whose descendants are the target's meshes, and
@@ -97,10 +107,9 @@ impl Slot {
 #[derive(Resource)]
 struct Glows {
     slots: [Slot; 2],
-    /// Each drawn body that is not a glowing target, and the depth-only
-    /// copies of its meshes (the mesh, its copy) that hide the target's
-    /// outline wherever the body stands in front of it.
-    occluders: std::collections::BTreeMap<Entity, Vec<(Entity, Entity)>>,
+    /// Each solid mesh of the scene that is not part of a glowing target,
+    /// and its occluder copy in the mask (`occlude`).
+    occluders: std::collections::HashMap<Entity, Entity>,
     /// The occluders' material (`GlowMaterial::occluder`).
     occluder: Option<Handle<GlowMaterial>>,
     camera: Option<Entity>,
@@ -111,7 +120,7 @@ impl Default for Glows {
     fn default() -> Glows {
         Glows {
             slots: [Slot::empty(), Slot::empty()],
-            occluders: std::collections::BTreeMap::new(),
+            occluders: std::collections::HashMap::new(),
             occluder: None,
             camera: None,
             mask: None,
@@ -185,10 +194,19 @@ fn fade(
         ResMut<Assets<Image>>,
     ),
     mut composites: Query<&mut UiComposite>,
-    (mut cameras, roots): (
+    (mut cameras, ui): (
         Query<&mut Camera, With<MaskCamera>>,
-        Option<Res<crate::cast::BodyRoots>>,
+        Option<Res<crate::ui_view::Ui>>,
     ),
+    scene: Query<
+        (
+            Entity,
+            &Mesh3d,
+            &MeshMaterial3d<OdysseyMaterial>,
+            Option<&bevy::mesh::skinning::SkinnedMesh>,
+        ),
+        Without<MaskCopy>,
+    >,
 ) {
     let glows = &mut *glows;
     let seconds = time.delta_secs();
@@ -221,7 +239,8 @@ fn fade(
         let material = slot
             .material
             .get_or_insert_with(|| {
-                let mut channel = Vec4::new(0.0, 0.0, 0.0, 1.0);
+                // Its own channel, red or green, and its distance in blue.
+                let mut channel = Vec4::new(0.0, 0.0, 1.0, 0.0);
                 channel[at] = 1.0;
                 materials.add(GlowMaterial::silhouette(channel))
             })
@@ -238,16 +257,15 @@ fn fade(
     occlude(
         glows,
         showing,
-        roots.as_deref(),
-        &mut materials,
-        (&children, &meshes, &odyssey, &copies),
+        &scene,
+        (&children, &odyssey, &copies, &mut materials),
         &mut commands,
     );
     if showing && glows.camera.is_none() {
         let mask = images.add(Image::new_target_texture(
             1,
             1,
-            TextureFormat::Rgba8Unorm,
+            TextureFormat::Rgba16Float,
             None,
         ));
         let camera = commands
@@ -262,8 +280,13 @@ fn fade(
                     ..default()
                 },
                 RenderTarget::Image(mask.clone().into()),
-                Msaa::Off,
-                crate::scene::encoded_view(),
+                // The mask holds distances in metres: drawn in floats as
+                // they are, and smooth along the outline.
+                Msaa::Sample4,
+                bevy::camera::Hdr,
+                bevy::core_pipeline::tonemapping::Tonemapping::None,
+                bevy::core_pipeline::tonemapping::DebandDither::Disabled,
+                bevy::camera::CompositingSpace::Linear,
                 Projection::default(),
                 Transform::default(),
                 RenderLayers::layer(MASK_LAYER),
@@ -279,11 +302,15 @@ fn fade(
             camera.is_active = showing;
         }
     }
+    let game = ui
+        .as_deref()
+        .and_then(|ui| ui.vm.session.campaign)
+        .unwrap_or(vfs::Game::Kotor1);
     let shown = |slot: &Slot| {
         let [red, green, blue] = if slot.hostile {
             HOSTILE_GLOW
         } else {
-            FRIENDLY_GLOW
+            friendly_glow(game)
         };
         [red, green, blue, slot.level]
     };
@@ -298,59 +325,79 @@ fn fade(
     }
 }
 
-/// Keeps a depth-only copy (`GlowMaterial::occluder`) on the solid meshes of
-/// every drawn body that is not a glowing target, while a glow shows: the
-/// player's own, the party's and everyone else's. The glow's camera draws
-/// them first, so the target's outline is hidden wherever one of them
-/// stands in front of the target, and the glow is not painted over them.
-/// A body that becomes a target loses its copies, and a body that is no
-/// longer drawn takes its copies with it.
+/// Keeps an occluder copy (`GlowMaterial::occluder`) on every solid mesh of
+/// the scene that is not part of a glowing target, while a glow shows: the
+/// rooms, the doors and placeables, and every body, the player's own too.
+/// The glow's camera draws them first, so the mask knows how far away the
+/// nearest surface is at each pixel. The target's outline is hidden where
+/// any of them stands in front of it, and the glow is not painted over a
+/// surface nearer than the outline it comes from (`ui_composite.wgsl`). A
+/// mesh that becomes part of a target loses its copy, and a mesh that goes
+/// takes its copy with it.
+#[allow(clippy::type_complexity)]
 fn occlude(
     glows: &mut Glows,
     showing: bool,
-    roots: Option<&crate::cast::BodyRoots>,
-    materials: &mut Assets<GlowMaterial>,
-    (children, meshes, odyssey, copies): (
+    scene: &Query<
+        (
+            Entity,
+            &Mesh3d,
+            &MeshMaterial3d<OdysseyMaterial>,
+            Option<&bevy::mesh::skinning::SkinnedMesh>,
+        ),
+        Without<MaskCopy>,
+    >,
+    (children, odyssey, copies, materials): (
         &Query<&Children>,
-        &SceneMeshes,
         &Assets<OdysseyMaterial>,
         &Query<(), With<MaskCopy>>,
+        &mut Assets<GlowMaterial>,
     ),
     commands: &mut Commands,
 ) {
-    let targets: Vec<Entity> = glows.slots.iter().filter_map(|slot| slot.root).collect();
-    let bodies: Vec<Entity> = roots
-        .filter(|_| showing)
-        .map(|roots| roots.0.values().copied().collect())
-        .unwrap_or_default();
-    glows.occluders.retain(|root, covered| {
-        let kept = bodies.contains(root) && !targets.contains(root);
-        if !kept {
-            for (_, copy) in covered.drain(..) {
-                if let Ok(mut copy) = commands.get_entity(copy) {
-                    copy.despawn();
-                }
-            }
+    if !showing {
+        return;
+    }
+    let targets: std::collections::HashSet<Entity> = glows
+        .slots
+        .iter()
+        .filter_map(|slot| slot.root)
+        .flat_map(|root| std::iter::once(root).chain(children.iter_descendants(root)))
+        .collect();
+    glows.occluders.retain(|mesh, copy| {
+        let kept = copies.contains(*copy) && !targets.contains(mesh);
+        if !kept && let Ok(mut copy) = commands.get_entity(*copy) {
+            copy.despawn();
         }
         kept
     });
-    if bodies.is_empty() {
-        return;
-    }
     let material = glows
         .occluder
         .get_or_insert_with(|| materials.add(GlowMaterial::occluder()))
         .clone();
-    for root in bodies.into_iter().filter(|root| !targets.contains(root)) {
-        let covered = glows.occluders.entry(root).or_default();
-        covered.retain(|(_, copy)| copies.contains(*copy));
-        cover(
-            root,
-            covered,
-            (&material, true),
-            (children, meshes, odyssey),
-            commands,
-        );
+    for (entity, mesh, made, skin) in scene {
+        if targets.contains(&entity) || glows.occluders.contains_key(&entity) {
+            continue;
+        }
+        let solid = odyssey
+            .get(&made.0)
+            .is_some_and(|made| made.surface.is_opaque());
+        if !solid {
+            continue;
+        }
+        let mut copy = commands.spawn((
+            Mesh3d(mesh.0.clone()),
+            MeshMaterial3d(material.clone()),
+            Transform::IDENTITY,
+            RenderLayers::layer(MASK_LAYER),
+            MaskCopy,
+        ));
+        if let Some(skin) = skin {
+            copy.insert((skin.clone(), NoFrustumCulling));
+        }
+        let copy = copy.id();
+        commands.entity(entity).add_child(copy);
+        glows.occluders.insert(entity, copy);
     }
 }
 
@@ -392,7 +439,7 @@ fn cover(
 }
 
 /// Keeps the glow's camera where the scene's camera is, looking the same
-/// way through the same lens, and its mask at half the scene camera's size.
+/// way through the same lens, and its mask at the scene camera's size.
 #[allow(clippy::type_complexity)]
 fn follow(
     glows: Res<Glows>,
@@ -417,7 +464,7 @@ fn follow(
     let Some(size) = camera.physical_target_size() else {
         return;
     };
-    let wanted = (size / 2).max(UVec2::ONE);
+    let wanted = size.max(UVec2::ONE);
     if let Some(mask) = &glows.mask
         && images.get(mask).is_some_and(|image| image.size() != wanted)
         && let Some(mut image) = images.get_mut(mask)

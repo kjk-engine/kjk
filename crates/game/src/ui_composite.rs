@@ -113,7 +113,7 @@ impl Plugin for UiCompositePlugin {
 struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
-    /// The glow's mask is half the window's size: read smoothly.
+    /// The glow's mask: read smoothly between its pixels.
     smooth: Sampler,
     fullscreen: FullscreenShader,
     ids: HashMap<TextureFormat, CachedRenderPipelineId>,

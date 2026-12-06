@@ -121,7 +121,7 @@ const FLOAT_GAP: f32 = 32.0;
 const FLOAT_AREA: [&str; 3] = ["LBL_ARROW_MARGIN", "LBL_MENUBG", "TB_PAUSE"];
 
 /// A foe's name, its backing and its vitality bar (KOTOR's red).
-const HOSTILE: [f32; 3] = [0.86, 0.16, 0.12];
+pub const HOSTILE: [f32; 3] = [0.86, 0.16, 0.12];
 
 /// A portrait's vitality bar as both games' executables colour it, over
 /// the layout's red: their own red, green while a poison runs.

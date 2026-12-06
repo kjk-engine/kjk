@@ -52,17 +52,39 @@ fn vignette(uv: vec2<f32>, amount: f32) -> f32 {
 }
 
 // The target glow (`target_glow`): light that seems to come off the
-// target's outline. The mask holds the outline filled in. Around each pixel
-// the mask is read on three rings, out to `GLOW_REACH` pixels of a 1080-high
-// window, and the nearer rings weigh more. Next to a straight outline that
-// average is a half, and it falls to nothing at the reach. Doubled, and
-// raised to the power 1.5, it is the glow's strength. The glow is
+// target's outline. The mask holds the outline filled in where the target
+// is seen (red or green), the target's distance from the camera there
+// (blue, times the outline's share), and the distance of the nearest other
+// surface (alpha, nothing drawn reading 0). Around each pixel the mask is
+// read on three rings, out to `GLOW_REACH` pixels of a 1080-high window,
+// and the nearer rings weigh more. Next to a straight outline that average
+// is a half, and it falls to nothing at the reach. Doubled, and raised to
+// the power 1.5, it is the glow's strength. A tap counts only while the
+// surface at the pixel is no nearer than the outline it reads
+// (`GLOW_DEPTH_SLACK`): the glow never shows in front of a wall or of
+// someone before the target, as light behind them would not. The glow is
 // strongest at the outline and fades out from it, it is never drawn inside
-// the outline, nor over a body in front of the target, and it is never
-// more than `GLOW_MOST` opaque.
-const GLOW_REACH: f32 = 14.0;
+// the outline, and it is never more than `GLOW_MOST` opaque.
+const GLOW_REACH: f32 = 8.0;
 const GLOW_MOST: f32 = 0.75;
 const GLOW_RING_TAPS: i32 = 12;
+// How much nearer than the outline (metres, and a share of its distance) a
+// surface may be and still take its glow: the floor at the target's feet
+// and its own clothes' edges do.
+const GLOW_DEPTH_SLACK: vec2<f32> = vec2<f32>(0.3, 0.03);
+
+// The outline the mask holds at `uv` (red, green), as far as a surface
+// `near` metres away may show its glow.
+fn glow_tap(uv: vec2<f32>, near: f32) -> vec2<f32> {
+    let m = textureSampleLevel(glow_mask, mask_sampler, uv, 0.0);
+    let cover = m.r + m.g;
+    if cover <= 0.001 {
+        return vec2(0.0);
+    }
+    let far = m.b / cover;
+    let shows = near >= far * (1.0 - GLOW_DEPTH_SLACK.y) - GLOW_DEPTH_SLACK.x;
+    return select(vec2(0.0), m.rg, shows);
+}
 
 // How strongly each glow shows at `uv`: x the red channel's, y the green's.
 fn glow(uv: vec2<f32>) -> vec2<f32> {
@@ -72,9 +94,11 @@ fn glow(uv: vec2<f32>) -> vec2<f32> {
     }
     let size = vec2<f32>(textureDimensions(world));
     let reach = GLOW_REACH * size.y / 1080.0;
-    let here = textureSampleLevel(glow_mask, mask_sampler, uv, 0.0);
-    let inside = here.rg;
-    var sum = inside * 0.5;
+    let here = textureSampleLevel(glow_mask, nearest, uv, 0.0);
+    let inside = clamp(here.rg, vec2(0.0), vec2(1.0));
+    // The surface at this pixel: nothing drawn is as far as can be.
+    let near = select(here.a, 1.0e6, here.a <= 0.0);
+    var sum = glow_tap(uv, near) * 0.5;
     var weights = 0.5;
     for (var ring = 1; ring <= 3; ring++) {
         let out = f32(ring) / 3.0;
@@ -86,19 +110,16 @@ fn glow(uv: vec2<f32>) -> vec2<f32> {
         for (var tap = 0; tap < GLOW_RING_TAPS; tap++) {
             let angle = (f32(tap) + turn) * 6.2831853 / f32(GLOW_RING_TAPS);
             let offset = vec2(cos(angle), sin(angle)) * reach * out / size;
-            sum += textureSampleLevel(glow_mask, mask_sampler, uv + offset, 0.0).rg * weight;
+            sum += glow_tap(uv + offset, near) * weight;
             weights += weight;
         }
     }
     let spread = clamp(sum / weights * 2.0, vec2(0.0), vec2(1.0));
-    // Inside the outline the glow is taken away. The mask is read at half
-    // the window's size, so the outline's edge is soft over a pixel or two.
-    let outside = vec2(1.0) - smoothstep(vec2(0.35), vec2(0.75), inside);
-    // Nor is it drawn over a body that stands in front of the target: the
-    // mask's blue channel, where no outline lies over it
-    // (`GlowMaterial::occluder`).
-    let body = smoothstep(0.35, 0.75, here.b) * (1.0 - smoothstep(0.35, 0.75, max(inside.x, inside.y)));
-    return pow(spread, vec2(1.5)) * outside * (1.0 - body) * GLOW_MOST * levels;
+    // Inside the outline the glow is taken away. The mask is drawn at the
+    // window's size with four samples a pixel, so the outline's edge is
+    // as smooth as the scene's.
+    let outside = vec2(1.0) - inside;
+    return pow(spread, vec2(1.5)) * outside * GLOW_MOST * levels;
 }
 
 // `colour` shone onto `under` as much as `amount`: a screen blend, which
