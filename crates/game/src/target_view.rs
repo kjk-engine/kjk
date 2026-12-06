@@ -1041,9 +1041,11 @@ const MODEL_HEAD_NODES: &[(&str, &str)] = &[("c_twohead", "headsml_g")];
 /// head that shows is centred higher.
 const HUNG_HEAD_UP: f32 = 0.65;
 
-/// How far above the people's head node (`head_g`), which stands at the
-/// neck, the head that shows is centred (metres, straight up).
-const HEAD_NODE_LIFT_M: f32 = 0.07;
+/// How far above a head node that stands at the neck the head that shows is
+/// centred (metres, straight up), by the node's name: the people's
+/// (`head_g`) and the two-headed alien's small head (`headsml_g`), which is
+/// smaller. Any other is taken as it is.
+const HEAD_NODE_LIFTS: &[(&str, f32)] = &[("head_g", 0.07), ("headsml_g", 0.035)];
 
 /// The middle of the head that shows on the first model hung on `node`, as
 /// it rests, where it stands now: the head on a body's `headhook`. It is
@@ -1107,16 +1109,18 @@ fn body_middle(
         if let Some(middle) = hung_middle(node, scene, (models, children, globals)) {
             return Some(middle);
         }
-        // The people's head node (`head_g`) stands at the neck, where the head
-        // turns: the head that shows is centred `HEAD_NODE_LIFT_M` above it.
+        // The people's head node (`head_g`), and the two-headed alien's small
+        // head (`headsml_g`), stand at the neck, where the head turns: the head that shows is centred above it (`HEAD_NODE_LIFTS`).
         // The Hutt's `head` already stands in its face, and a bare hook is
         // where the head hangs: both are taken as they are.
-        let lift = ir
-            .nodes
-            .get(index)
-            .is_some_and(|node| node.name.eq_ignore_ascii_case("head_g"));
+        let lift = ir.nodes.get(index).map_or(0.0, |node| {
+            HEAD_NODE_LIFTS
+                .iter()
+                .find(|(name, _)| node.name.eq_ignore_ascii_case(name))
+                .map_or(0.0, |(_, lift)| *lift)
+        });
         let at = globals.get(node).ok()?.translation();
-        return Some(at + Vec3::Y * if lift { HEAD_NODE_LIFT_M } else { 0.0 });
+        return Some(at + Vec3::Y * lift);
     }
     let bounds = ir.rest_bounds()?;
     let middle = (Vec3::from_slice(&bounds[..3]) + Vec3::from_slice(&bounds[3..])) / 2.0;
