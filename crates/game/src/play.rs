@@ -819,13 +819,17 @@ pub fn load_for(
     })?;
     let (mut world, first) = match (replay, saved, options.story) {
         (Some(recording), ..) => {
-            let mut world = sim::SimWorld::from_snapshot(&recording.start, stage.level.clone())
-                .map_err(|error| error.to_string())?;
+            let mut world = sim::SimWorld::from_snapshot_with_rules(
+                &recording.start,
+                stage.level.clone(),
+                Arc::clone(&active_rules),
+            )
+            .map_err(|error| error.to_string())?;
             world.set_script_state(recording.script.clone());
             (world, None)
         }
         (None, Some((save, ..)), _) => {
-            let made = from_save(save, &stage.level, seats, None);
+            let made = from_save(save, &stage.level, seats, None, Arc::clone(&active_rules));
             if let (Err(why), Some(inexact)) = (&made, options.inexact) {
                 inexact(why);
             }
@@ -1116,11 +1120,12 @@ pub(crate) fn from_save(
     level: &sim::Level,
     seats: u8,
     tick: Option<u64>,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<(sim::SimWorld, sim::Announcement), String> {
     if let Some(restamp) = save.restamp(level)? {
         bevy::log::warn!(target: "save-migrate", "{restamp}");
     }
-    let mut world = save.world(level, seats, tick)?;
+    let mut world = save.world_with_rules(level, seats, tick, rules)?;
     for gone in world.stances_gone() {
         bevy::log::warn!(
             target: "save-migrate",

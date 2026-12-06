@@ -2,8 +2,11 @@
 //! builds a mod's module from the Rust source in its `wasm/` folder, and the
 //! module's check in `kjk mod check`.
 
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::io::Write as _;
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use record::{ModManifest, WasmSection};
 
@@ -122,6 +125,132 @@ fn built_bytes(built: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(built).map_err(|error| format!("{}: {error}", built.display()))
 }
 
+/// Creates a unique temporary file in `folder` beside `file_name` without
+/// following any existing symbolic link.
+fn create_temp_sibling(
+    folder: &Path,
+    file_name: &OsStr,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let pid = std::process::id();
+    let base = file_name.to_string_lossy();
+    for _ in 0..64 {
+        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = folder.join(format!(".{base}.{pid}.{seq}.tmp"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "could not create a temporary file in the target folder",
+    ))
+}
+
+/// Writes `bytes` to the relative path `module_rel` inside the mod folder
+/// `dir`.
+///
+/// Every existing folder on the path is checked with `symlink_metadata` before
+/// any missing folders are created. A symbolic link on any folder component or
+/// a folder that resolves outside `dir` is rejected before anything is created
+/// on disk. The file itself is written to a sibling temporary file and renamed
+/// into place so an existing symbolic link at the module path is replaced
+/// instead of followed.
+pub fn write_module(
+    dir: &Path,
+    id: &str,
+    module_rel: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    let mut parts = Vec::new();
+    for component in Path::new(module_rel).components() {
+        match component {
+            Component::Normal(part) => parts.push(part),
+            _ => {
+                return Err(format!(
+                    "The mod {id} names an invalid module path {module_rel:?}."
+                ));
+            }
+        }
+    }
+    let Some((file_name, dir_parts)) = parts.split_last() else {
+        return Err(format!("The mod {id} names an empty module path."));
+    };
+    let mut module = dir.to_path_buf();
+    for part in &parts {
+        module.push(part);
+    }
+    let written = |error: std::io::Error| {
+        format!(
+            "The mod {id} could not write {} ({error}).",
+            module.display()
+        )
+    };
+    let root_real = dir.canonicalize().map_err(written)?;
+    let mut cursor = dir.to_path_buf();
+    for part in dir_parts {
+        cursor.push(part);
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "The mod {id} cannot write {} because {} is a symbolic link.",
+                        module.display(),
+                        cursor.display()
+                    ));
+                }
+                if !meta.is_dir() {
+                    return Err(format!(
+                        "The mod {id} cannot write {} because {} is not a folder.",
+                        module.display(),
+                        cursor.display()
+                    ));
+                }
+                let real = cursor.canonicalize().map_err(written)?;
+                if !real.starts_with(&root_real) {
+                    return Err(format!(
+                        "The mod {id} cannot write {} because {} leads outside the mod folder.",
+                        module.display(),
+                        cursor.display()
+                    ));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => return Err(written(error)),
+        }
+    }
+    let folder = module.parent().unwrap_or(dir);
+    if !dir_parts.is_empty() {
+        std::fs::create_dir_all(folder).map_err(written)?;
+        let folder_real = folder.canonicalize().map_err(written)?;
+        if !folder_real.starts_with(&root_real) {
+            return Err(format!(
+                "The mod {id} cannot write {} because {} leads outside the mod folder.",
+                module.display(),
+                folder.display()
+            ));
+        }
+    }
+    let (temp_path, mut temp_file) = create_temp_sibling(folder, file_name).map_err(written)?;
+    let write_result = temp_file.write_all(bytes).and_then(|()| temp_file.flush());
+    drop(temp_file);
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(written(error));
+    }
+    if let Err(error) = std::fs::rename(&temp_path, &module) {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(written(error));
+    }
+    Ok(module)
+}
+
 /// `kjk mod build <dir>`: builds the module of the mod in `dir` from its
 /// `wasm/` folder, checks it, and writes it to the file `[wasm].module`
 /// names, making the folders on the way. A module that fails the check is
@@ -139,24 +268,7 @@ pub fn build(dir: &Path) -> Result<String, String> {
     let built = cargo_build(&source, &target_dir(&manifest.id))?;
     let bytes = built_bytes(&built)?;
     let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, &section)?;
-    let module = dir.join(&section.module);
-    let written = |error: std::io::Error| format!("writing {}: {error}", module.display());
-    if let Some(folder) = module.parent() {
-        std::fs::create_dir_all(folder).map_err(written)?;
-        // A link among the module's folders could lead outside the mod.
-        let inside = folder
-            .canonicalize()
-            .and_then(|real| Ok(real.starts_with(dir.canonicalize()?)))
-            .map_err(written)?;
-        if !inside {
-            return Err(format!(
-                "{}: the folder of {} is a link to a place outside the mod's folder",
-                manifest.id,
-                module.display()
-            ));
-        }
-    }
-    std::fs::write(&module, &bytes).map_err(written)?;
+    let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
     Ok(format!(
         "built {} ({} bytes, BLAKE3 {}), which exports {}",
         module.display(),

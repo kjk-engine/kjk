@@ -3022,8 +3022,13 @@ fn advance(
                 Some(save) => {
                     let seats = authority.last.seats();
                     let tick = authority.last.tick;
-                    let (mut world, mut first) =
-                        crate::play::from_save(&save, &prepared.plan.level, seats, Some(tick))?;
+                    let (mut world, mut first) = crate::play::from_save(
+                        &save,
+                        &prepared.plan.level,
+                        seats,
+                        Some(tick),
+                        authority.world.rule_book(),
+                    )?;
                     // A headless session has no settings, so a save it
                     // loads takes targeted blocks from the environment.
                     let live = matches!(authority.source, Source::Live { .. });

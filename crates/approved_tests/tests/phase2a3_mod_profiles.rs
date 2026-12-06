@@ -15,7 +15,7 @@ use rules::RuleBook;
 use sim::combat::Sheet;
 use sim::hooks::{HookKey, Hooks, ModHooks};
 use sim::{
-    Command, Level, Recorder, Recording, Seat, SimWorld, StepReason, TickInput, TickRate,
+    Command, Level, Recorder, Recording, Save, Seat, SimWorld, StepReason, TickInput, TickRate,
     WorldConfig, step,
 };
 use sim_core::hooks::wasm::{MOST_INIT_NUMBERS, init_numbers, put_init_numbers};
@@ -416,6 +416,92 @@ fn replays_play_by_the_profiles_rules() {
     );
 }
 
+/// Loading a save with a non-default rule book keeps that rule book when the
+/// world is built, so stepping after the load matches an uninterrupted session
+/// and diverges from the default rules. (proposed 2026-12-06, awaiting
+/// approval)
+#[test]
+fn save_world_with_rules_applies_the_rule_book() {
+    let mut book = RuleBook::defaults();
+    let custom = format!(
+        "[movement.ground]\nbase_speed = {}\n[party.switch]\nleaves_area_k1 = true\n",
+        book.movement.ground.base_speed * 2.0
+    );
+    book.apply_toml(&custom).expect("custom rules");
+    let profiled = Arc::new(book);
+    let level = Level::arena();
+    let rate = TickRate::default();
+    let mut input = TickInput::default();
+    input.insert(
+        Seat(0),
+        Command {
+            angles: sim::moves::view_angles(0.0, 90.0),
+            forward: 127,
+            ..Command::default()
+        },
+    );
+    let mut unbroken =
+        SimWorld::new_with_rules(config(), level.clone(), Arc::clone(&profiled)).expect("arena");
+    let mut last = unbroken.snapshot();
+    for tick in last.tick + 1..=last.tick + 10 {
+        last = step(
+            &mut unbroken,
+            tick,
+            &input,
+            rate.msec(tick),
+            StepReason::Authority,
+        );
+    }
+    let save = Save {
+        hz: rate.hz(),
+        level: level.id(),
+        snapshot: last.clone(),
+        script: unbroken.script_state().clone(),
+        stances: unbroken.stance_ids(),
+        power_labels: unbroken.power_labels(),
+        feat_labels: unbroken.feat_labels(),
+    };
+    let mut with_rules = save
+        .world_with_rules(&level, 1, None, Arc::clone(&profiled))
+        .expect("save loads with custom rules");
+    let mut as_saved = save
+        .world_as_saved_with_rules(level.clone(), Arc::clone(&profiled))
+        .expect("save restores with custom rules");
+    let mut with_defaults = save
+        .world(&level, 1, None)
+        .expect("save loads with defaults");
+    assert_eq!(
+        with_rules.rules().movement.ground.base_speed,
+        profiled.movement.ground.base_speed
+    );
+    assert!(with_rules.rules().party.switch.leaves_area_k1);
+    assert_eq!(
+        as_saved.rules().movement.ground.base_speed,
+        profiled.movement.ground.base_speed
+    );
+    assert!(as_saved.rules().party.switch.leaves_area_k1);
+    let mut end_unbroken = last.clone();
+    let mut end_with_rules = last.clone();
+    let mut end_as_saved = last.clone();
+    let mut end_defaults = last;
+    for tick in end_unbroken.tick + 1..=end_unbroken.tick + 20 {
+        let msec = rate.msec(tick);
+        end_unbroken = step(&mut unbroken, tick, &input, msec, StepReason::Authority);
+        end_with_rules = step(&mut with_rules, tick, &input, msec, StepReason::Authority);
+        end_as_saved = step(&mut as_saved, tick, &input, msec, StepReason::Authority);
+        end_defaults = step(
+            &mut with_defaults,
+            tick,
+            &input,
+            msec,
+            StepReason::Authority,
+        );
+    }
+    assert_eq!(end_with_rules.hash(), end_unbroken.hash());
+    assert_eq!(end_as_saved.hash(), end_unbroken.hash());
+    assert_ne!(end_defaults.hash(), end_unbroken.hash());
+}
+
 /// `count` WASM mods, each an ID and the digest of its module.
 fn wasm_mods(count: u8) -> Vec<(String, [u8; 32])> {
     (0..count)
@@ -764,4 +850,92 @@ fn mod_build_checks_before_writing() {
         }
         let _ = std::fs::remove_dir_all(&folder);
     }
+}
+
+/// Writing a built WASM module rejects any symbolic link folder along the
+/// output path before creating nested folders. (proposed 2026-12-06, awaiting
+/// approval)
+#[cfg(all(feature = "rig", unix))]
+#[test]
+fn mod_build_rejects_symlink_folder_before_creating_dirs() {
+    let root = scratch("build-symlink-folder");
+    let mod_dir = root.join("mod");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&mod_dir).expect("mod folder");
+    std::fs::create_dir_all(&outside).expect("outside folder");
+    std::os::unix::fs::symlink(&outside, mod_dir.join("out")).expect("folder symlink");
+
+    let error = kjk::cli_mod_wasm::write_module(
+        &mod_dir,
+        "sith-bleed",
+        "out/nested/sith_bleed.wasm",
+        b"\0asm",
+    )
+    .expect_err("symlink folder must be rejected");
+    assert!(error.contains("symbolic link"), "{error}");
+    assert!(
+        !outside.join("nested").exists(),
+        "nested folder must not be created through a symbolic link"
+    );
+
+    std::fs::create_dir_all(mod_dir.join("real")).expect("real subfolder");
+    std::os::unix::fs::symlink(&outside, mod_dir.join("real/link")).expect("nested symlink");
+    let nested_error = kjk::cli_mod_wasm::write_module(
+        &mod_dir,
+        "sith-bleed",
+        "real/link/deep/sith_bleed.wasm",
+        b"\0asm",
+    )
+    .expect_err("nested symlink folder must be rejected");
+    assert!(nested_error.contains("symbolic link"), "{nested_error}");
+    assert!(
+        !outside.join("deep").exists(),
+        "deep folder must not be created through a nested symbolic link"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Writing a built WASM module replaces a symbolic link at the final output
+/// path instead of writing through it, so the target file outside the mod
+/// stays untouched. (proposed 2026-12-06, awaiting approval)
+#[cfg(all(feature = "rig", unix))]
+#[test]
+fn mod_build_replaces_symlink_at_module_path() {
+    let root = scratch("build-symlink-file");
+    let mod_dir = root.join("mod");
+    let outside = root.join("outside");
+    std::fs::create_dir_all(&mod_dir).expect("mod folder");
+    std::fs::create_dir_all(&outside).expect("outside folder");
+    let victim = outside.join("victim.wasm");
+    std::fs::write(&victim, b"original outside contents").expect("victim file");
+    let link_path = mod_dir.join("sith_bleed.wasm");
+    std::os::unix::fs::symlink(&victim, &link_path).expect("file symlink");
+
+    let payload = b"\0asm\x01\x00\x00\x00";
+    let written =
+        kjk::cli_mod_wasm::write_module(&mod_dir, "sith-bleed", "sith_bleed.wasm", payload)
+            .expect("rename replaces the symlink");
+    assert_eq!(written, link_path);
+    let meta = std::fs::symlink_metadata(&link_path).expect("written module metadata");
+    assert!(
+        !meta.file_type().is_symlink() && meta.is_file(),
+        "the module path must now be a regular file"
+    );
+    assert_eq!(std::fs::read(&link_path).expect("module bytes"), payload);
+    assert_eq!(
+        std::fs::read(&victim).expect("victim bytes"),
+        b"original outside contents",
+        "the symlink target file must not be overwritten"
+    );
+    let leftover_tmp = std::fs::read_dir(&mod_dir)
+        .expect("mod folder entries")
+        .flatten()
+        .any(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"));
+    assert!(
+        !leftover_tmp,
+        "temporary files must not remain in the mod folder"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
 }
