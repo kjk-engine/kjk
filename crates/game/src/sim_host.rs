@@ -1294,7 +1294,6 @@ pub(crate) struct PlayerInput<'w, 's> {
     aim: (
         Option<Res<'w, crate::aim_assist::AimLock>>,
         Option<Res<'w, crate::aim_assist::AimAssistTune>>,
-        Option<Res<'w, Time>>,
     ),
 }
 
@@ -1334,7 +1333,8 @@ impl PlayerInput<'_, '_> {
         (mouse, look): (Vec2, Look),
         headless: bool,
     ) -> Vec2 {
-        let (Some(actions), (Some(aim), Some(tune), Some(time))) = (actions, &self.aim) else {
+        let (Some(actions), (Some(aim), Some(tune)), Some(time)) = (actions, &self.aim, &self.time)
+        else {
             return pad;
         };
         if headless
