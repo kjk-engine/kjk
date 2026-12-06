@@ -152,15 +152,6 @@ pub const CONTROLLER_HELP: &str = "Controller settings.";
 pub const LOOK_SPEED_HELP: &str = "How fast the right stick looks around.";
 pub const DEAD_ZONE_HELP: &str = "How far a stick must move before it registers.\n\nA worn stick that drifts on its own needs a larger dead zone.";
 pub const GRAPHICS: &str = "Graphics";
-pub const SECTION_DISPLAY: &str = "Display";
-pub const SECTION_QUALITY_LIGHTING: &str = "Quality Preset & Lighting";
-pub const SECTION_AA_UPSCALING: &str = "Anti-Aliasing & Upscaling";
-pub const SECTION_MATERIALS_RT: &str = "Materials, Shadows & Ray Tracing";
-pub const SECTION_WATER_EFFECTS: &str = "Water, Reflections & Effects";
-pub const SECTION_EXTERNAL_TOOLS: &str = "External Tools";
-pub const DISPLAY_RESOLUTION: &str = "Display & Resolution";
-pub const DISPLAY_RESOLUTION_HELP: &str =
-    "Choose windowed, borderless, or fullscreen mode and screen resolution.";
 pub const GAMMA: &str = "Gamma";
 pub const GAMMA_HELP: &str =
     "Adjusts overall display brightness from 50% to 150%. 100% is the default.";
@@ -318,11 +309,10 @@ pub const TAB_DISPLAY: &str = "Display";
 pub const TAB_QUALITY: &str = "Quality";
 pub const TAB_LIGHTING: &str = "Lighting and Effects";
 pub const WINDOW_MODE: &str = "Window Mode";
-pub const WINDOW_MODE_HELP: &str =
-    "Windowed, borderless or full screen. Choose the mode and the resolution, then press Apply.";
+pub const WINDOW_MODE_HELP: &str = "Windowed, borderless or exclusive full screen. In exclusive full screen, the game alone drives the screen. Choose the mode and the resolution, then press Apply.";
 pub const WINDOWED: &str = "Windowed";
 pub const BORDERLESS: &str = "Borderless";
-pub const FULL_SCREEN: &str = "Full Screen";
+pub const FULL_SCREEN: &str = "Exclusive";
 pub const RESOLUTION: &str = "Resolution";
 pub const RESOLUTION_HELP: &str = "The size of the picture, in pixels. A borderless window always has the screen's own size. Choose the mode and the resolution, then press Apply.";
 pub const UPSCALING: &str = "Upscaling Quality";
@@ -375,7 +365,7 @@ pub const SEEN_IN_PLAY: &str = "Open this menu during play to see changes as you
 /// The box that asks whether to keep a graphics change that slowed the
 /// game down, its buttons, and the graphics menu's note once the change
 /// went back.
-pub const KEEP_SETTINGS_ASK: &str = "Keep these settings? The game runs at less than half its frame rate since the last change. Without an answer, the settings go back to how they were in 15 seconds.";
+pub const KEEP_SETTINGS_ASK: &str = "Keep these settings? The game has run at less than half its frame rate since the last change. Without an answer, the settings go back to how they were in 15 seconds.";
 pub const KEEP: &str = "Keep";
 pub const UNDO: &str = "Undo";
 pub const GRAPHICS_REVERTED: &str =
@@ -384,7 +374,6 @@ pub const GRAPHICS_REVERTED: &str =
 /// its title, the names of its stepped rows and the words of their values,
 /// the names of its check boxes, and its descriptions.
 pub const INTERFACE: &str = "Interface";
-pub const INTERFACE_HELP: &str = "Sets how wide the menus are drawn, whether their pictures keep their shape and how large their text is. It also turns on kjk's own changes to the original game's notifications and target block.";
 pub const MENU_WIDTH: &str = "Menu width";
 pub const MENU_WIDTH_FILL: &str = "Fill the screen";
 pub const MENU_WIDTH_16X9: &str = "Up to 16:9";

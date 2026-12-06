@@ -2484,24 +2484,24 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     use crate::motion::Move;
     use crate::screen::Frame;
     let mut assets = Fake::new();
-    assets.layouts.insert("kjk:graphics_page", graphics_layout());
-    assets.layouts.insert("kjk:graphics_datapad", graphics_layout());
+    assets
+        .layouts
+        .insert("kjk:graphics_page", graphics_layout());
+    assets
+        .layouts
+        .insert("kjk:graphics_datapad", graphics_layout());
     let mut options = options_in_game();
-    options
-        .controls
-        .push(linked("BTN_GRAPHICS", 7, 280, 3, 10));
+    options.controls.push(linked("BTN_GRAPHICS", 7, 280, 3, 10));
     assets.layouts.insert("optionsingame", options);
     let playing = ViewModel {
         hud: Some(Default::default()),
-        settings: [("display.graphics_menu".into(), "page".into())].into(),
         ..ViewModel::default()
     };
     let wide = |pressed: &[Key]| UiInput {
         window: (1920.0, 1080.0),
         ..keys(pressed)
     };
-    // The top screen, its layout and how it moves.
-    let seen = |stack: &Stack| {
+    let top_layout_and_move = |stack: &Stack| {
         (
             stack.top().map(|screen| screen.0),
             stack.layouts().last().map(str::to_string),
@@ -2518,91 +2518,115 @@ pub(super) fn graphics_flow() -> Vec<Check> {
             Some(kind),
         )
     };
-    let options_page = (Some("options_in_game"), Some("optionsingame".to_string()), None);
+    let options_page = (
+        Some("options_in_game"),
+        Some("optionsingame".to_string()),
+        None,
+    );
     let arrive = Move::Arrive { from_page: false };
     let from_page = Move::Arrive { from_page: true };
     let mut stack = Stack::new(crate::screens::open);
     let mut step = |stack: &mut Stack, pressed: &[Key]| -> Frame {
         stack.step(&mut assets, &playing, &wide(pressed))
     };
-    // Quiet frames for `seconds`, and the last of them.
-    let run = |stack: &mut Stack, step: &mut dyn FnMut(&mut Stack, &[Key]) -> Frame, seconds: f32| {
-        let mut last = step(stack, &[]);
-        for _ in 1..(seconds / 0.016).ceil() as usize {
-            last = step(stack, &[]);
-        }
-        last
-    };
-    let press = |stack: &mut Stack, step: &mut dyn FnMut(&mut Stack, &[Key]) -> Frame, tag: &str| {
-        stack.press(tag);
-        step(stack, &[])
-    };
+    let last_of_quiet_seconds =
+        |stack: &mut Stack, step: &mut dyn FnMut(&mut Stack, &[Key]) -> Frame, seconds: f32| {
+            let mut last = step(stack, &[]);
+            for _ in 1..(seconds / 0.016).ceil() as usize {
+                last = step(stack, &[]);
+            }
+            last
+        };
+    let press =
+        |stack: &mut Stack, step: &mut dyn FnMut(&mut Stack, &[Key]) -> Frame, tag: &str| {
+            stack.press(tag);
+            step(stack, &[])
+        };
 
     stack.open("options_in_game", &playing);
     step(&mut stack, &[]);
     let opened = press(&mut stack, &mut step, "BTN_GRAPHICS");
-    let opening = (seen(&stack), opened.over.is_some(), stack.motion());
-    run(&mut stack, &mut step, 0.2);
+    let opening = (
+        top_layout_and_move(&stack),
+        opened.over.is_some(),
+        stack.motion(),
+    );
+    last_of_quiet_seconds(&mut stack, &mut step, 0.2);
     let sliding = stack.motion();
-    let arrived_frame = run(&mut stack, &mut step, 0.4);
-    let arrived = (seen(&stack), arrived_frame.over.is_some());
+    let arrived_frame = last_of_quiet_seconds(&mut stack, &mut step, 0.4);
+    let arrived = (top_layout_and_move(&stack), arrived_frame.over.is_some());
 
     press(&mut stack, &mut step, "BTN_VIEW");
-    let fullscreen = (seen(&stack), stack.visit().graphics_page);
+    let fullscreen = (top_layout_and_move(&stack), stack.visit().graphics_page);
     press(&mut stack, &mut step, "BTN_BACK");
-    let back_at_once = seen(&stack);
+    let back_at_once = top_layout_and_move(&stack);
     press(&mut stack, &mut step, "BTN_GRAPHICS");
-    let page_again = seen(&stack);
+    let page_again = top_layout_and_move(&stack);
 
     let viewing_frame = press(&mut stack, &mut step, "BTN_VIEW");
-    let viewing = (seen(&stack), viewing_frame.over.is_some(), stack.visit().graphics_page);
+    let viewing = (
+        top_layout_and_move(&stack),
+        viewing_frame.over.is_some(),
+        stack.visit().graphics_page,
+    );
     let fading_frame = step(&mut stack, &[]);
-    let fading = (seen(&stack), fading_frame.over.is_some());
-    run(&mut stack, &mut step, 0.6);
-    let viewed = seen(&stack);
+    let fading = (top_layout_and_move(&stack), fading_frame.over.is_some());
+    last_of_quiet_seconds(&mut stack, &mut step, 0.6);
+    let viewed = top_layout_and_move(&stack);
 
     press(&mut stack, &mut step, "BTN_BACK");
-    let leaving = seen(&stack);
-    let fade_in = run(&mut stack, &mut step, 0.3);
-    let fading_in = (fade_in.over.is_some(), stack.motion().map(|motion| motion.page));
-    run(&mut stack, &mut step, 0.2);
-    let back_to_menu = seen(&stack);
+    let leaving = top_layout_and_move(&stack);
+    let fade_in = last_of_quiet_seconds(&mut stack, &mut step, 0.3);
+    let fading_in = (
+        fade_in.over.is_some(),
+        stack.motion().map(|motion| motion.page),
+    );
+    last_of_quiet_seconds(&mut stack, &mut step, 0.2);
+    let back_to_menu = top_layout_and_move(&stack);
     press(&mut stack, &mut step, "BTN_GRAPHICS");
-    let datapad_again = seen(&stack);
+    let datapad_again = top_layout_and_move(&stack);
 
     // Keys during the move wait for its end: Down, then Back.
     step(&mut stack, &[Key::Down]);
     step(&mut stack, &[Key::Back]);
-    let waiting = seen(&stack);
+    let waiting = top_layout_and_move(&stack);
     for _ in 0..60 {
         if stack.motion().is_none_or(|motion| motion.kind != arrive) {
             break;
         }
         step(&mut stack, &[]);
     }
-    let after_keys = (seen(&stack), stack.focused().map(str::to_string));
-    run(&mut stack, &mut step, 0.5);
+    let after_keys = (
+        top_layout_and_move(&stack),
+        stack.focused().map(str::to_string),
+    );
+    last_of_quiet_seconds(&mut stack, &mut step, 0.5);
 
     press(&mut stack, &mut step, "BTN_GRAPHICS");
-    run(&mut stack, &mut step, 0.6);
+    last_of_quiet_seconds(&mut stack, &mut step, 0.6);
     let hints: Vec<(Vec<&str>, String)> = stack
         .hints(&mut Fake::new(), &playing)
         .into_iter()
-        .map(|hint| (hint.buttons, String::from_utf8_lossy(&hint.words).into_owned()))
+        .map(|hint| {
+            (
+                hint.buttons,
+                String::from_utf8_lossy(&hint.words).into_owned(),
+            )
+        })
         .collect();
     press(&mut stack, &mut step, "BTN_QUIT");
-    let quitting = seen(&stack);
-    run(&mut stack, &mut step, 0.3);
+    let quitting = top_layout_and_move(&stack);
+    last_of_quiet_seconds(&mut stack, &mut step, 0.3);
     let panning = stack.motion().map(|motion| (motion.beside, motion.live()));
-    run(&mut stack, &mut step, 0.15);
+    last_of_quiet_seconds(&mut stack, &mut step, 0.15);
     let hud = stack.motion().map(|motion| motion.hud);
-    run(&mut stack, &mut step, 0.1);
+    last_of_quiet_seconds(&mut stack, &mut step, 0.1);
     let quit = (stack.is_open(), stack.visit());
 
     stack.open("options_in_game", &playing);
     step(&mut stack, &[]);
     press(&mut stack, &mut step, "BTN_GRAPHICS");
-    run(&mut stack, &mut step, 0.6);
+    last_of_quiet_seconds(&mut stack, &mut step, 0.6);
     press(&mut stack, &mut step, "BTN_VIEW");
     press(&mut stack, &mut step, "BTN_BACK");
     press(&mut stack, &mut step, "BTN_EXIT");
@@ -2610,7 +2634,7 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     stack.open("options_in_game", &playing);
     step(&mut stack, &[]);
     press(&mut stack, &mut step, "BTN_GRAPHICS");
-    let new_visit = seen(&stack);
+    let new_visit = top_layout_and_move(&stack);
 
     let mut narrow = Stack::new(crate::screens::open);
     narrow.open("options_in_game", &playing);
@@ -2621,13 +2645,18 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     narrow.step(&mut assets, &playing, &four_three);
     narrow.press("BTN_GRAPHICS");
     narrow.step(&mut assets, &playing, &four_three);
-    let on_four_three = seen(&narrow);
+    let on_four_three = top_layout_and_move(&narrow);
     let mut menu = Stack::new(crate::screens::open);
     let on_menu = ViewModel::default();
     menu.open("options_in_game", &on_menu);
     menu.open("options_graphics", &on_menu);
     menu.step(&mut assets, &on_menu, &wide(&[]));
-    let from_menu = (seen(&menu), menu.hints(&mut assets, &on_menu).iter().any(|hint| hint.buttons == ["West"]));
+    let from_menu = (
+        top_layout_and_move(&menu),
+        menu.hints(&mut assets, &on_menu)
+            .iter()
+            .any(|hint| hint.buttons == ["West"]),
+    );
     let motion_faults = crate::motion::faults();
 
     vec![check("graphics_flow", {
