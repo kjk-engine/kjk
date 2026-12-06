@@ -436,8 +436,9 @@ struct Pipelines {
     occlusion_layout: BindGroupLayoutDescriptor,
     depth: CachedComputePipelineId,
     denoise: CachedComputePipelineId,
-    /// The occlusion pass by quality and whether the view jitters.
-    occlusion: HashMap<(u32, u32, bool), CachedComputePipelineId>,
+    /// The occlusion pass by quality, whether the view jitters, and whether
+    /// high-res 2x2 quarter-res checkerboard tracing is active.
+    occlusion: HashMap<(u32, u32, bool, bool), CachedComputePipelineId>,
     /// The textures are 16-bit floats (else 32-bit), as Bevy chose.
     half_float: bool,
 }
@@ -455,6 +456,7 @@ struct SettingsUniform {
 struct OcclusionPipeline {
     id: CachedComputePipelineId,
     checkerboard: bool,
+    quarter: bool,
 }
 
 fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<PipelineCache>) {
@@ -520,10 +522,14 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
             ),
         ),
     );
+    let ss_opt = crate::visual_settings::ss_opt_enabled();
     let defs = |pass: &'static str| {
         let mut defs = vec![ShaderDefVal::from(pass)];
         if half_float {
             defs.push("USE_R16FLOAT".into());
+        }
+        if ss_opt {
+            defs.push("SS_OPT".into());
         }
         defs
     };
@@ -553,24 +559,47 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
     });
 }
 
+/// Drawn width threshold (pixels) above which `KJK_SS_OPT` uses 2x2
+/// quarter-resolution checkerboard XeGTAO tracing (1920x1080 effective trace
+/// resolution at 4K, reconstructed to full-res with full-res depth edges).
+pub(crate) const QUARTER_CHECKER_MIN_WIDTH: u32 = 2560;
+
+/// Whether a view uses 2x2 quarter-resolution checkerboard AO tracing.
+pub(crate) fn use_quarter_checker(drawn_size: UVec2, jitter: bool, ss_opt: bool) -> bool {
+    ss_opt && jitter && drawn_size.x >= QUARTER_CHECKER_MIN_WIDTH
+}
+
 /// Each view's occlusion pipeline, for its quality and its jitter. A view
 /// that jitters turns the pass's noise each frame, so TAA or the upscaler
 /// averages it over frames.
+#[allow(clippy::type_complexity)]
 fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     pipelines: Option<ResMut<Pipelines>>,
-    views: Query<(Entity, &ScreenSpaceAmbientOcclusion, Has<TemporalJitter>)>,
+    views: Query<(
+        Entity,
+        &ScreenSpaceAmbientOcclusion,
+        Has<TemporalJitter>,
+        &ExtractedCamera,
+        Option<&MainPassResolutionOverride>,
+    )>,
 ) {
     let Some(mut pipelines) = pipelines else {
         return;
     };
     let pipelines = &mut *pipelines;
-    for (entity, settings, jitter) in &views {
+    let ss_opt = crate::visual_settings::ss_opt_enabled();
+    for (entity, settings, jitter, camera, drawn) in &views {
         let (slices, steps) = samples(settings.quality_level);
+        let size = drawn
+            .map(|d| d.0)
+            .or(camera.physical_viewport_size)
+            .unwrap_or(UVec2::ZERO);
+        let quarter = use_quarter_checker(size, jitter, ss_opt);
         let id = *pipelines
             .occlusion
-            .entry((slices, steps, jitter))
+            .entry((slices, steps, jitter, quarter))
             .or_insert_with(|| {
                 let mut defs = vec![
                     ShaderDefVal::from("OCCLUSION_PASS"),
@@ -579,6 +608,12 @@ fn prepare(
                 ];
                 if jitter {
                     defs.push("TEMPORAL_JITTER".into());
+                }
+                if quarter {
+                    defs.push("QUARTER_RES_CHECKER".into());
+                }
+                if ss_opt {
+                    defs.push("SS_OPT".into());
                 }
                 if pipelines.half_float {
                     defs.push("USE_R16FLOAT".into());
@@ -595,6 +630,7 @@ fn prepare(
         commands.entity(entity).insert(OcclusionPipeline {
             id,
             checkerboard: jitter,
+            quarter,
         });
     }
 }
@@ -652,6 +688,11 @@ fn occlude(
     } else {
         size.x.div_ceil(8)
     };
+    let ssao_y = if occlusion.quarter {
+        size.y.div_ceil(2).div_ceil(8)
+    } else {
+        size.y.div_ceil(8)
+    };
     for (label, pipeline, group, wg_x, wg_y) in [
         (
             "ambient_occlusion_depth",
@@ -665,7 +706,7 @@ fn occlude(
             occlusion_pipe,
             &bind_groups.ssao_bind_group,
             ssao_x,
-            size.y.div_ceil(8),
+            ssao_y,
         ),
         (
             "ambient_occlusion_denoise",

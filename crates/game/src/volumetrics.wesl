@@ -292,11 +292,20 @@ fn march_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             let pr = vol.lights[min(l, VOL_LIGHTS - 1u)].pos_radius;
             let to_c = pr.xyz;
             let radius = pr.w;
+            let c2_minus_r2 = vol.lights[min(l, VOL_LIGHTS - 1u)].color_strength.w;
+@if(SS_OPT) {
+            // CPU sorts lights by front-of-sphere distance `|to_c| - radius` ascending.
+            // `c2_minus_r2 >= scene_dist * (scene_dist + 2 * radius)` is algebraically
+            // equivalent to `|to_c| - radius >= scene_dist`, so no remaining light can
+            // intersect `[0, scene_dist]` along any ray.
+            if c2_minus_r2 >= scene_dist * (scene_dist + 2.0 * radius) {
+                break;
+            }
+}
             let proj = dot(to_c, ray_dir);
             if proj + radius <= 0.5 || proj - radius >= scene_dist {
                 continue;
             }
-            let c2_minus_r2 = vol.lights[min(l, VOL_LIGHTS - 1u)].color_strength.w;
             let disc = proj * proj - c2_minus_r2;
             if disc <= 0.0 {
                 continue;

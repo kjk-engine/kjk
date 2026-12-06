@@ -269,10 +269,16 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
             ),
         ),
     );
+    let shader_defs = if crate::visual_settings::ss_opt_enabled() {
+        vec![bevy::shader::ShaderDefVal::from("SS_OPT")]
+    } else {
+        Vec::new()
+    };
     let initial_pipeline = cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some("rt_direct_initial_temporal".into()),
         layout: vec![layout.clone()],
         shader: SHADER,
+        shader_defs: shader_defs.clone(),
         entry_point: Some("initial_temporal".into()),
         ..default()
     });
@@ -280,6 +286,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, cache: Res<PipelineCa
         label: Some("rt_direct_spatial_resolve".into()),
         layout: vec![layout.clone()],
         shader: SHADER,
+        shader_defs,
         entry_point: Some("spatial_resolve".into()),
         ..default()
     });

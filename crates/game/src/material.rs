@@ -2875,6 +2875,104 @@ pub fn phase5_probes() -> sim::probe::Checks {
         sim::probe::check(ok, format!("water_tex_check={ok} classic_ok={classic_ok}"))
     };
 
+    let ss_budget_check = || -> Result<String, String> {
+        let ao_720 =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(1280, 720), true, true);
+        let ao_4k =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(3840, 2160), true, true);
+        let ao_4k_off =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(3840, 2160), true, false);
+        let ao_4k_nojit =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(3840, 2160), false, true);
+        let ssr_720 = crate::ssr::half_target_size(1280, 720, true);
+        let ssr_4k = crate::ssr::half_target_size(3840, 2160, true);
+        let ssr_4k_off = crate::ssr::half_target_size(3840, 2160, false);
+        let ok = !ao_720
+            && ao_4k
+            && !ao_4k_off
+            && !ao_4k_nojit
+            && ssr_720 == UVec2::new(640, 360)
+            && ssr_4k == UVec2::new(1280, 720)
+            && ssr_4k_off == UVec2::new(1920, 1080);
+        sim::probe::check(
+            ok,
+            format!(
+                "ao_720={ao_720} ao_4k={ao_4k} ssr_720={ssr_720:?} ssr_4k={ssr_4k:?} ssr_4k_off={ssr_4k_off:?}"
+            ),
+        )
+    };
+
+    let volumetrics_cull_check = || -> Result<String, String> {
+        let fov_y = std::f32::consts::FRAC_PI_3;
+        let aspect = 16.0 / 9.0;
+        let f = 1.0 / (0.5 * fov_y).tan();
+        let proj = Mat4::from_cols(
+            Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, f, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 0.0, -1.0),
+            Vec4::new(0.0, 0.0, 0.1, 0.0),
+        );
+        let world_from_view = Mat4::IDENTITY;
+        let sun_ahead = crate::volumetrics::sun_in_frustum(
+            world_from_view.inverse(),
+            proj,
+            Vec3::new(0.0, 0.2, -1.0).normalize(),
+        );
+        let sun_behind = crate::volumetrics::sun_in_frustum(
+            world_from_view.inverse(),
+            proj,
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let mut state = crate::volumetrics::VolumetricState {
+            sun_dir: Vec4::new(0.0, 0.0, 1.0, 1.0), // behind camera -> culled
+            light_count: 3,
+            ..Default::default()
+        };
+        // Light 0: far in-frustum (z=-20, r=2 -> min_dist=18)
+        state.lights[0] = crate::volumetrics::VolLight {
+            pos_radius: Vec4::new(1.0, 0.0, -20.0, 2.0),
+            color_strength: Vec4::ONE,
+            aim_cone: Vec4::ZERO,
+        };
+        // Light 1: off-frustum far right (x=80, z=-10, r=2 -> culled)
+        state.lights[1] = crate::volumetrics::VolLight {
+            pos_radius: Vec4::new(80.0, 0.0, -10.0, 2.0),
+            color_strength: Vec4::ONE,
+            aim_cone: Vec4::ZERO,
+        };
+        // Light 2: near in-frustum (z=-10, r=2 -> min_dist=8, sorted first!)
+        state.lights[2] = crate::volumetrics::VolLight {
+            pos_radius: Vec4::new(0.5, 0.0, -10.0, 2.0),
+            color_strength: Vec4::ONE,
+            aim_cone: Vec4::ZERO,
+        };
+        let culled = crate::volumetrics::cull_volumetrics(
+            &state,
+            world_from_view,
+            proj,
+            UVec4::new(0, 0, 3840, 2160),
+        );
+        let sorted_near_first = culled.lights.len() == 2
+            && (culled.lights[0].pos_radius.z - (-10.0)).abs() < 1e-3
+            && (culled.lights[1].pos_radius.z - (-20.0)).abs() < 1e-3;
+        let has_tight_scissor = culled
+            .scissor
+            .is_some_and(|[_, _, sw, sh]| sw < 3840 && sh < 2160 && sw > 0 && sh > 0);
+        let ok = sun_ahead
+            && !sun_behind
+            && !culled.sun1_visible
+            && sorted_near_first
+            && has_tight_scissor;
+        sim::probe::check(
+            ok,
+            format!(
+                "sun_ahead={sun_ahead} sun_behind={sun_behind} visible={} scissor={:?}",
+                culled.lights.len(),
+                culled.scissor
+            ),
+        )
+    };
+
     let mut checks = vec![
         ("ssr f16 alpha pack/unpack roundtrip", ssr_pack_check()),
         (
@@ -2884,6 +2982,14 @@ pub fn phase5_probes() -> sim::probe::Checks {
         (
             "volumetric henyey-greenstein phase positive and forward-peaked",
             volumetrics_hg_check(),
+        ),
+        (
+            "screen-space AO quarter-checker and SSR half-res cap budgets",
+            ss_budget_check(),
+        ),
+        (
+            "volumetric frustum culling, front-distance sort, and tight scissor rect",
+            volumetrics_cull_check(),
         ),
         (
             "phase 5 enhanced bitmask and opaque surface flag non-overlapping",
@@ -3505,6 +3611,9 @@ impl Material for OdysseyMaterial {
             }
             if key.particles {
                 fragment.shader_defs.push("PARTICLE_SURFACE".into());
+            }
+            if crate::visual_settings::ss_opt_enabled() {
+                fragment.shader_defs.push("SS_OPT".into());
             }
             // A surface of the opaque pass is in the prepass the occlusion
             // is worked out from, so it takes the occlusion. What is truly

@@ -302,6 +302,8 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
     var w_sum = 0.0;
     var chosen = NONE_LIGHT;
     var chosen_phat = 0.0;
+    var chosen_to_dir = vec3<f32>(0.0, 1.0, 0.0);
+    var chosen_dist = 0.0;
     var m_count = 0u;
 
     let len_words = arrayLength(&fitted);
@@ -329,7 +331,12 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let ev = eval_fitted_entry(bw, world_pos, surf_n, len_words);
                         let phat = luma3(ev.irrad);
                         let w = phat * source_pdf;
+                        let prev_chosen = chosen;
                         update_reservoir(&w_sum, &chosen, &chosen_phat, bw, phat, w, pcg_next(&rng));
+                        if chosen == bw && (prev_chosen != bw || chosen_dist == 0.0) {
+                            chosen_to_dir = ev.to_dir;
+                            chosen_dist = ev.dist;
+                        }
                     }
                     m_count = 1u;
                 }
@@ -339,13 +346,12 @@ fn initial_temporal(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var vis = 1.0;
     if chosen != NONE_LIGHT && chosen_phat > 1e-4 {
-        let ev = eval_fitted_entry(chosen, world_pos, surf_n, len_words);
-        let l_ndotl = max(dot(surf_n, ev.to_dir), 0.0);
+        let l_ndotl = max(dot(surf_n, chosen_to_dir), 0.0);
         let l_bias = 0.035 + lin_depth * 0.002 + (1.0 - l_ndotl) * 0.035;
         let l_origin = world_pos + surf_n * l_bias;
         let l_tmin = max(0.03, lin_depth * 0.0012);
-        let source_tan = min(0.38 / max(ev.dist, 0.45), 0.50);
-        vis = trace_vis_jittered(l_origin, ev.to_dir, min(ev.dist, 36.0), l_tmin, 0.35, source_tan, pcg_next(&rng), pcg_next(&rng));
+        let source_tan = min(0.38 / max(chosen_dist, 0.45), 0.50);
+        vis = trace_vis_jittered(l_origin, chosen_to_dir, min(chosen_dist, 36.0), l_tmin, 0.35, source_tan, pcg_next(&rng), pcg_next(&rng));
         if vis < 0.5 {
             chosen_phat = 0.0;
             w_sum = 0.0;
@@ -418,8 +424,15 @@ fn spatial_resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let center = res_temp[min(idx, RT_DI_PIXELS - 1u)];
     let tap_uv = tap_uv_of(tap);
-    let world_pos = world_from_screen(tap_uv, depth_val);
     let lin_depth = view_distance(depth_val);
+@if(SS_OPT) {
+    if lin_depth > 150.0 {
+        res_next[min(idx, RT_DI_PIXELS - 1u)] = empty_reservoir();
+        out_grid.texels[min(idx, RT_DI_PIXELS - 1u)] = RtDirectTexel(vec4<f32>(0.0), vec4<f32>(0.0, 1.0, 0.0, 1.0));
+        return;
+    }
+}
+    let world_pos = world_from_screen(tap_uv, depth_val);
     let raw_n = textureLoad(normal_tex, tap, 0i).rgb * 2.0 - vec3<f32>(1.0);
     let has_n = dot(raw_n, raw_n) > 1e-6;
     let surf_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
