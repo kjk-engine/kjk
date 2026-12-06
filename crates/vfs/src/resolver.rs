@@ -1256,23 +1256,23 @@ impl Resolver {
     ) -> Option<Layer> {
         let prefix = format!("{relative}/");
         let shown = format!("{label}{prefix}");
-        let mut files: Vec<(&str, &Path)> = index
-            .iter()
-            .filter_map(|(key, path)| Some((key.strip_prefix(&prefix)?, path)))
-            .filter(|(rest, _)| match depth {
+        let mut files: Vec<(&str, &Path, u64)> = index
+            .iter_with_size()
+            .filter_map(|(key, path, size)| Some((key.strip_prefix(&prefix)?, path, size)))
+            .filter(|(rest, _, _)| match depth {
                 Depth::Top => !rest.contains('/'),
                 Depth::OneLevel => rest.matches('/').count() <= 1,
                 Depth::All => true,
             })
             .collect();
         if depth == Depth::OneLevel {
-            files.sort_by_key(|(rest, _)| rest.contains('/'));
+            files.sort_by_key(|(rest, _, _)| rest.contains('/'));
         }
         if files.is_empty() {
             return None;
         }
         let mut resources = BTreeMap::new();
-        for (rest, path) in files {
+        for (rest, path, size) in files {
             let name = rest.rsplit('/').next().unwrap_or(rest);
             if crate::system_file(name) {
                 continue;
@@ -1291,7 +1291,6 @@ impl Resolver {
             if relative == "override" && !read_from_override(self.game, rest) {
                 continue;
             }
-            let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
             let key = (resref.to_string(), restype);
             if let Some(kept) = resources.get(&key) {
                 let kept: &Location = kept;
@@ -1315,7 +1314,7 @@ impl Resolver {
     /// layered at `Rank::Directory` without mutating the base install.
     fn mod_root_folder(&mut self, index: &DirIndex, label: &str) -> Option<Layer> {
         let mut resources = BTreeMap::new();
-        for (rel, path) in index.iter() {
+        for (rel, path, size) in index.iter_with_size() {
             if rel.contains('/') || rel == "dialog.tlk" {
                 continue;
             }
@@ -1328,7 +1327,6 @@ impl Resolver {
             let Some(restype) = ResType::from_extension(extension) else {
                 continue;
             };
-            let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
             let key = (resref.to_string(), restype);
             if let Some(kept) = resources.get(&key) {
                 let kept: &Location = kept;

@@ -1,9 +1,0 @@
-sim = "beast reach and arc cap, repeating blaster special cadence, toggled Force regeneration pause, Heal cost, NPC melee Stamina parity, alignment mastery bonuses, unarmed Dueling, Wrist Launcher shelf, mine shooting, and unjoined switch level-up lock"
-
-[formats]
-snapshot = "a fighter sheet carries its alignment mastery mask (`Sheet::mastery`), `Picks::item` carries a fifth Wrist Launcher slot, `Bar` encodes `Shelf::Launcher`, and `Progress::unjoined_switch` marks an unjoined switched NPC."
-save = "a saved party `Kept` sheet carries `Sheet::mastery`, `Picks::item` carries a fifth Wrist Launcher slot, and `Bar` encodes `Shelf::Launcher`."
-
-[migrations]
-snapshot = "old snapshots read `mastery = 0` (recomputed from live careers and templates when the world steps), the fifth `Picks::item` slot as `None`, and `unjoined_switch = false`."
-save = "old saves read `mastery = 0` and recompute it from `careers` and template classes in `migrate::save`, and read the fifth `Picks::item` slot as `None`."

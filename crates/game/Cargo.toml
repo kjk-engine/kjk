@@ -62,6 +62,11 @@ tracing-chrome.workspace = true
 rfd.workspace = true
 # WASM mods, only with the `wasm-mods` feature.
 wasm_host = { workspace = true, optional = true }
+# AMD FSR 3.1 upscaling (`src/fsr_pass.rs`), a Rust and WGSL port of the
+# FidelityFX SDK and its wgpu backend. Pinned exactly, so that a new release
+# never changes the picture without a review.
+sp-fidelity = { version = "=0.3.4", optional = true }
+sp-fidelity-wgpu = { version = "=0.3.4", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
@@ -98,6 +103,9 @@ steam = ["net/steam"]
 # Bevy's `dlss` through `bevy_internal`, on those two systems alone: on a Mac
 # the feature builds nothing (`build.rs`), so `--all-features` builds there.
 dlss = ["dep:bevy_internal", "dep:bevy_render", "dep:dlss_wgpu"]
+# AMD FSR 3.1 upscaling as an anti-aliasing choice (`temporal`), on every
+# system and every graphics card that has the storage textures it needs.
+fsr = ["dep:sp-fidelity", "dep:sp-fidelity-wgpu"]
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
 # the game alone. `launcher`'s own `probes` turns it on.

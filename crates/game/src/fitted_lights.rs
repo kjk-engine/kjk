@@ -1037,7 +1037,28 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
             else {
                 continue;
             };
+            if mesh.positions.is_empty() || mesh.indices.len() < 3 {
+                continue;
+            }
             let node = frame * to_mat4(&placed.ir.nodes[mesh.node].world);
+            // Exact AABB light cull: `gives()` is identically 0 outside
+            // `light.radius + light.half` of `light.at`.
+            let mut mesh_low = Vec3::splat(f32::INFINITY);
+            let mut mesh_high = Vec3::splat(f32::NEG_INFINITY);
+            for pos in &mesh.positions {
+                let p = node.transform_point3(Vec3::from_array(*pos));
+                mesh_low = mesh_low.min(p);
+                mesh_high = mesh_high.max(p);
+            }
+            let mesh_lights: Vec<(usize, &Light)> = lights
+                .iter()
+                .enumerate()
+                .filter(|(_, light)| {
+                    let reach = light.radius + light.half;
+                    let nearest = light.at.clamp(mesh_low, mesh_high);
+                    nearest.distance_squared(light.at) < reach * reach
+                })
+                .collect();
             let corner = |i: u32| {
                 let at = node.transform_point3(Vec3::from_array(*mesh.positions.get(i as usize)?));
                 let normal = (mesh.normals.get(i as usize))
@@ -1049,10 +1070,11 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
                     continue;
                 };
                 let mut whole = vec![[a, b, c]];
+                let mut emitted = 0usize;
                 while let Some([a, b, c]) = whole.pop() {
                     let front = (b.0 - a.0).cross(c.0 - a.0);
                     let size = 0.5 * front.length();
-                    if size > LEVEL_PIECE && whole.len() < 4096 {
+                    if size > LEVEL_PIECE && emitted + whole.len() < 4096 {
                         let half = |p: (Vec3, Vec2, Vec3), q: (Vec3, Vec2, Vec3)| {
                             ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0, p.2 + q.2)
                         };
@@ -1063,6 +1085,7 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
                     if size <= 1e-6 {
                         continue;
                     }
+                    emitted += 1;
                     // A mesh without normals is lit from every side alike,
                     // as the shader lights it.
                     let (middle, normal) =
@@ -1071,7 +1094,7 @@ fn level(loaded: &LoadedScene, lights: &mut [Light], rooms: &[Option<usize>], hi
                     // What the faint lights give it, what the other
                     // fittings do, and what the hidden lamps do.
                     let (mut faint, mut strong, mut fill) = (0.0, 0.0, 0.0);
-                    for (index, light) in lights.iter().enumerate() {
+                    for &(index, light) in &mesh_lights {
                         let given = gives(light, middle, normal);
                         if index >= hidden {
                             fill += given;

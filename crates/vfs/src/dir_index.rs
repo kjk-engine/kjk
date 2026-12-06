@@ -15,10 +15,29 @@ use crate::Install;
 /// are in the index under its name.
 #[derive(Debug, Default)]
 pub struct DirIndex {
-    files: BTreeMap<String, PathBuf>,
+    files: BTreeMap<String, IndexedFile>,
     collisions: Vec<CaseCollision>,
     workshop: Vec<WorkshopFolder>,
     ja_mod: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct IndexedFile {
+    path: PathBuf,
+    size: u64,
+    /// Modification time as nanoseconds since `UNIX_EPOCH`, captured during
+    /// `DirIndex::build` from the same `DirEntry::metadata` / symlink target
+    /// metadata read used for `size`.
+    modified: Option<u128>,
+}
+
+fn modified_nanos(meta: &std::fs::Metadata) -> Option<u128> {
+    Some(
+        meta.modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos()),
+    )
 }
 
 /// A Steam Workshop item's folder, indexed.
@@ -80,16 +99,16 @@ impl DirIndex {
     /// A file the index already holds at that path is kept.
     fn graft(&mut self, folder: &str, other: DirIndex) {
         let folder = normalize(folder);
-        for (key, path) in other.files {
+        for (key, file) in other.files {
             let key = format!("{folder}/{key}");
             match self.files.get(&key) {
                 Some(kept) => self.collisions.push(CaseCollision {
                     key,
-                    kept: kept.clone(),
-                    ignored: path,
+                    kept: kept.path.clone(),
+                    ignored: file.path,
                 }),
                 None => {
-                    self.files.insert(key, path);
+                    self.files.insert(key, file);
                 }
             }
         }
@@ -161,7 +180,7 @@ impl DirIndex {
             for entry in entries {
                 let path = entry.path();
                 let kind = entry.file_type()?;
-                if kind.is_symlink() {
+                let (size, modified) = if kind.is_symlink() {
                     let Ok(target) = std::fs::metadata(&path) else {
                         continue;
                     };
@@ -174,10 +193,18 @@ impl DirIndex {
                         }
                         continue;
                     }
+                    (target.len(), modified_nanos(&target))
                 } else if kind.is_dir() {
                     pending.push((path, through.clone()));
                     continue;
-                }
+                } else {
+                    // On Windows, `DirEntry::metadata` reads size and mtime
+                    // from `FindNextFile` without an extra filesystem syscall.
+                    match entry.metadata() {
+                        Ok(meta) => (meta.len(), modified_nanos(&meta)),
+                        Err(_) => (0, None),
+                    }
+                };
                 let relative = path
                     .strip_prefix(root)
                     .expect("walked paths stay under the root");
@@ -185,11 +212,18 @@ impl DirIndex {
                 match index.files.get(&key) {
                     Some(kept) => index.collisions.push(CaseCollision {
                         key,
-                        kept: kept.clone(),
+                        kept: kept.path.clone(),
                         ignored: path,
                     }),
                     None => {
-                        index.files.insert(key, path);
+                        index.files.insert(
+                            key,
+                            IndexedFile {
+                                path,
+                                size,
+                                modified,
+                            },
+                        );
                     }
                 }
             }
@@ -199,7 +233,14 @@ impl DirIndex {
 
     /// Looks up a relative path in any case, with `/` or `\` separators.
     pub fn get(&self, relative: &str) -> Option<&Path> {
-        self.files.get(&normalize(relative)).map(PathBuf::as_path)
+        self.files
+            .get(&normalize(relative))
+            .map(|file| file.path.as_path())
+    }
+
+    /// Byte size of the file at `relative` (captured during `build`), if present.
+    pub fn size(&self, relative: &str) -> Option<u64> {
+        self.files.get(&normalize(relative)).map(|file| file.size)
     }
 
     /// Files directly inside `dir` (a relative path in any case), as
@@ -212,9 +253,9 @@ impl DirIndex {
         self.files
             .range(prefix.clone()..)
             .take_while(|(key, _)| key.starts_with(&prefix))
-            .filter_map(|(key, path)| {
+            .filter_map(|(key, file)| {
                 let name = &key[prefix.len()..];
-                (!name.contains('/')).then_some((name, path.as_path()))
+                (!name.contains('/')).then_some((name, file.path.as_path()))
             })
             .collect()
     }
@@ -223,7 +264,22 @@ impl DirIndex {
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Path)> {
         self.files
             .iter()
-            .map(|(key, path)| (key.as_str(), path.as_path()))
+            .map(|(key, file)| (key.as_str(), file.path.as_path()))
+    }
+
+    /// Every file as (lowercased relative path, real path, byte size), sorted.
+    pub fn iter_with_size(&self) -> impl Iterator<Item = (&str, &Path, u64)> {
+        self.files
+            .iter()
+            .map(|(key, file)| (key.as_str(), file.path.as_path(), file.size))
+    }
+
+    /// Every file as (lowercased relative path, real path, byte size, modified
+    /// nanos since `UNIX_EPOCH`), sorted.
+    pub fn iter_with_meta(&self) -> impl Iterator<Item = (&str, &Path, u64, Option<u128>)> {
+        self.files
+            .iter()
+            .map(|(key, file)| (key.as_str(), file.path.as_path(), file.size, file.modified))
     }
 
     pub fn len(&self) -> usize {
