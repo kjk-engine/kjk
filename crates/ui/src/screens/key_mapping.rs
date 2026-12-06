@@ -38,7 +38,7 @@ const PAD_SHIFT: &str = "LeftTrigger";
 
 /// The entry's instructions while a pad binds. `{shift}` and `{menu}` are
 /// the pad's names for the configured modifier button and Start.
-const PRESS_PAD: &str = "Press a button. Hold {shift} and press another button for a chord with {shift}. Press {shift} alone and let it go to bind {shift} alone. Press {menu} to cancel.";
+const PRESS_PAD: &str = "Press a button. Hold {shift} and press another button for a chord with {shift}. Press {shift} alone and let it go to bind {shift} alone. Press {menu} to cancel. Press Backspace on the keyboard to unbind it.";
 /// The entry's instructions while choosing the controller's chord modifier.
 const PRESS_PAD_MODIFIER: &str =
     "Press a button to use as the chord modifier. Press {menu} to cancel.";
@@ -480,7 +480,8 @@ fn paragraphs(words: &[&str]) -> ControlState {
 pub const RELEASED_RAW: &str = "Released:";
 
 /// Asking for an action's new key or button (KOTOR's message box): the next one
-/// pressed is it; Escape, a pad's Menu or Cancel keeps the old one. One
+/// pressed is it; Escape, a pad's Menu or Cancel keeps the old one, and
+/// Backspace or Delete takes it away (unbound). One
 /// another action has is named first, and taken (swapped) on a second
 /// press.
 ///
@@ -774,6 +775,16 @@ impl Screen for KeyEntry {
     fn raw(&mut self, key: &str, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
         let pad = key.strip_prefix(PAD_RAW);
         if key == "Escape" || (pad == Some(PAD_CANCEL) && !self.modifier_held) {
+            out.push(Intent::Close);
+            return true;
+        }
+        // Backspace or Delete on the keyboard takes the binding away, so the
+        // action has no key or button (`settings::UNBOUND`): for one the
+        // player does not want, such as Lock-On. The controller's chord
+        // modifier is never left without one.
+        if matches!(key, "Backspace" | "Delete") && self.action != PAD_MODIFIER {
+            let (key, value) = setting(self.device, &self.action, "");
+            out.push(Intent::Setting(key, value));
             out.push(Intent::Close);
             return true;
         }

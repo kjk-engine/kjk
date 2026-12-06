@@ -1573,6 +1573,68 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     })]
 }
 
+/// Backspace or Delete on an action's entry takes its binding away: Lock-On
+/// is left with no key, so it is never pressed, and the page shows it
+/// unbound.
+pub(super) fn key_unbind() -> Vec<Check> {
+    use crate::vm::KeyRow;
+    let mut assets = Fake::new();
+    keymap_layouts(&mut assets);
+    let vm = ViewModel {
+        keys: vec![KeyRow {
+            action: "lock_on".into(),
+            label: "Lock-On".into(),
+            key: "MouseMiddle".into(),
+            movement: false,
+            shares: Vec::new(),
+        }],
+        ..ViewModel::default()
+    };
+    let raw = |names: &[&str]| UiInput {
+        raw: names.iter().map(|name| name.to_string()).collect(),
+        ..keys(&[])
+    };
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    press(&mut page, &mut assets, &vm, "BTN_Filter_Game");
+    press(&mut page, &mut assets, &vm, "LST_EventList");
+    let open = page.top().map(|id| id.0) == Some("key_entry");
+    let backspace = page.step(&mut assets, &vm, &raw(&["Backspace"])).intents;
+    let closed = page.top().map(|id| id.0) == Some("options_keymap");
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    let delete = page.step(&mut assets, &vm, &raw(&["Delete"])).intents;
+    let unbound = ViewModel {
+        keys: vec![KeyRow {
+            key: String::new(),
+            ..vm.keys[0].clone()
+        }],
+        ..ViewModel::default()
+    };
+    let shown = page
+        .state_of("LST_EventList", &unbound)
+        .and_then(|state| state.list?.rows.pop()?.value)
+        .map(|value| String::from_utf8_lossy(&value).into_owned());
+    let wanted = vec![Intent::Setting("key.lock_on".into(), "none".into())];
+    vec![check("key_unbind", {
+        expect(
+            &format!("Backspace on the entry: open {open}, {backspace:?}, closed {closed}"),
+            open && backspace == wanted && closed,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Delete on the entry: {delete:?}"),
+                delete == wanted,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("an unbound action shows as such: {shown:?}"),
+                shown.as_deref() == Some(crate::strings::UNBOUND),
+            )
+        })
+        .map(|()| "Backspace or Delete leaves Lock-On with no key".into())
+    })]
+}
+
 /// Chords on the keyboard's entry. Shift held while Right mouse is pressed
 /// binds Shift + Right mouse, whether the two come in one frame or two.
 /// Left Ctrl pressed and let go alone binds Left Ctrl. The page names a
