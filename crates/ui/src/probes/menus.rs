@@ -2760,6 +2760,8 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     narrow.press("BTN_GRAPHICS");
     narrow.step(&mut assets, &playing, &four_three);
     let on_four_three = top_layout_and_move(&narrow);
+    narrow.step(&mut assets, &playing, &wide(&[]));
+    let widened = top_layout_and_move(&narrow);
     let mut menu = Stack::new(crate::screens::open);
     let on_menu = ViewModel::default();
     menu.open("options_in_game", &on_menu);
@@ -2917,6 +2919,12 @@ pub(super) fn graphics_flow() -> Vec<Check> {
             expect(
                 &format!("on a 4:3 window Graphics opens the page with no move: {on_four_three:?}"),
                 on_four_three == at_rest("options_graphics", PAGE),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the window widened, the page turns into the datapad with its move: {widened:?}"),
+                widened == moving(DATAPAD, Move::Arrive { from_page: true }),
             )
         })
         .and_then(|()| {
