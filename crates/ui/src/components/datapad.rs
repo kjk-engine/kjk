@@ -75,7 +75,7 @@ const GLARE: &str = "glare";
 const EDGES: &str = "edges";
 const SHADOW: &str = "shadow";
 const TINT: &str = "tint";
-const LINES: &str = "lines_";
+pub const LINES: &str = "lines_";
 pub const BODY_NAME: &str = "body_";
 
 impl Component for Datapad {
@@ -243,56 +243,76 @@ fn soft(width: u32, height: u32, alpha: impl Fn(f32, f32) -> f32) -> crate::icon
 /// A render decoded with its opening clear (`decode`).
 type Render = Arc<(u32, u32, Vec<u8>)>;
 
-/// The render of one game's body, decoded, while the options pages are open
-/// during play. It is about 20 MB.
-static RENDER: Mutex<Option<(bool, Render)>> = Mutex::new(None);
-/// A body made ahead of the datapad's first frame, for one game and one
-/// height (`prepare`).
-static PREPARED: Mutex<Option<(bool, u32, crate::icons::Drawn)>> = Mutex::new(None);
+/// What the datapad keeps of its body while the options pages are open
+/// during play.
+struct Kept {
+    /// Counts the times the body was let go (`release`). A body made ahead
+    /// on another thread is kept only if none was let go since it began.
+    released: u64,
+    /// The render of one game's body, decoded. It is about 20 MB.
+    render: Option<(bool, Render)>,
+    /// A body made ahead of the datapad's first frame, for one game and
+    /// one height (`prepare`).
+    prepared: Option<(bool, u32, crate::icons::Drawn)>,
+}
+
+static KEPT: Mutex<Kept> = Mutex::new(Kept {
+    released: 0,
+    render: None,
+    prepared: None,
+});
 
 /// Makes the body of a window `high` pixels high on another thread, so
 /// that the datapad's first frame does not wait for it. The game calls it
-/// when the options page opens during play.
+/// when the options page opens during play. If the page closes before the
+/// body is made, the body and its render are not kept.
 pub fn prepare(recoloured: bool, high: u32) {
+    let Some(released) = KEPT.lock().ok().map(|kept| kept.released) else {
+        return;
+    };
     std::thread::spawn(move || {
-        if let Some(drawn) = make_body(recoloured, high)
-            && let Ok(mut prepared) = PREPARED.lock()
+        if let Some(drawn) = make_body(recoloured, high, Some(released))
+            && let Ok(mut kept) = KEPT.lock()
+            && kept.released == released
         {
-            *prepared = Some((recoloured, high, drawn));
+            kept.prepared = Some((recoloured, high, drawn));
         }
     });
 }
 
 /// Lets go of the render and of a body made ahead and not drawn.
 pub fn release() {
-    if let Ok(mut render) = RENDER.lock() {
-        *render = None;
-    }
-    if let Ok(mut prepared) = PREPARED.lock() {
-        *prepared = None;
+    if let Ok(mut kept) = KEPT.lock() {
+        kept.released += 1;
+        kept.render = None;
+        kept.prepared = None;
     }
 }
 
 /// The body for a window `high` pixels high, made ahead or made now.
 fn body(recoloured: bool, high: u32) -> Option<crate::icons::Drawn> {
-    let made_ahead = PREPARED.lock().ok().and_then(|mut prepared| {
-        prepared
+    let made_ahead = KEPT.lock().ok().and_then(|mut kept| {
+        kept.prepared
             .take_if(|(game, at, _)| *game == recoloured && *at == high)
             .map(|(_, _, drawn)| drawn)
     });
-    made_ahead.or_else(|| make_body(recoloured, high))
+    made_ahead.or_else(|| make_body(recoloured, high, None))
 }
 
 /// The render scaled down, or up, to `high` pixels, its width in
-/// proportion.
-fn make_body(recoloured: bool, high: u32) -> Option<crate::icons::Drawn> {
+/// proportion. A body made ahead (`released`) is not made once the body was
+/// let go since it began.
+fn make_body(recoloured: bool, high: u32, released: Option<u64>) -> Option<crate::icons::Drawn> {
     let render = {
-        let mut kept = RENDER.lock().ok()?;
-        match &*kept {
+        let mut kept = KEPT.lock().ok()?;
+        if released.is_some_and(|released| released != kept.released) {
+            return None;
+        }
+        match &kept.render {
             Some((game, render)) if *game == recoloured => render.clone(),
             _ => {
                 let render = Arc::new(decode(if recoloured { BODY_K1 } else { BODY_TSL })?);
-                *kept = Some((recoloured, render.clone()));
+                kept.render = Some((recoloured, render.clone()));
                 render
             }
         }
@@ -300,7 +320,20 @@ fn make_body(recoloured: bool, high: u32) -> Option<crate::icons::Drawn> {
     let (width, height, rgba) = &*render;
     let wide = ((*width as f32 * high as f32 / *height as f32).round() as u32).max(1);
     if (wide, high) == (*width, *height) {
-        return Some((wide, high, rgba.clone()));
+        // At the render's own size the body is the render. The render is
+        // let go rather than copied, and is decoded again if the window's
+        // height changes.
+        if let Ok(mut kept) = KEPT.lock()
+            && kept
+                .render
+                .as_ref()
+                .is_some_and(|(_, kept)| Arc::ptr_eq(kept, &render))
+        {
+            kept.render = None;
+        }
+        let (width, height, rgba) =
+            Arc::try_unwrap(render).unwrap_or_else(|render| (*render).clone());
+        return Some((width, height, rgba));
     }
     Some((wide, high, resample(rgba, (*width, *height), (wide, high))))
 }
