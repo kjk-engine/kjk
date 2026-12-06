@@ -92,9 +92,10 @@ pub struct DrawList {
     /// Drawn against the window's left edge rather than centred across it
     /// (a layout file's `dock = "left"`, `layout_files::Dock`).
     pub left: bool,
-    /// Centred on this share of the window's width rather than on its
-    /// middle: a popup over a docked screen, centred on that screen.
-    pub centre: Option<f32>,
+    /// Centred on this share of the window's width and of its height
+    /// rather than on its middle: a popup over a docked screen, centred on
+    /// that screen's glass.
+    pub centre: Option<[f32; 2]>,
     pub quads: Vec<Quad>,
     /// The textures whose quads reach the window's sides past the layout's
     /// (`ControlState::wide`): their height the layout's, their width the
@@ -120,6 +121,8 @@ pub struct Glass {
     pub quads: (usize, usize),
     /// The screen's left, top, width and height in layout pixels.
     pub rect: [f32; 4],
+    /// The radius of the screen's rounded corners, in layout pixels.
+    pub radius: f32,
     /// The colour of the menu's words, which the tube's dot and line glow
     /// in.
     pub glow: [f32; 3],
@@ -522,21 +525,51 @@ pub fn fit_at(window: (f32, f32), size: (f32, f32), left: bool) -> (f32, [f32; 2
     fit_placed(window, size, left, None)
 }
 
-/// As `fit_at`, and centred on the share `centre` of the window's width
-/// when it is given, at the same scale.
+/// As `fit_at`, and centred on the shares `centre` of the window's width
+/// and height when they are given, at the same scale.
 pub fn fit_placed(
     window: (f32, f32),
     size: (f32, f32),
     left: bool,
-    centre: Option<f32>,
+    centre: Option<[f32; 2]>,
 ) -> (f32, [f32; 2]) {
     let (scale, [x, y]) = fit(window, size);
-    let x = match (left, centre) {
-        (true, _) => 0.0,
-        (false, Some(centre)) => centre * window.0 - size.0 * scale / 2.0,
-        (false, None) => x,
-    };
-    (scale, [x, y])
+    match (left, centre) {
+        (true, _) => (scale, [0.0, y]),
+        (false, Some([across, down])) => (
+            scale,
+            [
+                across * window.0 - size.0 * scale / 2.0,
+                down * window.1 - size.1 * scale / 2.0,
+            ],
+        ),
+        (false, None) => (scale, [x, y]),
+    }
+}
+
+/// The quads that cover `rect` with its corners rounded to `radius`, in
+/// `color`. The corners are cut in strips `step` high, which is a pixel of
+/// the window.
+pub fn rounded(rect: [f32; 4], radius: f32, step: f32, color: [f32; 4]) -> Vec<Quad> {
+    let [left, top, width, height] = rect;
+    let radius = radius.clamp(0.0, width.min(height) / 2.0);
+    let step = step.max(0.01);
+    let mut quads = vec![Quad::solid(
+        [left, top + radius, width, height - 2.0 * radius],
+        color,
+    )];
+    let mut down = 0.0;
+    while down < radius {
+        let tall = step.min(radius - down);
+        let rise = radius - (down + tall / 2.0);
+        let inset = radius - (radius * radius - rise * rise).max(0.0).sqrt();
+        let across = [left + inset, width - 2.0 * inset];
+        for y in [top + down, top + height - down - tall] {
+            quads.push(Quad::solid([across[0], y, across[1], tall], color));
+        }
+        down += tall;
+    }
+    quads
 }
 
 /// Where a layout of `size` sits in a window stretched to fill it:
