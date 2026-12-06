@@ -246,7 +246,7 @@ fn grappling() -> Result<Ground, String> {
     use crate::combat::grab::Grapple;
     use crate::motion::{Anim, AnimInfo, AnimTable};
     let finishers = [Anim::BOTH_KYLE_PA_1, Anim::BOTH_PLAYER_PA_1].map(Anim::name);
-    let anims = AnimTable::seen_fromup(|name| {
+    let anims = AnimTable::from_lookup(|name| {
         finishers.contains(&name).then_some(AnimInfo {
             first_frame: 0,
             frames: 100,

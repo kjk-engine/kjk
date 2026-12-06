@@ -1289,12 +1289,12 @@ pub(crate) struct PlayerInput<'w, 's> {
     wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
     photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
     lock: Option<Res<'w, crate::lock_on::LockOn>>,
-    time: Res<'w, Time>,
+    time: Option<Res<'w, Time>>,
     /// Aim assist for a controller with a gun in hand (`aim_assist`).
     aim: (
         Option<Res<'w, crate::aim_assist::AimLock>>,
         Option<Res<'w, crate::aim_assist::AimAssistTune>>,
-        Res<'w, Time>,
+        Option<Res<'w, Time>>,
     ),
 }
 
@@ -1334,7 +1334,7 @@ impl PlayerInput<'_, '_> {
         (mouse, look): (Vec2, Look),
         headless: bool,
     ) -> Vec2 {
-        let (Some(actions), (Some(aim), Some(tune), time)) = (actions, &self.aim) else {
+        let (Some(actions), (Some(aim), Some(tune), Some(time))) = (actions, &self.aim) else {
             return pad;
         };
         if headless
@@ -1436,7 +1436,11 @@ impl PlayerInput<'_, '_> {
             .filter(|_| !self.movie_up() && !wheeling && self.photo().is_none())
             .and_then(|aim| {
                 let view = locked_view(snapshot, seat, look)?;
-                Some(crate::lock_on::follow(view, aim, self.time.delta_secs()))
+                Some(crate::lock_on::follow(
+                    view,
+                    aim,
+                    self.time.as_deref().map_or(0.0, Time::delta_secs),
+                ))
             });
         let turn = match locked {
             Some(follow) if !held => Some(follow),

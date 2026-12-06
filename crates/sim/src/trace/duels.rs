@@ -192,7 +192,7 @@ pub(super) enum Missing {
 /// name (4 to 33 frames of 30 to 79 ms), with the skeleton; some left out
 /// as `missing` says.
 pub(super) fn duel_anims(missing: &Missing) -> Result<AnimTable, String> {
-    let table = AnimTable::seen_fromup(|name| {
+    let table = AnimTable::from_lookup(|name| {
         let h = blake3::hash(name.as_bytes());
         let b = h.as_bytes();
         let gone = match missing {

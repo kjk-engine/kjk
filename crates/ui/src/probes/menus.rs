@@ -2810,7 +2810,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
     .map(|(words, checked)| (words.to_string(), checked));
     // The style row shows its value after its name, Vanilla while unset.
     let mut rows = rows;
-    rows[2].0 = format!(
+    rows[5].0 = format!(
         "{}: {}",
         crate::strings::ENEMY_RETICLE_STYLE,
         crate::strings::ENEMY_RETICLE_VANILLA

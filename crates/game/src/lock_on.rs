@@ -707,16 +707,19 @@ fn steer(
 
 /// The camera coming back behind the character after lock-on found no
 /// enemy: the orbit's turn round the character eases out over
-/// `RECENTRE_MS`. The pitch levels through `LookTurn`, which turns the view,
-/// or the orbit while the character stands.
+/// `RECENTRE_MS`, and so does its pitch. The view's pitch levels through
+/// `LookTurn`.
 fn recentre(lock: &mut LockOn, orbit: Option<&mut crate::camera_tune::Orbit>, dt_ms: f32) {
     if lock.recentre_ms <= 0.0 {
         return;
     }
     let share = (dt_ms / lock.recentre_ms).min(1.0);
     lock.recentre_ms = (lock.recentre_ms - dt_ms).max(0.0);
+    // While the character stands, the mouse turned the orbit, not the
+    // view: its pitch levels too, or the camera stays tilted.
     if let Some(orbit) = orbit {
         orbit.yaw -= orbit.yaw * share;
+        orbit.pitch -= orbit.pitch * share;
     }
 }
 

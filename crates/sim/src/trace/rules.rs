@@ -90,7 +90,7 @@ fn tables() -> &'static [AnimTable; 3] {
     static TABLES: std::sync::OnceLock<[AnimTable; 3]> = std::sync::OnceLock::new();
     TABLES.get_or_init(|| {
         let table = |kind: u8| {
-            AnimTable::seen_fromup(|name| {
+            AnimTable::from_lookup(|name| {
                 let h = blake3::hash(name.as_bytes());
                 let b = h.as_bytes();
                 Some(AnimInfo {
