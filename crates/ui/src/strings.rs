@@ -341,6 +341,10 @@ pub const APPLY: &str = "Apply";
 /// one that brings back the datapad over the game.
 pub const FULLSCREEN: &str = "Fullscreen";
 pub const VIEW_IN_GAME: &str = "View in Game";
+/// The graphics menu's datapad buttons that go back to the options page,
+/// and that close every menu for play.
+pub const BACK_TO_MENU: &str = "Back to Menu";
+pub const QUIT: &str = "Quit";
 /// After the name of a row that cannot be changed now.
 pub const LOCKED: &str = "(locked)";
 /// Why a row of the graphics menu cannot be changed now.

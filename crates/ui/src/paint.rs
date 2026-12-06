@@ -1742,6 +1742,10 @@ impl<'a> Painter<'a> {
                 clip[1] += y;
             }
         }
+        if let Some(glass) = out.glass.as_mut().filter(|glass| glass.quads.0 >= start) {
+            glass.rect[0] += x;
+            glass.rect[1] += y;
+        }
         for mark in &mut out.marks[marked..] {
             mark.rect[0] += x;
             mark.rect[1] += y;

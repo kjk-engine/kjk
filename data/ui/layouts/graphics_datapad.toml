@@ -176,32 +176,41 @@ tag = "BTN_BACK"
 part = "optionsmain:BTN_BACK"
 left = 86
 top = 610
-width = 128
+width = 182
 height = 34
 
 [[control]]
 tag = "BTN_DEFAULT"
 part = "optionsmain:BTN_BACK"
-left = 224
+left = 278
 top = 610
-width = 154
+width = 140
 height = 34
 
 [[control]]
 tag = "BTN_APPLY"
 part = "optionsmain:BTN_BACK"
-left = 387
+left = 428
 top = 610
-width = 128
+width = 120
 height = 34
 
 [[control]]
+tag = "BTN_QUIT"
+part = "optionsmain:BTN_BACK"
+left = 558
+top = 610
+width = 120
+height = 34
+
+# Fullscreen, at the right end of the header.
+[[control]]
 tag = "BTN_VIEW"
 part = "optionsmain:BTN_BACK"
-left = 524
-top = 610
-width = 154
-height = 34
+left = 525
+top = 67
+width = 147
+height = 24
 
 # The screen's tint, darker edges, scan lines and glares over the menu, and
 # the datapad's body over everything.

@@ -106,6 +106,23 @@ pub struct DrawList {
     /// Each control painted, in paint order: what a control tree of the
     /// screen is made from (`kjk gui screen`).
     pub marks: Vec<Mark>,
+    /// The menu drawn inside a datapad's screen, when the layout has a
+    /// datapad (`components::datapad`).
+    pub glass: Option<Glass>,
+}
+
+/// The menu inside a datapad's screen, which powers on and off like an old
+/// tube as the datapad moves (`crate::motion`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Glass {
+    /// The menu's quads in the layer, from the first to the one past the
+    /// last: those drawn between the screen's glass and its front.
+    pub quads: (usize, usize),
+    /// The screen's left, top, width and height in layout pixels.
+    pub rect: [f32; 4],
+    /// The colour of the menu's words, which the tube's dot and line glow
+    /// in.
+    pub glow: [f32; 3],
 }
 
 /// A control as the painter drew it.

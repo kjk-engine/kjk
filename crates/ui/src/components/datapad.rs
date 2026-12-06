@@ -22,7 +22,7 @@ use std::sync::OnceLock;
 use fmt_odyssey::gui::{Component as Placed, Control};
 
 use super::{Component, Opt};
-use crate::draw::{DrawList, Quad};
+use crate::draw::{DrawList, Glass, Quad};
 use crate::paint::{ControlState, Painter, rect_of};
 
 pub struct Datapad;
@@ -123,7 +123,15 @@ impl Component for Datapad {
                 ));
             }
             out.quads.push(Quad::solid(screen, GLASS));
+            out.glass = Some(Glass {
+                quads: (out.quads.len(), out.quads.len()),
+                rect: screen,
+                glow: painter.palette.base,
+            });
             return;
+        }
+        if let Some(glass) = &mut out.glass {
+            glass.quads.1 = out.quads.len();
         }
         if let Some(tint) = made(TINT) {
             out.quads.push(Quad::image(screen, tint, [1.0; 4]));

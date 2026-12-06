@@ -466,6 +466,7 @@ impl Hud {
             wide: kept.out.wide.clone(),
             sized: kept.out.sized.clone(),
             marks: kept.out.marks.clone(),
+            glass: None,
         };
         let mut block_at = None;
         if !banner {

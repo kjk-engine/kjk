@@ -34,7 +34,7 @@ name = "Fullscreen during play"
 screen = "options_graphics"
 capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
 pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
-steps = ["set display.graphics_menu page", "press BTN_TAB1"]
+steps = ["press BTN_VIEW", "press BTN_TAB1"]
 
 [[story]]
 name = "Page, Display"
@@ -56,6 +56,13 @@ screen = "options_graphics"
 capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
 pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
 steps = ["set display.text_scale 150", "set display.lighting classic", "press BTN_TAB2"]
+
+[[story]]
+name = "Datapad, largest text, Display"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["set display.text_scale 150"]
 
 [[story]]
 name = "Page, largest text"
