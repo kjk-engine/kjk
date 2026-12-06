@@ -27,13 +27,16 @@ part = "optfeedback:LBL_BAR2"
 tag = "LBL_BAR3"
 part = "optfeedback:LBL_BAR3"
 
+# The tabs fill the header's width, 10 apart, which is the 24 pixels that
+# KOTOR's page leaves between its buttons at 1080p. They are as far from
+# the header above them as from the bar below them.
 [[control]]
 tag = "BTN_TAB0"
 part = "optionsmain:BTN_GAMEPLAY"
 left = 76
-top = 85
-width = 204
-height = 18
+top = 86
+width = 209
+height = 17
 text = ""
 frames = { dimension = 6 }
 move_to = { left = "BTN_TAB2", right = "BTN_TAB1", down = "BTN_ROW0" }
@@ -41,10 +44,10 @@ move_to = { left = "BTN_TAB2", right = "BTN_TAB1", down = "BTN_ROW0" }
 [[control]]
 tag = "BTN_TAB1"
 part = "optionsmain:BTN_GAMEPLAY"
-left = 298
-top = 85
-width = 204
-height = 18
+left = 295
+top = 86
+width = 210
+height = 17
 text = ""
 frames = { dimension = 6 }
 move_to = { left = "BTN_TAB0", right = "BTN_TAB2", down = "BTN_ROW0" }
@@ -52,10 +55,10 @@ move_to = { left = "BTN_TAB0", right = "BTN_TAB2", down = "BTN_ROW0" }
 [[control]]
 tag = "BTN_TAB2"
 part = "optionsmain:BTN_GAMEPLAY"
-left = 520
-top = 85
-width = 204
-height = 18
+left = 515
+top = 86
+width = 209
+height = 17
 text = ""
 frames = { dimension = 6 }
 move_to = { left = "BTN_TAB1", right = "BTN_TAB0", down = "BTN_ROW0" }
@@ -180,11 +183,12 @@ part = "optfeedback:BTN_DEFAULT"
 left = 335
 top = 516
 
-# View in Game, at the right end of the header.
+# View in Game, at the right end of the header, as far inside it at the top,
+# the right and the bottom.
 [[control]]
 tag = "BTN_VIEW"
 part = "optfeedback:BTN_DEFAULT"
-left = 607
-top = 60
+left = 609
+top = 59
 width = 112
-height = 20
+height = 22
