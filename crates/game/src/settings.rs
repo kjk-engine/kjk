@@ -1761,7 +1761,14 @@ impl Settings {
         if key == RESTORE {
             match serde_json::from_str::<BTreeMap<String, String>>(value) {
                 Ok(values) => {
-                    self.values.extend(values);
+                    let (graphics, other): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                        values.into_iter().partition(|(key, _)| {
+                            ui::screens::graphics::keys().any(|known| known == key)
+                        });
+                    if !other.is_empty() {
+                        warn!("{RESTORE}: {:?} are not graphics settings", other.keys());
+                    }
+                    self.values.extend(graphics);
                     self.save();
                 }
                 Err(error) => warn!("{RESTORE}: {error}"),
