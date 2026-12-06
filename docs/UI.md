@@ -708,7 +708,8 @@ Running and checking:
   players N ranks.
 - Console verbs: `ui open <screen>`, `ui show <layout>`, `ui capture NAME [FOLDER]`
   (the view model of that moment as a capture of play; "Captures of play"
-  below), `ui press <TAG>`,
+  below), `ui press <TAG>` (`ui press <TAG> 300ms`: that long after the
+  command, so a `film` that follows it films the press),
   `ui nav up|down|left|right|activate`, `ui type <text>`, `ui back`,
   `ui close`, `ui security [spike]`, `ui use TAG open|close|talk|use` (a
   Use of the nearest object so tagged), `ui wear TEMPLATE` and `ui unwear

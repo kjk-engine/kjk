@@ -6,8 +6,25 @@
 //! (`kjk:graphics_datapad`), so the player sees the world change beside it.
 //! From the main menu, on a window narrower than 3:2, or when the player
 //! chose it, the menu is KOTOR's own options page (`kjk:graphics_page`).
-//! Both layouts have the same controls, so one screen draws both. The
-//! player's choice is the setting `VIEW`.
+//! Both layouts have the same rows, so one screen draws both.
+//!
+//! The flow during play, as decided on 6 December 2026:
+//! - Graphics on the options page opens the datapad, which arrives with its
+//!   move (`crate::motion`). If the player chose Fullscreen earlier in the
+//!   same visit to the menus, it opens the full-screen page at once.
+//! - Fullscreen, at the right end of the datapad's header, shows the page
+//!   at once. View in Game, in the same place on the page, brings the
+//!   datapad back with its move.
+//! - Back to Menu, Escape or the pad's B on the datapad play its move
+//!   backwards to the options page. Back on the page returns at once.
+//! - Quit on the datapad closes every menu: the datapad leaves, the camera
+//!   moves back and the HUD returns.
+//!
+//! The choice of the page lasts for one visit to the menus (`Visit`). Each
+//! visit starts with the datapad.
+//!
+//! On a pad, X presses Fullscreen or View in Game, and Menu presses Quit on
+//! the datapad and Back on the page.
 //!
 //! Each row is a copy of a row of the layout: a frame that takes the focus
 //! (`BTN_ROW#`), the row's name, a minus and a plus arrow, and between them
@@ -26,8 +43,9 @@ use crate::draw::Textures;
 use crate::input::Key;
 use crate::intent::{GuiSound, Intent};
 use crate::layout_files::Numbered;
+use crate::motion::{Motion, Move};
 use crate::paint::{ControlState, Look};
-use crate::screen::{Pointer, Screen, ScreenId};
+use crate::screen::{Pointer, Screen, ScreenId, Visit};
 use crate::screens::key_mapping;
 use crate::screens::options::{
     ANISOTROPY_KEY, ANTIALIAS, AO_KEY, BAKED, CLOTH_KEY, FRAME_LIMIT, LIGHTING_KEY, SHADOWS_KEY,
@@ -36,12 +54,6 @@ use crate::screens::options::{
 use crate::skin::Source;
 use crate::strings;
 use crate::vm::{DisplayChoice, ViewModel};
-
-/// The setting that holds how the menu shows during play: `datapad`, the
-/// default, or `page`.
-pub const VIEW: &str = "display.graphics_menu";
-pub const VIEW_DATAPAD: &str = "datapad";
-pub const VIEW_PAGE: &str = "page";
 
 const DATAPAD: &str = "kjk:graphics_datapad";
 const PAGE: &str = "kjk:graphics_page";
@@ -810,6 +822,15 @@ pub struct Graphics {
     /// What `fit_drawn` measured with changed (the ray-traced rows came or
     /// went), so the layout is laid out again.
     reshape: bool,
+    /// The player chose the page over the datapad in this visit to the
+    /// menus (`Visit::graphics_page`).
+    page_chosen: bool,
+    /// It opened over another screen, so the datapad arrives with its move.
+    over: bool,
+    /// The view has been chosen once, when the screen opened.
+    placed: bool,
+    /// The datapad's move, and how far into it it is, in seconds.
+    moving: Option<(Move, f32)>,
 }
 
 impl Graphics {
@@ -830,6 +851,24 @@ impl Graphics {
             dragging: None,
             refocus: "BTN_ROW0",
             reshape: false,
+            page_chosen: false,
+            over: false,
+            placed: false,
+            moving: None,
+        }
+    }
+
+    /// The datapad's move `kind` starts.
+    fn start(&mut self, kind: Move) {
+        self.moving = Some((kind, 0.0));
+    }
+
+    /// Back on the datapad plays its move back to the options page. Back on
+    /// the page returns at once.
+    fn back_to_menu(&mut self, out: &mut Vec<Intent>) {
+        match self.view {
+            View::Datapad => self.start(Move::ToMenu),
+            View::PageInPlay | View::PageFromMenu => out.push(Intent::Close),
         }
     }
 
@@ -1252,80 +1291,130 @@ fn centre(values: Values, normal: Option<&str>) -> Option<f32> {
 }
 
 /// The buttons along the bottom, left to right, and the longest words each
-/// may show.
+/// may show. The page has no Quit.
 const BUTTONS: [(&str, &[&str]); 4] = [
-    ("BTN_BACK", &[strings::BACK]),
+    ("BTN_BACK", &[strings::BACK, strings::BACK_TO_MENU]),
     ("BTN_DEFAULT", &[strings::DEFAULTS]),
     ("BTN_APPLY", &[strings::APPLY]),
-    ("BTN_VIEW", &[strings::FULLSCREEN, strings::VIEW_IN_GAME]),
+    ("BTN_QUIT", &[strings::QUIT]),
 ];
 
-/// The buttons along the bottom made as wide as their words where the
-/// layout's are narrower. Back keeps its left edge and the view button its
-/// right edge, and the gaps between the buttons shrink first. Where the
-/// words are still too wide, the buttons share the width by their words'
-/// widths.
-fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
-    let extents: Vec<Rect> = BUTTONS
-        .iter()
-        .filter_map(|(tag, _)| gui.find(tag).map(|control| control.extent))
-        .collect();
-    let [back, defaults, _, view] = extents[..] else {
-        return;
-    };
-    let Some(font) = gui
-        .find("BTN_BACK")
-        .and_then(|control| control.text.as_ref())
+/// The button at the right end of the header, and the longest words it may
+/// show.
+const VIEW_BUTTON: (&str, &[&str]) = ("BTN_VIEW", &[strings::FULLSCREEN, strings::VIEW_IN_GAME]);
+
+/// The width, in layout pixels, that `words` need on the button `tag` of
+/// `gui`: the widest of them in the button's font, with the frame's border
+/// each side, inside which the words are drawn. None when the button or
+/// its font is missing.
+fn needed(
+    gui: &Gui,
+    textures: &mut dyn Textures,
+    source: Source,
+    tag: &str,
+    words: &[&str],
+) -> Option<f32> {
+    let control = gui.find(tag)?;
+    let font = (control.text.as_ref())
         .and_then(|text| textures.font(source, &text.font))
-        .map(|(_, font)| font)
-    else {
-        return;
-    };
-    // Room for the frame's corners each side of the words.
-    let room = 3.0 * GAP;
-    let needed: Vec<f32> = BUTTONS
+        .map(|(_, font)| font)?;
+    let border = (control.border.as_ref())
+        .map_or(0.0, |border| border.dimension.max(0) as f32 * textures.sizing().pixel);
+    let room = 2.0 * border + 2.0;
+    Some(
+        words
+            .iter()
+            .map(|words| font.measure(words.as_bytes()) + room)
+            .fold(0.0_f32, f32::max),
+    )
+}
+
+/// The buttons along the bottom made as wide as their words where the
+/// layout's are narrower. The first keeps its left edge. The row may then
+/// spread as wide as the header (`LBL_TITLE`), and a last button that ends
+/// at the header's right edge keeps that edge. Where the row is then too
+/// wide, the gaps between the buttons shrink first, then the buttons wider
+/// than their words give up their spare width. Where the words are still
+/// too wide, the buttons share the width by their words' widths.
+fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+    let shown: Vec<(&str, Rect, f32)> = BUTTONS
         .iter()
-        .map(|(_, words)| {
-            words
-                .iter()
-                .map(|words| font.measure(words.as_bytes()) + room)
-                .fold(0.0_f32, f32::max)
+        .filter_map(|(tag, words)| {
+            let extent = gui.find(tag)?.extent;
+            Some((*tag, extent, needed(gui, textures, source, tag, words)?))
         })
         .collect();
-    if extents
-        .iter()
-        .zip(&needed)
-        .all(|(extent, need)| extent.width as f32 >= *need)
-    {
+    let (Some(&(_, first, _)), Some(&(_, last, _))) = (shown.first(), shown.last()) else {
+        return;
+    };
+    if shown.len() < 2 || shown.iter().all(|(_, extent, need)| extent.width as f32 >= *need) {
         return;
     }
-    let (left, right) = (back.left as f32, (view.left + view.width) as f32);
-    let gap = ((defaults.left - back.left - back.width) as f32).max(GAP);
-    let mut widths: Vec<f32> = (extents.iter().zip(&needed))
-        .map(|(extent, need)| need.max(extent.width as f32))
+    let ends = |rect: Rect| (rect.left + rect.width) as f32;
+    let header = gui.find("LBL_TITLE").map_or(ends(last), |title| {
+        ends(title.extent) - (first.left - title.extent.left) as f32
+    });
+    let (left, right) = (first.left as f32, header.max(ends(last)));
+    let flush = (ends(last) - header).abs() <= 2.0;
+    let gaps = (shown.len() - 1) as f32;
+    let gap = ((shown[1].1.left - first.left - first.width) as f32).max(GAP);
+    let mut widths: Vec<f32> = (shown.iter())
+        .map(|(_, extent, need)| need.max(extent.width as f32))
         .collect();
-    let gap = if widths.iter().sum::<f32>() + 3.0 * gap > right - left {
+    let gap = if widths.iter().sum::<f32>() + gaps * gap > right - left {
         GAP
     } else {
         gap
     };
-    let total: f32 = widths.iter().sum::<f32>() + 3.0 * gap;
+    let over = widths.iter().sum::<f32>() + gaps * gap - (right - left);
+    let spare: Vec<f32> = (widths.iter().zip(&shown))
+        .map(|(width, (.., need))| (width - need).max(0.0))
+        .collect();
+    let spared: f32 = spare.iter().sum();
+    if over > 0.0 && spared > 0.0 {
+        let given = (over / spared).min(1.0);
+        for (width, spare) in widths.iter_mut().zip(&spare) {
+            *width -= spare * given;
+        }
+    }
+    let total: f32 = widths.iter().sum::<f32>() + gaps * gap;
     if total > right - left {
-        let share = (right - left - 3.0 * gap) / widths.iter().sum::<f32>();
+        let share = (right - left - gaps * gap) / widths.iter().sum::<f32>();
         widths = widths.iter().map(|width| width * share).collect();
     }
     let mut at = left;
-    for (place, ((tag, _), width)) in BUTTONS.iter().zip(&widths).enumerate() {
-        let start = if place == 3 { right - width } else { at };
+    for (place, ((tag, ..), width)) in shown.iter().zip(&widths).enumerate() {
+        let start = if flush && place + 1 == shown.len() {
+            right - width
+        } else {
+            at
+        };
         at = start + width + gap;
         if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag) {
             control.extent = Rect {
                 left: start.round() as i32,
-                top: back.top,
+                top: first.top,
                 width: width.round() as i32,
-                height: back.height,
+                height: first.height,
             };
         }
+    }
+}
+
+/// The header's button made as wide as its words where the layout's is
+/// narrower. It keeps its right edge.
+fn fit_view_button(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+    let (tag, words) = VIEW_BUTTON;
+    let Some(need) = needed(gui, textures, source, tag, words) else {
+        return;
+    };
+    let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag) else {
+        return;
+    };
+    let need = need.ceil() as i32;
+    if control.extent.width < need {
+        control.extent.left -= need - control.extent.width;
+        control.extent.width = need;
     }
 }
 
@@ -1347,14 +1436,27 @@ impl Screen for Graphics {
         }
     }
 
+    fn opened(&mut self, over: bool) {
+        self.over = over;
+    }
+
+    fn recall(&mut self, visit: &Visit) {
+        self.page_chosen = visit.graphics_page;
+    }
+
     fn window(&mut self, window: (f32, f32), vm: &ViewModel) {
         self.wide = window.0 >= window.1 * DATAPAD_SHAPE;
-        let chosen = setting(vm, VIEW) != VIEW_PAGE;
-        self.view = match (vm.hud.is_some(), self.wide && chosen) {
+        let view = match (vm.hud.is_some(), self.wide && !self.page_chosen) {
             (false, _) => View::PageFromMenu,
             (true, true) => View::Datapad,
             (true, false) => View::PageInPlay,
         };
+        // Opened over the options page, the datapad arrives with its move.
+        if !self.placed && self.over && view == View::Datapad {
+            self.start(Move::Arrive { from_page: false });
+        }
+        self.placed = true;
+        self.view = view;
         if self.rays != vm.ultra_shadows {
             self.rays = vm.ultra_shadows;
             self.reshape = true;
@@ -1391,7 +1493,18 @@ impl Screen for Graphics {
                     ..ControlState::default()
                 };
             }
-            "BTN_BACK" => return text(strings::BACK),
+            "BTN_BACK" => {
+                return text(match self.view {
+                    View::Datapad => strings::BACK_TO_MENU,
+                    View::PageInPlay | View::PageFromMenu => strings::BACK,
+                });
+            }
+            "BTN_QUIT" => {
+                return ControlState {
+                    hidden: self.view != View::Datapad,
+                    ..text(strings::QUIT)
+                };
+            }
             "BTN_DEFAULT" => return text(strings::DEFAULTS),
             "BTN_APPLY" => {
                 return ControlState {
@@ -1516,17 +1629,52 @@ impl Screen for Graphics {
                 }
             }
             "BTN_VIEW" => {
-                let view = match self.view {
-                    View::Datapad => VIEW_PAGE,
-                    View::PageInPlay => VIEW_DATAPAD,
-                    View::PageFromMenu => return,
+                let page = match self.view {
+                    View::Datapad => true,
+                    View::PageInPlay if self.wide => false,
+                    View::PageInPlay | View::PageFromMenu => return,
                 };
                 self.refocus = "BTN_VIEW";
-                out.push(Intent::Setting(VIEW.into(), view.into()));
+                self.page_chosen = page;
+                out.push(Intent::Remember(Visit {
+                    graphics_page: page,
+                }));
+                if page {
+                    self.view = View::PageInPlay;
+                } else {
+                    // The page stays this frame, so the stack keeps it to
+                    // fade out over the datapad as it arrives.
+                    self.start(Move::Arrive { from_page: true });
+                }
             }
-            "BTN_BACK" => out.push(Intent::Close),
+            "BTN_BACK" => self.back_to_menu(out),
+            "BTN_QUIT" if self.view == View::Datapad => self.start(Move::ToPlay),
             _ => {}
         }
+    }
+
+    fn back(&mut self, out: &mut Vec<Intent>) {
+        self.back_to_menu(out);
+    }
+
+    fn advance(&mut self, dt: f32, out: &mut Vec<Intent>) {
+        let Some((kind, t)) = &mut self.moving else {
+            return;
+        };
+        *t += dt;
+        if *t < kind.length() {
+            return;
+        }
+        match kind {
+            Move::Arrive { .. } => {}
+            Move::ToMenu => out.push(Intent::Close),
+            Move::ToPlay => out.push(Intent::CloseAll),
+        }
+        self.moving = None;
+    }
+
+    fn motion(&self) -> Option<Motion> {
+        self.moving.map(|(kind, t)| crate::motion::at(kind, t))
     }
 
     /// The pointer on a row's arrows steps it back or on, and on its slider
@@ -1899,20 +2047,34 @@ impl Screen for Graphics {
         self.places = places;
         self.scroll(0);
         fit_buttons(gui, textures, source);
+        fit_view_button(gui, textures, source);
     }
 
     fn takes_focus(&self, tag: &str, _vm: &ViewModel) -> bool {
         ROWS.copy(tag).is_some()
             || TABS.iter().any(|(tab, ..)| *tab == tag)
-            || matches!(tag, "BTN_BACK" | "BTN_DEFAULT" | "BTN_APPLY" | "BTN_VIEW")
+            || matches!(
+                tag,
+                "BTN_BACK" | "BTN_DEFAULT" | "BTN_APPLY" | "BTN_VIEW" | "BTN_QUIT"
+            )
     }
 
     fn first_focus(&self) -> Option<&str> {
         Some(self.refocus)
     }
 
+    /// The pad's Menu quits to play from the datapad, and goes back from
+    /// the page.
     fn accept(&self) -> Option<&str> {
-        Some("BTN_BACK")
+        match self.view {
+            View::Datapad => Some("BTN_QUIT"),
+            View::PageInPlay | View::PageFromMenu => Some("BTN_BACK"),
+        }
+    }
+
+    /// The pad's X presses Fullscreen or View in Game.
+    fn pad_x(&self) -> Option<&str> {
+        Some("BTN_VIEW")
     }
 
     fn second(&self) -> Option<&str> {

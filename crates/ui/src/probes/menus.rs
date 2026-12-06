@@ -2071,10 +2071,9 @@ pub(super) fn options() -> Vec<Check> {
 /// ray-traced rows show only on a card that traces rays. From the main
 /// menu the menu is the page, and its view button is greyed. During play on
 /// a wide window it is the datapad, docked to the left with the world
-/// beside it, and the view button asks for the page. On a 4:3 window it is
-/// the page during play too.
+/// beside it. On a 4:3 window it is the page during play too. The flow
+/// between them is `graphics_flow`'s.
 pub(super) fn display_options() -> Vec<Check> {
-    use crate::screens::graphics::{VIEW, VIEW_PAGE};
     use crate::vm::DisplayChoice;
     let mut assets = Fake::new();
     assets.layouts.insert(
@@ -2254,12 +2253,6 @@ pub(super) fn display_options() -> Vec<Check> {
         in_play.covers_world(),
         wide.layers.first().map(|layer| layer.quads.len()),
     );
-    in_play.press("BTN_VIEW");
-    let asked = settings_of(
-        &in_play
-            .step(&mut play_assets, &playing, &window(1920.0, 1080.0))
-            .intents,
-    );
     in_play.step(&mut play_assets, &playing, &window(1440.0, 1080.0));
     let narrow = (
         in_play.layouts().last().map(str::to_string),
@@ -2414,12 +2407,6 @@ pub(super) fn display_options() -> Vec<Check> {
             })
             .and_then(|()| {
                 expect(
-                    &format!("its view button asks for the page: {asked:?}"),
-                    asked == vec![setting(VIEW, VIEW_PAGE)],
-                )
-            })
-            .and_then(|()| {
-                expect(
                     &format!("on a 4:3 window it is the page, its view button greyed: {narrow:?}"),
                     narrow == (Some("kjk:graphics_page".into()), Some(true)),
                 )
@@ -2471,9 +2458,335 @@ fn graphics_layout() -> Gui {
         button("BTN_BACK", [80, 560, 140, 30], b""),
         button("BTN_DEFAULT", [230, 560, 140, 30], b""),
         button("BTN_APPLY", [380, 560, 140, 30], b""),
-        button("BTN_VIEW", [540, 560, 140, 30], b""),
+        button("BTN_QUIT", [540, 560, 140, 30], b""),
+        button("BTN_VIEW", [540, 20, 140, 30], b""),
     ]);
     root(800, 600, controls)
+}
+
+/// The flow of the graphics menu during play, as decided on 6 December
+/// 2026 (`screens::graphics`), on a 1920 by 1080 window:
+/// - Graphics on the options page opens the datapad with its move: the
+///   options page fades out over it, it slides in and its screen powers on.
+/// - Fullscreen shows the page at once, and Graphics then opens the page
+///   at once for the rest of the visit. Back on the page returns at once.
+/// - View in Game brings the datapad back with its move, the page fading
+///   out over it, and Graphics then opens the datapad again.
+/// - Back to Menu plays the move back to the options page, which fades in.
+/// - Quit plays the move to play: the camera moves back and the HUD fades
+///   in, and every screen closes at the end.
+/// - Close on the options page, and Quit, forget the choice of the page.
+/// - A key pressed during a move is handled once it ends.
+/// - The pad's Menu quits from the datapad, and its X shows the page.
+/// - From the main menu, and on a 4:3 window, the page opens with no move.
+/// - The setting the choice used to be saved in changes nothing.
+pub(super) fn graphics_flow() -> Vec<Check> {
+    use crate::motion::Move;
+    use crate::screen::Frame;
+    let mut assets = Fake::new();
+    assets.layouts.insert("kjk:graphics_page", graphics_layout());
+    assets.layouts.insert("kjk:graphics_datapad", graphics_layout());
+    let mut options = options_in_game();
+    options
+        .controls
+        .push(linked("BTN_GRAPHICS", 7, 280, 3, 10));
+    assets.layouts.insert("optionsingame", options);
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        settings: [("display.graphics_menu".into(), "page".into())].into(),
+        ..ViewModel::default()
+    };
+    let wide = |pressed: &[Key]| UiInput {
+        window: (1920.0, 1080.0),
+        ..keys(pressed)
+    };
+    // The top screen, its layout and how it moves.
+    let seen = |stack: &Stack| {
+        (
+            stack.top().map(|screen| screen.0),
+            stack.layouts().last().map(str::to_string),
+            stack.motion().map(|motion| motion.kind),
+        )
+    };
+    const PAGE: &str = "kjk:graphics_page";
+    const DATAPAD: &str = "kjk:graphics_datapad";
+    let at_rest = |top: &'static str, layout: &str| (Some(top), Some(layout.to_string()), None);
+    let moving = |layout: &str, kind: Move| {
+        (
+            Some("options_graphics"),
+            Some(layout.to_string()),
+            Some(kind),
+        )
+    };
+    let options_page = (Some("options_in_game"), Some("optionsingame".to_string()), None);
+    let arrive = Move::Arrive { from_page: false };
+    let from_page = Move::Arrive { from_page: true };
+    let mut stack = Stack::new(crate::screens::open);
+    let mut step = |stack: &mut Stack, pressed: &[Key]| -> Frame {
+        stack.step(&mut assets, &playing, &wide(pressed))
+    };
+    // Quiet frames for `seconds`, and the last of them.
+    let run = |stack: &mut Stack, step: &mut dyn FnMut(&mut Stack, &[Key]) -> Frame, seconds: f32| {
+        let mut last = step(stack, &[]);
+        for _ in 1..(seconds / 0.016).ceil() as usize {
+            last = step(stack, &[]);
+        }
+        last
+    };
+    let press = |stack: &mut Stack, step: &mut dyn FnMut(&mut Stack, &[Key]) -> Frame, tag: &str| {
+        stack.press(tag);
+        step(stack, &[])
+    };
+
+    stack.open("options_in_game", &playing);
+    step(&mut stack, &[]);
+    let opened = press(&mut stack, &mut step, "BTN_GRAPHICS");
+    let opening = (seen(&stack), opened.over.is_some(), stack.motion());
+    run(&mut stack, &mut step, 0.2);
+    let sliding = stack.motion();
+    let arrived_frame = run(&mut stack, &mut step, 0.4);
+    let arrived = (seen(&stack), arrived_frame.over.is_some());
+
+    press(&mut stack, &mut step, "BTN_VIEW");
+    let fullscreen = (seen(&stack), stack.visit().graphics_page);
+    press(&mut stack, &mut step, "BTN_BACK");
+    let back_at_once = seen(&stack);
+    press(&mut stack, &mut step, "BTN_GRAPHICS");
+    let page_again = seen(&stack);
+
+    let viewing_frame = press(&mut stack, &mut step, "BTN_VIEW");
+    let viewing = (seen(&stack), viewing_frame.over.is_some(), stack.visit().graphics_page);
+    let fading_frame = step(&mut stack, &[]);
+    let fading = (seen(&stack), fading_frame.over.is_some());
+    run(&mut stack, &mut step, 0.6);
+    let viewed = seen(&stack);
+
+    press(&mut stack, &mut step, "BTN_BACK");
+    let leaving = seen(&stack);
+    let fade_in = run(&mut stack, &mut step, 0.3);
+    let fading_in = (fade_in.over.is_some(), stack.motion().map(|motion| motion.page));
+    run(&mut stack, &mut step, 0.2);
+    let back_to_menu = seen(&stack);
+    press(&mut stack, &mut step, "BTN_GRAPHICS");
+    let datapad_again = seen(&stack);
+
+    // Keys during the move wait for its end: Down, then Back.
+    step(&mut stack, &[Key::Down]);
+    step(&mut stack, &[Key::Back]);
+    let waiting = seen(&stack);
+    for _ in 0..60 {
+        if stack.motion().is_none_or(|motion| motion.kind != arrive) {
+            break;
+        }
+        step(&mut stack, &[]);
+    }
+    let after_keys = (seen(&stack), stack.focused().map(str::to_string));
+    run(&mut stack, &mut step, 0.5);
+
+    press(&mut stack, &mut step, "BTN_GRAPHICS");
+    run(&mut stack, &mut step, 0.6);
+    let hints: Vec<(Vec<&str>, String)> = stack
+        .hints(&mut Fake::new(), &playing)
+        .into_iter()
+        .map(|hint| (hint.buttons, String::from_utf8_lossy(&hint.words).into_owned()))
+        .collect();
+    press(&mut stack, &mut step, "BTN_QUIT");
+    let quitting = seen(&stack);
+    run(&mut stack, &mut step, 0.3);
+    let panning = stack.motion().map(|motion| (motion.beside, motion.live()));
+    run(&mut stack, &mut step, 0.15);
+    let hud = stack.motion().map(|motion| motion.hud);
+    run(&mut stack, &mut step, 0.1);
+    let quit = (stack.is_open(), stack.visit());
+
+    stack.open("options_in_game", &playing);
+    step(&mut stack, &[]);
+    press(&mut stack, &mut step, "BTN_GRAPHICS");
+    run(&mut stack, &mut step, 0.6);
+    press(&mut stack, &mut step, "BTN_VIEW");
+    press(&mut stack, &mut step, "BTN_BACK");
+    press(&mut stack, &mut step, "BTN_EXIT");
+    let closed = (stack.is_open(), stack.visit());
+    stack.open("options_in_game", &playing);
+    step(&mut stack, &[]);
+    press(&mut stack, &mut step, "BTN_GRAPHICS");
+    let new_visit = seen(&stack);
+
+    let mut narrow = Stack::new(crate::screens::open);
+    narrow.open("options_in_game", &playing);
+    let four_three = UiInput {
+        window: (1440.0, 1080.0),
+        ..keys(&[])
+    };
+    narrow.step(&mut assets, &playing, &four_three);
+    narrow.press("BTN_GRAPHICS");
+    narrow.step(&mut assets, &playing, &four_three);
+    let on_four_three = seen(&narrow);
+    let mut menu = Stack::new(crate::screens::open);
+    let on_menu = ViewModel::default();
+    menu.open("options_in_game", &on_menu);
+    menu.open("options_graphics", &on_menu);
+    menu.step(&mut assets, &on_menu, &wide(&[]));
+    let from_menu = (seen(&menu), menu.hints(&mut assets, &on_menu).iter().any(|hint| hint.buttons == ["West"]));
+    let motion_faults = crate::motion::faults();
+
+    vec![check("graphics_flow", {
+        expect(
+            &format!("the move matches the flow page: {motion_faults:?}"),
+            motion_faults.is_empty(),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Graphics opens the datapad with its move, the options page whole over it: {opening:?}"),
+                opening.0 == moving(DATAPAD, arrive)
+                    && opening.1
+                    && opening.2.is_some_and(|motion| motion.page == 1.0 && motion.out == 1.0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("at 200 ms the options page is gone and the datapad slides in: {sliding:?}"),
+                sliding.is_some_and(|motion| motion.page == 0.0 && motion.out > 0.0 && motion.out < 0.3),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("after 540 ms the datapad stands still and nothing fades over it: {arrived:?}"),
+                arrived == (at_rest("options_graphics", DATAPAD), false),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Fullscreen shows the page at once and is remembered: {fullscreen:?}"),
+                fullscreen == (at_rest("options_graphics", PAGE), true),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Back on the page returns to the options page at once: {back_at_once:?}"),
+                back_at_once == options_page,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Graphics then opens the page at once: {page_again:?}"),
+                page_again == at_rest("options_graphics", PAGE),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("View in Game keeps the page for one frame as its move starts, and forgets the page: {viewing:?}"),
+                viewing == (moving(PAGE, from_page), false, false),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the datapad then arrives with the page fading over it: {fading:?}"),
+                fading == (moving(DATAPAD, from_page), true),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("and stands still once it has arrived: {viewed:?}"),
+                viewed == at_rest("options_graphics", DATAPAD),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Back to Menu plays the move back: {leaving:?}"),
+                leaving == moving(DATAPAD, Move::ToMenu),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("with the options page fading in over the datapad after 250 ms: {fading_in:?}"),
+                fading_in.0 && fading_in.1.is_some_and(|page| page > 0.0 && page < 1.0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("and the options page alone after 410 ms: {back_to_menu:?}"),
+                back_to_menu == options_page,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Graphics then opens the datapad again: {datapad_again:?}"),
+                datapad_again == moving(DATAPAD, arrive),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("keys pressed during the move wait: {waiting:?}"),
+                waiting == moving(DATAPAD, arrive),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("and are handled at its end, Down moving the focus and Back starting the way back: {after_keys:?}"),
+                after_keys == (moving(DATAPAD, Move::ToMenu), Some("BTN_ROW1".into())),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("on the datapad the pad's X shows the page and its Menu quits: {hints:?}"),
+                hints.contains(&(vec!["West"], "Fullscreen".into()))
+                    && hints.contains(&(vec!["Start"], "Quit".into())),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Quit plays the move to play: {quitting:?}"),
+                quitting == moving(DATAPAD, Move::ToPlay),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the camera moves back while the datapad leaves: {panning:?}"),
+                panning.is_some_and(|(beside, live)| beside > 0.0 && beside < 1.0 && live),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the HUD fades in near the end: {hud:?}"),
+                hud.is_some_and(|hud| hud > 0.0 && hud < 1.0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("every screen closes at its end: {quit:?}"),
+                quit == (false, crate::screen::Visit::default()),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Close on the options page forgets the page: {closed:?}"),
+                closed == (false, crate::screen::Visit::default()),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("so the next visit starts with the datapad: {new_visit:?}"),
+                new_visit == moving(DATAPAD, arrive),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("on a 4:3 window Graphics opens the page with no move: {on_four_three:?}"),
+                on_four_three == at_rest("options_graphics", PAGE),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("from the main menu it is the page with no move, and X shows nothing: {from_menu:?}"),
+                from_menu == (at_rest("options_graphics", PAGE), false),
+            )
+        })
+        .map(|()| {
+            "the datapad's moves, Fullscreen, View in Game, Back to Menu, Back, Quit, Close, the visit's memory, keys during a move, the pad, 4:3 and the main menu"
+                .into()
+        })
+    })]
 }
 
 /// The Feedback page's layout as the probes make it (`optfeedback`): the

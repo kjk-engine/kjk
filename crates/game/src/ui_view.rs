@@ -736,6 +736,10 @@ fn requests(
                 }
             }
             ["press", tag] => ui.stack.press(tag),
+            ["press", tag, after] => match seconds(after) {
+                Some(seconds) => ui.stack.press_after(tag, seconds),
+                None => warn!(target: "console", "ui press: {after} is not a time like 300ms"),
+            },
             ["double", tag, row] => match row.parse() {
                 Ok(row) => ui.stack.double(tag, row),
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),
@@ -888,6 +892,16 @@ fn requests(
 
 /// The body of the HUD's `n`th portrait (`MemberView::id`), as the
 /// console's `ui portrait` and `ui watch` name it.
+/// A time such as `300ms` or `1.5s`, in seconds.
+fn seconds(word: &str) -> Option<f32> {
+    let (number, scale) = match word.strip_suffix("ms") {
+        Some(number) => (number, 0.001),
+        None => (word.strip_suffix('s')?, 1.0),
+    };
+    let value: f32 = number.parse().ok()?;
+    (value.is_finite() && value >= 0.0).then_some(value * scale)
+}
+
 fn member(vm: &ui::vm::ViewModel, n: &str) -> Option<u32> {
     let place = n.parse::<usize>().ok()?.checked_sub(1)?;
     Some(vm.party.get(place)?.id)
@@ -1151,6 +1165,8 @@ fn step(
         );
     }
     let mut layers = frame.layers;
+    // The page that fades over the graphics menu's datapad as it moves.
+    let mut over_layer = frame.over;
     // The floating target block holds its place under a free pointer
     // (`hud::FloatHold`).
     let free = cursors.iter().next().is_some_and(|cursor| cursor.visible);
@@ -1161,13 +1177,18 @@ fn step(
     let mut composed = ui::over_play::Composed::default();
     if presented.is_some() {
         let screens = ui.stack.screens().zip(ui.stack.layouts());
-        let screens = (screens.zip(std::mem::take(&mut layers)))
+        let mut screens: Vec<_> = (screens.zip(std::mem::take(&mut layers)))
             .map(|((screen, layout), list)| ui::over_play::Shown {
                 screen: screen.0.to_string(),
                 layout: layout.to_string(),
                 list,
             })
             .collect();
+        screens.extend(over_layer.take().map(|list| ui::over_play::Shown {
+            screen: "motion".into(),
+            layout: String::new(),
+            list,
+        }));
         let corner = ui.corner_notices();
         let Ui {
             over,
@@ -1185,8 +1206,11 @@ fn step(
             talking,
             minigame,
             faded,
-            // The HUD hides behind a docked menu, as behind any menu.
-            hidden: *hud_hidden || stack.docked_width(window).is_some(),
+            // The HUD hides behind a docked menu, as behind any menu, until
+            // it fades in as the datapad leaves for play.
+            hidden: *hud_hidden
+                || stack.docked_width(window).is_some()
+                    && stack.motion().is_none_or(|motion| motion.hud <= 0.0),
             photo: photo.as_ref(),
             corner,
             clock: stack.clock(),
@@ -1198,8 +1222,14 @@ fn step(
         if let Some(mut frame) = drawing((assets, vm, stack), (*scale_factor, *settings_revision)) {
             composed = over.compose(&mut frame, window, state, screens);
         }
+        if let Some(hud) = stack.motion().map(|motion| motion.hud) {
+            for layer in composed.layers.iter_mut().filter(|layer| layer.screen == "hud") {
+                ui::motion::fade(&mut layer.list, hud);
+            }
+        }
         layers = composed.layers.drain(..).map(|layer| layer.list).collect();
     }
+    layers.extend(over_layer);
     kotor_hud.0 = composed.hud;
     ui.floating.block_at = composed.block_at;
     ui.floating.shown = composed.hud_shown;
@@ -1735,6 +1765,12 @@ impl WorldRest {
 /// A frame in which the player pressed a key, a button or the mouse never
 /// draws the world, unless no still is kept yet, so the menu shows what
 /// the press did one frame after it however slowly the world draws.
+///
+/// While the datapad moves in or out (`ui::motion`), the world is drawn
+/// once if no still is kept yet, before the page over it fades, and kept
+/// as a still for the rest of the move. The frames left after a change are
+/// drawn once the move ends. While the camera moves back to the middle as
+/// the datapad leaves for play, the world is drawn each frame.
 #[allow(clippy::too_many_arguments)]
 fn rest_scene(
     ui: Res<Ui>,
@@ -1747,7 +1783,10 @@ fn rest_scene(
     mut rest: Local<WorldRest>,
 ) {
     let held = scene_hold.is_some_and(|hold| hold.0);
-    let docked = !held && ui.stack.docked_width(ui.floating.window).is_some();
+    let motion = ui.stack.motion();
+    let docked = !held
+        && ui.stack.docked_width(ui.floating.window).is_some()
+        && !motion.is_some_and(|motion| motion.live());
     let (active, keep, still) = if docked {
         let dt = time.delta_secs();
         rest.since += dt;
@@ -1770,10 +1809,10 @@ fn rest_scene(
             rest.frames = WORLD_FRAMES;
             rest.settings.clone_from(&ui.vm.settings);
             rest.window = ui.floating.window;
-        } else if rest.frames == 0 && (timing || rest.since >= interval) {
+        } else if rest.frames == 0 && motion.is_none() && (timing || rest.since >= interval) {
             rest.frames = 1;
         }
-        let drawn = rest.frames > 0 && (unkept || !ui.pressed);
+        let drawn = rest.frames > 0 && (unkept || !ui.pressed && motion.is_none());
         if drawn {
             if !rest.drew {
                 rest.close_cycle();
@@ -1783,7 +1822,11 @@ fn rest_scene(
         }
         rest.resting = true;
         rest.drew = drawn;
-        (drawn, drawn && rest.frames == 0, !drawn)
+        (
+            drawn,
+            drawn && (rest.frames == 0 || motion.is_some()),
+            !drawn,
+        )
     } else {
         *rest = WorldRest {
             cost: rest.cost,
@@ -1795,6 +1838,7 @@ fn rest_scene(
         if camera.is_active != active {
             if active
                 && !docked
+                && motion.is_none()
                 && let Some(cut) = temporal_cut.as_deref_mut()
             {
                 cut.0 = true;
@@ -1838,7 +1882,9 @@ const SHIFT_AIM_UP: f32 = 1.0;
 /// shoulder or trailing behind, as well as one that centres it. With no
 /// character followed, the view moves by half the menu's width. The camera
 /// keeps its place and its field of view. It draws the window's part of a
-/// wider view. A camera whose view another system sets is left alone.
+/// wider view. A camera whose view another system sets is left alone. As
+/// the datapad leaves for play, the view moves back to the middle by the
+/// share its motion gives (`ui::motion::Motion::beside`).
 #[allow(clippy::type_complexity)]
 fn shift_scene(
     mut commands: Commands,
@@ -1858,6 +1904,7 @@ fn shift_scene(
 ) {
     let window = ui.floating.window;
     let docked = ui.stack.docked_width(window).filter(|width| *width > 0.0);
+    let beside = ui.stack.motion().map_or(1.0, |motion| motion.beside);
     let aim = shot
         .as_ref()
         .filter(|shot| shot.shot.is_some())
@@ -1872,7 +1919,7 @@ fn shift_scene(
             let off = aim
                 .and_then(|aim| across(placed, projection, aim, window))
                 .unwrap_or(0.0);
-            let shift = docked / 2.0 - off;
+            let shift = (docked / 2.0 - off) * beside;
             let scale = 1000.0 / window.1.max(1.0);
             let size = UVec2::new(
                 (window.0 * scale).round() as u32,
@@ -1889,7 +1936,11 @@ fn shift_scene(
             continue;
         }
         if wanted.is_some() != shifted {
-            if let Some(cut) = temporal_cut.as_deref_mut() {
+            // A view already moved back to the middle, as the datapad leaves
+            // for play, shows the same once it is no longer moved.
+            let same = wanted.is_none()
+                && (camera.sub_camera_view).is_some_and(|view| view.full_size == view.size);
+            if !same && let Some(cut) = temporal_cut.as_deref_mut() {
                 cut.0 = true;
             }
             if wanted.is_some() {

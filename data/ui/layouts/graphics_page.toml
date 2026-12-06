@@ -180,8 +180,11 @@ part = "optfeedback:BTN_DEFAULT"
 left = 335
 top = 516
 
+# View in Game, at the right end of the header.
 [[control]]
 tag = "BTN_VIEW"
 part = "optfeedback:BTN_DEFAULT"
-left = 603
-top = 516
+left = 607
+top = 60
+width = 112
+height = 20
