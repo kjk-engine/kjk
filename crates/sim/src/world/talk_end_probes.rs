@@ -1960,15 +1960,48 @@ pub fn zero_reply_dlg_barks_without_entering_conversation_probes() -> Checks {
     }]
 }
 
-/// A static door (`Opens::Never`) that names another module is an exit the
-/// player can target and use, as a normal door that names one is. K1's
-/// Yavin Space Station (`liv_m99aa`) has only static doors, and its static
-/// door `yavinarea` is the only way back onto the Ebon Hawk. Using the
-/// static door or the normal door from a step in front of it asks for the
-/// transition. Using the locked door does not.
-pub fn static_door_leading_out_probes() -> Checks {
-    // The doors, in order: static, normal and locked, 2 m apart, each one
-    // naming another module.
+/// Static doors (`Opens::Never`) that name another module, as both games'
+/// programs treat them. While a static door is closed, the player cannot
+/// target it, the transition banner does not name it, and using it does
+/// nothing. Echoes of the Republic has 11 such doors that the mod means to
+/// stay sealed (`sley99ad_dor9`, `sley99ai_dor0` and `sw_door_tat009` among
+/// them). A script can still open a static door. Once it is open, it is
+/// still no target, but the banner names it and walking into its doorway
+/// leads out. K1's Yavin Space Station (`liv_m99aa`) works this way. Its
+/// access panel opens the static door `yavinarea` by script, and the party
+/// walks through it to the Ebon Hawk.
+pub fn static_door_leads_out_only_when_open_probes() -> Checks {
+    vec![
+        ("static_door_shut_to_the_player", static_door_shut()),
+        ("static_door_opened_by_script", static_door_opened()),
+    ]
+}
+
+/// The player's body moved to `at` (metres across the floor).
+fn put_player(world: &mut SimWorld, at: [f32; 3]) {
+    let mut players = world.world.query::<(&super::Avatar, &mut super::Player)>();
+    for (_, mut player) in players.iter_mut(&mut world.world) {
+        player.0.origin[0] = at[0] / collision::UNIT;
+        player.0.origin[1] = at[1] / collision::UNIT;
+    }
+}
+
+/// Whether a transition is asked in the ten steps from `tick`. The first
+/// step takes `input`, and the others take none.
+fn leaves_within_ten(world: &mut SimWorld, tick: u64, input: &TickInput) -> bool {
+    let idle = TickInput::default();
+    (tick..tick + 10).any(|at| {
+        let input = if at == tick { input } else { &idle };
+        step(world, at, input).transition.is_some()
+    })
+}
+
+/// Three closed doors that name another module, 2 m apart: a static door,
+/// a normal door and a locked door. Only the normal door and the locked
+/// door are targets. From 1 m in front of each door, the transition banner
+/// names the normal door and the locked door. A use leads out through the
+/// normal door only.
+fn static_door_shut() -> Result<String, String> {
     const DOORS: [(&str, Opens); 3] = [
         ("static_exit", Opens::Never),
         ("normal_exit", Opens::Yes),
@@ -1987,59 +2020,116 @@ pub fn static_door_leading_out_probes() -> Checks {
         });
         d
     };
-    let world = || {
-        let lib = crate::probe::library::<&str>(CATALOG, []);
-        world_with((0..DOORS.len()).map(door).collect(), None, lib)
-    };
-    let targeted = || -> Result<Vec<u32>, String> {
-        let (mut world, first) = world()?;
-        let snapshot = step(&mut world, 1, &TickInput::default());
-        let indices = crate::target::candidates(world.level(), &snapshot, None)
-            .into_iter()
-            .filter(|c| c.kind == ObjectKind::Door && c.index >= first)
-            .map(|c| c.index - first)
-            .collect();
-        Ok(indices)
-    };
-    // Whether the player, a step in front of door `nth`, uses it and is
-    // asked to leave within ten steps.
-    let leaves = |nth: usize| -> Result<bool, String> {
-        let (mut world, first) = world()?;
+    let fresh = || world_with((0..DOORS.len()).map(door).collect(), None, library());
+    let (mut world, first) = fresh()?;
+    let snapshot = step(&mut world, 1, &TickInput::default());
+    let targeted: Vec<u32> = crate::target::candidates(world.level(), &snapshot, None)
+        .into_iter()
+        .filter(|c| c.kind == ObjectKind::Door && c.index >= first)
+        .map(|c| c.index - first)
+        .collect();
+    // From 1 m in front of door `nth`: whether the banner names it, and
+    // whether a use leads out through it.
+    let named_and_used = |nth: usize| -> Result<(bool, bool), String> {
+        let (mut world, first) = fresh()?;
         let near = by_entry(x_of(nth) - 1.0, 0.0);
-        let mut players = world.world.query::<(&super::Avatar, &mut super::Player)>();
-        for (_, mut player) in players.iter_mut(&mut world.world) {
-            player.0.origin[0] = near[0] / collision::UNIT;
-            player.0.origin[1] = near[1] / collision::UNIT;
-        }
+        put_player(&mut world, near);
+        let index = first + nth as u32;
+        let snapshot = step(&mut world, 1, &TickInput::default());
+        let looker = crate::target::Looker {
+            feet: near,
+            facing: [1.0, 0.0],
+        };
+        let named = crate::transition::faced(world.level(), None, &snapshot, &looker)
+            .is_some_and(|faced| faced.index == index);
         let mut input = TickInput::default();
-        let object = first + nth as u32;
         let verb = Verb::Open;
-        input.act(Seat(0), Action::Use { object, verb });
-        let mut went = step(&mut world, 1, &input).transition.is_some();
-        for tick in 2..=10 {
-            went |= step(&mut world, tick, &TickInput::default())
-                .transition
-                .is_some();
-        }
-        Ok(went)
+        input.act(
+            Seat(0),
+            Action::Use {
+                object: index,
+                verb,
+            },
+        );
+        Ok((named, leaves_within_ten(&mut world, 2, &input)))
     };
-    let run = || -> Result<(Vec<u32>, Vec<bool>), String> {
-        let used = (0..DOORS.len()).map(leaves).collect::<Result<_, _>>()?;
-        Ok((targeted()?, used))
-    };
-    vec![match run() {
-        Ok((targeted, used)) => (
-            "static_door_leading_out",
-            check(
-                targeted == vec![0, 1, 2] && used == vec![true, true, false],
-                format!(
-                    "targeted door offsets {targeted:?} (expected [0, 1, 2]), \
-                     transitions after a use {used:?} (expected [true, true, false])"
-                ),
-            ),
+    let both: Vec<(bool, bool)> = (0..DOORS.len())
+        .map(named_and_used)
+        .collect::<Result<_, _>>()?;
+    let (named, used): (Vec<bool>, Vec<bool>) = both.into_iter().unzip();
+    check(
+        targeted == [1, 2] && named == [false, true, true] && used == [false, true, false],
+        format!(
+            "of the static, normal and locked doors: targeted {targeted:?} (expected [1, 2]), \
+             named by the banner {named:?} (expected [false, true, true]), \
+             left through by a use {used:?} (expected [false, true, false])"
         ),
-        Err(why) => ("static_door_leading_out", Err(why)),
-    }]
+    )
+}
+
+/// The proving ground's own door, made a static door that names another
+/// module. Its heartbeat opens it by script (`probe_open_self`), as Yavin
+/// Space Station's access panel opens `yavinarea`. The player waits 4 m
+/// before the doorway, and nothing leads out while the door opens. Once it
+/// is open, the door is still no target. From 1.5 m before the doorway the
+/// banner names it, and walking into the doorway leads out.
+fn static_door_opened() -> Result<String, String> {
+    const GATE: u32 = 0;
+    const HEARTBEAT_STEPS: u64 = 2000;
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let Some(Placement::Own(gate)) = data.placements.first_mut() else {
+        return Err("the ground's first object is not its door".into());
+    };
+    gate.opens = Opens::Never;
+    gate.link = Some(crate::module::Link {
+        module: "other_mod".into(),
+        tag: "wp_in".into(),
+        destination: None,
+    });
+    gate.scripts = vec![("OnHeartbeat".into(), "probe_open_self".into())];
+    let level = ground.with_module(data).with_scripts(library());
+    let mut world =
+        SimWorld::new(crate::WorldConfig::one_seat(), level).map_err(|error| error.to_string())?;
+    let point = crate::determinism::ground_point;
+    put_player(&mut world, point(-4.0, 0.0, 0.0));
+    let gate_state = |snapshot: &Snapshot| {
+        (snapshot.entities.iter())
+            .find(|entity| matches!(entity.kind, Kind::Object(ObjectKind::Door, GATE)))
+            .and_then(|entity| entity.object)
+            .map_or(0, |object| object.state)
+    };
+    let idle = TickInput::default();
+    let (mut tick, mut left_early) = (0, false);
+    let snapshot = loop {
+        tick += 1;
+        let snapshot = step(&mut world, tick, &idle);
+        left_early |= snapshot.transition.is_some();
+        if gate_state(&snapshot) != 0 || tick >= HEARTBEAT_STEPS {
+            break snapshot;
+        }
+    };
+    let opened = gate_state(&snapshot) != 0;
+    let targeted = crate::target::candidates(world.level(), &snapshot, None)
+        .iter()
+        .any(|c| c.kind == ObjectKind::Door && c.index == GATE);
+    let (middle, ahead) = (point(0.0, 0.0, 0.0), point(1.0, 0.0, 0.0));
+    let looker = crate::target::Looker {
+        feet: point(-1.5, 0.0, 0.0),
+        facing: [ahead[0] - middle[0], ahead[1] - middle[1]],
+    };
+    let named = crate::transition::faced(world.level(), None, &snapshot, &looker)
+        .is_some_and(|faced| faced.index == GATE);
+    put_player(&mut world, middle);
+    let walked = leaves_within_ten(&mut world, tick + 1, &idle);
+    check(
+        opened && !left_early && !targeted && named && walked,
+        format!(
+            "opened by its heartbeat {opened} (step {tick}), led out while opening {left_early}, \
+             targeted once open {targeted}, named by the banner {named}, \
+             led out through its doorway {walked}"
+        ),
+    )
 }
 
 /// An unvoiced computer terminal entry (`ConversationType = 1`) with no

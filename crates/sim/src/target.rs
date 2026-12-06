@@ -10,8 +10,8 @@
 //! The crosshair rests on a placeable where its meshes are drawn (`Drawn`)
 //! as well as on its volume, and on the nearest object along its ray.
 //!
-//! Targetable: doors but static ones (a door leading out is one too),
-//! useable placeables (one hung up a wall, as a door's panel, picked where
+//! Targetable: doors but static ones (a static door that leads out is not
+//! one either; `ObjectData::is_static_door`), useable placeables (one hung up a wall, as a door's panel, picked where
 //! its console is drawn: `hung`), living creatures, a trap the party
 //! detected, and a
 //! downed party member (a seat's avatar or a companion, I30 P11), which a
@@ -25,7 +25,7 @@ use collision::{Contents, Extents, UNIT};
 
 use crate::instance::Instances;
 use crate::math::{self, Vec3};
-use crate::module::{ObjectKind, Opens};
+use crate::module::ObjectKind;
 use crate::snapshot::{EntityState, SimId};
 use crate::world::Level;
 use crate::{Kind, Snapshot};
@@ -264,14 +264,14 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
             };
             let facts = instances.of_entity(entity)?;
             let (radius, height) = match kind {
+                // A static door is never a target, open or closed.
+                ObjectKind::Door if facts.is_static_door() => return None,
                 // An open door is picked by its brushes or at the feet: a
                 // volume of its own would fill its doorway.
                 ObjectKind::Door if entity.object.is_some_and(|object| object.state != 0) => {
                     (0.0, DOOR_HEIGHT)
                 }
-                ObjectKind::Door if facts.opens != Opens::Never || facts.exit().is_some() => {
-                    (DOOR_RADIUS, DOOR_HEIGHT)
-                }
+                ObjectKind::Door => (DOOR_RADIUS, DOOR_HEIGHT),
                 ObjectKind::Placeable
                     if facts.useable || {
                         let fallback = crate::snapshot::ObjectState::default();

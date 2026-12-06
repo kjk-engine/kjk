@@ -12215,17 +12215,20 @@ fn bowtie_trigger_outline() {
     assert!(!inside_outline(&l_shape, [3.0, 3.0]));
 }
 
-/// A static door that names another module can be targeted and used to
-/// leave, as a normal door that names one can. A locked one cannot be used
-/// to leave. K1's Yavin Space Station has only static doors, and its door
-/// `yavinarea` is the only way back onto the Ebon Hawk. No installs
-/// (proposed 2026-12-06, awaiting approval).
+/// A closed static door that names another module is no target, the
+/// transition banner does not name it, and using it does nothing, as in
+/// both games' programs. Echoes of the Republic's sealed doors stay shut
+/// this way. Once a script opens a static door, it is still no target, but
+/// the banner names it and walking into its doorway leads out. K1's Yavin
+/// Space Station works this way. Its access panel opens the static door
+/// `yavinarea`, which leads to the Ebon Hawk. No installs (proposed
+/// 2026-12-06, awaiting approval).
 #[test]
-fn static_door_leading_out() {
+fn static_door_leads_out_only_when_open() {
     probed(
-        "static door leading out",
-        &sim::talk_end_probes::static_door_leading_out_probes(),
-        1,
+        "static door leads out only when open",
+        &sim::talk_end_probes::static_door_leads_out_only_when_open_probes(),
+        2,
     );
 }
 

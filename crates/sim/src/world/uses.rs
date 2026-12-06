@@ -183,16 +183,16 @@ pub fn body_point_with_rules(
     ])
 }
 
-/// Whether `object` takes `verb`: a door opens, and closes where it may
-/// (`closable`), a container opens, a useable placeable is used, a living
-/// creature that is not stunned is talked to. Nothing else, and nothing
-/// without facts.
+/// Whether `object` takes `verb`: a door that is not static opens, and
+/// closes where it may (`closable`), a container opens, a useable placeable
+/// is used, a living creature that is not stunned is talked to. Nothing
+/// else, and nothing without facts.
 pub(super) fn applies(object: &Object, verb: Verb, talkable: bool) -> bool {
     let Some(facts) = object.facts.as_deref() else {
         return false;
     };
     match (object.kind, verb) {
-        (ObjectKind::Door, Verb::Open) => true,
+        (ObjectKind::Door, Verb::Open) => !facts.is_static_door(),
         (ObjectKind::Door, Verb::Close) => closable(facts, &object.state),
         (ObjectKind::Placeable, Verb::Open) => facts.container,
         (ObjectKind::Placeable, Verb::Use) => facts.useable && !facts.container,
@@ -331,7 +331,8 @@ pub(super) fn default_verb(object: &Object) -> Verb {
 /// `seat`'s player `who`, standing at `from` (metres), uses `object`
 /// (entity `id`) with `verb`. A door opens away from it (or asks the way
 /// out, or is locked, a locked one with a conversation starting it; an
-/// open one runs its `OnClick`); a door closes; a container is held open
+/// open one runs its `OnClick`); a static door does nothing; a door
+/// closes; a container is held open
 /// (or is locked), and used as well when it has a use script
 /// (`used_script`); a creature or placeable is talked to or used
 /// (`scripts::talk_to`). A verb that does not apply does nothing.
@@ -352,6 +353,10 @@ pub(super) fn use_object(
     };
     let locked = object.state.locked(facts.opens);
     match (object.kind, verb) {
+        // A static door is scenery to the player, open or closed. A use
+        // neither opens it nor leads out through it, and it runs no click
+        // script (`ObjectData::is_static_door`).
+        (ObjectKind::Door, Verb::Open) if facts.is_static_door() => Outcome::Done,
         (ObjectKind::Door, Verb::Open) => {
             if let Some(link) = facts.exit().filter(|_| !locked) {
                 Outcome::Leave(link.clone())

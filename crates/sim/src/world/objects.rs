@@ -339,8 +339,8 @@ pub(crate) fn hurts(
     party: bool,
     (ordered, attacked): (bool, bool),
 ) -> bool {
-    // A door that is scenery never breaks: its collision has no way open.
-    let scenery = facts.kind == ObjectKind::Door && facts.opens == crate::module::Opens::Never;
+    // A static door never breaks: its collision has no way open.
+    let scenery = facts.is_static_door();
     if facts.toughness.plot || scenery || state.broken(facts) || state.hit_points(facts).is_none() {
         return false;
     }

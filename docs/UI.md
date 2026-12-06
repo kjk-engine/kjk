@@ -1606,7 +1606,11 @@ KOTOR names the area a door or exit leads to while the player faces it:
   (`targeting.transition.reach`): a door by its pick volume, standing
   ahead; a trigger by its outline, where the line first crosses it. It
   must be in sight of the player's eyes; the nearest wins, asked again
-  every frame (nothing holds). Only while the HUD is up and no screen.
+  every frame (nothing holds). Only while the HUD is up and no screen. A
+  static door is not named while it is closed. Both games' programs treat
+  a static door as scenery, which the player can neither target nor use.
+  A script can still open one, and once it is open, the banner names it
+  and walking into its doorway leads out (`ObjectData::is_static_door`).
 - **What**: its `TransitionDestin`, cut as KOTOR's client cuts it: the
   part after the first dash and the character after it ("Taris - Upper
   City South" shows "Upper City South"); none without a name.

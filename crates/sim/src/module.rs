@@ -223,9 +223,8 @@ pub struct Toughness {
 /// `hit_points` now: a door that is not scenery or a placeable, locked, not
 /// `Plot`, with hit points left.
 pub fn bashable(facts: &ObjectData, locked: bool, hit_points: Option<(i32, i32)>) -> bool {
-    let scenery = facts.kind == ObjectKind::Door && facts.opens == Opens::Never;
     matches!(facts.kind, ObjectKind::Door | ObjectKind::Placeable)
-        && !scenery
+        && !facts.is_static_door()
         && locked
         && !facts.toughness.plot
         && hit_points.is_some_and(|(now, _)| now > 0)
@@ -971,6 +970,17 @@ impl ObjectData {
     /// the objects as they are, the party arriving at the tag.
     pub fn exit(&self) -> Option<&Link> {
         self.link.as_ref().filter(|link| !link.module.is_empty())
+    }
+
+    /// Whether this is a static door (`Opens::Never`). Both games' programs
+    /// treat a static door as scenery. The player can never target it or use
+    /// it, even when it names another module. A script can still open it,
+    /// and once it stands open, walking into its doorway leads out as any
+    /// open door's does. K1's Yavin Space Station works this way. Its
+    /// access panel opens the static door `yavinarea`, and the party walks
+    /// through it to the Ebon Hawk.
+    pub fn is_static_door(&self) -> bool {
+        self.kind == ObjectKind::Door && self.opens == Opens::Never
     }
 
     /// Whether a character at `body` (metres: its movement box's origin, as
