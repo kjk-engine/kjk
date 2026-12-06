@@ -27,6 +27,7 @@ pub mod lobby;
 mod minigame;
 pub use minigame::probes as minigame_probes;
 mod objects;
+mod parallel;
 mod pazaak;
 pub mod portraits;
 pub mod rows;
@@ -51,6 +52,8 @@ pub use library::{
     voice_resolution_probes,
 };
 pub use objects::{lock as lock_facts, module_data};
+use parallel::Recent;
+pub use parallel::{load_map, par_map};
 pub use sheets::{
     BulkRow, blade_probes, bulk_census, bulk_probes, force_cost_probes, placeable_facts,
     speed_probes, talents,
@@ -115,48 +118,31 @@ struct StaticExtras {
     workshop: sim::inventory::workshop::Workshop,
 }
 
-type StaticExtrasKey = ([u8; 32], String);
-static STATIC_EXTRAS: Mutex<Vec<(StaticExtrasKey, Arc<StaticExtras>)>> = Mutex::new(Vec::new());
-const STATIC_CACHE_CAP: usize = 4;
+/// The extras of the last 4 installs and games planned, by the install's
+/// fingerprint and the game.
+static STATIC_EXTRAS: Recent<([u8; 32], String), StaticExtras> = Recent::new(4);
 
 fn load_static_extras(source: &dyn Source, bakes: Option<&Bakes>, game: &str) -> Arc<StaticExtras> {
     let cacheable = bakes.is_some()
         && source.own_names(ResType::TWO_DA).is_empty()
         && source.own_names(ResType::JRL).is_empty();
     let key = cacheable.then(|| (bakes.expect("checked above").world, game.to_string()));
-    if let Some(key) = &key {
-        let cache = STATIC_EXTRAS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, found)) = cache.iter().find(|(k, _)| k == key) {
-            return Arc::clone(found);
-        }
-    }
-    let (quests, experience, classes, workshop) = std::thread::scope(|scope| {
-        let quests = scope.spawn(|| journal::quests(source));
-        let experience = scope.spawn(|| journal::experience(source));
-        let classes = scope.spawn(|| classes::classes(source));
-        let workshop = workshop::workshop(source);
-        (
-            quests.join().expect("quests thread does not panic"),
-            experience.join().expect("experience thread does not panic"),
-            classes.join().expect("classes thread does not panic"),
-            workshop,
-        )
-    });
-    let extras = Arc::new(StaticExtras {
-        quests,
-        experience,
-        classes,
-        workshop,
-    });
-    if let Some(key) = key {
-        let mut cache = STATIC_EXTRAS.lock().unwrap_or_else(|e| e.into_inner());
-        cache.retain(|(k, _)| k != &key);
-        if cache.len() >= STATIC_CACHE_CAP {
-            cache.remove(0);
-        }
-        cache.push((key, Arc::clone(&extras)));
-    }
-    extras
+    STATIC_EXTRAS
+        .get_or_build(key, || {
+            Some(std::thread::scope(|scope| {
+                let quests = scope.spawn(|| journal::quests(source));
+                let experience = scope.spawn(|| journal::experience(source));
+                let classes = scope.spawn(|| classes::classes(source));
+                let workshop = workshop::workshop(source);
+                StaticExtras {
+                    quests: quests.join().expect("quests thread does not panic"),
+                    experience: experience.join().expect("experience thread does not panic"),
+                    classes: classes.join().expect("classes thread does not panic"),
+                    workshop,
+                }
+            }))
+        })
+        .expect("the extras are always built")
 }
 
 impl Request {
