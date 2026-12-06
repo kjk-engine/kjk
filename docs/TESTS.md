@@ -306,6 +306,16 @@ the address and the module that holds the address. It runs only through
 the arena's wall and checks that it bounces off the wall and comes to rest
 on the floor, as low as a lightsaber that fell in the open. It is not an
 approved test, and it runs only through `kjk sim probes --only "saber falls"`.
+The probe group "report performance" was proposed 2026-12-06 and awaits
+approval. It checks the bug report's `performance.txt`. It checks that the
+report takes the newest frames that span 5 seconds, or all of them when
+there are fewer. It checks the text of a laptop with ReShade, which names
+the frames, the threads' and the GPU's times, the card's memory, ReShade's
+effects and the frame pacing. It checks that a run without a window says
+which of these it cannot know. It also checks that the report counts the
+techniques ReShade drew the last time it drew its effects. It is not an
+approved test, and it runs only through
+`kjk sim probes --only "report performance"`.
 `old_saves_load` gained the
 fixture `prerelease/v0.18.1-6b2ea2a.kjkv` on 2026-11-17, and the change
 awaits approval. The pace probes `rolling_droid_stays_down`,
