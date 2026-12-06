@@ -7,6 +7,17 @@
 //! down. Keep keeps the change. Undo, Back or the end of the countdown puts
 //! back the settings that change touched, and nothing else, and the menu
 //! then says the change went back.
+//!
+//! The guard times the world in a few bounded stretches, during which the
+//! world is drawn in every frame and the menu runs at the world's frame
+//! rate. The first stretch starts when the menu opens. Another starts 1
+//! second after each change, once the change's shaders had time to build.
+//! Each stretch ends after 30 frames or after 0.75 seconds of timed
+//! frames, whichever comes first, and it times at least 5 frames. With a
+//! world frame of 50 ms, a stretch lasts 0.75 seconds. With one of 150 ms,
+//! it lasts 5 frames, which is also 0.75 seconds. While the box asks, no
+//! frame is timed, and the world is drawn as at rest (`ui_view::rest_scene`),
+//! so the menu and its countdown run at the display's rate.
 
 use std::collections::BTreeMap;
 
@@ -31,8 +42,14 @@ fn slower() -> f32 {
 /// The seconds after a change before its frames are timed, while the
 /// shaders it needs are built.
 const SETTLE: f32 = 1.0;
-/// How many frames that draw the world are timed before a change, and after.
+/// The most frames that draw the world that are timed before a change, and
+/// after it.
 const FRAMES: usize = 30;
+/// The seconds of timed frames after which the timing stops before
+/// `FRAMES`, so that a slow world holds the menu back for no longer.
+const TIME_FOR: f32 = 0.75;
+/// The fewest frames timed, however slow each of them is.
+const LEAST_FRAMES: usize = 5;
 /// The seconds the box waits for an answer.
 const ASK_FOR: f32 = 15.0;
 
@@ -94,9 +111,7 @@ fn slow_world(
     // The main loop's own clock: `Time<Real>` takes its instants from the
     // render thread, so its frames do not match the main loop's one to one.
     let now = std::time::Instant::now();
-    let took = last
-        .replace(now)
-        .map_or(0.0, |last| (now - last).as_secs_f32());
+    let took = last.replace(now).map_or(0.0, |last| (now - last).as_secs_f32());
     let docked = ui
         .as_ref()
         .is_some_and(|ui| world_docked(ui) || ui.stack.has(KEEP_SETTINGS));
@@ -121,12 +136,19 @@ fn slow_world(
     }
 }
 
-/// The guard is timing the world, which is then drawn in every frame
-/// (`ui_view::rest_scene`). Drawn only a few frames at a time, the world's
-/// frames would queue on the GPU and never hold the next frame back, so
-/// their times would not show what the world costs.
+/// What the guard needs of the world behind the menu (`ui_view::rest_scene`).
 #[derive(Resource, Default, PartialEq)]
-pub(crate) struct Measuring(pub bool);
+pub(crate) struct Measuring {
+    /// The guard is timing the world, which is then drawn in every frame.
+    /// Drawn only a few frames at a time, the world's frames would queue on
+    /// the GPU and never hold the next frame back, so their times would
+    /// not show what the world costs.
+    pub timing: bool,
+    /// A change waits for its shaders to build before it is timed. The
+    /// world is then drawn at least twice a second, so that the shaders a
+    /// frame asks for only once others are built are asked for too.
+    pub settling: bool,
+}
 
 #[derive(Resource, Default)]
 struct Guard {
@@ -146,6 +168,12 @@ struct Change {
     before: BTreeMap<String, String>,
     since: f32,
     times: Vec<f32>,
+}
+
+/// Whether `times` are enough to judge by: `FRAMES` of them, or
+/// `TIME_FOR` seconds of at least `LEAST_FRAMES`.
+fn enough(times: &[f32]) -> bool {
+    times.len() >= FRAMES || times.len() >= LEAST_FRAMES && times.iter().sum::<f32>() >= TIME_FOR
 }
 
 /// The middle of `times`.
@@ -185,7 +213,7 @@ fn guard(
     });
     if !docked {
         *guard = Guard::default();
-        measuring.set_if_neq(Measuring(false));
+        measuring.set_if_neq(Measuring::default());
         if ui.vm.graphics_reverted {
             ui.vm.graphics_reverted = false;
         }
@@ -235,7 +263,7 @@ fn guard(
                     change.times.push(time);
                 }
             }
-            None if guard.usual.len() < FRAMES => {
+            None if !enough(&guard.usual) => {
                 guard.usual.push(time);
             }
             None => {}
@@ -245,10 +273,10 @@ fn guard(
     }
     if guard.asking.is_none()
         && let Some(change) = guard.change.as_ref()
-        && change.times.len() >= FRAMES
+        && enough(&change.times)
     {
         let (before, after) = (median(&guard.usual), median(&change.times));
-        let slow = guard.usual.len() >= FRAMES / 2 && after >= slower() * before;
+        let slow = guard.usual.len() >= LEAST_FRAMES && after >= slower() * before;
         info!(
             target: "graphics_guard",
             "a frame drawing the world took {:.1} ms before the change and {:.1} ms after it{}",
@@ -263,8 +291,11 @@ fn guard(
             guard.change = None;
         }
     }
-    let timing = guard.asking.is_none() && (guard.change.is_some() || guard.usual.len() < FRAMES);
-    measuring.set_if_neq(Measuring(timing));
+    let settled = guard.change.as_ref().map(|change| change.since >= SETTLE);
+    measuring.set_if_neq(Measuring {
+        timing: guard.asking.is_none() && settled.unwrap_or(!enough(&guard.usual)),
+        settling: guard.asking.is_none() && settled == Some(false),
+    });
     if ui.vm.keep_graphics != guard.asking {
         ui.vm.keep_graphics = guard.asking;
     }

@@ -114,6 +114,9 @@ pub struct Ui {
     pub(crate) all_saves: Vec<(vfs::Game, ui::vm::SaveView)>,
     /// The campaign `vm.saves` was last filtered for.
     pub(crate) saves_for: Option<vfs::Game>,
+    /// The player pressed a key, a pad's button, the mouse's button or its
+    /// wheel this frame, or typed (`rest_scene`).
+    pressed: bool,
 }
 
 /// The floating target block and the words floating over creatures. Both
@@ -174,6 +177,7 @@ impl Ui {
             photo: None,
             all_saves: Vec::new(),
             saves_for: None,
+            pressed: false,
         }
     }
 
@@ -1092,6 +1096,11 @@ fn step(
         );
     }
     ui.stack.veil_world = presented.is_some();
+    ui.pressed = !input.keys.is_empty()
+        || !input.raw.is_empty()
+        || !input.text.is_empty()
+        || input.click
+        || input.wheel != 0.0;
     let frame = match &mut ui.assets {
         Some(assets) => ui.stack.step(assets, &ui.vm, &input),
         None => Default::default(),
@@ -1644,35 +1653,97 @@ fn rest_screens(
     }
 }
 
-/// How often the world behind a docked menu is drawn again, in seconds, and
-/// for how many frames each time. The last of those frames is kept as the
-/// still the window shows until the next time. The game is paused under the
-/// menu, so the frames before are still the world's history, and the
-/// temporal anti-aliasing keeps them.
+/// The share of the time the world behind a docked menu may take at rest,
+/// and the shortest time between two of its redraws, in seconds.
+const WORLD_SHARE: f32 = 0.1;
 const WORLD_REFRESH: f32 = 0.25;
+/// How many frames the world is drawn for after a setting or the window
+/// changes. The game is paused under the menu, so the frames before are
+/// still the world's history, and the temporal anti-aliasing keeps them.
 const WORLD_FRAMES: u8 = 3;
+/// The longest time between two redraws while a change waits for its
+/// shaders to build (`graphics_guard::Measuring::settling`), in seconds.
+const SETTLE_REFRESH: f32 = 0.5;
 
 /// The world behind a docked menu, between the times it is drawn.
 #[derive(Default)]
 struct WorldRest {
     resting: bool,
+    /// The seconds since the world was last drawn.
     since: f32,
+    /// The frames left to draw.
     frames: u8,
+    /// The last frame drew the world.
+    drew: bool,
+    /// The times of the frames since the last redraw began, in seconds,
+    /// and how many of them drew the world.
+    cycle: Vec<f32>,
+    cycle_drawn: usize,
+    /// The seconds a frame that draws the world costs over one that does
+    /// not, once measured.
+    cost: Option<f32>,
     /// The settings and the window the world was last drawn with. A change
-    /// to either draws it again at once.
+    /// to either draws it again.
     settings: std::collections::BTreeMap<String, String>,
     window: (f32, f32),
 }
 
+impl WorldRest {
+    /// Measures `cost` from the frames since the last redraw began, as the
+    /// time they took over as many frames of the menu alone. The menu
+    /// alone is their middle time. The cost is measured over all of them,
+    /// because a frame that the GPU draws late holds back a later frame
+    /// rather than its own.
+    fn close_cycle(&mut self) {
+        let cycle = std::mem::take(&mut self.cycle);
+        let drawn = std::mem::take(&mut self.cycle_drawn);
+        if drawn == 0 || drawn * 2 > cycle.len() {
+            return;
+        }
+        let mut sorted = cycle.clone();
+        sorted.sort_by(f32::total_cmp);
+        let menu = sorted[sorted.len() / 2];
+        let extra = (cycle.iter().sum::<f32>() - menu * cycle.len() as f32).max(0.0);
+        let cost = extra / drawn as f32;
+        self.cost = Some(self.cost.map_or(cost, |was| (was + cost) / 2.0));
+    }
+
+    /// The seconds between two redraws at rest: as long as keeps the world
+    /// to `WORLD_SHARE` of the time, and no shorter than `WORLD_REFRESH`.
+    fn interval(&self) -> f32 {
+        (self.cost.unwrap_or(0.0) / WORLD_SHARE).max(WORLD_REFRESH)
+    }
+}
+
 /// The 3D world's scene camera rests while an opaque full-screen menu covers
 /// the entire viewport (and pipeline warm-up is not running). Behind a menu
-/// docked to the window's edge, the world shows but is drawn only a few
-/// times a second and after a setting or the window changes, and the window
-/// shows the last of it as a still in between (`UiComposite::show_still`).
+/// docked to the window's edge, the world shows, and the window shows the
+/// last frame it drew as a still between the times it is drawn
+/// (`UiComposite::show_still`). The menu and the world share each frame, so
+/// a frame that draws the world takes the world's time.
+///
+/// - At rest, the world is drawn one frame at a time, as rarely as keeps
+///   its frames to 10% of the time and no more often than 4 times a
+///   second. With a world frame of 50 ms, it is drawn every 0.5 seconds;
+///   with one of 150 ms, every 1.5 seconds. The menu draws at the
+///   display's rate in between.
+/// - After a setting or the window changes, the world is drawn for 3
+///   frames in a row, for the temporal anti-aliasing's history. Then the
+///   graphics guard waits 1 second for the change's shaders, during which
+///   the world is drawn at least twice a second, and times the world for
+///   at most 0.75 seconds (`graphics_guard`). The menu runs at the
+///   world's frame rate during those 3 frames and that timing, and at the
+///   display's rate otherwise.
+/// - While the box asks to keep the settings, the world rests as it does
+///   at rest.
+///
+/// A frame in which the player pressed a key, a button or the mouse never
+/// draws the world, unless no still is kept yet, so the menu shows what
+/// the press did one frame after it however slowly the world draws.
 #[allow(clippy::too_many_arguments)]
 fn rest_scene(
     ui: Res<Ui>,
-    time: Res<Time>,
+    time: Res<Time<Real>>,
     scene_hold: Option<Res<crate::lifecycle_view::SceneHold>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
@@ -1683,23 +1754,46 @@ fn rest_scene(
     let held = scene_hold.is_some_and(|hold| hold.0);
     let docked = !held && ui.stack.docked_width(ui.floating.window).is_some();
     let (active, keep, still) = if docked {
-        rest.since += time.delta_secs();
-        let changed =
-            !rest.resting || rest.settings != ui.vm.settings || rest.window != ui.floating.window;
-        let timed = measuring.is_some_and(|measuring| measuring.0);
-        if changed || timed || rest.since >= WORLD_REFRESH {
-            rest.since = 0.0;
+        let dt = time.delta_secs();
+        rest.since += dt;
+        if rest.resting {
+            rest.cycle.push(dt);
+            if rest.drew {
+                rest.cycle_drawn += 1;
+            }
+        }
+        let unkept = !rest.resting || rest.window != ui.floating.window;
+        let (timing, settling) = measuring.map_or((false, false), |measuring| {
+            (measuring.timing, measuring.settling)
+        });
+        let interval = if settling {
+            rest.interval().min(SETTLE_REFRESH)
+        } else {
+            rest.interval()
+        };
+        if unkept || rest.settings != ui.vm.settings {
             rest.frames = WORLD_FRAMES;
             rest.settings.clone_from(&ui.vm.settings);
             rest.window = ui.floating.window;
+        } else if rest.frames == 0 && (timing || rest.since >= interval) {
+            rest.frames = 1;
+        }
+        let drawn = rest.frames > 0 && (unkept || !ui.pressed);
+        if drawn {
+            if !rest.drew {
+                rest.close_cycle();
+            }
+            rest.frames -= 1;
+            rest.since = 0.0;
         }
         rest.resting = true;
-        let drawn = rest.frames > 0;
-        rest.frames = rest.frames.saturating_sub(1);
+        rest.drew = drawn;
         (drawn, drawn && rest.frames == 0, !drawn)
     } else {
-        rest.resting = false;
-        rest.frames = 0;
+        *rest = WorldRest {
+            cost: rest.cost,
+            ..WorldRest::default()
+        };
         (!(ui.stack.covers_world() && !held), false, false)
     };
     for mut camera in &mut cameras {
