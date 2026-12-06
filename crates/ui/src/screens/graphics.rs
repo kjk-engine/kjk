@@ -1758,6 +1758,11 @@ fn fit_under(
 const GAP: f32 = 6.0;
 /// Room above and below a row's words, in layout pixels.
 const PAD: f32 = 2.0;
+/// The width, in layout pixels, that a press on an arrow may land in,
+/// centred on the arrow and as tall as the row. The arrow is drawn 14
+/// wide, which is about 16 pixels on a 1280 by 800 window, and the area is
+/// about 33 pixels there.
+const ARROW_REACH: i32 = 30;
 
 impl Screen for Graphics {
     fn id(&self) -> ScreenId {
@@ -2462,15 +2467,15 @@ impl Screen for Graphics {
                 slider.height,
             );
             places.minus.push(Rect {
-                left: round(minus_left) - 2,
+                left: round(minus_left) + (minus.width - ARROW_REACH) / 2,
                 top,
-                width: minus.width + 4,
+                width: ARROW_REACH,
                 height,
             });
             places.plus.push(Rect {
-                left: round(plus_left) - 2,
+                left: round(plus_left) + (plus.width - ARROW_REACH) / 2,
                 top,
-                width: plus.width + 4,
+                width: ARROW_REACH,
                 height,
             });
             places.sliders.push(Rect {
