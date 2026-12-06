@@ -833,17 +833,20 @@ pub struct Graphics {
     placed: bool,
     /// The datapad's move, and how far into it it is, in seconds.
     moving: Option<(Move, f32)>,
-    /// The upscaling tier TAA, then DLSS, last had while the screen is
-    /// open. Each comes back at its own tier, whatever was chosen between.
-    tiers: [usize; 2],
-    /// TAA or DLSS, whichever was chosen last. The Upscaling Quality row
-    /// shows its tier while a method with no tiers is chosen.
-    upscaler: usize,
+    /// The upscaling tier of the last TAA or DLSS chosen while the screen
+    /// is open. A method with no tiers keeps it for the next that has.
+    tier: usize,
 }
 
-/// Where `Graphics::tiers` keeps the tier of `method`, TAA or DLSS.
-fn tier_slot(method: usize) -> usize {
-    usize::from(method == DLSS)
+/// The tier to remember on leaving `method` at `tier`, when `kept` was
+/// remembered before. DLSS has no Native tier and shows Quality in its
+/// place, so DLSS left at Quality keeps a Native that TAA had.
+fn tier_left(method: usize, tier: usize, kept: usize) -> usize {
+    if method == DLSS && tier == 1 && kept == 0 {
+        kept
+    } else {
+        tier
+    }
 }
 
 impl Graphics {
@@ -868,14 +871,7 @@ impl Graphics {
             over: false,
             placed: false,
             moving: None,
-            tiers: {
-                let tier = method_and_tier(antialias(vm)).1;
-                [tier, tier.max(1)]
-            },
-            upscaler: match method_and_tier(antialias(vm)).0 {
-                DLSS => DLSS,
-                _ => TAA,
-            },
+            tier: method_and_tier(antialias(vm)).1,
         }
     }
 
@@ -933,16 +929,16 @@ impl Graphics {
             .is_some_and(|at| vm.displays.get(at).is_some_and(|choice| !choice.current))
     }
 
-    /// `row`'s value as the row shows it.
     /// The upscaling tier the Upscaling Quality row shows: that of TAA or
     /// DLSS, or the one kept while another method is chosen.
     fn tier(&self, vm: &ViewModel) -> usize {
         match method_and_tier(antialias(vm)) {
             (TAA | DLSS, tier) => tier,
-            _ => self.tiers[tier_slot(self.upscaler)],
+            _ => self.tier,
         }
     }
 
+    /// `row`'s value as the row shows it.
     fn shown(&self, vm: &ViewModel, row: &Row) -> String {
         match row.kind {
             Kind::Step(values) | Kind::Slide(values, _) => values.shown(vm, row.key),
@@ -1019,10 +1015,9 @@ impl Graphics {
             Kind::Method => {
                 let (method, tier) = method_and_tier(antialias(vm));
                 if matches!(method, TAA | DLSS) {
-                    self.tiers[tier_slot(method)] = tier;
-                    self.upscaler = method;
+                    self.tier = tier_left(method, tier, self.tier);
                 }
-                let tiers = self.tiers;
+                let tier = self.tier;
                 let count = METHODS.len();
                 let next = (1..count)
                     .map(|steps| {
@@ -1030,7 +1025,7 @@ impl Graphics {
                         (method + by) % count
                     })
                     .filter(|next| wraps || (*next < method) == back)
-                    .map(|next| antialias_value(next, tiers[tier_slot(next)]))
+                    .map(|next| antialias_value(next, tier))
                     .find(|value| offered(vm, ANTIALIAS, value));
                 next.is_some_and(set)
             }
