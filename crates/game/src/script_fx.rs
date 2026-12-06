@@ -98,6 +98,7 @@ use crate::heat_haze::HeatHazeMaterial;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::material::OdysseyMaterial;
+use crate::model_fx;
 use crate::scene::{ModelAssets, SceneContent, SceneModel, SceneRoot, Spawner};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::sound::{Added, Cue, Cues, Forget, Hold, Loops};
@@ -1900,6 +1901,20 @@ fn set_phase(live: &mut Live, now_ms: f64) {
     }
 }
 
+/// The scene camera with what particle trimming reads from it
+/// (`model_fx::quad_view`): its projection, its viewport and its mip bias.
+type SceneCameraView<'w, 's> = Query<
+    'w,
+    's,
+    (
+        Entity,
+        Option<&'static Projection>,
+        Option<&'static Camera>,
+        Option<&'static bevy::render::camera::MipBias>,
+    ),
+    SceneCamera,
+>;
+
 /// Poses each effect where its character is and by its clips, puts a
 /// beam's ends on its target, holds the lasting ones' sounds, and draws
 /// their emitters; one done (ended, its clips over, its particles gone, or
@@ -1909,7 +1924,7 @@ fn draw(
     mut view: ResMut<ScriptFx>,
     presented: Res<PresentedSnapshot>,
     mut posing: ParamSet<(Query<&mut Transform>, Drawing)>,
-    (cameras, globals): (Query<Entity, SceneCamera>, Query<&GlobalTransform>),
+    (cameras, globals): (SceneCameraView, Query<&GlobalTransform>),
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
     (mut loops, mut carried, ambience): (
         ResMut<Loops>,
@@ -2173,12 +2188,36 @@ fn draw(
     };
     carried.set_if_neq(crate::scene::CarriedLights(lit));
     let mut drawing = posing.p1();
-    let turn = cameras
+    let cam_info = cameras
         .iter()
         .next()
-        .and_then(|camera| drawing.transforms.get(camera).ok())
-        .map_or(Quat::IDENTITY, |t| t.rotation);
+        .and_then(|(camera, proj, cam_comp, bias)| {
+            let t = drawing.transforms.get(camera).ok()?;
+            let cam_world = globals
+                .get(camera)
+                .ok()
+                .map_or(t.translation, GlobalTransform::translation);
+            let vh = cam_comp
+                .and_then(|c| {
+                    c.physical_viewport_size()
+                        .or_else(|| c.physical_target_size())
+                })
+                .map_or(720.0, |s| s.y as f32);
+            Some((
+                t.rotation,
+                proj.cloned(),
+                cam_world,
+                vh,
+                bias.map_or(0.0, |b| b.0),
+            ))
+        });
+    let turn = cam_info.as_ref().map_or(Quat::IDENTITY, |(rot, ..)| *rot);
     let facing = fx_model::facing(turn);
+    let cam_quad = cam_info
+        .as_ref()
+        .and_then(|(_, proj, cam_world, vh, bias)| {
+            proj.as_ref().map(|p| (p, *cam_world, *vh, *bias))
+        });
     // What their bouncing particles meet: the level, the bodies as drawn.
     let states = doors.of(&presented.0, &swap);
     let bodies = crate::particle_surfaces::bodies(&hitboxes, &globals);
@@ -2220,7 +2259,10 @@ fn draw(
     let queue = std::sync::Mutex::new(begun.iter_mut());
     let step_queued = |queue: &std::sync::Mutex<std::slice::IterMut<'_, fx_model::Begun>>| {
         while let Some(begun) = queue.lock().ok().and_then(|mut queue| queue.next()) {
-            fx_model::step_sprays(begun, Some(&meets), dt, facing);
+            let qv = cam_quad.and_then(|(proj, cam_world, vh, bias)| {
+                model_fx::quad_view(cam_world, proj, vh, bias, globals.get(begun.root()).ok())
+            });
+            fx_model::step_sprays_viewed(begun, Some(&meets), dt, facing, qv);
         }
     };
     // With few particles, this thread steps them all, as handing them out

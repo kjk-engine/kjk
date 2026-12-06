@@ -21,9 +21,16 @@ const CONTENT_EXEMPT: &[&str] = &[
     "Cargo.lock",
     // This check has to spell the shapes it hunts for.
     "xtask/src/publish_check.rs",
+    // The float mantissa mask 0x7f_ffff of sp-fidelity, a crate of others,
+    // is in the range of the retail images.
+    "third_party/sp-fidelity/src/gpu/core_cpu.rs",
 ];
 
 const APPROVED_TESTS: &str = "crates/approved_tests/";
+
+/// Crates of others, copied with a small change. They keep their own tests,
+/// which never run because they are not members of the workspace.
+const THIRD_PARTY: &str = "third_party/";
 
 /// Files from a KOTOR, TSL or Jedi Academy install, by extension.
 const GAME_DATA: &[&str] = &[
@@ -279,7 +286,9 @@ fn path_leak(path: &str) -> Option<&'static str> {
 }
 
 fn scan_text(path: &str, text: &str, findings: &mut Vec<Finding>) {
-    let rust_outside_approved = path.ends_with(".rs") && !path.starts_with(APPROVED_TESTS);
+    let rust_outside_approved = path.ends_with(".rs")
+        && !path.starts_with(APPROVED_TESTS)
+        && !path.starts_with(THIRD_PARTY);
     for (index, line) in text.lines().enumerate() {
         let mut report = |what: String| {
             findings.push(Finding {

@@ -29,6 +29,12 @@ pub struct TextureFacts {
     pub alpha: bool,
     /// Every texel of the first level is completely transparent (`alpha == 0`).
     pub all_transparent: bool,
+    /// Whether the first level's alpha is close to on or off. A texel is clear when its alpha is
+    /// below 16, solid when it is 240 or more, and in between otherwise. The texture counts as
+    /// binary when it has at least one clear texel and one solid texel, and at most 2% of its
+    /// texels are in between. Enhanced lighting can then draw an `OpaqueAlpha` surface with this
+    /// texture as a `Cutout` without changing how it looks.
+    pub binary_alpha: bool,
     pub blending: Blending,
     pub decal: bool,
     /// Drawn from both sides though not a decal (a JA shader's `cull
@@ -120,6 +126,7 @@ impl TextureFacts {
         TextureFacts {
             alpha,
             all_transparent: false,
+            binary_alpha: false,
             blending,
             decal,
             two_sided: false,
@@ -262,6 +269,15 @@ impl TextureIr {
             Some(mips)
         };
         let mips = layer(0)?;
+        let width = texture.width() as u32;
+        let height = texture.height() as u32;
+        if alpha
+            && !texture.cube
+            && !facts.all_transparent
+            && let Some(mip0) = mips.first()
+        {
+            facts.binary_alpha = is_binary_alpha(encoding, width, height, mip0);
+        }
         // A cube map's faces go up as stored, in their stored order and
         // rows: so stored, every cube the games ship (the Upper City's
         // skyline, the Hawk's bay, the Endar Spire's halls, Onderon's) reads
@@ -283,8 +299,8 @@ impl TextureIr {
         Some(TextureIr {
             faces,
             frame_mips,
-            width: texture.width() as u32,
-            height: texture.height() as u32,
+            width,
+            height,
             encoding,
             mips,
             cube: texture.cube,
@@ -392,6 +408,307 @@ impl TextureIr {
         change(&mut self.mips);
         self.faces.iter_mut().for_each(&mut change);
         self.frame_mips.iter_mut().for_each(&mut change);
+    }
+
+    /// Whether this texture carries alpha mip chains eligible for Enhanced cutout coverage rescaling.
+    pub fn can_rescale_alpha_mips(&self) -> bool {
+        !self.cube
+            && self.facts.alpha
+            && !self.facts.all_transparent
+            && self.mips.len() > 1
+            && matches!(self.encoding, Encoding::Rgba8 | Encoding::Bc3)
+    }
+
+    /// Approximate GPU byte size of this texture's resident mip chain(s).
+    pub fn mips_byte_size(&self) -> usize {
+        if !self.frame_mips.is_empty() {
+            self.frame_mips
+                .iter()
+                .flat_map(|chain| chain.iter())
+                .map(Vec::len)
+                .sum()
+        } else {
+            self.mips.iter().map(Vec::len).sum()
+        }
+    }
+
+    /// Scales up the alpha of every level after the first, in `mips` and in each flip-book frame.
+    /// The scale is chosen per level so that the share of texels above `cutoff` matches the first
+    /// level. Without it, a thin cut-out such as a fence thins out and vanishes at a distance.
+    /// The first level is not changed. BC3 blocks are rewritten in place, so the texture takes the
+    /// same memory as before.
+    pub fn rescale_alpha_mips_for_coverage(&mut self, cutoff: f32, max_scale: f32) {
+        if !self.can_rescale_alpha_mips() {
+            return;
+        }
+        let width = self.width as usize;
+        let height = self.height as usize;
+        let encoding = self.encoding;
+        rescale_chain(&mut self.mips, width, height, encoding, cutoff, max_scale);
+        for chain in &mut self.frame_mips {
+            rescale_chain(chain, width, height, encoding, cutoff, max_scale);
+        }
+    }
+}
+
+/// Decodes one 8-byte BC3 (DXT5) alpha sub-block into 16 texel alpha bytes.
+pub fn decode_bc3_alpha_block(block: &[u8; 8]) -> [u8; 16] {
+    let a0 = block[0];
+    let a1 = block[1];
+    let (x, y) = (u32::from(a0), u32::from(a1));
+    let mut palette = [a0, a1, 0, 0, 0, 0, 0, 0];
+    if a0 > a1 {
+        for i in 1..7u32 {
+            palette[i as usize + 1] = (((7 - i) * x + i * y) / 7) as u8;
+        }
+    } else {
+        for i in 1..5u32 {
+            palette[i as usize + 1] = (((5 - i) * x + i * y) / 5) as u8;
+        }
+        palette[6] = 0;
+        palette[7] = 255;
+    }
+    let bits = block[2..8]
+        .iter()
+        .enumerate()
+        .fold(0u64, |acc, (i, &byte)| acc | (u64::from(byte) << (8 * i)));
+    let mut out = [0u8; 16];
+    for (i, dst) in out.iter_mut().enumerate() {
+        *dst = palette[((bits >> (3 * i)) & 7) as usize];
+    }
+    out
+}
+
+/// Returns one 8-byte BC3 alpha sub-block with both endpoints multiplied by `scale`. A block in
+/// the 8-value mode (`a0 > a1`) stays in that mode. If it switched to the 6-value mode, index 6
+/// would read as alpha 0 and punch holes in the texture.
+pub fn rewrite_bc3_alpha_block(block: &[u8; 8], scale: f32) -> [u8; 8] {
+    let a0 = block[0];
+    let a1 = block[1];
+    let a0_scaled = (f32::from(a0) * scale).round().clamp(0.0, 255.0) as u8;
+    let a1_scaled = (f32::from(a1) * scale).round().clamp(0.0, 255.0) as u8;
+    if a0 > a1 {
+        if a0_scaled == 255 && a1_scaled == 255 {
+            // Both endpoints saturated to 255: switch all 16 indices to 0 (`a0` = 255) so
+            // 6-value mode literal index `6` (= 0) cannot punch holes.
+            [255, 255, 0, 0, 0, 0, 0, 0]
+        } else if a0_scaled == a1_scaled {
+            // Keep 8-value mode (`a0' > a1'`) without flipping index 6/7 meanings.
+            let adj_a1 = a0_scaled.saturating_sub(1);
+            [
+                a0_scaled, adj_a1, block[2], block[3], block[4], block[5], block[6], block[7],
+            ]
+        } else {
+            [
+                a0_scaled, a1_scaled, block[2], block[3], block[4], block[5], block[6], block[7],
+            ]
+        }
+    } else {
+        // Original 6-value mode: preserve `a0' <= a1'` and literal indices 6 (0) & 7 (255).
+        let clamped_a0 = a0_scaled.min(a1_scaled);
+        [
+            clamped_a0, a1_scaled, block[2], block[3], block[4], block[5], block[6], block[7],
+        ]
+    }
+}
+
+fn is_binary_alpha(encoding: Encoding, width: u32, height: u32, mip0: &[u8]) -> bool {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 {
+        return false;
+    }
+    let mut clear = 0usize;
+    let mut mid = 0usize;
+    let mut solid = 0usize;
+    let mut tally = |alpha: u8| {
+        if alpha < 16 {
+            clear += 1;
+        } else if alpha >= 240 {
+            solid += 1;
+        } else {
+            mid += 1;
+        }
+    };
+    match encoding {
+        Encoding::Rgba8 => {
+            if mip0.len() < w * h * 4 {
+                return false;
+            }
+            for px in mip0[..w * h * 4].as_chunks::<4>().0 {
+                tally(px[3]);
+            }
+        }
+        Encoding::Bc3 => {
+            let blocks_x = w.div_ceil(4);
+            let blocks_y = h.div_ceil(4);
+            if mip0.len() < blocks_x * blocks_y * 16 {
+                return false;
+            }
+            for by in 0..blocks_y {
+                for bx in 0..blocks_x {
+                    let block = &mip0[(by * blocks_x + bx) * 16..][..16];
+                    let alpha_block: [u8; 8] = block[..8].try_into().expect("8-byte alpha block");
+                    let alphas = decode_bc3_alpha_block(&alpha_block);
+                    for py in 0..4 {
+                        let y = by * 4 + py;
+                        if y >= h {
+                            break;
+                        }
+                        for px in 0..4 {
+                            let x = bx * 4 + px;
+                            if x >= w {
+                                break;
+                            }
+                            tally(alphas[py * 4 + px]);
+                        }
+                    }
+                }
+            }
+        }
+        Encoding::Rgba16Float | Encoding::Bc1 | Encoding::Bc1Holes => return false,
+    }
+    let total = clear + mid + solid;
+    total > 0 && clear > 0 && solid > 0 && mid * 100 <= total * 2
+}
+
+fn mip_coverage(
+    encoding: Encoding,
+    data: &[u8],
+    width: usize,
+    height: usize,
+    thresh: u8,
+    scale: f32,
+) -> f32 {
+    if width == 0 || height == 0 {
+        return 0.0;
+    }
+    let mut covered = 0usize;
+    let mut total = 0usize;
+    match encoding {
+        Encoding::Rgba8 => {
+            let count = (width * height).min(data.len() / 4);
+            for px in data[..count * 4].as_chunks::<4>().0 {
+                let scaled = (f32::from(px[3]) * scale).round().clamp(0.0, 255.0) as u8;
+                covered += usize::from(scaled > thresh);
+                total += 1;
+            }
+        }
+        Encoding::Bc3 => {
+            let blocks_x = width.div_ceil(4);
+            let blocks_y = height.div_ceil(4);
+            if data.len() < blocks_x * blocks_y * 16 {
+                return 0.0;
+            }
+            for by in 0..blocks_y {
+                for bx in 0..blocks_x {
+                    let block = &data[(by * blocks_x + bx) * 16..][..16];
+                    let alpha_block: [u8; 8] = block[..8].try_into().expect("8-byte alpha block");
+                    let eval_block = if (scale - 1.0).abs() <= 1e-6 {
+                        alpha_block
+                    } else {
+                        rewrite_bc3_alpha_block(&alpha_block, scale)
+                    };
+                    let alphas = decode_bc3_alpha_block(&eval_block);
+                    for py in 0..4 {
+                        let y = by * 4 + py;
+                        if y >= height {
+                            break;
+                        }
+                        for px in 0..4 {
+                            let x = bx * 4 + px;
+                            if x >= width {
+                                break;
+                            }
+                            covered += usize::from(alphas[py * 4 + px] > thresh);
+                            total += 1;
+                        }
+                    }
+                }
+            }
+        }
+        _ => return 0.0,
+    }
+    if total == 0 {
+        0.0
+    } else {
+        covered as f32 / total as f32
+    }
+}
+
+fn rescale_chain(
+    chain: &mut [Vec<u8>],
+    width: usize,
+    height: usize,
+    encoding: Encoding,
+    cutoff: f32,
+    max_scale: f32,
+) {
+    if chain.len() <= 1 {
+        return;
+    }
+    // The shader keeps a texel whose alpha is above `cutoff`. A texel counts
+    // as covered here when its 8-bit alpha is above this threshold, so the
+    // threshold is the largest 8-bit alpha the shader cuts (89 for 0.35).
+    let thresh = (cutoff * 255.0).floor().clamp(0.0, 254.0) as u8;
+    let target = mip_coverage(encoding, &chain[0], width, height, thresh, 1.0);
+    if target <= 0.0 || target >= 1.0 {
+        return;
+    }
+    let max_scale = max_scale.max(1.0);
+    for (level, data) in chain.iter_mut().enumerate().skip(1) {
+        let mw = (width >> level).max(1);
+        let mh = (height >> level).max(1);
+        let base_cov = mip_coverage(encoding, data, mw, mh, thresh, 1.0);
+        if base_cov >= target {
+            continue;
+        }
+        let max_cov = mip_coverage(encoding, data, mw, mh, thresh, max_scale);
+        let chosen = if max_cov <= target {
+            max_scale
+        } else {
+            let mut lo = 1.0_f32;
+            let mut hi = max_scale;
+            let mut best = max_scale;
+            for _ in 0..12 {
+                let mid = 0.5 * (lo + hi);
+                let cov = mip_coverage(encoding, data, mw, mh, thresh, mid);
+                if cov >= target {
+                    best = mid;
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            // The smallest scale found that reaches the first level's
+            // coverage. A scale below it would leave less coverage, and a
+            // fence one texel wide would then vanish at a distance.
+            best
+        };
+        if chosen <= 1.0 + 1e-4 {
+            continue;
+        }
+        match encoding {
+            Encoding::Rgba8 => {
+                for px in data.as_chunks_mut::<4>().0 {
+                    px[3] = (f32::from(px[3]) * chosen).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+            Encoding::Bc3 => {
+                let blocks_x = mw.div_ceil(4);
+                let blocks_y = mh.div_ceil(4);
+                for block in data
+                    .as_chunks_mut::<16>()
+                    .0
+                    .iter_mut()
+                    .take(blocks_x * blocks_y)
+                {
+                    let alpha_block: [u8; 8] = block[..8].try_into().expect("8-byte alpha block");
+                    let rewritten = rewrite_bc3_alpha_block(&alpha_block, chosen);
+                    block[..8].copy_from_slice(&rewritten);
+                }
+            }
+            _ => {}
+        }
     }
 }
 

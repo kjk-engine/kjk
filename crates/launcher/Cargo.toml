@@ -85,13 +85,15 @@ probes = [
 # The four verbs the level editor runs: `detail-bake` (its Bake buttons),
 # `collision audit` (its Audit button), and `try-script` and
 # `try-conversation` (its Try buttons). The kjk in a release's SDK
-# package is built with it alone, so that editor bakes, audits and tries
-# (`src/editor_tools.rs`). The player's kjk is built without it.
+# package is built with it and `fsr`, so that editor bakes, audits and
+# tries (`src/editor_tools.rs`). The player's kjk is built without it.
 editor_tools = ["collision/audit"]
 # Hosting and joining through Steam (`game/steam`); off, by address only.
 steam = ["game/steam"]
 # DLSS as an anti-aliasing choice (`game/dlss`); needs NVIDIA's SDK to build.
 dlss = ["game/dlss"]
+# FSR 3.1 as an anti-aliasing choice (`game/fsr`).
+fsr = ["game/fsr"]
 
 [lints]
 workspace = true

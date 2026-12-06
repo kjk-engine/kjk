@@ -1473,10 +1473,10 @@ pub fn hand_nodes(
 /// (`Stow`).
 #[derive(Clone, Copy, Default)]
 pub struct Hands {
-    /// Its weapons out of a fight are carried (the players' characters,
-    /// who holster them). Everyone else's stay in hand, as reone hangs a
-    /// creature's equipped weapons in its hands (the owner's ruling,
-    /// 2026-10-19).
+    /// Its weapons out of a fight are carried (the players' characters and
+    /// their party members, who holster them). Everyone else's stay in
+    /// hand, as reone hangs a creature's equipped weapons in its hands (the
+    /// owner's ruling, 2026-10-19).
     pub carries: bool,
     pub held: [Option<(Entity, Transform)>; 2],
     pub hips: [Option<(Entity, Transform)>; 2],

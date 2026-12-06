@@ -50,8 +50,8 @@ use bevy::mesh::{
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, BlendState, ColorWrites, RenderPipelineDescriptor, ShaderType,
-    SpecializedMeshPipelineError,
+    AsBindGroup, BlendComponent, BlendFactor, BlendOperation, BlendState, ColorWrites,
+    RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
@@ -286,8 +286,30 @@ impl Material for GrassMaterial {
         if let Some(fragment) = descriptor.fragment.as_mut()
             && !prepass
         {
+            let overdraw = !hidden && crate::material::overdraw_debug() != 0;
+            let blend = if overdraw {
+                fragment.shader_defs.push("OVERDRAW_DEBUG".into());
+                fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt(
+                    "OVERDRAW_SCALE".into(),
+                    crate::material::overdraw_scale(),
+                ));
+                BlendState {
+                    color: BlendComponent {
+                        src_factor: BlendFactor::One,
+                        dst_factor: BlendFactor::One,
+                        operation: BlendOperation::Add,
+                    },
+                    alpha: BlendComponent {
+                        src_factor: BlendFactor::One,
+                        dst_factor: BlendFactor::Zero,
+                        operation: BlendOperation::Add,
+                    },
+                }
+            } else {
+                BlendState::ALPHA_BLENDING
+            };
             for target in fragment.targets.iter_mut().flatten() {
-                target.blend = Some(BlendState::ALPHA_BLENDING);
+                target.blend = Some(blend);
                 if hidden {
                     target.write_mask = ColorWrites::empty();
                 }

@@ -243,6 +243,71 @@ pub fn soft_particles_enabled() -> bool {
     *ENABLED.get_or_init(|| phase5_enabled() && env_enabled("KJK_SOFT_PARTICLES"))
 }
 
+/// Overdraw heatmap debug mode (`KJK_OVERDRAW_DEBUG`):
+/// - `0` (default): off
+/// - `1`: count all fragment draws into additive RGB buckets (R=opaque/cutout, G=OpaqueAlpha/grass, B=blended)
+/// - `2`: count only non-opaque surfaces (G/B), while opaque surfaces still write depth and output 0
+/// - `3`: count non-depth-writing surfaces *before* fragment `discard` (while depth-writing surfaces keep their discards)
+pub(crate) fn overdraw_debug() -> u32 {
+    static MODE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("KJK_OVERDRAW_DEBUG").as_deref() {
+        Ok("1" | "on") => 1,
+        Ok("2") => 2,
+        Ok("3") => 3,
+        _ => 0,
+    })
+}
+
+/// Divisor used by `OVERDRAW_DEBUG` (`KJK_OVERDRAW_SCALE`, default `32`, clamped `1..=256`).
+pub(crate) fn overdraw_scale() -> u32 {
+    static SCALE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *SCALE.get_or_init(|| {
+        std::env::var("KJK_OVERDRAW_SCALE")
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .map_or(32, |scale| scale.clamp(1, 256))
+    })
+}
+
+/// Whether Enhanced lighting draws an `OpaqueAlpha` surface as a `Cutout` when its texture's
+/// alpha is close to on or off (`TextureFacts::binary_alpha`). It is on unless
+/// `KJK_BINARY_CUTOUT=off` is set.
+pub(crate) fn binary_cutout_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_BINARY_CUTOUT"))
+}
+
+/// Whether Enhanced lighting gives cut-out textures rescaled mip levels, so that thin cut-outs
+/// keep the same coverage at a distance (`TextureIr::rescale_alpha_mips_for_coverage`). It is
+/// on unless `KJK_ALPHA_MIP_COVERAGE=off` is set.
+pub(crate) fn alpha_mip_coverage_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_ALPHA_MIP_COVERAGE"))
+}
+
+/// Whether particle quads are shrunk to the part of their sprite that has visible texels, and
+/// particles that are fully faded or have no size are left out. It is on unless
+/// `KJK_PARTICLE_TRIM=off` is set.
+pub(crate) fn particle_trim_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_PARTICLE_TRIM"))
+}
+
+/// Whether blended surfaces skip pixels that would not change the image. An alpha-blended
+/// surface skips pixels with alpha 0, and an additive surface skips black pixels. It is on
+/// unless `KJK_BLEND_DISCARD=off` is set.
+pub(crate) fn blend_discard_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_BLEND_DISCARD"))
+}
+
+/// Whether Enhanced lighting with MSAA draws `Cutout` surfaces with alpha to coverage, which
+/// smooths their edges. It is on unless `KJK_A2C=off` is set.
+pub(crate) fn a2c_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_A2C"))
+}
+
 /// Master Phase 6 HW RT toggle (`KJK_RT=off` or `KJK_PHASE6=off` disables all Phase 6 RT passes).
 pub fn phase6_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -3054,6 +3119,9 @@ pub struct OdysseyKey {
     /// Material uses distance fog (`FOG`), compiling out fog math and world_position
     /// interpolation on fog-free surfaces (e.g. menu/UI particles).
     has_fog: bool,
+    /// Enhanced MSAA Alpha-to-Coverage for `Surface::Cutout` (pipeline-keyed from
+    /// the global Enhanced flag + `KJK_A2C`, without requiring `AREA_LIGHTS`).
+    a2c: bool,
 }
 
 impl OdysseyKey {
@@ -3066,11 +3134,12 @@ impl OdysseyKey {
 impl From<&OdysseyMaterial> for OdysseyKey {
     fn from(material: &OdysseyMaterial) -> OdysseyKey {
         let surface = material.surface;
+        let particles = material.particles.id() != NO_PARTICLES.id();
         OdysseyKey {
             blend: blend(surface),
             depth_write: writes_depth(surface),
             culled: material.culled,
-            particles: material.particles.id() != NO_PARTICLES.id(),
+            particles,
             listed_quads: material.listed_quads,
             // Only a prepass reads it, and Bevy draws a blended or added
             // surface without a prepass. Such a surface therefore takes the
@@ -3102,6 +3171,10 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             ),
             alpha_test: material.params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0,
             has_fog: material.params.flags & FOG != 0,
+            a2c: crate::rolloff::enhanced_in_shaders()
+                && surface == Surface::Cutout
+                && !particles
+                && a2c_enabled(),
         }
     }
 }
@@ -3311,6 +3384,9 @@ impl Material for OdysseyMaterial {
                 if key.cut {
                     fragment.shader_defs.push("CUT_ZERO_ALPHA".into());
                 }
+                if key.a2c && descriptor.multisample.count > 1 && overdraw_debug() == 0 {
+                    fragment.shader_defs.push("A2C_PREPASS".into());
+                }
                 if key.motion_only {
                     fragment.shader_defs.push("MOTION_PROXY".into());
                     fragment.shader_defs.push(ShaderDefVal::UInt(
@@ -3355,8 +3431,49 @@ impl Material for OdysseyMaterial {
             if use_rays {
                 fragment.shader_defs.push("RAY_QUERIES".into());
             }
-            for target in fragment.targets.iter_mut().flatten() {
-                target.blend = key.blend;
+            let overdraw = overdraw_debug();
+            if overdraw != 0 {
+                let replace_alpha = bevy::render::render_resource::BlendComponent {
+                    src_factor: bevy::render::render_resource::BlendFactor::One,
+                    dst_factor: bevy::render::render_resource::BlendFactor::Zero,
+                    operation: bevy::render::render_resource::BlendOperation::Add,
+                };
+                let additive = BlendState {
+                    color: bevy::render::render_resource::BlendComponent {
+                        src_factor: bevy::render::render_resource::BlendFactor::One,
+                        dst_factor: bevy::render::render_resource::BlendFactor::One,
+                        operation: bevy::render::render_resource::BlendOperation::Add,
+                    },
+                    alpha: replace_alpha,
+                };
+                for target in fragment.targets.iter_mut().flatten() {
+                    target.blend = Some(additive);
+                }
+                fragment.shader_defs.push("OVERDRAW_DEBUG".into());
+                fragment.shader_defs.push(ShaderDefVal::UInt(
+                    "OVERDRAW_SCALE".into(),
+                    overdraw_scale(),
+                ));
+                if overdraw == 2 {
+                    fragment
+                        .shader_defs
+                        .push("OVERDRAW_TRANSPARENT_ONLY".into());
+                } else if overdraw == 3 && !key.depth_write {
+                    // Depth-writing surfaces must keep their discards so they do not
+                    // write depth across empty quad corners and occlude geometry behind them.
+                    fragment.shader_defs.push("OVERDRAW_PRE_DISCARD".into());
+                }
+                if key.blend.is_none() {
+                    fragment.shader_defs.push("OVERDRAW_CH_OPAQUE".into());
+                } else if key.depth_write {
+                    fragment.shader_defs.push("OVERDRAW_CH_CUTOUT".into());
+                } else {
+                    fragment.shader_defs.push("OVERDRAW_CH_BLEND".into());
+                }
+            } else {
+                for target in fragment.targets.iter_mut().flatten() {
+                    target.blend = key.blend;
+                }
             }
             // The fitted lights and their trials, only while the area drawn
             // may show them (`fitted_lights::in_shaders`). An emitter's
@@ -3383,10 +3500,16 @@ impl Material for OdysseyMaterial {
             if key.has_envmap && !key.particles {
                 fragment.shader_defs.push("HAS_ENVMAP".into());
             }
-            if key.src_alpha_blend {
+            let use_a2c = key.a2c && descriptor.multisample.count > 1 && overdraw == 0;
+            if use_a2c {
+                descriptor.multisample.alpha_to_coverage_enabled = true;
+                fragment.shader_defs.push("ALPHA_TO_COVERAGE".into());
+            }
+            let discard_blend = blend_discard_enabled();
+            if discard_blend && key.src_alpha_blend {
                 fragment.shader_defs.push("SRC_ALPHA_BLEND".into());
             }
-            if key.additive_blend {
+            if discard_blend && key.additive_blend {
                 fragment.shader_defs.push("ADDITIVE_BLEND".into());
             }
             if key.alpha_test {

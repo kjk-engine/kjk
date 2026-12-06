@@ -329,11 +329,15 @@ fn mark(
     let baked = scene.as_ref().is_some_and(|s| s.0.baked);
     let rt_needs = traced
         && (rt_direct_active_for(*lighting, baked, traced, visual.rt_direct) || visual.rt_gi);
-    let bloom_wanted = visual.bloom_strength > 0.0;
-    let dlss = temporal.is_some_and(|t| {
+    let overdraw = crate::material::overdraw_debug() != 0;
+    let bloom_wanted = !overdraw && visual.bloom_strength > 0.0;
+    let linear_upscaler = temporal.is_some_and(|t| {
         matches!(
             t.used,
-            crate::temporal::Antialias::Upscale(crate::temporal::Upscaler::Dlss, _)
+            crate::temporal::Antialias::Upscale(
+                crate::temporal::Upscaler::Dlss | crate::temporal::Upscaler::Fsr,
+                _
+            )
         )
     });
     for (camera, hdr, msaa, rolled, existing_bloom, legacy, decoded, classic_guarded) in
@@ -341,8 +345,9 @@ fn mark(
     {
         let wanted = lighting.enhanced() && hdr;
         let wanted_legacy = wanted && *msaa == Msaa::Off;
-        let wanted_decode = wanted && *msaa != Msaa::Off;
-        let wanted_classic_guard = classic_dlss_guard_active(*lighting, hdr, dlss);
+        let wanted_decode = !overdraw && wanted && *msaa != Msaa::Off;
+        let wanted_classic_guard =
+            !overdraw && classic_dlss_guard_active(*lighting, hdr, linear_upscaler);
 
         if wanted_legacy && (visual.contact_shadows || visual.modern_water || visual.soft_particles)
         {
@@ -504,6 +509,12 @@ fn sync_clear_color(
     fog: Option<Res<AreaFogColor>>,
     mut clear: ResMut<ClearColor>,
 ) {
+    if crate::material::overdraw_debug() != 0 {
+        if clear.0 != Color::BLACK {
+            clear.0 = Color::BLACK;
+        }
+        return;
+    }
     let Some(fog) = fog else { return };
     let [r, g, b] = fog.0;
     let expected = if linear_main_active(Some(&lighting), &cameras) {
@@ -885,8 +896,12 @@ fn pass(
     };
     let visual = crate::visual_settings::active(visual.as_deref());
     let post = target.post_process_write();
-    let exposure_scale = 2.0_f32.powf(visual.exposure_bias);
-    let params = [visual.tonemap.as_u32(), exposure_scale.to_bits(), 0, 0];
+    let (tonemap_mode, exposure_scale) = if crate::material::overdraw_debug() != 0 {
+        (5u32, 1.0_f32)
+    } else {
+        (visual.tonemap.as_u32(), 2.0_f32.powf(visual.exposure_bias))
+    };
+    let params = [tonemap_mode, exposure_scale.to_bits(), 0, 0];
     let mut param_bytes = [0u8; 16];
     for (idx, word) in params.into_iter().enumerate() {
         param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());

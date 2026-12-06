@@ -209,7 +209,11 @@ impl Plugin for ConsolePlugin {
         .init_resource::<Captures>()
         .init_resource::<Appended>()
         .init_resource::<CameraRequest>()
-        .init_resource::<AnimationTime>()
+        .insert_resource(AnimationTime(
+            std::env::var("KJK_ANIM_HOLD")
+                .ok()
+                .and_then(|value| value.trim().parse::<f32>().ok()),
+        ))
         .init_resource::<HeldTick>()
         .init_resource::<WorldTick>()
         .init_resource::<FrameMinimized>()

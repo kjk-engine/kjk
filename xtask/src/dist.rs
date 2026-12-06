@@ -237,12 +237,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     // The SDK's folder, checked before a build that would need it.
     let dlss_sdk = dlss.then(Dlss::from_env).transpose()?;
+    // Every package has FSR (the `fsr` feature), which needs no SDK.
     let kjk_features: &[&str] = if sdk {
-        &["--no-default-features", "--features", "editor_tools"]
+        &["--no-default-features", "--features", "editor_tools,fsr"]
     } else if dlss {
-        &["--no-default-features", "--features", "dlss"]
+        &["--no-default-features", "--features", "dlss,fsr"]
     } else {
-        &["--no-default-features"]
+        &["--no-default-features", "--features", "fsr"]
     };
     // Each program of the package and the features it is built (and its
     // licences read) with: kjk and the save editor in the player's package,
