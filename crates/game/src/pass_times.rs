@@ -91,6 +91,7 @@ impl Plugin for PassTimesPlugin {
                 .resource::<RenderQueue>()
                 .get_timestamp_period(),
         );
+        info!("pass times: enabled (timestamp period {period_ns:.3} ns)");
         render_app.insert_resource(PassTimes(Mutex::new(Inner {
             device,
             period_ns,
@@ -105,6 +106,19 @@ impl Plugin for PassTimesPlugin {
 /// The render world's pass timer. A pass asks it for timestamp pairs.
 #[derive(Resource)]
 pub(crate) struct PassTimes(Mutex<Inner>);
+
+impl Drop for PassTimes {
+    fn drop(&mut self) {
+        if let Ok(inner) = self.0.lock() {
+            let _ = inner.device.poll(wgpu::PollType::wait_indefinitely());
+            if let Ok(mut totals) = inner.totals.lock()
+                && totals.frames > 0
+            {
+                log_totals(&mut totals);
+            }
+        }
+    }
+}
 
 /// Where a pass writes its timestamps: the query set, the index of its
 /// first query, and how many pairs it has from there. The query before the
@@ -361,46 +375,85 @@ fn read_back(times: Option<Res<PassTimes>>) {
     let Some(times) = times else {
         return;
     };
-    let Ok(inner) = times.0.lock() else {
-        return;
-    };
-    let period_ns = inner.period_ns;
-    for slot in &inner.slots {
-        if slot
-            .state
-            .compare_exchange(RECORDED, READING, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            continue;
-        }
-        let read = slot.read.clone();
-        let state = slot.state.clone();
-        let last = slot.last.clone();
-        let totals = inner.totals.clone();
-        let passes = slot.passes.clone();
-        let used = slot.used;
-        slot.read.slice(..).map_async(MapMode::Read, move |result| {
-            if result.is_ok() {
-                let stamps: Option<Vec<u64>> = read.slice(..).get_mapped_range().ok().map(|data| {
-                    (0..used as usize * 2)
-                        .map(|at| {
-                            u64::from_le_bytes(
-                                data[at * 8..at * 8 + 8].try_into().expect("8 bytes"),
-                            )
-                        })
-                        .collect()
-                });
-                read.unmap();
-                if let (Some(stamps), Ok(mut last), Ok(mut totals)) =
-                    (stamps, last.lock(), totals.lock())
-                {
-                    add(&mut totals, &passes, &stamps, &last, period_ns);
-                    *last = stamps;
-                }
+    let device = {
+        let Ok(inner) = times.0.lock() else {
+            return;
+        };
+        let period_ns = inner.period_ns;
+        for slot in &inner.slots {
+            if slot
+                .state
+                .compare_exchange(RECORDED, READING, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                continue;
             }
-            state.store(FREE, Ordering::Release);
-        });
+            let read = slot.read.clone();
+            let state = slot.state.clone();
+            let last = slot.last.clone();
+            let totals = inner.totals.clone();
+            let passes = slot.passes.clone();
+            let used = slot.used;
+            slot.read.slice(..).map_async(MapMode::Read, move |result| {
+                match result {
+                    Ok(()) => {
+                        let stamps: Option<Vec<u64>> =
+                            read.slice(..).get_mapped_range().ok().map(|data| {
+                                (0..used as usize * 2)
+                                    .map(|at| {
+                                        u64::from_le_bytes(
+                                            data[at * 8..at * 8 + 8].try_into().expect("8 bytes"),
+                                        )
+                                    })
+                                    .collect()
+                            });
+                        read.unmap();
+                        if let (Some(stamps), Ok(mut last), Ok(mut totals)) =
+                            (stamps, last.lock(), totals.lock())
+                        {
+                            add(&mut totals, &passes, &stamps, &last, period_ns);
+                            *last = stamps;
+                        }
+                    }
+                    Err(error) => warn!("pass times: map_async failed: {error}"),
+                }
+                state.store(FREE, Ordering::Release);
+            });
+        }
+        inner.device.clone()
+    };
+    let _ = device.poll(wgpu::PollType::Poll);
+}
+
+fn log_totals(totals: &mut Totals) {
+    let window = totals.frames;
+    if totals.passes.is_empty() && totals.parts.is_empty() {
+        warn!("pass times: 0 kept readings over {window} frames");
+        *totals = Totals::default();
+        return;
     }
+    let mut names: Vec<_> = totals.passes.iter().collect();
+    names.sort_by_key(|(name, _)| **name);
+    for (name, (tied, sum, span, frames)) in names {
+        let count = f64::from((*frames).max(1));
+        info!(
+            "pass times: {name} tied {:.3} ms, own passes {:.3} ms, first start to last end {:.3} ms, over {} of {} readings",
+            tied / count,
+            sum / count,
+            span / count,
+            frames,
+            window,
+        );
+    }
+    let mut parts: Vec<_> = totals.parts.iter().collect();
+    parts.sort_by_key(|(key, _)| **key);
+    for ((name, part), (sum, frames)) in parts {
+        info!(
+            "pass times: {name} part {part} {:.3} ms over {frames} frames",
+            sum / f64::from((*frames).max(1)),
+        );
+    }
+    *totals = Totals::default();
 }
 
 /// Adds one frame's readings, and logs the means every `WINDOW` frames.
@@ -449,27 +502,6 @@ fn add(
     }
     totals.frames += 1;
     if totals.frames == WINDOW {
-        let mut names: Vec<_> = totals.passes.iter().collect();
-        names.sort_by_key(|(name, _)| **name);
-        for (name, (tied, sum, span, frames)) in names {
-            let count = f64::from((*frames).max(1));
-            info!(
-                "pass times: {name} tied {:.3} ms, own passes {:.3} ms, first start to last end {:.3} ms, over {} of {} readings",
-                tied / count,
-                sum / count,
-                span / count,
-                frames,
-                WINDOW,
-            );
-        }
-        let mut parts: Vec<_> = totals.parts.iter().collect();
-        parts.sort_by_key(|(key, _)| **key);
-        for ((name, part), (sum, frames)) in parts {
-            info!(
-                "pass times: {name} part {part} {:.3} ms over {frames} frames",
-                sum / f64::from((*frames).max(1)),
-            );
-        }
-        *totals = Totals::default();
+        log_totals(totals);
     }
 }

@@ -228,10 +228,13 @@ fn jitter_sign() -> f32 {
 }
 
 fn flags() -> u32 {
-    FFX_FSR3UPSCALER_ENABLE_HIGH_DYNAMIC_RANGE
+    let mut flags = FFX_FSR3UPSCALER_ENABLE_HIGH_DYNAMIC_RANGE
         | FFX_FSR3UPSCALER_ENABLE_DEPTH_INVERTED
-        | FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE
-        | FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE
+        | FFX_FSR3UPSCALER_ENABLE_DEPTH_INFINITE;
+    if !crate::exposure::metered_exposure_requested() {
+        flags |= FFX_FSR3UPSCALER_ENABLE_AUTO_EXPOSURE;
+    }
+    flags
 }
 
 // FSR 2 reads the same flags and the same jitter sequence as FSR 3.1.
@@ -247,8 +250,17 @@ const _: () = assert!(
 );
 
 fn context_key(window: UVec2, drawn: UVec2) -> ContextKey {
+    // FSR 3.1 reads all input textures via integer `textureLoad` within
+    // `0..render_size`, so its context only needs `drawn` without copying the
+    // color texture. FSR 2 samples the input color by UV in its luminance
+    // pyramid, so it stays at `window` unless `KJK_FSR_COPY=1`.
+    let max_render = if worker::version() == 3 || copy_layout() {
+        drawn
+    } else {
+        window
+    };
     ContextKey {
-        max_render: if copy_layout() { drawn } else { window },
+        max_render,
         max_upscale: window,
         flags: flags(),
     }
@@ -294,19 +306,44 @@ fn prepare(
     for (view, starting) in &starting {
         let window = view.viewport.zw();
         let drawn = crate::upscale::drawn(window, starting.0.share());
+        if window.x < 2 || window.y < 2 || drawn.x < 2 || drawn.y < 2 {
+            continue;
+        }
         state.ask(&worker.requests, &status, context_key(window, drawn));
     }
     for (entity, view, mut fsr, jitter, size, sizes) in &mut views {
         let window = view.viewport.zw();
         let drawn = crate::upscale::drawn(window, fsr.scale.share());
-        match size {
-            Some(mut size) if size.0 != drawn => size.0 = drawn,
-            Some(_) => {}
-            None => {
+        if window.x < 2 || window.y < 2 || drawn.x < 2 || drawn.y < 2 {
+            if size.is_some() {
                 commands
                     .entity(entity)
-                    .insert(MainPassResolutionOverride(drawn));
+                    .remove::<MainPassResolutionOverride>();
             }
+            if let Some(mut jitter) = jitter {
+                jitter.offset = Vec2::ZERO;
+            }
+            continue;
+        }
+        let key = context_key(window, drawn);
+        state.ask(&worker.requests, &status, key);
+        let ready_here = state.ready == Some(key);
+        if ready_here {
+            match size {
+                Some(mut size) if size.0 != drawn => size.0 = drawn,
+                Some(_) => {}
+                None => {
+                    commands
+                        .entity(entity)
+                        .insert(MainPassResolutionOverride(drawn));
+                }
+            }
+        } else if size.is_some() {
+            // Avoid a 1-frame top-left corner render when the window resizes
+            // or the scale changes before the new FSR context is ready.
+            commands
+                .entity(entity)
+                .remove::<MainPassResolutionOverride>();
         }
         let now = Sizes(window, drawn);
         if sizes != Some(&now) {
@@ -314,14 +351,18 @@ fn prepare(
             commands.entity(entity).insert(now);
         }
         if let Some(mut jitter) = jitter {
-            let phases =
-                ffx_fsr3_upscaler_get_jitter_phase_count(drawn.x as i32, window.x as i32).max(1);
-            let index = (frame.0 % phases as u32) as i32;
-            if let Ok((x, y)) = ffx_fsr3_upscaler_get_jitter_offset(index, phases) {
-                jitter.offset = Vec2::new(x, y);
+            if ready_here {
+                let phases =
+                    ffx_fsr3_upscaler_get_jitter_phase_count(drawn.x as i32, window.x as i32)
+                        .max(1);
+                let index = (frame.0 % phases as u32) as i32;
+                if let Ok((x, y)) = ffx_fsr3_upscaler_get_jitter_offset(index, phases) {
+                    jitter.offset = Vec2::new(x, y);
+                }
+            } else {
+                jitter.offset = Vec2::ZERO;
             }
         }
-        state.ask(&worker.requests, &status, context_key(window, drawn));
     }
     status.set_ready(state.asked.is_some() && state.ready == state.asked);
 }
@@ -333,19 +374,23 @@ type FsrViewItems<'a> = (
     &'a MainPassResolutionOverride,
     &'a TemporalJitter,
     &'a Fsr,
+    Option<&'a crate::exposure::PreNeuralInputs>,
 );
 
 /// Sends the frame to the FSR thread, waits for its command buffer, and
 /// adds the buffer to the frame.
+#[allow(clippy::too_many_arguments)]
 fn upscale(
     view: ViewQuery<FsrViewItems<'_>>,
     worker: Option<Res<FsrWorker>>,
     status: Res<FsrStatus>,
     exposure: Option<Res<crate::exposure::ExposureFrame>>,
+    exposure_caches: Option<Res<crate::exposure::ExposureCaches>>,
+    legacy_masks: Option<Res<crate::legacy_blend::LegacyTransparencyMasks>>,
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
     mut ctx: RenderContext,
 ) {
-    let (extracted, target, prepass, drawn, jitter, fsr) = view.into_inner();
+    let (extracted, target, prepass, drawn, jitter, fsr, pre_neural) = view.into_inner();
     let Some(worker) = worker else {
         return;
     };
@@ -358,6 +403,9 @@ fn upscale(
         .unwrap_or_else(|poison| poison.into_inner());
     state.take_contexts(&status);
     let window = extracted.viewport.zw();
+    if window.x < 2 || window.y < 2 || drawn.0.x < 2 || drawn.0.y < 2 {
+        return;
+    }
     let key = context_key(window, drawn.0);
     if state.ready != Some(key) || state.asked != Some(key) {
         if !state.said_waiting {
@@ -373,18 +421,50 @@ fn upscale(
     let pairs = pass_times
         .as_ref()
         .and_then(|times| times.pairs("fsr_upscale", TIMED_PASSES));
+    let exposure_tex = if crate::exposure::metered_exposure_requested() {
+        pre_neural
+            .and_then(|inputs| inputs.exposure_texture.as_ref())
+            .map(|t| wgpu::Texture::clone(t))
+    } else {
+        None
+    };
+    let reactive_tex = if exposure.as_ref().is_some_and(|frame| frame.reactive_mask)
+        && exposure_caches
+            .as_ref()
+            .is_some_and(|caches| caches.reactive_ready(extracted.retained_view_entity))
+    {
+        pre_neural
+            .and_then(|inputs| inputs.reactive_mask_texture.as_ref())
+            .map(|t| wgpu::Texture::clone(t))
+    } else {
+        None
+    };
+    let transparency_tex = if exposure.as_ref().is_some_and(|frame| frame.reactive_mask) {
+        legacy_masks
+            .as_ref()
+            .and_then(|masks| masks.get(extracted.retained_view_entity))
+    } else {
+        None
+    };
+    let frame_time_ms = exposure
+        .as_ref()
+        .filter(|frame| frame.dt > 0.0)
+        .map_or(1000.0 / 60.0, |frame| (frame.dt * 1000.0).max(0.1));
     let frame = Dispatch {
         key,
         color: wgpu::Texture::clone(target.main_texture()),
         depth: wgpu::Texture::clone(&depth.texture.texture),
         motion: wgpu::Texture::clone(&motion.texture.texture),
+        exposure: exposure_tex,
+        reactive: reactive_tex,
+        transparency_and_composition: transparency_tex,
         output: wgpu::Texture::clone(target.main_texture_other()),
         copy_color: copy_layout(),
         render_size: drawn.0,
         upscale_size: window,
         jitter: jitter.offset * jitter_sign(),
         motion_scale: -drawn.0.as_vec2(),
-        frame_time_ms: exposure.map_or(1000.0 / 60.0, |frame| frame.dt * 1000.0),
+        frame_time_ms,
         reset: fsr.reset,
         // An inverted, infinite depth: FSR takes the largest float as the
         // near plane and the camera's near plane as the far one.

@@ -60,6 +60,9 @@ pub(super) struct Dispatch {
     pub color: wgpu::Texture,
     pub depth: wgpu::Texture,
     pub motion: wgpu::Texture,
+    pub exposure: Option<wgpu::Texture>,
+    pub reactive: Option<wgpu::Texture>,
+    pub transparency_and_composition: Option<wgpu::Texture>,
     pub output: wgpu::Texture,
     /// The drawn frame is copied into a texture of its own size first
     /// (`KJK_FSR_COPY=1`).
@@ -205,14 +208,20 @@ fn run(
                     Some(made) if made.key == frame.key => {
                         let recorded =
                             crate::crash::catch_panic(|| dispatch(device, &backend, made, *frame));
-                        recorded.unwrap_or_else(|panic| {
-                            // A context that panicked is not trusted again.
-                            live = None;
-                            Err(format!(
-                                "FSR {} panicked while it recorded a frame: {panic}",
-                                version()
-                            ))
-                        })
+                        match recorded {
+                            Ok(reply) => reply,
+                            Err(panic) => {
+                                // A context that panicked is not trusted again; release its
+                                // backend resources so retries do not leak GPU memory.
+                                if let Some(mut old) = live.take() {
+                                    let _ = crate::crash::catch_panic(|| old.context.destroy());
+                                }
+                                Err(format!(
+                                    "FSR {} panicked while it recorded a frame: {panic}",
+                                    version()
+                                ))
+                            }
+                        }
                     }
                     _ => Err("no context for this frame's sizes".into()),
                 };
@@ -398,6 +407,28 @@ fn dispatch(
         let depth = backend_ref.ffx_get_resource_wgpu(&frame.depth, "FSR_InputDepth", read);
         let motion_vectors =
             backend_ref.ffx_get_resource_wgpu(&frame.motion, "FSR_InputMotionVectors", read);
+        let exposure = frame
+            .exposure
+            .as_ref()
+            .map_or_else(FfxResource::default, |texture| {
+                backend_ref.ffx_get_resource_wgpu(texture, "FSR_InputExposure", read)
+            });
+        let reactive = frame
+            .reactive
+            .as_ref()
+            .map_or_else(FfxResource::default, |texture| {
+                backend_ref.ffx_get_resource_wgpu(texture, "FSR_InputReactiveMap", read)
+            });
+        let transparency_and_composition = frame.transparency_and_composition.as_ref().map_or_else(
+            FfxResource::default,
+            |texture| {
+                backend_ref.ffx_get_resource_wgpu(
+                    texture,
+                    "FSR_InputTransparencyAndComposition",
+                    read,
+                )
+            },
+        );
         let output = backend_ref.ffx_get_resource_wgpu(&frame.output, "FSR_UpscaledOutput", write);
         let jitter_offset = FfxFloatCoords2D {
             x: frame.jitter.x,
@@ -429,6 +460,9 @@ fn dispatch(
                     color,
                     depth,
                     motion_vectors,
+                    exposure,
+                    reactive,
+                    transparency_and_composition,
                     output,
                     jitter_offset,
                     motion_vector_scale,
@@ -461,9 +495,9 @@ fn dispatch(
                     color,
                     depth,
                     motion_vectors,
-                    exposure: FfxResource::default(),
-                    reactive: FfxResource::default(),
-                    transparency_and_composition: FfxResource::default(),
+                    exposure,
+                    reactive,
+                    transparency_and_composition,
                     dilated_depth,
                     dilated_motion_vectors,
                     reconstructed_prev_nearest_depth,
