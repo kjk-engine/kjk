@@ -13,9 +13,11 @@ use crate::validate::{HOOK_EXPORTS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS, MOST_TA
 
 /// The fuel of one hook call. Wasmtime 51 spends one unit for each
 /// WebAssembly instruction it runs, except `nop`, `drop`, `block`, `loop`,
-/// `unreachable`, `return`, `else` and `end`, which cost nothing. A call
-/// therefore stops after about a million instructions. The largest call of
-/// the test guests uses 1,287 units. A guest that loops forever stops after
+/// `unreachable`, `return`, `else` and `end`, which cost nothing. The bulk
+/// memory instructions `memory.fill` and `memory.copy` also cost one unit
+/// per byte they touch. A call therefore stops after at most a million
+/// instructions or a million bytes filled or copied. The largest call of
+/// the test guests uses 1,974 units. A guest that loops forever stops after
 /// about 45 microseconds on an Apple M-series processor. Every peer uses
 /// the same limit, so a call that runs out of fuel runs out on every peer.
 pub const CALL_FUEL: u64 = 1_000_000;

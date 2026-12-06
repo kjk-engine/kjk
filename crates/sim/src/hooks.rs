@@ -28,8 +28,10 @@ use bevy_ecs::prelude::Resource;
 use script_ncs::vm::ObjectId;
 
 use crate::combat::Fighter;
+use crate::combat::choose;
 use crate::combat::damage::Blow;
 use crate::combat::effects::{self, Effects, LASTING_SLOTS, Lasting, Modifies};
+use crate::combat::items;
 use crate::combat::sheet::Delivery;
 use crate::script::Cast;
 use crate::script::effects::{Applied, Effect};
@@ -308,8 +310,8 @@ pub fn mod_lasting(modifies: u8, amount: i32, duration_ms: u32) -> Option<(Modif
 
 /// Puts the status a damage hook asked for on `fighter`, applied by `by`
 /// at `now`. Its ID is the next of the scripts' effect IDs (`next_effect`),
-/// so a script can find and remove it. A request that `mod_lasting` refuses
-/// is dropped.
+/// so a script can find and remove it. A request that `mod_lasting` refuses,
+/// or whose spell row is a first-party Force toggle, is dropped.
 pub fn put_status(
     fighter: &mut Fighter,
     status: StatusRequest,
@@ -317,6 +319,9 @@ pub fn put_status(
     next_effect: &mut u32,
     now: u64,
 ) {
+    if effects::toggled(status.spell).is_some() {
+        return;
+    }
     let Some((modifies, amount)) = mod_lasting(
         status.modifies,
         i32::from(status.amount),
@@ -326,6 +331,7 @@ pub fn put_status(
     };
     let id = *next_effect;
     *next_effect = next_effect.wrapping_add(1);
+    effects::add_temporary_points(fighter, modifies, amount);
     let lasting = Lasting {
         modifies,
         amount,
@@ -514,7 +520,9 @@ fn cmd_effect(cmd: &EffectCmd, now: u64) -> Option<(Effect, Option<u64>)> {
 /// are taken before the next hook runs. Each command becomes an effect for
 /// the next step's pipeline, as a script's effect does (`State::applied`),
 /// or a removal (`State::removed`). A command that names a character the
-/// cast does not name, or that `cmd_effect` refuses, is dropped.
+/// cast does not name, or that `cmd_effect` refuses, is dropped. A removal
+/// that names the poison ID (`effects::POISON_ID`) or an item energy
+/// shield's ID (`items::NO_EFFECT`) is dropped.
 pub fn run_power(
     hooks: &HookList<dyn PowerEffect>,
     casts: &[Cast],
@@ -529,6 +537,9 @@ pub fn run_power(
             hook.apply(&ctx, &mut out);
             for cmd in out.given().iter().filter(|cmd| ctx.names(cmd.who)) {
                 if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
+                    if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {
+                        continue;
+                    }
                     let after = state.applied.len() as u32;
                     state.removed.push((cmd.who, Some(cmd.id), after));
                     continue;
@@ -580,4 +591,28 @@ pub fn best_bid(
         }
     }
     best.map(|(bid, _)| bid)
+}
+
+/// The winning bid of the enemy tactic hooks `hooks` on `view` against the
+/// engine's own choice `own`. Each side of `own` is whether the choice heals
+/// and its score in thousandths. A bid counts only when `option` returns a
+/// power the chooser can cast now, `choose::bid_refusal` does not refuse it
+/// in `heal_scene`, and `choose::bid_wins` says it replaces `own`. The
+/// highest qualifying bid wins, using the tie rules of `best_bid`.
+pub fn winning_bid<'o>(
+    hooks: &HookList<dyn AiTactic>,
+    view: &AiView,
+    option: &dyn Fn(u16) -> Option<&'o choose::Option_>,
+    heal_scene: &choose::Scene,
+    own: Option<(bool, u32)>,
+    book: &rules::RuleBook,
+) -> Option<TacticBid> {
+    let accepts = |bid: &TacticBid| {
+        option(bid.row).is_some_and(|option| {
+            let heals = option.kind == choose::Kind::Heal;
+            choose::bid_refusal(option, heal_scene, bid.score_permille, book).is_none()
+                && choose::bid_wins((heals, bid.score_permille), own)
+        })
+    };
+    best_bid(hooks, view, &accepts)
 }

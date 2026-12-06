@@ -185,7 +185,7 @@ An enemy who knows a mod row of the `dispel` shape may cast it at a target with 
 
 ## 6. Lightsaber Styles (`styles/*.toml`, KOTOR 1 & TSL Only)
 
-A mod can add a lightsaber style. A mod style is a variant of one of the five base styles: `fast`, `medium`, `strong`, `dual` and `staff`. It has a stance set of its own and three multipliers. A character fights in the style while it stands in the style's stance set and fights in the base style.
+A mod can add a lightsaber style. A mod style is a variant of one of the five base styles: `fast`, `medium`, `strong`, `dual` and `staff`. It has a stance set of its own and three multipliers. A character fights in the style while it stands in the style's stance set and fights in the base style with any melee blade. Melee blades include lightsabers, vibroblades, swords, and quarterstaffs.
 
 Each top-level `.toml` file in `styles/` lists `[[style]]` entries:
 
@@ -207,11 +207,11 @@ The sample mod `samples/mods/form-zero` declares this style.
 | Key | What it does |
 | --- | --- |
 | `id` | The style's name. Its stance set is named after its skeleton and its ID, as `_humanoid_kotor+form_zero`. |
-| `base` | The base style whose moves the style plays. |
+| `base` | The base style whose moves the style plays. It applies to all melee blades that use that base style, including lightsabers, vibroblades, swords, and quarterstaffs. |
 | `skeleton` | The stance set the style copies. The style's set has the same animations as the skeleton's set. |
 | `damage_permille` | The damage of each blow, in thousandths of the base style's damage. The engine scales the blow's cadence, which the damage follows. |
-| `swing_time_permille` | The time of each swing, in thousandths of the base style's time. It applies to the start that winds a swing up and to the attack itself. |
-| `block_cost_permille` | The block points each block of a lightsaber blow spends, in thousandths of the base style's cost. It applies under the Advanced rules, where a block spends block points. The scaled cost decides the block. A block whose scaled cost is more than the blocker's block points is an empty block. A block that costs at least 1 point still costs at least 1 point. The factor does not change the block points a blaster bolt or a beast's attack takes from a block. It also does not change the points a character loses to an unblockable blow, to a blow at a character who does not guard, or to two swings that meet. |
+| `swing_time_permille` | The time of each swing, in thousandths of the base style's time. It applies to the start that winds a swing up and to the attack itself. It does not change the damage of each blow, even on chained swings. |
+| `block_cost_permille` | The block points each block of a blade blow spends, in thousandths of the base style's cost. It applies under the Advanced rules, where a block spends block points. The scaled cost decides the block. A block whose scaled cost is more than the blocker's block points is an empty block. A block that costs at least 1 point still costs at least 1 point. The factor does not change the block points a blaster bolt or a beast's attack takes from a block. It also does not change the points a character loses to an unblockable blow, to a blow at a character who does not guard, or to two swings that meet. |
 | `who` | The characters who start in the style's set: `player = true` for a player's own character, `templates` for creatures by template, and `tags` for creatures by tag. A name may hold `*` for any run of characters, as in `data/duel_stances.toml`. An empty name, or a name of only spaces, is refused. Without `player = true` the style never applies to a player's own character, even when a template or a tag would match it. |
 
 ### Rules

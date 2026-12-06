@@ -82,6 +82,8 @@ dlss = ["game/dlss"]
 # WASM mods (`game/wasm-mods`, docs/WASM.md). The players' build has it
 # (`cargo xtask dist`). A build without it refuses a profile with a WASM mod.
 wasm-mods = ["game/wasm-mods"]
+# FSR 3.1 as an anti-aliasing choice (`game/fsr`).
+fsr = ["game/fsr"]
 
 [lints]
 workspace = true
