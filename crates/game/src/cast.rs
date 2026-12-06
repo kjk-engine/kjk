@@ -235,6 +235,10 @@ pub struct BodyRig {
     pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
     /// Its head's vertical look arc (`appearance.2da`'s `head_arc_v`).
     pub head_arc_v: Option<f32>,
+    /// Pre-resolved `stance::LEANS` node index (avoids per-frame linear string scan).
+    leans_node: Option<usize>,
+    /// Pre-resolved bitmask/flags of nodes matching `stance::NODES`.
+    breath_nodes: Vec<bool>,
 }
 
 impl BodyRig {
@@ -267,6 +271,19 @@ impl BodyRig {
             },
         );
         let rest = rest_of(ir);
+        let leans_node = ir
+            .nodes
+            .iter()
+            .position(|node| node.name.eq_ignore_ascii_case(stance::LEANS));
+        let breath_nodes = ir
+            .nodes
+            .iter()
+            .map(|node| {
+                stance::NODES
+                    .iter()
+                    .any(|name| node.name.eq_ignore_ascii_case(name))
+            })
+            .collect();
         BodyRig {
             retargeter,
             ir,
@@ -278,6 +295,8 @@ impl BodyRig {
             held: Vec::new(),
             loose: None,
             head_arc_v: None,
+            leans_node,
+            breath_nodes,
         }
     }
 
@@ -521,7 +540,12 @@ fn origin_at(history: &[Arc<Snapshot>], id: SimId, ms: f64) -> Option<[f32; 3]> 
 }
 
 fn snapshots_at(history: &[Arc<Snapshot>], ms: f64) -> Option<(&Snapshot, &Snapshot, f32)> {
-    let after = history.iter().position(|s| s.time_ms as f64 >= ms);
+    let after = if asset_ja::crowd_opt_enabled() {
+        let idx = history.partition_point(|s| (s.time_ms as f64) < ms);
+        (idx < history.len()).then_some(idx)
+    } else {
+        history.iter().position(|s| s.time_ms as f64 >= ms)
+    };
     let (a, b) = match after {
         Some(0) => (history.first()?, history.first()?),
         Some(i) => (&history[i - 1], &history[i]),
@@ -914,6 +938,8 @@ type PartPlays = (Anim, sim::skeleton::Played);
 pub struct Figure {
     g2: G2<'static>,
     bones: Bones,
+    /// Pre-resolved indices of `LOOK_BONES` (eliminates 5 string lookups/character/frame).
+    look_bones: [Option<usize>; 5],
     look: angles::State,
     /// What the legs and torso were last set to (animation, flip).
     legs: Option<(Anim, bool)>,
@@ -1252,6 +1278,7 @@ impl Figure {
         let mut g2 = G2::new(rig.gla);
         g2.quirks = rig.quirks;
         let bones = Bones::of(&g2);
+        let look_bones = LOOK_BONES.map(|name| g2.bone(name));
         // A bone is the torso's if it or a bone above it is the torso's
         // part bone.
         let count = rig.gla.bones.len();
@@ -1271,6 +1298,7 @@ impl Figure {
         let upper = (0..count).filter(|&bone| torso(bone)).collect();
         Figure {
             bones,
+            look_bones,
             g2,
             look: angles::State::facing(yaw),
             legs: None,
@@ -2107,9 +2135,22 @@ impl Figure {
         let mut pose = g2.pose(from.map_or(ms as f32, |from| from.max(ms as f32)));
         let spine = self.aim_pose(&mut pose, ms);
         if let Some(turned) = &self.turned {
-            for &(bone, angles) in &turned.bones {
-                if let Some(bone) = g2.bone(bone) {
-                    g2.turn(&mut pose, bone, angles);
+            if asset_ja::crowd_opt_enabled() {
+                for (i, &(name, angles)) in turned.bones.iter().enumerate() {
+                    let resolved = if i < LOOK_BONES.len() && name == LOOK_BONES[i] {
+                        self.look_bones[i]
+                    } else {
+                        g2.bone(name)
+                    };
+                    if let Some(bone) = resolved {
+                        g2.turn(&mut pose, bone, angles);
+                    }
+                }
+            } else {
+                for &(bone, angles) in &turned.bones {
+                    if let Some(bone) = g2.bone(bone) {
+                        g2.turn(&mut pose, bone, angles);
+                    }
                 }
             }
         }
@@ -3838,6 +3879,47 @@ impl Cast {
         own: Option<&Own<'_>>,
         mut include: impl FnMut(SimId) -> bool,
     ) {
+        if asset_ja::crowd_opt_enabled()
+            && self.members.len() >= PARALLEL_FROM
+            && let Some(pool) = ComputeTaskPool::try_get()
+        {
+            let rig = &self.rig;
+            let mut work: Vec<(SimId, &mut Member)> = self
+                .members
+                .iter_mut()
+                .filter_map(|(&id, member)| {
+                    if !include(id) {
+                        return None;
+                    }
+                    Some((id, member.as_mut()?))
+                })
+                .collect();
+            if work.len() >= PARALLEL_FROM {
+                let chunk_size = work.len().div_ceil(pool.thread_num().max(1)).max(1);
+                pool.scope(|scope| {
+                    for chunk in work.chunks_mut(chunk_size) {
+                        scope.spawn(async move {
+                            for (id, member) in chunk {
+                                if let Some(at) = steered(history, *id, ms, own) {
+                                    member
+                                        .figure
+                                        .steer(rig, &at, ms, frame_ms, close.contains(id));
+                                }
+                            }
+                        });
+                    }
+                });
+                return;
+            }
+            for (id, member) in work {
+                if let Some(at) = steered(history, id, ms, own) {
+                    member
+                        .figure
+                        .steer(rig, &at, ms, frame_ms, close.contains(&id));
+                }
+            }
+            return;
+        }
         for (&id, member) in &mut self.members {
             if !include(id) {
                 continue;
@@ -3919,11 +4001,6 @@ impl Cast {
             .collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         let every_frame = POSED - usize::from(me.is_some());
-        let close = near
-            .iter()
-            .take(every_frame)
-            .take_while(|(distance, ..)| *distance <= POSE_RANGE)
-            .count();
         let seen = |at: Vec3| {
             sees.is_none_or(|sees| {
                 let middle = game_to_bevy() * (at + Vec3::Z);
@@ -3940,9 +4017,56 @@ impl Cast {
         let small_posed = &mut self.small_posed;
         let now = std::time::Instant::now();
         small_posed.retain(|id, _| near.iter().any(|&(_, near, ..)| near == *id));
-        let mut in_view = 0;
         self.round = self.round.wrapping_add(1);
         let round = self.round;
+        if asset_ja::crowd_opt_enabled() {
+            // Keep characters in frustum or within 8 m (near-camera shadow/reflection
+            // zone) at full frame rate up to POSED / POSED_IN_VIEW; throttle off-frustum
+            // characters > 8 m to 1 in FAR_EVERY frames.
+            const NEAR_OFFSCREEN_RANGE: f32 = 8.0;
+            let mut close_count = 0usize;
+            let mut in_view = 0usize;
+            let mut out = Vec::with_capacity(near.len() + usize::from(me.is_some()));
+            if let Some(id) = me {
+                out.push(id);
+            }
+            for &(distance, id, at, height) in &near {
+                let vis = seen(at);
+                if distance <= POSE_RANGE
+                    && close_count < every_frame
+                    && (distance <= NEAR_OFFSCREEN_RANGE || vis)
+                {
+                    close_count += 1;
+                    out.push(id);
+                    continue;
+                }
+                if in_view < POSED_IN_VIEW && vis {
+                    if !small(distance, height) {
+                        small_posed.remove(&id);
+                    } else if small_posed
+                        .get(&id)
+                        .is_some_and(|&was| now.duration_since(was) < SMALL_GAP)
+                    {
+                        continue;
+                    } else {
+                        small_posed.insert(id, now);
+                    }
+                    in_view += 1;
+                    out.push(id);
+                    continue;
+                }
+                if (id.0 as usize + round).is_multiple_of(FAR_EVERY) {
+                    out.push(id);
+                }
+            }
+            return out;
+        }
+        let close = near
+            .iter()
+            .take(every_frame)
+            .take_while(|(distance, ..)| *distance <= POSE_RANGE)
+            .count();
+        let mut in_view = 0;
         // Turns by id, which stays put as the order by distance shifts.
         let rest = near[close..].iter().filter(|&&(distance, id, at, height)| {
             if in_view < POSED_IN_VIEW && seen(at) {
@@ -4436,10 +4560,15 @@ impl Cast {
             });
             let look = talk_look.or(glancing);
             // The bolts that struck it lately, while it lives.
-            let flinches: Vec<(Location, Vec3, f32)> = (self.bolt_hits.iter())
-                .filter(|hit| !still && hit.victim == id && at.alive)
-                .map(|hit| (hit.location, hit.way, hit.ms as f32))
-                .collect();
+            let flinches: Vec<(Location, Vec3, f32)> =
+                if self.bolt_hits.is_empty() || still || !at.alive {
+                    Vec::new()
+                } else {
+                    (self.bolt_hits.iter())
+                        .filter(|hit| hit.victim == id)
+                        .map(|hit| (hit.location, hit.way, hit.ms as f32))
+                        .collect()
+                };
             // The own gun seen from behind aims at the point under the
             // crosshair, found only while a gun is out.
             let seen_from_behind = Some(id) == me && self.eye.is_none();
@@ -4498,7 +4627,11 @@ impl Cast {
         match ComputeTaskPool::try_get().filter(|_| parallel) {
             Some(pool) => {
                 let world = &*transforms;
-                let size = moving.len().div_ceil(pool.thread_num() * 4).max(1);
+                let size = if asset_ja::crowd_opt_enabled() {
+                    moving.len().div_ceil(pool.thread_num().max(1)).max(1)
+                } else {
+                    moving.len().div_ceil(pool.thread_num() * 4).max(1)
+                };
                 let written = pool.scope(|scope| {
                     for chunk in moving.chunks_mut(size) {
                         let stage = &stage;
@@ -6356,14 +6489,11 @@ fn place<T: Transforms>(
                 figure.holding && at.alive && standing && shown.is_empty() && eye.is_none();
             let phase = stance::phase(body.root);
             if let Some(breath) = figure.breath.follow(acted, breathing, (ms, phase)) {
-                let model = rig.model();
-                let named =
-                    |node: usize, name: &str| model.nodes[node].name.eq_ignore_ascii_case(name);
                 if let Some((clip, seconds, weight)) = breath.clip {
                     let turned: Vec<Entity> = posed
                         .rotations
                         .iter()
-                        .filter(|&&(node, _)| stance::NODES.iter().any(|name| named(node, name)))
+                        .filter(|&&(node, _)| rig.breath_nodes.get(node).copied().unwrap_or(false))
                         .filter_map(|&(node, _)| body.nodes.get(node).copied())
                         .collect();
                     clip.add_over(seconds, weight, &turned, transforms);
@@ -6371,8 +6501,7 @@ fn place<T: Transforms>(
                 // The lean, about the way the legs face.
                 let legs = figure.yaw().unwrap_or(0.0).to_radians();
                 let forward = to_model * Vec3::new(legs.cos(), legs.sin(), 0.0);
-                if let Some(node) = (0..model.nodes.len()).find(|&node| named(node, stance::LEANS))
-                {
+                if let Some(node) = rig.leans_node {
                     turn_in_model(
                         transforms,
                         (&body.nodes, &rig.rest),

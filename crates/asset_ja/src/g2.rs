@@ -105,9 +105,9 @@ pub struct BlendUnder {
     pub amount: f32,
 }
 
-/// A bone's timing and, mid-blend, its blend and how far through it is,
-/// and the bone whose animation drives it.
-type BoneState = (Timing, Option<(Blend, f32)>, usize);
+/// A bone's timing and, mid-blend, its blend, how far through it is, its
+/// cached blend-start reference timing, and the bone whose animation drives it.
+type BoneState = (Timing, Option<(Blend, f32, Timing)>, usize);
 
 /// Which frames a bone shows at a moment and how far between them.
 #[derive(Debug, Clone, Copy)]
@@ -652,6 +652,49 @@ impl<'a> Player<'a> {
     pub fn pose(&self, now_ms: f32) -> Vec<Local> {
         let count = self.gla.bones.len();
         let mut pose = vec![(Quat::IDENTITY, Vec3::ZERO); count];
+        if crate::crowd_opt_enabled() && count <= 128 && self.anims.len() <= 4 {
+            // Fast path: stack-allocated state/mix arrays (zero extra heap
+            // allocations) and a tiny inline anim table (typically 1-2 roots:
+            // model_root and lower_lumbar) avoiding ~72 BTreeMap lookups/frame.
+            let mut anim_buf: [(usize, BoneAnim); 4] = [(
+                usize::MAX,
+                BoneAnim {
+                    start_frame: 0,
+                    end_frame: 0,
+                    speed: 0.0,
+                    start_ms: 0.0,
+                    looping: false,
+                    quirks: false,
+                    blend: None,
+                },
+            ); 4];
+            let mut anim_len = 0usize;
+            for (&b, &a) in &self.anims {
+                anim_buf[anim_len] = (b, a);
+                anim_len += 1;
+            }
+            let anims = &anim_buf[..anim_len];
+            let mut states: [Option<BoneState>; 128] = [None; 128];
+            let mut mixed: [Option<Mixed>; 128] = [None; 128];
+            let mut any_mixed = false;
+            for &bone in &self.order {
+                let inherited = self.parent(bone).and_then(|parent| states[parent]);
+                let Some((state, local, mix)) = self.local_fast(bone, now_ms, inherited, anims)
+                else {
+                    continue;
+                };
+                states[bone] = Some(state);
+                if mix.is_some() {
+                    any_mixed = true;
+                    mixed[bone] = mix;
+                }
+                pose[bone] = local;
+            }
+            if any_mixed {
+                self.limbs_blended(&mut pose, &mixed[..count]);
+            }
+            return pose;
+        }
         let mut states: Vec<Option<BoneState>> = vec![None; count];
         let mut mixed: Vec<Option<Mixed>> = vec![None; count];
         for &bone in &self.order {
@@ -716,12 +759,42 @@ impl<'a> Player<'a> {
             Some(anim) => {
                 let blend = anim.blend.and_then(|blend| {
                     let into = now_ms - blend.start_ms;
-                    (0.0 <= into && into < blend.time_ms).then(|| (blend, into / blend.time_ms))
+                    (0.0 <= into && into < blend.time_ms)
+                        .then(|| (blend, into / blend.time_ms, anim.timing(blend.start_ms)))
                 });
                 Some((anim.timing(now_ms), blend, bone))
             }
             None => inherited,
         };
+        self.eval_local(bone, state)
+    }
+
+    fn local_fast(
+        &self,
+        bone: usize,
+        now_ms: f32,
+        inherited: Option<BoneState>,
+        anims: &[(usize, BoneAnim)],
+    ) -> Option<(BoneState, Local, Option<Mixed>)> {
+        let state = match anims.iter().find(|&&(b, _)| b == bone) {
+            Some(&(_, anim)) => {
+                let blend = anim.blend.and_then(|blend| {
+                    let into = now_ms - blend.start_ms;
+                    (0.0 <= into && into < blend.time_ms)
+                        .then(|| (blend, into / blend.time_ms, anim.timing(blend.start_ms)))
+                });
+                Some((anim.timing(now_ms), blend, bone))
+            }
+            None => inherited,
+        };
+        self.eval_local(bone, state)
+    }
+
+    fn eval_local(
+        &self,
+        bone: usize,
+        state: Option<BoneState>,
+    ) -> Option<(BoneState, Local, Option<Mixed>)> {
         let (timing, blend, driver) = state?;
         let pivot = self.base(bone).1;
         let show = |timing: Timing| {
@@ -734,7 +807,7 @@ impl<'a> Player<'a> {
         };
         let mut local = show(timing);
         let mut mixed = None;
-        if let Some((blend, amount)) = blend {
+        if let Some((blend, amount, ref_timing)) = blend {
             let back = blend.frame - blend.frame.trunc();
             let held = self.frame(bone, blend.frame as i32);
             let next = self.frame(bone, blend.lerp_frame as i32);
@@ -754,7 +827,7 @@ impl<'a> Player<'a> {
                 Some(turn) if bone == driver => (turn * captured.0, turn * captured.1),
                 _ => captured,
             };
-            let reference = show(self.anims[&driver].timing(blend.start_ms)).0;
+            let reference = show(ref_timing).0;
             mixed = Some((captured, local, amount));
             local = mix_blend(captured, local, reference, amount, pivot);
         }

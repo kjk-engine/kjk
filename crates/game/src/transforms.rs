@@ -39,9 +39,10 @@ pub(crate) struct Staged<'q, W> {
 
 impl<'q, W: Transforms> Staged<'q, W> {
     pub(crate) fn new(world: &'q W) -> Self {
+        let cap = if asset_ja::crowd_opt_enabled() { 64 } else { 0 };
         Staged {
             world,
-            written: EntityHashMap::default(),
+            written: EntityHashMap::with_capacity(cap),
         }
     }
 

@@ -1045,12 +1045,16 @@ fn show(
         .filter(|row| choices.contains(row))
         .or_else(|| choices.first().copied());
     let material = power.and_then(|row| hud.icons.get(&row));
+    let crowd_opt = asset_ja::crowd_opt_enabled();
     if let Ok((_, mut visibility)) = parts.get_mut(hud.power) {
-        *visibility = if material.is_some() {
+        let next = if material.is_some() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         };
+        if !crowd_opt || *visibility != next {
+            *visibility = next;
+        }
     }
     if let (Some(material), Ok(mut handle)) = (material, icon.get_mut(hud.power))
         && handle.0 != *material
@@ -1059,14 +1063,19 @@ fn show(
     }
     let mut set = |part: Part, place: Option<Transform>, tint: Option<Vec4>, shown: bool| {
         if let Ok((mut transform, mut visibility)) = parts.get_mut(part.entity) {
-            if let Some(place) = place {
+            if let Some(place) = place
+                && (!crowd_opt || *transform != place)
+            {
                 *transform = place;
             }
-            *visibility = if shown {
+            let next = if shown {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
             };
+            if !crowd_opt || *visibility != next {
+                *visibility = next;
+            }
         }
         if let Some(tint) = tint
             && materials

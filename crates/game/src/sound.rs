@@ -38,11 +38,16 @@ const OCCLUSION_RAMP_MS: f32 = 300.0;
 /// Surfaces within this distance (metres) of a sound's origin do not occlude it.
 const OCCLUSION_SKIN_M: f32 = 0.20;
 
-/// Per-loop smoothed occlusion factors keyed by `(sound_name, decimetre_pos)`.
+/// Per-loop smoothed occlusion factors keyed by `(sound_name, decimetre_pos)`,
+/// with a spatial/door-state raycast cache so stationary loops skip redundant
+/// walkmesh traces while `OCCLUSION_RAMP_MS` smooths transitions.
 #[derive(Default)]
 struct HoldOcclusion {
     gains: BTreeMap<(String, [i32; 3]), f32>,
     last_ms: Option<f64>,
+    last_doors: Option<Vec<u8>>,
+    last_listener: Option<[i32; 3]>,
+    ray_cache: BTreeMap<[i32; 3], bool>,
 }
 
 impl HoldOcclusion {
@@ -57,9 +62,34 @@ impl HoldOcclusion {
         )
     }
 
+    fn quantize_15cm(p: [f32; 3]) -> [i32; 3] {
+        [
+            (p[0] * 6.666_667).round() as i32,
+            (p[1] * 6.666_667).round() as i32,
+            (p[2] * 6.666_667).round() as i32,
+        ]
+    }
+
+    fn begin_frame(&mut self, listener_m: Option<[f32; 3]>, doors: Option<&[u8]>) {
+        let q = listener_m.map(Self::quantize_15cm);
+        let doors_same = match (&self.last_doors, doors) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.as_slice() == b,
+            _ => false,
+        };
+        if self.last_listener != q || !doors_same {
+            self.ray_cache.clear();
+            self.last_listener = q;
+            self.last_doors = doors.map(<[u8]>::to_vec);
+        }
+    }
+
     fn clear(&mut self) {
         self.gains.clear();
         self.last_ms = None;
+        self.last_doors = None;
+        self.last_listener = None;
+        self.ray_cache.clear();
     }
 
     fn dt_ms(&mut self, now_ms: f64, jumped: bool) -> f32 {
@@ -770,19 +800,46 @@ fn mix(
         mixing.cued.push_back((now as f32, name));
     }
     let mut active_holds = BTreeSet::new();
+    let crowd_opt = asset_ja::crowd_opt_enabled();
+    if crowd_opt {
+        mixing
+            .occlusion
+            .begin_frame(listener_eye_m, doors.as_deref());
+    }
     for hold in loops.0.drain(..) {
         match mixing.bank.clips.get(&hold.name) {
             Some(clip) => {
-                let muffle = matches!(
+                let muffle = if matches!(
                     (&swap, listener_eye_m),
                     (Some(_), Some(_))
                         if !matches!(hold.falloff, Falloff::Everywhere | Falloff::Unplaced)
-                ) && occluded(
-                    &swap.as_ref().expect("checked").level,
-                    doors.as_deref(),
-                    listener_eye_m.expect("checked"),
-                    (hold.at * UNIT).to_array(),
-                );
+                ) {
+                    let target_m = (hold.at * UNIT).to_array();
+                    if crowd_opt {
+                        let q_target = HoldOcclusion::quantize_15cm(target_m);
+                        *mixing
+                            .occlusion
+                            .ray_cache
+                            .entry(q_target)
+                            .or_insert_with(|| {
+                                occluded(
+                                    &swap.as_ref().expect("checked").level,
+                                    doors.as_deref(),
+                                    listener_eye_m.expect("checked"),
+                                    target_m,
+                                )
+                            })
+                    } else {
+                        occluded(
+                            &swap.as_ref().expect("checked").level,
+                            doors.as_deref(),
+                            listener_eye_m.expect("checked"),
+                            target_m,
+                        )
+                    }
+                } else {
+                    false
+                };
                 let key = HoldOcclusion::key(&hold.name, hold.at);
                 active_holds.insert(key.clone());
                 let factor = mixing.occlusion.step(key, muffle, dt_ms);
@@ -870,10 +927,27 @@ pub(crate) fn occlusion_probe() -> Result<String, String> {
     let full = tracker.step(key, true, OCCLUSION_RAMP_MS / 2.0);
     let full_ok = (full - MUFFLED).abs() < 1e-6;
 
+    // Verify ray_cache retains entries while listener/doors stay fixed and
+    // clears on listener movement (>15 cm) or door state change.
+    tracker.begin_frame(Some(left), shut_states.as_deref());
+    let q_right = HoldOcclusion::quantize_15cm(right);
+    tracker.ray_cache.insert(q_right, true);
+    tracker.begin_frame(Some(left), shut_states.as_deref());
+    let cache_kept = tracker.ray_cache.get(&q_right) == Some(&true);
+    tracker.begin_frame(Some(left), open_states.as_deref());
+    let cache_cleared_doors = tracker.ray_cache.is_empty();
+    tracker.ray_cache.insert(q_right, false);
+    tracker.begin_frame(
+        Some([left[0] + 1.0, left[1], left[2]]),
+        open_states.as_deref(),
+    );
+    let cache_cleared_move = tracker.ray_cache.is_empty();
+    let cache_ok = cache_kept && cache_cleared_doors && cache_cleared_move;
+
     sim::probe::check(
-        shut_blocked && open_clear && side_clear && start_ok && half_ok && full_ok,
+        shut_blocked && open_clear && side_clear && start_ok && half_ok && full_ok && cache_ok,
         format!(
-            "shut={shut_blocked}, open={open_clear}, side={side_clear}, ramp=({start_ok},{half:.3},{full:.3})"
+            "shut={shut_blocked}, open={open_clear}, side={side_clear}, ramp=({start_ok},{half:.3},{full:.3}), cache={cache_ok}"
         ),
     )
 }

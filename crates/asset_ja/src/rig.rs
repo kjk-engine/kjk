@@ -389,6 +389,7 @@ impl Mix {
 
 /// The heights (0 at the hips, 1 at the neck) a KOTOR spine node spans, and
 /// JA's curve's direction over them in the base pose.
+#[derive(Clone, Copy)]
 struct Span {
     from: f32,
     to: f32,
@@ -397,6 +398,7 @@ struct Span {
 
 /// How a hinged node is posed: the JA bones it aims at, the JA bone that
 /// carries its hinge, and its aim and hinge in JA's base pose (KOTOR space).
+#[derive(Clone)]
 struct Hinge {
     aim: Vec<usize>,
     hinge: usize,
@@ -425,6 +427,10 @@ struct Kotor<'a> {
     hinged: BTreeMap<usize, Hinge>,
     /// JA's spine curve and the KOTOR spine nodes that follow it by height.
     spine: Option<(Curve, BTreeMap<usize, Span>)>,
+    /// Dense O(1) lookup tables indexed by node index (mirrors `mapped`/`hinged`/`spine`).
+    mapped_flat: Vec<Option<(usize, Quat)>>,
+    hinged_flat: Vec<Option<Hinge>>,
+    spine_flat: Vec<Option<Span>>,
     /// JA's lengths to KOTOR's (`pelvis_scale`).
     scale: f32,
 }
@@ -557,6 +563,21 @@ impl<'a> Kotor<'a> {
                 bind_rot[node] = q;
             }
         }
+        let n = ir.nodes.len();
+        let mut mapped_flat = vec![None; n];
+        for (&idx, &val) in &mapped {
+            mapped_flat[idx] = Some(val);
+        }
+        let mut hinged_flat = vec![None; n];
+        for (&idx, val) in &hinged {
+            hinged_flat[idx] = Some(val.clone());
+        }
+        let mut spine_flat = vec![None; n];
+        if let Some((_, ref spans)) = spine {
+            for (&idx, &span) in spans {
+                spine_flat[idx] = Some(span);
+            }
+        }
         let mut kotor = Kotor {
             ir,
             rest,
@@ -565,6 +586,9 @@ impl<'a> Kotor<'a> {
             mapped,
             hinged,
             spine,
+            mapped_flat,
+            hinged_flat,
+            spine_flat,
             scale: 1.0,
         };
         kotor.scale = pelvis_scale(ja, &kotor);
@@ -653,6 +677,127 @@ impl<'a> Kotor<'a> {
                 }
             })
             .collect()
+    }
+
+    /// Dense O(1) version of `plan` using pre-flattened tables (zero BTreeMap lookups).
+    fn plan_fast(
+        &self,
+        ja: &Ja,
+        finals: &[Frame],
+        (grips, in_fist): (&[&Grip], f32),
+        hold_flat: &[Option<Quat>],
+    ) -> Vec<Planned> {
+        let curve = self.spine.as_ref().map(|(c, _)| c);
+        let n = self.ir.nodes.len();
+        let mut out = Vec::with_capacity(n);
+        for index in 0..n {
+            let mut local = self.local[index];
+            if let Some(rotation) = hold_flat[index] {
+                local.rotation = rotation;
+            }
+            let carried = grips
+                .iter()
+                .find(|g| g.weapon == index)
+                .map(|grip| (grip.departure(finals) * self.scale, grip.held(finals)));
+            let mapped = self.mapped_flat[index].map(|(bone, align)| {
+                let turn = match &self.hinged_flat[index] {
+                    Some(hinge) => {
+                        let from = finals[bone].point(ja.base(bone));
+                        let to = hinge
+                            .aim
+                            .iter()
+                            .map(|&a| finals[a].point(ja.base(a)))
+                            .sum::<Vec3>()
+                            / hinge.aim.len().max(1) as f32;
+                        let hinge_turn = TURN * finals[hinge.hinge].rotation * TURN.inverse();
+                        match (TURN * (to - from)).try_normalize() {
+                            Some(direction) => {
+                                aim_frame(direction, hinge_turn * hinge.bind_hinge)
+                                    * hinge.bind.inverse()
+                            }
+                            None => TURN * finals[bone].rotation * TURN.inverse(),
+                        }
+                    }
+                    None => match (curve, self.spine_flat[index]) {
+                        (Some(curve), Some(span)) => curve.turn(ja, finals, &span),
+                        _ => TURN * finals[bone].rotation * TURN.inverse(),
+                    },
+                };
+                (turn * align * self.bind_rot[index]).normalize()
+            });
+            let hand = grips.iter().find(|g| g.hand == index).map(|grip| {
+                let fist = grip.fist(finals, in_fist);
+                let node = fist.unwrap_or_else(|| grip.held(finals));
+                Gripping {
+                    held: (node * self.local[grip.weapon].rotation.inverse()).normalize(),
+                    gone: grip.gone(finals),
+                    fist: fist.map(|_| (grip.weapon, grip.held(finals))),
+                }
+            });
+            out.push(Planned {
+                local,
+                carried,
+                mapped,
+                hand,
+            });
+        }
+        out
+    }
+
+    /// In-place dense O(1) version of `globals`, reusing `globals` buffer and
+    /// reading flat `turned: &[Option<Quat>]` with zero heap allocations.
+    fn globals_into(
+        &self,
+        plan: &[Planned],
+        root: Option<usize>,
+        root_offset: Vec3,
+        turned: &[Option<Quat>],
+        any_turned: bool,
+        globals: &mut Vec<Frame>,
+    ) {
+        globals.clear();
+        let mut fists: [(usize, Quat); 4] = [(usize::MAX, Quat::IDENTITY); 4];
+        let mut fists_len = 0usize;
+        for (index, (node, planned)) in self.ir.nodes.iter().zip(plan).enumerate() {
+            let parent = node.parent.map_or(Frame::IDENTITY, |p| globals[p]);
+            let mut local = planned.local;
+            if let Some((away, _)) = planned.carried {
+                local.position += parent.rotation.inverse() * away;
+            }
+            let mut global = parent.then(local);
+            if let Some(rotation) = planned.mapped {
+                global.rotation = rotation;
+            }
+            if let Some(hand) = &planned.hand {
+                global.rotation = hand.held.slerp(global.rotation, hand.gone).normalize();
+                if let Some((weapon, held)) = hand.fist
+                    && fists_len < fists.len()
+                {
+                    fists[fists_len] = (weapon, global.rotation.inverse() * held);
+                    fists_len += 1;
+                }
+            }
+            if fists_len > 0 {
+                for &(weapon, turn) in &fists[..fists_len] {
+                    if weapon == index {
+                        global.rotation = (parent.rotation * turn).normalize();
+                        break;
+                    }
+                }
+            }
+            if let Some((away, held)) = planned.carried
+                && away.length() > 0.0
+            {
+                global.rotation = held;
+            }
+            if any_turned && let Some(rotation) = turned[index] {
+                global.rotation = rotation;
+            }
+            if Some(index) == root {
+                global.position += root_offset;
+            }
+            globals.push(global);
+        }
     }
 
     /// Globals for a pose: mapped nodes turned as their JA bone's final
@@ -975,6 +1120,16 @@ pub struct Retargeter<'a> {
     hips: Option<[usize; 2]>,
     /// A woman's body moves as K1's women do (`Woman`).
     woman: Option<Woman>,
+    /// Pre-flattened `hold` indexed by KOTOR node index.
+    hold_flat: Vec<Option<Quat>>,
+    /// Pre-resolved `(ja_foot, kotor_foot)` pairs from `FEET`.
+    feet: Vec<(usize, usize)>,
+    /// Pre-resolved `HEAD_HOOK` KOTOR node index.
+    head_hook: Option<usize>,
+    /// True for `root` and every descendant of `root` (exact O(N) translation shift).
+    under_root: Vec<bool>,
+    /// Pre-collected `k.mapped.keys() ++ hold.keys() ++ carriers` for output rotations.
+    output_nodes: Vec<usize>,
 }
 
 /// The nodes K1's women's style moves (`Retargeter::cocked`,
@@ -1083,8 +1238,34 @@ impl<'a> Retargeter<'a> {
             .zip(k.node("rthigh_g"))
             .map(<[usize; 2]>::from);
         let woman = Woman::of(&k);
+        let n = kotor.nodes.len();
+        let mut hold_flat = vec![None; n];
+        for (&idx, &q) in &hold {
+            hold_flat[idx] = Some(q);
+        }
+        let feet: Vec<(usize, usize)> = FEET
+            .iter()
+            .filter_map(|&(ja_foot, kotor_foot)| Some((ja.bone(ja_foot)?, k.node(kotor_foot)?)))
+            .collect();
+        let head_hook = k.node(HEAD_HOOK);
+        let mut under_root = vec![false; n];
+        for (i, node) in kotor.nodes.iter().enumerate() {
+            under_root[i] = Some(i) == root || node.parent.is_some_and(|p| under_root[p]);
+        }
+        let output_nodes: Vec<usize> = k
+            .mapped
+            .keys()
+            .chain(hold.keys())
+            .chain(&carriers)
+            .copied()
+            .collect();
         Retargeter {
             woman,
+            hold_flat,
+            feet,
+            head_hook,
+            under_root,
+            output_nodes,
             hips,
             arms,
             arm_bones,
@@ -1338,6 +1519,356 @@ impl<'a> Retargeter<'a> {
         support_turns(&frames, arms, left, (aim, support), false)
     }
 
+    /// Fast zero-BTreeMap, buffer-reusing implementation of `frame` (mathematically
+    /// identical to `frame`, eliminating ~10 Vec<Frame> allocations, all BTreeMap
+    /// lookups per bone, string lookups, and 2 redundant full-skeleton FK passes).
+    fn frame_fast(
+        &self,
+        finals: &[Frame],
+        ground: Vec3,
+        (reach, aims, touches): (&[Reach], &[Aim], &[Touch]),
+        (eased, ms): (&mut Eased, f32),
+        in_fist: f32,
+    ) -> (Posed, Vec<Frame>) {
+        let (ja, k, kotor) = (&self.ja, &self.k, self.kotor);
+        let (scale, root) = (self.scale, self.root);
+        let grips = self.grips.as_slice();
+        let n = kotor.nodes.len();
+        let mut travel = self.pelvis.map_or(Vec3::ZERO, |b| {
+            let floor = Vec3::Z * crate::ORIGIN_HEIGHT;
+            TURN * (finals[b].point(ja.base(b)) + floor - ja.base(b)) * scale
+        }) + ground;
+        let plan = k.plan_fast(ja, finals, (grips, in_fist), &self.hold_flat);
+        let mut turned: Vec<Option<Quat>> = vec![None; n];
+        let mut any_turned = false;
+        let mut globals: Vec<Frame> = Vec::with_capacity(n);
+        k.globals_into(&plan, root, travel, &turned, false, &mut globals);
+        // Pure root translation shift: exact O(N) position add without recomputing FK.
+        let shift_root = |globals: &mut [Frame], delta: Vec3| {
+            for (g, &under) in globals.iter_mut().zip(&self.under_root) {
+                if under {
+                    g.position += delta;
+                }
+            }
+        };
+        if let Some([left, right]) = self.hips {
+            let rest = (k.rest[left].position + k.rest[right].position) / 2.0;
+            let now = (globals[left].position + globals[right].position) / 2.0;
+            let off = rest + travel - now;
+            let delta = Vec3::new(off.x, off.y, 0.0);
+            travel += delta;
+            shift_root(&mut globals, delta);
+        }
+        let height = ground.z;
+        let mut feet_buf: [(f32, f32); 4] = [(0.0, 0.0); 4];
+        let mut feet_len = 0usize;
+        for &(b, node_idx) in &self.feet {
+            if feet_len >= feet_buf.len() {
+                break;
+            }
+            let standing = ja.base(b).z - self.ja_sole;
+            let lift = (finals[b].point(ja.base(b)).z + crate::ORIGIN_HEIGHT - standing) * scale;
+            feet_buf[feet_len] = (
+                lift,
+                k.rest[node_idx].position.z + lift + height - globals[node_idx].position.z,
+            );
+            feet_len += 1;
+        }
+        let feet = &feet_buf[..feet_len];
+        if let Some(low) = feet.iter().map(|f| f.0).reduce(f32::min) {
+            let mut total = 0.0_f32;
+            let mut weighted = 0.0_f32;
+            for &(lift, corr) in feet {
+                let w = (-(lift - low) / 0.03).exp();
+                total += w;
+                weighted += corr * w;
+            }
+            let dz = weighted / total;
+            if dz.abs() > 1e-5 {
+                travel.z += dz;
+                shift_root(&mut globals, Vec3::new(0.0, 0.0, dz));
+            }
+        }
+        if let Some(Cock {
+            travel: moved,
+            pelvis,
+            ankles,
+        }) = self.cocked(&globals, (travel, ground), (&mut eased.hips, ms))
+        {
+            travel = moved;
+            turned[pelvis.0] = Some(pelvis.1);
+            any_turned = true;
+            k.globals_into(&plan, root, travel, &turned, true, &mut globals);
+            for ([thigh, shin, foot], wanted) in ankles {
+                if let Some(bent) = bend(&globals, [thigh, shin], globals[foot].position, wanted) {
+                    for (node, q) in bent {
+                        turned[node] = Some(q);
+                    }
+                }
+            }
+            k.globals_into(&plan, root, travel, &turned, true, &mut globals);
+        }
+        let spaced = self.spaced(finals, &globals);
+        if !spaced.is_empty() {
+            for (node, q) in spaced {
+                turned[node] = Some(q);
+                any_turned = true;
+            }
+            k.globals_into(&plan, root, travel, &turned, true, &mut globals);
+        }
+        let as_ja = globals.clone();
+        if !reach.is_empty() {
+            let mut trial_turned = vec![None; n];
+            let mut trial_globals = Vec::with_capacity(n);
+            let eval_reached = |scale: f32,
+                                out_turned: &mut [Option<Quat>],
+                                out_globals: &mut Vec<Frame>|
+             -> bool {
+                out_turned.copy_from_slice(&turned);
+                let mut has = any_turned;
+                for reach in reach {
+                    let Some(grip) = grips.get(reach.grip) else {
+                        continue;
+                    };
+                    let s = if reach.carries { scale } else { 1.0 };
+                    let scaled = Reach {
+                        share: reach.share * s,
+                        turn: reach.turn * s,
+                        ..*reach
+                    };
+                    for (node, q) in reach_turns(&as_ja, grip, &scaled) {
+                        out_turned[node] = Some(q);
+                        has = true;
+                    }
+                }
+                if has {
+                    k.globals_into(&plan, root, travel, out_turned, true, out_globals);
+                } else {
+                    out_globals.clear();
+                    out_globals.extend_from_slice(&as_ja);
+                }
+                has
+            };
+            let mut placed_any = eval_reached(1.0, &mut trial_turned, &mut trial_globals);
+            let clearance = |g: &[Frame]| head_clearance(g, self.head_hook, grips, reach);
+            if let Some(least) = clearance(&as_ja).map(|before| before.min(HEAD_CLEAR))
+                && clearance(&trial_globals).is_some_and(|after| after < least)
+            {
+                let (mut clear, mut near) = (0.0, 1.0);
+                for _ in 0..CLEAR_STEPS {
+                    let middle = (clear + near) / 2.0;
+                    eval_reached(middle, &mut trial_turned, &mut trial_globals);
+                    if clearance(&trial_globals).is_some_and(|after| after >= least) {
+                        clear = middle;
+                    } else {
+                        near = middle;
+                    }
+                }
+                placed_any = eval_reached(clear, &mut trial_turned, &mut trial_globals);
+            }
+            turned = trial_turned;
+            any_turned = placed_any;
+            globals = trial_globals;
+        }
+        let left = self
+            .arms
+            .and_then(|arms| Some((arms.left?.0, arms.left_weapon?)));
+        let carried = reach
+            .iter()
+            .filter(|reach| reach.carries)
+            .find_map(|reach| {
+                let hand = grips.get(reach.grip)?.hand;
+                Some(globals[hand].position - as_ja[hand].position)
+            })
+            .unwrap_or(Vec3::ZERO);
+        let held = match (grips, left, self.apart(finals)) {
+            ([grip], _, _) if grip.staff && audit_off("staff") => None,
+            ([grip], Some(left), Some(apart)) if grip.staff => {
+                let near = smooth(STAFF_HANDS.1, STAFF_HANDS.0, apart);
+                staff_hold((&as_ja, &globals), grip, left, near)
+            }
+            ([grip], Some(left), Some(apart)) if !audit_off("grip") => {
+                let near = smooth(TWO_HANDED.1, TWO_HANDED.0, apart);
+                let ja_h = reach
+                    .iter()
+                    .any(|reach| reach.carries)
+                    .then(|| self.ja_hold(finals, grip))
+                    .flatten();
+                off_hand_hold((&as_ja, &globals), grip, left, (near, carried, ja_h))
+            }
+            _ => None,
+        };
+        let free = reach.iter().map(|reach| reach.free).fold(0.0, f32::max);
+        let wanted = held.map_or(0.0, |(wanted, _)| wanted) * (1.0 - free.clamp(0.0, 1.0));
+        let share = eased.off_hand.ease(wanted, ms);
+        if let (Some((_, hold_at)), Some((arm, _))) = (held.filter(|_| share > 0.0), left)
+            && let Some(turns) = hold_turns(&globals, arm, hold_at, share)
+        {
+            for (node, q) in turns {
+                turned[node] = Some(q);
+                any_turned = true;
+            }
+            k.globals_into(&plan, root, travel, &turned, true, &mut globals);
+        }
+        if !aims.is_empty() {
+            let lone = aims.len() == 1;
+            let mut right_muzzle = None;
+            let shown =
+                |aim: &&Aim| aim.weight > 0.0 || aim.stow.is_some_and(|stow| stow.share > 0.0);
+            if let Some(arms) = &self.arms
+                && let Some(turn) =
+                    (aims.iter().filter(shown)).find_map(|aim| chest_bow(&globals, arms, aim))
+            {
+                turned[turn.0] = Some(turn.1);
+                any_turned = true;
+                k.globals_into(&plan, root, travel, &turned, true, &mut globals);
+            }
+            let mut wrists = None;
+            let mut shoulders = None;
+            if let Some(arms) = &self.arms
+                && let Some(turn) =
+                    (aims.iter().filter(shown)).find_map(|aim| chest_turn(&globals, arms, aim))
+            {
+                let sides = [Side::Right, Side::Left];
+                wrists = Some(sides.map(|side| globals[arms.hand(side)].position));
+                shoulders = Some(sides.map(|side| globals[arms.upper(side)].position));
+                turned[turn.0] = Some(turn.1);
+                any_turned = true;
+                k.globals_into(&plan, root, travel, &turned, true, &mut globals);
+            }
+            for aim in aims.iter().filter(shown) {
+                let Some(arms) = &self.arms else { break };
+                let mut aim = *aim;
+                if let (Side::Left, None, Some(muzzle)) = (aim.side, aim.hold, right_muzzle) {
+                    aim.hold = mirrored(&globals, arms, (muzzle, aim.target - muzzle));
+                }
+                let aim = &aim;
+                let before = |taken: Option<[Vec3; 2]>, bone: usize| match (taken, aim.side) {
+                    (Some([right, _]), Side::Right) => right,
+                    (Some([_, left]), Side::Left) => left,
+                    (None, _) => globals[bone].position,
+                };
+                let wrist = before(wrists, arms.hand(aim.side));
+                let shoulder = before(shoulders, arms.upper(aim.side));
+                if let Some(turn) = shoulder_turn(&globals, arms, aim) {
+                    turned[turn.0] = Some(turn.1);
+                    any_turned = true;
+                    k.globals_into(&plan, root, travel, &turned, true, &mut globals);
+                }
+                let (turns, unkicked) = aim_turns(&globals, arms, aim, (wrist, shoulder));
+                for (node, q) in turns {
+                    turned[node] = Some(q);
+                    any_turned = true;
+                }
+                k.globals_into(&plan, root, travel, &turned, any_turned, &mut globals);
+                if aim.side == Side::Right {
+                    right_muzzle = Some(globals[arms.weapon].point(aim.muzzle) + unkicked);
+                }
+                if let (true, Side::Right, Some(support), Some(left)) =
+                    (lone, aim.side, aim.support, arms.left)
+                {
+                    for (node, q) in support_turns(&globals, arms, left, (aim, support), true) {
+                        turned[node] = Some(q);
+                        any_turned = true;
+                    }
+                    k.globals_into(&plan, root, travel, &turned, any_turned, &mut globals);
+                }
+            }
+        }
+        let tucks = self.tucked(&globals);
+        if !tucks.is_empty() {
+            for (node, q) in tucks {
+                turned[node] = Some(q);
+                any_turned = true;
+            }
+            k.globals_into(&plan, root, travel, &turned, true, &mut globals);
+        }
+        for touch in touches.iter().filter(|touch| touch.weight > 0.0) {
+            let arm = self.arms.and_then(|arms| match touch.side {
+                Side::Right => Some(arms.right),
+                Side::Left => arms.left.map(|(arm, _)| arm),
+            });
+            let Some([upper, fore, hand]) = arm else {
+                continue;
+            };
+            let wanted = globals[hand]
+                .position
+                .lerp(touch.target, touch.weight.min(1.0));
+            let collar = (kotor.nodes[upper].parent).filter(|&c| {
+                kotor.nodes[c]
+                    .name
+                    .to_ascii_lowercase()
+                    .ends_with("collar_g")
+            });
+            if let Some(turn) =
+                collar.and_then(|c| reach_collar(&globals, [c, upper, fore, hand], wanted))
+            {
+                turned[turn.0] = Some(turn.1);
+                any_turned = true;
+                k.globals_into(&plan, root, travel, &turned, true, &mut globals);
+            }
+            let wrist = globals[hand].position;
+            if let Some(bent) = bend(&globals, [upper, fore], wrist, wanted) {
+                for (node, q) in bent {
+                    turned[node] = Some(q);
+                    any_turned = true;
+                }
+                k.globals_into(&plan, root, travel, &turned, true, &mut globals);
+            }
+        }
+        let parent_of = |node: usize| {
+            kotor.nodes[node]
+                .parent
+                .map_or(Frame::IDENTITY, |p| globals[p])
+        };
+        let mut rotations = Vec::with_capacity(self.output_nodes.len() + 8);
+        for &node in &self.output_nodes {
+            rotations.push((node, parent_of(node).inverse().then(globals[node]).rotation));
+        }
+        if any_turned
+            && let Some(arms) = &self.arms
+            && let Some((_, fingers)) = &arms.left
+        {
+            for &node in fingers.iter().flatten() {
+                if turned[node].is_some()
+                    && self.hold_flat[node].is_none()
+                    && k.mapped_flat[node].is_none()
+                {
+                    rotations.push((node, parent_of(node).inverse().then(globals[node]).rotation));
+                }
+            }
+        }
+        let root = root.map(|root| {
+            let offset = parent_of(root).rotation.inverse() * travel
+                / kotor.animation_scale.max(f32::EPSILON);
+            (root, offset)
+        });
+        let floor = Vec3::Z * crate::ORIGIN_HEIGHT;
+        let ja_arms = self
+            .arm_bones
+            .iter()
+            .map(|&b| TURN * (finals[b].point(ja.base(b)) + floor) + ground)
+            .collect();
+        let weapons = grips
+            .iter()
+            .map(|grip| {
+                let local = parent_of(grip.weapon).inverse().then(globals[grip.weapon]);
+                let moved = local.position - k.local[grip.weapon].position;
+                let offset = moved / kotor.animation_scale.max(f32::EPSILON);
+                (grip.weapon, offset)
+            })
+            .collect();
+        (
+            Posed {
+                rotations,
+                root,
+                weapons,
+                ja_arms,
+            },
+            globals,
+        )
+    }
+
     fn frame(
         &self,
         finals: &[Frame],
@@ -1346,6 +1877,9 @@ impl<'a> Retargeter<'a> {
         (eased, ms): (&mut Eased, f32),
         in_fist: f32,
     ) -> (Posed, Vec<Frame>) {
+        if crate::crowd_opt_enabled() {
+            return self.frame_fast(finals, ground, (reach, aims, touches), (eased, ms), in_fist);
+        }
         let (ja, k, kotor) = (&self.ja, &self.k, self.kotor);
         let (scale, root, hold) = (self.scale, self.root, &self.hold);
         let grips = self.grips.as_slice();
