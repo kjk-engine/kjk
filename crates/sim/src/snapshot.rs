@@ -465,7 +465,24 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// (`ObjectState::faction`). Old saves: old saves read `faction = None`: the
 /// object uses its template faction (and any script faction override is
 /// restored from script state on load).
-pub const VERSION: u32 = 131 + crate::pending::SNAPSHOT;
+/// 132: a fighter sheet carries its alignment mastery mask (`Sheet::mastery`),
+/// `Picks::item` carries a fifth Wrist Launcher slot, `Bar` encodes
+/// `Shelf::Launcher`, and `Progress::unjoined_switch` marks an unjoined
+/// switched NPC. Old saves: old snapshots read `mastery = 0` (recomputed from
+/// live careers and templates when the world steps), the fifth `Picks::item`
+/// slot as `None`, and `unjoined_switch = false`..
+/// 133: an object keeps how much of a door's opening animation remains
+/// (`ObjectState::opening_ms`), dialogue snapshots carry the last picked reply
+/// (`Told::picked`), and party goods track previously carried datapad templates
+/// (`Goods::seen_templates`). Old saves: old saves read `opening_ms = 0`,
+/// `Told::picked = None`, and empty `Goods::seen_templates`.
+/// 134: a swoop race's follower carries its own accel pad reach
+/// (`Mover::reach`). Old saves: old saves read `reach = 0`: a race saved before
+/// this change keeps the two spheres alone until it starts again.
+/// 135: a fighter's Force state carries the strikes still being dealt out to it
+/// (`ForceState::streams`). Old saves: old saves read no streams: a strike
+/// saved mid-way was already dealt whole.
+pub const VERSION: u32 = 135 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 

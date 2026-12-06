@@ -277,7 +277,16 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// label across mod load-order changes. Old saves: old saves read empty
 /// `power_labels` and `feat_labels`, leaving their saved row numbers
 /// untouched..
-pub const VERSION: u32 = 105 + crate::pending::SAVE;
+/// 106: a saved party `Kept` sheet carries `Sheet::mastery`, `Picks::item`
+/// carries a fifth Wrist Launcher slot, and `Bar` encodes `Shelf::Launcher`.
+/// Old saves: old saves read `mastery = 0` and recompute it from `careers` and
+/// template classes in `migrate::save`, and read the fifth `Picks::item` slot
+/// as `None`..
+/// 107: script state tracks previously carried datapad templates
+/// (`State::seen_templates`) and current galaxy planet (`Galaxy::current`). Old
+/// saves: old saves initialize `seen_templates` empty and seed from currently
+/// carried datapads once loaded.
+pub const VERSION: u32 = 107 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
