@@ -3090,6 +3090,71 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
     )]
 }
 
+/// The datapad keeps one body, made for the window's height: a body for
+/// another height lets go of the one before, and the options pages closing
+/// let go of the last.
+pub(super) fn datapad_one_body() -> Vec<Check> {
+    use crate::assets::GuiAssets;
+    use crate::components::datapad::{BODY_NAME, PREFIX};
+    use crate::draw::Textures;
+    use crate::skin::Source;
+    let result = (|| -> Result<String, String> {
+        let root = std::env::temp_dir().join(format!("kjk-datapad-bodies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("override")).map_err(|e| e.to_string())?;
+        let mut key = vec![0u8; 64];
+        key[..8].copy_from_slice(b"KEY V1  ");
+        key[16..20].copy_from_slice(&64u32.to_le_bytes());
+        key[20..24].copy_from_slice(&64u32.to_le_bytes());
+        std::fs::write(root.join("chitin.key"), &key).map_err(|e| e.to_string())?;
+        let install = vfs::Install {
+            game: vfs::Game::Kotor2,
+            root: root.clone(),
+            data_root: root.clone(),
+            source: vfs::Source::GogDefault,
+            store: vfs::Store::Unknown,
+            markers: Vec::new(),
+            workshop: false,
+            ja_mod: None,
+        };
+        let index =
+            std::sync::Arc::new(vfs::DirIndex::of_install(&install).map_err(|e| e.to_string())?);
+        let base = vfs::resolver::Resolver::base(
+            vfs::Game::Kotor2,
+            &index,
+            vfs::resolver::TextureQuality::High,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut assets = GuiAssets::with(vfs::Game::Kotor2, index, base);
+        let body = |high: u32| format!("{PREFIX}{BODY_NAME}{high}");
+        let first = assets
+            .texture(Source::Campaign, &body(1080))
+            .ok_or("no body for 1080 pixels")?;
+        let second = assets
+            .texture(Source::Campaign, &body(1440))
+            .ok_or("no body for 1440 pixels")?;
+        let kept = (
+            assets.pixels(first).is_some(),
+            assets.pixels(second).is_some(),
+        );
+        assets.release_datapad();
+        let closed = assets.pixels(second).is_some();
+        let _ = std::fs::remove_dir_all(&root);
+        expect(
+            &format!(
+                "after a body for 1440 pixels, the 1080 one and the 1440 one are kept: {kept:?}"
+            ),
+            kept == (false, true),
+        )?;
+        expect(
+            &format!("after the options pages close, the 1440 one is kept: {closed}"),
+            !closed,
+        )?;
+        Ok("one body at a time, none once the options pages close".into())
+    })();
+    vec![check("datapad_one_body", result)]
+}
+
 /// The Feedback page's layout as the probes make it (`optfeedback`): the
 /// list of option rows with a check box for its row, the description box,
 /// Back and Default. Eight rows 43 tall overflow the list, as they can at a

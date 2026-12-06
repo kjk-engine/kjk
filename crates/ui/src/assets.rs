@@ -907,20 +907,21 @@ impl GuiAssets {
     /// The datapad's bodies let go. Each is a few megabytes, made for one
     /// window height, and the game draws none once the options pages close.
     pub fn release_datapad(&mut self) {
-        let body = format!(
-            "{}{}",
-            crate::components::datapad::PREFIX,
-            crate::components::datapad::BODY_NAME
-        );
+        self.release_datapad_bodies();
+        crate::components::datapad::release();
+    }
+
+    /// The datapad's bodies made so far let go, as `release_datapad` does,
+    /// with the render they are made from kept.
+    fn release_datapad_bodies(&mut self) {
         let loaded = &mut self.loaded;
         self.names.retain(|(_, _, _, name), id| {
-            let made = name.starts_with(&body);
+            let made = is_datapad_body(name);
             if made && let Some(slot) = id.and_then(|id| loaded.get_mut(id.0 as usize - 1)) {
                 *slot = None;
             }
             !made
         });
-        crate::components::datapad::release();
         self.released += 1;
     }
 
@@ -1710,6 +1711,13 @@ impl GuiAssets {
     }
 }
 
+/// Whether the texture `name` is a body of the datapad, made for one
+/// window height (`components::datapad`).
+fn is_datapad_body(name: &str) -> bool {
+    name.strip_prefix(crate::components::datapad::PREFIX)
+        .is_some_and(|name| name.starts_with(crate::components::datapad::BODY_NAME))
+}
+
 /// Whether `font`'s upper-byte glyphs (`0xC0..=0xFF`, used for Cyrillic and
 /// Western accented letters) hold distinct shapes rather than a repeated
 /// missing-glyph placeholder box.
@@ -1844,6 +1852,10 @@ impl Textures for GuiAssets {
         );
         if let Some(known) = self.names.get(&key) {
             return *known;
+        }
+        // One body of the datapad is kept, that of the window's height now.
+        if is_datapad_body(&key.3) {
+            self.release_datapad_bodies();
         }
         let id = self.load(key.0, &key.3, false).map(|(id, _)| id);
         self.names.insert(key, id);
