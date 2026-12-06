@@ -28,8 +28,7 @@ use collision::{CollisionWorld, Contents, Extents, Shape};
 
 use crate::input::{Command, buttons};
 use crate::math::{self, Vec3, dot, length, mad, normalize, scale};
-#[cfg(feature = "probes")]
-pub(crate) use anim::is_kick;
+pub use anim::is_kick;
 pub use anim::is_run;
 pub use anim::{Anim, AnimInfo, AnimTable, Part, clip_speed, is_grapple};
 use anim::{Animator, Parts, play_flags};
@@ -1058,8 +1057,8 @@ impl Move<'_, '_> {
         self.on_shape = self.ground_flank && !self.at_flank_foot(self.ps.origin);
         let velocity = self.ps.velocity;
         if velocity[2] > 0.0 && dot(velocity, hit.normal) > self.rules.movement.air.thrown_off {
-            // A finisher's throw flies in its own clip (`world::grapples`).
-            let thrown = anim::is_grapple(self.ps.legs.anim);
+            // A finisher's throw or hopping split kick flies in its own clip.
+            let thrown = anim::is_grapple(self.ps.legs.anim) || anim::is_kick(self.ps.legs.anim);
             if !thrown && self.cmd.forward >= 0 {
                 self.animator.legs_now(self.ps, Anim::BOTH_JUMP1);
                 self.ps.flags &= !motion_flags::JUMPED_BACK;
@@ -1119,6 +1118,9 @@ impl Move<'_, '_> {
 
     /// The legs for leaving the ground without a jump.
     fn fall_legs(&mut self) {
+        if anim::is_kick(self.ps.legs.anim) && self.ps.legs.timer > 0 {
+            return;
+        }
         if self.ps.velocity[2] <= 0.0 && self.ps.flags & motion_flags::JUMP_PRESSED == 0 {
             self.animator.play(
                 self.ps,
@@ -1172,8 +1174,10 @@ impl Move<'_, '_> {
         // A special jump's legs still playing land in their own clip (JA
         // sets the landing's timer only on legs that can be cut).
         let legs = self.ps.legs;
-        let held =
-            (anim::in_special_jump(legs.anim) || anim::is_grapple(legs.anim)) && legs.timer > 0;
+        let held = (anim::in_special_jump(legs.anim)
+            || anim::is_grapple(legs.anim)
+            || anim::is_kick(legs.anim))
+            && legs.timer > 0;
         if !rolling && !held && self.ps.in_air_anim {
             let anim = if self.ps.flags & motion_flags::JUMPED_BACK != 0 {
                 Anim::BOTH_LANDBACK1

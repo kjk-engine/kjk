@@ -284,7 +284,7 @@ impl Step<'_> {
                 && !staggered
                 && !swinging;
             if blade_ready {
-                self.stumble(g);
+                self.parry_grab(g, v, to_grabber);
                 continue;
             }
             let hurt = i64::from(victim.f.hp) * 100
@@ -407,6 +407,21 @@ impl Step<'_> {
         let man = &mut self.men[g];
         motion::react_anew(&mut man.ps, anims, Anim::BOTH_KYLE_MISS);
         man.f.weapon_wait_ms = man.ps.legs.timer.max(0);
+    }
+
+    /// `v`'s ready blade parries `g`'s grab: `v` plays a saber parry sweep
+    /// and `g` recoils into the stumble.
+    fn parry_grab(&mut self, g: usize, v: usize, to_grabber: [f32; 3]) {
+        let anims = &self.level.anims;
+        {
+            let victim = &mut self.men[v];
+            motion::react(&mut victim.ps, anims, Anim::BOTH_P1_S1_TR, false);
+        }
+        self.stumble(g);
+        let recoil = self.book.saber_moves.kicks.push[1];
+        let grabber = &mut self.men[g];
+        grabber.ps.velocity[0] += to_grabber[0] * recoil;
+        grabber.ps.velocity[1] += to_grabber[1] * recoil;
     }
 
     /// `g` holds `v`: the finisher its keys pick (`finisher`) begins on

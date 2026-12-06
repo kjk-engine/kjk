@@ -776,6 +776,18 @@ impl Move<'_, '_> {
                             kick_dir_code(self.cmd.forward, self.cmd.right);
                     }
                     arms.fighter.unarmed.kick_charge_ms = next;
+                    if next >= tap_ms {
+                        // Visible coiled wind-up pose while charging past the tap window.
+                        self.animator.play(
+                            self.ps,
+                            Parts::WHOLE,
+                            Anim::BOTH_CROUCH1IDLE,
+                            play_flags::OVER_ANY | play_flags::HOLD_FULL,
+                        );
+                        let hold = self.ms.max(1) * 2;
+                        self.ps.legs.timer = hold;
+                        self.ps.torso.timer = hold;
+                    }
                     return true;
                 }
                 // Released or reached full charge: fire now.
@@ -828,7 +840,7 @@ impl Move<'_, '_> {
                     (-1, _) => SaberMove::KICK_B,
                     _ => SaberMove::KICK_F,
                 };
-                let Some(kick) = self.airborne_kick(dir) else {
+                let Some(kick) = self.bare_airborne_kick(dir) else {
                     return false;
                 };
                 kick
@@ -868,7 +880,13 @@ impl Move<'_, '_> {
                 }
             }
         }
-        if !airborne {
+        if kick == SaberMove::KICK_RL {
+            self.still();
+            self.ps.velocity[0] = 0.0;
+            self.ps.velocity[1] = 0.0;
+            self.hop(self.rules.duel.kicks.split_lift);
+            self.ps.ground = None;
+        } else if !airborne {
             self.still();
         }
         true

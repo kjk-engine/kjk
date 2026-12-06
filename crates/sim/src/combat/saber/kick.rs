@@ -121,9 +121,21 @@ pub fn kick_with_rules(
             Some(strike(direction, reach + kicks.back_front_reach, hard))
         }
         BOTH_A7_KICK_RL => {
+            let speed = (f32::from(book.duel.kicks.split_speed_pct) / 100.0).max(0.01);
+            let total = ((anims.get(BOTH_A7_KICK_RL).length_ms() as f32) / speed).round() as i32;
+            let pct = if total > 0 {
+                (total - ps.legs.timer) * 100 / total
+            } else {
+                0
+            };
+            let [from, until] = book.duel.kicks.split_window_pct;
+            if pct < from || pct > until {
+                return None;
+            }
             let frame = now / u64::from(power::ja_frame_ms(book));
             let direction = if frame % 2 == 1 { right } else { left };
-            Some(strike(direction, reach + kicks.split_reach, hard))
+            let split_push = (book.duel.kicks.split_push[0], book.duel.kicks.split_push[1]);
+            Some(strike(direction, reach + kicks.split_reach, split_push))
         }
         _ => None,
     }

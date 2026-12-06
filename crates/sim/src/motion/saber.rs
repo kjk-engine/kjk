@@ -882,6 +882,23 @@ impl Move<'_, '_> {
             || meter::can_kick_with_rules(i32::from(arms.fighter.saber.duel.points), self.rules)
     }
 
+    /// Bare-handed air kick: uses `duel.kicks.bare_air_above` so a normal
+    /// (non-Force) jump reaches air kicks cleanly.
+    pub(super) fn bare_airborne_kick(&mut self, kick: SaberMove) -> Option<SaberMove> {
+        let legs = self.ps.legs;
+        let min_above = self.rules.duel.kicks.bare_air_above;
+        let above = self.ground_below();
+        let vz = self.ps.velocity[2];
+        if (!is_flip(legs.anim) || legs.timer <= 0)
+            && above > min_above
+            && (vz >= 0.0 || above > -vz * 0.15)
+        {
+            Some(in_the_air(kick))
+        } else {
+            None
+        }
+    }
+
     /// The kick to play for `kick` when airborne: its air version when high
     /// enough above the ground (`air_kick_above`), the ground kick just before
     /// landing (`ground_kick_above`), or `None` in between.

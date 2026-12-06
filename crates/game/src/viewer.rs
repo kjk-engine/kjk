@@ -4531,10 +4531,16 @@ fn scripted_clips_in(
                 .into_iter()
                 .flatten(),
         )
-        // A retargeted body swings a stun baton with KOTOR's own swings.
+        // A retargeted body swings a stun baton and bare hands with KOTOR's own clips.
         .chain(
             (!attacks)
                 .then(crate::acting::baton_names)
+                .into_iter()
+                .flatten(),
+        )
+        .chain(
+            (!attacks)
+                .then(crate::acting::unarmed_names)
                 .into_iter()
                 .flatten(),
         );

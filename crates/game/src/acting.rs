@@ -528,6 +528,149 @@ pub fn baton_names() -> impl Iterator<Item = (u16, String)> {
         .map(|(animation, name)| (animation, name.to_string()))
 }
 
+/// KOTOR's unarmed martial arts attacks (`UNARMED`..`UNARMED + 11`), mapped
+/// to the three unarmed styles (Fast = Flurry `f10a2*`, Medium = Unarmed
+/// Complex `c10a1..3`, Strong = Power Attack `f10a3*`, with K1 fallback
+/// `g8a1..2`).
+pub const UNARMED: u16 = 4810;
+const UNARMED_COUNT: u16 = 11;
+
+/// KOTOR's unarmed martial arts attack clips (`UNARMED`).
+pub fn unarmed_names() -> impl Iterator<Item = (u16, String)> {
+    [
+        (UNARMED, "f10a2a"),
+        (UNARMED + 1, "f10a2b"),
+        (UNARMED + 2, "f10a2c"),
+        (UNARMED + 3, "c10a1"),
+        (UNARMED + 4, "c10a2"),
+        (UNARMED + 5, "c10a3"),
+        (UNARMED + 6, "f10a3a"),
+        (UNARMED + 7, "f10a3b"),
+        (UNARMED + 8, "f10a3c"),
+        (UNARMED + 9, "g8a1"),
+        (UNARMED + 10, "g8a2"),
+    ]
+    .into_iter()
+    .map(|(animation, name)| (animation, name.to_string()))
+}
+
+/// A retargeted body's bare-handed martial arts strikes (KOTOR 2's Unarmed
+/// Complex `c10a*` / `f10a*` clips, falling back to `g8a1`/`g8a2` in K1)
+/// driven by `Fighter::punched_at` and `Fighter::unarmed.style`.
+#[derive(Default, Clone, Copy)]
+pub struct UnarmedSwings {
+    punched_at: u64,
+    step: u8,
+    current: Option<(u16, f64, f32)>,
+    before: Option<(u16, f64, f32)>,
+    cut: Option<f64>,
+    moving: bool,
+}
+
+impl UnarmedSwings {
+    /// Follows `fighter` while bare-handed at `ms` (sim ms). `style` is
+    /// `0` (Fast), `1` (Medium), or `2` (Strong).
+    pub fn follow(
+        &mut self,
+        fighter: Option<&sim::combat::Fighter>,
+        bare: bool,
+        style: u8,
+        moving: bool,
+        kicking: bool,
+        ms: f64,
+    ) {
+        let Some(fighter) = fighter.filter(|f| f.alive() && bare) else {
+            *self = UnarmedSwings::default();
+            return;
+        };
+        self.moving = moving;
+        if kicking || fighter.unarmed.kick_charge_ms > 0 {
+            self.current = None;
+            self.before = None;
+            self.cut = None;
+            self.punched_at = fighter.punched_at;
+            return;
+        }
+        if fighter.punched_at != 0 && fighter.punched_at != self.punched_at {
+            self.punched_at = fighter.punched_at;
+            let idx = usize::from(style.min(2));
+            let base = UNARMED + (idx as u16) * 3;
+            let speed = rules::duel::speed::FISTS[idx] as f32 / 100.0;
+            let clip = base + u16::from(self.step % 3);
+            self.step = self.step.wrapping_add(1);
+            self.before = self.current.replace((clip, ms, speed));
+            self.cut = None;
+        }
+        let held_up = fighter.pain_until as f64 > ms
+            || fighter.saber.floored()
+            || fighter.force.stunned(ms as u64);
+        if held_up && self.current.is_some() && self.cut.is_none() {
+            self.cut = Some(ms);
+        }
+    }
+
+    /// The martial arts clips at `ms` (sim ms), laid in order over the pose.
+    pub fn shown<'a>(&self, bound: &'a Bound, ms: f64) -> Vec<(&'a Animator, f32, f32)> {
+        let find = |wanted: u16| bound.iter().find(|(a, _)| *a == wanted).map(|(_, c)| c);
+        let resolve = |wanted: u16| -> Option<&'a Animator> {
+            let primary = if self.moving {
+                find(wanted + UPPER).or_else(|| find(wanted))
+            } else {
+                find(wanted)
+            };
+            primary.or_else(|| {
+                let fb = UNARMED + 9 + ((wanted - UNARMED) % 2);
+                if self.moving {
+                    find(fb + UPPER).or_else(|| find(fb))
+                } else {
+                    find(fb)
+                }
+            })
+        };
+        let Some((clip, from, speed)) = self.current else {
+            return Vec::new();
+        };
+        let into = |from: f64, speed: f32| (((ms - from) / 1000.0).max(0.0) as f32) * speed;
+        let at = into(from, speed);
+        let ending = |at: f32, length: f32, fade: f32| {
+            ((length - at) / fade.max(f32::EPSILON)).clamp(0.0, 1.0)
+        };
+        let mut shown = Vec::new();
+        if at < BATON_BLEND
+            && let Some((prev_clip, prev_from, prev_speed)) = self.before
+            && let Some(anim) = resolve(prev_clip)
+        {
+            let prev_at = into(prev_from, prev_speed);
+            if prev_at < anim.length() {
+                shown.push((
+                    anim,
+                    prev_at,
+                    ending(prev_at, anim.length(), anim.transition()),
+                ));
+            }
+        }
+        let Some(anim) = resolve(clip).filter(|a| at < a.length()) else {
+            return shown;
+        };
+        let fade_in = if self.before.is_some() {
+            BATON_BLEND
+        } else {
+            anim.transition().min(BATON_BLEND)
+        };
+        let weight = (at / fade_in.max(f32::EPSILON)).min(1.0)
+            * ending(at, anim.length(), anim.transition());
+        shown.push((anim, at, weight));
+        if let Some(cut) = self.cut {
+            let left = 1.0 - (((ms - cut) / 1000.0).max(0.0) as f32 / BATON_BLEND).min(1.0);
+            shown.retain_mut(|(_, _, w)| {
+                *w *= left;
+                *w > 0.0
+            });
+        }
+        shown
+    }
+}
+
 /// A baton swing as drawn over the JA pose: KOTOR's clip on the torso and
 /// the swinging right arm only. KOTOR's swing also throws the head and the
 /// free left arm about, which the next swing, beginning before the last
@@ -1227,8 +1370,9 @@ pub fn bind(
         })
     };
     let attack = ATTACK..ATTACK + 100;
+    let unarmed = UNARMED..UNARMED + UNARMED_COUNT;
     let attacks_upper = (clips.iter())
-        .filter(|(animation, _)| attack.contains(animation))
+        .filter(|(animation, _)| attack.contains(animation) || unarmed.contains(animation))
         .filter_map(|(animation, clip)| Some((animation + UPPER, upper(clip)?)));
     let whole = clips.iter().map(|(animation, clip)| {
         let swing = (BATON..=BATON + 1).contains(animation);

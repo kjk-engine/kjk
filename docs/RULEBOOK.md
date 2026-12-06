@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `2cf6a4ab7d264bc0`.
+Edition `09843d39111e5877`.
 
 ## Contents
 
@@ -4832,13 +4832,13 @@ An air kick can strike only from 0.1 seconds after it starts until 0.25 seconds 
 
 <sub>Source: JA: knock-back. Code: `sim::combat::saber::kick::kick`.</sub>
 
-<a id="saber-moves-kicks-spin-ms"></a>**Spin Kick Timing** = **0.4 seconds / 1.2 seconds** (`400 / 1200 ms`) · `saber_moves.kicks.spin_ms`
+<a id="saber-moves-kicks-spin-ms"></a>**Spin Kick Timing** = **0.6 seconds / 1.4 seconds** (`600 / 1400 ms`) · `saber_moves.kicks.spin_ms`
 
-from **0.4 seconds** · to **1.2 seconds**
+from **0.6 seconds** · to **1.4 seconds**
 
-The spin kick strikes from 0.4 seconds to 1.2 seconds after it starts.
+The spin kick strikes from 0.6 seconds to 1.4 seconds after it starts.
 
-<sub>Source: JA: knock-back. Code: `sim::combat::saber::kick::kick`.</sub>
+<sub>Source: JA: knock-back (offset +200 ms to match leg sweep). Code: `sim::combat::saber::kick::kick`.</sub>
 
 <a id="saber-moves-kicks-spin-slice-ms"></a>**Spin Kick Rate** = **0.1 seconds** (`100 ms`) · `saber_moves.kicks.spin_slice_ms`
 
@@ -13971,6 +13971,34 @@ A character staggered by a quick bare-handed kick cannot be staggered by another
 A character who kicks to one side while an enemy stands on each side does the split kick, which hits both. The split kick plays at 60% of the speed Jedi Academy plays it.
 
 <sub>Source: the owner's call of 18 November 2026, from a preview. Code: `sim::motion::clip_speed`.</sub>
+
+<a id="duel-kicks-split-lift"></a>**Split Kick Lift** = **4.4 meters per second** (`175 units/s`) · `duel.kicks.split_lift`
+
+Starting a split kick launches the kicker upward at 4.4 meters per second so the split happens in mid-air.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::motion::weapon`.</sub>
+
+<a id="duel-kicks-split-window-pct"></a>**Split Kick Hit Window** = **28% / 65%** (`28 / 65%`) · `duel.kicks.split_window_pct`
+
+from **28%** · to **65%**
+
+The split kick strikes from 28% to 65% of its animation, when both legs are stretched out.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::kick::kick`.</sub>
+
+<a id="duel-kicks-split-push"></a>**Split Kick Knockback** = **1.1 meters per second / 1.8 meters per second** (`45 / 70 units/s`) · `duel.kicks.split_push`
+
+least **1.1 meters per second** · most **1.8 meters per second**
+
+A split kick knocks each flanked target back at 1.1 meters per second to 1.8 meters per second.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::kick::kick`.</sub>
+
+<a id="duel-kicks-bare-air-above"></a>**Bare-Handed Air Kick Height** = **0.41 meters** (`16 units`) · `duel.kicks.bare_air_above`
+
+A bare-handed character in the air makes an air kick when more than 0.41 meters above the ground, reachable on a normal jump without Force Jump.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::motion::saber`.</sub>
 
 <a id="duel-kicks-spin-window-ms"></a>**Spin Kick Window** = **0.3 seconds** (`300 ms`) · `duel.kicks.spin_window_ms`
 
