@@ -114,9 +114,7 @@ fn alt_attack_grabs() -> Result<String, String> {
     let want = grab::MISS_USES + grab::HOLD_USES;
     check(
         grabbed && total_lost == want,
-        format!(
-            "the grab plays: {grabbed}; total Stamina lost {total_lost}, the rules ask {want}"
-        ),
+        format!("the grab plays: {grabbed}; total Stamina lost {total_lost}, the rules ask {want}"),
     )
 }
 

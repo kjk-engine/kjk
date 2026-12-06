@@ -1815,10 +1815,7 @@ impl Step<'_> {
         victim.ps.velocity[2] = kicks.lift;
         if victim.f.alive() && floored {
             victim.f.knock_down(now, kicks.down_ms);
-        } else if victim.f.alive()
-            && quick_bare
-            && victim.f.unarmed.stagger_guard_until <= now
-        {
+        } else if victim.f.alive() && quick_bare && victim.f.unarmed.stagger_guard_until <= now {
             victim.f.unarmed.stagger_guard_until = now + self.book.duel.kicks.stagger_guard_ms;
             let anims = &self.level.anims;
             motion::react(&mut victim.ps, anims, motion::Anim::BOTH_PAIN1, false);

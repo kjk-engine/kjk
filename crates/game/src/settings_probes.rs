@@ -1303,14 +1303,39 @@ fn shared_button() -> Result<String, String> {
     // (`InHand::of`), whether the player moves their own character or the
     // companion they lead.
     let rows = [
-        ("MDA, lightsaber", hand(Mda, true, false), true, (false, true)),
+        (
+            "MDA, lightsaber",
+            hand(Mda, true, false),
+            true,
+            (false, true),
+        ),
         ("MDA, blaster", hand(Mda, false, false), true, (true, false)),
-        ("MDA, vibroblade", hand(Mda, true, false), true, (false, true)),
-        ("MDA, bare hands", hand(Mda, false, true), true, (false, true)),
+        (
+            "MDA, vibroblade",
+            hand(Mda, true, false),
+            true,
+            (false, true),
+        ),
+        (
+            "MDA, bare hands",
+            hand(Mda, false, true),
+            true,
+            (false, true),
+        ),
         ("JA, lightsaber", hand(Ja, true, false), true, (true, false)),
         ("JA, bare hands", hand(Ja, false, true), true, (true, false)),
-        ("MDA, Block rebound", hand(Mda, true, false), false, (true, true)),
-        ("JA, Block rebound", hand(Ja, true, false), false, (true, true)),
+        (
+            "MDA, Block rebound",
+            hand(Mda, true, false),
+            false,
+            (true, true),
+        ),
+        (
+            "JA, Block rebound",
+            hand(Ja, true, false),
+            false,
+            (true, true),
+        ),
     ];
     let pressed = sim::Command {
         buttons: sim::buttons::ALT_ATTACK,

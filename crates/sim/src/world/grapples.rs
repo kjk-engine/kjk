@@ -274,8 +274,7 @@ impl Step<'_> {
             let flanked = math::dot(to_grabber, victim_forward) < 0.0;
             let tired = self.rules.block_points()
                 && exchange::tired_with_rules(i32::from(victim.f.saber.duel.points), self.book);
-            let staggered =
-                victim.f.saber.current_move.broken() || victim.f.pain_until > self.now;
+            let staggered = victim.f.saber.current_move.broken() || victim.f.pain_until > self.now;
             let swinging = victim.f.saber.current_move.attack();
             let blade = Kit::of_with_rules(&victim.sheet, self.book).blade(victim.f.hand);
             let blade_ready = blade.is_some_and(|b| !b.saber || victim.f.saber.on)
@@ -663,10 +662,9 @@ impl Step<'_> {
         } else {
             book.duel.grab.clinch_hundredths
         };
-        let cadence_ms =
-            (u64::from(book.combat.timing.round_ms) * cap_hundredths.max(1) as u64
-                / (100 * blow_count))
-                .max(1) as u32;
+        let cadence_ms = (book.combat.timing.round_ms * cap_hundredths.max(1) as u64
+            / (100 * blow_count))
+            .max(1) as u32;
         self.hits.push(Hit {
             attacker: held.partner,
             target: victim.id,

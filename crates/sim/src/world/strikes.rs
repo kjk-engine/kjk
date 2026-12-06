@@ -586,13 +586,9 @@ pub(super) fn strikes(
             if in_hand.delivery == Delivery::Unarmed {
                 fighter.punched_at = now;
                 if scene.saber_rules(&talking.0, id.0, rules.0).block_points() {
-                    let cap =
-                        crate::combat::saber::duel::standing::cap_with_rules(kit.level, book);
+                    let cap = crate::combat::saber::duel::standing::cap_with_rules(kit.level, book);
                     crate::combat::saber::duel::meter::punched_with_rules(
-                        fighter,
-                        fist_style,
-                        cap,
-                        book,
+                        fighter, fist_style, cap, book,
                     );
                 }
             }

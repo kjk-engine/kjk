@@ -766,7 +766,8 @@ impl Move<'_, '_> {
                         if delta > 0 {
                             let cap = standing::cap_with_rules(arms.kit.level, self.rules);
                             let reserve = self.rules.duel.kicks.bare_uses;
-                            let avail = (i32::from(arms.fighter.saber.duel.points) - reserve).max(0);
+                            let avail =
+                                (i32::from(arms.fighter.saber.duel.points) - reserve).max(0);
                             meter::spend(arms.fighter, delta.min(avail), cap);
                         }
                     }

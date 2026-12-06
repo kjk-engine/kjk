@@ -81,12 +81,10 @@ impl Grapple {
     pub(crate) fn encode(&self, out: &mut Writer) {
         out.u32(self.partner.0);
         out.u8(self.finisher);
-        out.u8(
-            u8::from(self.grabber)
-                | u8::from(self.dead) << 1
-                | u8::from(self.flying) << 2
-                | u8::from(self.finisher_cap) << 3,
-        );
+        out.u8(u8::from(self.grabber)
+            | u8::from(self.dead) << 1
+            | u8::from(self.flying) << 2
+            | u8::from(self.finisher_cap) << 3);
         out.u64(self.since);
         out.u8(self.blows);
     }
@@ -136,7 +134,9 @@ pub fn grab_probes() -> crate::probe::Checks {
     // Against DC 18 with +8 Fortitude: needs 10 without opening, 15 with opening (-5).
     let least = |opening: bool| {
         (1..=20)
-            .find(|&d20| grab_resisted_with_rules(d20, &grabber, &target, opening, &rules::DEFAULTS))
+            .find(|&d20| {
+                grab_resisted_with_rules(d20, &grabber, &target, opening, &rules::DEFAULTS)
+            })
             .unwrap_or(21)
     };
     let plain_need = least(false);
