@@ -6,6 +6,10 @@ use sim::probe::check;
 pub(super) fn checks() -> sim::probe::Checks {
     vec![
         ("stick rest", stick_rest()),
+        ("dead zone none", dead_zone_none()),
+        ("look curves", look_curves()),
+        ("full stick spin", full_stick_spin()),
+        ("ADS look speed default", ads_default()),
         ("stick turn while aiming", stick_turn_while_aiming()),
         ("parked axis", parked_axis()),
         ("stick step", stick_step()),
@@ -273,9 +277,9 @@ fn item_step() -> Result<String, String> {
 
 fn stick_turn_while_aiming() -> Result<String, String> {
     let turn = Vec2::new(-8.0, 4.0);
-    let hip = aimed_turn(turn, 0.0, 1.0);
-    let half = aimed_turn(turn, 0.5, 1.0);
-    let full = aimed_turn(turn, 1.0, 1.0);
+    let hip = aimed_turn(turn, 0.0, crate::camera_tune::AIM_FOV);
+    let half = aimed_turn(turn, 0.5, crate::camera_tune::AIM_FOV);
+    let full = aimed_turn(turn, 1.0, crate::camera_tune::AIM_FOV);
     check(
         hip == turn && half == (hip + full) / 2.0 && full == turn * crate::camera_tune::AIM_FOV,
         format!("hip {hip}, raising {half}, fully aimed {full}"),
@@ -888,4 +892,77 @@ fn target_cycle() -> Result<String, String> {
 fn cycled(actions: &Actions) -> i8 {
     i8::from(actions.pressed(Action::NextInteraction))
         - i8::from(actions.pressed(Action::PreviousInteraction))
+}
+
+/// A dead zone of None (0) takes the smallest push, and a stick's first
+/// small move still reads as a stick starting to move, not a parked axis
+/// (`SETTLE_MIDDLE`).
+fn dead_zone_none() -> Result<String, String> {
+    let small = rest(Vec2::new(0.02, 0.0), 0.0);
+    let edge = rest(Vec2::new(0.97, 0.0), 0.0);
+    let mut settle = Settle::default();
+    settle.hear(0.05, 0.0_f32.max(SETTLE_MIDDLE));
+    check(
+        small.x > 0.0 && (edge.x - 1.0).abs() < 1e-6 && settle == Settle::Live,
+        format!("small push {small}, edge {edge}, first small move {settle:?}"),
+    )
+}
+
+/// The look curves: each turns at the full speed at the edge and not at
+/// all at rest, Linear at a half push turns at half, Non-linear slower
+/// (about a fifth) and Exponential slower still; each grows with the push.
+fn look_curves() -> Result<String, String> {
+    let speed = |curve: LookCurve, push: f32| push * curve.factor(push);
+    let curves = [
+        LookCurve::Linear,
+        LookCurve::NonLinear,
+        LookCurve::Exponential,
+    ];
+    let halves = curves.map(|curve| speed(curve, 0.5));
+    let ends = curves.map(|curve| speed(curve, 1.0));
+    let rising = curves.iter().all(|curve| {
+        (1..=20)
+            .all(|step| speed(*curve, step as f32 / 20.0) > speed(*curve, (step - 1) as f32 / 20.0))
+    });
+    check(
+        ends.iter().all(|end| (end - 1.0).abs() < 1e-5)
+            && (halves[0] - 0.5).abs() < 1e-5
+            && (0.18..0.25).contains(&halves[1])
+            && halves[2] < halves[1]
+            && rising
+            && LookCurve::named("bogus") == LookCurve::NonLinear,
+        format!("half push {halves:?}, full {ends:?}, rising {rising}"),
+    )
+}
+
+/// The stick held at its edge at the default speed turns the view a full
+/// circle in about 1.73 seconds at 60 frames a second (1.8 in play, the
+/// frame before the view first moves included), the boost grown in.
+fn full_stick_spin() -> Result<String, String> {
+    let feel = PadFeel::default();
+    let mut boost = 0.0;
+    let mut turned = 0.0;
+    let mut frames = 0;
+    while turned < 360.0 && frames < 1000 {
+        turned += stick_turn(Vec2::new(1.0, 0.0), &feel, &mut boost, 1.0 / 60.0).x;
+        frames += 1;
+    }
+    let seconds = frames as f32 / 60.0;
+    check(
+        (1.70..1.78).contains(&seconds) && (boost - 1.0).abs() < 1e-6,
+        format!("{seconds:.3} s for a full circle, boost {boost}"),
+    )
+}
+
+/// Down the sights the stick turns at 78% of its speed from the hip by
+/// default, and as fast at 100%.
+fn ads_default() -> Result<String, String> {
+    let turn = Vec2::new(10.0, -4.0);
+    let ads = PadFeel::default().ads;
+    let aimed = aimed_turn(turn, 1.0, ads);
+    let same = aimed_turn(turn, 1.0, 1.0);
+    check(
+        (ads - 0.78).abs() < 1e-6 && (aimed - turn * 0.78).length() < 1e-4 && same == turn,
+        format!("default {ads}, aimed {aimed}, at 100% {same}"),
+    )
 }

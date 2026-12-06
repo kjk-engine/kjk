@@ -70,14 +70,22 @@ const CAMERA_BOX: f32 = 4.0;
 /// view's own pitch limit (`follow_camera`).
 const STEEPEST: f32 = 80.0;
 
-/// Locked on, how much further back the third-person camera stands (a share
-/// of its range) and how high its aim point is over the eye (a share of
-/// its height): further out and lower, so it looks down less steeply at an
+/// Locked on, how high the third-person camera's aim point is over the eye
+/// (a share of its height): lower, so it looks down less steeply at an
 /// enemy close by or off to the side over the shoulder. It eases there over
 /// `LOCK_FRAMING_MS` (ms), and back as the lock goes.
-const LOCK_RANGE: f32 = 1.25;
 const LOCK_HEIGHT: f32 = 0.6;
 const LOCK_FRAMING_MS: f32 = 400.0;
+/// Locked on, the camera stands further back only as far as it must for the
+/// lock point to stay within this share of the screen's half height above
+/// or below its middle (`lock_reach`), and at most `LOCK_RANGE_MOST` times
+/// its range. It moves there, and back, by the whole of that extra range
+/// over `LOCK_FRAMING_MS`. It comes back in only as far as keeps the point
+/// within `LOCK_KEEP_IN` of it: between the two it stays where it is, so an
+/// enemy near the edge of the share does not move it back and forth.
+const LOCK_KEEP: f32 = 0.75;
+const LOCK_KEEP_IN: f32 = 0.6;
+const LOCK_RANGE_MOST: f32 = 1.6;
 /// Under this far across (units) from its target the camera keeps its
 /// heading (`ThirdPerson::last_yaw`): straight over or under it, any is
 /// noise.
@@ -646,8 +654,14 @@ struct View {
     /// each frame, whatever the view's yaw has reached.
     lock_yaw: Option<f32>,
     /// How far the camera has eased into its lock-on framing, from 0 to 1
-    /// (`LOCK_RANGE`, `LOCK_HEIGHT`).
+    /// (`LOCK_HEIGHT`).
     lock_framing: f32,
+    /// The lock point while locked on (the game's space, metres,
+    /// `lock_on::LockOn::point`).
+    lock_point: Option<[f32; 3]>,
+    /// How far back the camera stands for the lock, as a share of its range:
+    /// 1 unless it must stand further back (`lock_reach`).
+    lock_reach: f32,
     /// The character may stand with Always Face Forward off
     /// (`camera_tune::Orbit::may_stand`): the camera aims along its own
     /// line, turned or not, and the crosshair is hidden (`Aim`).
@@ -1021,6 +1035,8 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             locked: false,
             lock_yaw: None,
             lock_framing: 0.0,
+            lock_point: None,
+            lock_reach: 1.0,
             loose: false,
             handed: None,
             hold: None,
@@ -1264,6 +1280,36 @@ fn ceiling_rise(
     };
     camera.held = camera.rise < wanted;
     camera.rise
+}
+
+/// How far back (a share of `framing.range`, from 1 to `LOCK_RANGE_MOST`)
+/// the camera following `at` must stand for the lock point `point` (the
+/// game's space, metres) to lie within `keep` of the screen's half height
+/// above or below its middle: the least that does, or the most. Measured
+/// as `follow_camera` places the camera, before a wall or ceiling moves it.
+fn lock_reach(
+    at: &cast::Blended,
+    framing: &crate::camera_tune::Framing,
+    point: [f32; 3],
+    keep: f32,
+) -> f32 {
+    let half = framing.vertical_fov(FOV_DEGREES) / 2.0 * keep;
+    let pitch = at.view[0].clamp(-STEEPEST, STEEPEST);
+    let (ahead, _, _) = sim::math::angle_vectors([pitch, at.view[1], 0.0]);
+    let ahead = Vec3::from_array(ahead);
+    let [x, y, z] = at.origin;
+    let aim = Vec3::new(x, y, z + at.state.eye_height + framing.height);
+    let point = Vec3::from_array(point) / UNIT;
+    let down = |v: Vec3| (-v.z).atan2(Vec2::new(v.x, v.y).length()).to_degrees();
+    let fits = |reach: f32| {
+        let to = point - (aim - ahead * framing.range * reach);
+        to.dot(ahead) > 0.0 && (down(to) - pitch).abs() <= half
+    };
+    const STEPS: u8 = 24;
+    (0..=STEPS)
+        .map(|i| 1.0 + (LOCK_RANGE_MOST - 1.0) * f32::from(i) / f32::from(STEPS))
+        .find(|&reach| fits(reach))
+        .unwrap_or(LOCK_RANGE_MOST)
 }
 
 /// One frame of JA's third-person camera on the player `at`, `frame_ms`
@@ -1679,10 +1725,10 @@ impl View {
         }
         let blends = (self.camera.armed, self.camera.gun);
         let mut framing = watched_framing(&self.tune, blends, at.fighter.as_ref());
-        // Locked on, the camera stands further back and lower (`LOCK_RANGE`,
-        // `LOCK_HEIGHT`), easing there over `LOCK_FRAMING_MS` and back as the
-        // lock goes: an enemy close by, or off to the side over the shoulder,
-        // is looked at less steeply from above.
+        // Locked on, the camera's aim point is lower (`LOCK_HEIGHT`), easing
+        // there over `LOCK_FRAMING_MS` and back as the lock goes: an enemy
+        // close by, or off to the side over the shoulder, is looked at less
+        // steeply from above.
         let step = frame_ms / LOCK_FRAMING_MS;
         self.lock_framing = if self.locked {
             (self.lock_framing + step).min(1.0)
@@ -1690,8 +1736,22 @@ impl View {
             (self.lock_framing - step).max(0.0)
         };
         let eased = crate::target_view::eased(self.lock_framing);
-        framing.range *= 1.0 + (LOCK_RANGE - 1.0) * eased;
         framing.height *= 1.0 + (LOCK_HEIGHT - 1.0) * eased;
+        // It stands further back only as far as it must to keep the enemy on
+        // the screen (`lock_reach`), moving there at a steady pace.
+        let wanted = match self.lock_point.filter(|_| self.locked) {
+            // Out as far as `LOCK_KEEP` needs; back in no nearer than
+            // `LOCK_KEEP_IN` allows.
+            Some(point) => {
+                let out = lock_reach(&at, &framing, point, LOCK_KEEP);
+                let back_in = lock_reach(&at, &framing, point, LOCK_KEEP_IN);
+                self.lock_reach.clamp(out, back_in.max(out))
+            }
+            None => 1.0,
+        };
+        let most = (LOCK_RANGE_MOST - 1.0) * step;
+        self.lock_reach += (wanted - self.lock_reach).clamp(-most, most);
+        framing.range *= self.lock_reach;
         let damps = self.tune.tracking.damps();
         self.camera.framing = framing;
         // The swap key puts the shoulder on the other side.
@@ -2012,6 +2072,7 @@ fn view_keys(
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = crate::lock_on::on(lock.as_deref());
         view.lock_yaw = lock.as_deref().and_then(|lock| lock.camera_yaw);
+        view.lock_point = lock.as_deref().and_then(|lock| lock.point);
         view.loose = orbit.may_stand;
         // A turn just handed to the character: the camera holds its heading
         // until the view it follows has turned there. The mouse's turns
@@ -2807,6 +2868,8 @@ fn draw(
                 "fov": framing.fov,
                 "eye_height": at.state.eye_height,
                 "view": at.view,
+                "lock_reach": view.lock_reach,
+                "camera_at": view.camera.shown,
             }),
         );
     }

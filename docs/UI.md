@@ -929,7 +929,7 @@ Running and checking:
     off-screen arrow"). It starts on, and an unset setting counts as on
     (`draw::offscreen_arrow`). It shows only while the reticle row is on,
     with the games' look or the glow.
-  - Interaction reticle on enemies (`display.enemy_reticle`): a hostile
+  - Reticle on enemies (`display.enemy_reticle`): a hostile
     target has the reticle too, in red. It starts off.
   - Enemy reticle style (`display.enemy_reticle_style`): how a hostile
     target's reticle is drawn (`draw::enemy_reticle_style`). Vanilla, the

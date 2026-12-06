@@ -17,6 +17,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("snap with a lagging camera", snap_lagging_camera()),
         ("turn across the yaw seam", yaw_seam()),
         ("snap same at any frame rate", snap_frame_rate()),
+        ("presets round trip", presets_round_trip()),
     ]
 }
 
@@ -42,14 +43,14 @@ fn locked(to: Vec2, sticky: f32) -> AimLock {
     }
 }
 
-/// With no settings, aim assist is on, helps up to 10 metres from the hip
-/// and 30 metres down the sights, and draws nothing.
+/// With no settings, aim assist is on, helps up to 15 metres from the hip
+/// and 50 metres down the sights, and draws nothing.
 fn tuning_defaults() -> Result<String, String> {
     let tune = AimAssistTune::default();
     check(
         tune.on
-            && tune.max_range_hip == 10.0
-            && tune.max_range_ads == 30.0
+            && tune.max_range_hip == 15.0
+            && tune.max_range_ads == 50.0
             && !tune.debug
             && tune.inner_cone <= tune.outer_cone,
         format!("{tune:?}"),
@@ -77,7 +78,7 @@ fn tuning_limits() -> Result<String, String> {
         !tune.on
             && tune.friction == 1.0
             && tune.magnetism == 0.0
-            && tune.max_range_hip == 10.0
+            && tune.max_range_hip == AimAssistTune::default().max_range_hip
             && tune.outer_cone >= tune.inner_cone,
         format!("{tune:?}"),
     )
@@ -277,8 +278,8 @@ fn snap_frame_rate() -> Result<String, String> {
 }
 
 /// From the hip, friction and magnetism are `HIP_STRENGTH` of their strength
-/// down the sights: the stick on the enemy turns at 0.79 of its speed, not
-/// 0.65, and a still stick's pull toward the enemy is smaller.
+/// down the sights: the stick on the enemy turns at 0.7 of its speed, not
+/// 0.5, and a still stick's pull toward the enemy is smaller.
 fn weaker_from_hip() -> Result<String, String> {
     let stick = Vec2::new(1.0, 0.0);
     let no_pull = AimAssistTune {
@@ -308,6 +309,68 @@ fn weaker_from_hip() -> Result<String, String> {
             && pull_hip.x.abs() < pull_ads.x.abs(),
         format!(
             "friction: sights {friction_ads}, hip {friction_hip} (wanted {wanted}); pull: sights {pull_ads}, hip {pull_hip}"
+        ),
+    )
+}
+
+/// Each preset's values read back as that preset; one value moved reads as
+/// Custom; Custom and an unknown name set nothing; an unset tuning reads as
+/// Default; Just Sensitivity keeps the friction and has no magnetism or
+/// snap; High helps more than Default and Low less.
+fn presets_round_trip() -> Result<String, String> {
+    let read = |values: &[(&'static str, &'static str)]| {
+        let values = values.to_vec();
+        preset_named(move |key| {
+            values
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| *value)
+        })
+    };
+    let names = ["default", "high", "low", "sensitivity"];
+    let round: Vec<_> = names
+        .iter()
+        .map(|name| read(&preset_values(name).map_or_else(Vec::new, |values| values.to_vec())))
+        .collect();
+    let mut moved = preset_values("default").map_or_else(Vec::new, |values| values.to_vec());
+    if let Some(friction) = moved.iter_mut().find(|(key, _)| *key == FRICTION) {
+        friction.1 = "0.6";
+    }
+    let tune = |name: &str| {
+        let values = preset_values(name).map_or_else(Vec::new, |values| values.to_vec());
+        AimAssistTune::read(|key| {
+            values
+                .iter()
+                .find(|(set, _)| *set == key)
+                .map(|(_, value)| *value)
+        })
+    };
+    let (default, high, low, just) = (
+        tune("default"),
+        tune("high"),
+        tune("low"),
+        tune("sensitivity"),
+    );
+    check(
+        round == names
+            && read(&moved) == "custom"
+            && preset_values("custom").is_none()
+            && preset_values("nonsense").is_none()
+            && preset_named(|_| None) == "default"
+            && just.friction == default.friction
+            && just.magnetism == 0.0
+            && just.snap_seconds == 0.0
+            && high.friction < default.friction
+            && high.magnetism > default.magnetism
+            && high.outer_cone > default.outer_cone
+            && low.friction > default.friction
+            && low.magnetism < default.magnetism
+            && low.max_range_hip < default.max_range_hip
+            && in_preset(FRICTION)
+            && !in_preset(HEAD_BIAS),
+        format!(
+            "round trip {round:?}, moved {}, high {high:?}, low {low:?}, just {just:?}",
+            read(&moved)
         ),
     )
 }

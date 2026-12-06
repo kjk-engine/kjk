@@ -737,7 +737,7 @@ pub const INTERACTION_RETICLE_SHARE: f32 = 0.5;
 /// The others are four corner pieces that make a square with a gap in each
 /// side, which KOTOR 2 draws. Any target but a hostile one takes the one in
 /// the interface colour. A hostile target has a reticle only while the
-/// Reticle option "Interaction reticle on enemies" is on
+/// Reticle option "Reticle on enemies" is on
 /// (`draw::ENEMY_RETICLE`), and takes the games' own combat reticle in both:
 /// four red arrows on the diagonals, pointing in (`combatreticle`; owner,
 /// 2026-12-03).

@@ -93,18 +93,18 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// aims the block. The D-pad's left and right turn the target's action
 /// (Swap to previous and next interaction), as KOTOR's pad does. The right
 /// stick's click locks the camera onto an enemy, or lets go of it
-/// (`lock_on`). Saber style and the camera's orbit, which the right stick's
-/// click used to hold, have no chord until the player binds one. Where a
-/// player binds both to one button, holding it orbits and its stick pushed
-/// up or down zooms, and tapping it changes the style as it is let go
-/// (`TAP_ON_ORBIT`).
+/// (`lock_on`). The camera's orbit, which the right stick's click used to
+/// hold, is LB with the D-pad's left, and Saber style LB with its right.
+/// Where a player binds both to one button, holding it orbits and its
+/// stick pushed up or down zooms, and tapping it changes the style as it
+/// is let go (`TAP_ON_ORBIT`).
 ///
 /// The left trigger is both the alternate attack and Aim. LB held with the
 /// right trigger is also the saber throw, kata and ranged feat action
 /// (`HELD_UNDER_BLOCK`). The weapon in hand picks which one counts, because
 /// a blaster aims and makes the feat attack, and a blade uses the alternate
 /// attack and attacks while blocking.
-const PAD: [(Action, Chord); 29] = {
+const PAD: [(Action, Chord); 31] = {
     use GamepadButton::*;
     [
         (Action::Attack, alone(RightTrigger2)),
@@ -134,6 +134,8 @@ const PAD: [(Action, Chord); 29] = {
         (Action::Solo, shifted(LeftTrigger2)),
         (Action::Form, shifted(LeftThumb)),
         (Action::Follow, shifted(RightThumb)),
+        (Action::Orbit, shifted(DPadLeft)),
+        (Action::SaberStyle, shifted(DPadRight)),
         (Action::QuickSave, shifted(Start)),
         (Action::Ready, shifted(Select)),
     ]
@@ -396,6 +398,24 @@ impl PadMap {
     }
 }
 
+/// The default look speed (degrees a second across at the stick's edge),
+/// the middle of the options' Look Speed. With the stick held at its edge
+/// and the boost (`BOOST`) grown over `BOOST_SECONDS`, the view turns a
+/// full circle in 1.8 seconds, measured in play (`ui stick 1 0`) from the
+/// press, the frame before the view first moves (about 70 ms) included.
+/// The options run from 0.4 to 1.6 times it, about 71 to 283. ADS turns at
+/// `ADS` of it by default.
+pub(crate) const TURN: f32 = 177.0;
+
+/// The default ADS look speed (`PadFeel::ads`): down the sights the stick
+/// turns the view at this share of its speed from the hip (the options' ADS
+/// Look Speed, 78%). It is as Battlefield turns by default (Uniform Soldier
+/// Aiming, its zoom coefficient 178%: a push moves the view about as far
+/// across the screen as from the hip). For the sights' narrower view (about
+/// 47 degrees high, 65 from the hip), that is atan(1.78 tan 23.6) /
+/// atan(1.78 tan 32.5) of the hip's turn.
+pub(crate) const ADS: f32 = 0.78;
+
 /// How a pad turns the view and how far its sticks rest.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
 pub struct PadFeel {
@@ -406,19 +426,70 @@ pub struct PadFeel {
     pub dead: f32,
     pub rumble: bool,
     /// How fast the right stick turns the view with the gun raised to aim
-    /// down its sights, as a share of how fast it turns from the hip less
-    /// the narrower view (`aimed_turn`): 1 as the game has it.
+    /// down its sights, as a share of how fast it turns from the hip
+    /// (`aimed_turn`): 1 as fast, `ADS` by default.
     pub ads: f32,
+    /// How the right stick's push becomes a turn (`LookCurve`).
+    pub curve: LookCurve,
+}
+
+/// The Non-linear look curve (`LookCurve::NonLinear`): the share of the turn
+/// that grows evenly with the push, and the power of the rest.
+const NONLINEAR_LINEAR: f32 = 0.15;
+const NONLINEAR_POWER: f32 = 2.6;
+
+/// How the right stick's push (0 to 1, past the dead middle) becomes the
+/// speed it turns the view at, as a share of `PadFeel::turn`: the options'
+/// Look Curve, Non-linear by default, as in Battlefield.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LookCurve {
+    /// The push itself: the speed grows evenly across the stick.
+    Linear,
+    /// After Battlefield's Non-linear, as players describe it (its numbers
+    /// are not published): mostly the push to the 2.6th power, slow and
+    /// fine through the middle and quickening hard toward the edge, with a
+    /// little of the push itself (`NONLINEAR_LINEAR`) so the smallest push
+    /// still answers at once. A half push turns at 22% of the full speed.
+    #[default]
+    NonLinear,
+    /// The push cubed: finer still near the middle, the speed held back
+    /// until the stick nears its edge.
+    Exponential,
+}
+
+impl LookCurve {
+    /// The curve a setting names (`linear`, `nonlinear`, `exponential`):
+    /// Non-linear for anything else.
+    pub fn named(name: &str) -> LookCurve {
+        match name {
+            "linear" => LookCurve::Linear,
+            "exponential" => LookCurve::Exponential,
+            _ => LookCurve::NonLinear,
+        }
+    }
+
+    /// What a push of `length` (0 to 1) is multiplied by for the turn: the
+    /// turn's speed is `length` times this.
+    fn factor(self, length: f32) -> f32 {
+        match self {
+            LookCurve::Linear => 1.0,
+            LookCurve::NonLinear => {
+                NONLINEAR_LINEAR + (1.0 - NONLINEAR_LINEAR) * length.powf(NONLINEAR_POWER - 1.0)
+            }
+            LookCurve::Exponential => length * length,
+        }
+    }
 }
 
 impl Default for PadFeel {
     fn default() -> PadFeel {
         PadFeel {
-            turn: 200.0,
+            turn: TURN,
             invert: false,
             dead: 0.15,
             rumble: true,
-            ads: 1.0,
+            ads: ADS,
+            curve: LookCurve::NonLinear,
         }
     }
 }
@@ -427,8 +498,9 @@ impl Default for PadFeel {
 const PITCH_SHARE: f32 = 0.65;
 
 /// Held at the stick's edge, the turn grows by this share of itself over
-/// `BOOST_SECONDS` (a long turn speeds up; aiming near stays fine).
-const BOOST: f32 = 0.7;
+/// `BOOST_SECONDS` (a long turn speeds up; aiming near stays fine): 20%,
+/// near Battlefield's default aim acceleration (20 of 100).
+const BOOST: f32 = 0.2;
 const BOOST_SECONDS: f32 = 0.45;
 const EDGE: f32 = 0.92;
 
@@ -477,6 +549,10 @@ impl Settle {
     }
 }
 
+/// The least middle (0 to 1) inside which an axis's first change reads as
+/// a stick starting to move (`Settle`), whatever the dead zone.
+const SETTLE_MIDDLE: f32 = 0.15;
+
 /// The sticks' axes in `Settle` order: the left stick's x and y, the right's.
 const STICK_AXES: [GamepadAxis; 4] = [
     GamepadAxis::LeftStickX,
@@ -505,7 +581,11 @@ fn settle(
     mut changes: MessageReader<GamepadAxisChangedEvent>,
     feel: Option<Res<PadFeel>>,
 ) {
-    let dead = feel.map_or(PadFeel::default().dead, |feel| feel.dead);
+    // Never under `SETTLE_MIDDLE`, so a dead zone of None does not take a
+    // stick's first small move for a parked axis.
+    let dead = feel
+        .map_or(PadFeel::default().dead, |feel| feel.dead)
+        .max(SETTLE_MIDDLE);
     // A pad (re)connected is heard afresh: its axes start at rest.
     for (_, pad, mut sticks) in &mut pads {
         if pad.is_added() {
@@ -1360,8 +1440,16 @@ pub(crate) fn sample(
 ) {
     if headless.0 {
         let pad = scripted.and_then(|scripted| scripted.0);
+        // A right stick a run's commands hold (`ui stick`) turns the view as
+        // a pad's does, so its speed can be timed.
+        let feel = feel.as_deref().copied().unwrap_or_else(PadFeel::default);
+        let look = picking
+            .and_then(|picking| picking.stick_by_script())
+            .map_or(Vec2::ZERO, |stick| rest(stick, feel.dead));
         *actions = Actions {
             device: pad.map_or(Device::Keys, Device::Pad),
+            aim: look,
+            turn: stick_turn(look, &feel, &mut boost, time.delta_secs()),
             ..Actions::default()
         };
         *presses = PadPresses::default();
@@ -1403,11 +1491,8 @@ pub(crate) fn sample(
         held |= Bits::from(on) * bit(action);
         down |= Bits::from(pressed) * bit(action);
     }
-    if let Some(keys) = desk.keys.as_deref() {
-        // The right Shift walks and the left Ctrl crouches too.
-        held |= Bits::from(keys.pressed(KeyCode::ShiftRight)) * bit(Action::Walk);
-        held |= Bits::from(keys.pressed(KeyCode::ControlLeft)) * bit(Action::Crouch);
-    }
+    // Every key is a binding the player can change: no key walks or
+    // crouches unless it is bound to Walk or Crouch.
     let open = open_keys(taken, key_map);
     (next.held, next.pressed) = gate_keys(open, &mut kept_keys, held, down);
     let typed = desk
@@ -1429,11 +1514,17 @@ pub(crate) fn sample(
     let tap = pad_map
         .chord(Action::Orbit)
         .filter(|orbit| pad_map.chord(TAP_ON_ORBIT) == Some(*orbit));
+    // A stick counts as pushed (the pad in use, the orbit's button turning)
+    // only past `SETTLE_MIDDLE` too, whatever the dead zone: with None, a
+    // stick resting a little off its middle would otherwise take the device
+    // from the mouse each frame, and keep the orbit's tap (Lock-On on the
+    // right stick's click) from ever firing.
+    let pushed_past = feel.dead.max(SETTLE_MIDDLE);
     for (entity, pad, sticks) in &gamepads {
         let (left, right) = (sticks.left, sticks.right);
         let used = pad.digital().get_just_pressed().next().is_some()
-            || rest(left, feel.dead) != Vec2::ZERO
-            || rest(right, feel.dead) != Vec2::ZERO;
+            || rest(left, pushed_past) != Vec2::ZERO
+            || rest(right, pushed_past) != Vec2::ZERO;
         if used {
             next.device = Device::Pad(PadKind::of(pad.vendor_id(), pad.product_id()));
         }
@@ -1509,7 +1600,7 @@ pub(crate) fn sample(
             if pad.just_pressed(orbit.button) {
                 *turned = false;
             }
-            *turned |= pad.pressed(orbit.button) && rest(right, feel.dead) != Vec2::ZERO;
+            *turned |= pad.pressed(orbit.button) && rest(right, pushed_past) != Vec2::ZERO;
             if Some(orbit.modifier) == layer(orbit.button)
                 && pad.just_released(orbit.button)
                 && !*turned
@@ -1547,29 +1638,34 @@ pub(crate) fn sample(
     if *wheeled && !wheeling {
         look = Vec2::ZERO;
     }
-    // The turn: the stick's push squared (fine near the middle), growing
-    // while it is held at the edge.
-    let seconds = time.delta_secs();
+    next.aim = look;
+    next.turn = stick_turn(look, &feel, &mut boost, time.delta_secs());
+    *actions = next;
+}
+
+/// The turn (degrees, x to the right, y down) the right stick at `look`
+/// (past its dead middle) makes over `seconds`: its push shaped by the look
+/// curve (`LookCurve`), growing while it is held at the edge (`boost`, kept
+/// from frame to frame).
+fn stick_turn(look: Vec2, feel: &PadFeel, boost: &mut f32, seconds: f32) -> Vec2 {
     *boost = if look.length() >= EDGE {
         (*boost + seconds / BOOST_SECONDS).min(1.0)
     } else {
         0.0
     };
-    next.aim = look;
     let rate = feel.turn * (1.0 + BOOST * *boost);
     let down = if feel.invert { 1.0 } else { -1.0 };
-    next.turn = Vec2::new(
-        look.x * look.length() * rate * seconds,
-        down * look.y * look.length() * rate * PITCH_SHARE * seconds,
-    );
-    *actions = next;
+    let shaped = feel.curve.factor(look.length());
+    Vec2::new(
+        look.x * shaped * rate * seconds,
+        down * look.y * shaped * rate * PITCH_SHARE * seconds,
+    )
 }
 
-/// Scale stick look with the camera's field of view as the gun rises or falls,
-/// and by the ADS look speed (`PadFeel::ads`) with the gun raised.
+/// Scale stick look as the gun rises or falls: raised, by the ADS look speed
+/// (`PadFeel::ads`), a share of the speed from the hip.
 pub(crate) fn aimed_turn(turn: Vec2, raised: f32, ads: f32) -> Vec2 {
-    let aimed = crate::camera_tune::AIM_FOV * ads;
-    turn * (1.0 + (aimed - 1.0) * crate::aim_pose::eased(raised))
+    turn * (1.0 + (ads - 1.0) * crate::aim_pose::eased(raised))
 }
 
 /// The pad's buttons as the key mapping names them (`South` as `A`,

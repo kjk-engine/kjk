@@ -1673,7 +1673,7 @@ pub struct CameraAim(pub [i8; 3]);
 
 /// The player's command in `kjk play`: the mouse looks, WASD moves (or the
 /// pad's stick, as far as it is pushed: `pad::step`), space
-/// jumps, C or Ctrl crouches, Shift walks (JA's client sends 64 for a
+/// jumps, C crouches, Shift walks (JA's client sends 64 for a
 /// walk); E is the target's (`target_view`: its chosen action, a revive
 /// among them), not the use bit; the left mouse button attacks, the right
 /// one (each rebinds as a key does) is the weapon's other mode (a throw or

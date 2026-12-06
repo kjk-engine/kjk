@@ -426,7 +426,7 @@ enum Command {
     },
     /// Play: a KOTOR character on a stage, moving as a JA player,
     /// with JA's third-person camera. Mouse to look, WASD to move, space to
-    /// jump, C or Ctrl to crouch (while running: roll), Shift to walk, E to
+    /// jump, C to crouch (while running: roll), Shift to walk, E to
     /// use (open a door), the left button to attack, the right one for the
     /// weapon's other mode (a blaster's feat special), ] and [ to pick the
     /// hand, L to cycle the saber style, 1 to 9 and 0 to use the ten slots of the

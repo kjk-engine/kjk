@@ -824,14 +824,10 @@ pub(crate) fn project(
         .zip(own.as_deref())
         .and_then(|(presented, own)| presented.0.current().body(own.0)?.player)
         .map(|me| Vec3::from_array(sim::combat::mind::crosshair(&me)) * collision::UNIT);
-    // The Reticle options "Interaction reticle on enemies" and
+    // The Reticle options "Reticle on enemies" and
     // "Interaction reticle on non-enemies".
     let on_foes = ui::draw::kjk_option(&ui.vm.settings, ui::draw::ENEMY_RETICLE);
     let on_others = ui::draw::interact_reticle(&ui.vm.settings);
-    // The Reticle Settings options "Off-screen interactable arrow indicator
-    // on non-enemies" and "on enemies".
-    let arrow_foes = ui::draw::kjk_option(&ui.vm.settings, ui::draw::ENEMY_OFFSCREEN_ARROW);
-    let arrow_others = ui::draw::offscreen_arrow(&ui.vm.settings);
     // The Reticle option "Vanilla Reticle Appearance With Non-enemies".
     // While it is off, such a target has a glow round its outline in the
     // reticle's place (`target_glow`).
@@ -867,7 +863,7 @@ pub(crate) fn project(
     let game = |at: Vec3| (crate::scene::game_to_bevy().inverse() * at).to_array();
     // The reticle marks what may be used or talked to, while
     // "Interaction reticle on non-enemies" is on (it is unless set off).
-    // A foe has one only while "Interaction reticle on enemies" is on.
+    // A foe has one only while "Reticle on enemies" is on.
     let shown = if target.hostile {
         on_foes || lock_point.is_some()
     } else {
@@ -962,14 +958,10 @@ pub(crate) fn project(
         dt_ms,
         |body| reticle_on_screen(body, &cameras),
     );
-    // The off-screen arrow, while the target has a reticle or a glow and its
-    // arrow option is on.
-    let arrow_on = shown
-        && if target.hostile {
-            arrow_foes
-        } else {
-            arrow_others
-        };
+    // The off-screen arrow, while the target has a reticle or a glow: for a
+    // non-enemy while "Interaction reticle on non-enemies" is on, for an
+    // enemy while "Reticle on enemies" is on or it is locked onto.
+    let arrow_on = shown;
     let arrow_body = targeted.object.and(body).filter(|_| arrow_on);
     if arrow_state.object != targeted.object {
         *arrow_state = ArrowState {

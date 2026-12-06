@@ -1,8 +1,11 @@
-//! Aim assist for a controller with a gun in hand.
+//! Aim assist for a controller with a gun in hand, or a held Force power
+//! under way.
 //!
 //! Aim assist helps a player who aims with a controller's right stick. It
 //! never helps the mouse. It only works while the character the player
-//! moves holds a blaster. It has three parts, each tuned on the controller
+//! moves holds a blaster, or holds a Force power (a channel: lightning,
+//! drain), which it helps as a gun raised to aim down its sights. It has
+//! three parts, each tuned on the controller
 //! options' Aim Assist Tuning page (`AimAssistTune`).
 //!
 //! * Friction. While the reticle is over or near an enemy, the right stick
@@ -79,25 +82,88 @@ pub struct AimAssistTune {
     pub debug: bool,
 }
 
-/// Each setting of aim assist and its default. Aim assist is on. It helps
-/// with an enemy up to 10 metres away from the hip and up to 30 metres
-/// away down the sights.
-pub(crate) const DEFAULTS: [(&str, &str); 10] = [
+/// Each setting of aim assist and its default, after Battlefield and Call of
+/// Duty (neither publishes its numbers): a strong slowdown on an enemy
+/// (friction), a strong pull along with one that moves (magnetism, their
+/// sticky or rotational aim) and a firm snap down the sights. Aim assist is
+/// on. It helps with an enemy up to 15 metres away from the hip and up to
+/// 50 metres away down the sights.
+pub(crate) const DEFAULTS: [(&str, &str); 11] = [
     (ON, "true"),
-    (HIP_RANGE, "10"),
-    (ADS_RANGE, "30"),
-    (INNER_CONE, "3"),
-    (OUTER_CONE, "10"),
-    (FRICTION, "0.65"),
-    (MAGNETISM, "0.35"),
-    (SNAP, "0.2"),
+    (PRESET, "default"),
+    (HIP_RANGE, "15"),
+    (ADS_RANGE, "50"),
+    (INNER_CONE, "4"),
+    (OUTER_CONE, "12"),
+    (FRICTION, "0.5"),
+    (MAGNETISM, "0.5"),
+    (SNAP, "0.25"),
     (HEAD_BIAS, "0"),
     (DEBUG, "false"),
 ];
 
+/// The setting naming the aim assist preset the tuning matches (`PRESETS`),
+/// `custom` when none does. Setting it sets the preset's values.
+pub(crate) const PRESET: &str = ui::screens::options::AIM_PRESET;
+
+/// The settings a preset sets.
+const PRESET_KEYS: [&str; 7] = [
+    HIP_RANGE, ADS_RANGE, INNER_CONE, OUTER_CONE, FRICTION, MAGNETISM, SNAP,
+];
+
+/// Aim assist's presets, each its values of `PRESET_KEYS` in order.
+/// Default is `DEFAULTS`. High helps further away, in wider cones, with
+/// more friction, magnetism and a wider snap. Low helps nearer, in narrower
+/// cones, with less of each and a shorter snap. Just Sensitivity only slows
+/// the stick over an enemy (the friction), with no magnetism and no snap.
+const PRESETS: [(&str, [&str; 7]); 4] = [
+    ("default", ["15", "50", "4", "12", "0.5", "0.5", "0.25"]),
+    ("high", ["20", "50", "6", "15", "0.4", "0.75", "0.25"]),
+    ("low", ["10", "30", "3", "10", "0.65", "0.25", "0.15"]),
+    ("sensitivity", ["15", "50", "4", "12", "0.5", "0", "0"]),
+];
+
+/// The settings preset `name` sets (none for `custom` or a name no preset
+/// has).
+pub(crate) fn preset_values(name: &str) -> Option<[(&'static str, &'static str); 7]> {
+    let (_, values) = PRESETS.iter().find(|(preset, _)| *preset == name)?;
+    Some(std::array::from_fn(|i| (PRESET_KEYS[i], values[i])))
+}
+
+/// Whether `key` is one a preset sets (moving it names the preset again).
+pub(crate) fn in_preset(key: &str) -> bool {
+    PRESET_KEYS.contains(&key)
+}
+
+/// The preset the tuning as `value` reads it matches, `custom` when none
+/// does. An unset value reads as its default.
+pub(crate) fn preset_named<'a>(value: impl Fn(&str) -> Option<&'a str>) -> &'static str {
+    let read = |key: &str| {
+        value(key)
+            .or_else(|| {
+                DEFAULTS
+                    .iter()
+                    .find(|(name, _)| *name == key)
+                    .map(|(_, default)| *default)
+            })
+            .and_then(|text| text.trim().parse::<f32>().ok())
+    };
+    PRESETS
+        .iter()
+        .find(|(_, values)| {
+            PRESET_KEYS.iter().zip(values).all(|(key, wanted)| {
+                read(key)
+                    .zip(wanted.parse::<f32>().ok())
+                    .is_some_and(|(set, wanted)| (set - wanted).abs() < 1e-3)
+            })
+        })
+        .map_or("custom", |(name, _)| name)
+}
+
 /// The settings the Aim Assist Tuning page's Default button puts back.
-pub(crate) const TUNING_KEYS: [&str; 9] = [
-    HIP_RANGE, ADS_RANGE, INNER_CONE, OUTER_CONE, FRICTION, MAGNETISM, SNAP, HEAD_BIAS, DEBUG,
+pub(crate) const TUNING_KEYS: [&str; 10] = [
+    PRESET, HIP_RANGE, ADS_RANGE, INNER_CONE, OUTER_CONE, FRICTION, MAGNETISM, SNAP, HEAD_BIAS,
+    DEBUG,
 ];
 
 impl Default for AimAssistTune {
@@ -433,11 +499,17 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
     let swap = scene.swap.as_ref()?;
     let snapshot = presented.0.current();
     let level = &swap.level;
-    // Only a gun is helped.
-    if !crate::sim_host::InHand::of(snapshot, level, seat).blaster {
+    let me = snapshot.standing(seat)?;
+    // A held Force power under way (a channel: lightning, drain) is helped
+    // as a gun raised to aim down its sights is, whatever is in hand.
+    let channelling = me
+        .fighter
+        .as_ref()
+        .is_some_and(|fighter| fighter.force.channel.is_some());
+    // Otherwise only a gun is helped.
+    if !channelling && !crate::sim_host::InHand::of(snapshot, level, seat).blaster {
         return None;
     }
-    let me = snapshot.standing(seat)?;
     let player = me.player.as_ref()?;
     // The look that made the camera: the presented tick's command.
     let shown = Vec2::new(
@@ -449,7 +521,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
     // round with it).
     let head_of_player = Vec3::from_array(sim::combat::mind::eye(player)) * collision::UNIT;
     let fighter = me.fighter.as_ref()?;
-    let raised = fighter.shooting.aim_share() > 0.0;
+    let raised = channelling || fighter.shooting.aim_share() > 0.0;
     let range = if raised {
         tune.max_range_ads
     } else {

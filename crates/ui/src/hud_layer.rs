@@ -365,7 +365,7 @@ impl Hud {
     /// The reticle round the target for a window of `window` pixels, in the
     /// HUD's frame as placed for the window (`hud::interaction_reticle`), while
     /// there is a target in sight that is not hostile, or a hostile one while
-    /// the Reticle option "Interaction reticle on enemies" is on or the player
+    /// the Reticle option "Reticle on enemies" is on or the player
     /// is locked on to it. It is the campaign's own reticle texture: a ring in
     /// KOTOR 1, a square with a gap in each side in KOTOR 2, red on a foe. A
     /// foe's is drawn in the style of the Reticle option "Enemy reticle style"

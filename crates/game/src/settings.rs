@@ -558,7 +558,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 66] = [
         Action::SwapShoulder,
         "swap_shoulder",
         "Swap camera shoulder",
-        None,
+        Some(Input::Key(KeyCode::ControlLeft)),
         false,
     ),
     (
@@ -1045,10 +1045,11 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 78] = [
+const DEFAULTS: [(&str, &str); 77] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
-    (ui::screens::options::ADS_SENSITIVITY, "1"),
+    (ui::screens::options::ADS_SENSITIVITY, "0.78"),
+    (ui::screens::options::LOOK_CURVE, "nonlinear"),
     ("pad.invert", "false"),
     ("pad.deadzone", "0.15"),
     ("pad.rumble", "true"),
@@ -1105,9 +1106,7 @@ const DEFAULTS: [(&str, &str); 78] = [
     (ui::draw::RETICLE_GRENADE, "true"),
     (ui::draw::INTERACTION_STEPPING, "true"),
     (ui::draw::INTERACT_RETICLE, "true"),
-    (ui::draw::OFFSCREEN_ARROW, "true"),
     (ui::draw::ENEMY_RETICLE, "false"),
-    (ui::draw::ENEMY_OFFSCREEN_ARROW, "false"),
     (ui::draw::INTERACT_RETICLE_STYLE, "vanilla"),
     (ui::draw::LOCK_RETICLE_STYLE, "dot"),
     (AUTOSAVE, "true"),
@@ -1269,14 +1268,26 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// and Saber style and the camera's orbit lost the right stick's click. All
 /// three have no default binding now. Layout 11 takes those buttons for
 /// Lock-On in a file that layout 10 left with Lock-On unbound, because the
-/// three still held them (`lock_on_buttons`).
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "11");
+/// three still held them (`lock_on_buttons`). Layout 12 gave those three new defaults
+/// (`ADDED_12`): Swap camera shoulder on the left Ctrl, and on the
+/// controller the camera's orbit on LB with the D-pad's left and Saber
+/// style on LB with its right. A file that leaves one unbound takes it,
+/// unless another action holds it there.
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "12");
 
 /// The settings' names of the actions layout 9 added.
 const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
 
 /// The settings' names of the actions layout 10 added.
 const ADDED_10: [&str; 1] = ["lock_on"];
+
+/// The actions layout 12 gave a default binding, which layout 10 had left
+/// with none: each with the devices it gained one on.
+const ADDED_12: [(&str, &[&str]); 3] = [
+    ("swap_shoulder", &["key."]),
+    ("orbit", &["pad."]),
+    ("saber_style", &["pad."]),
+];
 
 /// The settings' names of the action bar slots that layout 6 added.
 const ADDED_SLOTS: [&str; 4] = ["bar_7", "bar_8", "bar_9", "bar_10"];
@@ -1364,6 +1375,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
         "options_controller" => &[
             "pad.sensitivity",
             ui::screens::options::ADS_SENSITIVITY,
+            ui::screens::options::LOOK_CURVE,
             "pad.invert",
             "pad.deadzone",
             "pad.rumble",
@@ -1415,11 +1427,9 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::INTERACTION_STEPPING,
             ui::draw::INTERACT_RETICLE,
             ui::draw::INTERACT_RETICLE_STYLE,
-            ui::draw::OFFSCREEN_ARROW,
             ui::draw::ENEMY_RETICLE,
             ui::draw::ENEMY_RETICLE_STYLE,
             ui::draw::LOCK_RETICLE_STYLE,
-            ui::draw::ENEMY_OFFSCREEN_ARROW,
             ui::draw::RETICLE_AWAY,
             ui::draw::RETICLE_MELEE,
             ui::draw::RETICLE_BLASTER,
@@ -1779,6 +1789,27 @@ impl Settings {
             }
             return;
         }
+        // Aim assist's preset sets its tuning (Custom moves none); a tuning
+        // value changed names the preset it matches again.
+        if key == crate::aim_assist::PRESET {
+            for (name, set) in crate::aim_assist::preset_values(value)
+                .into_iter()
+                .flatten()
+            {
+                self.values.insert(name.into(), set.into());
+            }
+            self.values.insert(key.into(), value.into());
+            self.save();
+            return;
+        }
+        if crate::aim_assist::in_preset(key) {
+            self.values.insert(key.into(), value.into());
+            let preset = crate::aim_assist::preset_named(|name| self.value(name));
+            self.values
+                .insert(crate::aim_assist::PRESET.into(), preset.into());
+            self.save();
+            return;
+        }
         // A camera's preset sets its sliders (Custom, the cycle's last,
         // moves none); a slider moved names its camera's preset again.
         if let Some(profile) = camera_tune::preset_of(key) {
@@ -1986,7 +2017,7 @@ impl Settings {
     pub fn pad(&self) -> crate::pad::PadFeel {
         let on = |key: &str| self.values.get(key).is_none_or(|value| value != "false");
         crate::pad::PadFeel {
-            turn: 80.0 + 240.0 * self.fraction("pad.sensitivity", 0.5),
+            turn: crate::pad::TURN * (0.4 + 1.2 * self.fraction("pad.sensitivity", 0.5)),
             invert: self.values.get("pad.invert").is_some_and(|v| v == "true"),
             dead: self
                 .values
@@ -2000,7 +2031,13 @@ impl Settings {
                 .values
                 .get(ui::screens::options::ADS_SENSITIVITY)
                 .and_then(|value| value.parse::<f32>().ok())
-                .map_or(1.0, |ads| ads.clamp(0.2, 2.0)),
+                .filter(|ads| ads.is_finite())
+                .map_or(crate::pad::ADS, |ads| ads.clamp(0.2, 2.0)),
+            curve: crate::pad::LookCurve::named(
+                self.values
+                    .get(ui::screens::options::LOOK_CURVE)
+                    .map_or("nonlinear", String::as_str),
+            ),
         }
     }
 
@@ -2313,13 +2350,13 @@ const STICK: [Action; 5] = [
 /// moments never meet (a ready check's Ready and a join request's Accept;
 /// following while watching and ending a join request) or a screen takes
 /// one (Leave, on a conversation or a watched pazaak table), or a tap is
-/// one and a hold the other (a pad's R3: Saber style tapped, the camera's
-/// orbit held, `pad::TAP_ON_ORBIT`), or what is in hand picks one (the
-/// right mouse button blocks under the duel rules with a lit lightsaber,
-/// and is the alternate attack otherwise, `sim_host::share_button`). The
-/// weapon in hand also picks between Aim and the actions on the right mouse
-/// button, because a blaster ignores the alternate attack and only a blade
-/// blocks. A rebinding swaps with every other action on the binding asked
+/// one and a hold the other (Saber style tapped and the camera's orbit held
+/// on one chord a player gives both, `pad::TAP_ON_ORBIT`), or what is in
+/// hand picks one (the right mouse button blocks under the duel rules with
+/// a lit lightsaber, and is the alternate attack otherwise,
+/// `sim_host::share_button`). The weapon in hand also picks between Aim
+/// and the actions on the right mouse button, because a blaster ignores
+/// the alternate attack and only a blade blocks. A rebinding swaps with every other action on the binding asked
 /// for.
 pub(crate) const SHARES: [[Action; 2]; 8] = [
     [Action::AltAttack, Action::Block],
@@ -2531,6 +2568,19 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     }
     if saved < 11 {
         lock_on_buttons(read);
+    }
+    if saved < 12 {
+        for (name, prefixes) in ADDED_12 {
+            // Unbound by layout 10, it is named `none`: dropped, it takes
+            // its default below where that is free.
+            for prefix in prefixes {
+                let setting = format!("{prefix}{name}");
+                if read.get(&setting).is_some_and(|value| value == UNBOUND) {
+                    read.remove(&setting);
+                }
+            }
+            place_defaults(read, |placed| placed == name, prefixes);
+        }
     }
     // A slot that layout 6 added takes its default key, unless another
     // action of the file is on that key. Then the slot is left unbound. The

@@ -92,6 +92,17 @@ const FLICK_CONE_DEG: f32 = 45.0;
 /// difference (`LockOn::orbit`).
 const GIVE_YAW_DEG: f32 = 4.2;
 
+/// How much of the turn from the character's back that the line over the
+/// shoulder to the enemy asks of the camera it takes (`steer`): a share, so
+/// the camera stays nearer behind the character's back and the enemy stands
+/// a little off the middle of the screen, on the shoulder's other side. And
+/// the most it ever turns from behind the back (degrees): close by, or with
+/// the enemy and the character moving apart across the screen, the line
+/// over the shoulder swings far round, and the camera would end up beside
+/// the character.
+const BEHIND_SHARE: f32 = 0.5;
+const MOST_AROUND_DEG: f32 = 15.0;
+
 /// How far toward the screen's edges (shares of the way from the middle)
 /// an enemy the lock went to may stand for the camera to hold still, the
 /// reticle alone moving: one in sight next to the enemy before, however
@@ -135,6 +146,13 @@ const DRIFT_RATE: f32 = 0.6;
 /// screen and not near its bottom.
 const LIFT_DEG: f32 = 0.0;
 const LIFT_RANGE_M: f32 = 6.0;
+
+/// The furthest down (degrees) the lock tilts the view: the camera, which
+/// rises behind the character as the view tilts down, goes no higher than
+/// this puts it. An enemy close by that this leaves low on the screen is
+/// kept on it by the camera standing further back (`play_view`'s
+/// `lock_reach`), not by looking down onto it from above.
+const STEEPEST_DOWN_DEG: f32 = 10.0;
 
 /// A creature this tall or taller (metres) has four lock points
 /// (`points`).
@@ -890,6 +908,14 @@ fn steer(
     let target = sim::math::scale(point.at, 1.0 / collision::UNIT);
     let (pitch, sight_yaw) = sim::combat::mind::aim(sim::combat::mind::crosshair(&ps), target);
     let (_, yaw) = sim::combat::mind::aim(ps.origin, target);
+    // The line over the shoulder, turned back toward the character's back
+    // (`BEHIND_SHARE`) and never further round than `MOST_AROUND_DEG`.
+    // Only where the camera aims is held so; the camera itself eases there
+    // (`camera_follow`), so it never takes up the line's small jumps (the
+    // ticks the character moves in, the lock point swaying with the enemy).
+    let sight_yaw = yaw
+        + (sim::combat::mind::turn(sight_yaw, yaw) * BEHIND_SHARE)
+            .clamp(-MOST_AROUND_DEG, MOST_AROUND_DEG);
     // The camera keeps its own yaw, following the line from the crosshair
     // (the camera's own line, over the shoulder) to the enemy with its give
     // (`camera_follow`), so the enemy stands in the middle of the screen
@@ -959,7 +985,8 @@ fn steer(
     let pitch = eye
         .pitch_off(point.at)
         .map_or(pitch, |off| ps.view[0] + off);
-    lock.aim = Some(Vec2::new(pitch - lift(away(point.at)), yaw));
+    let pitch = (pitch - lift(away(point.at))).min(STEEPEST_DOWN_DEG);
+    lock.aim = Some(Vec2::new(pitch, yaw));
     lock.point = Some(point.at);
     note(&mut facts, &dump_due, &lock);
 }
@@ -995,6 +1022,8 @@ fn note(facts: &mut DumpFacts, dump_due: &DumpDue, lock: &LockOn) {
             "part": lock.locked.map(|locked| format!("{:?}", locked.part)),
             "point": lock.point,
             "aim": lock.aim.map(|aim| [aim.x, aim.y]),
+            "camera_yaw": lock.camera_yaw,
+            "orbit": lock.orbit,
         }),
     );
 }

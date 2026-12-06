@@ -513,7 +513,7 @@ pub fn low_health_vignette(settings: &std::collections::BTreeMap<String, String>
     settings.get(LOW_HEALTH_VIGNETTE).map(String::as_str) != Some("false")
 }
 
-/// The setting of kjk's Reticle option "Interaction reticle on enemies":
+/// The setting of kjk's Reticle option "Reticle on enemies":
 /// `true` draws the reticle round a hostile target too, in the games' red
 /// (`screens::hud::interaction_reticle_texture`). `false` draws it only
 /// round what the player may use or talk to. It is off unless set.
@@ -569,27 +569,6 @@ pub fn interact_reticle(settings: &std::collections::BTreeMap<String, String>) -
     settings.get(INTERACT_RETICLE).map(String::as_str) != Some("false")
 }
 
-/// The setting of kjk's Reticle Settings option "Off-screen interactable
-/// arrow indicator on non-enemies". `false` takes away the small arrow at
-/// the side of the screen that points to a target off the screen that is
-/// not hostile. The arrow shows only while "Interaction reticle on
-/// non-enemies" is on too. It is on unless the setting says `false`
-/// (`offscreen_arrow`).
-pub const OFFSCREEN_ARROW: &str = "display.offscreen_arrow";
-
-/// The setting of kjk's Reticle Settings option "Off-screen interactable
-/// arrow indicator on enemies". `true` draws the arrow for a hostile target
-/// off the screen too, in the combat reticle's red. The arrow shows only
-/// while "Interaction reticle on enemies" is on too. It is off unless the
-/// setting says `true` (`kjk_option`).
-pub const ENEMY_OFFSCREEN_ARROW: &str = "display.enemy_offscreen_arrow";
-
-/// Whether "Off-screen interactable arrow indicator on non-enemies" is on
-/// in `settings`: on unless its setting says `false`.
-pub fn offscreen_arrow(settings: &std::collections::BTreeMap<String, String>) -> bool {
-    settings.get(OFFSCREEN_ARROW).map(String::as_str) != Some("false")
-}
-
 /// The setting of kjk's Reticle Settings option "Interaction Stepping".
 /// `false` turns off stepping from the target to the other objects in
 /// reach with Swap to previous and next interaction and the mouse wheel.
@@ -619,10 +598,10 @@ pub fn vanilla_reticle(settings: &std::collections::BTreeMap<String, String>) ->
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is
 /// off unless its setting says `true`, so that an unset setting behaves as
 /// KOTOR 2 does. kjk's settings file starts with all of them on but
-/// `ENEMY_RETICLE` and `ENEMY_OFFSCREEN_ARROW` (`settings::DEFAULTS` in the
-/// game), as they suit its real-time play. `INTERACT_RETICLE`,
-/// `OFFSCREEN_ARROW` and `INTERACTION_STEPPING` are read the other way
-/// (`interact_reticle`, `offscreen_arrow`, `interaction_stepping`).
+/// `ENEMY_RETICLE` (`settings::DEFAULTS` in the
+/// game), as it suits its real-time play. `INTERACT_RETICLE`
+/// and `INTERACTION_STEPPING` are read the other way (`interact_reticle`,
+/// `interaction_stepping`).
 pub fn kjk_option(settings: &std::collections::BTreeMap<String, String>, key: &str) -> bool {
     settings.get(key).map(String::as_str) == Some("true")
 }

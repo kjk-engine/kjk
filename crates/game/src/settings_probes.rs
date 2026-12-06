@@ -1039,9 +1039,12 @@ fn chords_read() -> Result<String, String> {
 
 /// A file of layout 10 with Lock-On unbound, its buttons still on the old
 /// actions: Lock-On takes the middle mouse button and the right stick's
-/// click, and Swap camera shoulder, Saber style and the orbit are left
-/// unbound. In a second file, a Swap camera shoulder the player moved
-/// keeps its key, and a Lock-On the player bound keeps its button.
+/// click, and Swap camera shoulder, Saber style and the orbit take layout
+/// 12's defaults (no setting: the left Ctrl, LB with the D-pad's right and
+/// LB with its left). In a second file, a Swap camera shoulder and a Saber
+/// style the player moved keep their bindings, and a Lock-On the player
+/// bound keeps its button. In a third, of layout 11, a Crouch the player
+/// put on the left Ctrl keeps it, and Swap camera shoulder stays unbound.
 fn lock_on_takes_buttons() -> Result<String, String> {
     let file = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
         pairs
@@ -1067,20 +1070,28 @@ fn lock_on_takes_buttons() -> Result<String, String> {
         ("pad.orbit", "RightThumb"),
     ]);
     relayout(&mut moved);
+    let mut ctrl = file(&[
+        ("keys.layout", "11"),
+        ("key.crouch", "ControlLeft"),
+        ("key.swap_shoulder", "none"),
+    ]);
+    relayout(&mut ctrl);
     let got = |read: &BTreeMap<String, String>, key: &str| read.get(key).cloned();
     let some = |value: &str| Some(value.to_string());
     check(
         got(&old, "key.lock_on") == some("MouseMiddle")
-            && got(&old, "key.swap_shoulder") == some(UNBOUND)
+            && got(&old, "key.swap_shoulder").is_none()
             && got(&old, "pad.lock_on") == some("RightThumb")
-            && got(&old, "pad.saber_style") == some(UNBOUND)
-            && got(&old, "pad.orbit") == some(UNBOUND)
+            && got(&old, "pad.saber_style").is_none()
+            && got(&old, "pad.orbit").is_none()
             && got(&moved, "key.lock_on") == some("KeyQ")
             && got(&moved, "key.swap_shoulder") == some("MouseMiddle")
             && got(&moved, "pad.lock_on") == some("RightThumb")
             && got(&moved, "pad.saber_style") == some("LB+North")
-            && got(&moved, "pad.orbit") == some(UNBOUND),
-        format!("old {old:?}; moved {moved:?}"),
+            && got(&moved, "pad.orbit").is_none()
+            && got(&ctrl, "key.crouch") == some("ControlLeft")
+            && got(&ctrl, "key.swap_shoulder") == some(UNBOUND),
+        format!("old {old:?}; moved {moved:?}; ctrl {ctrl:?}"),
     )
 }
 

@@ -197,6 +197,10 @@ pub struct Picking {
     /// The degrees a run's commands turn the view by next frame (`ui look
     /// RIGHT DOWN`): x to the right, y down, as `Look::turn` takes them.
     look_by_script: Vec2,
+    /// The right stick a run's commands hold (`ui stick RIGHT UP`, each -1 to
+    /// 1), read as a pad's stick is (`pad::sample`): its dead middle, the
+    /// look curve and the boost at its edge. None while it rests.
+    stick_by_script: Option<Vec2>,
     /// How far a run's commands turned the view as the player would with
     /// the mouse (`ui look RIGHT DOWN`, degrees) since the last frame. Like
     /// the mouse's turn, it counts toward taking the camera back from a turn
@@ -282,6 +286,11 @@ impl Picking {
         (alpha > 0.0).then(|| (*on, words.clone(), alpha))
     }
 
+    /// The right stick a run's commands hold (`ui stick`), if any.
+    pub(crate) fn stick_by_script(&self) -> Option<Vec2> {
+        self.stick_by_script
+    }
+
     /// A run's commands hold keys, which a headless run has otherwise none of.
     pub(crate) fn keys_scripted(&self) -> bool {
         self.keys_scripted
@@ -333,6 +342,13 @@ impl Picking {
                 (Ok(right), Ok(down)) if right.is_finite() && down.is_finite() => {
                     self.look_by_script += Vec2::new(right, down);
                     self.looked_by_script += Vec2::new(right, down).length();
+                }
+                _ => return false,
+            },
+            ["stick", right, up] => match (right.parse::<f32>(), up.parse::<f32>()) {
+                (Ok(right), Ok(up)) if right.is_finite() && up.is_finite() => {
+                    let stick = Vec2::new(right, up).clamp_length_max(1.0);
+                    self.stick_by_script = (stick != Vec2::ZERO).then_some(stick);
                 }
                 _ => return false,
             },
