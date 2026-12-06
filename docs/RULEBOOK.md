@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `0c02739a4e869f4e`.
+Edition `a212b84d528f79e2`.
 
 ## Contents
 
@@ -775,22 +775,23 @@ Power Attack, Critical Strike or Flurry. Each press moves on to the next
 feat the character knows, and then to no feat. Every punch uses the chosen
 feat. Flurry makes every punch come sooner, under both rule sets.
 
-Under the Advanced rules, a character with no weapon can also kick. Press
-[Kick] right after a punch to follow it with a spinning kick. The player can
-press [Kick] from the moment the fist is fully out until
+Under the Advanced rules, a character with no weapon can also kick with [Kick]
+or [Alt attack], on the ground or in the air. Press
+[Kick] or [Alt attack] right after a punch to follow it with a spinning kick. The player can
+press it from the moment the fist is fully out until
 0.3 seconds after the punch ends. This works whether or not
 the punch hit anyone. The spinning kick hits
 every enemy around the character. The next punch waits until the spinning
 kick is over. A spinning kick after a punch never adds a second blow of
 that punch.
 
-Press [Kick] with [Strafe left] or [Strafe right] while another character
+Press [Kick] or [Alt attack] with [Strafe left] or [Strafe right] while another character
 stands on each side of the kicking character, within
 2.5 meters. The kicking character then does a split
 kick, which kicks both of them at once, whether they are enemies or
 companions. The split
 kick plays at 60% of its normal speed. Every
-kick, the spinning kick and the split kick included, uses up
+kick, the spinning kick, the split kick and the four air kicks included, uses up
 40 Stamina. A kick with no weapon in hand also deals
 the character's Strength modifier and Unarmed Specialist dice as extra
 damage. Under Jedi Academy's rules, a character with
@@ -799,7 +800,7 @@ no weapon cannot kick.
 ### <a id="controls-grab"></a>Grabs (Advanced rules)
 
 Under the Advanced rules, a character with no weapon in hand grabs the enemy
-in front with [Alt attack]. The enemy must stand within a punch's reach. A
+in front with [Saber throw/kata/ranged feat]. The enemy must stand within a punch's reach. A
 grab uses 40 Stamina, and a character with less cannot
 grab. Beasts and droids cannot be grabbed.
 
@@ -811,7 +812,7 @@ leaves the character stumbling for a moment, unable to act.
 
 A grab that holds plays a finisher on both characters. A movement key picks
 the finisher. The key held when the grab reaches the enemy picks it. When
-no key is held then, the key held when [Alt attack] was pressed picks it.
+no key is held then, the key held when [Saber throw/kata/ranged feat] was pressed picks it.
 When no key is held at either moment, the first finisher plays. No key or
 [Forward] punches the enemy and knocks it down. [Strafe left] or
 [Strafe right] catches its kick by the foot, swings it over and slams it to
@@ -13971,7 +13972,7 @@ A kick against an actively guarding NPC breaks its guard 60% of the time. An NPC
 
 ### <a id="duel-grab"></a>Grabs
 
-Under the Advanced rules, a character with no weapon in hand grabs the enemy in front with the alternate attack button. A grab that holds plays one of Jedi Academy's three grapple finishers on both characters. Each blow of a finisher deals one unarmed hit's damage, and the finisher ends with the victim on the ground. While a finisher plays, no other attack, Force power or script knocks either character down, pushes them or plays another animation on them. Other attacks still deal their damage.
+Under the Advanced rules, a character with no weapon in hand grabs the enemy in front with the Saber throw/kata/ranged feat button. A grab that holds plays one of Jedi Academy's three grapple finishers on both characters. Each blow of a finisher deals one unarmed hit's damage, and the finisher ends with the victim on the ground. While a finisher plays, no other attack, Force power or script knocks either character down, pushes them or plays another animation on them. Other attacks still deal their damage.
 
 <a id="duel-grab-hurt-below-pct"></a>**Hurt Enough to Grab** = **40%** · `duel.grab.hurt_below_pct`
 

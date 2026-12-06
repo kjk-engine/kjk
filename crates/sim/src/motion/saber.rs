@@ -882,6 +882,26 @@ impl Move<'_, '_> {
             || meter::can_kick_with_rules(i32::from(arms.fighter.saber.duel.points), self.rules)
     }
 
+    /// The kick to play for `kick` when airborne: its air version when high
+    /// enough above the ground (`air_kick_above`), the ground kick just before
+    /// landing (`ground_kick_above`), or `None` in between.
+    pub(super) fn airborne_kick(&mut self, kick: SaberMove) -> Option<SaberMove> {
+        let legs = self.ps.legs;
+        let specials = &self.rules.saber_moves.specials;
+        let above = self.ground_below();
+        let vz = self.ps.velocity[2];
+        if (!is_flip(legs.anim) || legs.timer <= 0)
+            && above > specials.air_kick_above
+            && above > -vz - specials.air_kick_above
+        {
+            Some(in_the_air(kick))
+        } else if above > specials.ground_kick_above || vz >= 0.0 {
+            None
+        } else {
+            Some(kick)
+        }
+    }
+
     /// The staff's kick from ready: the keys' kick on the ground; in the
     /// air its air version when high enough, or the ground kick when
     /// about to land.
@@ -901,19 +921,7 @@ impl Move<'_, '_> {
         if self.on_ground() {
             return Some(kick);
         }
-        let specials = &self.rules.saber_moves.specials;
-        let above = self.ground_below();
-        let vz = self.ps.velocity[2];
-        if (!is_flip(legs.anim) || legs.timer <= 0)
-            && above > specials.air_kick_above
-            && above > -vz - specials.air_kick_above
-        {
-            Some(in_the_air(kick))
-        } else if above > specials.ground_kick_above || vz >= 0.0 {
-            None
-        } else {
-            Some(kick)
-        }
+        self.airborne_kick(kick)
     }
 
     /// Whether the style's kata can start: standing ready (or starting a

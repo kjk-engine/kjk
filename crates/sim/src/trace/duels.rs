@@ -514,6 +514,10 @@ fn button_names(word: &str) -> Result<(u16, u8), String> {
                 holds |= crate::input::holds::FEAT;
                 0
             }
+            "grab" => {
+                holds |= crate::input::holds::GRAB;
+                0
+            }
             "walk" => buttons::WALKING,
             "use" => buttons::USE,
             "style" => buttons::SABER_STYLE,
@@ -536,6 +540,7 @@ fn hold_names(word: &str) -> Result<u8, String> {
             "kick" => crate::input::holds::KICK,
             "aim" => crate::input::holds::AIM,
             "feat" => crate::input::holds::FEAT,
+            "grab" => crate::input::holds::GRAB,
             other => return Err(format!("no hold {other}")),
         };
     }

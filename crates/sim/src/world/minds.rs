@@ -2824,7 +2824,8 @@ fn scene_attack(
 fn grab_if_hurt(mut command: Command, target: &Seen, grabs: bool) -> Command {
     let punches = command.buttons & buttons::ATTACK != 0;
     if grabs && punches && target.hurt && !target.beast && !target.droid {
-        command.buttons = (command.buttons & !buttons::ATTACK) | buttons::ALT_ATTACK;
+        command.buttons &= !buttons::ATTACK;
+        command.holds |= crate::input::holds::GRAB;
     }
     command
 }

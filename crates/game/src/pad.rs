@@ -101,13 +101,14 @@ pub(crate) fn names_rb(chord: &str) -> bool {
 /// (`HELD_UNDER_BLOCK`). The weapon in hand picks which one counts, because
 /// a blaster aims and makes the feat attack, and a blade uses the alternate
 /// attack and attacks while blocking.
-const PAD: [(Action, Chord); 28] = {
+const PAD: [(Action, Chord); 29] = {
     use GamepadButton::*;
     [
         (Action::Attack, alone(RightTrigger2)),
         (Action::AltAttack, alone(LeftTrigger2)),
         (Action::Aim, alone(LeftTrigger2)),
         (Action::DuelAltAttack, shifted(RightTrigger2)),
+        (Action::Kick, shifted(DPadRight)),
         (Action::Jump, alone(South)),
         (Action::Crouch, alone(East)),
         (Action::LeaveTalk, alone(East)),

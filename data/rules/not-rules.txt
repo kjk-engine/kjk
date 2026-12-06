@@ -384,6 +384,7 @@ crates/sim/src/input.rs FORCE_DRAIN  # bit flag: a command button
 crates/sim/src/input.rs FORCE_GRIP  # bit flag: a command button
 crates/sim/src/input.rs FORCE_LIGHTNING  # bit flag: a command button
 crates/sim/src/input.rs FORCE_POWER  # bit flag: a command button
+crates/sim/src/input.rs GRAB  # bit flag: a held command button
 crates/sim/src/input.rs GRENADE  # bit flag: a command button
 crates/sim/src/input.rs KICK  # bit flag: a held command button
 crates/sim/src/input.rs LAUNCHER  # bit flag: a held command button
