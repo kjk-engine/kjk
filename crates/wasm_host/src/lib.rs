@@ -6,9 +6,11 @@
 //! - `validate` checks the module's bytes and refuses a module that could
 //!   keep state the host cannot reset, change a table, import anything but
 //!   the trig functions, or use threads.
-//! - `Guest::load` compiles the module (through the compiled-module cache
-//!   in `crates/store`), runs `init_post_load` once, and saves the image of
-//!   its memory and its mutable globals.
+//! - `Compiled::new` compiles the module (through the compiled-module
+//!   cache in `crates/store`) and links its imports. `Compiled::guest`
+//!   starts a guest from it: it writes the init numbers, runs
+//!   `init_post_load` once, and saves the image of its memory and its
+//!   mutable globals. `Guest::load` does both for one guest.
 //! - `Guest::call` restores that image, writes the inputs, runs one export
 //!   with `CALL_FUEL` units of fuel, and reads the output back. The memory
 //!   and the tables cannot grow during a call.
@@ -32,7 +34,7 @@ pub use adapters::{
     GuestHandle, WasmAiTactic, WasmDamageHook, WasmPowerEffect, WasmSaberMove, WasmStatusEffect,
 };
 pub use fault::ModFault;
-pub use guest::{CALL_FUEL, Guest, INIT_FUEL};
+pub use guest::{CALL_FUEL, Compiled, Guest, INIT_FUEL};
 pub use host::{CACHE_KIND, Host, WASM_STACK_BYTES, WASMTIME_VERSION};
 pub use validate::{
     FEATURES, MOST_EXPORTED_MUTABLE_GLOBALS, MOST_FUNCTIONS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS,

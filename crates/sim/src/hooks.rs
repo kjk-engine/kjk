@@ -39,10 +39,11 @@ use crate::snapshot::SimId;
 
 /// The hooks of a world, one ordered list for each kind.
 ///
-/// The host builds them when it loads a level and puts them in the world
-/// with `SimWorld::set_hooks`, outside any step. No system changes them
-/// during a tick. They are not part of a snapshot or a save, so a world
-/// built from a snapshot or a save has none until the host sets them again.
+/// A world built in a level that has a profile's mods (`Level::with_mods`)
+/// starts with the hooks those mods make (`ModHooks::hooks`). A world built
+/// in any other level starts with none. `SimWorld::set_hooks` replaces them
+/// outside any step. No system changes them during a tick. They are not part
+/// of a snapshot or a save.
 #[derive(Resource, Default)]
 pub struct Hooks {
     pub damage: HookList<dyn DamageHook>,
@@ -61,6 +62,24 @@ impl Hooks {
             && self.tactic.is_empty()
             && self.saber_move.is_empty()
     }
+}
+
+/// The mods of a profile, as a level carries them (`Level::with_mods`). The
+/// game makes one when it opens an install with a mod profile
+/// (`session::mod_hooks::hooks_of`), and every world built in a level that
+/// carries it starts with the hooks it makes. A world built from a snapshot,
+/// a save, a recording or a level change therefore has the profile's hooks
+/// with no other step.
+pub trait ModHooks: Send + Sync {
+    /// The hooks of the profile's mods for one world. Each hook's key has
+    /// its mod's position in the profile's load order as `mod_index`. Each
+    /// call makes hooks of their own, so two worlds never share a hook's
+    /// state, its lock or its faults.
+    fn hooks(&self) -> Hooks;
+
+    /// The digest of the profile, which co-op peers compare and a recording
+    /// keeps (`Recording::profile`).
+    fn digest(&self) -> [u8; 32];
 }
 
 /// The empty lightsaber move list, for a site that runs no hooks.

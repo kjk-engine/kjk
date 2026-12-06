@@ -8,10 +8,17 @@
 //! The install's own `override` folder and the Steam Workshop are left out,
 //! so that other mods on this machine change nothing.
 //!
-//! The checks of the mod hooks (`sim::hooks`) register native hooks in the
-//! worlds they step, as a mod's code would: Sith Bleed's damage hook, the
-//! damage hook of a second mock mod, a status hook and a power hook for the
-//! row, and enemy tactic hooks that bid for a power.
+//! Sith Bleed's lightsaber damage hook is a WASM module, built from the Rust
+//! crate in the mod's `wasm/` folder. The probe copies the mod to a scratch
+//! folder, builds the module there (`kjk mod build`) and loads the copy
+//! through the profile, so every level of the stage has the module's hook
+//! (`sim::Level::mods`). Without the Rust target `wasm32-unknown-unknown`
+//! every check is skipped and says so.
+//!
+//! The other hooks are native Rust that the checks register in the worlds
+//! they step: the damage hook of a second mock mod, a status hook and a
+//! power hook for the row, and enemy tactic hooks that bid for a power. One
+//! check runs a native copy of Sith Bleed's damage hook beside the module's.
 //!
 //! A check that fails because the engine lacks something is marked with
 //! `sim::probe::expected_failure` and the missing piece. Such a check fails
@@ -45,7 +52,7 @@ use vfs::resolver::Resolver;
 
 use crate::modules::ResolverSource;
 use crate::sample_mods::{
-    by_id, caster, resolver, row_cost, saved_and_loaded, scene_start, spells_row, stepped,
+    Scratch, by_id, caster, resolver, row_cost, saved_and_loaded, scene_start, spells_row, stepped,
     vitality, world as scene_world,
 };
 use crate::scenes::{Stage, seat0};
@@ -103,6 +110,10 @@ const SABER_BONUS: (&str, f64) = ("saber_bonus", 10.0);
 const MOCK_ID: &str = "saber-double";
 const MOCK_PERMILLE: u32 = 2000;
 
+/// A native copy of Sith Bleed's damage hook, in the place of a mod, for
+/// the check that compares it with the module's hook.
+const NATIVE_ID: &str = "sith-bleed-native";
+
 /// The test status hook drains 10 vitality points a second (one hundredth
 /// of a point each millisecond) from a character the power bleeds, on top
 /// of the bleed.
@@ -139,6 +150,9 @@ type Script<'a> = dyn FnMut(u64) -> (u16, u16, i8) + 'a;
 /// file defines. The scenes that several checks read are stepped once, when
 /// the first of those checks asks for them.
 struct Bleed {
+    /// The copy of the mod's folder with its built module.
+    folder: Scratch,
+    loaded: Arc<LoadedProfile>,
     resolver: Resolver,
     stage: Stage,
     target: usize,
@@ -192,7 +206,7 @@ type Case = fn(&Bleed) -> Ran;
 
 /// The checks: a name, the check, and for a check that fails because the
 /// engine lacks something, the missing piece.
-const CASES: [(&str, Case, Option<&str>); 26] = [
+const CASES: [(&str, Case, Option<&str>); 29] = [
     ("row", row, None),
     ("compiles", compiles, None),
     ("script", script, None),
@@ -210,6 +224,7 @@ const CASES: [(&str, Case, Option<&str>); 26] = [
     ("two_mods", two_mods, None),
     ("load_order", load_order, None),
     ("same_twice", same_twice, None),
+    ("native_and_wasm", native_and_wasm, None),
     ("status_hook", status_hook, None),
     ("power_hook", power_hook, None),
     ("enemy_casts", enemy_casts, None),
@@ -219,6 +234,8 @@ const CASES: [(&str, Case, Option<&str>); 26] = [
     ("tactic_refused", tactic_refused, None),
     ("save_and_load", save_and_load, None),
     ("co_op", co_op, None),
+    ("co_op_builds", co_op_builds, None),
+    ("replay_profile", replay_profile, None),
 ];
 
 pub fn probes() -> Checks {
@@ -227,9 +244,9 @@ pub fn probes() -> Checks {
         .iter()
         .map(|&(name, case, missing)| {
             let result = match &data {
-                None => Ok("no KOTOR 2 install: skipped".into()),
-                Some(Err(why)) => Err(why.clone()),
-                Some(Ok(data)) => match missing {
+                Err(Skip(why)) => Ok(format!("{why}: skipped")),
+                Ok(Err(why)) => Err(why.clone()),
+                Ok(Ok(data)) => match missing {
                     Some(missing) => sim::probe::expected_failure(missing, case(data)),
                     None => case(data).and_then(|verdict| verdict),
                 },
@@ -239,21 +256,63 @@ pub fn probes() -> Checks {
         .collect()
 }
 
-/// A profile of the clean KOTOR 2 install with the mod's folder in the
-/// repository on top (`sample_mods::profile`).
-fn profile() -> Result<Arc<LoadedProfile>, String> {
-    crate::sample_mods::profile("sith-bleed-probe", &[(MOD_ID, Path::new(MOD_DIR))])
+/// Why every check is skipped.
+struct Skip(String);
+
+/// The module crate's dependency on `mod_abi`, as the repository's copy of
+/// the mod names it, relative to the crate's folder.
+const MOD_ABI_PATH: &str = "../../../../crates/mod_abi";
+
+/// A copy of the mod's folder in the scratch folder `name`, with its module
+/// built (`kjk mod build`) after `change` changed the module's source. The
+/// copy's crate names `mod_abi` by its full path. Dropping the copy deletes
+/// the folder.
+fn built_copy(name: &str, change: impl Fn(&str) -> String) -> Result<Scratch, String> {
+    let scratch = crate::sample_mods::scratch(name);
+    let folder = scratch.path();
+    crate::sample_mods::copy_dir(Path::new(MOD_DIR), folder).map_err(|error| error.to_string())?;
+    let crate_dir = folder.join(crate::cli_mod_wasm::SOURCE);
+    let mod_abi = Path::new(MOD_DIR)
+        .join(crate::cli_mod_wasm::SOURCE)
+        .join(MOD_ABI_PATH);
+    let mod_abi = mod_abi
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", mod_abi.display()))?;
+    let edit = |file: &str, edit: &dyn Fn(&str) -> String| -> Result<(), String> {
+        let path = crate_dir.join(file);
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        std::fs::write(&path, edit(&text)).map_err(|error| format!("{}: {error}", path.display()))
+    };
+    edit("Cargo.toml", &|text| {
+        text.replace(MOD_ABI_PATH, &mod_abi.to_string_lossy())
+    })?;
+    edit("src/lib.rs", &change)?;
+    crate::cli_mod_wasm::build(folder)?;
+    Ok(scratch)
 }
 
-/// The data every check reads, or `None` without a KOTOR 2 install. The
-/// mod's rule file must define the lightsaber bonus. The install is opened
-/// once for the profile (`kjk_game::installs::open_with_profile` keeps it),
-/// so the stage that opens the same profile reads the same files.
-fn open() -> Option<Result<Bleed, String>> {
+/// A profile of the clean KOTOR 2 install with the mod's folder `folder` on
+/// top (`sample_mods::profile`).
+fn profile(folder: &Path) -> Result<Arc<LoadedProfile>, String> {
+    crate::sample_mods::profile("sith-bleed-probe", &[(MOD_ID, folder)])
+}
+
+/// The data every check reads, or why every check is skipped: there is no
+/// KOTOR 2 install, or the mod's module cannot be built here. The mod's rule
+/// file must define the lightsaber bonus. The install is opened once for the
+/// profile (`kjk_game::installs::open_with_profile` keeps it), so the stage
+/// that opens the same profile reads the same files.
+fn open() -> Result<Result<Bleed, String>, Skip> {
     let discovery = kjk_game::discover();
-    discovery.get(Game::Kotor2)?;
-    Some((|| {
-        let loaded = profile()?;
+    if discovery.get(Game::Kotor2).is_none() {
+        return Err(Skip("no KOTOR 2 install".into()));
+    }
+    crate::cli_mod_wasm::target_ready(&Path::new(MOD_DIR).join(crate::cli_mod_wasm::SOURCE))
+        .map_err(Skip)?;
+    Ok((|| {
+        let folder = built_copy("sith-bleed-probe", str::to_string)?;
+        let loaded = profile(folder.path())?;
         let resolver = resolver(&discovery, &loaded)?;
         let row = spells_row(&resolver, LABEL)?;
         let (key, wanted) = SABER_BONUS;
@@ -269,6 +328,8 @@ fn open() -> Option<Result<Bleed, String>> {
             Stage::new_with_profile(&discovery, "tsl", module, &[tag.to_string()], Some(&loaded))?;
         let target = stage.creature(tag).ok_or(format!("no {tag} in {module}"))?;
         Ok(Bleed {
+            folder,
+            loaded,
             resolver,
             stage,
             target,
@@ -787,7 +848,14 @@ fn hooked(data: &Bleed, from: &Snapshot, hooks: Hooks) -> Result<sim::SimWorld, 
 fn split(data: &Bleed) -> Result<Split, String> {
     let start = start_with(data, caster(data.row), FAILS, |_| {})?;
     let target_id = start.entities[data.target].id;
-    let (snapshots, _) = play(data, &start, SCENE_MS, &mut saber_press(data.row), false)?;
+    let mut scene = hooked(data, &start, Hooks::default())?;
+    let snapshots = stepped(
+        &data.stage,
+        &mut scene,
+        start.clone(),
+        (start.time_ms, SCENE_MS),
+        (data.target, &mut saber_press(data.row)),
+    );
     let bleeding_now = snapshots
         .windows(2)
         .find(|pair| {
@@ -819,16 +887,47 @@ fn split(data: &Bleed) -> Result<Split, String> {
     })
 }
 
+/// Sith Bleed's damage hook as the profile loaded it from the mod's WASM
+/// module: the one damage hook of the stage level's mods
+/// (`sim::Level::mods`), at priority 0 and load index 0.
+fn wasm_damage(data: &Bleed) -> Result<Box<dyn DamageHook>, String> {
+    let mods = data
+        .stage
+        .level
+        .mods()
+        .ok_or("the stage's level has no mods")?;
+    let hooks = mods.hooks();
+    let keys: Vec<HookKey> = hooks.damage.keys().collect();
+    let only = HookKey {
+        priority: 0,
+        mod_index: 0,
+        entry: 0,
+    };
+    if keys != [only] {
+        return Err(format!("the profile's damage hooks are at {keys:?}"));
+    }
+    Ok(Box::new(
+        move |ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod| {
+            hooks
+                .damage
+                .iter()
+                .for_each(|hook| hook.on_damage(ev, effects, acc));
+        },
+    ))
+}
+
 /// The damage hooks of the mods in `order`, each mod's load index its place
-/// in `order`: Sith Bleed's (`MOD_ID`), which adds the mod's lightsaber
-/// bonus on a target with a running lasting effect of the row, and the mock
-/// mod's (`MOCK_ID`).
+/// in `order`: Sith Bleed's (`MOD_ID`) from its WASM module, which adds the
+/// mod's lightsaber bonus on a target with a running lasting effect of the
+/// row, the same hook in native Rust (`NATIVE_ID`), and the mock mod's
+/// (`MOCK_ID`).
 fn damage_hooks(data: &Bleed, order: &[&str]) -> Result<Hooks, String> {
     let (row, bonus) = (data.row, data.saber_bonus as u32);
     let mut hooks = Hooks::default();
     for (index, id) in order.iter().enumerate() {
         let hook: Box<dyn DamageHook> = match *id {
-            MOD_ID => Box::new(
+            MOD_ID => wasm_damage(data)?,
+            NATIVE_ID => Box::new(
                 move |ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod| {
                     if ev.delivery == DeliveryKind::Lightsaber
                         && effects.iter().any(|lasting| lasting.spell == row)
@@ -979,6 +1078,27 @@ fn same_twice(data: &Bleed) -> Ran {
     Ok(check(
         first == second && first != none,
         format!("the end hashes are {first:?} and {second:?}, and {none:?} with no hooks"),
+    ))
+}
+
+/// The lightsaber scene ends with the same hash in three worlds: one built
+/// from the stage's level with no hook set by the probe, so that it runs
+/// the hooks the profile loaded, one with the module's hook set by the
+/// probe, and one with the native copy of the hook. The hash differs from
+/// the scene's with no hooks.
+fn native_and_wasm(data: &Bleed) -> Ran {
+    let start = start_with(data, caster(data.row), FAILS, |_| {})?;
+    let (mut snapshots, _) = play(data, &start, SCENE_MS, &mut saber_press(data.row), false)?;
+    let from_level = snapshots.pop().ok_or("no steps")?.hash();
+    let wasm = saber_scene_end(data, &start, &[MOD_ID])?.hash();
+    let native = saber_scene_end(data, &start, &[NATIVE_ID])?.hash();
+    let none = saber_scene_end(data, &start, &[])?.hash();
+    Ok(check(
+        from_level == wasm && wasm == native && wasm != none,
+        format!(
+            "the end hashes are {from_level:?} from the profile's level, {wasm:?} with the \
+             module's hook and {native:?} with the native hook. With no hooks it is {none:?}"
+        ),
     ))
 }
 
@@ -1410,6 +1530,78 @@ fn co_op(data: &Bleed) -> Ran {
             frame.len(),
             icon(on_host),
             poisoned(on_host)
+        ),
+    ))
+}
+
+/// Two co-op peers whose profiles have different builds of Sith Bleed's
+/// module do not join. The second build is made from the mod's source with
+/// one number changed. The host's check of the peer's game data refuses it,
+/// and the refusal says that the WASM code of the profile's mods differs. A
+/// peer with the same build is let in.
+fn co_op_builds(data: &Bleed) -> Ran {
+    let (from, to) = ("1000.0", "999.0");
+    let changed = |text: &str| text.replace(from, to);
+    let other = built_copy("sith-bleed-other-build", changed)?;
+    let module = |folder: &Path| {
+        std::fs::read(folder.join("sith_bleed.wasm")).map_err(|error| error.to_string())
+    };
+    if module(other.path())? == module(data.folder.path())? {
+        return Err(format!(
+            "changing {from} to {to} in the module's source left the module the same"
+        ));
+    }
+    let discovery = kjk_game::discover();
+    let credentials = |loaded: &LoadedProfile| -> Result<net::handshake::Credentials, String> {
+        let games =
+            kjk_game::world_data_with_profile(&discovery, &[Game::Kotor2], Some(loaded), &|_| {})?;
+        Ok(kjk_game::solo::credentials_with_rules(
+            "peer",
+            games,
+            &loaded.rules,
+        ))
+    };
+    let host = credentials(&data.loaded)?;
+    let same = net::handshake::Credentials::check(&host, &credentials(&data.loaded)?);
+    let other_profile = profile(other.path())?;
+    let refused = net::handshake::Credentials::check(&host, &credentials(&other_profile)?);
+    let why = refused
+        .as_ref()
+        .err()
+        .map_or_else(|| "no refusal".to_string(), ToString::to_string);
+    Ok(check(
+        same.is_ok() && why.contains("WASM code of the profile's mods"),
+        format!(
+            "the same build joins: {}. The other build is refused with \"{why}\"",
+            same.is_ok()
+        ),
+    ))
+}
+
+/// A recording of a scene on the stage names the profile's digest, and it
+/// still does after it is written to bytes and read back. It replays in the
+/// level built with the profile. A level built without the profile refuses
+/// it before the first step, with a message that says why.
+fn replay_profile(data: &Bleed) -> Ran {
+    let start = start_with(data, caster(data.row), FAILS, |_| {})?;
+    let mut press = saber_press(data.row);
+    let run = data.stage.run(&start, data.target, 3000, &mut press);
+    let level = &data.stage.level;
+    let read = sim::Recording::decode(&run.recording.encode())
+        .map_err(|error| format!("the recording does not read back: {error:?}"))?;
+    let named = read.profile == Some(level.profile_digest()) && level.profile_digest().is_some();
+    let replays = read.play(level).is_ok_and(|end| end.hash() == read.end);
+    let without = level.clone().with_mods(None);
+    let refused = read
+        .play(&without)
+        .err()
+        .and_then(|divergence| divergence.reason)
+        .unwrap_or_else(|| "no refusal".to_string());
+    Ok(check(
+        named && replays && refused.contains("Replay it with the profile it was made with"),
+        format!(
+            "the recording names the profile: {named}. It replays: {replays}. Without the \
+             profile it is refused with \"{refused}\""
         ),
     ))
 }

@@ -3412,7 +3412,6 @@ dependencies = [
  "tracing-chrome",
  "ui",
  "vfs",
- "wasm_host",
  "wgpu",
  "windows-sys 0.61.2",
  "winit",
@@ -5794,6 +5793,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "fmt_odyssey",
+ "mod_abi",
  "rules",
  "script_ncs",
  "serde",
@@ -6234,15 +6234,18 @@ version = "0.0.0"
 dependencies = [
  "asset_ja",
  "asset_odyssey",
+ "blake3",
  "collision",
  "collision_odyssey",
  "fmt_odyssey",
  "lz4_flex",
  "miniz_oxide 0.9.1",
+ "record",
  "rules",
  "script_ncs",
  "sim",
  "store",
+ "wasm_host",
 ]
 
 [[package]]

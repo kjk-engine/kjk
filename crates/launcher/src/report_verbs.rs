@@ -334,6 +334,7 @@ fn replay_text(
         },
         &mut |_| {},
         !ignore_data,
+        &std::sync::Arc::new(rules::RuleBook::defaults()),
     );
     let (first, last) = span(&recording);
     let matched = match &result {

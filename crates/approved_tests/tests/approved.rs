@@ -6099,7 +6099,7 @@ fn sith_bleed() {
     #[cfg(not(feature = "rig"))]
     println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("sith bleed", &kjk::probes::sith_bleed(), 26);
+    probed("sith bleed", &kjk::probes::sith_bleed(), 29);
 }
 
 /// Storm Bolt, the sample mod in `samples/mods/storm-bolt`

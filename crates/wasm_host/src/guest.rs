@@ -1,7 +1,11 @@
 //! One loaded WASM module, reset to the same image before every call.
 
-use mod_abi::wasm::{EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, IO_BYTES, output_offset};
-use wasmtime::{Extern, Global, Memory, Mutability, ResourceLimiter, Store, Trap, TypedFunc, Val};
+use mod_abi::wasm::{
+    EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, IO_BYTES, output_offset, put_init_numbers,
+};
+use wasmtime::{
+    Extern, Global, InstancePre, Memory, Mutability, ResourceLimiter, Store, Trap, TypedFunc, Val,
+};
 
 use crate::fault::ModFault;
 use crate::host::Host;
@@ -107,20 +111,72 @@ pub struct Guest {
     fuel_used: u64,
 }
 
-impl Guest {
-    /// Loads `validated` with `host`'s engine: compiles it (through the
-    /// cache), instantiates it, runs `init_post_load` once with `INIT_FUEL`,
-    /// asks `io_buffer` for the I/O buffer, and saves the image.
-    pub fn load(host: &Host, validated: &Validated) -> Result<Guest, ModFault> {
+/// A WASM mod's module, compiled and linked to the host's imports, and the
+/// init numbers its guests start with. Each guest it starts (`guest`) has
+/// a memory and a fault state of its own, so two worlds that run the same
+/// mod never share a guest. Starting a guest compiles nothing.
+#[derive(Clone)]
+pub struct Compiled {
+    mod_id: String,
+    pre: InstancePre<Limits>,
+    hook_names: Vec<&'static str>,
+    numbers: Vec<f64>,
+}
+
+impl Compiled {
+    /// `validated` compiled with `host`'s engine (through the cache) and
+    /// linked, with the init numbers `numbers`. Numbers past
+    /// `mod_abi::wasm::MOST_INIT_NUMBERS` are left out.
+    pub fn new(host: &Host, validated: &Validated, numbers: &[f64]) -> Result<Compiled, ModFault> {
         let module = host.compile(validated)?;
-        let (live, image) = start(host, &validated.mod_id, &module, &validated.hooks)?;
-        Ok(Guest {
+        let pre = host
+            .linker
+            .instantiate_pre(&module)
+            .map_err(|error| ModFault::invalid(&validated.mod_id, error))?;
+        Ok(Compiled {
             mod_id: validated.mod_id.clone(),
+            pre,
+            hook_names: validated.hooks.clone(),
+            numbers: numbers.to_vec(),
+        })
+    }
+
+    /// The ID of the mod the module belongs to.
+    pub fn mod_id(&self) -> &str {
+        &self.mod_id
+    }
+
+    /// A new guest of the module: instantiated, with the init numbers
+    /// written and `init_post_load` run once with `INIT_FUEL`, and its image
+    /// saved.
+    pub fn guest(&self) -> Result<Guest, ModFault> {
+        let (live, image) = start(&self.mod_id, &self.pre, &self.hook_names, &self.numbers)?;
+        Ok(Guest {
+            mod_id: self.mod_id.clone(),
             live,
             image,
             dirty: false,
             fuel_used: 0,
         })
+    }
+}
+
+impl Guest {
+    /// Loads `validated` with `host`'s engine and no init numbers
+    /// (`load_with`).
+    pub fn load(host: &Host, validated: &Validated) -> Result<Guest, ModFault> {
+        Guest::load_with(host, validated, &[])
+    }
+
+    /// Loads `validated` with `host`'s engine and the init numbers
+    /// `numbers`: compiles it (`Compiled::new`) and starts one guest
+    /// (`Compiled::guest`).
+    pub fn load_with(
+        host: &Host,
+        validated: &Validated,
+        numbers: &[f64],
+    ) -> Result<Guest, ModFault> {
+        Compiled::new(host, validated, numbers)?.guest()
     }
 
     /// The ID of the mod the module belongs to.
@@ -265,33 +321,28 @@ pub(crate) fn hook_index(export: &str) -> Option<usize> {
     HOOK_EXPORTS.iter().position(|name| *name == export)
 }
 
-/// A new instance of the module, with `init_post_load` run, and its image.
+/// A new instance of the module, with `numbers` written as the init
+/// numbers and `init_post_load` run, and its image. The order is
+/// `io_buffer`, the numbers, `init_post_load`, and then growth is refused.
 fn start(
-    host: &Host,
     mod_id: &str,
-    module: &wasmtime::Module,
+    pre: &InstancePre<Limits>,
     hook_names: &[&'static str],
+    numbers: &[f64],
 ) -> Result<(Live, Image), ModFault> {
     let invalid = |why: String| ModFault::invalid(mod_id, why);
-    let mut store = Store::new(&host.engine, Limits { started: false });
+    let mut store = Store::new(pre.module().engine(), Limits { started: false });
     store.limiter(|limits| limits);
     store
         .set_fuel(INIT_FUEL)
         .map_err(|error| invalid(error.to_string()))?;
-    let instance = host
-        .linker
-        .instantiate(&mut store, module)
-        .map_err(|error| trap(mod_id, error))?;
-    let init = instance
-        .get_typed_func::<(), ()>(&mut store, EXPORT_INIT)
-        .map_err(|error| invalid(error.to_string()))?;
-    init.call(&mut store, ())
+    let instance = pre
+        .instantiate(&mut store)
         .map_err(|error| trap(mod_id, error))?;
     let io = instance
         .get_typed_func::<(), i32>(&mut store, EXPORT_IO)
         .and_then(|io_buffer| io_buffer.call(&mut store, ()))
         .map_err(|error| trap(mod_id, error))? as u32 as usize;
-    store.data_mut().started = true;
     let memory = instance
         .get_memory(&mut store, EXPORT_MEMORY)
         .ok_or_else(|| invalid(format!("it does not export `{EXPORT_MEMORY}`")))?;
@@ -300,6 +351,13 @@ fn start(
             "`{EXPORT_IO}` returned {io}, which is not a multiple of 8 with {IO_BYTES} bytes of memory after it"
         )));
     }
+    put_init_numbers(&mut memory.data_mut(&mut store)[io..io + IO_BYTES], numbers);
+    let init = instance
+        .get_typed_func::<(), ()>(&mut store, EXPORT_INIT)
+        .map_err(|error| invalid(error.to_string()))?;
+    init.call(&mut store, ())
+        .map_err(|error| trap(mod_id, error))?;
+    store.data_mut().started = true;
     let mut hooks = [const { None }; HOOK_EXPORTS.len()];
     for name in hook_names {
         let func = instance

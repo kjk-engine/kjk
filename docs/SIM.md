@@ -279,24 +279,30 @@ list (`HookList`) for each kind.
 
 A list runs its hooks in the order of their `HookKey`: the priority
 first, lowest first, then the mod's load index, then the entry ID. The
-mod's load index is its position in the profile's layers. A list refuses a
+mod's load index is its position in the profile's load order, the order in
+which the profile merges its mods. A list refuses a
 second hook at a key it already has, so two hooks never tie.
 
 The level's mod styles (`combat::saber::styles`, `styles/*.toml`) run at
 the lightsaber move site as entries of the same order. Each style has a
-key with priority 0, the position of its mod among the mods that declare
-styles, and its place in its mod's files. `MoveSite::eval` merges the
+key with priority 0, its mod's position in the profile's load order, and
+its place in its mod's files. `MoveSite::eval` merges the
 styles and the `SaberMove` hooks by key, so a code hook with a lower key
 runs before a style and one with a higher key runs after it. A style
 scales the factors only for a character in its stance set and its base
 style. A site with no style and no hook asks for the length of both lists
 and does nothing else.
 
-The host builds the hooks when it loads a level and puts them in the world
-with `SimWorld::set_hooks`, outside any step. No system changes them
-during a tick, because every system reads `Res<Hooks>`. The hooks are not
-part of a snapshot or a save. A world built from a snapshot, a save or a
-recording has none until the host sets them again.
+A level carries its profile's mods (`Level::with_mods`, a
+`hooks::ModHooks`), and every world built in the level starts with their
+hooks (`SimWorld::from_snapshot_with_rules`). A level change takes the new
+level's hooks. `docs/WASM.md`, section "Mods in a profile", says where the
+game loads them. `SimWorld::set_hooks` replaces a world's hooks outside any
+step, which the probes use. No system changes the hooks during a tick,
+because every system reads `Res<Hooks>`. The hooks are not part of a
+snapshot or a save, and a level's mods are not part of its digest. A world
+built from a snapshot, a save or a recording gets its hooks from the level
+it is built in.
 
 With every list empty, each hook site asks `HookList::is_empty` once and
 does nothing else. The site does not build the slice of lasting effects

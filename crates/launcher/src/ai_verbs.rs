@@ -147,7 +147,7 @@ pub fn ai(
     let rate = TickRate::default();
     // The recording starts from the scripts' state the world starts from,
     // or its replay runs the scripts from another state and diverges.
-    let mut recorder = Recorder::new(rate.hz(), start.clone(), level.id(), 100, world.stance_ids())
+    let mut recorder = Recorder::new(rate.hz(), start.clone(), &level, 100, world.stance_ids())
         .with_script(world.script_state().clone());
     let mut walk = goal.map(sim::walk::Walker::new);
     let mut last = start;
