@@ -115,7 +115,8 @@ pub struct Ui {
     /// The campaign `vm.saves` was last filtered for.
     pub(crate) saves_for: Option<vfs::Game>,
     /// The player pressed a key, a pad's button, the mouse's button or its
-    /// wheel this frame, or typed (`rest_scene`).
+    /// wheel this frame, typed, or holds the mouse's button down
+    /// (`rest_scene`).
     pressed: bool,
 }
 
@@ -1122,6 +1123,7 @@ fn step(
         || !input.raw.is_empty()
         || !input.text.is_empty()
         || input.click
+        || input.held
         || input.wheel != 0.0;
     let frame = match &mut ui.assets {
         Some(assets) => ui.stack.step(assets, &ui.vm, &input),
@@ -1921,6 +1923,9 @@ impl WorldRest {
 /// - A frame in which the player pressed a key, a button or the mouse
 ///   never draws the world, unless no still is kept yet, so the menu shows
 ///   what the press did one frame after it however slowly the world draws.
+///   Nor does a frame in which the player holds the mouse's button down,
+///   so a slider dragged across several values does not draw the world for
+///   each of them. The world is drawn once the button is let go.
 /// - While the datapad moves in or out (`ui::motion`), the world is drawn
 ///   once if no still is kept yet, before the page over it fades, and kept
 ///   as a still for the rest of the move. The frames left after a change
