@@ -1,0 +1,72 @@
+# Crates of others
+
+kjk builds the crates in this folder instead of the ones on crates.io. Each
+one is a copy of a published crate with a small change. The workspace's
+`[patch.crates-io]` table in `Cargo.toml` points cargo at these copies. They
+are not members of the workspace.
+
+## sp-fidelity 0.3.4
+
+The copy is sp-fidelity 0.3.4 from crates.io, under the MIT licence in
+`sp-fidelity/LICENSE.txt`. The crate's `vendor/` folder, which holds AMD's
+original FidelityFX SDK sources, is left out because no build reads it.
+AMD's copyright notice and licence from that folder are also in
+`LICENSE.txt`.
+
+Two kinds of changes are carried in this copy:
+
+1. **naga SPIR-V pointer-to-struct-field workaround** (accumulate passes):
+   - `shaders/wgsl/fsr3upscaler/ffx_fsr3upscaler_upsample.wgsl` updates the
+     rectification box through a local variable and writes it back to the pass
+     data afterwards.
+   - `shaders/wgsl/fsr2/ffx_fsr2_accumulate.wgsl` always writes the reprojected
+     coordinates through local variables. The crate already did this for
+     browsers.
+
+   Without this change, naga 30.0.1 panics while it converts the accumulate pass
+   to SPIR-V ("Expression [N] is not cached!"), because naga's SPIR-V writer
+   cannot pass a pointer to a struct field (`&params.field` or
+   `&((*data).field)`) as a function argument. Every Vulkan system (Windows
+   Vulkan, Linux, Steam Deck) hits the panic.
+
+2. **FSR 3.1 compute & startup performance**:
+   - `shaders/wgsl/fsr3upscaler/ffx_fsr3upscaler_{upsample,prepare_inputs,prepare_reactivity,shading_change_pyramid}.wgsl`:
+     adds `FFX_UNROLL` (and constant array indexing for `fSamples[9]` in
+     `upsample.wgsl`) on the fixed-bound 3×3 / 5-tap / 9-tap loops that HLSL
+     marks `[unroll]`. Because naga translates WGSL `for` loops to `while(true)`
+     loops, Metal otherwise refuses to unroll them and spills local arrays to
+     thread-local memory.
+   - `shaders/wgsl/fsr3upscaler/ffx_fsr3upscaler_reproject.wgsl` and
+     `ffx_fsr3upscaler_sample.wgsl`: routes non-LUT reprojection
+     (`REPROJECT_USE_LANCZOS_TYPE != 1`, used on non-RDNA GPUs including Apple
+     Silicon and NVIDIA) to `Lanczos2Approx` instead of trigonometric
+     `sin(pi*x)/(pi*x)`, and hoists the four horizontal Lanczos weights out of
+     the 4×4 row loop.
+   - `src/fsr3upscaler/component.rs`: compiles only the 7 core pipelines during
+     `ffx_fsr3_upscaler_context_create` and lazily compiles the 4 optional
+     pipelines (`rcas`, `accumulate_sharpen`, `generate_reactive`, `debug_view`)
+     on first dispatch.
+
+The copy can be removed once upstream `sp-fidelity` and `naga` include these
+fixes.
+
+## sp-fidelity-wgpu 0.3.4
+
+The copy is sp-fidelity-wgpu 0.3.4 from crates.io, under the MIT licence in
+`sp-fidelity-wgpu/LICENSE.txt`.
+
+1. `Cargo.toml` drops wgpu's `gles` and `webgpu` features, asking wgpu only for
+   the Vulkan, Metal and DirectX 12 backends so builds with FSR have the same
+   backends as builds without it.
+2. `src/lib.rs`:
+   - Hoists constant-buffer `copy_buffer_to_buffer` uploads ahead of the compute
+     dispatch loop when all compute jobs in the batch use distinct pipelines
+     (every normal FSR 3.1 frame), avoiding interleaved blit↔compute encoder
+     switches between the 7 FSR passes.
+   - Caches the per-texture `(texture, mip, color_bits) -> BindGroup` used by
+     `execute_clear` (cleared on `destroy_backend_context`) instead of creating
+     a new `TextureView`, uniform `Buffer`, and `BindGroup` on every frame's
+     clear jobs.
+
+The copy can be removed once upstream `sp-fidelity-wgpu` leaves backend
+selection to the caller and batches CB uploads / clear bind groups.

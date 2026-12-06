@@ -272,6 +272,9 @@ pub fn run(options: RunOptions) -> AppExit {
         bevy::anti_alias::contrast_adaptive_sharpening::CasPlugin,
         crate::dlss_pass::KjkDlssPlugin,
     ));
+    #[cfg(feature = "fsr")]
+    app.add_plugins(crate::fsr_pass::FsrPlugin);
+    app.add_plugins(crate::pass_times::PassTimesPlugin);
     laps.lap("engine (window, render device)");
     // After Bevy's render plugin, which makes the render device that loads
     // ReShade's Vulkan layer.

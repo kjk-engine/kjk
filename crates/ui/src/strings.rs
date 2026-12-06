@@ -88,6 +88,11 @@ pub const ANTI_ALIASING_DLSS_QUALITY: &str = "DLSS Quality";
 pub const ANTI_ALIASING_DLSS_BALANCED: &str = "DLSS Balanced";
 pub const ANTI_ALIASING_DLSS_PERFORMANCE: &str = "DLSS Performance";
 pub const ANTI_ALIASING_DLSS_ULTRA_PERFORMANCE: &str = "DLSS Ultra Performance";
+pub const ANTI_ALIASING_FSR_NATIVE: &str = "FSR Native";
+pub const ANTI_ALIASING_FSR_QUALITY: &str = "FSR Quality";
+pub const ANTI_ALIASING_FSR_BALANCED: &str = "FSR Balanced";
+pub const ANTI_ALIASING_FSR_PERFORMANCE: &str = "FSR Performance";
+pub const ANTI_ALIASING_FSR_ULTRA_PERFORMANCE: &str = "FSR Ultra Performance";
 /// kjk's combat page, which KOTOR 2's options do not have. These are the
 /// gameplay page's button that opens it, its title, the names of its rows
 /// and the words of their values. A stepped row shows its name and its
@@ -407,6 +412,23 @@ pub fn percent(value: &str) -> String {
 /// A frame rate as an option's row shows it: "60 FPS".
 pub fn fps(value: &str) -> String {
     format!("{value} FPS")
+}
+
+/// An FSR choice as the anti-aliasing row shows it after FSR failed in
+/// this run: "FSR Quality (failed, using TAA Quality)".
+pub fn fsr_failed_choice(choice: &str, fallback: &str) -> String {
+    format!("{choice} (failed, using {fallback})")
+}
+
+/// What the game tells the player when FSR fails. `at_start` is true when
+/// FSR failed before it drew a frame, and false when it worked at first and
+/// then stopped.
+pub fn fsr_failed_notice(at_start: bool, fallback: &str) -> String {
+    if at_start {
+        format!("FSR could not start on this graphics card, so the game uses {fallback} instead.")
+    } else {
+        format!("FSR stopped working on this graphics card, so the game uses {fallback} instead.")
+    }
 }
 
 /// The co-op lobby's words (`screens::lobby`).

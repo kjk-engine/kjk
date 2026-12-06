@@ -53,11 +53,15 @@ const REACTIVE_THRESHOLD: f32 = 1.25;
 pub struct PreNeuralSlot;
 
 /// Render-world handles produced inside [`PreNeuralSlot`] for downstream DLSS /
-/// DLSS 5 Neural Rendering consumers.
+/// FSR / DLSS 5 Neural Rendering consumers.
 #[derive(Component, Clone)]
 pub struct PreNeuralInputs {
     pub exposure_view: Option<TextureView>,
     pub reactive_mask_view: Option<TextureView>,
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub exposure_texture: Option<Texture>,
+    #[cfg_attr(not(feature = "fsr"), allow(dead_code))]
+    pub reactive_mask_texture: Option<Texture>,
 }
 
 /// Marks a single-sample scene camera eligible for GPU exposure metering or
@@ -176,19 +180,24 @@ fn mark(
     mut commands: Commands,
 ) {
     let enhanced = lighting.is_some_and(|l| l.enhanced());
-    let dlss = temporal.is_some_and(|t| matches!(t.used, Antialias::Upscale(Upscaler::Dlss, _)));
+    let upscaler = temporal.is_some_and(|t| {
+        matches!(
+            t.used,
+            Antialias::Upscale(Upscaler::Dlss | Upscaler::Fsr, _)
+        )
+    });
     let metered = metered_exposure_requested();
     let reactive = reactive_mask_requested();
-    let want_dlss = dlss && (metered || reactive);
+    let want_upscaler = upscaler && (metered || reactive);
     let want_forced = enhanced && (metered_exposure_forced() || reactive_mask_forced());
 
     frame.dt = time.delta_secs().clamp(0.0, 0.25);
     frame.reset = cut.is_some_and(|c| c.0);
-    frame.metered = metered && (dlss || metered_exposure_forced());
-    frame.reactive_mask = reactive && (dlss || reactive_mask_forced());
+    frame.metered = metered && (upscaler || metered_exposure_forced());
+    frame.reactive_mask = reactive && (upscaler || reactive_mask_forced());
 
     for (entity, hdr, msaa, had) in &cameras {
-        let active = hdr && *msaa == Msaa::Off && (want_dlss || want_forced);
+        let active = hdr && *msaa == Msaa::Off && (want_upscaler || want_forced);
         if active && !had {
             commands.entity(entity).try_insert(MeteredExposureEnabled);
         } else if !active && had {
@@ -213,7 +222,7 @@ pub(crate) struct ExposureCaches(HashMap<RetainedViewEntity, ViewExposureCache>)
 impl ExposureCaches {
     /// Whether the view's reactive mask texture has been rendered at least once
     /// at its current allocation size.
-    #[cfg_attr(not(dlss), allow(dead_code))]
+    #[cfg_attr(not(any(dlss, feature = "fsr")), allow(dead_code))]
     pub(crate) fn reactive_ready(&self, key: RetainedViewEntity) -> bool {
         self.0
             .get(&key)
@@ -353,6 +362,8 @@ fn prepare(
         commands.entity(entity).insert(PreNeuralInputs {
             exposure_view: frame.metered.then(|| entry.exposure_view.clone()),
             reactive_mask_view: entry.reactive_tex.as_ref().map(|(_, v, _)| v.clone()),
+            exposure_texture: frame.metered.then(|| entry.exposure_tex.clone()),
+            reactive_mask_texture: entry.reactive_tex.as_ref().map(|(t, _, _)| t.clone()),
         });
     }
 }
