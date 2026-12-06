@@ -191,7 +191,7 @@ pub(crate) fn gather(
                 .map(|(_, key)| *key)
         });
         for (button, key) in DPAD {
-            if gamepad.just_pressed(button) {
+            if gamepad.just_pressed(button) && gamepad.just_released(button) {
                 if gamepad.pressed(button) {
                     pressed_again = true;
                 } else {
