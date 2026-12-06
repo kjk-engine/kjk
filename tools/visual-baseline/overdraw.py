@@ -133,13 +133,30 @@ def encode_png_rgb(width: int, height: int, rgb: bytes) -> bytes:
     )
 
 
-def analyze_overdraw(width: int, height: int, rgb: bytearray, scale: float = 32.0) -> dict:
+def _srgb_to_linear(u: float) -> float:
+    if u <= 0.04045:
+        return u / 12.92
+    return ((u + 0.055) / 1.055) ** 2.4
+
+
+def _linear_to_srgb(u: float) -> float:
+    if u <= 0.0031308:
+        return 12.92 * u
+    return 1.055 * (u ** (1.0 / 2.4)) - 0.055
+
+
+def analyze_overdraw(
+    width: int, height: int, rgb: bytearray, scale: float = 32.0, srgb: bool = False
+) -> dict:
     pixels = width * height
     if pixels == 0:
         raise ValueError("empty image")
 
     # Byte-level lookup tables avoid per-pixel floating point work at 4K.
-    ch_lut = [round(b * scale / 255.0) for b in range(256)]
+    if srgb:
+        ch_lut = [round(_srgb_to_linear(b / 255.0) * scale) for b in range(256)]
+    else:
+        ch_lut = [round(b * scale / 255.0) for b in range(256)]
     r_hist: dict[int, int] = {}
     g_hist: dict[int, int] = {}
     b_hist: dict[int, int] = {}
@@ -189,6 +206,7 @@ def analyze_overdraw(width: int, height: int, rgb: bytearray, scale: float = 32.
         "height": height,
         "pixels": pixels,
         "scale": scale,
+        "srgb": srgb,
         "opaque": {
             "mean": round(r_sum / pixels, 4),
             "p95": p95_from_hist(r_hist),
@@ -235,6 +253,27 @@ def _self_test() -> int:
     assert stats["total"]["p95"] == 5, stats
     assert abs(stats["total"]["pct_over_4"] - 10.0) < 1e-3, stats
     assert abs(stats["total"]["pct_over_8"] - 4.0) < 1e-3, stats
+
+    # Verify linear and sRGB encoding/decoding across low, mid, and near-saturation counts.
+    for test_scale, counts in [
+        (32.0, [1, 2, 16, 31, 32]),
+        (64.0, [1, 2, 16, 32, 60, 64]),
+        (128.0, [1, 2, 16, 32, 60, 120]),
+    ]:
+        lin_buf = bytearray()
+        srgb_buf = bytearray()
+        for c in counts:
+            lin_buf.extend((min(255, round(c * 255.0 / test_scale)), 0, 0))
+            srgb_buf.extend((min(255, round(_linear_to_srgb(min(1.0, c / test_scale)) * 255.0)), 0, 0))
+        lin_stats = analyze_overdraw(len(counts), 1, lin_buf, scale=test_scale, srgb=False)
+        srgb_stats = analyze_overdraw(len(counts), 1, srgb_buf, scale=test_scale, srgb=True)
+        expected_mean = round(sum(counts) / len(counts), 4)
+        assert abs(lin_stats["opaque"]["mean"] - expected_mean) <= 1e-3, (test_scale, lin_stats)
+        assert abs(srgb_stats["opaque"]["mean"] - expected_mean) <= (1.0 if test_scale == 128.0 else 1e-3), (
+            test_scale,
+            srgb_stats,
+        )
+
     print("overdraw.py --self-test: PASS")
     return 0
 
@@ -243,6 +282,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("png", nargs="*", help="Overdraw debug PNG file(s)")
     parser.add_argument("--scale", type=float, default=32.0, help="Count divisor used by shader (default: 32)")
+    parser.add_argument("--srgb", action="store_true", help="Decode 8-bit sRGB PNG channels to linear before scaling")
     parser.add_argument("--json", action="store_true", help="Emit JSON output")
     parser.add_argument("--self-test", action="store_true", help="Run internal self-test")
     args = parser.parse_args()
@@ -256,7 +296,7 @@ def main() -> int:
     for path_str in args.png:
         path = Path(path_str)
         w, h, rgb = decode_png_rgb(path.read_bytes())
-        row = analyze_overdraw(w, h, rgb, scale=args.scale)
+        row = analyze_overdraw(w, h, rgb, scale=args.scale, srgb=args.srgb)
         row["file"] = str(path)
         results.append(row)
 

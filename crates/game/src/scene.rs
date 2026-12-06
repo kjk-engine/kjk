@@ -8,8 +8,10 @@
 #[cfg(feature = "probes")]
 pub mod camera_room_probes;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::FRAC_PI_2;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 
 use asset_odyssey::model::Matrix;
@@ -463,6 +465,7 @@ impl Plugin for ScenePlugin {
                 // material mode changes must touch materials before asset extraction.
                 (
                     sync_lighting_mode_materials,
+                    build_cutouts,
                     (retire_blades, draw_blades).chain().in_set(BladesDrawn),
                 )
                     .after(bevy::transform::TransformSystems::Propagate)
@@ -1183,23 +1186,23 @@ pub(crate) fn flipbook_images(
     texture: &TextureIr,
     images: &mut Assets<Image>,
 ) -> Option<(Vec<Handle<Image>>, f32)> {
-    let (_, fps) = texture.facts.cycle?;
-    (texture.frame_mips.len() > 1 && fps > 0.0).then(|| {
-        let handles = texture
-            .frame_mips
-            .iter()
-            .map(|mips| {
-                let frame = TextureIr {
-                    mips: mips.clone(),
-                    frame_mips: Vec::new(),
-                    faces: Vec::new(),
-                    facts: texture.facts.clone(),
-                    ..*texture
-                };
-                images.add(material_image(&frame))
-            })
-            .collect();
-        (handles, fps)
+    let (_, fps) = flipbook_rate(texture)?;
+    let handles = texture
+        .frame_mips
+        .iter()
+        .map(|mips| images.add(frame_image(texture, mips)))
+        .collect();
+    Some((handles, fps))
+}
+
+/// The image of one of a flip-book texture's frames, its levels `mips`.
+fn frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
+    material_image(&TextureIr {
+        mips: mips.to_vec(),
+        frame_mips: Vec::new(),
+        faces: Vec::new(),
+        facts: texture.facts.clone(),
+        ..*texture
     })
 }
 
@@ -1283,13 +1286,14 @@ fn upload(texture: &TextureIr) -> Image {
     image
 }
 
-/// (diffuse, lightmap, surface, env map, and the rest): one material each.
-/// The last is the surface a mesh blended by its own alpha takes when a
-/// clip keys its alpha to 1 (`OdysseyMaterial::whole_as`).
+/// `(diffuse, lightmap, surface, env map, and the rest)`: one material each.
+/// Includes any Classic override surface when binary-alpha promotion changes
+/// `OpaqueAlpha -> Cutout` only under Enhanced, plus `whole` when keyed to 1.
 type MaterialKey<'a> = (
     Option<&'a str>,
     Option<&'a str>,
     Surface,
+    Option<Surface>,
     Option<&'a str>,
     [u32; 11],
     Option<[u32; 2]>,
@@ -1297,19 +1301,21 @@ type MaterialKey<'a> = (
     Option<Surface>,
 );
 
-/// The scene's materials whose diffuse moves: the scene's own and those of
-/// every model made into it later (placeables, creatures, effects). Held by
-/// id, not owned: a material goes when the meshes drawing it do, and its
-/// entry with it (`prune`).
-/// A `wateralpha >= 1.0` material that swaps between Classic's bump-ripple
-/// `Surface::Blend` water (matching `main`) and Enhanced's `OPAQUE_WATER`
-/// material when `LightingMode` changes.
-struct ModeWater {
+/// Material that swaps between Classic and Enhanced variants in place when
+/// `LightingMode` changes (opaque vs bump water, binary-promoted cutouts, or
+/// 0.35 coverage-rescaled cutout mip chains). Inactive GPU texture handles are
+/// cleared to `None` and rebuilt lazily on switch to avoid doubled cutout VRAM.
+#[derive(Clone)]
+struct ModeSwapped {
     id: AssetId<OdysseyMaterial>,
     classic: OdysseyMaterial,
     enhanced: OdysseyMaterial,
     classic_flipbook: Option<(Vec<Handle<Image>>, f32)>,
     enhanced_flipbook: Option<(Vec<Handle<Image>>, f32)>,
+    /// When `Some`, Enhanced mode uses the coverage-rescaled `(name, 1)` image
+    /// variant while Classic uses `(name, 0)`. Stores optional fallback stock IR
+    /// if the texture is not present in `SceneContent`.
+    rescaled_diffuse: Option<(String, Option<Arc<TextureIr>>)>,
 }
 
 #[derive(Resource, Default)]
@@ -1318,8 +1324,8 @@ pub(crate) struct AnimatedMaterials {
     scrolling: Vec<(AssetId<OdysseyMaterial>, Vec2)>,
     /// Flip-books: each frame's image, and frames per second.
     flipbooks: Vec<(AssetId<OdysseyMaterial>, Vec<Handle<Image>>, f32)>,
-    /// `wateralpha >= 1.0` materials rebuilt/swapped on lighting mode change.
-    mode_water: Vec<ModeWater>,
+    /// Materials rebuilt/swapped in place on lighting mode change.
+    mode_swapped: Vec<ModeSwapped>,
 }
 
 impl AnimatedMaterials {
@@ -1331,8 +1337,8 @@ impl AnimatedMaterials {
         let flipbooks = spawner.flipbooks.drain(..);
         self.flipbooks
             .extend(flipbooks.map(|(handle, frames, fps)| (handle.id(), frames, fps)));
-        let mode_water = spawner.mode_water.drain(..);
-        self.mode_water.extend(mode_water);
+        let mode_swapped = spawner.mode_swapped.drain(..);
+        self.mode_swapped.extend(mode_swapped);
     }
 
     /// `copy` of material `from` (a model's own, its clips keying it:
@@ -1346,13 +1352,17 @@ impl AnimatedMaterials {
         if let Some((_, frames, fps)) = flips.cloned() {
             self.flipbooks.push((copy.id(), frames, fps));
         }
+        // The copy takes no `mode_swapped` entry. A lighting mode change
+        // replaces a swapped material with `from`'s variant, which would undo
+        // what made the copy (`faded_additive`, `show_look`).
     }
 
     /// Drops the entries of materials that are gone.
     fn prune(&mut self, materials: &Assets<OdysseyMaterial>) {
         self.scrolling.retain(|(id, _)| materials.contains(*id));
         self.flipbooks.retain(|(id, ..)| materials.contains(*id));
-        self.mode_water.retain(|entry| materials.contains(entry.id));
+        self.mode_swapped
+            .retain(|entry| materials.contains(entry.id));
     }
 
     /// How many materials scroll and flip (`facts`).
@@ -1490,6 +1500,12 @@ pub(crate) struct Tally {
 pub(crate) struct Spawner<'t> {
     pub textures: BTreeMap<&'t str, Handle<Image>>,
     irs: &'t BTreeMap<String, TextureIr>,
+    shared: Option<&'t SharedImages>,
+    /// True when `irs` belongs to `SceneContent` (area meshes can look up stock
+    /// textures in `SceneContent` lazily instead of storing a fallback `Arc`).
+    in_scene_textures: bool,
+    /// The cut-out textures' images with rescaled mips (`Cutouts`).
+    cutouts: Cutouts<'t>,
     /// The stored lightmaps that baked ones replace in `irs`
     /// (`LoadedScene::stored_lightmaps`). Empty but for an area's scene.
     stored: &'t BTreeMap<String, TextureIr>,
@@ -1499,7 +1515,7 @@ pub(crate) struct Spawner<'t> {
     cache: BTreeMap<MaterialKey<'t>, Handle<OdysseyMaterial>>,
     pub flipbooks: Vec<(Handle<OdysseyMaterial>, Vec<Handle<Image>>, f32)>,
     pub scrolling: Vec<(Handle<OdysseyMaterial>, Vec2)>,
-    mode_water: Vec<ModeWater>,
+    mode_swapped: Vec<ModeSwapped>,
     enhanced: bool,
     pub tally: Tally,
     /// The room whose model is spawned now. Its meshes carry the room as
@@ -1552,27 +1568,237 @@ pub(crate) struct Spawner<'t> {
 /// next character that needs it uploads it again. A new area starts with an
 /// empty one, since another module may ship a texture of the same name.
 #[derive(Default)]
-pub struct SharedImages(std::sync::Mutex<BTreeMap<String, AssetId<Image>>>);
+pub struct SharedImages {
+    /// Each image by its texture's name, its variant (`0` for the stock
+    /// texture, `1` for the cut-out one with rescaled mips) and its frame
+    /// (`0` for the texture itself, `n` for flip-book frame `n - 1`).
+    images: std::sync::Mutex<BTreeMap<ImageKey, AssetId<Image>>>,
+    /// One copy of each stock texture that a cut-out material keeps for a
+    /// change of lighting mode (`ModeSwapped::rescaled_diffuse`).
+    textures: std::sync::Mutex<BTreeMap<String, std::sync::Weak<TextureIr>>>,
+    /// Cut-out images that spawns reserved and a material uses. The
+    /// `build_cutouts` system builds them before the frame is drawn.
+    cutout_jobs: std::sync::Mutex<Vec<(Arc<TextureIr>, VariantImages)>>,
+}
+
+/// A texture's name, its variant and its frame (`SharedImages::images`).
+type ImageKey = (String, u8, u16);
+
+/// A texture's image and, for a flip-book, each frame's image and the rate.
+type VariantImages = (Handle<Image>, Option<(Vec<Handle<Image>>, f32)>);
 
 impl SharedImages {
-    /// The image of the texture `name`: the one uploaded before when it is
+    /// The stock (`variant = 0`) image of texture `name`: the one uploaded before when it is
     /// still loaded, else `texture` uploaded now.
     fn image(&self, name: &str, texture: &TextureIr, images: &mut Assets<Image>) -> Handle<Image> {
-        let mut known = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(handle) = known.get(name).and_then(|id| images.get_strong_handle(*id)) {
+        self.image_variant(name, 0, || Cow::Borrowed(texture), images)
+    }
+
+    /// The image of texture `name` in `variant`. It is the image uploaded before when that one
+    /// is still loaded. Otherwise `build` makes the texture and it is uploaded now.
+    pub(crate) fn image_variant<'a>(
+        &self,
+        name: &str,
+        variant: u8,
+        build: impl FnOnce() -> Cow<'a, TextureIr>,
+        images: &mut Assets<Image>,
+    ) -> Handle<Image> {
+        let key = (name.to_string(), variant, 0);
+        if let Some(handle) = self.loaded(&key, images) {
             return handle;
         }
-        let handle = images.add(material_image(texture));
-        known.insert(name.to_string(), handle.id());
+        let handle = images.add(material_image(&build()));
+        self.remember(key, handle.id());
         handle
+    }
+
+    fn known(&self) -> std::sync::MutexGuard<'_, BTreeMap<ImageKey, AssetId<Image>>> {
+        self.images
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The image of `key` when it is still loaded.
+    fn loaded(&self, key: &ImageKey, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+        let id = *self.known().get(key)?;
+        images.get_strong_handle(id)
+    }
+
+    fn remember(&self, key: ImageKey, id: AssetId<Image>) {
+        self.known().insert(key, id);
+    }
+
+    /// One shared copy of the stock texture `name`. Every material that keeps it holds the same
+    /// copy, and the copy goes when the last of them does.
+    fn texture(&self, name: &str, texture: &TextureIr) -> Arc<TextureIr> {
+        let mut known = self
+            .textures
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(kept) = known.get(name).and_then(std::sync::Weak::upgrade) {
+            return kept;
+        }
+        let kept = Arc::new(texture.clone());
+        known.insert(name.to_string(), Arc::downgrade(&kept));
+        kept
+    }
+
+    fn queue_cutout(&self, texture: Arc<TextureIr>, handles: VariantImages) {
+        self.cutout_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((texture, handles));
+    }
+}
+
+/// A flip-book texture's frame count and rate, as `flipbook_images` reads
+/// them. None for a texture of one frame.
+fn flipbook_rate(texture: &TextureIr) -> Option<(usize, f32)> {
+    let (_, fps) = texture.facts.cycle?;
+    (texture.frame_mips.len() > 1 && fps > 0.0).then_some((texture.frame_mips.len(), fps))
+}
+
+/// The images of texture `name` in `variant`, and of its flip-book frames.
+/// Each one still loaded in `shared` is taken from there. Each other one is
+/// only reserved, and the second value is true. `fill_variant` builds those.
+fn reserve_variant(
+    shared: Option<&SharedImages>,
+    (name, texture): (&str, &TextureIr),
+    variant: u8,
+    images: &mut Assets<Image>,
+) -> (VariantImages, bool) {
+    let mut pending = false;
+    let mut take = |frame: u16| {
+        let key = (name.to_string(), variant, frame);
+        if let Some(handle) = shared.and_then(|shared| shared.loaded(&key, images)) {
+            return handle;
+        }
+        pending = true;
+        let handle = images.reserve_handle();
+        if let Some(shared) = shared {
+            shared.remember(key, handle.id());
+        }
+        handle
+    };
+    let base = take(0);
+    let frames = flipbook_rate(texture)
+        .map(|(count, fps)| ((1..=count as u16).map(&mut take).collect(), fps));
+    ((base, frames), pending)
+}
+
+/// Uploads `texture` into each image of `handles` that is not loaded yet.
+/// With `rescale`, the texture's mips are rescaled for cut-outs first
+/// (`rescaled_cutout_ir`). Nothing is rescaled when every image is loaded.
+fn fill_variant(
+    texture: &TextureIr,
+    rescale: bool,
+    (base, frames): &VariantImages,
+    images: &mut Assets<Image>,
+) {
+    let frames = frames
+        .as_ref()
+        .map_or(&[][..], |(frames, _)| frames.as_slice());
+    if images.contains(base.id()) && frames.iter().all(|frame| images.contains(frame.id())) {
+        return;
+    }
+    let texture = match rescale {
+        true => Cow::Owned(rescaled_cutout_ir(texture)),
+        false => Cow::Borrowed(texture),
+    };
+    if !images.contains(base.id()) {
+        let _ = images.insert(base.id(), material_image(&texture));
+    }
+    for (frame, mips) in frames.iter().zip(&texture.frame_mips) {
+        if !images.contains(frame.id()) {
+            let _ = images.insert(frame.id(), frame_image(&texture, mips));
+        }
+    }
+}
+
+/// Builds the cut-out images that spawns of this frame reserved and use
+/// (`Cutouts::use_texture`), before the frame is drawn.
+fn build_cutouts(scene: Option<Res<SceneContent>>, mut images: ResMut<Assets<Image>>) {
+    let Some(scene) = scene else { return };
+    let jobs = std::mem::take(
+        &mut *scene
+            .0
+            .images
+            .cutout_jobs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    );
+    for (texture, handles) in jobs {
+        fill_variant(&texture, true, &handles, &mut images);
     }
 }
 
 /// No stored lightmap, for a scene that shows no bake.
 static NO_STORED: BTreeMap<String, TextureIr> = BTreeMap::new();
+
+/// The cut-out textures of one spawn whose mips are rescaled for Enhanced
+/// lighting (`rescaled_cutout_ir`). They are found only under Enhanced
+/// lighting (`Spawner::prepare_enhanced`).
+#[derive(Default)]
+struct Cutouts<'t> {
+    /// The images of each cut-out texture and of its flip-book frames. An
+    /// image that was not loaded yet is only reserved here. It is built once
+    /// a material uses it (`use_texture`).
+    images: BTreeMap<&'t str, VariantImages>,
+    /// The cut-out textures whose images are reserved and not built yet.
+    pending: BTreeSet<&'t str>,
+    /// The cut-out textures that a material of this spawn uses.
+    used: BTreeSet<&'t str>,
+    /// One copy of each stock texture that a cut-out material keeps for a
+    /// change of lighting mode (`stock_texture`).
+    stock: BTreeMap<&'t str, Arc<TextureIr>>,
+    /// The bytes of the cut-out textures that materials of this spawn use
+    /// (the `cutout_mips` fact).
+    bytes: usize,
+}
+
+impl<'t> Cutouts<'t> {
+    /// Notes that a material uses the cut-out images of texture `name`. If
+    /// they are only reserved, they are queued for `build_cutouts`.
+    fn use_texture(
+        &mut self,
+        name: &'t str,
+        (irs, shared): (&'t BTreeMap<String, TextureIr>, Option<&SharedImages>),
+    ) {
+        if !self.images.contains_key(name) || !self.used.insert(name) {
+            return;
+        }
+        if let Some(texture) = irs.get(name) {
+            self.bytes += texture.mips_byte_size();
+        }
+        if self.pending.remove(name)
+            && let Some(shared) = shared
+            && let Some(texture) = self.stock_texture(name, (irs, Some(shared)))
+        {
+            shared.queue_cutout(texture, self.images[name].clone());
+        }
+    }
+
+    /// One copy of the stock texture `name` for this spawn. It is shared with
+    /// every other spawn of the area when there are shared images.
+    fn stock_texture(
+        &mut self,
+        name: &'t str,
+        (irs, shared): (&'t BTreeMap<String, TextureIr>, Option<&SharedImages>),
+    ) -> Option<Arc<TextureIr>> {
+        let texture = irs.get(name)?;
+        let kept = self.stock.entry(name).or_insert_with(|| match shared {
+            Some(shared) => shared.texture(name, texture),
+            None => Arc::new(texture.clone()),
+        });
+        Some(kept.clone())
+    }
+}
+
+fn rescaled_cutout_ir(texture: &TextureIr) -> TextureIr {
+    let mut rescaled = texture.clone();
+    rescaled.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    rescaled
+}
 
 impl<'t> Spawner<'t> {
     /// Images for `textures` (each flip-book's frames too).
@@ -1585,7 +1811,7 @@ impl<'t> Spawner<'t> {
             .iter()
             .map(|(name, texture)| (name.as_str(), images.add(material_image(texture))))
             .collect();
-        Self::with_images(textures, handles, area, images)
+        Self::with_images(textures, handles, area, images, None)
     }
 
     /// `new`, taking each texture's image from the area's `shared` images
@@ -1594,13 +1820,13 @@ impl<'t> Spawner<'t> {
         textures: &'t BTreeMap<String, TextureIr>,
         area: AreaLight,
         images: &mut Assets<Image>,
-        shared: &SharedImages,
+        shared: &'t SharedImages,
     ) -> Spawner<'t> {
         let handles = textures
             .iter()
             .map(|(name, texture)| (name.as_str(), shared.image(name, texture, images)))
             .collect();
-        Self::with_images(textures, handles, area, images)
+        Self::with_images(textures, handles, area, images, Some(shared))
     }
 
     fn with_images(
@@ -1608,22 +1834,27 @@ impl<'t> Spawner<'t> {
         handles: BTreeMap<&'t str, Handle<Image>>,
         area: AreaLight,
         images: &mut Assets<Image>,
+        shared: Option<&'t SharedImages>,
     ) -> Spawner<'t> {
         let frames = textures
             .iter()
             .filter_map(|(name, texture)| Some((name.as_str(), flipbook_images(texture, images)?)))
             .collect();
-        Spawner {
+        let enhanced = crate::rolloff::enhanced_in_shaders();
+        let mut spawner = Spawner {
             textures: handles,
             irs: textures,
+            shared,
+            in_scene_textures: false,
+            cutouts: Cutouts::default(),
             stored: &NO_STORED,
             frames,
             area,
             cache: BTreeMap::new(),
             flipbooks: Vec::new(),
             scrolling: Vec::new(),
-            mode_water: Vec::new(),
-            enhanced: crate::rolloff::enhanced_in_shaders(),
+            mode_swapped: Vec::new(),
+            enhanced,
             tally: Tally::default(),
             room: None,
             walled: false,
@@ -1634,6 +1865,44 @@ impl<'t> Spawner<'t> {
             unowned: false,
             vertex_light: None,
             rest_box: None,
+        };
+        spawner.prepare_enhanced(enhanced, images);
+        spawner
+    }
+
+    /// Sets the Spawner's lighting mode. Under Enhanced lighting, unless
+    /// `KJK_ALPHA_MIP_COVERAGE=off` is set, it also finds the images for each
+    /// cut-out texture with rescaled mips (`cutouts`). An image still loaded
+    /// in the shared images is taken from there. Any other one is only
+    /// reserved, and `Cutouts::use_texture` has it built when a material uses it. A
+    /// Spawner without shared images builds its cut-out images now, because
+    /// no system would build them later.
+    pub(crate) fn prepare_enhanced(&mut self, enhanced: bool, images: &mut Assets<Image>) {
+        self.enhanced = enhanced;
+        if !enhanced || !material::alpha_mip_coverage_enabled() {
+            self.cutouts = Cutouts::default();
+            return;
+        }
+        for (name, texture) in self.irs {
+            let candidate = texture.facts.blending
+                == asset_odyssey::texture::Blending::PunchThrough
+                || (material::binary_cutout_enabled() && texture.facts.binary_alpha);
+            if !candidate
+                || !texture.can_rescale_alpha_mips()
+                || self.cutouts.images.contains_key(name.as_str())
+            {
+                continue;
+            }
+            let (handles, pending) = reserve_variant(self.shared, (name, texture), 1, images);
+            if pending {
+                match self.shared {
+                    Some(_) => {
+                        self.cutouts.pending.insert(name.as_str());
+                    }
+                    None => fill_variant(texture, true, &handles, images),
+                }
+            }
+            self.cutouts.images.insert(name.as_str(), handles);
         }
     }
 
@@ -1865,8 +2134,8 @@ impl<'t> Spawner<'t> {
             .into_iter()
             .flatten()
             .collect();
-        let surface_at = |alpha: f32, enhanced: bool| {
-            let surface = material::weapon_surface(
+        let surface_at = |alpha: f32, enhanced: bool, fading: bool| {
+            let base = material::weapon_surface(
                 material::surface_for_lighting(
                     (part.transparency_hint, part.skin.is_some()),
                     alpha,
@@ -1876,14 +2145,31 @@ impl<'t> Spawner<'t> {
                 &facts,
                 material::is_weapon_model(&placed.ir.name),
             );
-            material::worn_surface(
-                surface,
+            let worn = material::worn_surface(
+                base,
                 &facts,
                 placed.envmap.is_some(),
                 part.transparency_hint,
+            );
+            promoted_surface(
+                worn,
+                (
+                    part.transparency_hint,
+                    part.skin.is_some(),
+                    alpha,
+                    fading,
+                    enhanced,
+                ),
+                diffuse,
             )
         };
-        let surface = surface_at(part.alpha, self.enhanced);
+        let classic_surface = surface_at(part.alpha, false, false);
+        let enhanced_surface = surface_at(part.alpha, true, false);
+        let surface = if self.enhanced {
+            enhanced_surface
+        } else {
+            classic_surface
+        };
         // Water draws its bump map where the diffuse would be
         // (`OdysseyMaterial::water`), when its env map is a cube that loaded.
         let water_for = |enhanced: bool| {
@@ -1909,8 +2195,10 @@ impl<'t> Spawner<'t> {
         let mode_swapped_water = classic_water.is_some() && enhanced_water.is_none();
         // A mesh blended by its own alpha alone is drawn with this surface
         // once a clip keys its alpha up to 1 (`OdysseyMaterial::whole_as`).
+        // Pass `fading = true` so fading meshes never promote `whole` to `Cutout`
+        // and jump when reaching `alpha = 1.0`.
         let whole = (part.alpha < 1.0)
-            .then(|| surface_at(1.0, self.enhanced))
+            .then(|| surface_at(1.0, self.enhanced, true))
             .filter(|whole| whole.is_opaque());
         // Its back faces are culled, as reone and xoreos draw every KOTOR
         // mesh; a decal's are drawn (a textured window or grate seen from
@@ -1984,17 +2272,33 @@ impl<'t> Spawner<'t> {
         // reads the light from its vertex colours.
         let mut bits = lighting.bits();
         bits[10] |= u32::from(light.is_some()) << 4;
-        let mut new_mode_water: Option<(
+        let enhanced_cutout_can_rescale = enhanced_surface == Surface::Cutout
+            && material::alpha_mip_coverage_enabled()
+            && texture
+                .and_then(|name| self.irs.get(name))
+                .is_some_and(TextureIr::can_rescale_alpha_mips);
+        let needs_mode_swap = mode_swapped_water
+            || classic_surface != enhanced_surface
+            || enhanced_cutout_can_rescale;
+        let classic_diff_override = (classic_surface != surface).then_some(classic_surface);
+        let mut new_mode_swapped: Option<(
             Handle<OdysseyMaterial>,
             OdysseyMaterial,
             OdysseyMaterial,
         )> = None;
+        if self.enhanced
+            && (surface == Surface::Cutout || whole == Some(Surface::Cutout))
+            && let Some(name) = texture
+        {
+            self.cutouts.use_texture(name, (self.irs, self.shared));
+        }
         let material = self
             .cache
             .entry((
                 texture,
                 lightmap,
                 surface,
+                classic_diff_override,
                 envmap,
                 bits,
                 part.uv_scroll.map(|dir| dir.map(f32::to_bits)),
@@ -2003,12 +2307,20 @@ impl<'t> Spawner<'t> {
             ))
             .or_insert_with(|| {
                 let handle = |name: Option<&str>| name.and_then(|name| textures.get(name).cloned());
+                let cutout_diffuse = texture.and_then(|name| {
+                    self.cutouts
+                        .images
+                        .get(name)
+                        .map(|(cut_handle, _)| cut_handle.clone())
+                });
                 // A missing diffuse leaves its texture stage empty, so the
                 // lightmap alone shows (xoreos).
                 let opaque = texture
                     .and_then(|name| self.irs.get(name))
                     .is_some_and(|texture| !texture.facts.alpha);
-                let made_with = |surface: Surface, water_opt: Option<(f32, Option<&str>)>| {
+                let made_with = |surface: Surface,
+                                 water_opt: Option<(f32, Option<&str>)>,
+                                 enhanced: bool| {
                     let linear_lightmap = lightmap
                         .and_then(|name| self.irs.get(name))
                         .is_some_and(|texture| texture.encoding == Encoding::Rgba16Float);
@@ -2054,9 +2366,14 @@ impl<'t> Spawner<'t> {
                         let companion = format!("{name}{}", crate::viewer::DIR_LIGHTMAP_SUFFIX);
                         textures.get(companion.as_str()).cloned()
                     });
+                    let diffuse_handle = if enhanced && surface == Surface::Cutout {
+                        cutout_diffuse.clone().or_else(|| handle(texture))
+                    } else {
+                        handle(texture)
+                    };
                     OdysseyMaterial::new(
                         Vec4::ONE,
-                        handle(texture),
+                        diffuse_handle,
                         handle(lightmap),
                         handle(envmap.filter(|_| !sphere)),
                         surface,
@@ -2086,66 +2403,105 @@ impl<'t> Spawner<'t> {
                     })
                 };
                 let build_variant = |enhanced: bool| {
-                    let surf = surface_at(part.alpha, enhanced);
+                    let surf = surface_at(part.alpha, enhanced, false);
                     let w = if enhanced {
                         enhanced_water
                     } else {
                         classic_water
                     };
                     let w_whole = (part.alpha < 1.0)
-                        .then(|| surface_at(1.0, enhanced))
+                        .then(|| surface_at(1.0, enhanced, true))
                         .filter(|whole| whole.is_opaque());
                     match w_whole {
-                        Some(whole) => made_with(surf, w).whole_as(&made_with(whole, w)),
-                        None => made_with(surf, w),
+                        Some(whole) => {
+                            made_with(surf, w, enhanced).whole_as(&made_with(whole, w, enhanced))
+                        }
+                        None => made_with(surf, w, enhanced),
                     }
                 };
-                if mode_swapped_water {
-                    let classic_mat = build_variant(false);
-                    let enhanced_mat = build_variant(true);
+                if needs_mode_swap {
+                    let mut classic_mat = build_variant(false);
+                    let mut enhanced_mat = build_variant(true);
+                    if enhanced_cutout_can_rescale {
+                        if self.enhanced {
+                            classic_mat.base = None;
+                        } else {
+                            enhanced_mat.base = None;
+                        }
+                    }
                     let active = if self.enhanced {
                         enhanced_mat.clone()
                     } else {
                         classic_mat.clone()
                     };
                     let mat_handle = stores.materials.add(active);
-                    new_mode_water = Some((mat_handle.clone(), classic_mat, enhanced_mat));
+                    new_mode_swapped = Some((mat_handle.clone(), classic_mat, enhanced_mat));
                     mat_handle
                 } else {
                     let material = match whole {
-                        Some(whole) => made_with(surface, water).whole_as(&made_with(whole, water)),
-                        None => made_with(surface, water),
+                        Some(whole) => made_with(surface, water, self.enhanced)
+                            .whole_as(&made_with(whole, water, self.enhanced)),
+                        None => made_with(surface, water, self.enhanced),
                     };
                     stores.materials.add(material)
                 }
             })
             .clone();
-        if let Some((mat_handle, classic_mat, enhanced_mat)) = new_mode_water {
-            let classic_flipbook = classic_water
-                .and_then(|(_, bump)| bump)
-                .and_then(|name| self.frames.get(name))
-                .cloned();
-            let enhanced_flipbook = texture.and_then(|name| self.frames.get(name)).cloned();
-            self.mode_water.push(ModeWater {
+        let active_cutout_fb = (self.enhanced && surface == Surface::Cutout)
+            .then(|| texture.and_then(|name| self.cutouts.images.get(name)?.1.clone()))
+            .flatten();
+        if let Some((mat_handle, classic_mat, enhanced_mat)) = new_mode_swapped {
+            let classic_flipbook = if enhanced_cutout_can_rescale && self.enhanced {
+                None
+            } else {
+                classic_water
+                    .and_then(|(_, bump)| bump)
+                    .or(texture)
+                    .and_then(|name| self.frames.get(name))
+                    .cloned()
+            };
+            let enhanced_flipbook = if enhanced_cutout_can_rescale && !self.enhanced {
+                None
+            } else {
+                active_cutout_fb
+                    .clone()
+                    .or_else(|| texture.and_then(|name| self.frames.get(name)).cloned())
+            };
+            let rescaled_diffuse = if enhanced_cutout_can_rescale {
+                texture.map(|name| {
+                    let fallback = match self.in_scene_textures {
+                        true => None,
+                        false => self.cutouts.stock_texture(name, (self.irs, self.shared)),
+                    };
+                    (name.to_string(), fallback)
+                })
+            } else {
+                None
+            };
+            self.mode_swapped.push(ModeSwapped {
                 id: mat_handle.id(),
                 classic: classic_mat,
                 enhanced: enhanced_mat,
                 classic_flipbook,
                 enhanced_flipbook,
+                rescaled_diffuse,
             });
         }
         let shown = match water {
             Some((_, bump)) => bump,
             None => texture,
         };
-        if let Some((handles, fps)) = shown.and_then(|name| self.frames.get(name))
-            && !self
-                .flipbooks
-                .iter()
-                .any(|(handle, _, _)| *handle == material)
+        if !self
+            .flipbooks
+            .iter()
+            .any(|(handle, _, _)| *handle == material)
         {
-            self.flipbooks
-                .push((material.clone(), handles.clone(), *fps));
+            if let Some((handles, fps)) = active_cutout_fb {
+                self.flipbooks.push((material.clone(), handles, fps));
+            } else if let Some((handles, fps)) = shown.and_then(|name| self.frames.get(name)) {
+                self.flipbooks
+                    .push((material.clone(), handles.clone(), *fps));
+            }
         }
         if let Some(dir) = part.uv_scroll
             && !self.scrolling.iter().any(|(handle, _)| *handle == material)
@@ -2633,7 +2989,8 @@ pub(crate) fn spawn_scene(
         images,
         &loaded.images,
     );
-    spawner.enhanced = lighting.is_some_and(|l| l.enhanced());
+    spawner.in_scene_textures = true;
+    spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
     spawner.stored = &loaded.stored_lightmaps;
     // Lights in Bevy world space: model offset and bearing, then the
     // light node's rest-pose position.
@@ -3016,6 +3373,13 @@ pub(crate) fn spawn_scene(
         (stores.meshes, stores.buffers, stores.materials),
         &mut refractions,
         loaded.ambient,
+    );
+    facts.0.insert(
+        "cutout_mips".into(),
+        serde_json::json!({
+            "textures": spawner.cutouts.used.len(),
+            "bytes": spawner.cutouts.bytes,
+        }),
     );
     let mut animated = AnimatedMaterials::default();
     animated.adopt(&mut spawner);
@@ -3590,13 +3954,42 @@ fn forget_animated(mut animated: ResMut<material::Animated>) {
     animated.forget();
 }
 
-/// Rebuilds `wateralpha >= 1.0` materials and re-specializes shader keys when
-/// `LightingMode` changes between Classic and Enhanced or `RayQueries::traced` toggles.
+/// Binary-alpha `OpaqueAlpha -> Cutout` promotion applied inside `scene::surface_at`
+/// after `weapon_surface` and `worn_surface`, strictly under Enhanced lighting and never
+/// for fading meshes' `whole` material.
+pub(crate) fn promoted_surface(
+    surface: Surface,
+    (hint, skinned, alpha, fading, enhanced): (u32, bool, f32, bool, bool),
+    diffuse: Option<&TextureFacts>,
+) -> Surface {
+    if surface == Surface::OpaqueAlpha
+        && enhanced
+        && !fading
+        && material::binary_cutout_enabled()
+        && !skinned
+        && hint <= 1
+        && alpha >= 1.0
+        && diffuse.is_some_and(|f| {
+            f.binary_alpha && f.bumpmap.is_none() && !f.decal && f.water_alpha.is_none()
+        })
+    {
+        Surface::Cutout
+    } else {
+        surface
+    }
+}
+
+/// Rebuilds mode-swapped materials in place (with lazy cutout diffuse variant
+/// upload/release so inactive cutout textures stay out of GPU memory) and
+/// re-specializes shader keys when `LightingMode` or `RayQueries::traced` changes.
+#[allow(clippy::too_many_arguments)]
 fn sync_lighting_mode_materials(
     lighting: Option<Res<crate::rolloff::LightingMode>>,
     queries: Option<Res<crate::ray_structures::RayQueries>>,
+    scene: Option<Res<SceneContent>>,
     mut moving: ResMut<AnimatedMaterials>,
     mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     mut last_state: Local<Option<(bool, bool)>>,
 ) {
     let Some(lighting) = lighting else { return };
@@ -3609,8 +4002,36 @@ fn sync_lighting_mode_materials(
     *last_state = Some((enhanced, traced));
     crate::rolloff::set_enhanced_in_shaders(enhanced);
     crate::ray_structures::set_traced_in_shaders(traced);
-    if prev.map(|p| p.0) != Some(enhanced) {
-        for entry in &moving.mode_water {
+    if let Some((was_enhanced, _)) = prev
+        && was_enhanced != enhanced
+    {
+        let shared = scene.as_ref().map(|scene| &scene.0.images);
+        for entry in &mut moving.mode_swapped {
+            if let Some((ref name, ref fallback)) = entry.rescaled_diffuse {
+                let stock = scene
+                    .as_ref()
+                    .and_then(|s| s.0.textures.get(name))
+                    .or(fallback.as_deref());
+                if let Some(stock) = stock {
+                    // The shared images give each texture's images once, so
+                    // a texture is rescaled once however many materials use it.
+                    let (handles, _) =
+                        reserve_variant(shared, (name, stock), u8::from(enhanced), &mut images);
+                    fill_variant(stock, enhanced, &handles, &mut images);
+                    let (handle, fb) = handles;
+                    if enhanced {
+                        entry.enhanced.base = Some(handle);
+                        entry.classic.base = None;
+                        entry.enhanced_flipbook = fb;
+                        entry.classic_flipbook = None;
+                    } else {
+                        entry.classic.base = Some(handle);
+                        entry.enhanced.base = None;
+                        entry.classic_flipbook = fb;
+                        entry.enhanced_flipbook = None;
+                    }
+                }
+            }
             let wanted = if enhanced {
                 &entry.enhanced
             } else {
@@ -3621,7 +4042,7 @@ fn sync_lighting_mode_materials(
             }
         }
         let updates: Vec<_> = moving
-            .mode_water
+            .mode_swapped
             .iter()
             .map(|entry| {
                 let fb = if enhanced {
@@ -3639,7 +4060,7 @@ fn sync_lighting_mode_materials(
             }
         }
     }
-    // Touch materials so `OdysseyKey::{enhanced, traced}` re-specializes in-frame.
+    // Touch materials so `OdysseyKey::{enhanced, traced, a2c}` re-specializes in-frame.
     for (_, _) in materials.iter_mut() {}
 }
 
@@ -5050,6 +5471,34 @@ pub fn visual_probes() -> sim::probe::Checks {
             "dead baked klm with isolated hot outlier falls back to stored fill",
             dead_klm_fallback_probe(),
         ),
+        (
+            "binary cutout promotion respects classic, weapons, worn parts, and fading whole guards",
+            binary_cutout_promotion_guards_probe(),
+        ),
+        (
+            "live mode swap restores classic OpaqueAlpha material and automatic MotionProxy",
+            mode_swap_restores_classic_cutout_probe(),
+        ),
+    ]
+}
+
+#[cfg(feature = "probes")]
+pub fn alpha_mip_probes() -> sim::probe::Checks {
+    vec![
+        ("mip0_untouched", mip0_untouched_probe()),
+        ("bc3_in_place_mode_safety", bc3_in_place_mode_safety_probe()),
+        (
+            "thin_fence_distant_coverage",
+            thin_fence_distant_coverage_probe(),
+        ),
+        (
+            "shared_images_variant_isolation",
+            shared_images_variant_isolation_probe(),
+        ),
+        (
+            "flipbook_cutout_rescaled_all_frames",
+            flipbook_cutout_rescaled_all_frames_probe(),
+        ),
     ]
 }
 
@@ -5393,5 +5842,624 @@ fn dead_klm_fallback_probe() -> Result<String, String> {
     sim::probe::check(
         dead_outlier && keep_lit,
         format!("dead_outlier={dead_outlier} keep_lit={keep_lit}"),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn binary_cutout_promotion_guards_probe() -> Result<String, String> {
+    use asset_odyssey::texture::{Blending, TextureFacts};
+
+    let binary = TextureFacts {
+        alpha: true,
+        binary_alpha: true,
+        ..Default::default()
+    };
+    let soft = TextureFacts {
+        alpha: true,
+        binary_alpha: false,
+        ..Default::default()
+    };
+    let bump = TextureFacts {
+        bumpmap: Some("bump".into()),
+        ..binary.clone()
+    };
+    let decal = TextureFacts {
+        decal: true,
+        ..binary.clone()
+    };
+    let water = TextureFacts {
+        water_alpha: Some(1.0),
+        ..binary.clone()
+    };
+    let weapon_or_worn_facts = [&binary];
+
+    let classic = promoted_surface(
+        Surface::OpaqueAlpha,
+        (0, false, 1.0, false, false),
+        Some(&binary),
+    );
+    let enhanced_fence = promoted_surface(
+        Surface::OpaqueAlpha,
+        (0, false, 1.0, false, true),
+        Some(&binary),
+    );
+    let enhanced_skinned = promoted_surface(
+        Surface::OpaqueAlpha,
+        (0, true, 1.0, false, true),
+        Some(&binary),
+    );
+    let enhanced_hint2 = promoted_surface(
+        Surface::OpaqueAlpha,
+        (2, false, 1.0, false, true),
+        Some(&binary),
+    );
+    let enhanced_fading_whole = promoted_surface(
+        Surface::OpaqueAlpha,
+        (0, false, 1.0, true, true),
+        Some(&binary),
+    );
+    let enhanced_soft = promoted_surface(
+        Surface::OpaqueAlpha,
+        (0, false, 1.0, false, true),
+        Some(&soft),
+    );
+    let enhanced_bump = promoted_surface(
+        Surface::OpaqueAlpha,
+        (0, false, 1.0, false, true),
+        Some(&bump),
+    );
+    let enhanced_decal = promoted_surface(
+        Surface::OpaqueAlpha,
+        (0, false, 1.0, false, true),
+        Some(&decal),
+    );
+    let enhanced_water = promoted_surface(
+        Surface::OpaqueAlpha,
+        (0, false, 1.0, false, true),
+        Some(&water),
+    );
+
+    let weapon_base = material::weapon_surface(
+        material::surface_for_lighting(
+            (0, false),
+            1.0,
+            (Some(&binary), &weapon_or_worn_facts),
+            true,
+        ),
+        &weapon_or_worn_facts,
+        true,
+    );
+    let weapon_after = promoted_surface(weapon_base, (0, false, 1.0, false, true), Some(&binary));
+
+    let worn_base = material::worn_surface(
+        material::surface_for_lighting(
+            (0, false),
+            1.0,
+            (Some(&binary), &weapon_or_worn_facts),
+            true,
+        ),
+        &weapon_or_worn_facts,
+        true,
+        0,
+    );
+    let worn_after = promoted_surface(worn_base, (0, false, 1.0, false, true), Some(&binary));
+
+    let saber_facts = TextureFacts {
+        alpha: true,
+        binary_alpha: true,
+        blending: Blending::Default,
+        ..Default::default()
+    };
+    let saber_surf = material::surface((0, false), 1.0, (Some(&saber_facts), &[&saber_facts]));
+
+    let ok = classic == Surface::OpaqueAlpha
+        && enhanced_fence == Surface::Cutout
+        && enhanced_skinned == Surface::OpaqueAlpha
+        && enhanced_hint2 == Surface::OpaqueAlpha
+        && enhanced_fading_whole == Surface::OpaqueAlpha
+        && enhanced_soft == Surface::OpaqueAlpha
+        && enhanced_bump == Surface::OpaqueAlpha
+        && enhanced_decal == Surface::OpaqueAlpha
+        && enhanced_water == Surface::OpaqueAlpha
+        && weapon_after == Surface::Opaque
+        && worn_after == Surface::Opaque
+        && saber_surf == Surface::OpaqueAlpha;
+    sim::probe::check(
+        ok,
+        format!(
+            "classic={classic:?} fence={enhanced_fence:?} fading_whole={enhanced_fading_whole:?} weapon={weapon_after:?} worn={worn_after:?}"
+        ),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn mode_swap_restores_classic_cutout_probe() -> Result<String, String> {
+    use asset_odyssey::model::ModelIr;
+    use asset_odyssey::texture::TextureIr;
+    use bevy::ecs::system::SystemState;
+    use fmt_odyssey::mdl::{Face, Mesh as MdlMesh, Model, Node};
+    use fmt_odyssey::texture::{Mip, PixelFormat, Texture};
+    use fmt_odyssey::txi::Txi;
+
+    let mut rgba = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        let px = (y * 16) * 4;
+        rgba[px..px + 4].copy_from_slice(&[200, 200, 200, 255]);
+    }
+    let fence_ir = TextureIr::from_texture(
+        &Texture {
+            format: PixelFormat::Rgba8,
+            layers: vec![vec![Mip {
+                width: 16,
+                height: 16,
+                data: rgba,
+            }]],
+            cube: false,
+            txi: Txi::default(),
+            bottom_up: true,
+            missing_mips: 0,
+            declared_size: None,
+            mips_stored: false,
+            header_key: None,
+        },
+        None,
+    )
+    .ok_or_else(|| "fence TextureIr failed".to_string())?;
+    if !fence_ir.facts.binary_alpha {
+        return Err("expected binary_alpha=true on 1px fence".to_string());
+    }
+
+    let mdl_mesh = MdlMesh {
+        bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        textures: ["fence".into(), "".into(), "".into(), "".into()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: false,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        uv2: Vec::new(),
+        faces: vec![Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [0xffff; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: Vec::new(),
+        skin: None,
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let model = Model {
+        name: "fence_model".to_string(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root: Node {
+            flags: 0x0021,
+            number: 0,
+            name: "fence_mesh".to_string(),
+            position: [0.0; 3],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            controllers: Vec::new(),
+            light: None,
+            reference: None,
+            emitter: None,
+            mesh: Some(mdl_mesh),
+            children: Vec::new(),
+            animated: false,
+        },
+        animations: Vec::new(),
+    };
+    let placed = Placed::at(ModelIr::from_model(&model), [0.0; 3]);
+
+    let mut textures = BTreeMap::new();
+    textures.insert("fence".to_string(), fence_ir);
+
+    let mut app = crate::probe_kit::scene_app();
+    let mut prepasses = crate::prepasses::Prepasses::default();
+    prepasses.depth = crate::prepasses::DepthCoverage::Full;
+    prepasses.motion = true;
+    app.add_plugins(crate::motion_proxy::MotionProxyPlugin)
+        .init_resource::<AnimatedMaterials>()
+        .insert_resource(crate::rolloff::LightingMode::Enhanced)
+        .insert_resource(prepasses)
+        .add_systems(Update, sync_lighting_mode_materials);
+
+    let (mat_id, rescaled_fb) = {
+        let world = app.world_mut();
+        let mut state: SystemState<(ModelAssets, Commands)> = SystemState::new(world);
+        let root = world
+            .spawn((Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        let mut adopted = AnimatedMaterials::default();
+        let mat_id = {
+            let (mut assets, mut commands) = state
+                .get_mut(world)
+                .map_err(|e| format!("system state: {e:?}"))?;
+            let (images, mut stores) = assets.split();
+            let mut spawner = Spawner::new(&textures, AreaLight::ambient([0.5; 3]), images);
+            spawner.prepare_enhanced(true, images);
+            let (_, _) = spawner.model(
+                &mut commands,
+                &mut stores,
+                (&placed, 0, false),
+                (root, Transform::IDENTITY),
+            );
+            let id = spawner
+                .mode_swapped
+                .first()
+                .map(|entry| entry.id)
+                .ok_or_else(|| "expected ModeSwapped entry for binary cutout".to_string())?;
+            adopted.adopt(&mut spawner);
+            id
+        };
+        state.apply(world);
+        let fb_len = adopted
+            .mode_swapped
+            .first()
+            .and_then(|e| e.classic.base.as_ref())
+            .is_none();
+        *world.resource_mut::<AnimatedMaterials>() = adopted;
+        let mesh_entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<Mesh3d>>()
+            .iter(world)
+            .collect();
+        for entity in mesh_entities {
+            world.entity_mut(entity).insert(Visibility::Inherited);
+        }
+        (mat_id, fb_len)
+    };
+
+    app.update();
+    let enhanced_surface = app
+        .world()
+        .resource::<Assets<OdysseyMaterial>>()
+        .get(mat_id)
+        .map(|m| m.surface);
+    let enhanced_has_tex = app
+        .world()
+        .resource::<Assets<OdysseyMaterial>>()
+        .get(mat_id)
+        .is_some_and(|m| m.base.is_some());
+    let enhanced_proxies = app
+        .world_mut()
+        .query::<&crate::motion_proxy::MotionProxy>()
+        .iter(app.world())
+        .count();
+
+    app.world_mut()
+        .insert_resource(crate::rolloff::LightingMode::Classic);
+    app.update();
+    let classic_surface = app
+        .world()
+        .resource::<Assets<OdysseyMaterial>>()
+        .get(mat_id)
+        .map(|m| m.surface);
+    let classic_has_tex = app
+        .world()
+        .resource::<Assets<OdysseyMaterial>>()
+        .get(mat_id)
+        .is_some_and(|m| m.base.is_some());
+    let classic_inactive_cleared = app
+        .world()
+        .resource::<AnimatedMaterials>()
+        .mode_swapped
+        .first()
+        .is_some_and(|e| e.enhanced.base.is_none());
+    let classic_proxies = app
+        .world_mut()
+        .query::<&crate::motion_proxy::MotionProxy>()
+        .iter(app.world())
+        .count();
+
+    app.update();
+    let diag = {
+        let total = app
+            .world_mut()
+            .query::<(&Mesh3d, &MeshMaterial3d<OdysseyMaterial>)>()
+            .iter(app.world())
+            .count();
+        let matched = app
+            .world_mut()
+            .query::<(
+                &Mesh3d,
+                &MeshMaterial3d<OdysseyMaterial>,
+                &GlobalTransform,
+                &InheritedVisibility,
+            )>()
+            .iter(app.world())
+            .count();
+        let wants = app
+            .world()
+            .resource::<Assets<OdysseyMaterial>>()
+            .get(mat_id)
+            .is_some_and(|m| m.wants_proxy_with(false));
+        format!("total={total} matched={matched} wants={wants}")
+    };
+    let roundtrip_proxies = classic_proxies;
+    app.world_mut()
+        .insert_resource(crate::rolloff::LightingMode::Enhanced);
+    app.update();
+    let roundtrip_surface = app
+        .world()
+        .resource::<Assets<OdysseyMaterial>>()
+        .get(mat_id)
+        .map(|m| m.surface);
+    let end_proxies = app
+        .world_mut()
+        .query::<&crate::motion_proxy::MotionProxy>()
+        .iter(app.world())
+        .count();
+
+    let ok = rescaled_fb
+        && enhanced_surface == Some(Surface::Cutout)
+        && enhanced_has_tex
+        && enhanced_proxies == 0
+        && classic_surface == Some(Surface::OpaqueAlpha)
+        && classic_has_tex
+        && classic_inactive_cleared
+        && roundtrip_proxies == 1
+        && roundtrip_surface == Some(Surface::Cutout)
+        && end_proxies == 0;
+    sim::probe::check(
+        ok,
+        format!(
+            "enhanced=({enhanced_surface:?}, proxies={enhanced_proxies}) classic=({classic_surface:?}, proxies={roundtrip_proxies}, cleared={classic_inactive_cleared}, {diag}) roundtrip=({roundtrip_surface:?}, proxies={end_proxies})"
+        ),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn mip0_untouched_probe() -> Result<String, String> {
+    use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr, made_mips};
+
+    let mut rgba = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        let px = (y * 16) * 4;
+        rgba[px..px + 4].copy_from_slice(&[200, 200, 200, 255]);
+    }
+    let orig_rgba = rgba.clone();
+    let mut ir = TextureIr {
+        width: 16,
+        height: 16,
+        encoding: Encoding::Rgba8,
+        mips: made_mips(rgba, 16, 16),
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            alpha: true,
+            binary_alpha: true,
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    let rgba_ok = ir.mips[0] == orig_rgba;
+
+    // 8x8 BC3 test (4 blocks per mip 0, 1 block per mip 1).
+    let mut bc3_mip0 = Vec::new();
+    for i in 0..4 {
+        let a = if i % 2 == 0 { 255 } else { 0 };
+        bc3_mip0.extend_from_slice(&[a, a, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    }
+    let orig_bc3 = bc3_mip0.clone();
+    let bc3_mip1 = vec![80, 70, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut bc3_ir = TextureIr {
+        width: 8,
+        height: 8,
+        encoding: Encoding::Bc3,
+        mips: vec![bc3_mip0, bc3_mip1],
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            alpha: true,
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    bc3_ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    let bc3_ok = bc3_ir.mips[0] == orig_bc3;
+    sim::probe::check(rgba_ok && bc3_ok, format!("rgba={rgba_ok} bc3={bc3_ok}"))
+}
+
+#[cfg(feature = "probes")]
+fn bc3_in_place_mode_safety_probe() -> Result<String, String> {
+    use asset_odyssey::texture::{decode_bc3_alpha_block, rewrite_bc3_alpha_block};
+
+    // Case 1: 8-value block where a0 clamps to 255 while a1 remains < 255:
+    // texel 0 = idx 0, texel 1 = idx 1, texel 2 = idx 2 => 0 | (1 << 3) | (2 << 6) = 0x88.
+    let blk1 = [220u8, 120, 0x88, 0, 0, 0, 0, 0];
+    let rew1 = rewrite_bc3_alpha_block(&blk1, 2.0);
+    let dec1 = decode_bc3_alpha_block(&rew1);
+    let case1 =
+        rew1[0] == 255 && rew1[1] == 240 && dec1[0] == 255 && dec1[1] == 240 && dec1[2] > 240;
+
+    // Case 2: 8-value block where BOTH clamp to 255: must zero indices so no literal 6 (= 0) appears.
+    let blk2 = [200u8, 180, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+    let rew2 = rewrite_bc3_alpha_block(&blk2, 2.0);
+    let dec2 = decode_bc3_alpha_block(&rew2);
+    let case2 = rew2 == [255, 255, 0, 0, 0, 0, 0, 0] && dec2.iter().all(|&a| a == 255);
+
+    // Case 3: 8-value block where a0' == a1' < 255: keeps 8-value mode (a0' > a1').
+    let blk3 = [101u8, 100, 0x49, 0x92, 0x24, 0, 0, 0];
+    let rew3 = rewrite_bc3_alpha_block(&blk3, 1.004);
+    let case3 = rew3[0] > rew3[1] && rew3[2..8] == blk3[2..8];
+
+    // Case 4: 6-value mode preserves literal index 6 (0) and literal index 7 (255).
+    // texel 0 = idx 6 (0b110), texel 1 = idx 7 (0b111) => byte0 = 0b11_111_110 = 0xFE?
+    // texel0 = 6 (bits 0..2), texel1 = 7 (bits 3..5) => (7 << 3) | 6 = 62 (0x3E)
+    let blk4 = [100u8, 200, 0x3E, 0, 0, 0, 0, 0];
+    let rew4 = rewrite_bc3_alpha_block(&blk4, 1.5);
+    let dec4 = decode_bc3_alpha_block(&rew4);
+    let case4 = rew4[0] <= rew4[1] && dec4[0] == 0 && dec4[1] == 255;
+
+    sim::probe::check(
+        case1 && case2 && case3 && case4,
+        format!("c1={case1} c2={case2} c3={case3} c4={case4}"),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn thin_fence_distant_coverage_probe() -> Result<String, String> {
+    use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr, made_mips};
+
+    let mut rgba = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        let px = (y * 16) * 4;
+        rgba[px..px + 4].copy_from_slice(&[255, 255, 255, 255]);
+    }
+    let stock_mips = made_mips(rgba, 16, 16);
+    let cov = |mip: &[u8]| {
+        let hits = mip.as_chunks::<4>().0.iter().filter(|p| p[3] > 89).count();
+        hits as f32 / (mip.len() / 4) as f32
+    };
+    let stock_m2 = cov(&stock_mips[2]);
+    let mut ir = TextureIr {
+        width: 16,
+        height: 16,
+        encoding: Encoding::Rgba8,
+        mips: stock_mips,
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            alpha: true,
+            binary_alpha: true,
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    let m0 = cov(&ir.mips[0]);
+    let m2 = cov(&ir.mips[2]);
+
+    // Also test a 2px-wide bar across mip 2 and mip 3 within max_scale = 2.5.
+    let mut bar2 = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        for x in 0..2 {
+            let px = (y * 16 + x) * 4;
+            bar2[px..px + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+    let bar2_stock = made_mips(bar2, 16, 16);
+    let bar2_stock_m3 = cov(&bar2_stock[3]);
+    let mut bar2_ir = TextureIr {
+        width: 16,
+        height: 16,
+        encoding: Encoding::Rgba8,
+        mips: bar2_stock,
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            alpha: true,
+            binary_alpha: true,
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    bar2_ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    let bar2_m3 = cov(&bar2_ir.mips[3]);
+
+    let ok = (m0 - 0.0625).abs() < 1e-4
+        && stock_m2 == 0.0
+        && m2 >= m0
+        && bar2_stock_m3 == 0.0
+        && bar2_m3 > 0.0;
+    sim::probe::check(
+        ok,
+        format!(
+            "m0={m0:.4} stock_m2={stock_m2:.4} rescaled_m2={m2:.4} bar2_stock_m3={bar2_stock_m3:.4} bar2_rescaled_m3={bar2_m3:.4}"
+        ),
+    )
+}
+
+#[cfg(feature = "probes")]
+fn shared_images_variant_isolation_probe() -> Result<String, String> {
+    use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr, made_mips};
+
+    let ir = TextureIr {
+        width: 4,
+        height: 4,
+        encoding: Encoding::Rgba8,
+        mips: made_mips(vec![255; 4 * 4 * 4], 4, 4),
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            alpha: true,
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    let shared = SharedImages::default();
+    let mut images = Assets::<Image>::default();
+    let h0 = shared.image("fence", &ir, &mut images);
+    let h1 = shared.image_variant(
+        "fence",
+        1,
+        || Cow::Owned(rescaled_cutout_ir(&ir)),
+        &mut images,
+    );
+    let h0_cached = shared.image("fence", &ir, &mut images);
+    let h1_cached = shared.image_variant("fence", 1, || Cow::Borrowed(&ir), &mut images);
+    let ok = h0.id() != h1.id() && h0.id() == h0_cached.id() && h1.id() == h1_cached.id();
+    sim::probe::check(ok, format!("h0={:?} h1={:?}", h0.id(), h1.id()))
+}
+
+#[cfg(feature = "probes")]
+fn flipbook_cutout_rescaled_all_frames_probe() -> Result<String, String> {
+    use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr, made_mips};
+
+    let mut frame = vec![0u8; 16 * 16 * 4];
+    for y in 0..16 {
+        let px = (y * 16) * 4;
+        frame[px..px + 4].copy_from_slice(&[255, 255, 255, 255]);
+    }
+    let m0 = made_mips(frame.clone(), 16, 16);
+    let m1 = made_mips(frame, 16, 16);
+    let mut ir = TextureIr {
+        width: 16,
+        height: 16,
+        encoding: Encoding::Rgba8,
+        mips: m0.clone(),
+        cube: false,
+        frames: 2,
+        facts: TextureFacts {
+            alpha: true,
+            cycle: Some((2, 4.0)),
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: vec![m0, m1],
+    };
+    ir.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    let cov = |mip: &[u8]| mip.as_chunks::<4>().0.iter().filter(|p| p[3] > 89).count();
+    let ok = cov(&ir.frame_mips[0][2]) > 0
+        && cov(&ir.frame_mips[1][2]) > 0
+        && ir.frame_mips[0] == ir.frame_mips[1];
+    sim::probe::check(
+        ok,
+        format!(
+            "f0={} f1={}",
+            cov(&ir.frame_mips[0][2]),
+            cov(&ir.frame_mips[1][2])
+        ),
     )
 }

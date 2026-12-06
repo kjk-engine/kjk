@@ -263,7 +263,7 @@ impl Spawning<'_, '_, '_> {
         }
         let sprays = model_fx::sprays(
             (&model.fx, &model.placed.ir, &model.chunks),
-            (&self.spawner.textures, &self.area),
+            (&self.spawner.textures, self.textures, &self.area),
             &mut self.stores,
             self.hazes,
             self.commands,
@@ -759,6 +759,10 @@ impl Begun<'_> {
             .map(model_fx::Spray::particles)
             .sum()
     }
+
+    pub(crate) fn root(&self) -> Entity {
+        self.spawned.root
+    }
 }
 
 /// Does the middle part of `Drawing::effects`. Each spray's particles move
@@ -767,10 +771,21 @@ impl Begun<'_> {
 /// particles light. A model gone from view bears no new particles, and its
 /// particles live out their lives.
 pub(crate) fn step_sprays(
+    begun: &mut Begun,
+    surfaces: Option<model_fx::Surfaces>,
+    dt: f32,
+    facing: (Vec3, Vec3),
+) {
+    step_sprays_viewed(begun, surfaces, dt, facing, None);
+}
+
+/// [`step_sprays`] with an optional camera `QuadView` for coarsest-mip sprite trimming.
+pub(crate) fn step_sprays_viewed(
     Begun { spawned }: &mut Begun,
     surfaces: Option<model_fx::Surfaces>,
     dt: f32,
     facing: (Vec3, Vec3),
+    view: Option<model_fx::QuadView>,
 ) {
     let (fx, chunks) = (&*spawned.model.fx, &*spawned.model.chunks);
     let shown = spawned.shown_now;
@@ -779,7 +794,7 @@ pub(crate) fn step_sprays(
         if step.runs {
             spray.step(fx, (dt, step.detonated), (space, surfaces), shown);
         }
-        step.laid = spray.build((fx, chunks), space, facing, step.runs);
+        step.laid = spray.build((fx, chunks), space, facing, view, step.runs);
         if step.runs {
             step.glow = spray.glow(fx);
         }

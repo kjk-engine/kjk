@@ -289,6 +289,10 @@ impl Material for GrassMaterial {
             let overdraw = !hidden && crate::material::overdraw_debug() != 0;
             let blend = if overdraw {
                 fragment.shader_defs.push("OVERDRAW_DEBUG".into());
+                fragment.shader_defs.push(bevy::shader::ShaderDefVal::UInt(
+                    "OVERDRAW_SCALE".into(),
+                    crate::material::overdraw_scale(),
+                ));
                 BlendState {
                     color: BlendComponent {
                         src_factor: BlendFactor::One,
