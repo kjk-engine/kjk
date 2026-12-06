@@ -2,7 +2,7 @@
 # as play shows it on a 4:3 window or when the player chooses Fullscreen
 # (https://github.com/kjk-engine/roadmap/issues/27). The tabs sit under the
 # page's title, the rows in its left box and the description in its right box.
-# The screen crates/ui/src/screens/graphics.rs names it as "kjk:graphics_page",
+# The screen crates/ui/src/screens/graphics names it as "kjk:graphics_page",
 # and lays the rows out again for the size their words are drawn at.
 # docs/UI-LAYOUTS.md describes the format.
 layout = "graphics_page"

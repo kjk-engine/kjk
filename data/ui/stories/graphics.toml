@@ -1,4 +1,4 @@
-# The stories of the screen in crates/ui/src/screens/graphics.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+# The stories of the screen in crates/ui/src/screens/graphics (docs/UI-CATALOGUE.md, "UI catalogue").
 status = "needs work"
 notes = "The graphics menu of https://github.com/kjk-engine/roadmap/issues/27. During play it is a datapad docked to the left of the world. Its stories open on captures of play, with the play backdrop (F10) showing the world beside it. From the main menu it is KOTOR's own options page."
 

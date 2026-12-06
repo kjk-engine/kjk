@@ -167,6 +167,10 @@ fn modules(screens: &Path) -> String {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
+            // A module in a folder of its own has its mod.rs there.
+            if entry.path().join("mod.rs").is_file() {
+                return Some(name);
+            }
             name.strip_suffix(".rs")
                 .filter(|module| *module != "mod")
                 .map(str::to_string)

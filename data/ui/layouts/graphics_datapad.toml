@@ -1,7 +1,7 @@
 # The graphics menu during play: the menu inside the screen of a datapad, docked
 # to the window's left edge, with the world to its right
 # (https://github.com/kjk-engine/roadmap/issues/27). The screen
-# crates/ui/src/screens/graphics.rs names it as "kjk:graphics_datapad", and lays
+# crates/ui/src/screens/graphics names it as "kjk:graphics_datapad", and lays
 # the rows out again for the size their words are drawn at. The frame is as
 # tall as the window and keeps its shape. docs/UI-LAYOUTS.md describes the
 # format.
