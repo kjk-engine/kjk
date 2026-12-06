@@ -522,12 +522,24 @@ impl TacticBids {
     }
 }
 
+/// The most bytes a mod action's payload may carry (`Action::Mod`, Phase 2B.2).
+pub const MAX_MOD_ACTION_PAYLOAD: usize = 64;
+
+/// The bit offset in `Command::extra` where mod `held` inputs begin. Bits
+/// `0..MOD_INPUT_BIT_OFFSET` are reserved for first-party inputs.
+pub const MOD_INPUT_BIT_OFFSET: u8 = 16;
+
+/// The most `held` inputs all mods in one profile may declare together (bits
+/// 16..64 of `Command::extra`).
+pub const MOST_MOD_HELD_INPUTS: usize = 48;
+
 /// One lightsaber move of one character, as a move hook sees it. `id` is the
 /// character's ID. `style` is its base style's number as Jedi Academy
 /// numbers the styles (1 fast, 2 medium, 3 strong, 6 dual, 7 staff), and 0
 /// for none. `stance_set` is the number of the stance set it
 /// stands in, counted from 1, and 0 for none. `saber_move` is the move's
-/// number in the lightsaber move table.
+/// number in the lightsaber move table. `inputs` holds only this hook's
+/// mod's `held` input bits from `Command::extra`, shifted down to bit 0.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MoveActor {
@@ -535,6 +547,25 @@ pub struct MoveActor {
     pub saber_move: u16,
     pub stance_set: u8,
     pub style: u8,
+    pub inputs: u64,
+}
+
+/// One mod action delivered to a mod's `ModAction` hook (`kjk_on_action`,
+/// Phase 2B.2). `inputs` holds only this mod's `held` input bits shifted down
+/// to bit 0. `actor` is the acting body's ID, `target` is its current target's
+/// ID (or `NO_ID`), `tag` is the action tag from `mod.toml`, and `payload_len`
+/// is the byte length of the payload following this struct (at most
+/// `MAX_MOD_ACTION_PAYLOAD`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ActionCtx {
+    pub now_ms: u64,
+    pub inputs: u64,
+    pub actor: u32,
+    pub target: u32,
+    pub tag: u16,
+    pub payload_len: u16,
+    pub reserved: u32,
 }
 
 /// What the move hooks of one move change, each in thousandths of the base

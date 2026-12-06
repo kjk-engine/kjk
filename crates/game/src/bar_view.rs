@@ -345,6 +345,39 @@ pub fn slot_use(
     out
 }
 
+/// Looks up a `spells.2da` row by its label (case-insensitive) on `level`.
+pub fn power_row_by_label(level: &sim::Level, label: &str) -> Option<u16> {
+    level
+        .scripts()?
+        .power_labels()
+        .iter()
+        .find(|(_, l)| l.eq_ignore_ascii_case(label))
+        .map(|(row, _)| *row)
+}
+
+/// Evaluates a mod `cast` input key (`[inputs.<id>]`, `kind = "cast"`) for
+/// `power_label`, running the same path as an action bar slot holding that
+/// power (`slot_use`). Returns `None` if `power_label` is not in `spells.2da`
+/// or `seat` has no living fighter body.
+pub fn mod_cast_use(
+    snapshot: &Snapshot,
+    seat: Seat,
+    level: &sim::Level,
+    power_label: &str,
+    foe: Option<u32>,
+    pressed: bool,
+    held: bool,
+) -> Option<BarUse> {
+    let row = power_row_by_label(level, power_label)?;
+    let content = Content::Power(row);
+    with_bar(snapshot, seat, level, |means, rules| {
+        let target = cast_target(rules, content, foe, means.me.0);
+        let usable = usable(content, means);
+        let hand = means.fighter.hand;
+        slot_use(content, &means.choices, usable, pressed, held, hand, target)
+    })
+}
+
 /// The slot in use this frame: `was` while its key stays held, else the
 /// first slot whose key is held.
 pub fn in_use(was: Option<usize>, held: [bool; SLOTS]) -> Option<usize> {
@@ -407,7 +440,11 @@ impl Plugin for BarViewPlugin {
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn use_bar(
-    actions: Option<Res<Actions>>,
+    (actions, mod_actions, mod_keys): (
+        Option<Res<Actions>>,
+        Option<Res<crate::pad::ModActions>>,
+        Option<Res<crate::settings::ModKeyMap>>,
+    ),
     (replies, showing, ui): (
         Option<Res<crate::dialogue_view::ReplyInput>>,
         Option<Res<crate::movie_view::Showing>>,
@@ -465,6 +502,56 @@ fn use_bar(
     };
     let busy = crate::pick_view::busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
     let closed = busy || wheel.as_ref().is_some_and(|wheel| wheel.open);
+    // Mod action & cast keys (`[inputs.<id>]`) while play has the keys.
+    if !closed
+        && let (Some(mod_actions), Some(mod_keys)) = (mod_actions.as_deref(), mod_keys.as_deref())
+    {
+        for &idx in &mod_actions.pressed {
+            if let Some((entry, _)) = mod_keys.entries.get(idx)
+                && let session::mod_hooks::ResolvedModInputKind::Action { tag, .. } = entry.kind
+                && let Some(outgoing) = outgoing.as_mut()
+            {
+                outgoing.0.push(Action::Mod {
+                    mod_index: entry.mod_index,
+                    tag,
+                    payload: Vec::new(),
+                });
+            }
+        }
+        if let (Some(presented), Some(own), Some(swap)) =
+            (presented.as_ref(), own.as_ref(), swap.as_ref())
+        {
+            let snapshot = presented.0.current();
+            let target_foe = foe(targeted.as_deref(), snapshot);
+            for &idx in &mod_actions.held {
+                let Some((entry, _)) = mod_keys.entries.get(idx) else {
+                    continue;
+                };
+                let session::mod_hooks::ResolvedModInputKind::Cast { power } = &entry.kind else {
+                    continue;
+                };
+                let pressed = mod_actions.pressed.contains(&idx);
+                if let Some(used) = mod_cast_use(
+                    snapshot,
+                    own.0,
+                    &swap.level,
+                    power,
+                    target_foe,
+                    pressed,
+                    true,
+                ) {
+                    if let Some(outgoing) = outgoing.as_mut() {
+                        outgoing.0.extend(used.actions.iter().cloned());
+                    }
+                    if bar_use.force.is_none() {
+                        bar_use.force = used.force;
+                    }
+                    bar_use.buttons |= used.buttons;
+                    bar_use.holds |= used.holds;
+                }
+            }
+        }
+    }
     let (held, pressed) = held_back(closed, &mut kept, &actions);
     let taken = step(&mut was, held, pressed);
     // A slot whose press joined the queue does nothing more while its key

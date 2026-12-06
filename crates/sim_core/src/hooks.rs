@@ -164,6 +164,46 @@ impl<F: Fn(&mut LastingView, u32, &mut StatDelta) + Send + Sync> StatusEffect fo
     }
 }
 
+/// The bit slice of `Command::extra` allocated to one mod's `held` inputs
+/// at profile mount (Phase 2B.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ModInputRange {
+    pub mod_index: u32,
+    /// First bit in `Command::extra` (from `MOD_INPUT_BIT_OFFSET`, 16).
+    pub start: u8,
+    /// Number of bits allocated to this mod (`0..=MOST_MOD_HELD_INPUTS`).
+    pub count: u8,
+}
+
+impl ModInputRange {
+    /// Extracts this mod's `held` input bits from `extra` and shifts them down
+    /// to bit 0 so the mod never sees another mod's inputs.
+    #[inline]
+    pub fn extract(self, extra: u64) -> u64 {
+        if self.count == 0 || self.start >= 64 {
+            return 0;
+        }
+        let shifted = extra >> self.start;
+        if self.count >= 64 {
+            shifted
+        } else {
+            shifted & ((1u64 << self.count) - 1)
+        }
+    }
+}
+
+/// A hook that runs on the host when a seat sends `Action::Mod` for its mod
+/// (`seats.rs`, Phase 2B.2). Its commands are applied like a power hook's.
+pub trait ModAction: Send + Sync {
+    fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds);
+}
+
+impl<F: Fn(&ActionCtx, &[u8], &mut EffectCmds) + Send + Sync> ModAction for F {
+    fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds) {
+        self(ctx, payload, out)
+    }
+}
+
 /// A hook that runs after each cast of a Force power and gives commands on
 /// the caster and the characters the cast names. Each hook fills in its own
 /// `EffectCmds`, which starts empty, so one hook never sees or changes

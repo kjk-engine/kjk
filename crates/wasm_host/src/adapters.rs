@@ -18,10 +18,10 @@ use std::sync::{Arc, Mutex};
 
 use mod_abi::wasm::{IO_BYTES, MOST_STATUS_ENTRIES, StatusStep};
 use mod_abi::{
-    AiView, CastCtx, DamageCtx, DamageMod, EffectCmds, LastingView, MoveActor, MoveMod, StatDelta,
-    StatusEntry, TacticBids,
+    ActionCtx, AiView, CastCtx, DamageCtx, DamageMod, EffectCmds, LastingView,
+    MAX_MOD_ACTION_PAYLOAD, MoveActor, MoveMod, StatDelta, StatusEntry, TacticBids,
 };
-use sim_core::hooks::{AiTactic, DamageHook, PowerEffect, SaberMove, StatusEffect};
+use sim_core::hooks::{AiTactic, DamageHook, ModAction, PowerEffect, SaberMove, StatusEffect};
 
 use crate::fault::ModFault;
 use crate::flat::{Output, Put, Take};
@@ -235,6 +235,11 @@ adapter!(
     WasmSaberMove,
     hook::SABER_MOVE
 );
+adapter!(
+    /// A `ModAction` that calls `kjk_on_action`.
+    WasmModAction,
+    hook::ACTION
+);
 
 impl DamageHook for WasmDamageHook {
     fn on_damage(&self, ev: &DamageCtx, target_effects: &[LastingView], acc: &mut DamageMod) {
@@ -290,5 +295,16 @@ impl AiTactic for WasmAiTactic {
 impl SaberMove for WasmSaberMove {
     fn eval_move(&self, actor: &MoveActor, out: &mut MoveMod) {
         self.0.run(hook::SABER_MOVE, actor, out);
+    }
+}
+
+impl ModAction for WasmModAction {
+    fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds) {
+        let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
+        let ctx = ActionCtx {
+            payload_len: slice.len() as u16,
+            ..*ctx
+        };
+        self.0.run(hook::ACTION, &(&ctx, slice), out);
     }
 }

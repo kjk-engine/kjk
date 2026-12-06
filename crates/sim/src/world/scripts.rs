@@ -1231,6 +1231,7 @@ pub(super) fn scripts(
         &view,
         (&inputs.0, blacked_out),
         &seats,
+        &hooks,
         &mut scripts.notices,
         &mut out,
     );

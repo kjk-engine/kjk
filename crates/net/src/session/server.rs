@@ -259,6 +259,9 @@ struct SeatState {
     missing: u32,
     /// Presses of late commands, for the next command applied.
     carry: u16,
+    /// Extra input presses (`Command::extra`) of late commands, for the next
+    /// command applied (Phase 2B.2).
+    carry_extra: u64,
 }
 
 /// A command waiting for its tick, with its view lag and when it came.
@@ -290,6 +293,7 @@ impl SeatState {
             idle: None,
             missing: 0,
             carry: 0,
+            carry_extra: 0,
         }
     }
 
@@ -300,6 +304,7 @@ impl SeatState {
         self.last = None;
         self.missing = 0;
         self.carry = 0;
+        self.carry_extra = 0;
     }
 
     /// Forgets every command, the idle one too, for `occupant` (a new one,
@@ -1432,6 +1437,8 @@ impl Server {
                     applied.missed = false;
                     let had = applied.command.map_or(0, |command| command.buttons);
                     seat.carry |= command.buttons & !had;
+                    let had_extra = applied.command.map_or(0, |command| command.extra);
+                    seat.carry_extra |= command.extra & !had_extra;
                     connection.stats.late += 1;
                     connection.report.late += 1;
                     connection.report.miss = connection.report.miss.max(Some(tick));
@@ -1513,6 +1520,7 @@ impl Server {
             };
             let command = command.map(|(mut command, lag)| {
                 command.buttons |= std::mem::take(&mut seat.carry);
+                command.extra |= std::mem::take(&mut seat.carry_extra);
                 (command, lag)
             });
             seat.applied[slot] = Some(Applied {

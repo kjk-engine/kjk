@@ -1065,6 +1065,7 @@ pub(super) fn move_actors(
             moves: crate::hooks::MoveSite {
                 hooks: &hooks.saber_move,
                 styles: level.0.styles(),
+                input_ranges: &hooks.input_ranges,
             },
         };
         // A made box it stands in (made where it stood) holds it not: it

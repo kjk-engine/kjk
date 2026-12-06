@@ -876,3 +876,9 @@ crates/sim/src/action.rs PLAY  # a player action's wire tag
 crates/sim/src/action.rs DIALOG_PICK  # a player action's wire tag
 crates/sim/src/script/party.rs NPC_AISTYLE_MELEE_ATTACK  # the scripts' own constant for an AI style, no number the game plays by
 crates/sim/src/combat/picks.rs SINGLE_BLADE_BIT  # a bit flag in Picks::player for a single blade's style, no number the game plays by
+crates/mod_abi/src/lib.rs MAX_MOD_ACTION_PAYLOAD  # mod action wire payload cap (bytes), an ABI limit, not a game rule
+crates/mod_abi/src/lib.rs MOD_INPUT_BIT_OFFSET  # first bit of Command::extra reserved for mods, an ABI layout constant
+crates/mod_abi/src/lib.rs MOST_MOD_HELD_INPUTS  # capacity of Command::extra bits 16..64 for mod held inputs, an ABI limit
+crates/mod_abi/src/wasm.rs ABI_VERSION  # mod ABI version checked against kjk_abi_version, a format version
+crates/sim/src/action.rs MOD_ACTION  # a player action's wire tag
+crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version

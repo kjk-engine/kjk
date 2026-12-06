@@ -294,6 +294,8 @@ pub struct SimSetup {
     pub step_policy: StepPolicy,
     /// Runtime rulebook used when creating a fresh `SimWorld` or loopback client.
     pub rules: Arc<rules::RuleBook>,
+    /// Resolved mod inputs of the active profile, if any.
+    pub mod_inputs: session::mod_hooks::ModInputs,
 }
 
 /// The network role of a run (`kjk play`, `kjk host`, `kjk join`).
@@ -1195,7 +1197,9 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             seat,
             step_policy,
             rules: rulebook,
+            mod_inputs,
         } = setup;
+        app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
         let player = matches!(driver, Driver::Player(_));
         if player {
             app.insert_resource(PlayerCursor);
@@ -1731,6 +1735,7 @@ pub(crate) fn player_command(
         .iter()
         .filter(|(on, _)| *on)
         .fold(bar.holds, |bits, (_, bit)| bits | bit),
+        extra: actions.mod_extra,
     };
     let mut command = share_button(command, actions.block_shared, || *hand);
     let own_key = held(Action::DuelAltAttack);
@@ -2476,6 +2481,7 @@ fn probe_host_clock_offset(
             landing: Landing::Always,
         },
         rules: Arc::new(rules::RuleBook::defaults()),
+        mod_inputs: session::mod_hooks::ModInputs::default(),
     };
     install(app.world_mut(), setup)?;
     app.add_systems(Update, advance);

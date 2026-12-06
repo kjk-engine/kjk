@@ -456,6 +456,9 @@ fn check_single_mod(
         Ok(hooks) => hooks,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    if let Err(err) = inputs_checked(&mods, &spell_labels, &unseen) {
+        return check_error(display_path, "mod", format, &err);
+    }
     let (text_count, foreign_text) = match text_checked(manifest.game, &mods, &all_patches, true) {
         Ok((count, found)) => {
             let foreign = !found.is_empty();
@@ -830,6 +833,9 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         Ok(hooks) => hooks,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    if let Err(err) = inputs_checked(&mods, &defined, &table) {
+        return check_error(path, "profile", format, &err);
+    }
     let text_count = match text_checked(game, &mods, &patches, false) {
         Ok((count, found)) => {
             warnings.extend(found);
@@ -907,6 +913,49 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         _ => out,
     };
     (code, out)
+}
+
+/// Validates `[inputs.<id>]` declarations across `mods`: default key binding
+/// names, `cast` power labels, and the 48-held-input cap across the profile.
+fn inputs_checked(
+    mods: &[(&ModManifest, &Path)],
+    defined: &BTreeSet<String>,
+    table: &dyn Fn(&str) -> Defined,
+) -> Result<(), String> {
+    let mut solved = Vec::with_capacity(mods.len());
+    for (manifest, dir) in mods {
+        for spec in &manifest.inputs {
+            if !spec.default_key.is_empty()
+                && kjk_game::settings::mod_key_binding(&spec.default_key).is_none()
+            {
+                return Err(format!(
+                    "{}: `[inputs.{}].default_key` ({:?}) is not a valid key binding",
+                    manifest.id, spec.id, spec.default_key
+                ));
+            }
+            if let record::ModInputKind::Cast { power } = &spec.kind {
+                let upper = power.to_ascii_uppercase();
+                let found = if defined.contains(&upper) {
+                    Defined::Yes
+                } else {
+                    table(&upper)
+                };
+                if found == Defined::No {
+                    return Err(format!(
+                        "{}: `[inputs.{}]` casts power `{power}`, which is not a row of `spells.2da`",
+                        manifest.id, spec.id
+                    ));
+                }
+            }
+        }
+        solved.push(record::SolvedMod {
+            manifest: (*manifest).clone(),
+            root: dir.to_path_buf(),
+            profile_index: None,
+        });
+    }
+    session::mod_hooks::resolve_inputs(&solved)?;
+    Ok(())
 }
 
 /// Every record patch of `mods` (each a manifest and its folder), with the

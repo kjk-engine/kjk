@@ -16,6 +16,7 @@ pub struct LoadedProfile {
     pub profile: Profile,
     pub base_dir: PathBuf,
     pub solved_mods: Vec<record::SolvedMod>,
+    pub inputs: session::mod_hooks::ModInputs,
     pub rules: Arc<RuleBook>,
     pub applied_rule_files: Vec<PathBuf>,
     pub applied_rule_count: usize,
@@ -90,6 +91,7 @@ impl LoadedProfile {
         let solved =
             record::solve_order(&mod_entries, Some(profile.game)).map_err(|err| err.to_string())?;
         let solved_mods = solved.mods;
+        let inputs = session::mod_hooks::resolve_inputs(&solved_mods)?;
 
         // Interleave plain folders (without mod.toml) back into solved mod order
         // at their original profile_index so `rules/*.toml` precedence honors the
@@ -164,6 +166,7 @@ impl LoadedProfile {
             profile,
             base_dir,
             solved_mods,
+            inputs,
             rules: Arc::new(book),
             applied_rule_files,
             applied_rule_count,

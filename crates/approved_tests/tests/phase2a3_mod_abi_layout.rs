@@ -9,7 +9,7 @@ use std::mem::{align_of, offset_of, size_of};
 
 use sim_core::hooks::wasm::{IO_BYTES, MOST_STATUS_ENTRIES, StatusStep, output_offset};
 use sim_core::hooks::{
-    AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
+    ActionCtx, AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
     LastingView, MoveActor, MoveMod, SourceKind, StatDelta, StatusEntry, StatusRequest, TacticBid,
     TacticBids,
 };
@@ -74,9 +74,12 @@ fn value_types_keep_their_layout() {
         layout!(AiView, 1048, 8, [now_ms: 0, me: 8, target: 12, seen_count: 16, seen: 20]),
         layout!(TacticBid, 8, 4, [score_permille: 0, row: 4, tag: 6]),
         layout!(TacticBids, 68, 4, [len: 0, bids: 4]),
-        layout!(MoveActor, 8, 4, [id: 0, saber_move: 4, stance_set: 6, style: 7]),
+        layout!(MoveActor, 16, 8, [id: 0, saber_move: 4, stance_set: 6, style: 7, inputs: 8]),
         layout!(MoveMod, 12, 4, [
             damage_permille: 0, swing_time_permille: 4, block_cost_permille: 8,
+        ]),
+        layout!(ActionCtx, 32, 8, [
+            now_ms: 0, inputs: 8, actor: 16, target: 20, tag: 24, payload_len: 26, reserved: 28,
         ]),
     ];
     for row in rows {

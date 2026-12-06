@@ -48,8 +48,17 @@ pub const IMPORT_SIN_COS: &str = "sin_cos";
 /// result is 0, as `sin_cos_deg` treats such an angle as 0.
 pub const IMPORT_ATAN2_DEG: &str = "atan2_deg";
 
+/// The current mod ABI version (Phase 2B.2: adds `kjk_abi_version`,
+/// `MoveActor::inputs`, and `kjk_on_action`). Every WASM mod must export
+/// `EXPORT_ABI_VERSION` returning this exact number.
+pub const ABI_VERSION: u32 = 2;
+
 /// The exported memory.
 pub const EXPORT_MEMORY: &str = "memory";
+
+/// The function `kjk_abi_version() -> u32` that returns the `ABI_VERSION`
+/// the module was built against.
+pub const EXPORT_ABI_VERSION: &str = "kjk_abi_version";
 
 /// The function `init_post_load()` that the host runs once after loading
 /// the module, before it saves the module's image.
@@ -74,6 +83,9 @@ pub const EXPORT_TACTIC: &str = "kjk_score";
 
 /// The lightsaber move hook's function.
 pub const EXPORT_SABER_MOVE: &str = "kjk_eval_move";
+
+/// The mod action hook's function.
+pub const EXPORT_ACTION: &str = "kjk_on_action";
 
 /// The size of a mod's I/O buffer in bytes. A call of the enemy tactic hook
 /// takes 1,116 bytes, and a call of the status hook with
@@ -249,6 +261,11 @@ macro_rules! export_io_buffer {
         #[unsafe(no_mangle)]
         pub extern "C" fn io_buffer() -> *mut u8 {
             (&raw mut KJK_IO_BUFFER).cast()
+        }
+
+        #[unsafe(no_mangle)]
+        pub extern "C" fn kjk_abi_version() -> u32 {
+            $crate::wasm::ABI_VERSION
         }
 
         /// The init numbers the host wrote into the I/O buffer before

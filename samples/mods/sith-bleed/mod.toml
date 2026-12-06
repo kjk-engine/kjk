@@ -13,6 +13,13 @@ records = true
 assets = true
 tsl_patch = false
 wasm = true
+inputs = true
+
+[inputs.cast_bleed]
+name = "Cast Force Bleed"
+default_key = "KeyO"
+kind = "cast"
+power = "SITH_BLEED"
 
 # The lightsaber damage hook, built from the Rust crate in `wasm/` with
 # `kjk mod build samples/mods/sith-bleed`. The host passes the rule

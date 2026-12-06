@@ -157,6 +157,37 @@ mod and says so.
 
 The sample mod Sith Bleed adds its lightsaber bonus with such a module.
 
+## Mod keys and mod actions
+
+A mod can declare keys in `[inputs.<id>]` in its `mod.toml`, together with
+`capabilities.inputs = true`:
+
+```toml
+[capabilities]
+inputs = true
+
+[inputs.cast_bleed]
+name = "Cast Force Bleed"
+default_key = "KeyO"
+kind = "cast"
+power = "SITH_BLEED"
+```
+
+Each key has a player-facing `name`, an optional `default_key` (such as
+`"KeyO"` or `"Shift+KeyB"`), and one of three kinds:
+
+- `held`: allocates a bit in `Command::extra` (bits 16 to 63, up to 48 held
+  inputs across all mods in a profile). The mod's lightsaber-move and
+  action hooks read only their own mod's bits, shifted down to bit 0.
+- `cast`: casts the power whose `spells.2da` label is named by `power`,
+  using the same path as an action bar slot.
+- `action`: sends `Action::Mod` with an integer `tag` (and optional
+  `during_pause = true` to pass a tactical break; default `false`). A WASM
+  mod handles it in `kjk_on_action`.
+
+Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
+in the Controls screen under each mod's name.
+
 ## KOTOR 2's powers and feats in a modded KOTOR 1
 
 kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are

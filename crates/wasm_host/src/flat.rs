@@ -10,7 +10,7 @@ use std::mem::{offset_of, size_of};
 
 use mod_abi::wasm::StatusStep;
 use mod_abi::{
-    AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
+    ActionCtx, AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
     LastingView, MOST_EFFECT_CMDS, MOST_TACTIC_BIDS, MoveActor, MoveMod, SourceKind, StatDelta,
     StatusEntry, StatusRequest, TacticBid, TacticBids,
 };
@@ -188,7 +188,8 @@ flat!(put AiSeen {
 });
 flat!(put StatusStep { now_ms, dt_ms, count });
 flat!(put AiView { now_ms, me, target, seen_count, seen });
-flat!(put MoveActor { id, saber_move, stance_set, style });
+flat!(put MoveActor { id, saber_move, stance_set, style, inputs });
+flat!(put ActionCtx { now_ms, inputs, actor, target, tag, payload_len, reserved });
 flat!(LastingView {
     until,
     by,

@@ -608,6 +608,7 @@ impl Step<'_> {
                 Some(man.style()),
                 man.f.stance_set,
                 man.f.saber.current_move,
+                man.f.last_command.extra,
             )
             .map_or(exchange::PLAIN_BLOCK_COST, |moves| {
                 moves.block_cost_permille

@@ -13,6 +13,7 @@ pub(super) fn seat_actions(
     view: &View,
     (inputs, blacked_out): (&crate::input::TickInput, bool),
     party: &[(crate::input::Seat, ObjectId)],
+    hooks: &crate::hooks::Hooks,
     notices: &mut Vec<(Option<ObjectId>, crate::notice::Notice)>,
     out: &mut Out,
 ) -> (bool, Vec<script::Cast>) {
@@ -212,6 +213,25 @@ pub(super) fn seat_actions(
                     cheat: false,
                 };
                 state.queue(acting(view, seat.0, player), cast);
+                Ok(())
+            }
+            // A mod action declared in `mod.toml` (`[inputs.<id>]`, kind =
+            // "action", Phase 2B.2): runs on the host and applies its effect
+            // commands through the same path as `run_power`.
+            Action::Mod {
+                mod_index,
+                tag,
+                payload,
+            } => {
+                let actor = acting(view, seat.0, player);
+                let target = view
+                    .thing(actor)
+                    .and_then(|thing| thing.character.as_ref())
+                    .and_then(|character| character.target);
+                let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
+                crate::hooks::run_mod_action(
+                    hooks, *mod_index, *tag, payload, actor, target, extra, state, view.now_ms,
+                );
                 Ok(())
             }
             // The upgrade bench a script showed, closed by the first seat:

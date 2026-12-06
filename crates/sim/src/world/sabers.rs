@@ -405,6 +405,7 @@ pub(super) fn sabers(
         moves: crate::hooks::MoveSite {
             hooks: &hooks.saber_move,
             styles: level.0.styles(),
+            input_ranges: &hooks.input_ranges,
         },
     };
     step.pose();
@@ -638,8 +639,13 @@ impl Step<'_> {
             // change per-blow damage on chained swings.
             let swing_time_permille = (mv.attack() || mv.start())
                 .then(|| {
-                    self.moves
-                        .eval(man.id, man.f.saber.style, man.f.stance_set, mv)
+                    self.moves.eval(
+                        man.id,
+                        man.f.saber.style,
+                        man.f.stance_set,
+                        mv,
+                        man.f.last_command.extra,
+                    )
                 })
                 .flatten()
                 .map_or(1000, |moves| moves.swing_time_permille);
@@ -749,10 +755,13 @@ impl Step<'_> {
         let paced = man
             .kit
             .paced_with_rules(blow.style, blow.cadence_ms, self.book);
-        let paced = match self
-            .moves
-            .eval(blow.by, Some(blow.style), man.f.stance_set, blow.swung)
-        {
+        let paced = match self.moves.eval(
+            blow.by,
+            Some(blow.style),
+            man.f.stance_set,
+            blow.swung,
+            man.f.last_command.extra,
+        ) {
             Some(moves) => MoveMod::apply(i64::from(paced), moves.damage_permille) as u32,
             None => paced,
         };

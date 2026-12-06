@@ -24,7 +24,157 @@ use std::path::PathBuf;
 
 #[cfg(feature = "wasm-mods")]
 use sim::hooks::HookKey;
-use sim::hooks::{Hooks, ModHooks};
+use sim::hooks::{Hooks, ModHooks, ModInputRange};
+
+/// One mod input resolved in load order at profile mount (`[inputs.<id>]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedModInput {
+    /// The mod's ID.
+    pub mod_id: String,
+    /// The mod's display name (shown as a heading on the controls screen).
+    pub mod_name: String,
+    /// The mod's position in the profile's load order (`HookKey::mod_index`,
+    /// `Action::Mod::mod_index`).
+    pub mod_index: u16,
+    /// The input's ID from `[inputs.<id>]`.
+    pub input_id: String,
+    /// The key in `settings.json`: `modkey.<mod_id>.<input_id>`.
+    pub setting_key: String,
+    /// The player-facing label shown on the controls screen.
+    pub name: String,
+    /// The default key binding string from `mod.toml`, if any.
+    pub default_key: Option<String>,
+    /// What pressing or holding this key does.
+    pub kind: ResolvedModInputKind,
+}
+
+/// What a resolved mod input does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResolvedModInputKind {
+    /// Held bit in `Command::extra`, at `bit` (in `16..64`).
+    Held { bit: u8 },
+    /// Casts the mod's power with this `spells.2da` label.
+    Cast { power: String },
+    /// Sends `Action::Mod { mod_index, tag, payload: Vec::new() }`.
+    Action { tag: u16, during_pause: bool },
+}
+
+/// All mod inputs of a profile, resolved in load order and declaration order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModInputs {
+    /// Every declared input across the profile's mods, in load then declaration order.
+    pub entries: Vec<ResolvedModInput>,
+    /// Each mod's assigned held bit range in `Command::extra`.
+    pub input_ranges: Vec<ModInputRange>,
+    /// `(mod_index, tag)` pairs for mod actions with `during_pause = true`.
+    pub pause_actions: Vec<(u16, u16)>,
+}
+
+impl ModInputs {
+    /// BLAKE3 digest over the sim-relevant input layout (held bit assignments
+    /// and pause-passing action tags) so co-op peers agree on `Command::extra`
+    /// and `Action::Mod` routing.
+    pub fn digest(&self) -> [u8; 32] {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-mod-inputs-v1\n");
+        for range in &self.input_ranges {
+            hasher.update(&range.mod_index.to_le_bytes());
+            hasher.update(&[range.start, range.count]);
+        }
+        for &(mod_index, tag) in &self.pause_actions {
+            hasher.update(&mod_index.to_le_bytes());
+            hasher.update(&tag.to_le_bytes());
+        }
+        *hasher.finalize().as_bytes()
+    }
+}
+
+/// Resolves all `[inputs.<id>]` declarations of `solved` in load order and
+/// declaration order. Assigns `held` inputs bits 16..64 of `Command::extra`;
+/// refuses a profile whose mods declare more than 48 `held` inputs with an
+/// error naming those mods.
+pub fn resolve_inputs(solved: &[record::SolvedMod]) -> Result<ModInputs, String> {
+    let mut entries = Vec::new();
+    let mut input_ranges = Vec::new();
+    let mut pause_actions = Vec::new();
+    let mut next_bit: usize = usize::from(sim::hooks::MOD_INPUT_BIT_OFFSET);
+    let mut total_held: usize = 0;
+    let mut held_by_mod: Vec<(String, usize)> = Vec::new();
+
+    for (load_index, solved_mod) in (0u32..).zip(solved) {
+        let mod_index = u16::try_from(load_index).map_err(|_| {
+            format!(
+                "Profile has more than {} mods, cannot assign input mod_index for {}",
+                u16::MAX,
+                solved_mod.manifest.id
+            )
+        })?;
+        let start_bit = next_bit;
+        let mut mod_held = 0usize;
+        for spec in &solved_mod.manifest.inputs {
+            let kind = match &spec.kind {
+                record::ModInputKind::Held => {
+                    let bit = u8::try_from(next_bit).unwrap_or(63);
+                    next_bit += 1;
+                    mod_held += 1;
+                    total_held += 1;
+                    ResolvedModInputKind::Held { bit }
+                }
+                record::ModInputKind::Cast { power } => ResolvedModInputKind::Cast {
+                    power: power.clone(),
+                },
+                record::ModInputKind::Action { tag, during_pause } => {
+                    if *during_pause && !pause_actions.contains(&(mod_index, *tag)) {
+                        pause_actions.push((mod_index, *tag));
+                    }
+                    ResolvedModInputKind::Action {
+                        tag: *tag,
+                        during_pause: *during_pause,
+                    }
+                }
+            };
+            let default_key = (!spec.default_key.is_empty()).then(|| spec.default_key.clone());
+            entries.push(ResolvedModInput {
+                mod_id: solved_mod.manifest.id.clone(),
+                mod_name: solved_mod.manifest.name.clone(),
+                mod_index,
+                input_id: spec.id.clone(),
+                setting_key: format!("modkey.{}.{}", solved_mod.manifest.id, spec.id),
+                name: spec.name.clone(),
+                default_key,
+                kind,
+            });
+        }
+        if mod_held > 0 {
+            held_by_mod.push((solved_mod.manifest.id.clone(), mod_held));
+            if total_held <= usize::from(sim::hooks::MOST_MOD_HELD_INPUTS) {
+                input_ranges.push(ModInputRange {
+                    mod_index: load_index,
+                    start: start_bit as u8,
+                    count: mod_held as u8,
+                });
+            }
+        }
+    }
+
+    if total_held > usize::from(sim::hooks::MOST_MOD_HELD_INPUTS) {
+        let mods_list = held_by_mod
+            .iter()
+            .map(|(id, count)| format!("{id} ({count})"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "The profile's mods declare {total_held} held inputs, which is more than the limit of {}: {mods_list}.",
+            sim::hooks::MOST_MOD_HELD_INPUTS
+        ));
+    }
+
+    Ok(ModInputs {
+        entries,
+        input_ranges,
+        pause_actions,
+    })
+}
 
 /// One WASM mod of a profile, as its `[wasm]` section declares it.
 #[derive(Clone)]
@@ -103,9 +253,12 @@ pub fn init_numbers(
 }
 
 /// The mods of a loaded profile, as a level carries them: the profile's
-/// digest and each WASM mod's compiled module.
+/// digest, its resolved mod input metadata, and each WASM mod's compiled
+/// module.
 pub struct ProfileMods {
     digest: [u8; 32],
+    input_ranges: Vec<ModInputRange>,
+    pause_actions: Vec<(u16, u16)>,
     #[cfg(feature = "wasm-mods")]
     modules: Vec<Module>,
 }
@@ -144,11 +297,30 @@ pub fn hooks_of(
     rows: &dyn Fn(&str, &str) -> Option<u16>,
     digest: [u8; 32],
 ) -> Result<ProfileMods, String> {
+    hooks_of_with_inputs(rules, mods, rows, digest, &ModInputs::default())
+}
+
+/// Like [`hooks_of`], also carrying resolved mod input ranges and pause action
+/// rules onto every world built with the returned [`ProfileMods`].
+pub fn hooks_of_with_inputs(
+    rules: &rules::RuleBook,
+    mods: &[WasmMod],
+    rows: &dyn Fn(&str, &str) -> Option<u16>,
+    digest: [u8; 32],
+    inputs: &ModInputs,
+) -> Result<ProfileMods, String> {
+    let input_ranges = inputs.input_ranges.clone();
+    let pause_actions = inputs.pause_actions.clone();
     #[cfg(feature = "wasm-mods")]
     {
         let mut modules = Vec::new();
         if mods.is_empty() {
-            return Ok(ProfileMods { digest, modules });
+            return Ok(ProfileMods {
+                digest,
+                input_ranges,
+                pause_actions,
+                modules,
+            });
         }
         let host = wasm_host::Host::new()?;
         for wasm in mods {
@@ -163,14 +335,23 @@ pub fn hooks_of(
                 compiled,
             });
         }
-        Ok(ProfileMods { digest, modules })
+        Ok(ProfileMods {
+            digest,
+            input_ranges,
+            pause_actions,
+            modules,
+        })
     }
     #[cfg(not(feature = "wasm-mods"))]
     {
         let _ = (rules, rows);
         match mods.first() {
             Some(wasm) => Err(unsupported(&wasm.id)),
-            None => Ok(ProfileMods { digest }),
+            None => Ok(ProfileMods {
+                digest,
+                input_ranges,
+                pause_actions,
+            }),
         }
     }
 }
@@ -182,8 +363,9 @@ impl ModHooks for ProfileMods {
     /// memory. A module that fails then is left out and the reason is
     /// printed to standard error.
     fn hooks(&self) -> Hooks {
-        #[allow(unused_mut)]
         let mut hooks = Hooks::default();
+        hooks.input_ranges = self.input_ranges.clone();
+        hooks.pause_actions = self.pause_actions.iter().copied().collect();
         #[cfg(feature = "wasm-mods")]
         for module in &self.modules {
             let handle = match module.compiled.guest() {
@@ -208,6 +390,10 @@ impl ModHooks for ProfileMods {
     fn digest(&self) -> [u8; 32] {
         self.digest
     }
+
+    fn pause_actions(&self) -> &[(u16, u16)] {
+        &self.pause_actions
+    }
 }
 
 /// Puts the adapter of `handle`'s hook function `export` into its list of
@@ -216,7 +402,7 @@ impl ModHooks for ProfileMods {
 #[cfg(feature = "wasm-mods")]
 fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::GuestHandle) {
     use sim::hooks::wasm::{
-        EXPORT_DAMAGE, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
+        EXPORT_ACTION, EXPORT_DAMAGE, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
     };
     let added = match export {
         EXPORT_DAMAGE => wasm_host::WasmDamageHook::new(handle)
@@ -234,6 +420,9 @@ fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::Gue
         EXPORT_SABER_MOVE => wasm_host::WasmSaberMove::new(handle)
             .ok()
             .map(|hook| hooks.saber_move.insert(key, Box::new(hook))),
+        EXPORT_ACTION => wasm_host::WasmModAction::new(handle)
+            .ok()
+            .map(|hook| hooks.action.insert(key, Box::new(hook))),
         _ => None,
     };
     debug_assert!(matches!(added, Some(Ok(()))), "{export} at {key:?}");

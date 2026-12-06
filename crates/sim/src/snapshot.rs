@@ -1808,6 +1808,7 @@ impl Snapshot {
     /// - Head `next_cell` and `Place::cell` (active and stashed): cell IDs
     ///   are additive metadata and converted pre-2B snapshots number stashed
     ///   modules in stored order rather than visit order (2B.1).
+    /// - `Fighter::last_command.extra`: mod input bits (2B.2).
     pub fn first_party_hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
     }
@@ -3886,7 +3887,11 @@ fn encode_entity(entity: &EntityState, out: &mut Writer) {
 }
 
 fn encode_entity_first_party(entity: &EntityState, out: &mut Writer) {
-    encode_entity(entity, out);
+    let mut clean = *entity;
+    if let Some(fighter) = clean.fighter.as_mut() {
+        fighter.last_command.extra = 0;
+    }
+    encode_entity(&clean, out);
 }
 
 fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {

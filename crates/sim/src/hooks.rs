@@ -51,6 +51,12 @@ pub struct Hooks {
     pub power: HookList<dyn PowerEffect>,
     pub tactic: HookList<dyn AiTactic>,
     pub saber_move: HookList<dyn SaberMove>,
+    pub action: HookList<dyn ModAction>,
+    /// Bit slices of `Command::extra` allocated to each mod's `held` inputs.
+    pub input_ranges: Vec<ModInputRange>,
+    /// `(mod_index, tag)` pairs for mod actions that declared
+    /// `during_pause = true` in `mod.toml`.
+    pub pause_actions: std::collections::BTreeSet<(u16, u16)>,
 }
 
 impl Hooks {
@@ -61,7 +67,34 @@ impl Hooks {
             && self.power.is_empty()
             && self.tactic.is_empty()
             && self.saber_move.is_empty()
+            && self.action.is_empty()
     }
+
+    /// The `held` input bits from `extra` belonging to `mod_index`, shifted
+    /// down to bit 0. Returns 0 when the mod declared no `held` inputs.
+    #[inline]
+    pub fn mod_inputs(&self, mod_index: u32, extra: u64) -> u64 {
+        mod_inputs_for(&self.input_ranges, mod_index, extra)
+    }
+
+    /// Whether `Action::Mod { mod_index, tag, .. }` may run during a pause.
+    #[inline]
+    pub fn action_passes_break(&self, mod_index: u16, tag: u16) -> bool {
+        self.pause_actions.contains(&(mod_index, tag))
+    }
+}
+
+/// Extracts the `held` input bits for `mod_index` from `extra`, shifted down
+/// to bit 0 so a mod never sees another mod's inputs.
+#[inline]
+pub fn mod_inputs_for(ranges: &[ModInputRange], mod_index: u32, extra: u64) -> u64 {
+    if extra == 0 || ranges.is_empty() {
+        return 0;
+    }
+    ranges
+        .iter()
+        .find(|range| range.mod_index == mod_index)
+        .map_or(0, |range| range.extract(extra))
 }
 
 /// The mods of a profile, as a level carries them (`Level::with_mods`). The
@@ -80,6 +113,12 @@ pub trait ModHooks: Send + Sync {
     /// The digest of the profile, which co-op peers compare and a recording
     /// keeps (`Recording::profile`).
     fn digest(&self) -> [u8; 32];
+
+    /// `(mod_index, tag)` pairs of mod actions declared with
+    /// `during_pause = true` that pass a tactical break.
+    fn pause_actions(&self) -> &[(u16, u16)] {
+        &[]
+    }
 }
 
 /// The empty lightsaber move list, for a site that runs no hooks.
@@ -92,6 +131,7 @@ static NO_MOVE_HOOKS: HookList<dyn SaberMove> = HookList::new();
 pub struct MoveSite<'a> {
     pub hooks: &'a HookList<dyn SaberMove>,
     pub styles: &'a [crate::combat::saber::styles::Bound],
+    pub input_ranges: &'a [ModInputRange],
 }
 
 impl MoveSite<'static> {
@@ -100,6 +140,7 @@ impl MoveSite<'static> {
         MoveSite {
             hooks: &NO_MOVE_HOOKS,
             styles: &[],
+            input_ranges: &[],
         }
     }
 }
@@ -114,38 +155,42 @@ impl MoveSite<'_> {
 
     /// What the hooks and the styles make of the move `saber_move` of the
     /// character `id`, who fights in `style` and stands in stance set
-    /// `stance_set`. The entries run in the order of their keys, and each
-    /// scales the same value. The value is held within the bounds of
-    /// `MoveMod::bounded` after every entry, before the next one runs. None
-    /// when the move plays as the base style's.
+    /// `stance_set`. `extra` is the character's `Command::extra` bits; each
+    /// hook receives only its own mod's bits shifted down to bit 0.
     pub fn eval(
         &self,
         id: crate::snapshot::SimId,
         style: Option<crate::combat::saber::Style>,
         stance_set: u8,
         saber_move: crate::combat::saber::Move,
+        extra: u64,
     ) -> Option<MoveMod> {
         if self.is_empty() {
             return None;
         }
-        let actor = MoveActor {
+        let base_actor = MoveActor {
             id: id.0,
             saber_move: saber_move.index(),
             stance_set,
             style: style.map_or(0, |style| style as u8),
+            inputs: 0,
         };
         let mut out = MoveMod::default();
         let mut styles = self.styles.iter().peekable();
         for (key, hook) in self.hooks.keyed() {
             while let Some(style) = styles.next_if(|style| style.key < key) {
-                style.eval(&actor, &mut out);
+                style.eval(&base_actor, &mut out);
                 out = out.bounded();
             }
+            let actor = MoveActor {
+                inputs: mod_inputs_for(self.input_ranges, key.mod_index, extra),
+                ..base_actor
+            };
             hook.eval_move(&actor, &mut out);
             out = out.bounded();
         }
         for style in styles {
-            style.eval(&actor, &mut out);
+            style.eval(&base_actor, &mut out);
             out = out.bounded();
         }
         (!out.is_plain()).then_some(out)
@@ -561,6 +606,72 @@ pub fn run_power(
                     laid: false,
                 });
             }
+        }
+    }
+}
+
+/// Runs the `ModAction` hooks belonging to `mod_index` for an `Action::Mod`
+/// sent by a seat (`seats.rs`, Phase 2B.2). Returned `EffectCmd`s may target
+/// only `actor` or `target`, and are applied through the same `State::applied`
+/// / `State::removed` pipeline as `run_power`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_mod_action(
+    hooks: &Hooks,
+    mod_index: u16,
+    tag: u16,
+    payload: &[u8],
+    actor: ObjectId,
+    target: Option<ObjectId>,
+    extra: u64,
+    state: &mut crate::script::State,
+    now: u64,
+) {
+    if hooks.action.is_empty() {
+        return;
+    }
+    let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
+    let target_id = target.map_or(NO_ID, |id| id.0);
+    let ctx = ActionCtx {
+        now_ms: now,
+        inputs: hooks.mod_inputs(u32::from(mod_index), extra),
+        actor: actor.0,
+        target: target_id,
+        tag,
+        payload_len: slice.len() as u16,
+        reserved: 0,
+    };
+    let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
+    for (key, hook) in hooks.action.keyed() {
+        if key.mod_index != u32::from(mod_index) {
+            continue;
+        }
+        let mut out = EffectCmds::default();
+        hook.on_action(&ctx, slice, &mut out);
+        for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
+            if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
+                if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {
+                    continue;
+                }
+                let after = state.applied.len() as u32;
+                state.removed.push((cmd.who, Some(cmd.id), after));
+                continue;
+            }
+            let Some((effect, until)) = cmd_effect(cmd, now) else {
+                continue;
+            };
+            let id = state.next_effect;
+            state.next_effect = state.next_effect.wrapping_add(1);
+            state.applied.push(Applied {
+                target: ObjectId(cmd.who),
+                by: actor,
+                effect,
+                until,
+                spell: u16::MAX,
+                id,
+                at: None,
+                save: None,
+                laid: false,
+            });
         }
     }
 }

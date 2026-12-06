@@ -19,8 +19,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use sim_core::hooks::wasm::{
-    EXPORT_DAMAGE, EXPORT_INIT, EXPORT_IO, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS,
-    EXPORT_TACTIC, IMPORT_MODULE, IMPORT_SIN_COS_DEG, MOST_STATUS_ENTRIES,
+    ABI_VERSION, EXPORT_ABI_VERSION, EXPORT_DAMAGE, EXPORT_INIT, EXPORT_IO, EXPORT_POWER,
+    EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC, IMPORT_MODULE, IMPORT_SIN_COS_DEG,
+    MOST_STATUS_ENTRIES,
 };
 use sim_core::hooks::{
     AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmds, LastingView,
@@ -272,6 +273,7 @@ fn doubler_runs_every_hook() {
             saber_move: 44,
             stance_set: 2,
             style: 3,
+            inputs: 0,
         },
         &mut factors,
     );
@@ -476,14 +478,14 @@ fn adversary(shape: Adversary) -> Vec<u8> {
     }
 
     let mut functions = FunctionSection::new();
-    for ty in [3, 3, 0, 1, shape.hook_type] {
+    for ty in [3, 3, 0, 1, shape.hook_type, 1] {
         functions.function(ty);
     }
     for _ in 0..shape.extra_functions {
         functions.function(0);
     }
     module.section(&functions);
-    let [add_one, times_three, init, io, hook] = [0, 1, 2, 3, 4].map(|at| at + imported);
+    let [add_one, times_three, init, io, hook, abi_ver] = [0, 1, 2, 3, 4, 5].map(|at| at + imported);
 
     let mut tables = TableSection::new();
     for _ in 0..shape.tables {
@@ -524,6 +526,7 @@ fn adversary(shape: Adversary) -> Vec<u8> {
         exports.export(EXPORT_INIT, ExportKind::Func, init);
     }
     exports.export(EXPORT_IO, ExportKind::Func, io);
+    exports.export(EXPORT_ABI_VERSION, ExportKind::Func, abi_ver);
     exports.export(shape.hook, ExportKind::Func, hook);
     if shape.export_global {
         for index in 0..shape.mutable_globals {
@@ -641,6 +644,9 @@ fn adversary(shape: Adversary) -> Vec<u8> {
         }
     }
     body.end();
+    code.function(&f);
+    let mut f = Function::new([]);
+    f.instructions().i32_const(ABI_VERSION as i32).end();
     code.function(&f);
     for _ in 0..shape.extra_functions {
         let mut empty = Function::new([]);
@@ -896,7 +902,7 @@ fn foreign_imports_and_open_memories_are_refused() {
 /// (proposed 2026-12-06, awaiting approval)
 #[test]
 fn too_many_functions_is_refused() {
-    const BASE_FUNCTIONS: u32 = 5;
+    const BASE_FUNCTIONS: u32 = 6;
     let at_limit = adversary(Adversary {
         extra_functions: MOST_FUNCTIONS - BASE_FUNCTIONS,
         ..FAIR
@@ -1075,6 +1081,7 @@ fn pinned_outputs(host: &Host) -> Option<String> {
                     saber_move,
                     stance_set,
                     style,
+                    inputs: 0,
                 };
                 hook.eval_move(&actor, &mut factors);
                 line(&mut out, name, EXPORT_SABER_MOVE, &factors, fuel());
@@ -1102,8 +1109,8 @@ fn digest(text: &str) -> String {
 /// awaiting approval)
 #[test]
 fn outputs_have_the_pinned_digest() {
-    const OUTPUTS: &str = "aa33cbd07e22c0274cea49ced5cd95799adb58dc573a225854e4cdb69c2c60f9";
-    const BINARIES: &str = "f00419602c9b9af281341a04aaafed9a92eb8f0bfce5392cd82fa21bdb51e3f0";
+    const OUTPUTS: &str = "6f99457f56cb464ab839bc99d0137922e3bd29a4332db11a9af619c544d76b8e";
+    const BINARIES: &str = "82bd161b0b0a1054c5639442276b6ad6404b814495db1ceedb30db1b2ebe6492";
     let host = host();
     let Some(outputs) = pinned_outputs(&host) else {
         return;

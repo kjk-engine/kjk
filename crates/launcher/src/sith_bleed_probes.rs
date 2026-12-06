@@ -234,7 +234,7 @@ type Case = fn(&Bleed) -> Ran;
 
 /// The checks: a name, the check, and for a check that fails because the
 /// engine lacks something, the missing piece.
-const CASES: [(&str, Case, Option<&str>); 33] = [
+const CASES: [(&str, Case, Option<&str>); 34] = [
     ("row", row, None),
     ("compiles", compiles, None),
     ("script", script, None),
@@ -245,6 +245,7 @@ const CASES: [(&str, Case, Option<&str>); 33] = [
     ("icon", icon, None),
     ("name", name, None),
     ("cast", cast, None),
+    ("cast_key", cast_key, None),
     ("damage_over_time", damage_over_time, None),
     ("save", save, None),
     ("status_icon", status_icon, None),
@@ -780,6 +781,104 @@ fn cast(data: &Bleed) -> Ran {
         format!(
             "cost {cost}, spent {spent} (hundredths); cast clips {clips:?}, acted {:?}; replayed {:?}",
             seen.caster_acts, seen.replayed
+        ),
+    ))
+}
+
+/// Pressing Sith Bleed's declared `cast` key (`[inputs.cast_bleed]`, default
+/// `KeyO`) resolves `SITH_BLEED` via `bar_view::mod_cast_use` and casts Force
+/// Bleed on the aimed target.
+fn cast_key(data: &Bleed) -> Ran {
+    let settings = kjk_game::settings::Settings::defaults();
+    let mod_keys = settings.mod_keys(&data.loaded.inputs);
+    let (entry, binding) = mod_keys
+        .entries
+        .iter()
+        .find(|(e, _)| e.mod_id == MOD_ID && e.input_id == "cast_bleed")
+        .ok_or("sith-bleed did not declare [inputs.cast_bleed]")?;
+    let binding = binding.ok_or("cast_bleed has no default binding")?;
+    let power_label = match &entry.kind {
+        session::mod_hooks::ResolvedModInputKind::Cast { power } => power.clone(),
+        other => return Err(format!("expected Cast input, got {other:?}")),
+    };
+    let mut keys = bevy::input::ButtonInput::<bevy::prelude::KeyCode>::default();
+    if let kjk_game::settings::Input::Key(code) = binding.input {
+        keys.press(code);
+    }
+    let read = mod_keys.read(Some(&keys), None);
+    let key_down = read
+        .iter()
+        .any(|(idx, on, went)| mod_keys.entries[*idx].0.input_id == "cast_bleed" && *on && *went);
+    if !key_down {
+        return Err(format!("pressing {:?} did not trigger cast_bleed", binding.name()));
+    }
+
+    let start = start_with(data, caster(data.row), FAILS, |_| {})?;
+    let me = seat0(&start);
+    let me_id = start.entities[me].id;
+    let target_id = start.entities[data.target].id;
+    let mut world = scene_world(&data.stage, &start)?;
+    let start_fp = by_id(&start, me_id)
+        .and_then(|e| e.fighter)
+        .map_or(0, |f| f.fp);
+    let mut last = start.clone();
+    let mut cast_triggered = false;
+    let ticks = 150;
+    for t in 0..ticks {
+        let pressed = t < 20;
+        let used = if pressed {
+            kjk_game::bar_view::mod_cast_use(
+                &last,
+                sim::Seat(0),
+                &data.stage.level,
+                &power_label,
+                Some(target_id.0),
+                t == 0,
+                true,
+            )
+        } else {
+            None
+        };
+        let mut buttons = 0u16;
+        let mut force = 0u16;
+        let mut holds = 0u8;
+        let mut input = sim::TickInput::default();
+        if let Some(used) = used {
+            if used.force.is_some() || !used.actions.is_empty() {
+                cast_triggered = true;
+            }
+            force = used.force.unwrap_or(0);
+            buttons |= used.buttons;
+            holds |= used.holds;
+            for act in used.actions {
+                input.act(sim::Seat(0), act);
+            }
+        }
+        let mut cmd = crate::scenes::aim(&last, me, data.target, (buttons, force, 0));
+        cmd.holds |= holds;
+        input.insert(sim::Seat(0), cmd);
+        let tick = last.tick + 1;
+        last = sim::step(
+            &mut world,
+            tick,
+            &input,
+            data.stage.rate.msec(tick),
+            sim::StepReason::Authority,
+        );
+    }
+    let end_fp = by_id(&last, me_id)
+        .and_then(|e| e.fighter)
+        .map_or(0, |f| f.fp);
+    let spent = start_fp - end_fp;
+    let bled = by_id(&last, target_id)
+        .and_then(|e| e.fighter)
+        .is_some_and(|f| f.effects.lasting.iter().flatten().any(|l| l.spell == data.row));
+    Ok(check(
+        cast_triggered && spent + 100 >= cost(data) && bled,
+        format!(
+            "key {}, cast_triggered={cast_triggered}, spent={spent} (cost {}), target_bled={bled}",
+            binding.name(),
+            cost(data)
         ),
     ))
 }

@@ -148,7 +148,7 @@ fn outputs(host: &Host, bytes: &[u8]) -> String {
 #[test]
 fn sith_bleed_module_matches_the_native_hook() {
     const OUTPUTS: &str = "cca3983a2eff7f5f6374af3f3441dd268fa1948655ccdfd322a76b7da7763148";
-    const BINARY: &str = "b728861efd7ba893ea7edd69a6c3b422b3bb5fbe116a775e36b8f3428699cd8c";
+    const BINARY: &str = "17be3ec9a51392c624d6fcb9a07527ba89498cf9e6c634d0acf59c94a76b1fc4";
     let Some(bytes) = sith_bleed_bytes() else {
         return;
     };
@@ -510,10 +510,12 @@ fn profile_power_tactic_and_move_hooks_run() {
         MoveSite {
             hooks: &hooks.saber_move,
             styles: &[],
+            input_ranges: &[],
         },
         MoveSite {
             hooks: &native,
             styles: &[],
+            input_ranges: &[],
         },
     ];
     let styles = [
@@ -529,7 +531,7 @@ fn profile_power_tactic_and_move_hooks_run() {
         for style in styles {
             for stance_set in 0..4 {
                 let [module, native] =
-                    sites.map(|site| site.eval(sim::SimId(3), style, stance_set, saber_move));
+                    sites.map(|site| site.eval(sim::SimId(3), style, stance_set, saber_move, 0));
                 assert_eq!(module, native, "{saber_move:?} {style:?} {stance_set}");
                 assert!(module.is_some_and(|factors| factors.damage_permille == 2000));
                 moves += 1;
