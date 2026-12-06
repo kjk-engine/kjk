@@ -338,23 +338,85 @@ fn canonical_surface(surface: Surface) -> Surface {
     }
 }
 
+/// How many flags an `odyssey` pair line has between its surface and its
+/// shape. Each flag is written as 0 or 1.
+const ODYSSEY_FLAGS: usize = 17;
+
+/// A `WarmupSpec`'s flags, in the order an `odyssey` pair line writes them.
+fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
+    [
+        spec.culled,
+        spec.particles,
+        spec.listed_quads,
+        spec.cut,
+        spec.motion_only,
+        spec.on_top,
+        spec.glowing,
+        spec.water,
+        spec.ocean_shore,
+        spec.room_unlit,
+        spec.alpha_test,
+        spec.area_lights,
+        spec.plain_unlit,
+        spec.has_lightmap,
+        spec.has_dir_lightmap,
+        spec.has_pbr_rm,
+        spec.shadowed,
+    ]
+}
+
+/// The `WarmupSpec` of a surface with the flags `odyssey_flags` lists.
+fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
+    let [
+        culled,
+        particles,
+        listed_quads,
+        cut,
+        motion_only,
+        on_top,
+        glowing,
+        water,
+        ocean_shore,
+        room_unlit,
+        alpha_test,
+        area_lights,
+        plain_unlit,
+        has_lightmap,
+        has_dir_lightmap,
+        has_pbr_rm,
+        shadowed,
+    ] = flags;
+    WarmupSpec {
+        surface,
+        culled,
+        particles,
+        listed_quads,
+        cut,
+        motion_only,
+        on_top,
+        glowing,
+        water,
+        ocean_shore,
+        room_unlit,
+        alpha_test,
+        area_lights,
+        plain_unlit,
+        has_lightmap,
+        has_dir_lightmap,
+        has_pbr_rm,
+        shadowed,
+    }
+}
+
 fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
-    let b = |v: bool| u8::from(v);
+    let flags: Vec<&str> = odyssey_flags(spec)
+        .iter()
+        .map(|&on| if on { "1" } else { "0" })
+        .collect();
     format!(
-        "odyssey {} {} {} {} {} {} {} {} {} {} {} {} {} {shape}",
+        "odyssey {} {} {shape}",
         canonical_surface(spec.surface).name(),
-        b(spec.culled),
-        b(spec.particles),
-        b(spec.listed_quads),
-        b(spec.cut),
-        b(spec.motion_only),
-        b(spec.on_top),
-        b(spec.glowing),
-        b(spec.water),
-        b(spec.ocean_shore),
-        b(spec.room_unlit),
-        b(spec.alpha_test),
-        b(spec.area_lights),
+        flags.join(" ")
     )
 }
 
@@ -420,74 +482,21 @@ fn spawn_pair_stand_ins(
     for pair in pairs {
         let words: Vec<&str> = pair.split_whitespace().collect();
         match words.as_slice() {
-            [
-                "odyssey",
-                surface,
-                culled,
-                particles,
-                listed,
-                cut,
-                motion_only,
-                on_top,
-                glowing,
-                water,
-                ocean_shore,
-                room_unlit,
-                alpha_test,
-                area_lights,
-                topo,
-                skinned,
-                attrs,
-            ] => {
-                let (
-                    Some(surface),
-                    Some(culled),
-                    Some(particles),
-                    Some(listed_quads),
-                    Some(cut),
-                    Some(motion_only),
-                    Some(on_top),
-                    Some(glowing),
-                    Some(water),
-                    Some(ocean_shore),
-                    Some(room_unlit),
-                    Some(alpha_test),
-                    Some(area_lights),
-                    Some(sample),
-                ) = (
+            ["odyssey", surface, rest @ ..] if rest.len() == ODYSSEY_FLAGS + 3 => {
+                let (flags, shape) = rest.split_at(ODYSSEY_FLAGS);
+                let flags: Option<Vec<bool>> =
+                    flags.iter().map(|word| parse_bool_flag(word)).collect();
+                let (Some(surface), Some(Ok(flags)), [topo, skinned, attrs]) = (
                     Surface::from_name(surface),
-                    parse_bool_flag(culled),
-                    parse_bool_flag(particles),
-                    parse_bool_flag(listed),
-                    parse_bool_flag(cut),
-                    parse_bool_flag(motion_only),
-                    parse_bool_flag(on_top),
-                    parse_bool_flag(glowing),
-                    parse_bool_flag(water),
-                    parse_bool_flag(ocean_shore),
-                    parse_bool_flag(room_unlit),
-                    parse_bool_flag(alpha_test),
-                    parse_bool_flag(area_lights),
-                    get_shape(topo, skinned, attrs),
-                )
-                else {
+                    flags.map(<[bool; ODYSSEY_FLAGS]>::try_from),
+                    shape,
+                ) else {
                     continue;
                 };
-                let spec = WarmupSpec {
-                    surface,
-                    culled,
-                    particles,
-                    listed_quads,
-                    cut,
-                    motion_only,
-                    on_top,
-                    glowing,
-                    water,
-                    ocean_shore,
-                    room_unlit,
-                    alpha_test,
-                    area_lights,
+                let Some(sample) = get_shape(topo, skinned, attrs) else {
+                    continue;
                 };
+                let spec = odyssey_spec(surface, flags);
                 let handle = odyssey_cache
                     .entry(spec)
                     .or_insert_with(|| {
@@ -1127,26 +1136,26 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v9", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v10", &[normalized.as_bytes()])
 }
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
 const CORE_PAIRS: [&str; 14] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 1 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).
@@ -1609,15 +1618,17 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
         let mat = materials
             .get(&handle.0)
             .ok_or_else(|| format!("missing material asset for {line}"))?;
+        // The word "odyssey", the surface, the flags, then the shape's three words.
+        let words = ODYSSEY_FLAGS + 5;
         let shape = line
             .split_whitespace()
-            .skip(14)
+            .skip(ODYSSEY_FLAGS + 2)
             .collect::<Vec<_>>()
             .join(" ");
         let round_trip = format_odyssey_pair(mat.warmup_spec(), &shape);
         let mut round_trip_words: Vec<_> = round_trip.split_whitespace().collect();
         let mut line_words: Vec<_> = line.split_whitespace().collect();
-        if round_trip_words.len() != 17 || line_words.len() != 17 {
+        if round_trip_words.len() != words || line_words.len() != words {
             return Err(format!("token count mismatch: {round_trip:?} vs {line:?}"));
         }
         // `WarmupSpec::cut` only applies to `Opaque | Mask(_)` (`warmup_spec`).

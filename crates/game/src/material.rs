@@ -170,6 +170,20 @@ const OPAQUE_WATER: u32 = 1 << 30;
 /// Shoreline transition mesh with painted shallow water over wet sand
 /// (`LUN_sand02`), seamlessly transitioned into `water_modern` in Enhanced mode.
 const SHORE_WATER: u32 = 1 << 31;
+/// The flags that decide whether `shade` draws a surface from its texture,
+/// tint and vertex colour alone. A surface is drawn that way when, of these
+/// flags, it has `UNLIT` and no other. The shader has the same mask
+/// (`odyssey.wesl`'s `PLAIN_UNLIT_MASK`).
+const PLAIN_UNLIT_MASK: u32 = UNLIT
+    | ROOM
+    | ENVMAP
+    | HAS_LIGHTMAP
+    | WATER
+    | OPAQUE_WATER
+    | SHORE_WATER
+    | SHADOWED
+    | HAS_PBR_RM
+    | OPAQUE_SURFACE;
 
 /// Bits of `LightList::enhanced`:
 /// - `ENHANCED_BIT`: Enhanced mode active (HDR lights/glows, AO, bloom, tonemap).
@@ -2296,6 +2310,7 @@ impl OdysseyMaterial {
             && blend(self.surface).is_none();
         let alpha_test = self.params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0;
         let area_lights = self.lights.id() == AREA_LIGHTS.id();
+        let flag = |bit: u32| self.params.flags & bit != 0;
         WarmupSpec {
             surface: self.surface,
             culled: self.culled,
@@ -2310,6 +2325,11 @@ impl OdysseyMaterial {
             room_unlit,
             alpha_test,
             area_lights,
+            plain_unlit: self.params.flags & PLAIN_UNLIT_MASK == UNLIT,
+            has_lightmap: flag(HAS_LIGHTMAP),
+            has_dir_lightmap: flag(HAS_DIR_LIGHTMAP),
+            has_pbr_rm: flag(HAS_PBR_RM),
+            shadowed: flag(SHADOWED),
         }
     }
 
@@ -2355,6 +2375,25 @@ impl OdysseyMaterial {
         }
         if spec.area_lights {
             mat.lights = AREA_LIGHTS;
+        }
+        for (wanted, bit) in [
+            (spec.has_lightmap, HAS_LIGHTMAP),
+            (spec.has_dir_lightmap, HAS_DIR_LIGHTMAP),
+            (spec.has_pbr_rm, HAS_PBR_RM),
+            (spec.shadowed, SHADOWED),
+        ] {
+            if wanted {
+                mat.params.flags |= bit;
+            }
+        }
+        // The stand-in starts unlit. When the material it stands for is not
+        // drawn from its texture alone, the stand-in loses `UNLIT`. The key
+        // reads `UNLIT` in one other place, together with `ROOM`, and the
+        // room flag is already set above.
+        if spec.plain_unlit {
+            mat.params.flags |= UNLIT;
+        } else if mat.params.flags & PLAIN_UNLIT_MASK == UNLIT {
+            mat.params.flags &= !UNLIT;
         }
         if spec.motion_only {
             mat = mat.motion_only();
@@ -3402,6 +3441,16 @@ pub(crate) struct WarmupSpec {
     pub room_unlit: bool,
     pub alpha_test: bool,
     pub area_lights: bool,
+    /// The material is drawn from its texture alone (`PLAIN_UNLIT_MASK`).
+    pub plain_unlit: bool,
+    /// The material has a baked lightmap (`HAS_LIGHTMAP`).
+    pub has_lightmap: bool,
+    /// The material has a directional lightmap (`HAS_DIR_LIGHTMAP`).
+    pub has_dir_lightmap: bool,
+    /// The material has a roughness and metalness map (`HAS_PBR_RM`).
+    pub has_pbr_rm: bool,
+    /// The material takes the characters' shadows (`SHADOWED`).
+    pub shadowed: bool,
 }
 
 /// What a material's pipeline depends on: its blend and whether it writes
@@ -3515,19 +3564,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                 && surface == Surface::Cutout
                 && !particles
                 && a2c_enabled(),
-            plain_unlit: split
-                && (material.params.flags
-                    & (UNLIT
-                        | ROOM
-                        | ENVMAP
-                        | HAS_LIGHTMAP
-                        | WATER
-                        | OPAQUE_WATER
-                        | SHORE_WATER
-                        | SHADOWED
-                        | HAS_PBR_RM
-                        | OPAQUE_SURFACE))
-                    == UNLIT,
+            plain_unlit: split && material.params.flags & PLAIN_UNLIT_MASK == UNLIT,
             has_lightmap: !split || material.params.flags & HAS_LIGHTMAP != 0,
             has_dir_lightmap: enhanced && (!split || material.params.flags & HAS_DIR_LIGHTMAP != 0),
             has_pbr_rm: enhanced && (!split || material.params.flags & HAS_PBR_RM != 0),

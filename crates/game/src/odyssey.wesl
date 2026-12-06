@@ -731,8 +731,10 @@ fn combat_light_count() -> u32 {
     return min(lights.combat_count, MAX_LIGHTS);
 }
 
-// Bitmask of active `LIGHT_COMBAT` lights overlapping `frag_xy`'s 32x18 screen tile
-// on the main camera, falling back to the full combat bitmask on secondary views.
+// The fight's lights that may reach the pixel at `frag_xy`, as a bitmask.
+// The main camera's picture is cut into 32 by 18 tiles, and each tile lists
+// the fight's lights whose reach covers it. A view of another size is not
+// the main camera, so it takes every fight's light.
 fn tile_combat_mask(frag_xy: vec2<f32>) -> u32 {
     let full = lights.light_masks.x;
     if full == 0u || lights.tile_viewport.z <= 0.0 || lights.tile_viewport.w <= 0.0 {
@@ -743,7 +745,12 @@ fn tile_combat_mask(frag_xy: vec2<f32>) -> u32 {
     {
         return full;
     }
-    let rel = (frag_xy - lights.tile_viewport.xy) / lights.tile_viewport.zw;
+    // Under DLSS, or TAA with a render scale below 100%, the main pass draws a
+    // smaller picture into the top left corner of the window
+    // (`view.main_pass_viewport`). The tiles cut up the whole picture, so the
+    // pixel is placed within the picture as drawn.
+    let drawn = view.main_pass_viewport;
+    let rel = (frag_xy - drawn.xy) / max(drawn.zw, vec2<f32>(1.0));
     let tx = u32(clamp(floor(rel.x * 32.0), 0.0, 31.0));
     let ty = u32(clamp(floor(rel.y * 18.0), 0.0, 17.0));
     let idx = ty * 32u + tx;
