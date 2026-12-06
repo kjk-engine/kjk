@@ -836,6 +836,18 @@ Running and checking:
   and TAA, FSR, DLAA, DLSS or kjk's own upscaler. Under Classic lighting or
   multisampling it has no effect. KOTOR 2 has no such option, so this is
   also a deliberate change.
+  During play, the graphics menu is a datapad docked to the window's left
+  edge, and the world shows to its right (`game::ui_view::rest_scene`).
+  While the machine keeps up, the world beside the datapad is drawn on
+  every frame, as in play. It rests only when a frame that draws it takes
+  more than 40 ms. That time is the middle time of the last 15 frames that
+  drew the world, or of as many as last 0.5 seconds. A resting world shows
+  its last frame as a still. It is drawn again as rarely as keeps it to
+  10% of the time, and no more often than 4 times a second. It goes live
+  again once its frames take less than 30 ms. A change can make the frames
+  that draw the world at least twice as slow as when the menu opened. The
+  game then asks "Keep these settings?" and puts the change back after 15
+  seconds without an answer (`game::graphics_guard`).
   Greyed: texture quality,
   the advanced sound page, the feedback list,
   difficulty, auto level-up, autosave and the minigames' axis. `dump`'s
