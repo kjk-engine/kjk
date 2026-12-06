@@ -1041,8 +1041,8 @@ const MODEL_HEAD_NODES: &[(&str, &str)] = &[("c_twohead", "headsml_g")];
 /// head that shows is centred higher.
 const HUNG_HEAD_UP: f32 = 0.65;
 
-/// How far above a head node (`head_g`, `head`), which stands at the neck,
-/// the head that shows is centred (metres, straight up).
+/// How far above the people's head node (`head_g`), which stands at the
+/// neck, the head that shows is centred (metres, straight up).
 const HEAD_NODE_LIFT_M: f32 = 0.07;
 
 /// The middle of the head that shows on the first model hung on `node`, as
@@ -1107,13 +1107,14 @@ fn body_middle(
         if let Some(middle) = hung_middle(node, scene, (models, children, globals)) {
             return Some(middle);
         }
-        // A head node (`head_g`, `head`) stands at the neck, where the head
+        // The people's head node (`head_g`) stands at the neck, where the head
         // turns: the head that shows is centred `HEAD_NODE_LIFT_M` above it.
-        // A bare hook is where the head hangs, and is taken as it is.
+        // The Hutt's `head` already stands in its face, and a bare hook is
+        // where the head hangs: both are taken as they are.
         let lift = ir
             .nodes
             .get(index)
-            .is_some_and(|node| !node.name.eq_ignore_ascii_case("headhook"));
+            .is_some_and(|node| node.name.eq_ignore_ascii_case("head_g"));
         let at = globals.get(node).ok()?.translation();
         return Some(at + Vec3::Y * if lift { HEAD_NODE_LIFT_M } else { 0.0 });
     }
