@@ -112,8 +112,8 @@ const RECENTRE_HELD_MS: f32 = 2000.0;
 /// How much longer than the view's turn onto an object stepped to
 /// (`target_view::turn_ms`) the camera's turn onto another enemy takes, and
 /// the least it takes (ms): a slower glide, never a flick.
-const SWAP_TURN_SLOWER: f32 = 2.0;
-const SWAP_TURN_LEAST_MS: f32 = 350.0;
+const SWAP_TURN_SLOWER: f32 = 4.0;
+const SWAP_TURN_LEAST_MS: f32 = 700.0;
 const GIVE_PITCH_DEG: f32 = 4.0;
 
 /// How fast the character turns across the screen onto the enemy: this
@@ -888,7 +888,7 @@ fn steer(
     // onto it, but tracks it where it stands on the screen (`LockOn::hold_off`).
     // One further out, or one tracked so that leaves that part of the
     // screen, is turned onto at once, slowing all the way onto it (`glide`),
-    // at half the speed of the view's turn onto an object stepped to
+    // at a quarter the speed of the view's turn onto an object stepped to
     // (`SWAP_TURN_SLOWER`, at least `SWAP_TURN_LEAST_MS`).
     let swapped = lock.swaps != swaps_before;
     let inside = eye.well_inside(point.at);
