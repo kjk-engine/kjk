@@ -639,8 +639,10 @@ no text until the next line), and the
 cinematic overlay keeps only the voice. A message longer than its box is
 cut.
 
-Real time: nothing pauses. The character idles under a screen and can be
-hurt; death closes every screen. One exception keeps the scripts as the
+Real time: in a game others can join, nothing pauses. The character idles
+under a screen and can be hurt; death closes every screen. A game played
+alone holds the world while any menu is open, except a computer's screen
+and pazaak (`sim_host::menu_holds_world`). One exception keeps the scripts as the
 games run them: both games pause while their upgrade bench is up, so a
 script that shows the bench and then delays code (`DelayCommand`) means
 that code to run after the bench. The code that script delays from then
@@ -840,9 +842,11 @@ Running and checking:
   During play, the graphics menu is a datapad docked to the window's left
   edge, and the world shows to its right (`game::ui_view::rest_scene`).
   While the machine keeps up, the world beside the datapad is drawn on
-  every frame, as in play. It rests only when a frame that draws it takes
-  more than 40 ms. That time is the middle time of the last 15 frames that
-  drew the world, or of as many as last 0.5 seconds. A resting world shows
+  every frame, as in play. In a game played alone, play stands still
+  while the datapad is open, as under any menu. The world rests only when
+  a frame that draws it takes more than 40 ms. That time is the middle
+  time of the last 15 frames that drew the world, or of as many as last
+  0.5 seconds. A resting world shows
   its last frame as a still. It is drawn again as rarely as keeps it to
   10% of the time, and no more often than 4 times a second. It goes live
   again once its frames take less than 30 ms. A change can make the frames

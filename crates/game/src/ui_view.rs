@@ -1716,10 +1716,11 @@ const WORLD_SHARE: f32 = 0.1;
 const WORLD_REFRESH: f32 = 0.25;
 /// How many frames the world is drawn for after a setting or the window
 /// changes while it rests, or once it starts to rest when it was not drawn
-/// the frame before. Play does not pause under a menu (docs/UI.md, "Real
-/// time"), but a world seen while the main character waits in a menu
-/// changes little. The frames drawn before therefore stay the temporal
-/// anti-aliasing's history, and it keeps them.
+/// the frame before. A game played alone holds the world under a menu
+/// (`sim_host::menu_holds_world`), and in a game others can join a world
+/// seen while the main character waits in a menu changes little. The
+/// frames drawn before therefore stay the temporal anti-aliasing's
+/// history, and it keeps them.
 const WORLD_FRAMES: u8 = 3;
 /// The longest time between two redraws while a change waits for its
 /// shaders to build (`graphics_guard::Measuring::settling`), in seconds.
@@ -2614,7 +2615,10 @@ pub fn hide_probes() -> sim::probe::Checks {
 }
 
 /// The probes of the choice between a live and a resting world beside a
-/// docked menu (`kjk sim probes`, group "world beside a menu").
+/// docked menu (`kjk sim probes`, group "world beside a menu"). The last
+/// ones check that the graphics menu holds the world of a game played
+/// alone, with the "Keep these settings?" box over it too, and never the
+/// world of a game others can join.
 #[cfg(feature = "probes")]
 pub fn world_rest_probes() -> sim::probe::Checks {
     const NOW: (u32, (f32, f32)) = (1, (1920.0, 1080.0));
@@ -2639,7 +2643,19 @@ pub fn world_rest_probes() -> sim::probe::Checks {
     };
     let first_rest = |lives: &[bool]| lives.iter().position(|live| !live);
     let first_live = |lives: &[bool]| lives.iter().position(|live| *live);
-    vec![
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..ViewModel::default()
+    };
+    let mut graphics = Stack::new(ui::screens::open);
+    graphics.open("options_graphics", &playing);
+    let mut keep = Stack::new(ui::screens::open);
+    keep.open("options_graphics", &playing);
+    keep.open(ui::screens::graphics::KEEP_SETTINGS, &playing);
+    let mut none = Stack::new(ui::screens::open);
+    none.open("computer", &playing);
+    let holds = |hosting: bool, stack: &Stack| crate::sim_host::menu_holds_world(hosting, stack);
+    let mut checks = vec![
         ("a world drawn in 20 ms stays live", {
             let lives = run(&mut start(false), &[20.0; 120], false, false);
             sim::probe::check(
@@ -2745,5 +2761,37 @@ pub fn world_rest_probes() -> sim::probe::Checks {
                 )
             },
         ),
-    ]
+    ];
+    checks.extend([
+        (
+            "the graphics menu holds the world of a game played alone",
+            sim::probe::check(
+                holds(false, &graphics) && holds(false, &keep),
+                format!(
+                    "the menu {}, with the keep box {}",
+                    holds(false, &graphics),
+                    holds(false, &keep)
+                ),
+            ),
+        ),
+        (
+            "no menu holds the world of a game others can join",
+            sim::probe::check(
+                !holds(true, &graphics) && !holds(true, &keep),
+                format!(
+                    "the menu {}, with the keep box {}",
+                    holds(true, &graphics),
+                    holds(true, &keep)
+                ),
+            ),
+        ),
+        (
+            "a computer's screen leaves the world live",
+            sim::probe::check(
+                !holds(false, &none),
+                format!("held {}", holds(false, &none)),
+            ),
+        ),
+    ]);
+    checks
 }
