@@ -2980,14 +2980,21 @@ fn screen_contact_shadow(
     pixel_xy: vec2<f32>,
 ) -> f32 {
 @if(DEPTH_PREPASS) {
-    let cam_dist = length(view.world_position - world_pos);
-    if cam_dist > 22.0 || dot(surf_normal, light_dir) <= 0.05 {
+    let cam_vec = view.world_position - world_pos;
+    let cam_dist_sq = dot(cam_vec, cam_vec);
+    if cam_dist_sq > 484.0 || dot(surf_normal, light_dir) <= 0.05 {
         return 1.0;
     }
+    let cam_dist = sqrt(cam_dist_sq);
     let dist_fade = 1.0 - smoothstep(12.0, 22.0, cam_dist);
     let origin = world_pos + surf_normal * (0.015 + cam_dist * 0.0012);
     let max_len = clamp(0.32 + cam_dist * 0.012, 0.32, 0.65);
+@if(SS_OPT) {
+    let base_steps: u32 = select(select(6u, 4u, cam_dist > 8.0), 3u, cam_dist > 14.0);
+    let cs_steps: u32 = select(base_steps, 3u, shadows.low != 0u);
+} @else {
     let cs_steps: u32 = select(6u, 3u, shadows.low != 0u);
+}
     let step_len = max_len / f32(cs_steps);
     let jitter = ign_noise(pixel_xy, 0.0);
     let min_thick = 0.012 + cam_dist * 0.0015;
@@ -3000,6 +3007,44 @@ fn screen_contact_shadow(
     let clip_origin = view.clip_from_world * vec4<f32>(origin, 1.0);
     let clip_dir = view.clip_from_world * vec4<f32>(light_dir, 0.0);
     var occluded = 0.0;
+@if(SS_OPT) {
+    let is_persp = view.clip_from_view[3][3] < 0.5;
+    let proj32 = view.clip_from_view[3][2];
+    let inv_max_len = 1.0 / max_len;
+    let clip_step = clip_dir * step_len;
+    var march_t = (0.35 + 0.65 * jitter) * step_len;
+    var clip_pos = clip_origin + clip_dir * march_t;
+    for (var i = 0u; i < cs_steps; i++) {
+        if clip_pos.w <= 1e-4 {
+            break;
+        }
+        let inv_w = 1.0 / clip_pos.w;
+        let ndc_xy = clip_pos.xy * inv_w;
+        if abs(ndc_xy.x) > 1.0 || abs(ndc_xy.y) > 1.0 {
+            break;
+        }
+        let frame_uv = vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5);
+        let tap = clamp(vec2<i32>(vp_origin + frame_uv * vp_size), vp_min_i, vp_max_i);
+        let occ_depth = textureLoad(depth_prepass_texture, tap, 0i);
+        let ray_depth = clip_pos.z * inv_w;
+        if occ_depth > 1e-6 && !(is_persp && occ_depth <= ray_depth) {
+            let ray_dist = select(view_distance(ray_depth), proj32 / max(ray_depth, 1e-9), is_persp);
+            let occ_dist = select(view_distance(occ_depth), proj32 / max(occ_depth, 1e-9), is_persp);
+            let delta = ray_dist - occ_dist;
+            if delta > min_thick && delta < max_thick {
+                let edge_fade = smoothstep(0.0, 0.08, min(frame_uv.x, 1.0 - frame_uv.x))
+                    * smoothstep(0.0, 0.08, min(frame_uv.y, 1.0 - frame_uv.y));
+                let weight = (1.0 - march_t * inv_max_len) * (1.0 - smoothstep(min_thick, max_thick, delta)) * edge_fade;
+                occluded = max(occluded, weight);
+                if occluded > 0.85 || occluded >= 1.0 - (march_t + step_len) * inv_max_len {
+                    break;
+                }
+            }
+        }
+        march_t += step_len;
+        clip_pos += clip_step;
+    }
+} @else {
     for (var i = 0u; i < cs_steps; i++) {
         let march_t = (f32(i) + 0.35 + 0.65 * jitter) * step_len;
         let clip_pos = clip_origin + clip_dir * march_t;
@@ -3029,6 +3074,7 @@ fn screen_contact_shadow(
             }
         }
     }
+}
     return 1.0 - occluded * 0.36 * dist_fade;
 } @else {
     return 1.0;
@@ -5107,6 +5153,45 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         && (params.flags & SHADOWED) != 0u && (params.flags & ON_TOP) == 0u
         && raw_has_normal && !is_room_emissive
     {
+@if(SS_OPT) {
+        let cs_cam_vec = view.world_position - in.world_position.xyz;
+        let tex_glow_keep = 1.0 - smoothstep(0.05, 0.5, max3(self_lit));
+        if dot(cs_cam_vec, cs_cam_vec) < 484.0 && tex_glow_keep > 0.01 {
+            var cs_dir = vec3<f32>(0.0, 1.0, 0.0);
+            var cs_weight = 0.0;
+            let is_room = (params.flags & ROOM) != 0u;
+            var room_cs_dir = vec3<f32>(0.0, 1.0, 0.0);
+            var room_cs_weight = 0.0;
+            if baked_room && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.12 {
+                room_cs_dir = dom_dir;
+                room_cs_weight = clamp(dir_str * 0.85, 0.32, 0.80);
+            } else if is_room {
+                room_cs_weight = 0.38;
+            }
+            let has_baked_sun = probe_list.sun_way.w > 0.5 && (!baked_room || probe_list.sun_curve.w < 0.5);
+            if has_baked_sun {
+                let sun_t = select(1.0, smoothstep(0.02, 0.28, lightmap_texel.a), baked_room);
+                cs_dir = safe_normalize(mix(room_cs_dir, probe_list.sun_way.xyz, sun_t), probe_list.sun_way.xyz);
+                cs_weight = mix(room_cs_weight, 0.85, sun_t);
+            } else if room_cs_weight > 0.0 {
+                cs_dir = room_cs_dir;
+                cs_weight = room_cs_weight;
+            } else if (params.flags & PROBED) != 0u && !is_room {
+                let rl = probe_list.room_lights[min(mesh_owner(in.instance_index), PROBE_SLOTS - 1u)];
+                if rl.w > 0.0 && dot(rl.xyz, rl.xyz) > 1e-4 {
+                    cs_dir = normalize(rl.xyz);
+                    cs_weight = 0.65;
+                } else {
+                    cs_weight = 0.45;
+                }
+            }
+            let eff_weight = cs_weight * tex_glow_keep;
+            if eff_weight > 0.01 && dot(geom_normal, cs_dir) > 0.05 {
+                let raw_cs = screen_contact_shadow(in.world_position.xyz, geom_normal, cs_dir, in.position.xy);
+                contact_vis = mix(1.0, raw_cs, eff_weight);
+            }
+        }
+} @else {
         var cs_dir = vec3<f32>(0.0, 1.0, 0.0);
         var cs_weight = 0.0;
         let is_room = (params.flags & ROOM) != 0u;
@@ -5144,6 +5229,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             let tex_glow_keep = 1.0 - smoothstep(0.05, 0.5, max3(self_lit));
             contact_vis = mix(1.0, raw_cs, cs_weight * tex_glow_keep);
         }
+}
     }
 }
     if enhanced && !water && !opaque_water {

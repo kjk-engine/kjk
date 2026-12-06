@@ -65,23 +65,23 @@ pub(crate) struct VolumetricsEnabled;
 #[derive(Resource, Default)]
 pub(crate) struct FittedVolumeLights(pub(crate) Vec<GridLight>);
 
-#[derive(Clone, Copy, Default)]
-struct VolLight {
-    pos_radius: Vec4,
-    color_strength: Vec4,
-    aim_cone: Vec4,
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct VolLight {
+    pub(crate) pos_radius: Vec4,
+    pub(crate) color_strength: Vec4,
+    pub(crate) aim_cone: Vec4,
 }
 
 /// Extracted frame parameters consumed by `volumetrics.wesl`.
 #[derive(Resource, ExtractResource, Clone)]
 #[extract_app(bevy::render::RenderApp)]
-struct VolumetricState {
-    sun_dir: Vec4,
-    sun_color: Vec4,
-    sun2_dir: Vec4,
-    sun2_color: Vec4,
-    light_count: u32,
-    lights: [VolLight; MAX_LIGHTS],
+pub(crate) struct VolumetricState {
+    pub(crate) sun_dir: Vec4,
+    pub(crate) sun_color: Vec4,
+    pub(crate) sun2_dir: Vec4,
+    pub(crate) sun2_color: Vec4,
+    pub(crate) light_count: u32,
+    pub(crate) lights: [VolLight; MAX_LIGHTS],
 }
 
 impl Default for VolumetricState {
@@ -411,6 +411,10 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>, fullscreen: Res<Fulls
             ),
         ),
     );
+    let mut march_defs = vec![ShaderDefVal::from("VOL_MARCH")];
+    if crate::visual_settings::ss_opt_enabled() {
+        march_defs.push("SS_OPT".into());
+    }
     let march_id = cache.queue_render_pipeline(RenderPipelineDescriptor {
         label: Some("volumetrics_march".into()),
         layout: vec![march_layout.clone()],
@@ -418,7 +422,7 @@ fn init(mut commands: Commands, cache: Res<PipelineCache>, fullscreen: Res<Fulls
         fragment: Some(FragmentState {
             constants: Vec::new(),
             shader: SHADER,
-            shader_defs: vec![ShaderDefVal::from("VOL_MARCH")],
+            shader_defs: march_defs,
             entry_point: Some("march_half".into()),
             targets: vec![Some(ColorTargetState {
                 format: TextureFormat::Rgba16Float,
@@ -464,6 +468,13 @@ fn prepare(
                     ),
                 ),
             );
+            let mut rt_defs = vec![
+                ShaderDefVal::from("VOL_MARCH"),
+                ShaderDefVal::from("VOL_RT_OCCLUSION"),
+            ];
+            if crate::visual_settings::ss_opt_enabled() {
+                rt_defs.push("SS_OPT".into());
+            }
             let rt_id = cache.queue_render_pipeline(RenderPipelineDescriptor {
                 label: Some("volumetrics_march_rt".into()),
                 layout: vec![rt_layout.clone()],
@@ -471,10 +482,7 @@ fn prepare(
                 fragment: Some(FragmentState {
                     constants: Vec::new(),
                     shader: SHADER,
-                    shader_defs: vec![
-                        ShaderDefVal::from("VOL_MARCH"),
-                        ShaderDefVal::from("VOL_RT_OCCLUSION"),
-                    ],
+                    shader_defs: rt_defs,
                     entry_point: Some("march_half".into()),
                     targets: vec![Some(ColorTargetState {
                         format: TextureFormat::Rgba16Float,
@@ -537,8 +545,158 @@ fn write_words(bytes: &mut [u8], at: &mut usize, words: [u32; 4]) {
     }
 }
 
+/// Frustum-culled volumetric draw plan for the active camera.
+#[derive(Clone, Debug)]
+pub(crate) struct CulledVolumetrics {
+    pub(crate) sun1_visible: bool,
+    pub(crate) sun2_visible: bool,
+    pub(crate) lights: Vec<VolLight>,
+    /// Optional tight viewport-pixel scissor `[x, y, w, h]` when no suns are
+    /// visible and visible local light spheres cover a strict sub-rect of the
+    /// viewport. `None` means draw full viewport.
+    pub(crate) scissor: Option<[u32; 4]>,
+}
+
+/// Tests whether any ray inside a perspective view frustum can have a positive
+/// dot product with world-space `sun_dir`.
+pub(crate) fn sun_in_frustum(view_from_world: Mat4, proj: Mat4, sun_dir: Vec3) -> bool {
+    let is_persp =
+        proj.w_axis.w.abs() < 0.5 && proj.x_axis.x.abs() > 1e-5 && proj.y_axis.y.abs() > 1e-5;
+    if !is_persp {
+        return true;
+    }
+    let tan_hx = (1.0 + proj.z_axis.x.abs()) / proj.x_axis.x.abs();
+    let tan_hy = (1.0 + proj.z_axis.y.abs()) / proj.y_axis.y.abs();
+    let v = view_from_world.transform_vector3(sun_dir);
+    v.x.abs() * tan_hx + v.y.abs() * tan_hy - v.z > 0.0
+}
+
+/// Frustum-culls volumetric suns and local light spheres against `extracted`,
+/// sorts surviving lights by front-of-sphere distance `(|to_c| - radius)`
+/// ascending for exact shader early-break, and computes a conservative
+/// screen-space scissor rectangle when only local lights are visible.
+pub(crate) fn cull_volumetrics(
+    state: &VolumetricState,
+    world_from_view: Mat4,
+    proj: Mat4,
+    bounds: UVec4,
+) -> CulledVolumetrics {
+    let view_from_world = world_from_view.inverse();
+    let cam_pos = world_from_view.w_axis.truncate();
+    let sun1_visible =
+        state.sun_dir.w > 0.5 && sun_in_frustum(view_from_world, proj, state.sun_dir.truncate());
+    let sun2_visible =
+        state.sun2_dir.w > 0.5 && sun_in_frustum(view_from_world, proj, state.sun2_dir.truncate());
+
+    let is_persp =
+        proj.w_axis.w.abs() < 0.5 && proj.x_axis.x.abs() > 1e-5 && proj.y_axis.y.abs() > 1e-5;
+    let count = (state.light_count as usize).min(MAX_LIGHTS);
+    let mut visible: Vec<(f32, VolLight)> = Vec::with_capacity(count);
+    let mut full_scissor = sun1_visible || sun2_visible || !is_persp;
+    let mut min_u = 1.0f32;
+    let mut min_v = 1.0f32;
+    let mut max_u = 0.0f32;
+    let mut max_v = 0.0f32;
+
+    if is_persp {
+        let tan_hx = (1.0 + proj.z_axis.x.abs()) / proj.x_axis.x.abs();
+        let tan_hy = (1.0 + proj.z_axis.y.abs()) / proj.y_axis.y.abs();
+        let sec_hx = (1.0 + tan_hx * tan_hx).sqrt();
+        let sec_hy = (1.0 + tan_hy * tan_hy).sqrt();
+
+        for &light in &state.lights[..count] {
+            let world_pos = light.pos_radius.truncate();
+            let radius = light.pos_radius.w.max(0.1);
+            let vp = view_from_world.transform_point3(world_pos);
+            let z_fwd = -vp.z;
+            if z_fwd + radius <= 0.5 || z_fwd - radius >= MAX_DIST {
+                continue;
+            }
+            if vp.x.abs() - z_fwd * tan_hx > radius * sec_hx
+                || vp.y.abs() - z_fwd * tan_hy > radius * sec_hy
+            {
+                continue;
+            }
+            let min_dist = (world_pos - cam_pos).length() - radius;
+            visible.push((min_dist, light));
+            if !full_scissor {
+                if z_fwd - radius <= 0.1 {
+                    full_scissor = true;
+                } else {
+                    for sx in [-radius, radius] {
+                        for sy in [-radius, radius] {
+                            for sz in [-radius, radius] {
+                                let c = proj * Vec4::new(vp.x + sx, vp.y + sy, vp.z + sz, 1.0);
+                                if c.w <= 1e-4 {
+                                    full_scissor = true;
+                                } else {
+                                    let ndc_x = c.x / c.w;
+                                    let ndc_y = c.y / c.w;
+                                    let u = ndc_x * 0.5 + 0.5;
+                                    let v = 0.5 - ndc_y * 0.5;
+                                    min_u = min_u.min(u);
+                                    max_u = max_u.max(u);
+                                    min_v = min_v.min(v);
+                                    max_v = max_v.max(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for &light in &state.lights[..count] {
+            let world_pos = light.pos_radius.truncate();
+            let radius = light.pos_radius.w.max(0.1);
+            let min_dist = (world_pos - cam_pos).length() - radius;
+            visible.push((min_dist, light));
+        }
+    }
+
+    visible.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let lights: Vec<VolLight> = visible.into_iter().map(|(_, l)| l).collect();
+
+    let scissor = if full_scissor || lights.is_empty() {
+        None
+    } else {
+        let vp_w = bounds.z.saturating_sub(bounds.x);
+        let vp_h = bounds.w.saturating_sub(bounds.y);
+        if vp_w == 0 || vp_h == 0 || max_u <= min_u || max_v <= min_v {
+            None
+        } else {
+            // Pad by 8 full-res pixels so 2x2 half-res bilateral taps stay inside.
+            const PAD: u32 = 8;
+            let x0 = bounds.x
+                + ((min_u.clamp(0.0, 1.0) * vp_w as f32).floor() as u32).saturating_sub(PAD);
+            let y0 = bounds.y
+                + ((min_v.clamp(0.0, 1.0) * vp_h as f32).floor() as u32).saturating_sub(PAD);
+            let x1 = (bounds.x + ((max_u.clamp(0.0, 1.0) * vp_w as f32).ceil() as u32) + PAD)
+                .min(bounds.z);
+            let y1 = (bounds.y + ((max_v.clamp(0.0, 1.0) * vp_h as f32).ceil() as u32) + PAD)
+                .min(bounds.w);
+            let sw = x1.saturating_sub(x0);
+            let sh = y1.saturating_sub(y0);
+            if sw == 0 || sh == 0 || (x0 == bounds.x && y0 == bounds.y && sw == vp_w && sh == vp_h)
+            {
+                None
+            } else {
+                Some([x0, y0, sw, sh])
+            }
+        }
+    };
+
+    CulledVolumetrics {
+        sun1_visible,
+        sun2_visible,
+        lights,
+        scissor,
+    }
+}
+
 fn pack_uniform(
     state: &VolumetricState,
+    culled: Option<&CulledVolumetrics>,
     cam_pos: Vec3,
     bounds: UVec4,
     frame_count: u32,
@@ -547,22 +705,26 @@ fn pack_uniform(
 ) -> [u8; UNIFORM_BYTES] {
     let mut bytes = [0u8; UNIFORM_BYTES];
     let mut at = 0usize;
+    let sun_dir = match culled {
+        Some(c) if !c.sun1_visible => Vec4::ZERO,
+        _ => state.sun_dir,
+    };
+    let sun2_dir = match culled {
+        Some(c) if !c.sun2_visible => Vec4::ZERO,
+        _ => state.sun2_dir,
+    };
+    let (light_count, lights_slice): (u32, &[VolLight]) = match culled {
+        Some(c) => (c.lights.len().min(MAX_LIGHTS) as u32, &c.lights),
+        None => (state.light_count, &state.lights),
+    };
     write_words(&mut bytes, &mut at, bounds.to_array());
-    write_words(
-        &mut bytes,
-        &mut at,
-        state.sun_dir.to_array().map(f32::to_bits),
-    );
+    write_words(&mut bytes, &mut at, sun_dir.to_array().map(f32::to_bits));
     write_words(
         &mut bytes,
         &mut at,
         state.sun_color.to_array().map(f32::to_bits),
     );
-    write_words(
-        &mut bytes,
-        &mut at,
-        state.sun2_dir.to_array().map(f32::to_bits),
-    );
+    write_words(&mut bytes, &mut at, sun2_dir.to_array().map(f32::to_bits));
     write_words(
         &mut bytes,
         &mut at,
@@ -576,9 +738,10 @@ fn pack_uniform(
     write_words(
         &mut bytes,
         &mut at,
-        [frame_count, state.light_count, debug_mode(), quality],
+        [frame_count, light_count, debug_mode(), quality],
     );
-    for light in &state.lights {
+    for i in 0..MAX_LIGHTS {
+        let light = lights_slice.get(i).copied().unwrap_or(VolLight::default());
         let to_c = light.pos_radius.truncate() - cam_pos;
         let radius = light.pos_radius.w.max(0.1);
         let c2_minus_r2 = to_c.length_squared() - radius * radius;
@@ -720,9 +883,28 @@ fn pass(
     }
 
     let visual = crate::visual_settings::active(visual.as_deref());
+    let ss_opt = crate::visual_settings::ss_opt_enabled();
+    if ss_opt && visual.volumetrics_strength <= 1e-4 && debug_mode() == 0 {
+        return;
+    }
+    let culled = if ss_opt {
+        let c = cull_volumetrics(
+            &state,
+            extracted.world_from_view.to_matrix(),
+            extracted.clip_from_view,
+            bounds,
+        );
+        if !c.sun1_visible && !c.sun2_visible && c.lights.is_empty() && debug_mode() == 0 {
+            return;
+        }
+        Some(c)
+    } else {
+        None
+    };
     let cam_pos = extracted.world_from_view.translation();
     let uniform_bytes = pack_uniform(
         &state,
+        culled.as_ref(),
         cam_pos,
         bounds,
         frame.0,
@@ -836,6 +1018,31 @@ fn pass(
         &entry.comp_bind_groups[entry.comp_bind_groups.len() - 1].1
     };
 
+    let scissor = if debug_mode() == 0 {
+        culled.as_ref().and_then(|c| c.scissor)
+    } else {
+        None
+    };
+    let half_scissor = scissor.and_then(|[sx, sy, sw, sh]| {
+        let hx0 = ((sx.saturating_sub(bounds.x) as f32 / vp_w as f32) * half_size.x as f32)
+            .floor()
+            .max(0.0) as u32;
+        let hy0 = ((sy.saturating_sub(bounds.y) as f32 / vp_h as f32) * half_size.y as f32)
+            .floor()
+            .max(0.0) as u32;
+        let hx1 = ((((sx + sw).saturating_sub(bounds.x) as f32 / vp_w as f32) * half_size.x as f32)
+            .ceil() as u32
+            + 2)
+        .min(half_size.x);
+        let hy1 = ((((sy + sh).saturating_sub(bounds.y) as f32 / vp_h as f32) * half_size.y as f32)
+            .ceil() as u32
+            + 2)
+        .min(half_size.y);
+        let hw = hx1.saturating_sub(hx0);
+        let hh = hy1.saturating_sub(hy0);
+        (hw > 0 && hh > 0 && (hw < half_size.x || hh < half_size.y)).then_some([hx0, hy0, hw, hh])
+    });
+
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "volumetrics");
@@ -860,6 +1067,9 @@ fn pass(
             });
         march_pass.set_pipeline(active_march_pipeline);
         march_pass.set_bind_group(0, march_bindings, &[view_offset.offset]);
+        if let Some([hx, hy, hw, hh]) = half_scissor {
+            march_pass.set_scissor_rect(hx, hy, hw, hh);
+        }
         march_pass.draw(0..3, 0..1);
     }
     {
@@ -883,6 +1093,9 @@ fn pass(
             });
         comp_pass.set_pipeline(comp_render);
         comp_pass.set_bind_group(0, comp_bindings, &[view_offset.offset]);
+        if let Some([sx, sy, sw, sh]) = scissor {
+            comp_pass.set_scissor_rect(sx, sy, sw, sh);
+        }
         comp_pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());

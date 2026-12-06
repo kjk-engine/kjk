@@ -236,11 +236,15 @@ fn eval_combat_at(pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
             continue;
         }
         let radius = light.position_radius.w;
-        let to_light = fight_point(light, pos) - pos;
-        let dist = length(to_light);
-        if dist >= radius || radius <= 1e-4 {
+        if radius <= 1e-4 {
             continue;
         }
+        let to_light = fight_point(light, pos) - pos;
+        let dist_sq = dot(to_light, to_light);
+        if dist_sq >= radius * radius {
+            continue;
+        }
+        let dist = sqrt(dist_sq);
         let l_dir = to_light / max(dist, 1e-4);
         let ndotl = 0.25 + 0.75 * max(dot(surf_n, l_dir), 0.0);
         let x = dist / max(FIGHT_CORE * radius, 1e-4);
@@ -343,6 +347,23 @@ fn update(
 
     let stored = ddgi.probes[min(slot, DDGI_COUNT - 1u)];
     let same_cell = all(stored.cell_state.xyz == cell) && abs(stored.reloc.w - gen) < 0.5 && stored.cell_state.w > 0;
+@if(SS_OPT) {
+    // Temporal checkerboard staggering for converged outer-ring probes when no
+    // combat lights are active: all 32 threads in the workgroup take the same
+    // uniform early-return before tracing or barriers, halving steady-state
+    // distant RT GI ray budgets while keeping near/unconverged/combat probes at full rate.
+    let grid_center = origin + vec3<i32>(i32(DDGI_DIM_X / 2u), i32(DDGI_DIM_Y / 2u), i32(DDGI_DIM_Z / 2u));
+    let rel_cell = abs(cell - grid_center);
+    let is_outer = max(rel_cell.x, rel_cell.z) > 4 || rel_cell.y > 2;
+    if is_outer && same_cell && stored.cell_state.w > 16 && lights.combat_count == 0u
+        && wg_id.x != 0u && ((slot ^ u32(frame_f)) & 1u) != 0u
+    {
+        return;
+    }
+    let dyn_sum = stored.dyn_irrad[0].rgb + stored.dyn_irrad[1].rgb + stored.dyn_irrad[2].rgb
+        + stored.dyn_irrad[3].rgb + stored.dyn_irrad[4].rgb + stored.dyn_irrad[5].rgb;
+    let need_dyn = lights.combat_count > 0u || max(dyn_sum.r, max(dyn_sum.g, dyn_sum.b)) > 1e-4;
+}
     let prev_reloc = select(vec3<f32>(0.0), stored.reloc.xyz, same_cell);
     let probe_pos = (vec3<f32>(cell) + vec3<f32>(0.5)) * spacing + prev_reloc;
 
@@ -393,7 +414,11 @@ fn update(
         }
         let combat = eval_combat_at(hit_pos, hit_n);
         let bounce_static = sample_prev_ddgi(hit_pos + hit_n * 0.12, hit_n, false);
+@if(SS_OPT) {
+        let bounce_dyn = select(vec3<f32>(0.0), sample_prev_ddgi(hit_pos + hit_n * 0.12, hit_n, true), need_dyn);
+} @else {
         let bounce_dyn = sample_prev_ddgi(hit_pos + hit_n * 0.12, hit_n, true);
+}
         let albedo_approx = 0.42;
         hit_rad = sanitize_hdr(min((direct + combat) * albedo_approx + bounce_static * 0.30, vec3<f32>(4.0)));
         dyn_rad = sanitize_hdr(min(combat * 0.48 + bounce_dyn * 0.28, vec3<f32>(3.0)));
@@ -470,6 +495,7 @@ fn update(
         var sum_m2 = 0.0;
         var sum_sky = 0.0;
         var w_tot = 0.0;
+        var vis_w = 0.0;
         for (var k = 0u; k < RAYS_PER_PROBE; k++) {
             let rd = w_dir[k].xyz;
             let w = max(dot(rd, a_dir), 0.0);
@@ -483,15 +509,11 @@ fn update(
             sum_m1 = sum_m1 + w_info[k].x * w_vis;
             sum_m2 = sum_m2 + w_info[k].y * w_vis;
             sum_sky = sum_sky + w_info[k].z * w_vis;
+            vis_w = vis_w + w_vis;
         }
         let inv_w = select(1.0, 1.0 / w_tot, w_tot > 1e-4);
         let cur_r = sanitize_hdr(sum_r * inv_w);
         let cur_d = sanitize_hdr(sum_d * inv_w);
-        var vis_w = 0.0;
-        for (var k = 0u; k < RAYS_PER_PROBE; k++) {
-            let w = max(dot(w_dir[k].xyz, a_dir), 0.0);
-            vis_w = vis_w + pow(w, 1.35) + 0.04;
-        }
         let inv_vw = 1.0 / max(vis_w, 1e-4);
         let cur_vis = vec4<f32>(
             sanitize_scalar(sum_m1 * inv_vw, 60000.0),
