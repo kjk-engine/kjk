@@ -29,6 +29,11 @@ pub struct DrawnFloor {
     cells: std::collections::HashMap<IVec2, Vec<u32>>,
 }
 
+/// Extra margin (metres) around a room's walkable floor bounds when indexing
+/// drawn floor triangles, so nearby stairs/clutter are covered while huge
+/// distant skybox/backdrop triangles cannot explode the 1 m cell grid.
+const ROOM_BOUNDS_PAD_M: f32 = 4.0;
+
 impl DrawnFloor {
     /// The floors `scene`'s rooms draw: the triangles of each room's opaque
     /// meshes whose up is walkable (`WALKABLE_NORMAL_Z`), placed where the
@@ -40,6 +45,23 @@ impl DrawnFloor {
             let Some(placed) = room.model.and_then(|model| scene.models.get(model)) else {
                 continue;
             };
+            let mut walk_low = Vec2::splat(f32::INFINITY);
+            let mut walk_high = Vec2::splat(f32::NEG_INFINITY);
+            for tri in &room.floor {
+                for p in tri {
+                    let xy = Vec2::new(p[0], p[1]);
+                    walk_low = walk_low.min(xy);
+                    walk_high = walk_high.max(xy);
+                }
+            }
+            let bounds = (
+                ((walk_low - Vec2::splat(ROOM_BOUNDS_PAD_M)) / CELL_M)
+                    .floor()
+                    .as_ivec2(),
+                ((walk_high + Vec2::splat(ROOM_BOUNDS_PAD_M)) / CELL_M)
+                    .floor()
+                    .as_ivec2(),
+            );
             let placement = crate::scene::placement(placed);
             for mesh in placed
                 .ir
@@ -64,7 +86,7 @@ impl DrawnFloor {
                     let (Some(a), Some(b), Some(c)) = (corner(i), corner(j), corner(k)) else {
                         continue;
                     };
-                    floor.add([a, b, c]);
+                    floor.add_bounded([a, b, c], Some(bounds));
                 }
             }
         }
@@ -75,14 +97,14 @@ impl DrawnFloor {
     pub fn of_triangles(triangles: impl IntoIterator<Item = [Vec3; 3]>) -> DrawnFloor {
         let mut floor = DrawnFloor::default();
         for corners in triangles {
-            floor.add(corners);
+            floor.add_bounded(corners, None);
         }
         floor
     }
 
     /// Keeps `corners` if it faces up enough to stand on, in every square
-    /// it lies over.
-    fn add(&mut self, corners: [Vec3; 3]) {
+    /// it lies over (clamped to `bounds` when provided).
+    fn add_bounded(&mut self, corners: [Vec3; 3], bounds: Option<(IVec2, IVec2)>) {
         let [a, b, c] = corners;
         let Some(up) = (b - a).cross(c - a).try_normalize() else {
             return;
@@ -90,10 +112,21 @@ impl DrawnFloor {
         if up.z < WALKABLE_NORMAL_Z {
             return;
         }
+        let mut low = (a.min(b).min(c).truncate() / CELL_M).floor().as_ivec2();
+        let mut high = (a.max(b).max(c).truncate() / CELL_M).floor().as_ivec2();
+        if let Some((min_cell, max_cell)) = bounds {
+            if high.x < min_cell.x
+                || low.x > max_cell.x
+                || high.y < min_cell.y
+                || low.y > max_cell.y
+            {
+                return;
+            }
+            low = low.max(min_cell);
+            high = high.min(max_cell);
+        }
         let index = self.triangles.len() as u32;
         self.triangles.push(corners);
-        let low = (a.min(b).min(c).truncate() / CELL_M).floor().as_ivec2();
-        let high = (a.max(b).max(c).truncate() / CELL_M).floor().as_ivec2();
         for x in low.x..=high.x {
             for y in low.y..=high.y {
                 self.cells.entry(IVec2::new(x, y)).or_default().push(index);

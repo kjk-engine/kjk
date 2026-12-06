@@ -2112,16 +2112,18 @@ impl OdysseyMaterial {
     /// The fields of this material that affect render pipeline specialization.
     pub(crate) fn warmup_spec(&self) -> WarmupSpec {
         let particles = self.particles.id() != NO_PARTICLES.id();
+        let depth_write = writes_depth(self.surface);
         let cut = (self.params.flags & DISCARD_ZERO_ALPHA != 0)
             && matches!(self.alpha_mode(), AlphaMode::Opaque | AlphaMode::Mask(_));
-        let glowing = self.params.glow.x > 1.5;
+        // `HDR_GLOW` is only inspected by `legacy_blend` on non-depth-writing pipelines.
+        let glowing = self.params.glow.x > 1.5 && (!depth_write || self.on_top);
         let water = self.params.flags & WATER != 0;
         let ocean_shore = self.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0;
-        let room_unlit = self.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT);
-        let has_bump = self.params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP) != 0;
-        let has_envmap = self.params.flags & ENVMAP != 0;
+        let room_unlit = self.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT)
+            && !particles
+            && depth_write
+            && blend(self.surface).is_none();
         let alpha_test = self.params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0;
-        let has_fog = self.params.flags & FOG != 0;
         let area_lights = self.lights.id() == AREA_LIGHTS.id();
         WarmupSpec {
             surface: self.surface,
@@ -2135,10 +2137,7 @@ impl OdysseyMaterial {
             water,
             ocean_shore,
             room_unlit,
-            has_bump,
-            has_envmap,
             alpha_test,
-            has_fog,
             area_lights,
         }
     }
@@ -2180,17 +2179,8 @@ impl OdysseyMaterial {
         } else {
             mat.params.flags &= !ROOM;
         }
-        if spec.has_bump {
-            mat.params.flags |= HAS_BUMPMAP;
-        }
-        if spec.has_envmap {
-            mat.params.flags |= ENVMAP;
-        }
         if spec.alpha_test && !spec.cut {
             mat.params.flags |= PUNCH_THROUGH;
-        }
-        if spec.has_fog {
-            mat.params.flags |= FOG;
         }
         if spec.area_lights {
             mat.lights = AREA_LIGHTS;
@@ -3045,10 +3035,7 @@ pub(crate) struct WarmupSpec {
     pub water: bool,
     pub ocean_shore: bool,
     pub room_unlit: bool,
-    pub has_bump: bool,
-    pub has_envmap: bool,
     pub alpha_test: bool,
-    pub has_fog: bool,
     pub area_lights: bool,
 }
 
@@ -3067,6 +3054,8 @@ pub struct OdysseyKey {
     cut: bool,
     motion_only: bool,
     on_top: bool,
+    /// Non-depth-writing HDR glow marker (`glow.x > 1.5`) read by `legacy_blend`
+    /// to keep linear HDR emitters out of the gamma MRT pass.
     glowing: bool,
     water: bool,
     ocean_shore: bool,
@@ -3078,13 +3067,8 @@ pub struct OdysseyKey {
     enhanced: bool,
     /// Ray-traced acceleration structures are actively traced (`ray_structures::traced_in_shaders`).
     traced: bool,
-    /// Unlit static room surface (`ROOM | UNLIT`), compiling out dynamic character lighting.
+    /// Unlit static opaque room surface (`ROOM | UNLIT`), compiling out dynamic character lighting.
     room_unlit: bool,
-    /// Carries a bump heightmap or RGB normal map (`HAS_BUMPMAP | HAS_NORMAL_MAP`).
-    has_bump: bool,
-    /// Carries an environment map (`ENVMAP`), allowing reflection sampling and
-    /// PBR IBL to be dead-code-eliminated on matte surfaces.
-    has_envmap: bool,
     /// Blend state multiplies source by `SrcAlpha`, so zero-alpha fragments can discard early.
     src_alpha_blend: bool,
     /// Additive blend state (`dst` kept intact), so zero-RGB fragments with no fog can discard early.
@@ -3092,9 +3076,6 @@ pub struct OdysseyKey {
     /// Material discards alpha-tested fragments (`DISCARD_ZERO_ALPHA | PUNCH_THROUGH`).
     /// Omitting `discard` on solid opaque pipelines keeps hardware Early-Z enabled.
     alpha_test: bool,
-    /// Material uses distance fog (`FOG`), compiling out fog math and world_position
-    /// interpolation on fog-free surfaces (e.g. menu/UI particles).
-    has_fog: bool,
     /// Enhanced MSAA Alpha-to-Coverage for `Surface::Cutout` (pipeline-keyed from
     /// the global Enhanced flag + `KJK_A2C`, without requiring `AREA_LIGHTS`).
     a2c: bool,
@@ -3111,9 +3092,11 @@ impl From<&OdysseyMaterial> for OdysseyKey {
     fn from(material: &OdysseyMaterial) -> OdysseyKey {
         let surface = material.surface;
         let particles = material.particles.id() != NO_PARTICLES.id();
+        let surface_blend = blend(surface);
+        let depth_write = writes_depth(surface);
         OdysseyKey {
-            blend: blend(surface),
-            depth_write: writes_depth(surface),
+            blend: surface_blend,
+            depth_write,
             culled: material.culled,
             particles,
             listed_quads: material.listed_quads,
@@ -3127,16 +3110,17 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                 ),
             motion_only: material.motion_only,
             on_top: material.on_top,
-            glowing: material.params.glow.x > 1.5,
+            glowing: material.params.glow.x > 1.5 && (!depth_write || material.on_top),
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: crate::fitted_lights::in_shaders(),
             enhanced: crate::rolloff::enhanced_in_shaders()
                 && material.lights.id() == AREA_LIGHTS.id(),
             traced: crate::ray_structures::traced_in_shaders(),
-            room_unlit: material.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT),
-            has_bump: material.params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP) != 0,
-            has_envmap: material.params.flags & ENVMAP != 0,
+            room_unlit: material.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT)
+                && !particles
+                && depth_write
+                && surface_blend.is_none(),
             src_alpha_blend: matches!(
                 surface,
                 Surface::Blend | Surface::BlendVertex | Surface::Additive | Surface::Lighten
@@ -3146,7 +3130,6 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                 Surface::Additive | Surface::AddOne | Surface::Lighten
             ),
             alpha_test: material.params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0,
-            has_fog: material.params.flags & FOG != 0,
             a2c: crate::rolloff::enhanced_in_shaders()
                 && surface == Surface::Cutout
                 && !particles
@@ -3236,35 +3219,111 @@ fn list_shader(key: OdysseyKey) -> Handle<Shader> {
     }
 }
 
+fn shader_def_name(def: &ShaderDefVal) -> &str {
+    match def {
+        ShaderDefVal::Bool(name, _) | ShaderDefVal::Int(name, _) | ShaderDefVal::UInt(name, _) => {
+            name
+        }
+    }
+}
+
+/// Sorts and deduplicates fragment `shader_defs` so identical def sets always
+/// hash to the same `ShaderCache` entry regardless of insertion order.
+fn canonicalize_shader_defs(defs: &mut Vec<ShaderDefVal>) {
+    defs.sort_by(|a, b| {
+        let ord = shader_def_name(a).cmp(shader_def_name(b));
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+        let key = |d: &ShaderDefVal| match d {
+            ShaderDefVal::Bool(_, v) => (0u8, i64::from(*v)),
+            ShaderDefVal::Int(_, v) => (1u8, i64::from(*v)),
+            ShaderDefVal::UInt(_, v) => (2u8, i64::from(*v)),
+        };
+        key(a).cmp(&key(b))
+    });
+    defs.dedup();
+}
+
 /// Strips vertex-only and unused Bevy PBR defs from the fragment stage so
 /// meshes with different skinning, blend-mode, or unused PBR flags share one
 /// compiled fragment shader variant.
-fn prune_fragment_defs(defs: &mut Vec<ShaderDefVal>) {
+fn prune_fragment_defs(defs: &mut Vec<ShaderDefVal>, prepass: bool) {
     defs.retain(|def| {
-        !matches!(
-            def,
-            ShaderDefVal::Bool(name, _)
-                if matches!(
-                    &**name,
-                    "SKINNED"
-                        | "HAS_PREVIOUS_SKIN"
-                        | "SKINS_USE_UNIFORM_BUFFERS"
-                        | "MORPH_TARGETS"
-                        | "HAS_PREVIOUS_MORPH"
-                        | "LOAD_PREPASS_NORMALS"
-                        | "MAY_DISCARD"
-                        | "PREMULTIPLY_ALPHA"
-                        | "BLEND_PREMULTIPLIED_ALPHA"
-                        | "BLEND_MULTIPLY"
-                        | "ALPHA_TO_COVERAGE"
-                        | "PBR_TRANSMISSION_TEXTURES_SUPPORTED"
-                        | "PBR_MULTI_LAYER_MATERIAL_TEXTURES_SUPPORTED"
-                        | "PBR_ANISOTROPY_TEXTURE_SUPPORTED"
-                        | "PBR_SPECULAR_TEXTURES_SUPPORTED"
-                        | "BLUE_NOISE_TEXTURE"
-                        | "DFG_LUT"
-                )
-        )
+        let name = shader_def_name(def);
+        let unused_common = matches!(
+            name,
+            "SKINNED"
+                | "HAS_PREVIOUS_SKIN"
+                | "SKINS_USE_UNIFORM_BUFFERS"
+                | "MORPH_TARGETS"
+                | "HAS_PREVIOUS_MORPH"
+                | "VERTEX_UVS"
+                | "LOAD_PREPASS_NORMALS"
+                | "MAY_DISCARD"
+                | "PREMULTIPLY_ALPHA"
+                | "BLEND_PREMULTIPLIED_ALPHA"
+                | "BLEND_MULTIPLY"
+                | "ALPHA_TO_COVERAGE"
+                | "PBR_TRANSMISSION_TEXTURES_SUPPORTED"
+                | "PBR_MULTI_LAYER_MATERIAL_TEXTURES_SUPPORTED"
+                | "PBR_ANISOTROPY_TEXTURE_SUPPORTED"
+                | "PBR_SPECULAR_TEXTURES_SUPPORTED"
+                | "BLUE_NOISE_TEXTURE"
+                | "DFG_LUT"
+                | "AREA_LIGHT_LUTS"
+                | "PCSS_SAMPLERS_AVAILABLE"
+                | "SHADOW_FILTER_METHOD_HARDWARE_2X2"
+                | "SHADOW_FILTER_METHOD_GAUSSIAN"
+                | "SHADOW_FILTER_METHOD_TEMPORAL"
+                | "SCREEN_SPACE_SPECULAR_TRANSMISSION_BLUR_TAPS"
+                | "MULTIPLE_LIGHT_PROBES_IN_ARRAY"
+                | "MULTIPLE_LIGHTMAPS_IN_ARRAY"
+                | "IRRADIANCE_VOLUMES_ARE_USABLE"
+                | "CLUSTERED_DECALS_ARE_USABLE"
+                | "LIGHT_TEXTURES"
+                | "VIEW_PROJECTION_PERSPECTIVE"
+                | "VIEW_PROJECTION_ORTHOGRAPHIC"
+                | "VIEW_PROJECTION_NONSTANDARD"
+                | "TEMPORAL_JITTER"
+                | "CONTACT_SHADOWS"
+                | "OIT_ENABLED"
+                | "ENVIRONMENT_MAP"
+                | "IRRADIANCE_VOLUME"
+                | "LIGHTMAP"
+                | "LIGHTMAP_BICUBIC_SAMPLING"
+                | "DISTANCE_FOG"
+                | "ATMOSPHERE"
+                | "TONEMAP_IN_SHADER"
+                | "TONEMAPPING_LUT_TEXTURE_BINDING_INDEX"
+                | "TONEMAPPING_LUT_SAMPLER_BINDING_INDEX"
+                | "TONEMAP_METHOD_LINEAR"
+                | "TONEMAP_METHOD_REINHARD"
+                | "TONEMAP_METHOD_REINHARD_LUMINANCE"
+                | "TONEMAP_METHOD_ACES_FITTED"
+                | "TONEMAP_METHOD_AGX"
+                | "TONEMAP_METHOD_SOMEWHAT_BORING_DISPLAY_TRANSFORM"
+                | "TONEMAP_METHOD_BLENDER_FILMIC"
+                | "TONEMAP_METHOD_TONY_MC_MAPFACE"
+                | "TONEMAP_METHOD_PBR_NEUTRAL"
+                | "DEBAND_DITHER"
+        );
+        if unused_common {
+            return false;
+        }
+        if prepass {
+            !matches!(
+                name,
+                "VIEW_TRANSMISSION_TEXTURE" | "SCREEN_SPACE_AMBIENT_OCCLUSION"
+            )
+        } else {
+            // `odyssey.wesl` reads `forward_io::VertexOutput` whose `world_position`
+            // and `world_normal` are unconditional, and never reads motion vectors.
+            !matches!(
+                name,
+                "MOTION_VECTOR_PREPASS" | "VERTEX_POSITIONS" | "VERTEX_NORMALS"
+            )
+        }
     });
 }
 
@@ -3356,20 +3415,20 @@ impl Material for OdysseyMaterial {
                 swayed(descriptor, layout)?;
             }
             if let Some(fragment) = descriptor.fragment.as_mut() {
-                prune_fragment_defs(&mut fragment.shader_defs);
-                if key.cut {
-                    fragment.shader_defs.push("CUT_ZERO_ALPHA".into());
-                }
-                if key.a2c && descriptor.multisample.count > 1 && overdraw_debug() == 0 {
-                    fragment.shader_defs.push("A2C_PREPASS".into());
-                }
+                prune_fragment_defs(&mut fragment.shader_defs, true);
                 if key.motion_only {
                     fragment.shader_defs.push("MOTION_PROXY".into());
                     fragment.shader_defs.push(ShaderDefVal::UInt(
                         "PROXY_SOLID_PERMILLE".into(),
                         (PROXY_SOLID * 1000.0).round() as u32,
                     ));
+                } else if key.cut {
+                    fragment.shader_defs.push("CUT_ZERO_ALPHA".into());
                 }
+                if key.a2c && descriptor.multisample.count > 1 && overdraw_debug() == 0 {
+                    fragment.shader_defs.push("A2C_PREPASS".into());
+                }
+                canonicalize_shader_defs(&mut fragment.shader_defs);
             }
             return Ok(());
         }
@@ -3395,13 +3454,20 @@ impl Material for OdysseyMaterial {
         }
         descriptor.primitive.cull_mode = cull_mode;
         if let Some(fragment) = descriptor.fragment.as_mut() {
-            prune_fragment_defs(&mut fragment.shader_defs);
+            prune_fragment_defs(&mut fragment.shader_defs, false);
             // With the structures available, a view that blends its frames
             // (TAA or DLSS, which jitter) traces rays against them under
-            // Ultra. A view under MSAA never does, and keeps the shader
-            // without ray queries, as on a card that has none.
+            // Ultra. Only depth-writing scene surfaces trace rays (transparent
+            // surfaces, particles, and `on_top` overlays skip `RAY_QUERIES`
+            // so `legacy_blend_mrt` and translucent variants never compile
+            // `enable wgpu_ray_query;`).
             let jittered = mesh_key.contains(bevy::pbr::MeshPipelineKey::TEMPORAL_JITTER);
-            let use_rays = key.traced && jittered && key.enhanced && !key.particles;
+            let use_rays = key.traced
+                && jittered
+                && key.enhanced
+                && !key.particles
+                && key.depth_write
+                && !key.on_top;
             // `RAY_QUERIES` also turns on the shader's
             // `enable wgpu_ray_query;` line.
             if use_rays {
@@ -3467,14 +3533,8 @@ impl Material for OdysseyMaterial {
             if !key.depth_write && !key.particles {
                 fragment.shader_defs.push("TRANSPARENT_SURFACE".into());
             }
-            if key.room_unlit && !key.particles && key.depth_write && key.blend.is_none() {
+            if key.room_unlit {
                 fragment.shader_defs.push("ROOM_SURFACE".into());
-            }
-            if key.has_bump && !key.particles {
-                fragment.shader_defs.push("HAS_BUMP_OR_NORMAL".into());
-            }
-            if key.has_envmap && !key.particles {
-                fragment.shader_defs.push("HAS_ENVMAP".into());
             }
             let use_a2c = key.a2c && descriptor.multisample.count > 1 && overdraw == 0;
             if use_a2c {
@@ -3490,9 +3550,6 @@ impl Material for OdysseyMaterial {
             }
             if key.alpha_test {
                 fragment.shader_defs.push("ALPHA_TEST".into());
-            }
-            if key.has_fog {
-                fragment.shader_defs.push("HAS_FOG".into());
             }
             if key.glowing {
                 fragment.shader_defs.push("HDR_GLOW".into());
@@ -3513,17 +3570,29 @@ impl Material for OdysseyMaterial {
             // that writes depth. kjk's own depth write decides here, as it
             // did on Bevy 0.19, so the texture is declared for it too. The
             // view's bind group has the texture whenever the key asks for it.
-            if key.depth_write
-                && mesh_key.contains(bevy::pbr::MeshPipelineKey::SCREEN_SPACE_AMBIENT_OCCLUSION)
-            {
-                let declared = ShaderDefVal::from("SCREEN_SPACE_AMBIENT_OCCLUSION");
-                if !fragment.shader_defs.contains(&declared) {
-                    fragment.shader_defs.push(declared);
-                }
+            let occluded = key.depth_write
+                && mesh_key.contains(bevy::pbr::MeshPipelineKey::SCREEN_SPACE_AMBIENT_OCCLUSION);
+            if occluded {
+                fragment
+                    .shader_defs
+                    .push("SCREEN_SPACE_AMBIENT_OCCLUSION".into());
                 fragment
                     .shader_defs
                     .extend_from_slice(crate::ambient_occlusion::shader_defs());
             }
+            let ao_debug_normals = fragment
+                .shader_defs
+                .iter()
+                .any(|d| matches!(d, ShaderDefVal::Bool(name, true) if name == "AO_DEBUG_NORMALS"));
+            fragment
+                .shader_defs
+                .retain(|def| match shader_def_name(def) {
+                    "VIEW_TRANSMISSION_TEXTURE" => key.water,
+                    "SCREEN_SPACE_AMBIENT_OCCLUSION" => occluded,
+                    "NORMAL_PREPASS" => ao_debug_normals,
+                    _ => true,
+                });
+            canonicalize_shader_defs(&mut fragment.shader_defs);
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(key.depth_write && !key.on_top);
