@@ -1030,7 +1030,7 @@ fn recorded() -> Result<String, String> {
     let mut recorder = crate::Recorder::new(
         crate::TickRate::default().hz(),
         ground.world.snapshot(),
-        ground.level.id(),
+        &ground.level,
         2,
         ground.world.stance_ids(),
     )

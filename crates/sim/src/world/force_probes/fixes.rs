@@ -186,20 +186,50 @@ fn origin(at: (f32, f32)) -> crate::math::Vec3 {
 /// The proving ground with the Jedi `jedi` at `JEDI_AT` and, if given, one
 /// creature `foe` at `FOE_AT`, the probes' costs, and with `scripted` Force
 /// Wave's probe impact script.
-struct Ground {
-    world: SimWorld,
-    jedi: SimId,
+pub(super) struct Ground {
+    pub(super) world: SimWorld,
+    pub(super) jedi: SimId,
     foe: Option<SimId>,
 }
 
 impl Ground {
     fn new(jedi: Sheet, foe: Option<Sheet>, scripted: bool) -> Result<Ground, String> {
+        let size = usize::from(FORCE_POWER_SHOCK) + 1;
+        let library = if scripted {
+            let mut impacts = vec![String::new(); size];
+            impacts[usize::from(FORCE_POWER_FORCE_WAVE)] = "probe_wave".into();
+            let talents = Talents {
+                spells: vec![Talent::default(); size],
+                impacts,
+                ..Talents::default()
+            };
+            Some(crate::probe::library_with(
+                CATALOG,
+                [("probe_wave", wave_impact()?)],
+                talents,
+            ))
+        } else {
+            None
+        };
+        Ground::with(jedi, foe, &COSTS, library)
+    }
+
+    /// The proving ground with the Jedi `jedi` at `JEDI_AT` and, if given,
+    /// one creature `foe` at `FOE_AT`. Each power of `costs` costs its whole
+    /// Force points, and every other row nothing. The level's script library
+    /// is `library`, if given.
+    pub(super) fn with(
+        jedi: Sheet,
+        foe: Option<Sheet>,
+        costs: &[(u16, u16)],
+        library: Option<crate::script::Library>,
+    ) -> Result<Ground, String> {
         let ground = crate::determinism::proving_ground();
         let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
         data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
-        let size = usize::from(FORCE_POWER_SHOCK) + 1;
-        data.force_costs = vec![0; size];
-        for (row, cost) in COSTS {
+        let size = costs.iter().map(|&(row, _)| usize::from(row) + 1).max();
+        data.force_costs = vec![0; size.unwrap_or(0)];
+        for &(row, cost) in costs {
             data.force_costs[usize::from(row)] = cost;
         }
         if let Some(foe) = foe {
@@ -214,16 +244,7 @@ impl Ground {
             }));
         }
         let mut level = ground.with_module(data);
-        if scripted {
-            let mut impacts = vec![String::new(); size];
-            impacts[usize::from(FORCE_POWER_FORCE_WAVE)] = "probe_wave".into();
-            let talents = Talents {
-                spells: vec![Talent::default(); size],
-                impacts,
-                ..Talents::default()
-            };
-            let library =
-                crate::probe::library_with(CATALOG, [("probe_wave", wave_impact()?)], talents);
+        if let Some(library) = library {
             level = level.with_scripts(library);
         }
         let config = WorldConfig {
@@ -251,11 +272,11 @@ impl Ground {
         Ok(ground)
     }
 
-    fn foe(&self) -> Result<SimId, String> {
+    pub(super) fn foe(&self) -> Result<SimId, String> {
         self.foe.ok_or_else(|| "no foe".to_string())
     }
 
-    fn step(&mut self, command: Command) {
+    pub(super) fn step(&mut self, command: Command) {
         let mut input = TickInput::default();
         input.insert(Seat(0), command);
         let tick = self.world.tick() + 1;
@@ -273,7 +294,7 @@ impl Ground {
         self.world.world.resource::<super::super::Clock>().time_ms
     }
 
-    fn fighter(&mut self, who: SimId) -> Result<Fighter, String> {
+    pub(super) fn fighter(&mut self, who: SimId) -> Result<Fighter, String> {
         let mut fighters = self.world.world.query::<(&Id, &Fighting)>();
         fighters
             .iter(&self.world.world)
@@ -303,7 +324,7 @@ impl Ground {
 
     /// Keeps `who`'s pool from regenerating until it is let go: the probes
     /// measure only what powers take and give.
-    fn no_regeneration(&mut self, who: SimId) {
+    pub(super) fn no_regeneration(&mut self, who: SimId) {
         self.alter(who, |fighter| fighter.force.regen_at = u64::MAX);
     }
 
@@ -321,7 +342,7 @@ impl Ground {
 
 /// A Jedi of level 6 with every ability at 10, so its pool is its sheet's
 /// Force points; `pool` of them, knowing `powers`; it cannot die.
-fn jedi(pool: u16, powers: &[u16]) -> Sheet {
+pub(super) fn jedi(pool: u16, powers: &[u16]) -> Sheet {
     let mut sheet = Sheet::dev_jedi();
     sheet.abilities = [10; 6];
     sheet.max_fp = pool;
@@ -335,7 +356,7 @@ fn jedi(pool: u16, powers: &[u16]) -> Sheet {
 /// A neutral creature of `pool` Force points who knows no power and holds
 /// no weapon (it neither fights nor casts), with Reflex `reflex` before
 /// abilities and Force resistance `resist` from its items.
-fn target(pool: u16, reflex: i8, resist: u8) -> Sheet {
+pub(super) fn target(pool: u16, reflex: i8, resist: u8) -> Sheet {
     let mut sheet = Sheet::dev_soldier();
     sheet.faction = factions::NEUTRAL;
     sheet.abilities = [10; 6];

@@ -867,7 +867,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                     )
                 })
                 .transpose()?;
-            let mut recorder = sim::Recorder::new(rate.hz(), last.clone(), world.level().id(), 100, world.stance_ids())
+            let mut recorder = sim::Recorder::new(rate.hz(), last.clone(), world.level(), 100, world.stance_ids())
                 .with_script(world.script_state().clone());
             let mut earlier: Vec<(u64, Vec<u8>)> = Vec::new();
             let mut motion = crate::motion::Motion::new();
@@ -1362,7 +1362,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 // starts from here.
                 if matches!(goal, Goal::Global(..) | Goal::Gold(_) | Goal::Skill(..)) {
                     let fresh =
-                        sim::Recorder::new(rate.hz(), world.snapshot(), world.level().id(), 100, world.stance_ids())
+                        sim::Recorder::new(rate.hz(), world.snapshot(), world.level(), 100, world.stance_ids())
                             .with_script(world.script_state().clone());
                     let before = std::mem::replace(&mut recorder, fresh);
                     earlier.push((last.tick, before.finish_encoded(&last)));

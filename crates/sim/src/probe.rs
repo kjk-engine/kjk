@@ -14,6 +14,29 @@ pub fn failed<const N: usize>(names: [&'static str; N], why: String) -> Checks {
     names.map(|name| (name, Err(why.clone()))).into()
 }
 
+/// A check that ran: `Ok` with the verdict of its assertion, or `Err` when
+/// the check could not get as far as its assertion (data it could not read,
+/// a scene that did not start, a hit that never came).
+pub type Ran = Result<Result<String, String>, String>;
+
+/// A check that is expected to fail because the engine lacks `missing`.
+/// Only the check's assertion may fail as expected. A failed assertion is
+/// reported as a pass that says "expected to fail" and names what is
+/// missing. A passed assertion is reported as a failure, so that the change
+/// which adds the missing piece must also remove the marker. A check that
+/// could not get as far as its assertion fails as any other check does.
+pub fn expected_failure(missing: &str, ran: Ran) -> Result<String, String> {
+    match ran {
+        Err(why) => Err(format!(
+            "the check could not run, so it does not count as expected to fail: {why}"
+        )),
+        Ok(Err(saw)) => Ok(format!("expected to fail: {missing} Saw: {saw}")),
+        Ok(Ok(saw)) => Err(format!(
+            "passed, but it is marked as expected to fail ({missing}). Remove the marker. Saw: {saw}"
+        )),
+    }
+}
+
 /// A script library for a probe: `catalog`'s routines (as `nwscript.nss`
 /// declares them, each after its `// N`) and `scripts` by name, with no
 /// talents.
