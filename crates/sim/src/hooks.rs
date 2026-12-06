@@ -24,6 +24,7 @@ use bevy_ecs::prelude::Resource;
 use script_ncs::vm::ObjectId;
 
 use crate::combat::Fighter;
+use crate::combat::choose;
 use crate::combat::damage::Blow;
 use crate::combat::effects::{self, Effects, LASTING_SLOTS, Lasting, Modifies};
 use crate::combat::sheet::Delivery;
@@ -485,4 +486,28 @@ pub fn best_bid(
         }
     }
     best.map(|(bid, _)| bid)
+}
+
+/// The winning bid of the enemy tactic hooks `hooks` on `view` against the
+/// engine's own choice `own`. Each side of `own` is whether the choice heals
+/// and its score in thousandths. A bid counts only when `option` returns a
+/// power the chooser can cast now, `choose::bid_refusal` does not refuse it
+/// in `heal_scene`, and `choose::bid_wins` says it replaces `own`. The
+/// highest qualifying bid wins, using the tie rules of `best_bid`.
+pub fn winning_bid<'o>(
+    hooks: &HookList<dyn AiTactic>,
+    view: &AiView,
+    option: &dyn Fn(u16) -> Option<&'o choose::Option_>,
+    heal_scene: &choose::Scene,
+    own: Option<(bool, u32)>,
+    book: &rules::RuleBook,
+) -> Option<TacticBid> {
+    let accepts = |bid: &TacticBid| {
+        option(bid.row).is_some_and(|option| {
+            let heals = option.kind == choose::Kind::Heal;
+            choose::bid_refusal(option, heal_scene, bid.score_permille, book).is_none()
+                && choose::bid_wins((heals, bid.score_permille), own)
+        })
+    };
+    best_bid(hooks, view, &accepts)
 }
