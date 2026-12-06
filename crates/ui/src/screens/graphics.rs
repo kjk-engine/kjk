@@ -49,7 +49,7 @@ use crate::screen::{Pointer, Screen, ScreenId, Visit};
 use crate::screens::key_mapping;
 use crate::screens::options::{
     ANISOTROPY_KEY, ANTIALIAS, AO_KEY, BAKED, CLOTH_KEY, FRAME_LIMIT, LIGHTING_KEY, SHADOWS_KEY,
-    SHARPENING, ULTRA, Values, offered, set_or, setting,
+    SHARPENING, ULTRA, Values, antialias_label, offered, set_or, setting,
 };
 use crate::skin::Source;
 use crate::strings;
@@ -114,9 +114,9 @@ enum Kind {
     WindowMode,
     /// The window's size, chosen and then applied.
     Resolution,
-    /// The anti-aliasing's method: Off, 2x, 4x, TAA, DLAA or DLSS.
+    /// The anti-aliasing's method: Off, 2x, 4x, TAA, FSR, DLAA or DLSS.
     Method,
-    /// The upscaling of TAA and DLSS.
+    /// The upscaling of TAA, FSR and DLSS.
     Tier,
 }
 
@@ -545,21 +545,47 @@ const VOLUMETRICS: &[(&str, &str)] = &[
 ];
 
 /// The anti-aliasing's methods, as the Anti-Aliasing row names them.
-const METHODS: [&str; 6] = [
+/// FSR comes after TAA because both work on every graphics card, and DLAA
+/// and DLSS need an NVIDIA one.
+const METHODS: [&str; 7] = [
     strings::ANTI_ALIASING_OFF,
     strings::ANTI_ALIASING_2X,
     strings::ANTI_ALIASING_4X,
     strings::ANTI_ALIASING_TAA,
+    strings::ANTI_ALIASING_FSR,
     strings::ANTI_ALIASING_DLAA,
     strings::ANTI_ALIASING_DLSS,
 ];
 const OFF: usize = 0;
 const TAA: usize = 3;
-const DLAA: usize = 4;
-const DLSS: usize = 5;
+const FSR: usize = 4;
+const DLAA: usize = 5;
+const DLSS: usize = 6;
 
-/// The upscaling's tiers, as the Upscaling Quality row names them. DLSS
-/// has every tier but Native.
+/// Every value of `display.msaa`, as `game::temporal` names them.
+pub const ANTIALIAS_VALUES: [&str; 18] = [
+    "1",
+    "2",
+    "4",
+    "taa",
+    "taa_quality",
+    "taa_balanced",
+    "taa_performance",
+    "taa_ultra_performance",
+    "dlaa",
+    "dlss_quality",
+    "dlss_balanced",
+    "dlss_performance",
+    "dlss_ultra_performance",
+    "fsr_native",
+    "fsr_quality",
+    "fsr_balanced",
+    "fsr_performance",
+    "fsr_ultra_performance",
+];
+
+/// The upscaling's tiers, as the Upscaling Quality row names them. TAA
+/// and FSR have every tier, and DLSS has every tier but Native.
 const TIERS: [&str; 5] = [
     strings::UPSCALING_NATIVE,
     strings::UPSCALING_QUALITY,
@@ -582,12 +608,21 @@ fn antialias(vm: &ViewModel) -> &str {
     if value.eq_ignore_ascii_case("off") {
         return "1";
     }
-    let known = matches!(value, "1" | "2" | "4" | "dlaa")
-        || value != "dlss"
-            && ["taa", "dlss"].iter().any(|method| {
-                (value.strip_prefix(method)).is_some_and(|tier| TIER_NAMES.contains(&tier))
-            });
-    if known { value } else { "4" }
+    if ANTIALIAS_VALUES.contains(&value) {
+        value
+    } else {
+        "4"
+    }
+}
+
+/// Whether `method` has upscaling tiers: TAA, FSR and DLSS.
+fn tiered(method: usize) -> bool {
+    matches!(method, TAA | FSR | DLSS)
+}
+
+/// The lowest tier `method` has. DLSS has no Native.
+fn lowest_tier(method: usize) -> usize {
+    usize::from(method == DLSS)
 }
 
 /// The method and the tier `display.msaa`'s `value` is. Every value maps
@@ -604,9 +639,11 @@ fn method_and_tier(value: &str) -> (usize, usize) {
         "2" => (1, 0),
         "4" => (2, 0),
         "dlaa" => (DLAA, 0),
-        _ => match value.strip_prefix("taa") {
-            Some(rest) => (TAA, tier(rest)),
-            None => (DLSS, tier(value.strip_prefix("dlss").unwrap_or("")).max(1)),
+        "fsr_native" => (FSR, 0),
+        _ => match (value.strip_prefix("taa"), value.strip_prefix("fsr")) {
+            (Some(rest), _) => (TAA, tier(rest)),
+            (_, Some(rest)) => (FSR, tier(rest)),
+            _ => (DLSS, tier(value.strip_prefix("dlss").unwrap_or("")).max(1)),
         },
     }
 }
@@ -619,6 +656,8 @@ fn antialias_value(method: usize, tier: usize) -> String {
         1 => "2".into(),
         2 => "4".into(),
         TAA => format!("taa{}", TIER_NAMES[tier]),
+        FSR if tier == 0 => "fsr_native".into(),
+        FSR => format!("fsr{}", TIER_NAMES[tier]),
         DLAA => "dlaa".into(),
         _ => format!("dlss{}", TIER_NAMES[tier.max(1)]),
     }
@@ -627,18 +666,13 @@ fn antialias_value(method: usize, tier: usize) -> String {
 /// Every value of `display.msaa` that does not come back the same after
 /// being split into a method and a tier and joined again.
 pub fn antialias_round_trip_faults() -> Vec<String> {
-    let methods = ["1", "2", "4", "dlaa"].map(String::from);
-    let tiered = ["taa", "dlss"]
+    ANTIALIAS_VALUES
         .iter()
-        .flat_map(|method| TIER_NAMES.iter().map(move |tier| format!("{method}{tier}")))
-        .filter(|value| value != "dlss");
-    methods
-        .into_iter()
-        .chain(tiered)
         .filter(|value| {
             let (method, tier) = method_and_tier(value);
-            antialias_value(method, tier) != *value
+            antialias_value(method, tier) != **value
         })
+        .map(|value| value.to_string())
         .collect()
 }
 
@@ -646,8 +680,8 @@ fn classic_lighting(vm: &ViewModel) -> bool {
     !matches!(setting(vm, LIGHTING_KEY), "enhanced" | BAKED)
 }
 
-/// Whether the anti-aliasing blends frames together: TAA, a TAA upscaling
-/// tier, DLAA or DLSS.
+/// Whether the anti-aliasing blends frames together: TAA, FSR, DLAA or
+/// DLSS, at any upscaling tier.
 fn temporal(vm: &ViewModel) -> bool {
     !matches!(antialias(vm), "1" | "2" | "4")
 }
@@ -695,7 +729,7 @@ fn lock(vm: &ViewModel, row: &Row) -> Option<&'static str> {
     let needs = |can: bool, why: &'static str| (!can).then_some(why);
     match (row.key, row.kind) {
         (ANTIALIAS, Kind::Tier) => needs(
-            matches!(method_and_tier(antialias(vm)).0, TAA | DLSS),
+            tiered(method_and_tier(antialias(vm)).0),
             strings::NEEDS_UPSCALER,
         ),
         (SHARPENING, _) => needs(temporal(vm), strings::NEEDS_TEMPORAL),
@@ -839,14 +873,15 @@ pub struct Graphics {
     placed: bool,
     /// The datapad's move, and how far into it it is, in seconds.
     moving: Option<(Move, f32)>,
-    /// The upscaling tier of the last TAA or DLSS chosen while the screen
-    /// is open. A method with no tiers keeps it for the next that has.
+    /// The upscaling tier of the last TAA, FSR or DLSS chosen while the
+    /// screen is open. A method with no tiers keeps it for the next that
+    /// has.
     tier: usize,
 }
 
 /// The tier to remember on leaving `method` at `tier`, when `kept` was
 /// remembered before. DLSS has no Native tier and shows Quality in its
-/// place, so DLSS left at Quality keeps a Native that TAA had.
+/// place, so DLSS left at Quality keeps a Native that TAA or FSR had.
 fn tier_left(method: usize, tier: usize, kept: usize) -> usize {
     if method == DLSS && tier == 1 && kept == 0 {
         kept
@@ -940,11 +975,11 @@ impl Graphics {
             .is_some_and(|at| vm.displays.get(at).is_some_and(|choice| !choice.current))
     }
 
-    /// The upscaling tier the Upscaling Quality row shows: that of TAA or
-    /// DLSS, or the one kept while another method is chosen.
+    /// The upscaling tier the Upscaling Quality row shows: that of TAA,
+    /// FSR or DLSS, or the one kept while another method is chosen.
     fn tier(&self, vm: &ViewModel) -> usize {
         match method_and_tier(antialias(vm)) {
-            (TAA | DLSS, tier) => tier,
+            (method, tier) if tiered(method) => tier,
             _ => self.tier,
         }
     }
@@ -974,7 +1009,10 @@ impl Graphics {
                 || setting(vm, "display.size").replacen('x', " x ", 1),
                 |(_, choice)| size_name(choice),
             ),
-            Kind::Method => METHODS[method_and_tier(antialias(vm)).0].to_string(),
+            Kind::Method => match method_and_tier(antialias(vm)).0 {
+                FSR if vm.fsr_failed => strings::ANTI_ALIASING_FSR_FAILED.to_string(),
+                method => METHODS[method].to_string(),
+            },
             Kind::Tier => TIERS[self.tier(vm)].to_string(),
         }
     }
@@ -1025,7 +1063,7 @@ impl Graphics {
             Kind::Toggle(default) => set((!set_or(vm, row.key, default)).to_string()),
             Kind::Method => {
                 let (method, tier) = method_and_tier(antialias(vm));
-                if matches!(method, TAA | DLSS) {
+                if tiered(method) {
                     self.tier = tier_left(method, tier, self.tier);
                 }
                 let tier = self.tier;
@@ -1042,7 +1080,7 @@ impl Graphics {
             }
             Kind::Tier => {
                 let (method, tier) = method_and_tier(antialias(vm));
-                let lowest = if method == DLSS { 1 } else { 0 };
+                let lowest = lowest_tier(method);
                 let count = TIERS.len();
                 let next = (1..count)
                     .map(|steps| {
@@ -1140,6 +1178,14 @@ impl Graphics {
             return String::new();
         };
         let mut parts: Vec<String> = lock(vm, row).map(str::to_string).into_iter().collect();
+        let value = antialias(vm);
+        let (method, tier) = method_and_tier(value);
+        if row.key == ANTIALIAS && method == FSR && vm.fsr_failed {
+            parts.push(strings::fsr_failed_help(
+                antialias_label(value),
+                antialias_label(&antialias_value(TAA, tier)),
+            ));
+        }
         if vm.graphics_reverted {
             parts.push(strings::GRAPHICS_REVERTED.into());
         }
@@ -1311,7 +1357,10 @@ fn every_value(row: &Row) -> Vec<String> {
         Kind::Resolution => ["3840 x 2160", "3440 x 1440", "5120 x 2880", "7680 x 4320"]
             .map(str::to_string)
             .into(),
-        Kind::Method => METHODS.map(str::to_string).into(),
+        Kind::Method => (METHODS.iter())
+            .chain([&strings::ANTI_ALIASING_FSR_FAILED])
+            .map(|method| method.to_string())
+            .collect(),
         Kind::Tier => TIERS.map(str::to_string).into(),
     }
 }

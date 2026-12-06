@@ -156,14 +156,14 @@ pub const GAMMA: &str = "Gamma";
 pub const GAMMA_HELP: &str =
     "Adjusts overall display brightness from 50% to 150%. 100% is the default.";
 pub const GRAPHICS_PRESET: &str = "Graphics Preset";
-pub const GRAPHICS_PRESET_HELP: &str = "Applies a curated bundle of lighting, shadow, material, and post-processing settings. Changing any bundled setting switches the preset to Custom.\n\nMedium, High and Ultra set anti-aliasing to TAA, unless it is already set to TAA, DLAA or DLSS. Ultra uses ray tracing only on a graphics card that supports it.";
+pub const GRAPHICS_PRESET_HELP: &str = "Applies a curated bundle of lighting, shadow, material, and post-processing settings. Changing any bundled setting switches the preset to Custom.\n\nMedium, High and Ultra set anti-aliasing to TAA, unless it is already set to TAA, FSR, DLAA or DLSS. Ultra uses ray tracing only on a graphics card that supports it.";
 pub const PRESET_CLASSIC: &str = "Classic";
 pub const PRESET_LOW: &str = "Low";
 pub const PRESET_MEDIUM: &str = "Medium";
 pub const PRESET_HIGH: &str = "High";
 pub const PRESET_ULTRA: &str = "Ultra";
 pub const PRESET_CUSTOM: &str = "Custom";
-pub const ANTI_ALIASING_HELP: &str = "Smooths jagged edges.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer.";
+pub const ANTI_ALIASING_HELP: &str = "Smooths jagged edges.\n\nFSR is an upscaler made by AMD that works on every graphics card.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer.";
 pub const ANTI_ALIASING_AO_ACTIVE_NOTE: &str = "Ambient Occlusion is active with this Anti-Aliasing mode. On slower graphics cards, set Ambient Occlusion to Off if upscaling does not improve frame rate.";
 pub const V_SYNC: &str = "V-Sync";
 pub const V_SYNC_HELP: &str =
@@ -235,26 +235,26 @@ pub const CONTACT_SHADOWS_HELP: &str = "Adds fine screen-space contact shadowing
 pub const EFFECTS: &str = "Effects Quality";
 pub const EFFECTS_LOW: &str = "Low";
 pub const EFFECTS_HIGH: &str = "High";
-pub const EFFECTS_HELP: &str = "Low draws smoke and mist at half resolution on Classic lighting or MSAA, which raises the frame rate on slower graphics cards.\n\nUnder Enhanced lighting with TAA, DLAA, DLSS or AA Off, particles already composite at full resolution with soft depth blending.";
+pub const EFFECTS_HELP: &str = "Low draws smoke and mist at half resolution on Classic lighting or MSAA, which raises the frame rate on slower graphics cards.\n\nUnder Enhanced lighting with TAA, FSR, DLAA, DLSS or AA Off, particles already composite at full resolution with soft depth blending.";
 pub const AMBIENT_OCCLUSION: &str = "Ambient Occlusion";
 pub const AMBIENT_OCCLUSION_OFF: &str = "Off";
 pub const AMBIENT_OCCLUSION_LOW: &str = "Low";
 pub const AMBIENT_OCCLUSION_MEDIUM: &str = "Medium";
 pub const AMBIENT_OCCLUSION_HIGH: &str = "High";
-pub const AMBIENT_OCCLUSION_HELP: &str = "Adds soft shade in corners, and where characters and objects stand close to each other, to walls or to the floor.\n\nAmbient Occlusion needs Enhanced lighting, and anti-aliasing set to TAA, DLAA or DLSS.";
+pub const AMBIENT_OCCLUSION_HELP: &str = "Adds soft shade in corners, and where characters and objects stand close to each other, to walls or to the floor.\n\nAmbient Occlusion needs Enhanced lighting, and anti-aliasing set to TAA, FSR, DLAA or DLSS.";
 pub const AO_STRENGTH: &str = "AO Strength";
 pub const AO_STRENGTH_HELP: &str = "Scales the darkening intensity of Ambient Occlusion. It has an effect only while Ambient Occlusion is on.";
 pub const RT_DIRECT: &str = "RT Direct Lighting";
 pub const RT_DIRECT_OFF: &str = "Off";
 pub const RT_DIRECT_AUTO: &str = "Auto (Unbaked)";
 pub const RT_DIRECT_ALL: &str = "All Areas";
-pub const RT_DIRECT_HELP: &str = "Ray-traced direct lighting (ReSTIR DI).\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, and anti-aliasing set to TAA, DLAA or DLSS.";
+pub const RT_DIRECT_HELP: &str = "Ray-traced direct lighting (ReSTIR DI).\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, and anti-aliasing set to TAA, FSR, DLAA or DLSS.";
 pub const RT_GI: &str = "RT Global Illumination";
-pub const RT_GI_HELP: &str = "Ray-traced dynamic bounce global illumination (DDGI).\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, and anti-aliasing set to TAA, DLAA or DLSS.";
+pub const RT_GI_HELP: &str = "Ray-traced dynamic bounce global illumination (DDGI).\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, and anti-aliasing set to TAA, FSR, DLAA or DLSS.";
 pub const RT_GI_STRENGTH: &str = "RT GI Strength";
 pub const RT_GI_STRENGTH_HELP: &str = "Scales the intensity of ray-traced bounce lighting. It has an effect only while RT Global Illumination is on and can run.";
 pub const RT_REFLECTIONS: &str = "RT Reflections";
-pub const RT_REFLECTIONS_HELP: &str = "Traces a ray for a reflection where Screen-Space Reflections find nothing.\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, anti-aliasing set to TAA, DLAA or DLSS, and Screen-Space Reflections turned on.";
+pub const RT_REFLECTIONS_HELP: &str = "Traces a ray for a reflection where Screen-Space Reflections find nothing.\n\nNeeds a graphics card that supports ray tracing, Enhanced lighting, Shadows set to Ultra, anti-aliasing set to TAA, FSR, DLAA or DLSS, and Screen-Space Reflections turned on.";
 pub const MODERN_WATER: &str = "Modern Water";
 pub const WATER_CLASSIC: &str = "Classic";
 pub const WATER_ENHANCED: &str = "Enhanced";
@@ -263,18 +263,18 @@ pub const SSR: &str = "Screen-Space Reflections";
 pub const SSR_OFF: &str = "Off";
 pub const SSR_HALF: &str = "Half-Res";
 pub const SSR_FULL: &str = "Full-Res";
-pub const SSR_HELP: &str = "Screen-space reflections on glossy floors and water.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Screen-Space Reflections off.";
+pub const SSR_HELP: &str = "Screen-space reflections on glossy floors and water.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Screen-Space Reflections off.";
 pub const SSR_STRENGTH: &str = "SSR Intensity";
 pub const SSR_STRENGTH_HELP: &str = "Scales the brightness of Screen-Space Reflections. It has an effect only while Screen-Space Reflections are on and can run.";
 pub const VOLUMETRICS: &str = "Volumetrics";
 pub const VOLUMETRICS_OFF: &str = "Off";
 pub const VOLUMETRICS_LOW: &str = "Low";
 pub const VOLUMETRICS_HIGH: &str = "High";
-pub const VOLUMETRICS_HELP: &str = "Volumetric light shafts and fog scattering.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Volumetrics off.";
+pub const VOLUMETRICS_HELP: &str = "Volumetric light shafts and fog scattering.\n\nNeeds Enhanced lighting, and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. Anti-aliasing at 2x or 4x turns Volumetrics off.";
 pub const VOLUMETRICS_STRENGTH: &str = "Volumetric Strength";
 pub const VOLUMETRICS_STRENGTH_HELP: &str = "Scales the intensity of volumetric light shafts. It has an effect only while Volumetrics are on and can run.";
 pub const SOFT_PARTICLES: &str = "Soft Particles";
-pub const SOFT_PARTICLES_HELP: &str = "Fades particles smoothly where they intersect solid geometry under Enhanced lighting. Depth fading requires anti-aliasing set to Off, TAA, DLAA or DLSS.";
+pub const SOFT_PARTICLES_HELP: &str = "Fades particles smoothly where they intersect solid geometry under Enhanced lighting. Depth fading requires anti-aliasing set to Off, TAA, FSR, DLAA or DLSS.";
 pub const GRASS: &str = "Grass";
 pub const GRASS_HELP: &str = "Draws grass tufts in outdoor areas.";
 pub const ANISOTROPY: &str = "Anisotropic Filtering";
@@ -316,13 +316,16 @@ pub const FULL_SCREEN: &str = "Exclusive";
 pub const RESOLUTION: &str = "Resolution";
 pub const RESOLUTION_HELP: &str = "The size of the picture, in pixels. A borderless window always has the screen's own size. Choose the mode and the resolution, then press Apply.";
 pub const UPSCALING: &str = "Upscaling Quality";
-pub const UPSCALING_HELP: &str = "Native draws the game at the screen's own size.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer. Quality draws it the largest and Ultra Performance the smallest.";
+pub const UPSCALING_HELP: &str = "Native draws the game at the screen's own size.\n\nQuality, Balanced, Performance and Ultra Performance draw the game smaller and enlarge it to fit the screen. The game runs faster, and looks softer. Quality draws it the largest and Ultra Performance the smallest.\n\nFSR is an upscaler made by AMD that works on every graphics card.";
 pub const UPSCALING_NATIVE: &str = "Native";
 pub const UPSCALING_QUALITY: &str = "Quality";
 pub const UPSCALING_BALANCED: &str = "Balanced";
 pub const UPSCALING_PERFORMANCE: &str = "Performance";
 pub const UPSCALING_ULTRA_PERFORMANCE: &str = "Ultra Performance";
 pub const ANTI_ALIASING_DLSS: &str = "DLSS";
+pub const ANTI_ALIASING_FSR: &str = "FSR";
+/// The Anti-Aliasing row's value for FSR after FSR failed in this run.
+pub const ANTI_ALIASING_FSR_FAILED: &str = "FSR (failed)";
 pub const ON: &str = "On";
 pub const OFF: &str = "Off";
 pub const DEFAULTS: &str = "Defaults";
@@ -339,19 +342,19 @@ pub const QUIT: &str = "Quit";
 pub const LOCKED: &str = "(locked)";
 /// Why a row of the graphics menu cannot be changed now.
 pub const NEEDS_ENHANCED: &str = "Needs Enhanced lighting.";
-pub const NEEDS_TEMPORAL: &str = "Needs TAA, DLAA or DLSS anti-aliasing.";
-pub const NEEDS_UPSCALER: &str = "Needs TAA or DLSS anti-aliasing.";
-pub const NEEDS_AO_RUN: &str = "Needs Enhanced lighting, and TAA, DLAA or DLSS anti-aliasing.";
+pub const NEEDS_TEMPORAL: &str = "Needs TAA, FSR, DLAA or DLSS anti-aliasing.";
+pub const NEEDS_UPSCALER: &str = "Needs TAA, FSR or DLSS anti-aliasing.";
+pub const NEEDS_AO_RUN: &str = "Needs Enhanced lighting, and TAA, FSR, DLAA or DLSS anti-aliasing.";
 pub const NEEDS_AO_ON: &str = "Needs Ambient Occlusion turned on.";
 pub const NEEDS_PBR_ON: &str = "Needs PBR & Normal Maps turned on.";
 pub const NEEDS_SCREEN_SPACE: &str =
-    "Needs Enhanced lighting, and anti-aliasing set to Off, TAA, DLAA or DLSS.";
+    "Needs Enhanced lighting, and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS.";
 pub const NEEDS_SSR_ON: &str = "Needs Screen-Space Reflections turned on.";
 pub const NEEDS_VOLUMETRICS_ON: &str = "Needs Volumetrics turned on.";
 pub const NEEDS_RAYS: &str =
-    "Needs Enhanced lighting, Ultra (RT) shadows, and TAA, DLAA or DLSS anti-aliasing.";
+    "Needs Enhanced lighting, Ultra (RT) shadows, and TAA, FSR, DLAA or DLSS anti-aliasing.";
 pub const NEEDS_RT_GI_ON: &str = "Needs RT Global Illumination turned on.";
-pub const EFFECTS_FULL_SIZE: &str = "Has no effect with Enhanced lighting and anti-aliasing set to Off, TAA, DLAA or DLSS. Effects are then always drawn at full size.";
+pub const EFFECTS_FULL_SIZE: &str = "Has no effect with Enhanced lighting and anti-aliasing set to Off, TAA, FSR, DLAA or DLSS. Effects are then always drawn at full size.";
 /// What the graphics menu says of what the area being played has.
 pub const NO_WATER: &str = "There is no water in this area. Changes show in areas with water.";
 pub const NO_GRASS: &str = "There is no grass in this area. Changes show in areas with grass.";
@@ -405,7 +408,7 @@ pub const SHARPENING_OFF: &str = "Off";
 pub const SHARPENING_LOW: &str = "Low";
 pub const SHARPENING_MEDIUM: &str = "Medium";
 pub const SHARPENING_HIGH: &str = "High";
-pub const SHARPENING_HELP: &str = "Sharpens the picture when TAA, DLAA or DLSS anti-aliasing is on. Sharpening has no effect with other anti-aliasing.";
+pub const SHARPENING_HELP: &str = "Sharpens the picture when TAA, FSR, DLAA or DLSS anti-aliasing is on. Sharpening has no effect with other anti-aliasing.";
 pub const FRAME_LIMIT_HELP: &str = "Limits the frames per second the game draws. A lower limit keeps the graphics card cooler and quieter. With V-Sync off, Off still stops at 240.";
 pub const TAKE_ALL: &str = "Take all (A)";
 /// The same while a pad plays: its hint bar names its button.
@@ -474,6 +477,14 @@ pub fn fps(value: &str) -> String {
 /// this run: "FSR Quality (failed, using TAA Quality)".
 pub fn fsr_failed_choice(choice: &str, fallback: &str) -> String {
     format!("{choice} (failed, using {fallback})")
+}
+
+/// The graphics menu's description of the anti-aliasing rows after FSR
+/// failed in this run: what draws instead, and how to try FSR again.
+pub fn fsr_failed_help(choice: &str, fallback: &str) -> String {
+    format!(
+        "{choice} failed, so the game draws with {fallback} instead. To try FSR again, choose another method and then FSR."
+    )
 }
 
 /// What the game tells the player when FSR fails. `at_start` is true when
