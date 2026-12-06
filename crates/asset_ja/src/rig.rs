@@ -690,9 +690,9 @@ impl<'a> Kotor<'a> {
         let curve = self.spine.as_ref().map(|(c, _)| c);
         let n = self.ir.nodes.len();
         let mut out = Vec::with_capacity(n);
-        for index in 0..n {
+        for (index, &held_rot) in hold_flat.iter().enumerate().take(n) {
             let mut local = self.local[index];
-            if let Some(rotation) = hold_flat[index] {
+            if let Some(rotation) = held_rot {
                 local.rotation = rotation;
             }
             let carried = grips
