@@ -53,6 +53,8 @@ pub mod save {
     pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Save, 103);
     pub const FIX_MANAAN_BUGS: crate::Since = crate::Since(crate::Stored::Save, 104);
     pub const SAVE_POWER_FEAT_LABELS: crate::Since = crate::Since(crate::Stored::Save, 105);
+    pub const DISCORD_COMBAT_FORCE_RULES_2026_12_05: crate::Since = crate::Since(crate::Stored::Save, 106);
+    pub const PERAGUS_TELOS_2026_12_04: crate::Since = crate::Since(crate::Stored::Save, 107);
     #[allow(unused_imports)]
     pub use crate::pending::since::save::*;
 }
@@ -118,6 +120,10 @@ pub mod snapshot {
     pub const FORCE_REBALANCE_POINTS: crate::Since = crate::Since(crate::Stored::Snapshot, 129);
     pub const DOOR_REOPEN_QUIET: crate::Since = crate::Since(crate::Stored::Snapshot, 130);
     pub const CUTSCENE_FIXES: crate::Since = crate::Since(crate::Stored::Snapshot, 131);
+    pub const DISCORD_COMBAT_FORCE_RULES_2026_12_05: crate::Since = crate::Since(crate::Stored::Snapshot, 132);
+    pub const PERAGUS_TELOS_2026_12_04: crate::Since = crate::Since(crate::Stored::Snapshot, 133);
+    pub const FIX_1052: crate::Since = crate::Since(crate::Stored::Snapshot, 134);
+    pub const STREAMED_FORCE_CHANNELS: crate::Since = crate::Since(crate::Stored::Snapshot, 135);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }
