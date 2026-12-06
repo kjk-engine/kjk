@@ -189,11 +189,11 @@ pub struct LockOn {
     /// (`target_view::eased`): the yaw it started from, how long it takes
     /// (ms) and how long it has run.
     camera_turn: Option<(f32, f32, f32)>,
-    /// The camera holds still after the lock went to an enemy within
-    /// the middle of the screen (`Eye::well_inside`), until that enemy drifts
-    /// out of it or back
-    /// inside the give.
-    holding: bool,
+    /// For an enemy the lock went to well inside the screen
+    /// (`Eye::well_inside`): how far off the camera's line it stood
+    /// (degrees). The camera tracks it there, not turning onto it, until it
+    /// leaves that part of the screen or the lock goes to another enemy.
+    hold_off: Option<f32>,
     /// The camera's turn round the character this frame while locked on
     /// (degrees, as `camera_tune::Orbit::yaw`): from the character's
     /// facing to the camera's own yaw.
@@ -231,7 +231,7 @@ impl LockOn {
     fn release(&mut self) {
         self.camera_yaw = None;
         self.camera_turn = None;
-        self.holding = false;
+        self.hold_off = None;
         self.orbit = None;
         self.locked = None;
         self.aim = None;
@@ -856,27 +856,24 @@ fn steer(
     let camera_yaw = lock.camera_yaw.unwrap_or(ps.view[1]);
     let off = sim::combat::mind::turn(yaw, camera_yaw);
     // The lock gone to another enemy: one well inside the screen
-    // (`Eye::well_inside`) takes the reticle alone, and the camera holds still
-    // (`LockOn::holding`). One further out, or one held for that drifts
-    // past it, is turned onto at once, slowing all the way onto it
-    // (`glide`), at half the speed of the view's turn onto an object stepped
-    // to (`SWAP_TURN_SLOWER`, at least `SWAP_TURN_LEAST_MS`). Back inside the give, the camera
-    // follows as before.
+    // (`Eye::well_inside`) takes the reticle alone. The camera does not turn
+    // onto it, but tracks it where it stands on the screen (`LockOn::hold_off`).
+    // One further out, or one tracked so that leaves that part of the
+    // screen, is turned onto at once, slowing all the way onto it (`glide`),
+    // at half the speed of the view's turn onto an object stepped to
+    // (`SWAP_TURN_SLOWER`, at least `SWAP_TURN_LEAST_MS`).
     let swapped = lock.swaps != swaps_before;
     let inside = eye.well_inside(point.at);
     if swapped {
-        lock.holding = inside;
+        lock.hold_off = inside.then_some(off);
     }
-    let turn_now =
-        lock.camera_turn.is_none() && ((swapped && !lock.holding) || (lock.holding && !inside));
+    let turn_now = lock.camera_turn.is_none()
+        && ((swapped && lock.hold_off.is_none()) || (lock.hold_off.is_some() && !inside));
     if turn_now {
-        lock.holding = false;
+        lock.hold_off = None;
         let span = (crate::target_view::turn_ms(Vec2::new(off, 0.0)) * SWAP_TURN_SLOWER)
             .max(SWAP_TURN_LEAST_MS);
         lock.camera_turn = Some((camera_yaw, span, 0.0));
-    }
-    if lock.holding && off.abs() <= GIVE_YAW_DEG {
-        lock.holding = false;
     }
     let camera_yaw = match lock.camera_turn {
         Some((from, span, done)) => {
@@ -886,8 +883,14 @@ fn steer(
             // Toward where the enemy stands now, so a moving one is met.
             from + sim::combat::mind::turn(yaw, from) * glide(share)
         }
-        None if lock.holding => camera_yaw,
-        None => camera_follow(camera_yaw, yaw, dt_ms / 1000.0),
+        // For an enemy the lock went to well inside the screen, the camera
+        // does not turn onto it: it tracks it where it stood on the screen,
+        // following its moves with the give as it follows any enemy.
+        None => camera_follow(
+            camera_yaw,
+            yaw - lock.hold_off.unwrap_or(0.0),
+            dt_ms / 1000.0,
+        ),
     };
     lock.camera_yaw = Some(camera_yaw);
     lock.orbit = Some(sim::combat::mind::turn(camera_yaw, yaw));
