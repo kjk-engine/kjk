@@ -1869,9 +1869,8 @@ pub fn picked_reply_survives_recording_probes() -> Checks {
             return Err(format!("the start shows the pick {:?}", start.talk.picked));
         }
         let level = world.level().clone();
-        let mut recorder =
-            crate::Recorder::new(1000 / MSEC, start, &level, 1, world.stance_ids())
-                .with_script(world.script_state().clone());
+        let mut recorder = crate::Recorder::new(1000 / MSEC, start, &level, 1, world.stance_ids())
+            .with_script(world.script_state().clone());
         let mut still = TickInput::default();
         still.insert(Seat(0), Command::default());
         let mut last = None;
