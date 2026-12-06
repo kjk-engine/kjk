@@ -2847,6 +2847,8 @@ pub(super) fn graphics_flow() -> Vec<Check> {
 /// - A press sent while no screen is open is dropped. The options page that
 ///   Escape opens next does not take it.
 /// - A press queued when every screen closes is dropped with them.
+/// - In the frame the Quit move ends, the datapad takes no key. The pad's X
+///   there does not remember the page, and its Y does not reset a tab.
 pub(super) fn graphics_stray_input() -> Vec<Check> {
     let mut assets = Fake::new();
     assets
@@ -2886,6 +2888,30 @@ pub(super) fn graphics_stray_input() -> Vec<Check> {
     }
     let after_close = tops(&stack);
 
+    let mut quit_ends = Vec::new();
+    for key in [Key::Primary, Key::Second] {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open("options_in_game", &playing);
+        stack.step(&mut assets, &playing, &frame(&[]));
+        stack.press("BTN_GRAPHICS");
+        for _ in 0..60 {
+            stack.step(&mut assets, &playing, &frame(&[]));
+        }
+        stack.press("BTN_QUIT");
+        stack.step(&mut assets, &playing, &frame(&[]));
+        let mut settings = Vec::new();
+        for _ in 0..200 {
+            if !stack.is_open() {
+                break;
+            }
+            let frame = stack.step(&mut assets, &playing, &frame(&[key]));
+            settings.extend(
+                (frame.intents.into_iter()).filter(|intent| matches!(intent, Intent::Setting(..))),
+            );
+        }
+        quit_ends.push((key, stack.is_open(), stack.visit(), settings));
+    }
+
     vec![check("graphics_stray_input", {
         expect(
             &format!("a press with no screen open is dropped, and the options page Escape opens stays on top: {with_none_open:?}"),
@@ -2897,8 +2923,16 @@ pub(super) fn graphics_stray_input() -> Vec<Check> {
                 after_close == ["options_in_game"],
             )
         })
+        .and_then(|()| {
+            expect(
+                &format!("a key held through the Quit move, its last frame too, changes nothing: {quit_ends:?}"),
+                quit_ends.iter().all(|(_, open, visit, settings)| {
+                    !open && *visit == crate::screen::Visit::default() && settings.is_empty()
+                }),
+            )
+        })
         .map(|()| {
-            "presses with no screen open, and presses at a close".into()
+            "presses with no screen open, presses at a close, and X and Y in the frame Quit ends".into()
         })
     })]
 }

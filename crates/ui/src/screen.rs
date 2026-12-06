@@ -1738,10 +1738,14 @@ impl Stack {
         if let Some(entry) = self.entries.last_mut() {
             entry.clock = self.clock;
             entry.regrow();
+            let moving = entry.screen.motion();
             entry
                 .screen
                 .advance(input.dt.min(MOTION_STEP), &mut intents);
-            match entry.screen.motion() {
+            // A screen that the move to play closes this frame takes none
+            // of its input.
+            let closing = moving.filter(|motion| motion.kind == Move::ToPlay);
+            match entry.screen.motion().or(closing) {
                 Some(motion) => {
                     if motion.kind != Move::ToPlay {
                         self.held.extend(input.keys.iter().cloned());
