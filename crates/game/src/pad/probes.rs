@@ -6,6 +6,7 @@ use sim::probe::check;
 pub(super) fn checks() -> sim::probe::Checks {
     vec![
         ("stick rest", stick_rest()),
+        ("camera chords", camera_chords()),
         ("dead zone none", dead_zone_none()),
         ("look curves", look_curves()),
         ("full stick spin", full_stick_spin()),
@@ -964,5 +965,63 @@ fn ads_default() -> Result<String, String> {
     check(
         (ads - 0.78).abs() < 1e-6 && (aimed - turn * 0.78).length() < 1e-4 && same == turn,
         format!("default {ads}, aimed {aimed}, at 100% {same}"),
+    )
+}
+
+/// Through play's reading of the pad and the keys (`sample`), with the
+/// default bindings (key layout 12): LB with the D-pad's left holds the
+/// camera's orbit, and LB with its right changes the saber style, and
+/// neither steps the target's interaction. The D-pad's left alone steps it
+/// back and orbits nothing. On the keys, the left Ctrl swaps the camera's
+/// shoulder and does not crouch, and the right Shift does not walk: no key
+/// does what it is not bound to.
+fn camera_chords() -> Result<String, String> {
+    use GamepadButton::{DPadLeft, DPadRight};
+    let (mut world, pad) = PadWorld::sampling();
+    let read = |actions: &Actions| {
+        (
+            actions.held(Action::Orbit),
+            actions.pressed(Action::SaberStyle),
+            cycled(actions),
+        )
+    };
+    world.button(pad, SHIFT, true);
+    world.button(pad, DPadLeft, true);
+    let orbit = read(&world.actions());
+    world.button(pad, DPadLeft, false);
+    world.button(pad, DPadRight, true);
+    let style = read(&world.actions());
+    world.button(pad, DPadRight, false);
+    world.button(pad, SHIFT, false);
+    world.button(pad, DPadLeft, true);
+    let step = read(&world.actions());
+    world.button(pad, DPadLeft, false);
+    let key = |world: &mut PadWorld, key: KeyCode, down: bool| {
+        let mut keys = world.0.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+        if down {
+            keys.press(key);
+        } else {
+            keys.release(key);
+        }
+        world.0.update();
+        let actions = world.actions();
+        [Action::SwapShoulder, Action::Crouch, Action::Walk].map(|action| actions.held(action))
+    };
+    let ctrl = key(&mut world, KeyCode::ControlLeft, true);
+    key(&mut world, KeyCode::ControlLeft, false);
+    let shift = key(&mut world, KeyCode::ShiftRight, true);
+    key(&mut world, KeyCode::ShiftRight, false);
+    let walk = key(&mut world, KeyCode::ShiftLeft, true);
+    check(
+        orbit == (true, false, 0)
+            && style == (false, true, 0)
+            && step == (false, false, -1)
+            && ctrl == [true, false, false]
+            && shift == [false, false, false]
+            && walk == [false, false, true],
+        format!(
+            "LB+left {orbit:?}, LB+right {style:?}, left alone {step:?} (orbit, style, step); \
+             left Ctrl {ctrl:?}, right Shift {shift:?}, left Shift {walk:?} (shoulder, crouch, walk)"
+        ),
     )
 }
