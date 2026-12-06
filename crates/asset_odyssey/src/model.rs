@@ -319,6 +319,59 @@ fn texture_name(name: &str) -> Option<String> {
     (!name.is_empty() && name != "null").then_some(name)
 }
 
+/// Replaces zero-length or non-finite authored vertex normals with the
+/// area-weighted average of their incident faces' normals (or `+Z` when every
+/// incident face is degenerate). Valid authored normals stay untouched.
+fn repair_zero_normals(
+    positions: &[[f32; 3]],
+    normals: &[[f32; 3]],
+    faces: &[mdl::Face],
+) -> Vec<[f32; 3]> {
+    let bad = |n: &[f32; 3]| {
+        let len_sq = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+        !len_sq.is_finite() || len_sq < 1e-6
+    };
+    if normals.len() != positions.len() || !normals.iter().any(bad) {
+        return normals.to_vec();
+    }
+    let mut fixed = normals.to_vec();
+    let mut accum = vec![[0.0_f32; 3]; positions.len()];
+    for face in faces {
+        let [a, b, c] = face.vertices.map(usize::from);
+        if !bad(&fixed[a]) && !bad(&fixed[b]) && !bad(&fixed[c]) {
+            continue;
+        }
+        let pa = positions[a];
+        let pb = positions[b];
+        let pc = positions[c];
+        let e1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let e2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let cross = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        for v in [a, b, c] {
+            if bad(&fixed[v]) {
+                accum[v][0] += cross[0];
+                accum[v][1] += cross[1];
+                accum[v][2] += cross[2];
+            }
+        }
+    }
+    for (dst, sum) in fixed.iter_mut().zip(accum) {
+        if bad(dst) {
+            let len = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+            *dst = if len.is_finite() && len > 1e-12 {
+                [sum[0] / len, sum[1] / len, sum[2] / len]
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+        }
+    }
+    fixed
+}
+
 impl ModelIr {
     /// The index of the node named `name`: names compare without case, as
     /// both references look nodes up.
@@ -613,7 +666,7 @@ impl ModelIr {
         Ok(MeshIr {
             node,
             positions: mesh.positions.clone(),
-            normals: mesh.normals.clone(),
+            normals: repair_zero_normals(&mesh.positions, &mesh.normals, &mesh.faces),
             uv1: mesh.uv1.clone(),
             uv2: mesh.uv2.clone(),
             indices: mesh
