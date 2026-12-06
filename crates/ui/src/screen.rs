@@ -1742,9 +1742,11 @@ impl Stack {
             entry
                 .screen
                 .advance(input.dt.min(MOTION_STEP), &mut intents);
-            // A screen that the move to play closes this frame takes none
-            // of its input.
-            let closing = moving.filter(|motion| motion.kind == Move::ToPlay);
+            // A screen that its move closes this frame takes none of its
+            // input. Keys kept during the move back to the screen under it
+            // are then that screen's.
+            let closing =
+                moving.filter(|motion| matches!(motion.kind, Move::ToPlay | Move::ToMenu));
             match entry.screen.motion().or(closing) {
                 Some(motion) => {
                     if motion.kind != Move::ToPlay {

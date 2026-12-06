@@ -2925,6 +2925,8 @@ pub(super) fn graphics_flow() -> Vec<Check> {
 /// - A press queued when every screen closes is dropped with them.
 /// - In the frame the Quit move ends, the datapad takes no key. The pad's X
 ///   there does not remember the page, and its Y does not reset a tab.
+/// - Back pressed during the move back to the options page is kept, and
+///   the options page takes it once the move ends: play resumes.
 pub(super) fn graphics_stray_input() -> Vec<Check> {
     let mut assets = Fake::new();
     assets
@@ -2988,6 +2990,23 @@ pub(super) fn graphics_stray_input() -> Vec<Check> {
         quit_ends.push((key, stack.is_open(), stack.visit(), settings));
     }
 
+    let mut back_in_move = Vec::new();
+    for at in [1, 12, 25] {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open("options_in_game", &playing);
+        stack.step(&mut assets, &playing, &frame(&[]));
+        stack.press("BTN_GRAPHICS");
+        for _ in 0..60 {
+            stack.step(&mut assets, &playing, &frame(&[]));
+        }
+        stack.press("BTN_BACK");
+        for step in 0..60 {
+            let pressed: &[Key] = if step == at { &[Key::Back] } else { &[] };
+            stack.step(&mut assets, &playing, &frame(pressed));
+        }
+        back_in_move.push((at, tops(&stack)));
+    }
+
     vec![check("graphics_stray_input", {
         expect(
             &format!("a press with no screen open is dropped, and the options page Escape opens stays on top: {with_none_open:?}"),
@@ -3007,8 +3026,14 @@ pub(super) fn graphics_stray_input() -> Vec<Check> {
                 }),
             )
         })
+        .and_then(|()| {
+            expect(
+                &format!("Back during the move back to the options page closes the options page once the move ends: {back_in_move:?}"),
+                back_in_move.iter().all(|(_, tops)| tops.is_empty()),
+            )
+        })
         .map(|()| {
-            "presses with no screen open, presses at a close, and X and Y in the frame Quit ends".into()
+            "presses with no screen open, presses at a close, X and Y in the frame Quit ends, and Back during the move back".into()
         })
     })]
 }
