@@ -21,9 +21,9 @@ use fmt_odyssey::gui::Control;
 
 use crate::draw::{
     CORNER_NOTICES, ENEMY_OFFSCREEN_ARROW, ENEMY_RETICLE, ENEMY_RETICLE_STYLE, IMAGE_ASPECT,
-    INTERACT_RETICLE, INTERACTION_STEPPING, MenuWidth, OFFSCREEN_ARROW, RETICLE_AWAY,
-    RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE,
-    SmallFonts, TARGET_TOP, TextScale, Textures, VANILLA_RETICLE,
+    INTERACT_RETICLE, INTERACT_RETICLE_STYLE, INTERACTION_STEPPING, LOCK_RETICLE_STYLE, MenuWidth,
+    OFFSCREEN_ARROW, RETICLE_AWAY, RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE,
+    RETICLE_GRENADE, RETICLE_MELEE, SmallFonts, TARGET_TOP, TextScale, Textures,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -752,6 +752,21 @@ const MENU_WIDTHS: &[(&str, &str)] = &[
     ("4x3", strings::MENU_WIDTH_4X3),
 ];
 
+/// How the reticle on the enemy locked onto is drawn
+/// (`draw::LOCK_RETICLE_STYLE`): Dot while unset.
+const LOCK_RETICLE_STYLES: &[(&str, &str)] = &[
+    ("vanilla", strings::ENEMY_RETICLE_VANILLA),
+    ("glow", strings::ENEMY_RETICLE_GLOW),
+    ("dot", strings::ENEMY_RETICLE_DOT),
+];
+
+/// How the interaction reticle round a target that is not hostile is drawn
+/// (`draw::INTERACT_RETICLE_STYLE`). An unset setting shows the first.
+const INTERACT_RETICLE_STYLES: &[(&str, &str)] = &[
+    ("vanilla", strings::INTERACT_RETICLE_VANILLA),
+    ("glow", strings::INTERACT_RETICLE_GLOW),
+];
+
 /// How the interaction reticle round a hostile target is drawn
 /// (`draw::ENEMY_RETICLE_STYLE`). An unset setting shows the first.
 const ENEMY_RETICLE_STYLES: &[(&str, &str)] = &[
@@ -1472,16 +1487,17 @@ const AIM_ASSIST_TUNING: [Line; 9] = [
 /// The Reticle Settings page's rows, which the camera page's Reticle
 /// Settings button opens. The first row is Interaction Stepping (on while
 /// unset). Next come the interaction reticle round a target that is not
-/// hostile (on while unset), whether it keeps the games' look (on while
-/// unset) and the off-screen arrow for one (on while unset). Then come the
+/// hostile (on while unset), how it is drawn (`INTERACT_RETICLE_STYLES`,
+/// Vanilla while unset) and the off-screen arrow for one (on while unset). Then come the
 /// interaction reticle round a hostile target (off while unset), how it is
-/// drawn (`ENEMY_RETICLE_STYLES`, Vanilla while unset) and the off-screen
-/// arrow for one (off while unset). The
+/// drawn (`ENEMY_RETICLE_STYLES`, Vanilla while unset), how the one locked
+/// onto is drawn (`LOCK_RETICLE_STYLES`, Dot while unset) and the
+/// off-screen arrow for one (off while unset). The
 /// last rows say whether the crosshair shows with the weapons away, a melee
 /// weapon, a blaster, a blaster aimed down its sights, a Force power under
 /// way and a grenade (`draw::RETICLES`, whose defaults these rows show
 /// while unset).
-const RETICLES: [Line; 13] = [
+const RETICLES: [Line; 14] = [
     ticked_on_by(
         INTERACTION_STEPPING,
         strings::INTERACTION_STEPPING,
@@ -1492,10 +1508,11 @@ const RETICLES: [Line; 13] = [
         strings::INTERACT_RETICLE,
         strings::INTERACT_RETICLE_HELP,
     ),
-    ticked_on_by(
-        VANILLA_RETICLE,
-        strings::VANILLA_RETICLE,
-        strings::VANILLA_RETICLE_HELP,
+    stepped(
+        strings::INTERACT_RETICLE_STYLE,
+        strings::INTERACT_RETICLE_STYLE_HELP,
+        INTERACT_RETICLE_STYLE,
+        Values::Named(INTERACT_RETICLE_STYLES),
     ),
     ticked_on_by(
         OFFSCREEN_ARROW,
@@ -1512,6 +1529,12 @@ const RETICLES: [Line; 13] = [
         strings::ENEMY_RETICLE_STYLE_HELP,
         ENEMY_RETICLE_STYLE,
         Values::Named(ENEMY_RETICLE_STYLES),
+    ),
+    stepped(
+        strings::LOCK_RETICLE_STYLE,
+        strings::LOCK_RETICLE_STYLE_HELP,
+        LOCK_RETICLE_STYLE,
+        Values::Choice(LOCK_RETICLE_STYLES, "dot"),
     ),
     ticked_by(
         ENEMY_OFFSCREEN_ARROW,

@@ -835,6 +835,7 @@ pub(crate) fn project(
     // reticle's place (`target_glow`).
     let vanilla_others = ui::draw::vanilla_reticle(&ui.vm.settings);
     let style = ui::draw::enemy_reticle_style(&ui.vm.settings);
+    let lock_style = ui::draw::lock_reticle_style(&ui.vm.settings);
     // The enemy locked onto has the reticle, whatever "Interaction reticle
     // on enemies" says, centred on the lock point (`lock_on`).
     let lock_point = lock
@@ -907,9 +908,13 @@ pub(crate) fn project(
             .flatten()
             .map(Turning::new);
     }
-    // A foe's reticle is drawn in the style of "Enemy reticle style". The
-    // Dot style is centred on the torso, and the lock on its lock point.
-    let style = if target.hostile {
+    // A foe's reticle is drawn in the style of "Enemy reticle style", and
+    // the one locked onto in that of "Lock-on reticle style" (Dot unless
+    // set). The Dot style is centred on the torso, and the lock on its lock
+    // point.
+    let style = if target.hostile && lock_point.is_some() {
+        lock_style
+    } else if target.hostile {
         style
     } else {
         ui::vm::ReticleStyle::Vanilla
