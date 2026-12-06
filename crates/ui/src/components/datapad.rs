@@ -126,6 +126,7 @@ impl Component for Datapad {
             out.glass = Some(Glass {
                 quads: (out.quads.len(), out.quads.len()),
                 rect: screen,
+                radius: CORNER * unit,
                 glow: painter.palette.base,
             });
             return;

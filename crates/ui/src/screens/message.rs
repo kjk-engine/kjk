@@ -258,6 +258,76 @@ impl Screen for Message {
     }
 }
 
+impl Message {
+    /// `confirm` laid out evenly about its words and its two buttons, once
+    /// `fit_drawn` has grown it. The list is as tall as the words with as
+    /// much room under them as over them, and its rows have as much room on
+    /// the right as on the left, so the words are centred across the box.
+    /// The two buttons are as tall as the taller of them and centred
+    /// across. The room under the list and under the last button is the
+    /// room over the list. The box keeps its middle.
+    pub fn even(&self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+        let Some(lines) = &self.lines else {
+            return;
+        };
+        let Some(list) = gui.find("LB_MESSAGE") else {
+            return;
+        };
+        let Some(proto) = list.proto.as_deref() else {
+            return;
+        };
+        let (across, down) = (
+            proto.extent.left - list.extent.left,
+            proto.extent.top - list.extent.top,
+        );
+        let rows: i32 = (lines.iter())
+            .map(|line| crate::paint::row_height(textures, source, proto, true, line))
+            .sum::<i32>()
+            + list.padding * (lines.len() as i32 - 1).max(0);
+        let room = list.extent.top;
+        let list_bottom = room + 2 * down + rows;
+        let buttons: Vec<Rect> = ["BTN_OK", "BTN_CANCEL"]
+            .iter()
+            .filter_map(|tag| gui.find(tag).map(|button| button.extent))
+            .collect();
+        let tall = buttons
+            .iter()
+            .map(|button| button.height)
+            .max()
+            .unwrap_or(0);
+        let gap = match buttons.as_slice() {
+            [first, second] => (second.top - first.top - first.height).max(0),
+            _ => 0,
+        };
+        let width = gui.extent.width;
+        let mut top = list_bottom + room;
+        for control in &mut gui.controls {
+            match control.tag.as_str() {
+                "LB_MESSAGE" => {
+                    control.extent.height = list_bottom - room;
+                    if let Some(bar) = control.scrollbar.as_deref_mut() {
+                        bar.extent.height = control.extent.height;
+                    }
+                    let inner = control.extent.width - 2 * across;
+                    if let Some(proto) = control.proto.as_deref_mut() {
+                        proto.extent.width = inner;
+                    }
+                }
+                "BTN_OK" | "BTN_CANCEL" => {
+                    control.extent.left = (width - control.extent.width) / 2;
+                    control.extent.top = top;
+                    control.extent.height = tall;
+                    top += tall + gap;
+                }
+                _ => {}
+            }
+        }
+        let height = top - gap + room;
+        gui.extent.top += (gui.extent.height - height) / 2;
+        gui.extent.height = height;
+    }
+}
+
 /// KOTOR 2's datapad box's layout.
 pub const DATAPAD: &str = "datapad";
 
