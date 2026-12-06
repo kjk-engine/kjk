@@ -63,6 +63,13 @@ const PAGE: &str = "kjk:graphics_page";
 /// world beside it, so the menu is the page there.
 const DATAPAD_SHAPE: f32 = 1.5;
 
+/// Whether the graphics menu docks as the datapad beside the world on a
+/// window of `window` pixels: the window is at least `DATAPAD_SHAPE` wide,
+/// and no conversation or cutscene holds the screen.
+pub fn docks(window: (f32, f32), vm: &ViewModel) -> bool {
+    window.0 >= window.1 * DATAPAD_SHAPE && vm.dialog.is_none() && !vm.camera_feed
+}
+
 /// The tabs, their buttons, and what each one's Defaults button resets
 /// (`game::settings`).
 const TABS: [(&str, &str, &str); 3] = [
@@ -1572,15 +1579,23 @@ impl Screen for Graphics {
     }
 
     fn window(&mut self, window: (f32, f32), vm: &ViewModel) {
-        self.docks = window.0 >= window.1 * DATAPAD_SHAPE && vm.dialog.is_none() && !vm.camera_feed;
+        self.docks = docks(window, vm);
         let view = match (vm.hud.is_some(), self.docks && !self.page_chosen) {
             (false, _) => View::PageFromMenu,
             (true, true) => View::Datapad,
             (true, false) => View::PageInPlay,
         };
         // Opened over the options page, the datapad arrives with its move.
+        // The page in play turning into it, as a window widens past
+        // `DATAPAD_SHAPE`, plays the move from the page.
         if !self.placed && self.over && view == View::Datapad {
             self.start(Move::Arrive { from_page: false });
+        } else if self.placed
+            && self.view == View::PageInPlay
+            && view == View::Datapad
+            && self.moving.is_none()
+        {
+            self.start(Move::Arrive { from_page: true });
         }
         self.placed = true;
         self.view = view;
