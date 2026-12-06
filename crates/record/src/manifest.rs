@@ -19,6 +19,8 @@ pub struct ModCapabilities {
     pub records: bool,
     pub assets: bool,
     pub tsl_patch: bool,
+    /// The mod declares power shapes in `powers/*.toml`.
+    pub powers: bool,
 }
 
 /// Parsed Tier-1 `mod.toml` manifest (`engine_api = "0.1"`).
@@ -168,6 +170,7 @@ impl ModManifest {
                         "records" => caps.records = b,
                         "assets" => caps.assets = b,
                         "tsl_patch" => caps.tsl_patch = b,
+                        "powers" => caps.powers = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }

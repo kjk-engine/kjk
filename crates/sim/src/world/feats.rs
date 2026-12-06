@@ -932,7 +932,8 @@ fn flurry_numbers_by_game() -> (&'static str, Result<String, String>) {
 /// Choke and Kill another; TSL's Crush Opposition I-III a row and IV-VI,
 /// whose IV needs III, one of their own. Wave asks for Whirlwind as well
 /// as Push (`why_not_power`). Known powers the class may not pick add no
-/// row.
+/// row. A mod's row 282 needing only Wound, as the sample mod Sith Bleed
+/// adds, begins a row of its own and leaves Choke before Kill.
 fn power_chart() -> (&'static str, Result<String, String>) {
     let mut classes = classes(vec![class(&[], &[])]);
     let chains = [
@@ -948,13 +949,14 @@ fn power_chart() -> (&'static str, Result<String, String>) {
         // Plague lists Affliction, its row's second power, before Slow.
         (7, [45, 0]),
         (38, [7, 45]),
+        (282, [50, 0]),
     ];
     for (power, needs) in chains {
         let needs = needs.map(|need| (need != 0).then_some(need));
         classes.prerequisites.insert(power, needs);
     }
     let powers = [
-        23, 27, 26, 50, 9, 32, 144, 145, 146, 147, 148, 149, 45, 7, 38,
+        23, 27, 26, 50, 9, 32, 144, 145, 146, 147, 148, 149, 45, 7, 38, 282,
     ];
     classes.classes[0].powers = powers.iter().map(|power| (1, *power)).collect();
     let class = &classes.classes[0];
@@ -966,6 +968,7 @@ fn power_chart() -> (&'static str, Result<String, String>) {
         row([50, 9, 32]),
         row([144, 145, 146]),
         row([147, 148, 149]),
+        [Some(282), None, None],
     ];
     let wave = classes.why_not_power(class, 26, &[23], 1);
     // TSL's Force Sight (176), meditation row (202) and Force Channel form

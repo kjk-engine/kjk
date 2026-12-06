@@ -1,6 +1,7 @@
 //! A world made, restored from a snapshot, and taken as one: what every
 //! change to the snapshot's format touches.
 
+use super::stages::staged;
 use super::*;
 
 pub(super) type EntityRow = (
@@ -254,6 +255,7 @@ impl SimWorld {
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
         world.insert_resource(super::RuleBookRes(rules));
+        world.init_resource::<crate::hooks::Hooks>();
         populate_resources(&mut world, snapshot, &level, &instances);
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
@@ -290,6 +292,19 @@ impl SimWorld {
     /// Replaces the world's runtime [`rules::RuleBook`].
     pub fn set_rules(&mut self, rules: Arc<rules::RuleBook>) {
         self.world.insert_resource(super::RuleBookRes(rules));
+    }
+
+    /// Replaces the world's mod hooks (`crate::hooks`). The host calls this
+    /// when it loads a level, after it builds the world from a snapshot or a
+    /// save, and never during a step. A world starts with no hooks, and
+    /// `restore_from` keeps the hooks it has.
+    pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
+        self.world.insert_resource(hooks);
+    }
+
+    /// The world's mod hooks.
+    pub fn hooks(&self) -> &crate::hooks::Hooks {
+        self.world.resource::<crate::hooks::Hooks>()
     }
 
     /// The runtime [`rules::RuleBook`] bound to this world.
@@ -633,6 +648,7 @@ fn populate_resources(
     world.insert_resource(party::Leaving::default());
     world.insert_resource(scripts::SpellsAt::default());
     world.insert_resource(scripts::Casts::default());
+    world.insert_resource(scripts::ShapedCasts::default());
     world.insert_resource(scripts::LetGo::default());
     world.insert_resource(scripts::Ordered::default());
     world.insert_resource(scripts::Spent::default());
@@ -797,68 +813,80 @@ fn tick_opening_doors(clock: Res<Clock>, mut objects: Query<&mut Object>) {
     }
 }
 
-fn build_schedule() -> Schedule {
+pub(super) fn build_schedule() -> Schedule {
     let mut schedule = Schedule::default();
     schedule.set_executor(SingleThreadedExecutor::new());
     schedule.add_systems(
         (
-            party::breaks,
+            staged(party::breaks, Stage::SessionBreaks),
             (
-                drivers::assign.run_if(on_authority),
-                minigame::steer,
+                staged(drivers::assign, Stage::InputDrivers),
+                staged(minigame::steer, Stage::InputMinigame),
                 (
-                    scene::hold,
-                    remote::launch.run_if(on_authority),
-                    hold_talkers,
-                    restrict_seats,
-                    ready_grenades,
-                    tick_opening_doors,
+                    staged(scene::hold, Stage::InputSceneHold),
+                    staged(remote::launch, Stage::InputRemoteLaunch),
+                    staged(hold_talkers, Stage::InputHoldTalkers),
+                    staged(restrict_seats, Stage::InputRestrictSeats),
+                    staged(ready_grenades, Stage::InputReadyGrenades),
+                    staged(tick_opening_doors, Stage::InputOpeningDoors),
                 )
                     .chain(),
-                (made_faces, minds::think.run_if(on_authority)).chain(),
-                powers::force,
                 (
-                    stances::picks,
-                    feat_styles::feat_styles,
-                    move_actors,
-                    remote::flight::fly,
-                    remote::kit::kit.run_if(on_authority),
+                    staged(made_faces, Stage::DecideFaces),
+                    staged(minds::think, Stage::DecideMinds),
                 )
                     .chain(),
-                fire,
-                sabers::sabers,
-                (strikes::strikes, grapples::grapples).chain(),
-                fly,
+                staged(powers::force, Stage::PreForce),
                 (
-                    hurt,
-                    objects::objects,
-                    party::combat,
-                    falls::falls.run_if(on_authority),
+                    staged(stances::picks, Stage::PreStances),
+                    staged(feat_styles::feat_styles, Stage::PreFeatStyles),
+                    staged(move_actors, Stage::MoveActors),
+                    staged(remote::flight::fly, Stage::MoveRemoteFlight),
+                    staged(remote::kit::kit, Stage::MoveRemoteKit),
                 )
                     .chain(),
-                (interact, party::ready).chain(),
-                containers::containers,
+                staged(fire, Stage::CombatFire),
+                staged(sabers::sabers, Stage::CombatSabers),
                 (
-                    locks::locks.run_if(on_authority),
-                    covert::covert.run_if(on_authority),
+                    staged(strikes::strikes, Stage::CombatStrikes),
+                    staged(grapples::grapples, Stage::CombatGrapples),
                 )
                     .chain(),
-                wander,
-                spawn_wanderers.run_if(on_authority),
-                (integrate, charting::explore.run_if(on_authority)).chain(),
-                expire,
-                history::remember.run_if(on_authority),
+                staged(fly, Stage::CombatBolts),
                 (
-                    (
-                        scripts::scripts,
-                        scene::hold,
-                        scripts::apply,
-                        locks::refused,
-                        super::shut_in::free_shut_in,
-                    )
-                        .chain()
-                        .run_if(on_authority),
-                    bars::settle.run_if(on_authority),
+                    staged(hurt, Stage::HitHurt),
+                    staged(objects::objects, Stage::HitObjects),
+                    staged(party::combat, Stage::HitPartyCombat),
+                    staged(falls::falls, Stage::HitFalls),
+                )
+                    .chain(),
+                (
+                    staged(interact, Stage::WorldInteract),
+                    staged(party::ready, Stage::WorldPartyReady),
+                )
+                    .chain(),
+                staged(containers::containers, Stage::WorldContainers),
+                (
+                    staged(locks::locks, Stage::WorldLocks),
+                    staged(covert::covert, Stage::WorldCovert),
+                )
+                    .chain(),
+                staged(wander, Stage::WorldWander),
+                staged(spawn_wanderers, Stage::WorldSpawnWanderers),
+                (
+                    staged(integrate, Stage::PostIntegrate),
+                    staged(charting::explore, Stage::PostExplore),
+                )
+                    .chain(),
+                staged(expire, Stage::PostExpire),
+                staged(history::remember, Stage::PostHistory),
+                (
+                    staged(scripts::scripts, Stage::StoryScripts),
+                    staged(scene::hold, Stage::StorySceneHold),
+                    staged(scripts::apply, Stage::StoryApply),
+                    staged(locks::refused, Stage::StoryLocksRefused),
+                    staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
+                    staged(bars::settle, Stage::StoryBars),
                 )
                     .chain(),
             )

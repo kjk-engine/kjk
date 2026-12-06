@@ -41,7 +41,7 @@
 //! (`regenerate`), a faction modifier, the vitality regeneration modifier.
 
 use crate::combat::Fighter;
-use crate::combat::force::{ForceState, Power, of_row};
+use crate::combat::force::{ForceState, Power, Shapes};
 use crate::combat::items;
 use crate::combat::sheet::{Ability, Sheet, type_rows};
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
@@ -875,18 +875,19 @@ impl Effects {
         let percent: i32 = self
             .counted(now)
             .filter(|l| l.modifies == Modifies::Speed)
-            .filter(|l| own_speed || !of_row(l.spell).is_some_and(|(of, _)| of == Power::Speed))
+            .filter(|l| own_speed || !toggled(l.spell).is_some_and(|(of, _)| of == Power::Speed))
             .map(|l| i32::from(l.amount))
             .sum();
         let lasting = &book.force_effects.lasting;
         (100 + percent).clamp(lasting.speed_least, lasting.speed_most) as f32 / 100.0
     }
 
-    /// Whether an effect of `power`'s own script runs: its native
-    /// stand-in (speed's and protect's defence, ...) then gives way.
+    /// Whether an effect of the script of `power`, a toggled power (speed,
+    /// protect or absorb), runs: its native stand-in (speed's and protect's
+    /// defence, ...) then gives way.
     pub fn scripted(&self, power: Power, now: u64) -> bool {
         self.running(now)
-            .any(|l| of_row(l.spell).is_some_and(|(of, _)| of == power))
+            .any(|l| toggled(l.spell).is_some_and(|(of, _)| of == power))
     }
 
     /// Whether poison takes it: not under Knight or Master Valor or
@@ -1124,12 +1125,22 @@ pub fn regenerate_with_rules(
     }
 }
 
+/// The power and level of `spell` (a `spells.2da` row) where it is one of
+/// the toggled powers whose script effects this module matches to the
+/// toggle: speed, protect and absorb. A mod's row cannot take these shapes
+/// (`force::refusal`), so the first-party shapes are the only ones.
+fn toggled(spell: u16) -> Option<(Power, u8)> {
+    Shapes::none()
+        .of_row(spell)
+        .filter(|(power, _)| matches!(power, Power::Speed | Power::Protect | Power::Absorb))
+}
+
 /// The toggle slot that `spell` (a `spells.2da` row) belongs to (`until`,
 /// `running_level`, and `spell`'s own level), for the powers JA toggles and
 /// KOTOR's scripts buff with (speed, protect, absorb); `None` for the
 /// others.
 fn toggle_slot(force: &mut ForceState, spell: u16) -> Option<(&mut u64, &mut u8, u8)> {
-    let (power, level) = of_row(spell)?;
+    let (power, level) = toggled(spell)?;
     match power {
         Power::Speed => Some((&mut force.speed_until, &mut force.speed_level, level)),
         Power::Protect => Some((&mut force.protect_until, &mut force.protect_level, level)),
@@ -1252,10 +1263,13 @@ fn remove_poison(fighter: &mut Fighter) {
 }
 
 /// Ends the effects of `power`'s scripts on `fighter` (its toggle turned
-/// off).
-pub fn end_power(fighter: &mut Fighter, power: Power, now: u64) {
+/// off). `shapes` says which power each row casts as.
+pub fn end_power(fighter: &mut Fighter, power: Power, now: u64, shapes: &Shapes) {
     for lasting in fighter.effects.lasting.iter_mut().flatten() {
-        if of_row(lasting.spell).is_some_and(|(of, _)| of == power) {
+        if shapes
+            .of_row(lasting.spell)
+            .is_some_and(|(of, _)| of == power)
+        {
             lasting.until = lasting.until.min(now);
         }
     }

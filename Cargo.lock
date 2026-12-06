@@ -266,6 +266,7 @@ dependencies = [
  "asset_ja",
  "asset_odyssey",
  "audio",
+ "bevy_ecs",
  "bink",
  "bumps",
  "collision",
@@ -279,8 +280,11 @@ dependencies = [
  "net",
  "original_find",
  "patcher",
+ "proc-macro2",
+ "quote",
  "ragdoll",
  "record",
+ "replay_corpus",
  "rules",
  "save_editor",
  "saves",
@@ -288,7 +292,9 @@ dependencies = [
  "serde_json",
  "session",
  "sim",
+ "sim_core",
  "store",
+ "syn 2.0.119",
  "ui",
  "vfs",
 ]
@@ -5469,6 +5475,7 @@ dependencies = [
  "blake3",
  "fmt_odyssey",
  "rules",
+ "script_ncs",
  "serde",
  "serde_json",
  "toml_edit",
@@ -5560,6 +5567,13 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
+
+[[package]]
+name = "replay_corpus"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "resvg"
@@ -5923,7 +5937,12 @@ dependencies = [
  "fmt_odyssey",
  "rules",
  "script_ncs",
+ "sim_core",
 ]
+
+[[package]]
+name = "sim_core"
+version = "0.0.0"
 
 [[package]]
 name = "simba"
@@ -7818,6 +7837,7 @@ dependencies = [
  "bumps",
  "commands",
  "image",
+ "replay_corpus",
  "resvg",
  "rules",
  "serde_json",

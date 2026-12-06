@@ -1,0 +1,15 @@
+[package]
+name = "sim_core"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# No dependencies. `cargo xtask publish-check` and the approved test
+# `phase2a1_sim_core` fail when this crate names one. The list of allowed
+# dependencies is `rules::audit::FIREWALLS` (`docs/SIM.md`).
+[dependencies]
+
+[lints]
+workspace = true
