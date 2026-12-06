@@ -305,13 +305,15 @@ pub trait Screen: Send + Sync {
 }
 
 /// What the player chose earlier in one visit to the menus, from the first
-/// screen opened to the last one closed. The stack forgets it all when the
-/// last screen closes.
+/// screen opened to the last one closed. The stack forgets it when the last
+/// screen closes, except `graphics_tab`, which lasts until the game closes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Visit {
     /// The player chose the graphics menu's full-screen page over its
     /// datapad (`screens::graphics`).
     pub graphics_page: bool,
+    /// The graphics menu's tab that was open last.
+    pub graphics_tab: usize,
 }
 
 /// The pointer in a frame, as a screen that drags hears it
@@ -1202,7 +1204,10 @@ impl Stack {
     /// the player chose in it is forgotten (`Visit`).
     fn forget_if_closed(&mut self) {
         if self.entries.is_empty() {
-            self.visit = Visit::default();
+            self.visit = Visit {
+                graphics_tab: self.visit.graphics_tab,
+                ..Visit::default()
+            };
             self.motion = None;
             self.held.clear();
             self.before = None;
