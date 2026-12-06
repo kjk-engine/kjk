@@ -111,6 +111,7 @@ const CLAMPED: &[(&str, &[&str])] = &[
             "boxes.boxes[",
             "boxes.tiles[",
             "lights.lights[",
+            "lights.tile_masks[",
             "animated[",
             "ray_numbers[",
             "probe_list.entries[",
@@ -231,7 +232,7 @@ fn wgsl_array(source: &str, field: &str) -> Option<usize> {
 pub fn mismatched_lengths() -> Vec<String> {
     use crate::shadows;
     let source = include_str!("odyssey.wesl");
-    let wanted: [(&str, Option<usize>, usize); 17] = [
+    let wanted: [(&str, Option<usize>, usize); 19] = [
         ("CASTERS", wgsl_const(source, "CASTERS"), shadows::CASTERS),
         (
             "NEAR_BOXES",
@@ -261,6 +262,11 @@ pub fn mismatched_lengths() -> Vec<String> {
             crate::material::MAX_LIGHTS,
         ),
         (
+            "TILE_MASK_WORDS",
+            wgsl_const(source, "TILE_MASK_WORDS"),
+            crate::material::TILE_MASK_WORDS,
+        ),
+        (
             "ANIMATED_SLOTS",
             wgsl_const(source, "ANIMATED_SLOTS"),
             crate::material::ANIMATED_SLOTS,
@@ -286,6 +292,11 @@ pub fn mismatched_lengths() -> Vec<String> {
             "lights",
             wgsl_array(source, "lights"),
             crate::material::MAX_LIGHTS,
+        ),
+        (
+            "tile_masks",
+            wgsl_array(source, "tile_masks"),
+            crate::material::TILE_MASK_WORDS,
         ),
         (
             "entries",

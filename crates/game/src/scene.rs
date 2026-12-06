@@ -467,6 +467,7 @@ impl Plugin for ScenePlugin {
                     sync_lighting_mode_materials,
                     build_cutouts,
                     (retire_blades, draw_blades).chain().in_set(BladesDrawn),
+                    update_tile_lights,
                 )
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(bevy::asset::AssetEventSystems),
@@ -4442,6 +4443,45 @@ impl Picked {
             "combat_lights": fights.collect::<Vec<_>>(),
         })
     }
+}
+
+/// Projects active combat lights in `AREA_LIGHTS` into the main camera's
+/// `32x18` screen-space tile bitmask grid (`LightList::tile_masks`). Runs
+/// after `TransformSystems::Propagate` and before `AssetEventSystems`, doing
+/// zero work when no combat lights are present.
+fn update_tile_lights(
+    cameras: Query<(&Camera, &GlobalTransform, &Projection), With<FlyCamera>>,
+    area: Option<ResMut<material::AreaLights>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    let Some(mut area) = area else { return };
+    if !material::tiled_lights_enabled() || area.0.light_masks.x == 0 {
+        if area.0.tile_viewport != Vec4::ZERO {
+            area.0.tile_viewport = Vec4::ZERO;
+            area.upload(&mut buffers);
+        }
+        return;
+    }
+    let Ok((camera, transform, projection)) = cameras.single() else {
+        return;
+    };
+    let Some(rect) = camera.physical_viewport_rect() else {
+        return;
+    };
+    let size = rect.size();
+    if size.x == 0 || size.y == 0 {
+        return;
+    }
+    let viewport = Vec4::new(
+        rect.min.x as f32,
+        rect.min.y as f32,
+        size.x as f32,
+        size.y as f32,
+    );
+    let view_from_world = transform.to_matrix().inverse();
+    let proj = projection.get_clip_from_view();
+    area.0.update_tiles(view_from_world, proj, viewport);
+    area.upload(&mut buffers);
 }
 
 /// The time animations read: the clock, or what `anim <seconds>` holds.
