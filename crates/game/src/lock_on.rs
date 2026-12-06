@@ -104,6 +104,11 @@ const SWAP_HOLD_UP: f32 = 0.7;
 /// one it keeps a 16:9 screen's width in the middle.
 const WIDEST_HOLD_ASPECT: f32 = 16.0 / 9.0;
 
+/// How long (ms) the camera takes to bring an enemy the lock went to well
+/// inside the screen from where it stood to the middle, slowly
+/// (`held_off`).
+const RECENTRE_HELD_MS: f32 = 3000.0;
+
 /// How much longer than the view's turn onto an object stepped to
 /// (`target_view::turn_ms`) the camera's turn onto another enemy takes, and
 /// the least it takes (ms): a slower glide, never a flick.
@@ -194,10 +199,11 @@ pub struct LockOn {
     /// (ms) and how long it has run.
     camera_turn: Option<(f32, f32, f32)>,
     /// For an enemy the lock went to well inside the screen
-    /// (`Eye::well_inside`): how far off the camera's line it stood
-    /// (degrees). The camera tracks it there, not turning onto it, until it
-    /// leaves that part of the screen or the lock goes to another enemy.
-    hold_off: Option<f32>,
+    /// (`Eye::well_inside`): how far off the way from the character to it
+    /// the camera looked then (degrees), and how long ago (ms). The camera tracks it there and
+    /// brings it to the middle slowly over `RECENTRE_HELD_MS` (`held_off`),
+    /// unless it leaves that part of the screen first.
+    hold_off: Option<(f32, f32)>,
     /// The camera's turn round the character this frame while locked on
     /// (degrees, as `camera_tune::Orbit::yaw`): from the character's
     /// facing to the camera's own yaw.
@@ -501,6 +507,15 @@ fn next_enemy(
             .copied()
     };
     nearest(true).or_else(|| nearest(false))
+}
+
+/// How far off the way from the character to an enemy switched to the
+/// camera aims (degrees), `ms` after the switch: from `start` (where it
+/// stood) to `centred` (the line over the shoulder, which puts the enemy in
+/// the middle of the screen) over `RECENTRE_HELD_MS`, starting and ending
+/// gently (`target_view::eased`).
+fn held_off(start: f32, centred: f32, ms: f32) -> f32 {
+    start + (centred - start) * crate::target_view::eased(ms / RECENTRE_HELD_MS)
 }
 
 /// How far the camera's turn onto another enemy has come at `share` of its
@@ -878,7 +893,10 @@ fn steer(
     let swapped = lock.swaps != swaps_before;
     let inside = eye.well_inside(point.at);
     if swapped {
-        lock.hold_off = inside.then_some(off);
+        // Measured from the way from the character to the enemy, which its
+        // turning on the spot leaves be, not from the line over the
+        // shoulder, which swings with it.
+        lock.hold_off = inside.then_some((sim::combat::mind::turn(camera_yaw, yaw), 0.0));
     }
     let turn_now = lock.camera_turn.is_none()
         && ((swapped && lock.hold_off.is_none()) || (lock.hold_off.is_some() && !inside));
@@ -888,6 +906,19 @@ fn steer(
             .max(SWAP_TURN_LEAST_MS);
         lock.camera_turn = Some((camera_yaw, span, 0.0));
     }
+    // Where the camera aims to look: along the line over the shoulder to
+    // the enemy, or, for an enemy switched to well inside the screen, from
+    // where the camera stood then (off the way from the character to the
+    // enemy) to that line over `RECENTRE_HELD_MS` (`held_off`).
+    let aimed = match lock.hold_off {
+        Some((start, ms)) => {
+            let ms = ms + dt_ms;
+            lock.hold_off = (ms < RECENTRE_HELD_MS).then_some((start, ms));
+            let centred = sim::combat::mind::turn(sight_yaw, yaw);
+            yaw + held_off(start, centred, ms)
+        }
+        None => sight_yaw,
+    };
     let camera_yaw = match lock.camera_turn {
         Some((from, span, done)) => {
             let done = (done + dt_ms).min(span);
@@ -898,12 +929,9 @@ fn steer(
         }
         // For an enemy the lock went to well inside the screen, the camera
         // does not turn onto it: it tracks it where it stood on the screen,
-        // following its moves with the give as it follows any enemy.
-        None => camera_follow(
-            camera_yaw,
-            sight_yaw - lock.hold_off.unwrap_or(0.0),
-            dt_ms / 1000.0,
-        ),
+        // following its moves with the give as it follows any enemy, and
+        // brings it to the middle over `RECENTRE_HELD_MS`.
+        None => camera_follow(camera_yaw, aimed, dt_ms / 1000.0),
     };
     lock.camera_yaw = Some(camera_yaw);
     lock.orbit = Some(sim::combat::mind::turn(camera_yaw, yaw));
