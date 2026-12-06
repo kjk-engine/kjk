@@ -474,6 +474,14 @@ fn next_enemy(
     nearest(true).or_else(|| nearest(false))
 }
 
+/// How far the camera's turn onto another enemy has come at `share` of its
+/// time (0 to 1): it turns at once, fastest at the start, and slows all the
+/// way to a stop on the enemy (an ease out). It never waits before turning.
+fn glide(share: f32) -> f32 {
+    let left = 1.0 - share.clamp(0.0, 1.0);
+    1.0 - left * left * left
+}
+
 /// The camera's own yaw while locked on, from `yaw` toward `aim` (degrees)
 /// in `seconds`, with the camera's give: the enemy may drift
 /// `GIVE_YAW_DEG` across the screen before the camera catches up quickly
@@ -833,9 +841,9 @@ fn steer(
     // The lock gone to another enemy: one within `SWAP_HOLD_DEG` of the
     // camera's line takes the reticle alone, and the camera holds still
     // (`LockOn::holding`). One further out, or one held for that drifts
-    // past it, is turned onto as the view turns onto an object stepped to:
-    // speeding up to halfway and slowing after, at half the view's speed
-    // (`SWAP_TURN_SLOWER`, at least `SWAP_TURN_LEAST_MS`). Back inside the give, the camera
+    // past it, is turned onto at once, slowing all the way onto it
+    // (`glide`), at half the speed of the view's turn onto an object stepped
+    // to (`SWAP_TURN_SLOWER`, at least `SWAP_TURN_LEAST_MS`). Back inside the give, the camera
     // follows as before.
     let swapped = lock.swaps != swaps_before;
     if swapped {
@@ -858,7 +866,7 @@ fn steer(
             let share = if span > 0.0 { done / span } else { 1.0 };
             lock.camera_turn = (done < span).then_some((from, span, done));
             // Toward where the enemy stands now, so a moving one is met.
-            from + sim::combat::mind::turn(yaw, from) * crate::target_view::eased(share)
+            from + sim::combat::mind::turn(yaw, from) * glide(share)
         }
         None if lock.holding => camera_yaw,
         None => camera_follow(camera_yaw, yaw, dt_ms / 1000.0),
