@@ -280,10 +280,13 @@ impl Fight {
     }
 
     /// Whether bars show over `id`: a living enemy, hostile to the player by
-    /// `hostile`, that is visible (neither hidden by `EnableRendering` /
-    /// `WillNotRender`, stealthed, nor unseen-invisible) and that the player
-    /// has targeted or fights, or that is in combat with one of the party.
-    /// Never a companion, a neutral or a civilian, nor one whose fight is over.
+    /// `hostile`, that the player has targeted or fights, or that is in
+    /// combat with one of the party. Never a companion, a neutral or a
+    /// civilian, nor one whose fight is over. Never an enemy the player
+    /// cannot see either. That is one hidden by `EnableRendering(FALSE)` or
+    /// `WillNotRender`, or an invisible one when the player does not see
+    /// invisible creatures. An enemy in stealth mode keeps its bars, because
+    /// the player sees its shimmer and can aim at it.
     fn shows_bars(
         &self,
         id: SimId,
@@ -302,9 +305,8 @@ impl Fight {
                 && fighter
                     .target
                     .is_some_and(|target| self.party.contains(&target)));
-        let unseen = fighter.hidden
-            || fighter.covert.stealth
-            || (fighter.effects.invisible(self.now_ms).0 && !self.sees_invisible);
+        let unseen =
+            fighter.hidden || (fighter.effects.invisible(self.now_ms).0 && !self.sees_invisible);
         fighter.hp > 0
             && !unseen
             && foe.id != player.id
@@ -714,7 +716,7 @@ pub fn probes() -> sim::probe::Checks {
         rows.push((
             "a stealthed enemy hitting a companion",
             calm.shows_bars(SimId(4), &stealthed_foe, &hostile),
-            false,
+            true,
         ));
         let mut invis_foe = fighter(Some(2), true);
         invis_foe.effects.add(

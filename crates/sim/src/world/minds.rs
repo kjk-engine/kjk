@@ -160,17 +160,37 @@ impl Seen {
     }
 }
 
+/// What a mind's eyes see through when it looks for foes.
+#[derive(Debug, Clone, Copy)]
+struct Eyes {
+    /// Its Awareness total, read by the spot check against a character in
+    /// stealth mode.
+    awareness: i16,
+    /// Its worn items have True Seeing. It then sees every character in
+    /// stealth mode, as the scripts' perception does (`perceiving`).
+    true_seeing: bool,
+    /// It sees invisible creatures (`Effects::sees_invisible`). True Seeing
+    /// on its worn items does this, and so does an `EffectTrueSeeing` or
+    /// `EffectSeeInvisible` on it. Only the worn True Seeing also beats
+    /// stealth mode.
+    sees_invisible: bool,
+}
+
 /// Whether a mind picking its own foes (no scripts' perception) spots
-/// `entry` from `ps` with `awareness`: any not stealthed; a stealthed one
-/// past the spot check, every roll its middle (`stealth::Rolls::MEAN`).
+/// `entry` from `ps` with `eyes`. It never spots a creature hidden by
+/// `EnableRendering(FALSE)` or `WillNotRender`. It spots an invisible
+/// creature only when its eyes see invisible creatures. It spots any other
+/// creature that is not in stealth mode. It spots a creature in stealth mode
+/// when the spot check succeeds, with every roll at its middle
+/// (`stealth::Rolls::MEAN`).
 fn spots(
     ps: &MotionState,
-    (awareness, true_seeing): (i16, bool),
+    eyes: Eyes,
     in_combat: bool,
     entry: &Seen,
     book: &rules::RuleBook,
 ) -> bool {
-    if entry.hidden || (entry.invisible && !true_seeing) {
+    if entry.hidden || (entry.invisible && !eyes.sees_invisible) {
         return false;
     }
     let Some(stealth) = entry.stealth else {
@@ -179,14 +199,14 @@ fn spots(
     let (still, running) = crate::stealth::pace_with_rules(ps.velocity, book);
     let (sin, cos) = math::sin_cos_deg(ps.view[1]);
     let watcher = crate::stealth::Watcher {
-        awareness,
+        awareness: eyes.awareness,
         rolls: crate::stealth::Rolls::MEAN,
         in_combat,
         running,
         still,
         npc: true,
         facing: [cos, sin],
-        true_seeing,
+        true_seeing: eyes.true_seeing,
     };
     let sneaker = crate::stealth::Sneaker {
         stealth,
@@ -647,11 +667,12 @@ pub(super) fn think(
             skills::AWARENESS,
         )
         .unwrap_or(0);
-        let senses = (
+        let true_seeing = me_now.gear.has(crate::combat::gear::traits::TRUE_SEEING);
+        let eyes = Eyes {
             awareness,
-            me_now.gear.has(crate::combat::gear::traits::TRUE_SEEING)
-                || fighter.effects.sees_invisible(now),
-        );
+            true_seeing,
+            sees_invisible: true_seeing || fighter.effects.sees_invisible(now),
+        };
         // Bare hands punch and a stun baton swings, closer in, and a beast
         // strikes within its own reach (`strikes`): each walks up and stands
         // there attacking, as KOTOR's creatures do, not stepping about as a
@@ -751,7 +772,7 @@ pub(super) fn think(
                 None => {
                     hostile(entry)
                         && !entry.hidden
-                        && (!entry.invisible || senses.1)
+                        && (!entry.invisible || eyes.sees_invisible)
                         && distance(&entry.ps) <= reach
                 }
             });
@@ -772,7 +793,7 @@ pub(super) fn think(
                 .iter()
                 .filter(|entry| hostile(entry) && distance(&entry.ps) <= sight)
                 .filter(|entry| visible(eye, entry.chest()))
-                .filter(|entry| spots(ps, senses, fighter.combat_until > now, entry, rulebook))
+                .filter(|entry| spots(ps, eyes, fighter.combat_until > now, entry, rulebook))
                 .min_by(|a, b| distance(&a.ps).total_cmp(&distance(&b.ps)))
                 .copied(),
             _ if looking && joins && intent.is_none() => seen
@@ -780,7 +801,7 @@ pub(super) fn think(
                 .filter(|entry| hostile(entry) && distance(&entry.ps) <= sight)
                 .filter(|entry| in_fight(entry))
                 .filter(|entry| visible(eye, entry.chest()))
-                .filter(|entry| spots(ps, senses, fighter.combat_until > now, entry, rulebook))
+                .filter(|entry| spots(ps, eyes, fighter.combat_until > now, entry, rulebook))
                 .min_by(|a, b| distance(&a.ps).total_cmp(&distance(&b.ps)))
                 .copied(),
             _ => None,

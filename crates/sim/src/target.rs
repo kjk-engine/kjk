@@ -252,17 +252,44 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                     .is_some_and(|s| s.gear.has(crate::combat::gear::traits::TRUE_SEEING))
         })
     });
+    // An invisible enemy is left out when the player does not see invisible
+    // creatures. An invisible creature that is not hostile to the party,
+    // such as a neutral character who speaks, stays in. The player can still
+    // talk to it or use it.
+    let standing = level.module().map(|module| snapshot.standings(module));
+    let viewer = crate::module::Side {
+        id: me.map_or(u32::MAX, |me| me.0),
+        faction: crate::combat::sheet::factions::PLAYER,
+        party: true,
+    };
+    let unseen_foe = |entity: &EntityState| {
+        let Some(fighter) = entity.fighter.as_ref() else {
+            return false;
+        };
+        if sees_invisible || !fighter.effects.invisible(snapshot.time_ms).0 {
+            return false;
+        }
+        let faction = fighter.faction.or_else(|| {
+            (entity.sheet)
+                .or_else(|| instances.of_entity(entity).and_then(|facts| facts.sheet))
+                .map(|sheet| sheet.faction)
+        });
+        faction.is_some_and(|faction| {
+            let side = crate::module::Side {
+                id: entity.id.0,
+                faction,
+                party: snapshot.in_party(entity),
+            };
+            crate::module::relation(standing, viewer, side) == crate::combat::Relation::Hostile
+        })
+    };
     snapshot
         .entities
         .iter()
         .filter(|entity| {
             Some(entity.id) != me
-                && !entity.fighter.is_some_and(|f| {
-                    f.hidden
-                        || (f.effects.invisible(snapshot.time_ms).0
-                            && !sees_invisible
-                            && !snapshot.in_party(entity))
-                })
+                && !entity.fighter.is_some_and(|f| f.hidden)
+                && !unseen_foe(entity)
                 && !entity.object.is_some_and(|o| o.hidden)
         })
         .filter_map(|entity| {

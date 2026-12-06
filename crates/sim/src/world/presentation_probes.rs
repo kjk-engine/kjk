@@ -1167,13 +1167,59 @@ void EnableRendering(object oObject, int bEnable=1);
     )
 }
 
-/// An invisible attacker (`EffectInvisibility(INVISIBILITY_TYPE_NORMAL)`) is
-/// untargetable by a player without True Seeing, deals sneak attack damage on
-/// its ambush blow even against a player-controlled character, and drops
-/// normal invisibility once the attack lands.
+/// An invisible attacker is untargetable by a player without True Seeing. A
+/// neutral creature under the same invisibility stays targetable, so the
+/// player can still talk to it. Under a normal invisibility
+/// (`INVISIBILITY_TYPE_NORMAL`), the attacker's opening hit is a sneak attack,
+/// even against a player-controlled character, and the attack ends the
+/// invisibility. Under an improved invisibility (`INVISIBILITY_TYPE_IMPROVED`),
+/// the attack does not end the invisibility, and the hit is not a sneak
+/// attack.
 fn invisible_sneak_attack_check() -> Result<String, String> {
+    use crate::combat::effects::INVISIBLE_NORMAL;
+    /// KOTOR's `INVISIBILITY_TYPE_IMPROVED`.
+    const INVISIBLE_IMPROVED: i16 = 4;
+    // Bare hands (1d4 at Strength 10) deal 1 to 4 HP, at most 800
+    // hundredths even on a critical hit. The 10d6 of Sneak Attack add 10 to
+    // 60 HP (1000 to 6000 hundredths), so a sneak attack takes at least 1100.
+    const SNEAK_AT_LEAST: i32 = 1100;
+    let normal = invisible_ambush(INVISIBLE_NORMAL)?;
+    let improved = invisible_ambush(INVISIBLE_IMPROVED)?;
+    let each_hid_and_hit = [normal, improved]
+        .iter()
+        .all(|seen| seen.untargetable && seen.bystander_targetable && seen.hit_drop > 0);
+    check(
+        each_hid_and_hit
+            && !normal.invisible_after
+            && normal.targetable_after
+            && normal.hit_drop >= SNEAK_AT_LEAST
+            && improved.invisible_after
+            && !improved.targetable_after
+            && improved.hit_drop < SNEAK_AT_LEAST,
+        format!("normal {normal:?}, improved {improved:?}"),
+    )
+}
+
+/// What `invisible_ambush` saw.
+#[derive(Debug, Clone, Copy)]
+struct Ambush {
+    /// The player could not target the invisible attacker.
+    untargetable: bool,
+    /// The player could target the invisible neutral bystander.
+    bystander_targetable: bool,
+    /// The HP (hundredths) the attacker's first hit took from the player.
+    hit_drop: i32,
+    /// The attacker was still invisible after its first hit.
+    invisible_after: bool,
+    /// The player could target the attacker after its first hit.
+    targetable_after: bool,
+}
+
+/// A hostile attacker with the Sneak Attack feats and a neutral bystander
+/// both get an invisibility of type `kind`. Then the attacker attacks the
+/// player once.
+fn invisible_ambush(kind: i16) -> Result<Ambush, String> {
     use crate::combat::Sheet;
-    use crate::combat::effects::{INVISIBLE_NORMAL, Modifies};
     use crate::combat::sheet::{factions, feats};
 
     let ground = crate::determinism::proving_ground();
@@ -1192,12 +1238,17 @@ fn invisible_sneak_attack_check() -> Result<String, String> {
         sight: 20.0,
         hearing: 10.0,
     });
+    let mut onlooker = Sheet::commoner();
+    onlooker.faction = factions::NEUTRAL;
+    let bystander = ObjectData::creature("bystander", "bystander", at(-3.2, 3.0), onlooker);
     data.entry.position = at(-3.2, 0.0);
     data.placements.push(Placement::Own(placed));
+    data.placements.push(Placement::Own(bystander));
     data.repute = crate::module::Repute::at_war([factions::HOSTILE_1, factions::PLAYER]);
 
     let cat = r#"
 int INVISIBILITY_TYPE_NORMAL = 1;
+int INVISIBILITY_TYPE_IMPROVED = 4;
 object GetObjectByTag(string sTag, int nNth=0);
 effect EffectInvisibility(int nInvisibilityType);
 void ApplyEffectToObject(int nDurationType, effect eEffect, object oTarget, float fDuration=0.0f);
@@ -1206,11 +1257,14 @@ void ActionAttack(object oAttackee, int bPassive=0);
 "#;
     let cloak = {
         let mut asm = Asm::default();
-        asm.op(float(0.0));
-        asm.op(int(0)).op(text("ambusher")).op(call(0, 2));
-        asm.op(int(i32::from(INVISIBLE_NORMAL))).op(call(1, 1));
-        asm.op(int(2));
-        asm.op(call(2, 4)).op(Op::Retn);
+        for tag in ["ambusher", "bystander"] {
+            asm.op(float(0.0));
+            asm.op(int(0)).op(text(tag)).op(call(0, 2));
+            asm.op(int(i32::from(kind))).op(call(1, 1));
+            asm.op(int(2));
+            asm.op(call(2, 4));
+        }
+        asm.op(Op::Retn);
         asm.build()
     };
     let attack = {
@@ -1243,41 +1297,41 @@ void ActionAttack(object oAttackee, int bPassive=0);
     step(&mut world);
     run(&mut world, "cloak");
     let (cloaked, _) = step(&mut world);
-    let (ambusher_id, idx) = cloaked
-        .entities
-        .iter()
-        .find_map(|e| match e.kind {
+    // The ambusher was placed first, so its placement index is the lower.
+    let mut creatures: Vec<(crate::SimId, u32)> = (cloaked.entities.iter())
+        .filter_map(|e| match e.kind {
             crate::Kind::Object(ObjectKind::Creature, idx) => Some((e.id, idx)),
             _ => None,
         })
-        .ok_or("no ambusher")?;
-    let untargetable_while_invis = !targetable(&level, &cloaked, ObjectKind::Creature, idx);
+        .collect();
+    creatures.sort_by_key(|&(_, idx)| idx);
+    let [(ambusher_id, idx), (_, bystander_idx)] = creatures[..] else {
+        return Err(format!("expected two creatures, found {creatures:?}"));
+    };
+    let untargetable = !targetable(&level, &cloaked, ObjectKind::Creature, idx);
+    let bystander_targetable = targetable(&level, &cloaked, ObjectKind::Creature, bystander_idx);
     let pc_before = player(&cloaked).and_then(|e| e.fighter).map_or(0, |f| f.hp);
     run_for(&mut world, "attack", ObjectId(ambusher_id.0));
     let mut snap = cloaked;
     let mut hit_drop = 0i32;
-    let mut broke_invis = false;
     for _ in 0..400 {
         snap = step(&mut world).0;
         let hp = player(&snap).and_then(|e| e.fighter).map_or(0, |f| f.hp);
         if hp < pc_before {
             hit_drop = pc_before - hp;
-            broke_invis = object_at(&snap, ObjectKind::Creature, idx)
-                .and_then(|e| e.fighter)
-                .is_some_and(|f| !f.effects.invisible(snap.time_ms).0);
             break;
         }
     }
-    // Bare hands (1d4, STR 10 -> 1..4 HP, at most 800 hundredths even on a
-    // crit) cannot reach 1100; 10d6 Sneak Attack adds +10..60 HP (+1000..6000).
-    let targetable_after = targetable(&level, &snap, ObjectKind::Creature, idx);
-    let _ = Modifies::Invisibility;
-    check(
-        untargetable_while_invis && broke_invis && targetable_after && hit_drop >= 1100,
-        format!(
-            "untargetable {untargetable_while_invis}, broke_invis {broke_invis}, targetable_after {targetable_after}, hit_drop {hit_drop}"
-        ),
-    )
+    let invisible_after = object_at(&snap, ObjectKind::Creature, idx)
+        .and_then(|e| e.fighter)
+        .is_some_and(|f| f.effects.invisible(snap.time_ms).0);
+    Ok(Ambush {
+        untargetable,
+        bystander_targetable,
+        hit_drop,
+        invisible_after,
+        targetable_after: targetable(&level, &snap, ObjectKind::Creature, idx),
+    })
 }
 
 /// `ChangeObjectAppearance` in the run that called `EnableRendering` on the

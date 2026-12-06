@@ -58,8 +58,11 @@
 //! `SNEAK_REACH`, not multiplied by a crit (`rules::feats::sneak_attack`). Here "behind" is the target's rear 90°,
 //! "held" is stunned, knocked down or gripped, and "unaware" is a creature
 //! that had no one to fight or has not yet taken in the foe it spotted
-//! (its Awareness, `ai::reaction_ms`). Uncanny Dodge (56, 57) spares a
-//! target the hits from behind.
+//! (its Awareness, `ai::reaction_ms`). A target is also unaware of an
+//! attacker's opener out of stealth mode, and of the opening hit of an
+//! attacker under a normal invisibility that the target does not see
+//! through (`world::harm`). Uncanny Dodge (56, 57) spares a target the hits
+//! from behind.
 
 use std::f32::consts::FRAC_1_SQRT_2;
 

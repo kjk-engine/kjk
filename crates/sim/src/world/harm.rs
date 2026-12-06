@@ -886,16 +886,25 @@ pub(super) fn hurt(
             .and_then(|object| object.facts.as_ref()?.body)
             .is_some_and(|body| body.immobile())
             || actors[at].5.0.grapple.is_some();
-        // An invisible attacker its target does not see through
-        // (`Modifies::Invisibility`): the target's DEX bonus to Defense is
-        // lost against it, and its opening hit qualifies for a sneak attack.
-        let unseen = attacker.filter(|by| *by != at).is_some_and(|by| {
-            actors[by].5.0.effects.invisible(clock.time_ms).0
-                && !actors[at].5.0.effects.sees_invisible(clock.time_ms)
-                && !target_sheet
-                    .gear
-                    .has(crate::combat::gear::traits::TRUE_SEEING)
-        });
+        // An attacker is unseen when it is invisible (`Modifies::Invisibility`)
+        // and its target does not see invisible creatures. The target loses
+        // its Dexterity bonus to Defense against every hit from an unseen
+        // attacker. The hit is also a sneak attack (`ambush`) while the
+        // attacker's invisibility is a normal one. The attacker's attack ends
+        // a normal invisibility, so only its opening hit is a sneak attack.
+        // An invisibility of another type does not end, and its hits are not
+        // sneak attacks.
+        let (unseen, ambush) = attacker
+            .filter(|by| *by != at)
+            .filter(|_| {
+                !actors[at].5.0.effects.sees_invisible(clock.time_ms)
+                    && !target_sheet
+                        .gear
+                        .has(crate::combat::gear::traits::TRUE_SEEING)
+            })
+            .map_or((false, false), |by| {
+                actors[by].5.0.effects.invisible(clock.time_ms)
+            });
         // What the attacker's feats add to hit for where the fight stands
         // (`Blow::aim`): Dual Strike's when another of its side attacks the
         // target too, Close Combat's with a ranged weapon at short range.
@@ -923,8 +932,9 @@ pub(super) fn hurt(
             _ => 0,
         };
         let (_, avatar, _, _, player, fighting) = &mut actors[at];
-        // A body a seat plays (`world::played`) never flinches and is never
-        // caught unaware.
+        // A body a seat plays (`world::played`) never flinches. It is caught
+        // unaware only by an attacker's opener out of stealth mode or by an
+        // unseen attacker's opening hit (`ambush`).
         let played = super::played(hit.target, *avatar, lent);
         let member = match (target_party, avatar.is_some()) {
             (false, _) => damage::Member::Outsider,
@@ -948,7 +958,7 @@ pub(super) fn hurt(
                         || force.gripped_by.is_some()
                         || fighting.0.saber.floored(),
                     unaware: opener == Some(true)
-                        || unseen
+                        || ambush
                         || !played
                             && (fighting.0.target.is_none()
                                 || fighting.0.mind.aware_at > clock.time_ms),
