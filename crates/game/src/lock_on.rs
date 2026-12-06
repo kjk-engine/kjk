@@ -91,6 +91,12 @@ const FLICK_CONE_DEG: f32 = 45.0;
 /// its blows to land (`YAW_RATE`), and the camera turns round it by the
 /// difference (`LockOn::orbit`).
 const GIVE_YAW_DEG: f32 = 4.2;
+
+/// How far off the camera's line (degrees) an enemy the lock went to may
+/// stand for the camera to hold still, the reticle alone moving: one
+/// standing next to the enemy before. Further out, the camera turns onto
+/// it.
+const SWAP_HOLD_DEG: f32 = 15.0;
 const GIVE_PITCH_DEG: f32 = 4.0;
 
 /// How fast the character turns across the screen onto the enemy: this
@@ -175,6 +181,10 @@ pub struct LockOn {
     /// (`target_view::eased`): the yaw it started from, how long it takes
     /// (ms) and how long it has run.
     camera_turn: Option<(f32, f32, f32)>,
+    /// The camera holds still after the lock went to an enemy within
+    /// `SWAP_HOLD_DEG` of its line, until that enemy drifts past it or back
+    /// inside the give.
+    holding: bool,
     /// The camera's turn round the character this frame while locked on
     /// (degrees, as `camera_tune::Orbit::yaw`): from the character's
     /// facing to the camera's own yaw.
@@ -212,6 +222,7 @@ impl LockOn {
     fn release(&mut self) {
         self.camera_yaw = None;
         self.camera_turn = None;
+        self.holding = false;
         self.orbit = None;
         self.locked = None;
         self.aim = None;
@@ -804,21 +815,35 @@ fn steer(
     // (the line the camera looks along, `sim::combat::mind::crosshair`),
     // tilted up for an enemy close by (`lift`).
     let target = sim::math::scale(point.at, 1.0 / collision::UNIT);
-    let (pitch, sight_yaw) = sim::combat::mind::aim(sim::combat::mind::crosshair(&ps), target);
+    let (pitch, _) = sim::combat::mind::aim(sim::combat::mind::crosshair(&ps), target);
     let (_, yaw) = sim::combat::mind::aim(ps.origin, target);
-    // The camera keeps its own yaw, following the line from the crosshair
-    // with its give (`camera_follow`), and turns round the character by
-    // the difference from the character's facing (`camera_tune::steer`).
+    // The camera keeps its own yaw, following the way the character faces
+    // the enemy with its give (`camera_follow`), so it stays behind the
+    // character rather than looking at it and the enemy from the side. It
+    // turns round the character by the difference from the character's
+    // facing (`camera_tune::steer`).
     let camera_yaw = lock.camera_yaw.unwrap_or(ps.view[1]);
-    // The lock gone to another enemy outside the camera's give: the camera
-    // turns onto it as the view turns onto an object stepped to, speeding
-    // up to halfway and slowing after, over the same time for the turn
-    // (`target_view::turn_ms`). One inside the give, next to the enemy
-    // before, takes the reticle alone: the camera keeps its place.
-    let total = sim::combat::mind::turn(sight_yaw, camera_yaw);
-    if lock.swaps != swaps_before && total.abs() > GIVE_YAW_DEG {
-        let span = crate::target_view::turn_ms(Vec2::new(total, 0.0));
+    let off = sim::combat::mind::turn(yaw, camera_yaw);
+    // The lock gone to another enemy: one within `SWAP_HOLD_DEG` of the
+    // camera's line takes the reticle alone, and the camera holds still
+    // (`LockOn::holding`). One further out, or one held for that drifts
+    // past it, is turned onto as the view turns onto an object stepped to:
+    // speeding up to halfway and slowing after, over the same time for the
+    // turn (`target_view::turn_ms`). Back inside the give, the camera
+    // follows as before.
+    let swapped = lock.swaps != swaps_before;
+    if swapped {
+        lock.holding = off.abs() <= SWAP_HOLD_DEG;
+    }
+    let turn_now = lock.camera_turn.is_none()
+        && ((swapped && !lock.holding) || (lock.holding && off.abs() > SWAP_HOLD_DEG));
+    if turn_now {
+        lock.holding = false;
+        let span = crate::target_view::turn_ms(Vec2::new(off, 0.0));
         lock.camera_turn = Some((camera_yaw, span, 0.0));
+    }
+    if lock.holding && off.abs() <= GIVE_YAW_DEG {
+        lock.holding = false;
     }
     let camera_yaw = match lock.camera_turn {
         Some((from, span, done)) => {
@@ -826,9 +851,10 @@ fn steer(
             let share = if span > 0.0 { done / span } else { 1.0 };
             lock.camera_turn = (done < span).then_some((from, span, done));
             // Toward where the enemy stands now, so a moving one is met.
-            from + sim::combat::mind::turn(sight_yaw, from) * crate::target_view::eased(share)
+            from + sim::combat::mind::turn(yaw, from) * crate::target_view::eased(share)
         }
-        None => camera_follow(camera_yaw, sight_yaw, dt_ms / 1000.0),
+        None if lock.holding => camera_yaw,
+        None => camera_follow(camera_yaw, yaw, dt_ms / 1000.0),
     };
     lock.camera_yaw = Some(camera_yaw);
     lock.orbit = Some(sim::combat::mind::turn(camera_yaw, yaw));
