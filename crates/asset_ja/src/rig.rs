@@ -20,8 +20,9 @@
 //!
 //! where `align` is the shortest rotation taking the KOTOR bone's direction
 //! (towards the nodes named as its aim) onto the JA bone's base-pose
-//! direction, and identity for nodes without an aim (the spine, neck, head
-//! and feet, which both skeletons hold upright or flat). KOTOR's two spine
+//! direction, vertical onto the lateral splay of JA's base-pose shin for the
+//! feet (JA's base pose splays the legs and soles 15° outward while KOTOR's
+//! feet rest flat), and identity for the spine, neck and head. KOTOR's two spine
 //! nodes above the pelvis take their turn from JA's spine by height instead
 //! (`spans`, `Curve::turn`): its joints sit a joint lower than JA's bones
 //! named alike. Unmapped nodes keep
@@ -467,6 +468,7 @@ impl<'a> Kotor<'a> {
                     Some(Quat::from_rotation_arc(from, to))
                 })
                 .filter(|_| !(pair.kotor.ends_with("collar_g") && off_spine(rest[k].position)))
+                .or_else(|| foot_splay_align(pair.kotor, b, ja))
                 .unwrap_or(Quat::IDENTITY);
             mapped.insert(k, (b, align));
         }
@@ -784,6 +786,30 @@ const OFF_SPINE: f32 = 0.03;
 /// base pose and takes JA's turns from there.
 fn off_spine(rest: Vec3) -> bool {
     rest.x.abs() > OFF_SPINE
+}
+
+/// Aligns a flat KOTOR foot (`lfoot_g` / `rfoot_g`) onto JA's base-pose
+/// foot tilt before applying JA's pose rotation: JA's base pose splays each
+/// leg and boot sole sideways along its shin (15° in `_humanoid.gla`), so
+/// every JA standing animation rolls the ankle back ~15° to plant the sole
+/// flat. Without matching that lateral base splay, the un-splaying roll
+/// tilts KOTOR's already-flat feet onto their outer edges.
+fn foot_splay_align(kotor_name: &str, ja_foot: usize, ja: &Ja) -> Option<Quat> {
+    if !FEET
+        .iter()
+        .any(|&(_, foot)| foot.eq_ignore_ascii_case(kotor_name))
+    {
+        return None;
+    }
+    let parent = usize::try_from(ja.gla.bones.get(ja_foot)?.parent)
+        .ok()
+        .filter(|&p| p < ja.gla.bones.len())?;
+    let shin_up = ja.base(parent) - ja.base(ja_foot);
+    let splayed = Vec3::new(shin_up.x, 0.0, shin_up.z).try_normalize()?;
+    if splayed.z <= 0.0 {
+        return None;
+    }
+    Some(Quat::from_rotation_arc(Vec3::Z, TURN * splayed))
 }
 
 /// JA's pelvis height over KOTOR's: root travel and grip offsets scale by it.
