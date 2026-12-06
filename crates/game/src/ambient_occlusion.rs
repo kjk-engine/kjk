@@ -436,8 +436,11 @@ struct Pipelines {
     occlusion_layout: BindGroupLayoutDescriptor,
     depth: CachedComputePipelineId,
     denoise: CachedComputePipelineId,
-    /// The occlusion pass by quality and whether the view jitters.
-    occlusion: HashMap<(u32, u32, bool), CachedComputePipelineId>,
+    /// The blur after a pass that traced one pixel of each 2 by 2 quad.
+    denoise_quarter: CachedComputePipelineId,
+    /// The occlusion pass by quality, whether the view jitters, and whether
+    /// high-res 2x2 quarter-res checkerboard tracing is active.
+    occlusion: HashMap<(u32, u32, bool, bool), CachedComputePipelineId>,
     /// The textures are 16-bit floats (else 32-bit), as Bevy chose.
     half_float: bool,
 }
@@ -455,6 +458,7 @@ struct SettingsUniform {
 struct OcclusionPipeline {
     id: CachedComputePipelineId,
     checkerboard: bool,
+    quarter: bool,
 }
 
 fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<PipelineCache>) {
@@ -520,10 +524,14 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
             ),
         ),
     );
+    let ss_opt = crate::visual_settings::ss_opt_enabled();
     let defs = |pass: &'static str| {
         let mut defs = vec![ShaderDefVal::from(pass)];
         if half_float {
             defs.push("USE_R16FLOAT".into());
+        }
+        if ss_opt {
+            defs.push("SS_OPT".into());
         }
         defs
     };
@@ -537,9 +545,19 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
     });
     let denoise = cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some("ambient_occlusion_denoise".into()),
-        layout: vec![denoise_layout, common.clone()],
+        layout: vec![denoise_layout.clone(), common.clone()],
         shader: SHADER,
         shader_defs: defs("DENOISE_PASS"),
+        entry_point: Some("spatial_denoise".into()),
+        ..default()
+    });
+    let mut quarter_defs = defs("DENOISE_PASS");
+    quarter_defs.push("QUARTER_RES_CHECKER".into());
+    let denoise_quarter = cache.queue_compute_pipeline(ComputePipelineDescriptor {
+        label: Some("ambient_occlusion_denoise_quarter".into()),
+        layout: vec![denoise_layout, common.clone()],
+        shader: SHADER,
+        shader_defs: quarter_defs,
         entry_point: Some("spatial_denoise".into()),
         ..default()
     });
@@ -548,29 +566,59 @@ fn init(mut commands: Commands, adapter: Res<RenderAdapter>, cache: Res<Pipeline
         occlusion_layout,
         depth,
         denoise,
+        denoise_quarter,
         occlusion: HashMap::new(),
         half_float,
     });
 }
 
+/// The fewest pixels in a drawn frame for which `KJK_SS_OPT` traces one
+/// pixel of each 2 by 2 quad in place of one of each pair. That is 3840 by
+/// 1600, so only frames of about 4K are traced this way. At 3840 by 2160
+/// the pass then traces about 2.1 million pixels in place of 4.1 million.
+/// A 2560 by 1440 frame, and a 4K window under an upscaler, keep one pixel
+/// of each pair. At those sizes the coarser grid shows as grain and
+/// flicker, and it saves about 1% of the frame time.
+pub(crate) const QUARTER_CHECKER_MIN_PIXELS: u64 = 3840 * 1600;
+
+/// Whether a view traces one pixel of each 2 by 2 quad.
+pub(crate) fn use_quarter_checker(drawn_size: UVec2, jitter: bool, ss_opt: bool) -> bool {
+    ss_opt
+        && jitter
+        && u64::from(drawn_size.x) * u64::from(drawn_size.y) >= QUARTER_CHECKER_MIN_PIXELS
+}
+
 /// Each view's occlusion pipeline, for its quality and its jitter. A view
 /// that jitters turns the pass's noise each frame, so TAA or the upscaler
 /// averages it over frames.
+#[allow(clippy::type_complexity)]
 fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     pipelines: Option<ResMut<Pipelines>>,
-    views: Query<(Entity, &ScreenSpaceAmbientOcclusion, Has<TemporalJitter>)>,
+    views: Query<(
+        Entity,
+        &ScreenSpaceAmbientOcclusion,
+        Has<TemporalJitter>,
+        &ExtractedCamera,
+        Option<&MainPassResolutionOverride>,
+    )>,
 ) {
     let Some(mut pipelines) = pipelines else {
         return;
     };
     let pipelines = &mut *pipelines;
-    for (entity, settings, jitter) in &views {
+    let ss_opt = crate::visual_settings::ss_opt_enabled();
+    for (entity, settings, jitter, camera, drawn) in &views {
         let (slices, steps) = samples(settings.quality_level);
+        let size = drawn
+            .map(|d| d.0)
+            .or(camera.physical_viewport_size)
+            .unwrap_or(UVec2::ZERO);
+        let quarter = use_quarter_checker(size, jitter, ss_opt);
         let id = *pipelines
             .occlusion
-            .entry((slices, steps, jitter))
+            .entry((slices, steps, jitter, quarter))
             .or_insert_with(|| {
                 let mut defs = vec![
                     ShaderDefVal::from("OCCLUSION_PASS"),
@@ -579,6 +627,12 @@ fn prepare(
                 ];
                 if jitter {
                     defs.push("TEMPORAL_JITTER".into());
+                }
+                if quarter {
+                    defs.push("QUARTER_RES_CHECKER".into());
+                }
+                if ss_opt {
+                    defs.push("SS_OPT".into());
                 }
                 if pipelines.half_float {
                     defs.push("USE_R16FLOAT".into());
@@ -595,6 +649,7 @@ fn prepare(
         commands.entity(entity).insert(OcclusionPipeline {
             id,
             checkerboard: jitter,
+            quarter,
         });
     }
 }
@@ -630,11 +685,16 @@ fn occlude(
     let Some(pipelines) = pipelines else {
         return;
     };
+    let denoise_id = if occlusion.quarter {
+        pipelines.denoise_quarter
+    } else {
+        pipelines.denoise
+    };
     let (Some(window), Some(depth), Some(occlusion_pipe), Some(denoise)) = (
         camera.physical_viewport_size,
         compiled.compute(&cache, pipelines.depth),
         compiled.compute(&cache, occlusion.id),
-        compiled.compute(&cache, pipelines.denoise),
+        compiled.compute(&cache, denoise_id),
     ) else {
         return;
     };
@@ -652,6 +712,17 @@ fn occlude(
     } else {
         size.x.div_ceil(8)
     };
+    let ssao_y = if occlusion.quarter {
+        size.y.div_ceil(2).div_ceil(8)
+    } else {
+        size.y.div_ceil(8)
+    };
+    // The blur takes a pair of pixels a thread, or a quad in quarter mode.
+    let denoise_y = if occlusion.quarter {
+        size.y.div_ceil(16)
+    } else {
+        size.y.div_ceil(8)
+    };
     for (label, pipeline, group, wg_x, wg_y) in [
         (
             "ambient_occlusion_depth",
@@ -665,14 +736,14 @@ fn occlude(
             occlusion_pipe,
             &bind_groups.ssao_bind_group,
             ssao_x,
-            size.y.div_ceil(8),
+            ssao_y,
         ),
         (
             "ambient_occlusion_denoise",
             denoise,
             &bind_groups.spatial_denoise_bind_group,
             size.x.div_ceil(16),
-            size.y.div_ceil(8),
+            denoise_y,
         ),
     ] {
         let mut pass = encoder.begin_compute_pass(&ComputePassDescriptor {
