@@ -282,6 +282,10 @@ pub(crate) struct Warmup {
     scene: bool,
     camera_key: crate::scene::CameraPipelineKey,
     lines: Vec<String>,
+    /// The module whose remembered pairs a pre-warm draws. The main menu
+    /// pre-warms the last-played module, which may not be the one the
+    /// player then loads.
+    module: Option<String>,
 }
 
 impl Warmup {
@@ -304,6 +308,7 @@ impl Warmup {
             scene,
             camera_key,
             lines,
+            module: None,
         }
     }
 }
@@ -338,23 +343,85 @@ fn canonical_surface(surface: Surface) -> Surface {
     }
 }
 
+/// How many flags an `odyssey` pair line has between its surface and its
+/// shape. Each flag is written as 0 or 1.
+const ODYSSEY_FLAGS: usize = 17;
+
+/// A `WarmupSpec`'s flags, in the order an `odyssey` pair line writes them.
+fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
+    [
+        spec.culled,
+        spec.particles,
+        spec.listed_quads,
+        spec.cut,
+        spec.motion_only,
+        spec.on_top,
+        spec.glowing,
+        spec.water,
+        spec.ocean_shore,
+        spec.room_unlit,
+        spec.alpha_test,
+        spec.area_lights,
+        spec.plain_unlit,
+        spec.has_lightmap,
+        spec.has_dir_lightmap,
+        spec.has_pbr_rm,
+        spec.shadowed,
+    ]
+}
+
+/// The `WarmupSpec` of a surface with the flags `odyssey_flags` lists.
+fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
+    let [
+        culled,
+        particles,
+        listed_quads,
+        cut,
+        motion_only,
+        on_top,
+        glowing,
+        water,
+        ocean_shore,
+        room_unlit,
+        alpha_test,
+        area_lights,
+        plain_unlit,
+        has_lightmap,
+        has_dir_lightmap,
+        has_pbr_rm,
+        shadowed,
+    ] = flags;
+    WarmupSpec {
+        surface,
+        culled,
+        particles,
+        listed_quads,
+        cut,
+        motion_only,
+        on_top,
+        glowing,
+        water,
+        ocean_shore,
+        room_unlit,
+        alpha_test,
+        area_lights,
+        plain_unlit,
+        has_lightmap,
+        has_dir_lightmap,
+        has_pbr_rm,
+        shadowed,
+    }
+}
+
 fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
-    let b = |v: bool| u8::from(v);
+    let flags: Vec<&str> = odyssey_flags(spec)
+        .iter()
+        .map(|&on| if on { "1" } else { "0" })
+        .collect();
     format!(
-        "odyssey {} {} {} {} {} {} {} {} {} {} {} {} {} {shape}",
+        "odyssey {} {} {shape}",
         canonical_surface(spec.surface).name(),
-        b(spec.culled),
-        b(spec.particles),
-        b(spec.listed_quads),
-        b(spec.cut),
-        b(spec.motion_only),
-        b(spec.on_top),
-        b(spec.glowing),
-        b(spec.water),
-        b(spec.ocean_shore),
-        b(spec.room_unlit),
-        b(spec.alpha_test),
-        b(spec.area_lights),
+        flags.join(" ")
     )
 }
 
@@ -420,74 +487,21 @@ fn spawn_pair_stand_ins(
     for pair in pairs {
         let words: Vec<&str> = pair.split_whitespace().collect();
         match words.as_slice() {
-            [
-                "odyssey",
-                surface,
-                culled,
-                particles,
-                listed,
-                cut,
-                motion_only,
-                on_top,
-                glowing,
-                water,
-                ocean_shore,
-                room_unlit,
-                alpha_test,
-                area_lights,
-                topo,
-                skinned,
-                attrs,
-            ] => {
-                let (
-                    Some(surface),
-                    Some(culled),
-                    Some(particles),
-                    Some(listed_quads),
-                    Some(cut),
-                    Some(motion_only),
-                    Some(on_top),
-                    Some(glowing),
-                    Some(water),
-                    Some(ocean_shore),
-                    Some(room_unlit),
-                    Some(alpha_test),
-                    Some(area_lights),
-                    Some(sample),
-                ) = (
+            ["odyssey", surface, rest @ ..] if rest.len() == ODYSSEY_FLAGS + 3 => {
+                let (flags, shape) = rest.split_at(ODYSSEY_FLAGS);
+                let flags: Option<Vec<bool>> =
+                    flags.iter().map(|word| parse_bool_flag(word)).collect();
+                let (Some(surface), Some(Ok(flags)), [topo, skinned, attrs]) = (
                     Surface::from_name(surface),
-                    parse_bool_flag(culled),
-                    parse_bool_flag(particles),
-                    parse_bool_flag(listed),
-                    parse_bool_flag(cut),
-                    parse_bool_flag(motion_only),
-                    parse_bool_flag(on_top),
-                    parse_bool_flag(glowing),
-                    parse_bool_flag(water),
-                    parse_bool_flag(ocean_shore),
-                    parse_bool_flag(room_unlit),
-                    parse_bool_flag(alpha_test),
-                    parse_bool_flag(area_lights),
-                    get_shape(topo, skinned, attrs),
-                )
-                else {
+                    flags.map(<[bool; ODYSSEY_FLAGS]>::try_from),
+                    shape,
+                ) else {
                     continue;
                 };
-                let spec = WarmupSpec {
-                    surface,
-                    culled,
-                    particles,
-                    listed_quads,
-                    cut,
-                    motion_only,
-                    on_top,
-                    glowing,
-                    water,
-                    ocean_shore,
-                    room_unlit,
-                    alpha_test,
-                    area_lights,
+                let Some(sample) = get_shape(topo, skinned, attrs) else {
+                    continue;
                 };
+                let spec = odyssey_spec(surface, flags);
                 let handle = odyssey_cache
                     .entry(spec)
                     .or_insert_with(|| {
@@ -703,6 +717,7 @@ pub(crate) fn start(
     refracting: Query<MeshData, (With<MeshMaterial3d<RefractionMaterial>>, Without<StandIn>)>,
     grassy: Query<MeshData, (With<MeshMaterial3d<GrassMaterial>>, Without<StandIn>)>,
     previous: Option<ResMut<Warmup>>,
+    mut queue: Option<ResMut<PrewarmQueue>>,
     compiled: Option<Res<Compiled>>,
     shapes: Option<Res<Shapes>>,
     features: crate::scene::SceneCameraFeatures,
@@ -723,19 +738,52 @@ pub(crate) fn start(
         refracting.iter(),
         grassy.iter(),
     );
-    if let Some(module) = module.as_deref().and_then(|m| m.0.as_deref()) {
+    let scene_module = module.as_deref().and_then(|m| m.0.as_deref());
+    if let Some(module) = scene_module {
         remember_pairs(module, &pairs);
     }
 
     if let Some(mut prev) = previous {
-        if !prev.scene
-            && prev.camera_key == camera_key
-            && pairs.iter().all(|pair| prev.lines.contains(pair))
-        {
-            prev.scene = true;
-            prev.phase = "pipeline warm-up";
-            prev.frame = compiled.frames();
-            return;
+        let opt = session::load_pace_opt_enabled();
+        if !prev.scene && prev.camera_key == camera_key {
+            let same_module = (prev.module.as_deref().zip(scene_module))
+                .is_some_and(|(prewarmed, scene)| prewarmed.eq_ignore_ascii_case(scene));
+            if opt && !same_module {
+                drop_unused_pairs(&pairs, &mut prev, queue.as_deref_mut());
+            }
+            let all_covered = pairs.iter().all(|pair| prev.lines.contains(pair));
+            if all_covered || opt {
+                if opt && !all_covered {
+                    let missing: Vec<String> = pairs
+                        .iter()
+                        .filter(|pair| !prev.lines.contains(*pair))
+                        .cloned()
+                        .collect();
+                    if !missing.is_empty() {
+                        // Queue any missing pairs onto PrewarmQueue when one is
+                        // already pacing Metal compilation, or spawn them now
+                        // if prewarm already drained.
+                        if let Some(mut queued) = queue {
+                            queued.0.extend(missing.iter().cloned());
+                        } else {
+                            let spawned = spawn_pair_stand_ins(
+                                &mut commands,
+                                &missing,
+                                false,
+                                &mut meshes,
+                                &mut bindposes,
+                                &mut materials,
+                            );
+                            prev.stand_ins.extend(spawned);
+                        }
+                        prev.lines.extend(missing);
+                    }
+                }
+                prev.scene = true;
+                prev.phase = "pipeline warm-up";
+                prev.frame = compiled.frames();
+                return;
+            }
         }
         for &entity in &prev.stand_ins {
             commands.entity(entity).try_despawn();
@@ -796,10 +844,29 @@ pub(crate) fn start(
     ));
 }
 
-/// The stand-ins go once the render world has drawn them and gone quiet:
-/// a few frames on, two in a row that compiled nothing and left nothing
-/// waiting (a material or shader not ready yet holds its pipeline back a
-/// frame or more).
+/// Takes the pairs that `pairs` does not use out of a running pre-warm's
+/// queue, and out of the pairs it will count as warm. The pre-warm was for
+/// another module, and without this the loading screen would also wait for
+/// that module's pairs.
+fn drop_unused_pairs(pairs: &[String], prewarm: &mut Warmup, queue: Option<&mut PrewarmQueue>) {
+    let Some(queue) = queue else {
+        return;
+    };
+    let used: HashSet<&String> = pairs.iter().collect();
+    let (kept, dropped): (Vec<String>, Vec<String>) = std::mem::take(&mut queue.0)
+        .into_iter()
+        .partition(|pair| used.contains(pair));
+    queue.0 = kept;
+    let dropped: HashSet<String> = dropped.into_iter().collect();
+    prewarm.lines.retain(|line| !dropped.contains(line));
+}
+
+/// The stand-ins go once the render world has drawn them and gone quiet.
+/// With `KJK_LOAD_PACE_OPT` on (the default), that is 2 frames after they
+/// were spawned, once a frame compiled nothing and left nothing waiting.
+/// With it off, it is 4 frames after, once 2 such frames have passed. A
+/// material or shader that is not ready yet holds its pipeline back a frame
+/// or more, and the render world counts that pipeline as waiting.
 fn finish(
     mut commands: Commands,
     warmup: Res<Warmup>,
@@ -820,7 +887,16 @@ fn finish(
     }
     let counts = &compiled.0;
     let frames = counts.frames.load(Ordering::Relaxed);
-    if frames < warmup.frame + 4 || counts.quiet.load(Ordering::Relaxed) < 2 {
+    // `watch` counts a frame as quiet only when nothing waits, so a quiet
+    // frame needs no separate check of `waiting`.
+    let (settle_frames, quiet_frames) = if session::load_pace_opt_enabled() {
+        (2, 1)
+    } else {
+        (4, 2)
+    };
+    let ready = frames >= warmup.frame + settle_frames
+        && counts.quiet.load(Ordering::Relaxed) >= quiet_frames;
+    if !ready {
         return;
     }
     if warmed.camera_key != Some(warmup.camera_key) {
@@ -1127,26 +1203,26 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v9", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v10", &[normalized.as_bytes()])
 }
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
 const CORE_PAIRS: [&str; 14] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 1 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).
@@ -1510,9 +1586,9 @@ pub(crate) fn prewarm(
     let Some(compiled) = compiled else {
         return;
     };
+    let module = module.as_deref().and_then(|m| m.0.clone());
     let stored = module
         .as_deref()
-        .and_then(|m| m.0.as_deref())
         .and_then(|module| Some(remembered_pairs(&store::Store::open()?, module)))
         .unwrap_or_else(Vec::new);
     let pairs = if stored.is_empty() {
@@ -1548,14 +1624,16 @@ pub(crate) fn prewarm(
     crate::scene::attach_camera_features(&mut camera, &features);
     spawned.push(camera.id());
     let camera_key = features.pipeline_key();
-    commands.insert_resource(Warmup::begin(
+    let mut prewarm = Warmup::begin(
         &compiled,
         spawned,
         "pipeline pre-warm (loading)",
         false,
         camera_key,
         pairs,
-    ));
+    );
+    prewarm.module = module;
+    commands.insert_resource(prewarm);
 }
 
 /// Verifies every `CORE_PAIRS` entry parses through `spawn_pair_stand_ins` and
@@ -1609,15 +1687,17 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
         let mat = materials
             .get(&handle.0)
             .ok_or_else(|| format!("missing material asset for {line}"))?;
+        // The word "odyssey", the surface, the flags, then the shape's three words.
+        let words = ODYSSEY_FLAGS + 5;
         let shape = line
             .split_whitespace()
-            .skip(14)
+            .skip(ODYSSEY_FLAGS + 2)
             .collect::<Vec<_>>()
             .join(" ");
         let round_trip = format_odyssey_pair(mat.warmup_spec(), &shape);
         let mut round_trip_words: Vec<_> = round_trip.split_whitespace().collect();
         let mut line_words: Vec<_> = line.split_whitespace().collect();
-        if round_trip_words.len() != 17 || line_words.len() != 17 {
+        if round_trip_words.len() != words || line_words.len() != words {
             return Err(format!("token count mismatch: {round_trip:?} vs {line:?}"));
         }
         // `WarmupSpec::cut` only applies to `Opaque | Mask(_)` (`warmup_spec`).

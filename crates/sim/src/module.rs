@@ -368,6 +368,10 @@ pub struct ObjectData {
     /// The creature does not turn to face whoever talks with it until a
     /// script calls `SetOrientOnClick(TRUE)` on it (`script::dialogue`, S2).
     pub not_reorienting: bool,
+    /// A TSL creature's `WillNotRender` (false where its template does not
+    /// say). The creature starts hidden from view and targeting until a script
+    /// calls `EnableRendering(who, TRUE)` on it.
+    pub will_not_render: bool,
     /// A sound object's `PitchVariation` (its UTS;
     /// `SoundObjectGetPitchVariance`); 0 for the rest.
     pub pitch_variation: f32,
@@ -817,6 +821,9 @@ impl ObjectData {
         if self.not_reorienting {
             out.string("not reorienting");
         }
+        if self.will_not_render {
+            out.string("will not render");
+        }
         if self.pitch_variation != 0.0 {
             out.string("pitch variation");
             out.f32(self.pitch_variation);
@@ -930,6 +937,7 @@ impl ObjectData {
             trap: None,
             interruptable: true,
             not_reorienting: false,
+            will_not_render: false,
             pitch_variation: 0.0,
             encounter: None,
             spared_locks: Vec::new(),
@@ -1386,15 +1394,18 @@ impl ModuleData {
     /// What power `row` costs `caster` (whole FP) where it stands at `at`
     /// (metres): its row's cost, as TSL's rules adjust it (`ForceRules::cost`,
     /// a party member's by alignment, every caster's by the room); `None`
-    /// for a row past the table, which cannot be cast.
+    /// for a row past the table, which cannot be cast. A row of the heal
+    /// shape (`shapes`) costs `rules::force::heal::COST_TIMES` its row's
+    /// cost.
     pub fn power_cost(
         &self,
         row: u16,
         caster: &crate::combat::Sheet,
         party: bool,
         at: [f32; 3],
+        shapes: &crate::combat::force::Shapes,
     ) -> Option<i32> {
-        self.power_cost_with_rules(row, caster, party, at, &rules::DEFAULTS)
+        self.power_cost_with_rules(row, caster, party, at, shapes, &rules::DEFAULTS)
     }
 
     /// [`ModuleData::power_cost`] reading a live [`rules::RuleBook`].
@@ -1404,11 +1415,12 @@ impl ModuleData {
         caster: &crate::combat::Sheet,
         party: bool,
         at: [f32; 3],
+        shapes: &crate::combat::force::Shapes,
         book: &rules::RuleBook,
     ) -> Option<i32> {
         let mut base = *self.force_costs.get(usize::from(row))?;
         if matches!(
-            crate::combat::force::of_row(row),
+            shapes.of_row(row),
             Some((crate::combat::force::Power::Heal, _))
         ) {
             base = (f32::from(base) * book.force.heal.cost_times).round() as u16;

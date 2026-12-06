@@ -291,6 +291,7 @@ fn prepare(
     let pipeline = &mut *pipeline;
     let visual = crate::visual_settings::active(visual.as_deref());
     let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
+    let ss_opt = crate::visual_settings::ss_opt_enabled();
     let use_rt = pipeline.rt_layout.is_some()
         && visual.rt_reflections
         && queries.as_deref().is_some_and(|q| q.traced && !q.held);
@@ -313,6 +314,9 @@ fn prepare(
                     (pipeline.layout.clone(), Vec::new(), "ssr_half_trace")
                 };
                 shader_defs.push(ShaderDefVal::from("SSR_HALF_TRACE"));
+                if ss_opt {
+                    shader_defs.push(ShaderDefVal::from("SS_OPT"));
+                }
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
                     label: Some(label.into()),
                     layout: vec![layout],
@@ -335,6 +339,10 @@ fn prepare(
                 .half_composite_ids
                 .entry(format)
                 .or_insert_with(|| {
+                    let mut shader_defs = vec![ShaderDefVal::from("SSR_HALF_COMPOSITE")];
+                    if ss_opt {
+                        shader_defs.push(ShaderDefVal::from("SS_OPT"));
+                    }
                     cache.queue_render_pipeline(RenderPipelineDescriptor {
                         label: Some("ssr_half_composite".into()),
                         layout: vec![pipeline.composite_layout.clone()],
@@ -342,7 +350,7 @@ fn prepare(
                         fragment: Some(FragmentState {
                             constants: Vec::new(),
                             shader: SHADER,
-                            shader_defs: vec![ShaderDefVal::from("SSR_HALF_COMPOSITE")],
+                            shader_defs,
                             entry_point: Some("composite_half".into()),
                             targets: vec![Some(ColorTargetState {
                                 format,
@@ -365,7 +373,7 @@ fn prepare(
                 &mut pipeline.ids
             };
             let full = *map.entry(format).or_insert_with(|| {
-                let (layout, shader_defs, label) = if use_rt {
+                let (layout, mut shader_defs, label) = if use_rt {
                     (
                         pipeline.rt_layout.as_ref().unwrap().clone(),
                         vec!["RAY_QUERIES".into()],
@@ -374,6 +382,9 @@ fn prepare(
                 } else {
                     (pipeline.layout.clone(), Vec::new(), "ssr")
                 };
+                if ss_opt {
+                    shader_defs.push(ShaderDefVal::from("SS_OPT"));
+                }
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
                     label: Some(label.into()),
                     layout: vec![layout],
@@ -439,6 +450,7 @@ fn pass(
         return;
     }
     let visual = crate::visual_settings::active(visual.as_deref());
+    let ss_opt = crate::visual_settings::ss_opt_enabled();
     let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
     let render = |id: Option<CachedRenderPipelineId>| id.and_then(|id| compiled.render(&cache, id));
     // The pipelines are looked up first, so the loading screen waits for
@@ -529,7 +541,7 @@ fn pass(
     if half_mode {
         let vp_w = bounds.z.saturating_sub(bounds.x).max(1);
         let vp_h = bounds.w.saturating_sub(bounds.y).max(1);
-        let half_size = UVec2::new(vp_w.div_ceil(2).max(1), vp_h.div_ceil(2).max(1));
+        let half_size = half_target_size(vp_w, vp_h, ss_opt);
         if entry
             .half_target
             .as_ref()
@@ -721,6 +733,30 @@ fn pass(
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());
+}
+
+/// Maximum short edge (pixels) of the half-resolution SSR trace under
+/// `KJK_SS_OPT`. A 4K frame traces at 1280x720 in place of 1920x1080, which
+/// is 2.25 times fewer rays. Frames up to 1440 pixels tall, ultrawide ones
+/// included, keep their full half resolution.
+pub(crate) const HALF_MAX_SHORT_EDGE: u32 = 720;
+
+pub(crate) fn half_target_size(vp_w: u32, vp_h: u32, ss_opt: bool) -> UVec2 {
+    let raw_w = vp_w.div_ceil(2).max(1);
+    let raw_h = vp_h.div_ceil(2).max(1);
+    if !ss_opt {
+        return UVec2::new(raw_w, raw_h);
+    }
+    let short_edge = raw_w.min(raw_h);
+    if short_edge > HALF_MAX_SHORT_EDGE {
+        let scale = HALF_MAX_SHORT_EDGE as f32 / short_edge as f32;
+        UVec2::new(
+            ((raw_w as f32 * scale).round() as u32).max(1),
+            ((raw_h as f32 * scale).round() as u32).max(1),
+        )
+    } else {
+        UVec2::new(raw_w, raw_h)
+    }
 }
 
 /// Pack `(roughness, refl)` into an exact `f16` opaque alpha tag (`>= 3.0`),

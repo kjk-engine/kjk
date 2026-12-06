@@ -149,6 +149,8 @@ impl<'a> Duel<'a> {
             drew: false,
             rules: Default::default(),
             targeted: false,
+            id: sim::SimId(0),
+            moves: sim::hooks::MoveSite::none(),
         };
         motion::move_body(
             &mut self.ps,

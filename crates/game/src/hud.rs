@@ -68,7 +68,8 @@ pub struct HudSetup {
 /// The icons of every `spells.2da` row that the action bar and the power
 /// wheel can show, read from `game`'s install. These are each row the sim
 /// maps to a power, and each row a menu of the game offers (its
-/// `forcehostile` or `forcefriendly` cell, `script::Menu`). A row whose
+/// `forcehostile` or `forcefriendly` cell, `script::Menu`). A mod's row that
+/// a mod gave a shape counts as a row the sim maps. A row whose
 /// icon does not read has none. The icons are read through `installer`
 /// (the stage's, open already), else through one opened here.
 pub fn load(
@@ -81,6 +82,7 @@ pub fn load(
     let resolver = dialogue.base();
     let table = resolver.and_then(|resolver| resolver.two_da("spells"));
     if let (Some(resolver), Some(table)) = (resolver, &table) {
+        let shapes = session::mod_power_shapes(&crate::modules::ResolverSource(resolver));
         for at in 0..table.cells.len() {
             let Ok(row) = u16::try_from(at) else {
                 break;
@@ -88,7 +90,7 @@ pub fn load(
             let offered = ["forcehostile", "forcefriendly"]
                 .iter()
                 .any(|column| table.text(at, column).is_some());
-            if row == force::PULL || (force::of_row(row).is_none() && !offered) {
+            if row == force::PULL || (shapes.of_row(row).is_none() && !offered) {
                 continue;
             }
             let icon = table
@@ -893,7 +895,7 @@ pub(crate) struct Gauges {
 /// every character has Stamina, whatever they hold in their hands, and the
 /// second bar is drawn only for a Force user, as Force points.
 pub(crate) fn gauges(rules: sim::combat::saber::SaberRules, sheet: &sim::combat::Sheet) -> Gauges {
-    let advanced = rules.duel();
+    let advanced = rules.block_points();
     Gauges {
         second: !advanced || sheet.max_fp > 0,
         stamina: advanced,
@@ -1045,12 +1047,13 @@ fn show(
         .filter(|row| choices.contains(row))
         .or_else(|| choices.first().copied());
     let material = power.and_then(|row| hud.icons.get(&row));
+    // Set only when changed, so an unchanged part is not marked changed.
     if let Ok((_, mut visibility)) = parts.get_mut(hud.power) {
-        *visibility = if material.is_some() {
+        visibility.set_if_neq(if material.is_some() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
-        };
+        });
     }
     if let (Some(material), Ok(mut handle)) = (material, icon.get_mut(hud.power))
         && handle.0 != *material
@@ -1060,13 +1063,13 @@ fn show(
     let mut set = |part: Part, place: Option<Transform>, tint: Option<Vec4>, shown: bool| {
         if let Ok((mut transform, mut visibility)) = parts.get_mut(part.entity) {
             if let Some(place) = place {
-                *transform = place;
+                transform.set_if_neq(place);
             }
-            *visibility = if shown {
+            visibility.set_if_neq(if shown {
                 Visibility::Inherited
             } else {
                 Visibility::Hidden
-            };
+            });
         }
         if let Some(tint) = tint
             && materials

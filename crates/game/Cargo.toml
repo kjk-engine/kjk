@@ -89,8 +89,19 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
+# The graphics card's video memory for the bug report (`report_perf.rs`),
+# from DXGI. This is the version wgpu itself uses on Windows.
+windows = { version = "0.62", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+] }
 
 [features]
+# WASM mods (`session/wasm-mods`, `wasm_host`, docs/WASM.md): the only way
+# Wasmtime enters the game's build. `launcher` turns it on by default and
+# for the players' build. Without it the game refuses a profile with a WASM
+# mod (`mod_hooks::unsupported`).
+wasm-mods = ["session/wasm-mods"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
 # NVIDIA DLSS as an anti-aliasing choice (`temporal`): Vulkan on Windows and

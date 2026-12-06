@@ -2346,17 +2346,19 @@ fn glow(
         *screen = OwnScreen { widen, blur, shake };
     }
     view.glows.retain_mut(|live| {
-        let root = object_root(
+        if now >= live.until || current.get(live.on).is_none() {
+            live.glow.remove(&mut commands);
+            return false;
+        }
+        let Some(root) = object_root(
             current,
             live.on,
             roots.as_deref(),
             made.as_deref(),
             &placed,
             &scene,
-        );
-        let Some(root) = root.filter(|_| now < live.until) else {
-            live.glow.remove(&mut commands);
-            return false;
+        ) else {
+            return true;
         };
         live.glow.cover(
             root,

@@ -247,7 +247,7 @@ impl Run {
 }
 
 /// The navigation mesh over the proving ground's room `ground`.
-pub(super) fn ground_nav(ground: &crate::Level) -> collision::nav::NavMesh {
+pub(crate) fn ground_nav(ground: &crate::Level) -> collision::nav::NavMesh {
     let [p, q, r, s] = [[-7.5, -5.5], [7.5, -5.5], [7.5, 5.5], [-7.5, 5.5]]
         .map(|[x, y]| crate::determinism::ground_point(x, y, 0.0));
     let mut nav = collision::nav::NavMesh::build(

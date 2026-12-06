@@ -41,3 +41,5 @@ kjk mod legacy-parity ./virtual_overlay --against ./legacy_patched --only-source
 ```
 
 See [tier1-spec.md](tier1-spec.md) for the complete schema reference.
+
+A Tier-3 mod also brings code as a WebAssembly module. [tier3-spec.md](tier3-spec.md) describes its `[wasm]` section, `kjk mod build`, and what co-op peers and replays compare.

@@ -18,7 +18,10 @@ use crate::id::{RecordId, gff_file_type};
 use crate::patch::{
     FieldOp, FieldValue, RecordPatch, parse_record_file, validate_gff_label, validate_patch_offline,
 };
+use crate::scripts::compile_mod_scripts;
 use crate::solver::SolvedMod;
+use crate::text::{LineNumbers, TalkLine, assign, mod_text_lines, resolve_text_keys};
+use fmt_odyssey::text::CodePage;
 
 const MAX_REC_DIR_DEPTH: usize = 32;
 
@@ -67,6 +70,10 @@ pub enum RecordError {
         record: Box<RecordId>,
         detail: String,
     },
+    /// A mod's text file (`text/*.toml`) is wrong.
+    Text(String),
+    /// A mod's script does not compile.
+    Script(String),
 }
 
 impl fmt::Display for RecordError {
@@ -74,6 +81,8 @@ impl fmt::Display for RecordError {
         match self {
             RecordError::Io(msg) => write!(f, "record I/O error: {msg}"),
             RecordError::Parse(msg) => write!(f, "record parse error: {msg}"),
+            RecordError::Text(msg) => write!(f, "text error: {msg}"),
+            RecordError::Script(msg) => write!(f, "script error: {msg}"),
             RecordError::WrongGame {
                 mod_id,
                 record,
@@ -118,6 +127,8 @@ pub struct RecordDB {
     deleted_records: BTreeSet<RecordId>,
     provenance: BTreeMap<(RecordId, String), FieldOrigin>,
     conflicts: Vec<ConflictDiagnostic>,
+    /// The talk-table lines the mods add (`text/*.toml`), numbered.
+    talk_lines: Vec<TalkLine>,
 }
 
 struct PendingTwoDaRef {
@@ -293,13 +304,20 @@ enum GffKey {
 }
 
 impl RecordDB {
-    /// Scans `records/*.rec.toml` from `mods` in solved order and builds a merged [`RecordDB`].
+    /// Scans `records/*.rec.toml` from `mods` in solved order and builds a
+    /// merged [`RecordDB`]. It also numbers the talk-table lines of the
+    /// mods' text files (`text/*.toml`) after the lines of `base`'s talk
+    /// table, puts their numbers in place of the text keys in the records,
+    /// and compiles the mods' scripts (`.nss`) against `base` with the
+    /// merged tables.
     pub fn build(
         game: Game,
         index: &DirIndex,
         base: &Resolver,
         mods: &[SolvedMod],
     ) -> Result<Self, RecordError> {
+        let talk_lines = mods_talk_lines(base, mods)?;
+        let numbers = LineNumbers::of(&talk_lines);
         let mut loaded: Vec<(String, Vec<RecordPatch>)> = Vec::new();
         for m in mods {
             let records_dir = m.root.join("records");
@@ -312,13 +330,49 @@ impl RecordDB {
                 let display = format!("{}/records/{rel}", m.manifest.id);
                 let mut parsed =
                     parse_record_file(&full_path, &display).map_err(RecordError::Parse)?;
+                for patch in &mut parsed {
+                    resolve_text_keys(patch, &numbers).map_err(|detail| {
+                        invalid_patch(&m.manifest.id, &patch.source_file, &patch.record, detail)
+                    })?;
+                }
                 mod_patches.append(&mut parsed);
             }
             if !mod_patches.is_empty() {
                 loaded.push((m.manifest.id.clone(), mod_patches));
             }
         }
-        Self::build_from_patches(game, index, base, mods, &loaded)
+        let mut db = Self::build_from_patches(game, index, base, mods, &loaded)?;
+        db.talk_lines = talk_lines;
+        let folders: Vec<(&str, &Path)> = mods
+            .iter()
+            .map(|m| (m.manifest.id.as_str(), m.root.as_path()))
+            .collect();
+        let merged = match db.global_layer() {
+            Some(layer) => base.with_layer(layer),
+            None => base.clone(),
+        };
+        let compiled = compile_mod_scripts(&merged, game, &folders).map_err(RecordError::Script)?;
+        for (resref, bytes) in compiled {
+            db.global_resources
+                .insert((resref, ResType::NCS), bytes.into());
+        }
+        Ok(db)
+    }
+
+    /// The talk-table lines the mods add, numbered after the talk table's
+    /// own lines in load order and by key.
+    pub fn talk_lines(&self) -> &[TalkLine] {
+        &self.talk_lines
+    }
+
+    /// The names of the mods' compiled scripts. Records never make a
+    /// compiled script, so these are the scripts compiled from the mods'
+    /// sources.
+    pub fn scripts(&self) -> impl Iterator<Item = &str> {
+        self.global_resources
+            .keys()
+            .filter(|(_, restype)| *restype == ResType::NCS)
+            .map(|(resref, _)| resref.as_str())
     }
 
     /// Merges already-parsed `(mod_id, patches)` sets in order against `base`.
@@ -579,14 +633,17 @@ impl RecordDB {
             deleted_records,
             provenance: tracker.provenance,
             conflicts: tracker.conflicts,
+            talk_lines: Vec::new(),
         })
     }
 
-    /// Returns whether no merged resources or tombstones exist.
+    /// Returns whether no merged resources, tombstones or talk-table lines
+    /// exist.
     pub fn is_empty(&self) -> bool {
         self.global_resources.is_empty()
             && self.module_resources.is_empty()
             && self.deleted_records.is_empty()
+            && self.talk_lines.is_empty()
     }
 
     /// Game this record database was built for.
@@ -686,8 +743,37 @@ impl RecordDB {
             hasher.update(id.to_string().as_bytes());
             hasher.update(b"\n");
         }
+        if !self.talk_lines.is_empty() {
+            hasher.update(b"talk\n");
+            for line in &self.talk_lines {
+                for part in [line.by.as_bytes(), line.key.as_bytes(), &line.text] {
+                    hasher.update(&(part.len() as u64).to_le_bytes());
+                    hasher.update(part);
+                }
+                hasher.update(&line.strref.to_le_bytes());
+            }
+        }
         *hasher.finalize().as_bytes()
     }
+}
+
+/// The talk-table lines of the text files of `mods`, in load order, each
+/// mod's by key, numbered after the lines of `base`'s talk table and
+/// written in its code page.
+fn mods_talk_lines(base: &Resolver, mods: &[SolvedMod]) -> Result<Vec<TalkLine>, RecordError> {
+    let mut lines = Vec::new();
+    for m in mods {
+        lines.extend(mod_text_lines(&m.root, &m.manifest.id).map_err(RecordError::Text)?);
+    }
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let talk = base.talk.get();
+    let first = talk.as_ref().map_or(0, |talk| talk.entries.len());
+    let first = u32::try_from(first)
+        .map_err(|_| RecordError::Text(format!("the talk table has {first} lines")))?;
+    let page = talk.as_deref().map_or(CodePage::Western, CodePage::of);
+    assign(&lines, first, page).map_err(RecordError::Text)
 }
 
 fn layer_from_parts(
@@ -1349,6 +1435,13 @@ fn update_existing_gff_value(
             *dst = u32::try_from(*i).map_err(|_| format!("`{label}` out of strref range: {i}"))?;
             Ok(())
         }
+        (GffValue::StrRef(dst), FieldValue::Table(map))
+            if map.len() == 1 && map.contains_key("strref") =>
+        {
+            let table = table_to_locstring(map, label)?;
+            *dst = table.strref;
+            Ok(())
+        }
         (GffValue::Float(bits), FieldValue::Float(f)) => {
             *bits = (*f as f32).to_bits();
             Ok(())
@@ -1381,11 +1474,26 @@ fn update_existing_gff_value(
             *loc = table_to_locstring(map, label)?;
             Ok(())
         }
+        (GffValue::LocString(loc), FieldValue::Int(i)) => {
+            loc.strref =
+                u32::try_from(*i).map_err(|_| format!("`{label}` out of strref range: {i}"))?;
+            loc.strings.clear();
+            Ok(())
+        }
         (GffValue::Struct(child), FieldValue::Table(map)) => {
             for (k, v) in map {
                 set_struct_field(child, k, v)?;
             }
             Ok(())
+        }
+        (slot, FieldValue::Table(map))
+            if map.contains_key("strref")
+                && is_locstring_table(map)
+                && !matches!(slot, GffValue::Struct(_)) =>
+        {
+            Err(format!(
+                "`{label}` is not a localized string or a string reference, so it cannot name a talk-table line"
+            ))
         }
         (slot, other) => {
             *slot = new_gff_value(other, label)?;
@@ -1432,7 +1540,7 @@ fn new_gff_value(val: &FieldValue, label: &str) -> Result<GffValue, String> {
     }
 }
 
-fn is_locstring_table(map: &BTreeMap<String, FieldValue>) -> bool {
+pub(crate) fn is_locstring_table(map: &BTreeMap<String, FieldValue>) -> bool {
     !map.is_empty() && map.keys().all(|k| matches!(k.as_str(), "strref" | "text"))
 }
 

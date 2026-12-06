@@ -1045,7 +1045,7 @@ impl Slowed {
                     .seen
                     .is_some_and(|(was, before)| was == id && before != at)
         });
-        if on && snapshot.saber_rules.duel() && blocked {
+        if on && snapshot.saber_rules.perfect_blocks() && blocked {
             self.until = now + f64::from(slow_motion::MS) / 1000.0;
         }
         self.seen = seen;
@@ -1275,7 +1275,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
                     Recorder::new(
                         rate.hz(),
                         last.clone(),
-                        world.level().id(),
+                        world.level(),
                         RECORD_EVERY,
                         world.stance_ids(),
                     )
@@ -1765,7 +1765,7 @@ pub(crate) struct InHand {
 impl InHand {
     /// Under the duel rules, with a lightsaber or a melee blade in hand.
     fn blocks(self) -> bool {
-        self.rules.duel() && self.blade
+        self.rules.block_button() && self.blade
     }
 
     /// What the body `seat` moves holds in `last` (`Snapshot::body`: its own
@@ -1881,7 +1881,7 @@ impl Authority {
                 Recorder::new(
                     self.setup.rate.hz(),
                     after.clone(),
-                    self.world.level().id(),
+                    self.world.level(),
                     RECORD_EVERY,
                     self.world.stance_ids(),
                 )
@@ -3022,8 +3022,13 @@ fn advance(
                 Some(save) => {
                     let seats = authority.last.seats();
                     let tick = authority.last.tick;
-                    let (mut world, mut first) =
-                        crate::play::from_save(&save, &prepared.plan.level, seats, Some(tick))?;
+                    let (mut world, mut first) = crate::play::from_save(
+                        &save,
+                        &prepared.plan.level,
+                        seats,
+                        Some(tick),
+                        authority.world.rule_book(),
+                    )?;
                     // A headless session has no settings, so a save it
                     // loads takes targeted blocks from the environment.
                     let live = matches!(authority.source, Source::Live { .. });

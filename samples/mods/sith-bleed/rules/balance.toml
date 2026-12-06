@@ -1,0 +1,10 @@
+# Force Bleed's own numbers. A mod defines them under its own ID, and the
+# rule book keeps them as `mods.sith-bleed.<key>`.
+#
+# The damage, the period and the duration of the bleeding are in the
+# poison.2da row SITH_BLEED (records/spells.rec.toml), because the impact
+# script applies that row with EffectPoison.
+[mods.sith-bleed]
+# How much more damage, in percent, a lightsaber hit deals to a bleeding
+# target. No engine code reads this number yet. See GAPS.md.
+saber_bonus = 10

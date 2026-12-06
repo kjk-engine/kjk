@@ -344,15 +344,18 @@ pub(crate) fn hurts(
     if facts.toughness.plot || scenery || state.broken(facts) || state.hit_points(facts).is_none() {
         return false;
     }
-    match source {
-        Source::Script { .. } | Source::Death => true,
+    if source.is_scripted() {
+        true
+    } else if source.is_weapon_like() {
         // A script's blow lands locked or not: a bash is asked only of
         // what is locked, an attack of an object of anything that breaks
         // (`script::Thing::breakable`).
-        Source::Weapon { .. } => ordered || party && (state.bashable(facts) || attacked),
+        ordered || party && (state.bashable(facts) || attacked)
+    } else if source.is_blast() {
         // A blast attacks nothing: it breaks only what may be bashed.
-        Source::Blast { .. } => ordered || party && state.bashable(facts),
-        Source::Power { .. } => false,
+        ordered || party && state.bashable(facts)
+    } else {
+        false
     }
 }
 
@@ -398,7 +401,11 @@ fn break_open(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn objects(
     clock: Res<Clock>,
-    (level, rulebook): (Res<Static>, Res<super::RuleBookRes>),
+    (level, rulebook, hooks): (
+        Res<Static>,
+        Res<super::RuleBookRes>,
+        Res<crate::hooks::Hooks>,
+    ),
     mut streams: ResMut<Streams>,
     mut battering: ResMut<Battering>,
     mut battered: ResMut<Battered>,
@@ -492,7 +499,7 @@ pub(super) fn objects(
         if !hurts(&source, &facts, &object.state, party, (ordered, attacked)) {
             // A party member's weapon on a `Plot` placeable it attacks is an
             // attack still: its script runs though it is not hurt.
-            if party && attacked && matches!(source, Source::Weapon { .. }) {
+            if party && attacked && source.is_weapon_like() {
                 battered.0.push(BlowTaken {
                     object: target,
                     by,
@@ -520,12 +527,10 @@ pub(super) fn objects(
         };
         // Lightsabers (and weapons with TSL's Door Sabering) bypass non-plot
         // hardness (TSL's Onderon Sky Ramp force fields have Hardness 125).
-        let saber = matches!(
-            source,
-            Source::Weapon { weapon, .. }
-                if matches!(weapon.delivery, Delivery::Saber(_))
-                    || weapon.traits & weapon_traits::DOOR_SABERING != 0
-        );
+        let saber = source.weapon().is_some_and(|weapon| {
+            matches!(weapon.delivery, Delivery::Saber(_))
+                || weapon.traits & weapon_traits::DOOR_SABERING != 0
+        });
         let hardness = if saber { 0 } else { facts.toughness.hardness };
         let assessed = damage::assess_with_rules(
             &blow,
@@ -535,18 +540,24 @@ pub(super) fn objects(
             level.0.game(),
             &mut streams.authority,
             book,
+            crate::hooks::DamageSite {
+                hooks: &hooks.damage,
+                target,
+                effects: None,
+                now: clock.time_ms,
+            },
         );
-        let worth = match source {
+        let worth = match source.weapon() {
             // TSL's Door Cutting (the plasma torch): a hit takes all its
             // hit points, whatever its hardness.
-            Source::Weapon { weapon, .. } if weapon.traits & weapon_traits::DOOR_CUTTING != 0 => {
+            Some(weapon) if weapon.traits & weapon_traits::DOOR_CUTTING != 0 => {
                 object
                     .state
                     .hit_points(&facts)
                     .map_or(0, |(now, _)| now.max(0))
                     * 100
             }
-            Source::Weapon { .. } | Source::Blast { .. } => assessed
+            _ if source.is_attack() => assessed
                 .damage
                 .saturating_mul(book.interaction.bashing.times),
             _ => assessed.damage,
@@ -555,12 +566,12 @@ pub(super) fn objects(
         // A weapon's blow that its hardness turned is an attack still: its
         // `OnMeleeAttacked` runs (TSL's Peragus med bay door barks for a
         // plasma torch), its `OnDamaged` not.
-        if lost == 0 && !matches!(source, Source::Weapon { .. }) {
+        if lost == 0 && !source.is_weapon_like() {
             continue;
         }
         // A death effect breaks a door without opening it through the
         // opening routine: KOTOR raises the door's `OnDeath` for it instead.
-        let death = matches!(source, Source::Death);
+        let death = source.is_death();
         let opened = broke && {
             let from =
                 attacker.map(|(.., player, _)| math::scale(player.0.origin, collision::UNIT));
@@ -570,7 +581,7 @@ pub(super) fn objects(
         battered.0.push(BlowTaken {
             object: target,
             by,
-            attacked: matches!(source, Source::Weapon { .. }),
+            attacked: source.is_weapon_like(),
             lost,
             broke,
             opened,

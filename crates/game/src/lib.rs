@@ -140,6 +140,7 @@ mod message_log;
 #[cfg(feature = "probes")]
 pub mod minigame_bot;
 mod minigame_view;
+pub mod mod_hooks;
 pub mod model_fx;
 pub mod modules;
 mod motion_proxy;
@@ -171,6 +172,7 @@ mod quad_list;
 mod ragdolls;
 pub mod recoil;
 pub mod report;
+pub mod report_perf;
 pub mod reticle_view;
 pub mod rt_direct;
 pub mod rt_gi;
@@ -683,7 +685,7 @@ pub fn join_session(
         if let Some(sets) = anims.stances().filter(|sets| !sets.is_empty()) {
             data.push(net::handshake::GameFingerprint {
                 game: net::wire::STANCE_GAME.to_string(),
-                digest: sets.digest(),
+                digest: sets.base_digest(),
                 groups: Vec::new(),
             });
         }

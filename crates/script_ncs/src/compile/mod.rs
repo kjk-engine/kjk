@@ -138,11 +138,48 @@ fn compiled(
     catalog: &Catalog,
     leaving: Leaving,
 ) -> Result<(Ncs, Debug), Error> {
+    let items = items(name, source, read)?;
+    code::program(name, &items, catalog, &[], leaving)
+}
+
+/// The items of the script `name` (`source`, its `.nss`) and of the files
+/// it includes, each with the file it is from, as `compile` reads them.
+/// Each file is read and parsed once. `read` gives an include's source by
+/// name.
+pub fn items(
+    name: &str,
+    source: &[u8],
+    read: &dyn Fn(&str) -> Option<Vec<u8>>,
+) -> Result<Vec<(String, parse::Item)>, Error> {
     let mut items = Vec::new();
     let mut seen = BTreeSet::new();
     seen.insert(name.to_ascii_lowercase());
     load(name, source, read, &mut seen, &mut items)?;
-    code::program(name, &items, catalog, leaving)
+    Ok(items)
+}
+
+/// Whether the file `name` among `items` defines `main` or
+/// `StartingConditional`. A file without either is an include, which is
+/// not compiled by itself.
+pub fn defines_entry(name: &str, items: &[(String, parse::Item)]) -> bool {
+    items.iter().any(|(file, item)| {
+        file == name
+            && matches!(item, parse::Item::Function(function)
+                if function.body.is_some()
+                    && matches!(function.name.as_str(), "main" | "StartingConditional"))
+    })
+}
+
+/// Compiles the script `name` from its `items` (`items`), as `compile`
+/// does. `constants` are integer constants the script may name besides
+/// those of `catalog`.
+pub fn compile_items(
+    name: &str,
+    items: &[(String, parse::Item)],
+    catalog: &Catalog,
+    constants: &[(String, i32)],
+) -> Result<Ncs, Error> {
+    code::program(name, items, catalog, constants, Leaving::Clean).map(|(ncs, _)| ncs)
 }
 
 /// What the compiler notes as it writes, by instruction (its place in the

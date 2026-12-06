@@ -1,0 +1,7 @@
+sim = "WillNotRender creature templates start hidden, invisible attackers trigger sneak attacks, and AI minds ignore hidden or unseen invisible foes"
+
+[formats]
+pack = "a creature template carries TSL's WillNotRender (`ObjectData::will_not_render`)."
+
+[migrations]
+pack = "old packs read `will_not_render = false`: no kept companion starts unrendered"

@@ -68,7 +68,36 @@ pub trait Source: Sync {
     fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {
         std::collections::BTreeMap::new()
     }
+
+    /// The power shapes the profile's mods declare (`powers/*.toml`), in
+    /// load order: a `spells.2da` row's label, the shape's name and the
+    /// level. None by default.
+    fn power_shapes(&self) -> Vec<(String, String, u8)> {
+        Vec::new()
+    }
+
+    /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
+    /// in load order, each as a row (`StyleRow`). None by default.
+    fn saber_styles(&self) -> Vec<StyleRow> {
+        Vec::new()
+    }
 }
+
+/// One lightsaber style a mod declares: its ID, its base style's name, its
+/// skeleton, its three multipliers in thousandths (damage, swing time,
+/// block cost), whether a player's character takes it, the templates and
+/// tags of the characters who take it, and the ID of the mod that declares
+/// it with that mod's position in the profile's load order.
+pub type StyleRow = (
+    String,
+    String,
+    String,
+    [u32; 3],
+    bool,
+    Vec<String>,
+    Vec<String>,
+    (String, u32),
+);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModuleIr {
