@@ -42,12 +42,12 @@ struct Shell {
 const HOLOGRAM_LUMINANCE: vec3<f32> = vec3<f32>(0.30, 0.59, 0.11);
 
 fn shade(in: VertexOutput) -> vec4<f32> {
-#ifdef GLOW_MASK
+@if(GLOW_MASK) {
     // The target glow's mask (`target_glow`): red and green as the tint
     // has them, blue and alpha times the surface's distance from the camera.
     let far = distance(in.world_position.xyz, view.world_position);
     return vec4<f32>(tint.rg, tint.b * far, tint.a * far);
-#endif
+}
     // A distortion (`push.y` set): the scene behind, displaced by the
     // executable's ring texture alone (`ring_distort.wesl`).
     if shell.push.y > 0.0 {

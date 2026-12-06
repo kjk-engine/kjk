@@ -2899,6 +2899,7 @@ fn draw(
                 "range": framing.range,
                 "height": framing.height,
                 "shoulder": framing.shoulder,
+                "swapped": view.swapped,
                 "fov": framing.fov,
                 "eye_height": at.state.eye_height,
                 "view": at.view,
