@@ -96,7 +96,13 @@ const GIVE_YAW_DEG: f32 = 4.2;
 /// stand for the camera to hold still, the reticle alone moving: one
 /// standing next to the enemy before. Further out, the camera turns onto
 /// it.
-const SWAP_HOLD_DEG: f32 = 15.0;
+const SWAP_HOLD_DEG: f32 = 25.0;
+
+/// How much longer than the view's turn onto an object stepped to
+/// (`target_view::turn_ms`) the camera's turn onto another enemy takes, and
+/// the least it takes (ms): a slower glide, never a flick.
+const SWAP_TURN_SLOWER: f32 = 2.0;
+const SWAP_TURN_LEAST_MS: f32 = 350.0;
 const GIVE_PITCH_DEG: f32 = 4.0;
 
 /// How fast the character turns across the screen onto the enemy: this
@@ -828,8 +834,8 @@ fn steer(
     // camera's line takes the reticle alone, and the camera holds still
     // (`LockOn::holding`). One further out, or one held for that drifts
     // past it, is turned onto as the view turns onto an object stepped to:
-    // speeding up to halfway and slowing after, over the same time for the
-    // turn (`target_view::turn_ms`). Back inside the give, the camera
+    // speeding up to halfway and slowing after, at half the view's speed
+    // (`SWAP_TURN_SLOWER`, at least `SWAP_TURN_LEAST_MS`). Back inside the give, the camera
     // follows as before.
     let swapped = lock.swaps != swaps_before;
     if swapped {
@@ -839,7 +845,8 @@ fn steer(
         && ((swapped && !lock.holding) || (lock.holding && off.abs() > SWAP_HOLD_DEG));
     if turn_now {
         lock.holding = false;
-        let span = crate::target_view::turn_ms(Vec2::new(off, 0.0));
+        let span = (crate::target_view::turn_ms(Vec2::new(off, 0.0)) * SWAP_TURN_SLOWER)
+            .max(SWAP_TURN_LEAST_MS);
         lock.camera_turn = Some((camera_yaw, span, 0.0));
     }
     if lock.holding && off.abs() <= GIVE_YAW_DEG {
