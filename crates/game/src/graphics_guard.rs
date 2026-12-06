@@ -48,6 +48,76 @@ impl Plugin for GraphicsGuardPlugin {
                     .after(crate::ui_view::Stepped)
                     .before(crate::settings::apply),
             );
+        if let Some(slow) = world_slow() {
+            app.insert_resource(slow).add_systems(Last, slow_world);
+        }
+    }
+}
+
+/// `KJK_WORLD_SLOW_MS` makes every frame that draws the world take that
+/// many more milliseconds, for a test of the menu beside a world that
+/// draws slowly on a machine where it does not. A second number after a
+/// colon, as in `50:150`, is the delay once a setting changed in the menu,
+/// so that the change is the slow one. While the menu is docked, the run
+/// logs the time of every frame.
+fn world_slow() -> Option<WorldSlow> {
+    let value = std::env::var("KJK_WORLD_SLOW_MS").ok()?;
+    let ms = |text: &str| -> Option<std::time::Duration> {
+        let ms = text.trim().parse::<f32>().ok()?;
+        Some(std::time::Duration::from_secs_f32(ms.max(0.0) / 1000.0))
+    };
+    let (before, after) = match value.split_once(':') {
+        Some((before, after)) => (ms(before)?, ms(after)?),
+        None => (ms(&value)?, ms(&value)?),
+    };
+    Some(WorldSlow {
+        before,
+        after,
+        revision: None,
+    })
+}
+
+#[derive(Resource)]
+struct WorldSlow {
+    before: std::time::Duration,
+    after: std::time::Duration,
+    /// The settings' revision when the menu first docked.
+    revision: Option<u32>,
+}
+
+fn slow_world(
+    mut slow: ResMut<WorldSlow>,
+    ui: Option<Res<Ui>>,
+    cameras: Query<&Camera, crate::lifecycle_view::SceneCamera>,
+    (mut drew, mut last): (Local<bool>, Local<Option<std::time::Instant>>),
+) {
+    // The main loop's own clock: `Time<Real>` takes its instants from the
+    // render thread, so its frames do not match the main loop's one to one.
+    let now = std::time::Instant::now();
+    let took = last
+        .replace(now)
+        .map_or(0.0, |last| (now - last).as_secs_f32());
+    let docked = ui
+        .as_ref()
+        .is_some_and(|ui| world_docked(ui) || ui.stack.has(KEEP_SETTINGS));
+    if docked && let Some(ui) = &ui {
+        slow.revision.get_or_insert(ui.settings_revision);
+    }
+    let changed = ui
+        .as_ref()
+        .zip(slow.revision)
+        .is_some_and(|(ui, revision)| ui.settings_revision != revision);
+    if docked {
+        info!(
+            target: "menu_frames",
+            "frame {:.1} ms{}",
+            took * 1000.0,
+            if *drew { " world" } else { "" }
+        );
+    }
+    *drew = cameras.iter().any(|camera| camera.is_active);
+    if *drew {
+        std::thread::sleep(if changed { slow.after } else { slow.before });
     }
 }
 
