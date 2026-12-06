@@ -1753,68 +1753,79 @@ pub fn blackout_holds_attack_probes() -> Checks {
     )]
 }
 
+/// The name of the dialog whose only reply says nothing.
+const SILENT_REPLY: &str = "probe_silent_reply";
+
+/// A world in which the player has just picked the first reply of `dialog`
+/// in a conversation with a creature. Returns the world, the tick of the
+/// pick and the snapshot after it. `SILENT_REPLY` is a dialog whose reply
+/// says nothing.
+fn after_pick(dialog: &str) -> Result<(SimWorld, u64, Snapshot), String> {
+    let owner = ObjectData::creature("owner", "owner", by_entry(1.5, 0.0), Sheet::commoner());
+    let lib = if dialog == SILENT_REPLY {
+        let mut silent_dlg = talking(0, "");
+        silent_dlg.replies[0].text.strref = u32::MAX;
+        silent_dlg.replies[0].text.strings.clear();
+        let mut extra = BTreeMap::new();
+        extra.insert(SILENT_REPLY.to_string(), silent_dlg);
+        crate::probe::library::<&str>(CATALOG, []).with_dialogues(extra, BTreeMap::new())
+    } else {
+        library()
+    };
+    let (mut world, first) = world_with(vec![owner], None, lib)?;
+    let owner = id_of(&mut world, first)?;
+    let mut tick = 1;
+    let mut still = TickInput::default();
+    still.insert(Seat(0), Command::default());
+    let player = step(&mut world, tick, &still)
+        .body(Seat(0))
+        .map(|entity| entity.id.0)
+        .ok_or("no player")?;
+    let mut state = world.script_state().clone();
+    state.talk.asked.push(Start {
+        owner: ObjectId(owner),
+        pc: ObjectId(player),
+        asker: ObjectId(player),
+        dialog: dialog.into(),
+        bark: false,
+        cue: None,
+        after_talk: None,
+    });
+    world.set_script_state(state);
+    tick += 1;
+    let mut last = step(&mut world, tick, &still);
+    for _ in 0..ANSWER_STEPS {
+        if last
+            .talk
+            .conversations
+            .first()
+            .is_some_and(|c| c.until_ms == u64::MAX && !c.replies.is_empty())
+        {
+            break;
+        }
+        tick += 1;
+        last = step(&mut world, tick, &still);
+    }
+    let mut pick_cmd = TickInput::default();
+    pick_cmd.insert(
+        Seat(0),
+        Command {
+            reply: answer(0, Pick::Reply(0)),
+            ..Command::default()
+        },
+    );
+    tick += 1;
+    let after = step(&mut world, tick, &pick_cmd);
+    Ok((world, tick, after))
+}
+
 /// A single-player reply pick records `Told::picked` (even when it immediately
 /// ends the conversation) and round-trips through snapshot wire encoding, while a
 /// silent reply leaves `picked` empty.
 pub fn single_player_pick_records_reply_probes() -> Checks {
     let make =
         |dialog: &str| -> Result<(Option<crate::script::dialogue::PickedReply>, bool), String> {
-            let owner =
-                ObjectData::creature("owner", "owner", by_entry(1.5, 0.0), Sheet::commoner());
-            let lib = if dialog == "probe_silent_reply" {
-                let mut silent_dlg = talking(0, "");
-                silent_dlg.replies[0].text.strref = u32::MAX;
-                silent_dlg.replies[0].text.strings.clear();
-                let mut extra = BTreeMap::new();
-                extra.insert("probe_silent_reply".to_string(), silent_dlg);
-                crate::probe::library::<&str>(CATALOG, []).with_dialogues(extra, BTreeMap::new())
-            } else {
-                library()
-            };
-            let (mut world, first) = world_with(vec![owner], None, lib)?;
-            let owner = id_of(&mut world, first)?;
-            let mut tick = 1;
-            let mut still = TickInput::default();
-            still.insert(Seat(0), Command::default());
-            let player = step(&mut world, tick, &still)
-                .body(Seat(0))
-                .map(|entity| entity.id.0)
-                .ok_or("no player")?;
-            let mut state = world.script_state().clone();
-            state.talk.asked.push(Start {
-                owner: ObjectId(owner),
-                pc: ObjectId(player),
-                asker: ObjectId(player),
-                dialog: dialog.into(),
-                bark: false,
-                cue: None,
-                after_talk: None,
-            });
-            world.set_script_state(state);
-            tick += 1;
-            let mut last = step(&mut world, tick, &still);
-            for _ in 0..ANSWER_STEPS {
-                if last
-                    .talk
-                    .conversations
-                    .first()
-                    .is_some_and(|c| c.until_ms == u64::MAX && !c.replies.is_empty())
-                {
-                    break;
-                }
-                tick += 1;
-                last = step(&mut world, tick, &still);
-            }
-            let mut pick_cmd = TickInput::default();
-            pick_cmd.insert(
-                Seat(0),
-                Command {
-                    reply: answer(0, Pick::Reply(0)),
-                    ..Command::default()
-                },
-            );
-            tick += 1;
-            let after = step(&mut world, tick, &pick_cmd);
+            let (_, _, after) = after_pick(dialog)?;
             let picked = after.talk.picked.clone();
             let mut out = crate::wire::Writer::default();
             after.talk.encode(&mut out);
@@ -1826,7 +1837,7 @@ pub fn single_player_pick_records_reply_probes() -> Checks {
             Ok((picked, round_trip))
         };
 
-    let res = (make("probe_talk"), make("probe_silent_reply"));
+    let res = (make("probe_talk"), make(SILENT_REPLY));
     vec![match res {
         (Ok((Some(picked), true)), Ok((None, true))) => (
             "single_player_pick_records_reply",
@@ -1840,6 +1851,56 @@ pub fn single_player_pick_records_reply_probes() -> Checks {
             Err(format!("{other:?}")),
         ),
     }]
+}
+
+/// A recording that starts after the player picked a reply replays to its
+/// own hashes. The recording is started from the world after the pick, 50
+/// more ticks are recorded with a hash after each, and the recording is
+/// written to bytes and read back before it is replayed. The script state's
+/// bytes do not carry the reply last picked (`Talk::picked`), and the
+/// snapshot does (`Told::picked`), so the replayed world must take the
+/// reply from its start snapshot. One case picks a reply that is said, and
+/// one picks a reply that says nothing, which records no pick.
+pub fn picked_reply_survives_recording_probes() -> Checks {
+    const TICKS: u64 = 50;
+    let replayed = |dialog: &str, picks: bool| -> Result<String, String> {
+        let (mut world, tick, start) = after_pick(dialog)?;
+        if start.talk.picked.is_some() != picks {
+            return Err(format!("the start shows the pick {:?}", start.talk.picked));
+        }
+        let level = world.level().clone();
+        let mut recorder =
+            crate::Recorder::new(1000 / MSEC, start, &level, 1, world.stance_ids())
+                .with_script(world.script_state().clone());
+        let mut still = TickInput::default();
+        still.insert(Seat(0), Command::default());
+        let mut last = None;
+        for tick in tick + 1..=tick + TICKS {
+            let after = step(&mut world, tick, &still);
+            recorder.record(MSEC, &still, &after);
+            last = Some(after);
+        }
+        let recording = recorder.finish(&last.ok_or("no tick recorded")?);
+        let read = crate::Recording::decode(&recording.encode()).map_err(|e| e.to_string())?;
+        match read.play(&level) {
+            Ok(_) => Ok(format!("{TICKS} ticks replayed as recorded")),
+            Err(divergence) => Err(format!(
+                "the replay diverged by tick {} ({:?})",
+                divergence.tick, divergence.reason
+            )),
+        }
+    };
+    [
+        ("recording_after_a_picked_reply_replays", "probe_talk", true),
+        (
+            "recording_after_a_silent_reply_replays",
+            SILENT_REPLY,
+            false,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, dialog, picks)| (name, replayed(dialog, picks)))
+    .collect()
 }
 
 /// T3 probe: a non-staged DLG entry with zero replies speaks as a bark without

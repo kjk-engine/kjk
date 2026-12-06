@@ -671,6 +671,15 @@ pub fn droid(entity: &EntityState, objects: &Instances) -> bool {
     sheet(entity, objects).race == sim::combat::sheet::races::DROID
 }
 
+/// Whether a character puts its weapons away out of a fight
+/// (`Hands::carries`). A seat's own character does, and so does every
+/// party member, whether a player leads it or plays it. Everyone else holds
+/// their weapons in hand all the time (issue 1070: Carth held his blasters
+/// out of a fight).
+fn carries(entity: &EntityState, snapshot: &Snapshot) -> bool {
+    matches!(entity.kind, Kind::Avatar(_)) || snapshot.in_party(entity) || snapshot.played(entity)
+}
+
 pub fn entity(snapshot: &Snapshot, id: SimId) -> Option<&EntityState> {
     snapshot
         .entities
@@ -3071,9 +3080,8 @@ impl Cast {
                 self.members.insert(entity.id, None);
                 continue;
             };
-            let carries = matches!(entity.kind, Kind::Avatar(_));
             let hands = self.fit(
-                (entity.id, carries, droid),
+                (entity.id, carries(entity, snapshot), droid),
                 &mut body,
                 scene,
                 models,
@@ -3143,6 +3151,8 @@ impl Cast {
     /// else its own. Its figure carries on in the new body, which its
     /// weapons now hang from; the body it leaves is hidden (its own kept for
     /// when the disguise comes off). The dead keep the body they fell in.
+    /// A character that joins or leaves the party keeps its body, which is
+    /// fitted again for where its weapons go out of a fight (`carries`).
     pub fn disguise<'v>(
         &mut self,
         (snapshot, level): (&Snapshot, &sim::Level),
@@ -3160,7 +3170,11 @@ impl Cast {
             };
             let wanted = worn(id).filter(|view| models.get(view.body).is_some_and(Option::is_some));
             let wears = member.own.as_ref().map(|_| member.body.model);
-            if wears == wanted.map(|view| view.body) || entity.fighter.is_some_and(|f| f.dead()) {
+            let carries = carries(entity, snapshot);
+            let same_body = wears == wanted.map(|view| view.body);
+            if (same_body && self.holdings.carries(id).is_none_or(|was| was == carries))
+                || entity.fighter.is_some_and(|f| f.dead())
+            {
                 continue;
             }
             let Some(Some(mut member)) = self.members.remove(&id) else {
@@ -3168,12 +3182,24 @@ impl Cast {
             };
             let sheet = sheet(entity, &objects);
             let droid = droid(entity, &objects);
+            if same_body {
+                let hands = self.fit(
+                    (id, carries, droid),
+                    &mut member.body,
+                    scene,
+                    models,
+                    hitboxes,
+                );
+                self.holdings.rehang(id, &sheet, hands, commands);
+                self.grip(&mut member.body, id);
+                self.members.insert(id, Some(member));
+                continue;
+            }
             let body = match wanted {
                 Some(view) => self.body_in(view, droid, scene, models, commands),
                 None => member.own.take(),
             };
             if let Some(mut body) = body {
-                let carries = matches!(entity.kind, Kind::Avatar(_));
                 let hands = self.fit((id, carries, droid), &mut body, scene, models, hitboxes);
                 self.holdings.rehang(id, &sheet, hands, commands);
                 self.grip(&mut body, id);
@@ -3663,8 +3689,8 @@ impl Cast {
     /// locations' (into `hitboxes`) and its `camerahook`, the body model's
     /// else the one of the head hung on it (`models` the scene's, by
     /// index); and the hands its weapons hang from, and where it carries one
-    /// not in hand if it `carries` (the players' characters; everyone
-    /// else's stay in hand, `Hands::carries`). A `droid`'s head, or one its
+    /// not in hand if it `carries` (the players' characters and their
+    /// party; everyone else's stay in hand, `Hands::carries`). A `droid`'s head, or one its
     /// models name as a helmet (`bolt_hits::armoured_head`), is armour, and
     /// bolts may burn it (`Hitboxes::1`).
     fn fit(

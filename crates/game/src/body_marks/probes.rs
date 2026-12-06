@@ -362,6 +362,8 @@ fn body() -> (Vec<Posed>, Assets<Mesh>) {
             skin: None,
             head_vertex: head_weighted(&joints, &weights, &[false, true]),
             at: trunk_at,
+            source_bound: None,
+            follow_bones: false,
             head_mesh: false,
         },
         Posed {
@@ -370,6 +372,8 @@ fn body() -> (Vec<Posed>, Assets<Mesh>) {
             skin: None,
             head_vertex: vec![false; head_at.len()],
             at: head_at,
+            source_bound: None,
+            follow_bones: false,
             head_mesh: true,
         },
     ];

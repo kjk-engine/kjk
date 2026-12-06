@@ -610,6 +610,20 @@ impl Kit {
         }
     }
 
+    /// The lightsaber drawn with `hand`'s weapon, if any. It is that hand's
+    /// own lightsaber. When that hand holds another blade, it is the other
+    /// hand's lightsaber, because two blades always fight in the dual style
+    /// and both are drawn and lit together (`blades::slots`). A lightsaber in
+    /// the left hand beside a vibroblade in the right hums and sounds as a
+    /// lightsaber (issue 1067).
+    pub fn saber(&self, hand: u8) -> Option<Blade> {
+        let blade = self.blade(hand)?;
+        if blade.saber {
+            return Some(blade);
+        }
+        self.blade(1 - hand.min(1)).filter(|other| other.saber)
+    }
+
     /// The style `hand`'s blade forces: the staff for a two-bladed one, the
     /// dual style when the other hand holds a blade too; `None` for one
     /// single blade, which fights in any style it has.
