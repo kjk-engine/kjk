@@ -2882,14 +2882,11 @@ pub fn file_probes() -> sim::probe::Checks {
 
 /// The graphics menu splits every value of `display.msaa` into a method
 /// and a tier (`ui::screens::graphics`). It knows exactly the values the
-/// game has (`temporal::CHOICES`).
+/// game has (`temporal::choices`).
 #[cfg(feature = "probes")]
 fn antialias_values_probe() -> Result<String, String> {
-    let game: Vec<&str> = crate::temporal::CHOICES
-        .iter()
-        .map(|(_, value)| *value)
-        .collect();
-    let mut menu = ui::screens::graphics::ANTIALIAS_VALUES.to_vec();
+    let game: Vec<&str> = crate::temporal::choices().map(|(_, value)| value).collect();
+    let mut menu = ui::antialias::VALUES.to_vec();
     let mut sorted = game.clone();
     sorted.sort_unstable();
     menu.sort_unstable();

@@ -2,6 +2,7 @@
 //! in, a draw list and intents out. `probes` holds the checks the approved
 //! test `gui_layouts` runs.
 
+pub mod antialias;
 pub mod assets;
 pub mod catalogue;
 pub mod components;

@@ -41,6 +41,7 @@ use std::collections::BTreeMap;
 
 use fmt_odyssey::gui::{Control, Gui, Rect};
 
+use crate::antialias::{self, DLSS, FSR, TAA, lowest_tier, tiered};
 use crate::draw::Textures;
 use crate::input::Key;
 use crate::intent::{GuiSound, Intent};
@@ -559,7 +560,7 @@ const VOLUMETRICS: &[(&str, &str)] = &[
 /// The anti-aliasing's methods, as the Anti-Aliasing row names them.
 /// FSR comes after TAA because both work on every graphics card, and DLAA
 /// and DLSS need an NVIDIA one.
-const METHODS: [&str; 7] = [
+const METHODS: [&str; antialias::METHODS] = [
     strings::ANTI_ALIASING_OFF,
     strings::ANTI_ALIASING_2X,
     strings::ANTI_ALIASING_4X,
@@ -568,124 +569,20 @@ const METHODS: [&str; 7] = [
     strings::ANTI_ALIASING_DLAA,
     strings::ANTI_ALIASING_DLSS,
 ];
-const OFF: usize = 0;
-const TAA: usize = 3;
-const FSR: usize = 4;
-const DLAA: usize = 5;
-const DLSS: usize = 6;
-
-/// Every value of `display.msaa`, as `game::temporal` names them.
-pub const ANTIALIAS_VALUES: [&str; 18] = [
-    "1",
-    "2",
-    "4",
-    "taa",
-    "taa_quality",
-    "taa_balanced",
-    "taa_performance",
-    "taa_ultra_performance",
-    "dlaa",
-    "dlss_quality",
-    "dlss_balanced",
-    "dlss_performance",
-    "dlss_ultra_performance",
-    "fsr_native",
-    "fsr_quality",
-    "fsr_balanced",
-    "fsr_performance",
-    "fsr_ultra_performance",
-];
 
 /// The upscaling's tiers, as the Upscaling Quality row names them. TAA
 /// and FSR have every tier, and DLSS has every tier but Native.
-const TIERS: [&str; 5] = [
+const TIERS: [&str; antialias::TIERS] = [
     strings::UPSCALING_NATIVE,
     strings::UPSCALING_QUALITY,
     strings::UPSCALING_BALANCED,
     strings::UPSCALING_PERFORMANCE,
     strings::UPSCALING_ULTRA_PERFORMANCE,
 ];
-const TIER_NAMES: [&str; 5] = [
-    "",
-    "_quality",
-    "_balanced",
-    "_performance",
-    "_ultra_performance",
-];
 
-/// The value of `display.msaa` as the game reads it (`game::temporal`):
-/// `off` is `1`, and anything unknown is `4`.
-fn antialias(vm: &ViewModel) -> &str {
-    let value = setting(vm, ANTIALIAS).trim();
-    if value.eq_ignore_ascii_case("off") {
-        return "1";
-    }
-    if ANTIALIAS_VALUES.contains(&value) {
-        value
-    } else {
-        "4"
-    }
-}
-
-/// Whether `method` has upscaling tiers: TAA, FSR and DLSS.
-fn tiered(method: usize) -> bool {
-    matches!(method, TAA | FSR | DLSS)
-}
-
-/// The lowest tier `method` has. DLSS has no Native.
-fn lowest_tier(method: usize) -> usize {
-    usize::from(method == DLSS)
-}
-
-/// The method and the tier `display.msaa`'s `value` is. Every value maps
-/// onto exactly one pair. A method with no tiers has tier 0.
-fn method_and_tier(value: &str) -> (usize, usize) {
-    let tier = |rest: &str| {
-        TIER_NAMES
-            .iter()
-            .position(|tier| *tier == rest)
-            .unwrap_or(0)
-    };
-    match value {
-        "1" => (OFF, 0),
-        "2" => (1, 0),
-        "4" => (2, 0),
-        "dlaa" => (DLAA, 0),
-        "fsr_native" => (FSR, 0),
-        _ => match (value.strip_prefix("taa"), value.strip_prefix("fsr")) {
-            (Some(rest), _) => (TAA, tier(rest)),
-            (_, Some(rest)) => (FSR, tier(rest)),
-            _ => (DLSS, tier(value.strip_prefix("dlss").unwrap_or("")).max(1)),
-        },
-    }
-}
-
-/// The value of `display.msaa` for `method` at `tier`. DLSS at Native is
-/// DLSS at Quality.
-fn antialias_value(method: usize, tier: usize) -> String {
-    match method {
-        OFF => "1".into(),
-        1 => "2".into(),
-        2 => "4".into(),
-        TAA => format!("taa{}", TIER_NAMES[tier]),
-        FSR if tier == 0 => "fsr_native".into(),
-        FSR => format!("fsr{}", TIER_NAMES[tier]),
-        DLAA => "dlaa".into(),
-        _ => format!("dlss{}", TIER_NAMES[tier.max(1)]),
-    }
-}
-
-/// Every value of `display.msaa` that does not come back the same after
-/// being split into a method and a tier and joined again.
-pub fn antialias_round_trip_faults() -> Vec<String> {
-    ANTIALIAS_VALUES
-        .iter()
-        .filter(|value| {
-            let (method, tier) = method_and_tier(value);
-            antialias_value(method, tier) != **value
-        })
-        .map(|value| value.to_string())
-        .collect()
+/// The value of `display.msaa` as the game reads it (`antialias::normal`).
+fn antialias(vm: &ViewModel) -> &'static str {
+    antialias::normal(setting(vm, ANTIALIAS))
 }
 
 fn classic_lighting(vm: &ViewModel) -> bool {
@@ -741,7 +638,7 @@ fn lock(vm: &ViewModel, row: &Row) -> Option<&'static str> {
     let needs = |can: bool, why: &'static str| (!can).then_some(why);
     match (row.key, row.kind) {
         (ANTIALIAS, Kind::Tier) => needs(
-            tiered(method_and_tier(antialias(vm)).0),
+            tiered(antialias::split(antialias(vm)).0),
             strings::NEEDS_UPSCALER,
         ),
         (SHARPENING, _) => needs(temporal(vm), strings::NEEDS_TEMPORAL),
@@ -931,7 +828,7 @@ impl Graphics {
             over: false,
             placed: false,
             moving: None,
-            tier: method_and_tier(antialias(vm)).1,
+            tier: antialias::split(antialias(vm)).1,
             desc_room: Under::default(),
         }
     }
@@ -1021,7 +918,7 @@ impl Graphics {
     /// The upscaling tier the Upscaling Quality row shows: that of TAA,
     /// FSR or DLSS, or the one kept while another method is chosen.
     fn tier(&self, vm: &ViewModel) -> usize {
-        match method_and_tier(antialias(vm)) {
+        match antialias::split(antialias(vm)) {
             (method, tier) if tiered(method) => tier,
             _ => self.tier,
         }
@@ -1052,7 +949,7 @@ impl Graphics {
                 || setting(vm, "display.size").replacen('x', " x ", 1),
                 |(_, choice)| size_name(choice),
             ),
-            Kind::Method => match method_and_tier(antialias(vm)).0 {
+            Kind::Method => match antialias::split(antialias(vm)).0 {
                 FSR if vm.fsr_failed => strings::ANTI_ALIASING_FSR_FAILED.to_string(),
                 method => METHODS[method].to_string(),
             },
@@ -1105,7 +1002,7 @@ impl Graphics {
             }
             Kind::Toggle(default) => set((!set_or(vm, row.key, default)).to_string()),
             Kind::Method => {
-                let (method, tier) = method_and_tier(antialias(vm));
+                let (method, tier) = antialias::split(antialias(vm));
                 if tiered(method) {
                     self.tier = tier_left(method, tier, self.tier);
                 }
@@ -1117,12 +1014,12 @@ impl Graphics {
                         (method + by) % count
                     })
                     .filter(|next| wraps || (*next < method) == back)
-                    .map(|next| antialias_value(next, tier))
+                    .map(|next| antialias::join(next, tier))
                     .find(|value| offered(vm, ANTIALIAS, value));
                 next.is_some_and(set)
             }
             Kind::Tier => {
-                let (method, tier) = method_and_tier(antialias(vm));
+                let (method, tier) = antialias::split(antialias(vm));
                 let lowest = lowest_tier(method);
                 let count = TIERS.len();
                 let next = (1..count)
@@ -1132,12 +1029,12 @@ impl Graphics {
                     })
                     .filter(|next| *next >= lowest)
                     .filter(|next| wraps || (*next < tier) == back)
-                    .find(|next| offered(vm, ANTIALIAS, &antialias_value(method, *next)));
+                    .find(|next| offered(vm, ANTIALIAS, &antialias::join(method, *next)));
                 let Some(next) = next else {
                     return false;
                 };
                 self.tier = next;
-                set(antialias_value(method, next))
+                set(antialias::join(method, next))
             }
             Kind::WindowMode => {
                 let Some((at, choice)) = self.display(vm) else {
@@ -1226,11 +1123,11 @@ impl Graphics {
         };
         let mut parts: Vec<String> = lock(vm, row).map(str::to_string).into_iter().collect();
         let value = antialias(vm);
-        let (method, tier) = method_and_tier(value);
+        let (method, tier) = antialias::split(value);
         if row.key == ANTIALIAS && method == FSR && vm.fsr_failed {
             parts.push(strings::fsr_failed_help(
                 antialias_label(value),
-                antialias_label(&antialias_value(TAA, tier)),
+                antialias_label(&antialias::join(TAA, tier)),
             ));
         }
         if vm.graphics_reverted {

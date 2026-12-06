@@ -2174,7 +2174,7 @@ pub(super) fn display_options() -> Vec<Check> {
     bumped.step(&mut bumped_assets, &plain, &keys(&[Key::NextTab]));
     let bumped_to = words(&bumped, &plain, "LBL_NAME0");
 
-    let antialias = crate::screens::graphics::antialias_round_trip_faults();
+    let antialias = crate::antialias::round_trip_faults();
     let four = vm_with(&[("display.msaa", "4")]);
     let balanced_first = || vm_with(&[("display.msaa", "taa_balanced")]);
     let method_steps = [
@@ -2376,7 +2376,7 @@ pub(super) fn display_options() -> Vec<Check> {
                 expect(
                     &format!("each anti-aliasing value is a method and a tier and back: {antialias:?}"),
                     antialias.is_empty()
-                        && (crate::screens::graphics::ANTIALIAS_VALUES.iter())
+                        && (crate::antialias::VALUES.iter())
                             .filter(|value| value.starts_with("fsr_"))
                             .count()
                             == 5,
