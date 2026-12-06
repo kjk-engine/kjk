@@ -90,7 +90,7 @@ mod gait;
 pub mod glow_shell;
 pub mod going_view;
 mod gpu_load;
-mod graphics_guard;
+pub mod graphics_guard;
 pub mod grapple_view;
 pub mod grass;
 mod grenade_view;

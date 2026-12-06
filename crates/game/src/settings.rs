@@ -1411,6 +1411,11 @@ pub(crate) fn file() -> Option<PathBuf> {
         .or_else(|| folder().map(|folder| folder.join("settings.json")))
 }
 
+/// The key whose value, a JSON map of settings, sets each of them as it
+/// is, with no preset bundling or naming. Undo in the "Keep these
+/// settings?" box puts the settings back with it (`graphics_guard`).
+pub const RESTORE: &str = "restore";
+
 /// Graphics keys managed by `display.preset`; changing any of them manually
 /// flips `display.preset` to `"custom"`.
 const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
@@ -1571,6 +1576,21 @@ impl Settings {
         self.values != saved
     }
 
+    /// Whether each of `keys` the preset bundles still holds the preset's
+    /// value. Custom holds whatever they hold.
+    fn preset_holds(&self, keys: &[&str]) -> bool {
+        let mut preset = Settings {
+            values: self.values.clone(),
+            path: None,
+            held_rules: None,
+        };
+        let named = self.value("display.preset").unwrap_or("custom");
+        !preset.apply_graphics_preset(named)
+            || (keys.iter())
+                .filter(|key| BUNDLED_GRAPHICS_KEYS.contains(key))
+                .all(|key| preset.value(key) == self.value(key))
+    }
+
     /// Applies a curated graphics preset (`classic`, `low`, `medium`, `high`,
     /// `ultra`); `"custom"` changes nothing else.
     ///
@@ -1700,6 +1720,16 @@ impl Settings {
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
+        if key == RESTORE {
+            match serde_json::from_str::<BTreeMap<String, String>>(value) {
+                Ok(values) => {
+                    self.values.extend(values);
+                    self.save();
+                }
+                Err(error) => warn!("{RESTORE}: {error}"),
+            }
+            return;
+        }
         if key == "display.preset" {
             if self.apply_graphics_preset(value) || value == "custom" {
                 self.values.insert(key.into(), value.into());
@@ -1761,6 +1791,9 @@ impl Settings {
                 for name in page_keys(page) {
                     self.values
                         .insert(name.to_string(), defaults[*name].clone());
+                }
+                if !self.preset_holds(page_keys(page)) {
+                    self.values.insert("display.preset".into(), "custom".into());
                 }
             }
             (name, key)

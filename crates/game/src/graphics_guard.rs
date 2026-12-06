@@ -34,7 +34,6 @@ use crate::ui_view::{Ui, UiIntents, world_docked};
 /// `KJK_KEEP_ASK_AT` sets another, for a test run on a machine no setting
 /// slows down. A release build has no probes, so it never reads it.
 const SLOWER: f32 = 2.0;
-const PRESET: &str = "display.preset";
 
 fn slower() -> f32 {
     #[cfg(feature = "probes")]
@@ -191,20 +190,18 @@ struct Change {
 /// them (`settings::page_keys`).
 const GRAPHICS_PAGES: &str = "options_graphics_";
 
-/// The settings that put back `before`, for each one that `now` has
-/// changed. The preset goes last, so that a preset put back sets the
-/// settings it bundles, and a Custom one keeps those put back before it.
-fn undone(
-    before: BTreeMap<String, String>,
-    now: &BTreeMap<String, String>,
-) -> impl Iterator<Item = Intent> {
-    let (preset, rest): (Vec<_>, Vec<_>) = before
+/// The setting that puts back `before`, for each one that `now` has
+/// changed. They are set as they were, all at once, so that a preset put
+/// back does not bundle its settings over the others put back.
+pub fn undone(before: BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<Intent> {
+    let back: BTreeMap<String, String> = before
         .into_iter()
         .filter(|(key, value)| now.get(key).is_some_and(|now| now != value))
-        .partition(|(key, _)| key == PRESET);
-    rest.into_iter()
-        .chain(preset)
-        .map(|(key, value)| Intent::Setting(key, value))
+        .collect();
+    (!back.is_empty()).then(|| {
+        let values = serde_json::to_string(&back).expect("strings serialize");
+        Intent::Setting(crate::settings::RESTORE.into(), values)
+    })
 }
 
 /// Whether `times` are enough to judge by: `FRAMES` of them, or
@@ -341,43 +338,66 @@ fn guard(
     }
 }
 
-/// Undo after a preset puts back every graphics setting the preset
-/// changed, and a Custom preset with them, not the preset's name alone.
+/// Undo puts back every graphics setting as it was before the change: after
+/// a preset, and after a change made while the settings held other values
+/// than their preset bundles. Defaults on a tab names Custom as the preset
+/// once the settings no longer hold its bundle.
 #[cfg(feature = "probes")]
 pub(crate) fn undo_probe() -> Result<String, String> {
-    let mut settings = crate::settings::Settings::defaults();
-    settings.apply("display.preset", "custom");
-    settings.apply("display.bloom", "0.50");
-    let shown = settings.values_shown();
-    let before: BTreeMap<String, String> = keys()
-        .filter_map(|key| Some((key.to_string(), shown.get(key)?.clone())))
-        .collect();
-    settings.apply("display.preset", "ultra");
-    let changed = settings.values_shown();
-    if before
-        .iter()
-        .all(|(key, value)| changed.get(key) == Some(value))
-    {
-        return Err("the Ultra preset changed none of the graphics settings".into());
-    }
-    for intent in undone(before.clone(), &changed) {
-        if let Intent::Setting(key, value) = intent {
+    use crate::settings::{RESTORE, Settings};
+    let graphics = |settings: &Settings| -> BTreeMap<String, String> {
+        let shown = settings.values_shown();
+        keys()
+            .filter_map(|key| Some((key.to_string(), shown.get(key)?.clone())))
+            .collect()
+    };
+    let undo = |settings: &mut Settings, before: &BTreeMap<String, String>| {
+        if let Some(Intent::Setting(key, value)) = undone(before.clone(), &settings.values_shown())
+        {
             settings.apply(&key, &value);
         }
+        let back = graphics(settings);
+        let wrong: Vec<String> = (before.iter())
+            .filter(|(key, value)| back.get(*key) != Some(*value))
+            .map(|(key, value)| format!("{key} {value} -> {:?}", back.get(key)))
+            .collect();
+        if wrong.is_empty() { Ok(()) } else { Err(wrong) }
+    };
+
+    let mut settings = Settings::defaults();
+    settings.apply("display.preset", "custom");
+    settings.apply("display.bloom", "0.50");
+    let before = graphics(&settings);
+    settings.apply("display.preset", "ultra");
+    if graphics(&settings) == before {
+        return Err("the Ultra preset changed none of the graphics settings".into());
     }
-    let back = settings.values_shown();
-    let wrong: Vec<&String> = (before.iter())
-        .filter(|(key, value)| back.get(*key) != Some(*value))
-        .map(|(key, _)| key)
-        .collect();
-    if wrong.is_empty() {
-        Ok(format!(
-            "Undo after the Ultra preset puts back all {} graphics settings",
-            before.len()
-        ))
-    } else {
-        Err(format!(
-            "Undo after the Ultra preset left {wrong:?} changed"
-        ))
+    undo(&mut settings, &before)
+        .map_err(|wrong| format!("Undo after the Ultra preset left {wrong:?}"))?;
+
+    settings.apply("display.preset", "high");
+    settings.apply("reset", "options_graphics_lighting");
+    if settings.value("display.preset") != Some("custom") {
+        return Err(format!(
+            "Defaults on Lighting and Effects after High left the preset {:?} with reflections {:?}",
+            settings.value("display.preset"),
+            settings.value("display.ssr")
+        ));
     }
+
+    settings.apply("display.preset", "high");
+    let stale = BTreeMap::from([("display.ssr".to_string(), "off".to_string())]);
+    settings.apply(
+        RESTORE,
+        &serde_json::to_string(&stale).expect("strings serialize"),
+    );
+    let before = graphics(&settings);
+    settings.apply("display.shadows", "low");
+    undo(&mut settings, &before).map_err(|wrong| {
+        format!("Undo of Shadows under a High preset that no longer holds left {wrong:?}")
+    })?;
+    Ok(format!(
+        "Undo puts back all {} graphics settings after Ultra and after Shadows under a stale High, and Defaults after High names Custom",
+        before.len()
+    ))
 }
