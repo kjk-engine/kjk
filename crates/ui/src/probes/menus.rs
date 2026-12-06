@@ -3203,6 +3203,73 @@ fn graphics_file_layout(name: &str) -> Result<Gui, String> {
     })
 }
 
+/// A press beside a row's arrow, 7 pixels past its drawn edge on a 1280 by
+/// 800 window, steps the row as the arrow does. On the first row of the
+/// Quality tab, at Custom, the press left of the minus arrow steps back to
+/// Ultra. The press right of the plus arrow does nothing, as Custom is the
+/// last value, where a press on the row would wrap to Classic.
+pub(super) fn graphics_arrow_reach() -> Vec<Check> {
+    let datapad = match graphics_file_layout("kjk:graphics_datapad") {
+        Ok(datapad) => datapad,
+        Err(why) => return vec![check("graphics_arrow_reach", Err(why))],
+    };
+    let window = (1280.0, 800.0);
+    let vm = ViewModel {
+        hud: Some(Default::default()),
+        ..settings_vm(&[("display.preset", "custom")])
+    };
+    let pressed = |plus: bool| {
+        let mut assets = Fake::new();
+        assets
+            .layouts
+            .insert("kjk:graphics_datapad", datapad.clone());
+        let input = UiInput {
+            window,
+            ..keys(&[])
+        };
+        let mut stack = Stack::new(crate::screens::open);
+        stack.mark_controls();
+        stack.open("options_graphics", &vm);
+        stack.press("BTN_TAB1");
+        stack.step(&mut assets, &vm, &input);
+        let frame = stack.step(&mut assets, &vm, &input);
+        let at = frame.layers.iter().find_map(|layer| {
+            let scale = window.1 / layer.size.1.max(1.0);
+            let tag = if plus { "LBL_INC0" } else { "LBL_DEC0" };
+            let [left, top, width, height] = layer.marks.iter().find(|mark| mark.tag == tag)?.rect;
+            let x = if plus {
+                (left + width) * scale + 7.0
+            } else {
+                left * scale - 7.0
+            };
+            Some([x, (top + height / 2.0) * scale])
+        })?;
+        let click = UiInput {
+            window,
+            pointer: Some(at),
+            moved: true,
+            click: true,
+            ..keys(&[])
+        };
+        Some(settings_of(&stack.step(&mut assets, &vm, &click).intents))
+    };
+    let (minus, plus) = (pressed(false), pressed(true));
+    vec![check(
+        "graphics_arrow_reach",
+        expect(
+            &format!("beside the minus arrow steps back: {minus:?}"),
+            minus == Some(vec![("display.preset".into(), "ultra".into())]),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("beside the plus arrow stops at the last value: {plus:?}"),
+                plus == Some(Vec::new()),
+            )
+        })
+        .map(|()| "presses 7 pixels beside both arrows at 1280 by 800".into()),
+    )]
+}
+
 /// The datapad keeps one grid inside its screen's glass, within 1 pixel of
 /// the window, at 1280 by 800, 1920 by 1080 and 3840 by 2160, at text 1 and
 /// 1.5, on the three tabs:
