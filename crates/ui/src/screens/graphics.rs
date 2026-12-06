@@ -1098,18 +1098,18 @@ impl Graphics {
         }
     }
 
-    /// The description box's words: why the row is locked, what the area
-    /// has of what it changes, its own help, and from the main menu that a
-    /// setting judged by eye is best set during play.
+    /// The description box's words: why the row is locked, that the last
+    /// change went back, what the area has of what it changes, its own
+    /// help, and from the main menu that a setting judged by eye is best
+    /// set during play.
     fn description(&self, vm: &ViewModel) -> String {
         let Some(row) = self.rows().get(self.row).copied() else {
             return String::new();
         };
-        let mut parts: Vec<String> = Vec::new();
+        let mut parts: Vec<String> = lock(vm, row).map(str::to_string).into_iter().collect();
         if vm.graphics_reverted {
             parts.push(strings::GRAPHICS_REVERTED.into());
         }
-        parts.extend(lock(vm, row).map(str::to_string));
         let area = vm.area_has.filter(|_| self.view != View::PageFromMenu);
         match row.key {
             "display.water" if area.is_some_and(|area| !area.water) => {
@@ -1165,7 +1165,7 @@ pub const KEEP_SETTINGS: &str = "keep_graphics";
 /// to less than half after a change: "Keep these settings?", in KOTOR's
 /// confirmation box. Keep keeps the change. Undo, Back or the end of the
 /// countdown puts the settings back as they were, and the Undo button counts
-/// the seconds left down from 15. The game closes the box once it has the
+/// the seconds left down. The game closes the box once it has the
 /// answer.
 pub struct KeepSettings {
     asked: crate::screens::message::Message,
@@ -1239,12 +1239,12 @@ pub fn stand_in(
     Ok(())
 }
 
-/// The rows of tab `tab`, without the ray-traced ones unless `rays`.
 /// The settings the graphics menu's rows change, on every tab.
 pub fn keys() -> impl Iterator<Item = &'static str> {
     (0..TABS.len()).flat_map(|tab| rows_of(tab, true).into_iter().map(|row| row.key))
 }
 
+/// The rows of tab `tab`, without the ray-traced ones unless `rays`.
 fn rows_of(tab: usize, rays: bool) -> Vec<&'static Row> {
     PAGES[tab].iter().filter(|row| rays || !row.rays).collect()
 }
@@ -1318,8 +1318,9 @@ fn needed(
     let font = (control.text.as_ref())
         .and_then(|text| textures.font(source, &text.font))
         .map(|(_, font)| font)?;
-    let border = (control.border.as_ref())
-        .map_or(0.0, |border| border.dimension.max(0) as f32 * textures.sizing().pixel);
+    let border = (control.border.as_ref()).map_or(0.0, |border| {
+        border.dimension.max(0) as f32 * textures.sizing().pixel
+    });
     let room = 2.0 * border + 2.0;
     Some(
         words
@@ -1347,7 +1348,11 @@ fn fit_buttons(gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
     let (Some(&(_, first, _)), Some(&(_, last, _))) = (shown.first(), shown.last()) else {
         return;
     };
-    if shown.len() < 2 || shown.iter().all(|(_, extent, need)| extent.width as f32 >= *need) {
+    if shown.len() < 2
+        || shown
+            .iter()
+            .all(|(_, extent, need)| extent.width as f32 >= *need)
+    {
         return;
     }
     let ends = |rect: Rect| (rect.left + rect.width) as f32;
@@ -1893,9 +1898,10 @@ impl Screen for Graphics {
                 .chain(valued)
                 .try_fold(1, |most, lines| Some(most.max(lines?)))
         };
-        // The column of values the layout's width where that fits, or as
-        // wide as the widest value; else the width that needs the fewest
-        // lines in each row, nearest to that.
+        // The column of values keeps the width the layout gives it, or
+        // widens to the widest value, when the names still fit beside it.
+        // Otherwise it takes the width that needs the fewest lines in each
+        // row, as near to that width as it can.
         let preferred = (value.width as f32).max(widest_value + 2.0 * GAP);
         let choose = |reserve: f32| {
             let span = right - reserve - 2.0 * arrow - 3.0 * GAP - name.left as f32;

@@ -15,8 +15,9 @@
 //!   over 260 ms from 150 ms, and the HUD fades in over 140 ms from
 //!   330 ms. Play resumes at the end.
 //!
-//! The timings and the easing curves are those of the flow page the
-//! decision was made on.
+//! The timings and the easing curves are those of the flow page, an
+//! animated mock-up of the menus that the owner approved with the
+//! decisions of https://github.com/kjk-engine/roadmap/issues/27#issuecomment-7445248423.
 
 use crate::draw::{DrawList, Quad};
 
@@ -167,9 +168,16 @@ const POWER_OFF: [Frame; 4] = [
 /// The screen `p` of the way through `frames`, each value straight
 /// between the moments either side.
 fn tube(frames: &[Frame], p: f32) -> (f32, [f32; 2], f32) {
-    let next = frames.iter().position(|frame| frame.0 >= p).unwrap_or(frames.len() - 1);
+    let next = frames
+        .iter()
+        .position(|frame| frame.0 >= p)
+        .unwrap_or(frames.len() - 1);
     let (a, b) = (frames[next.saturating_sub(1)], frames[next]);
-    let k = if b.0 > a.0 { (p - a.0) / (b.0 - a.0) } else { 1.0 };
+    let k = if b.0 > a.0 {
+        (p - a.0) / (b.0 - a.0)
+    } else {
+        1.0
+    };
     let mix = |a: f32, b: f32| a + (b - a) * k.clamp(0.0, 1.0);
     (
         mix(a.1, b.1),
@@ -214,7 +222,10 @@ pub fn place(list: &mut DrawList, motion: &Motion) {
         if glow > 0.0 {
             list.quads.insert(
                 to,
-                Quad::solid(squash(glass.rect), [glass.glow[0], glass.glow[1], glass.glow[2], glow]),
+                Quad::solid(
+                    squash(glass.rect),
+                    [glass.glow[0], glass.glow[1], glass.glow[2], glow],
+                ),
             );
         }
     }

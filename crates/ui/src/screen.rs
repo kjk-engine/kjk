@@ -703,13 +703,12 @@ fn popup_named(gui: &Gui, name: &str) -> bool {
 /// The popups KOTOR 2's executable centres in the window once it has
 /// stretched them (`stretch`), by their layouts' names here: the message
 /// box (its question and message layout, and the datapad's), the save
-/// name box, the resolution list, the container, the skill information box
+/// name box, the container, the skill information box
 /// and the debug menus.
 const CENTRED: &[&str] = &[
     "confirm",
     "datapad",
     "savename",
-    "optresolution",
     "container",
     "skillinfo",
     "debug",
@@ -1202,6 +1201,7 @@ impl Stack {
             self.motion = None;
             self.held.clear();
             self.before = None;
+            self.later.clear();
         }
     }
 
@@ -1504,7 +1504,7 @@ impl Stack {
     /// Whether a screen as big as its frame (not a popup, not one the game
     /// shows by itself) is open.
     pub fn covers_world(&self) -> bool {
-        self.covers()
+        !self.top_docked() && self.has_full_screen()
     }
 
     /// How wide, in window pixels, the docked screen is in a window of
@@ -1538,15 +1538,15 @@ impl Stack {
     /// Whether a screen as big as its frame (not a popup, not one the game
     /// shows by itself) is open. A docked top screen leaves the world in
     /// view, and nothing under it is drawn.
-    fn covers(&self) -> bool {
-        !self.top_docked()
-            && self.entries.iter().any(|entry| {
-                !entry.screen.quiet()
-                    && entry.gui.as_ref().is_some_and(|gui| {
-                        let (width, height) = entry.frame(gui);
-                        gui.extent.width >= width && gui.extent.height >= height
-                    })
-            })
+    /// Whether a screen as big as its frame is open, docked or not.
+    fn has_full_screen(&self) -> bool {
+        self.entries.iter().any(|entry| {
+            !entry.screen.quiet()
+                && entry.gui.as_ref().is_some_and(|gui| {
+                    let (width, height) = entry.frame(gui);
+                    gui.extent.width >= width && gui.extent.height >= height
+                })
+        })
     }
 
     /// Loads the layout of each screen that has none yet, a full-screen one
@@ -1726,7 +1726,9 @@ impl Stack {
         if let Some(entry) = self.entries.last_mut() {
             entry.clock = self.clock;
             entry.regrow();
-            entry.screen.advance(input.dt.min(MOTION_STEP), &mut intents);
+            entry
+                .screen
+                .advance(input.dt.min(MOTION_STEP), &mut intents);
             match entry.screen.motion() {
                 Some(motion) => {
                     if motion.kind != Move::ToPlay {
@@ -1795,8 +1797,9 @@ impl Stack {
             self.before = None;
         }
         // KOTOR's in-game screens over the world: the first one opened and
-        // the last one closed are heard.
-        let covered = self.covers();
+        // the last one closed are heard. The datapad docked over the options
+        // page counts as a menu still open.
+        let covered = self.has_full_screen();
         if covered != self.covered && self.veil_world {
             frame.sounds.push(if covered {
                 GuiSound::PanelAdded
@@ -1814,9 +1817,10 @@ impl Stack {
             .docked_width(input.window)
             .map(|width| width / 2.0 / input.window.0.max(1.0));
         let motion = self.motion;
-        let from_page = motion.is_some_and(|motion| motion.kind == Move::Arrive { from_page: true });
-        // The screen right under a moving docked screen fades over it: the
-        // options page it arrives from or leaves for.
+        let from_page =
+            motion.is_some_and(|motion| motion.kind == Move::Arrive { from_page: true });
+        // The screen right under a moving docked screen fades over it. That
+        // is the options page it arrives from or leaves for.
         let fading = motion
             .filter(|motion| motion.page > 0.0 && !from_page)
             .and(docked)
@@ -1859,7 +1863,7 @@ impl Stack {
             if let Some(size) = barred {
                 kept_in_frame(&mut out, size);
             }
-            // A docked screen has no veil: the world shows beside it.
+            // A docked screen has no veil, so the world shows beside it.
             if let (Some(gui), Some((w, h)), None) = (&entry.gui, size, entry.dock) {
                 // Past the frame, to the window's edges whatever its shape
                 // and size: a frame is drawn at its own size, so a window
