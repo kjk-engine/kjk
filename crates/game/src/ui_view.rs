@@ -1710,24 +1710,54 @@ fn rest_screens(
     }
 }
 
-/// The share of the time the world behind a docked menu may take at rest,
-/// and the shortest time between two of its redraws, in seconds.
+/// The share of the time the world behind a docked menu may take while it
+/// rests, and the shortest time between two of its redraws, in seconds.
 const WORLD_SHARE: f32 = 0.1;
 const WORLD_REFRESH: f32 = 0.25;
 /// How many frames the world is drawn for after a setting or the window
-/// changes. Play does not pause under a menu (docs/UI.md, "Real time"),
-/// but a world seen while the main character waits in a menu changes
-/// little. The frames drawn before therefore stay the temporal
+/// changes while it rests, or once it starts to rest when it was not drawn
+/// the frame before. Play does not pause under a menu (docs/UI.md, "Real
+/// time"), but a world seen while the main character waits in a menu
+/// changes little. The frames drawn before therefore stay the temporal
 /// anti-aliasing's history, and it keeps them.
 const WORLD_FRAMES: u8 = 3;
 /// The longest time between two redraws while a change waits for its
 /// shaders to build (`graphics_guard::Measuring::settling`), in seconds.
 const SETTLE_REFRESH: f32 = 0.5;
 const COSTS_KEPT: usize = 5;
+/// A live world starts to rest once its frames take more than
+/// `REST_ABOVE` seconds. A resting world goes live again once its frames
+/// take less than `LIVE_BELOW`. The gap between the two keeps a world near
+/// the line from going back and forth.
+const REST_ABOVE: f32 = 0.040;
+const LIVE_BELOW: f32 = 0.030;
+/// The frames judged are the last `LIVE_FRAMES` that drew the world, or
+/// fewer that last `LIVE_TIME` seconds in all, but never fewer than
+/// `LEAST_LIVE_FRAMES`. Their middle time is judged, so that a few frames
+/// that build shaders do not make the world rest.
+const LIVE_FRAMES: usize = 15;
+const LIVE_TIME: f32 = 0.5;
+const LEAST_LIVE_FRAMES: usize = 5;
+/// How many costs measured while the world rests, since it started to
+/// rest or since the last change, are enough to judge it by.
+const FRESH_COSTS: usize = 3;
 
-/// The world behind a docked menu, between the times it is drawn.
+/// The world behind a docked menu: whether it is live, and between the
+/// times it is drawn while it rests.
 #[derive(Default)]
 struct WorldRest {
+    /// A frame that draws the world takes too long for it to be live, so
+    /// it rests.
+    slow: bool,
+    /// The times of the last frames that each followed a frame that drew
+    /// the world, in seconds: in play, while the world is live, and while
+    /// the graphics guard times a resting world.
+    times: Vec<f32>,
+    /// The settings' revision and the window with which the world was last
+    /// timed too slow to be live. The costs measured at rest do not make it
+    /// live again with the same ones.
+    slow_at: Option<(u32, (f32, f32))>,
+    /// A still of the world is kept while it rests.
     resting: bool,
     /// The seconds since the world was last drawn.
     since: f32,
@@ -1742,13 +1772,92 @@ struct WorldRest {
     /// the cost, so that one hitch does not stretch the time between
     /// redraws.
     costs: Vec<f32>,
-    /// The settings' revision and the window the world was last drawn
-    /// with. A change to either draws it again.
+    /// How many costs were measured since the world started to rest or
+    /// since the last change.
+    fresh: usize,
+    /// The middle time of a frame of the menu alone, in seconds.
+    menu: f32,
+    /// The settings' revision and the window of the last frame. A change to
+    /// either draws the world again.
     revision: u32,
     window: (f32, f32),
 }
 
 impl WorldRest {
+    /// Notes a frame that took `dt` seconds, and returns whether the
+    /// settings and whether the window changed since the last one. A frame
+    /// is timed when the frame before it drew the world, unless the world
+    /// rests beside the menu and the graphics guard does not time it
+    /// (`timing`). The frames timed are forgotten while a change waits for
+    /// its shaders (`settling`).
+    fn note_frame(
+        &mut self,
+        dt: f32,
+        (revision, window): (u32, (f32, f32)),
+        docked: bool,
+        (timing, settling): (bool, bool),
+    ) -> (bool, bool) {
+        let changed = (self.revision != revision, self.window != window);
+        if changed.0 || changed.1 {
+            self.revision = revision;
+            self.window = window;
+            self.times.clear();
+            self.fresh = 0;
+        }
+        if settling || docked && self.slow && !timing {
+            self.times.clear();
+        } else if self.drew_last {
+            if self.times.len() >= LIVE_FRAMES {
+                self.times.remove(0);
+            }
+            self.times.push(dt);
+        }
+        changed
+    }
+
+    /// Whether the world is live, after the frames timed and the costs
+    /// measured so far.
+    fn judge(&mut self) -> bool {
+        let timed = self.times.len() >= LEAST_LIVE_FRAMES
+            && (self.times.len() >= LIVE_FRAMES || self.times.iter().sum::<f32>() >= LIVE_TIME);
+        let frame = timed.then(|| crate::graphics_guard::median(&self.times));
+        let now = Some((self.revision, self.window));
+        if !self.slow {
+            if frame.is_some_and(|frame| frame > REST_ABOVE) {
+                self.slow = true;
+                self.slow_at = now;
+                self.fresh = 0;
+                self.times.clear();
+            }
+        } else if frame.is_some_and(|frame| frame < LIVE_BELOW)
+            || self.slow_at != now && self.estimate().is_some_and(|frame| frame < LIVE_BELOW)
+        {
+            self.slow = false;
+            self.times.clear();
+        } else if frame.is_some() {
+            self.slow_at = now;
+        }
+        !self.slow
+    }
+
+    /// The seconds a frame that draws the world takes, as the menu alone
+    /// and the costs measured since the world started to rest or since the
+    /// last change, once there are `FRESH_COSTS` of them.
+    fn estimate(&self) -> Option<f32> {
+        let fresh = self.costs.len().checked_sub(FRESH_COSTS)?;
+        (self.fresh >= FRESH_COSTS)
+            .then(|| self.menu + crate::graphics_guard::median(&self.costs[fresh..]))
+    }
+
+    /// Forgets the still and the redraws of a resting world.
+    fn stop_resting(&mut self) {
+        self.resting = false;
+        self.since = 0.0;
+        self.frames_to_draw = 0;
+        self.cycle.clear();
+        self.cycle_drawn = 0;
+    }
+
     /// Measures `cost` from the frames since the last redraw began, as the
     /// time they took over as many frames of the menu alone. The menu
     /// alone is their middle time. The cost is measured over all of them,
@@ -1766,6 +1875,8 @@ impl WorldRest {
             self.costs.remove(0);
         }
         self.costs.push(extra / drawn as f32);
+        self.menu = menu;
+        self.fresh += 1;
     }
 
     /// The seconds between two redraws at rest: as long as keeps the world
@@ -1776,36 +1887,51 @@ impl WorldRest {
 }
 
 /// The 3D world's scene camera rests while an opaque full-screen menu covers
-/// the entire viewport (and pipeline warm-up is not running). Behind a menu
-/// docked to the window's edge, the world shows, and the window shows the
-/// last frame it drew as a still between the times it is drawn
-/// (`UiComposite::show_still`). The menu and the world share each frame, so
-/// a frame that draws the world takes the world's time.
+/// the entire viewport (and pipeline warm-up is not running). Beside a menu
+/// docked to the window's edge, the world shows. The menu and the world
+/// share each frame, so a frame that draws the world takes the world's
+/// time.
 ///
-/// - At rest, the world is drawn one frame at a time, as rarely as keeps
-///   its frames to 10% of the time and no more often than 4 times a
-///   second. With a world frame of 50 ms, it is drawn every 0.5 seconds;
-///   with one of 150 ms, every 1.5 seconds. The menu draws at the
-///   display's rate in between.
+/// The world beside a docked menu is live while the machine keeps up: it
+/// is drawn on every frame, as in play, with nothing skipped. It rests only
+/// when drawing it on every frame would make the menu sluggish. It starts
+/// to rest when the middle time of its last frames is over 40 ms, and goes
+/// live again when it is under 30 ms (`WorldRest::judge`). The frames
+/// judged are the last 15 that drew the world, or as many as last 0.5
+/// seconds, and at least 5. The frames of play before the menu opened count
+/// too. After a setting or the window changes, only the frames drawn with
+/// the change count, and none while the change waits for its shaders. When
+/// the world starts to rest, the last live frame is kept as its still.
+///
+/// While it rests, the window shows the last frame it drew as a still
+/// between the times it is drawn (`UiComposite::show_still`).
+///
+/// - It is drawn one frame at a time, as rarely as keeps its frames to 10%
+///   of the time and no more often than 4 times a second. With a world
+///   frame of 50 ms, it is drawn every 0.5 seconds; with one of 150 ms,
+///   every 1.5 seconds. The menu draws at the display's rate in between.
+///   Each of these frames measures what the world costs, and once 3 of
+///   them say a frame with the world takes less than 30 ms, the world goes
+///   live again. The costs do not make it live again with the settings
+///   and the window with which its frames were last timed too slow.
 /// - After a setting or the window changes, the world is drawn for 3
 ///   frames in a row, for the temporal anti-aliasing's history. Then the
 ///   graphics guard waits 1 second for the change's shaders, during which
 ///   the world is drawn at least twice a second, and times the world for
-///   at most 0.75 seconds (`graphics_guard`). The menu runs at the
-///   world's frame rate during those 3 frames and that timing, and at the
-///   display's rate otherwise.
-/// - While the box asks to keep the settings, the world rests as it does
-///   at rest.
+///   at most 0.75 seconds (`graphics_guard`). Those frames are judged too,
+///   so a change that makes the world fast makes it live again. The menu
+///   runs at the world's frame rate during those 3 frames and that timing,
+///   and at the display's rate otherwise.
+/// - A frame in which the player pressed a key, a button or the mouse
+///   never draws the world, unless no still is kept yet, so the menu shows
+///   what the press did one frame after it however slowly the world draws.
+/// - While the datapad moves in or out (`ui::motion`), the world is drawn
+///   once if no still is kept yet, before the page over it fades, and kept
+///   as a still for the rest of the move. The frames left after a change
+///   are drawn once the move ends.
 ///
-/// A frame in which the player pressed a key, a button or the mouse never
-/// draws the world, unless no still is kept yet, so the menu shows what
-/// the press did one frame after it however slowly the world draws.
-///
-/// While the datapad moves in or out (`ui::motion`), the world is drawn
-/// once if no still is kept yet, before the page over it fades, and kept
-/// as a still for the rest of the move. The frames left after a change are
-/// drawn once the move ends. While the camera moves back to the middle as
-/// the datapad leaves for play, the world is drawn each frame.
+/// While the camera moves back to the middle as the datapad leaves for
+/// play, the world is drawn each frame.
 #[allow(clippy::too_many_arguments)]
 fn rest_scene(
     ui: Res<Ui>,
@@ -1822,8 +1948,26 @@ fn rest_scene(
     let docked = !held
         && ui.stack.docked_width(ui.floating.window).is_some()
         && !motion.is_some_and(|motion| motion.live());
-    let (active, keep, still) = if docked {
-        let dt = time.delta_secs();
+    let dt = time.delta_secs();
+    let (timing, settling) = measuring.map_or((false, false), |measuring| {
+        (measuring.timing, measuring.settling)
+    });
+    let (revised, resized) = rest.note_frame(
+        dt,
+        (ui.settings_revision, ui.floating.window),
+        docked,
+        (timing, settling),
+    );
+    let (active, keep, still) = if !docked {
+        rest.stop_resting();
+        let active = !(ui.stack.covers_world() && !held);
+        rest.drew_last = active;
+        (active, false, false)
+    } else if rest.judge() {
+        rest.stop_resting();
+        rest.drew_last = true;
+        (true, false, false)
+    } else {
         rest.since += dt;
         if rest.resting {
             rest.cycle.push(dt);
@@ -1831,19 +1975,18 @@ fn rest_scene(
                 rest.cycle_drawn += 1;
             }
         }
-        let unkept = !rest.resting || rest.window != ui.floating.window;
-        let (timing, settling) = measuring.map_or((false, false), |measuring| {
-            (measuring.timing, measuring.settling)
-        });
+        let unkept = !rest.resting || resized;
         let interval = if settling {
             rest.interval().min(SETTLE_REFRESH)
         } else {
             rest.interval()
         };
-        if unkept || rest.revision != ui.settings_revision {
-            rest.frames_to_draw = WORLD_FRAMES;
-            rest.revision = ui.settings_revision;
-            rest.window = ui.floating.window;
+        if unkept || revised {
+            rest.frames_to_draw = if rest.drew_last && !revised && !resized {
+                1
+            } else {
+                WORLD_FRAMES
+            };
         } else if rest.frames_to_draw == 0 && motion.is_none() && (timing || rest.since >= interval)
         {
             rest.frames_to_draw = 1;
@@ -1863,12 +2006,6 @@ fn rest_scene(
             drawn && (rest.frames_to_draw == 0 || motion.is_some()),
             !drawn,
         )
-    } else {
-        *rest = WorldRest {
-            costs: std::mem::take(&mut rest.costs),
-            ..WorldRest::default()
-        };
-        (!(ui.stack.covers_world() && !held), false, false)
     };
     for mut camera in &mut cameras {
         if camera.is_active != active {
@@ -2473,5 +2610,140 @@ pub fn hide_probes() -> sim::probe::Checks {
             let hidden = frame(&mut ui, &hide, &[]);
             sim::probe::check(!hidden, format!("hidden in a conversation {hidden}"))
         }),
+    ]
+}
+
+/// The probes of the choice between a live and a resting world beside a
+/// docked menu (`kjk sim probes`, group "world beside a menu").
+#[cfg(feature = "probes")]
+pub fn world_rest_probes() -> sim::probe::Checks {
+    const NOW: (u32, (f32, f32)) = (1, (1920.0, 1080.0));
+    let start = |slow: bool| WorldRest {
+        slow,
+        revision: NOW.0,
+        window: NOW.1,
+        drew_last: true,
+        ..WorldRest::default()
+    };
+    // Each frame of `ms` milliseconds draws the world. The world is live
+    // after each of them, or not.
+    let run = |rest: &mut WorldRest, ms: &[f32], timing: bool, settling: bool| -> Vec<bool> {
+        ms.iter()
+            .map(|ms| {
+                rest.note_frame(ms / 1000.0, NOW, true, (timing, settling));
+                let live = rest.judge();
+                rest.drew_last = true;
+                live
+            })
+            .collect()
+    };
+    let first_rest = |lives: &[bool]| lives.iter().position(|live| !live);
+    let first_live = |lives: &[bool]| lives.iter().position(|live| *live);
+    vec![
+        ("a world drawn in 20 ms stays live", {
+            let lives = run(&mut start(false), &[20.0; 120], false, false);
+            sim::probe::check(
+                first_rest(&lives).is_none(),
+                format!("first frame at rest {:?}", first_rest(&lives)),
+            )
+        }),
+        ("a world drawn in 70 ms rests within 0.5 seconds", {
+            let lives = run(&mut start(false), &[70.0; 30], false, false);
+            let at = first_rest(&lives);
+            sim::probe::check(
+                at.is_some_and(|at| (LEAST_LIVE_FRAMES - 1..=8).contains(&at)),
+                format!("rests after frame {at:?}"),
+            )
+        }),
+        ("one frame of 500 ms among frames of 20 ms keeps it live", {
+            let mut ms = vec![20.0; 60];
+            ms[10] = 500.0;
+            ms[0] = 500.0;
+            let lives = run(&mut start(false), &ms, false, false);
+            sim::probe::check(
+                first_rest(&lives).is_none(),
+                format!("first frame at rest {:?}", first_rest(&lives)),
+            )
+        }),
+        ("frames that wait for shaders are not judged", {
+            let mut rest = start(false);
+            let mut lives = run(&mut rest, &[400.0; 10], false, true);
+            lives.extend(run(&mut rest, &[20.0; 30], false, false));
+            sim::probe::check(
+                first_rest(&lives).is_none(),
+                format!("first frame at rest {:?}", first_rest(&lives)),
+            )
+        }),
+        ("a world drawn in 35 ms stays as it is, live or resting", {
+            let live = run(&mut start(false), &[35.0; 60], false, false);
+            let resting = run(&mut start(true), &[35.0; 60], true, false);
+            sim::probe::check(
+                first_rest(&live).is_none() && first_live(&resting).is_none(),
+                format!(
+                    "a live world first rests at {:?}, a resting one first goes live at {:?}",
+                    first_rest(&live),
+                    first_live(&resting)
+                ),
+            )
+        }),
+        (
+            "a resting world timed at 25 ms goes live, and not untimed",
+            {
+                let untimed = run(&mut start(true), &[25.0; 60], false, false);
+                let timed = run(&mut start(true), &[25.0; 30], true, false);
+                sim::probe::check(
+                    first_live(&untimed).is_none() && first_live(&timed) == Some(LIVE_FRAMES - 1),
+                    format!(
+                        "untimed it goes live at {:?}, timed at {:?}",
+                        first_live(&untimed),
+                        first_live(&timed)
+                    ),
+                )
+            },
+        ),
+        (
+            "a world that slows from 20 to 45 ms rests, and goes live under 30 ms",
+            {
+                let mut rest = start(false);
+                let fast = run(&mut rest, &[20.0; 30], false, false);
+                let slow = run(&mut rest, &[45.0; 30], false, false);
+                let between = run(&mut rest, &[32.0; 30], true, false);
+                let faster = run(&mut rest, &[28.0; 30], true, false);
+                sim::probe::check(
+                    first_rest(&fast).is_none()
+                        && first_rest(&slow).is_some()
+                        && first_live(&between).is_none()
+                        && first_live(&faster).is_some(),
+                    format!(
+                        "at 20 ms it rests at {:?}, at 45 ms at {:?}; at 32 ms it goes live at {:?}, at 28 ms at {:?}",
+                        first_rest(&fast),
+                        first_rest(&slow),
+                        first_live(&between),
+                        first_live(&faster)
+                    ),
+                )
+            },
+        ),
+        (
+            "the costs at rest make the world live, but not under the settings timed slow",
+            {
+                let measured = |slow_at| {
+                    let mut rest = WorldRest {
+                        slow_at,
+                        costs: vec![0.004; 3],
+                        fresh: 3,
+                        menu: 0.016,
+                        ..start(true)
+                    };
+                    rest.judge()
+                };
+                let same = measured(Some(NOW));
+                let other = measured(Some((NOW.0 - 1, NOW.1)));
+                sim::probe::check(
+                    !same && other,
+                    format!("live under the settings timed slow {same}, under others {other}"),
+                )
+            },
+        ),
     ]
 }

@@ -1,9 +1,10 @@
 //! The "Keep these settings?" guard of the graphics menu
 //! (https://github.com/kjk-engine/roadmap/issues/27). The menu's other
-//! guard draws the world behind it rarely (`ui_view::rest_scene`). While
-//! the menu is docked beside the world, the game times the frames that
-//! draw the world. When a change the player makes in the menu leaves those
-//! frames at least twice as long as when the menu opened, the game asks
+//! guard rests the world beside it when a frame that draws the world is
+//! too slow for it to be drawn on every frame (`ui_view::rest_scene`).
+//! While the menu is docked beside the world, the game times the frames
+//! that draw the world. When a change the player makes in the menu leaves
+//! those frames at least twice as long as when the menu opened, the game asks
 //! "Keep these settings?" (`ui::screens::graphics::KeepSettings`) and
 //! counts `ASK_FOR` seconds down. Keep keeps the change. Undo, Back or the
 //! end of the countdown puts back every graphics setting as it was before
@@ -14,17 +15,20 @@
 //! game killed during the countdown puts it back.
 //!
 //! The guard times the world in a few bounded stretches, during which the
-//! world is drawn in every frame and the menu runs at the world's frame
-//! rate. The first stretch starts when the menu opens. Another starts 1
-//! second after each change, once the change's shaders had time to build.
+//! world is drawn in every frame. While the world is live, these are
+//! ordinary frames. While it rests, the menu runs at the world's frame rate
+//! during a stretch. The first stretch starts when the menu opens. Another
+//! starts 1 second after each change, once the change's shaders had time to
+//! build.
 //! While FSR starts, the game draws with TAA, so the stretch then starts 1
 //! second after FSR is ready.
 //! Each stretch ends after 30 frames or after 0.75 seconds of timed
 //! frames, whichever comes first, and it times at least 5 frames. With a
 //! world frame of 50 ms, a stretch lasts 0.75 seconds. With one of 150 ms,
 //! it lasts 5 frames, which is also 0.75 seconds. While the box asks, no
-//! frame is timed, and the world is drawn as at rest (`ui_view::rest_scene`),
-//! so the menu and its countdown run at the display's rate.
+//! frame is timed. The world is then live or rests as its frames' time
+//! says (`ui_view::rest_scene`), so a resting world leaves the menu and its
+//! countdown at the display's rate.
 
 use std::collections::BTreeMap;
 
@@ -160,14 +164,15 @@ fn slow_world(
 /// What the guard needs of the world behind the menu (`ui_view::rest_scene`).
 #[derive(Resource, Default, PartialEq)]
 pub(crate) struct Measuring {
-    /// The guard is timing the world, which is then drawn in every frame.
-    /// Drawn only a few frames at a time, the world's frames would queue on
-    /// the GPU and never hold the next frame back, so their times would
-    /// not show what the world costs.
+    /// The guard is timing the world, which is then drawn in every frame,
+    /// even while it rests. Drawn only a few frames at a time, the world's
+    /// frames would queue on the GPU and never hold the next frame back, so
+    /// their times would not show what the world costs.
     pub timing: bool,
-    /// A change waits for its shaders to build before it is timed. The
-    /// world is then drawn at least twice a second, so that the shaders a
-    /// frame asks for only once others are built are asked for too.
+    /// A change waits for its shaders to build before it is timed. A
+    /// resting world is then drawn at least twice a second, so that the
+    /// shaders a frame asks for only once others are built are asked for
+    /// too.
     pub settling: bool,
 }
 

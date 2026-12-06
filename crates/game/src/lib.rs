@@ -188,7 +188,7 @@ pub use minigame_view::takes_view;
 pub use prepasses::load_check_probes;
 pub use ragdolls::doll_fits;
 #[cfg(feature = "probes")]
-pub use ui_view::hide_probes;
+pub use ui_view::{hide_probes, world_rest_probes};
 pub mod catalogue_view;
 pub mod story_watch;
 
