@@ -2822,6 +2822,8 @@ pub(super) fn graphics_flow() -> Vec<Check> {
     let on_four_three = top_layout_and_move(&narrow);
     narrow.step(&mut assets, &playing, &wide(&[]));
     let widened = top_layout_and_move(&narrow);
+    let widened_frame = narrow.step(&mut assets, &playing, &wide(&[]));
+    let widened_fading = (top_layout_and_move(&narrow), widened_frame.over.is_some());
     let mut menu = Stack::new(crate::screens::open);
     let on_menu = ViewModel::default();
     menu.open("options_in_game", &on_menu);
@@ -2986,8 +2988,14 @@ pub(super) fn graphics_flow() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the window widened, the page turns into the datapad with its move: {widened:?}"),
-                widened == moving(DATAPAD, Move::Arrive { from_page: true }),
+                &format!("the window widened, the page stays for one frame as the datapad's move starts: {widened:?}"),
+                widened == moving(PAGE, Move::Arrive { from_page: true }),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the datapad then arrives with the page fading over it: {widened_fading:?}"),
+                widened_fading == (moving(DATAPAD, Move::Arrive { from_page: true }), true),
             )
         })
         .and_then(|()| {

@@ -205,10 +205,28 @@ const GRAPHICS: &str = "options_graphics";
 /// them (`settings::page_keys`).
 const GRAPHICS_PAGES: &str = "options_graphics_";
 
+/// The graphics menu's rows that change how often frames are drawn, or
+/// nothing that costs a frame. While a menu is open, frames are held to at
+/// most 60 a second (`display::paced_rate`), so a limit of 30 doubles a
+/// frame's time without the world costing more to draw.
+const NOT_JUDGED: [&str; 4] = [
+    "display.frame_limit",
+    "display.vsync",
+    "display.overlay_key",
+    "display.gamma",
+];
+
 /// Whether setting `key` to `value` changes a graphics setting: one of the
 /// graphics menu's rows, or Defaults on one of its tabs.
 pub fn is_graphics_change(key: &str, value: &str) -> bool {
-    keys().any(|known| known == key) || key == "reset" && value.starts_with(GRAPHICS_PAGES)
+    !NOT_JUDGED.contains(&key) && keys().any(|known| known == key)
+        || key == "reset" && value.starts_with(GRAPHICS_PAGES)
+}
+
+/// Whether setting `key` changes how often frames are drawn, after which
+/// the frames timed before the change no longer compare.
+fn is_pacing_change(key: &str) -> bool {
+    matches!(key, "display.frame_limit" | "display.vsync")
 }
 
 /// The values of `before` that `now` has changed, as `settings::RESTORE`
@@ -305,10 +323,11 @@ fn guard(
     // frames are timed once FSR draws them.
     let fsr_starting = temporal.is_some_and(|temporal| temporal.fsr_starting.is_some());
     let guard = &mut *guard;
-    let docked = world_docked(&ui) || ui.stack.has(KEEP_SETTINGS);
+    let docked = world_docked(&ui) && ui.stack.has(GRAPHICS);
     let dt = time.delta_secs();
     let mut answer = None;
     let mut changed = false;
+    let mut paced = false;
     intents.0.retain(|intent| match intent {
         Intent::KeepGraphics(keep) => {
             answer = Some(*keep);
@@ -316,6 +335,7 @@ fn guard(
         }
         Intent::Setting(key, value) => {
             changed |= is_graphics_change(key, value);
+            paced |= is_pacing_change(key);
             true
         }
         _ => true,
@@ -337,12 +357,19 @@ fn guard(
         if ui.vm.graphics_reverted != reverted {
             ui.vm.graphics_reverted = reverted;
         }
+        if ui.vm.keep_graphics.is_some() {
+            ui.vm.keep_graphics = None;
+        }
+        if ui.stack.has(KEEP_SETTINGS) {
+            let ui = &mut *ui;
+            ui.stack.sync(KEEP_SETTINGS, false, &ui.vm);
+        }
         return;
     }
     if let Some(left) = guard.asking.as_mut() {
         *left -= dt;
         let closed = !ui.stack.has(KEEP_SETTINGS) && answer.is_none();
-        let undo = answer == Some(false) || closed || *left <= 0.0;
+        let undo = answer == Some(false) || closed || *left <= 0.0 && answer.is_none();
         if answer == Some(true) || undo {
             if undo && let Some(change) = guard.change.take() {
                 intents.0.extend(undone(change.before, &ui.vm.settings));
@@ -351,7 +378,11 @@ fn guard(
             intents.0.push(forget_undo());
             guard.asking = None;
             guard.change = None;
-            guard.usual.clear();
+            // Undo puts back the settings the frames before the change were
+            // timed with, so those times still hold.
+            if !undo {
+                guard.usual.clear();
+            }
         }
     } else if changed {
         ui.vm.graphics_reverted = false;
@@ -367,6 +398,9 @@ fn guard(
         });
         change.since = 0.0;
         change.times.clear();
+    }
+    if paced && guard.asking.is_none() {
+        guard.usual.clear();
     }
     let timed = guard.drew_last.then_some(dt);
     guard.drew_last = cameras.iter().any(|camera| camera.is_active);

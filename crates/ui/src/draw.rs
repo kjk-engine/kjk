@@ -550,9 +550,12 @@ pub fn fit_placed(
 
 /// The quads that cover `rect` with its corners rounded to `radius`, in
 /// `color`. The corners are cut in strips `step` high, which is a pixel of
-/// the window.
+/// the window. A rect with no area, or not a number, has none.
 pub fn rounded(rect: [f32; 4], radius: f32, step: f32, color: [f32; 4]) -> Vec<Quad> {
     let [left, top, width, height] = rect;
+    if !(width > 0.0 && height > 0.0) {
+        return Vec::new();
+    }
     let radius = radius.clamp(0.0, width.min(height) / 2.0);
     let step = step.max(0.01);
     let mut quads = vec![Quad::solid(

@@ -67,9 +67,10 @@ const DATAPAD_SHAPE: f32 = 1.5;
 
 /// Whether the graphics menu docks as the datapad beside the world on a
 /// window of `window` pixels: the window is at least `DATAPAD_SHAPE` wide,
-/// and no conversation or cutscene holds the screen.
+/// and no conversation or cutscene holds the screen. A window with no
+/// height, as one not yet sized, has no datapad.
 pub fn docks(window: (f32, f32), vm: &ViewModel) -> bool {
-    window.0 >= window.1 * DATAPAD_SHAPE && vm.dialog.is_none() && !vm.camera_feed
+    window.1 > 0.0 && window.0 >= window.1 * DATAPAD_SHAPE && vm.dialog.is_none() && !vm.camera_feed
 }
 
 /// The tabs, their buttons, and what each one's Defaults button resets
@@ -858,9 +859,9 @@ pub struct Graphics {
     first: usize,
     /// How many rows fit in the box (`fit_drawn`).
     shown: usize,
-    /// The window mode and size chosen but not applied yet, as a place in
-    /// `vm.displays`.
-    staged: Option<usize>,
+    /// The window mode and size chosen but not applied yet. They are kept
+    /// by name, since `vm.displays` changes as the window does.
+    staged: Option<(String, String)>,
     /// The card traces rays, so the ray-traced rows show.
     rays: bool,
     /// The datapad may show: the window is wide enough for it
@@ -979,26 +980,49 @@ impl Graphics {
         self.tab = tab;
         self.row = 0;
         self.first = 0;
+        self.dragging = None;
     }
 
-    /// Scrolls the rows `by` rows down, or up when negative.
+    /// Scrolls the rows `by` rows down, or up when negative. A slider being
+    /// dragged is let go, since another row takes its place.
     fn scroll(&mut self, by: i32) {
         let last = self.rows().len().saturating_sub(self.shown);
-        self.first = (self.first as i32 + by).clamp(0, last as i32) as usize;
+        let first = (self.first as i32 + by).clamp(0, last as i32) as usize;
+        if first != self.first {
+            self.dragging = None;
+        }
+        self.first = first;
+    }
+
+    /// The place in `vm.displays` of the staged window mode and size, if
+    /// the display still offers them.
+    fn staged_at(&self, vm: &ViewModel) -> Option<usize> {
+        let (mode, size) = self.staged.as_ref()?;
+        vm.displays
+            .iter()
+            .position(|choice| choice.mode == *mode && choice.size == *size)
+    }
+
+    /// Stages the window mode and size at `at` in `vm.displays`.
+    fn stage(&mut self, at: usize, vm: &ViewModel) {
+        self.staged = vm
+            .displays
+            .get(at)
+            .map(|choice| (choice.mode.clone(), choice.size.clone()));
     }
 
     /// The display the window mode and resolution rows show: the staged
     /// one, else the window's own.
     fn display<'a>(&self, vm: &'a ViewModel) -> Option<(usize, &'a DisplayChoice)> {
         let at = self
-            .staged
+            .staged_at(vm)
             .or_else(|| vm.displays.iter().position(|choice| choice.current))?;
         vm.displays.get(at).map(|choice| (at, choice))
     }
 
     /// Whether the staged window mode and size differ from the window's.
     fn staged(&self, vm: &ViewModel) -> bool {
-        self.staged
+        self.staged_at(vm)
             .is_some_and(|at| vm.displays.get(at).is_some_and(|choice| !choice.current))
     }
 
@@ -1116,9 +1140,12 @@ impl Graphics {
                     })
                     .filter(|next| *next >= lowest)
                     .filter(|next| wraps || (*next < tier) == back)
-                    .map(|next| antialias_value(method, next))
-                    .find(|value| offered(vm, ANTIALIAS, value));
-                next.is_some_and(set)
+                    .find(|next| offered(vm, ANTIALIAS, &antialias_value(method, *next)));
+                let Some(next) = next else {
+                    return false;
+                };
+                self.tier = next;
+                set(antialias_value(method, next))
             }
             Kind::WindowMode => {
                 let Some((at, choice)) = self.display(vm) else {
@@ -1144,9 +1171,10 @@ impl Graphics {
                 // The same size in the new mode where it has it, else its
                 // first.
                 let same = |other: &DisplayChoice| other.mode == *mode && other.size == choice.size;
-                self.staged = (vm.displays.iter().position(same))
+                let next = (vm.displays.iter().position(same))
                     .or_else(|| vm.displays.iter().position(|other| other.mode == *mode))
-                    .or(Some(at));
+                    .unwrap_or(at);
+                self.stage(next, vm);
                 true
             }
             Kind::Resolution => {
@@ -1168,7 +1196,7 @@ impl Graphics {
                 };
                 match next.filter(|next| *next != now) {
                     Some(next) => {
-                        self.staged = Some(sizes[next]);
+                        self.stage(sizes[next], vm);
                         true
                     }
                     None => false,
@@ -1232,7 +1260,7 @@ impl Graphics {
         };
         parts.push(key_mapping::with_bindings(help, vm));
         if row.key == ANTIALIAS
-            && row.kind == Kind::Method
+            && matches!(row.kind, Kind::Method)
             && ao_can_run(vm)
             && !turned_off(vm, AO_KEY, true)
         {
@@ -1258,12 +1286,6 @@ impl Graphics {
     }
 }
 
-impl PartialEq for Kind {
-    fn eq(&self, other: &Kind) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other)
-    }
-}
-
 /// The window sizes a display offers, as the game reads them, for the
 /// catalogue's stories.
 pub fn stand_in(
@@ -1274,9 +1296,12 @@ pub fn stand_in(
     Ok(())
 }
 
-/// The settings the graphics menu's rows change, on every tab.
+/// The settings the graphics menu's rows change, on every tab, each once.
 pub fn keys() -> impl Iterator<Item = &'static str> {
-    (0..TABS.len()).flat_map(|tab| rows_of(tab, true).into_iter().map(|row| row.key))
+    let mut seen = std::collections::BTreeSet::new();
+    (0..TABS.len())
+        .flat_map(|tab| rows_of(tab, true).into_iter().map(|row| row.key))
+        .filter(move |key| seen.insert(*key))
 }
 
 /// The rows of tab `tab`, without the ray-traced ones unless `rays`.
@@ -1462,9 +1487,14 @@ fn fit_tabs(gui: &mut Gui, textures: &mut dyn Textures, source: Source, view: Vi
             control.extent.top += grown;
         }
     }
+    // A description under the row box keeps its place, since the row box
+    // keeps its bottom.
+    let rows_end = crate::layout_files::find_mut(&mut gui.controls, ROW_BOX)
+        .map(|rows| rows.extent.top + rows.extent.height);
     for tag in [ROW_BOX, DESCRIPTION] {
         if let Some(control) = crate::layout_files::find_mut(&mut gui.controls, tag)
             && below(control)
+            && (tag == ROW_BOX || rows_end.is_none_or(|end| control.extent.top < end))
         {
             control.extent.top += grown;
             control.extent.height -= grown;
@@ -1747,17 +1777,29 @@ impl Screen for Graphics {
         // Opened over the options page, the datapad arrives with its move.
         // The page in play turning into it, as a window widens past
         // `DATAPAD_SHAPE`, plays the move from the page.
-        if !self.placed && self.over && view == View::Datapad {
-            self.start(Move::Arrive { from_page: false });
-        } else if self.placed
+        let from_page = self.placed
             && self.view == View::PageInPlay
             && view == View::Datapad
-            && self.moving.is_none()
-        {
+            && self.moving.is_none();
+        if !self.placed && self.over && view == View::Datapad {
+            self.start(Move::Arrive { from_page: false });
+        } else if from_page {
             self.start(Move::Arrive { from_page: true });
         }
+        // The datapad turning into the page stops its arrival, which would
+        // hold the page's input until it ends.
+        if view != View::Datapad && matches!(self.moving, Some((Move::Arrive { .. }, _))) {
+            self.moving = None;
+        }
+        if view != self.view {
+            self.dragging = None;
+        }
         self.placed = true;
-        self.view = view;
+        // The page stays this frame, as after View in Game, so the stack
+        // keeps it to fade out over the datapad as it arrives.
+        if !from_page {
+            self.view = view;
+        }
         if self.rays != vm.ultra_shadows {
             self.rays = vm.ultra_shadows;
             self.reshape = true;
@@ -1946,7 +1988,7 @@ impl Screen for Graphics {
         }
         match tag {
             "BTN_APPLY" => {
-                if let Some(choice) = self.staged.and_then(|at| vm.displays.get(at)) {
+                if let Some(choice) = self.staged_at(vm).and_then(|at| vm.displays.get(at)) {
                     out.extend([
                         Intent::Setting("display.size".into(), choice.size.clone()),
                         Intent::Setting("display.mode".into(), choice.mode.clone()),

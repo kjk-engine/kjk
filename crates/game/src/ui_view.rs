@@ -2037,7 +2037,7 @@ fn rest_scene(
         rest.drew_last = drawn;
         (
             drawn,
-            drawn && (rest.frames_to_draw == 0 || motion.is_some()),
+            drawn && (rest.frames_to_draw == 0 || motion.is_some() || unkept),
             !drawn,
         )
     };
@@ -2067,9 +2067,11 @@ fn rest_scene(
 
 /// The graphics menu's datapad body is made ahead on another thread when
 /// the options page opens during play on a window the datapad docks in,
-/// and let go once the page closes (`ui::components::datapad`).
+/// and let go once neither the options page nor the graphics menu is open
+/// (`ui::components::datapad`).
 fn datapad_art(mut ui: ResMut<Ui>, mut open: Local<bool>) {
-    let now = ui.stack.has("options_in_game");
+    let in_game = ui.stack.has("options_in_game");
+    let now = in_game || ui.stack.has("options_graphics");
     if now == *open {
         return;
     }
@@ -2080,7 +2082,7 @@ fn datapad_art(mut ui: ResMut<Ui>, mut open: Local<bool>) {
         return;
     };
     if now {
-        if docks {
+        if in_game && docks {
             assets.prepare_datapad(high);
         }
     } else {
@@ -2189,7 +2191,8 @@ fn shift_scene(
 
 /// How far right of the window's middle a camera placed at `placed` with
 /// a perspective `projection` draws the point `at`, in pixels of a window
-/// `window` large. None for a point behind the camera or another lens.
+/// `window` large. None for a point behind the camera's near plane, outside
+/// its view, or for another lens.
 fn across(
     placed: &GlobalTransform,
     projection: &Projection,
@@ -2200,12 +2203,12 @@ fn across(
         return None;
     };
     let seen = placed.affine().inverse().transform_point3(at);
-    if seen.z >= -f32::EPSILON {
+    if seen.z > -perspective.near {
         return None;
     }
     let aspect = window.0 / window.1.max(1.0);
     let ndc = seen.x / -seen.z / ((perspective.fov / 2.0).tan() * aspect);
-    Some(ndc * window.0 / 2.0)
+    (ndc.abs() <= 1.0).then_some(ndc * window.0 / 2.0)
 }
 
 /// Whether a window `pixels` large is minimized. A minimized window is 0 by

@@ -99,7 +99,8 @@ struct Run<'a> {
     window: (f32, f32),
     playing: bool,
     pointer: [f32; 2],
-    /// The settings as they were before the change the box asks about.
+    /// The graphics settings as they were before the first change made in
+    /// the menu since the box last answered, which the box asks about.
     asked_about: Option<BTreeMap<String, String>>,
     log: Vec<String>,
     breaks: Vec<String>,
@@ -205,11 +206,15 @@ impl Run<'_> {
         for why in frame.refusals {
             self.refusals.insert(why);
         }
-        let mut changed = false;
         for intent in frame.intents {
             match intent {
                 Intent::Setting(key, value) => {
-                    changed |= kjk_game::graphics_guard::is_graphics_change(&key, &value);
+                    if kjk_game::graphics_guard::is_graphics_change(&key, &value)
+                        && self.vm.keep_graphics.is_none()
+                        && self.asked_about.is_none()
+                    {
+                        self.asked_about = Some(self.graphics_values());
+                    }
                     self.apply(&key, &value);
                 }
                 Intent::KeepGraphics(keep) => self.answer(keep),
@@ -226,9 +231,6 @@ impl Run<'_> {
             if *left <= 0.0 || !self.stack.has(KEEP_SETTINGS) {
                 self.answer(false);
             }
-        }
-        if changed && self.vm.keep_graphics.is_none() {
-            self.asked_about = None;
         }
     }
 
@@ -264,7 +266,9 @@ impl Run<'_> {
         if self.vm.keep_graphics.is_some() || !self.stack.has(GRAPHICS) {
             return;
         }
-        self.asked_about = Some(self.graphics_values());
+        if self.asked_about.is_none() {
+            self.asked_about = Some(self.graphics_values());
+        }
         self.vm.keep_graphics = Some(kjk_game::graphics_guard::ASK_FOR);
         self.stack.sync(KEEP_SETTINGS, true, &self.vm);
     }
@@ -500,7 +504,9 @@ impl Run<'_> {
                 self.stack.has(KEEP_SETTINGS)
             ));
         }
-        let defaults = Settings::defaults().values_shown();
+        static DEFAULTS: std::sync::LazyLock<BTreeMap<String, String>> =
+            std::sync::LazyLock::new(|| Settings::defaults().values_shown());
+        let defaults = &*DEFAULTS;
         for (key, value) in &self.vm.settings {
             let empty_by_default = defaults.get(key).is_none_or(String::is_empty);
             if value.is_empty() && key.starts_with("display.") && !empty_by_default {

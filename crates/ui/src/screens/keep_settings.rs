@@ -69,6 +69,10 @@ impl Screen for KeepSettings {
         Some("BTN_CANCEL")
     }
 
+    fn back_button(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+
     fn fit_drawn(&mut self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
         self.asked.fit_drawn(gui, textures, source);
         self.asked.even(gui, textures, source);

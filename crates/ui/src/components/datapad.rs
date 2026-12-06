@@ -267,6 +267,9 @@ static KEPT: Mutex<Kept> = Mutex::new(Kept {
 /// when the options page opens during play. If the page closes before the
 /// body is made, the body and its render are not kept.
 pub fn prepare(recoloured: bool, high: u32) {
+    if !(16..=8640).contains(&high) {
+        return;
+    }
     let Some(released) = KEPT.lock().ok().map(|kept| kept.released) else {
         return;
     };
@@ -303,18 +306,29 @@ fn body(recoloured: bool, high: u32) -> Option<crate::icons::Drawn> {
 /// proportion. A body made ahead (`released`) is not made once the body was
 /// let go since it began.
 fn make_body(recoloured: bool, high: u32, released: Option<u64>) -> Option<crate::icons::Drawn> {
-    let render = {
-        let mut kept = KEPT.lock().ok()?;
-        if released.is_some_and(|released| released != kept.released) {
+    let let_go = |kept: &Kept| released.is_some_and(|released| released != kept.released);
+    let kept_render = {
+        let kept = KEPT.lock().ok()?;
+        if let_go(&kept) {
             return None;
         }
-        match &kept.render {
-            Some((game, render)) if *game == recoloured => render.clone(),
-            _ => {
-                let render = Arc::new(decode(if recoloured { BODY_K1 } else { BODY_TSL })?);
-                kept.render = Some((recoloured, render.clone()));
-                render
+        kept.render
+            .as_ref()
+            .filter(|(game, _)| *game == recoloured)
+            .map(|(_, render)| render.clone())
+    };
+    // The render is decoded without the lock held, so that the main thread
+    // does not wait on it for a body made ahead.
+    let render = match kept_render {
+        Some(render) => render,
+        None => {
+            let render = Arc::new(decode(if recoloured { BODY_K1 } else { BODY_TSL })?);
+            let mut kept = KEPT.lock().ok()?;
+            if let_go(&kept) {
+                return None;
             }
+            kept.render = Some((recoloured, render.clone()));
+            render
         }
     };
     let (width, height, rgba) = &*render;

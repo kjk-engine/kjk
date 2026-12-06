@@ -218,7 +218,7 @@ impl Component for Slider {
             // A dark plate over the middle squares, under a value the screen lays over
             // them. A wider, fainter plate softens its ends.
             if let Some(width) = state.value_named("underlay") {
-                let width = width.clamp(0.0, w);
+                let width = width.clamp(0.0, w.max(0.0));
                 for (more, alpha) in [(2.0, UNDERLAY * 0.4), (0.0, UNDERLAY)] {
                     let rect = [
                         l + (w - width) / 2.0 - more,
