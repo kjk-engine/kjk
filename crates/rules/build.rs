@@ -949,6 +949,10 @@ fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
         let sname = &struct_names[&ch.key];
         let _ = writeln!(out, "    pub {field}: {sname},");
     }
+    let _ = writeln!(
+        out,
+        "    /// The numbers mods define under `mods.<mod id>.<key>`.\n    pub mods: ModRules,"
+    );
     let _ = writeln!(out, "}}");
 
     fn write_default_init(
@@ -1016,6 +1020,7 @@ fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
         );
         let _ = writeln!(out, ",");
     }
+    let _ = writeln!(out, "            mods: ModRules::new(),");
     let _ = writeln!(out, "        }}\n    }}");
 
     let rule_count = flat_rules.len();
@@ -1053,6 +1058,7 @@ fn emit_rulebook(chapters: &[Chapter], out: &mut String) {
             let _ = writeln!(out, "        {elem_stmt}");
         }
     }
+    let _ = writeln!(out, "        self.mods.mix(&mut mix);");
     let _ = writeln!(out, "        h\n    }}");
 
     let _ = writeln!(

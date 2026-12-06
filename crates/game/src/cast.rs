@@ -1673,11 +1673,11 @@ impl Figure {
             self.swapped = duel.contains(&true);
             // A held block's guard (or JA's parry) on the torso over legs
             // that walk or run their own sequence.
-            self.guard_walks = rules.duel()
+            self.guard_walks = rules.block_button()
                 && sim::skeleton::stance::moves(parts[0].anim)
                 && duel[1]
                 && parts[0].plays != parts[1].plays;
-            self.guarding = rules.duel() && duel[1];
+            self.guarding = rules.block_button() && duel[1];
             let played = parts.map(|part| (part.anim, part.plays));
             if self.shown.as_ref().map(|(was, _)| was) != Some(&played) {
                 let name = |(anim, plays): PartPlays| {
@@ -6113,7 +6113,7 @@ fn place<T: Transforms>(
             // of a lead-in before its cut.
             let turn = if audit_off("turn") {
                 0.0
-            } else if rules.duel() {
+            } else if rules.duel_attacks() {
                 let saber = at.fighter.as_ref().map(|f| &f.saber);
                 let contact = saber
                     .is_some_and(|saber| in_contact(cutting(saber), saber, ms.max(0.0) as u64));
@@ -6291,7 +6291,7 @@ fn place<T: Transforms>(
             }
             let ja = figure.pose_facing(ms, !turn_root);
             // Under JA's rules the hand always turns with the hilt.
-            let in_fist = if rules.duel() && !audit_off("fist") {
+            let in_fist = if rules.stance_sets() && !audit_off("fist") {
                 figure.duel_share(ms)
             } else {
                 0.0
@@ -7026,6 +7026,136 @@ pub fn ported_armor_ankle_bind_probe() {
         twist_deg < 1.0,
         "ported armor foot net rotation should have <1° twist in neutral stand, got {twist_deg}°"
     );
+}
+
+/// JA's `_humanoid.gla` splays both legs ~15° outward in base pose so standing
+/// and combat clips roll `ltalus`/`rtalus` back by ±15° to plant Kyle's soles
+/// flat. `Retargeter` must align KOTOR's flat rest feet onto that base-pose
+/// splay first so un-splaying into a stance keeps `lfoot_g`/`rfoot_g` level
+/// instead of rolling them ~15° outward onto their edges.
+pub fn ja_splayed_base_pose_feet_probe() {
+    use asset_ja::rig::{Options, Retargeter};
+    use asset_odyssey::model::ModelIr;
+    use fmt_ja::ghoul2::{Bone, Gla};
+    use fmt_odyssey::mdl::{Model, Node};
+
+    let splay_deg = 15.0_f32;
+    let splay = splay_deg.to_radians();
+    let shin_len = 0.40_f32;
+    let dx = shin_len * splay.sin();
+    let dz = shin_len * splay.cos();
+
+    let bone = |name: &str, parent: i32, pos_m: [f32; 3]| -> Bone {
+        let p = pos_m.map(|v| v / asset_ja::UNIT);
+        Bone {
+            name: name.into(),
+            flags: 0,
+            parent,
+            base_pose: [
+                [1.0, 0.0, 0.0, p[0]],
+                [0.0, 1.0, 0.0, p[1]],
+                [0.0, 0.0, 1.0, p[2]],
+            ],
+            base_pose_inverse: [
+                [1.0, 0.0, 0.0, -p[0]],
+                [0.0, 1.0, 0.0, -p[1]],
+                [0.0, 0.0, 1.0, -p[2]],
+            ],
+            children: Vec::new(),
+        }
+    };
+    let gla = Gla {
+        name: "splayed_ja".into(),
+        scale: 1.0,
+        bones: vec![
+            bone("pelvis", -1, [0.0, 0.0, 1.0]),
+            bone("rfemurYZ", 0, [-0.10, 0.0, 0.95]),
+            bone("rtibia", 1, [-0.15, 0.0, 0.50]),
+            bone("rtalus", 2, [-0.15 - dx, 0.0, 0.50 - dz]),
+            bone("lfemurYZ", 0, [0.10, 0.0, 0.95]),
+            bone("ltibia", 4, [0.15, 0.0, 0.50]),
+            bone("ltalus", 5, [0.15 + dx, 0.0, 0.50 - dz]),
+        ],
+        frame_count: 1,
+        frames: vec![0; 7],
+        pool: vec![[0x8000; 7]],
+    };
+    let empty_node = |name: &str, pos: [f32; 3], children: Vec<Node>| Node {
+        flags: 0,
+        number: 0,
+        name: name.into(),
+        position: pos,
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: None,
+        children,
+        animated: false,
+    };
+    let rfoot = empty_node("rfoot_g", [0.0, 0.0, -0.40], Vec::new());
+    let lfoot = empty_node("lfoot_g", [0.0, 0.0, -0.40], Vec::new());
+    let rshin = empty_node("rshin_g", [0.0, 0.0, -0.45], vec![rfoot]);
+    let lshin = empty_node("lshin_g", [0.0, 0.0, -0.45], vec![lfoot]);
+    let rthigh = empty_node("rthigh_g", [0.10, 0.0, -0.05], vec![rshin]);
+    let lthigh = empty_node("lthigh_g", [-0.10, 0.0, -0.05], vec![lshin]);
+    let pelvis = empty_node("pelvis_g", [0.0, 0.0, 1.0], vec![rthigh, lthigh]);
+    let root = empty_node("body", [0.0; 3], vec![pelvis]);
+    let ir = ModelIr::from_model(&Model {
+        name: "body".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    });
+
+    // Un-splay both JA legs back to vertical (as JA standing/combat stances do):
+    // rtibia/rtalus had base up (+sin, 0, +cos) so rotating by -splay about Y brings it to +Z;
+    // ltibia/ltalus had base up (-sin, 0, +cos) so rotating by +splay about Y brings it to +Z.
+    let un_splay_r = Quat::from_rotation_y(-splay);
+    let un_splay_l = Quat::from_rotation_y(splay);
+    let locals = vec![
+        (Quat::IDENTITY, Vec3::ZERO), // pelvis
+        (Quat::IDENTITY, Vec3::ZERO), // rfemurYZ
+        (un_splay_r, Vec3::ZERO),     // rtibia
+        (Quat::IDENTITY, Vec3::ZERO), // rtalus (inherits rtibia's un-splay)
+        (Quat::IDENTITY, Vec3::ZERO), // lfemurYZ
+        (un_splay_l, Vec3::ZERO),     // ltibia
+        (Quat::IDENTITY, Vec3::ZERO), // ltalus (inherits ltibia's un-splay)
+    ];
+
+    let retargeter = Retargeter::new(&ir, &gla, &Options::default());
+    let posed = retargeter.pose(
+        &locals,
+        Vec3::ZERO,
+        (&[], &[], &[]),
+        (&mut Default::default(), 0.0),
+        0.0,
+    );
+    let mut globals: Vec<Quat> = ir
+        .nodes
+        .iter()
+        .map(|n| Quat::from_xyzw(n.rotation[0], n.rotation[1], n.rotation[2], n.rotation[3]))
+        .collect();
+    for (idx, rot) in posed.rotations {
+        let p_rot = ir.nodes[idx].parent.map_or(Quat::IDENTITY, |p| globals[p]);
+        globals[idx] = (p_rot * rot).normalize();
+    }
+    for name in ["rfoot_g", "lfoot_g"] {
+        let idx = ir.node_index(name).expect(name);
+        let sole_up = globals[idx] * Vec3::Z;
+        let tilt_deg = sole_up.z.clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(
+            tilt_deg < 1.0,
+            "{name} sole should stay level when JA un-splays a {splay_deg}° base pose, got {tilt_deg:.2}° (up={sole_up:?})"
+        );
+    }
 }
 
 #[cfg(feature = "probes")]

@@ -1357,15 +1357,18 @@ impl ModuleData {
     /// What power `row` costs `caster` (whole FP) where it stands at `at`
     /// (metres): its row's cost, as TSL's rules adjust it (`ForceRules::cost`,
     /// a party member's by alignment, every caster's by the room); `None`
-    /// for a row past the table, which cannot be cast.
+    /// for a row past the table, which cannot be cast. A row of the heal
+    /// shape (`shapes`) costs `rules::force::heal::COST_TIMES` its row's
+    /// cost.
     pub fn power_cost(
         &self,
         row: u16,
         caster: &crate::combat::Sheet,
         party: bool,
         at: [f32; 3],
+        shapes: &crate::combat::force::Shapes,
     ) -> Option<i32> {
-        self.power_cost_with_rules(row, caster, party, at, &rules::DEFAULTS)
+        self.power_cost_with_rules(row, caster, party, at, shapes, &rules::DEFAULTS)
     }
 
     /// [`ModuleData::power_cost`] reading a live [`rules::RuleBook`].
@@ -1375,11 +1378,12 @@ impl ModuleData {
         caster: &crate::combat::Sheet,
         party: bool,
         at: [f32; 3],
+        shapes: &crate::combat::force::Shapes,
         book: &rules::RuleBook,
     ) -> Option<i32> {
         let mut base = *self.force_costs.get(usize::from(row))?;
         if matches!(
-            crate::combat::force::of_row(row),
+            shapes.of_row(row),
             Some((crate::combat::force::Power::Heal, _))
         ) {
             base = (f32::from(base) * book.force.heal.cost_times).round() as u16;

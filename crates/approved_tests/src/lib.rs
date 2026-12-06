@@ -7,6 +7,8 @@
 //! the sim, the collision and their readers alone. The rig's timelines
 //! need kjk's library: `--features rig`.
 
+pub mod sim_areas;
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -101,6 +103,14 @@ impl Source for ResolverSource {
 
     fn door_tag_from_git(&self) -> bool {
         self.0.game == vfs::Game::Kotor2
+    }
+
+    fn power_shapes(&self) -> Vec<(String, String, u8)> {
+        self.0.power_shape_rows()
+    }
+
+    fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
+        self.0.saber_style_rows()
     }
 
     fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {

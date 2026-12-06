@@ -11,6 +11,7 @@ description = "Field-level record merging, mod.toml v0.1 manifests, topological 
 blake3.workspace = true
 fmt_odyssey.workspace = true
 rules.workspace = true
+script_ncs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }

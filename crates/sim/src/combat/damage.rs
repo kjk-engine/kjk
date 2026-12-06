@@ -42,6 +42,7 @@ use crate::combat::gear::{Caps, Roll, immunity};
 use crate::combat::grenades;
 use crate::combat::passive::{self, Game};
 use crate::combat::sheet::{Ability, Delivery, Sheet, Weapon, feats, flags, races, type_rows};
+use crate::hooks::{DamageSite, SourceKind, StatusRequest};
 use crate::inventory::properties::OWN_TYPE;
 use crate::rng::SimRng;
 use crate::snapshot::SimId;
@@ -156,6 +157,93 @@ pub enum Source {
     Death,
 }
 
+/// What each kind of blow does. Code outside this module asks these
+/// questions and does not match on the variants, so that a new kind of blow
+/// needs an answer here and nowhere else.
+impl Source {
+    /// Whether the blow is a weapon's attack: a blade's, a gun's, fists' or a
+    /// beast's claws. Only such a blow can be a sneak attack, roll its
+    /// weapon's on-hit properties, report an attack result to the attacker's
+    /// AI and count a kill for Fury.
+    pub fn is_weapon_like(&self) -> bool {
+        matches!(self, Source::Weapon { .. })
+    }
+
+    /// The weapon of a weapon's attack, and `None` for any other blow.
+    pub fn weapon(&self) -> Option<Weapon> {
+        match self {
+            Source::Weapon { weapon, .. } => Some(*weapon),
+            _ => None,
+        }
+    }
+
+    /// Whether a damage shield on the target strikes back at the attacker.
+    /// Only a weapon's attack makes a shield strike back.
+    pub fn triggers_shields(&self) -> bool {
+        self.is_weapon_like()
+    }
+
+    /// Whether the blow is another character's attack: a weapon's attack or
+    /// a grenade's blast. Such a blow breaks a mind trick even when it deals
+    /// no damage, and it bashes doors and placeables.
+    pub fn is_attack(&self) -> bool {
+        matches!(self, Source::Weapon { .. } | Source::Blast { .. })
+    }
+
+    /// Whether the blow is a grenade's blast.
+    pub fn is_blast(&self) -> bool {
+        matches!(self, Source::Blast { .. })
+    }
+
+    /// Whether the blow is a script's effect: its `EffectDamage` or its
+    /// `EffectDeath`. A script's effect hurts any door or placeable that can
+    /// break.
+    pub fn is_scripted(&self) -> bool {
+        matches!(self, Source::Script { .. } | Source::Death)
+    }
+
+    /// Whether the blow is the story's death, a script's `EffectDeath`.
+    pub fn is_death(&self) -> bool {
+        matches!(self, Source::Death)
+    }
+
+    /// Whether the story stages the blow: a script's own staged
+    /// `EffectDamage` or its `EffectDeath`. A death by such a blow plays the
+    /// dying clip where the body stands.
+    pub fn stages_death(&self) -> bool {
+        matches!(self, Source::Script { staged: true, .. } | Source::Death)
+    }
+
+    /// Whether the options' damage multipliers scale the blow. They scale
+    /// every blow except one the story stages, so that a scene plays out as
+    /// written.
+    pub fn scales_difficulty(&self) -> bool {
+        !self.stages_death()
+    }
+
+    /// What struck: a weapon's attack its weapon's delivery, a scripted
+    /// shot or a scene's blow the weapon it came from, and any other blow
+    /// nothing.
+    pub fn delivery(&self) -> Option<Delivery> {
+        match self {
+            Source::Weapon { weapon, .. } => Some(weapon.delivery),
+            Source::Script { shot, .. } => *shot,
+            _ => None,
+        }
+    }
+
+    /// The kind of blow, as a mod hook sees it (`crate::hooks`).
+    pub fn kind(&self) -> SourceKind {
+        match self {
+            Source::Weapon { .. } => SourceKind::Weapon,
+            Source::Power { .. } => SourceKind::Power,
+            Source::Script { .. } => SourceKind::Script,
+            Source::Blast { .. } => SourceKind::Blast,
+            Source::Death => SourceKind::Death,
+        }
+    }
+}
+
 /// One hit to resolve.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blow {
@@ -187,6 +275,9 @@ pub struct Assessed {
     /// The damage type it dealt (a `sheet::DAMAGE_TYPES` row), if typed:
     /// what an energy shield asks.
     pub damage_type: Option<u8>,
+    /// The lasting effect a damage hook asked to put on the target
+    /// (`crate::hooks`), if any.
+    pub status: Option<StatusRequest>,
 }
 
 /// What a hit did.
@@ -837,10 +928,22 @@ pub fn assess(
     game: Game,
     rng: &mut SimRng,
 ) -> Assessed {
-    assess_with_rules(blow, attacker, target, mode, game, rng, &rules::DEFAULTS)
+    assess_with_rules(
+        blow,
+        attacker,
+        target,
+        mode,
+        game,
+        rng,
+        &rules::DEFAULTS,
+        DamageSite::none(),
+    )
 }
 
-/// [`assess`] reading a live [`rules::RuleBook`].
+/// [`assess`] reading a live [`rules::RuleBook`], with the damage hooks of
+/// `hooked` run on the final damage of a hit that is not refused. The hooks
+/// never run on the story's death (`Source::Death`).
+#[allow(clippy::too_many_arguments)]
 pub fn assess_with_rules(
     blow: &Blow,
     attacker: Option<&Sheet>,
@@ -849,6 +952,7 @@ pub fn assess_with_rules(
     game: Game,
     rng: &mut SimRng,
     book: &rules::RuleBook,
+    hooked: DamageSite<'_>,
 ) -> Assessed {
     let mut outcome = Outcome::Hit;
     // Its types took all of it: no minimum hundredth.
@@ -1002,12 +1106,19 @@ pub fn assess_with_rules(
     } else {
         damage
     };
+    let damage = i32::try_from(damage).unwrap_or(i32::MAX);
+    let (damage, status) = if hooked.runs_on(blow) && outcome != Outcome::Refused {
+        hooked.run(blow, damage, damage_type)
+    } else {
+        (damage, None)
+    };
     Assessed {
         outcome,
-        damage: i32::try_from(damage).unwrap_or(i32::MAX),
+        damage,
         push,
         saved,
         damage_type,
+        status,
     }
 }
 
@@ -1097,11 +1208,7 @@ pub fn apply(
         result: assessed.outcome,
         location: blow.location,
         damage,
-        weapon: match blow.source {
-            Source::Weapon { weapon, .. } => Some(weapon.delivery),
-            Source::Script { shot, .. } => shot,
-            _ => None,
-        },
+        weapon: blow.source.delivery(),
         at: None,
         visual: None,
         wild: false,

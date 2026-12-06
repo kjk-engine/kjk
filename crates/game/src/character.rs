@@ -967,7 +967,7 @@ fn members(
 /// older second bar counts them. Under the Advanced rules only a Force user
 /// has one, because Stamina is the bar every other character has.
 fn force_bar(rules: sim::combat::saber::SaberRules, sheet: &Sheet, fp: i32) -> (i32, i32) {
-    if rules.duel() && sheet.max_fp == 0 {
+    if rules.block_points() && sheet.max_fp == 0 {
         (0, 0)
     } else {
         (fp / 100, i32::from(sheet.pool()))

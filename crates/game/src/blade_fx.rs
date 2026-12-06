@@ -538,7 +538,7 @@ fn follow(blades: &mut Blades, met: Met, level: &Level, seat: Seat, out: &mut Ou
 /// is new since `seen`, and when they made it. None under Jedi Academy's
 /// rules, where no block is perfect.
 fn perfect_blocks(seen: &BTreeMap<SimId, Seen>, snapshot: &Snapshot) -> Vec<(SimId, u64)> {
-    if !snapshot.saber_rules.duel() {
+    if !snapshot.saber_rules.perfect_blocks() {
         return Vec::new();
     }
     (snapshot.entities.iter())

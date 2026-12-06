@@ -32,6 +32,12 @@ pub struct Install {
     profile_mount: Option<ProfileMount>,
     profile_digest: Option<[u8; 32]>,
     record_db: Option<Arc<record::RecordDB>>,
+    /// The power shapes the profile's mods declare (`powers/*.toml`), in
+    /// load order.
+    power_shapes: Arc<[record::PowerShape]>,
+    /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
+    /// in load order.
+    saber_styles: Arc<[record::SaberStyle]>,
     purity: InstallPurity,
     fingerprint: OnceLock<Fingerprint>,
     pre_base: Mutex<Option<Resolver>>,
@@ -155,16 +161,28 @@ fn opened(
     let started = Instant::now();
     let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
     let index_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let (power_shapes, saber_styles) = match &profile {
+        Some((_, _, solved_mods, _)) => {
+            let (mut shapes, mut styles) = (Vec::new(), Vec::new());
+            for solved in solved_mods.iter() {
+                let (root, id) = (&solved.root, &solved.manifest.id);
+                shapes.extend(record::mod_power_shapes(root, id)?);
+                styles.extend(record::mod_saber_styles(root, id)?);
+            }
+            (shapes, styles)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
     let (profile_mount, profile_digest, record_db, purity, patch_errors, pre_base) = match profile {
         Some((_, mut mount, solved_mods, store)) => {
             let materialization =
                 materialize_profile_patches(found.game, &index, &mut mount, store)?;
-            let record_db = materialize_profile_records(
+            let (record_db, pre_base) = materialize_profile_records(
                 found.game,
                 &index,
                 &mount,
                 solved_mods,
-                materialization.reusable_pre_base.as_ref(),
+                materialization.reusable_pre_base,
             )?;
             let purity = mount.purity.clone();
             let mut profile_digest = mount
@@ -187,7 +205,7 @@ fn opened(
                 record_db,
                 purity,
                 materialization.errors,
-                materialization.reusable_pre_base,
+                pre_base,
             )
         }
         None => (None, None, None, InstallPurity::Unknown, Vec::new(), None),
@@ -206,6 +224,8 @@ fn opened(
         profile_mount,
         profile_digest,
         record_db,
+        power_shapes: power_shapes.into(),
+        saber_styles: saber_styles.into(),
         purity,
         fingerprint: OnceLock::new(),
         pre_base: Mutex::new(pre_base),
@@ -359,33 +379,40 @@ fn materialize_profile_patches(
     Ok(out)
 }
 
+/// The merged records, text lines and compiled scripts of the profile's
+/// Tier-1 mods `solved_mods`, if they have any, and the resolver of the
+/// profile without them. That resolver is `reusable_pre_base` when it is
+/// given, else the one built here to merge the records, else none. The
+/// install keeps it for its base resolver, which therefore is not built a
+/// second time.
 fn materialize_profile_records(
     game: Game,
     index: &DirIndex,
     mount: &ProfileMount,
     solved_mods: &[record::SolvedMod],
-    reusable_pre_base: Option<&Resolver>,
-) -> Result<Option<Arc<record::RecordDB>>, String> {
+    reusable_pre_base: Option<Resolver>,
+) -> Result<(Option<Arc<record::RecordDB>>, Option<Resolver>), String> {
     if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
-        return Ok(None);
+        return Ok((None, reusable_pre_base));
     }
-    let has_records = solved_mods.iter().any(|m| m.root.join("records").is_dir());
-    if !has_records {
-        return Ok(None);
+    let mut has_content = false;
+    for solved in solved_mods {
+        has_content |= solved.root.join("records").is_dir()
+            || solved.root.join("text").is_dir()
+            || !record::mod_scripts(&solved.root, game)?.is_empty();
     }
-    let owned_pre;
+    if !has_content {
+        return Ok((None, reusable_pre_base));
+    }
     let pre_rec = match reusable_pre_base {
         Some(pre) => pre,
-        None => {
-            owned_pre = Resolver::base_with_profile(game, index, TextureQuality::High, mount)
-                .map_err(|error| error.to_string())?;
-            &owned_pre
-        }
+        None => Resolver::base_with_profile(game, index, TextureQuality::High, mount)
+            .map_err(|error| error.to_string())?,
     };
-    let db = record::RecordDB::build(game, index, pre_rec, solved_mods)
+    let db = record::RecordDB::build(game, index, &pre_rec, solved_mods)
         .map_err(|error| error.to_string())?;
     if db.is_empty() {
-        return Ok(None);
+        return Ok((None, Some(pre_rec)));
     }
     if !db.conflicts().is_empty() {
         bevy::log::warn!(
@@ -395,7 +422,7 @@ fn materialize_profile_records(
             db.conflicts().len()
         );
     }
-    Ok(Some(Arc::new(db)))
+    Ok((Some(Arc::new(db)), Some(pre_rec)))
 }
 
 /// Opens every found install on a thread of its own: its index and its
@@ -738,6 +765,17 @@ impl Install {
                 {
                     *base = base.with_layer(layer);
                 }
+                let lines: Vec<_> = self
+                    .record_db
+                    .iter()
+                    .flat_map(|db| db.talk_lines())
+                    .map(record::TalkLine::entry)
+                    .collect();
+                if !lines.is_empty() {
+                    base.talk = base.talk.adding(lines.into());
+                }
+                base.power_shapes = self.power_shapes.clone();
+                base.saber_styles = self.saber_styles.clone();
                 log_streams(self.game, &self.notes, base);
                 if self.game == Game::Kotor1 {
                     lend_kotor2_powers(base);
