@@ -2761,10 +2761,14 @@ const LIVE_SCREENS: [&str; 5] = [
     "loading",
 ];
 
-fn holds_world(stack: &ui::screen::Stack) -> bool {
-    stack
-        .screens()
-        .any(|screen| !LIVE_SCREENS.contains(&screen.0))
+/// Whether the screens open in `stack` hold the world. They do in a game
+/// played alone while any screen is open that is not in `LIVE_SCREENS`,
+/// and never in a game others can join (`hosting`).
+pub(crate) fn menu_holds_world(hosting: bool, stack: &ui::screen::Stack) -> bool {
+    !hosting
+        && stack
+            .screens()
+            .any(|screen| !LIVE_SCREENS.contains(&screen.0))
 }
 
 struct Ingested {
@@ -3244,9 +3248,10 @@ fn advance(
     let mut on_break = live && authority.on_break();
     let summary_up = live && input.summary_up() && !authority.solo.hosting();
     let menu_up = live
-        && !authority.solo.hosting()
         && matches!(authority.driver, Driver::Player(None))
-        && ui.as_deref().is_some_and(|ui| holds_world(&ui.stack))
+        && ui
+            .as_deref()
+            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack))
         && !authority.solo.action_waiting();
     let unseen = picture
         .as_deref()
