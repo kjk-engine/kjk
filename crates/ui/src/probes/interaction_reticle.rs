@@ -5,7 +5,8 @@
 use super::{Check, check, expect, near};
 use crate::draw::TextureId;
 use crate::screens::hud::{
-    INTERACTION_RETICLE, interaction_reticle, interaction_reticle_texture, styled_reticle,
+    DOT_RADIUS, INTERACTION_RETICLE, RETICLE_GLOW_REACH, interaction_reticle,
+    interaction_reticle_texture, styled_reticle,
 };
 use crate::vm::{ReticleStyle, TargetReticle};
 
@@ -63,10 +64,11 @@ pub(super) fn all() -> Vec<Check> {
             "friendlyreticle",
             "combatreticle",
         ];
-    // The enemy reticle's styles: Vanilla alone, Glow as Vanilla until its
-    // own look is merged, Dot as the crosshair's dot on the point with a white ring
-    // round it that leaves the dot's middle bare.
-    let styled = |style| {
+    // The enemy reticle's styles: Vanilla alone, Glow as Vanilla (the game
+    // gives the Glow style no reticle), Dot without its smooth textures as
+    // the crosshair's stepped dot on the point with a white ring round it
+    // that leaves the dot's middle bare.
+    let styled_with = |style, smooth| {
         styled_reticle(
             frame,
             TargetReticle {
@@ -75,10 +77,12 @@ pub(super) fn all() -> Vec<Check> {
                 style,
             },
             (texture, true),
+            smooth,
             1.0,
             [0.0, 1.0, 0.0],
         )
     };
+    let styled = |style| styled_with(style, None);
     let vanilla = styled(ReticleStyle::Vanilla);
     let glow = styled(ReticleStyle::Glow);
     let dot = styled(ReticleStyle::Dot);
@@ -100,6 +104,31 @@ pub(super) fn all() -> Vec<Check> {
         .iter()
         .any(|quad| quad.color == [0.0, 1.0, 0.0, 1.0] && covers(quad, middle_dot));
     let styles = vanilla.len() == 1 && glow == vanilla && ring_bare && ring_round && dot_tinted;
+    // With them, Dot is three smooth squares round the point: the white
+    // ring reaching past the dark edge, the edge, and the tinted dot, each
+    // as wide as its radius says at this layout's height.
+    let smooth = styled_with(ReticleStyle::Dot, Some((texture, texture)));
+    let scale = frame.1 as f32 / 1080.0;
+    let radii = [
+        DOT_RADIUS + 1.0 + RETICLE_GLOW_REACH,
+        DOT_RADIUS + 1.0,
+        DOT_RADIUS,
+    ]
+    .map(|radius| radius * scale);
+    let centred_on = |quad: &crate::draw::Quad, radius: f32| {
+        let [left, top, width, height] = quad.rect;
+        (left + width / 2.0 - middle_dot[0]).abs() < 0.01
+            && (top + height / 2.0 - middle_dot[1]).abs() < 0.01
+            && (width - radius * 2.0).abs() < 0.01
+            && (height - radius * 2.0).abs() < 0.01
+    };
+    let smooth_ok = smooth.len() == 3
+        && smooth
+            .iter()
+            .zip(radii)
+            .all(|(quad, radius)| centred_on(quad, radius))
+        && smooth[0].color[..3] == [1.0, 1.0, 1.0]
+        && smooth[2].color == [0.0, 1.0, 0.0, 1.0];
     vec![
         check(
             "enemy_reticle_styles",
@@ -113,6 +142,18 @@ pub(super) fn all() -> Vec<Check> {
                 styles,
             )
             .map(|()| "the combat reticle, or a glowing dot on the chest".into()),
+        ),
+        check(
+            "enemy_reticle_dot_smooth",
+            expect(
+                &format!(
+                    "{} squares: {:?}",
+                    smooth.len(),
+                    smooth.iter().map(|quad| quad.rect).collect::<Vec<_>>()
+                ),
+                smooth_ok,
+            )
+            .map(|()| "the Dot style drawn from the smooth disc and ring, centred, at its sizes".into()),
         ),
         check(
             "interaction_reticle_centred",

@@ -992,6 +992,10 @@ const RETICLE_GLOW: [f32; 4] = [1.0, 1.0, 1.0, 0.45];
 /// - Glow has no reticle: the game paints a red glow round the enemy's
 ///   outline in its place (`game::target_glow`) and gives no reticle.
 ///   One given anyway is drawn as Vanilla.
+/// - Dot, from `smooth` (the disc and ring textures, `icons::DISC` and
+///   `icons::RING`), is a smooth dot of `DOT_RADIUS` in the interface colour
+///   with a dark edge and a thin white ring round it. Without them it falls
+///   back to the crosshair's stepped one:
 /// - Dot is the crosshair's dot (`dot_at`: `DOT_RADIUS`, the interface
 ///   colour, its dark edge) centred on `reticle.at`, which the game puts on
 ///   the target's chest. A thin white ring `RETICLE_GLOW_REACH` wide lies
@@ -1000,6 +1004,7 @@ pub fn styled_reticle(
     frame: (i32, i32),
     reticle: TargetReticle,
     (texture, additive): (TextureId, bool),
+    smooth: Option<(TextureId, TextureId)>,
     pixel: f32,
     tint: [f32; 3],
 ) -> Vec<Quad> {
@@ -1013,6 +1018,31 @@ pub fn styled_reticle(
         }
         ReticleStyle::Dot => {
             let middle = [reticle.at[0] * frame.0 as f32, reticle.at[1] * height];
+            // Drawn from the smooth disc and ring (`icons::DISC`, `icons::RING`):
+            // the ring, the dark edge, then the dot, each a square round the
+            // middle, with soft edges at any size.
+            if let Some((disc, ring_texture)) = smooth {
+                let core = DOT_RADIUS * scale;
+                let edge = (DOT_RADIUS + 1.0) * scale;
+                let outer = edge + RETICLE_GLOW_REACH * scale;
+                let square = |radius: f32, texture, color| {
+                    Quad::image(
+                        [
+                            middle[0] - radius,
+                            middle[1] - radius,
+                            radius * 2.0,
+                            radius * 2.0,
+                        ],
+                        texture,
+                        color,
+                    )
+                };
+                return vec![
+                    square(outer, ring_texture, RETICLE_GLOW),
+                    square(edge, disc, RETICLE_EDGE),
+                    square(core, disc, tinted(tint)),
+                ];
+            }
             let whole = |layout: f32| (layout * scale / pixel).round().max(1.0);
             // The dot's outer edge (`dot_at`), and the glow's ring round it.
             let edge = whole(DOT_RADIUS) + whole(1.0);

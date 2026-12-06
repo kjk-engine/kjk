@@ -50,6 +50,16 @@ pub const MADE: &[Made] = &[
         make: |name, _| chevron_icon(name),
         probe: None,
     },
+    Made {
+        prefix: DISC,
+        make: |name, _| disc_icon(name),
+        probe: None,
+    },
+    Made {
+        prefix: RING,
+        make: |name, _| ring_icon(name),
+        probe: None,
+    },
 ];
 
 /// The made texture `name` names, if it is one (`MADE`).
@@ -196,6 +206,50 @@ pub fn chevron_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
         to_segment(p, upper, tip).min(to_segment(p, lower, tip)) - stroke / 2.0
     });
     Some((CHEVRON_SIDE, CHEVRON_SIDE, canvas.bytes()))
+}
+
+/// A smooth white disc filling its square (`DISC_SIDE` pixels): the enemy
+/// reticle's Dot style is drawn from it, tinted, at any size
+/// (`screens::hud::styled_reticle`), with no stepped edge.
+pub const DISC: &str = "kjkdisc";
+
+/// A smooth white ring filling its square (`DISC_SIDE` pixels), its hole
+/// `RING_INNER` of its width: the thin glow round the Dot style's dot.
+pub const RING: &str = "kjkring";
+
+/// The side of the disc's and the ring's textures (pixels), far larger
+/// than either is drawn, so they stay smooth.
+pub const DISC_SIDE: u32 = 128;
+
+/// The ring's hole as a share of the ring's width: the dot's dark edge
+/// (`DOT_RADIUS` and one pixel) over the ring's reach past it
+/// (`RETICLE_GLOW_REACH`), at a 1080-high layout.
+pub const RING_INNER: f32 = (crate::screens::hud::DOT_RADIUS + 1.0)
+    / (crate::screens::hud::DOT_RADIUS + 1.0 + crate::screens::hud::RETICLE_GLOW_REACH);
+
+/// The disc's texture (`DISC`), if `name` names it.
+pub fn disc_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == DISC).then_some(())?;
+    let half = DISC_SIDE as f32 / 2.0;
+    let mut canvas = Canvas::new(DISC_SIDE, DISC_SIDE);
+    canvas.fill([1.0; 4], move |p| {
+        length(p[0] - half, p[1] - half) - (half - 1.0)
+    });
+    Some((DISC_SIDE, DISC_SIDE, canvas.bytes()))
+}
+
+/// The ring's texture (`RING`), if `name` names it.
+pub fn ring_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == RING).then_some(())?;
+    let half = DISC_SIDE as f32 / 2.0;
+    let outer = half - 1.0;
+    let inner = half * RING_INNER;
+    let (middle, width) = ((outer + inner) / 2.0, (outer - inner) / 2.0);
+    let mut canvas = Canvas::new(DISC_SIDE, DISC_SIDE);
+    canvas.fill([1.0; 4], move |p| {
+        (length(p[0] - half, p[1] - half) - middle).abs() - width
+    });
+    Some((DISC_SIDE, DISC_SIDE, canvas.bytes()))
 }
 
 /// A keyboard key's empty cap, its key's name written over it by the

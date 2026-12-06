@@ -388,6 +388,11 @@ impl Hud {
             return Vec::new();
         };
         let additive = frame.assets.additive(texture);
+        // The Dot style's smooth disc and ring.
+        let smooth = frame
+            .assets
+            .texture(Source::Campaign, crate::icons::DISC)
+            .zip(frame.assets.texture(Source::Campaign, crate::icons::RING));
         let gui_frame = placed.gui.frame();
         placed
             .sized(frame, window, |assets, sizing| {
@@ -396,6 +401,7 @@ impl Hud {
                     gui_frame,
                     reticle,
                     (texture, additive),
+                    smooth,
                     sizing.pixel,
                     tint,
                 ))
