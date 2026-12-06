@@ -1807,6 +1807,61 @@ struct Changed {
 }
 
 impl WorldRest {
+    /// One frame of a docked world the guard does not keep live
+    /// (`rest_scene`): whether the world is drawn, whether the frame is
+    /// kept as the still, and whether the still is shown. `moving` says the
+    /// menu moves, `pressed` that a key or button is down, then whether
+    /// the world is timed or its shaders settle, and whether the settings
+    /// or the window changed this frame. A frame drawn after the window
+    /// changed is always kept, so a still of the window's size exists before
+    /// a press stops the drawing.
+    fn rest_frame(
+        &mut self,
+        dt: f32,
+        moving: bool,
+        pressed: bool,
+        (timing, settling): (bool, bool),
+        (revised, resized): (bool, bool),
+    ) -> (bool, bool, bool) {
+        self.since += dt;
+        if self.resting {
+            self.cycle.push(dt);
+            if self.drew_last {
+                self.cycle_drawn += 1;
+            }
+        }
+        let unkept = !self.resting || resized;
+        let interval = if settling {
+            self.interval().min(SETTLE_REFRESH)
+        } else {
+            self.interval()
+        };
+        if unkept || revised {
+            self.frames_to_draw = if self.drew_last && !revised && !resized {
+                1
+            } else {
+                WORLD_FRAMES
+            };
+        } else if self.frames_to_draw == 0 && !moving && (timing || self.since >= interval) {
+            self.frames_to_draw = 1;
+        }
+        let drawn = self.frames_to_draw > 0 && (unkept || !pressed && !moving);
+        if drawn {
+            if !self.drew_last {
+                self.close_cycle();
+            }
+            self.frames_to_draw -= 1;
+            self.since = 0.0;
+        }
+        self.resting = true;
+        self.drew_last = drawn;
+        (
+            drawn,
+            drawn && (self.frames_to_draw == 0 || moving || unkept),
+            !drawn,
+        )
+    }
+
     /// Notes a frame that took `dt` seconds, and returns what changed
     /// since the last one. A frame is timed when the frame before it drew
     /// the world. It is not timed when the world rests beside the menu and
@@ -2002,43 +2057,12 @@ fn rest_scene(
         rest.drew_last = true;
         (true, false, false)
     } else {
-        rest.since += dt;
-        if rest.resting {
-            rest.cycle.push(dt);
-            if rest.drew_last {
-                rest.cycle_drawn += 1;
-            }
-        }
-        let unkept = !rest.resting || resized;
-        let interval = if settling {
-            rest.interval().min(SETTLE_REFRESH)
-        } else {
-            rest.interval()
-        };
-        if unkept || revised {
-            rest.frames_to_draw = if rest.drew_last && !revised && !resized {
-                1
-            } else {
-                WORLD_FRAMES
-            };
-        } else if rest.frames_to_draw == 0 && motion.is_none() && (timing || rest.since >= interval)
-        {
-            rest.frames_to_draw = 1;
-        }
-        let drawn = rest.frames_to_draw > 0 && (unkept || !ui.pressed && motion.is_none());
-        if drawn {
-            if !rest.drew_last {
-                rest.close_cycle();
-            }
-            rest.frames_to_draw -= 1;
-            rest.since = 0.0;
-        }
-        rest.resting = true;
-        rest.drew_last = drawn;
-        (
-            drawn,
-            drawn && (rest.frames_to_draw == 0 || motion.is_some() || unkept),
-            !drawn,
+        rest.rest_frame(
+            dt,
+            motion.is_some(),
+            ui.pressed,
+            (timing, settling),
+            (revised, resized),
         )
     };
     for mut camera in &mut cameras {
@@ -2703,6 +2727,20 @@ pub fn world_rest_probes() -> sim::probe::Checks {
     none.open("computer", &playing);
     let holds = |hosting: bool, stack: &Stack| crate::sim_host::menu_holds_world(hosting, stack);
     let mut checks = vec![
+        ("a resize keeps a still before a press stops the drawing", {
+            let mut rest = WorldRest {
+                resting: true,
+                ..start(true)
+            };
+            let resized = rest.rest_frame(0.016, false, false, (false, false), (false, true));
+            let pressed = rest.rest_frame(0.016, false, true, (false, false), (false, false));
+            sim::probe::check(
+                resized == (true, true, false) && pressed == (false, false, true),
+                format!(
+                    "drawn, kept and still shown after the resize {resized:?}, under the press {pressed:?}"
+                ),
+            )
+        }),
         ("a world drawn in 20 ms stays live", {
             let lives = run(&mut start(false), &[20.0; 120], false, false);
             sim::probe::check(

@@ -2871,6 +2871,7 @@ pub fn file_probes() -> sim::probe::Checks {
         "graphics change undone when the game stops",
         crate::graphics_guard::undo_at_exit_probe(),
     ));
+    checks.extend(crate::graphics_guard::flow_probes());
     checks.push((
         "anti-aliasing values the graphics menu knows",
         antialias_values_probe(),

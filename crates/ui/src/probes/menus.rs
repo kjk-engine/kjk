@@ -6705,3 +6705,40 @@ fn back_to_abilities() -> Check {
         ),
     )
 }
+
+/// A window size chosen on the Display tab but not applied stays the one
+/// chosen when the display's list changes under it, as it does when the
+/// window is resized to a size of its own, which the list then puts first.
+/// Apply then sends the size chosen.
+pub(super) fn graphics_staged_display() -> Vec<Check> {
+    use crate::vm::DisplayChoice;
+    let choice = |size: &str, current: bool| DisplayChoice {
+        mode: "window".into(),
+        size: size.into(),
+        label: size.into(),
+        current,
+    };
+    let mut assets = Fake::new();
+    for name in ["kjk:graphics_page", "kjk:graphics_datapad"] {
+        assets.layouts.insert(name, graphics_layout());
+    }
+    let vm = ViewModel {
+        displays: vec![choice("1280x720", true), choice("1920x1080", false)],
+        ..ViewModel::default()
+    };
+    let mut menu = opened("options_graphics", &mut assets, &vm);
+    menu.step(&mut assets, &vm, &keys(&[Key::Down]));
+    menu.step(&mut assets, &vm, &keys(&[Key::Right]));
+    let mut resized = vm.clone();
+    resized.displays.insert(0, choice("1600x900", false));
+    menu.step(&mut assets, &resized, &keys(&[]));
+    let applied = settings_of(&press(&mut menu, &mut assets, &resized, "BTN_APPLY"));
+    vec![check(
+        "graphics_staged_display",
+        expect(
+            &format!("Apply after a size was put first sends {applied:?}"),
+            applied.contains(&("display.size".to_string(), "1920x1080".to_string())),
+        )
+        .map(|()| "1920x1080 chosen, 1600x900 put first, Apply sends 1920x1080".into()),
+    )]
+}

@@ -572,3 +572,84 @@ pub(crate) fn probe() -> Result<String, String> {
     }
     Ok("the body of both games at four heights, the scan lines and the tints".into())
 }
+
+/// The datapad's cache under a prepare and a release at once, and under
+/// several threads that make and let go of the body together: a body made
+/// ahead is the body drawn, one let go before it was made is not kept,
+/// and each body made is as high as asked.
+#[cfg(feature = "probes")]
+pub(crate) fn cache_probe() -> Result<String, String> {
+    let name = |high: u32| format!("{PREFIX}{BODY_NAME}{high}");
+    let kept = |cache: &Cache| {
+        cache
+            .0
+            .lock()
+            .map(|kept| (kept.prepared.is_some(), kept.render.is_some()))
+            .unwrap_or((false, false))
+    };
+    let wait = |cache: &Cache, until: fn((bool, bool)) -> bool| {
+        (0..500).any(|_| {
+            let done = until(kept(cache));
+            if !done {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done
+        })
+    };
+
+    let ahead = Cache::default();
+    ahead.prepare(false, 720);
+    if !wait(&ahead, |(prepared, _)| prepared) {
+        return Err("a body made ahead for 720 pixels was never kept".into());
+    }
+    let drawn = ahead
+        .made(&name(720), false)
+        .ok_or("no body for 720 pixels")?;
+    if drawn.1 != 720 || kept(&ahead).0 {
+        return Err(format!(
+            "the body made ahead is {} high, and kept after it was drawn: {}",
+            drawn.1,
+            kept(&ahead).0
+        ));
+    }
+
+    let let_go = Cache::default();
+    let_go.prepare(true, 900);
+    let_go.release();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    if kept(&let_go) != (false, false) {
+        return Err(format!(
+            "a body let go before it was made is kept: {:?}",
+            kept(&let_go)
+        ));
+    }
+
+    let shared = Cache::default();
+    let threads: Vec<_> = (0..4)
+        .map(|at| {
+            let cache = shared.clone();
+            std::thread::spawn(move || {
+                (0..3)
+                    .map(|round| {
+                        if (at + round) % 2 == 0 {
+                            cache.release();
+                        }
+                        cache
+                            .made(&format!("{PREFIX}{BODY_NAME}540"), at % 2 == 0)
+                            .map(|drawn| drawn.1)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let heights: Vec<Option<u32>> = threads
+        .into_iter()
+        .flat_map(|thread| thread.join().unwrap_or_else(|_| vec![None]))
+        .collect();
+    if heights.iter().any(|high| *high != Some(540)) {
+        return Err(format!(
+            "bodies made on four threads at once are {heights:?} high"
+        ));
+    }
+    Ok("a body made ahead is drawn, one let go is not kept, and four threads at once each get a body 540 high".into())
+}

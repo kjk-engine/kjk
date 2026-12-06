@@ -368,7 +368,10 @@ fn guard(
         }
         _ => true,
     });
-    if !window_to.is_empty() && guard.asking.is_none() && ui.stack.has(GRAPHICS) {
+    // The box opens at the end of this frame, so it is not yet open to be
+    // answered or closed.
+    let just_asked = !window_to.is_empty() && guard.asking.is_none() && ui.stack.has(GRAPHICS);
+    if just_asked {
         // A change still being judged goes back with the window too.
         let before = guard
             .change
@@ -418,7 +421,7 @@ fn guard(
         }
         return;
     }
-    if let Some(left) = guard.asking.as_mut() {
+    if !just_asked && let Some(left) = guard.asking.as_mut() {
         *left -= dt;
         let closed = !ui.stack.has(KEEP_SETTINGS) && answer.is_none();
         let undo = answer == Some(false) || closed || *left <= 0.0 && answer.is_none();
@@ -655,4 +658,216 @@ pub(crate) fn undo_at_exit_probe() -> Result<String, String> {
     })();
     let _ = std::fs::remove_dir_all(&folder);
     result
+}
+
+/// The box's flow, run through the guard as the game runs it, on the page,
+/// where no world is timed: a box asking when the datapad turns into the
+/// page closes and puts the change back; Apply on a new resolution asks on
+/// the page too, and its countdown puts the window back; Keep on the
+/// countdown's last frame keeps the change; Undo keeps the frame times
+/// from before the change; and Frame Limit and V-Sync are not judged.
+#[cfg(feature = "probes")]
+pub(crate) fn flow_probes() -> Vec<(&'static str, Result<String, String>)> {
+    use crate::settings::{RESTORE, UNDO_ON_START};
+    use crate::ui_view::UiIntents;
+    use ui::screen::Stack;
+    use ui::vm::ViewModel;
+
+    let settings = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    // The guard on a menu of `screens`, the settings `now`, the guard in
+    // `state` and the screens' `intents` this frame.
+    let guarded = |now: &[(&str, &str)], screens: &[&str], state: Guard, intents: Vec<Intent>| {
+        let vm = ViewModel {
+            settings: settings(now),
+            ..ViewModel::default()
+        };
+        let mut stack = Stack::new(ui::screens::open);
+        for screen in screens {
+            stack.open(screen, &vm);
+        }
+        let mut time = Time::<Real>::default();
+        time.update_with_duration(std::time::Duration::ZERO);
+        let mut app = App::new();
+        app.insert_resource(time)
+            .insert_resource(Ui::new(stack, None, vm, true))
+            .insert_resource(UiIntents(intents))
+            .insert_resource(state)
+            .init_resource::<Measuring>()
+            .add_systems(Update, guard);
+        app
+    };
+    let step = |app: &mut App, seconds: f32, intents: Vec<Intent>| {
+        app.world_mut()
+            .resource_mut::<Time<Real>>()
+            .update_with_duration(std::time::Duration::from_secs_f32(seconds));
+        app.world_mut().resource_mut::<UiIntents>().0 = intents;
+        app.update();
+    };
+    let restored = |app: &App| -> Option<BTreeMap<String, String>> {
+        app.world()
+            .resource::<UiIntents>()
+            .0
+            .iter()
+            .find_map(|intent| match intent {
+                Intent::Setting(key, value) if key == RESTORE => serde_json::from_str(value).ok(),
+                _ => None,
+            })
+    };
+    let boxed = |app: &App| {
+        let ui = app.world().resource::<Ui>();
+        (ui.stack.has(KEEP_SETTINGS), ui.vm.keep_graphics.is_some())
+    };
+    let asking = |left: f32, before: &[(&str, &str)]| Guard {
+        asking: Some(left),
+        change: Some(Change {
+            before: settings(before),
+            since: 0.0,
+            times: Vec::new(),
+        }),
+        ..Guard::default()
+    };
+    let size = |to: &str| Intent::Setting("display.size".into(), to.into());
+
+    let fell_back = (|| {
+        let mut app = guarded(
+            &[("display.shadows", "high")],
+            &[GRAPHICS, KEEP_SETTINGS],
+            asking(10.0, &[("display.shadows", "low")]),
+            Vec::new(),
+        );
+        app.update();
+        let back = restored(&app);
+        let ui = app.world().resource::<Ui>();
+        let reverted = ui.vm.graphics_reverted;
+        if boxed(&app) != (false, false)
+            || back.as_ref().and_then(|back| back.get("display.shadows")) != Some(&"low".into())
+            || !reverted
+        {
+            return Err(format!(
+                "the box and its countdown {:?}, put back {back:?}, the page told {reverted}",
+                boxed(&app)
+            ));
+        }
+        Ok("the box closes and Low shadows come back".to_string())
+    })();
+
+    let new_window = (|| {
+        let now = [("display.size", "1280x720"), ("display.mode", "window")];
+        let mut app = guarded(&now, &[GRAPHICS], Guard::default(), vec![size("1920x1080")]);
+        app.update();
+        let noted = app
+            .world()
+            .resource::<UiIntents>()
+            .0
+            .iter()
+            .any(|intent| matches!(intent, Intent::Setting(key, _) if key == UNDO_ON_START));
+        let display = app.world().resource::<Ui>().vm.keep_display;
+        if boxed(&app) != (true, true) || !noted || !display {
+            return Err(format!(
+                "after Apply the box and its countdown {:?}, the note {noted}, about the display {display}",
+                boxed(&app)
+            ));
+        }
+        // The game applies the new size after the guard, as Apply asked.
+        app.world_mut()
+            .resource_mut::<Ui>()
+            .vm
+            .settings
+            .insert("display.size".into(), "1920x1080".into());
+        step(&mut app, ASK_FOR + 1.0, Vec::new());
+        let back = restored(&app);
+        if boxed(&app) != (false, false)
+            || back.as_ref().and_then(|back| back.get("display.size")) != Some(&"1280x720".into())
+        {
+            return Err(format!(
+                "after the countdown the box and its countdown {:?}, put back {back:?}",
+                boxed(&app)
+            ));
+        }
+        let mut kept = guarded(&now, &[GRAPHICS], Guard::default(), vec![size("1920x1080")]);
+        kept.update();
+        step(&mut kept, 1.0, vec![Intent::KeepGraphics(true)]);
+        if boxed(&kept) != (false, false) || restored(&kept).is_some() {
+            return Err("Keep after a new resolution put the window back".into());
+        }
+        Ok(
+            "the page asks after Apply; the countdown puts 1280x720 back, and Keep keeps 1920x1080"
+                .to_string(),
+        )
+    })();
+
+    let last_frame = (|| {
+        let display = Guard {
+            display: true,
+            usual: vec![0.02; LEAST_FRAMES],
+            ..asking(0.5, &[("display.size", "1280x720")])
+        };
+        let mut kept = guarded(
+            &[("display.size", "1920x1080")],
+            &[GRAPHICS, KEEP_SETTINGS],
+            display,
+            Vec::new(),
+        );
+        step(&mut kept, 0.0, Vec::new());
+        step(&mut kept, 1.0, vec![Intent::KeepGraphics(true)]);
+        if restored(&kept).is_some() {
+            return Err("Keep on the countdown's last frame put the change back".into());
+        }
+        let undone = Guard {
+            display: true,
+            usual: vec![0.02; LEAST_FRAMES],
+            ..asking(5.0, &[("display.size", "1280x720")])
+        };
+        let mut undo = guarded(
+            &[("display.size", "1920x1080")],
+            &[GRAPHICS, KEEP_SETTINGS],
+            undone,
+            Vec::new(),
+        );
+        step(&mut undo, 0.0, Vec::new());
+        step(&mut undo, 0.1, vec![Intent::KeepGraphics(false)]);
+        let usual = undo.world().resource::<Guard>().usual.len();
+        if restored(&undo).is_none() || usual != LEAST_FRAMES {
+            return Err(format!(
+                "Undo put back {:?} and kept {usual} frame times",
+                restored(&undo)
+            ));
+        }
+        Ok("Keep wins on the last frame, and Undo keeps the 5 frame times from before".to_string())
+    })();
+
+    let pacing = {
+        let judged = |key: &str, value: &str| is_graphics_change(key, value);
+        let faults: Vec<&str> = [
+            ("display.frame_limit", "30", false),
+            ("display.vsync", "true", false),
+            ("display.gamma", "0.60", false),
+            ("display.shadows", "low", true),
+            ("reset", "options_graphics_quality", true),
+        ]
+        .iter()
+        .filter(|(key, value, wanted)| judged(key, value) != *wanted)
+        .map(|(key, ..)| *key)
+        .collect();
+        if faults.is_empty() {
+            Ok(
+                "Frame Limit, V-Sync and Gamma are not judged, Shadows and Defaults are"
+                    .to_string(),
+            )
+        } else {
+            Err(format!("judged wrongly: {faults:?}"))
+        }
+    };
+
+    vec![
+        ("keep box when the datapad turns into the page", fell_back),
+        ("keep box after a new resolution", new_window),
+        ("keep box answered on its last frame", last_frame),
+        ("frame pacing changes not judged", pacing),
+    ]
 }

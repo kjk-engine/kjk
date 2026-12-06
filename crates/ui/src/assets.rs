@@ -1850,12 +1850,24 @@ pub trait Assets: Textures {
         false
     }
     /// `layout`, with where the layout is placed in the window when a
-    /// standalone layout's file says (`layout_files::Dock`), read with it.
+    /// standalone layout's file says (`layout_files::Dock`). The game's
+    /// assets read both in one parse. Others read the place from the file
+    /// on its own.
     fn placed_layout(
         &mut self,
         name: &str,
     ) -> Result<(Gui, Source, Option<layout_files::Dock>), String> {
-        self.layout(name).map(|(gui, source)| (gui, source, None))
+        let (gui, source) = self.layout(name)?;
+        let dock = layout_files::standalone_text(name)
+            .and_then(Result::ok)
+            .and_then(|(label, text)| {
+                let tokens = layout_files::Tokens::read().ok()?;
+                match layout_files::parse(&label, &text, &tokens).ok()? {
+                    layout_files::File::Standalone { root, .. } => root.dock,
+                    layout_files::File::Override { .. } => None,
+                }
+            });
+        Ok((gui, source, dock))
     }
 }
 
