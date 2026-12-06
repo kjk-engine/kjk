@@ -42,21 +42,6 @@ pub use rules::{
 
 pub use collision::UNIT;
 
-/// Runtime kill switch for Initiative 4 character, crowd, and bone-hierarchy
-/// CPU optimizations (`KJK_CROWD_OPT=off` or `0` disables). Default: `on`.
-pub fn crowd_opt_enabled() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        !matches!(
-            std::env::var("KJK_CROWD_OPT")
-                .ok()
-                .as_deref()
-                .map(str::trim),
-            Some("0" | "off" | "OFF" | "false" | "FALSE")
-        )
-    })
-}
-
 /// How far a player's origin stands above the floor (24 units), the bottom of the player's box. `_humanoid` clips pose the
 /// model with its floor there (`model_root` carries a 24-unit drop), so an
 /// animated model stands on the floor this far above its origin.

@@ -2033,7 +2033,7 @@ fn draw(
     let own = view.own.at(view.me);
     // Where the sim's blades are, for the hands that grip them to reach.
     let reach =
-        sim_blades::in_hands_batch(&view.level, (&view.history, ms), &view.close, own.as_ref());
+        sim_blades::in_hands_of(&view.level, (&view.history, ms), &view.close, own.as_ref());
     // The own gun held up before the eyes the player looked through last
     // frame (`first_person`).
     view.cast.eye = view.first.shown();
