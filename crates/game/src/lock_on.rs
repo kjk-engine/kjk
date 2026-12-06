@@ -107,7 +107,7 @@ const WIDEST_HOLD_ASPECT: f32 = 16.0 / 9.0;
 /// How long (ms) the camera takes to bring an enemy the lock went to well
 /// inside the screen from where it stood to the middle, slowly
 /// (`held_off`).
-const RECENTRE_HELD_MS: f32 = 3000.0;
+const RECENTRE_HELD_MS: f32 = 2000.0;
 
 /// How much longer than the view's turn onto an object stepped to
 /// (`target_view::turn_ms`) the camera's turn onto another enemy takes, and
@@ -512,10 +512,10 @@ fn next_enemy(
 /// How far off the way from the character to an enemy switched to the
 /// camera aims (degrees), `ms` after the switch: from `start` (where it
 /// stood) to `centred` (the line over the shoulder, which puts the enemy in
-/// the middle of the screen) over `RECENTRE_HELD_MS`, starting and ending
-/// gently (`target_view::eased`).
+/// the middle of the screen) over `RECENTRE_HELD_MS`: it starts at once and
+/// slows to a stop (`glide`).
 fn held_off(start: f32, centred: f32, ms: f32) -> f32 {
-    start + (centred - start) * crate::target_view::eased(ms / RECENTRE_HELD_MS)
+    start + (centred - start) * glide(ms / RECENTRE_HELD_MS)
 }
 
 /// How far the camera's turn onto another enemy has come at `share` of its
