@@ -251,6 +251,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 66] = [
         false,
     ),
     (
+        Action::LockOn,
+        "lock_on",
+        "Lock-On",
+        Some(Input::Mouse(MouseButton::Middle)),
+        false,
+    ),
+    (
         Action::PreviousInteraction,
         "previous_interaction",
         "Swap to previous interaction",
@@ -559,13 +566,6 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 66] = [
         "swap_shoulder",
         "Swap camera shoulder",
         Some(Input::Key(KeyCode::ControlLeft)),
-        false,
-    ),
-    (
-        Action::LockOn,
-        "lock_on",
-        "Lock-On",
-        Some(Input::Mouse(MouseButton::Middle)),
         false,
     ),
     (
