@@ -72,6 +72,7 @@ was removed. The depth prepass now draws every mesh or none.
 | Ambient occlusion (`ambient_occlusion.rs`, `odyssey.wgsl`) | depth and normals of every mesh | a full depth prepass and the normal prepass |
 | The motion debug view (`KJK_MOTION_DEBUG=1`, `motion_debug.wgsl`) | motion | a full depth prepass and the motion prepass, while it is shown |
 | Grass's motion twins (`grass.rs`) and the motion proxies (`motion_proxy.rs`) | nothing, as they only write into the motion prepass | nothing, as they draw only while the camera has the motion prepass and so never cause it |
+| Lightsaber blades (`saber_capsule.wesl`) | depth of every mesh | a full depth prepass while a blade is lit (`saber_capsule::need_depth`) |
 | The GPU load check (`prepasses.rs`) | nothing | a full depth prepass while the GPU is close to holding the frame rate back, or while the check cannot time the GPU |
 
 Ambient occlusion works only under TAA, kjk's upscaler, DLAA or DLSS, and
