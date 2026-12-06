@@ -125,6 +125,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::graphics_stray_input());
     checks.extend(menus::graphics_in_conversation());
     checks.extend(menus::graphics_words_shown());
+    checks.extend(menus::datapad_one_body());
     checks.extend(menus::interface_options());
     checks.extend(menus::saber_options());
     checks.extend(menus::option_list_rows());
