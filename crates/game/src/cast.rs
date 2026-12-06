@@ -3111,6 +3111,43 @@ impl Cast {
         hitboxes: &mut Hitboxes,
         commands: &mut Commands,
     ) {
+        if session::load_pace_opt_enabled() {
+            let mut seen_keys = std::collections::BTreeSet::new();
+            let mut missing = Vec::new();
+            for entity in snapshot.all_drawn() {
+                if entity.player.is_none() || self.members.contains_key(&entity.id) {
+                    continue;
+                }
+                let Kind::Object(ObjectKind::Creature, index) = entity.kind else {
+                    continue;
+                };
+                let Some(view) = scene.creature_views.iter().find(|v| v.object == index) else {
+                    continue;
+                };
+                if !view.humanoid {
+                    continue;
+                }
+                let Some(placed) = scene.models.get(view.body) else {
+                    continue;
+                };
+                let key = placed.ir.name.to_ascii_lowercase();
+                if !self.rigs.contains_key(&key) && seen_keys.insert(key.clone()) {
+                    missing.push((key, placed, view));
+                }
+            }
+            if missing.len() >= 2 {
+                let base_rig = &self.rig;
+                let built = crate::viewer::par_map(&missing, |(key, placed, view)| {
+                    let hold = placed.clip.as_deref().map_or_else(Vec::new, finger_hold);
+                    let rig = BodyRig::new(&placed.ir, base_rig, hold);
+                    let rig = rig.with_acted(view.clips.acted.clone());
+                    (key.clone(), Arc::new(rig.wearing(view.clips.loose.clone())))
+                });
+                for (key, rig) in built {
+                    self.rigs.insert(key, rig);
+                }
+            }
+        }
         let objects = Instances::in_snapshot(level, snapshot);
         for entity in snapshot.all_drawn() {
             let Some(player) = entity.player else {

@@ -176,16 +176,20 @@ pub fn load(
 ) -> Bank {
     let mut bank = Bank::default();
     let store = Store::open();
-    let names: BTreeSet<String> = names
+    let names: Vec<String> = names
         .into_iter()
         .map(|name| name.as_ref().to_ascii_lowercase())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
-    for name in names {
-        let bytes = files.read(&name).or_else(|| {
+    let clips = session::load_map(&names, |name| {
+        let bytes = files.read(name).or_else(|| {
             let stem = name.strip_suffix(".wav")?;
             files.read(&format!("{stem}.mp3"))
         });
-        let clip = bytes.map(|bytes| decoded(store.as_ref(), &bytes));
+        bytes.map(|bytes| decoded(store.as_ref(), &bytes))
+    });
+    for (name, clip) in names.into_iter().zip(clips) {
         bank.put(name, clip);
     }
     if !bank.not_read.is_empty() {
@@ -213,10 +217,12 @@ impl Bank {
         notes: &mut Vec<String>,
     ) {
         let lost = self.not_read.len();
-        for resref in resrefs {
-            let clip = resolver
+        let clips = session::load_map(resrefs, |resref| {
+            resolver
                 .and_then(|r| kotor_file(r, resref))
-                .map(|bytes| Clip::kotor(&bytes));
+                .map(|bytes| Clip::kotor(&bytes))
+        });
+        for (resref, clip) in resrefs.iter().zip(clips) {
             self.put(format!("k1/{}", resref.to_ascii_lowercase()), clip);
         }
         if self.not_read.len() > lost {
