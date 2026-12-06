@@ -187,6 +187,9 @@ struct ThirdPerson {
     /// What the last search for the ceiling found (`ceiling_rise`) and
     /// where it was made.
     searched: Option<CeilingSearch>,
+    /// How much nearer the aim point than the framing asks the level has
+    /// pulled the shown place (units), eased back out (`kept_out`).
+    short: f32,
 }
 
 impl ThirdPerson {
@@ -1391,6 +1394,7 @@ fn follow_camera(
         if quirks {
             camera.shown = shoulder_aside(camera, trace);
         }
+        camera.short = (apart(place, camera.target) - apart(camera.shown, camera.target)).max(0.0);
         camera.last_yaw = yaw;
         camera.started = true;
         return;
@@ -1444,6 +1448,9 @@ fn follow_camera(
     if quirks {
         camera.shown = shoulder_aside(camera, trace);
     }
+    if !quirks {
+        kept_out(camera, apart(aside(wanted), camera.target), frame_ms);
+    }
 }
 
 /// With the quirks, where the shoulder puts the camera: across the line it
@@ -1459,6 +1466,41 @@ fn shoulder_aside(
     let (_, right, _) = sim::math::angle_vectors(camera.looking());
     let aside = std::array::from_fn(|i| camera.location[i] + camera.side * right[i]);
     trace(camera.target, aside)
+}
+
+/// How fast the shown place eases back out to where the level lets it
+/// stand, after the level pulled it in: the time constant of that ease
+/// (ms), so it is most of the way back out in three times this.
+const KEPT_OUT_MS: f32 = 50.0;
+
+/// The shown place, pulled in by the level at once but let back out only
+/// over `KEPT_OUT_MS`. The camera's box can graze a table or a wall's edge
+/// on one frame and miss it on the next (a lock-on camera turns a little
+/// every frame); without this the camera jumped toward the character for
+/// that one frame and back. Only what the level takes off the place's
+/// distance from the aim point (`free`, untraced, less where it was traced
+/// to) is eased: in the open nothing is, and the camera moves as before.
+fn kept_out(camera: &mut ThirdPerson, free: f32, frame_ms: f32) {
+    let reach = apart(camera.shown, camera.target);
+    let short = (free - reach).max(0.0);
+    let kept = if short >= camera.short {
+        short
+    } else {
+        short + (camera.short - short) * (-frame_ms / KEPT_OUT_MS).exp()
+    };
+    let wanted = (free - kept).min(reach);
+    if reach > 0.0 && wanted < reach {
+        let share = wanted.max(0.0) / reach;
+        camera.shown = std::array::from_fn(|i| {
+            camera.target[i] + (camera.shown[i] - camera.target[i]) * share
+        });
+    }
+    camera.short = kept;
+}
+
+/// The distance between two points (units).
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
 }
 
 impl View {
@@ -3079,7 +3121,42 @@ pub fn shoulder_probes() -> sim::probe::Checks {
             "shoulder_ceiling_search_ignores_walls_behind",
             ceiling_search_ignores_walls_and_slopes_behind(),
         ),
+        ("shoulder_camera_grazing_kept_out", grazing_kept_out()),
     ]
+}
+
+/// A trace that grazes the level on every other frame (the camera pulled
+/// 15 units in, then free) at 60 frames a second: the shown camera is
+/// pulled in at once and stays in, never more than a third of the 15
+/// units out of the pulled place, instead of jumping 15 units out and back each frame
+/// (`kept_out`). Once the level lets go for good it is back out within
+/// 0.25 seconds.
+#[cfg(feature = "probes")]
+fn grazing_kept_out() -> Result<String, String> {
+    let mut camera = ThirdPerson::default();
+    let free = 100.0;
+    let mut most_out: f32 = 0.0;
+    for frame in 0..60 {
+        let traced = if frame % 2 == 0 { 85.0 } else { free };
+        camera.shown = [traced, 0.0, 0.0];
+        kept_out(&mut camera, free, 16.7);
+        if frame > 0 {
+            most_out = most_out.max(camera.shown[0] - 85.0);
+        }
+    }
+    let mut free_for = 0;
+    while camera.shown[0] < free - 0.5 && free_for < 60 {
+        camera.shown = [free, 0.0, 0.0];
+        kept_out(&mut camera, free, 16.7);
+        free_for += 1;
+    }
+    let back_ms = free_for as f32 * 16.7;
+    sim::probe::check(
+        most_out <= 5.0 && back_ms <= 250.0,
+        format!(
+            "grazing, at most {most_out:.1} units out of the pulled place; let go, back out in {back_ms:.0} ms"
+        ),
+    )
 }
 
 /// One frame of the shoulder walk (ms), as a 60 Hz view takes it.
