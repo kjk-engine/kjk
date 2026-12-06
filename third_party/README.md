@@ -33,3 +33,19 @@ arithmetic of the shaders is unchanged.
 
 The copy can be removed once a release of sp-fidelity or naga fixes the
 problem.
+
+## sp-fidelity-wgpu 0.3.4
+
+The copy is sp-fidelity-wgpu 0.3.4 from crates.io, under the MIT licence in
+`sp-fidelity-wgpu/LICENSE.txt`. Only `Cargo.toml` is changed.
+
+The published crate turns on wgpu's `gles` and `webgpu` features. With those
+features, every kjk build with FSR also contained wgpu's OpenGL and WebGPU
+backends, and Bevy could pick OpenGL on a machine without a Vulkan, Metal or
+DirectX 12 driver. kjk does not support OpenGL or WebGPU, and builds without
+FSR have neither backend. The copy asks wgpu only for the Vulkan, Metal and
+DirectX 12 backends, so builds with FSR have the same backends as builds
+without it.
+
+The copy can be removed once a release of sp-fidelity-wgpu leaves the choice
+of backends to the program that uses it.

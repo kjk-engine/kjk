@@ -172,6 +172,8 @@ lto = "thin"
 codegen-units = 16
 
 # sp-fidelity 0.3.4 with two FSR shaders changed so that naga 30 can convert
-# them to SPIR-V for Vulkan (third_party/README.md).
+# them to SPIR-V for Vulkan, and sp-fidelity-wgpu 0.3.4 without wgpu's OpenGL
+# and WebGPU backends (third_party/README.md).
 [patch.crates-io]
 sp-fidelity = { path = "third_party/sp-fidelity" }
+sp-fidelity-wgpu = { path = "third_party/sp-fidelity-wgpu" }
