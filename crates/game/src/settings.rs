@@ -1416,6 +1416,12 @@ pub(crate) fn file() -> Option<PathBuf> {
 /// settings?" box puts the settings back with it (`graphics_guard`).
 pub const RESTORE: &str = "restore";
 
+/// The key that holds, while the "Keep these settings?" box asks, the
+/// settings its Undo would put back, as `RESTORE` takes them. A start that
+/// finds it puts them back, so a game killed while the box asked does not
+/// keep a change the player never kept (`graphics_guard`).
+pub const UNDO_ON_START: &str = "display.undo_on_start";
+
 /// Graphics keys managed by `display.preset`; changing any of them manually
 /// flips `display.preset` to `"custom"`.
 const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
@@ -1437,6 +1443,20 @@ const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
     "display.grass",
     ANISOTROPY,
 ];
+
+/// Puts back in `read` the settings a "Keep these settings?" box left
+/// unanswered when the game stopped (`UNDO_ON_START`). Returns whether it
+/// changed `read`.
+fn undo_unkept(read: &mut BTreeMap<String, String>) -> bool {
+    let Some(values) = read.remove(UNDO_ON_START) else {
+        return false;
+    };
+    match serde_json::from_str::<BTreeMap<String, String>>(&values) {
+        Ok(values) => read.extend(values),
+        Err(error) => warn!("{UNDO_ON_START}: {error}"),
+    }
+    true
+}
 
 impl Settings {
     fn default_values() -> BTreeMap<String, String> {
@@ -1481,7 +1501,8 @@ impl Settings {
         {
             match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
                 Ok(mut read) => {
-                    changed = relayout(&mut read)
+                    changed = undo_unkept(&mut read)
+                        | relayout(&mut read)
                         | retire_mda(&mut read, movie_duels_found() != vfs::MovieDuels::Absent)
                         | block_on_alt(&mut read);
                     changed |= one_shadow_setting(&mut read)
@@ -1720,6 +1741,15 @@ impl Settings {
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
+        if key == UNDO_ON_START {
+            if value.is_empty() {
+                self.values.remove(key);
+            } else {
+                self.values.insert(key.into(), value.into());
+            }
+            self.save();
+            return;
+        }
         if key == RESTORE {
             match serde_json::from_str::<BTreeMap<String, String>>(value) {
                 Ok(values) => {
@@ -2007,6 +2037,7 @@ impl Settings {
     /// run in the setting's place.
     pub fn values_shown(&self) -> BTreeMap<String, String> {
         let mut shown = self.values.clone();
+        shown.remove(UNDO_ON_START);
         if let Some(rules) = self.held_rules {
             shown.insert(SABER_RULES.into(), rules.name().into());
         }
@@ -2802,6 +2833,10 @@ pub fn file_probes() -> sim::probe::Checks {
     checks.push((
         "graphics change undone",
         crate::graphics_guard::undo_probe(),
+    ));
+    checks.push((
+        "graphics change undone when the game stops",
+        crate::graphics_guard::undo_at_exit_probe(),
     ));
     checks.push(("lighting choice follows the areas", lighting_choice_probe()));
     checks.push(("v0.24.0's saved effects", stale_effects_probe()));

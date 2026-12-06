@@ -8,7 +8,10 @@
 //! counts `ASK_FOR` seconds down. Keep keeps the change. Undo, Back or the
 //! end of the countdown puts back every graphics setting as it was before
 //! the change, the settings a preset or Defaults bundles too, and the menu
-//! then says the change went back.
+//! then says the change went back. The game closing while the box asks
+//! undoes the change too. While the box asks, the settings file notes what
+//! Undo puts back (`settings::UNDO_ON_START`), so the next start after a
+//! game killed during the countdown puts it back.
 //!
 //! The guard times the world in a few bounded stretches, during which the
 //! world is drawn in every frame and the menu runs at the world's frame
@@ -71,7 +74,8 @@ impl Plugin for GraphicsGuardPlugin {
                 guard
                     .after(crate::ui_view::Stepped)
                     .before(crate::settings::apply),
-            );
+            )
+            .add_systems(Last, undo_at_exit);
         #[cfg(feature = "probes")]
         if let Some(slow) = world_slow() {
             app.insert_resource(slow).add_systems(Last, slow_world);
@@ -190,18 +194,45 @@ struct Change {
 /// them (`settings::page_keys`).
 const GRAPHICS_PAGES: &str = "options_graphics_";
 
-/// The setting that puts back `before`, for each one that `now` has
-/// changed. They are set as they were, all at once, so that a preset put
-/// back does not bundle its settings over the others put back.
-pub fn undone(before: BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<Intent> {
+/// The values of `before` that `now` has changed, as `settings::RESTORE`
+/// takes them, or None when `now` changed none.
+fn put_back(before: BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<String> {
     let back: BTreeMap<String, String> = before
         .into_iter()
         .filter(|(key, value)| now.get(key).is_some_and(|now| now != value))
         .collect();
-    (!back.is_empty()).then(|| {
-        let values = serde_json::to_string(&back).expect("strings serialize");
-        Intent::Setting(crate::settings::RESTORE.into(), values)
-    })
+    (!back.is_empty()).then(|| serde_json::to_string(&back).expect("strings serialize"))
+}
+
+/// The setting that puts back `before`, for each one that `now` has
+/// changed. They are set as they were, all at once, so that a preset put
+/// back does not bundle its settings over the others put back.
+pub fn undone(before: BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<Intent> {
+    put_back(before, now).map(|values| Intent::Setting(crate::settings::RESTORE.into(), values))
+}
+
+/// The setting that clears the settings file's note of what the box's Undo
+/// puts back (`settings::UNDO_ON_START`).
+fn forget_undo() -> Intent {
+    Intent::Setting(crate::settings::UNDO_ON_START.into(), String::new())
+}
+
+/// The game stopping while the box asks undoes the change, as Undo does.
+fn undo_at_exit(
+    mut exits: MessageReader<AppExit>,
+    guard: Res<Guard>,
+    settings: Option<ResMut<crate::settings::Settings>>,
+) {
+    if exits.read().count() == 0 || guard.asking.is_none() {
+        return;
+    }
+    let (Some(change), Some(mut settings)) = (guard.change.as_ref(), settings) else {
+        return;
+    };
+    if let Some(values) = put_back(change.before.clone(), &settings.values_shown()) {
+        settings.apply(crate::settings::RESTORE, &values);
+    }
+    settings.apply(crate::settings::UNDO_ON_START, "");
 }
 
 /// Whether `times` are enough to judge by: `FRAMES` of them, or
@@ -246,6 +277,12 @@ fn guard(
         _ => true,
     });
     if !docked {
+        if guard.asking.is_some() {
+            if let Some(change) = guard.change.take() {
+                intents.0.extend(undone(change.before, &ui.vm.settings));
+            }
+            intents.0.push(forget_undo());
+        }
         *guard = Guard::default();
         measuring.set_if_neq(Measuring::default());
         if ui.vm.graphics_reverted {
@@ -262,6 +299,7 @@ fn guard(
                 intents.0.extend(undone(change.before, &ui.vm.settings));
                 ui.vm.graphics_reverted = true;
             }
+            intents.0.push(forget_undo());
             guard.asking = None;
             guard.change = None;
             guard.usual.clear();
@@ -319,6 +357,12 @@ fn guard(
         // little still ask once they slow it twice over.
         if slow {
             guard.asking = Some(ASK_FOR);
+            if let Some(values) = put_back(change.before.clone(), &ui.vm.settings) {
+                intents.0.push(Intent::Setting(
+                    crate::settings::UNDO_ON_START.into(),
+                    values,
+                ));
+            }
         } else {
             guard.change = None;
         }
@@ -400,4 +444,75 @@ pub(crate) fn undo_probe() -> Result<String, String> {
         "Undo puts back all {} graphics settings after Ultra and after Shadows under a stale High, and Defaults after High names Custom",
         before.len()
     ))
+}
+
+/// The game stopping while the box asks puts the settings back as Undo
+/// does, in the settings file too. A game killed while the box asked puts
+/// them back at its next start, from the note the box left in the file.
+#[cfg(feature = "probes")]
+pub(crate) fn undo_at_exit_probe() -> Result<String, String> {
+    use crate::settings::{Settings, UNDO_ON_START};
+    let folder = std::env::temp_dir().join(format!("kjk-keep-exit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let path = folder.join("settings.json");
+    let result = (|| {
+        let mut settings = Settings::load_from(Some(path.clone()));
+        settings.apply("display.shadows", "low");
+        let before: BTreeMap<String, String> = keys()
+            .filter_map(|key| Some((key.to_string(), settings.value(key)?.to_string())))
+            .collect();
+        settings.apply("display.shadows", "high");
+        let note = put_back(before.clone(), &settings.values_shown()).ok_or("no change")?;
+        settings.apply(UNDO_ON_START, &note);
+
+        let mut app = App::new();
+        app.add_message::<AppExit>()
+            .insert_resource(settings)
+            .insert_resource(Guard {
+                asking: Some(ASK_FOR / 2.0),
+                change: Some(Change {
+                    before,
+                    since: 0.0,
+                    times: Vec::new(),
+                }),
+                ..Guard::default()
+            })
+            .add_systems(Last, undo_at_exit);
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+        let saved: BTreeMap<String, String> = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .ok_or("the settings file does not read")?;
+        let closed = (
+            saved.get("display.shadows").cloned(),
+            saved.contains_key(UNDO_ON_START),
+        );
+        if closed != (Some("low".into()), false) {
+            return Err(format!(
+                "after the game closed while the box asked, the file holds shadows {:?} and a note {}",
+                closed.0, closed.1
+            ));
+        }
+
+        let mut killed = Settings::load_from(Some(path.clone()));
+        killed.apply("display.shadows", "high");
+        killed.apply(UNDO_ON_START, &note);
+        drop(killed);
+        let started = Settings::load_from(Some(path.clone()));
+        let after_start = (
+            started.value("display.shadows").map(str::to_string),
+            started.value(UNDO_ON_START).is_some(),
+        );
+        if after_start != (Some("low".into()), false) {
+            return Err(format!(
+                "after a start that found the box's note, shadows are {:?} and the note is kept: {}",
+                after_start.0, after_start.1
+            ));
+        }
+        Ok("the game closed or killed while the box asks keeps Low shadows, not the High asked about".into())
+    })();
+    let _ = std::fs::remove_dir_all(&folder);
+    result
 }
