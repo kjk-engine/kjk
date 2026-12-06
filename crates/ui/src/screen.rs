@@ -2043,6 +2043,15 @@ impl Stack {
                 } else {
                     VEIL_REACH
                 };
+                // A docked screen's hints run along the whole window's
+                // foot, over the world beside it, so that they fit.
+                let size = match (entry.dock, size) {
+                    (Some(_), (width, height)) => (
+                        width.max(input.window.0 * height / input.window.1.max(1.0)),
+                        height,
+                    ),
+                    (None, size) => size,
+                };
                 painter.hint_bar((&vm.pad_kind, tint), &hints, size, reach, &mut out);
             }
             frame.refusals.append(&mut painter.refusals);

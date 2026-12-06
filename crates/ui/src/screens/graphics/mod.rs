@@ -1381,12 +1381,13 @@ impl Screen for Graphics {
         Some(self.refocus)
     }
 
-    /// The pad's Menu quits to play from the datapad, and goes back from
-    /// the page.
+    /// The pad's Menu quits to play from the datapad. The page names no
+    /// button for it, so Menu goes back there as B does, and the hint bar
+    /// shows Back once.
     fn accept(&self) -> Option<&str> {
         match self.view {
             View::Datapad => Some("BTN_QUIT"),
-            View::PageInPlay | View::PageFromMenu => Some(BACK),
+            View::PageInPlay | View::PageFromMenu => None,
         }
     }
 
