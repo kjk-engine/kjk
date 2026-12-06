@@ -1,0 +1,6 @@
+[formats]
+snapshot = "Phase 2B: module cell IDs (`Place::cell`, `Snapshot::next_cell`), mod input bits (`Command::extra`), and synced mod components."
+replay = "Phase 2B: mod input bits (`Command::extra`) and mod actions (`Action::Mod`, tag 81)."
+
+[migrations]
+snapshot = "old saves assign cell IDs in stashed module order then active module, read `Command::extra = 0`, and read empty mod components"

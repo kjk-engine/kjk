@@ -4182,6 +4182,7 @@ dependencies = [
  "game",
  "image",
  "loose_wear",
+ "lz4_flex",
  "movie",
  "net",
  "original_hook",

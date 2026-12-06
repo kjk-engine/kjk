@@ -645,6 +645,7 @@ pub fn synthetic() -> Probes {
             module: "m01aa".into(),
             digest: [9u8; 32],
             players: 2,
+            cell: sim::CellId(0),
         },
         entities: Vec::new(),
         spawned: Vec::new(),

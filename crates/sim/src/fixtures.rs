@@ -437,13 +437,14 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         shared: _,
         authority: _,
         next_id: _,
+        next_cell: _,
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id,
+        targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id, next_cell,
     );
     let State {
         numbers: _,

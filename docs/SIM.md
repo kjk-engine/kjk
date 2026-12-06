@@ -349,6 +349,15 @@ A mod may use these kinds of lasting effect (`sim::hooks::MOD_MODIFIES`): Abilit
 - A hook keeps no state of its own between calls. State that must last
   goes in a lasting effect's slot, which the snapshot keeps.
 
+## Cells
+Every KOTOR module that the party enters gets a numeric cell ID (`sim_core::CellId`), stored in `Place::cell` beside the module's name. The current module is the one active cell, and each module in `Snapshot::stash` is a dormant cell.
+
+A new game starts with `Snapshot::next_cell` at 0. The first time `install::assemble` installs a module, it assigns `CellId(next_cell)` and raises `next_cell` by 1. When the party leaves that module, its `Stashed` entry keeps its `Place::cell`. Returning to the module reuses that same cell ID instead of handing out a new one.
+
+Snapshots and saves from before cell IDs were added receive deterministic cell IDs when they are decoded: each stashed module gets an ID in its stored order starting at 0, and the active module gets the next ID. Because a converted save and a freshly played game can number the same modules differently, level matching (`Place::same_level`) ignores `Place::cell`.
+
+`Snapshot::cell_of` and `Snapshot::module_of` (and the matching methods on `SimWorld`) translate between module names and cell IDs across both the active cell and dormant cells. Script state (`script.left`), fog of war (`explored`), and the story's visited map stay keyed by module name; the cell ID is a second identifier for a module and does not replace its name.
+
 ## Areas
 The files of `crates/sim/src` belong to four areas. `data/sim-areas.json`
 lists the files of each area.

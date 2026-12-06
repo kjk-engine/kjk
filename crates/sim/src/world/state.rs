@@ -217,6 +217,7 @@ impl SimWorld {
             shared: SimRng::new(config.seed, 0),
             authority,
             next_id,
+            next_cell: 0,
             seats_held: config.seats,
         };
         let start = if level.module.is_some() {
@@ -439,6 +440,7 @@ impl SimWorld {
         let streams = self.world.resource::<Streams>();
         let (shared, authority) = (streams.shared, streams.authority);
         let next_id = self.world.resource::<NextId>().0;
+        let next_cell = self.world.resource::<NextCell>().0;
         let seats_held = self.world.resource::<SeatsHeld>().0;
         let module = self.world.resource::<Module>();
         let (area_sound, fade, world_fade_in, video_effect) = (
@@ -538,10 +540,42 @@ impl SimWorld {
             shared,
             authority,
             next_id,
+            next_cell,
             seats_held,
         };
         snapshot.screens.transit.refused = snapshot.transit_refusal(barred);
         snapshot
+    }
+
+    /// The cell ID assigned to `module` (active or stashed), matching names
+    /// case-insensitively.
+    pub fn cell_of(&self, module: &str) -> Option<crate::snapshot::CellId> {
+        let state = self.world.resource::<Module>();
+        if let Some(place) = &state.place
+            && place.module.eq_ignore_ascii_case(module)
+        {
+            return Some(place.cell);
+        }
+        state
+            .stash
+            .iter()
+            .find(|stashed| stashed.place.module.eq_ignore_ascii_case(module))
+            .map(|stashed| stashed.place.cell)
+    }
+
+    /// The module name that holds `cell` (active or stashed).
+    pub fn module_of(&self, cell: crate::snapshot::CellId) -> Option<&str> {
+        let state = self.world.resource::<Module>();
+        if let Some(place) = &state.place
+            && place.cell == cell
+        {
+            return Some(place.module.as_str());
+        }
+        state
+            .stash
+            .iter()
+            .find(|stashed| stashed.place.cell == cell)
+            .map(|stashed| stashed.place.module.as_str())
     }
 }
 
@@ -566,7 +600,7 @@ fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, In
     let place = level.place();
     let same = match (&snapshot.place, &place) {
         (None, None) => true,
-        (Some(a), Some(b)) => a == b,
+        (Some(a), Some(b)) => a.same_level(b),
         _ => false,
     };
     if !same {
@@ -617,6 +651,7 @@ fn populate_resources(
         authority: snapshot.authority,
     });
     world.insert_resource(NextId(snapshot.next_id));
+    world.insert_resource(NextCell(snapshot.next_cell));
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));

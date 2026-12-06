@@ -333,6 +333,9 @@ struct Streams {
 #[derive(Resource)]
 struct NextId(u32);
 
+#[derive(Resource)]
+struct NextCell(u32);
+
 /// The seats the session holds (`Snapshot::seats_held`): its players and
 /// its guests, a body or not.
 #[derive(Resource)]

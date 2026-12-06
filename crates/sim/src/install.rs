@@ -47,7 +47,7 @@ use crate::motion::{self, MotionState};
 use crate::reconcile::{Held, Party, Report, drop_stale_left_code, reconcile, roster};
 use crate::script::LibraryDigests;
 use crate::snapshot::{
-    EntityState, Kind, ObjectState, Place, SimId, Snapshot, SnapshotHash, Stashed,
+    CellId, EntityState, Kind, ObjectState, Place, SimId, Snapshot, SnapshotHash, Stashed,
 };
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 use crate::world::{Digests, Level, SimWorld, in_doorway};
@@ -412,9 +412,10 @@ pub(crate) fn assemble(
     lent: Option<SimId>,
 ) -> Result<(Snapshot, Option<Report>, Option<String>), InstallError> {
     let module = level.module().cloned().ok_or(InstallError::NoModule)?;
-    let place = level.place().ok_or(InstallError::NoModule)?;
+    let mut place = level.place().ok_or(InstallError::NoModule)?;
     let mut stash = before.stash.to_vec();
     let mut next_id = before.next_id;
+    let mut next_cell = before.next_cell;
     // A minigame's area takes no companions: they wait in the module left
     // (its stash, below) and arrive with the party in the next. Peragus's
     // hangar turret ships its own Atton, out of the troopers' way, to speak
@@ -481,6 +482,13 @@ pub(crate) fn assemble(
         .iter()
         .position(|stashed| stashed.place.module.eq_ignore_ascii_case(&place.module))
         .map(|at| stash.remove(at));
+    if let Some(stashed) = &stashed {
+        place.cell = stashed.place.cell;
+        next_cell = next_cell.max(place.cell.0.saturating_add(1));
+    } else {
+        place.cell = CellId(next_cell);
+        next_cell = next_cell.saturating_add(1);
+    }
     // Left with other data than the level's: re-stamped when only the
     // digest moved (`Restamp`), as a save loads after an update.
     if stashed
@@ -858,6 +866,7 @@ pub(crate) fn assemble(
         shared: before.shared,
         authority: before.authority,
         next_id,
+        next_cell,
         seats_held: before.seats_held,
     };
     Ok((after, reconciled, fallback))
@@ -1638,6 +1647,8 @@ pub enum Mismatch {
     /// The same level, but another state after installing it (the state
     /// before already differed).
     State {
+        module: String,
+        cell: Option<CellId>,
         host: SnapshotHash,
         here: SnapshotHash,
     },
@@ -1676,12 +1687,26 @@ impl fmt::Display for Mismatch {
                 "the scripts, conversations or templates of {module} are not the same here \
                  as on the host. Both players need the same game files and the same mods"
             ),
-            Mismatch::State { host, here } => write!(
-                f,
-                "state after the install: host {}, here {}",
-                host.short(),
-                here.short()
-            ),
+            Mismatch::State {
+                module,
+                cell,
+                host,
+                here,
+            } => match cell {
+                Some(cell) => write!(
+                    f,
+                    "state after the install of {module} (cell {}): host {}, here {}",
+                    cell.0,
+                    host.short(),
+                    here.short()
+                ),
+                None => write!(
+                    f,
+                    "state after the install of {module}: host {}, here {}",
+                    host.short(),
+                    here.short()
+                ),
+            },
         }
     }
 }
@@ -1772,6 +1797,8 @@ impl Announcement {
             Ok(())
         } else {
             Err(Mismatch::State {
+                module: self.module.clone(),
+                cell: after.place.as_ref().map(|place| place.cell),
                 host: self.after,
                 here,
             })

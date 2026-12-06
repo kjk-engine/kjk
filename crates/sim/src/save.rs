@@ -937,7 +937,13 @@ impl Save {
             snapshot.roster = roster.map(Arc::new);
             report
         });
-        snapshot.place = level.place();
+        let saved_cell = snapshot.place.as_ref().map(|place| place.cell);
+        snapshot.place = level.place().map(|mut place| {
+            if let Some(cell) = saved_cell {
+                place.cell = cell;
+            }
+            place
+        });
         snapshot.seats_held = self.seats_for(seats);
         // The world makes its droids again (`crate::remote`).
         snapshot.remotes.clear();

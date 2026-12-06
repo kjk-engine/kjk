@@ -300,6 +300,7 @@ fn save_remaps_stashed_module_creatures_and_preserves_legacy_empty_labels() {
             module: "102per".to_string(),
             digest: [0x22; 32],
             players: 1,
+            cell: sim::CellId(1),
         },
         entities: vec![empty_entity(SimId(42), stashed_sheet)],
         spawned: Vec::new(),

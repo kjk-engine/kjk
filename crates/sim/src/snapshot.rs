@@ -11,7 +11,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use script_ncs::vm::ObjectId;
-pub use sim_core::{SimId, SnapshotHash};
+pub use sim_core::{CellId, SimId, SnapshotHash};
 
 use crate::combat::fighter::Life;
 use crate::combat::{Fighter, Missile, Sheet};
@@ -1161,6 +1161,22 @@ pub struct Place {
     /// P21). Coming back to it, or loading a save made in it, plans it for
     /// as many again, so its digest and its creatures stay what they were.
     pub players: u8,
+    /// The module's cell ID, assigned the first time the party enters it and
+    /// kept across stash, save and load (Phase 2B.1). Never takes part in
+    /// level matching (`Place::same_level`).
+    pub cell: CellId,
+}
+
+impl Place {
+    /// Whether `self` and `other` name the same planned level (game, module,
+    /// digest and player count), ignoring `cell` so saves converted from
+    /// older versions match regardless of cell numbering.
+    pub fn same_level(&self, other: &Place) -> bool {
+        self.game == other.game
+            && self.module == other.module
+            && self.digest == other.digest
+            && self.players == other.players
+    }
 }
 
 /// A module change a player asked for by walking into (or using) a door or
@@ -1759,6 +1775,9 @@ pub struct Snapshot {
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
     pub(crate) next_id: u32,
+    /// The next `CellId` to hand out when the party enters an unvisited
+    /// module (Phase 2B.1).
+    pub next_cell: u32,
 }
 
 /// A companion kept for the seat that drove it (I31): its `NPC_*` number
@@ -1785,9 +1804,39 @@ impl Snapshot {
     /// (`docs/EQUIVALENCE.md`).
     ///
     /// Fields left out of this hash:
-    /// - Head `VERSION`: format bumps always move the version number.
+    /// - Head `VERSION`: format bumps always move the version number (2B.0).
+    /// - Head `next_cell` and `Place::cell` (active and stashed): cell IDs
+    ///   are additive metadata and converted pre-2B snapshots number stashed
+    ///   modules in stored order rather than visit order (2B.1).
     pub fn first_party_hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
+    }
+
+    /// The cell ID assigned to `module` (active or stashed), matching names
+    /// case-insensitively.
+    pub fn cell_of(&self, module: &str) -> Option<CellId> {
+        if let Some(place) = &self.place
+            && place.module.eq_ignore_ascii_case(module)
+        {
+            return Some(place.cell);
+        }
+        self.stash
+            .iter()
+            .find(|stashed| stashed.place.module.eq_ignore_ascii_case(module))
+            .map(|stashed| stashed.place.cell)
+    }
+
+    /// The module name that holds `cell` (active or stashed).
+    pub fn module_of(&self, cell: CellId) -> Option<&str> {
+        if let Some(place) = &self.place
+            && place.cell == cell
+        {
+            return Some(place.module.as_str());
+        }
+        self.stash
+            .iter()
+            .find(|stashed| stashed.place.cell == cell)
+            .map(|stashed| stashed.place.module.as_str())
     }
 
     /// The screen as a loaded game shows it: a covering fade lifts over
@@ -2542,6 +2591,9 @@ impl Snapshot {
         self.shared.encode(out);
         self.authority.encode(out);
         out.u32(self.next_id);
+        if !first_party {
+            out.u32(self.next_cell);
+        }
         out.u8(self.seats_held);
         if first_party {
             encode_place_first_party(self.place.as_ref(), out);
@@ -2703,12 +2755,14 @@ impl Snapshot {
         let shared = SimRng::decode(&mut input)?;
         let authority = SimRng::decode(&mut input)?;
         let next_id = input.u32()?;
+        let has_cells = input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B);
+        let mut next_cell = if has_cells { input.u32()? } else { 0 };
         let at = input.at();
         let seats_held = input.u8()?;
         if seats_held > crate::MAX_SEATS {
             return Err(input.invalid("seats held", at));
         }
-        let place = decode_place(&mut input)?;
+        let mut place = decode_place(&mut input)?;
         let area_sound = AreaSound::decode(&mut input)?;
         let fade = read_fixed(&mut input, &Fade::BLANK, Fade::decode, "fade flag")?;
         let world_fade_in = WorldFadeIn::decode(&mut input)?;
@@ -2904,7 +2958,7 @@ impl Snapshot {
                 cheats,
             )
         };
-        let stash = match stash {
+        let mut stash = match stash {
             Some(stash) => stash.clone(),
             None => Stash::read(&mut input)?,
         };
@@ -2915,6 +2969,20 @@ impl Snapshot {
         }
         if stash.ids_end() > next_id {
             return Err(input.invalid("stashed entity id", digest_at));
+        }
+        if !has_cells {
+            let mut modules = stash.to_vec();
+            for (index, stashed) in modules.iter_mut().enumerate() {
+                stashed.place.cell = CellId(index as u32);
+            }
+            next_cell = modules.len() as u32;
+            if let Some(active) = place.as_mut() {
+                active.cell = CellId(next_cell);
+                next_cell += 1;
+            }
+            if !modules.is_empty() {
+                stash = Stash::new(modules);
+            }
         }
         input.finish()?;
         Ok(Snapshot {
@@ -2958,6 +3026,7 @@ impl Snapshot {
             shared,
             authority,
             next_id,
+            next_cell,
             seats_held,
         })
     }
@@ -3735,13 +3804,23 @@ fn encode_place(place: Option<&Place>, out: &mut Writer) {
             out.string(&place.module);
             out.bytes(&place.digest);
             out.u8(place.players);
+            out.u32(place.cell.0);
         }
         None => out.u8(0),
     }
 }
 
 fn encode_place_first_party(place: Option<&Place>, out: &mut Writer) {
-    encode_place(place, out);
+    match place {
+        Some(place) => {
+            out.u8(1);
+            out.string(&place.game);
+            out.string(&place.module);
+            out.bytes(&place.digest);
+            out.u8(place.players);
+        }
+        None => out.u8(0),
+    }
 }
 
 /// Whether the session plays with targeted blocks
@@ -3770,11 +3849,17 @@ fn decode_place(input: &mut Reader) -> Result<Option<Place>, DecodeError> {
             if players == 0 {
                 return Err(input.invalid("players", at));
             }
+            let cell = if input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
+                CellId(input.u32()?)
+            } else {
+                CellId(0)
+            };
             Some(Place {
                 game,
                 module,
                 digest,
                 players,
+                cell,
             })
         }
         _ => return Err(input.invalid("module flag", at)),

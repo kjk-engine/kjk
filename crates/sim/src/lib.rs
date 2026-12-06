@@ -94,7 +94,7 @@ pub use rules::RuleBook;
 pub use save::{FORMAT as SAVE_FORMAT, OLDEST as SAVE_OLDEST, Save, ScriptVmState, StoredVersions};
 #[cfg(feature = "probes")]
 pub use script::flee_probes;
-pub use sim_core::{DecodeError, SimId, SimRng, SnapshotHash};
+pub use sim_core::{CellId, DecodeError, SimId, SimRng, SnapshotHash};
 pub use snapshot::FORMAT as SNAPSHOT_FORMAT;
 pub use snapshot::{
     AreaSound, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade, Feedback, Going,
