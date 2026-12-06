@@ -354,11 +354,9 @@ pub(super) fn strikes(
         let swings = beast.is_none() && in_hand.delivery == Delivery::Baton;
         let baton =
             swings.then(|| baton_swing_with_rules(fighter.saber.chain.wrapping_add(1), book));
-        // Under the Advanced rules bare hands chain their punches
-        // (`chained`). Under JA's they throw one a round.
-        let chains = beast.is_none()
-            && in_hand.delivery == Delivery::Unarmed
-            && scene.saber_rules(&talking.0, id.0, rules.0).duel_attacks();
+        // Bare hands chain their punches under both Jedi Academy and Advanced
+        // rules (`chained`), dealing one round's damage across the round.
+        let chains = beast.is_none() && in_hand.delivery == Delivery::Unarmed;
         let pressed = fighter.last_command.buttons & buttons::ATTACK != 0;
         let keys = fighter.fists;
         fighter.fists.held = pressed;
@@ -415,10 +413,20 @@ pub(super) fn strikes(
         let wait = fighter.weapon_wait_ms;
         // The punch under way, the chain's last.
         let thrown = punch(fighter.saber.chain.wrapping_add(1));
-        // A baton swing lasts its interval, and a chained punch its clip.
+        let (_, fist_line) = feat_line_with_rules(&sheet, beast.is_some(), book);
+        let fist_style = match fist_line {
+            Melee::Flurry => 0,
+            Melee::Power => 2,
+            _ => 1,
+        };
+        let style_scaled = |ms: i32| {
+            let pct = book.duel.speed.fists[fist_style].max(1);
+            (ms * 100 / pct).max(1)
+        };
+        // A baton swing lasts its interval, and a chained punch its style-scaled clip.
         let base = match (baton, chains) {
             (Some(swing), _) => i32::from(swing.interval_ms),
-            (None, true) => chained(anims, thrown, book),
+            (None, true) => style_scaled(chained(anims, thrown, book)),
             (None, false) => book.combat.timing.round_ms as i32,
         };
         let round = round_ms(&sheet, beast.map(|strike| strike.hit_ms), base, book);
@@ -556,7 +564,7 @@ pub(super) fn strikes(
         // and a chained punch as long as its own clip.
         let next = match (swings, chains) {
             (true, _) => i32::from(baton_swing_with_rules(fighter.saber.chain, book).interval_ms),
-            (false, true) => chained(anims, punch(fighter.saber.chain), book),
+            (false, true) => style_scaled(chained(anims, punch(fighter.saber.chain), book)),
             (false, false) => book.combat.timing.round_ms as i32,
         };
         fighter.weapon_wait_ms =
@@ -573,9 +581,20 @@ pub(super) fn strikes(
             // Attacking shows a mind-tricking character again (JA).
             fighter.force.tricked = 0;
             // Only a punch with bare hands can be followed by the spin
-            // kick, not a stun baton's blow.
+            // kick, not a stun baton's blow. Under Advanced rules each punch
+            // also spends its style's Stamina.
             if in_hand.delivery == Delivery::Unarmed {
                 fighter.punched_at = now;
+                if scene.saber_rules(&talking.0, id.0, rules.0).block_points() {
+                    let cap =
+                        crate::combat::saber::duel::standing::cap_with_rules(kit.level, book);
+                    crate::combat::saber::duel::meter::punched_with_rules(
+                        fighter,
+                        fist_style,
+                        cap,
+                        book,
+                    );
+                }
             }
             // A baton's swing is KOTOR's own clip, which the view draws on
             // the upper body. Fists throw JA's punch.

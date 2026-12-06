@@ -101,7 +101,7 @@ fn alt_attack_kicks_not_grabs() -> Result<String, String> {
 }
 
 /// Seat 0 presses grab: its body plays the grab, and its Stamina
-/// falls by `grab::USES`.
+/// falls by `grab::MISS_USES` on attempt and `grab::HOLD_USES` on connect.
 fn alt_attack_grabs() -> Result<String, String> {
     let ticks = grab("")?;
     let seen = states(&ticks, 0);
@@ -110,12 +110,12 @@ fn alt_attack_grabs() -> Result<String, String> {
         .iter()
         .map(|(_, f)| i32::from(f.saber.duel.points))
         .collect();
-    let lost = points.windows(2).map(|w| w[0] - w[1]).max().unwrap_or(0);
+    let total_lost: i32 = points.windows(2).map(|w| (w[0] - w[1]).max(0)).sum();
+    let want = grab::MISS_USES + grab::HOLD_USES;
     check(
-        grabbed && lost == grab::USES,
+        grabbed && total_lost == want,
         format!(
-            "the grab plays: {grabbed}; the most Stamina lost in a step {lost}, the rules ask {}",
-            grab::USES
+            "the grab plays: {grabbed}; total Stamina lost {total_lost}, the rules ask {want}"
         ),
     )
 }
@@ -357,11 +357,11 @@ fn no_party_grab_without_friendly_fire() -> Result<String, String> {
     )
 }
 
-/// Under JA's rules alt attack with bare hands does not grab.
+/// Under JA's rules, bare hands can grab too (at 0 Stamina cost).
 fn no_grab_under_ja_rules() -> Result<String, String> {
     let ticks = grab_with("ja", ("fists", ""), HURT, "", ("", ""), 2_000)?;
     let grabbed = played(&ticks, 0, Anim::BOTH_KYLE_GRAB);
-    check(!grabbed, format!("JA's rules: the grab plays {grabbed}"))
+    check(grabbed, format!("JA's rules: the grab plays {grabbed}"))
 }
 
 /// A grab takes a victim on a hillside. The report's save from Dantooine's
@@ -861,11 +861,11 @@ fn enemy_never_grabs_healthy_target() -> Result<String, String> {
     )
 }
 
-/// Under JA's rules the enemy only punches, a hurt target too.
+/// Under JA's rules a bare-handed enemy grabs a hurt target too.
 fn no_new_moves_under_ja_rules() -> Result<String, String> {
     let (grabbed, punched) = enemy_against("ja", HURT)?;
     check(
-        !grabbed && punched,
+        grabbed && punched,
         format!("JA's rules, a target at 30% health: the enemy grabs {grabbed}, punches {punched}"),
     )
 }

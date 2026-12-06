@@ -1483,7 +1483,7 @@ const SPIN_PRESSES: [(&str, &str, &str, Press, bool); 5] = [
         "ja",
         "fists",
         Press::AfterHit,
-        false,
+        true,
     ),
     (
         "no_spin_after_baton",
@@ -1600,10 +1600,7 @@ fn punches_chain_on_clicks() -> Result<String, String> {
             let length = if n % 2 == 0 { left } else { right };
             (gap - i64::from(length)).abs() <= 8
         });
-        ok &= match rules {
-            "advanced" => at.len() >= 3 && chained,
-            _ => at.len() == 1,
-        };
+        ok &= at.len() >= 3 && chained;
         found.push(format!("{rules}: {} punches, gaps {gaps:?} ms", at.len()));
     }
     check(
@@ -1654,7 +1651,7 @@ fn chained_damage_per_round() -> Result<String, String> {
     };
     let ratio = f64::from(chained) / f64::from(round.max(1));
     check(
-        (0.8..=1.25).contains(&ratio) && many > few,
+        (0.8..=1.25).contains(&ratio) && many == few && many >= 60,
         format!(
             "90 s of attack held: advanced {many} punches dealt {} HP, JA {few} punches dealt {} HP (ratio {ratio:.2})",
             chained / 100,

@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `a212b84d528f79e2`.
+Edition `2cf6a4ab7d264bc0`.
 
 ## Contents
 
@@ -21,7 +21,7 @@ Edition `a212b84d528f79e2`.
   - [The Action Bar and the Power Wheel](#controls-bar)
   - [Grenades and Items](#controls-items)
   - [Fists](#controls-unarmed)
-  - [Grabs (Advanced rules)](#controls-grab)
+  - [Grabs](#controls-grab)
   - [Rolls, Getting Up and Stealth](#controls-moving)
 - [Combat](#combat)
   - [Damage](#combat-damage)
@@ -770,14 +770,21 @@ character swings first one way and then the other, and each swing flows into
 the next. The character can walk while swinging. A baton swings about four
 times a round, and each hit deals about a quarter of a round's damage.
 
-[Next feat attack] chooses which melee feat the fists or a stun baton use:
-Power Attack, Critical Strike or Flurry. Each press moves on to the next
-feat the character knows, and then to no feat. Every punch uses the chosen
-feat. Flurry makes every punch come sooner, under both rule sets.
+[Next feat attack] and [Saber style] choose which melee feat the fists use:
+Power Attack (strong, 80% speed, 2 Stamina),
+Critical Strike or none (medium, 100% speed, 1 Stamina),
+or Flurry (fast, 125% speed, 1 Stamina).
+A stun baton uses [Next feat attack]. Every punch uses the chosen feat, and
+one round of punches deals the same damage in every style.
 
-Under the Advanced rules, a character with no weapon can also kick with [Kick]
-or [Alt attack], on the ground or in the air. Press
-[Kick] or [Alt attack] right after a punch to follow it with a spinning kick. The player can
+Under both rule sets, a character with no weapon can also kick with [Kick]
+or [Alt attack], on the ground or in the air. Tap to throw a quick kick
+(12 Stamina under the Advanced rules) that staggers
+without knocking down healthy targets; hold up to 800 ms
+to charge a heavy kick (draining up to 16 more
+Stamina) that can knock the target down. Press
+[Kick] or [Alt attack] right after a punch to follow it with a spinning kick
+(18 Stamina). The player can
 press it from the moment the fist is fully out until
 0.3 seconds after the punch ends. This works whether or not
 the punch hit anyone. The spinning kick hits
@@ -788,27 +795,30 @@ that punch.
 Press [Kick] or [Alt attack] with [Strafe left] or [Strafe right] while another character
 stands on each side of the kicking character, within
 2.5 meters. The kicking character then does a split
-kick, which kicks both of them at once, whether they are enemies or
+kick (18 Stamina), which kicks both of them at once, whether they are enemies or
 companions. The split
-kick plays at 60% of its normal speed. Every
-kick, the spinning kick, the split kick and the four air kicks included, uses up
-40 Stamina. A kick with no weapon in hand also deals
-the character's Strength modifier and Unarmed Specialist dice as extra
-damage. Under Jedi Academy's rules, a character with
-no weapon cannot kick.
+kick plays at 60% of its normal speed. A kick
+with no weapon in hand also deals the character's Strength modifier and
+Unarmed Specialist dice as extra damage under both rule sets. Under Jedi
+Academy's rules, bare-handed kicks use no Stamina, and repeat knockdowns and
+staggers are prevented by the kick and stagger guards.
 
-### <a id="controls-grab"></a>Grabs (Advanced rules)
+### <a id="controls-grab"></a>Grabs
 
-Under the Advanced rules, a character with no weapon in hand grabs the enemy
-in front with [Saber throw/kata/ranged feat]. The enemy must stand within a punch's reach. A
-grab uses 40 Stamina, and a character with less cannot
-grab. Beasts and droids cannot be grabbed.
+Under both rule sets, a character with no weapon in hand grabs the enemy
+in front with [Saber throw/kata/ranged feat]. The enemy must stand within a punch's reach.
+Under the Advanced rules, starting a grab uses 12 Stamina,
+and connecting uses 13 more. Under Jedi Academy's rules,
+a grab uses no Stamina. Beasts and droids cannot be grabbed.
 
-A grab is rolled like an attack. It holds far more often on an enemy that
-has less than 40% of its health left. Such an
-enemy counts its Defense 10 lower. Any other enemy
-counts its Defense 5 higher. A grab that misses
-leaves the character stumbling for a moment, unable to act.
+An enemy holding a ready blade parries the grab unless it is tired, staggered,
+or mid-swing. Otherwise the target makes a Fortitude save against a DC of 10
+plus half the grabber's level, Strength modifier, and Unarmed Specialist ranks.
+An opening (staggered, tired, below 40% health, or
+grabbed from behind) lowers the save by 5. A
+target that makes the save breaks free—a Force user pushes the grabber down,
+and anyone else shoves the grabber into a stumble. A character released from a
+grab cannot be grabbed again for 5000 ms.
 
 A grab that holds plays a finisher on both characters. A movement key picks
 the finisher. The key held when the grab reaches the enemy picks it. When
@@ -817,11 +827,15 @@ When no key is held at either moment, the first finisher plays. No key or
 [Forward] punches the enemy and knocks it down. [Strafe left] or
 [Strafe right] catches its kick by the foot, swings it over and slams it to
 the ground, knocking it down. [Backward] chokes it and throws it to
-the ground. Each blow of a finisher deals the damage of
-a whole round of punches, and it always hits. An enemy that a blow would
+the ground. Against a healthy enemy, all blows together deal
+125 hundredths of a round's damage; against an
+enemy below 40% health (or grabbed from behind at
+or below 60% health), they deal
+225 hundredths. An enemy that a blow would
 kill dies when the finisher lets it go. After [Backward], such an enemy
 dies as it is thrown and flies limp. While a finisher plays, neither
-character can attack, change weapons or use anything. Knocking the grabber down breaks the grab. Pushing
+character can attack, change weapons or use anything, and Stamina does not
+refill. Knocking the grabber down breaks the grab. Pushing
 the two apart breaks it too, once they stand about 40% farther apart than
 the finisher placed them. Enemies with bare hands grab too, but only a character
 below 40% of its health.
@@ -13166,6 +13180,14 @@ Every character loses 2 Stamina each time they start a plain swing. A player and
 
 <sub>Source: docs/SABER-RULES.md 1.2, and the owner's call of 13 November 2026. Code: `sim::combat::saber::duel::meter::started`.</sub>
 
+<a id="duel-costs-punch"></a>**Punch Cost** = **1 points / 1 points / 2 points** (`1 / 1 / 2 points`) · `duel.costs.punch`
+
+fast **1 points** · medium **1 points** · strong **2 points**
+
+Under the Advanced rules, each chained bare-handed punch uses 1 Stamina in the fast style, 1 in the medium style, and 2 in the strong style.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::strikes`.</sub>
+
 <a id="duel-costs-pair-knockaway"></a>**Two-Blade Knockaway** = **2 points** · `duel.costs.pair_knockaway`
 
 An NPC loses 2 Stamina when it starts a knockaway with a double-bladed lightsaber or with two lightsabers. A knockaway is a parry that knocks the attacker's blade aside.
@@ -13636,6 +13658,14 @@ A swing made by a tired character plays at a further ×0.85 of the speed its sty
 
 <sub>Source: docs/SABER-RULES.md 6.4 (attack fatigue). Code: `sim::combat::saber::duel::play_speed`.</sub>
 
+<a id="duel-speed-fists"></a>**Unarmed Style Speeds** = **125% / 100% / 80%** (`125 / 100 / 80%`) · `duel.speed.fists`
+
+fast **125%** · medium **100%** · strong **80%**
+
+Bare-handed punches chain at 125% speed in the fast style (Flurry), 100% in the medium style (Critical Strike or none), and 80% in the strong style (Power Attack). Damage per punch scales with length so one round deals the same damage.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::strikes`.</sub>
+
 ### <a id="duel-bolts"></a>Blaster Bolts
 
 Under the Advanced rules, a character deflects a blaster bolt only with a lit lightsaber and the Jedi Defense feat. A player must also hold down the block button. A character with no feat, or with a sword, a vibroblade or a staff, does not deflect bolts. The tier of the feat decides from which side a bolt can be deflected, and every deflected bolt takes Stamina from the character. A bolt that arrives from behind always hits, whatever the tier. The one exception to the feat rule is a bolt that touches the blade of a character who is not blocking. That bolt is knocked away wildly, as the Wild Deflection rule says.
@@ -13900,9 +13930,41 @@ A player absorbs a kick if they hold down the block button, are not running, fac
 
 <a id="duel-kicks-uses"></a>**Kick Stamina** = **40 points** · `duel.kicks.uses`
 
-A character who starts a kick loses 40 Stamina, whether or not the kick hits. This counts the four kicks, the three special kicks and the four air kicks. A bash with the hilt uses no Stamina. A kick that turns into another kick move is one kick and uses Stamina only once. A character with less than 40 Stamina cannot start a kick. The press of the kick key then does nothing, and no Stamina is lost.
+A character holding a weapon who starts a kick loses 40 Stamina, whether or not the kick hits. This counts the four kicks, the three special kicks and the four air kicks. A bash with the hilt uses no Stamina. A kick that turns into another kick move is one kick and uses Stamina only once. A character with less than 40 Stamina cannot start a weapon kick.
 
 <sub>Source: the owner's call of 15 November 2026. Code: `sim::combat::saber::duel::meter::kicked`.</sub>
+
+<a id="duel-kicks-bare-uses"></a>**Unarmed Kick Stamina** = **12 points** · `duel.kicks.bare_uses`
+
+Under the Advanced rules, a quick bare-handed kick or bare-handed air kick uses 12 Stamina.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::duel::meter::bare_kicked`.</sub>
+
+<a id="duel-kicks-special-uses"></a>**Unarmed Special Kick Stamina** = **18 points** · `duel.kicks.special_uses`
+
+Under the Advanced rules, a bare-handed spin kick or split kick uses 18 Stamina.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::duel::meter::bare_kicked`.</sub>
+
+<a id="duel-kicks-charge-max-uses"></a>**Charged Kick Extra Stamina** = **16 points** · `duel.kicks.charge_max_uses`
+
+Holding a bare-handed kick past the tap window drains up to 16 extra Stamina across a full charge.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::motion::weapon`.</sub>
+
+<a id="duel-kicks-charge-ms"></a>**Charged Kick Timing** = **0.2 seconds / 0.8 seconds** (`200 / 800 ms`) · `duel.kicks.charge_ms`
+
+tap threshold **0.2 seconds** · full charge **0.8 seconds**
+
+Releasing a bare-handed kick before 200 ms fires a quick kick. Holding up to 800 ms charges a heavy kick.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::motion::weapon`.</sub>
+
+<a id="duel-kicks-stagger-guard-ms"></a>**Kick Stagger Guard** = **2 seconds** (`2000 ms`) · `duel.kicks.stagger_guard_ms`
+
+A character staggered by a quick bare-handed kick cannot be staggered by another quick kick for 2000 ms, under both rule sets.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::sabers`.</sub>
 
 <a id="duel-kicks-split-speed-pct"></a>**Split Kick Speed** = **60%** · `duel.kicks.split_speed_pct`
 
@@ -13972,31 +14034,61 @@ A kick against an actively guarding NPC breaks its guard 60% of the time. An NPC
 
 ### <a id="duel-grab"></a>Grabs
 
-Under the Advanced rules, a character with no weapon in hand grabs the enemy in front with the Saber throw/kata/ranged feat button. A grab that holds plays one of Jedi Academy's three grapple finishers on both characters. Each blow of a finisher deals one unarmed hit's damage, and the finisher ends with the victim on the ground. While a finisher plays, no other attack, Force power or script knocks either character down, pushes them or plays another animation on them. Other attacks still deal their damage.
+Under both rule sets, a character with no weapon in hand grabs the enemy in front with the Saber throw/kata/ranged feat button. A ready blade parries the grab unless the defender is tired, staggered, or mid-swing; otherwise the victim makes a Fortitude save. A grab that holds plays one of Jedi Academy's three grapple finishers on both characters, capped to the clinch or finisher round damage. While a finisher plays, no other attack, Force power or script knocks either character down, pushes them or plays another animation on them, and Stamina does not refill.
 
-<a id="duel-grab-hurt-below-pct"></a>**Hurt Enough to Grab** = **40%** · `duel.grab.hurt_below_pct`
+<a id="duel-grab-hurt-below-pct"></a>**Hurt Enough for a Finisher** = **40%** · `duel.grab.hurt_below_pct`
 
-A grab is rolled as an attack: a d20 plus the grabber's melee attack bonus against the victim's Defense. A victim with less than 40% of its maximum health counts its Defense 10 lower. A victim with 40% or more counts it 5 higher. A natural 20 always holds, and a natural 1 always misses.
+A victim with less than 40% of its maximum health counts as having an opening (-5 on its Fortitude save) and takes the full finisher damage cap (225 hundredths of a round). Bare-handed NPCs also grab only victims below this threshold.
 
-<sub>Source: the owner's call of 18 November 2026. Code: `sim::combat::grab::grab_roll`.</sub>
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::grapples`.</sub>
 
-<a id="duel-grab-hurt-defence"></a>**Hurt Victim's Defense** = **10 points** · `duel.grab.hurt_defence`
+<a id="duel-grab-uses"></a>**Grab Stamina (total)** = **25 points** · `duel.grab.uses`
 
-A victim below 40% of its maximum health counts its Defense 10 lower against a grab.
+A connected bare-handed grab uses 25 Stamina in total (12 on attempt plus 13 on connect).
 
-<sub>Source: the owner's call of 18 November 2026. Code: `sim::combat::grab::grab_roll`.</sub>
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::duel::meter::grabbed`.</sub>
 
-<a id="duel-grab-healthy-defence"></a>**Healthy Victim's Defense** = **5 points** · `duel.grab.healthy_defence`
+<a id="duel-grab-miss-uses"></a>**Grab Attempt Stamina** = **12 points** · `duel.grab.miss_uses`
 
-A victim with 40% or more of its maximum health counts its Defense 5 higher against a grab.
+Under the Advanced rules, starting a bare-handed grab uses 12 Stamina, whether or not the grab holds.
 
-<sub>Source: the owner's call of 18 November 2026. Code: `sim::combat::grab::grab_roll`.</sub>
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::duel::meter::grabbed`.</sub>
 
-<a id="duel-grab-uses"></a>**Grab Stamina** = **40 points** · `duel.grab.uses`
+<a id="duel-grab-hold-uses"></a>**Grab Connect Stamina** = **13 points** · `duel.grab.hold_uses`
 
-A character who starts a grab loses 40 Stamina, whether or not the grab holds. A character with less than 40 Stamina cannot grab.
+Under the Advanced rules, a bare-handed grab that holds uses 13 more Stamina (down to 0).
 
-<sub>Source: ours, the same as a kick's, until the Stamina balance pass. Code: `sim::combat::saber::duel::meter::grabbed`.</sub>
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::duel::meter::grab_held`.</sub>
+
+<a id="duel-grab-guard-ms"></a>**Grab Guard** = **5 seconds** (`5000 ms`) · `duel.grab.guard_ms`
+
+A character let go by a grapple finisher cannot be grabbed again for 5000 ms, under both rule sets.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::grapples`.</sub>
+
+<a id="duel-grab-opening-penalty"></a>**Grab Opening Penalty** = **5 points** · `duel.grab.opening_penalty`
+
+A victim that is staggered, tired, below 40% health, or grabbed from behind takes -5 on its Fortitude save against the grab (non-stacking).
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::grab::grab_save`.</sub>
+
+<a id="duel-grab-flank-below-pct"></a>**Grab Flank Threshold** = **60%** · `duel.grab.flank_below_pct`
+
+A grab from behind against a victim at or below 60% health uses the full finisher damage cap.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::grapples`.</sub>
+
+<a id="duel-grab-clinch-hundredths"></a>**Healthy Clinch Damage Cap** = **125 hundredths** · `duel.grab.clinch_hundredths`
+
+All blows of a grab against a healthy victim together deal 125 hundredths of one round's unarmed damage.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::grapples`.</sub>
+
+<a id="duel-grab-finisher-hundredths"></a>**Wounded Finisher Damage Cap** = **225 hundredths** · `duel.grab.finisher_hundredths`
+
+All blows of a grab against a wounded or flanked victim together deal 225 hundredths of one round's unarmed damage.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::grapples`.</sub>
 
 <a id="duel-grab-reach-left-ms"></a>**Grab Reach** = **0.2 seconds / 0.2 seconds** (`200 / 200 ms`) · `duel.grab.reach_left_ms`
 

@@ -1761,11 +1761,9 @@ impl Step<'_> {
             point: Some(point),
             direction: Some(kick.direction),
         });
-        // Under the Advanced rules a kick with bare hands also deals what
-        // the kicker's Strength and Unarmed Specialist add to a punch.
-        if self.pair_rules(a, d).duel_kicks()
-            && let Some(weapon) = kick_bonus(&self.men[a], self.book)
-        {
+        // A kick with bare hands also deals what the kicker's Strength and
+        // Unarmed Specialist add to a punch, under both rule sets.
+        if let Some(weapon) = kick_bonus(&self.men[a], self.book) {
             self.hits.push(Hit {
                 attacker: self.men[a].id,
                 target: victim,
@@ -1799,15 +1797,17 @@ impl Step<'_> {
         if shove >= kicks.shove_from && roll_between(self.rng, 0, kicks.shove_one_in - 1) == 0 {
             shove = kicks.shove;
         }
+        let quick_bare = self.men[a].kit.bare && self.men[a].f.unarmed.kick_power_ms == 0;
         let kicker = self.men[a].id;
         let victim = &self.men[d];
-        let mut floored = kick::floors(
-            &victim.ps,
-            victim.f.weapon_wait_ms,
-            victim.saber_out(),
-            victim.f.saber.floored(),
-        );
-        if self.pair_rules(a, d).duel_kicks() && self.duel_kick_guard(d, floored) {
+        let mut floored = !quick_bare
+            && kick::floors(
+                &victim.ps,
+                victim.f.weapon_wait_ms,
+                victim.saber_out(),
+                victim.f.saber.floored(),
+            );
+        if self.duel_kick_guard(d, floored) {
             floored = false;
         }
         let victim = &mut self.men[d];
@@ -1815,6 +1815,13 @@ impl Step<'_> {
         victim.ps.velocity[2] = kicks.lift;
         if victim.f.alive() && floored {
             victim.f.knock_down(now, kicks.down_ms);
+        } else if victim.f.alive()
+            && quick_bare
+            && victim.f.unarmed.stagger_guard_until <= now
+        {
+            victim.f.unarmed.stagger_guard_until = now + self.book.duel.kicks.stagger_guard_ms;
+            let anims = &self.level.anims;
+            motion::react(&mut victim.ps, anims, motion::Anim::BOTH_PAIN1, false);
         }
         victim.f.last_attacker = Some((kicker, now));
     }

@@ -741,11 +741,13 @@ pub(super) fn think(
             held_with_rules(&me, fighter, rulebook).delivery,
             Delivery::Unarmed | Delivery::Baton
         );
-        // It can start a grab now: Stamina enough, its weapon timer out.
-        let grab_ready = crate::combat::saber::duel::meter::can_grab_with_rules(
-            i32::from(fighter.saber.duel.points),
-            rulebook,
-        ) && fighter.weapon_wait_ms <= 0;
+        // It can start a grab now: Stamina enough (under Advanced rules), its weapon timer out.
+        let grab_ready = (!rules.0.block_points()
+            || crate::combat::saber::duel::meter::can_grab_with_rules(
+                i32::from(fighter.saber.duel.points),
+                rulebook,
+            ))
+            && fighter.weapon_wait_ms <= 0;
         let close = match facts.and_then(|facts| facts.strike) {
             _ if !closes_in => mind::Attack::Swing,
             Some(strike) => mind::Attack::Blow(super::strikes::strike_reach_with_rules(
@@ -1334,7 +1336,7 @@ pub(super) fn think(
                             rulebook,
                         ),
                         &entry,
-                        rules.0.duel_kicks() && unarmed && !beast && !kotor && grab_ready,
+                        unarmed && !beast && !kotor && grab_ready,
                     ),
                 };
                 command = inside_exit_triggers(&level.0, ps, entry.ps.origin, command, rulebook);

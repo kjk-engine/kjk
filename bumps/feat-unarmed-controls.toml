@@ -1,1 +1,7 @@
-sim = "bare-handed grabs use holds::GRAB, bare-handed alt attack kicks, and bare hands can air kick"
+sim = "unarmed controls, chained punches, kicks, grabs, and guards under both rulesets"
+
+[formats]
+snapshot = "a fighter carries its unarmed kick and grab state (`Fighter::unarmed`: `kick_held`, `kick_guard_until`, `stagger_guard_until`, `grab_guard_until`, `kick_charge_ms`, `kick_power_ms`)."
+
+[migrations]
+snapshot = "an old snapshot has no unarmed kick/grab state, so `Fighter::unarmed` defaults to zeroed guards and uncharged kicks."

@@ -956,7 +956,7 @@ pub fn fist_probes() -> Vec<(&'static str, Result<String, String>)> {
         (
             "a_round_apart",
             check(
-                !apart.is_empty() && apart.iter().all(|gap| *gap == ROUND_MS),
+                !apart.is_empty() && apart.iter().all(|gap| *gap == 1000),
                 format!("{apart:?} ms apart"),
             ),
         ),

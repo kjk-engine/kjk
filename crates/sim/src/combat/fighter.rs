@@ -529,6 +529,58 @@ pub struct Fighter {
     /// Whether Bao-Dur's Shield Breaker is armed for his next melee or unarmed
     /// strike, collapsing the target's active energy shield on hit.
     pub shield_breaker: bool,
+    /// Unarmed kick/grab state shared across both Jedi Academy and Advanced
+    /// rules (kept off `Duel` so JA rules never touch duel state).
+    pub unarmed: Unarmed,
+}
+
+/// Unarmed kick and grab state carried on `Fighter` so both Jedi Academy and
+/// Advanced rules can track kick presses, repeat guards, and kick charges
+/// without touching `Duel`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Unarmed {
+    /// Whether the kick input was held on the previous step.
+    pub kick_held: bool,
+    /// Direction remembered during a bare-handed kick charge (`0` F, `1` B, `2` L, `3` R).
+    pub kick_dir: u8,
+    /// Sim ms until which a kick does not knock this fighter down.
+    pub kick_guard_until: u64,
+    /// Sim ms until which a quick kick does not stagger this fighter.
+    pub stagger_guard_until: u64,
+    /// Sim ms until which this fighter cannot be grabbed again.
+    pub grab_guard_until: u64,
+    /// How long (ms) the current kick wind-up has been held.
+    pub kick_charge_ms: u16,
+    /// The charge (ms) of the kick currently playing (`0` for a quick tap).
+    pub kick_power_ms: u16,
+}
+
+impl Unarmed {
+    fn encode(&self, out: &mut Writer) {
+        out.u8(u8::from(self.kick_held) | ((self.kick_dir & 0b11) << 1));
+        out.u64(self.kick_guard_until);
+        out.u64(self.stagger_guard_until);
+        out.u64(self.grab_guard_until);
+        out.u16(self.kick_charge_ms);
+        out.u16(self.kick_power_ms);
+    }
+
+    fn decode(input: &mut Reader) -> Result<Unarmed, DecodeError> {
+        let at = input.at();
+        let flags = input.u8()?;
+        if flags > 0b111 {
+            return Err(input.invalid("unarmed flags", at));
+        }
+        Ok(Unarmed {
+            kick_held: flags & 1 != 0,
+            kick_dir: (flags >> 1) & 0b11,
+            kick_guard_until: input.u64()?,
+            stagger_guard_until: input.u64()?,
+            grab_guard_until: input.u64()?,
+            kick_charge_ms: input.u16()?,
+            kick_power_ms: input.u16()?,
+        })
+    }
 }
 
 /// What scripts made of a body for good (I35): TSL's `ChangeObjectAppearance`
@@ -689,6 +741,7 @@ impl Fighter {
             look: Look::default(),
             hidden: false,
             shield_breaker: false,
+            unarmed: Unarmed::default(),
         }
     }
 
@@ -936,6 +989,7 @@ impl Fighter {
         out.u64(self.swung_at);
         out.u8(u8::from(self.hidden));
         out.u8(u8::from(self.shield_breaker));
+        self.unarmed.encode(out);
     }
 
     pub(crate) fn decode(input: &mut Reader) -> Result<Fighter, DecodeError> {
@@ -1060,6 +1114,11 @@ impl Fighter {
         } else {
             false
         };
+        let unarmed = if input.since(crate::since::snapshot::FEAT_UNARMED_CONTROLS) {
+            Unarmed::decode(input)?
+        } else {
+            Unarmed::default()
+        };
         Ok(Fighter {
             hp,
             fp,
@@ -1102,6 +1161,7 @@ impl Fighter {
             look,
             hidden,
             shield_breaker,
+            unarmed,
         })
     }
 }
