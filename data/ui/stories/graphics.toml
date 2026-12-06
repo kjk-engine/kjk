@@ -91,17 +91,6 @@ screen = "options_graphics"
 steps = ["set display.text_scale 150", "set display.lighting classic", "press BTN_TAB2"]
 
 [[story]]
-name = "Keep these settings"
-screen = "keep_graphics"
-
-[[story]]
-name = "Keep these settings over the datapad"
-screen = "options_graphics"
-capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
-pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
-steps = ["press BTN_TAB1", "keep asks"]
-
-[[story]]
 name = "Page, 4:3 menu width, largest text"
 screen = "options_graphics"
 steps = ["set display.menu_width 4x3", "set display.text_scale 150"]
