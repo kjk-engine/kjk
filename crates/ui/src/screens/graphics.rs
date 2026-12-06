@@ -804,8 +804,10 @@ pub struct Graphics {
     staged: Option<usize>,
     /// The card traces rays, so the ray-traced rows show.
     rays: bool,
-    /// The window is wide enough for the datapad (`DATAPAD_SHAPE`).
-    wide: bool,
+    /// The datapad may show: the window is wide enough for it
+    /// (`DATAPAD_SHAPE`), and no conversation or cutscene holds the screen
+    /// with its own camera.
+    docks: bool,
     /// The row copy the focus is on, if one has it.
     focus: Option<usize>,
     places: Places,
@@ -846,7 +848,7 @@ impl Graphics {
             shown: COPIES,
             staged: None,
             rays: vm.ultra_shadows,
-            wide: true,
+            docks: true,
             focus: None,
             places: Places::default(),
             widths: BTreeMap::new(),
@@ -1457,8 +1459,8 @@ impl Screen for Graphics {
     }
 
     fn window(&mut self, window: (f32, f32), vm: &ViewModel) {
-        self.wide = window.0 >= window.1 * DATAPAD_SHAPE;
-        let view = match (vm.hud.is_some(), self.wide && !self.page_chosen) {
+        self.docks = window.0 >= window.1 * DATAPAD_SHAPE && vm.dialog.is_none() && !vm.camera_feed;
+        let view = match (vm.hud.is_some(), self.docks && !self.page_chosen) {
             (false, _) => View::PageFromMenu,
             (true, true) => View::Datapad,
             (true, false) => View::PageInPlay,
@@ -1529,7 +1531,7 @@ impl Screen for Graphics {
                 return match self.view {
                     View::Datapad => text(strings::FULLSCREEN),
                     View::PageInPlay => ControlState {
-                        disabled: !self.wide,
+                        disabled: !self.docks,
                         ..text(strings::VIEW_IN_GAME)
                     },
                     View::PageFromMenu => ControlState {
@@ -1643,7 +1645,7 @@ impl Screen for Graphics {
             "BTN_VIEW" => {
                 let page = match self.view {
                     View::Datapad => true,
-                    View::PageInPlay if self.wide => false,
+                    View::PageInPlay if self.docks => false,
                     View::PageInPlay | View::PageFromMenu => return,
                 };
                 self.refocus = "BTN_VIEW";

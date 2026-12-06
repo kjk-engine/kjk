@@ -2937,6 +2937,81 @@ pub(super) fn graphics_stray_input() -> Vec<Check> {
     })]
 }
 
+/// During a conversation, which has its own camera and letterbox, the
+/// graphics menu is the page with View in Game greyed, as on a 4:3 window.
+/// A conversation that starts while the datapad is open turns it into the
+/// page at once.
+pub(super) fn graphics_in_conversation() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets
+        .layouts
+        .insert("kjk:graphics_page", graphics_layout());
+    assets
+        .layouts
+        .insert("kjk:graphics_datapad", graphics_layout());
+    let mut options = options_in_game();
+    options.controls.push(linked("BTN_GRAPHICS", 7, 280, 3, 10));
+    assets.layouts.insert("optionsingame", options);
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..ViewModel::default()
+    };
+    let talking = ViewModel {
+        dialog: Some(Default::default()),
+        ..playing.clone()
+    };
+    let wide = UiInput {
+        window: (1920.0, 1080.0),
+        ..keys(&[])
+    };
+    let shown = |stack: &Stack, vm: &ViewModel| {
+        (
+            stack.layouts().last().map(str::to_string),
+            stack.motion().is_some(),
+            stack.state_of("BTN_VIEW", vm).map(|state| state.disabled),
+        )
+    };
+
+    let mut stack = Stack::new(crate::screens::open);
+    stack.open("options_in_game", &talking);
+    stack.step(&mut assets, &talking, &wide);
+    stack.press("BTN_GRAPHICS");
+    stack.step(&mut assets, &talking, &wide);
+    let opened_talking = shown(&stack, &talking);
+
+    let mut stack = Stack::new(crate::screens::open);
+    stack.open("options_in_game", &playing);
+    stack.step(&mut assets, &playing, &wide);
+    stack.press("BTN_GRAPHICS");
+    for _ in 0..60 {
+        stack.step(&mut assets, &playing, &wide);
+    }
+    let docked = shown(&stack, &playing);
+    stack.step(&mut assets, &talking, &wide);
+    let talk_began = shown(&stack, &talking);
+
+    let page = Some("kjk:graphics_page".to_string());
+    vec![check("graphics_in_conversation", {
+        expect(
+            &format!("Graphics during a conversation opens the page with no move, View in Game greyed: {opened_talking:?}"),
+            opened_talking == (page.clone(), false, Some(true)),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the datapad shows during play: {docked:?}"),
+                docked.0.as_deref() == Some("kjk:graphics_datapad"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("a conversation that begins turns it into the page at once: {talk_began:?}"),
+                talk_began == (page.clone(), false, Some(true)),
+            )
+        })
+        .map(|()| "the page during a conversation, and a conversation beginning beside the datapad".into())
+    })]
+}
+
 /// The Feedback page's layout as the probes make it (`optfeedback`): the
 /// list of option rows with a check box for its row, the description box,
 /// Back and Default. Eight rows 43 tall overflow the list, as they can at a
