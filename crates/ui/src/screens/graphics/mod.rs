@@ -801,7 +801,7 @@ impl Screen for Graphics {
                     let last = values.count().saturating_sub(1).max(1) as f32;
                     let words = self.shown(vm, row);
                     let width = self.widths.get(&words).copied().unwrap_or(0.0);
-                    let mut values_named = vec![("underlay", width + 2.0 * PAD)];
+                    let mut values_named = vec![("underlay", width)];
                     values_named.extend(centre(values, normal).map(|at| ("centre", at)));
                     ControlState {
                         value: Some(now as f32 / last),

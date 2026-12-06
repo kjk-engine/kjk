@@ -74,6 +74,19 @@ pub(super) fn slider() -> Vec<Check> {
     let (normal, _, _, tick) = lit(squares, &state(0.5, Some(0.5), false));
     let (_, greyed, _, _) = lit(squares, &state(0.5, None, true));
     let (_, _, wedge, _) = lit(None, &state(0.5, None, false));
+    // At its normal under digits 40 pixels wide, the tick's two ends
+    // above and below them, as the short whole quads near the middle.
+    let mut under_digits = state(0.5, Some(0.5), false);
+    under_digits.values.push(("underlay", 40.0));
+    let stubs = {
+        let mut out = DrawList::default();
+        crate::components::paint(&slider(squares), &under_digits, &mut painter, &mut out);
+        (out.quads.iter())
+            .filter(|quad| quad.color[3] >= 0.99 && quad.rect[2] < 4.0 && quad.rect[3] < 6.0)
+            .filter(|quad| (quad.rect[0] + quad.rect[2] / 2.0 - 80.0).abs() < 3.0)
+            .filter(|quad| quad.rect[1] < 15.0)
+            .count()
+    };
     let side = |lefts: &[f32]| lefts.first().copied();
     vec![check("slider_squares", {
         expect(
@@ -101,6 +114,12 @@ pub(super) fn slider() -> Vec<Check> {
                     && tick.len() == 1
                     && tick.iter().all(|x| (x - 80.0).abs() < 3.0)
                     && off_normal.is_empty(),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("under the digits the tick at the normal is two ends, above and below them: {stubs}"),
+                stubs == 2,
             )
         })
         .and_then(|()| {

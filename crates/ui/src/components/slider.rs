@@ -66,6 +66,9 @@ const UNLIT_ALPHA: f32 = 0.4;
 const LIT_FILL: f32 = 0.42;
 /// The alpha of the dark plate drawn under a value laid over the squares.
 const UNDERLAY: f32 = 0.45;
+/// How much of the squares' height each end of the tick at the normal
+/// takes, where the value's digits stand over the normal.
+const TICK_STUB: f32 = 0.2;
 /// The thinnest a square's outline or a tick is drawn, in layout pixels, so it
 /// stays whole at 1080p.
 const MIN_LINE: f32 = 0.5;
@@ -210,25 +213,35 @@ impl Component for Slider {
                     UNLIT_ALPHA,
                 );
             }
+            // The value the screen lays over the middle squares, as wide as
+            // its digits, on a dark plate of that width. The squares beside
+            // the digits stay in sight.
+            let digits = state
+                .value_named("underlay")
+                .map(|width| width.clamp(0.0, w.max(0.0)))
+                .map(|width| (l + (w - width) / 2.0, width));
             if let Some(x) = along(from).filter(|_| centred) {
                 full([x, t + down + line, line, h - down - line], 1.0);
                 if at_normal {
-                    full([x - line, t - 1.0, 3.0 * line, down + 2.0], 1.0);
+                    let tick = [x - line, t - 1.0, 3.0 * line, down + 2.0];
+                    let crosses = digits.is_some_and(|(left, width)| {
+                        tick[0] < left + width && tick[0] + tick[2] > left
+                    });
+                    if crosses {
+                        // Above and below the digits only, never across them.
+                        let stub = down * TICK_STUB;
+                        full([tick[0], tick[1], tick[2], stub], 1.0);
+                        full([tick[0], tick[1] + tick[3] - stub, tick[2], stub], 1.0);
+                    } else {
+                        full(tick, 1.0);
+                    }
                 }
             }
-            // A dark plate over the middle squares, under a value the screen lays over
-            // them. A wider, fainter plate softens its ends.
-            if let Some(width) = state.value_named("underlay") {
-                let width = width.clamp(0.0, w.max(0.0));
-                for (more, alpha) in [(2.0, UNDERLAY * 0.4), (0.0, UNDERLAY)] {
-                    let rect = [
-                        l + (w - width) / 2.0 - more,
-                        t - 1.0,
-                        width + 2.0 * more,
-                        down + 2.0,
-                    ];
-                    out.quads.push(Quad::solid(rect, [0.0, 0.0, 0.0, alpha]));
-                }
+            if let Some((left, width)) = digits {
+                out.quads.push(Quad::solid(
+                    [left, t - 1.0, width, down + 2.0],
+                    [0.0, 0.0, 0.0, UNDERLAY],
+                ));
             }
             return;
         }
