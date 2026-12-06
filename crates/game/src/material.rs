@@ -200,7 +200,7 @@ pub fn pbr_enabled() -> bool {
     *ENABLED.get_or_init(|| std::env::var("KJK_PBR").map_or(true, |value| value != "off"))
 }
 
-fn env_enabled(var: &str) -> bool {
+pub(crate) fn env_enabled(var: &str) -> bool {
     std::env::var(var).map_or(true, |value| {
         let trimmed = value.trim();
         !trimmed.eq_ignore_ascii_case("off") && trimmed != "0"

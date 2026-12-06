@@ -3736,7 +3736,13 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 @if(DEPTH_PREPASS) {
         if params.glow.w <= 0.5 {
             let sp_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
-            let sp_tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), sp_max);
+            // A particle drawn into the half-size texture (`effects_quality`)
+            // covers two by two pixels of the full-size depth prepass.
+            var sp_pixel = in.position.xy;
+@if(HALF_SIZE_PARTICLES) {
+            sp_pixel = floor(in.position.xy) * 2.0;
+}
+            let sp_tap = clamp(vec2<i32>(sp_pixel), vec2<i32>(0), sp_max);
             let bg_depth = textureLoad(depth_prepass_texture, sp_tap, 0i);
             if bg_depth > 1e-6 {
                 let depth_diff = view_distance(bg_depth) - view_distance(in.position.z);

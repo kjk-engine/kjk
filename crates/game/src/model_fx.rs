@@ -2107,6 +2107,7 @@ pub(crate) fn sprays(
                     Visibility::Hidden,
                     NoFrustumCulling,
                     crate::legacy_blend::DynamicLegacyBounds::Unbounded,
+                    crate::effects_quality::HalfResParticle::default(),
                 ))
                 .id();
             if e.distorts() {

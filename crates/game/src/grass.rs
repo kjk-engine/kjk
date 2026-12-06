@@ -21,6 +21,16 @@
 //! when the room does (`Culling::room_visible`) and the grass option
 //! (`Display::grass`, on by default) is on; off, the patches are only hidden.
 //!
+//! Under Enhanced lighting each room's grass is cut into squares 16 m wide
+//! on the ground (`chunks`), one entity each. The camera's frustum then
+//! leaves out the squares it does not see. A square is also not drawn when
+//! the camera is so far from it that every one of its tufts is past 30 m,
+//! where the shader has faded them out (`chunk_range`). Enhanced lighting also
+//! draws the grass texture with its mip levels' alpha scaled up, so distant
+//! blades stay as thick as near ones (`grass_art`). Classic lighting keeps
+//! one entity per room and the stock texture. `KJK_GRASS_CHUNKS=off` and
+//! `KJK_GRASS_MIPS=off` turn the two changes off.
+//!
 //! Blended, the grass is not in Bevy's depth and motion prepass, so under
 //! TAA or DLSS a swaying blade would move with the ground's motion behind
 //! it and smear. While the scene camera has a motion prepass, each patch
@@ -43,6 +53,7 @@
 use asset_odyssey::grass::Tuft;
 use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
 use bevy::camera::primitives::Aabb;
+use bevy::camera::visibility::{NoAutoAabb, VisibilityRange};
 use bevy::core_pipeline::prepass::MotionVectorPrepass;
 use bevy::mesh::{
     Indices, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat,
@@ -117,10 +128,9 @@ impl Plugin for GrassPlugin {
             .add_systems(
                 Update,
                 // Before the warm-up, which reads the patches' meshes.
-                spawn
-                    .after(scene::spawn_scene)
-                    .before(crate::warmup::start)
-                    .run_if(resource_exists_and_changed::<SceneContent>),
+                // It also runs when the lighting changes between Classic
+                // and Enhanced, and does nothing in other frames.
+                spawn.after(scene::spawn_scene).before(crate::warmup::start),
             )
             .add_systems(
                 Update,
@@ -521,15 +531,105 @@ fn params(
     }
 }
 
-/// One entity per room patch under the new scene's root.
+/// The side (metres) of the squares Enhanced lighting cuts each room's
+/// grass into (`chunk_side`).
+const CHUNK_M: f32 = 16.0;
+
+/// The side of the squares the grass is cut into under Enhanced lighting,
+/// or `None` when it is not cut. `KJK_GRASS_CHUNKS=off` turns the cutting
+/// off, and a number of metres (`KJK_GRASS_CHUNKS=24`) sets the side.
+fn chunk_side() -> Option<f32> {
+    static SIDE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *SIDE.get_or_init(|| {
+        let metres = std::env::var("KJK_GRASS_CHUNKS").ok();
+        crate::material::env_enabled("KJK_GRASS_CHUNKS").then(|| {
+            metres
+                .and_then(|metres| metres.trim().parse().ok())
+                .unwrap_or(CHUNK_M)
+                .max(1.0)
+        })
+    })
+}
+
+/// Whether Enhanced lighting draws the grass texture with mip levels whose
+/// alpha is scaled up to keep the first level's coverage at the alpha test
+/// (`TextureIr::rescale_alpha_mips_for_coverage`). `KJK_GRASS_MIPS=off`
+/// turns it off.
+fn coverage_mips() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::material::env_enabled("KJK_GRASS_MIPS"))
+}
+
+/// The grass texture as a lighting mode draws it. Classic lighting draws the
+/// stock texture. Enhanced lighting draws it with its mip levels' alpha
+/// scaled up (`coverage_mips`), so far blades stay as thick as near ones.
+/// A texture whose encoding cannot be rescaled (DXT1) is drawn as stored.
+fn grass_art(art: &asset_odyssey::texture::TextureIr, enhanced: bool) -> Image {
+    if !(enhanced && coverage_mips() && art.can_rescale_alpha_mips()) {
+        return scene::image(art);
+    }
+    scene::image(&scene::rescaled_cutout_ir(art, ALPHA_TEST))
+}
+
+/// `tufts` cut into the squares of a grid `side` metres wide over the
+/// game's ground plane (its X and Y). Each list holds the indices of the
+/// tufts in one square, the squares in the order of their grid position.
+/// Every tuft is in exactly one list.
+fn chunks(tufts: &[Tuft], side: f32) -> Vec<Vec<usize>> {
+    let mut squares = std::collections::BTreeMap::<(i32, i32), Vec<usize>>::new();
+    for (index, tuft) in tufts.iter().enumerate() {
+        squares
+            .entry(square_of(tuft, side))
+            .or_default()
+            .push(index);
+    }
+    squares.into_values().collect()
+}
+
+/// The grid position of the square `side` metres wide that holds `tuft`.
+fn square_of(tuft: &Tuft, side: f32) -> (i32, i32) {
+    let [x, y, _] = tuft.position;
+    ((x / side).floor() as i32, (y / side).floor() as i32)
+}
+
+/// How far a camera can be from the middle of a chunk's box before none of
+/// its tufts is within `FAR_M`, where the shader has faded them out. A
+/// chunk farther away than that is not drawn (`VisibilityRange`), which
+/// leaves the picture as it was.
+fn chunk_range(bounds: &Aabb) -> VisibilityRange {
+    let end = FAR_M + Vec3::from(bounds.half_extents).length();
+    VisibilityRange {
+        start_margin: 0.0..0.0,
+        end_margin: end..end,
+        use_aabb: true,
+    }
+}
+
+/// The grass under the new scene's root: under Classic lighting one entity
+/// per room patch, as before, and under Enhanced lighting one per square of
+/// each patch (`chunks`). A change between the two lighting kinds spawns
+/// the grass again, with the texture that kind draws (`grass_art`).
+#[allow(clippy::too_many_arguments)]
 fn spawn(
     mut commands: Commands,
-    scene: Res<SceneContent>,
+    scene: Option<Res<SceneContent>>,
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
     roots: Query<Entity, With<SceneRoot>>,
+    old: Query<Entity, With<GrassOf>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<GrassMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut spawned_enhanced: Local<Option<bool>>,
 ) {
+    let Some(scene) = scene else { return };
+    let enhanced = lighting.is_some_and(|lighting| lighting.enhanced());
+    if !scene.is_changed() && *spawned_enhanced == Some(enhanced) {
+        return;
+    }
+    *spawned_enhanced = Some(enhanced);
+    for patch in &old {
+        commands.entity(patch).try_despawn();
+    }
     let loaded = &scene.0;
     let (Some(grass), Ok(root)) = (&loaded.grass, roots.single()) else {
         return;
@@ -538,7 +638,8 @@ fn spawn(
     let Some(art) = loaded.textures.get(&grass.texture) else {
         return;
     };
-    let art = images.add(scene::image(art));
+    let art = images.add(grass_art(art, enhanced));
+    let side = chunk_side().filter(|_| enhanced);
     let mut lightmaps = std::collections::BTreeMap::new();
     for patch in &grass.patches {
         let lightmap = patch.lightmap.as_ref().and_then(|name| {
@@ -577,35 +678,108 @@ fn spawn(
             clock: CLOCK,
             motion: false,
         });
-        let entity = commands
-            .spawn((
-                GrassOf(patch.room),
-                Mesh3d(meshes.add(patch_mesh(&patch.tufts, colors.as_deref(), grass.quad_size))),
-                MeshMaterial3d(material),
-                bounds(&patch.tufts, grass.quad_size, grass.wind),
-                Transform::IDENTITY,
-                Visibility::Inherited,
-            ))
-            .id();
-        commands.entity(root).add_child(entity);
+        let Some(side) = side else {
+            let entity = commands
+                .spawn(patch_bundle(
+                    patch.room,
+                    &patch.tufts,
+                    colors.as_deref(),
+                    grass,
+                    (&mut meshes, &material),
+                ))
+                .id();
+            commands.entity(root).add_child(entity);
+            continue;
+        };
+        for chunk in chunks(&patch.tufts, side) {
+            let tufts: Vec<Tuft> = chunk.iter().map(|&index| patch.tufts[index]).collect();
+            let colors: Option<Vec<[f32; 4]>> = colors
+                .as_ref()
+                .map(|colors| chunk.iter().map(|&index| colors[index]).collect());
+            let bundle = patch_bundle(
+                patch.room,
+                &tufts,
+                colors.as_deref(),
+                grass,
+                (&mut meshes, &material),
+            );
+            let range = chunk_range(&bundle.3);
+            let entity = commands.spawn((bundle, range)).id();
+            commands.entity(root).add_child(entity);
+        }
     }
+}
+
+/// The components of one grass entity: its room, its mesh of `tufts`, its
+/// material, and its box grown by the sway (`bounds`). The box is marked
+/// `NoAutoAabb`, because Bevy would otherwise replace it with the mesh's own
+/// box, which leaves out how far the wind pushes the blades' tops. The
+/// entity starts hidden. `option` and `show` then show it if the grass
+/// option is on and its room is shown. Grass made again when the lighting
+/// changes would otherwise show for one frame in every room.
+fn patch_bundle(
+    room: usize,
+    tufts: &[Tuft],
+    colors: Option<&[[f32; 4]]>,
+    grass: &SceneGrass,
+    (meshes, material): (&mut Assets<Mesh>, &Handle<GrassMaterial>),
+) -> (
+    GrassOf,
+    Mesh3d,
+    MeshMaterial3d<GrassMaterial>,
+    Aabb,
+    NoAutoAabb,
+    Transform,
+    Visibility,
+) {
+    (
+        GrassOf(room),
+        Mesh3d(meshes.add(patch_mesh(tufts, colors, grass.quad_size))),
+        MeshMaterial3d(material.clone()),
+        bounds(tufts, grass.quad_size, grass.wind),
+        NoAutoAabb,
+        Transform::IDENTITY,
+        Visibility::Hidden,
+    )
 }
 
 /// Each room's grass shown when the room is (and the option is on: while
 /// it is off `option` keeps every patch hidden), and the grass in the dump.
+#[allow(clippy::type_complexity)]
 fn show(
     scene: Option<Res<SceneContent>>,
     culling: Res<Culling>,
     display: Option<Res<Display>>,
-    mut patches: Query<(&GrassOf, &mut Visibility)>,
+    mut patches: Query<(
+        &GrassOf,
+        &mut Visibility,
+        &GlobalTransform,
+        &Aabb,
+        Option<&VisibilityRange>,
+    )>,
+    cameras: Query<&GlobalTransform, With<scene::FlyCamera>>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
 ) {
     let Some(scene) = scene else { return };
     let on = display.is_none_or(|display| display.grass);
-    let mut shown = 0;
-    for (room, mut visibility) in &mut patches {
+    let eye = cameras.single().ok().map(GlobalTransform::translation);
+    let (mut entities, mut shown, mut in_range) = (0, 0, 0);
+    for (room, mut visibility, place, bounds, range) in &mut patches {
         let visible = on && culling.shows(room.0);
+        entities += 1;
         shown += usize::from(visible);
+        // What `VisibilityRange` leaves of the shown grass for the scene
+        // camera, counted for the dump.
+        in_range += usize::from(
+            visible
+                && dump_due.0
+                && range.is_none_or(|range| {
+                    eye.is_none_or(|eye| {
+                        let middle = place.transform_point(Vec3::from(bounds.center));
+                        !range.is_culled(eye.distance(middle))
+                    })
+                }),
+        );
         if on {
             visibility.set_if_neq(if visible {
                 Visibility::Inherited
@@ -617,20 +791,56 @@ fn show(
     if dump_due.0
         && let Some(grass) = &scene.0.grass
     {
+        let art = scene.0.textures.get(&grass.texture);
         facts.0.insert(
             "grass".into(),
             serde_json::json!({
                 "texture": grass.texture,
                 "missing_texture": grass.missing_texture,
+                "encoding": art.map(|art| format!("{:?}", art.encoding)),
+                "mips": art.map(|art| art.mips.len()),
+                "size": art.map(|art| [art.width, art.height]),
+                "alpha": art.map(alpha_shares),
+                "entities": entities,
                 "shown": shown,
+                "in_range": in_range,
+                "chunk_m": chunk_side(),
+                "tufts": grass.patches.iter().map(|patch| patch.tufts.len()).sum::<usize>(),
                 "patches": grass
                     .patches
                     .iter()
-                    .map(|patch| serde_json::json!({ "room": patch.room, "tufts": patch.tufts.len() }))
+                    .map(|patch| serde_json::json!({
+                        "room": patch.room,
+                        "tufts": patch.tufts.len(),
+                    }))
                     .collect::<Vec<_>>(),
             }),
         );
     }
+}
+
+/// The share of the grass texture's first-level texels whose alpha is at
+/// most the alpha test (0.4), between it and 0.95, and at least 0.95, in
+/// percent, for the dump.
+fn alpha_shares(art: &asset_odyssey::texture::TextureIr) -> [f64; 3] {
+    let decoded = art.decoded();
+    let Some(first) = decoded.mips.first() else {
+        return [0.0; 3];
+    };
+    let mut counts = [0u64; 3];
+    for pixel in first.as_chunks::<4>().0 {
+        let alpha = f32::from(pixel[3]) / 255.0;
+        let bucket = if alpha <= ALPHA_TEST {
+            0
+        } else if alpha < 0.95 {
+            1
+        } else {
+            2
+        };
+        counts[bucket] += 1;
+    }
+    let total = counts.iter().sum::<u64>().max(1) as f64;
+    counts.map(|count| (count as f64 / total * 1000.0).round() / 10.0)
 }
 
 /// The options' grass: hidden while it is off, and let go (shown, for
@@ -656,12 +866,23 @@ fn option(
     }
 }
 
-/// The motion twins, one under each patch while a scene camera has a
-/// motion prepass, none otherwise (see the module docs).
+/// The motion twins, one under each patch or chunk while a scene camera
+/// has a motion prepass, none otherwise (see the module docs). The chunks
+/// of one patch share one twin material. A twin keeps its patch's box,
+/// `NoAutoAabb` and distance range, so it is drawn exactly when its patch is.
 #[allow(clippy::type_complexity)]
 fn twins(
     cameras: Query<(), (With<Camera3d>, With<MotionVectorPrepass>)>,
-    patches: Query<(Entity, &Mesh3d, &MeshMaterial3d<GrassMaterial>, &Aabb), With<GrassOf>>,
+    patches: Query<
+        (
+            Entity,
+            &Mesh3d,
+            &MeshMaterial3d<GrassMaterial>,
+            &Aabb,
+            Option<&VisibilityRange>,
+        ),
+        With<GrassOf>,
+    >,
     twins: Query<(Entity, &ChildOf), With<GrassMotion>>,
     mut materials: ResMut<Assets<GrassMaterial>>,
     mut commands: Commands,
@@ -674,23 +895,37 @@ fn twins(
     }
     let twinned: std::collections::HashSet<Entity> =
         twins.iter().map(|(_, parent)| parent.parent()).collect();
-    for (patch, mesh, material, bounds) in &patches {
+    let mut made = std::collections::HashMap::new();
+    for (patch, mesh, material, bounds, range) in &patches {
         if twinned.contains(&patch) {
             continue;
         }
-        let Some(mut twin) = materials.get(&material.0).cloned() else {
-            continue;
+        let twin = match made.get(&material.0.id()) {
+            Some(twin) => Handle::clone(twin),
+            None => {
+                let Some(mut twin) = materials.get(&material.0).cloned() else {
+                    continue;
+                };
+                twin.motion = true;
+                let twin = materials.add(twin);
+                made.insert(material.0.id(), twin.clone());
+                twin
+            }
         };
-        twin.motion = true;
-        let twin = materials.add(twin);
-        commands.entity(patch).with_child((
+        let mut child = commands.spawn((
             GrassMotion,
             mesh.clone(),
             MeshMaterial3d(twin),
             *bounds,
+            NoAutoAabb,
             Transform::IDENTITY,
             Visibility::Inherited,
         ));
+        if let Some(range) = range {
+            child.insert(range.clone());
+        }
+        let child = child.id();
+        commands.entity(patch).add_child(child);
     }
 }
 
@@ -853,4 +1088,243 @@ fn scene_probes() -> Checks {
         ("grass_scene_none", none),
         ("grass_missing_texture", missing),
     ]
+}
+
+/// The grass's culling under Enhanced lighting: the cutting into squares,
+/// the boxes Bevy must not replace, the distance at which a square is left
+/// out, and the texture each lighting mode draws.
+#[cfg(feature = "probes")]
+pub fn culling_probes() -> Checks {
+    vec![
+        (
+            "grass_chunks_preserve_exact_tuft_count",
+            chunk_count_probe(),
+        ),
+        ("grass_no_auto_aabb_keeps_sway_margin", kept_bounds_probe()),
+        ("grass_distance_cull_respects_far_m", far_range_probe()),
+        ("grass_mips_use_040_cutoff_and_restore_classic", art_probe()),
+    ]
+}
+
+/// Tufts on a jittered grid from -40 m to 40 m in game X and Y, at a
+/// slope in Z, a few on the squares' edges.
+#[cfg(feature = "probes")]
+fn sample_tufts() -> Vec<Tuft> {
+    let mut tufts = Vec::new();
+    for i in 0..400u32 {
+        let x = (i % 20) as f32 * 4.0 - 40.0 + (i % 7) as f32 * 0.31;
+        let y = (i / 20) as f32 * 4.0 - 40.0 + (i % 5) as f32 * 0.17;
+        tufts.push(Tuft {
+            position: [x, y, 0.1 * x + 3.0],
+            yaw: i as f32 * 0.7,
+            variant: (i % 4) as u8,
+            size: 1.0 + (i % 3) as f32 * 0.1,
+            lightmap_uv: [0.0, 0.0],
+        });
+    }
+    // Exactly on the lines between squares.
+    tufts.push(Tuft {
+        position: [16.0, -16.0, 0.0],
+        ..tufts[0]
+    });
+    tufts.push(Tuft {
+        position: [0.0, 32.0, 0.0],
+        ..tufts[0]
+    });
+    tufts
+}
+
+#[cfg(feature = "probes")]
+fn chunk_count_probe() -> Result<String, String> {
+    let tufts = sample_tufts();
+    let side = CHUNK_M;
+    let squares = chunks(&tufts, side);
+    let mut seen = vec![0u32; tufts.len()];
+    let mut cells = std::collections::HashSet::new();
+    let mut one_cell_each = true;
+    for square in &squares {
+        let cell_of = |index: usize| square_of(&tufts[index], side);
+        let cell = cell_of(square[0]);
+        one_cell_each &= square.iter().all(|&index| cell_of(index) == cell);
+        one_cell_each &= cells.insert(cell);
+        for &index in square {
+            seen[index] += 1;
+        }
+    }
+    let total: usize = squares.iter().map(Vec::len).sum();
+    let exact = seen.iter().all(|&count| count == 1);
+    check(
+        total == tufts.len() && exact && one_cell_each,
+        format!(
+            "{} tufts in {} squares of {side} m, {total} placed, each once {exact}, one square each {one_cell_each}",
+            tufts.len(),
+            squares.len()
+        ),
+    )
+}
+
+/// A chunk and its motion twin keep the sway's box after Bevy's
+/// `calculate_bounds` has run, and the twin takes the chunk's distance
+/// range.
+#[cfg(feature = "probes")]
+fn kept_bounds_probe() -> Result<String, String> {
+    use bevy::camera::visibility::calculate_bounds;
+    let tufts = sample_tufts();
+    let grass = SceneGrass {
+        texture: "probe".into(),
+        quad_size: 1.0,
+        ambient: Vec3::ZERO,
+        diffuse: Vec3::ZERO,
+        emissive: Vec3::ZERO,
+        wind: 1.5,
+        patches: Vec::new(),
+        missing_texture: false,
+    };
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<GrassMaterial>()
+        .add_systems(Update, (twins, calculate_bounds).chain());
+    app.world_mut()
+        .spawn((Camera3d::default(), MotionVectorPrepass));
+    let material = app
+        .world_mut()
+        .resource_mut::<Assets<GrassMaterial>>()
+        .add(GrassMaterial {
+            params: GrassParams::default(),
+            art: None,
+            lightmap: None,
+            clock: CLOCK,
+            motion: false,
+        });
+    let world = app.world_mut();
+    let bundle = world.resource_scope(|_, mut meshes: Mut<Assets<Mesh>>| {
+        patch_bundle(0, &tufts, None, &grass, (&mut meshes, &material))
+    });
+    let wanted = bundle.3;
+    let range = chunk_range(&wanted);
+    let chunk = world.spawn((bundle, range.clone())).id();
+    app.update();
+    app.update();
+    let world = app.world_mut();
+    let kept = world.get::<Aabb>(chunk).copied();
+    let twin = world
+        .query_filtered::<(Entity, &ChildOf), With<GrassMotion>>()
+        .iter(world)
+        .find(|(_, parent)| parent.parent() == chunk)
+        .map(|(twin, _)| twin);
+    let twin_box = twin.and_then(|twin| world.get::<Aabb>(twin).copied());
+    let twin_range = twin.and_then(|twin| world.get::<VisibilityRange>(twin).cloned());
+    let mesh_box = world.get::<Mesh3d>(chunk).and_then(|mesh| {
+        world
+            .resource::<Assets<Mesh>>()
+            .get(&mesh.0)
+            .and_then(bevy::camera::primitives::MeshAabb::get_aabb)
+    });
+    // The mesh's own box is smaller than the sway's: otherwise the check
+    // could not tell the two apart.
+    let distinct = mesh_box.is_some_and(|mesh_box| mesh_box != wanted);
+    check(
+        kept == Some(wanted) && twin_box == Some(wanted) && twin_range == Some(range) && distinct,
+        format!(
+            "chunk box kept {}, twin box kept {}, twin range kept {}, mesh box differs {distinct}",
+            kept == Some(wanted),
+            twin_box == Some(wanted),
+            twin_range.is_some(),
+        ),
+    )
+}
+
+/// No tuft within `FAR_M` of a camera is in a square the camera leaves out:
+/// cameras stand just inside `FAR_M` of each tuft, in eight directions.
+#[cfg(feature = "probes")]
+fn far_range_probe() -> Result<String, String> {
+    let tufts = sample_tufts();
+    let mut tested = 0usize;
+    let mut culled = Vec::new();
+    let mut ends = Vec::new();
+    for square in chunks(&tufts, CHUNK_M) {
+        let mine: Vec<Tuft> = square.iter().map(|&index| tufts[index]).collect();
+        let bounds = bounds(&mine, 1.0, 1.5);
+        let range = chunk_range(&bounds);
+        ends.push(range.end_margin.end);
+        let middle = Vec3::from(bounds.center);
+        for tuft in &mine {
+            for step in 0..8 {
+                let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+                let way = Vec3::new(angle.cos(), angle.sin(), 0.3).normalize();
+                let eye = Vec3::from_array(tuft.position) + way * (FAR_M - 0.01);
+                tested += 1;
+                if range.is_culled(eye.distance(middle)) {
+                    culled.push(tuft.position);
+                }
+            }
+        }
+    }
+    let nearest_end = ends.iter().copied().fold(f32::INFINITY, f32::min);
+    check(
+        culled.is_empty() && nearest_end > FAR_M,
+        format!(
+            "{tested} cameras within {FAR_M} m of a tuft, {} left a tuft out, shortest range {nearest_end:.1} m",
+            culled.len()
+        ),
+    )
+}
+
+/// Enhanced lighting's grass texture keeps the first level and scales the
+/// alpha of the others at the 0.4 cut; Classic's is the stock texture.
+#[cfg(feature = "probes")]
+fn art_probe() -> Result<String, String> {
+    use asset_odyssey::texture::{Encoding, TextureFacts, TextureIr, made_mips};
+    // Thin blades: one column in four opaque, the rest clear.
+    let mut rgba = vec![0u8; 32 * 32 * 4];
+    for (index, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let opaque = index % 4 == 0;
+        *pixel = [60, 140, 40, if opaque { 255 } else { 0 }];
+    }
+    let stock = TextureIr {
+        width: 32,
+        height: 32,
+        encoding: Encoding::Rgba8,
+        mips: made_mips(rgba, 32, 32),
+        cube: false,
+        frames: 1,
+        facts: TextureFacts {
+            alpha: true,
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    let level = |image: &Image, level: usize| -> Vec<u8> {
+        let data = image.data.as_deref().unwrap_or(&[]);
+        let mut start = 0;
+        let mut side = 32usize;
+        for _ in 0..level {
+            start += side * side * 4;
+            side = (side / 2).max(1);
+        }
+        data.get(start..start + side * side * 4)
+            .map_or_else(Vec::new, <[u8]>::to_vec)
+    };
+    let covered = |bytes: &[u8]| {
+        bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|pixel| f32::from(pixel[3]) / 255.0 > ALPHA_TEST)
+            .count()
+    };
+    let classic = grass_art(&stock, false);
+    let enhanced = grass_art(&stock, true);
+    let plain = scene::image(&stock);
+    let classic_same = classic.data == plain.data;
+    let first_same = level(&enhanced, 0) == level(&plain, 0);
+    let (stock_far, enhanced_far) = (covered(&level(&plain, 2)), covered(&level(&enhanced, 2)));
+    check(
+        classic_same && first_same && enhanced_far > stock_far,
+        format!(
+            "classic stock {classic_same}, first level kept {first_same}, level 2 texels over the cut: stock {stock_far}, enhanced {enhanced_far}"
+        ),
+    )
 }
