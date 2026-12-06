@@ -131,7 +131,7 @@ const DRIFT_RATE: f32 = 0.6;
 /// How far up the view tilts (degrees) for an enemy right in front of the
 /// player, so that a tall enemy close by stays on the screen. The tilt
 /// shrinks to nothing at `LIFT_RANGE_M`.
-const LIFT_DEG: f32 = 12.0;
+const LIFT_DEG: f32 = 4.0;
 const LIFT_RANGE_M: f32 = 6.0;
 
 /// A creature this tall or taller (metres) has four lock points
