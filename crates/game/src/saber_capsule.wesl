@@ -1,25 +1,21 @@
-// A lightsaber blade as two tubes of glowing haze around the blade's line
-// (`saber_capsule.rs`): a thin core and a wide glow. The mesh is a box
-// around the blade. For each pixel the ray steps through each tube and adds
-// up its density, JA's own core or glow texture by the distance from the
-// line. Seen from the side this adds up to JA's core quad and glow sprites.
-// Seen from any other side the tubes stay round, and their ends round over
-// at the tip and the emitter. Nothing glows behind the emitter, and the
-// steps stop at what the depth prepass holds nearer. Like the scene's other
-// added surfaces (`odyssey.wesl`), it samples and outputs stored values.
+// One part of a lightsaber blade, the core or the glow, as a tube of glowing
+// haze around the blade's line (`saber_capsule.rs`). The mesh is a box
+// around the tube, placed by its transform. For each pixel the ray steps
+// through the tube and adds up its density, JA's own core or glow texture by
+// the distance from the line. Like the scene's other added surfaces
+// (`odyssey.wesl`), it samples and outputs stored values.
 
 import bevy_pbr::render::mesh_functions;
-import bevy_pbr::render::forward_io::{Vertex, VertexOutput};
+import bevy_pbr::render::forward_io::Vertex;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::{position_world_to_clip, position_ndc_to_world, frag_coord_to_ndc};
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 
 struct Capsule {
-    emitter: vec4<f32>,
-    tip: vec4<f32>,
     tint: vec4<f32>,
-    scale: vec4<f32>,
-    part: vec4<f32>,
+    brightness: f32,
+    part: u32,
+    behind: f32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> capsule: Capsule;
@@ -28,23 +24,39 @@ struct Capsule {
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var core_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var core_sampler: sampler;
 
-// How many steps the ray takes through the glow's shell.
+// `saber_capsule::Part::Core`.
+const PART_CORE: u32 = 1u;
 const GLOW_STEPS: u32 = 32u;
-// How many steps the ray takes through the core's tube.
 const CORE_STEPS: u32 = 16u;
-// The core's density is its texture over this many core widths, so that
-// seen from the side it matches JA's core quad. Measured against it.
+// The core's density is its texture over this many core widths. With it,
+// the core seen from the side matches JA's core quad in side-on renders of
+// the four K1 colours.
 const CORE_DEPTH: f32 = 0.7;
+// The glow's density is its texture over this many glow radii, how far
+// apart JA's glow sprites stood. Seen from the side, the tube then adds up
+// to the sum of the sprites.
+const GLOW_SPACING: f32 = 0.65;
 // Within how many core widths behind the emitter the core fades out.
 const CORE_BEHIND: f32 = 0.25;
-// Within how many glow radii behind the emitter the glow fades out. Our
-// chosen value.
+// Within how many glow radii behind the emitter the glow fades out. The
+// short fade keeps the glow's edge soft, inside the emitter's metal.
 const GLOW_BEHIND: f32 = 0.15;
+// How much nearer than where the ray enters the tube the pixel's depth is
+// written (metres), so that a surface at that same depth does not hide it.
+const ENTRY_BIAS: f32 = 0.002;
+
+struct Varyings {
+    @builtin(position) position: vec4<f32>,
+    @location(0) world_position: vec3<f32>,
+    // The emitter, and the tube's radius.
+    @location(1) @interpolate(flat) emitter: vec4<f32>,
+    @location(2) @interpolate(flat) tip: vec3<f32>,
+}
 
 // The stretch of the ray (metres from the eye) inside the tube `radius`
 // around the blade's line from `back` behind the emitter to `radius` past
-// the tip, ending at `far`. Empty when the ray misses it.
-fn tube(eye: vec3<f32>, ray: vec3<f32>, a: vec3<f32>, along: vec3<f32>, len: f32, radius: f32, back: f32, far: f32) -> vec2<f32> {
+// `top`, ending at `far`. Empty when the ray misses it.
+fn tube(eye: vec3<f32>, ray: vec3<f32>, a: vec3<f32>, along: vec3<f32>, top: f32, radius: f32, back: f32, far: f32) -> vec2<f32> {
     let w0 = eye - a;
     let k = dot(ray, along);
     let e = dot(along, w0);
@@ -58,7 +70,7 @@ fn tube(eye: vec3<f32>, ray: vec3<f32>, a: vec3<f32>, along: vec3<f32>, len: f32
     }
     var lo = (-b - sqrt(disc)) / a2;
     var hi = (-b + sqrt(disc)) / a2;
-    let to = len + radius;
+    let to = top + radius;
     if abs(k) > 1.0e-5 {
         let t1 = (back - e) / k;
         let t2 = (to - e) / k;
@@ -71,11 +83,12 @@ fn tube(eye: vec3<f32>, ray: vec3<f32>, a: vec3<f32>, along: vec3<f32>, len: f32
 }
 
 // How far along the ray (metres from the eye) the scene's nearest surface
-// is at this pixel, from the depth prepass; very far without one.
+// is at this pixel, from the depth prepass. It is very far when the prepass
+// is empty.
 fn scene_distance(frag: vec4<f32>, eye: vec3<f32>) -> f32 {
     var far = 1.0e9;
 @if(DEPTH_PREPASS) {
-    // The first sample under multi-sample anti-aliasing.
+    // Under multi-sample anti-aliasing, this reads the first sample.
     let at = clamp(vec2<i32>(frag.xy), vec2<i32>(0), vec2<i32>(textureDimensions(depth_prepass_texture)) - 1);
     let depth = textureLoad(depth_prepass_texture, at, 0i);
     if depth > 1.0e-7 {
@@ -86,9 +99,9 @@ fn scene_distance(frag: vec4<f32>, eye: vec3<f32>) -> f32 {
     return far;
 }
 
-// A texel as JA's blade material draws it: recoloured to the tint when the
-// blade takes KOTOR's own colour (its whitest part stays white, the rest of
-// its brightness takes the tint, as `odyssey.wesl` recolours).
+// A texel as JA's blade material draws it. When the blade takes KOTOR's own
+// colour, its whitest part stays white and the rest of its brightness takes
+// the tint, as `odyssey.wesl` recolours.
 fn coloured(texel: vec4<f32>) -> vec3<f32> {
     if capsule.tint.w > 0.5 {
         let high = max(texel.r, max(texel.g, texel.b));
@@ -100,96 +113,52 @@ fn coloured(texel: vec4<f32>) -> vec3<f32> {
 
 struct Shaded {
     colour: vec4<f32>,
-    // The clip depth of what the pixel shows: where the ray enters the core,
-    // or the glow's nearest point.
+    // The clip depth where the ray enters the tube.
     depth: f32,
 }
 
-fn shade(in: VertexOutput) -> Shaded {
+// The core's texture runs from the tip (v 0) to `capsule.behind` behind the
+// emitter (v 1), as on JA's core quad. The core's round end stops at the
+// tip, where JA's core quad ended. The glow's texture is read across its
+// middle, and its round end reaches a radius past the tip, as JA's last
+// sprite did.
+fn shade(in: Varyings) -> Shaded {
     let eye = view.world_position;
-    let ray = normalize(in.world_position.xyz - eye);
-    let a = capsule.emitter.xyz;
-    let axis = capsule.tip.xyz - a;
+    let ray = normalize(in.world_position - eye);
+    let a = in.emitter.xyz;
+    let radius = in.emitter.w;
+    let axis = in.tip - a;
     let len = max(length(axis), 1.0e-5);
     let along = axis / len;
+    let core = capsule.part == PART_CORE;
+    let top = select(len, max(len - radius, 0.0), core);
+    let back = -select(GLOW_BEHIND, CORE_BEHIND, core) * radius;
 
-    // The closest approach of the ray and the blade's line: `s` along the
-    // blade from the emitter, `t` along the ray.
-    let w0 = eye - a;
-    let k = dot(ray, along);
-    let d = dot(ray, w0);
-    let e = dot(along, w0);
-    let s_line = (e - k * d) / max(1.0 - k * k, 1.0e-5);
-    var s = clamp(s_line, 0.0, len);
-    var t = max(dot(a + along * s - eye, ray), 0.0);
-    s = clamp(dot(eye + ray * t - a, along), 0.0, len);
-    let q = a + along * s;
-    t = max(dot(q - eye, ray), 0.0);
-    let dist = length(eye + ray * t - q);
-
-    let far = scene_distance(in.position, eye);
-
-    // The core: a thin tube of glowing haze, `width` around the blade's
-    // line, which the ray steps through. Its density at a point is JA's core
-    // texture by the distance from the line: white in the middle, the blade's
-    // colour at the edge. Looking through much of the tube gives white, and
-    // grazing its edge gives a little colour that fades out softly. Along
-    // the blade the texture runs from the tip (v 0) to `scale.w` behind the
-    // emitter (v 1), as on JA's core quad.
-    let width = capsule.emitter.w;
-    let core_span = tube(eye, ray, a, along, len, width, -CORE_BEHIND * width, far);
-    var core = vec3<f32>(0.0);
-    if core_span.y > core_span.x {
-        let step = (core_span.y - core_span.x) / f32(CORE_STEPS);
-        for (var i = 0u; i < CORE_STEPS; i = i + 1u) {
-            let x = eye + ray * (core_span.x + (f32(i) + 0.5) * step);
-            let along_x = dot(x - a, along);
-            let off = length(x - (a + along * clamp(along_x, 0.0, len))) / width;
-            if off < 1.0 {
-                let v = (len - clamp(along_x, 0.0, len)) / (len + capsule.scale.w);
-                let texel = textureSampleLevel(core_texture, core_sampler, vec2<f32>(0.5 + 0.5 * off, v), 0.0);
-                core += coloured(texel) * smoothstep(-CORE_BEHIND * width, 0.0, along_x);
-            }
-        }
-        core *= step / (CORE_DEPTH * width);
+    let span = tube(eye, ray, a, along, top, radius, back, scene_distance(in.position, eye));
+    if span.y <= span.x {
+        discard;
     }
-    core *= capsule.scale.x;
-
-    // The glow: a shell of glowing haze around the blade, which the ray
-    // steps through. Its density at a point is JA's glow texture by the
-    // distance from the blade's line, over `0.65` of a sprite radius: JA's
-    // sprites stood that far apart, so seen from the side the shell adds up
-    // to their sum. Seen down the blade, the ray crosses more of the shell,
-    // and the shell rounds over the blade's ends. Behind the emitter the
-    // haze fades out within `GLOW_BEHIND` radii, so none reaches into the
-    // hilt. The steps stop at what the depth prepass holds nearer.
-    let r = capsule.tip.w;
-    let back = -GLOW_BEHIND * r;
-    let span = tube(eye, ray, a, along, len, r, back, far);
-    var glow = vec3<f32>(0.0);
-    if span.y > span.x {
-        let step = (span.y - span.x) / f32(GLOW_STEPS);
-        for (var i = 0u; i < GLOW_STEPS; i = i + 1u) {
-            let x = eye + ray * (span.x + (f32(i) + 0.5) * step);
-            let along_x = dot(x - a, along);
-            let off = length(x - (a + along * clamp(along_x, 0.0, len))) / r;
-            if off < 1.0 {
-                let texel = textureSampleLevel(glow_texture, glow_sampler, vec2<f32>(0.5 + 0.5 * off, 0.5), 0.0);
-                glow += coloured(texel) * smoothstep(back, 0.0, along_x);
+    let steps = select(GLOW_STEPS, CORE_STEPS, core);
+    let step = (span.y - span.x) / f32(steps);
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < steps; i = i + 1u) {
+        let x = eye + ray * (span.x + (f32(i) + 0.5) * step);
+        let along_x = dot(x - a, along);
+        let off = length(x - (a + along * clamp(along_x, 0.0, top))) / radius;
+        if off < 1.0 {
+            var texel: vec4<f32>;
+            if core {
+                let v = (len - clamp(along_x, 0.0, len)) / (len + capsule.behind);
+                texel = textureSampleLevel(core_texture, core_sampler, vec2<f32>(0.5 + 0.5 * off, v), 0.0);
+            } else {
+                texel = textureSampleLevel(glow_texture, glow_sampler, vec2<f32>(0.5 + 0.5 * off, 0.5), 0.0);
             }
+            sum += coloured(texel) * smoothstep(back, 0.0, along_x);
         }
-        glow *= step / (0.65 * r);
     }
-    glow *= capsule.scale.y;
-
-    // Each part is depth tested on its own (`Part`).
-    let glow_part = capsule.part.x > 1.5;
-    // Each is tested where the ray enters its tube, so the depth test hides
-    // it behind what is nearer even when the prepass is empty.
-    let entry = select(core_span, span, glow_part);
-    let shown = select(t, entry.x, entry.y > entry.x) - 0.002;
-    let clip = position_world_to_clip(eye + ray * max(shown, 1.0e-3));
-    let colour = select(core, glow, glow_part);
+    let spread = select(GLOW_SPACING, CORE_DEPTH, core) * radius;
+    let colour = sum * (step / spread) * capsule.brightness;
+    let clip = position_world_to_clip(eye + ray * max(span.x - ENTRY_BIAS, 1.0e-3));
     return Shaded(vec4<f32>(colour, 1.0), clip.z / clip.w);
 }
 
@@ -201,36 +170,40 @@ struct LegacyOut {
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> LegacyOut {
+fn fragment(in: Varyings) -> LegacyOut {
     let shaded = shade(in);
     return LegacyOut(shaded.colour, shaded.colour, shaded.depth);
 }
 } @else {
-// The depth test hides the blade too: the box's far faces, at the depth
-// `shade` gives.
 struct DepthOut {
     @location(0) colour: vec4<f32>,
     @builtin(frag_depth) depth: f32,
 }
 
 @fragment
-fn fragment(in: VertexOutput) -> DepthOut {
+fn fragment(in: Varyings) -> DepthOut {
     let shaded = shade(in);
     return DepthOut(shaded.colour, shaded.depth);
 }
 }
 
+// The box is the unit cube scaled to the tube (`saber_capsule::placed`). Its
+// x and y axes are the radius long, and its z axis half the blade's length
+// plus the radius.
 @vertex
-fn vertex(vertex: Vertex) -> VertexOutput {
-    var out: VertexOutput;
+fn vertex(vertex: Vertex) -> Varyings {
+    var out: Varyings;
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     out.world_position = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4<f32>(vertex.position, 1.0)
-    );
-    out.position = position_world_to_clip(out.world_position.xyz);
-@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
-    out.instance_index = vertex.instance_index;
-}
+    ).xyz;
+    out.position = position_world_to_clip(out.world_position);
+    let radius = length(world_from_local[0].xyz);
+    let reach = world_from_local[2].xyz;
+    let half = max(length(reach), 1.0e-6);
+    let line = reach * (max(half - radius, 0.0) / half);
+    out.emitter = vec4<f32>(world_from_local[3].xyz - line, radius);
+    out.tip = world_from_local[3].xyz + line;
     return out;
 }

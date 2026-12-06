@@ -477,14 +477,10 @@ fn spawn_pair_stand_ins(
 ) -> Vec<Entity> {
     let mut spawned = Vec::new();
     let mut shapes: HashMap<(String, String, String), Sample> = HashMap::new();
-    let capsule_box = pairs.iter().any(|pair| pair == "capsule").then(|| {
-        meshes.add(crate::saber_capsule::box_mesh(
-            Vec3::ZERO,
-            Vec3::Z,
-            0.1,
-            Vec3::ZERO,
-        ))
-    });
+    let capsule_box = pairs
+        .iter()
+        .any(|pair| pair == "capsule")
+        .then(|| meshes.add(crate::saber_capsule::unit_box()));
     let mut get_shape = |topo: &str, skinned: &str, attrs: &str| -> Option<Sample> {
         let key = (topo.to_string(), skinned.to_string(), attrs.to_string());
         if let Some(sample) = shapes.get(&key) {
