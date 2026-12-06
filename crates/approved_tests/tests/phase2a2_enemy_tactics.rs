@@ -359,7 +359,13 @@ fn non_heal_bid_does_not_block_heal_bid() {
             .iter()
             .find(|option| option.choice == Choice::Power(row))
     };
-    let cases: [(&str, &[ModBids], Option<Side>, Option<(u16, u32)>); 5] = [
+    type Case = (
+        &'static str,
+        &'static [ModBids],
+        Option<Side>,
+        Option<(u16, u32)>,
+    );
+    let cases: [Case; 5] = [
         (
             "damage 1000 does not block heal 800 against engine heal 600",
             &[(0, &[(DAMAGE, 1000), (HEAL, 800)])],
