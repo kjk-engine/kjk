@@ -1471,8 +1471,10 @@ pub(crate) struct Stores<'a> {
     /// Emitters' particle lists (`model_fx::Spray`).
     pub buffers: &'a mut Assets<ShaderBuffer>,
     pub sway: &'a mut crate::dangly::SwaySlots,
-    /// Blades drawn as capsules (`saber_capsule`).
+    /// Blades drawn as tubes (`saber_capsule`), and the box and materials
+    /// they share.
     pub capsules: &'a mut Assets<crate::saber_capsule::CapsuleMaterial>,
+    pub looks: &'a mut crate::saber_capsule::Looks,
 }
 
 /// The asset stores as a system takes them.
@@ -1485,6 +1487,7 @@ pub(crate) struct ModelAssets<'w> {
     buffers: ResMut<'w, Assets<ShaderBuffer>>,
     sway: ResMut<'w, crate::dangly::SwaySlots>,
     capsules: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
+    looks: ResMut<'w, crate::saber_capsule::Looks>,
 }
 
 impl ModelAssets<'_> {
@@ -1500,6 +1503,7 @@ impl ModelAssets<'_> {
                 buffers: &mut self.buffers,
                 sway: &mut self.sway,
                 capsules: &mut self.capsules,
+                looks: &mut self.looks,
             },
         )
     }
@@ -3350,21 +3354,14 @@ impl<'t> Spawner<'t> {
             _ => None,
         };
         let capsule = capsule_textures.map(|(glow, core)| {
-            use crate::saber_capsule::{Capsule, CapsuleMaterial, Part};
-            let tint = own.map_or(Vec4::ZERO, |own| Vec3::from_array(own).extend(1.0));
+            use crate::saber_capsule::Part;
             (
-                stores.meshes.add(crate::saber_capsule::unit_box()),
+                stores.looks.mesh(stores.meshes),
                 Part::ALL.map(|part| {
-                    let material = stores.capsules.add(CapsuleMaterial {
-                        capsule: Capsule {
-                            tint,
-                            brightness: 1.0,
-                            part: part as u32,
-                            behind: asset_ja::UNIT,
-                        },
-                        glow: Some(glow.clone()),
-                        core: Some(core.clone()),
-                    });
+                    let material =
+                        stores
+                            .looks
+                            .material(stores.capsules, (&glow, &core), own, part);
                     (part, material)
                 }),
             )

@@ -1879,14 +1879,16 @@ radius, inside the hilt's metal, so no glow reaches back over the hilt and
 the hand.
 
 The steps stop at the scene's depth, so the emitter's metal and the hand
-hide the part of the blade behind them and leave the part in front. While a
-blade is lit, it asks for a depth prepass, and the shader reads it under
-multi-sample anti-aliasing too. Each tube is also drawn on its own and
-writes the depth where the ray enters it, so walls still hide the blade
-when the prepass is empty. A blade whose glow or core texture is missing is
-drawn as JA's sprites. `KJK_SABER_BLADE=sprites` draws JA's own blade for
-every hilt (camera-facing glow sprites from the tip to the hilt and a core
-quad), to compare.
+hide the part of the blade behind them and leave the part in front. The
+shader reads the depth prepass's texture, under multi-sample anti-aliasing
+too. The blade does not ask for the prepass, so the GPU load check still
+leaves it out on a GPU fast enough to do without it. While a blade is lit
+and the prepass is left out, the main pass's depth is copied into the
+prepass texture after the solid surfaces are drawn, which costs one copy on
+the GPU and nothing on the CPU. A blade whose glow or core texture is
+missing is drawn as JA's sprites. `KJK_SABER_BLADE=sprites` draws JA's own
+blade for every hilt (camera-facing glow sprites from the tip to the hilt
+and a core quad), to compare.
 
 A KOTOR lightsaber can be drawn with a JA hilt instead (the base game's or
 a mod folder's, `docs/VFS.md`; `kjk sabers` lists them; the options offer
