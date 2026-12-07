@@ -40,6 +40,7 @@ use bevy::prelude::*;
 use ui::intent::Intent;
 use ui::screens::graphics::keys;
 use ui::screens::keep_settings::KEEP_SETTINGS;
+use ui::vm::ViewModel;
 
 use crate::ui_view::{Ui, UiIntents, world_docked};
 
@@ -252,6 +253,19 @@ fn graphics_values(settings: &BTreeMap<String, String>) -> BTreeMap<String, Stri
         .collect()
 }
 
+/// Every setting of the graphics menu as `vm` holds it, with the window's
+/// mode and size as the window has them. A default size of "" leaves the
+/// window as it is when put back, and a window resized by hand differs
+/// from its setting, so Undo puts back the size the window had.
+fn graphics_values_shown(vm: &ViewModel) -> BTreeMap<String, String> {
+    let mut values = graphics_values(&vm.settings);
+    if let Some(now) = vm.displays.iter().find(|choice| choice.current) {
+        values.insert("display.mode".into(), now.mode.clone());
+        values.insert("display.size".into(), now.size.clone());
+    }
+    values
+}
+
 /// The values of `before` that `now` has changed, as `settings::RESTORE`
 /// takes them, or None when `now` changed none.
 fn put_back(before: BTreeMap<String, String>, now: &BTreeMap<String, String>) -> Option<String> {
@@ -352,7 +366,7 @@ fn guard(
     let mut changed = false;
     let mut paced = false;
     let mut window_to = BTreeMap::new();
-    let settings = &ui.vm.settings;
+    let shown = graphics_values_shown(&ui.vm);
     intents.0.retain(|intent| match intent {
         Intent::KeepGraphics(keep) => {
             answer = Some(*keep);
@@ -361,7 +375,7 @@ fn guard(
         Intent::Setting(key, value) => {
             changed |= is_graphics_change(key, value);
             paced |= is_pacing_change(key);
-            if WINDOW_KEYS.contains(&key.as_str()) && settings.get(key) != Some(value) {
+            if WINDOW_KEYS.contains(&key.as_str()) && shown.get(key) != Some(value) {
                 window_to.insert(key.clone(), value.clone());
             }
             true
@@ -373,11 +387,11 @@ fn guard(
     let just_asked = !window_to.is_empty() && guard.asking.is_none() && ui.stack.has(GRAPHICS);
     if just_asked {
         // A change still being judged goes back with the window too.
-        let before = guard
-            .change
-            .take()
-            .map_or_else(|| graphics_values(&ui.vm.settings), |change| change.before);
-        let mut after = before.clone();
+        let mut before = guard.change.take().map_or_else(|| shown.clone(), |change| change.before);
+        for key in WINDOW_KEYS {
+            before.insert(key.into(), shown[key].clone());
+        }
+        let mut after = shown;
         after.extend(window_to);
         if let Some(note) = undo_note(&before, &after) {
             intents
@@ -665,13 +679,14 @@ pub(crate) fn undo_at_exit_probe() -> Result<String, String> {
 /// page closes and puts the change back; Apply on a new resolution asks on
 /// the page too, and its countdown puts the window back; Keep on the
 /// countdown's last frame keeps the change; Undo keeps the frame times
-/// from before the change; and Frame Limit and V-Sync are not judged.
+/// from before the change; Undo after Apply puts back the size the window
+/// had, and a change being judged with it; and Frame Limit and V-Sync are
+/// not judged.
 #[cfg(feature = "probes")]
 pub(crate) fn flow_probes() -> Vec<(&'static str, Result<String, String>)> {
     use crate::settings::{RESTORE, UNDO_ON_START};
     use crate::ui_view::UiIntents;
     use ui::screen::Stack;
-    use ui::vm::ViewModel;
 
     let settings = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
         pairs
@@ -841,6 +856,69 @@ pub(crate) fn flow_probes() -> Vec<(&'static str, Result<String, String>)> {
         Ok("Keep wins on the last frame, and Undo keeps the 5 frame times from before".to_string())
     })();
 
+    let window_shown = (|| {
+        let shown = |app: &mut App, mode: &str, size: &str| {
+            app.world_mut().resource_mut::<Ui>().vm.displays = vec![ui::vm::DisplayChoice {
+                mode: mode.into(),
+                size: size.into(),
+                label: String::new(),
+                current: true,
+            }];
+        };
+        let note = |app: &App| -> Option<BTreeMap<String, (String, String)>> {
+            app.world()
+                .resource::<UiIntents>()
+                .0
+                .iter()
+                .find_map(|intent| match intent {
+                    Intent::Setting(key, value) if key == UNDO_ON_START => {
+                        serde_json::from_str(value).ok()
+                    }
+                    _ => None,
+                })
+        };
+        let default = [("display.size", ""), ("display.mode", "window")];
+        let mut app = guarded(&default, &[GRAPHICS], Guard::default(), vec![size("1920x1080")]);
+        shown(&mut app, "window", "1280x720");
+        app.update();
+        app.world_mut()
+            .resource_mut::<Ui>()
+            .vm
+            .settings
+            .insert("display.size".into(), "1920x1080".into());
+        step(&mut app, ASK_FOR + 1.0, Vec::new());
+        let back = restored(&app);
+        if back.as_ref().and_then(|back| back.get("display.size")) != Some(&"1280x720".into()) {
+            return Err(format!("from a default size the countdown put back {back:?}"));
+        }
+        let by_hand = [("display.size", "1280x720"), ("display.mode", "window")];
+        let mut same = guarded(&by_hand, &[GRAPHICS], Guard::default(), vec![size("1280x720")]);
+        shown(&mut same, "window", "1600x900");
+        same.update();
+        if boxed(&same) != (true, true) {
+            return Err("Apply of 1280x720 on a window made 1600x900 by hand did not ask".into());
+        }
+        let mut pending = guarded(
+            &[("display.shadows", "ultra"), ("display.size", "1280x720"), ("display.mode", "window")],
+            &[GRAPHICS],
+            Guard {
+                asking: None,
+                ..asking(0.0, &[("display.shadows", "low")])
+            },
+            vec![size("1920x1080")],
+        );
+        shown(&mut pending, "window", "1280x720");
+        pending.update();
+        let noted = note(&pending);
+        let shadows = noted.as_ref().and_then(|note| note.get("display.shadows"));
+        if shadows != Some(&("low".into(), "ultra".into())) {
+            return Err(format!("Apply during a judged change noted {noted:?}"));
+        }
+        Ok("Undo puts back the window's own size, a window sized by hand asks, and a \
+            change being judged is noted with the window"
+            .to_string())
+    })();
+
     let pacing = {
         let judged = |key: &str, value: &str| is_graphics_change(key, value);
         let faults: Vec<&str> = [
@@ -868,6 +946,7 @@ pub(crate) fn flow_probes() -> Vec<(&'static str, Result<String, String>)> {
         ("keep box when the datapad turns into the page", fell_back),
         ("keep box after a new resolution", new_window),
         ("keep box answered on its last frame", last_frame),
+        ("keep box after Apply puts back the window as it was", window_shown),
         ("frame pacing changes not judged", pacing),
     ]
 }
