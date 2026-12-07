@@ -27,8 +27,8 @@ use sim::combat::effects::{Lasting, Modifies};
 use sim::combat::saber::{Move, Style};
 use sim::hooks::{
     AiSeen, AiTactic, AiView, CastCtx, CmdKind, DamageCtx, DamageHook, DamageMod, DeliveryKind,
-    EffectCmd, EffectCmds, HookKey, HookList, Hooks, LastingView, ModHooks, MoveActor, MoveMod,
-    MoveSite, PowerEffect, SaberMove, SourceKind, StatDelta, StatusEffect, StatusEntry, TacticBid,
+    EffectCmd, EffectCmds, HookKey, HookList, Hooks, ModHooks, MoveActor, MoveMod, MoveSite,
+    PowerEffect, SaberMove, SourceKind, StatDelta, StatusEffect, StatusEntry, TacticBid,
     TacticBids, best_bid, run_power,
 };
 use sim::script::{Cast, State};
@@ -47,7 +47,7 @@ fn sith_bleed_bytes() -> Option<Vec<u8>> {
 /// The module loaded with the init numbers `numbers`.
 fn loaded(host: &Host, bytes: &[u8], numbers: &[f64]) -> GuestHandle {
     let validated = validate("sith-bleed", bytes).expect("the sample's module is valid");
-    assert_eq!(validated.hooks(), ["kjk_on_damage"]);
+    assert_eq!(validated.hooks(), ["kjk_on_damage", "kjk_component_tick"]);
     GuestHandle::new(Guest::load_with(host, &validated, numbers).expect("the module loads"))
 }
 
@@ -84,36 +84,70 @@ const NUMBERS: [([f64; 2], (u32, u16)); 3] = [
 /// each of `NUMBERS`, as text, after checking each against the native hook.
 fn outputs(host: &Host, bytes: &[u8]) -> String {
     let mut out = String::new();
+    let mut bleed_row = [0u8; 8];
+    sim::hooks::write_u32_le(&mut bleed_row, 0, 35_000);
+    sim::hooks::write_u32_le(&mut bleed_row, 4, 47_000);
+    let mut expired_row = [0u8; 8];
+    sim::hooks::write_u32_le(&mut expired_row, 0, 20_000);
+    sim::hooks::write_u32_le(&mut expired_row, 4, 32_000);
     for (numbers, (bonus, row)) in NUMBERS {
         let handle = loaded(host, bytes, &numbers);
         let wasm = WasmDamageHook::new(&handle).expect("the module exports the damage hook");
         let native = native(bonus, row);
         for (delivery, damage, spells, before) in HITS {
+            let source = if delivery == DeliveryKind::None {
+                SourceKind::Script
+            } else {
+                SourceKind::Weapon
+            };
+            let spell = if source == SourceKind::Script {
+                spells.first().copied().unwrap_or(0)
+            } else {
+                0
+            };
+            let comp_bytes: Option<&[u8]> = if spells.contains(&row) {
+                Some(&bleed_row)
+            } else if !spells.is_empty() {
+                Some(&expired_row)
+            } else {
+                None
+            };
+            let comp_rows: Vec<sim::hooks::CompRowRef<'_>> = comp_bytes
+                .into_iter()
+                .map(|bytes| sim::hooks::CompRowRef {
+                    entity: 4,
+                    comp_index: 0,
+                    bytes,
+                })
+                .collect();
             let ctx = DamageCtx {
                 now_ms: 40_000,
                 attacker: 3,
                 target: 4,
                 damage,
-                source: SourceKind::Weapon,
+                spell,
+                source,
                 delivery,
                 damage_type: 1,
+                lasting_count: 0,
+                comp_count: comp_rows.len() as u8,
+                reserved: 0,
+                pad: 0,
             };
-            let effects: Vec<LastingView> = spells
-                .iter()
-                .map(|&spell| LastingView {
-                    until: 52_000,
-                    by: 3,
-                    spell,
-                    ..LastingView::default()
-                })
-                .collect();
             let start = DamageMod {
                 scale_permille: before,
                 ..DamageMod::default()
             };
             let (mut from_wasm, mut from_native) = (start, start);
-            wasm.on_damage(&ctx, &effects, &mut from_wasm);
-            native.on_damage(&ctx, &effects, &mut from_native);
+            let (mut wasm_writes, mut native_writes) = (Vec::new(), Vec::new());
+            wasm.on_damage_with_components(&ctx, &[], &comp_rows, &mut from_wasm, &mut wasm_writes);
+            native.on_damage_with_components(
+                &ctx,
+                &[],
+                &comp_rows,
+                &mut from_native,
+                &mut native_writes,
+            );
             // The host bounds a module's answer as the sim bounds every
             // hook's answer (`DamageMod::bounded`).
             from_native = from_native.bounded();
@@ -121,11 +155,16 @@ fn outputs(host: &Host, bytes: &[u8]) -> String {
                 from_wasm, from_native,
                 "numbers {numbers:?}, hit {delivery:?} {damage} {spells:?} {before}"
             );
+            assert_eq!(
+                wasm_writes, native_writes,
+                "writes mismatch: numbers {numbers:?}, hit {delivery:?} {damage} {spells:?}"
+            );
             let fuel = handle.with(|guest| guest.fuel_used());
             writeln!(
                 out,
-                "{numbers:?} {delivery:?} {damage} {} {before} -> {from_wasm:?} fuel {fuel}",
-                spells.len()
+                "{numbers:?} {delivery:?} {damage} {} {before} -> {from_wasm:?} writes {} fuel {fuel}",
+                spells.len(),
+                wasm_writes.len()
             )
             .expect("a string takes any text");
         }
@@ -147,8 +186,8 @@ fn outputs(host: &Host, bytes: &[u8]) -> String {
 /// (proposed 2026-12-05, awaiting approval)
 #[test]
 fn sith_bleed_module_matches_the_native_hook() {
-    const OUTPUTS: &str = "cca3983a2eff7f5f6374af3f3441dd268fa1948655ccdfd322a76b7da7763148";
-    const BINARY: &str = "17be3ec9a51392c624d6fcb9a07527ba89498cf9e6c634d0acf59c94a76b1fc4";
+    const OUTPUTS: &str = "0b6bc69be3ae27caf8644289e472d2cedf2af7699253dacba1480f190f3ecd60";
+    const BINARY: &str = "d9678b95c7d4f2a893ac2b966b29d6360273a24474cc23bbb55d770c7cb8827d";
     let Some(bytes) = sith_bleed_bytes() else {
         return;
     };
@@ -511,11 +550,13 @@ fn profile_power_tactic_and_move_hooks_run() {
             hooks: &hooks.saber_move,
             styles: &[],
             input_ranges: &[],
+            components: None,
         },
         MoveSite {
             hooks: &native,
             styles: &[],
             input_ranges: &[],
+            components: None,
         },
     ];
     let styles = [

@@ -797,6 +797,50 @@ pub fn restore_player_gender(
 /// the fit found gone. Under MDA in a level with sets, a fighter the fit left
 /// in no set takes its table row's set. Under JA's rules, or in a level
 /// without sets, no stance upkeep runs, so the world is the saved one.
+fn fit_components(snapshot: &mut Snapshot, level: &Level) -> Vec<String> {
+    let descriptors = level.mods().map_or(&[][..], |mods| mods.components());
+    let mut gone = Vec::new();
+    crate::components::fit_sections(
+        &mut snapshot.mod_components,
+        crate::hooks::ComponentSync::AllPeers,
+        descriptors,
+        &mut gone,
+    );
+    crate::components::fit_sections(
+        &mut snapshot.authority_components,
+        crate::hooks::ComponentSync::AuthorityOnly,
+        descriptors,
+        &mut gone,
+    );
+    let mut stashed_changed = false;
+    let mut modules = snapshot.stash.to_vec();
+    for stashed in &mut modules {
+        let before_all = stashed.mod_components.len();
+        let before_auth = stashed.authority_components.len();
+        crate::components::fit_sections(
+            &mut stashed.mod_components,
+            crate::hooks::ComponentSync::AllPeers,
+            descriptors,
+            &mut gone,
+        );
+        crate::components::fit_sections(
+            &mut stashed.authority_components,
+            crate::hooks::ComponentSync::AuthorityOnly,
+            descriptors,
+            &mut gone,
+        );
+        if stashed.mod_components.len() != before_all
+            || stashed.authority_components.len() != before_auth
+        {
+            stashed_changed = true;
+        }
+    }
+    if stashed_changed {
+        snapshot.stash = crate::snapshot::Stash::new(modules);
+    }
+    gone
+}
+
 fn fitted_world(
     snapshot: &Snapshot,
     level: Level,
@@ -804,6 +848,7 @@ fn fitted_world(
     gone: Vec<String>,
     powers_gone: Vec<String>,
     feats_gone: Vec<String>,
+    components_gone: Vec<String>,
     rules: Arc<rules::RuleBook>,
 ) -> Result<SimWorld, InstallError> {
     let mut script = script;
@@ -818,6 +863,7 @@ fn fitted_world(
     world.stances_gone_with(gone);
     world.powers_gone_with(powers_gone);
     world.feats_gone_with(feats_gone);
+    world.components_gone_with(components_gone);
     Ok(world)
 }
 
@@ -911,6 +957,7 @@ impl Save {
             &self.feat_labels,
             level,
         );
+        let components_gone = fit_components(&mut snapshot, level);
         // The companions' kept templates the level lacks, as an install adds
         // them (`install::with_party_templates`).
         let level = crate::install::with_party_templates(level.clone(), &self.script.party);
@@ -1029,6 +1076,7 @@ impl Save {
             stances_gone,
             powers_gone,
             feats_gone,
+            components_gone,
             rules,
         )
         .map_err(|error| error.to_string())?;
@@ -1120,6 +1168,7 @@ impl Save {
             &self.feat_labels,
             &level,
         );
+        let components_gone = fit_components(&mut snapshot, &level);
         // The companions' kept templates the level lacks, as `world` and an
         // install add them, so that a playthrough resumed from a checkpoint
         // plays as a loaded game does, and its recording replays
@@ -1132,6 +1181,7 @@ impl Save {
             gone,
             powers_gone,
             feats_gone,
+            components_gone,
             rules,
         )
     }

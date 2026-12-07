@@ -85,10 +85,113 @@ impl<H: ?Sized> HookList<H> {
     }
 }
 
+/// How a declared mod component is replicated across co-op peers (Phase 2B.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComponentSync {
+    /// Synced to every peer in `Parts::mod_components`, covered by frame hashes,
+    /// and readable by client-side prediction hooks (`SaberMove`).
+    AllPeers,
+    /// Host-only: saved and replayed on the host, never sent over the network,
+    /// omitted from client frame hashes, and never exposed to `SaberMove`.
+    AuthorityOnly,
+}
+
+/// Byte layout declared for a mod component (`[components.<id>]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComponentSize {
+    Fixed(u16),
+    Variable(u16),
+}
+
+impl ComponentSize {
+    /// Maximum payload bytes for one row of this component.
+    #[inline]
+    pub const fn max_bytes(self) -> usize {
+        match self {
+            ComponentSize::Fixed(n) | ComponentSize::Variable(n) => n as usize,
+        }
+    }
+
+    /// Padded row stride (multiple of 4 bytes) for `kjk_component_tick`.
+    #[inline]
+    pub const fn stride(self) -> u16 {
+        wasm::align4(self.max_bytes()) as u16
+    }
+
+    /// Whether a payload of `len` bytes conforms to this size rule.
+    #[inline]
+    pub const fn matches_len(self, len: usize) -> bool {
+        match self {
+            ComponentSize::Fixed(n) => len == n as usize,
+            ComponentSize::Variable(max) => len <= max as usize,
+        }
+    }
+
+    #[inline]
+    pub const fn is_variable(self) -> bool {
+        matches!(self, ComponentSize::Variable(_))
+    }
+
+    #[inline]
+    pub const fn wire_size(self) -> u16 {
+        match self {
+            ComponentSize::Fixed(n) | ComponentSize::Variable(n) => n,
+        }
+    }
+}
+
+/// Descriptor of one mod component built at profile mount (Phase 2B.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentDescriptor {
+    pub mod_id: String,
+    pub component_id: String,
+    pub size: ComponentSize,
+    pub sync: ComponentSync,
+    /// The owning mod's position in profile load order (`HookKey::mod_index`).
+    pub mod_index: u32,
+    /// 0-based index of this component within its owning mod.
+    pub local_index: u16,
+}
+
+/// Read-only view of one component row owned by a hook's mod.
+#[derive(Debug, Clone, Copy)]
+pub struct CompRowRef<'a> {
+    pub entity: u32,
+    pub comp_index: u16,
+    pub bytes: &'a [u8],
+}
+
+/// A target component row write emitted by a damage hook.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CompWrite {
+    Set { comp_index: u16, bytes: Vec<u8> },
+    Remove { comp_index: u16 },
+}
+
+/// Mutable component row passed to `ComponentTick::tick_component`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentRowMut {
+    pub entity: u32,
+    pub bytes: Vec<u8>,
+    pub remove: bool,
+}
+
 /// A hook that runs when a character starts a lightsaber move, deals its
 /// blow or spends block points on a block, and scales the move's numbers.
 pub trait SaberMove: Send + Sync {
     fn eval_move(&self, actor: &MoveActor, out: &mut MoveMod);
+
+    /// Extended entry point providing read-only access to this mod's
+    /// `all_peers` component rows for `actor`.
+    fn eval_move_with_components(
+        &self,
+        actor: &MoveActor,
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut MoveMod,
+    ) {
+        let _ = comp_rows;
+        self.eval_move(actor, out);
+    }
 }
 
 impl<F: Fn(&MoveActor, &mut MoveMod) + Send + Sync> SaberMove for F {
@@ -115,6 +218,35 @@ impl<F: Fn(&AiView, &mut TacticBids) + Send + Sync> AiTactic for F {
 /// door or a placeable.
 pub trait DamageHook: Send + Sync {
     fn on_damage(&self, ev: &DamageCtx, target_effects: &[LastingView], acc: &mut DamageMod);
+
+    /// Extended entry point providing read-only access to this mod's component
+    /// rows for attacker & target and write access to target rows.
+    fn on_damage_with_components(
+        &self,
+        ev: &DamageCtx,
+        target_effects: &[LastingView],
+        comp_rows: &[CompRowRef<'_>],
+        acc: &mut DamageMod,
+        writes: &mut Vec<CompWrite>,
+    ) {
+        let _ = (comp_rows, writes);
+        self.on_damage(ev, target_effects, acc);
+    }
+}
+
+/// Host-only per-step hook over a mod's own component rows (Phase 2B.3).
+/// Runs once per step per non-empty component table of the mod, in `SimId`
+/// order, returning updated/removed rows and per-row `StatDelta`s.
+pub trait ComponentTick: Send + Sync {
+    fn tick_component(
+        &self,
+        now_ms: u64,
+        dt_ms: u32,
+        comp_index: u16,
+        stride: u16,
+        rows: &mut [ComponentRowMut],
+        deltas: &mut [StatDelta],
+    );
 }
 
 impl<F: Fn(&DamageCtx, &[LastingView], &mut DamageMod) + Send + Sync> DamageHook for F {

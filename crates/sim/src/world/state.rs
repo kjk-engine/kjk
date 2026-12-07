@@ -218,6 +218,8 @@ impl SimWorld {
             authority,
             next_id,
             next_cell: 0,
+            mod_components: Vec::new(),
+            authority_components: Vec::new(),
             seats_held: config.seats,
         };
         let start = if level.module.is_some() {
@@ -256,12 +258,16 @@ impl SimWorld {
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
         world.insert_resource(super::RuleBookRes(rules));
-        match level.mods() {
-            Some(mods) => world.insert_resource(mods.hooks()),
-            None => {
-                world.init_resource::<crate::hooks::Hooks>();
-            }
-        }
+        let hooks = match level.mods() {
+            Some(mods) => mods.hooks(),
+            None => crate::hooks::Hooks::default(),
+        };
+        let mut mod_components =
+            crate::components::ModComponentTables::new(hooks.components.clone());
+        mod_components
+            .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
+        world.insert_resource(hooks);
+        world.insert_resource(mod_components);
         populate_resources(&mut world, snapshot, &level, &instances);
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
@@ -305,7 +311,24 @@ impl SimWorld {
     /// or with none. `restore_from` keeps the hooks it has, unless it moves
     /// the world to a level built with other mods.
     pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
+        let descriptors = hooks.components.clone();
         self.world.insert_resource(hooks);
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .set_descriptors(descriptors);
+    }
+
+    /// The world's mod component tables (Phase 2B.3).
+    pub fn mod_components(&self) -> &crate::components::ModComponentTables {
+        self.world
+            .resource::<crate::components::ModComponentTables>()
+    }
+
+    /// Mutable access to the world's mod component tables, outside any step.
+    pub fn mod_components_mut(&mut self) -> &mut crate::components::ModComponentTables {
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .into_inner()
     }
 
     /// The world's mod hooks.
@@ -350,8 +373,15 @@ impl SimWorld {
             let hooks = level
                 .mods()
                 .map_or_else(Default::default, |mods| mods.hooks());
+            let descriptors = hooks.components.clone();
             self.world.insert_resource::<crate::hooks::Hooks>(hooks);
+            self.world
+                .resource_mut::<crate::components::ModComponentTables>()
+                .set_descriptors(descriptors);
         }
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
         if !preserve_faces {
             *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();
         }
@@ -499,6 +529,17 @@ impl SimWorld {
             .into_iter()
             .map(|row| entity_state(row, time_ms))
             .collect();
+        let (mod_components, authority_components) = {
+            let mut tables = self
+                .world
+                .resource_mut::<crate::components::ModComponentTables>();
+            if !tables.is_empty() {
+                tables.retain_entities(|id| entities.binary_search_by_key(&id, |e| e.id).is_ok());
+                tables.to_sections()
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
         let mut snapshot = Snapshot {
             tick,
             time_ms,
@@ -541,6 +582,8 @@ impl SimWorld {
             authority,
             next_id,
             next_cell,
+            mod_components,
+            authority_components,
             seats_held,
         };
         snapshot.screens.transit.refused = snapshot.transit_refusal(barred);
@@ -734,6 +777,7 @@ fn populate_resources(
         stances_gone: Vec::new(),
         powers_gone: Vec::new(),
         feats_gone: Vec::new(),
+        components_gone: Vec::new(),
         arrival_fallback: None,
         explored: snapshot.explored.clone(),
         visuals: snapshot.visuals.clone(),

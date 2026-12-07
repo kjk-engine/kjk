@@ -188,6 +188,34 @@ Each key has a player-facing `name`, an optional `default_key` (such as
 Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
 in the Controls screen under each mod's name.
 
+## Mod components (`[components.<id>]`)
+
+A mod that declares `components = true` under `[capabilities]` can attach
+per-entity byte payloads in `mod.toml`:
+
+```toml
+[components.bleed]
+size = 8
+sync = "all_peers"
+```
+
+Each component sets either `size = N` (fixed width, 1 to 64 bytes) or `max = N`
+(variable width, 1 to 512 bytes), and `sync = "all_peers"` or `"authority_only"`.
+
+- `all_peers` components are included in the snapshot, sent to co-op clients via
+  delta compression, restored on client rewind, and covered by each section's
+  8-byte BLAKE3 digest so desync reports name the mod, component, cell, and tick.
+- `authority_only` components stay on the host: they are saved and replayed,
+  never sent over the network, omitted from `Parts::hash`, and hidden from
+  client-predicted hooks (`SaberMove`).
+- A mod's hooks see only that mod's own components. Damage hooks read attacker
+  and target rows and can write target rows; `kjk_component_tick` runs once per
+  step on the host over the mod's non-empty tables in `SimId` order.
+- Rows move with entities into and out of module stashes and companion stashes,
+  and are deleted when an entity is removed. Loading a save in a profile that
+  lacks or resized a component logs a warning naming the mod and clears that
+  section so play continues.
+
 ## KOTOR 2's powers and feats in a modded KOTOR 1
 
 kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are

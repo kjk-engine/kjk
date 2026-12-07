@@ -20,6 +20,7 @@
 
 pub mod action;
 pub mod combat;
+pub mod components;
 pub mod creation;
 pub mod determinism;
 pub mod fixtures;

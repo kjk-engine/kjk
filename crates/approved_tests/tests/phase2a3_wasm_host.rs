@@ -70,9 +70,14 @@ fn damage_ctx(damage: i32) -> DamageCtx {
         attacker: 3,
         target: 4,
         damage,
+        spell: 0,
         source: SourceKind::Weapon,
         delivery: DeliveryKind::Lightsaber,
         damage_type: 1,
+        lasting_count: 0,
+        comp_count: 0,
+        reserved: 0,
+        pad: 0,
     }
 }
 
@@ -485,7 +490,8 @@ fn adversary(shape: Adversary) -> Vec<u8> {
         functions.function(0);
     }
     module.section(&functions);
-    let [add_one, times_three, init, io, hook, abi_ver] = [0, 1, 2, 3, 4, 5].map(|at| at + imported);
+    let [add_one, times_three, init, io, hook, abi_ver] =
+        [0, 1, 2, 3, 4, 5].map(|at| at + imported);
 
     let mut tables = TableSection::new();
     for _ in 0..shape.tables {
@@ -1110,7 +1116,7 @@ fn digest(text: &str) -> String {
 #[test]
 fn outputs_have_the_pinned_digest() {
     const OUTPUTS: &str = "6f99457f56cb464ab839bc99d0137922e3bd29a4332db11a9af619c544d76b8e";
-    const BINARIES: &str = "82bd161b0b0a1054c5639442276b6ad6404b814495db1ceedb30db1b2ebe6492";
+    const BINARIES: &str = "d275b1db8e1c0edafd5e1eceb0fb987b38e493c8fec1b346881fa3b94322932e";
     let host = host();
     let Some(outputs) = pinned_outputs(&host) else {
         return;

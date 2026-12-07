@@ -113,6 +113,8 @@ fn record_cost(base: &EntityPart, now: &EntityPart) -> usize {
         entities: vec![part.clone()],
         tail: Vec::new(),
         tail_cold: Default::default(),
+        mod_components: sim::components::empty_sections_bytes(),
+        authority_components: sim::components::empty_sections_bytes(),
         stash: Stash::default(),
     };
     let mut out = Vec::new();

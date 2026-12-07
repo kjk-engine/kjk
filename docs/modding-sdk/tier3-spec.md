@@ -151,7 +151,24 @@ folder and checks the result.
   needs a level built with the same profile. `kjk sim replay --profile
   <file>` replays with a profile.
 - A save does not name the profile. A save made with a Tier-3 mod loads
-  without it, and the game then goes on without the mod's hooks.
+  without it: any saved mod component sections whose mod, component, size, or
+  sync rule no longer match the current profile are cleared with a warning
+  naming the mod, and the game goes on without the mod's hooks.
+
+## Mod components
+
+A Tier-3 mod can store custom per-entity state in `[components.<id>]` tables
+(requiring `capabilities.components = true`), with either `size = 1..=64` or
+`max = 1..=512` and `sync = "all_peers"` or `"authority_only"`.
+
+- `mod_abi` provides `damage_comp`, `push_damage_comp_write`, and little-endian
+  helpers (`read_u32_le`, `write_u32_le`, `read_i32_le`, `write_i32_le`,
+  `read_u64_le`, `write_u64_le`) for reading and writing fixed-width rows.
+- `kjk_component_tick` ticks each non-empty table once per step on the host,
+  returning updated/removed rows and per-row `StatDelta`s applied through the
+  same vitality/Force point clamping path as `StatusEffect`.
+- `kjk_eval_move` also runs during client prediction and therefore sees only
+  `all_peers` component rows; `authority_only` rows never leave the host.
 
 ## Builds of kjk
 

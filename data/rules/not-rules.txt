@@ -4,6 +4,10 @@
 # neither a rule's alias nor listed here, and on a line that names none:
 # a number the game plays by belongs in the book (data/rules/README.md).
 crates/mod_abi/src/lib.rs ABSORB  # a bit flag: Force Absorb runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs COMP_WRITE_REMOVE  # wire opcode for removing a mod component row in kjk_on_damage output
+crates/mod_abi/src/lib.rs COMP_WRITE_SET  # wire opcode for setting a mod component row in kjk_on_damage output
+crates/mod_abi/src/lib.rs MAX_FIXED_COMPONENT_BYTES  # hard ABI limit on fixed-size mod component payload bytes
+crates/mod_abi/src/lib.rs MAX_VAR_COMPONENT_BYTES  # hard ABI limit on variable-size mod component payload bytes
 crates/mod_abi/src/lib.rs FLOORED  # a bit flag: a character an enemy tactic hook sees is knocked down
 crates/mod_abi/src/lib.rs LEAST_MOVE_PERMILLE  # a bound on what a mod hook may change
 crates/mod_abi/src/lib.rs MOST_AI_SEEN  # a buffer's size: the characters an enemy tactic hook sees
@@ -22,6 +26,7 @@ crates/mod_abi/src/lib.rs SLOWED  # a bit flag: Slow runs on a character an enem
 crates/mod_abi/src/lib.rs SPEED  # a bit flag: Burst of Speed runs on a character an enemy tactic hook sees
 crates/mod_abi/src/lib.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
 crates/mod_abi/src/lib.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/wasm.rs COMP_FLAG_REMOVE  # row header flag bit marking a mod component row for removal
 crates/mod_abi/src/wasm.rs INIT_NUMBERS_AT  # an offset in the WASM mod interface: where the first init number is
 crates/mod_abi/src/wasm.rs IO_BYTES  # a buffer's size: the bytes a WASM mod sets aside for one hook call
 crates/mod_abi/src/wasm.rs MOST_INIT_NUMBERS  # a buffer's size: the numbers a WASM mod gets when it loads

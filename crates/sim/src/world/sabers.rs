@@ -279,12 +279,13 @@ pub(super) fn sabers(
     mut spells: ResMut<super::scripts::SpellsAt>,
     mut cache: ResMut<Blades>,
     scripts: Res<super::scripts::Scripts>,
-    (scene, talking, rules, rulebook, hooks): (
+    (scene, talking, rules, rulebook, hooks, mod_components): (
         Res<super::scene::Held>,
         Res<super::Talking>,
         Res<super::Rules>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
+        Res<crate::components::ModComponentTables>,
     ),
     objects: Query<&Object>,
     placed: Query<(&Id, &Object)>,
@@ -406,6 +407,7 @@ pub(super) fn sabers(
             hooks: &hooks.saber_move,
             styles: level.0.styles(),
             input_ranges: &hooks.input_ranges,
+            components: Some(&mod_components),
         },
     };
     step.pose();

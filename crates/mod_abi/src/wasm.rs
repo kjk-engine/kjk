@@ -48,10 +48,10 @@ pub const IMPORT_SIN_COS: &str = "sin_cos";
 /// result is 0, as `sin_cos_deg` treats such an angle as 0.
 pub const IMPORT_ATAN2_DEG: &str = "atan2_deg";
 
-/// The current mod ABI version (Phase 2B.2: adds `kjk_abi_version`,
-/// `MoveActor::inputs`, and `kjk_on_action`). Every WASM mod must export
-/// `EXPORT_ABI_VERSION` returning this exact number.
-pub const ABI_VERSION: u32 = 2;
+/// The current mod ABI version (Phase 2B.3: adds `kjk_component_tick`,
+/// `DamageCtx::spell`/`lasting_count`/`comp_count`, and component buffers).
+/// Every WASM mod must export `EXPORT_ABI_VERSION` returning this exact number.
+pub const ABI_VERSION: u32 = 3;
 
 /// The exported memory.
 pub const EXPORT_MEMORY: &str = "memory";
@@ -87,6 +87,9 @@ pub const EXPORT_SABER_MOVE: &str = "kjk_eval_move";
 /// The mod action hook's function.
 pub const EXPORT_ACTION: &str = "kjk_on_action";
 
+/// The component tick hook's function.
+pub const EXPORT_COMPONENT_TICK: &str = "kjk_component_tick";
+
 /// The size of a mod's I/O buffer in bytes. A call of the enemy tactic hook
 /// takes 1,116 bytes, and a call of the status hook with
 /// `MOST_STATUS_ENTRIES` entries takes 4,096 bytes.
@@ -104,6 +107,63 @@ pub struct StatusStep {
     pub now_ms: u64,
     pub dt_ms: u32,
     pub count: u32,
+}
+
+/// The input of one call of the component tick hook `kjk_component_tick`.
+/// The step is `dt_ms` long and ends at `now_ms`. `comp_index` is the 0-based
+/// index of the component among the mod's declared components. `count` is the
+/// number of rows in this batch, and `stride` is the padded row size (multiple
+/// of 4 bytes) of each row slot in the output buffer.
+///
+/// The layout is 24 bytes with an alignment of 8: `now_ms` at byte 0,
+/// `dt_ms` at byte 8, `comp_index` at byte 12, `count` at byte 14, `stride`
+/// at byte 16, `reserved` at byte 18, `pad` at byte 20.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ComponentStep {
+    pub now_ms: u64,
+    pub dt_ms: u32,
+    pub comp_index: u16,
+    pub count: u16,
+    pub stride: u16,
+    pub reserved: u16,
+    pub pad: u32,
+}
+
+/// Header preceding each component row in a `kjk_component_tick` output batch.
+/// Immediately followed by `step.stride` bytes of row data (the first `len`
+/// bytes are meaningful). Setting `flags |= COMP_FLAG_REMOVE` deletes the row.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ComponentRowHeader {
+    pub entity: u32,
+    pub len: u16,
+    pub flags: u16,
+}
+
+/// Flag bit in `ComponentRowHeader::flags` asking the host to delete this row.
+pub const COMP_FLAG_REMOVE: u16 = 1;
+
+/// Rounds `n` up to a multiple of 4 bytes.
+#[inline]
+pub const fn align4(n: usize) -> usize {
+    n.div_ceil(4) * 4
+}
+
+/// Maximum number of rows that fit in one `kjk_component_tick` call for a
+/// component with padded `stride` bytes per row.
+#[inline]
+pub const fn most_component_rows(stride: usize) -> usize {
+    let per_row = size_of::<ComponentRowHeader>() + stride + size_of::<StatDelta>();
+    let avail = IO_BYTES - output_offset(size_of::<ComponentStep>());
+    if per_row == 0 { 0 } else { avail / per_row }
+}
+
+/// Byte offset of the `StatDelta` array inside a `kjk_component_tick` output
+/// buffer of `count` rows with padded `stride`.
+#[inline]
+pub const fn component_deltas_offset(count: usize, stride: usize) -> usize {
+    count * (size_of::<ComponentRowHeader>() + stride)
 }
 
 /// The most entries one call of the status hook covers: 85. The call's

@@ -125,7 +125,11 @@ fn command_extra_round_trips_across_encodings() {
     let encoded_rec = recorder.finish(&after).encode();
     let decoded_rec = Recording::decode(&encoded_rec).expect("decode recording");
     assert_eq!(
-        decoded_rec.ticks[0].input.get(Seat(0)).expect("seat 0").extra,
+        decoded_rec.ticks[0]
+            .input
+            .get(Seat(0))
+            .expect("seat 0")
+            .extra,
         extra_bits
     );
     let replayed = decoded_rec.play(&level).expect("replay");
@@ -557,6 +561,7 @@ mod wasm_tests {
             hooks: &hooks.saber_move,
             styles: &[],
             input_ranges: &hooks.input_ranges,
+            components: None,
         };
         let none = site.eval(SimId(1), Some(Style::Medium), 0, Move::A_TL2BR, 0);
         assert_eq!(none, None);

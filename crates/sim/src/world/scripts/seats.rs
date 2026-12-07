@@ -230,7 +230,15 @@ pub(super) fn seat_actions(
                     .and_then(|character| character.target);
                 let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
                 crate::hooks::run_mod_action(
-                    hooks, *mod_index, *tag, payload, actor, target, extra, state, view.now_ms,
+                    hooks,
+                    *mod_index,
+                    *tag,
+                    payload,
+                    actor,
+                    target,
+                    extra,
+                    state,
+                    view.now_ms,
                 );
                 Ok(())
             }

@@ -1144,6 +1144,9 @@ pub(crate) fn from_save(
             "feat {gone:?} is absent from the current mods and was cleared from saved sheets/items"
         );
     }
+    for gone in world.components_gone() {
+        bevy::log::warn!(target: "save-migrate", "{gone}");
+    }
     if let Some(report) = world.reconciled() {
         bevy::log::warn!(target: "save-migrate", "{report}");
         for snap in &report.snaps {

@@ -347,7 +347,13 @@ A mod may use these kinds of lasting effect (`sim::hooks::MOD_MODIFIES`): Abilit
   and every replay must therefore register the
   same hooks in the same order, or their worlds part.
 - A hook keeps no state of its own between calls. State that must last
-  goes in a lasting effect's slot, which the snapshot keeps.
+  goes either in a lasting effect's slot or in a declared mod component
+  (`[components.<id>]`, `sim::components::ModComponentTables`), which the
+  snapshot keeps.
+- Prediction rule: `SaberMove` runs on both host and predicting clients, so it
+  may read only `all_peers` component rows. `ComponentTick` runs on the host
+  only (never under `StepReason::Predict`), and `authority_only` components
+  stay off the wire and out of `Parts::hash`.
 
 ## Cells
 Every KOTOR module that the party enters gets a numeric cell ID (`sim_core::CellId`), stored in `Place::cell` beside the module's name. The current module is the one active cell, and each module in `Snapshot::stash` is a dormant cell.

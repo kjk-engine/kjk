@@ -22,7 +22,7 @@ A mod's rule files and records are part of the level's digest, but nothing descr
 
 ### A sixth style is not possible (open)
 
-`combat::saber::Style` is a closed list of five styles, and the snapshot stores a style's number. A sixth style with its own moves would change snapshot bytes. A mod style is therefore always a variant of one of the five. Phase 2B.3 adds true new styles.
+`combat::saber::Style` is a closed list of five styles, and the snapshot stores a style's number. A sixth style with its own moves would change snapshot bytes. A mod style is therefore always a variant of one of the five. True new styles are not part of Phase 2B.
 
 ### A style cannot name its own sequences (open)
 

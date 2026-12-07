@@ -76,6 +76,7 @@
     "shared": [
       "lib",
       "hooks",
+      "components",
       "world",
       "world/state",
       "world/level",

@@ -451,6 +451,7 @@ fn damage_of(entries: &[Entry]) -> Option<u32> {
         hooks: &hooks,
         styles: &styles,
         input_ranges: &[],
+        components: None,
     };
     site.eval(SimId(1), Some(Style::Medium), 3, Move::A_TL2BR, 0)
         .map(|moves| moves.damage_permille)

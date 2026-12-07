@@ -955,6 +955,7 @@ fn inputs_checked(
         });
     }
     session::mod_hooks::resolve_inputs(&solved)?;
+    session::mod_hooks::resolve_components(&solved)?;
     Ok(())
 }
 

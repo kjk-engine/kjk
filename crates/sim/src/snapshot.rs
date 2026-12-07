@@ -1265,6 +1265,10 @@ pub struct Stashed {
     /// Its placements as first installed (`Snapshot::roster`); none in a
     /// save from before they were kept.
     pub roster: Option<Vec<Origin>>,
+    /// Stashed `all_peers` mod component sections for this module (Phase 2B.3).
+    pub mod_components: Vec<crate::components::ComponentSection>,
+    /// Stashed `authority_only` mod component sections for this module (Phase 2B.3).
+    pub authority_components: Vec<crate::components::ComponentSection>,
 }
 
 /// The modules left, by name, shared: they change only at an install, so a
@@ -1312,6 +1316,8 @@ impl Stash {
             encode_entities(&stashed.entities, &mut out);
             encode_spawned(&stashed.spawned, &mut out);
             crate::reconcile::encode(stashed.roster.as_deref(), &mut out);
+            crate::components::encode_sections(&stashed.mod_components, &mut out);
+            crate::components::encode_sections(&stashed.authority_components, &mut out);
         }
         let ids_end = modules
             .iter()
@@ -1431,11 +1437,22 @@ impl Stash {
             } else {
                 None
             };
+            let (mod_components, authority_components) =
+                if input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
+                    (
+                        crate::components::decode_sections(input)?,
+                        crate::components::decode_sections(input)?,
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
             modules.push(Stashed {
                 place,
                 entities,
                 spawned,
                 roster,
+                mod_components,
+                authority_components,
             });
         }
         Ok(Stash::new(modules))
@@ -1778,6 +1795,12 @@ pub struct Snapshot {
     /// The next `CellId` to hand out when the party enters an unvisited
     /// module (Phase 2B.1).
     pub next_cell: u32,
+    /// The active cell's `all_peers` mod component sections (Phase 2B.3).
+    pub mod_components: Vec<crate::components::ComponentSection>,
+    /// The active cell's `authority_only` mod component sections (Phase 2B.3).
+    /// Saved and replayed on the host; never sent to clients and omitted from
+    /// `Snapshot::hash`.
+    pub authority_components: Vec<crate::components::ComponentSection>,
 }
 
 /// A companion kept for the seat that drove it (I31): its `NPC_*` number
@@ -1809,6 +1832,8 @@ impl Snapshot {
     ///   are additive metadata and converted pre-2B snapshots number stashed
     ///   modules in stored order rather than visit order (2B.1).
     /// - `Fighter::last_command.extra`: mod input bits (2B.2).
+    /// - `mod_components`, `authority_components`, and stashed mod component
+    ///   sections (2B.3).
     pub fn first_party_hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
     }
@@ -2502,19 +2527,24 @@ impl Snapshot {
         census
     }
 
-    /// The whole state: what `hash` covers, then the stash's bytes.
+    /// The whole state: what `hash` covers, then the host-only component
+    /// sections and the stash's bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = self.encode_state();
+        let mut authority = Writer::default();
+        crate::components::encode_sections(&self.authority_components, &mut authority);
+        out.extend_from_slice(&authority.0);
         out.extend_from_slice(self.stash.bytes());
         out
     }
 
-    /// The encoding up to the stash's bytes.
+    /// The encoding up to the authority-only component sections and the stash's bytes.
     fn encode_state(&self) -> Vec<u8> {
         let mut out = Writer::default();
         self.encode_head(&mut out);
         encode_entities(&self.entities, &mut out);
         self.encode_tail(&mut out);
+        crate::components::encode_sections(&self.mod_components, &mut out);
         out.0
     }
 
@@ -2540,6 +2570,10 @@ impl Snapshot {
             entities: self.entities.iter().map(Snapshot::record_parts).collect(),
             tail: tail.0,
             tail_cold: self.encode_tail_cold_parts(),
+            mod_components: crate::components::encode_sections_arc(&self.mod_components),
+            authority_components: crate::components::encode_sections_arc(
+                &self.authority_components,
+            ),
             stash: self.stash.clone(),
         }
     }
@@ -2570,9 +2604,13 @@ impl Snapshot {
     /// snapshot built from parts passes every check a decoded one does. The
     /// stash is the parts' own, shared, not decoded again.
     pub fn join(parts: &Parts) -> Result<Snapshot, DecodeError> {
-        Snapshot::read(&parts.state(), Some(&parts.stash), VERSION, &mut {
-            Versions::THIS_BUILD
-        })
+        Snapshot::read(
+            &parts.state(),
+            Some(&parts.stash),
+            Some(&parts.authority_components),
+            VERSION,
+            &mut { Versions::THIS_BUILD },
+        )
     }
 
     fn encode_head(&self, out: &mut Writer) {
@@ -2718,14 +2756,14 @@ impl Snapshot {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        Snapshot::read(bytes, None, VERSION, &mut { Versions::THIS_BUILD })
+        Snapshot::read(bytes, None, None, VERSION, &mut { Versions::THIS_BUILD })
     }
 
     /// Decodes a snapshot of any version from `OLDEST` to `VERSION`, for the
     /// converted replay check (`Recording::decode_converting` and
     /// `kjk sim replay --converted`).
     pub fn decode_any(bytes: &[u8]) -> Result<Self, DecodeError> {
-        Snapshot::read(bytes, None, OLDEST, &mut { Versions::THIS_BUILD })
+        Snapshot::read(bytes, None, None, OLDEST, &mut { Versions::THIS_BUILD })
     }
 
     /// Decodes a save's snapshot, which may be of any version from
@@ -2734,17 +2772,18 @@ impl Snapshot {
         bytes: &[u8],
         versions: &mut Versions,
     ) -> Result<Self, DecodeError> {
-        Snapshot::read(bytes, None, OLDEST, versions)
+        Snapshot::read(bytes, None, None, OLDEST, versions)
     }
 
     /// Decodes `bytes`, of a version from `oldest` on, the other stored
     /// formats in it of `versions` (its own then set in them): a whole
-    /// encoding, or with `stash` given, the encoding up to the stash's
-    /// bytes (`Parts::state`), whose digest must be the one the tail
-    /// carries.
+    /// encoding, or with `stash` given, the encoding up to the authority
+    /// component sections and the stash's bytes (`Parts::state`), whose digest
+    /// must be the one the tail carries.
     fn read(
         bytes: &[u8],
         stash: Option<&Stash>,
+        authority_override: Option<&[u8]>,
         oldest: u32,
         versions: &mut Versions,
     ) -> Result<Self, DecodeError> {
@@ -2959,6 +2998,16 @@ impl Snapshot {
                 cheats,
             )
         };
+        let mod_components = if has_cells {
+            crate::components::decode_sections(&mut input)?
+        } else {
+            Vec::new()
+        };
+        let authority_components = match authority_override {
+            Some(bytes) => crate::components::decode_sections_blob(bytes)?,
+            None if has_cells => crate::components::decode_sections(&mut input)?,
+            None => Vec::new(),
+        };
         let mut stash = match stash {
             Some(stash) => stash.clone(),
             None => Stash::read(&mut input)?,
@@ -3028,6 +3077,8 @@ impl Snapshot {
             authority,
             next_id,
             next_cell,
+            mod_components,
+            authority_components,
             seats_held,
         })
     }
@@ -3448,14 +3499,20 @@ pub struct EntityPart {
 
 /// A snapshot's encoding split for delta compression (`head`, entity hot/cold parts,
 /// `tail`, `tail_cold` [spawned, goods, progress, personas, explored, roster, standing],
-/// and `stash`). Concatenated in canonical order, `state()` matches
-/// `Snapshot::encode_state()` byte for byte so `Parts::hash()` equals `Snapshot::hash()`.
+/// `mod_components`, `authority_components`, and `stash`). Concatenated in canonical
+/// order, `state()` matches `Snapshot::encode_state()` byte for byte so `Parts::hash()`
+/// equals `Snapshot::hash()`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Parts {
     pub head: Vec<u8>,
     pub entities: Vec<EntityPart>,
     pub tail: Vec<u8>,
     pub tail_cold: [Arc<[u8]>; 7],
+    /// The active cell's `all_peers` mod component sections (Phase 2B.3).
+    pub mod_components: Arc<[u8]>,
+    /// The active cell's `authority_only` mod component sections (Phase 2B.3).
+    /// Saved and replayed on the host; never sent to clients and omitted from `Parts::hash`.
+    pub authority_components: Arc<[u8]>,
     pub stash: Stash,
 }
 
@@ -3466,6 +3523,8 @@ impl Default for Parts {
             entities: Vec::new(),
             tail: Vec::new(),
             tail_cold: std::array::from_fn(|_| empty_bytes()),
+            mod_components: crate::components::empty_sections_bytes(),
+            authority_components: crate::components::empty_sections_bytes(),
             stash: Stash::default(),
         }
     }
@@ -3475,12 +3534,14 @@ impl Parts {
     /// The whole encoding (`Snapshot::encode`'s bytes).
     pub fn bytes(&self) -> Vec<u8> {
         let mut out = self.state();
+        out.extend_from_slice(&self.authority_components);
         out.extend_from_slice(self.stash.bytes());
         out
     }
 
-    /// The snapshot's hash (`Snapshot::hash`): of the head, the records
-    /// and the tail (hot + cold), not the stash's bytes.
+    /// The snapshot's hash (`Snapshot::hash`): of the head, the records,
+    /// the tail (hot + cold), and `mod_components`, not `authority_components`
+    /// or the stash's bytes.
     pub fn hash(&self) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.head);
@@ -3493,10 +3554,11 @@ impl Parts {
         for cold in &self.tail_cold {
             hasher.update(cold);
         }
+        hasher.update(&self.mod_components);
         SnapshotHash(*hasher.finalize().as_bytes())
     }
 
-    /// The encoding up to the stash's bytes.
+    /// The encoding up to `authority_components` and the stash's bytes.
     fn state(&self) -> Vec<u8> {
         let records: usize = self
             .entities
@@ -3504,7 +3566,9 @@ impl Parts {
             .map(|entity| entity.hot.len() + entity.cold.len())
             .sum();
         let cold: usize = self.tail_cold.iter().map(|blob| blob.len()).sum();
-        let mut out = Vec::with_capacity(self.head.len() + 4 + records + self.tail.len() + cold);
+        let mut out = Vec::with_capacity(
+            self.head.len() + 4 + records + self.tail.len() + cold + self.mod_components.len(),
+        );
         out.extend_from_slice(&self.head);
         out.extend_from_slice(&self.count().to_le_bytes());
         for entity in &self.entities {
@@ -3515,6 +3579,7 @@ impl Parts {
         for blob in &self.tail_cold {
             out.extend_from_slice(blob);
         }
+        out.extend_from_slice(&self.mod_components);
         out
     }
 

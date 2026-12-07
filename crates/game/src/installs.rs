@@ -243,6 +243,15 @@ fn opened(
                 hasher.update(&loaded.inputs.digest());
                 profile_digest = Some(*hasher.finalize().as_bytes());
             }
+            if !loaded.components.is_empty() {
+                let mut hasher = blake3::Hasher::new();
+                hasher.update(b"kjk-profile-with-components-v1\n");
+                if let Some(base_digest) = profile_digest {
+                    hasher.update(&base_digest);
+                }
+                hasher.update(&crate::mod_hooks::components_digest(&loaded.components));
+                profile_digest = Some(*hasher.finalize().as_bytes());
+            }
             if profile_digest.is_none() && !wasm_mods.is_empty() {
                 let mut hasher = blake3::Hasher::new();
                 hasher.update(b"kjk-profile-wasm-only-v1\n");
@@ -781,12 +790,13 @@ impl Install {
                     let table = base?.two_da(table)?;
                     u16::try_from(table.find("label", label)?).ok()
                 };
-                let mods = crate::mod_hooks::hooks_of_with_inputs(
+                let mods = crate::mod_hooks::hooks_of_full(
                     &loaded.rules,
                     &self.wasm_mods,
                     &rows,
                     digest,
                     &loaded.inputs,
+                    &loaded.components,
                 )?;
                 Some(Arc::new(mods) as Arc<dyn sim::hooks::ModHooks>)
             }

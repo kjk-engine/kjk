@@ -24,7 +24,9 @@ use std::path::PathBuf;
 
 #[cfg(feature = "wasm-mods")]
 use sim::hooks::HookKey;
-use sim::hooks::{Hooks, ModHooks, ModInputRange};
+use sim::hooks::{
+    ComponentDescriptor, ComponentSize, ComponentSync, Hooks, ModHooks, ModInputRange,
+};
 
 /// One mod input resolved in load order at profile mount (`[inputs.<id>]`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +178,65 @@ pub fn resolve_inputs(solved: &[record::SolvedMod]) -> Result<ModInputs, String>
     })
 }
 
+/// Resolves all `[components.<id>]` declarations of `solved` in load order and
+/// declaration order (Phase 2B.3).
+pub fn resolve_components(
+    solved: &[record::SolvedMod],
+) -> Result<Vec<ComponentDescriptor>, String> {
+    let mut out = Vec::new();
+    for (load_index, solved_mod) in (0u32..).zip(solved) {
+        for (local_index, spec) in (0u16..).zip(&solved_mod.manifest.components) {
+            let size = match spec.size {
+                record::ModComponentSize::Fixed(n) => ComponentSize::Fixed(n),
+                record::ModComponentSize::Variable(n) => ComponentSize::Variable(n),
+            };
+            let sync = match spec.sync {
+                record::ModComponentSync::AllPeers => ComponentSync::AllPeers,
+                record::ModComponentSync::AuthorityOnly => ComponentSync::AuthorityOnly,
+            };
+            out.push(ComponentDescriptor {
+                mod_id: solved_mod.manifest.id.clone(),
+                component_id: spec.id.clone(),
+                size,
+                sync,
+                mod_index: load_index,
+                local_index,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// BLAKE3 digest over the profile's component schema so co-op peers agree on
+/// component names, sizes, sync rules, and indices.
+pub fn components_digest(components: &[ComponentDescriptor]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-mod-components-v1\n");
+    for d in components {
+        hasher.update(d.mod_id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(d.component_id.as_bytes());
+        hasher.update(b"\0");
+        match d.size {
+            ComponentSize::Fixed(n) => {
+                hasher.update(&[0]);
+                hasher.update(&n.to_le_bytes());
+            }
+            ComponentSize::Variable(n) => {
+                hasher.update(&[1]);
+                hasher.update(&n.to_le_bytes());
+            }
+        }
+        hasher.update(&[match d.sync {
+            ComponentSync::AllPeers => 0,
+            ComponentSync::AuthorityOnly => 1,
+        }]);
+        hasher.update(&d.mod_index.to_le_bytes());
+        hasher.update(&d.local_index.to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
 /// One WASM mod of a profile, as its `[wasm]` section declares it.
 #[derive(Clone)]
 pub struct WasmMod {
@@ -259,6 +320,7 @@ pub struct ProfileMods {
     digest: [u8; 32],
     input_ranges: Vec<ModInputRange>,
     pause_actions: Vec<(u16, u16)>,
+    components: Vec<ComponentDescriptor>,
     #[cfg(feature = "wasm-mods")]
     modules: Vec<Module>,
 }
@@ -309,8 +371,22 @@ pub fn hooks_of_with_inputs(
     digest: [u8; 32],
     inputs: &ModInputs,
 ) -> Result<ProfileMods, String> {
+    hooks_of_full(rules, mods, rows, digest, inputs, &[])
+}
+
+/// Like [`hooks_of`], also carrying resolved mod inputs and mod component
+/// descriptors onto every world built with the returned [`ProfileMods`].
+pub fn hooks_of_full(
+    rules: &rules::RuleBook,
+    mods: &[WasmMod],
+    rows: &dyn Fn(&str, &str) -> Option<u16>,
+    digest: [u8; 32],
+    inputs: &ModInputs,
+    components: &[ComponentDescriptor],
+) -> Result<ProfileMods, String> {
     let input_ranges = inputs.input_ranges.clone();
     let pause_actions = inputs.pause_actions.clone();
+    let components = components.to_vec();
     #[cfg(feature = "wasm-mods")]
     {
         let mut modules = Vec::new();
@@ -319,6 +395,7 @@ pub fn hooks_of_with_inputs(
                 digest,
                 input_ranges,
                 pause_actions,
+                components,
                 modules,
             });
         }
@@ -339,6 +416,7 @@ pub fn hooks_of_with_inputs(
             digest,
             input_ranges,
             pause_actions,
+            components,
             modules,
         })
     }
@@ -351,6 +429,7 @@ pub fn hooks_of_with_inputs(
                 digest,
                 input_ranges,
                 pause_actions,
+                components,
             }),
         }
     }
@@ -366,6 +445,7 @@ impl ModHooks for ProfileMods {
         let mut hooks = Hooks::default();
         hooks.input_ranges = self.input_ranges.clone();
         hooks.pause_actions = self.pause_actions.iter().copied().collect();
+        hooks.components = self.components.clone();
         #[cfg(feature = "wasm-mods")]
         for module in &self.modules {
             let handle = match module.compiled.guest() {
@@ -394,6 +474,10 @@ impl ModHooks for ProfileMods {
     fn pause_actions(&self) -> &[(u16, u16)] {
         &self.pause_actions
     }
+
+    fn components(&self) -> &[ComponentDescriptor] {
+        &self.components
+    }
 }
 
 /// Puts the adapter of `handle`'s hook function `export` into its list of
@@ -402,7 +486,8 @@ impl ModHooks for ProfileMods {
 #[cfg(feature = "wasm-mods")]
 fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::GuestHandle) {
     use sim::hooks::wasm::{
-        EXPORT_ACTION, EXPORT_DAMAGE, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
+        EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_POWER, EXPORT_SABER_MOVE,
+        EXPORT_STATUS, EXPORT_TACTIC,
     };
     let added = match export {
         EXPORT_DAMAGE => wasm_host::WasmDamageHook::new(handle)
@@ -423,6 +508,9 @@ fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::Gue
         EXPORT_ACTION => wasm_host::WasmModAction::new(handle)
             .ok()
             .map(|hook| hooks.action.insert(key, Box::new(hook))),
+        EXPORT_COMPONENT_TICK => wasm_host::WasmComponentTick::new(handle)
+            .ok()
+            .map(|hook| hooks.component_tick.insert(key, Box::new(hook))),
         _ => None,
     };
     debug_assert!(matches!(added, Some(Ok(()))), "{export} at {key:?}");

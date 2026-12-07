@@ -138,10 +138,23 @@ pub struct LastingView {
     pub of: u8,
 }
 
+/// Maximum byte size of a fixed-size mod component (`[components.<id>]`, `size = N`).
+pub const MAX_FIXED_COMPONENT_BYTES: usize = 64;
+
+/// Maximum byte size of a variable-size mod component (`[components.<id>]`, `max = N`).
+pub const MAX_VAR_COMPONENT_BYTES: usize = 512;
+
+/// Operation tag in `CompWriteHeader::op`: set or overwrite the target's row.
+pub const COMP_WRITE_SET: u8 = 1;
+
+/// Operation tag in `CompWriteHeader::op`: remove the target's row.
+pub const COMP_WRITE_REMOVE: u8 = 2;
+
 /// A hit whose damage a damage hook may change. `damage` is the damage
 /// after every first-party multiplier, in hundredths of a point.
 /// `damage_type` is the damage type's row, or `UNTYPED`. `attacker` is
-/// `NO_ID` when nobody dealt the hit.
+/// `NO_ID` when nobody dealt the hit. `spell` is the `spells.2da` row when
+/// the hit came from a spell/script cast, or 0 otherwise.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DamageCtx {
@@ -149,9 +162,202 @@ pub struct DamageCtx {
     pub attacker: u32,
     pub target: u32,
     pub damage: i32,
+    pub spell: u16,
     pub source: SourceKind,
     pub delivery: DeliveryKind,
     pub damage_type: u8,
+    pub lasting_count: u8,
+    pub comp_count: u8,
+    pub reserved: u8,
+    pub pad: u32,
+}
+
+/// Header of one read-only component row appended to a hook's input buffer
+/// (after `LastingView`s in `kjk_on_damage`, or after `MoveActor` in
+/// `kjk_eval_move`). Followed immediately by `len` payload bytes, padded to
+/// 4-byte alignment.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CompHeader {
+    pub entity: u32,
+    pub comp_index: u16,
+    pub len: u16,
+}
+
+/// Header of one component write entry appended after `DamageMod` in the
+/// `kjk_on_damage` output buffer (preceded by a `u32` write count at
+/// `output + size_of::<DamageMod>()`). Followed by `len` payload bytes,
+/// padded to 4-byte alignment.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CompWriteHeader {
+    pub comp_index: u16,
+    pub len: u16,
+    pub op: u8,
+    pub pad: [u8; 3],
+}
+
+/// Finds a read-only component row for `(entity, comp_index)` inside a flat
+/// sequence of `CompHeader` + aligned payload entries starting at `offset` in
+/// `buf[..total_len]`.
+///
+/// # Safety
+/// `buf` must point to at least `total_len` readable bytes aligned to at least 4.
+pub unsafe fn find_comp<'a>(
+    buf: *const u8,
+    offset: usize,
+    total_len: usize,
+    entity: u32,
+    comp_index: u16,
+) -> Option<&'a [u8]> {
+    let mut pos = offset;
+    let hdr_size = core::mem::size_of::<CompHeader>();
+    while pos + hdr_size <= total_len {
+        // SAFETY: caller guarantees `buf[..total_len]` is valid and 4-byte aligned.
+        let hdr = unsafe { buf.add(pos).cast::<CompHeader>().read_unaligned() };
+        pos += hdr_size;
+        let len = usize::from(hdr.len);
+        if pos + len > total_len {
+            return None;
+        }
+        if hdr.entity == entity && hdr.comp_index == comp_index {
+            // SAFETY: slice lies within `buf[..total_len]`.
+            return Some(unsafe { core::slice::from_raw_parts(buf.add(pos), len) });
+        }
+        pos += wasm::align4(len);
+    }
+    None
+}
+
+/// Finds a read-only component row for `(entity, comp_index)` in a
+/// `kjk_on_damage` input buffer.
+///
+/// # Safety
+/// `input` must be the pointer and `input_len` the length passed by the host to `kjk_on_damage`.
+pub unsafe fn damage_comp<'a>(
+    input: *const u8,
+    input_len: u32,
+    ctx: &DamageCtx,
+    entity: u32,
+    comp_index: u16,
+) -> Option<&'a [u8]> {
+    let offset = core::mem::size_of::<DamageCtx>()
+        + usize::from(ctx.lasting_count) * core::mem::size_of::<LastingView>();
+    unsafe { find_comp(input, offset, input_len as usize, entity, comp_index) }
+}
+
+/// Appends a target component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
+/// to the `kjk_on_damage` output trailer (after `DamageMod`). Returns `true`
+/// if the write fit within `output_len`.
+///
+/// # Safety
+/// `output` must be the pointer and `output_len` the capacity passed by the
+/// host to `kjk_on_damage`.
+pub unsafe fn push_damage_comp_write(
+    output: *mut u8,
+    output_len: u32,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> bool {
+    let cap = output_len as usize;
+    let count_off = core::mem::size_of::<DamageMod>();
+    if count_off + 4 > cap {
+        return false;
+    }
+    // SAFETY: `count_off + 4 <= cap`.
+    let count = unsafe { output.add(count_off).cast::<u32>().read_unaligned() };
+    let mut pos = count_off + 4;
+    let hdr_size = core::mem::size_of::<CompWriteHeader>();
+    for _ in 0..count {
+        if pos + hdr_size > cap {
+            return false;
+        }
+        let hdr = unsafe { output.add(pos).cast::<CompWriteHeader>().read_unaligned() };
+        pos += hdr_size + wasm::align4(usize::from(hdr.len));
+    }
+    let payload_len = if op == COMP_WRITE_REMOVE {
+        0
+    } else {
+        bytes.len()
+    };
+    let padded = wasm::align4(payload_len);
+    if pos + hdr_size + padded > cap {
+        return false;
+    }
+    let hdr = CompWriteHeader {
+        comp_index,
+        len: payload_len as u16,
+        op,
+        pad: [0; 3],
+    };
+    // SAFETY: bounds verified above.
+    unsafe {
+        output
+            .add(pos)
+            .cast::<CompWriteHeader>()
+            .write_unaligned(hdr);
+        pos += hdr_size;
+        if payload_len > 0 {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), output.add(pos), payload_len);
+        }
+        for i in payload_len..padded {
+            *output.add(pos + i) = 0;
+        }
+        output
+            .add(count_off)
+            .cast::<u32>()
+            .write_unaligned(count + 1);
+    }
+    true
+}
+
+/// Reads a little-endian `u32` at `offset` from a fixed component row slice.
+#[inline]
+pub fn read_u32_le(row: &[u8], offset: usize) -> Option<u32> {
+    let slice = row.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+/// Writes a little-endian `u32` at `offset` into a fixed component row slice.
+#[inline]
+pub fn write_u32_le(row: &mut [u8], offset: usize, val: u32) -> bool {
+    let Some(dst) = row.get_mut(offset..offset + 4) else {
+        return false;
+    };
+    dst.copy_from_slice(&val.to_le_bytes());
+    true
+}
+
+/// Reads a little-endian `i32` at `offset` from a fixed component row slice.
+#[inline]
+pub fn read_i32_le(row: &[u8], offset: usize) -> Option<i32> {
+    read_u32_le(row, offset).map(|v| v as i32)
+}
+
+/// Writes a little-endian `i32` at `offset` into a fixed component row slice.
+#[inline]
+pub fn write_i32_le(row: &mut [u8], offset: usize, val: i32) -> bool {
+    write_u32_le(row, offset, val as u32)
+}
+
+/// Reads a little-endian `u64` at `offset` from a fixed component row slice.
+#[inline]
+pub fn read_u64_le(row: &[u8], offset: usize) -> Option<u64> {
+    let slice = row.get(offset..offset + 8)?;
+    Some(u64::from_le_bytes([
+        slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
+    ]))
+}
+
+/// Writes a little-endian `u64` at `offset` into a fixed component row slice.
+#[inline]
+pub fn write_u64_le(row: &mut [u8], offset: usize, val: u64) -> bool {
+    let Some(dst) = row.get_mut(offset..offset + 8) else {
+        return false;
+    };
+    dst.copy_from_slice(&val.to_le_bytes());
+    true
 }
 
 /// A lasting effect a hook asks to put on a character. It is put on only

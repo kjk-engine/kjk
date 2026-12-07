@@ -151,17 +151,52 @@ pub fn sith_bleed_module(scratch: &str) -> Option<Vec<u8>> {
 }
 
 /// The native copy of Sith Bleed's damage hook, as the probe group `sith
-/// bleed` registers it: a lightsaber hit on a target with a running lasting
-/// effect of the power row `row` deals `bonus` percent more damage.
+/// bleed` registers it: writes `[components.bleed]` on a `SourceKind::Script`
+/// hit with `spell == row`, and scales lightsaber hits by `bonus` percent while
+/// the target holds a live `[components.bleed]` row.
 pub fn sith_bleed_native(bonus: u32, row: u16) -> impl sim_core::hooks::DamageHook {
-    use sim_core::hooks::{DamageCtx, DamageMod, DeliveryKind, LastingView};
-    move |ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod| {
-        if ev.delivery == DeliveryKind::Lightsaber
-            && effects.iter().any(|lasting| lasting.spell == row)
-        {
-            acc.scale_percent(100 + bonus);
+    use sim_core::hooks::{
+        CompRowRef, CompWrite, DamageCtx, DamageHook, DamageMod, DeliveryKind, LastingView,
+        SourceKind, read_u32_le, write_u32_le,
+    };
+    struct NativeBleed {
+        bonus: u32,
+        row: u16,
+    }
+    impl DamageHook for NativeBleed {
+        fn on_damage(&self, _ev: &DamageCtx, _effects: &[LastingView], _acc: &mut DamageMod) {}
+        fn on_damage_with_components(
+            &self,
+            ev: &DamageCtx,
+            _effects: &[LastingView],
+            comp_rows: &[CompRowRef<'_>],
+            acc: &mut DamageMod,
+            writes: &mut Vec<CompWrite>,
+        ) {
+            if ev.source == SourceKind::Script && ev.spell == self.row {
+                let mut buf = [0u8; 8];
+                write_u32_le(&mut buf, 0, ev.now_ms as u32);
+                write_u32_le(&mut buf, 4, ev.now_ms.saturating_add(12_000) as u32);
+                writes.push(CompWrite::Set {
+                    comp_index: 0,
+                    bytes: buf.to_vec(),
+                });
+                return;
+            }
+            if ev.delivery != DeliveryKind::Lightsaber {
+                return;
+            }
+            let bleeds = comp_rows
+                .iter()
+                .find(|r| r.entity == ev.target && r.comp_index == 0)
+                .and_then(|r| read_u32_le(r.bytes, 4))
+                .is_some_and(|end_ms| ev.now_ms < u64::from(end_ms));
+            if bleeds {
+                acc.scale_percent(100 + self.bonus);
+            }
         }
     }
+    NativeBleed { bonus, row }
 }
 
 /// The pinned sim hash (`bumps/SIM_HASH`).

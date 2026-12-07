@@ -563,7 +563,10 @@ fn record(options: &Options, kjk: &Path) -> Result<(), String> {
             });
         }
     }
-    println!("record: replaying {} recording(s) (keeping checkpoints)", made.len());
+    println!(
+        "record: replaying {} recording(s) (keeping checkpoints)",
+        made.len()
+    );
     let replayed = parallel(options.jobs, &made, |made| {
         let cp_dir = options
             .dir
@@ -704,7 +707,11 @@ fn check(options: &Options, kjk: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&saves).map_err(|e| format!("{}: {e}", saves.display()))?;
     println!(
         "check{}: recordings made on {}, replayed on {}, {} at once",
-        if options.converted { " --converted" } else { "" },
+        if options.converted {
+            " --converted"
+        } else {
+            ""
+        },
         manifest["commit"].as_str().unwrap_or("?"),
         git_text(&["rev-parse", "HEAD"]),
         options.jobs

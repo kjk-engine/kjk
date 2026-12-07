@@ -401,10 +401,11 @@ fn break_open(
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn objects(
     clock: Res<Clock>,
-    (level, rulebook, hooks): (
+    (level, rulebook, hooks, mod_components): (
         Res<Static>,
         Res<super::RuleBookRes>,
         Res<crate::hooks::Hooks>,
+        Res<crate::components::ModComponentTables>,
     ),
     mut streams: ResMut<Streams>,
     mut battering: ResMut<Battering>,
@@ -545,6 +546,9 @@ pub(super) fn objects(
                 target,
                 effects: None,
                 now: clock.time_ms,
+                spell: 0,
+                components: Some(&mod_components),
+                writes: None,
             },
         );
         let worth = match source.weapon() {

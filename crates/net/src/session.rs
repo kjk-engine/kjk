@@ -62,7 +62,8 @@ pub(crate) fn goodbye(link: &mut Link, now: NetTime, why: &Refusal) -> Vec<Vec<u
 
 pub use crate::worker::PendingSignal;
 pub use client::{
-    Cause, Client, ClientConfig, ClientEvent, ClientStats, ClockView, Frame, Memory, Mismatch,
+    Cause, Client, ClientConfig, ClientEvent, ClientStats, ClockView, ComponentDesync, Frame,
+    Memory, Mismatch,
 };
 pub use msg::{
     CopyAssembly, InstallRequest, LevelRequest, MAX_SAVE_PARTS, SAVE_PART, SavePart, Welcome,

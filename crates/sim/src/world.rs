@@ -441,6 +441,9 @@ struct Module {
     /// This is not state.
     powers_gone: Vec<String>,
     feats_gone: Vec<String>,
+    /// Warnings for mod component sections cleared on save load because the
+    /// current profile lacks or resized them (`SimWorld::components_gone`).
+    components_gone: Vec<String>,
     /// Where the party stood instead of an arrival over no floor, as it
     /// entered the module (`SimWorld::arrival_fallback`): not state.
     arrival_fallback: Option<String>,

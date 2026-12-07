@@ -527,6 +527,7 @@ fn ordered(hook: fn(&crate::hooks::MoveActor, &mut MoveMod), priority: i32) -> O
         hooks: &hooks,
         styles: &styles,
         input_ranges: &[],
+        components: None,
     };
     site.eval(SimId(1), Some(Style::Medium), STYLE_SET, Move::A_TL2BR, 0)
 }
@@ -552,6 +553,7 @@ fn order_and_bounds() -> Result<String, String> {
         hooks: &HookList::new(),
         styles: &styles,
         input_ranges: &[],
+        components: None,
     };
     let outside = [
         only_styles.eval(SimId(1), Some(Style::Medium), 1, Move::A_TL2BR, 0),

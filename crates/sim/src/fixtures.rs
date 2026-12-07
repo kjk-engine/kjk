@@ -187,6 +187,24 @@ fn fill(save: &mut Save, ground: &Level) {
     // The proving ground has no stance sets. A made-up one gives a later
     // build a save that names a set to read.
     save.stances.push(("fixture_set".into(), [7; 32]));
+    if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
+        snapshot
+            .mod_components
+            .push(crate::components::ComponentSection {
+                mod_id: "fixture-mod".into(),
+                component_id: "synced".into(),
+                size: crate::hooks::ComponentSize::Fixed(4),
+                rows: vec![(first_id, vec![1, 2, 3, 4])],
+            });
+        snapshot
+            .authority_components
+            .push(crate::components::ComponentSection {
+                mod_id: "fixture-mod".into(),
+                component_id: "secret".into(),
+                size: crate::hooks::ComponentSize::Variable(16),
+                rows: vec![(first_id, vec![5, 6])],
+            });
+    }
 
     let script = &mut save.script;
     script.numbers.insert("K_FIXTURE_NUMBER".into(), 7);
@@ -438,6 +456,8 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         authority: _,
         next_id: _,
         next_cell: _,
+        mod_components: _,
+        authority_components: _,
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
@@ -445,6 +465,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
         targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id, next_cell,
+        mod_components, authority_components,
     );
     let State {
         numbers: _,

@@ -373,14 +373,7 @@ impl Recording {
         check_data: bool,
         rules: &std::sync::Arc<rules::RuleBook>,
     ) -> Result<Snapshot, Divergence> {
-        self.play_keeping_checkpoints(
-            level,
-            levels,
-            watch,
-            &mut |_, _| Ok(()),
-            check_data,
-            rules,
-        )
+        self.play_keeping_checkpoints(level, levels, watch, &mut |_, _| Ok(()), check_data, rules)
     }
 
     /// As `play_checked`, and calls `keep` with the snapshot at every
@@ -484,8 +477,7 @@ impl Recording {
                 reason: None,
             });
         }
-        keep(CheckpointPoint::End(last.tick), &last)
-            .map_err(|reason| failed(last.tick, reason))?;
+        keep(CheckpointPoint::End(last.tick), &last).map_err(|reason| failed(last.tick, reason))?;
         Ok(last)
     }
 
@@ -686,7 +678,8 @@ impl Recording {
         } else {
             Snapshot::decode(input.section()?)?
         };
-        let mut section = Reader::new("recording's scripts", input.section()?).with_versions(versions);
+        let mut section =
+            Reader::new("recording's scripts", input.section()?).with_versions(versions);
         let script = ScriptVmState::decode(&mut section)?;
         section.finish()?;
         let mut input = input.with_versions(versions);
@@ -706,7 +699,11 @@ impl Recording {
         let end = SnapshotHash(input.array()?);
         let mut installs = Vec::new();
         for _ in 0..input.u32()? {
-            installs.push(Announcement::read(&mut input)?);
+            installs.push(if converting {
+                Announcement::read_converting(&mut input)?
+            } else {
+                Announcement::read(&mut input)?
+            });
         }
         let profile = match input.at() < bytes.len() {
             true => {

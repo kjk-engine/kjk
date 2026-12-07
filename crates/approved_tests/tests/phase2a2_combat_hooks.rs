@@ -416,6 +416,9 @@ fn hooked_damage(source: Source, scales: &[u32]) -> i32 {
         target: SimId(2),
         effects: None,
         now: 0,
+        spell: 0,
+        components: None,
+        writes: None,
     };
     let soldier = Sheet::dev_soldier();
     let mut rng = sim::SimRng::new(1, 0);

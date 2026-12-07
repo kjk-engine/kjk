@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use mod_abi::wasm::{
-    EXPORT_ABI_VERSION, EXPORT_ACTION, EXPORT_DAMAGE, EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY,
-    EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC, IMPORT_ATAN2_DEG, IMPORT_MODULE,
-    IMPORT_SIN_COS, IMPORT_SIN_COS_DEG,
+    EXPORT_ABI_VERSION, EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_INIT,
+    EXPORT_IO, EXPORT_MEMORY, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
+    IMPORT_ATAN2_DEG, IMPORT_MODULE, IMPORT_SIN_COS, IMPORT_SIN_COS_DEG,
 };
 use wasmparser::types::{EntityType, TypesRef};
 use wasmparser::{
@@ -42,13 +42,14 @@ pub const MOST_FUNCTIONS: u32 = 20_000;
 pub const MOST_EXPORTED_MUTABLE_GLOBALS: u32 = 16;
 
 /// The hook functions a module may export.
-pub(crate) const HOOK_EXPORTS: [&str; 6] = [
+pub(crate) const HOOK_EXPORTS: [&str; 7] = [
     EXPORT_DAMAGE,
     EXPORT_STATUS,
     EXPORT_POWER,
     EXPORT_TACTIC,
     EXPORT_SABER_MOVE,
     EXPORT_ACTION,
+    EXPORT_COMPONENT_TICK,
 ];
 
 /// The index of each hook function in `HOOK_EXPORTS`.
@@ -59,6 +60,7 @@ pub(crate) mod hook {
     pub const TACTIC: usize = 3;
     pub const SABER_MOVE: usize = 4;
     pub const ACTION: usize = 5;
+    pub const COMPONENT_TICK: usize = 6;
 }
 
 /// The imports a module may name, each with its parameters and results.

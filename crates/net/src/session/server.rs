@@ -3007,6 +3007,8 @@ fn filter_parts_for_seat(
         entities,
         tail: now_parts.tail.clone(),
         tail_cold: now_parts.tail_cold.clone(),
+        mod_components: now_parts.mod_components.clone(),
+        authority_components: sim::components::empty_sections_bytes(),
         stash: now_parts.stash.clone(),
     };
     (parts, selected_ids, skipped_ids)

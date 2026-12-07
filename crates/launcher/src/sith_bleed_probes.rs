@@ -48,9 +48,11 @@ use sim::hooks::wasm::{
     EXPORT_DAMAGE, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
 };
 use sim::hooks::{
-    AiView, CastCtx, CmdKind, DamageCtx, DamageHook, DamageMod, DeliveryKind, EffectCmd,
-    EffectCmds, HookKey, Hooks, LastingView, ModHooks, MoveActor, MoveMod, StatDelta, StatusEffect,
-    StatusEntry, TacticBid, TacticBids, UNTYPED,
+    AiView, CastCtx, CmdKind, CompRowRef, CompWrite, ComponentDescriptor, ComponentRowMut,
+    ComponentSize, ComponentSync, ComponentTick, DamageCtx, DamageHook, DamageMod, DeliveryKind,
+    EffectCmd, EffectCmds, HookKey, Hooks, LastingView, ModHooks, MoveActor, MoveMod, SourceKind,
+    StatDelta, StatusEffect, StatusEntry, TacticBid, TacticBids, UNTYPED, read_u32_le,
+    write_u32_le,
 };
 use sim::levels::{Class, Classes};
 use sim::probe::{Checks, Ran, check};
@@ -98,15 +100,10 @@ const SHOCK: &str = "FORCE_POWER_SHOCK";
 /// mod's power.
 const CURE: &str = "FORCE_POWER_CURE";
 
-/// The rows the script names by their labels (`ROW_POISON_SITH_BLEED` and
-/// `ROW_EFFECTICON_SITH_BLEED` in `sith_bleed.nss`), as the merge numbers
-/// them on a clean KOTOR 2 install.
-const ROWS: [(&str, usize); 2] = [
-    ("ROW_POISON_SITH_BLEED", 13),
-    ("ROW_EFFECTICON_SITH_BLEED", 114),
-];
-const POISON_ROW: usize = ROWS[0].1;
-const ICON_ROW: u16 = ROWS[1].1 as u16;
+/// The row the script names by its label (`ROW_EFFECTICON_SITH_BLEED` in
+/// `sith_bleed.nss`), as the merge numbers it on a clean KOTOR 2 install.
+const ROWS: [(&str, usize); 1] = [("ROW_EFFECTICON_SITH_BLEED", 114)];
+const ICON_ROW: u16 = ROWS[0].1 as u16;
 
 /// The power's numbers: 4 damage (in hundredths of a point) every second
 /// for 12 seconds. The 10% more damage from a lightsaber hit while the
@@ -415,11 +412,7 @@ fn row(data: &Bleed) -> Ran {
     let past_own = data.row >= rules::rows::Table::Spells.kotor2_rows();
     let identity = resolver.rows.is_identity();
     Ok(check(
-        columns
-            && past_own
-            && poison == Some(POISON_ROW)
-            && icon == Some(usize::from(ICON_ROW))
-            && identity,
+        columns && past_own && poison.is_none() && icon == Some(usize::from(ICON_ROW)) && identity,
         format!(
             "{LABEL} at spells.2da row {}, {cells:?}; poison.2da row {poison:?}, effecticon.2da row {icon:?}; \
              the row map is the identity {identity}",
@@ -810,7 +803,10 @@ fn cast_key(data: &Bleed) -> Ran {
         .iter()
         .any(|(idx, on, went)| mod_keys.entries[*idx].0.input_id == "cast_bleed" && *on && *went);
     if !key_down {
-        return Err(format!("pressing {:?} did not trigger cast_bleed", binding.name()));
+        return Err(format!(
+            "pressing {:?} did not trigger cast_bleed",
+            binding.name()
+        ));
     }
 
     let start = start_with(data, caster(data.row), FAILS, |_| {})?;
@@ -872,7 +868,13 @@ fn cast_key(data: &Bleed) -> Ran {
     let spent = start_fp - end_fp;
     let bled = by_id(&last, target_id)
         .and_then(|e| e.fighter)
-        .is_some_and(|f| f.effects.lasting.iter().flatten().any(|l| l.spell == data.row));
+        .is_some_and(|f| {
+            f.effects
+                .lasting
+                .iter()
+                .flatten()
+                .any(|l| l.spell == data.row)
+        });
     Ok(check(
         cast_triggered && spent + 100 >= cost(data) && bled,
         format!(
@@ -973,14 +975,15 @@ fn hooked(data: &Bleed, from: &Snapshot, hooks: Hooks) -> Result<sim::SimWorld, 
     Ok(world)
 }
 
-/// The caster casts the power and then attacks with a lightsaber, with no
-/// hooks. The scene is split at the step before the first hit that strikes
-/// while the target bleeds: one copy as it is, and one with the bleed taken
-/// off the target (the lasting effects of the row and the poison).
+/// The caster casts the power and then attacks with a lightsaber, with the
+/// profile's hooks so `[components.bleed]` is attached. The scene is split at
+/// the step before the first hit that strikes while the target bleeds: one
+/// copy as it is, and one with the bleed taken off the target (the lasting
+/// effects of the row and the `[components.bleed]` row).
 fn split(data: &Bleed) -> Result<Split, String> {
     let start = start_with(data, caster(data.row), FAILS, |_| {})?;
     let target_id = start.entities[data.target].id;
-    let mut scene = hooked(data, &start, Hooks::default())?;
+    let mut scene = scene_world(&data.stage, &start)?;
     let snapshots = stepped(
         &data.stage,
         &mut scene,
@@ -1009,6 +1012,7 @@ fn split(data: &Bleed) -> Result<Split, String> {
         }
         fighter.pack.poison = None;
     }
+    sim::components::retain_section_entities(&mut clean.mod_components, |id| id != target_id);
     if bleeding(&clean, target_id) {
         return Err("the bleed could not be taken off the target".into());
     }
@@ -1019,10 +1023,136 @@ fn split(data: &Bleed) -> Result<Split, String> {
     })
 }
 
-/// Sith Bleed's damage hook as the profile loaded it from the mod's WASM
-/// module: the one damage hook of the stage level's mods
-/// (`sim::Level::mods`), at priority 0 and load index 0.
-fn wasm_damage(data: &Bleed) -> Result<Box<dyn DamageHook>, String> {
+/// Forwards `DamageHook` calls (including component reads and writes) to the
+/// WASM module's damage hook.
+struct WasmDamageForward(Arc<Hooks>);
+
+impl DamageHook for WasmDamageForward {
+    fn on_damage(&self, ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod) {
+        self.0
+            .damage
+            .iter()
+            .for_each(|hook| hook.on_damage(ev, effects, acc));
+    }
+
+    fn on_damage_with_components(
+        &self,
+        ev: &DamageCtx,
+        effects: &[LastingView],
+        comp_rows: &[CompRowRef<'_>],
+        acc: &mut DamageMod,
+        writes: &mut Vec<CompWrite>,
+    ) {
+        self.0
+            .damage
+            .iter()
+            .for_each(|hook| hook.on_damage_with_components(ev, effects, comp_rows, acc, writes));
+    }
+}
+
+/// Forwards `ComponentTick` calls to the WASM module's component tick hook.
+struct WasmCompTickForward(Arc<Hooks>);
+
+impl ComponentTick for WasmCompTickForward {
+    fn tick_component(
+        &self,
+        now_ms: u64,
+        dt_ms: u32,
+        comp_index: u16,
+        stride: u16,
+        rows: &mut [ComponentRowMut],
+        deltas: &mut [StatDelta],
+    ) {
+        self.0
+            .component_tick
+            .iter()
+            .for_each(|hook| hook.tick_component(now_ms, dt_ms, comp_index, stride, rows, deltas));
+    }
+}
+
+/// Native Rust mirror of Sith Bleed's `kjk_on_damage`.
+struct NativeBleedDamage {
+    row: u16,
+    bonus: u32,
+}
+
+impl DamageHook for NativeBleedDamage {
+    fn on_damage(&self, _ev: &DamageCtx, _effects: &[LastingView], _acc: &mut DamageMod) {}
+
+    fn on_damage_with_components(
+        &self,
+        ev: &DamageCtx,
+        _effects: &[LastingView],
+        comp_rows: &[CompRowRef<'_>],
+        acc: &mut DamageMod,
+        writes: &mut Vec<CompWrite>,
+    ) {
+        if ev.source == SourceKind::Script && ev.spell == self.row {
+            let mut buf = [0u8; 8];
+            write_u32_le(&mut buf, 0, ev.now_ms as u32);
+            write_u32_le(&mut buf, 4, ev.now_ms.saturating_add(FOR_MS) as u32);
+            writes.push(CompWrite::Set {
+                comp_index: 0,
+                bytes: buf.to_vec(),
+            });
+            return;
+        }
+        if ev.delivery != DeliveryKind::Lightsaber {
+            return;
+        }
+        let bleeds = comp_rows
+            .iter()
+            .find(|r| r.entity == ev.target && r.comp_index == 0)
+            .and_then(|r| read_u32_le(r.bytes, 4))
+            .is_some_and(|end_ms| ev.now_ms < u64::from(end_ms));
+        if bleeds {
+            acc.scale_percent(100 + self.bonus);
+        }
+    }
+}
+
+/// Native Rust mirror of Sith Bleed's `kjk_component_tick`.
+struct NativeBleedTick;
+
+impl ComponentTick for NativeBleedTick {
+    fn tick_component(
+        &self,
+        now_ms: u64,
+        dt_ms: u32,
+        comp_index: u16,
+        stride: u16,
+        rows: &mut [ComponentRowMut],
+        deltas: &mut [StatDelta],
+    ) {
+        if comp_index != 0 || stride < 8 {
+            return;
+        }
+        let prev_now = now_ms.saturating_sub(u64::from(dt_ms));
+        for (row, delta) in rows.iter_mut().zip(deltas.iter_mut()) {
+            let (Some(start_ms), Some(end_ms)) =
+                (read_u32_le(&row.bytes, 0), read_u32_le(&row.bytes, 4))
+            else {
+                continue;
+            };
+            let start = u64::from(start_ms);
+            let end = u64::from(end_ms);
+            if now_ms >= end {
+                row.remove = true;
+                continue;
+            }
+            if now_ms > start {
+                let cur_sec = (now_ms - start) / EVERY_MS;
+                let prev_sec = prev_now.saturating_sub(start) / EVERY_MS;
+                if cur_sec > prev_sec {
+                    delta.vitality = -DAMAGE;
+                }
+            }
+        }
+    }
+}
+
+/// Sith Bleed's hooks as the profile loaded them from the mod's WASM module.
+fn wasm_bleed_hooks(data: &Bleed) -> Result<Arc<Hooks>, String> {
     let mods = data
         .stage
         .level
@@ -1038,51 +1168,73 @@ fn wasm_damage(data: &Bleed) -> Result<Box<dyn DamageHook>, String> {
     if keys != [only] {
         return Err(format!("the profile's damage hooks are at {keys:?}"));
     }
-    Ok(Box::new(
-        move |ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod| {
-            hooks
-                .damage
-                .iter()
-                .for_each(|hook| hook.on_damage(ev, effects, acc));
-        },
-    ))
+    Ok(Arc::new(hooks))
 }
 
-/// The damage hooks of the mods in `order`, each mod's load index its place
-/// in `order`: Sith Bleed's (`MOD_ID`) from its WASM module, which adds the
-/// mod's lightsaber bonus on a target with a running lasting effect of the
-/// row, the same hook in native Rust (`NATIVE_ID`), and the mock mod's
+/// The damage (and component-tick) hooks of the mods in `order`, each mod's
+/// load index its place in `order`: Sith Bleed's (`MOD_ID`) from its WASM
+/// module, the same hooks in native Rust (`NATIVE_ID`), and the mock mod's
 /// (`MOCK_ID`).
 fn damage_hooks(data: &Bleed, order: &[&str]) -> Result<Hooks, String> {
     let (row, bonus) = (data.row, data.saber_bonus as u32);
     let mut hooks = Hooks::default();
     for (index, id) in order.iter().enumerate() {
-        let hook: Box<dyn DamageHook> = match *id {
-            MOD_ID => wasm_damage(data)?,
-            NATIVE_ID => Box::new(
-                move |ev: &DamageCtx, effects: &[LastingView], acc: &mut DamageMod| {
-                    if ev.delivery == DeliveryKind::Lightsaber
-                        && effects.iter().any(|lasting| lasting.spell == row)
-                    {
-                        acc.scale_percent(100 + bonus);
-                    }
-                },
-            ),
-            _ => Box::new(|ev: &DamageCtx, _: &[LastingView], acc: &mut DamageMod| {
-                if ev.delivery == DeliveryKind::Lightsaber {
-                    acc.scale_permille = MOCK_PERMILLE;
-                }
-            }),
-        };
         let key = HookKey {
             priority: 0,
             mod_index: index as u32,
             entry: 0,
         };
-        hooks
-            .damage
-            .insert(key, hook)
-            .map_err(|key| format!("two hooks at {key:?}"))?;
+        match *id {
+            MOD_ID => {
+                let loaded = wasm_bleed_hooks(data)?;
+                hooks.components.push(ComponentDescriptor {
+                    mod_id: MOD_ID.into(),
+                    component_id: "bleed".into(),
+                    size: ComponentSize::Fixed(8),
+                    sync: ComponentSync::AllPeers,
+                    mod_index: index as u32,
+                    local_index: 0,
+                });
+                hooks
+                    .damage
+                    .insert(key, Box::new(WasmDamageForward(Arc::clone(&loaded))))
+                    .map_err(|key| format!("two hooks at {key:?}"))?;
+                hooks
+                    .component_tick
+                    .insert(key, Box::new(WasmCompTickForward(loaded)))
+                    .map_err(|key| format!("two hooks at {key:?}"))?;
+            }
+            NATIVE_ID => {
+                hooks.components.push(ComponentDescriptor {
+                    mod_id: MOD_ID.into(),
+                    component_id: "bleed".into(),
+                    size: ComponentSize::Fixed(8),
+                    sync: ComponentSync::AllPeers,
+                    mod_index: index as u32,
+                    local_index: 0,
+                });
+                hooks
+                    .damage
+                    .insert(key, Box::new(NativeBleedDamage { row, bonus }))
+                    .map_err(|key| format!("two hooks at {key:?}"))?;
+                hooks
+                    .component_tick
+                    .insert(key, Box::new(NativeBleedTick))
+                    .map_err(|key| format!("two hooks at {key:?}"))?;
+            }
+            _ => {
+                let hook: Box<dyn DamageHook> =
+                    Box::new(|ev: &DamageCtx, _: &[LastingView], acc: &mut DamageMod| {
+                        if ev.delivery == DeliveryKind::Lightsaber {
+                            acc.scale_permille = MOCK_PERMILLE;
+                        }
+                    });
+                hooks
+                    .damage
+                    .insert(key, hook)
+                    .map_err(|key| format!("two hooks at {key:?}"))?;
+            }
+        }
     }
     Ok(hooks)
 }
@@ -1280,8 +1432,22 @@ fn status_hook(data: &Bleed) -> Ran {
             out.vitality = -(dt_ms as i32) * DRAIN_PER_MS;
         }
     };
-    let hooks = one_hook(|hooks, key| hooks.status.insert(key, Box::new(drain)))?;
-    let (plain, drained) = (lost_with(data, Hooks::default())?, lost_with(data, hooks)?);
+    let mods = data
+        .stage
+        .level
+        .mods()
+        .ok_or("the stage's level has no mods")?;
+    let mut hooks = mods.hooks();
+    let key = HookKey {
+        priority: 0,
+        mod_index: 1,
+        entry: 0,
+    };
+    hooks
+        .status
+        .insert(key, Box::new(drain))
+        .map_err(|key| format!("two hooks at {key:?}"))?;
+    let (plain, drained) = (lost_with(data, mods.hooks())?, lost_with(data, hooks)?);
     let wanted = (FOR_MS as i32) * DRAIN_PER_MS;
     Ok(check(
         plain == 12 * DAMAGE && (drained - plain - wanted).abs() <= 20,
@@ -2096,18 +2262,33 @@ fn co_op(data: &Bleed) -> Ran {
     let icon = |fighter: Option<sim::combat::Fighter>| {
         fighter.is_some_and(|fighter| fighter.effects.icons(now).any(|icon| icon == ICON_ROW))
     };
-    let poisoned = |fighter: Option<sim::combat::Fighter>| {
-        fighter.is_some_and(|fighter| fighter.pack.poison.is_some())
+    let has_bleed_comp = |snapshot: &Snapshot| {
+        snapshot.mod_components.iter().any(|s| {
+            s.mod_id == MOD_ID
+                && s.component_id == "bleed"
+                && s.rows
+                    .iter()
+                    .any(|(id, bytes)| *id == target_id && bytes.len() == 8)
+        })
+    };
+    let poison_free = |fighter: Option<sim::combat::Fighter>| {
+        fighter.is_some_and(|fighter| fighter.pack.poison.is_none())
     };
     let same = on_host.map(|f| (f.effects, f.pack.poison, f.hp))
-        == on_client.map(|f| (f.effects, f.pack.poison, f.hp));
+        == on_client.map(|f| (f.effects, f.pack.poison, f.hp))
+        && host.mod_components == client.mod_components;
     Ok(check(
-        same && icon(on_host) && poisoned(on_host),
+        same && icon(on_host)
+            && has_bleed_comp(host)
+            && has_bleed_comp(&client)
+            && poison_free(on_host)
+            && poison_free(on_client),
         format!(
-            "{} bytes; the host's target shows the icon {} and is poisoned {}; the client's copy is the same {same}",
+            "{} bytes; host icon {}, bleed component {}, poison free {}; client matches {same}",
             frame.len(),
             icon(on_host),
-            poisoned(on_host)
+            has_bleed_comp(host),
+            poison_free(on_host),
         ),
     ))
 }

@@ -416,6 +416,10 @@ pub(crate) fn assemble(
     let mut stash = before.stash.to_vec();
     let mut next_id = before.next_id;
     let mut next_cell = before.next_cell;
+    let mut active_all = before.mod_components.clone();
+    let mut active_auth = before.authority_components.clone();
+    let mut pulled_all = Vec::new();
+    let mut pulled_auth = Vec::new();
     // A minigame's area takes no companions: they wait in the module left
     // (its stash, below) and arrive with the party in the next. Peragus's
     // hangar turret ships its own Atton, out of the troopers' way, to speak
@@ -443,7 +447,18 @@ pub(crate) fn assemble(
                     .entities
                     .iter()
                     .position(|entity| entity.id.0 == *id)?;
-                Some(stashed.entities.remove(at))
+                let entity = stashed.entities.remove(at);
+                let pulled =
+                    crate::components::take_from_sections(&mut stashed.mod_components, |eid| {
+                        eid == entity.id
+                    });
+                crate::components::merge_sections(&mut pulled_all, pulled);
+                let pulled = crate::components::take_from_sections(
+                    &mut stashed.authority_components,
+                    |eid| eid == entity.id,
+                );
+                crate::components::merge_sections(&mut pulled_auth, pulled);
+                Some(entity)
             })
         });
         if let Some(entity) = left.filter(|entity| entity.fighter.is_some_and(|f| f.alive())) {
@@ -452,7 +467,7 @@ pub(crate) fn assemble(
     }
     let following = |entity: &EntityState| companions.iter().any(|(c, _)| c.id == entity.id);
     if let Some(current) = &before.place {
-        let objects = before
+        let objects: Vec<EntityState> = before
             .entities
             .iter()
             .filter(|entity| {
@@ -468,12 +483,22 @@ pub(crate) fn assemble(
                 ..*entity
             })
             .collect();
+        let mut stashed_ids: Vec<SimId> = objects.iter().map(|e| e.id).collect();
+        stashed_ids.sort_unstable();
+        let stashed_all = crate::components::take_from_sections(&mut active_all, |eid| {
+            stashed_ids.binary_search(&eid).is_ok()
+        });
+        let stashed_auth = crate::components::take_from_sections(&mut active_auth, |eid| {
+            stashed_ids.binary_search(&eid).is_ok()
+        });
         stash.retain(|stashed| !stashed.place.module.eq_ignore_ascii_case(&current.module));
         stash.push(Stashed {
             place: current.clone(),
             entities: objects,
             spawned: before.spawned.to_vec(),
             roster: before.roster.as_deref().cloned(),
+            mod_components: stashed_all,
+            authority_components: stashed_auth,
         });
     }
     // The area as it was left, else its placements anew (new ids, in their
@@ -523,8 +548,13 @@ pub(crate) fn assemble(
     };
     let made = stashed.as_ref().map_or(&[][..], |stashed| &stashed.spawned);
     let mut instances = Instances::of(level, made);
+    let (mut returned_all, mut returned_auth) = (Vec::new(), Vec::new());
     let mut entities = match stashed {
-        Some(stashed) => stashed.entities,
+        Some(stashed) => {
+            returned_all = stashed.mod_components;
+            returned_auth = stashed.authority_components;
+            stashed.entities
+        }
         None => {
             let numbers: Vec<u32> = instances.placements().map(|(index, _)| index).collect();
             anew(level, &instances, &numbers, &mut next_id, &[])
@@ -791,6 +821,16 @@ pub(crate) fn assemble(
         }
     }
     entities.sort_by_key(|entity| entity.id);
+    crate::components::merge_sections(&mut active_all, pulled_all);
+    crate::components::merge_sections(&mut active_all, returned_all);
+    crate::components::retain_section_entities(&mut active_all, |eid| {
+        entities.binary_search_by_key(&eid, |e| e.id).is_ok()
+    });
+    crate::components::merge_sections(&mut active_auth, pulled_auth);
+    crate::components::merge_sections(&mut active_auth, returned_auth);
+    crate::components::retain_section_entities(&mut active_auth, |eid| {
+        entities.binary_search_by_key(&eid, |e| e.id).is_ok()
+    });
     let after = Snapshot {
         tick: before.tick,
         time_ms: before.time_ms,
@@ -867,6 +907,8 @@ pub(crate) fn assemble(
         authority: before.authority,
         next_id,
         next_cell,
+        mod_components: active_all,
+        authority_components: active_auth,
         seats_held: before.seats_held,
     };
     Ok((after, reconciled, fallback))
@@ -1605,6 +1647,9 @@ pub struct Announcement {
     pub digests: Digests,
     /// The snapshot's hash right after the install.
     pub after: SnapshotHash,
+    /// Per-section 8-byte BLAKE3 digests of `after.mod_components`, used by
+    /// `check_after` to attribute an install desync to a mod component.
+    pub component_digests: Vec<(String, String, [u8; 8])>,
 }
 
 /// What differs between an announcement and a client's own level or
@@ -1649,8 +1694,11 @@ pub enum Mismatch {
     State {
         module: String,
         cell: Option<CellId>,
+        tick: u64,
         host: SnapshotHash,
         here: SnapshotHash,
+        /// Mod components whose section digest differed from the host's.
+        components: Vec<crate::components::CorruptSection>,
     },
 }
 
@@ -1690,23 +1738,37 @@ impl fmt::Display for Mismatch {
             Mismatch::State {
                 module,
                 cell,
+                tick,
                 host,
                 here,
-            } => match cell {
-                Some(cell) => write!(
-                    f,
-                    "state after the install of {module} (cell {}): host {}, here {}",
-                    cell.0,
-                    host.short(),
-                    here.short()
-                ),
-                None => write!(
-                    f,
-                    "state after the install of {module}: host {}, here {}",
-                    host.short(),
-                    here.short()
-                ),
-            },
+                components,
+            } => {
+                match cell {
+                    Some(cell) => write!(
+                        f,
+                        "state after the install of {module} (cell {}, tick {tick}): host {}, here {}",
+                        cell.0,
+                        host.short(),
+                        here.short()
+                    )?,
+                    None => write!(
+                        f,
+                        "state after the install of {module} (tick {tick}): host {}, here {}",
+                        host.short(),
+                        here.short()
+                    )?,
+                }
+                if !components.is_empty() {
+                    f.write_str("; mod component mismatch: ")?;
+                    for (idx, bad) in components.iter().enumerate() {
+                        if idx > 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(f, "{}/{}", bad.mod_id, bad.component_id)?;
+                    }
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -1735,6 +1797,17 @@ impl Announcement {
     /// `arrival`) after tick `after.tick`.
     pub fn new(level: &Level, arrival: Option<&str>, after: &Snapshot) -> Option<Announcement> {
         let module = level.module()?;
+        let component_digests = after
+            .mod_components
+            .iter()
+            .map(|s| {
+                (
+                    s.mod_id.clone(),
+                    s.component_id.clone(),
+                    crate::components::section_digest(s.size, &s.rows),
+                )
+            })
+            .collect();
         Some(Announcement {
             game: module.game.clone(),
             module: module.name.clone(),
@@ -1744,6 +1817,7 @@ impl Announcement {
             players: module.players,
             digests: level.digests().clone(),
             after: after.hash(),
+            component_digests,
         })
     }
 
@@ -1796,11 +1870,49 @@ impl Announcement {
         if here == self.after {
             Ok(())
         } else {
+            let here_digests: Vec<(String, String, [u8; 8])> = after
+                .mod_components
+                .iter()
+                .map(|s| {
+                    (
+                        s.mod_id.clone(),
+                        s.component_id.clone(),
+                        crate::components::section_digest(s.size, &s.rows),
+                    )
+                })
+                .collect();
+            let mut components = Vec::new();
+            for (mod_id, component_id, host_digest) in &self.component_digests {
+                let matched = here_digests
+                    .iter()
+                    .find(|(m, c, _)| m == mod_id && c == component_id)
+                    .is_some_and(|(_, _, d)| d == host_digest);
+                if !matched {
+                    components.push(crate::components::CorruptSection {
+                        mod_id: mod_id.clone(),
+                        component_id: component_id.clone(),
+                    });
+                }
+            }
+            for (mod_id, component_id, _) in &here_digests {
+                let on_host = self
+                    .component_digests
+                    .iter()
+                    .any(|(m, c, _)| m == mod_id && c == component_id);
+                if !on_host {
+                    components.push(crate::components::CorruptSection {
+                        mod_id: mod_id.clone(),
+                        component_id: component_id.clone(),
+                    });
+                }
+            }
             Err(Mismatch::State {
                 module: self.module.clone(),
                 cell: after.place.as_ref().map(|place| place.cell),
+                tick: after.tick,
                 host: self.after,
                 here,
+                components,
             })
         }
     }
@@ -1838,6 +1950,15 @@ impl Announcement {
             }
         }
         out.bytes(&self.after.0);
+        out.u16(
+            u16::try_from(self.component_digests.len())
+                .expect("fewer than 2^16 component sections"),
+        );
+        for (mod_id, component_id, digest) in &self.component_digests {
+            out.string(mod_id);
+            out.string(component_id);
+            out.bytes(digest);
+        }
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Announcement, DecodeError> {
@@ -1848,34 +1969,77 @@ impl Announcement {
     }
 
     pub(crate) fn read(input: &mut Reader) -> Result<Announcement, DecodeError> {
-        input.header(MAGIC, VERSION)?;
-        Ok(Announcement {
-            game: input.string()?,
-            module: input.string()?,
-            arrival: input.string()?,
-            tick: input.u64()?,
-            seats: input.u8()?,
-            players: input.u8()?,
-            digests: Digests {
-                module: input.array()?,
-                collision: input.string()?,
-                anims: input.array()?,
-                nav: read_fixed(input, &[0; 32], |input| input.array(), "nav flag")?,
-                scripts: {
-                    let at = input.at();
-                    match input.u8()? {
-                        0 => None,
-                        1 => Some(Box::new(LibraryDigests {
-                            whole: input.array()?,
-                            code: input.array()?,
-                            text: input.array()?,
-                            voices: input.array()?,
-                        })),
-                        _ => return Err(input.invalid("scripts flag", at)),
-                    }
-                },
+        Announcement::read_inner(input, false)
+    }
+
+    /// Reads an announcement of either the previous version (v5) or the
+    /// current version, for converted replay checking (`Recording::decode_converting`).
+    pub(crate) fn read_converting(input: &mut Reader) -> Result<Announcement, DecodeError> {
+        Announcement::read_inner(input, true)
+    }
+
+    fn read_inner(input: &mut Reader, converting: bool) -> Result<Announcement, DecodeError> {
+        let version = if converting {
+            let at = input.at();
+            let magic = input.take(MAGIC.len())?;
+            if magic != MAGIC {
+                return Err(input.invalid("announcement magic", at));
+            }
+            let ver = input.u32()?;
+            if !(5..=VERSION).contains(&ver) {
+                return Err(input.invalid("announcement version", at));
+            }
+            ver
+        } else {
+            input.header(MAGIC, VERSION)?;
+            VERSION
+        };
+        let game = input.string()?;
+        let module = input.string()?;
+        let arrival = input.string()?;
+        let tick = input.u64()?;
+        let seats = input.u8()?;
+        let players = input.u8()?;
+        let digests = Digests {
+            module: input.array()?,
+            collision: input.string()?,
+            anims: input.array()?,
+            nav: read_fixed(input, &[0; 32], |input| input.array(), "nav flag")?,
+            scripts: {
+                let at = input.at();
+                match input.u8()? {
+                    0 => None,
+                    1 => Some(Box::new(LibraryDigests {
+                        whole: input.array()?,
+                        code: input.array()?,
+                        text: input.array()?,
+                        voices: input.array()?,
+                    })),
+                    _ => return Err(input.invalid("scripts flag", at)),
+                }
             },
-            after: SnapshotHash(input.array()?),
+        };
+        let after = SnapshotHash(input.array()?);
+        let mut component_digests = Vec::new();
+        if version >= VERSION {
+            let count = usize::from(input.u16()?);
+            for _ in 0..count {
+                let mod_id = input.string()?;
+                let component_id = input.string()?;
+                let digest: [u8; 8] = input.array()?;
+                component_digests.push((mod_id, component_id, digest));
+            }
+        }
+        Ok(Announcement {
+            game,
+            module,
+            arrival,
+            tick,
+            seats,
+            players,
+            digests,
+            after,
+            component_digests,
         })
     }
 }

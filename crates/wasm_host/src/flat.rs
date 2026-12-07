@@ -8,11 +8,11 @@
 
 use std::mem::{offset_of, size_of};
 
-use mod_abi::wasm::StatusStep;
+use mod_abi::wasm::{ComponentRowHeader, ComponentStep, StatusStep};
 use mod_abi::{
-    ActionCtx, AiSeen, AiView, CastCtx, DamageCtx, DamageMod, DeliveryKind, EffectCmd, EffectCmds,
-    LastingView, MOST_EFFECT_CMDS, MOST_TACTIC_BIDS, MoveActor, MoveMod, SourceKind, StatDelta,
-    StatusEntry, StatusRequest, TacticBid, TacticBids,
+    ActionCtx, AiSeen, AiView, CastCtx, CompHeader, CompWriteHeader, DamageCtx, DamageMod,
+    DeliveryKind, EffectCmd, EffectCmds, LastingView, MOST_EFFECT_CMDS, MOST_TACTIC_BIDS,
+    MoveActor, MoveMod, SourceKind, StatDelta, StatusEntry, StatusRequest, TacticBid, TacticBids,
 };
 
 /// A value the host writes into a guest's memory.
@@ -174,7 +174,29 @@ macro_rules! flat {
     };
 }
 
-flat!(put DamageCtx { now_ms, attacker, target, damage, source, delivery, damage_type });
+flat!(put DamageCtx {
+    now_ms,
+    attacker,
+    target,
+    damage,
+    spell,
+    source,
+    delivery,
+    damage_type,
+    lasting_count,
+    comp_count,
+    reserved,
+    pad
+});
+flat!(put CompHeader { entity, comp_index, len });
+flat!(CompWriteHeader {
+    comp_index,
+    len,
+    op,
+    pad
+});
+flat!(put ComponentStep { now_ms, dt_ms, comp_index, count, stride, reserved, pad });
+flat!(ComponentRowHeader { entity, len, flags });
 flat!(put CastCtx { now_ms, at, caster, target, caught, row, caught_count });
 flat!(put AiSeen {
     id,

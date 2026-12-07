@@ -721,6 +721,7 @@ fn named_difference() -> Check {
             scripts: Some(Box::new(host)),
         },
         after: crate::snapshot::SnapshotHash([3; 32]),
+        component_digests: Vec::new(),
     };
     let carried =
         crate::install::Announcement::decode(&announced.encode()).ok() == Some(announced.clone());

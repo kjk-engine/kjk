@@ -204,14 +204,8 @@ pub fn checkpoints_dir(recording: &str) -> String {
 /// The outcome of replaying one recording in `--converted` mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConvertedOutcome {
-    Same {
-        ticks: u64,
-        checkpoints: usize,
-    },
-    Diverged {
-        tick: Option<u64>,
-        detail: String,
-    },
+    Same { ticks: u64, checkpoints: usize },
+    Diverged { tick: Option<u64>, detail: String },
     MissingCheckpoints,
 }
 

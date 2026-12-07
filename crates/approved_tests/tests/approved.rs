@@ -8708,6 +8708,39 @@ fn restore_from_matches_from_snapshot() {
             );
         }
     }
+
+    // Phase 2B.3: `restore_from` replaces mod component tables rather than
+    // merging into them, so rows written after the target snapshot disappear.
+    let mut comp_hooks = sim::hooks::Hooks::default();
+    comp_hooks.components.push(sim::hooks::ComponentDescriptor {
+        mod_id: "rewind-test".into(),
+        component_id: "mark".into(),
+        size: sim::hooks::ComponentSize::Fixed(4),
+        sync: sim::hooks::ComponentSync::AllPeers,
+        mod_index: 0,
+        local_index: 0,
+    });
+    live.restore_from(&snap_arena, &arena)
+        .expect("restore arena");
+    live.set_hooks(comp_hooks);
+    let first_id = snap_arena.entities[0].id;
+    let second_id = snap_arena.entities[1].id;
+    live.mod_components_mut()
+        .set(0, first_id, 0x11223344u32.to_le_bytes().to_vec());
+    let snap_with_first = live.snapshot();
+    live.mod_components_mut()
+        .set(0, second_id, 0x55667788u32.to_le_bytes().to_vec());
+    live.restore_from(&snap_with_first, &arena)
+        .expect("rewind to snap_with_first");
+    assert_eq!(
+        live.snapshot().mod_components,
+        snap_with_first.mod_components,
+        "restore_from must replace mod component tables without keeping stale rows"
+    );
+    assert!(
+        live.mod_components().get(0, second_id).is_none(),
+        "stale row on second_id must be cleared on rewind"
+    );
 }
 
 /// Phase 1 bandwidth and single-MTU framing budget: in 3-player co-op fight

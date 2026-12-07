@@ -1021,12 +1021,16 @@ impl ModKeyMap {
             .enumerate()
             .filter_map(|(idx, (_, binding))| {
                 let binding = binding.as_ref()?;
-                let outdone = self.entries.iter().filter_map(|(_, b)| b.as_ref()).any(|other| {
-                    other.input == binding.input
-                        && other.mods != binding.mods
-                        && other.mods.covers(binding.mods)
-                        && live(other).0
-                });
+                let outdone = self
+                    .entries
+                    .iter()
+                    .filter_map(|(_, b)| b.as_ref())
+                    .any(|other| {
+                        other.input == binding.input
+                            && other.mods != binding.mods
+                            && other.mods.covers(binding.mods)
+                            && live(other).0
+                    });
                 let (on, went) = if outdone {
                     (false, false)
                 } else {
@@ -2275,10 +2279,7 @@ impl Settings {
                 .entries
                 .iter()
                 .map(|entry| {
-                    let default = entry
-                        .default_key
-                        .as_deref()
-                        .and_then(mod_key_binding);
+                    let default = entry.default_key.as_deref().and_then(mod_key_binding);
                     let binding = match self.values.get(&entry.setting_key) {
                         Some(key) if key == UNBOUND => None,
                         Some(key) => Binding::named(key).or(default),
@@ -2793,11 +2794,7 @@ impl Plugin for SettingsPlugin {
 }
 
 /// The settings as the screens show them.
-fn show(
-    settings: Res<Settings>,
-    mod_inputs: Option<Res<ActiveModInputs>>,
-    ui: Option<ResMut<Ui>>,
-) {
+fn show(settings: Res<Settings>, mod_inputs: Option<Res<ActiveModInputs>>, ui: Option<ResMut<Ui>>) {
     if let Some(mut ui) = ui {
         let empty = session::mod_hooks::ModInputs::default();
         let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
@@ -2829,11 +2826,7 @@ impl Settings {
         self.shown_with_mods(ui, &session::mod_hooks::ModInputs::default());
     }
 
-    pub(crate) fn shown_with_mods(
-        &self,
-        ui: &mut Ui,
-        mod_inputs: &session::mod_hooks::ModInputs,
-    ) {
+    pub(crate) fn shown_with_mods(&self, ui: &mut Ui, mod_inputs: &session::mod_hooks::ModInputs) {
         let shown = self.values_shown();
         if ui.vm.settings != shown {
             ui.vm.settings = shown;

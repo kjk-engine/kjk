@@ -724,6 +724,8 @@ impl Restore<'_> {
                 entities,
                 spawned: Vec::new(),
                 roster: Some(roster),
+                mod_components: Vec::new(),
+                authority_components: Vec::new(),
             });
             self.state.spawned.insert(module.clone());
         }
