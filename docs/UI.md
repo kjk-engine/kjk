@@ -639,8 +639,10 @@ no text until the next line), and the
 cinematic overlay keeps only the voice. A message longer than its box is
 cut.
 
-Real time: nothing pauses. The character idles under a screen and can be
-hurt; death closes every screen. One exception keeps the scripts as the
+Real time: in a game others can join, nothing pauses. The character idles
+under a screen and can be hurt; death closes every screen. A game played
+alone holds the world while any menu is open, except a computer's screen
+and pazaak (`sim_host::menu_holds_world`). One exception keeps the scripts as the
 games run them: both games pause while their upgrade bench is up, so a
 script that shows the bench and then delays code (`DelayCommand`) means
 that code to run after the bench. The code that script delays from then
@@ -708,7 +710,9 @@ Running and checking:
   players N ranks.
 - Console verbs: `ui open <screen>`, `ui show <layout>`, `ui capture NAME [FOLDER]`
   (the view model of that moment as a capture of play; "Captures of play"
-  below), `ui press <TAG>`,
+  below), `ui press <TAG>` (`ui press <TAG> 300ms`: that long after the
+  command, so a `film` that follows it films the press. With no screen
+  open, the press is dropped and the console says so),
   `ui nav up|down|left|right|activate`, `ui type <text>`, `ui back`,
   `ui close`, `ui security [spike]`, `ui use TAG open|close|talk|use` (a
   Use of the nearest object so tagged), `ui wear TEMPLATE` and `ui unwear
@@ -751,6 +755,9 @@ Running and checking:
 - `kjk gui probes` runs the checks the approved test `gui_layouts` asserts.
   `kjk gui render k1 <layout>` draws one layout; `kjk gui sweep` paints
   every layout of each install; `kjk gui sheet` makes a contact sheet.
+  `kjk gui monkey k1` sends random input to the graphics menu from fixed
+  seeds and checks the rules of its flow after every step
+  (`--first`, `--seeds`, `--steps`).
 - **Control trees** is described in docs/UI-CATALOGUE.md, "Control trees".
 - **UI catalogue** is described in docs/UI-CATALOGUE.md.
 - **Captures of play** is described in docs/UI-CATALOGUE.md, "Captures of play".
@@ -772,7 +779,8 @@ Running and checking:
   mouse's sensitivity and buttons, key mapping, the
   four volumes (`SOUND.md`), and the graphics (`game::display`):
   brightness (a gamma over the whole frame in `ui_composite`, a half to
-  twice, 1 in the middle), the screen resolution (`optresolution`: windows
+  twice, 1 in the middle), the screen resolution (the graphics menu's
+  Window Mode and Resolution rows, `screens::graphics`: windows
   of common sizes that fit the screen, largest first, borderless, and, on
   Linux only, the screen's own fullscreen modes; sizes in the screen's
   pixels; the window's present one chosen). On Windows and macOS the list
@@ -783,13 +791,22 @@ Running and checking:
   switch, the game stopped answering, and the player could not get back to
   the desktop without turning the PC off. Borderless changes no mode and
   is not topmost. A change of display is put to the window once, after its
-  screen is known. The graphics page also has the advanced page's
-  anti-aliasing (off, 2x, 4x, on every
-  camera drawing to the window; TAA, kjk's own upscaler at Quality,
-  Balanced, Performance and Ultra Performance (`game::upscale`), and DLAA
-  and DLSS's four qualities
-  where the build has DLSS and the card offers it, `game::temporal`,
-  README.md), Lighting and v-sync, with Cancel. A row of the
+  screen is known. The graphics page also has the anti-aliasing, Lighting
+  and v-sync, with Cancel. The anti-aliasing is two rows on the Quality
+  tab (`display.msaa`, `game::temporal`, README.md). Anti-Aliasing chooses
+  the method. Off, 2x and 4x take that many samples on every camera
+  drawing to the window. TAA, FSR, DLAA and DLSS blend frames together.
+  FSR is AMD's FSR 3.1 upscaler, offered on every card in a build with
+  FSR. DLAA and DLSS are offered where the build has DLSS and the card
+  offers it. FSR comes after TAA in the list because both work on every
+  card. Upscaling Quality chooses the tier of TAA, FSR or DLSS: Native,
+  Quality, Balanced, Performance or Ultra Performance. TAA below Native is
+  kjk's own upscaler (`game::upscale`). DLSS has no Native and shows
+  Quality in its place. The tier is kept between TAA, FSR and DLSS. A
+  Native that TAA or FSR had comes back after a trip through DLSS. When
+  FSR fails in a run, the game draws with TAA at the same tier. The
+  Anti-Aliasing row then reads "FSR (failed)", and the description of
+  both rows says which TAA draws instead (`ViewModel::fsr_failed`). A row of the
   resolution list is chosen by a click, or by Enter or the pad's A. The
   pointer passing over a row does not choose it. This is a deliberate
   difference from KOTOR 2's other lists, where the row under the pointer is
@@ -820,9 +837,23 @@ Running and checking:
   On darkens the room's light in corners and where characters and objects
   stand close to each other, to walls or to the floor
   (`game::ambient_occlusion`, LIGHTING-PLAN.md). It needs Enhanced lighting,
-  and TAA, DLSS or kjk's own upscaler. Under Classic lighting or
+  and TAA, FSR, DLAA, DLSS or kjk's own upscaler. Under Classic lighting or
   multisampling it has no effect. KOTOR 2 has no such option, so this is
   also a deliberate change.
+  During play, the graphics menu is a datapad docked to the window's left
+  edge, and the world shows to its right (`game::ui_view::rest_scene`).
+  While the machine keeps up, the world beside the datapad is drawn on
+  every frame, as in play. In a game played alone, play stands still
+  while the datapad is open, as under any menu. The world rests only when
+  a frame that draws it takes more than 40 ms. That time is the middle
+  time of the last 15 frames that drew the world, or of as many as last
+  0.5 seconds. A resting world shows
+  its last frame as a still. It is drawn again as rarely as keeps it to
+  10% of the time, and no more often than 4 times a second. It goes live
+  again once its frames take less than 30 ms. A change can make the frames
+  that draw the world at least twice as slow as when the menu opened. The
+  game then asks "Keep these settings?" and puts the change back after 15
+  seconds without an answer (`game::graphics_guard`).
   Greyed: texture quality,
   the advanced sound page, the feedback list,
   difficulty, auto level-up, autosave and the minigames' axis. `dump`'s

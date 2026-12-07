@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::camera::{
-    ClearColorConfig, OrthographicProjection, Projection, RenderTarget, ScalingMode,
+    ClearColorConfig, OrthographicProjection, Projection, RenderTarget, ScalingMode, SubCameraView,
 };
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
@@ -114,6 +114,10 @@ pub struct Ui {
     pub(crate) all_saves: Vec<(vfs::Game, ui::vm::SaveView)>,
     /// The campaign `vm.saves` was last filtered for.
     pub(crate) saves_for: Option<vfs::Game>,
+    /// The player pressed a key, a pad's button, the mouse's button or its
+    /// wheel this frame, typed, or holds the mouse's button down
+    /// (`rest_scene`).
+    pressed: bool,
 }
 
 /// The floating target block and the words floating over creatures. Both
@@ -174,6 +178,7 @@ impl Ui {
             photo: None,
             all_saves: Vec::new(),
             saves_for: None,
+            pressed: false,
         }
     }
 
@@ -385,6 +390,10 @@ impl Drawn {
 /// How many frames the screens' image is drawn after a change.
 const REDRAWN: u8 = 3;
 
+/// The name of the layer of the page that fades over the datapad as it
+/// leaves for play (`ui::motion`). No screen of the stack has this name.
+const PAGE_FADING: &str = "page_fading";
+
 pub struct UiViewPlugin {
     assets: std::sync::Mutex<Option<GuiAssets>>,
     pending: std::sync::Mutex<Option<std::thread::JoinHandle<Result<GuiAssets, String>>>>,
@@ -492,6 +501,7 @@ impl Plugin for UiViewPlugin {
             UiMaterialPlugin,
             UiCompositePlugin,
             crate::gui_scene::GuiScenePlugin,
+            crate::graphics_guard::GraphicsGuardPlugin,
         ))
         .insert_resource(Ui::new(stack, assets, vm, headless))
         .init_resource::<crate::progress::SummaryHold>()
@@ -516,6 +526,8 @@ impl Plugin for UiViewPlugin {
                 sync_switch,
                 rest_screens,
                 rest_scene,
+                shift_scene,
+                datapad_art,
             )
                 .chain()
                 .in_set(Stepped)
@@ -730,7 +742,8 @@ fn requests(
                     Err(why) => warn!(target: "console", "ui capture: {why}"),
                 }
             }
-            ["press", tag] => ui.stack.press(tag),
+            ["press", tag] => press(&mut ui.stack, tag, None),
+            ["press", tag, after] => press(&mut ui.stack, tag, Some(after)),
             ["double", tag, row] => match row.parse() {
                 Ok(row) => ui.stack.double(tag, row),
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),
@@ -883,6 +896,32 @@ fn requests(
             other => warn!(target: "console", "ui: {other:?} is not a ui request"),
         }
     }
+}
+
+/// The console's `ui press TAG [AFTER]`: `tag` pressed on the top screen
+/// next frame, or after the time `after` names, such as 300ms.
+pub(crate) fn press(stack: &mut ui::screen::Stack, tag: &str, after: Option<&str>) {
+    let kept = match after.map(|after| (after, seconds(after))) {
+        None => stack.press(tag),
+        Some((_, Some(seconds))) => stack.press_after(tag, seconds),
+        Some((after, None)) => {
+            warn!(target: "console", "ui press: {after} is not a time like 300ms");
+            return;
+        }
+    };
+    if !kept {
+        warn!(target: "console", "ui press {tag}: no menu is open, so the press is dropped");
+    }
+}
+
+/// A time such as `300ms` or `1.5s`, in seconds.
+pub(crate) fn seconds(word: &str) -> Option<f32> {
+    let (number, scale) = match word.strip_suffix("ms") {
+        Some(number) => (number, 0.001),
+        None => (word.strip_suffix('s')?, 1.0),
+    };
+    let value: f32 = number.parse().ok()?;
+    (value.is_finite() && value >= 0.0).then_some(value * scale)
 }
 
 /// The body of the HUD's `n`th portrait (`MemberView::id`), as the
@@ -1090,6 +1129,12 @@ fn step(
         );
     }
     ui.stack.veil_world = presented.is_some();
+    ui.pressed = !input.keys.is_empty()
+        || !input.raw.is_empty()
+        || !input.text.is_empty()
+        || input.click
+        || input.held
+        || input.wheel != 0.0;
     let frame = match &mut ui.assets {
         Some(assets) => ui.stack.step(assets, &ui.vm, &input),
         None => Default::default(),
@@ -1145,6 +1190,7 @@ fn step(
         );
     }
     let mut layers = frame.layers;
+    let mut page_fading_over_datapad = frame.over;
     // The floating target block holds its place under a free pointer
     // (`hud::FloatHold`).
     let free = cursors.iter().next().is_some_and(|cursor| cursor.visible);
@@ -1155,13 +1201,22 @@ fn step(
     let mut composed = ui::over_play::Composed::default();
     if presented.is_some() {
         let screens = ui.stack.screens().zip(ui.stack.layouts());
-        let screens = (screens.zip(std::mem::take(&mut layers)))
+        let mut screens: Vec<_> = (screens.zip(std::mem::take(&mut layers)))
             .map(|((screen, layout), list)| ui::over_play::Shown {
                 screen: screen.0.to_string(),
                 layout: layout.to_string(),
                 list,
             })
             .collect();
+        screens.extend(
+            page_fading_over_datapad
+                .take()
+                .map(|list| ui::over_play::Shown {
+                    screen: PAGE_FADING.into(),
+                    layout: String::new(),
+                    list,
+                }),
+        );
         let corner = ui.corner_notices();
         let Ui {
             over,
@@ -1179,7 +1234,11 @@ fn step(
             talking,
             minigame,
             faded,
-            hidden: *hud_hidden,
+            // The HUD hides behind a docked menu, as behind any menu, until
+            // it fades in as the datapad leaves for play.
+            hidden: *hud_hidden
+                || stack.docked_width(window).is_some()
+                    && stack.motion().is_none_or(|motion| motion.hud <= 0.0),
             photo: photo.as_ref(),
             corner,
             clock: stack.clock(),
@@ -1191,8 +1250,18 @@ fn step(
         if let Some(mut frame) = drawing((assets, vm, stack), (*scale_factor, *settings_revision)) {
             composed = over.compose(&mut frame, window, state, screens);
         }
+        if let Some(hud) = stack.motion().map(|motion| motion.hud) {
+            for layer in composed
+                .layers
+                .iter_mut()
+                .filter(|layer| layer.screen == ui::over_play::HUD_LAYER)
+            {
+                ui::motion::fade(&mut layer.list, hud);
+            }
+        }
         layers = composed.layers.drain(..).map(|layer| layer.list).collect();
     }
+    layers.extend(page_fading_over_datapad);
     kotor_hud.0 = composed.hud;
     ui.floating.block_at = composed.block_at;
     ui.floating.shown = composed.hud_shown;
@@ -1535,7 +1604,11 @@ fn corners(quad: &Quad, layer: &DrawList, size: Vec2) -> Option<[([f32; 2], [f32
 /// (`scene::fit_to_gpu`).
 fn upload(assets: &GuiAssets, id: TextureId, images: &mut Assets<Image>) -> Option<Handle<Image>> {
     let pixels = assets.pixels(id)?;
-    let mut mips = mipmaps(pixels.width, pixels.height, &pixels.rgba);
+    let mut mips = if assets.drawn_at_own_size(id) {
+        vec![pixels.rgba.clone()]
+    } else {
+        mipmaps(pixels.width, pixels.height, &pixels.rgba)
+    };
     let (mut width, mut height) = (pixels.width.max(1), pixels.height.max(1));
     let side = crate::scene::texture_side();
     if width.max(height) > side {
@@ -1562,7 +1635,10 @@ fn upload(assets: &GuiAssets, id: TextureId, images: &mut Assets<Image>) -> Opti
         RenderAssetUsages::RENDER_WORLD,
     );
     image.texture_descriptor.mip_level_count = mips.len() as u32;
-    image.data = Some(mips.concat());
+    image.data = Some(match mips.len() {
+        1 => mips.remove(0),
+        _ => mips.concat(),
+    });
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::ClampToEdge,
         address_mode_v: ImageAddressMode::ClampToEdge,
@@ -1641,24 +1717,523 @@ fn rest_screens(
     }
 }
 
+/// The share of the time the world behind a docked menu may take while it
+/// rests, and the shortest time between two of its redraws, in seconds.
+const WORLD_SHARE: f32 = 0.1;
+const WORLD_REFRESH: f32 = 0.25;
+/// How many frames the world is drawn for after a setting or the window
+/// changes while it rests, or once it starts to rest when it was not drawn
+/// the frame before. A game played alone holds the world under a menu
+/// (`sim_host::menu_holds_world`), and in a game others can join a world
+/// seen while the main character waits in a menu changes little. The
+/// frames drawn before therefore stay the temporal anti-aliasing's
+/// history, and it keeps them.
+const WORLD_FRAMES: u8 = 3;
+/// The longest time between two redraws while a change waits for its
+/// shaders to build (`graphics_guard::Measuring::settling`), in seconds.
+const SETTLE_REFRESH: f32 = 0.5;
+const COSTS_KEPT: usize = 5;
+/// A live world starts to rest once its frames take more than
+/// `REST_ABOVE` seconds. A resting world goes live again once its frames
+/// take less than `LIVE_BELOW`. The gap between the two keeps a world near
+/// the line from going back and forth.
+const REST_ABOVE: f32 = 0.040;
+const LIVE_BELOW: f32 = 0.030;
+/// The frames judged are the last `LIVE_FRAMES` that drew the world, or
+/// fewer that last `LIVE_TIME` seconds in all, but never fewer than
+/// `LEAST_LIVE_FRAMES`. Their middle time is judged, so that a few frames
+/// that build shaders do not make the world rest.
+const LIVE_FRAMES: usize = 15;
+const LIVE_TIME: f32 = 0.5;
+const LEAST_LIVE_FRAMES: usize = 5;
+/// How many costs measured while the world rests, since it started to
+/// rest or since the last change, are enough to judge it by.
+const FRESH_COSTS: usize = 3;
+
+/// The world behind a docked menu: whether it is live, and between the
+/// times it is drawn while it rests.
+#[derive(Default)]
+struct WorldRest {
+    /// A frame that draws the world takes too long for it to be live, so
+    /// it rests.
+    slow: bool,
+    /// The times of the last frames that each followed a frame that drew
+    /// the world, in seconds. They are kept in play, while the world is
+    /// live, and while the graphics guard times a resting world.
+    times: Vec<f32>,
+    /// The settings and the window with which the world was last timed too
+    /// slow to be live. The costs measured at rest do not make it live
+    /// again with the same ones.
+    slow_at: Option<Stamp>,
+    /// The world rested in the last frame, so a still of it is kept.
+    resting: bool,
+    /// The seconds since the world was last drawn.
+    since: f32,
+    /// The frames in a row that will draw the world, after a change or a
+    /// redraw at rest.
+    frames_to_draw: u8,
+    /// The last frame drew the world, so this frame's time is the world's.
+    drew_last: bool,
+    /// The times of the frames since the last redraw began, in seconds.
+    cycle: Vec<f32>,
+    /// How many of the frames in `cycle` drew the world.
+    cycle_drawn: usize,
+    /// The seconds a frame that draws the world costs over one that does
+    /// not, as measured in the last `COSTS_KEPT` redraws. Their middle is
+    /// the cost, so that one hitch does not stretch the time between
+    /// redraws.
+    costs: Vec<f32>,
+    /// How many costs were measured since the world started to rest or
+    /// since the last change.
+    fresh: usize,
+    /// The middle time of a frame of the menu alone, in seconds.
+    menu: f32,
+    /// The settings and the window of the last frame. A change to either
+    /// draws the world again.
+    stamp: Stamp,
+}
+
+/// The settings' revision and the window's size in one frame.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Stamp {
+    revision: u32,
+    window: (f32, f32),
+}
+
+/// What changed since the last frame (`WorldRest::note_frame`).
+struct Changed {
+    settings: bool,
+    window: bool,
+}
+
+impl WorldRest {
+    /// One frame of a docked world the guard does not keep live
+    /// (`rest_scene`): whether the world is drawn, whether the frame is
+    /// kept as the still, and whether the still is shown. `moving` says the
+    /// menu moves, `pressed` that a key or button is down, then whether
+    /// the world is timed or its shaders settle, and whether the settings
+    /// or the window changed this frame. A frame drawn after the window
+    /// changed is always kept, so a still of the window's size exists before
+    /// a press stops the drawing.
+    fn rest_frame(
+        &mut self,
+        dt: f32,
+        moving: bool,
+        pressed: bool,
+        (timing, settling): (bool, bool),
+        (revised, resized): (bool, bool),
+    ) -> (bool, bool, bool) {
+        self.since += dt;
+        if self.resting {
+            self.cycle.push(dt);
+            if self.drew_last {
+                self.cycle_drawn += 1;
+            }
+        }
+        let unkept = !self.resting || resized;
+        let interval = if settling {
+            self.interval().min(SETTLE_REFRESH)
+        } else {
+            self.interval()
+        };
+        if unkept || revised {
+            self.frames_to_draw = if self.drew_last && !revised && !resized {
+                1
+            } else {
+                WORLD_FRAMES
+            };
+        } else if self.frames_to_draw == 0 && !moving && (timing || self.since >= interval) {
+            self.frames_to_draw = 1;
+        }
+        let drawn = self.frames_to_draw > 0 && (unkept || !pressed && !moving);
+        if drawn {
+            if !self.drew_last {
+                self.close_cycle();
+            }
+            self.frames_to_draw -= 1;
+            self.since = 0.0;
+        }
+        self.resting = true;
+        self.drew_last = drawn;
+        (
+            drawn,
+            drawn && (self.frames_to_draw == 0 || moving || unkept),
+            !drawn,
+        )
+    }
+
+    /// Notes a frame that took `dt` seconds, and returns what changed
+    /// since the last one. A frame is timed when the frame before it drew
+    /// the world. It is not timed when the world rests beside the menu and
+    /// the graphics guard does not time it. The frames timed are forgotten
+    /// while a change waits for its shaders.
+    fn note_frame(
+        &mut self,
+        dt: f32,
+        stamp: Stamp,
+        docked: bool,
+        measuring: &crate::graphics_guard::Measuring,
+    ) -> Changed {
+        let changed = Changed {
+            settings: self.stamp.revision != stamp.revision,
+            window: self.stamp.window != stamp.window,
+        };
+        if changed.settings || changed.window {
+            self.stamp = stamp;
+            self.times.clear();
+            self.fresh = 0;
+        }
+        if measuring.settling || docked && self.slow && !measuring.timing {
+            self.times.clear();
+        } else if self.drew_last {
+            if self.times.len() >= LIVE_FRAMES {
+                self.times.remove(0);
+            }
+            self.times.push(dt);
+        }
+        changed
+    }
+
+    /// Whether the world is live, after the frames timed and the costs
+    /// measured so far.
+    fn judge(&mut self) -> bool {
+        let timed = self.times.len() >= LEAST_LIVE_FRAMES
+            && (self.times.len() >= LIVE_FRAMES || self.times.iter().sum::<f32>() >= LIVE_TIME);
+        let frame = timed.then(|| crate::graphics_guard::median(&self.times));
+        let now = Some(self.stamp);
+        if !self.slow {
+            if frame.is_some_and(|frame| frame > REST_ABOVE) {
+                self.slow = true;
+                self.slow_at = now;
+                self.fresh = 0;
+                self.times.clear();
+            }
+        } else if frame.is_some_and(|frame| frame < LIVE_BELOW)
+            || self.slow_at != now && self.estimate().is_some_and(|frame| frame < LIVE_BELOW)
+        {
+            self.slow = false;
+            self.times.clear();
+        } else if frame.is_some() {
+            self.slow_at = now;
+        }
+        !self.slow
+    }
+
+    /// The seconds a frame that draws the world takes, as the menu alone
+    /// and the costs measured since the world started to rest or since the
+    /// last change, once there are `FRESH_COSTS` of them.
+    fn estimate(&self) -> Option<f32> {
+        let fresh = self.costs.len().checked_sub(FRESH_COSTS)?;
+        (self.fresh >= FRESH_COSTS)
+            .then(|| self.menu + crate::graphics_guard::median(&self.costs[fresh..]))
+    }
+
+    /// Forgets the still and the redraws of a resting world.
+    fn stop_resting(&mut self) {
+        self.resting = false;
+        self.since = 0.0;
+        self.frames_to_draw = 0;
+        self.cycle.clear();
+        self.cycle_drawn = 0;
+    }
+
+    /// Measures `cost` from the frames since the last redraw began, as the
+    /// time they took over as many frames of the menu alone. The menu
+    /// alone is their middle time. The cost is measured over all of them,
+    /// because a frame that the GPU draws late holds back a later frame
+    /// rather than its own.
+    fn close_cycle(&mut self) {
+        let cycle = std::mem::take(&mut self.cycle);
+        let drawn = std::mem::take(&mut self.cycle_drawn);
+        if drawn == 0 || drawn * 2 > cycle.len() {
+            return;
+        }
+        let menu = crate::graphics_guard::median(&cycle);
+        let extra = (cycle.iter().sum::<f32>() - menu * cycle.len() as f32).max(0.0);
+        if self.costs.len() >= COSTS_KEPT {
+            self.costs.remove(0);
+        }
+        self.costs.push(extra / drawn as f32);
+        self.menu = menu;
+        self.fresh += 1;
+    }
+
+    /// The seconds between two redraws at rest: as long as keeps the world
+    /// to `WORLD_SHARE` of the time, and no shorter than `WORLD_REFRESH`.
+    fn interval(&self) -> f32 {
+        (crate::graphics_guard::median(&self.costs) / WORLD_SHARE).max(WORLD_REFRESH)
+    }
+}
+
 /// The 3D world's scene camera rests while an opaque full-screen menu covers
-/// the entire viewport (and pipeline warm-up is not running).
+/// the entire viewport (and pipeline warm-up is not running). Beside a menu
+/// docked to the window's edge, the world shows. The menu and the world
+/// share each frame, so a frame that draws the world takes the world's
+/// time.
+///
+/// The world beside a docked menu is live while the machine keeps up: it
+/// is drawn on every frame, as in play, with nothing skipped. It rests only
+/// when drawing it on every frame would make the menu sluggish. It starts
+/// to rest when the middle time of its last frames is over 40 ms, and goes
+/// live again when it is under 30 ms (`WorldRest::judge`). The frames
+/// judged are the last 15 that drew the world, or as many as last 0.5
+/// seconds, and at least 5. The frames of play before the menu opened count
+/// too. After a setting or the window changes, only the frames drawn with
+/// the change count, and none while the change waits for its shaders. When
+/// the world starts to rest, the last live frame is kept as its still.
+///
+/// While it rests, the window shows the last frame it drew as a still
+/// between the times it is drawn (`UiComposite::show_still`).
+///
+/// - It is drawn one frame at a time, as rarely as keeps its frames to 10%
+///   of the time and no more often than 4 times a second. With a world
+///   frame of 50 ms, it is drawn every 0.5 seconds; with one of 150 ms,
+///   every 1.5 seconds. The menu draws at the display's rate in between.
+///   Each of these frames measures what the world costs, and once 3 of
+///   them say a frame with the world takes less than 30 ms, the world goes
+///   live again. The costs do not make it live again with the settings
+///   and the window with which its frames were last timed too slow.
+/// - After a setting or the window changes, the world is drawn for 3
+///   frames in a row, for the temporal anti-aliasing's history. Then the
+///   graphics guard waits 1 second for the change's shaders, during which
+///   the world is drawn at least twice a second, and times the world for
+///   at most 0.75 seconds (`graphics_guard`). Those frames are judged too,
+///   so a change that makes the world fast makes it live again. The menu
+///   runs at the world's frame rate during those 3 frames and that timing,
+///   and at the display's rate otherwise.
+/// - A frame in which the player pressed a key, a button or the mouse
+///   never draws the world, unless no still is kept yet, so the menu shows
+///   what the press did one frame after it however slowly the world draws.
+///   Nor does a frame in which the player holds the mouse's button down,
+///   so a slider dragged across several values does not draw the world for
+///   each of them. The world is drawn once the button is let go.
+/// - While the datapad moves in or out (`ui::motion`), the world is drawn
+///   once if no still is kept yet, before the page over it fades, and kept
+///   as a still for the rest of the move. The frames left after a change
+///   are drawn once the move ends.
+///
+/// While the camera moves back to the middle as the datapad leaves for
+/// play, the world is drawn each frame.
+#[allow(clippy::too_many_arguments)]
 fn rest_scene(
     ui: Res<Ui>,
+    time: Res<Time<Real>>,
     scene_hold: Option<Res<crate::lifecycle_view::SceneHold>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
+    mut composites: Query<&mut crate::ui_composite::UiComposite>,
+    measuring: Option<Res<crate::graphics_guard::Measuring>>,
+    mut rest: Local<WorldRest>,
 ) {
-    let hide = ui.stack.covers_world() && !scene_hold.is_some_and(|hold| hold.0);
-    let active = !hide;
+    let held = scene_hold.is_some_and(|hold| hold.0);
+    let motion = ui.stack.motion();
+    let docked = !held
+        && ui.stack.docked_width(ui.floating.window).is_some()
+        && !motion.is_some_and(|motion| motion.live());
+    let dt = time.delta_secs();
+    let measuring = measuring
+        .as_deref()
+        .cloned()
+        .unwrap_or(crate::graphics_guard::Measuring {
+            timing: false,
+            settling: false,
+        });
+    let (timing, settling) = (measuring.timing, measuring.settling);
+    let stamp = Stamp {
+        revision: ui.settings_revision,
+        window: ui.floating.window,
+    };
+    let Changed {
+        settings: revised,
+        window: resized,
+    } = rest.note_frame(dt, stamp, docked, &measuring);
+    let (active, keep, still) = if !docked {
+        rest.stop_resting();
+        let active = !(ui.stack.covers_world() && !held);
+        rest.drew_last = active;
+        (active, false, false)
+    } else if rest.judge() {
+        rest.stop_resting();
+        rest.drew_last = true;
+        (true, false, false)
+    } else {
+        rest.rest_frame(
+            dt,
+            motion.is_some(),
+            ui.pressed,
+            (timing, settling),
+            (revised, resized),
+        )
+    };
     for mut camera in &mut cameras {
         if camera.is_active != active {
-            if active && let Some(cut) = temporal_cut.as_deref_mut() {
+            if active
+                && !docked
+                && motion.is_none()
+                && let Some(cut) = temporal_cut.as_deref_mut()
+            {
                 cut.0 = true;
             }
             camera.is_active = active;
         }
     }
+    for mut composite in &mut composites {
+        if composite.keep_world != keep
+            || composite.show_still != still
+            || composite.docked != docked
+        {
+            composite.keep_world = keep;
+            composite.show_still = still;
+            composite.docked = docked;
+        }
+    }
+}
+
+/// The datapad's body is made ahead on another thread when a page that a
+/// screen drawn in the datapad opens from opens during play, on a window
+/// the datapad docks in. It is let go once neither that page nor a screen
+/// drawn in the datapad is open (`ui::components::datapad`).
+fn datapad_art(mut ui: ResMut<Ui>, mut open: Local<bool>) {
+    let open_any = |names: &[&str]| names.iter().any(|name| ui.stack.has(name));
+    let in_game = open_any(&ui::screens::DATAPAD_FROM);
+    let now = in_game || open_any(&ui::screens::IN_DATAPAD);
+    if now == *open {
+        return;
+    }
+    *open = now;
+    let high = (ui.floating.window.1 * ui.scale_factor).round() as u32;
+    let docks = ui::screens::graphics::docks(ui.floating.window, &ui.vm);
+    let Some(assets) = ui.assets.as_mut() else {
+        return;
+    };
+    if now {
+        if in_game && docks {
+            assets.prepare_datapad(high);
+        }
+    } else {
+        assets.release_datapad();
+    }
+}
+
+/// The size of the window the screens were last laid out in, or of the
+/// frame a run with no window draws.
+pub(crate) fn frame_size(ui: &Ui) -> (f32, f32) {
+    ui.floating.window
+}
+
+/// Whether a menu is docked to the window's edge with the world drawn
+/// beside it (`rest_scene`).
+pub(crate) fn world_docked(ui: &Ui) -> bool {
+    ui.stack.docked_width(ui.floating.window).is_some()
+}
+
+/// A scene camera whose view `shift_scene` moved aside.
+#[derive(Component)]
+struct Shifted;
+
+/// How high over the main character's soles the point that `shift_scene`
+/// centres stands, in metres: about the middle of the body.
+const SHIFT_AIM_UP: f32 = 1.0;
+
+/// The scene camera's view moved sideways while a menu is docked to the
+/// window's left edge, so that the main character stands in the middle of
+/// the part of the window left open. Where the character stands on the
+/// screen comes from the camera's own projection, without the shift, so it
+/// holds for any camera: one that keeps the character off centre, over a
+/// shoulder or trailing behind, as well as one that centres it. With no
+/// character followed, the view moves by half the menu's width. The camera
+/// keeps its place and its field of view. It draws the window's part of a
+/// wider view. A camera whose view another system sets is left alone. As
+/// the datapad leaves for play, the view moves back to the middle by the
+/// share its motion gives (`ui::motion::Motion::beside`).
+#[allow(clippy::type_complexity)]
+fn shift_scene(
+    mut commands: Commands,
+    ui: Res<Ui>,
+    shot: Option<Res<crate::play_view::ShotTaken>>,
+    mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
+    mut cameras: Query<
+        (
+            Entity,
+            &mut Camera,
+            &GlobalTransform,
+            &Projection,
+            Has<Shifted>,
+        ),
+        crate::lifecycle_view::SceneCamera,
+    >,
+) {
+    let window = ui.floating.window;
+    let docked = ui.stack.docked_width(window).filter(|width| *width > 0.0);
+    let beside = ui.stack.motion().map_or(1.0, |motion| motion.beside);
+    let aim = shot
+        .as_ref()
+        .filter(|shot| shot.shot.is_some())
+        .map(|shot| crate::scene::game_to_bevy() * (shot.soles + Vec3::Z * SHIFT_AIM_UP));
+    for (entity, mut camera, placed, projection, shifted) in &mut cameras {
+        if camera.sub_camera_view.is_some() && !shifted {
+            continue;
+        }
+        let wanted = docked.map(|docked| {
+            // Where the character stands, in window pixels right of the
+            // middle, as the camera draws it without the shift.
+            let off = aim
+                .and_then(|aim| across(placed, projection, aim, window))
+                .unwrap_or(0.0);
+            let shift = (docked / 2.0 - off) * beside;
+            let scale = 1000.0 / window.1.max(1.0);
+            let size = UVec2::new(
+                (window.0 * scale).round() as u32,
+                (window.1 * scale).round() as u32,
+            );
+            let extra = (shift.abs() * scale).round() as u32;
+            SubCameraView {
+                full_size: UVec2::new(size.x + 2 * extra, size.y),
+                offset: Vec2::new(extra as f32 - (shift * scale).round(), 0.0),
+                size,
+            }
+        });
+        if camera.sub_camera_view == wanted {
+            continue;
+        }
+        if wanted.is_some() != shifted {
+            // A view already moved back to the middle, as the datapad leaves
+            // for play, shows the same once it is no longer moved.
+            let same = wanted.is_none()
+                && (camera.sub_camera_view).is_some_and(|view| view.full_size == view.size);
+            if !same && let Some(cut) = temporal_cut.as_deref_mut() {
+                cut.0 = true;
+            }
+            if wanted.is_some() {
+                commands.entity(entity).insert(Shifted);
+            } else {
+                commands.entity(entity).remove::<Shifted>();
+            }
+        }
+        camera.sub_camera_view = wanted;
+    }
+}
+
+/// How far right of the window's middle a camera placed at `placed` with
+/// a perspective `projection` draws the point `at`, in pixels of a window
+/// `window` large. None for a point behind the camera's near plane, outside
+/// its view, or for another lens.
+fn across(
+    placed: &GlobalTransform,
+    projection: &Projection,
+    at: Vec3,
+    window: (f32, f32),
+) -> Option<f32> {
+    let Projection::Perspective(perspective) = projection else {
+        return None;
+    };
+    let seen = placed.affine().inverse().transform_point3(at);
+    if seen.z > -perspective.near {
+        return None;
+    }
+    let aspect = window.0 / window.1.max(1.0);
+    let ndc = seen.x / -seen.z / ((perspective.fov / 2.0).tan() * aspect);
+    (ndc.abs() <= 1.0).then_some(ndc * window.0 / 2.0)
 }
 
 /// Whether a window `pixels` large is minimized. A minimized window is 0 by
@@ -2101,4 +2676,210 @@ pub fn hide_probes() -> sim::probe::Checks {
             sim::probe::check(!hidden, format!("hidden in a conversation {hidden}"))
         }),
     ]
+}
+
+/// The probes of the choice between a live and a resting world beside a
+/// docked menu (`kjk sim probes`, group "world beside a menu"). The last
+/// ones check that the graphics menu holds the world of a game played
+/// alone, with the "Keep these settings?" box over it too, and never the
+/// world of a game others can join.
+#[cfg(feature = "probes")]
+pub fn world_rest_probes() -> sim::probe::Checks {
+    const NOW: Stamp = Stamp {
+        revision: 1,
+        window: (1920.0, 1080.0),
+    };
+    let start = |slow: bool| WorldRest {
+        slow,
+        stamp: NOW,
+        drew_last: true,
+        ..WorldRest::default()
+    };
+    // Each frame of `ms` milliseconds draws the world. The world is live
+    // after each of them, or not.
+    let run = |rest: &mut WorldRest, ms: &[f32], timing: bool, settling: bool| -> Vec<bool> {
+        ms.iter()
+            .map(|ms| {
+                rest.note_frame(
+                    ms / 1000.0,
+                    NOW,
+                    true,
+                    &crate::graphics_guard::Measuring { timing, settling },
+                );
+                let live = rest.judge();
+                rest.drew_last = true;
+                live
+            })
+            .collect()
+    };
+    let first_rest = |lives: &[bool]| lives.iter().position(|live| !live);
+    let first_live = |lives: &[bool]| lives.iter().position(|live| *live);
+    let playing = ViewModel {
+        hud: Some(Default::default()),
+        ..ViewModel::default()
+    };
+    let mut graphics = Stack::new(ui::screens::open);
+    graphics.open("options_graphics", &playing);
+    let mut keep = Stack::new(ui::screens::open);
+    keep.open("options_graphics", &playing);
+    keep.open(ui::screens::keep_settings::KEEP_SETTINGS, &playing);
+    let mut none = Stack::new(ui::screens::open);
+    none.open("computer", &playing);
+    let holds = |hosting: bool, stack: &Stack| crate::sim_host::menu_holds_world(hosting, stack);
+    let mut checks = vec![
+        ("a resize keeps a still before a press stops the drawing", {
+            let mut rest = WorldRest {
+                resting: true,
+                ..start(true)
+            };
+            let resized = rest.rest_frame(0.016, false, false, (false, false), (false, true));
+            let pressed = rest.rest_frame(0.016, false, true, (false, false), (false, false));
+            sim::probe::check(
+                resized == (true, true, false) && pressed == (false, false, true),
+                format!(
+                    "drawn, kept and still shown after the resize {resized:?}, under the press {pressed:?}"
+                ),
+            )
+        }),
+        ("a world drawn in 20 ms stays live", {
+            let lives = run(&mut start(false), &[20.0; 120], false, false);
+            sim::probe::check(
+                first_rest(&lives).is_none(),
+                format!("first frame at rest {:?}", first_rest(&lives)),
+            )
+        }),
+        ("a world drawn in 70 ms rests within 0.5 seconds", {
+            let lives = run(&mut start(false), &[70.0; 30], false, false);
+            let at = first_rest(&lives);
+            sim::probe::check(
+                at.is_some_and(|at| (LEAST_LIVE_FRAMES - 1..=8).contains(&at)),
+                format!("rests after frame {at:?}"),
+            )
+        }),
+        ("one frame of 500 ms among frames of 20 ms keeps it live", {
+            let mut ms = vec![20.0; 60];
+            ms[10] = 500.0;
+            ms[0] = 500.0;
+            let lives = run(&mut start(false), &ms, false, false);
+            sim::probe::check(
+                first_rest(&lives).is_none(),
+                format!("first frame at rest {:?}", first_rest(&lives)),
+            )
+        }),
+        ("frames that wait for shaders are not judged", {
+            let mut rest = start(false);
+            let mut lives = run(&mut rest, &[400.0; 10], false, true);
+            lives.extend(run(&mut rest, &[20.0; 30], false, false));
+            sim::probe::check(
+                first_rest(&lives).is_none(),
+                format!("first frame at rest {:?}", first_rest(&lives)),
+            )
+        }),
+        ("a world drawn in 35 ms stays as it is, live or resting", {
+            let live = run(&mut start(false), &[35.0; 60], false, false);
+            let resting = run(&mut start(true), &[35.0; 60], true, false);
+            sim::probe::check(
+                first_rest(&live).is_none() && first_live(&resting).is_none(),
+                format!(
+                    "a live world first rests at {:?}, a resting one first goes live at {:?}",
+                    first_rest(&live),
+                    first_live(&resting)
+                ),
+            )
+        }),
+        (
+            "a resting world timed at 25 ms goes live, and not untimed",
+            {
+                let untimed = run(&mut start(true), &[25.0; 60], false, false);
+                let timed = run(&mut start(true), &[25.0; 30], true, false);
+                sim::probe::check(
+                    first_live(&untimed).is_none() && first_live(&timed) == Some(LIVE_FRAMES - 1),
+                    format!(
+                        "untimed it goes live at {:?}, timed at {:?}",
+                        first_live(&untimed),
+                        first_live(&timed)
+                    ),
+                )
+            },
+        ),
+        (
+            "a world that slows from 20 to 45 ms rests, and goes live under 30 ms",
+            {
+                let mut rest = start(false);
+                let fast = run(&mut rest, &[20.0; 30], false, false);
+                let slow = run(&mut rest, &[45.0; 30], false, false);
+                let between = run(&mut rest, &[32.0; 30], true, false);
+                let faster = run(&mut rest, &[28.0; 30], true, false);
+                sim::probe::check(
+                    first_rest(&fast).is_none()
+                        && first_rest(&slow).is_some()
+                        && first_live(&between).is_none()
+                        && first_live(&faster).is_some(),
+                    format!(
+                        "at 20 ms it rests at {:?}, at 45 ms at {:?}; at 32 ms it goes live at {:?}, at 28 ms at {:?}",
+                        first_rest(&fast),
+                        first_rest(&slow),
+                        first_live(&between),
+                        first_live(&faster)
+                    ),
+                )
+            },
+        ),
+        (
+            "the costs at rest make the world live, but not under the settings timed slow",
+            {
+                let measured = |slow_at| {
+                    let mut rest = WorldRest {
+                        slow_at,
+                        costs: vec![0.004; 3],
+                        fresh: 3,
+                        menu: 0.016,
+                        ..start(true)
+                    };
+                    rest.judge()
+                };
+                let same = measured(Some(NOW));
+                let other = measured(Some(Stamp {
+                    revision: NOW.revision - 1,
+                    ..NOW
+                }));
+                sim::probe::check(
+                    !same && other,
+                    format!("live under the settings timed slow {same}, under others {other}"),
+                )
+            },
+        ),
+    ];
+    checks.extend([
+        (
+            "the graphics menu holds the world of a game played alone",
+            sim::probe::check(
+                holds(false, &graphics) && holds(false, &keep),
+                format!(
+                    "the menu {}, with the keep box {}",
+                    holds(false, &graphics),
+                    holds(false, &keep)
+                ),
+            ),
+        ),
+        (
+            "no menu holds the world of a game others can join",
+            sim::probe::check(
+                !holds(true, &graphics) && !holds(true, &keep),
+                format!(
+                    "the menu {}, with the keep box {}",
+                    holds(true, &graphics),
+                    holds(true, &keep)
+                ),
+            ),
+        ),
+        (
+            "a computer's screen leaves the world live",
+            sim::probe::check(
+                !holds(false, &none),
+                format!("held {}", holds(false, &none)),
+            ),
+        ),
+    ]);
+    checks
 }

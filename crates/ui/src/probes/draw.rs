@@ -21,9 +21,12 @@ pub(super) fn rasters() -> Vec<Check> {
     let quarter = DrawList {
         size: (640.0, 480.0),
         fill: false,
+        left: false,
+        centre: None,
         wide: Vec::new(),
         sized: Vec::new(),
         marks: Vec::new(),
+        glass: None,
         quads: vec![white_quad([0.0, 0.0, 320.0, 240.0])],
     };
     let none = |_: TextureId| -> Option<&Pixels> { None::<&Pixels> };
@@ -36,9 +39,12 @@ pub(super) fn rasters() -> Vec<Check> {
     let tinted = DrawList {
         size: (640.0, 480.0),
         fill: false,
+        left: false,
+        centre: None,
         wide: Vec::new(),
         sized: Vec::new(),
         marks: Vec::new(),
+        glass: None,
         quads: vec![Quad {
             texture: TextureId(1),
             color: [1.0, 0.0, 0.0, 1.0],
@@ -48,9 +54,12 @@ pub(super) fn rasters() -> Vec<Check> {
     let clipped = DrawList {
         size: (640.0, 480.0),
         fill: false,
+        left: false,
+        centre: None,
         wide: Vec::new(),
         sized: Vec::new(),
         marks: Vec::new(),
+        glass: None,
         quads: vec![Quad {
             clip: Some([0.0, 0.0, 100.0, 100.0]),
             ..white_quad([0.0, 0.0, 640.0, 480.0])
@@ -65,9 +74,12 @@ pub(super) fn rasters() -> Vec<Check> {
     let turned = |clip: Option<[f32; 4]>| DrawList {
         size: (640.0, 480.0),
         fill: false,
+        left: false,
+        centre: None,
         wide: Vec::new(),
         sized: Vec::new(),
         marks: Vec::new(),
+        glass: None,
         quads: vec![Quad { clip, ..bar }],
     };
     let right = turn([1.0, 0.0], [0.0, 0.0], FRAC_PI_2);

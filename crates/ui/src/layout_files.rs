@@ -48,6 +48,48 @@ pub fn standalone_path(name: &str) -> Option<PathBuf> {
     plain.then(|| folder().join(format!("{file}.toml")))
 }
 
+/// The standalone layouts that the game's own screens draw, as they were
+/// when this was built. A build that runs away from its checkout has no
+/// folder of layout files, and reads these copies instead.
+const BUILT_IN: [(&str, &str); 2] = [
+    (
+        "graphics_datapad",
+        include_str!("../../../data/ui/layouts/graphics_datapad.toml"),
+    ),
+    (
+        "graphics_page",
+        include_str!("../../../data/ui/layouts/graphics_page.toml"),
+    ),
+];
+
+/// The text of the standalone layout `name` (with its `kjk:` prefix), and
+/// the file's name for messages: the checkout's file, or else the copy
+/// built in (`BUILT_IN`). None when the name names neither.
+pub fn standalone_text(name: &str) -> Option<Result<(String, String), String>> {
+    let path = standalone_path(name)?;
+    let label = format!("{}.toml", name.trim_start_matches(PREFIX));
+    if path.exists() {
+        return Some(
+            std::fs::read_to_string(&path)
+                .map(|text| (label.clone(), text))
+                .map_err(|error| format!("{label}: {error}")),
+        );
+    }
+    let built_in = BUILT_IN
+        .iter()
+        .find(|(file, _)| Some(*file) == name.strip_prefix(PREFIX))?;
+    Some(Ok((label, built_in.1.to_string())))
+}
+
+/// Where a standalone layout is placed in the window (`dock` in its file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dock {
+    /// Against the window's left edge, at the window's height. The world
+    /// stays visible to its right: the stack draws no veil, no black bars
+    /// and none of the screens under it.
+    Left,
+}
+
 /// The names that `data/ui/tokens.json` gives colours and fonts. Reading
 /// the file also checks its tokens of kjk's own types (`token_types`).
 #[derive(Debug, Clone, Default)]
@@ -293,6 +335,7 @@ pub struct RootSpec {
     pub like: Option<String>,
     pub border: Option<BorderSpec>,
     pub color: Option<[f32; 3]>,
+    pub dock: Option<Dock>,
 }
 
 /// A layout file, read.
@@ -1110,7 +1153,9 @@ pub fn parse(file: &str, text: &str, tokens: &Tokens) -> Result<File, String> {
         what: "the file".to_string(),
         table: document.as_table(),
     };
-    top.known(&[&["override", "layout", "frame", "root", "control", "repeat"]])?;
+    top.known(&[&[
+        "override", "layout", "frame", "dock", "root", "control", "repeat",
+    ]])?;
     let controls = controls(&document, file, tokens)?;
     match (top.text("override")?, top.text("layout")?) {
         (Some(_), Some(_)) => Err(top.fail("`override` and `layout` are both given")),
@@ -1118,8 +1163,11 @@ pub fn parse(file: &str, text: &str, tokens: &Tokens) -> Result<File, String> {
             "it has neither `override = \"KOTOR LAYOUT\"` nor `layout = \"NAME\"` at its top",
         )),
         (Some(base), None) => {
-            if top.item("root").is_some() || top.item("frame").is_some() {
-                return Err(top.fail("an override has no `root` or `frame`"));
+            if top.item("root").is_some()
+                || top.item("frame").is_some()
+                || top.item("dock").is_some()
+            {
+                return Err(top.fail("an override has no `root`, `frame` or `dock`"));
             }
             Ok(File::Override { base, controls })
         }
@@ -1144,6 +1192,11 @@ pub fn parse(file: &str, text: &str, tokens: &Tokens) -> Result<File, String> {
                     _ => return Err(top.fail("`frame` is [width, height], as [800, 600]")),
                 };
             }
+            root.dock = match top.text("dock")?.as_deref() {
+                None => None,
+                Some("left") => Some(Dock::Left),
+                Some(_) => return Err(top.fail("`dock` is \"left\"")),
+            };
             if let Some(inner) = top.sub("root")? {
                 inner.known(&[&["like", "border", "color"]])?;
                 root.like = inner.text("like")?;
@@ -1219,7 +1272,8 @@ fn fit_inner(control: &mut Control, was: Rect) {
     }
 }
 
-fn find_mut<'g>(controls: &'g mut [Control], tag: &str) -> Option<&'g mut Control> {
+/// The control `tag` among `controls` or inside one of them, to change.
+pub(crate) fn find_mut<'g>(controls: &'g mut [Control], tag: &str) -> Option<&'g mut Control> {
     for control in controls {
         if control.tag.eq_ignore_ascii_case(tag) {
             return Some(control);

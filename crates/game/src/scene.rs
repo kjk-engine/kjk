@@ -1344,6 +1344,8 @@ struct ModeSwapped {
     /// variant while Classic uses `(name, 0)`. Stores optional fallback stock IR
     /// if the texture is not present in `SceneContent`.
     rescaled_diffuse: Option<(String, Option<Arc<TextureIr>>)>,
+    /// It is water whose Classic and Enhanced looks differ.
+    water: bool,
 }
 
 #[derive(Resource, Default)]
@@ -1357,6 +1359,11 @@ pub(crate) struct AnimatedMaterials {
 }
 
 impl AnimatedMaterials {
+    /// Whether the area has water that Modern Water draws.
+    pub(crate) fn has_modern_water(&self) -> bool {
+        self.mode_swapped.iter().any(|swapped| swapped.water)
+    }
+
     /// Takes over the scrolling materials and flip-books `spawner` met.
     pub fn adopt(&mut self, spawner: &mut Spawner) {
         let scrolling = spawner.scrolling.drain(..);
@@ -2933,6 +2940,7 @@ impl<'t> Spawner<'t> {
                 classic_flipbook,
                 enhanced_flipbook,
                 rescaled_diffuse,
+                water: mode_swapped_water,
             });
         }
         let shown = match water {

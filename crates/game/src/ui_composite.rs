@@ -23,7 +23,8 @@ use bevy::render::render_resource::{
     BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment,
     RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
-    ShaderStages, TextureFormat, TextureSampleType, TextureViewId,
+    ShaderStages, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::GpuImage;
@@ -64,14 +65,34 @@ pub struct UiComposite {
     /// world alone with the brightness still applied (a photo mode
     /// screenshot: `photo_mode::bare_shot`).
     pub bare: bool,
+    /// The world drawn this frame is kept as a still, for the frames it
+    /// rests behind a docked menu (`ui_view::rest_scene`).
+    pub keep_world: bool,
+    /// The world is not drawn this frame, and the still kept last shows in
+    /// its place.
+    pub show_still: bool,
+    /// A menu is docked beside the world. The still is kept for as long, and
+    /// freed once no menu is docked.
+    pub docked: bool,
 }
 
 impl UiComposite {
     /// Whether drawing the screens would leave the frame exactly as it is.
     /// That is the case when the screens are left out (`bare`), nothing is
-    /// captured, no transition runs, and the gamma is 1.
+    /// captured, no transition runs, the gamma is 1, and no still is kept or
+    /// shown.
     pub(crate) fn changes_nothing(&self) -> bool {
-        self.bare && !self.capture && self.progress < 0.0 && (self.gamma - 1.0).abs() <= 1e-4
+        self.bare
+            && !self.capture
+            && self.progress < 0.0
+            && (self.gamma - 1.0).abs() <= 1e-4
+            && !self.uses_still()
+    }
+
+    /// Whether this frame keeps or shows the world's still. Only this pass
+    /// can do either, so an earlier pass must not draw the screens.
+    pub(crate) fn uses_still(&self) -> bool {
+        self.keep_world || self.show_still
     }
 
     /// The settings as the shaders read them (`ui_over::screens_over`). They
@@ -102,6 +123,9 @@ impl UiComposite {
             tint: [0.0; 3],
             held: false,
             bare: false,
+            keep_world: false,
+            show_still: false,
+            docked: false,
         }
     }
 }
@@ -224,10 +248,11 @@ pub(crate) fn merge_allowed(has_video_grade: bool) -> bool {
 /// What a pass does with the screens on this frame. `allowed` says whether
 /// it may draw them (`merge_allowed`, and the pass's own conditions). A
 /// camera without `UiComposite`, or whose screens are held back, is left to
-/// the composite's own pass, which then draws nothing.
+/// the composite's own pass, which then draws nothing. A camera that keeps or
+/// shows the world's still is also left to the composite's own pass.
 pub(crate) fn merge_choice(allowed: bool, composite: Option<&UiComposite>) -> Merge {
     match composite {
-        Some(composite) if allowed && !composite.held => {
+        Some(composite) if allowed && !composite.held && !composite.uses_still() => {
             if composite.changes_nothing() {
                 Merge::Nothing
             } else {
@@ -328,6 +353,15 @@ pub(crate) fn write_words(queue: &RenderQueue, buffer: &Buffer, words: &[u32]) {
 struct ViewUiCompositeCache {
     settings_buf: Buffer,
     bind_groups: Vec<([TextureViewId; 3], BindGroup)>,
+    still: Option<Still>,
+}
+
+/// The world as last kept (`UiComposite::keep_world`), as large as the
+/// window's main texture and in its format.
+struct Still {
+    texture: Texture,
+    view: TextureView,
+    filled: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -361,24 +395,67 @@ fn composite(
         return;
     };
     drawn.capture(&mut ctx);
-    let post = target.post_process_write();
     let entry = view_cache
         .entry(view_key)
         .or_insert_with(|| ViewUiCompositeCache {
             settings_buf: settings_buffer(&device, "ui_composite", 32),
             bind_groups: Vec::with_capacity(4),
+            still: None,
         });
+    if composite.docked {
+        let main = target.main_texture();
+        let fits = entry.still.as_ref().is_some_and(|still| {
+            still.texture.size() == main.size() && still.texture.format() == main.format()
+        });
+        if !fits && !composite.keep_world {
+            entry.still = None;
+        } else if !fits {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some("ui_composite_world_still"),
+                size: main.size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: main.format(),
+                usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            entry.still = Some(Still {
+                texture,
+                view,
+                filled: false,
+            });
+        }
+        if composite.keep_world
+            && let Some(still) = entry.still.as_mut()
+        {
+            ctx.command_encoder().copy_texture_to_texture(
+                main.as_image_copy(),
+                still.texture.as_image_copy(),
+                main.size(),
+            );
+            still.filled = true;
+        }
+    } else {
+        entry.still = None;
+    }
+    let post = target.post_process_write();
+    let world = match entry.still.as_ref() {
+        Some(still) if composite.show_still && still.filled => &still.view,
+        _ => post.source,
+    };
     write_words(
         &queue,
         &entry.settings_buf,
         &composite.settings(0.0).map(f32::to_bits),
     );
-    let bindings = cached_bind_group(&mut entry.bind_groups, drawn.key(post.source.id()), || {
+    let bindings = cached_bind_group(&mut entry.bind_groups, drawn.key(world.id()), || {
         device.create_bind_group(
             "ui_composite",
             &cache.get_bind_group_layout(&pipeline.layout),
             &BindGroupEntries::sequential((
-                post.source,
+                world,
                 &drawn.screens.texture_view,
                 &drawn.previous.texture_view,
                 &pipeline.sampler,

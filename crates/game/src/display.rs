@@ -304,7 +304,7 @@ impl Plugin for DisplayPlugin {
         app.init_resource::<Display>()
             .init_resource::<Trial>()
             .init_resource::<ScreenModes>()
-            .add_systems(Update, (alt_enter, offer))
+            .add_systems(Update, (alt_enter, offer, area_has))
             .add_systems(
                 PostUpdate,
                 cameras_in_step.before(bevy::camera::CameraUpdateSystems),
@@ -1174,7 +1174,55 @@ pub(crate) fn choices(monitor: &Monitor, window: &Window, exclusive: bool) -> Ve
     let fullscreen = own
         .into_iter()
         .map(|size| choice(DisplayMode::Fullscreen, Some(size)));
-    windows.chain([borderless]).chain(fullscreen).collect()
+    // A window of a size the list does not have, made so by hand, is
+    // offered too, as the one in use.
+    let own_size = (shown == DisplayMode::Window)
+        .then_some(now)
+        .flatten()
+        .filter(|size| !WINDOWS.contains(&(size.x, size.y)))
+        .map(|size| choice(DisplayMode::Window, Some(size)));
+    own_size
+        .into_iter()
+        .chain(windows)
+        .chain([borderless])
+        .chain(fullscreen)
+        .collect()
+}
+
+/// The one choice of a run with no window: a window as large as the frame
+/// it draws.
+fn headless_choice(frame: (f32, f32)) -> DisplayChoice {
+    let size = UVec2::new(frame.0.round() as u32, frame.1.round() as u32);
+    DisplayChoice {
+        mode: DisplayMode::Window.name().into(),
+        size: size_name(size),
+        label: label(DisplayMode::Window, Some(size)),
+        current: true,
+    }
+}
+
+/// Whether the area being played has water that Modern Water draws and
+/// grass, for the graphics menu's descriptions. Nothing outside an area.
+/// It is looked at only while a screen is open, as nothing else reads it.
+fn area_has(
+    ui: Option<ResMut<Ui>>,
+    scene: Option<Res<crate::scene::SceneContent>>,
+    materials: Option<Res<crate::scene::AnimatedMaterials>>,
+) {
+    let Some(mut ui) = ui.filter(|ui| ui.stack.is_open()) else {
+        return;
+    };
+    let has = scene.map(|scene| ui::vm::AreaHas {
+        water: materials.is_some_and(|materials| materials.has_modern_water()),
+        grass: scene
+            .0
+            .grass
+            .as_ref()
+            .is_some_and(|grass| !grass.patches.is_empty()),
+    });
+    if ui.vm.area_has != has {
+        ui.vm.area_has = has;
+    }
 }
 
 /// The resolution page's choices, for the screen the window is on now. Also
@@ -1209,6 +1257,16 @@ fn offer(
         ui.vm.antialias = crate::temporal::offered(dlss);
     }
     let Ok((window, on)) = windows.single() else {
+        let frame = crate::ui_view::frame_size(&ui);
+        if frame.0 > 0.0
+            && ui
+                .vm
+                .displays
+                .first()
+                .is_none_or(|first| *first != headless_choice(frame))
+        {
+            ui.vm.displays = vec![headless_choice(frame)];
+        }
         return;
     };
     let offered = screen(on, &monitors)
