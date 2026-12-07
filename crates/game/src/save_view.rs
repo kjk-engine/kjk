@@ -10,9 +10,9 @@
 //! it is (`SaveView::from`).
 
 use std::path::PathBuf;
+use std::sync::{Mutex, mpsc};
 
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use ui::intent::{Intent, SessionIntent};
 use ui::vm::SaveView;
 
@@ -143,7 +143,25 @@ struct SavesLoaded {
 }
 
 #[derive(Resource)]
-struct PendingSaves(Task<SavesLoaded>);
+struct PendingSaves {
+    rx: Mutex<mpsc::Receiver<SavesLoaded>>,
+    /// Another save mutation happened while this background scan was in flight;
+    /// re-scan once it finishes so the list never settles on stale state.
+    rerun: bool,
+}
+
+fn spawn_save_scan() -> Mutex<mpsc::Receiver<SavesLoaded>> {
+    // Run on a dedicated short-lived OS thread rather than `AsyncComputeTaskPool`
+    // or `IoTaskPool` so cold save listings never compete with shader compilation
+    // OR Bevy asset loading (critical on 4-core CPUs where `IoTaskPool` has 1 thread).
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("kjk-save-list".into())
+        .spawn(move || {
+            let _ = tx.send(read_all_saves());
+        });
+    Mutex::new(rx)
+}
 
 fn read_all_saves() -> SavesLoaded {
     let root = folder();
@@ -189,11 +207,34 @@ pub(crate) fn refresh(ui: &mut Ui) {
     for why in &loaded.unread {
         warn!(target: "saves", "{why}");
     }
-    if let Some(assets) = ui.assets.as_mut() {
-        ui.vm.new_game = new_game(assets);
-    }
     ui.all_saves = loaded.all_saves;
     show(ui);
+}
+
+/// Refreshes the save list without blocking the main thread during interactive
+/// play (uses a dedicated background thread so neither `AsyncComputeTaskPool`
+/// shader compilation nor `IoTaskPool` asset loading is delayed). Headless and
+/// scripted runs refresh synchronously so scripts observe changes on the same
+/// tick.
+fn schedule_refresh(
+    commands: &mut Commands,
+    ui: &mut Ui,
+    pending: Option<&mut PendingSaves>,
+    headless: Option<&crate::scene::Headless>,
+    scripted: Option<&crate::console_view::Scripted>,
+) {
+    if headless.is_some_and(|h| h.0) || scripted.is_some_and(|s| s.0) {
+        refresh(ui);
+        return;
+    }
+    if let Some(pending) = pending {
+        pending.rerun = true;
+        return;
+    }
+    commands.insert_resource(PendingSaves {
+        rx: spawn_save_scan(),
+        rerun: false,
+    });
 }
 
 /// The screens' list made of the saves of the campaign the menu or the game
@@ -256,20 +297,26 @@ fn start_saves(
     headless: Option<Res<crate::scene::Headless>>,
     scripted: Option<Res<crate::console_view::Scripted>>,
 ) {
-    if headless.is_some_and(|h| h.0) || scripted.is_some_and(|s| s.0) {
-        refresh(&mut ui);
-        return;
-    }
-    let task = AsyncComputeTaskPool::get().spawn(async move { read_all_saves() });
-    commands.insert_resource(PendingSaves(task));
+    schedule_refresh(
+        &mut commands,
+        &mut ui,
+        None,
+        headless.as_deref(),
+        scripted.as_deref(),
+    );
 }
 
 fn poll_saves(mut commands: Commands, mut ui: ResMut<Ui>, pending: Option<ResMut<PendingSaves>>) {
     let Some(mut pending) = pending else {
         return;
     };
-    let Some(loaded) = block_on(poll_once(&mut pending.0)) else {
-        return;
+    let loaded = match pending.rx.lock().map(|rx| rx.try_recv()) {
+        Ok(Ok(loaded)) => loaded,
+        Ok(Err(mpsc::TryRecvError::Empty)) => return,
+        Ok(Err(mpsc::TryRecvError::Disconnected)) | Err(_) => {
+            commands.remove_resource::<PendingSaves>();
+            return;
+        }
     };
     for why in &loaded.unread {
         warn!(target: "saves", "{why}");
@@ -277,7 +324,12 @@ fn poll_saves(mut commands: Commands, mut ui: ResMut<Ui>, pending: Option<ResMut
     let ui = &mut *ui;
     ui.all_saves = loaded.all_saves;
     show(ui);
-    commands.remove_resource::<PendingSaves>();
+    if pending.rerun {
+        pending.rx = spawn_save_scan();
+        pending.rerun = false;
+    } else {
+        commands.remove_resource::<PendingSaves>();
+    }
 }
 
 impl Plugin for SaveViewPlugin {
@@ -338,11 +390,16 @@ fn here(
 
 /// The screens' Save and Delete; the lost box's Load; quick save and quick
 /// load, in play with no screen open.
+#[allow(clippy::too_many_arguments)]
 fn act(
+    mut commands: Commands,
     mut ui: ResMut<Ui>,
     mut intents: ResMut<UiIntents>,
     mut request: ResMut<SaveRequest>,
     mut reload: ResMut<ReloadRequest>,
+    mut pending: Option<ResMut<PendingSaves>>,
+    headless: Option<Res<crate::scene::Headless>>,
+    scripted: Option<Res<crate::console_view::Scripted>>,
     actions: Option<Res<crate::pad::Actions>>,
     world: Option<Res<WorldHere>>,
 ) {
@@ -381,7 +438,13 @@ fn act(
                 if let Err(why) = deleted {
                     warn!(target: "saves", "not deleted: {why}");
                 }
-                refresh(ui);
+                schedule_refresh(
+                    &mut commands,
+                    ui,
+                    pending.as_deref_mut(),
+                    headless.as_deref(),
+                    scripted.as_deref(),
+                );
             }
             // The party fell (I30 P13): the host loads its latest save in
             // place, for everyone (its own: never a copy of another's
@@ -412,7 +475,14 @@ fn act(
         // Loaded as the screens' Load is: the session flow refuses it while
         // hosting, and says why.
         if actions.pressed(Action::QuickLoad) {
-            if ui.vm.saves.iter().any(|save| save.id == quick) {
+            let active = campaign(ui);
+            let exists = ui.vm.saves.iter().any(|save| save.id == quick)
+                || folder().is_some_and(|root| {
+                    saves::read_bytes(&root, quick)
+                        .ok()
+                        .is_some_and(|(_, meta)| game_of(&root, quick, &meta) == active)
+                });
+            if exists {
                 rest.push(Intent::Session(SessionIntent::Solo {
                     save: Some(quick.into()),
                     character: None,
@@ -433,21 +503,27 @@ const SAVED: &str = "Game saved";
 /// minimap), and the Save screen that asked closed back to the game;
 /// refused, told why (in a message over the Save screen when it asked).
 /// An autosave is listed without a word.
+#[allow(clippy::too_many_arguments)]
 fn told(
+    mut commands: Commands,
     mut ui: ResMut<Ui>,
     mut outcome: ResMut<SaveOutcome>,
     mut autosaved: ResMut<Autosaved>,
     mut received: ResMut<Received>,
+    mut pending: Option<ResMut<PendingSaves>>,
+    headless: Option<Res<crate::scene::Headless>>,
+    scripted: Option<Res<crate::console_view::Scripted>>,
     summary: Option<ResMut<crate::progress::Told>>,
 ) {
     let ui = &mut *ui;
+    let mut needs_refresh = false;
     if std::mem::take(&mut autosaved.0) {
-        refresh(ui);
+        needs_refresh = true;
     }
     for kept in received.0.drain(..) {
         match kept {
             Ok(_) => {
-                refresh(ui);
+                needs_refresh = true;
                 ui.vm
                     .feedback
                     .push("The host's save was copied here.".into());
@@ -455,31 +531,39 @@ fn told(
             Err(why) => ui.vm.feedback.push(why),
         }
     }
-    let Some(Saved { result, on_screen }) = outcome.0.take() else {
-        return;
-    };
-    match result {
-        Ok(id) => {
-            refresh(ui);
-            if on_screen {
-                ui.stack.clear();
+    if let Some(Saved { result, on_screen }) = outcome.0.take() {
+        match result {
+            Ok(id) => {
+                needs_refresh = true;
+                if on_screen {
+                    ui.stack.clear();
+                }
+                let quick = id == saves::QUICK || id == saves::TSL_QUICK;
+                ui.vm
+                    .feedback
+                    .push(if quick { "Quick saved." } else { "Game saved." }.into());
+                if let Some(mut summary) = summary {
+                    summary.notices.push(SAVED.into());
+                }
             }
-            let quick = id == saves::QUICK || id == saves::TSL_QUICK;
-            ui.vm
-                .feedback
-                .push(if quick { "Quick saved." } else { "Game saved." }.into());
-            if let Some(mut summary) = summary {
-                summary.notices.push(SAVED.into());
+            Err(why) if on_screen => refuse_on_screen(ui, why),
+            // A key's save refused is told where "Game saved" would have been,
+            // so a quick load after it is not taken for the save just asked.
+            Err(why) => {
+                if let Some(mut summary) = summary {
+                    summary.notices.push(why.clone());
+                }
+                ui.vm.feedback.push(why);
             }
         }
-        Err(why) if on_screen => refuse_on_screen(ui, why),
-        // A key's save refused is told where "Game saved" would have been,
-        // so a quick load after it is not taken for the save just asked.
-        Err(why) => {
-            if let Some(mut summary) = summary {
-                summary.notices.push(why.clone());
-            }
-            ui.vm.feedback.push(why);
-        }
+    }
+    if needs_refresh {
+        schedule_refresh(
+            &mut commands,
+            ui,
+            pending.as_deref_mut(),
+            headless.as_deref(),
+            scripted.as_deref(),
+        );
     }
 }

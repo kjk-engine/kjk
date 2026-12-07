@@ -378,6 +378,25 @@ fn gather(
     now: Option<Vec<u8>>,
     settings: Option<&crate::settings::Settings>,
 ) -> Vec<Part> {
+    gather_for_run(run, Some(run), false, note, now, settings)
+}
+
+/// Gathers report parts for `run`. When `is_crashed` is true (`CrashedRun`):
+/// - `breadcrumbs.txt` is read from `run` on disk rather than the fresh main
+///   menu run's in-memory `CRUMBS` (`tick 0`).
+/// - `screenshot.png` falls back to `current_run` where F12 saved it.
+/// - If `run` itself has no `crash.txt` and no flight segments (e.g. a killed
+///   restart after an earlier freeze), the most recent earlier un-ended player
+///   run's `kjk.log`, `breadcrumbs.txt`, `hang.txt`, and `crash.txt` are also
+///   attached with a `previous-` prefix.
+pub fn gather_for_run(
+    run: &Path,
+    current_run: Option<&Path>,
+    is_crashed: bool,
+    note: &str,
+    now: Option<Vec<u8>>,
+    settings: Option<&crate::settings::Settings>,
+) -> Vec<Part> {
     let text = |name: &str, bytes: Vec<u8>| Part {
         name: name.into(),
         bytes,
@@ -387,7 +406,12 @@ fn gather(
         text("note.txt", note.as_bytes().to_vec()),
         text("system.txt", system_text(settings).into_bytes()),
     ];
-    for name in ["manifest.json", "kjk.log", crate::crash::CRASH] {
+    for name in [
+        "manifest.json",
+        "kjk.log",
+        crate::crash::CRASH,
+        crate::crash::HANG,
+    ] {
         if let Ok(bytes) = std::fs::read(run.join(name)) {
             parts.push(text(name, tail(bytes, LOG_KEPT)));
         }
@@ -408,9 +432,17 @@ fn gather(
         })
         .collect();
     segments.sort_by_key(|part| segment(&part.name));
+    let has_segments = !segments.is_empty();
     parts.push(text("data.txt", data_text(&segments).into_bytes()));
     parts.extend(segments);
-    if let Ok(shot) = std::fs::read(run.join(SHOT)) {
+    let shot = std::fs::read(run.join(SHOT)).ok().or_else(|| {
+        is_crashed
+            .then_some(current_run)
+            .flatten()
+            .filter(|cur| *cur != run)
+            .and_then(|cur| std::fs::read(cur.join(SHOT)).ok())
+    });
+    if let Some(shot) = shot {
         parts.push(Part {
             name: "screenshot.png".into(),
             bytes: shot,
@@ -430,8 +462,34 @@ fn gather(
     {
         parts.push(text("settings.json", settings_text(&json).into_bytes()));
     }
-    let crumbs = crate::crash::crumbs().map_or_else(String::new, |crumbs| crumbs.to_string());
+    let crumbs = if is_crashed {
+        std::fs::read_to_string(run.join(crate::crash::BREADCRUMBS))
+            .unwrap_or_else(|_| "(no persisted breadcrumbs from crashed run)\n".into())
+    } else {
+        crate::crash::crumbs()
+            .map(|crumbs| crumbs.to_string())
+            .or_else(|| std::fs::read_to_string(run.join(crate::crash::BREADCRUMBS)).ok())
+            .unwrap_or_default()
+    };
     parts.push(text("breadcrumbs.txt", crumbs.into_bytes()));
+    if is_crashed
+        && !has_segments
+        && !run.join(crate::crash::CRASH).exists()
+        && let Some(earlier) = run
+            .parent()
+            .and_then(|runs| crate::crash::earlier_unexpected_end(runs, run))
+    {
+        for (src, dst) in [
+            ("kjk.log", "previous-kjk.log"),
+            (crate::crash::BREADCRUMBS, "previous-breadcrumbs.txt"),
+            (crate::crash::HANG, "previous-hang.txt"),
+            (crate::crash::CRASH, "previous-crash.txt"),
+        ] {
+            if let Ok(bytes) = std::fs::read(earlier.join(src)) {
+                parts.push(text(dst, tail(bytes, LOG_KEPT)));
+            }
+        }
+    }
     parts
 }
 
@@ -678,10 +736,10 @@ fn make(world: &mut World) {
         return;
     };
     let crashed = world.remove_resource::<CrashedRun>();
-    let run = crashed.as_ref().map_or_else(
-        || world.resource::<console::RunFolder>().0.clone(),
-        |crashed| crashed.0.clone(),
-    );
+    let current_run = world.resource::<console::RunFolder>().0.clone();
+    let run = crashed
+        .as_ref()
+        .map_or_else(|| current_run.clone(), |crashed| crashed.0.clone());
     // The world now, unless the report is of a run that crashed.
     let now = crashed
         .is_none()
@@ -689,7 +747,14 @@ fn make(world: &mut World) {
         .flatten();
     let settings = world.get_resource::<crate::settings::Settings>().cloned();
     let me = Identity::here();
-    let mut parts = gather(&run, &note, now, settings.as_ref());
+    let mut parts = gather_for_run(
+        &run,
+        Some(&current_run),
+        crashed.is_some(),
+        &note,
+        now,
+        settings.as_ref(),
+    );
     if crashed.is_none()
         && !parts.iter().any(|part| part.name == "net.json")
         && let Some(report) = crate::sim_host::live_net_json(world)

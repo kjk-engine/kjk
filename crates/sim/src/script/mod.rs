@@ -3435,6 +3435,22 @@ impl Step<'_> {
                     && !self.out.made.iter().any(|made| made.id == who))
     }
 
+    /// Whether any non-AI story work is still queued to run (delayed commands,
+    /// pending scripts, or queued conversations / story code actions), so an
+    /// unlocked covering fade may still be lifted by it.
+    pub(super) fn story_work_pending(&self) -> bool {
+        self.state.pending.iter().any(|p| !p.ai)
+            || self.state.delayed.iter().any(|d| !d.ai)
+            || self.state.actions.values().any(|queue| {
+                queue.iter().any(|queued| {
+                    matches!(
+                        queued.action,
+                        Action::Converse { .. } | Action::Code { ai: false, .. }
+                    )
+                })
+            })
+    }
+
     /// A player closed the party selection screen (`View::chosen`): the
     /// forced companions and those picked make the party, each on its
     /// creature here if it stands, else made beside the player; the others
@@ -5125,6 +5141,7 @@ pub fn run_due_with_rules(
         .map(|delayed| delayed.order)
         .collect();
     let destroyed_before = step.out.destroyed.len();
+    let mut dropped_story_delayed = false;
     while step.runs < RUNS_PER_STEP {
         let Some(due) = step.state.next_due(view.now_ms) else {
             break;
@@ -5134,12 +5151,31 @@ pub fn run_due_with_rules(
                 && step.out.destroyed[destroyed_before..].contains(&due.caller)
         };
         if step.gone(due.caller) && !due_before_destroyed() {
+            dropped_story_delayed |= !due.ai;
             continue;
         }
         step.run_delayed(&due);
     }
     step.advance();
     dialogue::advance(&mut step);
+    // QUIRKS.md Q-0767: if a destroyed caller dropped a non-AI delayed command
+    // (for example a cutscene NPC destroyed before its delayed `SetGlobalFadeIn`
+    // fired) and no conversations, transitions, or story work remain, lift any
+    // unlocked covering fade so the player is not stranded on a black screen.
+    if dropped_story_delayed
+        && !step.out.lost
+        && step.out.new_module.is_none()
+        && step.out.world_fade_in(view) == crate::snapshot::WorldFadeIn::Done
+        && step.state.talk.conversations.is_empty()
+        && step.state.talk.asked.is_empty()
+        && !step.story_work_pending()
+        && let Some(fade) = step.out.fade(view).filter(|fade| fade.out && !fade.locked)
+    {
+        step.out.fade = Some(fade.lifted(view.now_ms));
+        step.report.line(
+            "lifted orphaned fade after destroyed caller dropped delayed command".to_string(),
+        );
+    }
     pazaak::leaving_module(&mut step);
     pazaak::engaged_stop_watching(&mut step);
     step.levels();

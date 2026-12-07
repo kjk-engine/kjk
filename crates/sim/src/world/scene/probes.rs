@@ -152,6 +152,15 @@ const PROBES: &[Probe] = &[
         "missing_script_lifts_fade_on_end",
         missing_script_lifts_fade_on_end,
     ),
+    ("orphaned_fade_lifts_on_end", orphaned_fade_lifts_on_end),
+    (
+        "delayed_story_work_holds_fade_on_end",
+        delayed_story_work_holds_fade_on_end,
+    ),
+    (
+        "dropped_delayed_lifts_orphaned_fade",
+        dropped_delayed_lifts_orphaned_fade,
+    ),
     (
         "talk_click_clears_ambient_queue",
         talk_click_clears_ambient_queue,
@@ -5070,6 +5079,172 @@ fn missing_script_lifts_fade_on_end() -> Found {
     check(
         ended && fade == Some((false, 0.0)),
         format!("ended={ended}, fade={fade:?}"),
+    )
+}
+
+/// Issue #1112: a conversation that calls an unlocked `SetGlobalFadeOut` and
+/// terminates with no further non-AI story work pending (even if ambient NPCs
+/// still have `ai: true` queued actions) lifts the orphaned black fade rather
+/// than leaving the player permanently on a black screen.
+fn orphaned_fade_lifts_on_end() -> Found {
+    use crate::snapshot::LIFT_MS;
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_fade_out".into();
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+    )?;
+    // Queue an ambient AI action on an unrelated creature to verify AI work
+    // does not prevent lifting a dead-end story fade.
+    let dummy = ground.object(DUMMY)?;
+    ground
+        .world
+        .world
+        .resource_mut::<crate::world::scripts::Scripts>()
+        .state
+        .actions
+        .entry(dummy.0)
+        .or_default()
+        .push(crate::script::actions::Queued {
+            action: crate::script::actions::Action::Code {
+                script: "probe_wait_4s".into(),
+                deferred: script_ncs::vm::Deferred {
+                    resume: 0,
+                    globals: Vec::new(),
+                    locals: Vec::new(),
+                },
+                ai: true,
+                code: None,
+            },
+            started_ms: None,
+        });
+    ground.cutscene()?;
+    ground.idle(3000 + u64::from(LIFT_MS));
+    let ended = ground.last.talk.conversations.is_empty();
+    let fade = ground
+        .last
+        .fade
+        .map(|fade| (fade.out, fade.alpha(ground.last.time_ms)));
+    check(
+        ended && fade == Some((false, 0.0)),
+        format!("ended={ended}, fade={fade:?}"),
+    )
+}
+
+/// Negative check for `orphaned_fade_lifts_on_end`: if non-AI story work is
+/// still scheduled (e.g. a delayed `SetGlobalFadeIn`), ending the conversation
+/// must NOT lift the fade early.
+fn delayed_story_work_holds_fade_on_end() -> Found {
+    let mut talk = in_turn(&["", ""]);
+    talk.replies[0].script.script = "probe_fade_out".into();
+    let mut ground = Ground::staged(
+        1,
+        Stage {
+            talk,
+            ..Stage::default()
+        },
+    )?;
+    let dummy = ground.object(DUMMY)?;
+    ground
+        .world
+        .world
+        .resource_mut::<crate::world::scripts::Scripts>()
+        .state
+        .delayed
+        .push(crate::script::Delayed {
+            due_ms: 60_000,
+            order: 1,
+            caller: script_ncs::vm::ObjectId(dummy.0),
+            script: "probe_wait_4s".into(),
+            deferred: script_ncs::vm::Deferred {
+                resume: 0,
+                globals: Vec::new(),
+                locals: Vec::new(),
+            },
+            spell: None,
+            talk: None,
+            cue: None,
+            run: None,
+            ai: false,
+            code: None,
+            bench: false,
+        });
+    ground.cutscene()?;
+    ground.idle(3000);
+    let ended = ground.last.talk.conversations.is_empty();
+    let fade = ground
+        .last
+        .fade
+        .map(|fade| (fade.out, fade.alpha(ground.last.time_ms)));
+    check(
+        ended && fade == Some((true, 1.0)),
+        format!("ended={ended}, fade={fade:?}"),
+    )
+}
+
+/// When a destroyed caller drops a non-AI delayed command leaving no story work
+/// behind, an unlocked covering fade lifts only once `world_fade_in == Done`
+/// (never breaking `HoldWorldFadeInForDialog` / `WorldFadeIn::AtDialog`).
+fn dropped_delayed_lifts_orphaned_fade() -> Found {
+    use crate::snapshot::{Fade, LIFT_MS, WorldFadeIn};
+    let run = |held_at_dialog: bool| -> Result<(bool, f32), String> {
+        let mut ground = Ground::new(1)?;
+        let gone_caller = script_ncs::vm::ObjectId(99_999);
+        {
+            let mut module = ground.world.world.resource_mut::<super::super::Module>();
+            module.fade = Some(Fade {
+                start_ms: 0,
+                wait_ms: 0,
+                length_ms: 100,
+                colour: [0.0; 3],
+                out: true,
+                from: 0.0,
+                locked: false,
+                conversation: false,
+            });
+            module.world_fade_in = if held_at_dialog {
+                WorldFadeIn::AtDialog
+            } else {
+                WorldFadeIn::Done
+            };
+        }
+        ground.idle(200);
+        let due_ms = ground.last.time_ms + 8;
+        ground
+            .world
+            .world
+            .resource_mut::<crate::world::scripts::Scripts>()
+            .state
+            .delayed
+            .push(crate::script::Delayed {
+                due_ms,
+                order: 1,
+                caller: gone_caller,
+                script: "probe_wait_4s".into(),
+                deferred: script_ncs::vm::Deferred {
+                    resume: 0,
+                    globals: Vec::new(),
+                    locals: Vec::new(),
+                },
+                spell: None,
+                talk: None,
+                cue: None,
+                run: None,
+                ai: false,
+                code: None,
+                bench: false,
+            });
+        ground.idle(u64::from(LIFT_MS) + 200);
+        let fade = ground.last.fade.ok_or("no fade")?;
+        Ok((fade.out, fade.alpha(ground.last.time_ms)))
+    };
+    let (held, free) = (run(true)?, run(false)?);
+    check(
+        held == (true, 1.0) && free == (false, 0.0),
+        format!("held_at_dialog={held:?}, free={free:?}"),
     )
 }
 

@@ -116,7 +116,7 @@ impl Step<'_> {
             // of a conversation with no entry to start from].
             if !start.bark {
                 let heard = (false, Heard::Area);
-                self.finish(id, (start.owner, start.pc), &start.dialog, heard);
+                self.finish(id, (start.owner, start.pc), &start.dialog, heard, false);
             }
             return;
         };
@@ -164,16 +164,16 @@ impl Step<'_> {
             // speaks.
             if one_liner && !start.bark {
                 for call in [&node.script, &node.script2] {
-                    self.call(call, id, start.owner, start.pc);
+                    self.call_action(call, id, start.owner, start.pc);
                 }
                 if let Some(&first) = replies.first() {
                     let reply = &dlg.replies[first as usize];
                     for call in [&reply.script, &reply.script2] {
-                        self.call(call, id, start.owner, start.pc);
+                        self.call_action(call, id, start.owner, start.pc);
                     }
                 }
                 let heard = (false, Heard::Owner);
-                self.finish(id, (start.owner, start.pc), &start.dialog, heard);
+                self.finish(id, (start.owner, start.pc), &start.dialog, heard, true);
             }
             return;
         }
