@@ -243,21 +243,26 @@ pub(crate) fn gather(
                 input.keys.push(key);
             }
         }
-        // Each button pressed and released by its raw name (`Pad:LeftTrigger2`,
-        // `Released:Pad:LeftTrigger2`), so `KeyEntry` can form a chord with any
-        // held modifier button or bind a button alone on release.
+        // Each bindable button pressed and released by its raw name
+        // (`Pad:LeftTrigger2`, `Released:Pad:LeftTrigger2`), so `KeyEntry` can
+        // form a chord with any held modifier button or bind a button alone on
+        // release. Unmapped `GamepadButton::Other(code)` inputs (emitted by
+        // Bevy 0.20 on light PS4/PS5 trigger pulls and extra buttons) are
+        // skipped so they do not hijack or cancel rebinding.
         use ui::screens::key_mapping::{PAD_RAW, RELEASED_RAW};
         let named = |button: GamepadButton| format!("{PAD_RAW}{}", crate::pad::button_name(button));
         input.raw.extend(
             gamepad
                 .digital()
                 .get_just_pressed()
+                .filter(|button| crate::pad::is_bindable(**button))
                 .map(|button| named(*button)),
         );
         input.raw.extend(
             gamepad
                 .digital()
                 .get_just_released()
+                .filter(|button| crate::pad::is_bindable(**button))
                 .map(|button| format!("{RELEASED_RAW}{}", named(*button))),
         );
         let (left, right) = (sticks.left, sticks.right);

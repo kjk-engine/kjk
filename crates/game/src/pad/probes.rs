@@ -25,6 +25,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("control tokens", control_tokens()),
         ("keys held through a screen", held_through_screen()),
         ("D-pad repeats in menus", dpad_repeats()),
+        ("unmapped other button ignored", unmapped_other_ignored()),
     ]
 }
 
@@ -399,6 +400,7 @@ impl PadWorld {
                 &mut None,
             );
             seen.0.extend(input.keys);
+            seen.1.extend(input.raw);
         }
         let mut world = PadWorld::new();
         world
@@ -418,11 +420,20 @@ impl PadWorld {
         }
         std::mem::take(&mut self.0.world_mut().resource_mut::<ScreenKeys>().0)
     }
+
+    /// Runs `frames` more frames and returns the raw input names the screens
+    /// were sent since this was last asked.
+    fn screen_raw(&mut self, frames: usize) -> Vec<String> {
+        for _ in 0..frames {
+            self.0.update();
+        }
+        std::mem::take(&mut self.0.world_mut().resource_mut::<ScreenKeys>().1)
+    }
 }
 
-/// The moves the screens were sent (`PadWorld::screens`).
+/// The moves and raw input names the screens were sent (`PadWorld::screens`).
 #[derive(Resource, Default)]
-struct ScreenKeys(Vec<ui::input::Key>);
+struct ScreenKeys(Vec<ui::input::Key>, Vec<String>);
 
 /// How long each frame of `PadWorld::screens` lasts (seconds).
 const SCREEN_FRAME: f32 = 1.0 / 60.0;
@@ -883,5 +894,37 @@ fn target_cycle() -> Result<String, String> {
     check(
         moved == [1, -1, 0] && keys_hint.is_none() && pad_hint.as_ref() == Some(&wanted),
         format!("moved {moved:?}; hint with the keys {keys_hint:?}, with the pad {pad_hint:?}"),
+    )
+}
+
+/// Bevy 0.20 surfaces unmapped controller buttons as `GamepadButton::Other(code)`
+/// (including light L2/R2 trigger pulls on DualShock 4 / DualSense). They must
+/// neither switch play's active device to the pad nor leak into the key
+/// mapping screen's raw rebinding stream, while standard buttons still pass
+/// through.
+fn unmapped_other_ignored() -> Result<String, String> {
+    let (mut play, pad) = PadWorld::sampling();
+    play.button(pad, GamepadButton::Other(6), true);
+    let device_after_other = play.actions().device;
+    let presses_after_other = play.0.world().resource::<PadPresses>().pressed.clone();
+    play.button(pad, GamepadButton::Other(6), false);
+
+    let (mut ui, ui_pad) = PadWorld::screens();
+    ui.button(ui_pad, GamepadButton::Other(6), true);
+    ui.button(ui_pad, GamepadButton::Other(6), false);
+    let raw_other = ui.screen_raw(1);
+
+    ui.button(ui_pad, GamepadButton::LeftTrigger2, true);
+    ui.button(ui_pad, GamepadButton::LeftTrigger2, false);
+    let raw_trigger = ui.screen_raw(1);
+
+    check(
+        device_after_other == Device::Keys
+            && presses_after_other.is_empty()
+            && raw_other.is_empty()
+            && raw_trigger == ["Pad:LeftTrigger2", "Released:Pad:LeftTrigger2"],
+        format!(
+            "device={device_after_other:?}, presses={presses_after_other:?}, raw_other={raw_other:?}, raw_trigger={raw_trigger:?}"
+        ),
     )
 }
