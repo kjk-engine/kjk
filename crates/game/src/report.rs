@@ -469,7 +469,7 @@ pub fn gather_for_run(
         crate::crash::crumbs()
             .map(|crumbs| crumbs.to_string())
             .or_else(|| std::fs::read_to_string(run.join(crate::crash::BREADCRUMBS)).ok())
-            .unwrap_or_default()
+            .unwrap_or_else(String::new)
     };
     parts.push(text("breadcrumbs.txt", crumbs.into_bytes()));
     if is_crashed
