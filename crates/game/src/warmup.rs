@@ -337,6 +337,7 @@ pub(crate) struct WarmMaterials<'w> {
     refraction: ResMut<'w, Assets<RefractionMaterial>>,
     grass: ResMut<'w, Assets<GrassMaterial>>,
     glow: ResMut<'w, Assets<GlowMaterial>>,
+    capsule: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
     /// None in a run without the game's screens (`kjk view`, `kjk module`).
     ui: Option<ResMut<'w, Assets<UiMaterial>>>,
 }
@@ -476,6 +477,10 @@ fn spawn_pair_stand_ins(
 ) -> Vec<Entity> {
     let mut spawned = Vec::new();
     let mut shapes: HashMap<(String, String, String), Sample> = HashMap::new();
+    let capsule_box = pairs
+        .iter()
+        .any(|pair| pair == "capsule")
+        .then(|| meshes.add(crate::saber_capsule::unit_box()));
     let mut get_shape = |topo: &str, skinned: &str, attrs: &str| -> Option<Sample> {
         let key = (topo.to_string(), skinned.to_string(), attrs.to_string());
         if let Some(sample) = shapes.get(&key) {
@@ -547,6 +552,14 @@ fn spawn_pair_stand_ins(
                     })
                     .clone();
                 spawned.push(spawn_one_stand_in(commands, &sample, handle));
+            }
+            ["capsule"] => {
+                if let Some(mesh) = &capsule_box {
+                    let handle = materials
+                        .capsule
+                        .add(crate::saber_capsule::CapsuleMaterial::default());
+                    spawned.push(spawn_one_stand_in(commands, &(mesh.clone(), None), handle));
+                }
             }
             ["glow", index, topo, skinned, attrs] => {
                 let (Ok(index), Some(sample)) =
@@ -707,6 +720,10 @@ fn collect_pairs<'a>(
             push(format!("grass 0 {shape}"));
             push(format!("grass 1 {shape}"));
         }
+    }
+    // A blade drawn as a capsule (`saber_capsule`) may light in any scene.
+    if crate::saber_capsule::enabled() {
+        push("capsule".into());
     }
     out
 }
@@ -1601,11 +1618,14 @@ pub(crate) fn prewarm(
         .as_deref()
         .and_then(|module| Some(remembered_pairs(&store::Store::open()?, module)))
         .unwrap_or_else(Vec::new);
-    let pairs = if stored.is_empty() {
+    let mut pairs: Vec<String> = if stored.is_empty() {
         CORE_PAIRS.iter().map(|s| (*s).to_string()).collect()
     } else {
         stored
     };
+    if crate::saber_capsule::enabled() && !pairs.iter().any(|pair| pair == "capsule") {
+        pairs.push("capsule".into());
+    }
     let target = screen.iter().flatten().next().cloned();
     let stands = PrewarmStands {
         commands: &mut commands,
@@ -1800,6 +1820,7 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
     world.init_resource::<Assets<RefractionMaterial>>();
     world.init_resource::<Assets<GrassMaterial>>();
     world.init_resource::<Assets<GlowMaterial>>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
 
     let pairs: Vec<String> = CORE_PAIRS.iter().map(|s| (*s).to_string()).collect();
     type StandInParams<'w, 's> = (
