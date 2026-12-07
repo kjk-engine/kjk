@@ -1055,7 +1055,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 79] = [
+const DEFAULTS: [(&str, &str); 80] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1116,6 +1116,7 @@ const DEFAULTS: [(&str, &str); 79] = [
     (ui::draw::RETICLE_BLASTER_ADS, "true"),
     (ui::draw::RETICLE_FORCE, "false"),
     (ui::draw::RETICLE_GRENADE, "true"),
+    (ui::draw::RETICLE_FIRST_PERSON, "true"),
     (ui::draw::INTERACTION_STEPPING, "true"),
     (ui::draw::INTERACT_RETICLE, "true"),
     (ui::draw::ENEMY_RETICLE, "false"),
@@ -1468,6 +1469,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::RETICLE_BLASTER_ADS,
             ui::draw::RETICLE_FORCE,
             ui::draw::RETICLE_GRENADE,
+            ui::draw::RETICLE_FIRST_PERSON,
         ],
         // The window's mode and size alone: a start that did not get going
         // with them (`display::recover`), `kjk --reset-display`.

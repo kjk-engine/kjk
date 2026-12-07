@@ -2895,7 +2895,8 @@ pub(super) fn interface_options() -> Vec<Check> {
 /// style on non-enemies, the reticle, its style and the lock-on style on
 /// enemies, then whether the
 /// crosshair shows with the weapons away, a melee weapon, a
-/// blaster, a blaster aimed down its sights, a Force power and a grenade.
+/// blaster, a blaster aimed down its sights, a Force power and a grenade, and
+/// whether first person shows the crosshair whatever is in hand.
 /// With nothing set, Interaction Stepping, the non-enemies reticle, both rows of the games' look, the two blaster rows and the grenade's are ticked and the others not (`draw::RETICLES`), and the
 /// game reads them so (`draw::reticle_on`). Activating each row turns its
 /// setting the other way, and Default puts the page back.
@@ -2903,8 +2904,8 @@ pub(super) fn reticle_options() -> Vec<Check> {
     use crate::draw::{
         ENEMY_RETICLE, ENEMY_RETICLE_STYLE, INTERACT_RETICLE, INTERACT_RETICLE_STYLE,
         INTERACTION_STEPPING, LOCK_RETICLE_STYLE, RETICLE_AWAY, RETICLE_BLASTER,
-        RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE, RETICLES,
-        interact_reticle, interaction_stepping, kjk_option, reticle_on, vanilla_reticle,
+        RETICLE_BLASTER_ADS, RETICLE_FIRST_PERSON, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE,
+        RETICLES, interact_reticle, interaction_stepping, kjk_option, reticle_on, vanilla_reticle,
     };
     let mut assets = Fake::new();
     assets.layouts.insert("optfeedback", option_list_layout());
@@ -2930,6 +2931,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         (crate::strings::RETICLE_BLASTER_ADS, true),
         (crate::strings::RETICLE_FORCE, false),
         (crate::strings::RETICLE_GRENADE, true),
+        (crate::strings::RETICLE_FIRST_PERSON, true),
     ]
     .map(|(words, checked)| (words.to_string(), checked));
     // The two style rows show their value after their name, Vanilla while
@@ -2982,6 +2984,7 @@ pub(super) fn reticle_options() -> Vec<Check> {
         (RETICLE_BLASTER_ADS, "false"),
         (RETICLE_FORCE, "true"),
         (RETICLE_GRENADE, "false"),
+        (RETICLE_FIRST_PERSON, "false"),
     ]
     .map(|(key, value)| (key.to_string(), value.to_string()));
     let reset = press(&mut page, &mut assets, &vm, "BTN_DEFAULT");

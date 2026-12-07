@@ -22,8 +22,8 @@ use fmt_odyssey::gui::Control;
 use crate::draw::{
     CORNER_NOTICES, ENEMY_RETICLE, ENEMY_RETICLE_STYLE, IMAGE_ASPECT, INTERACT_RETICLE,
     INTERACT_RETICLE_STYLE, INTERACTION_STEPPING, LOCK_RETICLE_STYLE, MenuWidth, RETICLE_AWAY,
-    RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE,
-    SmallFonts, TARGET_TOP, TextScale, Textures,
+    RETICLE_BLASTER, RETICLE_BLASTER_ADS, RETICLE_FIRST_PERSON, RETICLE_FORCE, RETICLE_GRENADE,
+    RETICLE_MELEE, SmallFonts, TARGET_TOP, TextScale, Textures,
 };
 use crate::feedback::{self, Choice};
 use crate::input::Key;
@@ -1908,7 +1908,7 @@ const AIM_ASSIST_TUNING: [Line; 10] = [
 /// weapon, a blaster, a blaster aimed down its sights, a Force power under
 /// way and a grenade (`draw::RETICLES`, whose defaults these rows show
 /// while unset).
-const RETICLES: [Line; 12] = [
+const RETICLES: [Line; 13] = [
     ticked_on_by(
         INTERACTION_STEPPING,
         strings::INTERACTION_STEPPING,
@@ -1971,6 +1971,11 @@ const RETICLES: [Line; 12] = [
         RETICLE_GRENADE,
         strings::RETICLE_GRENADE,
         strings::RETICLE_GRENADE_HELP,
+    ),
+    ticked_on_by(
+        RETICLE_FIRST_PERSON,
+        strings::RETICLE_FIRST_PERSON,
+        strings::RETICLE_FIRST_PERSON_HELP,
     ),
 ];
 

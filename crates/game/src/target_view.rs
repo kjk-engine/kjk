@@ -1564,13 +1564,14 @@ fn target(
     ),
     time: Res<Time<Real>>,
     mut targeted: ResMut<Targeted>,
-    (mut facts, dump_due, pinned, doors, look_turn, lock): (
+    (mut facts, dump_due, pinned, doors, look_turn, lock, eyes): (
         ResMut<DumpFacts>,
         Res<DumpDue>,
         Res<Pinned>,
         Res<crate::sim_host::PresentedDoors>,
         Res<LookTurn>,
         Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::first_person::Eyes>>,
     ),
     (mut made, mut spread): (Local<sim::walk::MadeWalls>, Local<Option<f32>>),
 ) {
@@ -1614,9 +1615,14 @@ fn target(
     // character uses (`play_view::Hands`): with the weapons away, a melee
     // weapon, a blaster, a Force power under way or a grenade.
     let hands = aim.1;
-    // Locked on, the crosshair and the blaster's reticle are hidden, whatever
-    // the Reticle page says. The interaction reticle on the enemy stays.
-    let reticle = ui::draw::reticle_on(&ui.vm.settings, hands.setting()) && locked.is_none();
+    // In first person, with "First Person Reticle" on (the default), the
+    // crosshair shows whatever is in hand. Locked on, the crosshair and the
+    // blaster's reticle are hidden, whatever the Reticle page says. The
+    // interaction reticle on the enemy stays.
+    let first_person = eyes.is_some_and(|eyes| eyes.0.is_some())
+        && ui::draw::reticle_first_person(&ui.vm.settings);
+    let reticle = (first_person || ui::draw::reticle_on(&ui.vm.settings, hands.setting()))
+        && locked.is_none();
     ui.vm.crosshair = looking.is_some();
     ui.vm.dot_hidden = !reticle;
     // With a blaster in hand the crosshair is its reticle, its spread eased

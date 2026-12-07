@@ -479,6 +479,17 @@ pub const RETICLE_BLASTER_ADS: &str = "display.reticle.blaster_ads";
 pub const RETICLE_FORCE: &str = "display.reticle.force";
 pub const RETICLE_GRENADE: &str = "display.reticle.grenade";
 
+/// The Reticle page's "First Person Reticle": while the camera looks through
+/// the character's own eyes (first person), the crosshair shows whatever is
+/// in hand, whatever the options above say (`RETICLES`). On unless its
+/// setting says `false`.
+pub const RETICLE_FIRST_PERSON: &str = "display.reticle.first_person";
+
+/// Whether "First Person Reticle" is on in `settings`: on unless set `false`.
+pub fn reticle_first_person(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(RETICLE_FIRST_PERSON).map(String::as_str) != Some("false")
+}
+
 /// The Reticle page's settings and their defaults, in the page's order: the
 /// crosshair shows with a blaster, aimed or not, or a grenade, and not
 /// otherwise.
