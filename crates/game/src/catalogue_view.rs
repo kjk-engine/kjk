@@ -711,7 +711,10 @@ fn step(
             .is_some_and(|keys| keys.get_just_pressed().next().is_some()),
         input.click || input.wheel != 0.0 || input.moved,
         pads.iter().any(|(pad, sticks)| {
-            pad.digital().get_just_pressed().next().is_some() || sticks.left.length() > STICK
+            pad.digital()
+                .get_just_pressed()
+                .any(|button| crate::pad::is_known(*button))
+                || sticks.left.length() > STICK
         }),
     );
     if !scripted {
