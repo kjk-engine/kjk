@@ -63,6 +63,9 @@ const WAIT_VOICE: u32 = 2;
 const WAIT_ANIMS: u32 = 4;
 /// `WaitFlags`: the line waits until its own fade (`FadeType`) is done.
 const WAIT_FADE: u32 = 8;
+/// `CameraAngle`: the line is filmed by one of the area's placed cameras
+/// (its `CameraID`).
+const PLACED_CAMERA: u32 = 6;
 /// How long a line shows before a skip may end it (ms): a skip meant for
 /// the line before, arriving late, does not end this one unseen.
 pub const SKIP_AFTER_MS: u64 = rules::dialogue::lines::SKIP_AFTER_MS;

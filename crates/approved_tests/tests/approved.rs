@@ -893,13 +893,16 @@ fn held_node_straightened() {
 /// same models as the Temple Summit draws her with, and keeps her
 /// portrait from the Temple Summit (`kept_companion_portrait`). Needs
 /// `--features rig`; the K1 checks need a K1 install, else they are skipped.
-/// (proposed 2026-11-11)
+/// (proposed 2026-11-11) A lightsaber that only the Star Forge ships, kept
+/// in her hand, is drawn on the Temple Summit only when its template is
+/// read from the Star Forge (`kept_module_weapon_drawn`, proposed
+/// 2026-12-06, awaiting approval).
 #[test]
 fn kept_companion_drawn() {
     #[cfg(not(feature = "rig"))]
     println!("kept_companion_drawn skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("kept companion drawn", &kjk::probes::kept_companion(), 3);
+    probed("kept companion drawn", &kjk::probes::kept_companion(), 4);
 }
 
 /// A character's look follows its alignment as both executables dress one
@@ -12358,4 +12361,92 @@ fn streams_survive_a_snapshot() {
             );
         }
     }
+}
+
+/// Some triggers in Echoes of the Republic list their four corners in an
+/// order that makes two edges cross (`sley99ad`'s `sleycut1` and `740KOR`'s
+/// `to_745kor`). Such a trigger covers the whole four-sided area its
+/// corners make, its middle included. A concave trigger whose edges do not
+/// cross still leaves out its notch (QUIRKS Q-0024). No installs (proposed
+/// 2026-12-06, awaiting approval).
+#[test]
+fn bowtie_trigger_outline() {
+    use sim::module::inside_outline;
+    // Pattern 1: edges (1,2) and (3,0) cross (Z-order: TL, TR, BL, BR).
+    let z_quad = [
+        [-2.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [-2.0, 3.0, 0.0],
+        [2.0, 3.0, 0.0],
+    ];
+    for p in [[0.0, 1.5], [-1.5, 0.5], [1.5, 2.5], [0.0, 0.5], [0.0, 2.5]] {
+        assert!(inside_outline(&z_quad, p), "z_quad must contain {p:?}");
+    }
+    for p in [[-3.0, 1.5], [3.0, 1.5], [0.0, -0.5], [0.0, 3.5]] {
+        assert!(!inside_outline(&z_quad, p), "z_quad must exclude {p:?}");
+    }
+    // Pattern 2: edges (0,1) and (2,3) cross.
+    let x_quad = [
+        [0.0, 0.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+    ];
+    for p in [
+        [1.0, 1.0],
+        [0.25, 1.0],
+        [1.75, 1.0],
+        [1.0, 0.25],
+        [1.0, 1.75],
+    ] {
+        assert!(inside_outline(&x_quad, p), "x_quad must contain {p:?}");
+    }
+    assert!(!inside_outline(&x_quad, [-0.5, 1.0]));
+    assert!(!inside_outline(&x_quad, [2.5, 1.0]));
+    // Non-self-intersecting concave L-shape (Q-0024): notch stays outside.
+    let l_shape = [
+        [0.0, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [4.0, 2.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 4.0, 0.0],
+        [0.0, 4.0, 0.0],
+    ];
+    assert!(inside_outline(&l_shape, [1.0, 1.0]));
+    assert!(inside_outline(&l_shape, [1.0, 3.0]));
+    assert!(inside_outline(&l_shape, [3.0, 1.0]));
+    assert!(!inside_outline(&l_shape, [3.0, 3.0]));
+}
+
+/// A closed static door that names another module is no target, the
+/// transition banner does not name it, and using it does nothing, as in
+/// both games' programs. Echoes of the Republic's sealed doors stay shut
+/// this way. Once a script opens a static door, it is still no target, but
+/// the banner names it and walking into its doorway leads out. K1's Yavin
+/// Space Station works this way. Its access panel opens the static door
+/// `yavinarea`, which leads to the Ebon Hawk. No installs (proposed
+/// 2026-12-06, awaiting approval).
+#[test]
+fn static_door_leads_out_only_when_open() {
+    probed(
+        "static door leads out only when open",
+        &sim::talk_end_probes::static_door_leads_out_only_when_open_probes(),
+        2,
+    );
+}
+
+/// An unvoiced computer terminal entry (`ConversationType = 1`) with no
+/// delay (`Delay = u32::MAX`) offers its replies right away when one of its
+/// worded replies has no condition (Echoes of the Republic's
+/// `tatbnthntrterm`, `corbnthntrterm`, `yavgwing`). An entry with only a
+/// silent reply still stays up for its reading time. So does an entry whose
+/// only worded reply has a condition that fails. No installs (proposed
+/// 2026-12-06, awaiting approval).
+#[test]
+fn computer_terminal_unvoiced_replies_immediate() {
+    probed(
+        "computer terminal unvoiced replies immediate",
+        &sim::talk_end_probes::computer_terminal_unvoiced_replies_immediate_probes(),
+        1,
+    );
 }

@@ -4,6 +4,7 @@
 use fmt_odyssey::gui::Control;
 
 use super::chargen::presses;
+use super::clicks::hover;
 use super::menus::{keys, root};
 use super::paint::{Fake, button};
 use super::vm_screens::{disabled, label, list, opened, words};
@@ -32,7 +33,22 @@ fn layouts(assets: &mut Fake) {
     ]
     .iter()
     .enumerate()
-    .map(|(at, tag)| button(tag, [400, 10 + at as i32 * 30, 24, 24], b""))
+    .map(|(at, tag)| {
+        let mut control = button(tag, [400, 10 + at as i32 * 30, 24, 24], b"");
+        if *tag == MOD_SHOWN {
+            // Mod planet button whose layout hilight names another planet's art
+            // (Echoes of the Republic's `GUI_slehe_1` -> `gal_malachorv_2`).
+            control.border = Some(fmt_odyssey::gui::Border {
+                fill: "gal_malachorv_2".into(),
+                ..fmt_odyssey::gui::Border::default()
+            });
+            control.hilight = Some(fmt_odyssey::gui::Border {
+                fill: "gal_malachorv_2".into(),
+                ..fmt_odyssey::gui::Border::default()
+            });
+        }
+        control
+    })
     .collect();
     controls.extend(
         [
@@ -122,6 +138,21 @@ fn galaxy_map() -> Check {
         map.state_of("LBL_Planet_Dantooine", &vm)
             .and_then(|state| state.fill),
     );
+    // The pointer over the mod's planet button, whose layout names another
+    // planet's art (Echoes of the Republic's `GUI_slehe_1` names
+    // `gal_malachorv_2`). The hovered button is drawn as focused, with the
+    // planet's own icon in place of the layout's art.
+    let mut pointed = opened("galaxymap", &mut assets, &vm);
+    let frame = pointed.step(&mut assets, &vm, &hover(412.0, 112.0));
+    let drawn: Vec<String> = (frame.layers.iter())
+        .flat_map(|layer| &layer.quads)
+        .filter_map(|quad| assets.named(quad.texture))
+        .collect();
+    let hovered = (
+        pointed.hovered().map(str::to_string),
+        drawn.iter().any(|name| name == "gal_sleheyron_2"),
+        drawn.iter().any(|name| name == "gal_malachorv_2"),
+    );
     presses(&mut map, &mut assets, &vm, &["LBL_Planet_Taris"]);
     let chosen = (
         words(&map, &vm, "LBL_PLANETNAME"),
@@ -162,6 +193,15 @@ fn galaxy_map() -> Check {
                         Some("gal_sleheyron_2".into()),
                         Some("gal_dantooine_2".into()),
                     ),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "the pointer on the mod's planet draws its icon, never the layout's art \
+                     (hovered, icon drawn, layout art drawn): {hovered:?}"
+                ),
+                hovered == (Some(MOD_SHOWN.into()), true, false),
             )
         })
         .and_then(|()| {

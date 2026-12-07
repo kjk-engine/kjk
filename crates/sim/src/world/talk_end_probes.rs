@@ -1958,3 +1958,329 @@ pub fn zero_reply_dlg_barks_without_entering_conversation_probes() -> Checks {
         ),
     }]
 }
+
+/// Static doors (`Opens::Never`) that name another module, as both games'
+/// programs treat them. While a static door is closed, the player cannot
+/// target it, the transition banner does not name it, and using it does
+/// nothing. Echoes of the Republic has 11 such doors that the mod means to
+/// stay sealed (`sley99ad_dor9`, `sley99ai_dor0` and `sw_door_tat009` among
+/// them). A script can still open a static door. Once it is open, it is
+/// still no target, but the banner names it and walking into its doorway
+/// leads out. K1's Yavin Space Station (`liv_m99aa`) works this way. Its
+/// access panel opens the static door `yavinarea` by script, and the party
+/// walks through it to the Ebon Hawk.
+pub fn static_door_leads_out_only_when_open_probes() -> Checks {
+    vec![
+        ("static_door_shut_to_the_player", static_door_shut()),
+        ("static_door_opened_by_script", static_door_opened()),
+    ]
+}
+
+/// The player's body moved to `at` (metres across the floor).
+fn put_player(world: &mut SimWorld, at: [f32; 3]) {
+    let mut players = world.world.query::<(&super::Avatar, &mut super::Player)>();
+    for (_, mut player) in players.iter_mut(&mut world.world) {
+        player.0.origin[0] = at[0] / collision::UNIT;
+        player.0.origin[1] = at[1] / collision::UNIT;
+    }
+}
+
+/// Whether a transition is asked in the ten steps from `tick`. The first
+/// step takes `input`, and the others take none.
+fn leaves_within_ten(world: &mut SimWorld, tick: u64, input: &TickInput) -> bool {
+    let idle = TickInput::default();
+    (tick..tick + 10).any(|at| {
+        let input = if at == tick { input } else { &idle };
+        step(world, at, input).transition.is_some()
+    })
+}
+
+/// Three closed doors that name another module, 2 m apart: a static door,
+/// a normal door and a locked door. Only the normal door and the locked
+/// door are targets. From 1 m in front of each door, the transition banner
+/// names the normal door and the locked door. A use leads out through the
+/// normal door only.
+fn static_door_shut() -> Result<String, String> {
+    const DOORS: [(&str, Opens); 3] = [
+        ("static_exit", Opens::Never),
+        ("normal_exit", Opens::Yes),
+        ("locked_exit", Opens::Locked),
+    ];
+    let x_of = |nth: usize| 2.0 + 2.0 * nth as f32;
+    let door = |nth: usize| {
+        let (tag, opens) = DOORS[nth];
+        let mut d = ObjectData::unknown(tag, by_entry(x_of(nth), 0.0), 0.0);
+        d.kind = ObjectKind::Door;
+        d.opens = opens;
+        d.link = Some(crate::module::Link {
+            module: "other_mod".into(),
+            tag: "wp_in".into(),
+            destination: None,
+        });
+        d
+    };
+    let fresh = || world_with((0..DOORS.len()).map(door).collect(), None, library());
+    let (mut world, first) = fresh()?;
+    let snapshot = step(&mut world, 1, &TickInput::default());
+    let targeted: Vec<u32> = crate::target::candidates(world.level(), &snapshot, None)
+        .into_iter()
+        .filter(|c| c.kind == ObjectKind::Door && c.index >= first)
+        .map(|c| c.index - first)
+        .collect();
+    // From 1 m in front of door `nth`: whether the banner names it, and
+    // whether a use leads out through it.
+    let named_and_used = |nth: usize| -> Result<(bool, bool), String> {
+        let (mut world, first) = fresh()?;
+        let near = by_entry(x_of(nth) - 1.0, 0.0);
+        put_player(&mut world, near);
+        let index = first + nth as u32;
+        let snapshot = step(&mut world, 1, &TickInput::default());
+        let looker = crate::target::Looker {
+            feet: near,
+            facing: [1.0, 0.0],
+        };
+        let named = crate::transition::faced(world.level(), None, &snapshot, &looker)
+            .is_some_and(|faced| faced.index == index);
+        let mut input = TickInput::default();
+        let verb = Verb::Open;
+        input.act(
+            Seat(0),
+            Action::Use {
+                object: index,
+                verb,
+            },
+        );
+        Ok((named, leaves_within_ten(&mut world, 2, &input)))
+    };
+    let both: Vec<(bool, bool)> = (0..DOORS.len())
+        .map(named_and_used)
+        .collect::<Result<_, _>>()?;
+    let (named, used): (Vec<bool>, Vec<bool>) = both.into_iter().unzip();
+    check(
+        targeted == [1, 2] && named == [false, true, true] && used == [false, true, false],
+        format!(
+            "of the static, normal and locked doors: targeted {targeted:?} (expected [1, 2]), \
+             named by the banner {named:?} (expected [false, true, true]), \
+             left through by a use {used:?} (expected [false, true, false])"
+        ),
+    )
+}
+
+/// The proving ground's own door, made a static door that names another
+/// module. Its heartbeat opens it by script (`probe_open_self`), as Yavin
+/// Space Station's access panel opens `yavinarea`. The player waits 4 m
+/// before the doorway, and nothing leads out while the door opens. Once it
+/// is open, the door is still no target. From 1.5 m before the doorway the
+/// banner names it, and walking into the doorway leads out.
+fn static_door_opened() -> Result<String, String> {
+    const GATE: u32 = 0;
+    const HEARTBEAT_STEPS: u64 = 2000;
+    let ground = crate::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+    let Some(Placement::Own(gate)) = data.placements.first_mut() else {
+        return Err("the ground's first object is not its door".into());
+    };
+    gate.opens = Opens::Never;
+    gate.link = Some(crate::module::Link {
+        module: "other_mod".into(),
+        tag: "wp_in".into(),
+        destination: None,
+    });
+    gate.scripts = vec![("OnHeartbeat".into(), "probe_open_self".into())];
+    let level = ground.with_module(data).with_scripts(library());
+    let mut world =
+        SimWorld::new(crate::WorldConfig::one_seat(), level).map_err(|error| error.to_string())?;
+    let point = crate::determinism::ground_point;
+    put_player(&mut world, point(-4.0, 0.0, 0.0));
+    let gate_state = |snapshot: &Snapshot| {
+        (snapshot.entities.iter())
+            .find(|entity| matches!(entity.kind, Kind::Object(ObjectKind::Door, GATE)))
+            .and_then(|entity| entity.object)
+            .map_or(0, |object| object.state)
+    };
+    let idle = TickInput::default();
+    let (mut tick, mut left_early) = (0, false);
+    let snapshot = loop {
+        tick += 1;
+        let snapshot = step(&mut world, tick, &idle);
+        left_early |= snapshot.transition.is_some();
+        if gate_state(&snapshot) != 0 || tick >= HEARTBEAT_STEPS {
+            break snapshot;
+        }
+    };
+    let opened = gate_state(&snapshot) != 0;
+    let targeted = crate::target::candidates(world.level(), &snapshot, None)
+        .iter()
+        .any(|c| c.kind == ObjectKind::Door && c.index == GATE);
+    let (middle, ahead) = (point(0.0, 0.0, 0.0), point(1.0, 0.0, 0.0));
+    let looker = crate::target::Looker {
+        feet: point(-1.5, 0.0, 0.0),
+        facing: [ahead[0] - middle[0], ahead[1] - middle[1]],
+    };
+    let named = crate::transition::faced(world.level(), None, &snapshot, &looker)
+        .is_some_and(|faced| faced.index == GATE);
+    put_player(&mut world, middle);
+    let walked = leaves_within_ten(&mut world, tick + 1, &idle);
+    check(
+        opened && !left_early && !targeted && named && walked,
+        format!(
+            "opened by its heartbeat {opened} (step {tick}), led out while opening {left_early}, \
+             targeted once open {targeted}, named by the banner {named}, \
+             led out through its doorway {walked}"
+        ),
+    )
+}
+
+/// An unvoiced computer terminal entry (`ConversationType = 1`) with no
+/// delay (`Delay = u32::MAX`) offers its replies right away when one of its
+/// worded replies has no condition (Echoes of the Republic's
+/// `tatbnthntrterm`, `corbnthntrterm`, `yavgwing`). An entry with only a
+/// silent reply still stays up for its reading time. So does an entry whose
+/// only worded reply has a condition that fails, leaving a silent reply.
+pub fn computer_terminal_unvoiced_replies_immediate_probes() -> Checks {
+    // The first entry shown and the replies it offers, then the entry shown
+    // after the first pick, and the entry shown once the second entry's
+    // reading time has passed.
+    type Shown = (u32, Vec<u32>, Option<u32>, Option<u32>);
+    let run = || -> Result<Shown, String> {
+        use fmt_odyssey::gff::{GffField, GffStruct, GffValue, LocString};
+        let field = |label: &str, value| GffField {
+            label: label.as_bytes().to_vec(),
+            value,
+        };
+        let text = |s: &str| {
+            GffValue::LocString(LocString {
+                strref: u32::MAX,
+                strings: vec![(0, s.as_bytes().to_vec())],
+            })
+        };
+        let link = |index: u32| GffStruct {
+            id: 0,
+            fields: vec![field("Index", GffValue::Dword(index))],
+        };
+        // A link whose condition script is missing, which never holds.
+        let failing = |index: u32| GffStruct {
+            id: 0,
+            fields: vec![
+                field("Index", GffValue::Dword(index)),
+                field("Active", GffValue::ResRef(b"no_such_cond".to_vec())),
+            ],
+        };
+        let node = |fields: Vec<GffField>| GffStruct { id: 0, fields };
+        let prompt = "[This is the Bounty Hunter Association terminal. Bounties are distributed \
+                      through this terminal to hunters and freelancers. Return to this terminal \
+                      after collecting the identification off of a target to receive payment. \
+                      Would you like to download the latest bounties to your datapad?]";
+        let dlg = fmt_odyssey::dlg::Dlg::read(&node(vec![
+            field("ConversationType", GffValue::Int(1)),
+            field(
+                "EntryList",
+                GffValue::List(vec![
+                    node(vec![
+                        field("Text", text(prompt)),
+                        field("Delay", GffValue::Dword(u32::MAX)),
+                        field("RepliesList", GffValue::List(vec![link(0), link(1)])),
+                    ]),
+                    node(vec![
+                        field("Text", text("[Searching...]")),
+                        field("Delay", GffValue::Dword(u32::MAX)),
+                        field("RepliesList", GffValue::List(vec![link(2)])),
+                    ]),
+                    node(vec![
+                        field("Text", text("[Access denied.]")),
+                        field("Delay", GffValue::Dword(u32::MAX)),
+                        field("RepliesList", GffValue::List(vec![failing(3), link(4)])),
+                    ]),
+                ]),
+            ),
+            field(
+                "ReplyList",
+                GffValue::List(vec![
+                    node(vec![
+                        field("Text", text("[Yes.]")),
+                        field("EntriesList", GffValue::List(vec![link(1)])),
+                    ]),
+                    node(vec![field("Text", text("[No.]"))]),
+                    node(vec![
+                        field("Text", text("")),
+                        field("EntriesList", GffValue::List(vec![link(2)])),
+                    ]),
+                    node(vec![field("Text", text("[Slice the lock.]"))]),
+                    node(vec![field("Text", text(""))]),
+                ]),
+            ),
+            field("StartingList", GffValue::List(vec![link(0)])),
+        ]));
+        let lib = crate::probe::library::<&str>(CATALOG, [])
+            .with_dialogues([("bnty_dlg".into(), dlg)].into(), BTreeMap::new());
+        let mut term = ObjectData::unknown("bnty_term", by_entry(1.5, 0.0), 0.0);
+        term.kind = ObjectKind::Placeable;
+        term.useable = true;
+        term.conversation = "bnty_dlg".into();
+        let (mut world, first) = world_with(vec![term], None, lib)?;
+        let owner_id = id_of(&mut world, first)?;
+        let mut still = TickInput::default();
+        still.insert(Seat(0), Command::default());
+        let mut tick = 1u64;
+        let player = step(&mut world, tick, &still)
+            .body(Seat(0))
+            .map(|e| e.id.0)
+            .ok_or("no player")?;
+        let mut st = world.script_state().clone();
+        st.talk.asked.push(Start {
+            owner: ObjectId(owner_id),
+            pc: ObjectId(player),
+            asker: ObjectId(player),
+            dialog: "bnty_dlg".into(),
+            bark: false,
+            cue: None,
+            after_talk: None,
+        });
+        world.set_script_state(st);
+        // Steps `ticks` times with `input` first, then still; the snapshot
+        // of the last step.
+        let mut wait = |ticks: u32, input: &TickInput| {
+            let mut snap = None;
+            for nth in 0..ticks {
+                tick += 1;
+                snap = Some(step(
+                    &mut world,
+                    tick,
+                    if nth == 0 { input } else { &still },
+                ));
+            }
+            snap.ok_or("no step".to_string())
+        };
+        let entry_of = |snap: &Snapshot| snap.talk.conversations.first().map(|c| c.entry);
+        let snap = wait(9, &still)?;
+        let conv = (snap.talk.conversations.first()).ok_or("computer conversation did not open")?;
+        let (entry0, replies0) = (conv.entry, conv.replies.clone());
+        let entry1 = entry_of(&wait(21, &picking(Pick::Reply(0)))?);
+        // "[Searching...]" passes after its reading time, then "[Access
+        // denied.]" shows. Its worded reply's condition fails, so it stays
+        // up for its own reading time and does not end at once.
+        let mut entry2 = None;
+        for _ in 0..400 {
+            entry2 = entry_of(&wait(1, &still)?);
+            if entry2 != Some(1) {
+                break;
+            }
+        }
+        if entry2 == Some(2) {
+            entry2 = entry_of(&wait(20, &still)?);
+        }
+        Ok((entry0, replies0, entry1, entry2))
+    };
+    vec![match run() {
+        Ok((entry0, replies0, entry1, entry2)) => (
+            "computer_terminal_unvoiced_replies_immediate",
+            check(
+                entry0 == 0 && replies0 == vec![0, 1] && entry1 == Some(1) && entry2 == Some(2),
+                format!(
+                    "entry0={entry0}, replies0={replies0:?}, entry1={entry1:?}, entry2={entry2:?}"
+                ),
+            ),
+        ),
+        Err(why) => ("computer_terminal_unvoiced_replies_immediate", Err(why)),
+    }]
+}

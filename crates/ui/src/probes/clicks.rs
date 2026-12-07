@@ -19,7 +19,7 @@ use crate::vm::{
 
 /// Pointer motion at a layout point (the 640 × 480 layouts here are centred in
 /// the 800 × 600 window).
-fn hover(x: f32, y: f32) -> UiInput {
+pub(super) fn hover(x: f32, y: f32) -> UiInput {
     UiInput {
         pointer: Some([x + 80.0, y + 60.0]),
         moved: true,

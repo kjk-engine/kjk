@@ -536,6 +536,7 @@ crates/sim/src/scaling.rs COUNTS  # a probe's cases
 crates/sim/src/script/actions.rs ACTIONS_PER_STEP  # engine guard: a queue's actions a step
 crates/sim/src/script/dialogue.rs COUNT  # wire: the answer byte's count bits
 crates/sim/src/script/dialogue.rs LEAVE  # wire: the answer byte's code
+crates/sim/src/script/dialogue.rs PLACED_CAMERA  # file format: the DLG's CameraAngle for a placed camera
 crates/sim/src/script/dialogue.rs PLACES  # wire: the answer byte's reply places
 crates/sim/src/script/dialogue.rs REPLY_ANGLE  # bit flag: a reply's place among the angles
 crates/sim/src/script/dialogue.rs SKIP  # wire: the answer byte's code
