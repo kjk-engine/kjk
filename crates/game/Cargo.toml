@@ -89,6 +89,12 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
 ] }
+# The graphics card's video memory for the bug report (`report_perf.rs`),
+# from DXGI. This is the version wgpu itself uses on Windows.
+windows = { version = "0.62", default-features = false, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+] }
 
 [features]
 # WASM mods (`session/wasm-mods`, `wasm_host`, docs/WASM.md): the only way

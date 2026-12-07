@@ -288,6 +288,8 @@ differs. It does not name the mod, so check every mod with a WebAssembly
 module. A replay
 of a recording also needs the profile the recording was made with.
 `kjk sim replay --profile <file>` replays a recording with a profile.
+A replay without that profile, or with another one, stops before the first
+tick. Its message names the two profiles' digests.
 
 ## Saves
 

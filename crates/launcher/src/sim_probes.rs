@@ -125,6 +125,7 @@ const GROUPS: &[Group] = &[
     ("crash", kjk_game::crash::probes),
     ("shader bounds", kjk_game::shader_checks::probes),
     ("render facts", kjk_game::render_facts::probes),
+    ("report performance", kjk_game::report_perf::probes),
     ("room queries", kjk_game::room_query_probes),
     ("autosave", kjk_game::sim_host::autosave_probes),
     ("solo reload", kjk_game::solo_reload_probes),

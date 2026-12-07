@@ -2539,6 +2539,12 @@ pub(crate) enum SimVerb {
         /// shows the median of each figure
         #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..))]
         rounds: u32,
+        /// Also time Sith Bleed's lightsaber scene with no hooks, the
+        /// native hook and the mod's WASM module, in this many runs of at
+        /// least 1 (needs a KOTOR 2 install and the Rust target
+        /// wasm32-unknown-unknown)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+        sith_bleed: Option<u32>,
     },
     /// The sim's skeleton against the renderer's Ghoul2 player over saber
     /// moves (hand bolt, blade tip), its determinism hash, and a bolt's
@@ -2558,6 +2564,11 @@ pub(crate) enum SimVerb {
         /// Play this recording instead of live input
         #[arg(long)]
         replay: Option<std::path::PathBuf>,
+        /// The mod profile (`profiles/<name>.toml`) the recording or session
+        /// uses. A recording made with a profile replays only with a profile
+        /// of the same digest.
+        #[arg(long)]
+        profile: Option<std::path::PathBuf>,
         #[command(flatten)]
         world: SimWorldArgs,
         /// Commands to run, e.g. 'wait 5s; dump; screenshot; quit'
@@ -2708,6 +2719,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
             entities,
             seconds,
             rounds,
+            sith_bleed,
         } => {
             let rates: Option<Vec<sim::TickRate>> = hz
                 .split(',')
@@ -2717,7 +2729,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                 .split(',')
                 .map(|part| part.trim().parse().ok())
                 .collect();
-            match (rates, counts) {
+            let code = match (rates, counts) {
                 (Some(rates), Some(counts)) => sim_verbs::rates(
                     &rates,
                     &counts,
@@ -2729,7 +2741,18 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                 ),
                 _ => {
                     eprintln!("--hz and --entities take comma-separated numbers");
-                    ExitCode::from(2)
+                    return ExitCode::from(2);
+                }
+            };
+            match sith_bleed.map(|runs| sith_bleed_probes::timing(runs as usize)) {
+                None => code,
+                Some(Ok(table)) => {
+                    println!("{table}");
+                    code
+                }
+                Some(Err(why)) => {
+                    eprintln!("{why}");
+                    ExitCode::FAILURE
                 }
             }
         }
@@ -2737,10 +2760,19 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
         SimVerb::Skeleton { saber, step } => skeleton_probe::skeleton(&discover(), &saber, step),
         SimVerb::View {
             replay,
+            profile,
             world,
             cmds,
             headless,
         } => {
+            let profile = match crate::cli_profile::load_flag(profile.as_deref()) {
+                Ok(profile) => profile,
+                Err(code) => return code,
+            };
+            let rules = profile.as_ref().map_or_else(
+                || std::sync::Arc::new(rules::RuleBook::defaults()),
+                |loaded| std::sync::Arc::clone(&loaded.rules),
+            );
             let recording = match replay.as_deref().map(|path| {
                 std::fs::read(path)
                     .map_err(|error| error.to_string())
@@ -2759,7 +2791,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
             // A recording replays in its own level, and through the modules
             // it installed.
             let (level, start, lifecycle) = match &recording {
-                Some(recording) => match sim_verbs::replay_setup(&discover(), recording) {
+                Some(recording) => match sim_verbs::replay_setup(&discover(), recording, profile) {
                     Ok((level, start, lifecycle)) => (level, Some(start), lifecycle),
                     Err(error) => {
                         eprintln!("replay refused: {error}");
@@ -2783,7 +2815,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                     net: sim_host::Net::Solo,
                     seat: sim::Seat(0),
                     step_policy: sim_host::StepPolicy::from_env(),
-                    rules: std::sync::Arc::new(rules::RuleBook::defaults()),
+                    rules,
                 })),
             )
         }

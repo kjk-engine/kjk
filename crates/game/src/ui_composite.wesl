@@ -1,8 +1,9 @@
 // The screens over the world in gamma space (`ui_composite.rs`), with an
 // optional seamless transition wipe between the previous menu snapshot and the
-// new campaign's screens.
+// new campaign's screens. The drawing itself is `ui_over.wesl`.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
+import kjk::ui_over::screens_over;
 
 struct CompositeSettings {
     // x: brightness gamma, y: transition progress (< 0.0 when inactive),
@@ -131,38 +132,10 @@ fn shine(under: vec3<f32>, colour: vec3<f32>, amount: f32) -> vec3<f32> {
 @fragment
 fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let below = textureSample(world, nearest, in.uv);
-    let curr = textureSample(screens, nearest, in.uv);
-    var over = curr;
-
-    let progress = settings.params.y;
-    if progress >= 0.0 && progress < 1.0 {
-        let prev = textureSample(previous, nearest, in.uv);
-        // Snappy cubic ease-out so the wipe responds immediately on click.
-        let inv = 1.0 - progress;
-        let t = 1.0 - inv * inv * inv;
-        // Subtle cinematic diagonal Star Wars wipe.
-        let diag = in.uv.x * 0.85 + in.uv.y * 0.15;
-        let coord = select(1.0 - diag, diag, settings.params.z > 0.0);
-        let feather = 0.20;
-        let edge = mix(-0.05, 1.15, t);
-        let reveal = 1.0 - smoothstep(edge - feather, edge + feather, coord);
-        over = mix(prev, curr, reveal);
-
-        // Luminous energy frontier tinted in the incoming campaign's colour,
-        // fading in quickly and out smoothly at the end of the sweep.
-        let dist = (coord - edge) / 0.06;
-        let band = exp(-dist * dist);
-        let envelope = sin(progress * 3.14159265);
-        let glow = settings.tint.rgb * band * envelope * 0.38 * max(over.a, 0.25);
-        over = vec4(over.rgb + glow, over.a);
-    }
-
-    if settings.params.w > 0.5 {
-        over = vec4(0.0);
-    }
-
-    // The vignette reddens the world under the screens, so every screen
-    // and HUD element draws over it; a photo mode shot leaves it out.
+    // The vignette reddens the world under the screens, and the target glow
+    // shines on it, so every screen and HUD element draws over both; a photo
+    // mode shot leaves both out. Upstream's fused passes leave the screens
+    // to this pass while either shows (`UiComposite::draws_more`).
     var world_rgb = below.rgb;
     if settings.params.w < 0.5 {
         world_rgb = mix(world_rgb, VIGNETTE_RED, vignette(in.uv, settings.tint.w));
@@ -170,7 +143,6 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         world_rgb = shine(world_rgb, settings.glow_red.rgb, glows.x);
         world_rgb = shine(world_rgb, settings.glow_green.rgb, glows.y);
     }
-    let blended = over.rgb + (1.0 - over.a) * world_rgb;
-    let shown = pow(clamp(blended, vec3(0.0), vec3(1.0)), vec3(1.0 / settings.params.x));
-    return vec4(shown, below.a);
+    let shown = screens_over(screens, previous, nearest, in.uv, settings.params, settings.tint.rgb, world_rgb);
+    return vec4<f32>(shown, below.a);
 }

@@ -322,7 +322,7 @@ fn replay_text(
     let level = if ignore_data {
         installers.level(discovery, id, place, seats)
     } else {
-        installers.level_named(discovery, id, place, seats)
+        installers.recording_level(discovery, &recording)
     }
     .map_err(|error| format!("{name}: refused: {error} (--ignore-data replays it anyway)"))?;
     let result = recording.play_checked(

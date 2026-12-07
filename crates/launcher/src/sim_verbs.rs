@@ -251,12 +251,7 @@ pub fn replay(
             eprintln!("stage: {error}");
             return ExitCode::FAILURE;
         }
-        None => match installers.level_named(
-            discovery,
-            &recording.level,
-            recording.start.place.as_ref(),
-            recording.start.seats(),
-        ) {
+        None => match installers.recording_level(discovery, &recording) {
             Ok(level) => level,
             Err(error) => {
                 eprintln!("{}: refused: {error}", file.display());
@@ -499,25 +494,23 @@ pub fn save(setup: &Setup, ticks: u64, then: u64, file: &Path) -> ExitCode {
 
 pub(crate) use crate::levels::Installers;
 
-/// What `kjk sim view --replay` runs a recording in: its own level, the
-/// world at its start, and, when it is in a module or installs any, what
-/// plans each module it went to (checked against the recording's
-/// announcements as it replays). A recording whose stance sets the level
-/// does not play exactly is refused (`Recording::check_stances`).
+/// What `kjk sim view --replay` runs a recording in. It returns the level the
+/// recording starts in, the world at its start, and a lifecycle that plans
+/// each module the recording went to. When `profile` is given, each module is
+/// built with that profile's mods and the world plays by its rule book. A
+/// recording made with another mod profile, or whose level data or stance
+/// sets differ, is refused (`Recording::check_level`).
 pub fn replay_setup(
     discovery: &vfs::Discovery,
     recording: &Recording,
+    profile: Option<std::sync::Arc<kjk_game::profile::LoadedProfile>>,
 ) -> Result<(Level, SimWorld, Option<crate::sim_host::Lifecycle>), String> {
-    let mut installers = Installers::default();
-    let level = installers.level_named(
-        discovery,
-        &recording.level,
-        recording.start.place.as_ref(),
-        recording.start.seats(),
-    )?;
-    recording
-        .check_stances(&level)
-        .map_err(|error| error.to_string())?;
+    let rules = profile.as_ref().map_or_else(
+        || std::sync::Arc::new(rules::RuleBook::defaults()),
+        |loaded| std::sync::Arc::clone(&loaded.rules),
+    );
+    let mut installers = Installers::with_profile(profile);
+    let level = installers.recording_level(discovery, recording)?;
     let game = recording
         .start
         .place
@@ -537,8 +530,9 @@ pub fn replay_setup(
             })
         }
     };
-    let start = SimWorld::from_snapshot(&recording.start, level.clone())
+    let mut start = SimWorld::from_snapshot_with_rules(&recording.start, level.clone(), rules)
         .map_err(|error| error.to_string())?;
+    start.set_script_state(recording.script.clone());
     Ok((level, start, lifecycle))
 }
 
