@@ -961,14 +961,21 @@ Running and checking:
   respect for its makers. Without it, the Movie Duels stances row is
   greyed, the two hilt rows step through KOTOR's and Jedi Academy's hilts
   alone, and a saved Movie Duels hilt shows KOTOR's. The description of the
-  stances row then begins with "Needs Movie Duels installed beside Jedi
-  Academy.", and the description of each hilt row begins with "Movie Duels'
-  hilts need Movie Duels installed beside Jedi Academy." When Movie Duels'
+  stances row then begins with "Needs Movie Duels.", and the description of
+  each hilt row begins with "Movie Duels' hilts need Movie Duels." Each then
+  names the folder kjk looked in and says what it found there
+  (`ViewModel::movie_duels_missing`, `strings::movie_duels_missing`,
+  `vfs::Install::movie_duels_folder`), for example "kjk looks for Movie
+  Duels in C:\…\Jedi Academy\GameData\MD. That folder has none of Movie
+  Duels' archives (MD_*.pk3)." A player who put another mod's files in that
+  folder can then see why Movie Duels is not found. When Movie Duels'
   archives are there but none holds its stances or its hilts
-  (`ViewModel::movie_duels_incomplete`, `vfs::MovieDuels::Incomplete`),
-  the rows are greyed the same way, and each description begins with
-  "Movie Duels is missing some of its files. Reinstall Movie Duels to use
-  its stances and hilts." A greyed row can
+  (`vfs::MovieDuels::Incomplete`), the rows are greyed the same way, and
+  the description says which kind of file the archives lack and asks for
+  both parts of the latest Movie Duels update. Without a Jedi Academy,
+  the descriptions begin with "Needs Movie Duels installed beside Jedi
+  Academy." and "Movie Duels' hilts need Movie Duels installed beside Jedi
+  Academy." A greyed row can
   still be pointed at, so its description shows. Activating it does
   nothing. A guest plays by the host's rules either way. `kjk gui screen`
   draws a page with the saved settings (`KJK_SETTINGS` names another file)

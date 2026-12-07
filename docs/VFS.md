@@ -212,6 +212,23 @@ after it, so such an install reads exactly as one with an `MD` folder
 link to a folder elsewhere is indexed through the link
 (`DirIndex::of_install`), as detection follows it.
 
+Movie Duels' install notes suggest a separate copy of `GameData/` for the
+mod, so that it does not clash with the game or other mods. kjk then finds
+Jedi Academy's own `GameData/`, which has no `MD` folder. Without an `MD`
+folder beside `base/` and without Movie Duels' archives in `base/`, kjk
+looks in every folder beside `GameData/` that has a `base/` of its own,
+in sorted order (`Install::data_copies`). The first such copy with an
+`MD` folder holding Movie Duels' archives is read. Its `MD` folder lies
+outside the data folder, so its files are indexed under `md/` as an
+OpenJK folder's are. The world is still built from the first `base/`.
+
+When Movie Duels is not found, the sabers' page names the folder kjk
+looked in and says what it found there (`Install::movie_duels_folder`):
+no such folder, a folder with none of Movie Duels' archives, or archives
+that lack its characters' skeletons or its hilts. The folder is the one
+Movie Duels is read from, or else the named mod folder, or else `MD`
+beside `base/`.
+
 The engine adds a mod folder after `base/` the way it adds `base/`: the
 folder's loose files, then its PK3s in the same sort over them. So,
 lowest first: `base/`'s loose files, `base/`'s PK3s, the mod's loose files,

@@ -199,8 +199,10 @@ impl Install {
     /// nothing, Movie Duels' folder (`MOVIE_DUELS`) when it holds Movie
     /// Duels' archives. Without that folder, `base/` itself when a player
     /// copied Movie Duels' archives into it, as mods are often installed
-    /// on Linux. Else `Ok(None)`. A mod folder that is not beside `base/`
-    /// is looked for in OpenJK's own folder (`openjk_homes`) as well.
+    /// on Linux. Without either, Movie Duels' folder in a copy of the data
+    /// folder (`data_copies`), as Movie Duels' install notes suggest. Else
+    /// `Ok(None)`. A mod folder that is not beside `base/` is looked for in
+    /// OpenJK's own folder (`openjk_homes`) as well.
     pub fn ja_mod_folder(&self) -> Result<Option<(String, PathBuf)>, String> {
         self.ja_mod_folder_with(&openjk_homes())
     }
@@ -226,9 +228,17 @@ impl Install {
                     .filter(|path| movie_duels_in(path))
                     .map(|path| (BASE.to_string(), path))
             };
+            let in_copy = || {
+                self.data_copies().iter().find_map(|copy| {
+                    find_child(copy, MOVIE_DUELS)
+                        .filter(|path| movie_duels_in(path))
+                        .map(|path| (MOVIE_DUELS.to_string(), path))
+                })
+            };
             return Ok(beside_or_home(MOVIE_DUELS, movie_duels_in)
                 .map(|path| (MOVIE_DUELS.to_string(), path))
-                .or_else(in_base));
+                .or_else(in_base)
+                .or_else(in_copy));
         };
         let plain = !name.is_empty()
             && !name.contains(['/', '\\', ':'])
@@ -250,9 +260,42 @@ impl Install {
         }
     }
 
+    /// The folders beside the data folder that have a `base/` of their own,
+    /// in sorted order. They are copies of `GameData/` that a player made
+    /// for a mod. Movie Duels' install notes suggest one.
+    fn data_copies(&self) -> Vec<PathBuf> {
+        let Some(parent) = self.data_root.parent() else {
+            return Vec::new();
+        };
+        let mut copies: Vec<PathBuf> = std::fs::read_dir(parent)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                *path != self.data_root && path.is_dir() && find_child(path, BASE).is_some()
+            })
+            .collect();
+        copies.sort();
+        copies
+    }
+
+    /// The folder Movie Duels is read from (`ja_mod_folder`). While none
+    /// is, the folder kjk looks in first: the mod folder `ja_mod` names,
+    /// else `MD/` beside `base/`. The options name it to a player whose
+    /// Movie Duels is not found.
+    pub fn movie_duels_folder(&self) -> PathBuf {
+        if let Ok(Some((_, path))) = self.ja_mod_folder() {
+            return path;
+        }
+        let name = (self.ja_mod.clone()).unwrap_or_else(|| MOVIE_DUELS.to_ascii_uppercase());
+        find_child(&self.data_root, &name).unwrap_or_else(|| self.data_root.join(name))
+    }
+
     /// Whether the mod folder at `path` (`ja_mod_folder`) lies outside the
-    /// data folder, in one of OpenJK's: the data folder's index then does
-    /// not hold its files (`DirIndex::of_install`).
+    /// data folder, in one of OpenJK's or in a copy of the data folder: the
+    /// data folder's index then does not hold its files
+    /// (`DirIndex::of_install`).
     pub fn outside_data_root(&self, path: &Path) -> bool {
         path.parent() != Some(self.data_root.as_path())
     }

@@ -200,14 +200,44 @@ pub const SABER_RULES_FIXED: &str =
     "The combat rules are chosen before a game starts. Change them from the main menu.";
 pub const STANCE_SETS_FIXED: &str =
     "The stances are chosen before a game starts. Change them from the main menu.";
-/// What the sabers' page says of Movie Duels' choices without it.
+/// What the sabers' page says of Movie Duels' choices without it, while no
+/// Jedi Academy is found (`movie_duels_missing` says more with one).
 pub const NEEDS_MOVIE_DUELS: &str = "Needs Movie Duels installed beside Jedi Academy.";
 pub const MOVIE_DUELS_HILTS: &str =
     "Movie Duels' hilts need Movie Duels installed beside Jedi Academy.";
-/// What it says of them when Movie Duels' archives are there but its
-/// stances or hilts are not in them.
-pub const MOVIE_DUELS_INCOMPLETE: &str =
-    "Movie Duels is missing some of its files. Reinstall Movie Duels to use its stances and hilts.";
+/// What the sabers' page says of a choice of Movie Duels' own while Movie
+/// Duels is not installed: what needs it (a hilt row's `hilts`), then the
+/// folder kjk looked in and what it found there.
+pub fn movie_duels_missing(hilts: bool, missing: &crate::vm::MovieDuelsMissing) -> String {
+    use crate::vm::MovieDuelsMissing::*;
+    let needs = match hilts {
+        true => "Movie Duels' hilts need Movie Duels.",
+        false => "Needs Movie Duels.",
+    };
+    let found = match missing {
+        NoFolder { folder } => {
+            format!("kjk looks for Movie Duels in {folder}. That folder does not exist.")
+        }
+        NoArchives { folder } => format!(
+            "kjk looks for Movie Duels in {folder}. That folder has none of Movie Duels' archives (MD_*.pk3)."
+        ),
+        Incomplete {
+            folder,
+            skeletons,
+            hilts: has_hilts,
+        } => {
+            let lacks = match (skeletons, has_hilts) {
+                (false, false) => "the character skeletons and the lightsaber hilts",
+                (false, true) => "the character skeletons",
+                _ => "the lightsaber hilts",
+            };
+            format!(
+                "kjk found Movie Duels in {folder}, but its archives lack {lacks}. Install both parts of the latest Movie Duels update."
+            )
+        }
+    };
+    format!("{needs} {found}")
+}
 pub const STANCE_SETS_HELP: &str = "Characters use Movie Duels stances and guards. In co-op, every player needs Movie Duels when this is on.";
 pub const HILT_HELP: &str = "The hilt model for single-bladed lightsabers.";
 pub const STAFF_HELP: &str = "The hilt model for double-bladed lightsabers.";

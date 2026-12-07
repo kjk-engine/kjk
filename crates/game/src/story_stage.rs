@@ -568,13 +568,11 @@ fn stand_ins(
     scene: &Scene,
     assets: &mut GuiAssets,
 ) -> Result<ui::vm::ViewModel, String> {
-    let movie_duels = discovery
-        .get(Game::JediAcademy)
-        .map_or(vfs::MovieDuels::Absent, vfs::Install::movie_duels_found);
+    let (movie_duels, movie_duels_missing) = crate::settings::movie_duels_check(discovery);
     let mut vm = ui::vm::ViewModel {
         settings: crate::settings::Settings::load().values_shown(),
         movie_duels: movie_duels == vfs::MovieDuels::Installed,
-        movie_duels_incomplete: matches!(movie_duels, vfs::MovieDuels::Incomplete { .. }),
+        movie_duels_missing,
         ..ui::vm::ViewModel::default()
     };
     vm.session.error = scene.error.clone();

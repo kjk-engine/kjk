@@ -1589,6 +1589,25 @@ pub struct DisplayChoice {
 /// `ViewModel::session_rules` holds it (`SaberRules::name`).
 pub const DUEL_RULES: &str = "advanced";
 
+/// Why Movie Duels is not installed (`ViewModel::movie_duels_missing`).
+/// `folder` is the folder kjk looked in, as the player's system writes it
+/// (`vfs::Install::movie_duels_folder`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MovieDuelsMissing {
+    /// There is no such folder.
+    NoFolder { folder: String },
+    /// The folder has none of Movie Duels' archives (`MD_*.pk3`).
+    NoArchives { folder: String },
+    /// Movie Duels' archives are there, but none has its characters'
+    /// skeletons, or none has its hilts. Each flag says whether that kind
+    /// was found (`vfs::MovieDuels::Incomplete`).
+    Incomplete {
+        folder: String,
+        skeletons: bool,
+        hilts: bool,
+    },
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewModel {
@@ -1616,9 +1635,10 @@ pub struct ViewModel {
     /// Movie Duels is installed beside Jedi Academy: the sabers' page
     /// offers its saber rules, hilts and stances (greyed without it).
     pub movie_duels: bool,
-    /// Movie Duels' archives are there, but its stances or hilts are not
-    /// in them: the greyed rows say that it is missing files.
-    pub movie_duels_incomplete: bool,
+    /// Where kjk looked for Movie Duels and what it found there, while it
+    /// is not installed: the greyed rows say so. None while it is
+    /// installed, or while no Jedi Academy is found.
+    pub movie_duels_missing: Option<MovieDuelsMissing>,
     /// The Movie Duels skeletons a character may be given a stance from
     /// on the character page (`CharacterView::stance_setting`), by folder,
     /// and the name each shows. None while the level has no stance sets.

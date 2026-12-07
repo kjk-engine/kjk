@@ -1165,12 +1165,46 @@ pub fn movie_duels() -> bool {
 /// How much of Movie Duels is installed beside Jedi Academy
 /// (`vfs::Install::movie_duels_found`), looked for once a run.
 pub fn movie_duels_found() -> vfs::MovieDuels {
-    static FOUND: std::sync::OnceLock<vfs::MovieDuels> = std::sync::OnceLock::new();
-    *FOUND.get_or_init(|| {
-        crate::discover()
-            .get(vfs::Game::JediAcademy)
-            .map_or(vfs::MovieDuels::Absent, vfs::Install::movie_duels_found)
-    })
+    movie_duels_here().0
+}
+
+/// Where kjk looked for Movie Duels and what it found there, while it is
+/// not installed (`movie_duels_check`), looked for once a run.
+fn movie_duels_missing() -> Option<ui::vm::MovieDuelsMissing> {
+    movie_duels_here().1.clone()
+}
+
+/// `movie_duels_check` of this machine's installs, once a run.
+fn movie_duels_here() -> &'static (vfs::MovieDuels, Option<ui::vm::MovieDuelsMissing>) {
+    static FOUND: std::sync::OnceLock<(vfs::MovieDuels, Option<ui::vm::MovieDuelsMissing>)> =
+        std::sync::OnceLock::new();
+    FOUND.get_or_init(|| movie_duels_check(&crate::discover()))
+}
+
+/// How much of Movie Duels the Jedi Academy that `discovery` finds has.
+/// While it is not installed, also the folder kjk looked in and what it
+/// found there, for the options to show (`vfs::Install::movie_duels_folder`).
+pub(crate) fn movie_duels_check(
+    discovery: &vfs::Discovery,
+) -> (vfs::MovieDuels, Option<ui::vm::MovieDuelsMissing>) {
+    use ui::vm::MovieDuelsMissing::*;
+    let Some(install) = discovery.get(vfs::Game::JediAcademy) else {
+        return (vfs::MovieDuels::Absent, None);
+    };
+    let state = install.movie_duels_found();
+    let path = install.movie_duels_folder();
+    let folder = path.display().to_string();
+    let missing = match state {
+        vfs::MovieDuels::Installed => None,
+        vfs::MovieDuels::Incomplete { skeletons, hilts } => Some(Incomplete {
+            folder,
+            skeletons,
+            hilts,
+        }),
+        vfs::MovieDuels::Absent if path.is_dir() => Some(NoArchives { folder }),
+        vfs::MovieDuels::Absent => Some(NoFolder { folder }),
+    };
+    (state, missing)
 }
 
 /// The duel options as the settings have them: the rules a session played
@@ -2661,8 +2695,7 @@ impl Settings {
             ui.settings_revision = ui.settings_revision.wrapping_add(1);
         }
         ui.vm.movie_duels = movie_duels();
-        ui.vm.movie_duels_incomplete =
-            matches!(movie_duels_found(), vfs::MovieDuels::Incomplete { .. });
+        ui.vm.movie_duels_missing = movie_duels_missing();
         ui.vm.keys = self.rows();
         ui.vm.pad_keys = self.pad_rows();
     }

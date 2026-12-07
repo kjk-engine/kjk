@@ -1230,8 +1230,11 @@ fn ja_refuses_outcast() -> Result<String, String> {
 /// Duels' folder, but no archive of it with its characters' skeletons or
 /// its hilts. kjk took it as installed and offered its stances and hilts,
 /// which then did nothing. Such an install now counts as incomplete, and
-/// only one with both counts as installed, its archives in `MD/` or
-/// copied into `base/`.
+/// only one with both counts as installed, its archives in `MD/`, copied
+/// into `base/`, or in `MD/` of a copy of `GameData/` (Discord report of
+/// 2026-12-06). Each case also names the folder the options show a player
+/// whose Movie Duels is not found, among them an `MD/` folder holding
+/// another mod's files.
 fn movie_duels_incomplete() -> Result<String, String> {
     let ja = |extra: &[(&'static str, Vec<u8>)]| {
         let mut files = vec![
@@ -1248,8 +1251,16 @@ fn movie_duels_incomplete() -> Result<String, String> {
     let hilts = || pk3(&["ext_data/sabers/vader.sab"]);
     let models = || pk3(&["models/players/vader/model.glm"]);
     type Files<'a> = Vec<(&'a str, Vec<u8>)>;
-    let cases: [(&str, Files, MovieDuels); 5] = [
-        ("md-none", ja(&[]), MovieDuels::Absent),
+    // Each case: its files, what is found, and the folder named for it
+    // (`Install::movie_duels_folder`), from the install's root.
+    let cases: [(&str, Files, MovieDuels, &str); 8] = [
+        ("md-none", ja(&[]), MovieDuels::Absent, "GameData/MD"),
+        (
+            "md-wrong-files",
+            ja(&[("GameData/md/kjk.exe", b"a program".to_vec())]),
+            MovieDuels::Absent,
+            "GameData/md",
+        ),
         (
             "md-models-only",
             ja(&[("GameData/MD/MD_Models_PT.pk3", models())]),
@@ -1257,6 +1268,7 @@ fn movie_duels_incomplete() -> Result<String, String> {
                 skeletons: false,
                 hilts: false,
             },
+            "GameData/MD",
         ),
         (
             "md-no-hilts",
@@ -1265,6 +1277,7 @@ fn movie_duels_incomplete() -> Result<String, String> {
                 skeletons: true,
                 hilts: false,
             },
+            "GameData/MD",
         ),
         (
             "md-whole",
@@ -1274,6 +1287,7 @@ fn movie_duels_incomplete() -> Result<String, String> {
                 ("GameData/MD/MD_Models_PT.pk3", models()),
             ]),
             MovieDuels::Installed,
+            "GameData/MD",
         ),
         (
             "md-in-base",
@@ -1282,22 +1296,52 @@ fn movie_duels_incomplete() -> Result<String, String> {
                 ("GameData/base/md_hilts.PK3", hilts()),
             ]),
             MovieDuels::Installed,
+            "GameData/base",
+        ),
+        // Movie Duels in a copy of `GameData/`, as its install notes
+        // suggest, with Jedi Academy's own `GameData/` left as it was.
+        (
+            "md-in-copy",
+            ja(&[
+                (
+                    "GameData MD/base/assets0.pk3",
+                    pk3(&["ext_data/weapons.dat"]),
+                ),
+                ("GameData MD/MD/MD_Assets2.pk3", skeletons()),
+                ("GameData MD/MD/MD_Hilts.pk3", hilts()),
+            ]),
+            MovieDuels::Installed,
+            "GameData MD/MD",
+        ),
+        // A copy without a `base/` of its own is no copy of `GameData/`.
+        (
+            "md-in-other-folder",
+            ja(&[
+                ("Movie Duels/MD/MD_Assets2.pk3", skeletons()),
+                ("Movie Duels/MD/MD_Hilts.pk3", hilts()),
+            ]),
+            MovieDuels::Absent,
+            "GameData/MD",
         ),
     ];
     let mut told = Vec::new();
-    for (name, files, expected) in cases {
+    for (name, files, expected, named) in cases {
         let root = folder(name, &files)?;
         let found = crate::install_at(Game::JediAcademy, &root).map(|install| {
             (
                 install.movie_duels_found(),
                 install.movie_duels(),
                 install.ja_mod_note(),
+                install.movie_duels_folder(),
             )
         });
-        remove(&[root]);
-        let (state, offered, note) = found?;
+        remove(std::slice::from_ref(&root));
+        let (state, offered, note, folder) = found?;
         if state != expected || offered != (expected == MovieDuels::Installed) {
             return Err(format!("{name}: {state:?}, offered {offered}"));
+        }
+        if folder != root.join(named) {
+            return Err(format!("{name}: the folder named is {}", folder.display()));
         }
         let says_missing = note
             .as_deref()

@@ -1674,18 +1674,22 @@ impl Page {
             // The hilts keep KOTOR's and JA's own: only Movie Duels' need it.
             let needs = (line.kind.key())
                 .filter(|key| without_movie_duels(vm, key))
-                .map(|key| match key.starts_with("saber.hilt.") {
-                    _ if vm.movie_duels_incomplete => strings::MOVIE_DUELS_INCOMPLETE,
-                    true => strings::MOVIE_DUELS_HILTS,
-                    false => strings::NEEDS_MOVIE_DUELS,
+                .map(|key| {
+                    let hilts = key.starts_with("saber.hilt.");
+                    match (&vm.movie_duels_missing, hilts) {
+                        (Some(missing), _) => strings::movie_duels_missing(hilts, missing),
+                        (None, true) => strings::MOVIE_DUELS_HILTS.to_string(),
+                        (None, false) => strings::NEEDS_MOVIE_DUELS.to_string(),
+                    }
                 });
             let ao_note = (line.kind.key() == Some(ANTIALIAS) && ao_can_run(vm) && !ao_is_off(vm))
                 .then_some(strings::ANTI_ALIASING_AO_ACTIVE_NOTE);
             let needs = (line.kind.key())
                 .and_then(|key| session_note(vm, key))
+                .map(str::to_string)
                 .or(needs)
-                .or(ao_note);
-            return line.help.state_after(needs, vm);
+                .or(ao_note.map(str::to_string));
+            return line.help.state_after(needs.as_deref(), vm);
         }
         let focus = self.focus.as_deref();
         self.spec

@@ -56,8 +56,8 @@ a format other than the games' own (Bink 2, for example) still needs
 a movie.
 
 **Movie Duels (optional).** With Movie Duels installed for Jedi Academy
-(its `MD` folder beside `base/`, or its `MD_*.pk3` archives copied into
-`base/` itself), kjk finds it by itself
+(its `MD` folder beside `base/`, its `MD_*.pk3` archives copied into
+`base/` itself, or its `MD` folder in a copy of `GameData`), kjk finds it by itself
 (`KJK_JA_MOD` or `"ja.mod"` in kjk's `settings.json` names another folder).
 Options → Gameplay → Sabers then offers Movie Duels' stances, and its hilts
 for KOTOR's lightsabers. With the stances on, characters stand, walk and block

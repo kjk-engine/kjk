@@ -7,7 +7,7 @@ use super::{Check, check, expect};
 use crate::input::{Key, UiInput};
 use crate::intent::{GameAction, Intent, SessionIntent};
 use crate::screen::Stack;
-use crate::vm::ViewModel;
+use crate::vm::{MovieDuelsMissing, ViewModel};
 
 /// The rect reaches past the 640 × 480 frame on every side.
 fn covers(rect: [f32; 4]) -> bool {
@@ -2975,6 +2975,20 @@ pub(super) fn saber_options() -> Vec<Check> {
         on_row(&bare, 5, Key::Activate),
     ]
     .concat();
+    // Without Movie Duels where kjk looked for it: the descriptions name
+    // the folder and what was found there (Discord report of 2026-12-06,
+    // an `MD` folder with another mod's files).
+    let missing = |found: MovieDuelsMissing| ViewModel {
+        movie_duels_missing: Some(found),
+        ..bare.clone()
+    };
+    let folder = || r"C:\Games\Jedi Academy\GameData\MD".to_string();
+    let no_archives = missing(MovieDuelsMissing::NoArchives { folder: folder() });
+    let no_skeletons = missing(MovieDuelsMissing::Incomplete {
+        folder: folder(),
+        skeletons: false,
+        hilts: true,
+    });
     let told = [
         begins(&bare, 6, strings::NEEDS_MOVIE_DUELS),
         begins(&bare, 4, strings::MOVIE_DUELS_HILTS),
@@ -2982,6 +2996,21 @@ pub(super) fn saber_options() -> Vec<Check> {
         says(&bare, 1, strings::DUEL_BARS_HELP),
         says(&with, 4, strings::HILT_HELP),
         says(&with, 6, strings::STANCE_SETS_HELP),
+        begins(
+            &no_archives,
+            6,
+            r"Needs Movie Duels. kjk looks for Movie Duels in C:\Games\Jedi Academy\GameData\MD. That folder has none of Movie Duels' archives (MD_*.pk3).",
+        ),
+        begins(
+            &no_archives,
+            4,
+            r"Movie Duels' hilts need Movie Duels. kjk looks for Movie Duels in C:\Games\Jedi Academy\GameData\MD.",
+        ),
+        begins(
+            &no_skeletons,
+            6,
+            r"Needs Movie Duels. kjk found Movie Duels in C:\Games\Jedi Academy\GameData\MD, but its archives lack the character skeletons. Install both parts of the latest Movie Duels update.",
+        ),
     ];
     let rules_help = help(&with, 0).map_or(String::new(), |text| {
         String::from_utf8_lossy(&text).into_owned()
@@ -3107,7 +3136,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("the descriptions say what needs Movie Duels: {told:?}"),
-                told == [true; 6],
+                told == [true; 9],
             )
         })
         .and_then(|()| {
