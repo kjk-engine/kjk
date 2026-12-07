@@ -406,6 +406,7 @@ fn composite(
     pipeline: Res<Pipeline>,
     mut fused: Option<ResMut<crate::rolloff::FusedPostViews>>,
     cache: Res<PipelineCache>,
+    compiled: Res<crate::warmup::Compiled>,
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
@@ -425,7 +426,7 @@ fn composite(
         return;
     }
     let (Some(render), Some(drawn)) = (
-        cache.get_render_pipeline(id.0),
+        compiled.render(&cache, id.0),
         Screens::find(composite, &images),
     ) else {
         return;

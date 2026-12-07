@@ -64,6 +64,49 @@ pub enum ShaderCacheSource<'a> {
     Wgsl(String),
 }
 
+/// Owned shader source prepared under a read lock on [`ShaderCache`], ready to
+/// be compiled into a `ShaderModule` after the lock is released.
+pub struct PreparedShader<ShaderModule, RenderDevice> {
+    device: RenderDevice,
+    load_module: fn(
+        &RenderDevice,
+        ShaderCacheSource,
+        &ValidateShader,
+    ) -> Result<ShaderModule, ShaderCacheError>,
+    source: PreparedShaderSource,
+    validate_shader: ValidateShader,
+    wesl_dependencies: Vec<AssetId<Shader>>,
+    /// Generation of `ShaderData` captured when the source was prepared; checked
+    /// on insertion so a concurrent `set_shader`/`remove` never stores a stale
+    /// module.
+    generation: u64,
+}
+
+enum PreparedShaderSource {
+    SpirV(Vec<u8>),
+    Wgsl(String),
+}
+
+impl<ShaderModule, RenderDevice> PreparedShader<ShaderModule, RenderDevice> {
+    /// Compiles the prepared shader source into a `ShaderModule` without
+    /// holding any lock on [`ShaderCache`].
+    pub fn finish(self) -> Result<(ShaderModule, Vec<AssetId<Shader>>, u64), ShaderCacheError> {
+        let module = match self.source {
+            PreparedShaderSource::SpirV(data) => (self.load_module)(
+                &self.device,
+                ShaderCacheSource::SpirV(data.as_slice()),
+                &self.validate_shader,
+            )?,
+            PreparedShaderSource::Wgsl(source) => (self.load_module)(
+                &self.device,
+                ShaderCacheSource::Wgsl(source),
+                &self.validate_shader,
+            )?,
+        };
+        Ok((module, self.wesl_dependencies, self.generation))
+    }
+}
+
 /// An id of a pipeline, typically in the [`PipelineCache`](https://docs.rs/bevy/latest/bevy/render/render_resource/struct.PipelineCache.html)
 /// Typically corresponds to a unique combination of [`Shader`] and [`ShaderDefVal`]s.
 pub type CachedPipelineId = usize;
@@ -73,6 +116,7 @@ struct ShaderData<ShaderModule> {
     processed_shaders: HashMap<Box<[ShaderDefVal]>, Arc<ShaderModule>>,
     resolved_imports: HashMap<ShaderImport, AssetId<Shader>>,
     dependents: HashSet<AssetId<Shader>>,
+    generation: u64,
 }
 
 impl<T> Default for ShaderData<T> {
@@ -82,6 +126,7 @@ impl<T> Default for ShaderData<T> {
             processed_shaders: Default::default(),
             resolved_imports: Default::default(),
             dependents: Default::default(),
+            generation: 0,
         }
     }
 }
@@ -389,6 +434,30 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             .cloned())
     }
 
+    /// Prepares an owned shader source under shared read access so the caller
+    /// can drop the cache lock before invoking `load_module` (which can block
+    /// for seconds inside slow GPU drivers and would otherwise starve writers).
+    pub fn prepare_uncached(
+        &self,
+        id: AssetId<Shader>,
+        shader_defs: &[ShaderDefVal],
+    ) -> Result<PreparedShader<ShaderModule, RenderDevice>, ShaderCacheError>
+    where
+        RenderDevice: Clone,
+    {
+        let generation = self.data.get(&id).map_or(0, |data| data.generation);
+        let (shader_source, validate_shader, wesl_dependencies) =
+            self.compose_uncached(id, shader_defs)?;
+        Ok(PreparedShader {
+            device: self.device.clone(),
+            load_module: self.load_module,
+            source: shader_source,
+            validate_shader,
+            wesl_dependencies,
+            generation,
+        })
+    }
+
     /// Compiles a shader module using only shared read access to the cache,
     /// allowing multiple shader variants to compile concurrently across threads.
     pub fn compile_uncached(
@@ -396,6 +465,28 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         id: AssetId<Shader>,
         shader_defs: &[ShaderDefVal],
     ) -> Result<(ShaderModule, Vec<AssetId<Shader>>), ShaderCacheError> {
+        let (shader_source, validate_shader, wesl_dependencies) =
+            self.compose_uncached(id, shader_defs)?;
+        let shader_module = match shader_source {
+            PreparedShaderSource::SpirV(data) => (self.load_module)(
+                &self.device,
+                ShaderCacheSource::SpirV(data.as_slice()),
+                &validate_shader,
+            )?,
+            PreparedShaderSource::Wgsl(source) => (self.load_module)(
+                &self.device,
+                ShaderCacheSource::Wgsl(source),
+                &validate_shader,
+            )?,
+        };
+        Ok((shader_module, wesl_dependencies))
+    }
+
+    fn compose_uncached(
+        &self,
+        id: AssetId<Shader>,
+        shader_defs: &[ShaderDefVal],
+    ) -> Result<(PreparedShaderSource, ValidateShader, Vec<AssetId<Shader>>), ShaderCacheError> {
         let shader = self
             .shaders
             .get(&id)
@@ -426,7 +517,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         );
         let mut wesl_dependencies: Vec<AssetId<Shader>> = Vec::new();
         let shader_source = match &shader.source {
-            Source::SpirV(data) => ShaderCacheSource::SpirV(data.as_ref()),
+            Source::SpirV(data) => PreparedShaderSource::SpirV(data.as_ref().to_vec()),
             Source::Wesl(_) => {
                 if let Some(module_path) = wesl_module_path(&shader.import_path) {
                     let mut compiler_options = wesl::CompileOptions {
@@ -527,7 +618,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                         }
                     }
 
-                    ShaderCacheSource::Wgsl(compiled.to_string())
+                    PreparedShaderSource::Wgsl(compiled.to_string())
                 } else {
                     return Err(ShaderCacheError::ProcessShaderError(format!(
                         "Wesl shader `{}` has a malformed import path `{:?}`",
@@ -535,12 +626,14 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                     )));
                 }
             }
-            Source::Wgsl(wgsl_source) => ShaderCacheSource::Wgsl(wgsl_source.to_string()),
+            Source::Wgsl(wgsl_source) => PreparedShaderSource::Wgsl(wgsl_source.to_string()),
         };
 
-        let shader_module =
-            (self.load_module)(&self.device, shader_source, &shader.validate_shader)?;
-        Ok((shader_module, wesl_dependencies))
+        Ok((
+            shader_source,
+            shader.validate_shader.clone(),
+            wesl_dependencies,
+        ))
     }
 
     /// Records a pipeline's dependency on `id` after a cache hit.
@@ -570,6 +663,29 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         stored
     }
 
+    /// Inserts a shader module compiled by `PreparedShader::finish` if the
+    /// shader has not been replaced or removed since `prepare_uncached` ran.
+    /// Returns `Err(ShaderImportNotYetAvailable)` on a generation mismatch so
+    /// the caller re-queues compilation against the fresh shader source.
+    pub fn insert_compiled_checked(
+        &mut self,
+        pipeline: CachedPipelineId,
+        id: AssetId<Shader>,
+        shader_defs: &[ShaderDefVal],
+        module: Arc<ShaderModule>,
+        wesl_dependencies: Vec<AssetId<Shader>>,
+        expected_generation: u64,
+    ) -> Result<Arc<ShaderModule>, ShaderCacheError> {
+        if !self.shaders.contains_key(&id) {
+            return Err(ShaderCacheError::ShaderNotLoaded(id));
+        }
+        let current_generation = self.data.get(&id).map_or(0, |data| data.generation);
+        if current_generation != expected_generation {
+            return Err(ShaderCacheError::ShaderImportNotYetAvailable);
+        }
+        Ok(self.insert_compiled(pipeline, id, shader_defs, module, wesl_dependencies))
+    }
+
     fn clear(&mut self, id: AssetId<Shader>) -> Vec<CachedPipelineId> {
         let mut shaders_to_clear = vec![id];
         let mut visited = HashSet::new();
@@ -578,11 +694,11 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             if !visited.insert(handle) {
                 continue;
             }
-            if let Some(data) = self.data.get_mut(&handle) {
-                data.processed_shaders.clear();
-                pipelines_to_queue.extend(data.pipelines.iter().copied());
-                shaders_to_clear.extend(data.dependents.iter().copied());
-            }
+            let data = self.data.entry(handle).or_default();
+            data.generation = data.generation.wrapping_add(1);
+            data.processed_shaders.clear();
+            pipelines_to_queue.extend(data.pipelines.iter().copied());
+            shaders_to_clear.extend(data.dependents.iter().copied());
         }
 
         pipelines_to_queue
