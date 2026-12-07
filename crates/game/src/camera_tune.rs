@@ -90,6 +90,11 @@ pub(crate) const BODY_FADE: &str = "camera.body_fade";
 /// Whether the camera glides between the default, melee and guns cameras
 /// (`true`), or jumps to the next one at once (`false`).
 pub(crate) const GLIDE: &str = "camera.glide";
+/// Whether the camera sways after a turn, as `main`'s camera did (`true`): its
+/// place chases the view's, trailing a turn and swinging round after it
+/// stops. Off (`false`, the default, also while unset), it turns with the
+/// view at once (`play_view::follow_camera`).
+pub(crate) const SWAY: &str = "camera.sway";
 /// Whether the watched character always faces where the camera looks
 /// (`true`), or, with its weapons put away, stands still while the camera
 /// turns around it until it moves (`false`, the default, also while unset:
@@ -262,6 +267,7 @@ pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
     [
         (GLIDE, "true"),
         (TRACKING, "tight"),
+        (SWAY, "false"),
         (BODY_FADE, "true"),
         (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
     ]
@@ -417,6 +423,8 @@ pub struct CameraTune {
     /// (`FACE_FORWARD`, off unless set to `true`); off, it stands still while the camera turns
     /// around it, with its weapons put away, until it moves.
     pub face_forward: bool,
+    /// Whether the camera sways after a turn (`SWAY`).
+    pub sway: bool,
 }
 
 impl Default for CameraTune {
@@ -438,6 +446,7 @@ impl CameraTune {
             tracking: Tracking::named(value(TRACKING).unwrap_or("tight")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
             face_forward: value(FACE_FORWARD) == Some("true"),
+            sway: value(SWAY) == Some("true"),
         }
     }
 }

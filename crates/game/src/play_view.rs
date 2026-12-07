@@ -1357,7 +1357,7 @@ fn follow_camera(
         [f32; 2],
     ),
     shoulder: f32,
-    quirks: bool,
+    (quirks, sway): (bool, bool),
     frame_ms: f32,
     trace: &dyn Fn([f32; 3], [f32; 3]) -> [f32; 3],
 ) {
@@ -1412,13 +1412,15 @@ fn follow_camera(
         return;
     }
 
-    // Without the quirks the camera turns with the view at once, in every
-    // Camera Follow mode: its place is the view's own offset from a pivot
+    // Without the quirks, and with Camera Sway off (the default), the
+    // camera turns with the view at once, in every Camera Follow mode: its place is the view's own offset from a pivot
     // that trails the character, so a turn neither lags nor sways back
     // after it stops. Camera Follow only sets how closely the pivot keeps up
     // with the character as it moves (the place's damp: JA 30%, Tight 65%
     // each 50 ms, Off at once).
-    if !quirks {
+    // With Camera Sway on, the place chases the view's as `main`'s camera
+    // did (below): it trails a turn and swings round after it stops.
+    if !quirks && !sway {
         let keep = (1.0 - place_damp).powf(frame_ms / DAMP_INTERVAL_MS);
         let pivot = chase(aim, camera.target, keep);
         camera.target = trace(focus, pivot);
@@ -1865,7 +1867,7 @@ impl View {
             &mut self.camera,
             (&at, &framing, damps, orbit),
             shoulder,
-            self.cast.rig.quirks,
+            (self.cast.rig.quirks, self.tune.sway),
             frame_ms,
             &trace,
         );
@@ -3161,6 +3163,7 @@ pub fn shoulder_probes() -> sim::probe::Checks {
             ceiling_search_ignores_walls_and_slopes_behind(),
         ),
         ("shoulder_camera_grazing_kept_out", grazing_kept_out()),
+        ("camera_sway", camera_sway()),
     ]
 }
 
@@ -3290,7 +3293,7 @@ fn shoulder_walk(level: &sim::Level) -> Result<Vec<[f32; 3]>, String> {
             &mut camera,
             (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            false,
+            (false, false),
             SHOULDER_FRAME_MS,
             &trace,
         );
@@ -3387,6 +3390,64 @@ fn shoulder_leaving_ceiling() -> Result<String, String> {
     )
 }
 
+/// How far (units) the shown camera moves after a turn has stopped, on an
+/// open floor with the default Camera Follow (Tight) at 60 Hz: once
+/// settled, the view turns 90 degrees in one frame and holds. The first
+/// number is the whole way it moves over the next second, the second the
+/// way it moves in that second's last frame. `sway` is Camera Sway.
+#[cfg(feature = "probes")]
+fn sway_lag(sway: bool) -> Result<(f32, f32), String> {
+    use collision::BoxWorld;
+    let (mut at, _) = arena_body()?;
+    at.origin = [0.0; 3];
+    at.view = [0.0; 3];
+    let level = probe_level("open floor", BoxWorld::floor(60.0, 0.0, 1.0));
+    let trace = |from, to| stop_short((&level, None), from, to);
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    let mut camera = ThirdPerson::default();
+    let frame = |at: &cast::Blended, camera: &mut ThirdPerson| {
+        follow_camera(
+            camera,
+            (at, &SHOULDER_FRAMING, damps, [0.0; 2]),
+            SHOULDER_FRAMING.shoulder,
+            (false, sway),
+            SHOULDER_FRAME_MS,
+            &trace,
+        );
+        camera.shown
+    };
+    for _ in 0..60 {
+        frame(&at, &mut camera);
+    }
+    at.view[1] = 90.0;
+    let mut was = frame(&at, &mut camera);
+    let (mut moved, mut last) = (0.0, 0.0);
+    for _ in 0..60 {
+        let now = frame(&at, &mut camera);
+        last = apart(now, was);
+        moved += last;
+        was = now;
+    }
+    Ok((moved, last))
+}
+
+/// Camera Sway off (the default): once a sharp turn of the view stops, the
+/// camera stops with it (it moves under 0.01 units in the second after).
+/// On: it goes on moving after the turn (more than 1 unit over that
+/// second), as `main`'s camera did, and settles (under 0.01 units in the
+/// second's last frame).
+#[cfg(feature = "probes")]
+fn camera_sway() -> Result<String, String> {
+    let (off_moved, off_last) = sway_lag(false)?;
+    let (on_moved, on_last) = sway_lag(true)?;
+    sim::probe::check(
+        off_moved < 0.01 && on_moved > 1.0 && on_last < 0.01,
+        format!(
+            "after the turn, sway off moves {off_moved:.3} units (last frame {off_last:.4}); on {on_moved:.3} (last frame {on_last:.4})"
+        ),
+    )
+}
+
 /// The shown camera's distance behind the player (units) after `seconds`
 /// of standing 10 units from a wall on the camera's side, with the view
 /// level and the camera on the "Ja" tracking, one frame every `frame_ms`.
@@ -3429,7 +3490,7 @@ fn behind_beside_wall(frame_ms: f32, seconds: f32) -> Result<(f32, f32), String>
             &mut camera,
             (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            false,
+            (false, false),
             frame_ms,
             &trace,
         );
@@ -3474,7 +3535,7 @@ fn shoulder_pitch_in_the_open() -> Result<String, String> {
             &mut camera,
             (at, &SHOULDER_FRAMING, damps, [0.0; 2]),
             SHOULDER_FRAMING.shoulder,
-            false,
+            (false, false),
             SHOULDER_FRAME_MS,
             &trace,
         );
@@ -3661,7 +3722,7 @@ fn aim_frames() -> Result<Vec<(crate::camera_tune::Framing, ThirdPerson)>, Strin
             &mut camera,
             (&at, &framing, damps, [0.0; 2]),
             framing.shoulder,
-            false,
+            (false, false),
             frame_ms,
             &open,
         );

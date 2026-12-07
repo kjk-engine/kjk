@@ -848,6 +848,13 @@ const CAMERA_GLIDE: &[(&str, &str)] = &[
     ("false", strings::CAMERA_GLIDE_OFF),
 ];
 
+/// Whether the camera sways after a turn (`camera_tune::SWAY`), off while
+/// unset.
+const CAMERA_SWAY: &[(&str, &str)] = &[
+    ("false", strings::CAMERA_SWAY_OFF),
+    ("true", strings::CAMERA_SWAY_ON),
+];
+
 /// Whether the red vignette shows at low health (`draw::LOW_HEALTH_VIGNETTE`).
 const LOW_HEALTH_VIGNETTE: &[(&str, &str)] = &[
     ("true", strings::LOW_HEALTH_VIGNETTE_ON),
@@ -898,6 +905,7 @@ const CAMERA_BUTTONS: &[&str] = &[
     "BTN_RETICLE",
     "BTN_GLIDE",
     "BTN_FOLLOW",
+    "BTN_SWAY",
     "BTN_FADE",
     "BTN_VIGNETTE",
 ];
@@ -973,7 +981,7 @@ enum Reshape {
     Below(&'static str, &'static str),
 }
 
-/// Each page's changes to its layout. The camera page has eight buttons
+/// Each page's changes to its layout. The camera page has nine buttons
 /// where its layout's sliders stand (the sliders are hidden). The default
 /// camera's page has the "Always Face Forward" button above its sliders
 /// and its preset under them. The melee and guns cameras' pages have the
@@ -1287,7 +1295,8 @@ const PAGES: [Spec; 14] = [
         ],
     },
     // Ours, on the sound page's layout: the ways to the default, melee and
-    // guns cameras' pages, how closely the camera follows, whether the body
+    // guns cameras' pages, how closely the camera follows, whether it sways
+    // after a turn, whether the body
     // fades near it, the way to the Reticle Settings page, and whether
     // the red vignette shows at low health. The layout's sliders are hidden
     // here.
@@ -1319,6 +1328,7 @@ const PAGES: [Spec; 14] = [
             ),
             ("BTN_GLIDE", Cycle("camera.glide", CAMERA_GLIDE)),
             ("BTN_FOLLOW", Cycle("camera.tracking", CAMERA_FOLLOW)),
+            ("BTN_SWAY", Cycle("camera.sway", CAMERA_SWAY)),
             ("BTN_FADE", Cycle("camera.body_fade", ON_OFF)),
             ("BTN_RETICLE", OpenAs("options_reticle", strings::RETICLE)),
             (
@@ -1335,6 +1345,7 @@ const PAGES: [Spec; 14] = [
             ("BTN_GUN", Ours(strings::GUN_CAMERA_HELP)),
             ("BTN_GLIDE", Ours(strings::CAMERA_GLIDE_HELP)),
             ("BTN_FOLLOW", Ours(strings::CAMERA_FOLLOW_HELP)),
+            ("BTN_SWAY", Ours(strings::CAMERA_SWAY_HELP)),
             ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
             ("BTN_RETICLE", Ours(strings::RETICLE_HELP)),
             ("BTN_VIGNETTE", Ours(strings::LOW_HEALTH_VIGNETTE_HELP)),
