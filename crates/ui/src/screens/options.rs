@@ -1558,6 +1558,16 @@ pub const AIM_MAGNETISM: &str = "aim_assist.magnetism";
 pub const AIM_SNAP: &str = "aim_assist.snap";
 pub const AIM_HEAD_BIAS: &str = "aim_assist.head_bias";
 pub const AIM_DEBUG: &str = "aim_assist.debug";
+/// What aim assist helps (`game::aim_assist::APPLIES`): `both` (the
+/// default), `blaster` or `force`.
+pub const AIM_APPLIES: &str = "aim_assist.applies";
+
+/// The choices of "Aim assist applies to". Blaster + Force is the default.
+const AIM_APPLIES_TO: &[(&str, &str)] = &[
+    ("both", strings::AIM_APPLIES_BOTH),
+    ("blaster", strings::AIM_APPLIES_BLASTER),
+    ("force", strings::AIM_APPLIES_FORCE),
+];
 
 /// The hipfire ranges offered (metres). 15 is the default.
 const AIM_HIP_RANGES: &[(&str, &str)] = &[
@@ -1643,7 +1653,7 @@ const AIM_HEAD_BIASES: &[(&str, &str)] = &[
 ];
 
 /// The Aim Assist Tuning page's rows, which the controller page's Aim
-/// Assist Tuning button opens: the ranges, the cones, friction, magnetism,
+/// Assist Tuning button opens: the preset, what it applies to, the ranges, the cones, friction, magnetism,
 /// the snap, the aim point and the debug drawing.
 /// Aim assist's presets. Default is the default; Custom is what the tuning
 /// reads as when it matches none, and choosing it changes nothing.
@@ -1655,12 +1665,18 @@ const AIM_PRESETS: &[(&str, &str)] = &[
     ("custom", strings::AIM_PRESET_CUSTOM),
 ];
 
-const AIM_ASSIST_TUNING: [Line; 10] = [
+const AIM_ASSIST_TUNING: [Line; 11] = [
     stepped_with_arrows(
         strings::AIM_PRESET,
         strings::AIM_PRESET_HELP,
         AIM_PRESET,
         Values::Choice(AIM_PRESETS, "default"),
+    ),
+    stepped_with_arrows(
+        strings::AIM_APPLIES,
+        strings::AIM_APPLIES_HELP,
+        AIM_APPLIES,
+        Values::Choice(AIM_APPLIES_TO, "both"),
     ),
     stepped_with_arrows(
         strings::AIM_HIP_RANGE,

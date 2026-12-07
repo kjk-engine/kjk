@@ -4,7 +4,9 @@
 //! Aim assist helps a player who aims with a controller's right stick. It
 //! never helps the mouse. It only works while the character the player
 //! moves holds a blaster, or holds a Force power (a channel: lightning,
-//! drain), which it helps as a gun raised to aim down its sights. It has
+//! drain), which it helps as a gun raised to aim down its sights. The page's
+//! "Aim assist applies to" helps both (the default), the blaster alone or
+//! the Force power alone (`APPLIES`). It has
 //! three parts, each tuned on the controller
 //! options' Aim Assist Tuning page (`AimAssistTune`).
 //!
@@ -57,6 +59,10 @@ pub(crate) const SNAP: &str = ui::screens::options::AIM_SNAP;
 pub(crate) const HEAD_BIAS: &str = ui::screens::options::AIM_HEAD_BIAS;
 /// Whether the cones, the friction zone and the enemy found are drawn.
 pub(crate) const DEBUG: &str = ui::screens::options::AIM_DEBUG;
+/// What aim assist helps: `both` (a blaster and a held Force power, the
+/// default), `blaster` alone or `force` alone (`AimAssistTune::blaster`,
+/// `AimAssistTune::force`).
+pub(crate) const APPLIES: &str = ui::screens::options::AIM_APPLIES;
 
 /// Every tuning value of aim assist, read from the settings. The settings'
 /// defaults are `DEFAULTS`.
@@ -80,6 +86,11 @@ pub struct AimAssistTune {
     /// 0 (the chest) to 1 (the head) (`HEAD_BIAS`).
     pub head_bias: f32,
     pub debug: bool,
+    /// Whether a blaster in hand is helped (`APPLIES` is not `force`).
+    pub blaster: bool,
+    /// Whether a held Force power under way is helped (`APPLIES` is not
+    /// `blaster`).
+    pub force: bool,
 }
 
 /// Each setting of aim assist and its default, after Battlefield and Call of
@@ -88,8 +99,9 @@ pub struct AimAssistTune {
 /// sticky or rotational aim) and a firm snap down the sights. Aim assist is
 /// on. It helps with an enemy up to 15 metres away from the hip and up to
 /// 50 metres away down the sights.
-pub(crate) const DEFAULTS: [(&str, &str); 11] = [
+pub(crate) const DEFAULTS: [(&str, &str); 12] = [
     (ON, "true"),
+    (APPLIES, "both"),
     (PRESET, "default"),
     (HIP_RANGE, "15"),
     (ADS_RANGE, "50"),
@@ -161,9 +173,9 @@ pub(crate) fn preset_named<'a>(value: impl Fn(&str) -> Option<&'a str>) -> &'sta
 }
 
 /// The settings the Aim Assist Tuning page's Default button puts back.
-pub(crate) const TUNING_KEYS: [&str; 10] = [
-    PRESET, HIP_RANGE, ADS_RANGE, INNER_CONE, OUTER_CONE, FRICTION, MAGNETISM, SNAP, HEAD_BIAS,
-    DEBUG,
+pub(crate) const TUNING_KEYS: [&str; 11] = [
+    APPLIES, PRESET, HIP_RANGE, ADS_RANGE, INNER_CONE, OUTER_CONE, FRICTION, MAGNETISM, SNAP,
+    HEAD_BIAS, DEBUG,
 ];
 
 impl Default for AimAssistTune {
@@ -210,6 +222,19 @@ impl AimAssistTune {
             snap_seconds: number(SNAP, 0.0, 1.0),
             head_bias: number(HEAD_BIAS, 0.0, 1.0),
             debug: text(DEBUG) == "true",
+            blaster: text(APPLIES).trim() != "force",
+            force: text(APPLIES).trim() != "blaster",
+        }
+    }
+
+    /// Whether aim assist helps the player now: during a held Force power
+    /// (`channelling`) as `force` says, whatever is in hand; otherwise with
+    /// a blaster in hand (`blaster`) as `blaster` says.
+    pub(crate) fn helps(&self, channelling: bool, blaster: bool) -> bool {
+        if channelling {
+            self.force
+        } else {
+            blaster && self.blaster
         }
     }
 }
@@ -506,8 +531,12 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         .fighter
         .as_ref()
         .is_some_and(|fighter| fighter.force.channel.is_some());
-    // Otherwise only a gun is helped.
-    if !channelling && !crate::sim_host::InHand::of(snapshot, level, seat).blaster {
+    // Otherwise only a gun is helped. The Aim Assist Tuning page's "Aim
+    // assist applies to" can leave out either (`AimAssistTune::helps`).
+    if !tune.helps(
+        channelling,
+        crate::sim_host::InHand::of(snapshot, level, seat).blaster,
+    ) {
         return None;
     }
     let player = me.player.as_ref()?;

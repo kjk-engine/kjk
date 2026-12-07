@@ -18,6 +18,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("turn across the yaw seam", yaw_seam()),
         ("snap same at any frame rate", snap_frame_rate()),
         ("presets round trip", presets_round_trip()),
+        ("applies to", applies_to()),
     ]
 }
 
@@ -371,6 +372,42 @@ fn presets_round_trip() -> Result<String, String> {
         format!(
             "round trip {round:?}, moved {}, high {high:?}, low {low:?}, just {just:?}",
             read(&moved)
+        ),
+    )
+}
+
+/// "Aim assist applies to": Blaster + Force (the default, and while unset)
+/// helps a blaster and a held Force power; Blaster helps only a blaster,
+/// not a Force power used with one drawn; Force helps only a Force power,
+/// whatever is in hand. Nothing in hand is never helped, and choosing it
+/// does not move the preset off Default.
+fn applies_to() -> Result<String, String> {
+    let with =
+        |applies: &'static str| AimAssistTune::read(move |key| (key == APPLIES).then_some(applies));
+    // Each tuning's help for: a blaster, a Force power with a blaster drawn,
+    // a Force power with nothing, nothing.
+    let cases = |tune: AimAssistTune| {
+        [
+            tune.helps(false, true),
+            tune.helps(true, true),
+            tune.helps(true, false),
+            tune.helps(false, false),
+        ]
+    };
+    let unset = cases(AimAssistTune::default());
+    let both = cases(with("both"));
+    let blaster = cases(with("blaster"));
+    let force = cases(with("force"));
+    let preset = preset_named(|key| (key == APPLIES).then_some("force"));
+    check(
+        unset == [true, true, true, false]
+            && both == unset
+            && blaster == [true, false, false, false]
+            && force == [false, true, true, false]
+            && preset == "default"
+            && !in_preset(APPLIES),
+        format!(
+            "unset {unset:?}, both {both:?}, blaster {blaster:?}, force {force:?}, preset {preset}"
         ),
     )
 }
