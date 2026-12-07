@@ -407,7 +407,7 @@ impl Installer {
     #[cfg(feature = "probes")]
     pub fn plan_without_encounters(&self, request: &Request) -> Result<session::Plan, String> {
         let resolver = self.resolver(&request.module)?;
-        session::plan_with(
+        let mut plan = session::plan_with(
             &ResolverSource(&resolver),
             request,
             self.anims.clone(),
@@ -415,7 +415,9 @@ impl Installer {
             Some(&self.areas),
             &|_| {},
         )
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        plan.level = plan.level.clone().with_mods(self.install.mods()?);
+        Ok(plan)
     }
 
     /// `module` planned for one seat arriving at `arrive` (the module's
@@ -457,7 +459,8 @@ impl Installer {
                 scene.map(|building| building.join().expect("the scene's thread does not panic"));
             ((plan, plan_ms), scene)
         });
-        let plan = plan.map_err(|error| error.to_string())?;
+        let mut plan = plan.map_err(|error| error.to_string())?;
+        plan.level = plan.level.clone().with_mods(self.install.mods()?);
         let (scene, scene_ms) = match scene {
             Some(built) => {
                 let (mut scene, ms) = built?;

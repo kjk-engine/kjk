@@ -15,7 +15,11 @@ with a voice shorter than {dialogue.lines.min_voice_ms:s}, lasts as long as
 its text takes to read. A line with its own delay lasts for that delay
 instead. If such a line also has its wait flag set, it lasts at least as long
 as its voice. In an animated cutscene, a line with no wait flag and no delay
-lasts only as long as its animation.
+lasts only as long as its animation. On a computer screen, a line with no
+voice, no delay, no wait flag and no placed camera shows its replies after
+{dialogue.lines.least_line_ms:s}, if at least one of its replies has words and
+no condition. Such a line stays on screen with its replies until the player
+picks one.
 """
 
 [lines.read_tenths_ms_per_char]

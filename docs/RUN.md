@@ -17,6 +17,11 @@ KJK_AA=taa KJK_MOTION_DEBUG=1 kjk …   # the motion vectors TAA/DLSS read, draw
 KJK_DEPTH_PREPASS=none kjk …          # sets the depth prepass's coverage for the run (none or full) in place of the GPU load check. The old value rooms now gives full. TAA, the upscalers and ambient occlusion still get the full one (`game::prepasses`, docs/PREPASSES.md)
 KJK_SHADOW_TILES=off kjk …            # Shadows at High without shadow tiles: capsules and boxes only
 KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's runtime checks: every array index clamped and every loop bounded (`game::shader_checks`); 0 turns them off
+KJK_MERGE_ROOMS=off kjk …             # each room part drawn on its own: a room's still, opaque parts that share a material are otherwise drawn as one mesh (`game::scene`)
+KJK_MERGE_CELL_M=8 kjk …              # a room's merged meshes split into squares of this many metres, for a bench; 0, the default, keeps one mesh per material for the whole room
+KJK_MERGE_PROPS=off kjk …             # each placeable part drawn on its own: a placeable's still, opaque parts that share a material are otherwise drawn as one mesh
+KJK_SHARE_MESHES=off kjk …            # every model gets meshes of its own: identical meshes are otherwise shared, so copies of a placeable or a character draw together
+KJK_PRUNE_ROOM_NODES=off kjk …        # every room node gets an entity: a room with no clips, emitters or skins otherwise hangs its meshes from its root
 KJK_SKIN_ONCE=on kjk …                # a compute pass skins each character with shadow tiles once a frame (`game::skin_once`)
 KJK_EXTRACT_GATES=off kjk …           # every one of Bevy's extract systems runs on every frame, even with nothing to copy (see "Three switches change how kjk runs")
 KJK_DANGLY=off kjk …                  # no danglymesh sways: hair, flaps and hoods stay at rest, to weigh the sway's cost in a bench (`game::dangly`)
@@ -51,6 +56,7 @@ KJK_ROOM_SHADOW=lamps_out kjk …       # that light's direction is found after 
 KJK_RESHADE_DEPTH=1 kjk …             # the cameras that draw over the world keep its depth in the window's depth texture, as they do when ReShade is loaded, for ReShade's depth effects (`0` turns it off even with ReShade; `game::reshade`)
 KJK_RESHADE_FAKE_OVERLAY=1 kjk …      # the run acts as if ReShade's overlay were open the whole time: the mouse is ignored and the cursor is free, to try this without ReShade
 KJK_HILT_SWAY=off kjk …               # a holstered lightsaber stays at its resting pose on the belt loop and does not swing, to compare the two (`game::hilt_stow`)
+KJK_SABER_BLADE=sprites kjk …         # lightsaber blades are drawn as JA draws them, camera-facing glow sprites and a core quad, instead of two round tubes, to compare (`game::saber_capsule`)
 KJK_HEAD_LOOK=off kjk …               # heads look at no one: no conversation look nor glance, to compare (`KJK_AUDIT_OFF=head_look` too; `game::head_look`)
 KJK_FOOT_PLANT=off kjk …              # a humanoid's feet are not planted on the floor under them, to compare (`collision` plants them on the sim's collision alone, not the rooms' drawn floor; `KJK_AUDIT_OFF=feet` also leaves them out; `game::foot_plant`)
 KJK_REPLAY_STAGE=arena@302nar kjk sim replay run.kjkr   # replays a recording made on an arena stage in the level that stage makes. The module alone does not make the stage's level

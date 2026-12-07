@@ -25,8 +25,10 @@ mod library;
 pub mod links;
 pub mod lobby;
 mod minigame;
+pub mod mod_hooks;
 pub use minigame::probes as minigame_probes;
 mod objects;
+mod parallel;
 mod pazaak;
 pub mod portraits;
 pub mod rows;
@@ -47,10 +49,12 @@ use sim::{Announcement, InstallError, Level, Mismatch, SimWorld, WorldConfig};
 
 pub use items::item_catalog;
 pub use library::{
-    clip_names, clip_probes, gather_probes, health_regeneration, regeneration,
+    clip_names, clip_probes, gather_probes, health_regeneration, mod_power_shapes, regeneration,
     voice_resolution_probes,
 };
 pub use objects::{lock as lock_facts, module_data};
+use parallel::Recent;
+pub use parallel::{load_map, par_map};
 pub use sheets::{
     BulkRow, blade_probes, bulk_census, bulk_probes, force_cost_probes, placeable_facts,
     speed_probes, talents,
@@ -90,6 +94,56 @@ pub fn collision() -> Collision {
 /// at a session's start, before its first plan.
 pub fn set_collision(mode: Collision) {
     COLLISION.store(mode.code(), Ordering::Relaxed);
+}
+
+/// Whether Initiative 6's load-time and frame-pacing optimizations are enabled
+/// (`KJK_LOAD_PACE_OPT`, default on; `0`/`off`/`false` disables for A/B testing).
+pub fn load_pace_opt_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("KJK_LOAD_PACE_OPT").map_or(true, |value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false"
+            )
+        })
+    })
+}
+
+/// Install-static script-library extras (`global.jrl`, XP tables, class tables,
+/// workshop tables) shared across area plans for the same install fingerprint.
+struct StaticExtras {
+    quests: sim::script::journal::Quests,
+    experience: sim::script::xp::Experience,
+    classes: sim::levels::Classes,
+    workshop: sim::inventory::workshop::Workshop,
+}
+
+/// The extras of the last 4 installs and games planned, by the install's
+/// fingerprint and the game.
+static STATIC_EXTRAS: Recent<([u8; 32], String), StaticExtras> = Recent::new(4);
+
+fn load_static_extras(source: &dyn Source, bakes: Option<&Bakes>, game: &str) -> Arc<StaticExtras> {
+    let cacheable = bakes.is_some()
+        && source.own_names(ResType::TWO_DA).is_empty()
+        && source.own_names(ResType::JRL).is_empty();
+    let key = cacheable.then(|| (bakes.expect("checked above").world, game.to_string()));
+    STATIC_EXTRAS
+        .get_or_build(key, || {
+            Some(std::thread::scope(|scope| {
+                let quests = scope.spawn(|| journal::quests(source, game));
+                let experience = scope.spawn(|| journal::experience(source));
+                let classes = scope.spawn(|| classes::classes(source));
+                let workshop = workshop::workshop(source);
+                StaticExtras {
+                    quests: quests.join().expect("quests thread does not panic"),
+                    experience: experience.join().expect("experience thread does not panic"),
+                    classes: classes.join().expect("classes thread does not panic"),
+                    workshop,
+                }
+            }))
+        })
+        .expect("the extras are always built")
 }
 
 impl Request {
@@ -563,8 +617,11 @@ pub fn plan_with(
     let area_ir = &ir.areas[area];
     // Collision/nav build and script/dialogue gathering touch disjoint state,
     // so run them side by side when either is cold.
-    let ((built, cached, collision_ms), (placeables, minigame, library, script_ms)) =
+    let opt = load_pace_opt_enabled();
+    let ((built, cached, collision_ms), (placeables, minigame, library, script_ms), static_extras) =
         std::thread::scope(|scope| {
+            let static_extras_handle =
+                opt.then(|| scope.spawn(|| load_static_extras(source, bakes, &request.game)));
             let gathered_scripts = scope.spawn(|| {
                 let started = Instant::now();
                 // The placeable templates scripts may make: the module's own
@@ -675,8 +732,13 @@ pub fn plan_with(
             let scripts_out = gathered_scripts
                 .join()
                 .expect("the script library thread does not panic");
+            let static_extras = static_extras_handle.map(|handle| {
+                handle
+                    .join()
+                    .expect("the static extras thread does not panic")
+            });
             let (built, cached) = area_result?;
-            Ok::<_, PlanError>(((built, cached, collision_ms), scripts_out))
+            Ok::<_, PlanError>(((built, cached, collision_ms), scripts_out, static_extras))
         })?;
     progress(PLAN_BUILT);
     let brushes = built.collision.brush_count();
@@ -753,11 +815,19 @@ pub fn plan_with(
                 .with_creatures(creatures)
                 .with_placeables(placeables)
                 .with_waypoints(waypoints)
-                .with_stores(stores)
-                .with_quests(journal::quests(source, &request.game))
-                .with_experience(journal::experience(source))
-                .with_classes(classes::classes(source))
-                .with_workshop(workshop::workshop(source));
+                .with_stores(stores);
+            let library = match static_extras {
+                Some(extras) => library
+                    .with_quests(extras.quests.clone())
+                    .with_experience(extras.experience.clone())
+                    .with_classes(extras.classes.clone())
+                    .with_workshop(extras.workshop.clone()),
+                None => library
+                    .with_quests(journal::quests(source, &request.game))
+                    .with_experience(journal::experience(source))
+                    .with_classes(classes::classes(source))
+                    .with_workshop(workshop::workshop(source)),
+            };
             match talk {
                 Some(talk) => library.with_talk(talk),
                 None => library,

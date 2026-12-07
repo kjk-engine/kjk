@@ -19,7 +19,12 @@ steps = ["key Right", "key Down", "key Down", "press CB_OPTION"]
 [[story]]
 name = "The OK button focused"
 screen = "layout_test"
-steps = ["key Right", "key Down", "key Down", "key Down"]
+steps = ["key Right", "key Down", "key Down", "key Down", "key Down"]
+
+[[story]]
+name = "The slider of squares focused and stepped down"
+screen = "layout_test"
+steps = ["key Right", "key Down", "key Down", "key Down", "key Left"]
 
 [[story]]
 name = "Colour swatches"

@@ -81,6 +81,10 @@ pub fn probes() -> crate::probe::Checks {
                 "beast_strike_requires_facing_arc",
                 beast_strike_requires_facing_arc(),
             ),
+            (
+                "mind_ignores_hidden_and_invisible_foes",
+                mind_ignores_hidden_and_invisible_foes(),
+            ),
         ])
         .collect()
 }
@@ -609,6 +613,8 @@ fn seen_gun_target(id: u32, pos_m: [f32; 2], faction: u8) -> super::Seen {
         party: false,
         target: None,
         stealth: None,
+        hidden: false,
+        invisible: false,
         still: true,
         size: 3,
         bulk: None,
@@ -627,6 +633,55 @@ fn seen_gun_target(id: u32, pos_m: [f32; 2], faction: u8) -> super::Seen {
         used_at: [0; 5],
         hurt: false,
     }
+}
+
+/// `spots` never spots a creature hidden by `EnableRendering(FALSE)` or
+/// `WillNotRender`. It spots an invisible creature only when the watcher sees
+/// invisible creatures. Only True Seeing on worn items beats stealth mode. A
+/// watcher that sees invisible creatures through an effect still has to pass
+/// the spot check against a character in stealth mode.
+fn mind_ignores_hidden_and_invisible_foes() -> Result<String, String> {
+    let ps = MotionState::standing([0.0, 0.0, -SOLE_Z], 0.0);
+    let plain = seen_gun_target(2, [3.0, 0.0], 1);
+    let hidden = super::Seen {
+        hidden: true,
+        ..plain
+    };
+    let invisible = super::Seen {
+        invisible: true,
+        ..plain
+    };
+    let sneaking = super::Seen {
+        stealth: Some(100),
+        ..plain
+    };
+    let eyes = |true_seeing, sees_invisible| super::Eyes {
+        awareness: 0,
+        true_seeing,
+        sees_invisible,
+    };
+    // Plain eyes, eyes that see invisible creatures through an effect, and
+    // eyes with True Seeing on worn items.
+    let (plain_eyes, effect, worn) = (eyes(false, false), eyes(false, true), eyes(true, true));
+    let cases = [
+        ("plain", plain, plain_eyes, true),
+        ("hidden, true seeing", hidden, worn, false),
+        ("invisible", invisible, plain_eyes, false),
+        ("invisible, effect", invisible, effect, true),
+        ("stealth, effect", sneaking, effect, false),
+        ("stealth, true seeing", sneaking, worn, true),
+    ];
+    let wrong: Vec<String> = cases
+        .iter()
+        .filter_map(|(name, entry, eyes, wanted)| {
+            let spotted = super::spots(&ps, *eyes, false, entry, &rules::DEFAULTS);
+            (spotted != *wanted).then(|| format!("{name}: spots {spotted}"))
+        })
+        .collect();
+    crate::probe::check(
+        wrong.is_empty(),
+        format!("{} cases, wrong: {wrong:?}", cases.len()),
+    )
 }
 
 /// A gunner standing just inside a doorway opening (`x = 0.05 m, y = 0.40 m`)
@@ -872,6 +927,260 @@ fn gunner_spot_fallback_when_target_near_doorway() -> Result<String, String> {
         spot[0] * UNIT,
         spot[1] * UNIT
     ))
+}
+
+/// The probes of the enemy tactic hooks' view (`tactic_view`). The chooser
+/// stands in the north room of `doorway_level`. Each case puts one
+/// character somewhere and says whether the view lists it. A foe behind the
+/// wall, a foe in stealth mode and a foe past the chooser's sight are left
+/// out, and each is listed once the rule that leaves it out is relaxed. The
+/// view lists the chooser first and then the nearest, and it lists each
+/// running power row once.
+pub fn tactic_probes() -> crate::probe::Checks {
+    vec![
+        (
+            "tactic_view_sees_what_the_chooser_sees",
+            tactic_view_filter(),
+        ),
+        ("tactic_view_lists_each_row_once", tactic_view_rows()),
+    ]
+}
+
+/// The chooser of the tactic probes: ID 1, faction `FRIENDLY_1`, standing at
+/// (1.5 m, 2 m) facing north, with a sight of `TACTIC_SIGHT_M`.
+const TACTIC_ME: [f32; 2] = [1.5, 2.0];
+const TACTIC_SIGHT_M: f32 = 6.0;
+
+/// One case of `tactic_view_filter`: its name, the character's ID, where it
+/// stands (metres), its faction, whether it lives, its Stealth total in
+/// stealth mode, the chooser's sight (metres), and whether the view lists
+/// it.
+type ViewCase = (
+    &'static str,
+    u32,
+    [f32; 2],
+    u8,
+    bool,
+    Option<i16>,
+    f32,
+    bool,
+);
+
+fn tactic_view_filter() -> Result<String, String> {
+    use crate::combat::sheet::factions::{FRIENDLY_1, HOSTILE_1};
+    let far = 20.0;
+    let cases: [ViewCase; 10] = [
+        (
+            "the chooser itself",
+            1,
+            TACTIC_ME,
+            FRIENDLY_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            true,
+        ),
+        (
+            "a foe in sight",
+            2,
+            [1.5, 3.5],
+            HOSTILE_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            true,
+        ),
+        (
+            "an ally in sight",
+            3,
+            [2.5, 3.0],
+            FRIENDLY_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            true,
+        ),
+        (
+            "a foe behind the wall",
+            4,
+            [-3.5, -2.0],
+            HOSTILE_1,
+            true,
+            None,
+            far,
+            false,
+        ),
+        (
+            "a foe through the doorway",
+            5,
+            [1.4, -2.0],
+            HOSTILE_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            true,
+        ),
+        (
+            "a foe in stealth mode",
+            6,
+            [0.5, 3.0],
+            HOSTILE_1,
+            true,
+            Some(100),
+            TACTIC_SIGHT_M,
+            false,
+        ),
+        (
+            "the same foe not in stealth mode",
+            6,
+            [0.5, 3.0],
+            HOSTILE_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            true,
+        ),
+        (
+            "a foe past its sight",
+            7,
+            [1.0, -9.0],
+            HOSTILE_1,
+            true,
+            None,
+            TACTIC_SIGHT_M,
+            false,
+        ),
+        (
+            "the same foe with a longer sight",
+            7,
+            [1.0, -9.0],
+            HOSTILE_1,
+            true,
+            None,
+            far,
+            true,
+        ),
+        (
+            "a dead foe in sight",
+            8,
+            [1.5, 3.0],
+            HOSTILE_1,
+            false,
+            None,
+            TACTIC_SIGHT_M,
+            false,
+        ),
+    ];
+    let level = doorway_level();
+    let book = &rules::DEFAULTS;
+    let me = tactic_me();
+    let visible = |from, to| level.sees(None, from, to);
+    let hostile = |entry: &super::Seen| entry.faction == HOSTILE_1;
+    let ally = |entry: &super::Seen| entry.faction == FRIENDLY_1;
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter_map(
+            |&(name, id, at, faction, alive, stealth, sight_m, listed)| {
+                let entry = super::Seen {
+                    alive,
+                    stealth,
+                    ..seen_gun_target(id, at, faction)
+                };
+                let sees = |entry: &super::Seen| {
+                    super::in_sight(
+                        (&me.ps, sight_m / UNIT),
+                        (super::Eyes::default(), true),
+                        &visible,
+                        entry,
+                        book,
+                    )
+                };
+                let got = super::in_view(me.id, &entry, (&hostile, &ally), &sees).is_some();
+                (got != listed).then_some((name, got))
+            },
+        )
+        .collect();
+    crate::probe::check(
+        wrong.is_empty(),
+        format!("{} cases; wrong (case, listed): {wrong:?}", cases.len()),
+    )
+}
+
+fn tactic_me() -> super::Seen {
+    use crate::combat::sheet::factions::FRIENDLY_1;
+    let mut me = seen_gun_target(1, TACTIC_ME, FRIENDLY_1);
+    me.ps = MotionState::standing(me.ps.origin, 90.0);
+    me
+}
+
+/// A foe with three lasting effects of row 282 and one of row 9, under
+/// Valor and knocked down, and an ally with nothing on it. The view lists
+/// the chooser first, then the ally at 1 m and the foe at 2 m. The foe's
+/// rows are 282 and 9, each once, with the time left of the latest effect
+/// of each, and its statuses are Valor and knocked down.
+fn tactic_view_rows() -> Result<String, String> {
+    use crate::combat::effects::{Lasting, Modifies};
+    use crate::combat::sheet::factions::{FRIENDLY_1, HOSTILE_1};
+    use crate::hooks::status;
+    let now = 10_000;
+    let me = tactic_me();
+    let foe = seen_gun_target(2, [TACTIC_ME[0], TACTIC_ME[1] + 2.0], HOSTILE_1);
+    let ally = seen_gun_target(3, [TACTIC_ME[0] + 1.0, TACTIC_ME[1]], FRIENDLY_1);
+    let mut fighter = crate::combat::Fighter::fresh(100, 100);
+    let slots = [(282, 12_000), (9, 11_000), (282, 13_000), (282, 12_500)];
+    for (slot, (spell, until)) in fighter.effects.lasting.iter_mut().zip(slots) {
+        *slot = Some(Lasting {
+            modifies: Modifies::Visual,
+            amount: 0,
+            of: 0,
+            until,
+            spell,
+            by: 0,
+            id: 0,
+            at: 0,
+            third: 0,
+        });
+    }
+    fighter.effects.valor = (1, now + 5_000);
+    fighter.saber.hand = crate::combat::saber::Hand::Knockdown;
+    let on_them: Vec<super::OnIt> = super::OnIt::of(foe.id, &fighter, now).into_iter().collect();
+    let seen = [foe, me, ally];
+    let listed = |entry: &super::Seen| Some(entry.faction == HOSTILE_1);
+    let view = super::view_of(
+        (now, me.id, me.ps.origin, Some(foe.id)),
+        &seen,
+        &listed,
+        &on_them,
+    );
+    let got: Vec<_> = (view.seen().iter())
+        .map(|seen| {
+            (
+                seen.id,
+                seen.foe,
+                seen.spells().to_vec(),
+                seen.spells_left_ms[..2].to_vec(),
+                seen.statuses,
+            )
+        })
+        .collect();
+    let wanted = vec![
+        (1, 0, vec![], vec![0, 0], 0),
+        (3, 0, vec![], vec![0, 0], 0),
+        (
+            2,
+            1,
+            vec![282, 9],
+            vec![3_000, 1_000],
+            status::VALOR | status::FLOORED,
+        ),
+    ];
+    crate::probe::check(
+        got == wanted && view.target == 2,
+        format!(
+            "listed (id, foe, rows, ms left, statuses): {got:?}, target {}",
+            view.target
+        ),
+    )
 }
 
 /// A wild rancor (`perspace = 1.0`, `hitdist = 7.0`) has its strike reach

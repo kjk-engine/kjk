@@ -7,7 +7,7 @@
 //! power is logged (the decision dump, `decisions.tsv` in the run folder;
 //! the first lines printed), with checks: companions follow and fight,
 //! stay near their leader, the hostiles engage, and the recording replays.
-//! Writes `facts.json`.
+//! Writes `facts.json` and the recording, `inputs.kjkr`.
 
 use std::fmt::Write as _;
 use std::process::ExitCode;
@@ -145,7 +145,10 @@ pub fn ai(
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, at)| at);
     let rate = TickRate::default();
-    let mut recorder = Recorder::new(rate.hz(), start.clone(), level.id(), 100, world.stance_ids());
+    // The recording starts from the scripts' state the world starts from,
+    // or its replay runs the scripts from another state and diverges.
+    let mut recorder = Recorder::new(rate.hz(), start.clone(), &level, 100, world.stance_ids())
+        .with_script(world.script_state().clone());
     let mut walk = goal.map(sim::walk::Walker::new);
     let mut last = start;
     let mut previous: Vec<Option<Shown>> = last.entities.iter().map(|_| None).collect();
@@ -332,6 +335,8 @@ pub fn ai(
             folder.join("decisions.tsv"),
             format!("seconds\tcharacter\ttask\ttarget\twalk\tholds\n{log}"),
         );
+        // The replay corpus (`cargo xtask replay-corpus`) replays this file.
+        let _ = std::fs::write(folder.join("inputs.kjkr"), recording.encode());
     }
     let pass = replayed
         && (companions.is_empty()

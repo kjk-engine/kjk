@@ -299,6 +299,20 @@ pub(crate) fn active(visual: Option<&VisualSettings>) -> VisualSettings {
     visual.copied().unwrap_or_else(VisualSettings::default)
 }
 
+/// Whether Initiative 5 screen-space & ray-tracing budget optimizations are enabled.
+/// Default `on`; set `KJK_SS_OPT=off` to restore baseline behavior for A/B testing.
+pub fn ss_opt_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("KJK_SS_OPT").map_or(true, |value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "no"
+            )
+        })
+    })
+}
+
 /// Optional startup `KJK_*` environment overrides so CI/capture scripts keep
 /// precedence over saved settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

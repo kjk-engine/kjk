@@ -38,7 +38,7 @@ pub(crate) enum ProfileCommand {
     },
 }
 
-/// Shared loader for `--profile` flags across `play`, `host`, and `join`.
+/// Shared loader for `--profile` flags across `play`, `host`, `join`, `sim replay`, and `sim view`.
 pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>>, ExitCode> {
     let Some(path) = path else {
         return Ok(None);

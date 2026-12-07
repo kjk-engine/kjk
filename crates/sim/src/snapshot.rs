@@ -11,6 +11,7 @@ use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use script_ncs::vm::ObjectId;
+pub use sim_core::{SimId, SnapshotHash};
 
 use crate::combat::fighter::Life;
 use crate::combat::{Fighter, Missile, Sheet};
@@ -465,7 +466,24 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// (`ObjectState::faction`). Old saves: old saves read `faction = None`: the
 /// object uses its template faction (and any script faction override is
 /// restored from script state on load).
-pub const VERSION: u32 = 131 + crate::pending::SNAPSHOT;
+/// 132: a fighter sheet carries its alignment mastery mask (`Sheet::mastery`),
+/// `Picks::item` carries a fifth Wrist Launcher slot, `Bar` encodes
+/// `Shelf::Launcher`, and `Progress::unjoined_switch` marks an unjoined
+/// switched NPC. Old saves: old snapshots read `mastery = 0` (recomputed from
+/// live careers and templates when the world steps), the fifth `Picks::item`
+/// slot as `None`, and `unjoined_switch = false`..
+/// 133: an object keeps how much of a door's opening animation remains
+/// (`ObjectState::opening_ms`), dialogue snapshots carry the last picked reply
+/// (`Told::picked`), and party goods track previously carried datapad templates
+/// (`Goods::seen_templates`). Old saves: old saves read `opening_ms = 0`,
+/// `Told::picked = None`, and empty `Goods::seen_templates`.
+/// 134: a swoop race's follower carries its own accel pad reach
+/// (`Mover::reach`). Old saves: old saves read `reach = 0`: a race saved before
+/// this change keeps the two spheres alone until it starts again.
+/// 135: a fighter's Force state carries the strikes still being dealt out to it
+/// (`ForceState::streams`). Old saves: old saves read no streams: a strike
+/// saved mid-way was already dealt whole.
+pub const VERSION: u32 = 135 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
@@ -510,11 +528,6 @@ pub(crate) const PRERELEASES: &[crate::wire::Prerelease] = &[
         early: &[crate::wire::Early::FirstPacing],
     },
 ];
-
-/// An entity's identity in the sim, stable across save, load and replay.
-/// Handed out in order and never reused, so ordering by it is canonical.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SimId(pub u32);
 
 /// What an entity is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1734,30 +1747,6 @@ pub struct Kept {
     pub seat: Seat,
     pub npc: u8,
     pub at_ms: u64,
-}
-
-/// BLAKE3 of a snapshot's encoding but the stash's bytes, which the
-/// stash's digest in its tail stands for: equal hashes mean equal states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SnapshotHash(pub [u8; 32]);
-
-impl SnapshotHash {
-    /// The first 8 bytes in hex, enough to tell runs apart in a report.
-    pub fn short(&self) -> String {
-        self.0[..8]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-}
-
-impl fmt::Display for SnapshotHash {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for byte in self.0 {
-            write!(f, "{byte:02x}")?;
-        }
-        Ok(())
-    }
 }
 
 impl Snapshot {
@@ -4013,6 +4002,13 @@ fn decode_entity(
         let missile = decode_entity_missile(input, kind)?;
         (sheet, missile)
     };
+    let mut fighter = fighter;
+    if !input.since(crate::since::snapshot::POWER_REGISTRY_CHANNEL_ROW)
+        && let (Some(fighter), Some(sheet)) = (fighter.as_mut(), sheet.as_ref())
+        && let Some(channel) = fighter.force.channel.as_mut()
+    {
+        *channel = channel.with_row_before(&crate::combat::force::known_powers(sheet));
+    }
     Ok(EntityState {
         id,
         kind,

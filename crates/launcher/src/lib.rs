@@ -18,6 +18,7 @@ pub mod anim_audit;
 mod cli_host;
 mod cli_join;
 pub mod cli_mod;
+pub mod cli_mod_wasm;
 mod cli_play;
 mod cli_profile;
 mod cli_project;
@@ -77,7 +78,17 @@ macro_rules! probes {
 #[cfg(feature = "probes")]
 mod gui_catalogue;
 #[cfg(feature = "probes")]
+mod gui_monkey;
+#[cfg(feature = "probes")]
 mod gui_verbs;
+#[cfg(feature = "probes")]
+mod power_registry_probes;
+#[cfg(feature = "probes")]
+mod saber_styles_probes;
+#[cfg(feature = "probes")]
+mod sample_mods;
+#[cfg(feature = "probes")]
+mod sith_bleed_probes;
 
 // The verbs that check and measure rather than play (`verbs`), and what
 // only they use.

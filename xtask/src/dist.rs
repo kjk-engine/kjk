@@ -1,7 +1,8 @@
 //! `cargo xtask dist`: the player's build of this machine's OS, packed
 //! (docs/RELEASE.md). `kjk` built with the `dist` profile and without the
 //! verbs that check and measure or Steam (`--no-default-features`: nothing
-//! but MIT code and the crates' own licences ships), then staged with the
+//! but MIT code and the crates' own licences ships), with WASM mods
+//! (`--features wasm-mods`), then staged with the
 //! player's readme, the licences and the crates' licences (`cargo about`,
 //! `about.toml`) and packed:
 //! - Windows: `kjk-<version>-windows-<arch>.zip`, the folder inside;
@@ -239,11 +240,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let dlss_sdk = dlss.then(Dlss::from_env).transpose()?;
     // Every package has FSR (the `fsr` feature), which needs no SDK.
     let kjk_features: &[&str] = if sdk {
-        &["--no-default-features", "--features", "editor_tools,fsr"]
+        &[
+            "--no-default-features",
+            "--features",
+            "wasm-mods,editor_tools,fsr",
+        ]
     } else if dlss {
-        &["--no-default-features", "--features", "dlss,fsr"]
+        &["--no-default-features", "--features", "wasm-mods,dlss,fsr"]
     } else {
-        &["--no-default-features", "--features", "fsr"]
+        &["--no-default-features", "--features", "wasm-mods,fsr"]
     };
     // Each program of the package and the features it is built (and its
     // licences read) with: kjk and the save editor in the player's package,

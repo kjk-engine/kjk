@@ -64,6 +64,7 @@ const GROUPS: &[Group] = &[
     ("power_wheel", kjk_game::wheel_view::probes::probes),
     ("bindings", kjk_game::settings::binding_probes),
     ("hide interface", kjk_game::hide_probes),
+    ("world beside a menu", kjk_game::world_rest_probes),
     ("console overlay", kjk_game::console_view::probes::probes),
     ("photo mode", kjk_game::photo_mode::probes),
     ("arena panel", kjk_game::arena::probes),
@@ -122,6 +123,7 @@ const GROUPS: &[Group] = &[
     ("crash", kjk_game::crash::probes),
     ("shader bounds", kjk_game::shader_checks::probes),
     ("render facts", kjk_game::render_facts::probes),
+    ("report performance", kjk_game::report_perf::probes),
     ("room queries", kjk_game::room_query_probes),
     ("autosave", kjk_game::sim_host::autosave_probes),
     ("solo reload", kjk_game::solo_reload_probes),
@@ -206,6 +208,7 @@ const GROUPS: &[Group] = &[
     ("untrained skills", sim::stealth::untrained_probes),
     ("tsl force", sim::force_probes::probes),
     ("force fixes", sim::force_probes::fixes::probes),
+    ("power shapes", sim::force_probes::shapes::probes),
     ("force scream", sim::scream_probes::probes),
     ("holds", sim::hold_probes::probes),
     ("power and feat cycle", sim::power_cycle_probes::probes),
@@ -278,6 +281,9 @@ const GROUPS: &[Group] = &[
     ("script feats", crate::script_feat_probes::probes),
     ("rows by label", crate::rows_by_label_probes::probes),
     ("real mods", crate::real_mods_probes::probes),
+    ("sith bleed", crate::sith_bleed_probes::probes),
+    ("power registry", crate::power_registry_probes::probes),
+    ("saber styles", crate::saber_styles_probes::probes),
 ];
 
 /// The scripts' and conversations' clips (`session::clip_probes`), on K1's

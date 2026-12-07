@@ -45,6 +45,7 @@ pub mod items;
 pub mod location;
 pub mod mind;
 pub mod missiles;
+pub mod mod_powers;
 pub mod pace;
 pub mod pair;
 pub mod passive;

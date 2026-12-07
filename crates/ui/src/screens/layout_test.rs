@@ -21,11 +21,11 @@ const ITEMS: [&str; 6] = [
 ];
 
 /// A slider is moved by a tenth of its length at a time.
-const SLIDERS: [&str; 2] = ["SLI_FIRST", "SLI_SECOND"];
+const SLIDERS: [&str; 3] = ["SLI_FIRST", "SLI_SECOND", "SLI_THIRD"];
 
 pub struct LayoutTest {
     pointed: usize,
-    sliders: [f32; 2],
+    sliders: [f32; 3],
     checked: bool,
 }
 
@@ -33,7 +33,7 @@ impl LayoutTest {
     pub fn new() -> LayoutTest {
         LayoutTest {
             pointed: 0,
-            sliders: [0.5, 0.25],
+            sliders: [0.5, 0.25, 0.75],
             checked: false,
         }
     }

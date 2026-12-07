@@ -17,7 +17,7 @@
 //! selectable via `KJK_TONEMAP=agx|agx_punchy|aces|rolloff|off`) encoding into
 //! sRGB `[0, 1]`, followed by `sharpen`, `video_effect`, and `ui_composite`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::asset::{load_internal_asset, uuid_handle};
 use bevy::camera::Hdr;
@@ -26,18 +26,23 @@ use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
-use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer};
+use bevy::render::render_asset::RenderAssets;
+use bevy::render::render_resource::binding_types::{
+    sampler, texture_2d, uniform_buffer, uniform_buffer_sized,
+};
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
-    BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
-    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
-    SamplerDescriptor, ShaderStages, TextureFormat, TextureSampleType, TextureViewId,
+    CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState, Operations,
+    PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline,
+    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
+    TextureFormat, TextureSampleType, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::storage::ShaderBuffer;
+use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::shader::ShaderDefVal;
 use bevy_post_process::bloom::{Bloom, BloomCompositeMode, BloomPlugin, BloomPrefilter};
 
 use crate::legacy_blend::LinearLegacyBlend;
@@ -48,6 +53,9 @@ use crate::material::{
 };
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, Need, PrepassNeeds};
 use crate::scene::AreaFogColor;
+use crate::ui_composite::{
+    Merge, Screens, cached_bind_group, merge_allowed, merge_choice, settings_buffer, write_words,
+};
 use crate::warmup::Compiled;
 
 const SHADER: Handle<Shader> = uuid_handle!("b47d0e92-5a1c-4f38-8e6b-91c3d2a7f054");
@@ -226,6 +234,7 @@ pub struct RollOffPlugin;
 
 impl Plugin for RollOffPlugin {
     fn build(&self, app: &mut App) {
+        crate::ui_composite::load_over_shader(app);
         load_internal_asset!(app, SHADER, "rolloff.wesl", crate::shader_checks::wesl);
         app.init_resource::<LightingMode>()
             .add_plugins((
@@ -247,6 +256,7 @@ impl Plugin for RollOffPlugin {
             return;
         };
         render_app
+            .init_resource::<FusedPostViews>()
             .add_systems(RenderStartup, init)
             .add_systems(Render, prepare.in_set(RenderSystems::Prepare))
             .add_systems(
@@ -527,39 +537,59 @@ fn sync_clear_color(
     }
 }
 
+/// Views whose `ui_composite` post-process pass was fused into `rolloff::pass`
+/// or `sharpen::sharpen` on this frame, so standalone `ui_composite` skips.
+#[derive(Resource, Default)]
+pub(crate) struct FusedPostViews {
+    pub composited: HashSet<RetainedViewEntity>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum LayoutKind {
+    Decode,
+    Tonemap,
+    TonemapUi,
+}
+
 /// One of the shader's full-screen pipelines: its label, its entry point,
-/// and whether it reads the tonemap's settings (`Pipeline::layout`) or only
-/// the frame (`Pipeline::decode_layout`).
+/// and which bind-group layout / shader defines it compiles against.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Transfer {
     label: &'static str,
     entry: &'static str,
-    tonemap: bool,
+    layout: LayoutKind,
 }
 
 /// The tonemap from linear HDR into sRGB `[0, 1]`.
 const ROLL_OFF: Transfer = Transfer {
     label: "roll_off",
     entry: "fragment",
-    tonemap: true,
+    layout: LayoutKind::Tonemap,
+};
+/// Fused tonemap + UI composite + brightness gamma (used when sharpening is off).
+const ROLL_OFF_UI: Transfer = Transfer {
+    label: "roll_off_ui",
+    entry: "fragment_ui",
+    layout: LayoutKind::TonemapUi,
 };
 /// The gamma-encoded frame decoded to linear light.
 const DECODE: Transfer = Transfer {
     label: "decode_linear",
     entry: "decode_linear",
-    tonemap: false,
+    layout: LayoutKind::Decode,
 };
 /// The linear frame encoded back to Classic's values after DLSS.
 const ENCODE_CLASSIC: Transfer = Transfer {
     label: "encode_classic_srgb",
     entry: "encode_classic_srgb",
-    tonemap: false,
+    layout: LayoutKind::Decode,
 };
 
 /// The pass's bindings and cached pipelines for each target format.
 #[derive(Resource)]
 struct Pipeline {
     layout: BindGroupLayoutDescriptor,
+    ui_layout: BindGroupLayoutDescriptor,
     decode_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
@@ -575,10 +605,10 @@ impl Pipeline {
         transfer: Transfer,
         format: TextureFormat,
     ) -> CachedRenderPipelineId {
-        let layout = if transfer.tonemap {
-            &self.layout
-        } else {
-            &self.decode_layout
+        let (layout, shader_defs) = match transfer.layout {
+            LayoutKind::Decode => (&self.decode_layout, Vec::new()),
+            LayoutKind::Tonemap => (&self.layout, Vec::new()),
+            LayoutKind::TonemapUi => (&self.ui_layout, vec![ShaderDefVal::from("FUSE_UI")]),
         };
         *self.ids.entry((transfer, format)).or_insert_with(|| {
             cache.queue_render_pipeline(RenderPipelineDescriptor {
@@ -587,6 +617,7 @@ impl Pipeline {
                 vertex: self.fullscreen.to_vertex_state(),
                 fragment: Some(FragmentState {
                     shader: SHADER,
+                    shader_defs,
                     entry_point: Some(transfer.entry.into()),
                     targets: vec![Some(ColorTargetState {
                         format,
@@ -602,7 +633,10 @@ impl Pipeline {
 }
 
 #[derive(Component)]
-struct PipelineId(CachedRenderPipelineId);
+struct PipelineId {
+    base: CachedRenderPipelineId,
+    ui: CachedRenderPipelineId,
+}
 
 #[derive(Component)]
 struct DecodePipelineId(CachedRenderPipelineId);
@@ -627,6 +661,19 @@ fn init(
             ),
         ),
     );
+    let ui_layout = BindGroupLayoutDescriptor::new(
+        "roll_off_ui",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
+                uniform_buffer_sized(false, std::num::NonZeroU64::new(48)),
+            ),
+        ),
+    );
     let decode_layout = BindGroupLayoutDescriptor::new(
         "decode_linear",
         &BindGroupLayoutEntries::sequential(
@@ -645,6 +692,7 @@ fn init(
     });
     let mut pipeline = Pipeline {
         layout,
+        ui_layout,
         decode_layout,
         sampler,
         fullscreen: fullscreen.clone(),
@@ -654,7 +702,7 @@ fn init(
     // `Rgba16Float`. Queued now, the pipelines compile while kjk starts, so
     // a switch of the Lighting during play finds them ready and no frame
     // reaches the screen without its tonemap.
-    for transfer in [ROLL_OFF, DECODE, ENCODE_CLASSIC] {
+    for transfer in [ROLL_OFF, ROLL_OFF_UI, DECODE, ENCODE_CLASSIC] {
         pipeline.id(&cache, transfer, TextureFormat::Rgba16Float);
     }
     commands.insert_resource(pipeline);
@@ -673,8 +721,9 @@ fn prepare(
     encode_classic_views: Query<(Entity, &ExtractedView), With<ClassicDlssGuard>>,
 ) {
     for (entity, view) in &views {
-        let id = pipeline.id(&cache, ROLL_OFF, view.target_format);
-        commands.entity(entity).insert(PipelineId(id));
+        let base = pipeline.id(&cache, ROLL_OFF, view.target_format);
+        let ui = pipeline.id(&cache, ROLL_OFF_UI, view.target_format);
+        commands.entity(entity).insert(PipelineId { base, ui });
     }
     for (entity, view) in &decode_views {
         let id = pipeline.id(&cache, DECODE, view.target_format);
@@ -871,86 +920,135 @@ fn classic_dlss_encode(
 
 struct ViewRollOffCache {
     uniform_buf: Buffer,
+    ui_uniform_buf: Buffer,
     bind_groups: Vec<(TextureViewId, BindGroup)>,
+    ui_bind_groups: Vec<([TextureViewId; 3], BindGroup)>,
 }
+
+type RollOffView = (
+    &'static ExtractedView,
+    &'static ExtractedCamera,
+    &'static ViewTarget,
+    &'static PipelineId,
+    Option<&'static crate::sharpen::Sharpen>,
+    Option<&'static crate::ui_composite::UiComposite>,
+    Has<crate::video_effect::VideoGrade>,
+);
 
 #[allow(clippy::too_many_arguments)]
 fn pass(
-    view: ViewQuery<(&ExtractedView, &ExtractedCamera, &ViewTarget, &PipelineId), With<RollOff>>,
+    view: ViewQuery<RollOffView, With<RollOff>>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     pipeline: Res<Pipeline>,
     compiled: Res<Compiled>,
     cache: Res<PipelineCache>,
+    images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    mut fused: ResMut<FusedPostViews>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewRollOffCache>>,
     mut ctx: RenderContext,
 ) {
-    let (extracted, camera, target, id) = view.into_inner();
+    let (extracted, camera, target, id, sharpen, ui, has_video_grade) = view.into_inner();
+    let view_key = extracted.retained_view_entity;
+    fused.composited.remove(&view_key);
     // An 8-bit frame has no value above 1, so there is nothing to tonemap.
     if !camera.hdr {
         return;
     }
-    let Some(render) = compiled.render(&cache, id.0) else {
+    let overdraw = crate::material::overdraw_debug() != 0;
+    // When sharpening runs, it comes after this pass and draws the screens
+    // itself. Otherwise (Enhanced MSAA, or a sharpening strength of 0) this
+    // pass draws them.
+    let sharpen_active = !overdraw && sharpen.is_some_and(|s| s.strength > 0.0);
+    let choice = merge_choice(
+        tonemap_draws_screens(merge_allowed(has_video_grade), sharpen_active),
+        ui,
+    );
+    let drawn = match (choice, ui) {
+        (Merge::Draw, Some(ui)) => Screens::find(ui, &images),
+        _ => None,
+    };
+    // Until the merged pipeline is compiled, the plain tonemap runs and the
+    // composite's own pass draws the screens.
+    let merged_render = drawn.as_ref().and_then(|_| compiled.render(&cache, id.ui));
+    let drawn = drawn.filter(|_| merged_render.is_some());
+    let Some(render) = merged_render.or_else(|| compiled.render(&cache, id.base)) else {
         return;
     };
+    let label = if drawn.is_some() {
+        "roll_off_ui"
+    } else {
+        "roll_off"
+    };
+    if drawn.is_some() || choice == Merge::Nothing {
+        fused.composited.insert(view_key);
+    }
+
     let visual = crate::visual_settings::active(visual.as_deref());
-    let post = target.post_process_write();
-    let (tonemap_mode, exposure_scale) = if crate::material::overdraw_debug() != 0 {
+    let (tonemap_mode, exposure_scale) = if overdraw {
         (5u32, 1.0_f32)
     } else {
         (visual.tonemap.as_u32(), 2.0_f32.powf(visual.exposure_bias))
     };
-    let params = [tonemap_mode, exposure_scale.to_bits(), 0, 0];
-    let mut param_bytes = [0u8; 16];
-    for (idx, word) in params.into_iter().enumerate() {
-        param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
-    }
+    let tonemap = [tonemap_mode, exposure_scale.to_bits(), 0, 0];
+
     let entry = view_cache
-        .entry(extracted.retained_view_entity)
+        .entry(view_key)
         .or_insert_with(|| ViewRollOffCache {
-            uniform_buf: device.create_buffer(&BufferDescriptor {
-                label: Some("roll_off_mode"),
-                size: 16,
-                usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            uniform_buf: settings_buffer(&device, "roll_off_mode", 16),
+            ui_uniform_buf: settings_buffer(&device, "roll_off_ui_params", 48),
             bind_groups: Vec::with_capacity(4),
+            ui_bind_groups: Vec::with_capacity(4),
         });
-    queue.write_buffer(&entry.uniform_buf, 0, &param_bytes);
-    let source_id = post.source.id();
-    let bindings = if let Some(pos) = entry.bind_groups.iter().position(|(k, _)| *k == source_id) {
-        let last = entry.bind_groups.len() - 1;
-        if pos != last {
-            entry.bind_groups.swap(pos, last);
-        }
-        &entry.bind_groups[last].1
+    if let Some(drawn) = &drawn {
+        drawn.capture(&mut ctx);
+    }
+    let post = target.post_process_write();
+    let bindings = if let Some(drawn) = &drawn {
+        let mut words = [0u32; 12];
+        words[..4].copy_from_slice(&tonemap);
+        words[4..].copy_from_slice(&drawn.composite.settings(0.0).map(f32::to_bits));
+        write_words(&queue, &entry.ui_uniform_buf, &words);
+        cached_bind_group(
+            &mut entry.ui_bind_groups,
+            drawn.key(post.source.id()),
+            || {
+                device.create_bind_group(
+                    label,
+                    &cache.get_bind_group_layout(&pipeline.ui_layout),
+                    &BindGroupEntries::sequential((
+                        post.source,
+                        &drawn.screens.texture_view,
+                        &drawn.previous.texture_view,
+                        &pipeline.sampler,
+                        entry.ui_uniform_buf.as_entire_binding(),
+                    )),
+                )
+            },
+        )
     } else {
-        if entry.bind_groups.len() >= 4 {
-            entry.bind_groups.remove(0);
-        }
-        entry.bind_groups.push((
-            source_id,
+        write_words(&queue, &entry.uniform_buf, &tonemap);
+        cached_bind_group(&mut entry.bind_groups, post.source.id(), || {
             device.create_bind_group(
-                "roll_off",
+                label,
                 &cache.get_bind_group_layout(&pipeline.layout),
                 &BindGroupEntries::sequential((
                     post.source,
                     &pipeline.sampler,
                     entry.uniform_buf.as_entire_binding(),
                 )),
-            ),
-        ));
-        &entry.bind_groups[entry.bind_groups.len() - 1].1
+            )
+        })
     };
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
-    let time_span = diagnostics.time_span(ctx.command_encoder(), "roll_off");
+    let time_span = diagnostics.time_span(ctx.command_encoder(), label);
     {
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
-                label: Some("roll_off"),
+                label: Some(label),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: post.destination,
                     depth_slice: None,
@@ -967,6 +1065,79 @@ fn pass(
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());
+}
+
+/// Whether the tonemap pass may draw the screens itself. It may when no other
+/// pass runs between it and the composite (`merge_allowed`) and no
+/// sharpening runs after it. When sharpening runs, the sharpening pass draws
+/// the screens instead.
+fn tonemap_draws_screens(merge_allowed: bool, sharpen_active: bool) -> bool {
+    merge_allowed && !sharpen_active
+}
+
+/// Checks that the screens are drawn by exactly one of the three passes
+/// (the tonemap, the sharpening, the composite's own), or by none when
+/// drawing them would change nothing. It tries each kind of composite, with
+/// sharpening on and off, and with merging allowed and not.
+#[cfg(feature = "probes")]
+fn screens_drawn_once() -> Result<String, String> {
+    use crate::ui_composite::UiComposite;
+    let plain = UiComposite::new(Handle::default(), Handle::default());
+    let held = UiComposite {
+        held: true,
+        ..plain.clone()
+    };
+    let bare = UiComposite {
+        bare: true,
+        ..plain.clone()
+    };
+    let bare_brightened = UiComposite {
+        gamma: 1.2,
+        ..bare.clone()
+    };
+    let transition = UiComposite {
+        progress: 0.5,
+        ..plain.clone()
+    };
+    // Each composite, and how many passes should draw it: held screens and
+    // left-out screens at a gamma of 1 are drawn by none.
+    let cases = [
+        ("no composite", None, 0),
+        ("plain", Some(&plain), 1),
+        ("held", Some(&held), 0),
+        ("bare", Some(&bare), 0),
+        ("bare and brightened", Some(&bare_brightened), 1),
+        ("transition", Some(&transition), 1),
+    ];
+    let mut failures = Vec::new();
+    for (name, ui, wanted) in cases {
+        for allowed in [false, true] {
+            for sharpen_active in [false, true] {
+                let tonemap = merge_choice(tonemap_draws_screens(allowed, sharpen_active), ui);
+                // The sharpening pass runs only when sharpening is active.
+                let sharpen = if sharpen_active {
+                    merge_choice(allowed, ui)
+                } else {
+                    Merge::Separate
+                };
+                let merged = [tonemap, sharpen];
+                let by_merge = merged.iter().filter(|c| **c == Merge::Draw).count();
+                let skipped = merged.iter().any(|c| *c != Merge::Separate);
+                // The composite's own pass skips a view an earlier pass
+                // marked, and otherwise draws unless its screens are held or
+                // change nothing.
+                let by_own =
+                    usize::from(!skipped && ui.is_some_and(|ui| !ui.held && !ui.changes_nothing()));
+                let drawn = by_merge + by_own;
+                if drawn != wanted {
+                    failures.push(format!(
+                        "{name} allowed={allowed} sharpen={sharpen_active}: drawn {drawn} times"
+                    ));
+                }
+            }
+        }
+    }
+    sim::probe::check(failures.is_empty(), format!("failures={failures:?}"))
 }
 
 #[cfg(feature = "probes")]
@@ -1195,5 +1366,6 @@ pub fn probes() -> sim::probe::Checks {
             "rt_direct_auto_requires_baked_lighting_mode",
             check(rt_direct_ok, format!("rt_direct_ok={rt_direct_ok}")),
         ),
+        ("screens_drawn_by_exactly_one_pass", screens_drawn_once()),
     ]
 }

@@ -1,8 +1,31 @@
-# The literal constants in crates/sim that are no rules: `file NAME  # why`.
-# A table's row, a bit flag, a format's version, a script constant's number,
+# The literal constants in crates/sim, crates/sim_core and crates/mod_abi that are no
+# rules: `file NAME  # why`. A table's row, a bit flag, a format's version, a script constant's number,
 # a buffer's size. The approved test `rulebook` fails on a literal constant
 # neither a rule's alias nor listed here, and on a line that names none:
 # a number the game plays by belongs in the book (data/rules/README.md).
+crates/mod_abi/src/lib.rs ABSORB  # a bit flag: Force Absorb runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs FLOORED  # a bit flag: a character an enemy tactic hook sees is knocked down
+crates/mod_abi/src/lib.rs LEAST_MOVE_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_AI_SEEN  # a buffer's size: the characters an enemy tactic hook sees
+crates/mod_abi/src/lib.rs MOST_AI_SPELLS  # a buffer's size: the effects an enemy tactic hook sees on one character
+crates/mod_abi/src/lib.rs MOST_BID_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_CAST_TARGETS  # a buffer's size: the targets a cast names to a mod hook
+crates/mod_abi/src/lib.rs MOST_EFFECT_CMDS  # a buffer's size: the commands a mod hook may give
+crates/mod_abi/src/lib.rs MOST_MOVE_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_SCALE_PERMILLE  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_STAT_DELTA  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs MOST_TACTIC_BIDS  # a buffer's size: the bids an enemy tactic hook may make
+crates/mod_abi/src/lib.rs PROTECT  # a bit flag: Force Armor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs RENEW_WITHIN_MS  # a bound on what a mod hook may change
+crates/mod_abi/src/lib.rs RESIST  # a bit flag: Energy Resistance runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs SLOWED  # a bit flag: Slow runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs SPEED  # a bit flag: Burst of Speed runs on a character an enemy tactic hook sees
+crates/mod_abi/src/lib.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
+crates/mod_abi/src/lib.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/wasm.rs INIT_NUMBERS_AT  # an offset in the WASM mod interface: where the first init number is
+crates/mod_abi/src/wasm.rs IO_BYTES  # a buffer's size: the bytes a WASM mod sets aside for one hook call
+crates/mod_abi/src/wasm.rs MOST_INIT_NUMBERS  # a buffer's size: the numbers a WASM mod gets when it loads
+crates/mod_abi/src/wasm.rs MOST_STATUS_ENTRIES  # a buffer's size: the status entries one call of a WASM mod's status hook covers
 crates/sim/src/action.rs ALL  # every interaction verb, a list
 crates/sim/src/action.rs ARENA  # a player action's wire tag
 crates/sim/src/action.rs ASSEMBLE  # a player action's wire tag
@@ -203,6 +226,7 @@ crates/sim/src/combat/saber/look.rs ROLL  # an axis index
 crates/sim/src/combat/saber/look.rs YAW  # an axis index
 crates/sim/src/combat/saber/duel/aim.rs PART_MS  # the length of a part of the camera turn, which is one step at the sim's rate (rate::TICK_HZ)
 crates/sim/src/combat/saber/duel/exchange.rs NO_ODDS  # the blank a side whose swing no rule weighs carries, not a chance the game plays by
+crates/sim/src/combat/saber/duel/exchange.rs PLAIN_BLOCK_COST  # a unit: the factor of 1000 thousandths that leaves a block's cost as it is
 crates/sim/src/combat/saber/duel/shots.rs EDGE_SLACK  # the rounding a bolt exactly on an arc's edge may fall short by, not a rule the game plays by
 crates/sim/src/combat/saber/mod.rs ALL  # a table of the blocked states (an enum's values, wire order)
 crates/sim/src/combat/saber/mod.rs REFLEX  # a save's index
@@ -502,14 +526,17 @@ crates/sim/src/remote.rs KIT_BOLT  # an index into a droid's cooldowns
 crates/sim/src/remote.rs KIT_DART  # an index into a droid's cooldowns
 crates/sim/src/remote.rs KIT_SONIC  # an index into a droid's cooldowns
 crates/sim/src/replay.rs VERSION  # format version
-crates/sim/src/rng.rs GOLDEN_64  # the generator's constant (SplitMix64)
-crates/sim/src/rng.rs MULTIPLIER  # the generator's constant (PCG)
+crates/sim/src/hooks.rs MOD_MODIFIES  # a list: the kinds of lasting effect a mod hook may put on
+crates/sim/src/hooks.rs MOST_TEMPORARY_POINTS  # a bound on what a mod hook may change
+crates/sim_core/src/rng.rs GOLDEN_64  # the generator's constant (SplitMix64)
+crates/sim_core/src/rng.rs MULTIPLIER  # the generator's constant (PCG)
 crates/sim/src/save.rs PACK_BEFORE_RECORDED  # a format version
 crates/sim/src/save.rs VERSION  # format version
 crates/sim/src/scaling.rs COUNTS  # a probe's cases
 crates/sim/src/script/actions.rs ACTIONS_PER_STEP  # engine guard: a queue's actions a step
 crates/sim/src/script/dialogue.rs COUNT  # wire: the answer byte's count bits
 crates/sim/src/script/dialogue.rs LEAVE  # wire: the answer byte's code
+crates/sim/src/script/dialogue.rs PLACED_CAMERA  # file format: the DLG's CameraAngle for a placed camera
 crates/sim/src/script/dialogue.rs PLACES  # wire: the answer byte's reply places
 crates/sim/src/script/dialogue.rs REPLY_ANGLE  # bit flag: a reply's place among the angles
 crates/sim/src/script/dialogue.rs SKIP  # wire: the answer byte's code
@@ -683,6 +710,7 @@ crates/sim/src/target.rs EXIT_STEP_M  # how finely a walk's look ahead is sample
 crates/sim/src/traps.rs DISARM  # KOTOR's animation id
 crates/sim/src/traps.rs RECOVER  # KOTOR's animation id
 crates/sim/src/traps.rs SET  # KOTOR's animation id
+crates/sim/src/timing.rs WARM_UP_SECONDS  # a measure: the sim time a step-time run steps untimed before its timed steps
 crates/sim/src/visuals/mod.rs SEEN_MS  # transport: how long a fleeting visual waits for every view
 crates/sim/src/walk.rs CONTACT  # derived: two bodies' widths
 crates/sim/src/module.rs NOMOVE  # creaturespeed.2da row: NOMOVE
@@ -758,7 +786,6 @@ crates/sim/src/world/movement.rs TOUCH  # the trace's surface epsilon twice over
 crates/sim/src/world/objects.rs DOOR_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/objects.rs PLACEABLE_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/powers.rs HELD  # the held powers' list, no number
-crates/sim/src/world/powers.rs THROWS  # the push rows a throw still holds down, spells.2da row numbers
 crates/sim/src/world/remains.rs BACKPACK  # placeables.2da row
 crates/sim/src/world/sabers.rs SABER  # a bit flag on a saber's entity number in bolt traces
 crates/sim/src/world/sabers.rs VIEW_REACH  # a geometric reach, longer than any throw's; not a game number
@@ -792,6 +819,7 @@ crates/sim/src/action.rs BAR  # a player action's wire tag
 crates/sim/src/action.rs FEAT  # a player action's wire tag
 crates/sim/src/world/stances.rs NOBODY  # a name the stance table reads: no template, no tag, not a seat's
 crates/sim/src/world/stances.rs SEAT  # a name the stance table reads: a seat's own character
+crates/sim/src/world/stages.rs ALL  # the stages in tick order
 crates/sim/src/notice.rs ALL  # the party screen refusals in their wire order
 crates/sim/src/notice.rs ROSTER_CANCEL  # a party screen flags byte bit
 crates/sim/src/notice.rs ROSTER_OPEN  # a party screen flags byte bit

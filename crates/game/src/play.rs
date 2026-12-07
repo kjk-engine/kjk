@@ -830,15 +830,22 @@ pub fn load_for(
         Ok(resolver) => weapons::sheet_models(resolver, &mut cache, &options.sheet, &[None, None]),
         Err(_) => Ok([None, None]),
     })?;
+    if let Some(recording) = replay {
+        recording.check_level(&stage.level)?;
+    }
     let (mut world, first) = match (replay, saved, options.story) {
         (Some(recording), ..) => {
-            let mut world = sim::SimWorld::from_snapshot(&recording.start, stage.level.clone())
-                .map_err(|error| error.to_string())?;
+            let mut world = sim::SimWorld::from_snapshot_with_rules(
+                &recording.start,
+                stage.level.clone(),
+                Arc::clone(&active_rules),
+            )
+            .map_err(|error| error.to_string())?;
             world.set_script_state(recording.script.clone());
             (world, None)
         }
         (None, Some((save, ..)), _) => {
-            let made = from_save(save, &stage.level, seats, None);
+            let made = from_save(save, &stage.level, seats, None, Arc::clone(&active_rules));
             if let (Err(why), Some(inexact)) = (&made, options.inexact) {
                 inexact(why);
             }
@@ -1060,15 +1067,6 @@ pub fn load_for(
         &body,
         stage.model.as_ref(),
     );
-    if let Some(recording) = replay {
-        recording
-            .level
-            .check(&stage.level)
-            .map_err(|error| error.to_string())?;
-        recording
-            .check_stances(&stage.level)
-            .map_err(|error| error.to_string())?;
-    }
     let level = stage.level.clone();
     // A save's player looks where it looked when saved (the camera too).
     let yaw = saved
@@ -1147,11 +1145,12 @@ pub(crate) fn from_save(
     level: &sim::Level,
     seats: u8,
     tick: Option<u64>,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<(sim::SimWorld, sim::Announcement), String> {
     if let Some(restamp) = save.restamp(level)? {
         bevy::log::warn!(target: "save-migrate", "{restamp}");
     }
-    let mut world = save.world(level, seats, tick)?;
+    let mut world = save.world_with_rules(level, seats, tick, rules)?;
     for gone in world.stances_gone() {
         bevy::log::warn!(
             target: "save-migrate",

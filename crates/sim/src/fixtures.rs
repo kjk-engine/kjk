@@ -283,6 +283,32 @@ fn fill(save: &mut Save, ground: &Level) {
     );
 }
 
+/// The kitchen sink `sink` as v0.25.0-rc.2 saved a game that it had loaded
+/// from v0.25.0-rc.1, and the template its companion should have once that
+/// save is loaded. The companion's template has a sheet, written in the
+/// layout from before the Wrist Launcher's item slot, but the save is
+/// written with this build's versions. rc.2 left such templates as they
+/// were, then could not read them back (`migrate::save`).
+pub fn resaved_companion(sink: &Save) -> (Vec<u8>, Vec<u8>) {
+    let mut save = sink.clone();
+    let npc = save
+        .script
+        .party
+        .available
+        .get_mut(&0)
+        .expect("the kitchen sink keeps a companion");
+    let bytes = npc.template_data.as_deref().expect("its template");
+    let mut facts = crate::pack::creature_of(bytes, crate::wire::Versions::THIS_BUILD)
+        .expect("its template reads");
+    facts.sheet = Some(crate::combat::sheet::Sheet::dev_soldier());
+    let before = crate::wire::Versions {
+        snapshot: crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1 - 1,
+        ..crate::wire::Versions::THIS_BUILD
+    };
+    npc.template_data = Some(crate::pack::creature_bytes_as(&facts, before).into());
+    (save.encode(), crate::pack::creature_bytes(&facts))
+}
+
 /// The module the kitchen sink left before the proving ground, kept in its
 /// stash.
 pub fn left() -> Level {

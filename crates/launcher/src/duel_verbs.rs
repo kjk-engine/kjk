@@ -181,7 +181,7 @@ impl Bout {
         let rate = TickRate::default();
         Bout {
             world,
-            recorder: Recorder::new(rate.hz(), start.clone(), level.id(), 100, sim::played_ids(start.saber_rules, level)),
+            recorder: Recorder::new(rate.hz(), start.clone(), level, 100, sim::played_ids(start.saber_rules, level)),
             last: start,
             rate,
             level: level.clone(),
@@ -321,7 +321,7 @@ impl Bout {
             fighter.hp = hp;
         }
         self.world = SimWorld::from_snapshot(&start, self.level.clone()).expect("the bout goes on");
-        self.recorder = Recorder::new(self.rate.hz(), start.clone(), self.level.id(), 100, self.world.stance_ids());
+        self.recorder = Recorder::new(self.rate.hz(), start.clone(), &self.level, 100, self.world.stance_ids());
         self.last = start;
     }
 
@@ -330,7 +330,7 @@ impl Bout {
     pub(crate) fn under(&mut self, rules: sim::combat::saber::SaberRules) {
         self.world.set_saber_rules(rules);
         self.last = self.world.snapshot();
-        self.recorder = Recorder::new(self.rate.hz(), self.last.clone(), self.level.id(), 100, self.world.stance_ids());
+        self.recorder = Recorder::new(self.rate.hz(), self.last.clone(), &self.level, 100, self.world.stance_ids());
     }
 
     /// Lights both sabers (a first press of attack) and lets them settle.

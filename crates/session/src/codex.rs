@@ -71,7 +71,8 @@ pub struct Spell {
     pub levels: [Option<i64>; 3],
     /// The script that decides its impact (`impactscript`).
     pub impact: String,
-    /// The JA power it plays as and its level there (`force::of_row`).
+    /// The JA power it plays as and its level there: its first-party shape,
+    /// else the shape a mod gave it (`force::Shapes::of_row`).
     pub delivered: Option<(String, u8)>,
     /// A power a menu of the game offers (`forcehostile` or
     /// `forcefriendly`) that JA has no shape for: the power key casts it
@@ -162,6 +163,7 @@ pub fn codex(source: &dyn Source) -> Codex {
     };
     let rows = |tables: &mut Tables, table: &str| tables.table(table).map_or(0, |t| t.cells.len());
 
+    let shapes = crate::mod_power_shapes(source);
     let mut codex = Codex::default();
     for row in 0..rows(&mut tables, "baseitems") {
         let Some(weapon) = items::weapon(&mut tables, row as u16) else {
@@ -186,7 +188,8 @@ pub fn codex(source: &dyn Source) -> Codex {
         }
         entry.tags = vec![format!("spell:{}", entry.label)];
         let int = |tables: &mut Tables, column| tables.int("spells", row, column);
-        let delivered = sim::combat::force::of_row(row as u16)
+        let delivered = shapes
+            .of_row(row as u16)
             .map(|(power, level)| (format!("{power:?}"), level));
         let offered = ["forcehostile", "forcefriendly"]
             .into_iter()

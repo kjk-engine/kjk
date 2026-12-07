@@ -111,7 +111,7 @@ pub const PERFECT_MARK_MS: u64 = 600;
 pub fn perfect_mark(snapshot: &Snapshot, own: &EntityState) -> bool {
     own.fighter.is_some_and(|fighter| {
         let at = fighter.saber.duel.perfect_at;
-        snapshot.saber_rules.duel()
+        snapshot.saber_rules.perfect_blocks()
             && fighter.alive()
             && at != 0
             && (at..at + PERFECT_MARK_MS).contains(&snapshot.time_ms)

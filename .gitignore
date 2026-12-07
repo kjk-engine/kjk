@@ -23,3 +23,9 @@ sl.*.so
 sl.*.lib
 dlss_*.dll
 dlss_*.so
+
+# WASM modules are built from source when a test or a mod needs them, never
+# committed (docs/WASM.md).
+*.wasm
+*.cwasm
+/crates/wasm_host/guests/target/
