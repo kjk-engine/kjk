@@ -182,3 +182,36 @@ fn phase2b_converted_verdict_handles_same_diverged_and_missing() {
     assert!(converted_verdict(2, &["a/x.kjkr".to_string()], &[]).is_err());
     assert!(converted_verdict(2, &[], &["b/y.kjkr".to_string()]).is_err());
 }
+
+#[test]
+fn announcement_v6_decodes_component_digests_under_converting_reader() {
+    let ground = sim::determinism::proving_ground();
+    let mut world =
+        sim::SimWorld::new(sim::WorldConfig::one_seat(), ground.clone()).expect("proving ground");
+    let snap = world.snapshot();
+    let mut ann = sim::Announcement::new(&ground, None, &snap).expect("announcement");
+    ann.component_digests = vec![(
+        "sith-bleed".into(),
+        "bleed".into(),
+        [1, 2, 3, 4, 5, 6, 7, 8],
+    )];
+    // Pin explicit version 6 in the encoded bytes (as written by Phase 2B),
+    // ensuring `decode_converting` reads `component_digests` against the fixed
+    // threshold (`COMPONENT_DIGESTS_SINCE = 6`) even after future install bumps.
+    let mut bytes_v6 = ann.encode();
+    bytes_v6[4..8].copy_from_slice(&6u32.to_le_bytes());
+    let decoded = sim::Announcement::decode_converting(&bytes_v6)
+        .expect("v6 announcement must decode with all component digests consumed");
+    assert_eq!(decoded, ann);
+
+    // A v5 announcement (without trailing component_digests) decodes with an
+    // empty digest list.
+    ann.component_digests.clear();
+    let encoded_empty = ann.encode();
+    // Strip the trailing 2-byte u16 count (0) and set version header to 5.
+    let mut bytes_v5 = encoded_empty[..encoded_empty.len() - 2].to_vec();
+    bytes_v5[4..8].copy_from_slice(&5u32.to_le_bytes());
+    let decoded_v5 = sim::Announcement::decode_converting(&bytes_v5)
+        .expect("v5 announcement must decode without component digests");
+    assert_eq!(decoded_v5, ann);
+}

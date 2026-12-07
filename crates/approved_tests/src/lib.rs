@@ -157,7 +157,7 @@ pub fn sith_bleed_module(scratch: &str) -> Option<Vec<u8>> {
 pub fn sith_bleed_native(bonus: u32, row: u16) -> impl sim_core::hooks::DamageHook {
     use sim_core::hooks::{
         CompRowRef, CompWrite, DamageCtx, DamageHook, DamageMod, DeliveryKind, LastingView,
-        SourceKind, read_u32_le, write_u32_le,
+        SourceKind, read_u64_le, write_u64_le,
     };
     struct NativeBleed {
         bonus: u32,
@@ -175,8 +175,7 @@ pub fn sith_bleed_native(bonus: u32, row: u16) -> impl sim_core::hooks::DamageHo
         ) {
             if ev.source == SourceKind::Script && ev.spell == self.row {
                 let mut buf = [0u8; 8];
-                write_u32_le(&mut buf, 0, ev.now_ms as u32);
-                write_u32_le(&mut buf, 4, ev.now_ms.saturating_add(12_000) as u32);
+                write_u64_le(&mut buf, 0, ev.now_ms.saturating_add(12_000));
                 writes.push(CompWrite::Set {
                     comp_index: 0,
                     bytes: buf.to_vec(),
@@ -189,8 +188,8 @@ pub fn sith_bleed_native(bonus: u32, row: u16) -> impl sim_core::hooks::DamageHo
             let bleeds = comp_rows
                 .iter()
                 .find(|r| r.entity == ev.target && r.comp_index == 0)
-                .and_then(|r| read_u32_le(r.bytes, 4))
-                .is_some_and(|end_ms| ev.now_ms < u64::from(end_ms));
+                .and_then(|r| read_u64_le(r.bytes, 0))
+                .is_some_and(|end_ms| ev.now_ms < end_ms);
             if bleeds {
                 acc.scale_percent(100 + self.bonus);
             }

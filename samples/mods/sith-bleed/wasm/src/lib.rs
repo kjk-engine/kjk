@@ -2,9 +2,10 @@
 //!
 //! When the impact script's `EffectDamage(4, DAMAGE_TYPE_UNIVERSAL)` lands on
 //! a target that failed its Fortitude save, `kjk_on_damage` attaches the
-//! 8-byte synced `[components.bleed]` row `(start_ms: u32, end_ms: u32)`.
-//! Each step, `kjk_component_tick` deals 4 damage whenever a whole second has
-//! elapsed since `start_ms` and removes the row once `now_ms >= end_ms`.
+//! 8-byte synced `[components.bleed]` row `end_ms: u64` (little-endian).
+//! Each step, `kjk_component_tick` derives `start_ms = end_ms - 12_000`, deals
+//! 4 damage whenever a whole second has elapsed since `start_ms`, and removes
+//! the row once `now_ms >= end_ms`.
 //! While a target carries a live `[components.bleed]` row, lightsaber hits
 //! against it deal `saber_bonus` percent more damage.
 //!
@@ -21,7 +22,7 @@ use mod_abi::wasm::{
 };
 use mod_abi::{
     COMP_WRITE_SET, DamageCtx, DamageMod, DeliveryKind, SourceKind, StatDelta, damage_comp,
-    push_damage_comp_write, read_u32_le, write_u32_le,
+    push_damage_comp_write, read_u64_le, write_u64_le,
 };
 
 mod_abi::export_io_buffer!();
@@ -93,10 +94,8 @@ pub unsafe extern "C" fn kjk_on_damage(
 
     if ctx.source == SourceKind::Script && u32::from(ctx.spell) == row {
         let mut buf = [0u8; 8];
-        let start_ms = ctx.now_ms as u32;
-        let end_ms = ctx.now_ms.saturating_add(BLEED_DURATION_MS) as u32;
-        write_u32_le(&mut buf, 0, start_ms);
-        write_u32_le(&mut buf, 4, end_ms);
+        let end_ms = ctx.now_ms.saturating_add(BLEED_DURATION_MS);
+        write_u64_le(&mut buf, 0, end_ms);
         // SAFETY: `output` and `output_len` come from the host.
         unsafe {
             push_damage_comp_write(output, output_len, COMP_BLEED, COMP_WRITE_SET, &buf);
@@ -110,8 +109,8 @@ pub unsafe extern "C" fn kjk_on_damage(
 
     // SAFETY: `input` and `len` come from the host.
     let bleeds = unsafe { damage_comp(input, len, &ctx, ctx.target, COMP_BLEED) }
-        .and_then(|bytes| read_u32_le(bytes, 4))
-        .is_some_and(|end_ms| ctx.now_ms < u64::from(end_ms));
+        .and_then(|bytes| read_u64_le(bytes, 0))
+        .is_some_and(|end_ms| ctx.now_ms < end_ms);
     if bleeds {
         // SAFETY: the host wrote a `DamageMod` at `output`, aligned to 8,
         // and nothing else refers to it.
@@ -156,11 +155,10 @@ pub unsafe extern "C" fn kjk_component_tick(
         // SAFETY: bounds verified by `need <= output_len`.
         let hdr = unsafe { &mut *output.add(base).cast::<ComponentRowHeader>() };
         let data = unsafe { core::slice::from_raw_parts(output.add(base + hdr_size), 8) };
-        let (Some(start_ms), Some(end_ms)) = (read_u32_le(data, 0), read_u32_le(data, 4)) else {
+        let Some(end) = read_u64_le(data, 0) else {
             continue;
         };
-        let start = u64::from(start_ms);
-        let end = u64::from(end_ms);
+        let start = end.saturating_sub(BLEED_DURATION_MS);
         if step.now_ms >= end {
             hdr.flags |= COMP_FLAG_REMOVE;
             continue;

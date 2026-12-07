@@ -357,6 +357,44 @@ pub fn power_row_by_label(level: &sim::Level, label: &str) -> Option<u16> {
 
 /// Evaluates a mod `cast` input key (`[inputs.<id>]`, `kind = "cast"`) for
 /// `power_label`, running the same path as an action bar slot holding that
+/// power (`slot_use`), including queuing onto the power wheel while the
+/// character is busy or uses are already waiting (`waiting`).
+#[allow(clippy::too_many_arguments)]
+pub fn mod_cast_step(
+    snapshot: &Snapshot,
+    seat: Seat,
+    level: &sim::Level,
+    power_label: &str,
+    foe: Option<u32>,
+    pressed: bool,
+    held: bool,
+    waiting: bool,
+) -> Option<Result<BarUse, crate::wheel_view::Due>> {
+    let row = power_row_by_label(level, power_label)?;
+    let content = Content::Power(row);
+    with_bar(snapshot, seat, level, |means, rules| {
+        let target = cast_target(rules, content, foe, means.me.0);
+        let usable = usable(content, means);
+        let busy = !crate::wheel_view::ready(content, means.fighter, means.now_ms);
+        let shapes = sim::combat::force::Shapes::of(rules.library);
+        if pressed && usable && queues(content, shapes) && (waiting || busy) {
+            return Err(crate::wheel_view::Due::new(content, means, target, None));
+        }
+        let hand = means.fighter.hand;
+        Ok(slot_use(
+            content,
+            &means.choices,
+            usable,
+            pressed,
+            held,
+            hand,
+            target,
+        ))
+    })
+}
+
+/// Evaluates a mod `cast` input key (`[inputs.<id>]`, `kind = "cast"`) for
+/// `power_label`, running the same path as an action bar slot holding that
 /// power (`slot_use`). Returns `None` if `power_label` is not in `spells.2da`
 /// or `seat` has no living fighter body.
 pub fn mod_cast_use(
@@ -368,14 +406,32 @@ pub fn mod_cast_use(
     pressed: bool,
     held: bool,
 ) -> Option<BarUse> {
-    let row = power_row_by_label(level, power_label)?;
-    let content = Content::Power(row);
-    with_bar(snapshot, seat, level, |means, rules| {
-        let target = cast_target(rules, content, foe, means.me.0);
-        let usable = usable(content, means);
-        let hand = means.fighter.hand;
-        slot_use(content, &means.choices, usable, pressed, held, hand, target)
-    })
+    mod_cast_step(
+        snapshot,
+        seat,
+        level,
+        power_label,
+        foe,
+        pressed,
+        held,
+        false,
+    )
+    .and_then(Result::ok)
+}
+
+/// Merges `added` into `into` without dropping a previously set force power,
+/// buttons, or holds (for example when a mod cast key and an action bar slot
+/// are active on the same frame).
+pub fn merge_bar_use(into: &mut BarUse, added: BarUse, slot: Option<usize>, still: bool) {
+    if let Some(slot) = slot {
+        into.held = Some(slot);
+    }
+    into.still = still || into.still || added.still;
+    if into.force.is_none() {
+        into.force = added.force;
+    }
+    into.buttons |= added.buttons;
+    into.holds |= added.holds;
 }
 
 /// The slot in use this frame: `was` while its key stays held, else the
@@ -461,10 +517,11 @@ fn use_bar(
     ),
     mut outgoing: Option<ResMut<Outgoing>>,
     mut bar_use: ResMut<BarUse>,
-    (mut was, mut kept, mut watched, mut queued): (
+    (mut was, mut kept, mut watched, mut queued, mut queued_mod): (
         Local<Option<usize>>,
         Local<u64>,
         Local<bool>,
+        Local<Option<usize>>,
         Local<Option<usize>>,
     ),
 ) {
@@ -521,9 +578,15 @@ fn use_bar(
         if let (Some(presented), Some(own), Some(swap)) =
             (presented.as_ref(), own.as_ref(), swap.as_ref())
         {
+            // A mod cast key whose press joined the queue does nothing more while held.
+            *queued_mod = queued_mod
+                .filter(|idx| mod_actions.held.contains(idx) && !mod_actions.pressed.contains(idx));
             let snapshot = presented.0.current();
             let target_foe = foe(targeted.as_deref(), snapshot);
             for &idx in &mod_actions.held {
+                if *queued_mod == Some(idx) {
+                    continue;
+                }
                 let Some((entry, _)) = mod_keys.entries.get(idx) else {
                     continue;
                 };
@@ -531,7 +594,8 @@ fn use_bar(
                     continue;
                 };
                 let pressed = mod_actions.pressed.contains(&idx);
-                if let Some(used) = mod_cast_use(
+                let waiting = wheel.as_ref().is_some_and(|wheel| wheel.queued());
+                match mod_cast_step(
                     snapshot,
                     own.0,
                     &swap.level,
@@ -539,15 +603,21 @@ fn use_bar(
                     target_foe,
                     pressed,
                     true,
+                    waiting,
                 ) {
-                    if let Some(outgoing) = outgoing.as_mut() {
-                        outgoing.0.extend(used.actions.iter().cloned());
+                    Some(Ok(used)) => {
+                        if let Some(outgoing) = outgoing.as_mut() {
+                            outgoing.0.extend(used.actions.iter().cloned());
+                        }
+                        merge_bar_use(&mut bar_use, used, None, false);
                     }
-                    if bar_use.force.is_none() {
-                        bar_use.force = used.force;
+                    Some(Err(due)) => {
+                        if let Some(wheel) = wheel.as_mut() {
+                            wheel.queue(due);
+                            *queued_mod = Some(idx);
+                        }
                     }
-                    bar_use.buttons |= used.buttons;
-                    bar_use.holds |= used.holds;
+                    None => {}
                 }
             }
         }
@@ -572,7 +642,7 @@ fn use_bar(
         // The droid's stim dart is its kit's third button, read as the
         // medpac button (`sim::remote`).
         if slot == 0 {
-            bar_use.buttons = buttons::MEDPAC;
+            bar_use.buttons |= buttons::MEDPAC;
         }
         return;
     }
@@ -608,11 +678,7 @@ fn use_bar(
     if let Some(outgoing) = outgoing.as_mut() {
         outgoing.0.extend(used.actions.iter().cloned());
     }
-    *bar_use = BarUse {
-        held: Some(slot),
-        still: still || used.still,
-        ..used
-    };
+    merge_bar_use(&mut bar_use, used, Some(slot), still);
 }
 
 /// Whether a slot's press of `content` joins the power wheel's queue of

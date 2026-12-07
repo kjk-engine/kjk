@@ -1395,8 +1395,13 @@ pub(crate) fn sample(
     // takes it (`swallow`) and one on a free pointer are the pointer's.
     let grabbed = crate::sim_host::grabbed(desk.cursors.iter());
     let mouse = desk.mouse.as_deref().filter(|_| grabbed);
+    let mod_bindings: Vec<crate::settings::Binding> =
+        mod_key_map.as_deref().map_or_else(Vec::new, |m| {
+            m.entries.iter().filter_map(|(_, b)| *b).collect()
+        });
     let (mut held, mut down) = (0, 0);
-    for (action, on, pressed) in key_map.read(desk.keys.as_deref(), mouse) {
+    for (action, on, pressed) in key_map.read_with_extra(desk.keys.as_deref(), mouse, &mod_bindings)
+    {
         held |= u64::from(on) * bit(action);
         down |= u64::from(pressed) * bit(action);
     }
@@ -1412,8 +1417,10 @@ pub(crate) fn sample(
     if let Some(mod_keys) = mod_key_map.as_deref()
         && !mod_keys.entries.is_empty()
     {
+        let base_bindings = key_map.bindings();
         let mut raw_held = Vec::new();
-        for (idx, on, went) in mod_keys.read(desk.keys.as_deref(), mouse) {
+        for (idx, on, went) in mod_keys.read_with_extra(desk.keys.as_deref(), mouse, &base_bindings)
+        {
             if on {
                 raw_held.push(idx);
             }

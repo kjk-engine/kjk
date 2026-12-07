@@ -1518,6 +1518,20 @@ impl SimWorld {
         }
         self.world.resource_mut::<Inputs>().0 = input.clone();
         self.schedule.run(&mut self.world);
+        // Drop component rows for despawned entities at the end of every step
+        // (rather than inside `snapshot()`) so `advance_only` and `step` keep
+        // identical component tables and `snapshot()` remains read-only.
+        let has_components = !self
+            .world
+            .resource::<crate::components::ModComponentTables>()
+            .is_empty();
+        if has_components {
+            let mut live: Vec<SimId> = self.rows.iter(&self.world).map(|row| row.0.0).collect();
+            live.sort_unstable_by_key(|id| id.0);
+            self.world
+                .resource_mut::<crate::components::ModComponentTables>()
+                .retain_entities(|id| live.binary_search_by_key(&id.0, |e| e.0).is_ok());
+        }
     }
 }
 

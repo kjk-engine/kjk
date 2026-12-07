@@ -594,3 +594,41 @@ mod wasm_tests {
         assert_eq!(h1.faults(), 0);
     }
 }
+
+#[cfg(feature = "rig")]
+#[test]
+fn mod_cast_merges_with_action_bar_and_cross_modifier_precedence() {
+    use kjk_game::bar_view::{BarUse, merge_bar_use};
+
+    // Finding 4: merging an action bar slot into a BarUse already carrying a
+    // mod cast keeps the mod cast's force power AND combines buttons/holds.
+    let mut combined = BarUse {
+        force: Some(282),
+        buttons: sim::buttons::FORCE_POWER,
+        holds: 0,
+        actions: Vec::new(),
+        held: None,
+        still: false,
+    };
+    let slot_used = BarUse {
+        force: Some(15),
+        buttons: sim::buttons::MEDPAC,
+        holds: sim::holds::BLOCK,
+        actions: Vec::new(),
+        held: Some(0),
+        still: true,
+    };
+    merge_bar_use(&mut combined, slot_used, Some(0), false);
+    assert_eq!(combined.force, Some(282));
+    assert_eq!(
+        combined.buttons,
+        sim::buttons::FORCE_POWER | sim::buttons::MEDPAC
+    );
+    assert_eq!(combined.holds, sim::holds::BLOCK);
+    assert_eq!(combined.held, Some(0));
+    assert!(combined.still);
+
+    // Finding 7: cross-modifier precedence between base and mod bindings.
+    kjk_game::settings::check_cross_modifier_precedence()
+        .expect("cross-modifier precedence must pass");
+}

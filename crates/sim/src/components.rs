@@ -270,6 +270,93 @@ pub fn mod_section_byte_sizes(bytes: &[u8]) -> BTreeMap<String, usize> {
     sizes
 }
 
+/// Estimates changed component bytes per mod between two encoded `mod_components`
+/// blobs (`base` and `now`). Sections whose 8-byte BLAKE3 digest did not change
+/// contribute zero bytes; changed sections count only added, modified, or removed
+/// rows so unchanged mods never trigger frame-budget warnings.
+pub fn mod_changed_section_bytes(base: &[u8], now: &[u8]) -> BTreeMap<String, usize> {
+    if base == now {
+        return BTreeMap::new();
+    }
+    let Ok(base_sections) = decode_sections_blob(base) else {
+        return mod_section_byte_sizes(now);
+    };
+    let Ok(now_sections) = decode_sections_blob(now) else {
+        return BTreeMap::new();
+    };
+    let mut base_by_key: BTreeMap<(&str, &str), &ComponentSection> = BTreeMap::new();
+    for s in &base_sections {
+        base_by_key.insert((s.mod_id.as_str(), s.component_id.as_str()), s);
+    }
+    let row_wire_bytes = |size: ComponentSize, len: usize| -> usize {
+        4 + match size {
+            ComponentSize::Fixed(_) => len,
+            ComponentSize::Variable(_) => 2 + len,
+        }
+    };
+    let mut changed: BTreeMap<String, usize> = BTreeMap::new();
+    let mut seen_keys = std::collections::BTreeSet::new();
+    for ns in &now_sections {
+        let key = (ns.mod_id.as_str(), ns.component_id.as_str());
+        seen_keys.insert(key);
+        let Some(bs) = base_by_key.get(&key) else {
+            let mut w = Writer::default();
+            encode_sections(std::slice::from_ref(ns), &mut w);
+            // Subtract the 2-byte outer section count header.
+            let bytes = w.0.len().saturating_sub(2);
+            if bytes > 0 {
+                *changed.entry(ns.mod_id.clone()).or_insert(0) += bytes;
+            }
+            continue;
+        };
+        if ns.size == bs.size && ns.rows == bs.rows {
+            continue;
+        }
+        let mut bi = 0usize;
+        let mut ni = 0usize;
+        let mut diff_bytes = 0usize;
+        while bi < bs.rows.len() && ni < ns.rows.len() {
+            let (bid, bbytes) = &bs.rows[bi];
+            let (nid, nbytes) = &ns.rows[ni];
+            match bid.cmp(nid) {
+                std::cmp::Ordering::Equal => {
+                    if bbytes != nbytes {
+                        diff_bytes += row_wire_bytes(ns.size, nbytes.len());
+                    }
+                    bi += 1;
+                    ni += 1;
+                }
+                std::cmp::Ordering::Less => {
+                    diff_bytes += 4;
+                    bi += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    diff_bytes += row_wire_bytes(ns.size, nbytes.len());
+                    ni += 1;
+                }
+            }
+        }
+        while bi < bs.rows.len() {
+            diff_bytes += 4;
+            bi += 1;
+        }
+        while ni < ns.rows.len() {
+            diff_bytes += row_wire_bytes(ns.size, ns.rows[ni].1.len());
+            ni += 1;
+        }
+        if diff_bytes > 0 {
+            *changed.entry(ns.mod_id.clone()).or_insert(0) += diff_bytes;
+        }
+    }
+    for bs in &base_sections {
+        let key = (bs.mod_id.as_str(), bs.component_id.as_str());
+        if !seen_keys.contains(&key) && !bs.rows.is_empty() {
+            *changed.entry(bs.mod_id.clone()).or_insert(0) += bs.rows.len() * 4;
+        }
+    }
+    changed
+}
+
 /// Removes sections from `sections` that no longer match `descriptors` (missing
 /// mod/component, changed size, or changed sync rule) and appends human-readable
 /// warnings naming the mod and component to `gone`.
@@ -653,20 +740,39 @@ impl ModComponentTables {
     }
 
     /// Writes back modified/removed rows after `ComponentTick` finishes.
+    ///
+    /// For fixed-size components whose declared size is not a multiple of 4, a
+    /// guest writing back the full 4-byte-aligned slot (`size.stride()`) is
+    /// truncated to the declared size. Any other wrong length keeps the
+    /// previous row and logs a warning instead of silently deleting data.
     pub fn commit_tick_rows(&mut self, table_idx: usize, rows: Vec<ComponentRowMut>) {
         let Some(desc) = self.descriptors.get(table_idx) else {
             return;
         };
         let size = desc.size;
+        let mod_id = &desc.mod_id;
+        let component_id = &desc.component_id;
+        let before = std::mem::take(&mut self.tables[table_idx]);
         let table = &mut self.tables[table_idx];
-        table.clear();
-        for row in rows {
+        for (mut row, old) in rows.into_iter().zip(before) {
             if row.remove {
                 continue;
             }
-            let valid = size.matches_len(row.bytes.len());
-            if valid {
+            if let ComponentSize::Fixed(n) = size
+                && row.bytes.len() == usize::from(size.stride())
+            {
+                row.bytes.truncate(usize::from(n));
+            }
+            if size.matches_len(row.bytes.len()) {
                 table.push((SimId(row.entity), row.bytes));
+            } else {
+                eprintln!(
+                    "mod component {mod_id}/{component_id}: tick returned {} bytes for entity {} \
+                     (expected {size:?}); keeping previous row",
+                    row.bytes.len(),
+                    row.entity,
+                );
+                table.push(old);
             }
         }
     }

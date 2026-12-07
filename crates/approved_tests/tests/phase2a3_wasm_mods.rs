@@ -85,11 +85,9 @@ const NUMBERS: [([f64; 2], (u32, u16)); 3] = [
 fn outputs(host: &Host, bytes: &[u8]) -> String {
     let mut out = String::new();
     let mut bleed_row = [0u8; 8];
-    sim::hooks::write_u32_le(&mut bleed_row, 0, 35_000);
-    sim::hooks::write_u32_le(&mut bleed_row, 4, 47_000);
+    sim::hooks::write_u64_le(&mut bleed_row, 0, 47_000);
     let mut expired_row = [0u8; 8];
-    sim::hooks::write_u32_le(&mut expired_row, 0, 20_000);
-    sim::hooks::write_u32_le(&mut expired_row, 4, 32_000);
+    sim::hooks::write_u64_le(&mut expired_row, 0, 32_000);
     for (numbers, (bonus, row)) in NUMBERS {
         let handle = loaded(host, bytes, &numbers);
         let wasm = WasmDamageHook::new(&handle).expect("the module exports the damage hook");
@@ -186,8 +184,8 @@ fn outputs(host: &Host, bytes: &[u8]) -> String {
 /// (proposed 2026-12-05, awaiting approval)
 #[test]
 fn sith_bleed_module_matches_the_native_hook() {
-    const OUTPUTS: &str = "0b6bc69be3ae27caf8644289e472d2cedf2af7699253dacba1480f190f3ecd60";
-    const BINARY: &str = "d9678b95c7d4f2a893ac2b966b29d6360273a24474cc23bbb55d770c7cb8827d";
+    const OUTPUTS: &str = "47997181df28797bee8d70f8f0f2f745f07ec69848ff76ff6381f16a664cfc69";
+    const BINARY: &str = "e9f086419e25924f885f06e5aa928cf6ac2aa0aebc5805a6e6f3d456eaef45b8";
     let Some(bytes) = sith_bleed_bytes() else {
         return;
     };

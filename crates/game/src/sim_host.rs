@@ -2305,6 +2305,7 @@ fn store(
         feat_labels: authority.world.feat_labels(),
     };
     let world = save.encode();
+    let copy_world = save.encode_without_authority();
     let story = saves::Story::of(&save, authority.world.level());
     let root = crate::save_view::folder().ok_or("no folder for saves here")?;
     let id = match slot {
@@ -2317,7 +2318,7 @@ fn store(
     // same (`play::load`).
     let bytes = blake3::hash(&world);
     info!(target: "saves", id, tick, %hash, save = %bytes, "saved");
-    Ok((id, meta, world))
+    Ok((id, meta, copy_world))
 }
 
 /// A session started from a save, or from a save's story

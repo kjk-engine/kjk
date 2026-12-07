@@ -1236,6 +1236,31 @@ impl Save {
         out.0
     }
 
+    /// Encodes the save without any `authority_only` mod component rows
+    /// (neither active nor stashed), for co-op save copies sent to peers so
+    /// `authority_only` rows never leave the host.
+    pub fn encode_without_authority(&self) -> Vec<u8> {
+        let has_active = !self.snapshot.authority_components.is_empty();
+        let has_stashed = self
+            .snapshot
+            .stash
+            .iter()
+            .any(|m| !m.authority_components.is_empty());
+        if !has_active && !has_stashed {
+            return self.encode();
+        }
+        let mut shared = self.clone();
+        shared.snapshot.authority_components.clear();
+        if has_stashed {
+            let mut stripped = shared.snapshot.stash.to_vec();
+            for stashed in &mut stripped {
+                stashed.authority_components.clear();
+            }
+            shared.snapshot.stash = crate::snapshot::Stash::new(stripped);
+        }
+        shared.encode()
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         Save::decode_versioned(bytes).map(|(save, _)| save)
     }

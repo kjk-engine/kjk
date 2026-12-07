@@ -530,11 +530,10 @@ impl SimWorld {
             .map(|row| entity_state(row, time_ms))
             .collect();
         let (mod_components, authority_components) = {
-            let mut tables = self
+            let tables = self
                 .world
-                .resource_mut::<crate::components::ModComponentTables>();
+                .resource::<crate::components::ModComponentTables>();
             if !tables.is_empty() {
-                tables.retain_entities(|id| entities.binary_search_by_key(&id, |e| e.id).is_ok());
                 tables.to_sections()
             } else {
                 (Vec::new(), Vec::new())

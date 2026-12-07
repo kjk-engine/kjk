@@ -67,6 +67,7 @@ The hook functions are these:
 | `kjk_score` | enemy tactic | Bids for the power an enemy casts. |
 | `kjk_eval_move` | lightsaber move | The damage, the swing time and the block cost of a lightsaber move (also reads the mod's own held input bits in `MoveActor::inputs`). |
 | `kjk_on_action` | mod action | Handles an `Action::Mod` declared in `[inputs.<id>]`, returning up to 8 `EffectCmd`s. |
+| `kjk_component_tick` | component tick | Runs once per step on the host for each declared component table that has rows; may mutate rows, remove them (`COMP_FLAG_REMOVE`), and return vitality/Force `StatDelta`s. |
 
 Every module must also export `kjk_abi_version() -> u32` matching
 `mod_abi::wasm::ABI_VERSION`; `mod_abi::export_io_buffer!()` provides it

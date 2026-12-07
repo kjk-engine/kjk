@@ -416,3 +416,211 @@ fn measure_phase2b4_bandwidth_cases() {
     );
     assert_eq!(cf3, 0);
 }
+
+/// Review finding 5:
+/// 1) A large mod section (>1,024 B) that does NOT change must NOT trigger
+///    `ModComponentBudget` when another small mod changes on the same frame.
+/// 2) Games with more than 4 seats (`single_seat` path) still run the check.
+#[test]
+fn budget_warning_ignores_unchanged_mods_and_runs_over_four_seats() {
+    struct TwoModBench {
+        descs: Vec<ComponentDescriptor>,
+    }
+    struct SmallChurnTick;
+    impl ComponentTick for SmallChurnTick {
+        fn tick_component(
+            &self,
+            now_ms: u64,
+            _dt_ms: u32,
+            _comp_index: u16,
+            _stride: u16,
+            rows: &mut [ComponentRowMut],
+            _deltas: &mut [StatDelta],
+        ) {
+            if let Some(first) = rows.first_mut() {
+                write_u32_le(&mut first.bytes, 0, now_ms as u32);
+            }
+        }
+    }
+    impl ModHooks for TwoModBench {
+        fn hooks(&self) -> Hooks {
+            let mut hooks = Hooks {
+                components: self.descs.clone(),
+                ..Default::default()
+            };
+            hooks
+                .component_tick
+                .insert(
+                    HookKey {
+                        priority: 0,
+                        mod_index: 1,
+                        entry: 0,
+                    },
+                    Box::new(SmallChurnTick),
+                )
+                .expect("insert small tick");
+            hooks
+        }
+        fn digest(&self) -> [u8; 32] {
+            [0x55; 32]
+        }
+        fn components(&self) -> &[ComponentDescriptor] {
+            &self.descs
+        }
+    }
+
+    let descs = vec![
+        ComponentDescriptor {
+            mod_id: "large-quiet-mod".into(),
+            component_id: "blob".into(),
+            size: ComponentSize::Fixed(32),
+            sync: ComponentSync::AllPeers,
+            mod_index: 0,
+            local_index: 0,
+        },
+        ComponentDescriptor {
+            mod_id: "small-active-mod".into(),
+            component_id: "tick".into(),
+            size: ComponentSize::Fixed(8),
+            sync: ComponentSync::AllPeers,
+            mod_index: 1,
+            local_index: 0,
+        },
+    ];
+    let mods = Arc::new(TwoModBench { descs });
+    let lan = sessions::determinism(1)
+        .into_iter()
+        .find(|s| s.setup.name == "lan")
+        .expect("lan setup")
+        .setup;
+    let pinned = sim::determinism::Setup::pinned();
+    let setup = probes::Setup {
+        name: "unchanged_large_vs_small_active".into(),
+        seconds: 3,
+        ..lan.clone()
+    };
+    let inner = probes::Determinism::new(u64::MAX)
+        .with_setup(sim::determinism::Setup {
+            world: sim::WorldConfig {
+                seats: 3,
+                wanderers: 47,
+                ..pinned.world
+            },
+            ..pinned
+        })
+        .with_mods(Arc::clone(&mods) as Arc<dyn ModHooks>);
+
+    struct SeedTwo {
+        inner: probes::Determinism,
+    }
+    impl probes::Scenario for SeedTwo {
+        fn start(&mut self) -> (sim::SimWorld, sim::Level, net::session::LevelRequest) {
+            let (mut world, level, req) = self.inner.start();
+            let snap = world.snapshot();
+            // 50 chars x 32 B = 1,600 B (>1,024 B) in `large-quiet-mod` (never changes).
+            for entity in &snap.entities {
+                world.mod_components_mut().set(0, entity.id, vec![0x33; 32]);
+            }
+            // 1 char x 8 B in `small-active-mod` (changes every tick).
+            world
+                .mod_components_mut()
+                .set(1, snap.entities[0].id, vec![0; 8]);
+            (world, level, req)
+        }
+        fn command(
+            &mut self,
+            seat: sim::Seat,
+            tick: u64,
+            view: Option<&sim::Snapshot>,
+        ) -> Option<sim::Command> {
+            self.inner.command(seat, tick, view)
+        }
+        fn level(&mut self, request: &net::session::LevelRequest) -> Result<sim::Level, String> {
+            self.inner.level(request)
+        }
+        fn plan(&mut self, request: &net::session::InstallRequest) -> Result<sim::Level, String> {
+            self.inner.plan(request)
+        }
+        fn install_after(
+            &mut self,
+            snapshot: &sim::Snapshot,
+        ) -> Option<net::session::InstallRequest> {
+            self.inner.install_after(snapshot)
+        }
+    }
+
+    let report = probes::run(&mut SeedTwo { inner }, &setup);
+    let quiet_warns = report
+        .events
+        .iter()
+        .filter(|e| e.contains("large-quiet-mod"))
+        .count();
+    assert_eq!(
+        quiet_warns, 0,
+        "unchanged large mod must not trigger ModComponentBudget warnings: {:?}",
+        report.events
+    );
+
+    // 5 seats (> 4, taking the `single_seat` path) with a mod changing > 1,024 B/frame.
+    let mods5 = BenchMods::new(Mode::ChurnEveryTick);
+    let inner5 = probes::Determinism::new(u64::MAX)
+        .with_setup(sim::determinism::Setup {
+            world: sim::WorldConfig {
+                seats: 5,
+                wanderers: 45,
+                ..pinned.world
+            },
+            ..pinned
+        })
+        .with_mods(Arc::clone(&mods5) as Arc<dyn ModHooks>);
+    struct SeedFive {
+        inner: probes::Determinism,
+    }
+    impl probes::Scenario for SeedFive {
+        fn start(&mut self) -> (sim::SimWorld, sim::Level, net::session::LevelRequest) {
+            let (mut world, level, req) = self.inner.start();
+            let snap = world.snapshot();
+            for entity in &snap.entities {
+                let mut buf = vec![0u8; 32];
+                write_u32_le(&mut buf, 0, entity.id.0);
+                world.mod_components_mut().set(0, entity.id, buf);
+            }
+            (world, level, req)
+        }
+        fn command(
+            &mut self,
+            seat: sim::Seat,
+            tick: u64,
+            view: Option<&sim::Snapshot>,
+        ) -> Option<sim::Command> {
+            self.inner.command(seat, tick, view)
+        }
+        fn level(&mut self, request: &net::session::LevelRequest) -> Result<sim::Level, String> {
+            self.inner.level(request)
+        }
+        fn plan(&mut self, request: &net::session::InstallRequest) -> Result<sim::Level, String> {
+            self.inner.plan(request)
+        }
+        fn install_after(
+            &mut self,
+            snapshot: &sim::Snapshot,
+        ) -> Option<net::session::InstallRequest> {
+            self.inner.install_after(snapshot)
+        }
+    }
+    let setup5 = probes::Setup {
+        name: "five_seats_budget_warning".into(),
+        seconds: 3,
+        ..lan
+    };
+    let report5 = probes::run(&mut SeedFive { inner: inner5 }, &setup5);
+    let warns5 = report5
+        .events
+        .iter()
+        .filter(|e| e.contains("component budget warning"))
+        .count();
+    assert!(
+        warns5 > 0,
+        "games with >4 seats must still emit ModComponentBudget warnings"
+    );
+}

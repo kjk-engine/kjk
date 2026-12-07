@@ -949,10 +949,27 @@ impl KeyMap {
     /// held. It does not count while another action's binding on the same
     /// key or button, with more modifiers, counts too. So with Shift + Right
     /// mouse bound, Right mouse alone does not also fire.
+    /// Every currently bound base key/mouse binding.
+    pub fn bindings(&self) -> Vec<Binding> {
+        self.0.values().copied().collect()
+    }
+
     pub fn read(
         &self,
         keys: Option<&ButtonInput<KeyCode>>,
         mouse: Option<&ButtonInput<MouseButton>>,
+    ) -> Vec<(Action, bool, bool)> {
+        self.read_with_extra(keys, mouse, &[])
+    }
+
+    /// Like [`KeyMap::read`], also treating `extra` (e.g. active mod bindings)
+    /// as candidates for modifier precedence so a mod chord such as `Shift + X`
+    /// suppresses a bare base binding on `X`.
+    pub fn read_with_extra(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+        extra: &[Binding],
     ) -> Vec<(Action, bool, bool)> {
         let held = keys.map_or(Mods::default(), Mods::held);
         let live = |binding: &Binding| {
@@ -963,7 +980,7 @@ impl KeyMap {
         self.0
             .iter()
             .map(|(action, binding)| {
-                let outdone = self.0.values().any(|other| {
+                let outdone = self.0.values().chain(extra.iter()).any(|other| {
                     other.input == binding.input
                         && other.mods != binding.mods
                         && other.mods.covers(binding.mods)
@@ -1007,6 +1024,18 @@ impl ModKeyMap {
         keys: Option<&ButtonInput<KeyCode>>,
         mouse: Option<&ButtonInput<MouseButton>>,
     ) -> Vec<(usize, bool, bool)> {
+        self.read_with_extra(keys, mouse, &[])
+    }
+
+    /// Like [`ModKeyMap::read`], also treating `extra` (the base game's
+    /// bindings) as candidates for modifier precedence so a base chord such as
+    /// `Shift + X` suppresses a bare mod binding on `X`.
+    pub fn read_with_extra(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+        extra: &[Binding],
+    ) -> Vec<(usize, bool, bool)> {
         if self.entries.is_empty() {
             return Vec::new();
         }
@@ -1025,6 +1054,7 @@ impl ModKeyMap {
                     .entries
                     .iter()
                     .filter_map(|(_, b)| b.as_ref())
+                    .chain(extra.iter())
                     .any(|other| {
                         other.input == binding.input
                             && other.mods != binding.mods
@@ -1040,6 +1070,75 @@ impl ModKeyMap {
             })
             .collect()
     }
+}
+
+/// Verifies cross-precedence between base [`KeyMap`] and [`ModKeyMap`]: an
+/// active mod chord (`Shift + X`) suppresses a bare base binding (`X`), and an
+/// active base chord (`Shift + Y`) suppresses a bare mod binding (`Y`).
+pub fn check_cross_modifier_precedence() -> Result<(), String> {
+    let mut keys = ButtonInput::<KeyCode>::default();
+    let shift_x = Binding::named("Shift+KeyX").ok_or("parse Shift+KeyX")?;
+    let bare_x = Binding::named("KeyX").ok_or("parse KeyX")?;
+    let shift_y = Binding::named("Shift+KeyY").ok_or("parse Shift+KeyY")?;
+    let bare_y = Binding::named("KeyY").ok_or("parse KeyY")?;
+    let mut key_map = KeyMap::default();
+    key_map.0.insert(Action::Use, bare_x);
+    key_map.0.insert(Action::Jump, shift_y);
+    let mod_keys = ModKeyMap {
+        entries: vec![
+            (
+                session::mod_hooks::ResolvedModInput {
+                    mod_id: "m".into(),
+                    mod_name: "M".into(),
+                    mod_index: 0,
+                    input_id: "shift_x".into(),
+                    setting_key: "modkey.m.shift_x".into(),
+                    name: "Shift X".into(),
+                    default_key: None,
+                    kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 16 },
+                },
+                Some(shift_x),
+            ),
+            (
+                session::mod_hooks::ResolvedModInput {
+                    mod_id: "m".into(),
+                    mod_name: "M".into(),
+                    mod_index: 0,
+                    input_id: "bare_y".into(),
+                    setting_key: "modkey.m.bare_y".into(),
+                    name: "Bare Y".into(),
+                    default_key: None,
+                    kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 17 },
+                },
+                Some(bare_y),
+            ),
+        ],
+    };
+    let mod_bindings: Vec<Binding> = mod_keys.entries.iter().filter_map(|(_, b)| *b).collect();
+    let base_bindings = key_map.bindings();
+
+    keys.press(KeyCode::ShiftLeft);
+    keys.press(KeyCode::KeyX);
+    let base_out = key_map.read_with_extra(Some(&keys), None, &mod_bindings);
+    let mod_out = mod_keys.read_with_extra(Some(&keys), None, &base_bindings);
+    if base_out.iter().any(|(a, on, _)| *a == Action::Use && *on) {
+        return Err("bare base X was not suppressed by active mod Shift+X".into());
+    }
+    if !mod_out.iter().any(|(i, on, _)| *i == 0 && *on) {
+        return Err("mod Shift+X did not fire".into());
+    }
+
+    keys.release(KeyCode::KeyX);
+    keys.press(KeyCode::KeyY);
+    let base_out = key_map.read_with_extra(Some(&keys), None, &mod_bindings);
+    let mod_out = mod_keys.read_with_extra(Some(&keys), None, &base_bindings);
+    if !base_out.iter().any(|(a, on, _)| *a == Action::Jump && *on) {
+        return Err("base Shift+Y did not fire".into());
+    }
+    if mod_out.iter().any(|(i, on, _)| *i == 1 && *on) {
+        return Err("bare mod Y was not suppressed by active base Shift+Y".into());
+    }
+    Ok(())
 }
 
 /// How the mouse turns the view.

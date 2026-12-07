@@ -1623,8 +1623,11 @@ const MAGIC: &[u8; 4] = b"KJKA";
 /// 2: the seats installed with. 4: the players planned for (I30 P21).
 /// 5: the script library's digest, its digest without the game text, and the
 /// digests of the game text it reads and of its voiced lines' lengths
-/// (`Digests::scripts`).
+/// (`Digests::scripts`). 6: per-section component digests (`component_digests`).
 const VERSION: u32 = 5 + crate::pending::INSTALL;
+/// The install version that added `component_digests` (`5 + 1`; verify against
+/// `VERSION` if another install bump merges before this branch).
+const COMPONENT_DIGESTS_SINCE: u32 = 6;
 
 /// The host's word that it installed a module: everything a client needs
 /// to install the same one from its own install and reach the same state,
@@ -1972,8 +1975,15 @@ impl Announcement {
         Announcement::read_inner(input, false)
     }
 
-    /// Reads an announcement of either the previous version (v5) or the
+    /// Reads an announcement of either a previous version (`5..=VERSION`) or the
     /// current version, for converted replay checking (`Recording::decode_converting`).
+    pub fn decode_converting(bytes: &[u8]) -> Result<Announcement, DecodeError> {
+        let mut input = Reader::new("announcement", bytes);
+        let announcement = Announcement::read_converting(&mut input)?;
+        input.finish()?;
+        Ok(announcement)
+    }
+
     pub(crate) fn read_converting(input: &mut Reader) -> Result<Announcement, DecodeError> {
         Announcement::read_inner(input, true)
     }
@@ -2021,7 +2031,7 @@ impl Announcement {
         };
         let after = SnapshotHash(input.array()?);
         let mut component_digests = Vec::new();
-        if version >= VERSION {
+        if version >= COMPONENT_DIGESTS_SINCE {
             let count = usize::from(input.u16()?);
             for _ in 0..count {
                 let mod_id = input.string()?;

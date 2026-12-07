@@ -51,8 +51,8 @@ use sim::hooks::{
     AiView, CastCtx, CmdKind, CompRowRef, CompWrite, ComponentDescriptor, ComponentRowMut,
     ComponentSize, ComponentSync, ComponentTick, DamageCtx, DamageHook, DamageMod, DeliveryKind,
     EffectCmd, EffectCmds, HookKey, Hooks, LastingView, ModHooks, MoveActor, MoveMod, SourceKind,
-    StatDelta, StatusEffect, StatusEntry, TacticBid, TacticBids, UNTYPED, read_u32_le,
-    write_u32_le,
+    StatDelta, StatusEffect, StatusEntry, TacticBid, TacticBids, UNTYPED, read_u64_le,
+    write_u64_le,
 };
 use sim::levels::{Class, Classes};
 use sim::probe::{Checks, Ran, check};
@@ -1089,8 +1089,7 @@ impl DamageHook for NativeBleedDamage {
     ) {
         if ev.source == SourceKind::Script && ev.spell == self.row {
             let mut buf = [0u8; 8];
-            write_u32_le(&mut buf, 0, ev.now_ms as u32);
-            write_u32_le(&mut buf, 4, ev.now_ms.saturating_add(FOR_MS) as u32);
+            write_u64_le(&mut buf, 0, ev.now_ms.saturating_add(FOR_MS));
             writes.push(CompWrite::Set {
                 comp_index: 0,
                 bytes: buf.to_vec(),
@@ -1103,8 +1102,8 @@ impl DamageHook for NativeBleedDamage {
         let bleeds = comp_rows
             .iter()
             .find(|r| r.entity == ev.target && r.comp_index == 0)
-            .and_then(|r| read_u32_le(r.bytes, 4))
-            .is_some_and(|end_ms| ev.now_ms < u64::from(end_ms));
+            .and_then(|r| read_u64_le(r.bytes, 0))
+            .is_some_and(|end_ms| ev.now_ms < end_ms);
         if bleeds {
             acc.scale_percent(100 + self.bonus);
         }
@@ -1129,13 +1128,10 @@ impl ComponentTick for NativeBleedTick {
         }
         let prev_now = now_ms.saturating_sub(u64::from(dt_ms));
         for (row, delta) in rows.iter_mut().zip(deltas.iter_mut()) {
-            let (Some(start_ms), Some(end_ms)) =
-                (read_u32_le(&row.bytes, 0), read_u32_le(&row.bytes, 4))
-            else {
+            let Some(end) = read_u64_le(&row.bytes, 0) else {
                 continue;
             };
-            let start = u64::from(start_ms);
-            let end = u64::from(end_ms);
+            let start = end.saturating_sub(FOR_MS);
             if now_ms >= end {
                 row.remove = true;
                 continue;

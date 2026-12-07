@@ -501,6 +501,69 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
         "host and client Parts::hash must agree even with authority_only rows on host"
     );
     assert_eq!(client_snap.hash(), host_snap.hash());
+
+    // Co-op save copies (`Save::encode_without_authority` + `saves::copies::pack`)
+    // must strip BOTH active and stashed `authority_only` rows while keeping
+    // `all_peers` rows and leaving the host's own `Save::encode()` intact.
+    let mut save_snap = host_snap.clone();
+    save_snap.stash = sim::Stash::new(vec![sim::Stashed {
+        place: sim::Place {
+            game: "tsl".into(),
+            module: "102per".into(),
+            digest: [0x55; 32],
+            players: 2,
+            cell: sim::CellId(7),
+        },
+        entities: Vec::new(),
+        spawned: Vec::new(),
+        roster: None,
+        mod_components: host_snap.mod_components.clone(),
+        authority_components: host_snap.authority_components.clone(),
+    }]);
+    let save = Save {
+        hz: sim::TickRate::default().hz(),
+        level: arena.id(),
+        snapshot: save_snap,
+        script: world.script_state().clone(),
+        stances: world.stance_ids(),
+        power_labels: world.power_labels(),
+        feat_labels: world.feat_labels(),
+    };
+    let host_disk = Save::decode(&save.encode()).expect("decode host save");
+    assert_eq!(host_disk.snapshot.authority_components.len(), 1);
+    assert_eq!(
+        host_disk.snapshot.stash.to_vec()[0]
+            .authority_components
+            .len(),
+        1
+    );
+
+    let copy_bytes = save.encode_without_authority();
+    let meta = saves::Meta::default();
+    let received = saves::copies::Received {
+        host: "host-1".into(),
+        from: "Exile".into(),
+        slot: "quick".into(),
+        build: "test".into(),
+    };
+    let packed = saves::copies::pack(&meta, &copy_bytes, &received);
+    let (_, _, unpacked_world) = saves::copies::unpack(&packed).expect("unpack copy");
+    let copy_save = Save::decode(&unpacked_world).expect("decode copy save");
+    assert!(
+        copy_save.snapshot.authority_components.is_empty(),
+        "co-op save copy must not carry active authority_only rows"
+    );
+    assert!(
+        copy_save.snapshot.stash.to_vec()[0]
+            .authority_components
+            .is_empty(),
+        "co-op save copy must not carry stashed authority_only rows"
+    );
+    assert_eq!(copy_save.snapshot.mod_components, host_snap.mod_components);
+    assert_eq!(
+        copy_save.snapshot.stash.to_vec()[0].mod_components,
+        host_snap.mod_components
+    );
 }
 
 #[test]
@@ -599,6 +662,106 @@ fn component_tick_native_parity_and_removal() {
     assert!(
         snap.mod_components.is_empty(),
         "bleed row should be removed once now_ms >= end_ms"
+    );
+}
+
+#[test]
+fn component_tick_truncates_fixed_stride_and_preserves_wrong_lengths() {
+    let fixed6 = component_descriptor(
+        "odd-mod",
+        "six",
+        ComponentSize::Fixed(6),
+        ComponentSync::AllPeers,
+        0,
+        0,
+    );
+    let var10 = component_descriptor(
+        "odd-mod",
+        "var",
+        ComponentSize::Variable(10),
+        ComponentSync::AllPeers,
+        0,
+        1,
+    );
+    let mut tables = sim::components::ModComponentTables::new(vec![fixed6, var10]);
+    let e1 = sim::SimId(10);
+    let e2 = sim::SimId(20);
+    tables.set(0, e1, vec![1, 2, 3, 4, 5, 6]);
+    tables.set(0, e2, vec![9, 8, 7, 6, 5, 4]);
+    tables.set(1, e1, vec![0xAA; 4]);
+
+    // Fixed(6): stride is 8. A guest writing back the full 8-byte slot is
+    // truncated to 6 bytes and kept; a guest writing 3 bytes keeps the old row.
+    let mut rows = tables.copy_rows_for_tick(0);
+    rows[0].bytes = vec![10, 20, 30, 40, 50, 60, 0, 0];
+    rows[1].bytes = vec![1, 2, 3];
+    tables.commit_tick_rows(0, rows);
+    assert_eq!(tables.get(0, e1), Some(&[10, 20, 30, 40, 50, 60][..]));
+    assert_eq!(
+        tables.get(0, e2),
+        Some(&[9, 8, 7, 6, 5, 4][..]),
+        "wrong length must preserve previous row instead of deleting it"
+    );
+
+    // Variable(10): a guest writing 12 bytes (stride 12 > max 10) keeps old row.
+    let mut vrows = tables.copy_rows_for_tick(1);
+    vrows[0].bytes = vec![0xBB; 12];
+    tables.commit_tick_rows(1, vrows);
+    assert_eq!(
+        tables.get(1, e1),
+        Some(&[0xAA; 4][..]),
+        "over-max variable row must preserve previous row"
+    );
+}
+
+#[test]
+fn advance_only_prunes_despawned_component_rows_and_snapshot_is_readonly() {
+    let arena = Level::arena();
+    let desc = component_descriptor(
+        "prune-mod",
+        "tag",
+        ComponentSize::Fixed(4),
+        ComponentSync::AllPeers,
+        0,
+        0,
+    );
+    let mut world = SimWorld::new(
+        WorldConfig {
+            seats: 1,
+            wanderers: 0,
+            ..WorldConfig::one_seat()
+        },
+        arena,
+    )
+    .expect("arena");
+    world.set_hooks(Hooks {
+        components: vec![desc],
+        ..Default::default()
+    });
+    let live_id = world.snapshot().entities[0].id;
+    let ghost_id = sim::SimId(999_999);
+    world.mod_components_mut().set(0, live_id, vec![1, 2, 3, 4]);
+    world
+        .mod_components_mut()
+        .set(0, ghost_id, vec![9, 9, 9, 9]);
+
+    // Calling `snapshot()` does NOT mutate or prune component tables.
+    let _ = world.snapshot();
+    assert_eq!(
+        world.mod_components().get(0, ghost_id),
+        Some(&[9, 9, 9, 9][..])
+    );
+
+    // Stepping with `advance_only` (no `snapshot()` call) prunes the ghost row.
+    world.advance_only(1, &TickInput::default(), 8, StepReason::Authority);
+    assert_eq!(
+        world.mod_components().get(0, live_id),
+        Some(&[1, 2, 3, 4][..])
+    );
+    assert_eq!(
+        world.mod_components().get(0, ghost_id),
+        None,
+        "advance_only must prune component rows for absent entities"
     );
 }
 
@@ -707,8 +870,7 @@ fn sith_bleed_component_tick_cost_40_and_160() {
         let mut rows: Vec<ComponentRowMut> = (1..=count as u32)
             .map(|id| {
                 let mut buf = [0u8; 8];
-                write_u32_le(&mut buf, 0, 16);
-                write_u32_le(&mut buf, 4, 12_016);
+                sim::hooks::write_u64_le(&mut buf, 0, 12_016);
                 ComponentRowMut {
                     entity: id,
                     bytes: buf.to_vec(),

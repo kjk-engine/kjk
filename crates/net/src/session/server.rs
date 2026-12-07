@@ -2328,6 +2328,34 @@ impl Server {
             slot.conn.due = false;
             return false;
         }
+        if sync_encode && newest.tick != self.last_comp_warn_tick {
+            self.last_comp_warn_tick = newest.tick;
+            let base_blob = &base.stepped.parts().mod_components;
+            let mod_blob = &newest.parts().mod_components;
+            if (mod_blob.len() > MOD_COMPONENT_FRAME_WARN_BYTES
+                || base_blob.len() > MOD_COMPONENT_FRAME_WARN_BYTES)
+                && !Arc::ptr_eq(base_blob, mod_blob)
+                && base_blob != mod_blob
+            {
+                for (mod_id, bytes) in
+                    sim::components::mod_changed_section_bytes(base_blob, mod_blob)
+                {
+                    if bytes > MOD_COMPONENT_FRAME_WARN_BYTES {
+                        let count = self.comp_warn_counts.entry(mod_id.clone()).or_insert(0);
+                        *count += 1;
+                        let c = *count;
+                        if is_power_of_ten(c) {
+                            self.events.push_back(ServerEvent::ModComponentBudget {
+                                mod_id,
+                                bytes,
+                                limit: MOD_COMPONENT_FRAME_WARN_BYTES,
+                                count: c,
+                            });
+                        }
+                    }
+                }
+            }
+        }
         if single_seat {
             if !sync_encode {
                 return false;
@@ -2387,31 +2415,6 @@ impl Server {
         let cached = match self.cache.iter().position(|(at, _)| *at == key) {
             Some(at) => at,
             None if sync_encode => {
-                if newest.tick != self.last_comp_warn_tick {
-                    self.last_comp_warn_tick = newest.tick;
-                    let mod_blob = &newest.parts().mod_components;
-                    if mod_blob.len() > MOD_COMPONENT_FRAME_WARN_BYTES
-                        && !Arc::ptr_eq(&base.stepped.parts().mod_components, mod_blob)
-                        && base.stepped.parts().mod_components != *mod_blob
-                    {
-                        for (mod_id, bytes) in sim::components::mod_section_byte_sizes(mod_blob) {
-                            if bytes > MOD_COMPONENT_FRAME_WARN_BYTES {
-                                let count =
-                                    self.comp_warn_counts.entry(mod_id.clone()).or_insert(0);
-                                *count += 1;
-                                let c = *count;
-                                if is_power_of_ten(c) {
-                                    self.events.push_back(ServerEvent::ModComponentBudget {
-                                        mod_id,
-                                        bytes,
-                                        limit: MOD_COMPONENT_FRAME_WARN_BYTES,
-                                        count: c,
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
                 let mut frame = Vec::new();
                 encode_frame(self.epoch, newest, Some(&base.stepped), &mut frame);
                 self.cache.push((key, frame));
