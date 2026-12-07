@@ -100,9 +100,13 @@ struct Seen {
     /// In the party (a player or a companion), and whom it fights.
     party: bool,
     target: Option<SimId>,
-    /// Its Stealth total while in stealth mode, whether it stands still,
-    /// its `appearance.2da` size (what a spot check reads).
+    /// Its Stealth total while in stealth mode, whether it is hidden by
+    /// `EnableRendering(FALSE)` / `WillNotRender` or invisible
+    /// (`Modifies::Invisibility`), whether it stands still, and its
+    /// `appearance.2da` size (what a spot check reads).
     stealth: Option<i16>,
+    hidden: bool,
+    invisible: bool,
     still: bool,
     size: u8,
     /// Where its model is drawn, if JA does not pose it (`world::body`).
@@ -156,30 +160,54 @@ impl Seen {
     }
 }
 
+/// What a mind's eyes see through when it looks for foes. The default is
+/// no Awareness, no True Seeing and no sight of invisible creatures.
+#[derive(Debug, Clone, Copy, Default)]
+struct Eyes {
+    /// Its Awareness total, read by the spot check against a character in
+    /// stealth mode.
+    awareness: i16,
+    /// Its worn items have True Seeing. It then sees every character in
+    /// stealth mode, as the scripts' perception does (`perceiving`).
+    true_seeing: bool,
+    /// It sees invisible creatures (`Effects::sees_invisible`). True Seeing
+    /// on its worn items does this, and so does an `EffectTrueSeeing` or
+    /// `EffectSeeInvisible` on it. Only the worn True Seeing also beats
+    /// stealth mode.
+    sees_invisible: bool,
+}
+
 /// Whether a mind picking its own foes (no scripts' perception) spots
-/// `entry` from `ps` with `awareness`: any not stealthed; a stealthed one
-/// past the spot check, every roll its middle (`stealth::Rolls::MEAN`).
+/// `entry` from `ps` with `eyes`. It never spots a creature hidden by
+/// `EnableRendering(FALSE)` or `WillNotRender`. It spots an invisible
+/// creature only when its eyes see invisible creatures. It spots any other
+/// creature that is not in stealth mode. It spots a creature in stealth mode
+/// when the spot check succeeds, with every roll at its middle
+/// (`stealth::Rolls::MEAN`).
 fn spots(
     ps: &MotionState,
-    (awareness, true_seeing): (i16, bool),
+    eyes: Eyes,
     in_combat: bool,
     entry: &Seen,
     book: &rules::RuleBook,
 ) -> bool {
+    if entry.hidden || (entry.invisible && !eyes.sees_invisible) {
+        return false;
+    }
     let Some(stealth) = entry.stealth else {
         return true;
     };
     let (still, running) = crate::stealth::pace_with_rules(ps.velocity, book);
     let (sin, cos) = math::sin_cos_deg(ps.view[1]);
     let watcher = crate::stealth::Watcher {
-        awareness,
+        awareness: eyes.awareness,
         rolls: crate::stealth::Rolls::MEAN,
         in_combat,
         running,
         still,
         npc: true,
         facing: [cos, sin],
-        true_seeing,
+        true_seeing: eyes.true_seeing,
     };
     let sneaker = crate::stealth::Sneaker {
         stealth,
@@ -199,20 +227,19 @@ fn spots(
 /// Whether a mind standing at `ps`, which sees `sight` units far, sees
 /// `entry`. The entry must stand within its sight, the mind must have a
 /// line of sight from its eye to the entry's chest (`visible`), and the mind
-/// must spot the entry if it is in stealth mode (`spots`, with the mind's
-/// `senses` and whether it is `in_combat`). A mind picking its own foes
-/// uses this test, and an enemy tactic hook sees only the characters that
-/// pass it (`tactic_view`).
+/// must spot the entry (`spots`, with the mind's `eyes` and whether it is
+/// `in_combat`). A mind picking its own foes uses this test, and an enemy
+/// tactic hook sees only the characters that pass it (`tactic_view`).
 fn in_sight(
     (ps, sight): (&MotionState, f32),
-    (senses, in_combat): ((i16, bool), bool),
+    (eyes, in_combat): (Eyes, bool),
     visible: &dyn Fn(Vec3, Vec3) -> bool,
     entry: &Seen,
     book: &rules::RuleBook,
 ) -> bool {
     math::length(math::sub(entry.ps.origin, ps.origin)) <= sight
         && visible(mind::eye(ps), entry.chest())
-        && spots(ps, senses, in_combat, entry, book)
+        && spots(ps, eyes, in_combat, entry, book)
 }
 
 /// What runs on a character that only a chooser reads (`run_chooser`): the
@@ -503,6 +530,8 @@ pub(super) fn think(
                 stealth: fighting.0.covert.stealth.then(|| {
                     crate::stealth::total(None, &sheet, &now_sheet, skills::STEALTH).unwrap_or(0)
                 }),
+                hidden: fighting.0.hidden,
+                invisible: fighting.0.effects.invisible(now).0,
                 sheet: now_sheet,
                 arms: match in_hand.delivery {
                     Delivery::Saber(_) => pace::Arms::Saber {
@@ -722,10 +751,12 @@ pub(super) fn think(
             skills::AWARENESS,
         )
         .unwrap_or(0);
-        let senses = (
+        let true_seeing = me_now.gear.has(crate::combat::gear::traits::TRUE_SEEING);
+        let eyes = Eyes {
             awareness,
-            me_now.gear.has(crate::combat::gear::traits::TRUE_SEEING),
-        );
+            true_seeing,
+            sees_invisible: true_seeing || fighter.effects.sees_invisible(now),
+        };
         // Bare hands punch and a stun baton swings, closer in, and a beast
         // strikes within its own reach (`strikes`): each walks up and stands
         // there attacking, as KOTOR's creatures do, not stepping about as a
@@ -824,12 +855,17 @@ pub(super) fn think(
             .filter(|entry| match intent {
                 Some(intent) if intent.talent.is_none() => entry.alive && entry.id != id.0,
                 Some(_) => hostile(entry),
-                None => hostile(entry) && distance(&entry.ps) <= reach,
+                None => {
+                    hostile(entry)
+                        && !entry.hidden
+                        && (!entry.invisible || eyes.sees_invisible)
+                        && distance(&entry.ps) <= reach
+                }
             });
         // Whether it sees a character, as it picks its own foes and as an
         // enemy tactic hook's view lists them (`in_sight`).
         let sees = |entry: &Seen, in_combat: bool| {
-            in_sight((ps, sight), (senses, in_combat), &visible, entry, rulebook)
+            in_sight((ps, sight), (eyes, in_combat), &visible, entry, rulebook)
         };
         // A script's attack keeps its target out of sight too, walking to
         // it, as KOTOR's attack does (reone's follows it until in range): a

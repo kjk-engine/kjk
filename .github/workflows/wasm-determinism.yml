@@ -1,26 +1,35 @@
 name: wasm-determinism
 
 # The WASM mod host on Linux, Windows and macOS (docs/WASM.md). Each system
-# builds the test guests from source and runs the approved tests
-# `phase2a3_wasm_host` and `phase2a3_mod_abi_layout`. The test pins the
-# digest of the guests' outputs and fuel, so each system fails on its own
-# when its outputs differ. The last job also compares the three digest
-# files line by line. The test `phase2a3_wasm_host` needs the cargo feature
-# `wasm` of `approved_tests`, so the `ci` workflow's tests job does not
-# build Wasmtime and does not run it. This workflow is where it runs. It
-# runs only when the host, the value types, the hook traits, their tests,
-# the test crate's manifest, the trig functions the host imports, the Rust
-# version, the locked crate versions or this file change, because a macOS
-# minute counts ten times on GitHub's free plan.
+# builds the test guests and the sample mod Sith Bleed's module from source
+# and runs the approved tests `phase2a3_wasm_host`, `phase2a3_wasm_mods` and
+# `phase2a3_mod_abi_layout`, and `phase2a3_wasm_timing`, which then times
+# the arena's step with WASM hooks and writes the times into the job's
+# summary. The tests pin the digests of the modules' bytes
+# and of the outputs and fuel of fixed calls, so each system fails on its
+# own when its outputs differ. The last job also compares the digest files
+# of the three systems line by line. The tests `phase2a3_wasm_host` and
+# `phase2a3_wasm_mods` need the cargo feature `wasm` of `approved_tests`,
+# so the `ci` workflow's tests job does not build Wasmtime and does not run
+# them. This workflow is where they run. It runs only when the host, the
+# value types, the hook traits, the code that loads a profile's modules,
+# their tests, the test crate's manifest, Sith Bleed's module, the trig
+# functions the host imports, the Rust version, the locked crate versions or
+# this file change, because a macOS minute counts ten times on GitHub's free
+# plan. The runners have no game data, so the probe group `sith bleed`,
+# which needs a KOTOR 2 install, does not run here.
 on:
   push:
     branches: [main]
     paths:
       - "crates/wasm_host/**"
+      - "samples/mods/sith-bleed/wasm/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/tests/phase2a3_*"
+      - "crates/sim/src/timing.rs"
       - "crates/approved_tests/Cargo.toml"
       - "crates/sim_core/**"
+      - "crates/session/src/mod_hooks.rs"
       - "crates/collision/src/trig.rs"
       - "rust-toolchain.toml"
       - "Cargo.lock"
@@ -29,10 +38,13 @@ on:
     types: [opened, synchronize, reopened, closed]
     paths:
       - "crates/wasm_host/**"
+      - "samples/mods/sith-bleed/wasm/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/tests/phase2a3_*"
+      - "crates/sim/src/timing.rs"
       - "crates/approved_tests/Cargo.toml"
       - "crates/sim_core/**"
+      - "crates/session/src/mod_hooks.rs"
       - "crates/collision/src/trig.rs"
       - "rust-toolchain.toml"
       - "Cargo.lock"
@@ -80,15 +92,35 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libasound2-dev
 
-      - name: WASM host tests
+      - name: WASM host and mod tests
+        shell: bash
         env:
-          KJK_WASM_DIGESTS: ${{ runner.temp }}/digests-${{ matrix.os }}.txt
-        run: cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host --test phase2a3_mod_abi_layout -- --nocapture
+          KJK_WASM_DIGESTS: ${{ runner.temp }}/digests/host.txt
+          KJK_WASM_MOD_DIGESTS: ${{ runner.temp }}/digests/sith-bleed.txt
+        run: |
+          mkdir -p "${{ runner.temp }}/digests"
+          cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host --test phase2a3_wasm_mods --test phase2a3_mod_abi_layout --test phase2a3_wasm_timing -- --nocapture
+
+      # The step and rewind time of the proving ground with 40 and 160
+      # characters, with no hooks, a native hook and a WASM guest: a status
+      # hook on every character, Sith Bleed's damage hook in a lightsaber
+      # fight, and a lightsaber move hook in a fight and rewind
+      # (docs/wasm-host-findings.md). The tables go into the job's summary.
+      # A slow runner never fails the run, so this step may fail without
+      # failing the job.
+      - name: Step time with WASM hooks
+        continue-on-error: true
+        shell: bash
+        env:
+          KJK_WASM_TIMING: ${{ runner.temp }}/timing.md
+        run: |
+          cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_timing -- --nocapture --test-threads=1
+          cat "$KJK_WASM_TIMING" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
           name: digests-${{ matrix.os }}
-          path: ${{ runner.temp }}/digests-${{ matrix.os }}.txt
+          path: ${{ runner.temp }}/digests
 
   compare:
     name: equal digests on three systems
@@ -102,6 +134,6 @@ jobs:
 
       - name: Compare Linux with Windows and macOS
         run: |
-          cat digests/digests-ubuntu-latest/digests-ubuntu-latest.txt
-          diff -u digests/digests-ubuntu-latest/digests-ubuntu-latest.txt digests/digests-windows-latest/digests-windows-latest.txt
-          diff -u digests/digests-ubuntu-latest/digests-ubuntu-latest.txt digests/digests-macos-latest/digests-macos-latest.txt
+          cat digests/digests-ubuntu-latest/*.txt
+          diff -ru digests/digests-ubuntu-latest digests/digests-windows-latest
+          diff -ru digests/digests-ubuntu-latest digests/digests-macos-latest

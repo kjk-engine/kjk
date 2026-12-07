@@ -168,6 +168,10 @@ impl Workbench {
             return ControlState {
                 hidden: self.breaking,
                 selected: self.group == group,
+                look: Look {
+                    tab: true,
+                    ..Look::default()
+                },
                 ..ControlState::default()
             };
         }

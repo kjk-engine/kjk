@@ -419,6 +419,7 @@ fn gates() -> Gates {
     material_3d::<crate::shell::ShellMaterial>(&mut gates);
     material_3d::<crate::scene_fx::RefractionMaterial>(&mut gates);
     material_3d::<crate::glow_shell::GlowMaterial>(&mut gates);
+    material_3d::<crate::saber_capsule::CapsuleMaterial>(&mut gates);
     gates
 }
 

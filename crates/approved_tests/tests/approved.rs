@@ -893,13 +893,16 @@ fn held_node_straightened() {
 /// same models as the Temple Summit draws her with, and keeps her
 /// portrait from the Temple Summit (`kept_companion_portrait`). Needs
 /// `--features rig`; the K1 checks need a K1 install, else they are skipped.
-/// (proposed 2026-11-11)
+/// (proposed 2026-11-11) A lightsaber that only the Star Forge ships, kept
+/// in her hand, is drawn on the Temple Summit only when its template is
+/// read from the Star Forge (`kept_module_weapon_drawn`, proposed
+/// 2026-12-06, awaiting approval).
 #[test]
 fn kept_companion_drawn() {
     #[cfg(not(feature = "rig"))]
     println!("kept_companion_drawn skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("kept companion drawn", &kjk::probes::kept_companion(), 3);
+    probed("kept companion drawn", &kjk::probes::kept_companion(), 4);
 }
 
 /// A character's look follows its alignment as both executables dress one
@@ -6099,7 +6102,7 @@ fn sith_bleed() {
     #[cfg(not(feature = "rig"))]
     println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("sith bleed", &kjk::probes::sith_bleed(), 26);
+    probed("sith bleed", &kjk::probes::sith_bleed(), 29);
 }
 
 /// Storm Bolt, the sample mod in `samples/mods/storm-bolt`
@@ -10406,7 +10409,15 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 9] = [
+const PREPASS_READERS: [(&str, &str); 11] = [
+    (
+        "saber_capsule.rs",
+        "While a lightsaber blade is lit and the depth prepass is left out, `saber_capsule::fill_depth` copies the main pass's depth into the prepass's depth texture for the blade's shader. It reads no prepass and declares nothing.",
+    ),
+    (
+        "saber_capsule.wesl",
+        "A lightsaber blade reads the depth so that its glow and core stop at what is nearer, such as the emitter's metal and the hand. It declares nothing. While a blade is lit and the prepass is left out, `saber_capsule::fill_depth` copies the main pass's depth into the prepass texture before the see-through surfaces are drawn.",
+    ),
     (
         "dlss_pass.rs",
         "kjk's DLSS pass reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",
@@ -10615,6 +10626,120 @@ fn ported_armor_ankle_bind_rotation() {
     println!("ported_armor_ankle_bind_rotation skipped: run with --features rig");
     #[cfg(feature = "rig")]
     kjk_game::cast::ported_armor_ankle_bind_probe();
+}
+
+/// JA's `_humanoid.gla` splays both legs ~15° outward in base pose while KOTOR
+/// feet rest flat: un-splaying into a standing or combat pose must keep
+/// `rfoot_g`/`lfoot_g` level instead of rolling boots onto their outer edges.
+#[test]
+fn ja_splayed_base_pose_feet_stay_level() {
+    #[cfg(not(feature = "rig"))]
+    println!("ja_splayed_base_pose_feet_stay_level skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    kjk_game::cast::ja_splayed_base_pose_feet_probe();
+}
+
+/// Modded Odyssey MDLs occasionally ship zero-length or non-finite vertex
+/// normals (e.g. shoulder pads in TSL armor remodels): `ModelIr::from_model`
+/// repairs degenerate normals from incident face normals while keeping valid
+/// authored normals untouched.
+#[test]
+fn model_ir_repairs_zero_vertex_normals() {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node};
+
+    let mesh = Mesh {
+        bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        textures: ["tex".into(), "".into(), "".into(), "".into()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: false,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+        normals: vec![
+            [0.6, 0.8, 0.0],      // valid authored normal -> keep
+            [0.0, 0.0, 0.0],      // zero normal on XY face -> repair to +Z
+            [f32::NAN, 0.0, 0.0], // non-finite normal on XY face -> repair to +Z
+            [0.0, 0.0, 0.0],      // zero normal on degenerate face -> fallback +Z
+        ],
+        uv1: vec![[0.0; 2]; 4],
+        uv2: Vec::new(),
+        faces: vec![
+            Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [u16::MAX; 3],
+                vertices: [0, 1, 2],
+            },
+            Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [u16::MAX; 3],
+                vertices: [3, 3, 3],
+            },
+        ],
+        indices: vec![0, 1, 2, 3, 3, 3],
+        skin: None,
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let root = Node {
+        flags: 0,
+        number: 0,
+        name: "pad".into(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: Some(mesh),
+        children: Vec::new(),
+        animated: false,
+    };
+    let ir = ModelIr::from_model(&Model {
+        name: "pad".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    });
+    let normals = &ir.meshes[0].normals;
+    assert_eq!(
+        normals[0],
+        [0.6, 0.8, 0.0],
+        "valid authored normal preserved"
+    );
+    assert_eq!(
+        normals[1],
+        [0.0, 0.0, 1.0],
+        "zero normal repaired from face"
+    );
+    assert_eq!(normals[2], [0.0, 0.0, 1.0], "NaN normal repaired from face");
+    assert_eq!(
+        normals[3],
+        [0.0, 0.0, 1.0],
+        "degenerate-face zero normal gets unit fallback"
+    );
 }
 
 /// Helper to serialize a minimal `TwoDa` table into binary 2DA V2.b bytes.
@@ -12244,4 +12369,92 @@ fn streams_survive_a_snapshot() {
             );
         }
     }
+}
+
+/// Some triggers in Echoes of the Republic list their four corners in an
+/// order that makes two edges cross (`sley99ad`'s `sleycut1` and `740KOR`'s
+/// `to_745kor`). Such a trigger covers the whole four-sided area its
+/// corners make, its middle included. A concave trigger whose edges do not
+/// cross still leaves out its notch (QUIRKS Q-0024). No installs (proposed
+/// 2026-12-06, awaiting approval).
+#[test]
+fn bowtie_trigger_outline() {
+    use sim::module::inside_outline;
+    // Pattern 1: edges (1,2) and (3,0) cross (Z-order: TL, TR, BL, BR).
+    let z_quad = [
+        [-2.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [-2.0, 3.0, 0.0],
+        [2.0, 3.0, 0.0],
+    ];
+    for p in [[0.0, 1.5], [-1.5, 0.5], [1.5, 2.5], [0.0, 0.5], [0.0, 2.5]] {
+        assert!(inside_outline(&z_quad, p), "z_quad must contain {p:?}");
+    }
+    for p in [[-3.0, 1.5], [3.0, 1.5], [0.0, -0.5], [0.0, 3.5]] {
+        assert!(!inside_outline(&z_quad, p), "z_quad must exclude {p:?}");
+    }
+    // Pattern 2: edges (0,1) and (2,3) cross.
+    let x_quad = [
+        [0.0, 0.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+    ];
+    for p in [
+        [1.0, 1.0],
+        [0.25, 1.0],
+        [1.75, 1.0],
+        [1.0, 0.25],
+        [1.0, 1.75],
+    ] {
+        assert!(inside_outline(&x_quad, p), "x_quad must contain {p:?}");
+    }
+    assert!(!inside_outline(&x_quad, [-0.5, 1.0]));
+    assert!(!inside_outline(&x_quad, [2.5, 1.0]));
+    // Non-self-intersecting concave L-shape (Q-0024): notch stays outside.
+    let l_shape = [
+        [0.0, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [4.0, 2.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 4.0, 0.0],
+        [0.0, 4.0, 0.0],
+    ];
+    assert!(inside_outline(&l_shape, [1.0, 1.0]));
+    assert!(inside_outline(&l_shape, [1.0, 3.0]));
+    assert!(inside_outline(&l_shape, [3.0, 1.0]));
+    assert!(!inside_outline(&l_shape, [3.0, 3.0]));
+}
+
+/// A closed static door that names another module is no target, the
+/// transition banner does not name it, and using it does nothing, as in
+/// both games' programs. Echoes of the Republic's sealed doors stay shut
+/// this way. Once a script opens a static door, it is still no target, but
+/// the banner names it and walking into its doorway leads out. K1's Yavin
+/// Space Station works this way. Its access panel opens the static door
+/// `yavinarea`, which leads to the Ebon Hawk. No installs (proposed
+/// 2026-12-06, awaiting approval).
+#[test]
+fn static_door_leads_out_only_when_open() {
+    probed(
+        "static door leads out only when open",
+        &sim::talk_end_probes::static_door_leads_out_only_when_open_probes(),
+        2,
+    );
+}
+
+/// An unvoiced computer terminal entry (`ConversationType = 1`) with no
+/// delay (`Delay = u32::MAX`) offers its replies right away when one of its
+/// worded replies has no condition (Echoes of the Republic's
+/// `tatbnthntrterm`, `corbnthntrterm`, `yavgwing`). An entry with only a
+/// silent reply still stays up for its reading time. So does an entry whose
+/// only worded reply has a condition that fails. No installs (proposed
+/// 2026-12-06, awaiting approval).
+#[test]
+fn computer_terminal_unvoiced_replies_immediate() {
+    probed(
+        "computer terminal unvoiced replies immediate",
+        &sim::talk_end_probes::computer_terminal_unvoiced_replies_immediate_probes(),
+        1,
+    );
 }

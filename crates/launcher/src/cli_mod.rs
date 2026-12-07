@@ -138,6 +138,12 @@ pub enum ModCommand {
         #[arg(long)]
         strict: bool,
     },
+    /// Build a mod's WASM module from the Rust crate in its `wasm/` folder
+    /// and copy it to the file `[wasm].module` names.
+    Build {
+        /// The mod's folder.
+        dir: PathBuf,
+    },
     /// Compare a virtual/patched mod directory semantically against a legacy reference folder.
     LegacyParity {
         /// Materialized virtual overlay or patched source directory.
@@ -179,6 +185,10 @@ pub(crate) fn run(cmd: ModCommand) -> ExitCode {
             let (code, text) = exec_check(&path, effective, strict);
             (code, effective == OutputFormat::Json, text)
         }
+        ModCommand::Build { dir } => match crate::cli_mod_wasm::build(&dir) {
+            Ok(text) => (ExitCode::SUCCESS, false, text),
+            Err(text) => (ExitCode::from(2), false, text),
+        },
         ModCommand::LegacyParity {
             source,
             against,
@@ -442,6 +452,10 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let wasm_hooks = match crate::cli_mod_wasm::mods_checked(&mods, &book) {
+        Ok(hooks) => hooks,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
     let (text_count, foreign_text) = match text_checked(manifest.game, &mods, &all_patches, true) {
         Ok((count, found)) => {
             let foreign = !found.is_empty();
@@ -510,13 +524,14 @@ fn check_single_mod(
             "record_patches": record_count,
             "power_shapes": power_count,
             "saber_styles": style_count,
+            "wasm_hooks": wasm_hooks,
             "text_lines": text_count,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} text line(s), {}, {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
@@ -529,6 +544,7 @@ fn check_single_mod(
             rec_files.len(),
             power_count,
             style_count,
+            wasm_hooks.len(),
             text_count,
             scripts.said(manifest.game),
             warnings.len(),
@@ -810,6 +826,10 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let wasm_hooks = match crate::cli_mod_wasm::mods_checked(&mods, &loaded.rules) {
+        Ok(hooks) => hooks,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
     let text_count = match text_checked(game, &mods, &patches, false) {
         Ok((count, found)) => {
             warnings.extend(found);
@@ -857,6 +877,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             "conflicts": conflicts,
             "power_shapes": power_count,
             "saber_styles": style_count,
+            "wasm_hooks": wasm_hooks,
             "text_lines": text_count,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
@@ -864,7 +885,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} text line(s), {}, {} warning(s)",
+            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -875,6 +896,7 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             conflicts.len(),
             power_count,
             style_count,
+            wasm_hooks.len(),
             text_count,
             scripts.said(loaded.profile.game),
             warnings.len(),
@@ -988,7 +1010,9 @@ impl ScriptCheck {
 /// of `profile`'s game with the profile's mod folders over it, as loading
 /// the profile does. It reports each `spells.2da` row that `patches` add or
 /// change whose impact script, as the merged table has it, no layer then
-/// serves. A script that does not compile is an error. Without an install
+/// serves. A script that does not compile is an error, and so is a row of a
+/// mod's `[wasm].rows` that the merged tables do not have
+/// (`record::WasmSection::rows_checked`). Without an install
 /// of the game nothing is checked. The profile's `tsl_patch` layers are not
 /// run.
 fn scripts_checked(
@@ -999,6 +1023,7 @@ fn scripts_checked(
 ) -> Result<ScriptCheck, String> {
     let game = profile.game;
     let rows = spells_rows(patches);
+    let wasm_rows = crate::cli_mod_wasm::with_rows(mods);
     let mut scripts = 0;
     for solved in mods {
         scripts += record::mod_scripts(&solved.root, game)?.len();
@@ -1008,7 +1033,7 @@ fn scripts_checked(
         not_compiled: "",
         warnings: Vec::new(),
     };
-    if game == Game::JediAcademy || (scripts == 0 && rows.is_empty()) {
+    if game == Game::JediAcademy || (scripts == 0 && rows.is_empty() && wasm_rows.is_empty()) {
         return Ok(check);
     }
     let discovery = kjk_game::discover();
@@ -1028,6 +1053,10 @@ fn scripts_checked(
         None => base.clone(),
     };
     check.compiled = Some(db.scripts().count());
+    let find = |table: &str, label: &str| merged.two_da(table)?.find("label", label);
+    for (id, section) in wasm_rows {
+        section.rows_checked(id, &find)?;
+    }
     for (by, label, script) in impact_scripts(&rows, &merged) {
         if merged.find(&script, ResType::NCS).is_none() {
             check.warnings.push(format!(

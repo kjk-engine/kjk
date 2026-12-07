@@ -236,6 +236,12 @@ impl Staged {
                 None => stand_ins(discovery, &scene, &mut assets)?,
             };
             let mut vm = vm;
+            // A capture keeps no window modes, because they belong to the
+            // machine and not to the moment of play. The stand-ins' modes
+            // are shown instead.
+            if vm.displays.is_empty() {
+                vm.displays = stand_in_displays();
+            }
             vm.settings
                 .entry(ui::layout_files::OVERRIDES.to_string())
                 .or_insert_with(|| "true".to_string());

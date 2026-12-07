@@ -172,7 +172,7 @@ pub fn record(setup: &Setup, ticks: u64, file: &Path) -> ExitCode {
     let mut recorder = Recorder::new(
         setup.rate.hz(),
         run.last.clone(),
-        Level::arena().id(),
+        &Level::arena(),
         RECORD_EVERY,
         run.world.stance_ids(),
     );
@@ -205,8 +205,14 @@ pub fn record(setup: &Setup, ticks: u64, file: &Path) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Plays a recording back and compares it with the hashes it carries.
-pub fn replay(discovery: &vfs::Discovery, file: &Path) -> ExitCode {
+/// Plays a recording back and compares it with the hashes it carries. Its
+/// levels are built with `profile`, and a recording made with another mod
+/// profile is refused (`Recording::check_profile`).
+pub fn replay(
+    discovery: &vfs::Discovery,
+    file: &Path,
+    profile: Option<std::sync::Arc<kjk_game::profile::LoadedProfile>>,
+) -> ExitCode {
     let recording = match std::fs::read(file)
         .map_err(|error| error.to_string())
         .and_then(|bytes| Recording::from_file(&bytes).map_err(|error| error.to_string()))
@@ -220,14 +226,14 @@ pub fn replay(discovery: &vfs::Discovery, file: &Path) -> ExitCode {
     let started = Instant::now();
     // A recording made in a module replays in it, and in each module it
     // went to, planned here from its announcement.
-    let mut installers = Installers::default();
+    let mut installers = Installers::with_profile(profile.clone());
     let staged = std::env::var("KJK_REPLAY_STAGE").ok().map(|name| {
         let hostile: Vec<String> = std::env::var("KJK_REPLAY_HOSTILE")
             .map(|h| h.split(',').filter(|s| !s.is_empty()).map(String::from).collect())
             .unwrap_or(Vec::new());
         let anims = std::sync::Arc::new(kjk_game::stage::anims(discovery).0);
         let players = recording.start.place.as_ref().map_or(1, |place| place.players);
-        kjk_game::stage::Stage::named(
+        kjk_game::stage::Stage::named_with_profile(
             discovery,
             &name,
             None,
@@ -235,6 +241,7 @@ pub fn replay(discovery: &vfs::Discovery, file: &Path) -> ExitCode {
             true,
             recording.start.seats(),
             players,
+            profile.as_deref(),
         )
         .map(|stage| stage.with_factions(&hostile, &[]).level)
     });
@@ -244,12 +251,7 @@ pub fn replay(discovery: &vfs::Discovery, file: &Path) -> ExitCode {
             eprintln!("stage: {error}");
             return ExitCode::FAILURE;
         }
-        None => match installers.level_named(
-            discovery,
-            &recording.level,
-            recording.start.place.as_ref(),
-            recording.start.seats(),
-        ) {
+        None => match installers.recording_level(discovery, &recording) {
             Ok(level) => level,
             Err(error) => {
                 eprintln!("{}: refused: {error}", file.display());
@@ -262,7 +264,11 @@ pub fn replay(discovery: &vfs::Discovery, file: &Path) -> ExitCode {
         .ok()
         .map(|path| (path, Vec::with_capacity(recording.ticks.len())));
     let mut stepped = Instant::now();
-    let result = recording.play_watched(
+    let rules = profile.as_ref().map_or_else(
+        || std::sync::Arc::new(rules::RuleBook::defaults()),
+        |loaded| std::sync::Arc::clone(&loaded.rules),
+    );
+    let result = recording.play_checked(
         &level,
         &mut |announcement| {
             installers
@@ -276,6 +282,8 @@ pub fn replay(discovery: &vfs::Discovery, file: &Path) -> ExitCode {
             watch_seats(&mut seats, snapshot);
             stepped = Instant::now();
         },
+        true,
+        &rules,
     );
     if let Some((path, times)) = &times {
         let lines: String = times
@@ -486,25 +494,23 @@ pub fn save(setup: &Setup, ticks: u64, then: u64, file: &Path) -> ExitCode {
 
 pub(crate) use crate::levels::Installers;
 
-/// What `kjk sim view --replay` runs a recording in: its own level, the
-/// world at its start, and, when it is in a module or installs any, what
-/// plans each module it went to (checked against the recording's
-/// announcements as it replays). A recording whose stance sets the level
-/// does not play exactly is refused (`Recording::check_stances`).
+/// What `kjk sim view --replay` runs a recording in. It returns the level the
+/// recording starts in, the world at its start, and a lifecycle that plans
+/// each module the recording went to. When `profile` is given, each module is
+/// built with that profile's mods and the world plays by its rule book. A
+/// recording made with another mod profile, or whose level data or stance
+/// sets differ, is refused (`Recording::check_level`).
 pub fn replay_setup(
     discovery: &vfs::Discovery,
     recording: &Recording,
+    profile: Option<std::sync::Arc<kjk_game::profile::LoadedProfile>>,
 ) -> Result<(Level, SimWorld, Option<crate::sim_host::Lifecycle>), String> {
-    let mut installers = Installers::default();
-    let level = installers.level_named(
-        discovery,
-        &recording.level,
-        recording.start.place.as_ref(),
-        recording.start.seats(),
-    )?;
-    recording
-        .check_stances(&level)
-        .map_err(|error| error.to_string())?;
+    let rules = profile.as_ref().map_or_else(
+        || std::sync::Arc::new(rules::RuleBook::defaults()),
+        |loaded| std::sync::Arc::clone(&loaded.rules),
+    );
+    let mut installers = Installers::with_profile(profile);
+    let level = installers.recording_level(discovery, recording)?;
     let game = recording
         .start
         .place
@@ -524,8 +530,9 @@ pub fn replay_setup(
             })
         }
     };
-    let start = SimWorld::from_snapshot(&recording.start, level.clone())
+    let mut start = SimWorld::from_snapshot_with_rules(&recording.start, level.clone(), rules)
         .map_err(|error| error.to_string())?;
+    start.set_script_state(recording.script.clone());
     Ok((level, start, lifecycle))
 }
 

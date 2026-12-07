@@ -485,6 +485,9 @@ pub struct Sticks {
     settle: [Settle; 4],
     pub left: Vec2,
     pub right: Vec2,
+    /// The farthest the left stick reached this frame on each axis, which
+    /// a flick out and back within one frame leaves away from `left`.
+    pub left_reach: Vec2,
 }
 
 /// The pads with their sticks as play takes them, for the screens.
@@ -504,6 +507,7 @@ fn settle(
         if pad.is_added() {
             *sticks = Sticks::default();
         }
+        sticks.left_reach = Vec2::ZERO;
     }
     for change in changes.read() {
         let Some(i) = STICK_AXES.iter().position(|axis| *axis == change.axis) else {
@@ -514,6 +518,10 @@ fn settle(
         };
         let was = sticks.settle[i];
         sticks.settle[i].hear(change.value, dead);
+        let value = sticks.settle[i].take(change.value);
+        if i < 2 && value.abs() > sticks.left_reach[i].abs() {
+            sticks.left_reach[i] = value;
+        }
         if was == Settle::Unheard && sticks.settle[i] == Settle::Parked {
             info!(target: "pad", ?entity, axis = ?change.axis, value = change.value,
                 "axis off its middle, ignored until it comes back");

@@ -1,0 +1,14 @@
+# The stories of the screen in crates/ui/src/screens/keep_settings.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "needs work"
+notes = "The box that asks \"Keep these settings?\" after a graphics change made the game run at less than half its frame rate (https://github.com/kjk-engine/roadmap/issues/27). Over the full-screen page it is centred in the window. Over the datapad it is centred on the datapad's screen and dims only that screen."
+
+[[story]]
+name = "Keep these settings"
+screen = "keep_graphics"
+
+[[story]]
+name = "Keep these settings over the datapad"
+screen = "options_graphics"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["press BTN_TAB1", "keep asks"]

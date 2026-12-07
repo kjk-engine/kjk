@@ -10,8 +10,8 @@
 //! The crosshair rests on a placeable where its meshes are drawn (`Drawn`)
 //! as well as on its volume, and on the nearest object along its ray.
 //!
-//! Targetable: doors but static ones (a door leading out is one too),
-//! useable placeables (one hung up a wall, as a door's panel, picked where
+//! Targetable: doors but static ones (a static door that leads out is not
+//! one either; `ObjectData::is_static_door`), useable placeables (one hung up a wall, as a door's panel, picked where
 //! its console is drawn: `hung`), living creatures, a trap the party
 //! detected, and a
 //! downed party member (a seat's avatar or a companion, I30 P11), which a
@@ -25,7 +25,7 @@ use collision::{Contents, Extents, UNIT};
 
 use crate::instance::Instances;
 use crate::math::{self, Vec3};
-use crate::module::{ObjectKind, Opens};
+use crate::module::ObjectKind;
 use crate::snapshot::{EntityState, SimId};
 use crate::world::Level;
 use crate::{Kind, Snapshot};
@@ -238,12 +238,58 @@ pub struct Looker {
 /// the player whose body is `me`.
 pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<Candidate> {
     let instances = Instances::in_snapshot(level, snapshot);
+    let sees_invisible = me.is_some_and(|me| {
+        snapshot.get(me).is_some_and(|entity| {
+            entity
+                .fighter
+                .is_some_and(|f| f.effects.sees_invisible(snapshot.time_ms))
+                || entity
+                    .sheet
+                    .is_some_and(|s| s.gear.has(crate::combat::gear::traits::TRUE_SEEING))
+                || instances
+                    .of_entity(entity)
+                    .and_then(|facts| facts.sheet)
+                    .is_some_and(|s| s.gear.has(crate::combat::gear::traits::TRUE_SEEING))
+        })
+    });
+    // An invisible enemy is left out when the player does not see invisible
+    // creatures. An invisible creature that is not hostile to the party,
+    // such as a neutral character who speaks, stays in. The player can still
+    // talk to it or use it.
+    let standing = level.module().map(|module| snapshot.standings(module));
+    let viewer = crate::module::Side {
+        id: me.map_or(u32::MAX, |me| me.0),
+        faction: crate::combat::sheet::factions::PLAYER,
+        party: true,
+    };
+    let unseen_foe = |entity: &EntityState| {
+        let Some(fighter) = entity.fighter.as_ref() else {
+            return false;
+        };
+        if sees_invisible || !fighter.effects.invisible(snapshot.time_ms).0 {
+            return false;
+        }
+        let faction = fighter.faction.or_else(|| {
+            (entity.sheet)
+                .or_else(|| instances.of_entity(entity).and_then(|facts| facts.sheet))
+                .map(|sheet| sheet.faction)
+        });
+        faction.is_some_and(|faction| {
+            let side = crate::module::Side {
+                id: entity.id.0,
+                faction,
+                party: snapshot.in_party(entity),
+            };
+            crate::module::relation(standing, viewer, side) == crate::combat::Relation::Hostile
+        })
+    };
     snapshot
         .entities
         .iter()
         .filter(|entity| {
             Some(entity.id) != me
                 && !entity.fighter.is_some_and(|f| f.hidden)
+                && !unseen_foe(entity)
                 && !entity.object.is_some_and(|o| o.hidden)
         })
         .filter_map(|entity| {
@@ -264,14 +310,14 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
             };
             let facts = instances.of_entity(entity)?;
             let (radius, height) = match kind {
+                // A static door is never a target, open or closed.
+                ObjectKind::Door if facts.is_static_door() => return None,
                 // An open door is picked by its brushes or at the feet: a
                 // volume of its own would fill its doorway.
                 ObjectKind::Door if entity.object.is_some_and(|object| object.state != 0) => {
                     (0.0, DOOR_HEIGHT)
                 }
-                ObjectKind::Door if facts.opens != Opens::Never || facts.exit().is_some() => {
-                    (DOOR_RADIUS, DOOR_HEIGHT)
-                }
+                ObjectKind::Door => (DOOR_RADIUS, DOOR_HEIGHT),
                 ObjectKind::Placeable
                     if facts.useable || {
                         let fallback = crate::snapshot::ObjectState::default();

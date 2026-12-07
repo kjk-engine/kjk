@@ -18,6 +18,7 @@ pub mod anim_audit;
 mod cli_host;
 mod cli_join;
 pub mod cli_mod;
+pub mod cli_mod_wasm;
 mod cli_play;
 mod cli_profile;
 mod commands_verb;
@@ -47,6 +48,8 @@ macro_rules! probes {
 // probe modules are declared one by one.
 #[cfg(feature = "probes")]
 mod gui_catalogue;
+#[cfg(feature = "probes")]
+mod gui_monkey;
 #[cfg(feature = "probes")]
 mod gui_verbs;
 #[cfg(feature = "probes")]

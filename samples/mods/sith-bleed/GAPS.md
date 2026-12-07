@@ -1,10 +1,10 @@
 # What Sith Bleed cannot do yet
 
-This file lists what the Sith Bleed sample mod cannot do with the Tier-1 mod SDK, and where the engine decides it today. The probe group `kjk sim probes --only "sith bleed"` (`crates/launcher/src/sith_bleed_probes.rs`) tries each part of the gate "add one complete Force power using only the SDK". A check that fails because the engine lacks something is marked as expected to fail. Such a check fails the run as soon as it passes, so the change that closes a gap must also remove its marker. A marked check asserts only the one thing this file names as missing. If a marked check cannot get as far as that assertion, for example because a scene brought no lightsaber hit, the check fails the run and is not counted as expected to fail.
+This file lists what the Sith Bleed sample mod cannot do with the mod SDK, and where the engine decides it today. The probe group `kjk sim probes --only "sith bleed"` (`crates/launcher/src/sith_bleed_probes.rs`) tries each part of the gate "add one complete Force power using only the SDK". A check that fails because the engine lacks something is marked as expected to fail. Such a check fails the run as soon as it passes, so the change that closes a gap must also remove its marker. A marked check asserts only the one thing this file names as missing. If a marked check cannot get as far as that assertion, for example because a scene brought no lightsaber hit, the check fails the run and is not counted as expected to fail.
 
-Every check passes, and no check is marked. That meets the gate of Phase 2A.2: one complete Force power added with the SDK and native hooks.
+Every check passes, and no check is marked. That meets the gate of Phase 2A.2: one complete Force power added with the SDK and hooks. Since PR 2A.3b the mod's damage hook is its own WebAssembly module, which kjk loads with the profile.
 
-The probes load the mod as a `mod_folder` layer over the clean KOTOR 2 install. The install's own Override folder and the Steam Workshop are left out. The power is cast at a guard in Telos station's residential module (`202tel`).
+The probes copy the mod's folder to a scratch folder, build its module there with `kjk mod build`, and load the copy as a `mod_folder` layer over the clean KOTOR 2 install. Without the Rust target `wasm32-unknown-unknown` every check is skipped and says why. The install's own Override folder and the Steam Workshop are left out. The power is cast at a guard in Telos station's residential module (`202tel`).
 
 ## The checks
 
@@ -23,10 +23,11 @@ The probes load the mod as a `mod_folder` layer over the clean KOTOR 2 install. 
 | `damage_over_time` | Passes | A guard that fails the Fortitude save loses 4 vitality points every second, 12 times. |
 | `save` | Passes | A guard that passes the save loses no vitality and shows no icon, although the caster cast the power and spent 25 Force points. |
 | `status_icon` | Passes | While the guard bleeds, its snapshot has the effect icon row 114 for 12 seconds. The row is a bad icon with Force Plague's picture, which the install serves. |
-| `saber_bonus` | Passes | With the mod's native damage hook, a lightsaber hit deals 10% more damage to the bleeding guard than to the same guard with the bleed taken off, from the same snapshot and the same dice. The hook reads the mod's number `mods.sith-bleed.saber_bonus` (10) when it is registered. |
+| `saber_bonus` | Passes | With the damage hook of the mod's WebAssembly module, as the profile loaded it, a lightsaber hit deals 10% more damage to the bleeding guard than to the same guard with the bleed taken off, from the same snapshot and the same dice. The module gets the mod's number `mods.sith-bleed.saber_bonus` (10) and the row 282 when the profile loads it. |
 | `two_mods` | Passes | A second mock mod, loaded after Sith Bleed, has a damage hook that sets every lightsaber hit to twice its damage. It runs after Sith Bleed's hook, so the hit deals twice the hook-free damage whether the guard bleeds or not. |
 | `load_order` | Passes | With the mock mod loaded first, its hook runs first and Sith Bleed's bonus applies after it. The bleeding guard takes 2.2 times the hook-free damage. |
 | `same_twice` | Passes | The whole lightsaber scene with both mods' hooks, stepped twice from the same snapshot with the same inputs, ends with the same hash. The hash differs from the scene's hash with no hooks. |
+| `native_and_wasm` | Passes | The whole lightsaber scene ends with the same hash in three worlds. The first is built from the profile's level with no hook set by the probe, so it runs the hook the profile loaded. The second has the module's hook set by the probe, and the third a native Rust copy of the hook. The hash differs from the scene's hash with no hooks. |
 | `status_hook` | Passes | A test status hook that drains 10 vitality points a second while the row's icon effect runs takes 120 points more from the guard over the bleed's 12 seconds. |
 | `power_hook` | Passes | A test power hook that deals 7 points to the target of each cast of the row takes exactly 7 points more from the guard. Its second command names a character outside the cast and is dropped. |
 | `enemy_casts` | Passes | An enemy Jedi who knows only the row casts it at the player 1.7 seconds into the fight, before the player bleeds. |
@@ -36,6 +37,8 @@ The probes load the mod as a `mod_folder` layer over the clean KOTOR 2 install. 
 | `tactic_refused` | Passes | An enemy at full health who knows the row and Force Cure casts the row first, although a test hook bids the highest score for Force Cure. The engine refuses a heal bid when nobody the heal would heal is hurt. |
 | `save_and_load` | Passes | A save made 4 seconds into the bleed is written to bytes, read back and loaded. The guard's vitality then falls exactly as in the game that was never saved, from 284 to 252. |
 | `co_op` | Passes | A co-op client rebuilds the bleeding guard from the snapshot codec's keyframe. The client's guard has the same lasting effects, the same poison and the same vitality as the host's. |
+| `co_op_builds` | Passes | A second copy of the mod is built with one number of the module's source changed. A host with the first build refuses a peer with the second, and the refusal says "The mod profile and WASM code of the profile's mods differ". A peer with the first build is let in. |
+| `replay_profile` | Passes | A recording of the lightsaber scene names the profile's digest, also after it is written and read back. It replays in the profile's level. A level built without the profile refuses it before the first step and says which profile the recording needs. |
 
 The overview predicted that the status icon and the enemy's cast would fail. Both pass. The status icon passes because the script links `SetEffectIcon` to a lasting effect. The enemy's first cast passes because the enemy's chooser already classifies a mod's row from its `spells.2da` facts. The enemy's repeated casts on a bleeding target were the real gap, and PR 2A.2d closed it.
 
@@ -51,7 +54,7 @@ PR 2A.2f closed this gap. A mod adds talk-table lines in `text/*.toml`, and a re
 
 ### No hook changed a lightsaber hit's damage (closed)
 
-PR 2A.2c closed this gap. `combat::damage::assess_with_rules` runs the world's damage hooks (`sim::hooks`) on each hit after its damage is final. `world::harm::hurt` passes the target's running lasting effects to them. The probe registers Sith Bleed's damage hook natively, because kjk cannot load a mod's code yet. That is the work of 2A.3.
+PR 2A.2c closed this gap. `combat::damage::assess_with_rules` runs the world's damage hooks (`sim::hooks`) on each hit after its damage is final. `world::harm::hurt` passes the target's running lasting effects to them. Since PR 2A.3b the hook is the mod's WebAssembly module, which kjk loads with the profile.
 
 ### An enemy cast the power again at a target that already bled (closed)
 
@@ -61,7 +64,7 @@ PR 2A.2d also added the enemy tactic hook (`AiTactic`, `sim::hooks`). A mod's ho
 
 ### What is still limited
 
-- The hooks are native Rust in the probes. kjk cannot load a mod's code yet, and no host code registers hooks outside the probes. PR 2A.3 adds both.
+- The damage hook is the mod's WebAssembly module. The status, power and enemy tactic hooks of the checks are still native Rust test hooks in the probes, because the mod does not need them.
 - A bid can only name a power the chooser could cast at its current target now. A hook cannot pick another target.
 - A bid may cast the row again only when every lasting effect of the row on the target ends within 1 second. The engine's own choice still waits until the bleed has ended.
 - The enemy waits only while a lasting effect of the row runs on the target. A mod row whose script deals its damage with no lasting effect, for example a poison with no icon, is cast again as before.
@@ -74,7 +77,7 @@ Before this was fixed, the chart took the last power that needs only the first a
 
 ## Gaps found outside the probes
 
-- **A rule file could not define new numbers (closed).** Since PR 2A.2f a mod's rule file may define its own numbers under `[mods.<mod id>]`. The sample sets `saber_bonus = 10`, and the probe's damage hook reads it with `RuleBook::mod_number`.
+- **A rule file could not define new numbers (closed).** Since PR 2A.2f a mod's rule file may define its own numbers under `[mods.<mod id>]`. The sample sets `saber_bonus = 10`. Since PR 2A.3b the module gets it through `[wasm].rules` when it loads.
 - **A script could not learn the number of a mod's row (closed).** Since PR 2A.2f the compiler fills in each `ROW_<TABLE>_<LABEL>` name with the row's number in the merged table. `sith_bleed.nss` uses `ROW_POISON_SITH_BLEED` and `ROW_EFFECTICON_SITH_BLEED`, so a second mod that adds rows before this one no longer breaks it.
 - **The bleed is a poison.** The script applies its damage with `EffectPoison` and the mod's `poison.2da` row, because that is the effect function the game's own scripts use for damage over time. A character has one poison slot (`combat::items::Pack::poison`). A real poison and the bleed therefore replace each other. Poison immunity ends the bleed (`world::harm::hurt`, the call to `effects::end_poison`). The HUD's party portraits mark a bleeding member as poisoned (`kjk_game::character`, `poisoned: fighter.pack.poison.is_some()`). A `StatusEffect` hook (`sim::hooks`, since PR 2A.2c) can deal a damage over time of its own from a lasting effect's slot instead.
 - **The impact script runs when the button is pressed.** The first dose hits 16 ms after the press, while the cast animations run for 1.5 seconds (`world::powers`, `scripted_power` calls `cast_at` at once and `cast_clips` only shows the animation). This is how kjk casts every scripted power, not only a mod's. It is noted here, not judged.

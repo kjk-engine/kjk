@@ -35,6 +35,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tally"
+version = "0.0.0"
+dependencies = [
+ "kit",
+ "mod_abi",
+]
+
+[[package]]
 name = "trig"
 version = "0.0.0"
 dependencies = [

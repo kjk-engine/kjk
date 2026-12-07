@@ -1,0 +1,194 @@
+# The graphics menu on KOTOR's own options page, as the main menu opens it, and
+# as play shows it on a 4:3 window or when the player chooses Fullscreen
+# (https://github.com/kjk-engine/roadmap/issues/27). The tabs sit under the
+# page's title, the rows in its left box and the description in its right box.
+# The screen crates/ui/src/screens/graphics names it as "kjk:graphics_page",
+# and lays the rows out again for the size their words are drawn at.
+# docs/UI-LAYOUTS.md describes the format.
+layout = "graphics_page"
+frame = [800, 600]
+
+[root]
+like = "optionsmain"
+
+[[control]]
+tag = "LBL_TITLE"
+part = "optfeedback:LBL_TITLE"
+
+[[control]]
+tag = "LBL_BAR1"
+part = "optfeedback:LBL_BAR1"
+
+[[control]]
+tag = "LBL_BAR2"
+part = "optfeedback:LBL_BAR2"
+
+[[control]]
+tag = "LBL_BAR3"
+part = "optfeedback:LBL_BAR3"
+
+# The tabs fill the header's width, 10 apart, which is the 24 pixels that
+# KOTOR's page leaves between its buttons at 1080p. They are as far from
+# the header above them as from the bar below them.
+[[control]]
+tag = "BTN_TAB0"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 76
+top = 84
+width = 209
+height = 21
+text = ""
+frames = { dimension = 6 }
+move_to = { left = "BTN_TAB2", right = "BTN_TAB1", down = "BTN_ROW0" }
+
+[[control]]
+tag = "BTN_TAB1"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 295
+top = 84
+width = 210
+height = 21
+text = ""
+frames = { dimension = 6 }
+move_to = { left = "BTN_TAB0", right = "BTN_TAB2", down = "BTN_ROW0" }
+
+[[control]]
+tag = "BTN_TAB2"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 515
+top = 84
+width = 209
+height = 21
+text = ""
+frames = { dimension = 6 }
+move_to = { left = "BTN_TAB1", right = "BTN_TAB0", down = "BTN_ROW0" }
+
+# The rows' outlined box, the feedback page's list box. It draws their scroll
+# bar when they scroll.
+[[control]]
+tag = "LB_ROWBOX"
+part = "optfeedback:LB_OPTIONS"
+kind = "panel"
+component = "scroll"
+
+# The rows. The screen shows as many as fit and hides the rest.
+[[repeat]]
+count = 16
+step = [0, 22]
+
+[[repeat.control]]
+tag = "BTN_ROW#"
+part = "optionsmain:BTN_GAMEPLAY"
+left = 86
+top = 150
+width = 302
+height = 20
+text = ""
+border = { corner = "", edge = "", fill = "" }
+frames = { dimension = 6 }
+
+[[repeat.control]]
+tag = "LBL_NAME#"
+part = "optsound:LBL_MUSIC"
+left = 88
+top = 150
+width = 160
+height = 20
+text = ""
+align = "left middle"
+pulse = false
+lit_by = "BTN_ROW#"
+
+[[repeat.control]]
+tag = "LBL_SUB#"
+part = "optsound:LBL_MUSIC"
+left = 103
+top = 150
+width = 145
+height = 20
+text = ""
+align = "left middle"
+pulse = false
+lit_by = "BTN_ROW#"
+
+[[repeat.control]]
+tag = "LBL_DEC#"
+part = "portcust:BTN_ARRL"
+kind = "label"
+left = 252
+top = 154
+width = 12
+height = 12
+
+[[repeat.control]]
+tag = "LBL_VAL#"
+part = "optsound:LBL_MUSIC"
+left = 266
+top = 150
+width = 104
+height = 20
+text = ""
+align = "centre middle"
+
+[[repeat.control]]
+tag = "SLI_ROW#"
+part = "optsound:SLI_MUSIC"
+kind = "label"
+component = "slider"
+options = { look = "squares" }
+left = 269
+top = 151
+width = 98
+height = 19
+
+[[repeat.control]]
+tag = "LBL_SVAL#"
+part = "optsound:LBL_MUSIC"
+left = 266
+top = 148
+width = 104
+height = 20
+text = ""
+align = "centre middle"
+
+[[repeat.control]]
+tag = "LBL_INC#"
+part = "portcust:BTN_ARRR"
+kind = "label"
+left = 370
+top = 154
+width = 12
+height = 12
+
+# The description of the row with the focus, in the page's right box.
+[[control]]
+tag = "LB_DESC"
+part = "optfeedback:LB_DESC"
+
+[[control]]
+tag = "BTN_BACK"
+part = "optfeedback:BTN_BACK"
+left = 75
+top = 516
+
+[[control]]
+tag = "BTN_DEFAULT"
+part = "optfeedback:BTN_DEFAULT"
+left = 205
+top = 516
+
+[[control]]
+tag = "BTN_APPLY"
+part = "optfeedback:BTN_DEFAULT"
+left = 335
+top = 516
+
+# View in Game, at the right end of the header, as far inside it at the top,
+# the right and the bottom.
+[[control]]
+tag = "BTN_VIEW"
+part = "optfeedback:BTN_DEFAULT"
+left = 609
+top = 59
+width = 112
+height = 22

@@ -1,0 +1,28 @@
+# Sith Bleed's lightsaber damage hook, built as a WASM module
+# (`docs/WASM.md`). `kjk mod build samples/mods/sith-bleed` builds it for
+# `wasm32-unknown-unknown` and copies the module to `sith_bleed.wasm`.
+# It is a workspace of its own, outside kjk's.
+[workspace]
+
+[package]
+name = "sith_bleed"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mod_abi = { path = "../../../../crates/mod_abi" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+# Without stripping, the module's name section has mangled symbol names.
+# They contain a hash of the crate's folder, so the bytes would differ
+# between checkouts.
+strip = true

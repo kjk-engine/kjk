@@ -76,6 +76,12 @@ struct LightList {
     combat_count: u32,
     visual_scales: u32,
     lights: array<GpuLight, 32>,
+    // Precomputed bitmasks: x=combat, y=non-combat, z=dynamic_all, w=non_ambient.
+    light_masks: vec4<u32>,
+    // Main-camera physical viewport [min_x, min_y, width, height] for tile lookup.
+    tile_viewport: vec4<f32>,
+    // 32x18 screen-space tile bitmasks of overlapping combat lights (4 tiles/vec4).
+    tile_masks: array<vec4<u32>, 144>,
 }
 
 // A character casting shadows (`shadows.rs`'s `GpuCaster`).
@@ -684,6 +690,7 @@ const TILES: u32 = 64u;
 const BOXES: u32 = 256u;
 const KEPT_TILES: u32 = 256u;
 const MAX_LIGHTS: u32 = 32u;
+const TILE_MASK_WORDS: u32 = 144u;
 const ANIMATED_SLOTS: u32 = 1024u;
 
 fn caster_at(slot: u32) -> GpuCaster {
@@ -722,6 +729,42 @@ fn light_count() -> u32 {
 // How many leading combat lights the list holds, at most its length.
 fn combat_light_count() -> u32 {
     return min(lights.combat_count, MAX_LIGHTS);
+}
+
+// The fight's lights that may reach the pixel at `frag_xy`, as a bitmask.
+// The main camera's picture is cut into 32 by 18 tiles, and each tile lists
+// the fight's lights whose reach covers it. A view of another size is not
+// the main camera, so it takes every fight's light.
+fn tile_combat_mask(frag_xy: vec2<f32>) -> u32 {
+    let full = lights.light_masks.x;
+    if full == 0u || lights.tile_viewport.z <= 0.0 || lights.tile_viewport.w <= 0.0 {
+        return full;
+    }
+    if abs(view.viewport.z - lights.tile_viewport.z) > 1.5
+        || abs(view.viewport.w - lights.tile_viewport.w) > 1.5
+    {
+        return full;
+    }
+    // Under DLSS, or TAA with a render scale below 100%, the main pass draws a
+    // smaller picture into the top left corner of the window
+    // (`view.main_pass_viewport`). The tiles cut up the whole picture, so the
+    // pixel is placed within the picture as drawn.
+    let drawn = view.main_pass_viewport;
+    let rel = (frag_xy - drawn.xy) / max(drawn.zw, vec2<f32>(1.0));
+    let tx = u32(clamp(floor(rel.x * 32.0), 0.0, 31.0));
+    let ty = u32(clamp(floor(rel.y * 18.0), 0.0, 17.0));
+    let idx = ty * 32u + tx;
+    let word = lights.tile_masks[min(idx >> 2u, TILE_MASK_WORDS - 1u)];
+    let lane = idx & 3u;
+    var mask = word.x;
+    if lane == 1u {
+        mask = word.y;
+    } else if lane == 2u {
+        mask = word.z;
+    } else if lane == 3u {
+        mask = word.w;
+    }
+    return mask & full;
 }
 
 // Where a caster's capsules end in `shadows.capsules`: its first capsule
@@ -2681,7 +2724,30 @@ fn fight_reaches(light: GpuLight, room: u32) -> bool {
 // What a fight's lights add to the surface at `position` of room `room`,
 // past the shadows of the characters `near` it. Under Ultra the walls,
 // pillars and closed doors stop them too.
-fn combat_lights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near: Near) -> vec3<f32> {
+fn combat_lights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near: Near, frag_xy: vec2<f32>) -> vec3<f32> {
+@if(TILED_LIGHTS) {
+    var mask = tile_combat_mask(frag_xy);
+    if mask == 0u {
+        return vec3<f32>(0.0);
+    }
+    let has_normal = dot(raw_normal, raw_normal) > 1e-8;
+    let normal = normalize(select(vec3<f32>(0.0, 0.0, 1.0), raw_normal, has_normal));
+    let surface_normal = select(vec3<f32>(0.0), normal, has_normal);
+    var sum = vec3<f32>(0.0);
+    while mask != 0u {
+        let i = countTrailingZeros(mask);
+        mask = mask & (mask - 1u);
+        let light = light_at(i);
+        if !fight_reaches(light, room) {
+            continue;
+        }
+        let lit = fight_light(light, position, normal, has_normal);
+        if max3(lit) > FAINT {
+            sum = sum + lit * light_visibility(i, light, position, surface_normal, near);
+        }
+    }
+    return sum;
+} @else {
     let cc = combat_light_count();
     if cc == 0u {
         return vec3<f32>(0.0);
@@ -2702,6 +2768,7 @@ fn combat_lights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near: Ne
         }
     }
     return sum;
+}
 }
 
 // The point of a fight's light that a shiny surface at `position` mirrors
@@ -2737,7 +2804,38 @@ fn fight_highlights_pbr(
     f0: vec3<f32>,
     room: u32,
     near: Near,
+    frag_xy: vec2<f32>,
 ) -> vec3<f32> {
+@if(TILED_LIGHTS) {
+    var mask = tile_combat_mask(frag_xy);
+    if mask == 0u {
+        return vec3<f32>(0.0);
+    }
+    let mirrored = reflect(-view_dir, shade_normal);
+    var sum = vec3<f32>(0.0);
+    while mask != 0u {
+        let i = countTrailingZeros(mask);
+        mask = mask & (mask - 1u);
+        let light = light_at(i);
+        if !fight_reaches(light, room) {
+            continue;
+        }
+        let radius = light.position_radius.w;
+        let to_light = highlight_point(light, position, mirrored) - position;
+        let dist2 = dot(to_light, to_light);
+        if dist2 >= radius * radius || dot(shade_normal, to_light) <= 0.0 {
+            continue;
+        }
+        let inv_d = inverseSqrt(max(dist2, 1e-8));
+        let distance = dist2 * inv_d;
+        let spec = ggx_spec(shade_normal, view_dir, to_light * inv_d, roughness, f0);
+        let strength = light.color_multiplier.w * fight_falloff(distance, radius);
+        if max3(spec) * strength > FAINT {
+            sum = sum + decode(light.color_multiplier.rgb) * spec * (strength * light_visibility(i, light, position, geom_normal, near));
+        }
+    }
+    return sum * 2.2;
+} @else {
     let cc = combat_light_count();
     if cc == 0u {
         return vec3<f32>(0.0);
@@ -2765,10 +2863,42 @@ fn fight_highlights_pbr(
     }
     return sum * 2.2;
 }
+}
 
 // The highlights a fight's lights leave on a shiny surface at `position`
 // of room `room`, as linear light. A surface without normals has none.
-fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near: Near) -> vec3<f32> {
+fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near: Near, frag_xy: vec2<f32>) -> vec3<f32> {
+@if(TILED_LIGHTS) {
+    var mask = tile_combat_mask(frag_xy);
+    if mask == 0u || dot(raw_normal, raw_normal) <= 1e-8 {
+        return vec3<f32>(0.0);
+    }
+    let normal = normalize(raw_normal);
+    let to_eye = safe_normalize(view.world_position - position, vec3<f32>(0.0, 0.0, 1.0));
+    let mirrored = reflect(-to_eye, normal);
+    var sum = vec3<f32>(0.0);
+    while mask != 0u {
+        let i = countTrailingZeros(mask);
+        mask = mask & (mask - 1u);
+        let light = light_at(i);
+        if !fight_reaches(light, room) {
+            continue;
+        }
+        let radius = light.position_radius.w;
+        let to_light = highlight_point(light, position, mirrored) - position;
+        let distance = length(to_light);
+        if distance >= radius {
+            continue;
+        }
+        let halfway = safe_normalize(to_light / max(distance, 1e-4) + to_eye, normal);
+        let shine = pow(max(dot(normal, halfway), 0.0), HIGHLIGHT_POWER);
+        let strength = light.color_multiplier.w * fight_falloff(distance, radius) * shine;
+        if strength > FAINT {
+            sum = sum + decode(light.color_multiplier.rgb) * (strength * light_visibility(i, light, position, normal, near));
+        }
+    }
+    return sum * HIGHLIGHT_GAIN;
+} @else {
     let cc = combat_light_count();
     if cc == 0u || dot(raw_normal, raw_normal) <= 1e-8 {
         return vec3<f32>(0.0);
@@ -2796,6 +2926,7 @@ fn fight_highlights(position: vec3<f32>, raw_normal: vec3<f32>, room: u32, near:
         }
     }
     return sum * HIGHLIGHT_GAIN;
+}
 }
 
 // The light `lighting` with a fight's light `added` on it. The fight's
@@ -2849,14 +2980,26 @@ fn screen_contact_shadow(
     pixel_xy: vec2<f32>,
 ) -> f32 {
 @if(DEPTH_PREPASS) {
-    let cam_dist = length(view.world_position - world_pos);
-    if cam_dist > 22.0 || dot(surf_normal, light_dir) <= 0.05 {
+    let cam_vec = view.world_position - world_pos;
+    let cam_dist_sq = dot(cam_vec, cam_vec);
+    if cam_dist_sq > 484.0 || dot(surf_normal, light_dir) <= 0.05 {
         return 1.0;
     }
+    let cam_dist = sqrt(cam_dist_sq);
     let dist_fade = 1.0 - smoothstep(12.0, 22.0, cam_dist);
     let origin = world_pos + surf_normal * (0.015 + cam_dist * 0.0012);
     let max_len = clamp(0.32 + cam_dist * 0.012, 0.32, 0.65);
+@if(SS_OPT) {
+    // The march takes 6 steps up to about 12 metres, 4 up to about 16 and 3
+    // beyond. The shadow fades out from 12 metres, so the fewer steps fall
+    // where it is already fading. Each switch is spread over 4 metres by a
+    // second noise, so no band shows where the count changes.
+    let step_lod = cam_dist + (ign_noise(pixel_xy, 3.0) - 0.5) * 4.0;
+    let base_steps: u32 = select(select(6u, 4u, step_lod > 12.0), 3u, step_lod > 16.0);
+    let cs_steps: u32 = select(base_steps, 3u, shadows.low != 0u);
+} @else {
     let cs_steps: u32 = select(6u, 3u, shadows.low != 0u);
+}
     let step_len = max_len / f32(cs_steps);
     let jitter = ign_noise(pixel_xy, 0.0);
     let min_thick = 0.012 + cam_dist * 0.0015;
@@ -2869,6 +3012,41 @@ fn screen_contact_shadow(
     let clip_origin = view.clip_from_world * vec4<f32>(origin, 1.0);
     let clip_dir = view.clip_from_world * vec4<f32>(light_dir, 0.0);
     var occluded = 0.0;
+@if(SS_OPT) {
+    let is_persp = view.clip_from_view[3][3] < 0.5;
+    let inv_max_len = 1.0 / max_len;
+    let clip_step = clip_dir * step_len;
+    var march_t = (0.35 + 0.65 * jitter) * step_len;
+    var clip_pos = clip_origin + clip_dir * march_t;
+    for (var i = 0u; i < cs_steps; i++) {
+        if clip_pos.w <= 1e-4 {
+            break;
+        }
+        let inv_w = 1.0 / clip_pos.w;
+        let ndc_xy = clip_pos.xy * inv_w;
+        if abs(ndc_xy.x) > 1.0 || abs(ndc_xy.y) > 1.0 {
+            break;
+        }
+        let frame_uv = vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5);
+        let tap = clamp(vec2<i32>(vp_origin + frame_uv * vp_size), vp_min_i, vp_max_i);
+        let occ_depth = textureLoad(depth_prepass_texture, tap, 0i);
+        let ray_depth = clip_pos.z * inv_w;
+        if occ_depth > 1e-6 && !(is_persp && occ_depth <= ray_depth) {
+            let delta = view_distance(ray_depth) - view_distance(occ_depth);
+            if delta > min_thick && delta < max_thick {
+                let edge_fade = smoothstep(0.0, 0.08, min(frame_uv.x, 1.0 - frame_uv.x))
+                    * smoothstep(0.0, 0.08, min(frame_uv.y, 1.0 - frame_uv.y));
+                let weight = (1.0 - march_t * inv_max_len) * (1.0 - smoothstep(min_thick, max_thick, delta)) * edge_fade;
+                occluded = max(occluded, weight);
+                if occluded > 0.85 || occluded >= 1.0 - (march_t + step_len) * inv_max_len {
+                    break;
+                }
+            }
+        }
+        march_t += step_len;
+        clip_pos += clip_step;
+    }
+} @else {
     for (var i = 0u; i < cs_steps; i++) {
         let march_t = (f32(i) + 0.35 + 0.65 * jitter) * step_len;
         let clip_pos = clip_origin + clip_dir * march_t;
@@ -2898,6 +3076,7 @@ fn screen_contact_shadow(
             }
         }
     }
+}
     return 1.0 - occluded * 0.36 * dist_fade;
 } @else {
     return 1.0;
@@ -3424,7 +3603,7 @@ fn water_modern_core(
         spec = spec + best_col * glint;
     }
     let room = mesh_room(in.instance_index);
-    spec = spec + fight_highlights_pbr(in.world_position.xyz, w_normal, normal, v_dir, 0.10, f0, room, no_casters());
+    spec = spec + fight_highlights_pbr(in.world_position.xyz, w_normal, normal, v_dir, 0.10, f0, room, no_casters(), in.position.xy);
 @if(FITTED_LIGHTS) {
     if !is_opaque_water || cam_dist < 55.0 {
         let water_fitted = fitted_lights(in.world_position.xyz, w_normal, w_normal, normal, true, room, no_casters(), 0.0, 0.0, 0.0, false, true, true, v_dir, 0.12, f0);
@@ -3948,6 +4127,36 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 }
     // An unlit, blended surface without a room's light, an env map, a
     // lightmap, water or a shadow takes its colour from here alone.
+@if(PLAIN_UNLIT_SURFACE) {
+@if(!AO_DEBUG) {
+@if(!AO_DEBUG_NORMALS) {
+@if(!RAY_QUERIES) {
+    var plain_col = base.rgb;
+    if linear_output {
+        plain_col = decode_22(plain_col);
+    }
+    let plain = finish_surface(
+        in,
+        plain_col,
+        select(base.a, 1.0, (params.flags & OPAQUE_ALPHA) != 0u),
+        tint,
+        linear_output,
+        enhanced,
+        false,
+    );
+    var plain_rgb = plain.rgb;
+    if linear_output {
+        plain_rgb = sanitize_hdr(plain_rgb);
+    }
+@if(OVERDRAW_DEBUG) {
+    return overdraw_colour();
+}
+    return vec4<f32>(plain_rgb, plain.a);
+}
+}
+}
+}
+@if(!PLAIN_UNLIT_SURFACE || AO_DEBUG || AO_DEBUG_NORMALS || RAY_QUERIES) {
 @if(!AO_DEBUG) {
 @if(!AO_DEBUG_NORMALS) {
     var plain_unlit = (params.flags & PLAIN_UNLIT_MASK) == UNLIT;
@@ -3985,25 +4194,40 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     }
 }
 }
+@if(HAS_LIGHTMAP_TEX) {
     var lightmap_texel = vec4<f32>(1.0);
     if (params.flags & HAS_LIGHTMAP) != 0u {
         lightmap_texel = textureSample(lightmap_texture, lightmap_sampler, uv2);
     }
+} @else {
+    let lightmap_texel = vec4<f32>(1.0);
+}
+@if(HAS_DIR_LIGHTMAP_TEX) {
     var dir_lm_texel = vec4<f32>(0.5, 0.5, 1.0, 0.0);
+}
     var bump_texel = vec4<f32>(0.5, 0.5, 1.0, 1.0);
+@if(HAS_PBR_RM_TEX) {
     var rm_texel = vec4<f32>(0.82, 0.0, 1.0, 1.0);
+} @else {
+    let rm_texel = vec4<f32>(0.82, 0.0, 1.0, 1.0);
+}
 @if(ENHANCED_LIGHTING) {
     if pbr_on {
+@if(HAS_DIR_LIGHTMAP_TEX) {
         if (params.flags & HAS_DIR_LIGHTMAP) != 0u {
             dir_lm_texel = textureSample(dir_lightmap_texture, lightmap_sampler, uv2);
         }
+}
         if (params.flags & HAS_NORMAL_MAP) != 0u {
             bump_texel = textureSampleBias(bump_normal_texture, base_sampler, uv, view.mip_bias);
         }
+@if(HAS_PBR_RM_TEX) {
         if (params.flags & HAS_PBR_RM) != 0u {
             rm_texel = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
         }
+}
     }
+@if(HAS_LIGHTMAP_TEX) {
     var dlm_x = vec2<f32>(0.0);
     var dlm_y = vec2<f32>(0.0);
     var lm_grad_max = 0.0;
@@ -4013,6 +4237,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         let lm_grad = abs(dpdx(lightmap_texel.rgb)) + abs(dpdy(lightmap_texel.rgb));
         lm_grad_max = max3(lm_grad);
     }
+}
 }
 @if(ENHANCED_LIGHTING || WATER_SURFACE) {
     var dp1 = vec3<f32>(0.0);
@@ -4064,9 +4289,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     return overdraw_colour();
 }
 @if(ENHANCED_LIGHTING) {
+@if(HAS_LIGHTMAP_TEX) {
     if lm_grad_max > 5e-4 {
         lightmap_texel = sample_lightmap_bicubic(uv2, dlm_x, dlm_y, lightmap_texel);
     }
+}
 }
     let lightmap = lightmap_texel.rgb;
     let raw_has_normal = dot(in.world_normal, in.world_normal) > 1e-8;
@@ -4087,6 +4314,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     }
 }
     var pbr_spec = vec3<f32>(0.0);
+@if(HAS_DIR_LIGHTMAP_TEX) {
     var dir_mod = 1.0;
     var dom_dir = geom_normal;
     var dir_str = 0.0;
@@ -4101,6 +4329,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             dir_mod = mix(1.0, clamp(ndotl_shade / ndotl_geom, 0.35, 1.85), dir_str * 0.85);
         }
     }
+}
+} @else {
+    let dir_mod = 1.0;
+    let dom_dir = geom_normal;
+    let dir_str = 0.0;
 }
 @if(RAY_QUERIES) {
     if (shadows.debug == 5u || shadows.debug == 6u) && shadows.rays != 0u {
@@ -4138,6 +4371,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     let dimmed = select(1.0, 0.5, trial);
     // Under 8 a room's lightmap is the bake. It is shown whole, and it is
     // stored at 1 / `BAKED_GAIN` of its level so a level above 1 fits.
+@if(HAS_LIGHTMAP_TEX) {
     let baked_room = baked_trial && (params.flags & ROOM_LIGHTMAP) != 0u
         && (params.flags & HAS_LIGHTMAP) != 0u;
     let is_linear_lm = (params.flags & HAS_LIGHTMAP) != 0u && (params.flags & LINEAR_LIGHTMAP) != 0u;
@@ -4152,19 +4386,15 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     } else {
         var lm_rgb = lightmap;
 @if(ENHANCED_LIGHTING) {
+@if(HAS_DIR_LIGHTMAP_TEX) {
         if pbr_on && dir_mod != 1.0 {
             lm_rgb = encode_22(decode_22(lightmap) * dir_mod);
         }
+}
         if enhanced && !baked_room && (params.flags & ROOM) != 0u
             && (params.flags & HAS_LIGHTMAP) != 0u
             && (params.flags & OPAQUE_WATER) == 0u
         {
-            // BioWare's 2003 static lightmaps lack multi-bounce sky fill inside deep outdoor
-            // cast shadows (such as Lehon's steep cliff overhangs). Lift only deep shadow
-            // texels softly from the area's sky/ambient, gated by bright outdoor fog so dark
-            // interiors and night areas keep their true blacks, and weighted by surface
-            // hemisphere so cliff facets and overhangs keep 3D depth. SSAO (`room_kept`)
-            // still multiplies after this lift so crevices remain grounded.
             let sky_lum = dot(params.fog_color.rgb, LUMA);
             let outdoor = select(0.0, smoothstep(0.24, 0.54, sky_lum), (params.flags & FOG) != 0u);
             if outdoor > 0.001 {
@@ -4179,6 +4409,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         baked = lm_rgb * mix(vec3<f32>(1.0), room_kept, LIGHTMAP_OCCLUDED)
             * select(dimmed, BAKED_GAIN, baked_room);
     }
+} @else {
+    let baked_room = false;
+    let is_linear_lm = false;
+    let baked = vec3<f32>(0.0);
+    let baked_linear_hdr = vec3<f32>(0.0);
+}
     // Under the trial a surface without a lightmap keeps half of its own
     // glow where its texture is dull. Many doors glow at full white in place
     // of baked light, and they darken with the room. A bright texel, such as
@@ -4214,7 +4450,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         lighting = min(vec3<f32>(1.0), dull_glow + vec3<f32>(unlit_kept));
     }
     // The characters whose shadows may fall on this fragment.
+@if(SHADOWED_SURFACE) {
     var near = no_casters();
+} @else {
+    let near = no_casters();
+}
     // Under Enhanced lighting, what a fight's lights give this fragment.
     // It is added to the finished colour as linear light (below). Under
     // Classic lighting it stays at nothing.
@@ -4225,7 +4465,11 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     // shadows leave at this surface.
     var unshadowed = 1.0;
     var fitted_kept = 1.0;
+@if(SHADOWED_SURFACE) {
     var run_room_shadow = (params.flags & SHADOWED) != 0u;
+} @else {
+    var run_room_shadow = false;
+}
 @if(!ROOM_SURFACE) {
     // Under `KJK_PROBES=only`, a probed model's probe light, shown alone in
     // place of the colour (its w then 1).
@@ -4350,6 +4594,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         // The characters whose shadows fall here, leaving out the mesh's
         // own character.
 @if(!TRANSPARENT_SURFACE) {
+@if(SHADOWED_SURFACE) {
         if (params.flags & SHADOWED) != 0u {
             var near_owner = owner;
             if near_owner == NO_OWNER {
@@ -4358,9 +4603,96 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             near = near_casters(position, select(vec3<f32>(0.0), normal, has_normal), VIS_ROOMS, near_owner);
         }
 }
+}
         // A room's mesh without a lightmap is lit here too, and takes a
         // fight's lights the way the rest of its room does (below).
         let room = (params.flags & ROOM) != 0u;
+@if(TILED_LIGHTS) {
+        if !room {
+            var cmask = tile_combat_mask(in.position.xy);
+            if is_static && !enhanced_room_foliage {
+                // Static non-foliage meshes take only LIGHT_DYNAMIC_TYPE_ALL lights.
+                // Filter inline on the small tiled combat set.
+                while cmask != 0u {
+                    let i = countTrailingZeros(cmask);
+                    cmask = cmask & (cmask - 1u);
+                    let light = light_at(i);
+                    if light.kind.y != LIGHT_DYNAMIC_TYPE_ALL {
+                        continue;
+                    }
+                    let colour = select(params.diffuse.rgb, params.ambient.rgb, light.kind.x != 0u);
+                    let lit = fight_light(light, position, fight_normal, has_normal);
+                    if max3(lit) > FAINT {
+@if(TRANSPARENT_SURFACE) {
+                        fight = fight + lit * colour;
+} @else {
+                        fight = fight + lit * colour * light_visibility(i, light, position, surface_normal, near);
+}
+                    }
+                }
+            } else {
+                while cmask != 0u {
+                    let i = countTrailingZeros(cmask);
+                    cmask = cmask & (cmask - 1u);
+                    let light = light_at(i);
+                    let colour = select(params.diffuse.rgb, params.ambient.rgb, light.kind.x != 0u);
+                    let lit = fight_light(light, position, fight_normal, has_normal);
+                    if max3(lit) > FAINT {
+@if(TRANSPARENT_SURFACE) {
+                        fight = fight + lit * colour;
+} @else {
+                        fight = fight + lit * colour * light_visibility(i, light, position, surface_normal, near);
+}
+                    }
+                }
+            }
+        }
+        let skip_non_combat = hybrid_probe
+            || (vertex_lit && (params.flags & VERTEX_LIGHT_ALONE) != 0u)
+            || (probed_bake && probe_list.lamps_off != 0u);
+        if !skip_non_combat {
+            var nmask = lights.light_masks.y;
+            if is_static && !enhanced_room_foliage {
+                nmask = nmask & lights.light_masks.z;
+            }
+            if probed_bake {
+                nmask = nmask & lights.light_masks.w;
+            }
+            while nmask != 0u {
+                let i = countTrailingZeros(nmask);
+                nmask = nmask & (nmask - 1u);
+                let light = light_at(i);
+                let at = light.position_radius.xyz;
+                let radius = light.position_radius.w;
+                let to_origin = at - origin;
+                let origin_d2 = dot(to_origin, to_origin);
+                if origin_d2 >= radius * radius {
+                    continue;
+                }
+                let reach = 1.0 - smoothstep(0.9 * radius, radius, sqrt(origin_d2));
+                if reach <= 0.0 {
+                    continue;
+                }
+                let to_light = at - position;
+                let distance = length(to_light);
+                let direction = to_light / max(1e-4, distance);
+                let facing = select(max(0.0, dot(normal, direction)), 1.0, even);
+                let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
+                let strength = ((reach * light.color_multiplier.w) * falloff) * light.color_multiplier.rgb;
+                if light.kind.x != 0u {
+                    ambient_sum = ambient_sum + strength * ambient_colour;
+                } else {
+                    var kept = 1.0;
+@if(!TRANSPARENT_SURFACE) {
+                    if facing > 0.0 {
+                        kept = light_visibility(i, light, position, surface_normal, near);
+                    }
+}
+                    diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
+                }
+            }
+        }
+} @else {
         for (var i = 0u; i < light_count(); i++) {
             let light = light_at(i);
             if room && light.kind.z == LIGHT_COMBAT {
@@ -4426,6 +4758,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
                 diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
             }
         }
+}
 @if(FITTED_LIGHTS) {
         // The area's light fittings light it as they light the rooms (only under fitted-light trials).
         if trial && !probed_bake {
@@ -4571,6 +4904,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     }
 }
 @if(!TRANSPARENT_SURFACE) {
+@if(SHADOWED_SURFACE) {
     if run_room_shadow {
         // A room's light is baked, so a shadow takes the blocked lights'
         // share of it. A mesh without normals (some rooms' walls) takes no
@@ -4606,6 +4940,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         lighting = shaded;
     }
 }
+}
     // A fight's lights on a room's baked light: a bolt's pool on the floor,
     // a blade's glow on the walls, a deflection's flash.
     // They add as much as the baked light leaves room for: a pool shows in
@@ -4614,7 +4949,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     if (params.flags & ROOM) != 0u {
         let room = mesh_room(in.instance_index);
         let combat_n = select(in.world_normal, shade_normal, pbr_on && raw_has_normal);
-        var fight = combat_lights(in.world_position.xyz, combat_n, room, near);
+        var fight = combat_lights(in.world_position.xyz, combat_n, room, near, in.position.xy);
         let has_normal = raw_has_normal;
         let fitted_normal = select(vec3<f32>(0.0, 0.0, 1.0), geom_normal, has_normal);
         let spec_normal = select(fitted_normal, shade_normal, pbr_on && has_normal);
@@ -4723,12 +5058,12 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     {
         if pbr_on {
             let room = mesh_room(in.instance_index);
-            pre_fight_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near) * pbr_specular_scale();
+            pre_fight_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near, in.position.xy) * pbr_specular_scale();
         } else {
             let shiny = 1.0 - texel.a;
             if (params.flags & ENVMAP) != 0u && shiny > 0.0 {
                 let room = mesh_room(in.instance_index);
-                pre_fight_spec = fight_highlights(in.world_position.xyz, in.world_normal, room, near) * shiny;
+                pre_fight_spec = fight_highlights(in.world_position.xyz, in.world_normal, room, near, in.position.xy) * shiny;
             }
         }
     }
@@ -4814,11 +5149,51 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 }
     var contact_vis = 1.0;
 @if(ENHANCED_LIGHTING) {
+@if(SHADOWED_SURFACE) {
     if enhanced && (lights.enhanced & CONTACT_SHADOWS_BIT) != 0u && !water && !opaque_water
         && probe_list.mode == 0u
         && (params.flags & SHADOWED) != 0u && (params.flags & ON_TOP) == 0u
         && raw_has_normal && !is_room_emissive
     {
+@if(SS_OPT) {
+        let cs_cam_vec = view.world_position - in.world_position.xyz;
+        let tex_glow_keep = 1.0 - smoothstep(0.05, 0.5, max3(self_lit));
+        if dot(cs_cam_vec, cs_cam_vec) < 484.0 && tex_glow_keep > 0.01 {
+            var cs_dir = vec3<f32>(0.0, 1.0, 0.0);
+            var cs_weight = 0.0;
+            let is_room = (params.flags & ROOM) != 0u;
+            var room_cs_dir = vec3<f32>(0.0, 1.0, 0.0);
+            var room_cs_weight = 0.0;
+            if baked_room && (params.flags & HAS_DIR_LIGHTMAP) != 0u && dir_str > 0.12 {
+                room_cs_dir = dom_dir;
+                room_cs_weight = clamp(dir_str * 0.85, 0.32, 0.80);
+            } else if is_room {
+                room_cs_weight = 0.38;
+            }
+            let has_baked_sun = probe_list.sun_way.w > 0.5 && (!baked_room || probe_list.sun_curve.w < 0.5);
+            if has_baked_sun {
+                let sun_t = select(1.0, smoothstep(0.02, 0.28, lightmap_texel.a), baked_room);
+                cs_dir = safe_normalize(mix(room_cs_dir, probe_list.sun_way.xyz, sun_t), probe_list.sun_way.xyz);
+                cs_weight = mix(room_cs_weight, 0.85, sun_t);
+            } else if room_cs_weight > 0.0 {
+                cs_dir = room_cs_dir;
+                cs_weight = room_cs_weight;
+            } else if (params.flags & PROBED) != 0u && !is_room {
+                let rl = probe_list.room_lights[min(mesh_owner(in.instance_index), PROBE_SLOTS - 1u)];
+                if rl.w > 0.0 && dot(rl.xyz, rl.xyz) > 1e-4 {
+                    cs_dir = normalize(rl.xyz);
+                    cs_weight = 0.65;
+                } else {
+                    cs_weight = 0.45;
+                }
+            }
+            let eff_weight = cs_weight * tex_glow_keep;
+            if eff_weight > 0.01 && dot(geom_normal, cs_dir) > 0.05 {
+                let raw_cs = screen_contact_shadow(in.world_position.xyz, geom_normal, cs_dir, in.position.xy);
+                contact_vis = mix(1.0, raw_cs, eff_weight);
+            }
+        }
+} @else {
         var cs_dir = vec3<f32>(0.0, 1.0, 0.0);
         var cs_weight = 0.0;
         let is_room = (params.flags & ROOM) != 0u;
@@ -4838,21 +5213,27 @@ fn shade(in: VertexOutput) -> vec4<f32> {
         } else if room_cs_weight > 0.0 {
             cs_dir = room_cs_dir;
             cs_weight = room_cs_weight;
-        } else if (params.flags & PROBED) != 0u && !is_room {
-            let rl = probe_list.room_lights[min(mesh_owner(in.instance_index), PROBE_SLOTS - 1u)];
-            if rl.w > 0.0 && dot(rl.xyz, rl.xyz) > 1e-4 {
-                cs_dir = normalize(rl.xyz);
-                cs_weight = 0.65;
-            } else {
-                cs_weight = 0.45;
+        } else {
+@if(!ROOM_SURFACE) {
+            if (params.flags & PROBED) != 0u && !is_room {
+                let rl = probe_list.room_lights[min(mesh_owner(in.instance_index), PROBE_SLOTS - 1u)];
+                if rl.w > 0.0 && dot(rl.xyz, rl.xyz) > 1e-4 {
+                    cs_dir = normalize(rl.xyz);
+                    cs_weight = 0.65;
+                } else {
+                    cs_weight = 0.45;
+                }
             }
+}
         }
         if cs_weight > 0.01 {
             let raw_cs = screen_contact_shadow(in.world_position.xyz, geom_normal, cs_dir, in.position.xy);
             let tex_glow_keep = 1.0 - smoothstep(0.05, 0.5, max3(self_lit));
             contact_vis = mix(1.0, raw_cs, cs_weight * tex_glow_keep);
         }
+}
     }
+}
     if enhanced && !water && !opaque_water {
         // The colour so far is the games' own, worked out on stored values
         // and stopped at 1. A fight's lights are added to it as linear
@@ -4981,7 +5362,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
             var rt_spec = vec3<f32>(0.0);
             if pbr_on && raw_has_normal {
                 let room = mesh_room(in.instance_index);
-                rt_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near);
+                rt_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near, in.position.xy);
                 if rt_dom_len > 0.01 {
                     let d_dir = rt_dom / rt_dom_len;
                     rt_spec = rt_spec + ggx_spec(shade_normal, view_dir, d_dir, pbr.roughness, pbr.f0) * (min(rt_dom_len, 4.0) * 0.45 * contact_vis);
@@ -5016,13 +5397,13 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 @if(RAY_QUERIES) {
                 if pbr_on {
                     let room = mesh_room(in.instance_index);
-                    let fight_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near);
+                    let fight_spec = fight_highlights_pbr(in.world_position.xyz, shade_normal, geom_normal, view_dir, pbr.roughness, pbr.f0, room, near, in.position.xy);
                     extra = extra + (fight_spec + pbr_spec) * pbr_specular_scale();
                 } else {
                     let shiny = 1.0 - texel.a;
                     if shiny > 0.0 && (params.flags & ENVMAP) != 0u {
                         let room = mesh_room(in.instance_index);
-                        extra = extra + fight_highlights(in.world_position.xyz, in.world_normal, room, near) * shiny;
+                        extra = extra + fight_highlights(in.world_position.xyz, in.world_normal, room, near, in.position.xy) * shiny;
                     }
                 }
 } @else {
@@ -5237,6 +5618,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     }
 }
     return vec4<f32>(colour, alpha);
+}
 }
 }
 

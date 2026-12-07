@@ -22,7 +22,9 @@ crates/mod_abi/src/lib.rs SLOWED  # a bit flag: Slow runs on a character an enem
 crates/mod_abi/src/lib.rs SPEED  # a bit flag: Burst of Speed runs on a character an enemy tactic hook sees
 crates/mod_abi/src/lib.rs STUNNED  # a bit flag: a character an enemy tactic hook sees is stunned
 crates/mod_abi/src/lib.rs VALOR  # a bit flag: Valor runs on a character an enemy tactic hook sees
+crates/mod_abi/src/wasm.rs INIT_NUMBERS_AT  # an offset in the WASM mod interface: where the first init number is
 crates/mod_abi/src/wasm.rs IO_BYTES  # a buffer's size: the bytes a WASM mod sets aside for one hook call
+crates/mod_abi/src/wasm.rs MOST_INIT_NUMBERS  # a buffer's size: the numbers a WASM mod gets when it loads
 crates/mod_abi/src/wasm.rs MOST_STATUS_ENTRIES  # a buffer's size: the status entries one call of a WASM mod's status hook covers
 crates/sim/src/action.rs ALL  # every interaction verb, a list
 crates/sim/src/action.rs ARENA  # a player action's wire tag
@@ -535,6 +537,7 @@ crates/sim/src/scaling.rs COUNTS  # a probe's cases
 crates/sim/src/script/actions.rs ACTIONS_PER_STEP  # engine guard: a queue's actions a step
 crates/sim/src/script/dialogue.rs COUNT  # wire: the answer byte's count bits
 crates/sim/src/script/dialogue.rs LEAVE  # wire: the answer byte's code
+crates/sim/src/script/dialogue.rs PLACED_CAMERA  # file format: the DLG's CameraAngle for a placed camera
 crates/sim/src/script/dialogue.rs PLACES  # wire: the answer byte's reply places
 crates/sim/src/script/dialogue.rs REPLY_ANGLE  # bit flag: a reply's place among the angles
 crates/sim/src/script/dialogue.rs SKIP  # wire: the answer byte's code
@@ -708,6 +711,7 @@ crates/sim/src/target.rs EXIT_STEP_M  # how finely a walk's look ahead is sample
 crates/sim/src/traps.rs DISARM  # KOTOR's animation id
 crates/sim/src/traps.rs RECOVER  # KOTOR's animation id
 crates/sim/src/traps.rs SET  # KOTOR's animation id
+crates/sim/src/timing.rs WARM_UP_SECONDS  # a measure: the sim time a step-time run steps untimed before its timed steps
 crates/sim/src/visuals/mod.rs SEEN_MS  # transport: how long a fleeting visual waits for every view
 crates/sim/src/walk.rs CONTACT  # derived: two bodies' widths
 crates/sim/src/module.rs NOMOVE  # creaturespeed.2da row: NOMOVE

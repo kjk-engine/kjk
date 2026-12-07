@@ -66,6 +66,10 @@ impl Filter {
         let at = self.buttons.iter().position(|(button, _)| *button == tag)?;
         Some(ControlState {
             selected: at == self.chosen,
+            look: crate::paint::Look {
+                tab: true,
+                ..crate::paint::Look::default()
+            },
             ..ControlState::default()
         })
     }

@@ -115,7 +115,7 @@ pub(crate) const OWNER_TAG: u32 = 1 << 31;
 
 /// How far past a character's sphere its shadow is traced (metres,
 /// `odyssey.wesl`'s `SHADOW_REACH`), and past a box's (`BOX_REACH`).
-const SHADOW_REACH: f32 = 6.0;
+pub(crate) const SHADOW_REACH: f32 = 6.0;
 const BOX_REACH: f32 = 3.0;
 
 /// At most this many lines are traced through the level in a frame, for

@@ -38,12 +38,18 @@ const REACH: f32 = 0.35;
 /// glass, the timer's digits; the bike's flames).
 const FIRST: f32 = -1.0e9;
 
+/// Whether the full-screen speed-blur quad is currently visible and sampling
+/// `ViewTransmissionTexture` during `main_transparent_pass_3d`.
+#[derive(Resource, Default, Clone, Copy, Debug)]
+pub(crate) struct SpeedBlurActive(pub bool);
+
 pub struct SpeedBlurPlugin;
 
 impl Plugin for SpeedBlurPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "speed_blur.wesl", crate::shader_checks::wesl);
-        app.add_plugins(MaterialPlugin::<SpeedBlurMaterial>::default())
+        app.init_resource::<SpeedBlurActive>()
+            .add_plugins(MaterialPlugin::<SpeedBlurMaterial>::default())
             .add_systems(
                 PostUpdate,
                 blur.run_if(resource_exists::<PresentedSnapshot>)
@@ -113,6 +119,7 @@ struct Smear(Handle<SpeedBlurMaterial>);
 
 /// Shows the smear at the ratio of the viewer's own run of the presented
 /// course, or Force Speed's, under the scene's camera; hidden at none.
+#[allow(clippy::too_many_arguments)]
 fn blur(
     presented: Res<PresentedSnapshot>,
     (own, screen): (
@@ -123,6 +130,7 @@ fn blur(
     mut smears: Query<(Entity, &Smear, &ChildOf, &mut Visibility)>,
     mut materials: ResMut<Assets<SpeedBlurMaterial>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut active: ResMut<SpeedBlurActive>,
     mut commands: Commands,
 ) {
     // The course's own, while its view has the screen (`takes_view`).
@@ -133,6 +141,7 @@ fn blur(
         .filter(|_| crate::minigame_view::takes_view(current, seat))
         .map_or(0.0, |course| course.run_of(seat.0).blur)
         .max(screen.map_or(0.0, |screen| screen.blur));
+    active.0 = ratio > 0.0;
     let Some(camera) = cameras.iter().next() else {
         return;
     };

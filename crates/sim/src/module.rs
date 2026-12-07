@@ -223,9 +223,8 @@ pub struct Toughness {
 /// `hit_points` now: a door that is not scenery or a placeable, locked, not
 /// `Plot`, with hit points left.
 pub fn bashable(facts: &ObjectData, locked: bool, hit_points: Option<(i32, i32)>) -> bool {
-    let scenery = facts.kind == ObjectKind::Door && facts.opens == Opens::Never;
     matches!(facts.kind, ObjectKind::Door | ObjectKind::Placeable)
-        && !scenery
+        && !facts.is_static_door()
         && locked
         && !facts.toughness.plot
         && hit_points.is_some_and(|(now, _)| now > 0)
@@ -369,6 +368,10 @@ pub struct ObjectData {
     /// The creature does not turn to face whoever talks with it until a
     /// script calls `SetOrientOnClick(TRUE)` on it (`script::dialogue`, S2).
     pub not_reorienting: bool,
+    /// A TSL creature's `WillNotRender` (false where its template does not
+    /// say). The creature starts hidden from view and targeting until a script
+    /// calls `EnableRendering(who, TRUE)` on it.
+    pub will_not_render: bool,
     /// A sound object's `PitchVariation` (its UTS;
     /// `SoundObjectGetPitchVariance`); 0 for the rest.
     pub pitch_variation: f32,
@@ -818,6 +821,9 @@ impl ObjectData {
         if self.not_reorienting {
             out.string("not reorienting");
         }
+        if self.will_not_render {
+            out.string("will not render");
+        }
         if self.pitch_variation != 0.0 {
             out.string("pitch variation");
             out.f32(self.pitch_variation);
@@ -931,6 +937,7 @@ impl ObjectData {
             trap: None,
             interruptable: true,
             not_reorienting: false,
+            will_not_render: false,
             pitch_variation: 0.0,
             encounter: None,
             spared_locks: Vec::new(),
@@ -971,6 +978,17 @@ impl ObjectData {
     /// the objects as they are, the party arriving at the tag.
     pub fn exit(&self) -> Option<&Link> {
         self.link.as_ref().filter(|link| !link.module.is_empty())
+    }
+
+    /// Whether this is a static door (`Opens::Never`). Both games' programs
+    /// treat a static door as scenery. The player can never target it or use
+    /// it, even when it names another module. A script can still open it,
+    /// and once it stands open, walking into its doorway leads out as any
+    /// open door's does. K1's Yavin Space Station works this way. Its
+    /// access panel opens the static door `yavinarea`, and the party walks
+    /// through it to the Ebon Hawk.
+    pub fn is_static_door(&self) -> bool {
+        self.kind == ObjectKind::Door && self.opens == Opens::Never
     }
 
     /// Whether a character at `body` (metres: its movement box's origin, as
@@ -1021,10 +1039,19 @@ pub const TRIGGER_REACH_M: f32 = rules::world::triggers::REACH_M;
 /// walkmesh this far over the soles is still under them.
 const STEP_M: f32 = rules::world::triggers::STEP_M;
 
-/// Whether `at` is inside `outline` seen from above (both relative to
-/// the trigger's place): a line from it crosses the outline's edges an
-/// odd number of times. Any outline, convex or not (QUIRKS.md Q-0024).
-pub fn inside_outline(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
+/// Whether 2D segments `a..b` and `c..d` properly cross each other.
+fn segments_cross(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> bool {
+    let cross = |o: [f32; 3], p: [f32; 3], q: [f32; 3]| {
+        (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0])
+    };
+    let (d1, d2) = (cross(c, d, a), cross(c, d, b));
+    let (d3, d4) = (cross(a, b, c), cross(a, b, d));
+    ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0))
+        && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0))
+}
+
+/// Even-odd ray-cast test for `at` inside `outline`.
+fn inside_ring(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
     let mut inside = false;
     for (k, a) in outline.iter().enumerate() {
         let b = outline[(k + 1) % outline.len()];
@@ -1035,6 +1062,24 @@ pub fn inside_outline(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
         }
     }
     inside
+}
+
+/// Whether `at` is inside `outline` seen from above (both relative to
+/// the trigger's place): a line from it crosses the outline's edges an
+/// odd number of times. Any outline, convex or not (QUIRKS.md Q-0024).
+/// A four-vertex bowtie quad (mod triggers authored in Z-order) is
+/// uncrossed to its simple perimeter so its centre is not treated as a
+/// hole.
+pub fn inside_outline(outline: &[[f32; 3]], at: [f32; 2]) -> bool {
+    if let [v0, v1, v2, v3] = *outline {
+        if segments_cross(v0, v1, v2, v3) {
+            return inside_ring(&[v0, v2, v1, v3], at);
+        }
+        if segments_cross(v1, v2, v3, v0) {
+            return inside_ring(&[v0, v1, v3, v2], at);
+        }
+    }
+    inside_ring(outline, at)
 }
 
 /// A place to stand: soles (metres) and facing (degrees from +X).

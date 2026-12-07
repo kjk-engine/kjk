@@ -143,6 +143,10 @@ fn setting(device: Device, action: &str, key: &str) -> (String, String) {
 fn filter(selected: bool) -> ControlState {
     ControlState {
         selected,
+        look: crate::paint::Look {
+            tab: true,
+            ..crate::paint::Look::default()
+        },
         ..ControlState::default()
     }
 }

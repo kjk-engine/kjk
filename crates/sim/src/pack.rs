@@ -350,6 +350,7 @@ fn encode_creature(facts: &ObjectData, out: &mut Writer, versions: Versions) {
     }
     out.u8(u8::from(facts.interruptable));
     out.u8(u8::from(facts.not_reorienting));
+    out.u8(u8::from(facts.will_not_render));
 }
 
 fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
@@ -461,6 +462,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         map_note: None,
         interruptable: true,
         not_reorienting: false,
+        will_not_render: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -471,6 +473,8 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
     facts.interruptable = input.u8()? != 0;
     facts.not_reorienting =
         input.since(crate::since::pack::FIX_1003_NOT_REORIENTING) && input.u8()? != 0;
+    facts.will_not_render =
+        input.since(crate::since::pack::TRUE_SITH_ASSASSINS) && input.u8()? != 0;
     Ok(facts)
 }
 

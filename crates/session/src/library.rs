@@ -10,14 +10,16 @@
 //! code never reads an old gathering.
 
 use fmt_odyssey::ResType;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use asset_odyssey::module::Source;
 use fmt_odyssey::dlg::Dlg;
 use fmt_odyssey::ncs::{Const, Ncs, Op};
+use fmt_odyssey::twoda::TwoDa;
 use sim::pack::Gathered;
 
-use crate::{Bakes, Request, imported, sheets};
+use crate::{Bakes, Recent, Request, imported, load_map, sheets};
 
 /// A module's library, the strings its scripts hold, and whether its
 /// gathering came from the store.
@@ -78,13 +80,10 @@ fn console_scripts(source: &dyn Source) -> Vec<String> {
         .collect()
 }
 
-/// Captures `(row, lowercase label)` pairs from a 2DA table for save-game
-/// remapping across mod load-order changes.
-fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
-    let Some(table) = source
-        .read(table_name, ResType::TWO_DA)
-        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
-    else {
+/// Captures `(row, lowercase label)` pairs from a parsed 2DA table for
+/// save-game remapping across mod load-order changes.
+fn row_labels_from_table(table: Option<&fmt_odyssey::twoda::TwoDa>) -> Vec<(u16, String)> {
+    let Some(table) = table else {
         return Vec::new();
     };
     (0..table.cells.len())
@@ -96,6 +95,500 @@ fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
                 .then(|| (index, trimmed.to_ascii_lowercase()))
         })
         .collect()
+}
+
+/// Captures `(row, lowercase label)` pairs from a 2DA table for save-game
+/// remapping across mod load-order changes.
+fn row_labels(source: &dyn Source, table_name: &str) -> Vec<(u16, String)> {
+    let table = source
+        .read(table_name, ResType::TWO_DA)
+        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok());
+    row_labels_from_table(table.as_ref())
+}
+
+/// The script library's tables that are the same for every module of an
+/// install: `nwscript.nss`'s routines and the 2DA tables the library reads.
+/// `static_library` keeps them for later plans while the module has no 2DA
+/// or `nwscript.nss` of its own.
+struct StaticLibrary {
+    catalog: script_ncs::Catalog,
+    talents: sim::script::Talents,
+    console_scripts: Vec<String>,
+    aliens: Vec<Vec<String>>,
+    gestures: Vec<Option<u16>>,
+    played_rows: Vec<u16>,
+    row_maps: rules::rows::RowMaps,
+    lent_icons: BTreeMap<u16, u16>,
+    spell_labels: Vec<(u16, String)>,
+    feat_labels: Vec<(u16, String)>,
+    body_clips: BTreeMap<(u16, u16), u32>,
+    discharges: BTreeMap<(u16, u16), sim::script::effects::Discharge>,
+    rounds: sim::combat::rounds::Table,
+    head_arcs: Vec<f32>,
+    move_rates: sim::script::MoveRates,
+    drive_walks: Vec<f32>,
+    footsteps: Vec<u8>,
+    grounded: Vec<bool>,
+    appearance_rates: Vec<Option<(f32, f32)>>,
+    regeneration: Option<sim::script::Regeneration>,
+    health_regeneration: Option<sim::script::HealthRegeneration>,
+    influence: Vec<(String, u8)>,
+    presentation: sim::script::Presentation,
+}
+
+/// The static libraries of the last 4 installs planned, by the install's
+/// fingerprint, whether it is TSL, and the game.
+static STATIC_LIBRARIES: Recent<([u8; 32], bool, String), StaticLibrary> = Recent::new(4);
+
+/// The install's 2DA table `name`, parsed.
+fn parse_twoda(source: &dyn Source, name: &str) -> Option<TwoDa> {
+    source
+        .read(name, ResType::TWO_DA)
+        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
+}
+
+fn animation_rows_from_table(table: Option<&fmt_odyssey::twoda::TwoDa>) -> Vec<(String, bool)> {
+    let Some(table) = table else {
+        return Vec::new();
+    };
+    (0..table.cells.len())
+        .map(|row| {
+            let name = table.resref(row, "name").unwrap_or_else(String::new);
+            (
+                name.to_ascii_lowercase(),
+                table.int(row, "looping") == Some(1),
+            )
+        })
+        .collect()
+}
+
+/// What a round between creatures reads (`sim::combat::rounds::Table`):
+/// the `animations.2da` rows of the attack clips (`<set><class>a<n>`) by
+/// name, and `combatanimations.2da` by its rows' labels (the attack's
+/// row): `hit1`, and the `parry<c>`, `dodge<c>` and `damage<c>` cells by
+/// the target's class (`NONE` where empty).
+fn rounds_from_tables(
+    animations: Option<&TwoDa>,
+    combat: Option<&TwoDa>,
+) -> sim::combat::rounds::Table {
+    use sim::combat::rounds::{Answers, CLASSES, NONE, Table};
+    let (Some(animations), Some(combat)) = (animations, combat) else {
+        return Table::default();
+    };
+    // A name the table repeats keeps its first row, as a lookup by name
+    // finds it.
+    let mut rows = BTreeMap::new();
+    let named = (0..animations.cells.len()).filter_map(|row| {
+        let name = animations.resref(row, "name")?.to_ascii_lowercase();
+        let attack = matches!(
+            name.as_bytes(),
+            &[
+                b'c' | b'g' | b'm' | b'f' | b'b',
+                b'0'..=b'9',
+                b'a',
+                b'0'..=b'9'
+            ]
+        );
+        attack.then_some((name, u16::try_from(row).ok()?))
+    });
+    for (name, row) in named {
+        rows.entry(name).or_insert(row);
+    }
+    let cell = |row: usize, column: &str| {
+        combat
+            .int(row, column)
+            .and_then(|value| u16::try_from(value).ok())
+            .unwrap_or(NONE)
+    };
+    let answers = combat
+        .row_labels
+        .iter()
+        .enumerate()
+        .filter_map(|(row, label)| {
+            let attack = String::from_utf8_lossy(label).parse::<u16>().ok()?;
+            let mut cells = [[NONE; 3]; CLASSES];
+            for (class, cells) in cells.iter_mut().enumerate() {
+                *cells =
+                    ["parry", "dodge", "damage"].map(|kind| cell(row, &format!("{kind}{class}")));
+            }
+            let hit_ms = cell(row, "hit1");
+            Some((attack, Answers { hit_ms, cells }))
+        })
+        .collect();
+    Table { rows, answers }
+}
+
+/// `creaturespeed.2da`'s `walkrate` and `runrate` (m/s) by lowercase
+/// `2daname`. A name the table repeats keeps its first row, and a row
+/// without both rates has none.
+fn speed_map(table: &TwoDa) -> HashMap<String, Option<(f32, f32)>> {
+    let mut map = HashMap::with_capacity(table.cells.len());
+    for row in 0..table.cells.len() {
+        let Some(label) = table.text(row, "2daname") else {
+            continue;
+        };
+        let key = label.to_ascii_lowercase();
+        map.entry(key)
+            .or_insert_with(|| Some((table.float(row, "walkrate")?, table.float(row, "runrate")?)));
+    }
+    map
+}
+
+/// The rates of `creaturespeed.2da`'s `PLAYER` and `DEFAULT` rows
+/// (`speed_map`). A player's body moves at the first, and a creature whose
+/// own row has no rates moves at the second (`sim::walk::rates`).
+fn move_rates_in(speeds: Option<&HashMap<String, Option<(f32, f32)>>>) -> sim::script::MoveRates {
+    speeds.map_or_else(sim::script::MoveRates::default, |map| {
+        sim::script::MoveRates {
+            player: map.get("player").copied().flatten(),
+            default: map.get("default").copied().flatten(),
+        }
+    })
+}
+
+/// The install's `creaturespeed.2da` rates for a player and for any
+/// creature (`move_rates_in`).
+pub(crate) fn move_rates(source: &dyn Source) -> sim::script::MoveRates {
+    let speeds = parse_twoda(source, "creaturespeed");
+    move_rates_in(speeds.as_ref().map(speed_map).as_ref())
+}
+
+/// `regeneration.2da`'s rates. TSL's table has rows by label, each with one
+/// `value`, and its rates are none when it has no `timeperhp` row. K1's
+/// table has the `healthregen` column instead, read by row number as its
+/// executable reads it: row 0 in combat and row 1 out of combat. TSL's
+/// table has no such column, so its health rates are none.
+fn regeneration_from_table(
+    table: Option<&TwoDa>,
+) -> (
+    Option<sim::script::Regeneration>,
+    Option<sim::script::HealthRegeneration>,
+) {
+    let Some(table) = table else {
+        return (None, None);
+    };
+    let value = |label: &str| {
+        let row = table
+            .row_labels
+            .iter()
+            .position(|row| row.eq_ignore_ascii_case(label.as_bytes()))?;
+        table.float(row, "value")
+    };
+    let regen = value("timeperhp").map(|time_per_hp| sim::script::Regeneration {
+        time_per_hp,
+        out_of_combat: value("outofcombathpbase").unwrap_or(0.0),
+        in_combat: value("incombathpbase").unwrap_or(0.0),
+        con_bonus: value("conmodbonus").unwrap_or(0.0),
+        skill_bonus: value("skillrankbonus").unwrap_or(0.0),
+        fp: sim::script::FpRegeneration {
+            time: value("fpregentime").unwrap_or(0.0),
+            out_of_combat: value("outofcombatfpbase").unwrap_or(0.0),
+            in_combat: value("incombatfpbase").unwrap_or(0.0),
+            wis_bonus: value("wismodbonus").unwrap_or(0.0),
+        },
+    });
+    let health = table.column("healthregen").map(|_| {
+        let percent = |row: usize| table.float(row, "healthregen").unwrap_or(0.0);
+        sim::script::HealthRegeneration {
+            in_combat: percent(0),
+            out_of_combat: percent(1),
+        }
+    });
+    (regen, health)
+}
+
+/// TSL's `regeneration.2da` rates (`regeneration_from_table`).
+pub fn regeneration(source: &dyn Source) -> Option<sim::script::Regeneration> {
+    regeneration_from_table(parse_twoda(source, "regeneration").as_ref()).0
+}
+
+/// K1's `regeneration.2da` health rates (`regeneration_from_table`).
+pub fn health_regeneration(source: &dyn Source) -> Option<sim::script::HealthRegeneration> {
+    regeneration_from_table(parse_twoda(source, "regeneration").as_ref()).1
+}
+
+/// What the library reads from `appearance.2da`, one value per row.
+struct AppearanceStatic {
+    /// `head_arc_h` (degrees, 0 where blank): a player's head arc, by its
+    /// persona's appearance (`Library::head_arc`).
+    head_arcs: Vec<f32>,
+    /// `driveanimwalk` (m/s, 0 where blank): the walk of a body its player
+    /// drives (`Library::drive_walk`).
+    drive_walks: Vec<f32>,
+    /// `footsteptype`, a `footstepsounds.2da` row (`sim::script::NO_FOOTSTEPS`
+    /// where blank): whether the body has legs to jump with
+    /// (`Library::legless`).
+    footsteps: Vec<u8>,
+    /// Whether a droid body stays grounded without rolling or floating
+    /// footsteps (`Library::legless`). These are creature-model (`L`)
+    /// walking droids such as B-4D4, and silent small droids such as
+    /// Bao-Dur's Remote.
+    grounded: Vec<bool>,
+    move_rates: sim::script::MoveRates,
+    /// The rates of the `creaturespeed.2da` row that `moverate` names
+    /// (`Library::appearance_rates`), none where it names none.
+    appearance_rates: Vec<Option<(f32, f32)>>,
+    /// `normalhead` (-1 where blank), for `sim::script::Presentation`.
+    heads: Vec<i16>,
+    /// `equipslotslocked` (0 where blank), for `sim::script::Presentation`.
+    locked: Vec<u32>,
+}
+
+fn appearance_static(appearances: Option<&TwoDa>, speeds: Option<&TwoDa>) -> AppearanceStatic {
+    let speed_lookup = speeds.map(speed_map);
+    let move_rates = move_rates_in(speed_lookup.as_ref());
+    let Some(table) = appearances else {
+        return AppearanceStatic {
+            head_arcs: Vec::new(),
+            drive_walks: Vec::new(),
+            footsteps: Vec::new(),
+            grounded: Vec::new(),
+            move_rates,
+            appearance_rates: Vec::new(),
+            heads: Vec::new(),
+            locked: Vec::new(),
+        };
+    };
+    let count = table.cells.len();
+    let mut head_arcs = Vec::with_capacity(count);
+    let mut drive_walks = Vec::with_capacity(count);
+    let mut footsteps = Vec::with_capacity(count);
+    let mut grounded = Vec::with_capacity(count);
+    let mut appearance_rates = Vec::with_capacity(if speed_lookup.is_some() { count } else { 0 });
+    let mut heads = Vec::with_capacity(count);
+    let mut locked = Vec::with_capacity(count);
+    for row in 0..count {
+        head_arcs.push(table.float(row, "head_arc_h").unwrap_or(0.0));
+        drive_walks.push(table.float(row, "driveanimwalk").unwrap_or(0.0));
+        let footstep = table
+            .int(row, "footsteptype")
+            .and_then(|value| u8::try_from(value).ok());
+        footsteps.push(footstep.unwrap_or(sim::script::NO_FOOTSTEPS));
+        let modeltype = table.text(row, "modeltype");
+        let sound = table
+            .int(row, "soundapptype")
+            .and_then(|value| u8::try_from(value).ok());
+        let creature_droid = modeltype.is_some_and(|kind| kind.eq_ignore_ascii_case("L"))
+            && footstep.is_some_and(|step| {
+                rules::movement::body::GROUNDED_DROID_FOOTSTEPS.contains(&step)
+            });
+        let silent_droid =
+            footstep.is_none() && sound == Some(rules::movement::body::SILENT_DROID_SOUND);
+        grounded.push(creature_droid || silent_droid);
+        if let Some(lookup) = &speed_lookup {
+            let rate = table
+                .text(row, "moverate")
+                .and_then(|name| lookup.get(&name.to_ascii_lowercase()).copied().flatten());
+            appearance_rates.push(rate);
+        }
+        heads.push(
+            table
+                .int(row, "normalhead")
+                .and_then(|head| i16::try_from(head).ok())
+                .unwrap_or(-1),
+        );
+        locked.push(
+            table
+                .int(row, "equipslotslocked")
+                .and_then(|mask| u32::try_from(mask).ok())
+                .unwrap_or(0),
+        );
+    }
+    AppearanceStatic {
+        head_arcs,
+        drive_walks,
+        footsteps,
+        grounded,
+        move_rates,
+        appearance_rates,
+        heads,
+        locked,
+    }
+}
+
+/// Reads the install's static library. With `parallel`, it reads
+/// `nwscript.nss`, the talent tables and the other tables on three more
+/// threads, while the calling thread reads the animation tables.
+fn build_static_library(
+    source: &dyn Source,
+    tsl: bool,
+    bakes: Option<(&Bakes, &str)>,
+    parallel: bool,
+) -> Option<StaticLibrary> {
+    let catalog_part = || {
+        let text: String = source
+            .read("nwscript", ResType::NSS)?
+            .iter()
+            .map(|&byte| char::from(byte))
+            .collect();
+        let catalog = script_ncs::Catalog::parse(&text).ok()?;
+        let gestures = dialog_animations(source, &catalog);
+        Some((catalog, gestures))
+    };
+    let talents_part = || {
+        let talents = sheets::talents(source);
+        let row_maps = crate::rows::row_maps(source);
+        let lent_icons = source.lent_icon_map();
+        let spell_labels = row_labels(source, "spells");
+        let feat_labels = row_labels(source, "feat");
+        let console = console_scripts(source);
+        (
+            talents,
+            row_maps,
+            lent_icons,
+            spell_labels,
+            feat_labels,
+            console,
+        )
+    };
+    let tables_part = || {
+        let appearances = parse_twoda(source, "appearance");
+        let speeds = parse_twoda(source, "creaturespeed");
+        let app = appearance_static(appearances.as_ref(), speeds.as_ref());
+        let tutorial = parse_twoda(source, "tutorial");
+        let feedback = parse_twoda(source, "feedbacktext");
+        let tutorials = tutorial.as_ref().map_or_else(Vec::new, |table| {
+            (0..table.cells.len())
+                .map(|row| {
+                    table
+                        .int(row, "message_pc0")
+                        .or_else(|| table.int(row, "message0"))
+                        .is_some_and(|strref| strref != 0)
+                })
+                .collect()
+        });
+        let feedback_strrefs = feedback.as_ref().map_or_else(Vec::new, |table| {
+            (0..table.cells.len())
+                .map(|row| {
+                    table
+                        .int(row, "strref")
+                        .and_then(|strref| u32::try_from(strref).ok())
+                        .unwrap_or(0)
+                })
+                .collect()
+        });
+        let presentation = sim::script::Presentation {
+            tutorials,
+            feedback: feedback_strrefs,
+            heads: app.heads,
+            locked: app.locked,
+        };
+        let regen_table = parse_twoda(source, "regeneration");
+        let (regeneration, health_regeneration) = regeneration_from_table(regen_table.as_ref());
+        let discharges = discharges(source);
+        let influence = influence(source);
+        let aliens = alien_voices(source);
+        (
+            app.head_arcs,
+            app.move_rates,
+            app.drive_walks,
+            app.footsteps,
+            app.grounded,
+            app.appearance_rates,
+            regeneration,
+            health_regeneration,
+            discharges,
+            influence,
+            aliens,
+            presentation,
+        )
+    };
+    let anim_part = || {
+        let animations = parse_twoda(source, "animations");
+        let combat = parse_twoda(source, "combatanimations");
+        let rows = if tsl {
+            animation_rows_from_table(animations.as_ref())
+        } else {
+            Vec::new()
+        };
+        let rounds = rounds_from_tables(animations.as_ref(), combat.as_ref());
+        let played = played_rows(&rows);
+        let body_clips = stored_body_clips(source, &rows, bakes);
+        (played, rounds, body_clips)
+    };
+    let (catalog_part, talents_part, tables_part, anim_part) = if parallel {
+        std::thread::scope(|scope| {
+            let catalog = scope.spawn(catalog_part);
+            let talents = scope.spawn(talents_part);
+            let tables = scope.spawn(tables_part);
+            let anim = anim_part();
+            (
+                catalog.join().expect("catalog thread does not panic"),
+                talents.join().expect("talents thread does not panic"),
+                tables.join().expect("tables thread does not panic"),
+                anim,
+            )
+        })
+    } else {
+        (catalog_part(), talents_part(), tables_part(), anim_part())
+    };
+    let (catalog, gestures) = catalog_part?;
+    let (talents, row_maps, lent_icons, spell_labels, feat_labels, console_scripts) = talents_part;
+    let (
+        head_arcs,
+        move_rates,
+        drive_walks,
+        footsteps,
+        grounded,
+        appearance_rates,
+        regeneration,
+        health_regeneration,
+        discharges,
+        influence,
+        aliens,
+        presentation,
+    ) = tables_part;
+    let (played_rows, rounds, body_clips) = anim_part;
+    Some(StaticLibrary {
+        catalog,
+        talents,
+        console_scripts,
+        aliens,
+        gestures,
+        played_rows,
+        row_maps,
+        lent_icons,
+        spell_labels,
+        feat_labels,
+        body_clips,
+        discharges,
+        rounds,
+        head_arcs,
+        move_rates,
+        drive_walks,
+        footsteps,
+        grounded,
+        appearance_rates,
+        regeneration,
+        health_regeneration,
+        influence,
+        presentation,
+    })
+}
+
+/// The install's static library. While the load-time switch
+/// (`load_pace_opt_enabled`) is on, it is read on several threads and kept
+/// for later plans (`STATIC_LIBRARIES`), unless the module has a 2DA or an
+/// `nwscript.nss` of its own. While the switch is off, every plan reads it
+/// again on one thread.
+fn static_library(
+    source: &dyn Source,
+    tsl: bool,
+    bakes: Option<(&Bakes, &Request)>,
+) -> Option<Arc<StaticLibrary>> {
+    let opt = crate::load_pace_opt_enabled();
+    let cacheable = opt
+        && bakes.is_some()
+        && source.own_names(ResType::TWO_DA).is_empty()
+        && source.own_names(ResType::NSS).is_empty();
+    let key = cacheable.then(|| {
+        let (bakes, request) = bakes.expect("checked above");
+        (bakes.world, tsl, request.game.clone())
+    });
+    STATIC_LIBRARIES.get_or_build(key, || {
+        let bakes = bakes.map(|(bakes, request)| (bakes, request.game.as_str()));
+        build_static_library(source, tsl, bakes, opt)
+    })
 }
 
 /// The power shapes the profile's mods declare (`Source::power_shapes`),
@@ -125,23 +618,19 @@ pub fn mod_power_shapes(source: &dyn Source) -> sim::combat::force::Shapes {
 
 /// The lightsaber styles the profile's mods declare
 /// (`Source::saber_styles`). Each style's key puts it in the order of the
-/// lightsaber move hooks: priority 0, then the position of its mod among the
-/// mods that declare styles, in load order, then its place among that mod's
-/// styles. A style whose base style the engine does not know is left out,
-/// and `kjk mod check` reports it.
+/// lightsaber move hooks: priority 0, then the position of its mod in the
+/// profile's load order, as the mods' code hooks have it
+/// (`crate::mod_hooks`), then its place among that mod's styles. A style
+/// whose base style the engine does not know is left out, and `kjk mod
+/// check` reports it.
 fn saber_styles(source: &dyn Source) -> sim::combat::saber::styles::ModStyles {
     use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
     let declared = source.saber_styles();
-    let mut mods: Vec<&str> = Vec::new();
     let mut styles = Vec::new();
-    for (id, base, skeleton, [damage, swing, block], player, templates, tags, by) in &declared {
-        let mod_index = match mods.iter().position(|seen| seen == by) {
-            Some(at) => at,
-            None => {
-                mods.push(by);
-                mods.len() - 1
-            }
-        };
+    for (id, base, skeleton, [damage, swing, block], player, templates, tags, (_, mod_index)) in
+        &declared
+    {
+        let mod_index = *mod_index as usize;
         let entry = styles
             .iter()
             .filter(|style: &&ModStyle| style.key.mod_index == mod_index as u32)
@@ -194,14 +683,10 @@ pub(crate) fn script_library(
     voiced: Option<&BTreeMap<String, u32>>,
     bakes: Option<(&Bakes, &Request)>,
 ) -> Option<Library> {
-    let text: String = source
-        .read("nwscript", ResType::NSS)?
-        .iter()
-        .map(|&byte| char::from(byte))
-        .collect();
-    let catalog = script_ncs::Catalog::parse(&text).ok()?;
-    let talents = sheets::talents(source);
-    let scripts = talents
+    let tsl = sim::combat::passive::Game::named(&data.game) == sim::combat::passive::Game::Tsl;
+    let static_lib = static_library(source, tsl, bakes)?;
+    let scripts = static_lib
+        .talents
         .impacts
         .iter()
         .filter(|name| !name.is_empty())
@@ -213,8 +698,9 @@ pub(crate) fn script_library(
                 .map(|(_, script)| script.to_ascii_lowercase()),
         )
         .chain(data.objects().flat_map(|object| {
-            let scripts = object.scripts.iter();
-            scripts
+            object
+                .scripts
+                .iter()
                 .map(|(_, script)| script.to_ascii_lowercase())
                 .collect::<Vec<_>>()
         }))
@@ -223,7 +709,7 @@ pub(crate) fn script_library(
         .chain(sim::script::ENGINE_SCRIPTS.iter().map(|name| name.to_string()))
         // The console's mod commands' (`kjkconsole.2da`): a mod's script that
         // nothing in the module names still runs from the console.
-        .chain(console_scripts(source))
+        .chain(static_lib.console_scripts.iter().cloned())
         // The traps' (`traps.2da`'s `trapscript`): a sprung trap without an
         // `OnTrapTriggered` of its own runs its row's.
         .chain(
@@ -303,57 +789,52 @@ pub(crate) fn script_library(
             .voice(name)
             .and_then(|file| imported::voice_ms(&file))
     };
+    // A line's voice lasts as long as the import measured it. A voice the
+    // import did not measure (or a partial or stale table left out) lasts
+    // as long as its file, which is read below for all such voices at once.
     let mut voices = BTreeMap::new();
+    let mut unmeasured = BTreeSet::new();
     for dlg in gathered.dialogues.values() {
         for node in dlg.entries.iter().chain(&dlg.replies) {
             for name in [&node.sound, &node.vo] {
-                if name.is_empty() || voices.contains_key(name) {
+                if name.is_empty() || voices.contains_key(name) || unmeasured.contains(name) {
                     continue;
                 }
-                // The import's lengths when present; else (or if absent from a
-                // partial/stale table) the file's own length.
-                let length = voiced
-                    .and_then(|voiced| voiced.get(&name.to_ascii_lowercase()).copied())
-                    .or_else(|| file_ms(name));
-                if let Some(ms) = length {
+                if let Some(ms) = voiced.and_then(|v| v.get(&name.to_ascii_lowercase()).copied()) {
                     voices.insert(name.clone(), ms);
+                } else {
+                    unmeasured.insert(name.clone());
                 }
             }
         }
     }
-    // The alien speech TSL's entries play, its variants' files' own
-    // lengths (the import measures the lines' voices only).
-    let aliens = alien_voices(source);
+    // The alien speech TSL's entries play lasts as long as its variants'
+    // files (the import measures the lines' voices only).
     for dlg in gathered.dialogues.values() {
         for node in &dlg.entries {
-            let Some(sound) = sim::script::alien_sound(&aliens, dlg, node) else {
+            let Some(sound) = sim::script::alien_sound(&static_lib.aliens, dlg, node) else {
                 continue;
             };
             for variant in 1..=3 {
                 let name = format!("{sound}{variant}");
-                if !voices.contains_key(&name)
-                    && let Some(ms) = file_ms(&name)
-                {
-                    voices.insert(name, ms);
+                if !voices.contains_key(&name) {
+                    unmeasured.insert(name);
                 }
             }
         }
     }
+    let unmeasured: Vec<String> = unmeasured.into_iter().collect();
+    let lengths = load_map(&unmeasured, |name| file_ms(name));
+    for (name, ms) in unmeasured.into_iter().zip(lengths) {
+        if let Some(ms) = ms {
+            voices.insert(name, ms);
+        }
+    }
     let clips = camera_clips(source, &gathered.dialogues);
-    let gestures = dialog_animations(source, &catalog);
-    // TSL's scripts play `animations.2da`'s rows by number
-    // (`Library::script_animation`); K1's do not.
-    let tsl = sim::combat::passive::Game::named(&data.game) == sim::combat::passive::Game::Tsl;
-    let rows = match tsl {
-        true => asset_odyssey::creature::animation_rows(source),
-        false => Vec::new(),
-    };
     // The lent scripts speak canonical row numbers, the rest install rows
     // (`rules::rows`).
-    let row_maps = crate::rows::row_maps(source);
-    let lent_icons = source.lent_icon_map();
-    let lent_scripts = if row_maps.is_identity() && lent_icons.is_empty() {
-        std::collections::BTreeSet::new()
+    let lent_scripts = if static_lib.row_maps.is_identity() && static_lib.lent_icons.is_empty() {
+        BTreeSet::new()
     } else {
         gathered
             .scripts
@@ -362,41 +843,80 @@ pub(crate) fn script_library(
             .cloned()
             .collect()
     };
-    let spell_labels = row_labels(source, "spells");
-    let shapes = power_shapes(source, &spell_labels);
-    let library = sim::script::Library::new(catalog, gathered.scripts, talents)
-        .with_rows(row_maps, lent_scripts.clone())
-        .with_row_labels(spell_labels, row_labels(source, "feat"))
-        .with_shapes(shapes)
-        .with_styles(saber_styles(source))
-        .with_lent_icons(lent_icons, lent_scripts)
-        .with_dialogues(gathered.dialogues, voices)
-        .with_camera_clips(clips)
-        .with_clips(stored_body_clips(
-            source,
-            &rows,
-            bakes.map(|(bakes, request)| (bakes, request.game.as_str())),
-        ))
-        .with_dialog_animations(gestures)
-        .with_discharges(discharges(source))
-        .with_rounds(rounds(source))
-        .with_animation_rows(played_rows(&rows))
-        .with_alien_voices(aliens)
-        .with_head_arcs(head_arcs(source))
-        .with_move_rates(move_rates(source))
-        .with_drive_walks(drive_walks(source))
-        .with_footsteps(footsteps(source))
-        .with_grounded(grounded(source))
-        .with_appearance_rates(appearance_rates(source))
-        .with_regeneration(regeneration(source))
-        .with_health_regeneration(health_regeneration(source))
-        .with_influence(influence(source))
-        .with_presentation(presentation(source));
+    let library = sim::script::Library::new(
+        static_lib.catalog.clone(),
+        gathered.scripts,
+        static_lib.talents.clone(),
+    )
+    .with_rows(static_lib.row_maps.clone(), lent_scripts.clone())
+    .with_row_labels(
+        static_lib.spell_labels.clone(),
+        static_lib.feat_labels.clone(),
+    )
+    .with_shapes(power_shapes(source, &static_lib.spell_labels))
+    .with_styles(saber_styles(source))
+    .with_lent_icons(static_lib.lent_icons.clone(), lent_scripts)
+    .with_dialogues(gathered.dialogues, voices)
+    .with_camera_clips(clips)
+    .with_clips(static_lib.body_clips.clone())
+    .with_dialog_animations(static_lib.gestures.clone())
+    .with_discharges(static_lib.discharges.clone())
+    .with_rounds(static_lib.rounds.clone())
+    .with_animation_rows(static_lib.played_rows.clone())
+    .with_alien_voices(static_lib.aliens.clone())
+    .with_head_arcs(static_lib.head_arcs.clone())
+    .with_move_rates(static_lib.move_rates)
+    .with_drive_walks(static_lib.drive_walks.clone())
+    .with_footsteps(static_lib.footsteps.clone())
+    .with_grounded(static_lib.grounded.clone())
+    .with_appearance_rates(static_lib.appearance_rates.clone())
+    .with_regeneration(static_lib.regeneration)
+    .with_health_regeneration(static_lib.health_regeneration)
+    .with_influence(static_lib.influence.clone())
+    .with_presentation(static_lib.presentation.clone());
     Some(Library {
         library,
         strings: gathered.strings,
         stored,
     })
+}
+
+/// The clips of the conversations' camera models and their lengths (ms),
+/// by lowercase model and clip name: what a line that waits on its clip
+/// lasts.
+fn camera_clips(
+    source: &dyn Source,
+    dialogues: &BTreeMap<String, Dlg>,
+) -> BTreeMap<(String, String), u32> {
+    let models: Vec<String> = dialogues
+        .values()
+        .map(|dlg| dlg.camera_model.to_ascii_lowercase())
+        .filter(|model| !model.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let per_model = load_map(&models, |model| {
+        let Some(mdl) = source.read(model, ResType::MDL) else {
+            return Vec::new();
+        };
+        let Ok((_, timings)) = fmt_odyssey::mdl::Model::timings(&mdl) else {
+            return Vec::new();
+        };
+        timings
+            .into_iter()
+            .map(|timing| {
+                let ms = (timing.length.max(0.0) * 1000.0).round() as u32;
+                (model.clone(), timing.name.to_ascii_lowercase(), ms)
+            })
+            .collect()
+    });
+    let mut clips = BTreeMap::new();
+    for entries in per_model {
+        for (model, name, ms) in entries {
+            clips.insert((model, name), ms);
+        }
+    }
+    clips
 }
 
 /// The `dialoganimations.2da` names no `ANIMATION_…` constant is named
@@ -522,226 +1042,6 @@ fn discharges(source: &dyn Source) -> BTreeMap<(u16, u16), sim::script::effects:
     out
 }
 
-/// What a round between creatures reads (`sim::combat::rounds::Table`):
-/// the `animations.2da` rows of the attack clips (`<set><class>a<n>`) by
-/// name, and `combatanimations.2da` by its rows' labels (the attack's
-/// row): `hit1`, and the `parry<c>`, `dodge<c>` and `damage<c>` cells by
-/// the target's class (`NONE` where empty).
-fn rounds(source: &dyn Source) -> sim::combat::rounds::Table {
-    use sim::combat::rounds::{Answers, CLASSES, NONE, Table};
-    let read = |name| {
-        source
-            .read(name, ResType::TWO_DA)
-            .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
-    };
-    let (Some(animations), Some(combat)) = (read("animations"), read("combatanimations")) else {
-        return Table::default();
-    };
-    // A name the table repeats keeps its first row, as a lookup by name
-    // finds it.
-    let mut rows = std::collections::BTreeMap::new();
-    let named = (0..animations.cells.len()).filter_map(|row| {
-        let name = animations.resref(row, "name")?.to_ascii_lowercase();
-        let attack = matches!(
-            name.as_bytes(),
-            &[
-                b'c' | b'g' | b'm' | b'f' | b'b',
-                b'0'..=b'9',
-                b'a',
-                b'0'..=b'9'
-            ]
-        );
-        attack.then_some((name, u16::try_from(row).ok()?))
-    });
-    for (name, row) in named {
-        rows.entry(name).or_insert(row);
-    }
-    let cell = |row: usize, column: &str| {
-        combat
-            .int(row, column)
-            .and_then(|value| u16::try_from(value).ok())
-            .unwrap_or(NONE)
-    };
-    let answers = combat
-        .row_labels
-        .iter()
-        .enumerate()
-        .filter_map(|(row, label)| {
-            let attack = String::from_utf8_lossy(label).parse::<u16>().ok()?;
-            let mut cells = [[NONE; 3]; CLASSES];
-            for (class, cells) in cells.iter_mut().enumerate() {
-                *cells =
-                    ["parry", "dodge", "damage"].map(|kind| cell(row, &format!("{kind}{class}")));
-            }
-            let hit_ms = cell(row, "hit1");
-            Some((attack, Answers { hit_ms, cells }))
-        })
-        .collect();
-    Table { rows, answers }
-}
-
-/// Each `appearance.2da` row's `head_arc_h` (degrees, 0 where blank): a
-/// player's head arc, by its persona's appearance (`Library::head_arc`).
-fn head_arcs(source: &dyn Source) -> Vec<f32> {
-    appearance_column(source, "head_arc_h")
-}
-
-/// Each `appearance.2da` row's `driveanimwalk` (m/s, 0 where blank): the
-/// walk of a body its player drives (`Library::drive_walk`).
-fn drive_walks(source: &dyn Source) -> Vec<f32> {
-    appearance_column(source, "driveanimwalk")
-}
-
-/// Each `appearance.2da` row's `footsteptype`, a `footstepsounds.2da` row
-/// (`sim::script::NO_FOOTSTEPS` where blank): whether its body has legs to
-/// jump with (`Library::legless`).
-fn footsteps(source: &dyn Source) -> Vec<u8> {
-    let Some(table) = appearance_table(source) else {
-        return Vec::new();
-    };
-    (0..table.cells.len())
-        .map(|row| {
-            (table.int(row, "footsteptype"))
-                .and_then(|row| u8::try_from(row).ok())
-                .unwrap_or(sim::script::NO_FOOTSTEPS)
-        })
-        .collect()
-}
-
-/// Each `appearance.2da` row whose droid body stays grounded without
-/// rolling or floating footsteps (`Library::legless`): creature-model (`L`)
-/// walking droids such as B-4D4 and silent small droids such as Bao-Dur's
-/// Remote.
-fn grounded(source: &dyn Source) -> Vec<bool> {
-    let Some(table) = appearance_table(source) else {
-        return Vec::new();
-    };
-    (0..table.cells.len())
-        .map(|row| {
-            let footstep = table
-                .int(row, "footsteptype")
-                .and_then(|value| u8::try_from(value).ok());
-            let modeltype = table.text(row, "modeltype");
-            let sound = table
-                .int(row, "soundapptype")
-                .and_then(|value| u8::try_from(value).ok());
-            let creature_droid = modeltype.is_some_and(|kind| kind.eq_ignore_ascii_case("L"))
-                && footstep.is_some_and(|step| {
-                    rules::movement::body::GROUNDED_DROID_FOOTSTEPS.contains(&step)
-                });
-            let silent_droid =
-                footstep.is_none() && sound == Some(rules::movement::body::SILENT_DROID_SOUND);
-            creature_droid || silent_droid
-        })
-        .collect()
-}
-
-/// One number column of `appearance.2da`, by row (0 where blank).
-fn appearance_column(source: &dyn Source, column: &str) -> Vec<f32> {
-    let Some(table) = appearance_table(source) else {
-        return Vec::new();
-    };
-    (0..table.cells.len())
-        .map(|row| table.float(row, column).unwrap_or(0.0))
-        .collect()
-}
-
-/// The install's `appearance.2da`.
-fn appearance_table(source: &dyn Source) -> Option<fmt_odyssey::twoda::TwoDa> {
-    source
-        .read("appearance", ResType::TWO_DA)
-        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
-}
-
-/// `creaturespeed.2da`'s `walkrate` and `runrate` (m/s) of the row whose
-/// `2daname` is `name`, if the table has one.
-fn speed_named(table: &fmt_odyssey::twoda::TwoDa, name: &str) -> Option<(f32, f32)> {
-    let row = (0..table.cells.len()).find(|&row| {
-        table
-            .text(row, "2daname")
-            .is_some_and(|label| label.eq_ignore_ascii_case(name))
-    })?;
-    Some((table.float(row, "walkrate")?, table.float(row, "runrate")?))
-}
-
-/// The install's `creaturespeed.2da`.
-fn creature_speeds(source: &dyn Source) -> Option<fmt_odyssey::twoda::TwoDa> {
-    source
-        .read("creaturespeed", ResType::TWO_DA)
-        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
-}
-
-/// `creaturespeed.2da`'s `PLAYER` and `DEFAULT` rows, by `2daname`: their
-/// `walkrate` and `runrate` (m/s), a player's body's and a creature's whose
-/// own row reads as nothing (`sim::walk::rates`).
-pub(crate) fn move_rates(source: &dyn Source) -> sim::script::MoveRates {
-    let Some(table) = creature_speeds(source) else {
-        return sim::script::MoveRates::default();
-    };
-    sim::script::MoveRates {
-        player: speed_named(&table, "PLAYER"),
-        default: speed_named(&table, "DEFAULT"),
-    }
-}
-
-/// Each `appearance.2da` row's rates: the `creaturespeed.2da` row its
-/// `moverate` names (`Library::appearance_rates`), none where it names none.
-fn appearance_rates(source: &dyn Source) -> Vec<Option<(f32, f32)>> {
-    let appearances = source
-        .read("appearance", ResType::TWO_DA)
-        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok());
-    let (Some(appearances), Some(speeds)) = (appearances, creature_speeds(source)) else {
-        return Vec::new();
-    };
-    (0..appearances.cells.len())
-        .map(|row| speed_named(&speeds, &appearances.text(row, "moverate")?))
-        .collect()
-}
-
-/// TSL's `regeneration.2da`: its rows by label, each one `value`; none
-/// when the table has no `timeperhp` row (K1's has columns per combat
-/// state instead: `health_regeneration`).
-pub fn regeneration(source: &dyn Source) -> Option<sim::script::Regeneration> {
-    let table = source
-        .read("regeneration", ResType::TWO_DA)
-        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())?;
-    let value = |label: &str| {
-        let row = table
-            .row_labels
-            .iter()
-            .position(|row| row.eq_ignore_ascii_case(label.as_bytes()))?;
-        table.float(row, "value")
-    };
-    Some(sim::script::Regeneration {
-        time_per_hp: value("timeperhp")?,
-        out_of_combat: value("outofcombathpbase").unwrap_or(0.0),
-        in_combat: value("incombathpbase").unwrap_or(0.0),
-        con_bonus: value("conmodbonus").unwrap_or(0.0),
-        skill_bonus: value("skillrankbonus").unwrap_or(0.0),
-        fp: sim::script::FpRegeneration {
-            time: value("fpregentime").unwrap_or(0.0),
-            out_of_combat: value("outofcombatfpbase").unwrap_or(0.0),
-            in_combat: value("incombatfpbase").unwrap_or(0.0),
-            wis_bonus: value("wismodbonus").unwrap_or(0.0),
-        },
-    })
-}
-
-/// K1's `regeneration.2da`: `healthregen` in row 0 (in combat) and row 1
-/// (out of it), by number as its executable reads them; none for TSL's
-/// table, which has no such column.
-pub fn health_regeneration(source: &dyn Source) -> Option<sim::script::HealthRegeneration> {
-    let table = source
-        .read("regeneration", ResType::TWO_DA)
-        .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())?;
-    table.column("healthregen")?;
-    let percent = |row: usize| table.float(row, "healthregen").unwrap_or(0.0);
-    Some(sim::script::HealthRegeneration {
-        in_combat: percent(0),
-        out_of_combat: percent(1),
-    })
-}
-
 /// TSL's `influence.2da`: each row's lowercase `tag` and `baseinfluence`;
 /// none in K1, which has no such table.
 fn influence(source: &dyn Source) -> Vec<(String, u8)> {
@@ -758,82 +1058,6 @@ fn influence(source: &dyn Source) -> Vec<(String, u8)> {
             (!tag.is_empty()).then_some((tag, base))
         })
         .collect()
-}
-
-/// What the presentation routines read (`sim::script::Presentation`):
-/// `tutorial.2da`'s rows with `message_pc0` set, `feedbacktext.2da`'s
-/// `strref`s, `appearance.2da`'s `normalhead`s and `equipslotslocked`s
-/// (TSL's); empty where a table or column is missing.
-fn presentation(source: &dyn Source) -> sim::script::Presentation {
-    let table = |name: &str| {
-        source
-            .read(name, ResType::TWO_DA)
-            .and_then(|bytes| fmt_odyssey::twoda::TwoDa::parse(&bytes).ok())
-    };
-    let column = |name: &str, column: &str| -> Vec<Option<i64>> {
-        table(name).map_or(Vec::new(), |table| {
-            (0..table.cells.len())
-                .map(|row| table.int(row, column))
-                .collect()
-        })
-    };
-    // TSL's PC words; K1's table has one column of them.
-    let (pc, plain) = (
-        column("tutorial", "message_pc0"),
-        column("tutorial", "message0"),
-    );
-    let words = |row: usize| {
-        pc.get(row)
-            .copied()
-            .flatten()
-            .or(plain.get(row).copied().flatten())
-    };
-    sim::script::Presentation {
-        tutorials: (0..pc.len().max(plain.len()))
-            .map(|row| words(row).is_some_and(|strref| strref != 0))
-            .collect(),
-        feedback: (column("feedbacktext", "strref").iter())
-            .map(|strref| {
-                strref
-                    .and_then(|strref| u32::try_from(strref).ok())
-                    .unwrap_or(0)
-            })
-            .collect(),
-        heads: (column("appearance", "normalhead").iter())
-            .map(|head| head.and_then(|head| i16::try_from(head).ok()).unwrap_or(-1))
-            .collect(),
-        locked: (column("appearance", "equipslotslocked").iter())
-            .map(|mask| mask.and_then(|mask| u32::try_from(mask).ok()).unwrap_or(0))
-            .collect(),
-    }
-}
-
-/// The clips of the conversations' camera models and their lengths (ms),
-/// by lowercase model and clip name: what a line that waits on its clip
-/// lasts.
-fn camera_clips(
-    source: &dyn Source,
-    dialogues: &BTreeMap<String, Dlg>,
-) -> BTreeMap<(String, String), u32> {
-    let models: BTreeSet<String> = dialogues
-        .values()
-        .map(|dlg| dlg.camera_model.to_ascii_lowercase())
-        .filter(|model| !model.is_empty())
-        .collect();
-    let mut clips = BTreeMap::new();
-    for model in models {
-        let Some(mdl) = source.read(&model, ResType::MDL) else {
-            continue;
-        };
-        let Ok((_, timings)) = fmt_odyssey::mdl::Model::timings(&mdl) else {
-            continue;
-        };
-        for timing in timings {
-            let ms = (timing.length.max(0.0) * 1000.0).round() as u32;
-            clips.insert((model.clone(), timing.name.to_ascii_lowercase()), ms);
-        }
-    }
-    clips
 }
 
 /// A model's supermodel (lowercase), and its clips' names (lowercase, as
