@@ -1292,7 +1292,8 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// put the controller's stick dead zone in whole percents, 0% to 100%, the
 /// old Medium (15%, the default then) on the new default, 13%
 /// (`dead_zone_percent`). It put the ADS look speed in whole percents
-/// too, 0% to 150% (`ads_percent`).
+/// too, 0% to 150% (`ads_percent`). And it moved Camera Follow from Loose, its
+/// default then, to Tight.
 const KEY_LAYOUT: (&str, &str) = ("keys.layout", "14");
 
 /// The settings' names of the actions layout 9 added.
@@ -2658,6 +2659,14 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     if saved < 14 {
         dead_zone_percent(read);
         ads_percent(read);
+        // Camera Follow's default moved from Loose to Tight when follow
+        // stopped smoothing turns: a file still on Loose takes Tight.
+        if read
+            .get(crate::camera_tune::TRACKING)
+            .is_some_and(|value| value == "ja")
+        {
+            read.insert(crate::camera_tune::TRACKING.into(), "tight".into());
+        }
     }
     if saved < 13 {
         // Each still on its old default key takes its new one, the shoulder

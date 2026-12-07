@@ -261,7 +261,7 @@ pub(crate) fn slider_of(key: &str) -> Option<&'static Profile> {
 pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
     [
         (GLIDE, "true"),
-        (TRACKING, "ja"),
+        (TRACKING, "tight"),
         (BODY_FADE, "true"),
         (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
     ]
@@ -291,8 +291,8 @@ pub(crate) fn retire_same(read: &mut std::collections::BTreeMap<String, String>)
 /// How closely the camera follows: JA's damping, a stiffer one, or none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tracking {
-    #[default]
     Ja,
+    #[default]
     Tight,
     Off,
 }
@@ -300,9 +300,9 @@ pub enum Tracking {
 impl Tracking {
     fn named(name: &str) -> Tracking {
         match name {
-            "tight" => Tracking::Tight,
+            "ja" => Tracking::Ja,
             "off" => Tracking::Off,
-            _ => Tracking::Ja,
+            _ => Tracking::Tight,
         }
     }
 
@@ -435,7 +435,7 @@ impl CameraTune {
                 .own_framing(&value)
                 .filter(|_| value(GUN) != Some(SAME)),
             glide: value(GLIDE).is_none_or(|on| on != "false"),
-            tracking: Tracking::named(value(TRACKING).unwrap_or("ja")),
+            tracking: Tracking::named(value(TRACKING).unwrap_or("tight")),
             body_fade: value(BODY_FADE).is_none_or(|on| on != "false"),
             face_forward: value(FACE_FORWARD) == Some("true"),
         }
