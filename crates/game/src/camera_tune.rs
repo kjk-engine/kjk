@@ -321,6 +321,17 @@ impl Tracking {
 /// While the watched character aims a blaster, the camera's field of view
 /// narrows to 75% of the framing's.
 pub(crate) const AIM_FOV: f32 = 0.75;
+
+/// The sights' zoom against the default camera: the field of view a gun
+/// aimed down its sights shows, as a share of the default camera's (JA's
+/// 80° across). The aimed turn follows it (`pad::aimed_turn`), so aiming
+/// crosses the screen as fast in every camera: in the KOTOR preset (70°),
+/// whose sights show 52.5°, it turns as much slower as its view is
+/// narrower. In the default camera it is `AIM_FOV`.
+pub(crate) fn aimed_zoom(tune: Option<&CameraTune>) -> f32 {
+    let fov = tune.map_or(JA_FOV, |tune| tune.gun.unwrap_or(tune.framing).fov);
+    fov * AIM_FOV / JA_FOV
+}
 /// While the watched character aims, the camera comes in to 80% of the
 /// framing's range. With the guns' default framing, the character's head,
 /// gun-side shoulder and raised gun stay in view at the left of the screen.

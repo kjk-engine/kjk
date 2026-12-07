@@ -14,6 +14,8 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("look curves", look_curves()),
         ("full stick spin", full_stick_spin()),
         ("ADS look speed default", ads_default()),
+        ("ADS follows the zoom", ads_follows_zoom()),
+        ("aim the same in every camera", aim_same_in_every_camera()),
         ("stick turn while aiming", stick_turn_while_aiming()),
         ("parked axis", parked_axis()),
         ("stick step", stick_step()),
@@ -281,9 +283,10 @@ fn item_step() -> Result<String, String> {
 
 fn stick_turn_while_aiming() -> Result<String, String> {
     let turn = Vec2::new(-8.0, 4.0);
-    let hip = aimed_turn(turn, 0.0, crate::camera_tune::AIM_FOV);
-    let half = aimed_turn(turn, 0.5, crate::camera_tune::AIM_FOV);
-    let full = aimed_turn(turn, 1.0, crate::camera_tune::AIM_FOV);
+    let zoom = crate::camera_tune::AIM_FOV;
+    let hip = aimed_turn(turn, 0.0, ADS, zoom);
+    let half = aimed_turn(turn, 0.5, ADS, zoom);
+    let full = aimed_turn(turn, 1.0, ADS, zoom);
     check(
         hip == turn && half == (hip + full) / 2.0 && full == turn * crate::camera_tune::AIM_FOV,
         format!("hip {hip}, raising {half}, fully aimed {full}"),
@@ -958,20 +961,20 @@ fn full_stick_spin() -> Result<String, String> {
     )
 }
 
-/// Down the sights the stick turns at the zoom's share of its speed from the
-/// hip by default (75%, `AIM_FOV`), so the view crosses the screen as fast as
-/// from the hip, and as fast in degrees at 100%.
+/// By default (100%) the stick turns down the sights at the zoom's share of
+/// its speed from the hip (`AIM_FOV`), so the view crosses the screen as fast
+/// as from the hip; at 50% half that.
 fn ads_default() -> Result<String, String> {
     let turn = Vec2::new(10.0, -4.0);
     let ads = PadFeel::default().ads;
-    let aimed = aimed_turn(turn, 1.0, ads);
-    let same = aimed_turn(turn, 1.0, 1.0);
+    let zoom = crate::camera_tune::AIM_FOV;
+    let aimed = aimed_turn(turn, 1.0, ads, zoom);
+    let slow = aimed_turn(turn, 1.0, 0.5, zoom);
     check(
-        (ads - crate::camera_tune::AIM_FOV).abs() < 1e-6
-            && (ads - 0.75).abs() < 1e-6
-            && (aimed - turn * 0.75).length() < 1e-4
-            && same == turn,
-        format!("default {ads}, aimed {aimed}, at 100% {same}"),
+        (ads - 1.0).abs() < 1e-6
+            && (aimed - turn * zoom).length() < 1e-4
+            && (slow - turn * zoom * 0.5).length() < 1e-4,
+        format!("default {ads}, aimed {aimed}, at 50% {slow}"),
     )
 }
 
@@ -1162,5 +1165,64 @@ fn dead_zone_edges() -> Result<String, String> {
     check(
         full == Vec2::ZERO && diagonal == Vec2::ZERO && high.y > 0.99 && high.y <= 1.0,
         format!("at 100%: full {full:?}, diagonal {diagonal:?}; at 97%: full {high:?}"),
+    )
+}
+
+/// At the matched ADS look speed (100%, `ZOOM_MATCHED`) the turn down the
+/// sights is the hip's times the zoom, for the sights' zoom now and for a
+/// deeper one (a scope narrowing the view to 40%), so the view crosses the
+/// screen as fast as from the hip either way; at 150% it crosses it half as
+/// fast again; half raised, it is half way to the matched turn, as the field of
+/// view is.
+fn ads_follows_zoom() -> Result<String, String> {
+    let turn = Vec2::new(10.0, -4.0);
+    let now = aimed_turn(turn, 1.0, ZOOM_MATCHED, crate::camera_tune::AIM_FOV);
+    let scope = aimed_turn(turn, 1.0, ZOOM_MATCHED, 0.4);
+    let fast = aimed_turn(turn, 1.0, 1.5, 0.4);
+    let half = aimed_turn(turn, 0.5, ZOOM_MATCHED, 0.4);
+    let near = |a: Vec2, b: Vec2| (a - b).length() < 1e-4;
+    check(
+        near(now, turn * crate::camera_tune::AIM_FOV)
+            && near(scope, turn * 0.4)
+            && near(fast, turn * 0.6)
+            && near(half, turn * 0.7),
+        format!("now {now}, a 40% scope {scope}, at 150% {fast}, half raised {half}"),
+    )
+}
+
+/// Aiming feels the same in every camera (`camera_tune::aimed_zoom`): the
+/// guns camera set to each preset by its own sliders (JA, Over the Shoulder
+/// and Close at 80° across, KOTOR at 70°) aims at its zoom's share of the
+/// turn, so the aimed view crosses its field of view at one rate (degrees
+/// turned over degrees shown) in all four.
+fn aim_same_in_every_camera() -> Result<String, String> {
+    use crate::camera_tune::{AIM_FOV, CameraTune, GUNS, aimed_zoom};
+    let turn = Vec2::new(10.0, 0.0);
+    let presets = ["ja", "shoulder", "kotor", "close"];
+    let rates: Vec<(&str, f32, f32)> = presets
+        .iter()
+        .filter_map(|name| {
+            let values = GUNS.preset_values(name)?;
+            let tune = CameraTune::from_settings(move |key| {
+                values
+                    .iter()
+                    .find(|(set, _)| *set == key)
+                    .map(|(_, value)| *value)
+            });
+            let zoom = aimed_zoom(Some(&tune));
+            let shown = tune.gun.unwrap_or(tune.framing).fov * AIM_FOV;
+            Some((*name, zoom, aimed_turn(turn, 1.0, ADS, zoom).x / shown))
+        })
+        .collect();
+    let first = rates.first().map_or(0.0, |(_, _, rate)| *rate);
+    let kotor = rates
+        .iter()
+        .find(|(name, ..)| *name == "kotor")
+        .map(|(_, zoom, _)| *zoom);
+    check(
+        rates.len() == presets.len()
+            && rates.iter().all(|(_, _, rate)| (rate - first).abs() < 1e-6)
+            && kotor.is_some_and(|zoom| (zoom - 0.65625).abs() < 1e-5),
+        format!("(preset, zoom, turn per degree shown): {rates:?}"),
     )
 }

@@ -681,13 +681,14 @@ const ANISOTROPY: &[(&str, &str)] = &[
 
 /// The setting of the controller's ADS look speed: how fast the right
 /// stick turns the view with the gun raised to aim down its sights, as a
-/// share of its speed from the hip (`game::pad::PadFeel::ads`, 0.78 by
-/// default, `game::pad::ADS`).
+/// share of the speed that matches the sights' zoom (`game::pad::PadFeel::ads`,
+/// 1 by default, `game::pad::ADS`).
 pub const ADS_SENSITIVITY: &str = "pad.ads_speed";
 
-/// The ADS look speeds the controller page offers (`ADS_SENSITIVITY`), each
-/// a share of the look speed from the hip, 0% to 150% in steps of 1%. 75%
-/// is the default.
+/// The ADS look speeds the controller page offers (`ADS_SENSITIVITY`), 0% to
+/// 150% in steps of 1%, each a share of the speed that matches the sights'
+/// zoom (`game::pad::aimed_turn`): 100%, the default, crosses the screen as
+/// fast down the sights as from the hip.
 const ADS_SPEEDS: &[(&str, &str)] = &[
     ("0", "ADS Look Speed: 0%"),
     ("0.01", "ADS Look Speed: 1%"),
@@ -1351,7 +1352,7 @@ const PAGES: [Spec; 15] = [
             ("LBL_TITLE", Text(strings::CONTROLLER_OPTIONS)),
             ("SLI_GAMMA", Slider("pad.sensitivity")),
             ("LBL_GAMMA", Text(strings::LOOK_SPEED)),
-            ("BTN_ADS", Dial(ADS_SENSITIVITY, ADS_SPEEDS, "0.75")),
+            ("BTN_ADS", Dial(ADS_SENSITIVITY, ADS_SPEEDS, "1")),
             ("BTN_RESOLUTION", Dial("pad.deadzone", DEAD_ZONES, "0.13")),
             ("BTN_CURVE", Cycle(LOOK_CURVE, LOOK_CURVES)),
             ("CB_SHADOWS", ToggleAs("pad.invert", strings::INVERT_LOOK)),

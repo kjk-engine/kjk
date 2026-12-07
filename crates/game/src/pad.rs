@@ -409,11 +409,18 @@ pub(crate) const TURN: f32 = 177.0;
 
 /// The default ADS look speed (`PadFeel::ads`): down the sights the stick
 /// turns the view at this share of its speed from the hip (the options' ADS
-/// Look Speed, 75%). It is the sights' zoom (`camera_tune::AIM_FOV`, the
-/// view narrowed to 75% of the hip's), so a push moves the view across the
-/// screen as fast down the sights as from the hip. The turn's boost at the
-/// stick's edge (`BOOST`) is the same share both ways, so it keeps the match.
-pub(crate) const ADS: f32 = crate::camera_tune::AIM_FOV;
+/// Look Speed, 100%): `ZOOM_MATCHED`, at which a push moves the view across
+/// the screen as fast down the sights as from the hip, whatever the zoom.
+pub(crate) const ADS: f32 = ZOOM_MATCHED;
+
+/// The ADS look speed at which a turn down the sights matches the sights'
+/// zoom (`aimed_turn`): the view crosses the screen as fast as from the hip,
+/// for the sights' zoom now (75%, `camera_tune::AIM_FOV`) or any deeper
+/// one (a scope). Every other setting is a share of that matched speed: at
+/// 150% the view crosses the screen half as fast again as from the hip. The
+/// turn's boost at the stick's edge (`BOOST`) is the same share both ways,
+/// so it keeps the match.
+pub(crate) const ZOOM_MATCHED: f32 = 1.0;
 
 /// How a pad turns the view and how far its sticks rest.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
@@ -425,8 +432,9 @@ pub struct PadFeel {
     pub dead: f32,
     pub rumble: bool,
     /// How fast the right stick turns the view with the gun raised to aim
-    /// down its sights, as a share of how fast it turns from the hip
-    /// (`aimed_turn`): 1 as fast, `ADS` by default.
+    /// down its sights, as a share of the speed that matches the sights' zoom
+    /// (`aimed_turn`): 1 (the default, `ADS`) crosses the screen as fast as
+    /// from the hip.
     pub ads: f32,
     /// How the right stick's push becomes a turn (`LookCurve`).
     pub curve: LookCurve,
@@ -1709,10 +1717,15 @@ fn stick_turn(look: Vec2, feel: &PadFeel, boost: &mut f32, seconds: f32) -> Vec2
     )
 }
 
-/// Scale stick look as the gun rises or falls: raised, by the ADS look speed
-/// (`PadFeel::ads`), a share of the speed from the hip.
-pub(crate) fn aimed_turn(turn: Vec2, raised: f32, ads: f32) -> Vec2 {
-    turn * (1.0 + (ads - 1.0) * crate::aim_pose::eased(raised))
+/// Scale stick look as the gun rises or falls. Fully raised, the turn is the
+/// hip's times the sights' `zoom` (their field of view as a share of the
+/// default camera's, `camera_tune::aimed_zoom`, the same in every camera) and the ADS look speed (`PadFeel::ads`) over
+/// `ZOOM_MATCHED`: at 100% the view crosses the screen as fast as from the
+/// default camera's hip, whatever the zoom and whichever camera aims. On the way up it eases there as the field of
+/// view does (`camera_tune::Framing::aimed`), so the match holds mid-raise.
+pub(crate) fn aimed_turn(turn: Vec2, raised: f32, ads: f32, zoom: f32) -> Vec2 {
+    let full = zoom * ads / ZOOM_MATCHED;
+    turn * (1.0 + (full - 1.0) * crate::aim_pose::eased(raised))
 }
 
 /// The pad's buttons as the key mapping names them (`South` as `A`,

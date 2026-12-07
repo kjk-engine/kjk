@@ -1396,6 +1396,9 @@ pub(crate) struct PlayerInput<'w, 's> {
     feel: Option<Res<'w, MouseFeel>>,
     picking: Option<Res<'w, crate::pick_view::Picking>>,
     orbit: Option<Res<'w, crate::camera_tune::Orbit>>,
+    /// The guns camera's field of view, which the aimed turn follows
+    /// (`camera_tune::aimed_zoom`).
+    camera: Option<Res<'w, crate::camera_tune::CameraTune>>,
     summary: Option<Res<'w, crate::progress::SummaryHold>>,
     wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
     photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
@@ -1518,7 +1521,8 @@ impl PlayerInput<'_, '_> {
                 .filter(|fighter| fighter.alive())
                 .map_or(0.0, |fighter| fighter.shooting.aim_share());
             let ads = self.pad_feel.as_deref().map_or(1.0, |feel| feel.ads);
-            crate::pad::aimed_turn(pad, raised, ads)
+            let zoom = crate::camera_tune::aimed_zoom(self.camera.as_deref());
+            crate::pad::aimed_turn(pad, raised, ads, zoom)
         };
         let pad = self.assisted(pad, actions.as_ref(), (mouse, look), headless);
         let direct = actions.map_or(Vec2::ZERO, |actions| actions.look);

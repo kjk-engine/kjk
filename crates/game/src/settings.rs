@@ -1058,7 +1058,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
 const DEFAULTS: [(&str, &str); 79] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
-    (ui::screens::options::ADS_SENSITIVITY, "0.75"),
+    (ui::screens::options::ADS_SENSITIVITY, "1"),
     (ui::screens::options::LOOK_CURVE, "nonlinear"),
     ("pad.invert", "false"),
     ("pad.deadzone", "0.13"),
