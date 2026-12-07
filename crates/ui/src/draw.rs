@@ -595,6 +595,12 @@ pub fn vanilla_reticle(settings: &std::collections::BTreeMap<String, String>) ->
     settings.get(INTERACT_RETICLE_STYLE).map(String::as_str) != Some("glow")
 }
 
+/// Whether "Non-enemy reticle style" is Dot in `settings`: a white dot on the
+/// target in the reticle's place.
+pub fn interact_dot(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(INTERACT_RETICLE_STYLE).map(String::as_str) == Some("dot")
+}
+
 /// Whether kjk's own Interface option `key` is on in `settings`. Each one is
 /// off unless its setting says `true`, so that an unset setting behaves as
 /// KOTOR 2 does. kjk's settings file starts with all of them on but

@@ -490,7 +490,7 @@ impl Default for PadFeel {
         PadFeel {
             turn: TURN,
             invert: false,
-            dead: 0.15,
+            dead: 0.13,
             rumble: true,
             ads: ADS,
             curve: LookCurve::NonLinear,
@@ -512,14 +512,26 @@ const EDGE: f32 = 0.92;
 /// The stick past this is all the way over (worn sticks never reach 1).
 const OUTER: f32 = 0.95;
 
+/// The least band a push grows across past the dead zone (`rest`).
+const LEAST_SPAN: f32 = 0.001;
+
 /// `stick` with the dead middle taken out, its length rescaled from there
 /// to the edge (0 to 1), its direction kept.
 pub(crate) fn rest(stick: Vec2, dead: f32) -> Vec2 {
     let length = stick.length();
-    if length <= dead {
+    // A dead zone of 100% holds the stick still, even pushed on a diagonal
+    // past its edge.
+    if length <= dead || dead >= 1.0 {
         return Vec2::ZERO;
     }
-    let scaled = ((length - dead) / (OUTER - dead)).min(1.0);
+    // Past `OUTER` (a dead zone of 96% to 99%) the push grows across what
+    // is left up to the stick's edge, never across none or a reversed band.
+    let span = if dead < OUTER {
+        OUTER - dead
+    } else {
+        (1.0 - dead).max(LEAST_SPAN)
+    };
+    let scaled = ((length - dead) / span).min(1.0);
     stick * (scaled / length)
 }
 

@@ -1041,6 +1041,10 @@ pub struct TargetReticle {
     /// style is drawn in the interface colour then, and in the HUD's enemy
     /// red on an enemy looked at without the lock.
     pub locked: bool,
+    /// The target is not an enemy: its Dot (the non-enemy reticle style
+    /// "Dot") is drawn white.
+    #[serde(default)]
+    pub friendly: bool,
 }
 
 /// How the interaction reticle round a hostile target is drawn

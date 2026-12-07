@@ -832,6 +832,7 @@ pub(crate) fn project(
     // While it is off, such a target has a glow round its outline in the
     // reticle's place (`target_glow`).
     let vanilla_others = ui::draw::vanilla_reticle(&ui.vm.settings);
+    let dot_others = ui::draw::interact_dot(&ui.vm.settings);
     let style = ui::draw::enemy_reticle_style(&ui.vm.settings);
     let lock_style = ui::draw::lock_reticle_style(&ui.vm.settings);
     // The enemy locked onto has the reticle, whatever "Interaction reticle
@@ -919,6 +920,8 @@ pub(crate) fn project(
         lock_style
     } else if target.hostile {
         style
+    } else if dot_others {
+        ui::vm::ReticleStyle::Dot
     } else {
         ui::vm::ReticleStyle::Vanilla
     };
@@ -946,6 +949,7 @@ pub(crate) fn project(
             style,
             pulse: lock_point.map_or(0.0, |_| crate::lock_on::swap_pulse(since_swap)),
             locked: lock_point.is_some(),
+            friendly: !target.hostile,
             ..reticle
         });
     // An enemy's Vanilla reticle fades in, and the one before fades out

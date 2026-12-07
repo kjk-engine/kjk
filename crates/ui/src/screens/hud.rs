@@ -1016,12 +1016,15 @@ pub fn styled_reticle(
     pixel: f32,
     tint: [f32; 3],
 ) -> Vec<Quad> {
-    // The Dot on an enemy looked at without the lock is in the HUD's enemy
-    // red, as the target glow is; the lock's keeps the interface colour.
-    let tint = if reticle.style == ReticleStyle::Dot && !reticle.locked {
-        HOSTILE
-    } else {
+    // The Dot on a target that is not an enemy is white; on an enemy looked
+    // at without the lock it is in the HUD's enemy red, as the target glow
+    // is; the lock's keeps the interface colour.
+    let tint = if reticle.style != ReticleStyle::Dot || reticle.locked {
         tint
+    } else if reticle.friendly {
+        [1.0; 3]
+    } else {
+        HOSTILE
     };
     let shown = 1.0 - reticle.faded.clamp(0.0, 1.0);
     let mut quads = styled_quads(frame, reticle, (texture, additive), smooth, pixel, tint);

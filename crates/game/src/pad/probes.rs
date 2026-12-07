@@ -10,6 +10,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("pad crouch toggle", pad_crouch_toggle()),
         ("crouch press while running", crouch_press_while_running()),
         ("dead zone none", dead_zone_none()),
+        ("dead zone edges", dead_zone_edges()),
         ("look curves", look_curves()),
         ("full stick spin", full_stick_spin()),
         ("ADS look speed default", ads_default()),
@@ -1144,5 +1145,18 @@ fn crouch_press_while_running() -> Result<String, String> {
              hold mode held, still held, let go {:?}",
             [held, still_held, let_go]
         ),
+    )
+}
+
+/// The dead zone's top end (`rest`): at 100% the stick moves nothing, even
+/// pushed on a diagonal past its edge (a square gate reads past 1); at 97%,
+/// past `OUTER`, a full push moves forward at full strength, never backward.
+fn dead_zone_edges() -> Result<String, String> {
+    let full = rest(Vec2::new(0.0, 1.0), 1.0);
+    let diagonal = rest(Vec2::new(0.8, 0.8), 1.0);
+    let high = rest(Vec2::new(0.0, 1.0), 0.97);
+    check(
+        full == Vec2::ZERO && diagonal == Vec2::ZERO && high.y > 0.99 && high.y <= 1.0,
+        format!("at 100%: full {full:?}, diagonal {diagonal:?}; at 97%: full {high:?}"),
     )
 }

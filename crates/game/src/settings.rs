@@ -1061,7 +1061,7 @@ const DEFAULTS: [(&str, &str); 79] = [
     (ui::screens::options::ADS_SENSITIVITY, "0.78"),
     (ui::screens::options::LOOK_CURVE, "nonlinear"),
     ("pad.invert", "false"),
-    ("pad.deadzone", "0.15"),
+    ("pad.deadzone", "0.13"),
     ("pad.rumble", "true"),
     (ui::screens::options::CROUCH_TOGGLE, "false"),
     ("camera.invert", "false"),
@@ -1288,8 +1288,12 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// style on LB with its right. A file that leaves one unbound takes it,
 /// unless another action holds it there. Layout 13 split Crouch in two: Crouch (hold)
 /// on the left Ctrl and Crouch (toggle) on C, where Crouch was, with Swap
-/// camera shoulder moved to Caps Lock to free the left Ctrl (`ADDED_13`).
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "13");
+/// camera shoulder moved to Caps Lock to free the left Ctrl (`ADDED_13`). Layout 14
+/// put the controller's stick dead zone in whole percents, 0% to 100%, the
+/// old Medium (15%, the default then) on the new default, 13%
+/// (`dead_zone_percent`). It put the ADS look speed in whole percents
+/// too, 0% to 150% (`ads_percent`).
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "14");
 
 /// The settings' names of the actions layout 9 added.
 const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
@@ -2051,7 +2055,7 @@ impl Settings {
                 .get("pad.deadzone")
                 .and_then(|value| value.parse::<f32>().ok())
                 .map_or(crate::pad::PadFeel::default().dead, |dead| {
-                    dead.clamp(0.0, 0.6)
+                    dead.clamp(0.0, 1.0)
                 }),
             rumble: on("pad.rumble"),
             crouch_toggle: self
@@ -2063,7 +2067,7 @@ impl Settings {
                 .get(ui::screens::options::ADS_SENSITIVITY)
                 .and_then(|value| value.parse::<f32>().ok())
                 .filter(|ads| ads.is_finite())
-                .map_or(crate::pad::ADS, |ads| ads.clamp(0.2, 2.0)),
+                .map_or(crate::pad::ADS, |ads| ads.clamp(0.0, 1.5)),
             curve: crate::pad::LookCurve::named(
                 self.values
                     .get(ui::screens::options::LOOK_CURVE)
@@ -2547,6 +2551,37 @@ fn retire_mda(read: &mut BTreeMap<String, String>, movie_duels: bool) -> bool {
     true
 }
 
+/// The stick dead zone a file of a layout before 14 saved, in whole percents
+/// from 0% to 100% as the controller page steps it (`0.1` for 10%): the old
+/// Medium, 15% and the default then, takes the default now, 13%.
+fn dead_zone_percent(read: &mut BTreeMap<String, String>) {
+    let Some(saved) = read.get("pad.deadzone") else {
+        return;
+    };
+    let percent = if saved == "0.15" {
+        13.0
+    } else {
+        match saved.parse::<f32>() {
+            Ok(dead) if dead.is_finite() => (dead * 100.0).round().clamp(0.0, 100.0),
+            _ => return,
+        }
+    };
+    read.insert("pad.deadzone".into(), format!("{}", percent / 100.0));
+}
+
+/// The ADS look speed a file of a layout before 14 saved, in whole percents
+/// from 0% to 150% as the controller page steps it now (`0.85` for 85%).
+fn ads_percent(read: &mut BTreeMap<String, String>) {
+    let key = ui::screens::options::ADS_SENSITIVITY;
+    let Some(ads) = read.get(key).and_then(|saved| saved.parse::<f32>().ok()) else {
+        return;
+    };
+    if ads.is_finite() {
+        let percent = (ads * 100.0).round().clamp(0.0, 150.0);
+        read.insert(key.into(), format!("{}", percent / 100.0));
+    }
+}
+
 /// A file with no binding for Block (one written before it existed) that
 /// has the alternate attack on another button than the default puts Block
 /// on that button too, so the two share it as the defaults do (a reversed
@@ -2619,6 +2654,10 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
             }
             place_defaults(read, |placed| placed == name, prefixes);
         }
+    }
+    if saved < 14 {
+        dead_zone_percent(read);
+        ads_percent(read);
     }
     if saved < 13 {
         // Each still on its old default key takes its new one, the shoulder
