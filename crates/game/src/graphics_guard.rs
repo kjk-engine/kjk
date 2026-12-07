@@ -387,7 +387,10 @@ fn guard(
     let just_asked = !window_to.is_empty() && guard.asking.is_none() && ui.stack.has(GRAPHICS);
     if just_asked {
         // A change still being judged goes back with the window too.
-        let mut before = guard.change.take().map_or_else(|| shown.clone(), |change| change.before);
+        let mut before = guard
+            .change
+            .take()
+            .map_or_else(|| shown.clone(), |change| change.before);
         for key in WINDOW_KEYS {
             before.insert(key.into(), shown[key].clone());
         }
@@ -878,7 +881,12 @@ pub(crate) fn flow_probes() -> Vec<(&'static str, Result<String, String>)> {
                 })
         };
         let default = [("display.size", ""), ("display.mode", "window")];
-        let mut app = guarded(&default, &[GRAPHICS], Guard::default(), vec![size("1920x1080")]);
+        let mut app = guarded(
+            &default,
+            &[GRAPHICS],
+            Guard::default(),
+            vec![size("1920x1080")],
+        );
         shown(&mut app, "window", "1280x720");
         app.update();
         app.world_mut()
@@ -889,17 +897,28 @@ pub(crate) fn flow_probes() -> Vec<(&'static str, Result<String, String>)> {
         step(&mut app, ASK_FOR + 1.0, Vec::new());
         let back = restored(&app);
         if back.as_ref().and_then(|back| back.get("display.size")) != Some(&"1280x720".into()) {
-            return Err(format!("from a default size the countdown put back {back:?}"));
+            return Err(format!(
+                "from a default size the countdown put back {back:?}"
+            ));
         }
         let by_hand = [("display.size", "1280x720"), ("display.mode", "window")];
-        let mut same = guarded(&by_hand, &[GRAPHICS], Guard::default(), vec![size("1280x720")]);
+        let mut same = guarded(
+            &by_hand,
+            &[GRAPHICS],
+            Guard::default(),
+            vec![size("1280x720")],
+        );
         shown(&mut same, "window", "1600x900");
         same.update();
         if boxed(&same) != (true, true) {
             return Err("Apply of 1280x720 on a window made 1600x900 by hand did not ask".into());
         }
         let mut pending = guarded(
-            &[("display.shadows", "ultra"), ("display.size", "1280x720"), ("display.mode", "window")],
+            &[
+                ("display.shadows", "ultra"),
+                ("display.size", "1280x720"),
+                ("display.mode", "window"),
+            ],
             &[GRAPHICS],
             Guard {
                 asking: None,
@@ -914,9 +933,11 @@ pub(crate) fn flow_probes() -> Vec<(&'static str, Result<String, String>)> {
         if shadows != Some(&("low".into(), "ultra".into())) {
             return Err(format!("Apply during a judged change noted {noted:?}"));
         }
-        Ok("Undo puts back the window's own size, a window sized by hand asks, and a \
+        Ok(
+            "Undo puts back the window's own size, a window sized by hand asks, and a \
             change being judged is noted with the window"
-            .to_string())
+                .to_string(),
+        )
     })();
 
     let pacing = {
@@ -946,7 +967,10 @@ pub(crate) fn flow_probes() -> Vec<(&'static str, Result<String, String>)> {
         ("keep box when the datapad turns into the page", fell_back),
         ("keep box after a new resolution", new_window),
         ("keep box answered on its last frame", last_frame),
-        ("keep box after Apply puts back the window as it was", window_shown),
+        (
+            "keep box after Apply puts back the window as it was",
+            window_shown,
+        ),
         ("frame pacing changes not judged", pacing),
     ]
 }
