@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KJK Engine — Master Modding Architecture (Spec v2.3)</title>
-<meta name="description" content="Master architectural blueprint (Spec v2.3) separating Core KOTOR+JA Modding from Standalone Extensions: Grounded Phase 0 (PR #973) + Spike #8 empirical data, 3-step Phase 2A split, host-only Tier-2 state, registration-time snapshot limits, and post-init WASM memory/global/table reset.">
+<title>KJK Engine — Master Modding Architecture (Spec v2.4)</title>
+<meta name="description" content="Master architectural blueprint (Spec v2.4) updated with completed Phases 0, 1, 2A (PRs #973, #1031, #1081–#1063) and Phase 2B (PR #1109), Wasmtime 51.0.1 production findings, 3-player LAN component bandwidth measurements, and spike-backed Phase 3 planning.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&family=Jost:wght@500;600;700&display=swap" rel="stylesheet">
@@ -751,14 +751,14 @@
             <path d="M 90.57 44.56 C 95.5 52 75 62 48 60 C 24 58 14 48 22 39 C 31 30 58 31 78 38 C 91 43 92 48 90.57 44.56 Z"/>
           </svg>
         </span>
-        <span>kjk-engine<span class="brand-sub">Modding Architecture · v2.3</span></span>
+        <span>kjk-engine<span class="brand-sub">Modding Architecture · v2.4</span></span>
       </a>
     </div>
 
     <nav class="rail-nav" id="railNav">
       <div class="rail-group-label">Foundation</div>
       <a class="rail-link active" href="#introduction"><span class="rail-num">Intro</span>Vision &amp; Overview</a>
-      <a class="rail-link" href="#exec-summary"><span class="rail-num">§00</span>Spec Overview (v2.3)</a>
+      <a class="rail-link" href="#exec-summary"><span class="rail-num">§00</span>Spec Overview (v2.4)</a>
       <a class="rail-link" href="#audit"><span class="rail-num">§01</span>Verified Audit</a>
       <a class="rail-link" href="#layers"><span class="rail-num">§02</span>6-Layer Firewall</a>
 
@@ -866,7 +866,7 @@
 
         <div class="callout emerald">
           <div class="callout-title">How to Read This Document</div>
-          <p style="font-size:13px;">Everything above sets out the high-level vision and goals. Starting with <strong><a href="#exec-summary">§00 Specification Overview (Spec v2.3)</a></strong> below is the formal engineering blueprint: the current specification revision, codebase audit, crate boundaries, ABI contracts, phased implementation roadmap (<code>§11</code>), and verified benchmark appendix (<code>App A</code>).</p>
+          <p style="font-size:13px;">Everything above sets out the high-level vision and goals. Starting with <strong><a href="#exec-summary">§00 Specification Overview (Spec v2.4)</a></strong> below is the formal engineering blueprint: the current specification revision updated with shipped Phases 0, 1, 2A, and 2B, codebase audit, crate boundaries, ABI contracts, phased implementation roadmap (<code>§11</code>), and verified benchmark appendix (<code>App A</code>).</p>
         </div>
       </section>
 
@@ -876,21 +876,20 @@
       <section class="doc-sec" id="exec-summary">
         <div class="sec-head">
           <h2><span class="sec-num">§00</span>Specification Overview &amp; Engineering Summary</h2>
-          <span class="sec-kicker">Spec v2.3 · Phase 0 Merged on main (c95966d16, PR #973) · Spike #8 &amp; Peer Review #2</span>
+          <span class="sec-kicker">Spec v2.4 · Phases 0, 1 &amp; 2A Merged on main · Phase 2B CI Green (PR #1109) · Phase 3 Spiked</span>
         </div>
 
         <div class="card" style="margin-bottom:16px;">
           <p>
-            Spec v2.3 cleanly separates the <strong>Core KOTOR + JA Modding Critical Path</strong> (Phase 0 runtime <code>Arc&lt;RuleBook&gt;</code> &amp; virtual staging — <strong>merged on <code>main</code> @ <code>c95966d16</code>, PR #973</strong>; Phase 1 <code>RecordDB</code> + clean-room virtual HoloPatcher; 3-step Phase 2A kernel + registries + WASM host evaluation) from the <strong>Standalone / Later Track</strong> (multi-genre open-world/survival/space/VR features, open asset adapter, headless <code>kjk-server</code>, RP affordances, 3D/flexbox UI, sub-125 Hz timer audits, and extra net policies without a real consumer today).
-            Grounded by <strong>Phase 0</strong> (<code>0.1</code> + <code>0.2</code> + <code>0.3</code> combined in PR <code>#973</code>: <code>1,525</code>-rule <code>Arc&lt;RuleBook&gt;</code> wired across <code>sim</code>, <code>collision</code>, <code>net</code> prediction/rebase &amp; <code>handshake_edition()</code>, <code>game</code>, and <code>launcher</code>, plus non-destructive <code>vfs::profile</code> staging &amp; <code>kjk profile check|purity</code>; measured <code>183ccc5e5</code> Phase 0A+0B <code>SimWorld::step</code> delta <code>+0.35–+2.59 &mu;s</code> on wanderers, within noise on 40–64 seats) and <strong>Spike #8</strong> (real ported KJK WASM combat at <code>2.04–2.94&times;</code> Native across Linux/Windows/macOS with post-init mem+global+table reset).
+            Spec v2.4 updates the living architecture with everything shipped, measured, and revised across <strong>Phase 0</strong> (merged <code>c95966d16</code>, PR <code>#973</code>: <code>1,525</code>-rule runtime <code>Arc&lt;RuleBook&gt;</code> + virtual <code>vfs::profile</code> staging), <strong>Phase 1</strong> (merged <code>c29794057</code>, PR <code>#1031</code>: <code>RecordDB</code>, clean-room virtual HoloPatcher/TSLPatcher, in-house <code>.nss &rarr; .ncs</code> compiler, save power/feat label remapping, Tier-1 SDK), <strong>Phase 2A</strong> (merged PRs <code>#1081</code>, <code>#1051</code>, <code>#1053</code>, <code>#1055</code>, <code>#1060</code>, <code>#1063</code>: <code>sim_core</code> + <code>data/sim-areas.json</code>, 5 composable combat/power/style/AI hooks, Wasmtime 51.0.1 <code>wasm_host</code> + <code>mod_abi</code>, 3-OS CI parity, and the <strong>data-driven verdict that base KJK stays 100% native Rust</strong> with <code>-0.7% / -1.4%</code> unmodded delta in <code>dist</code>), and <strong>Phase 2B</strong> (PR <code>#1109</code>, 7/7 CI green: 2B.0 converted equivalence check verified on <code>154/154</code> recordings, 2B.1 <code>CellId</code> in <code>sim_core</code>, 2B.2 <code>Command::extra: u64</code> + <code>Action::Mod</code> tag <code>81</code> + Controls UI, 2B.3 synced/authority-only mod components + <code>kjk_component_tick</code> + ABI v3 + per-mod BLAKE3 desync attribution + poison-free <code>sith-bleed</code>, and 2B.4 <code>32/96/512 B/entity</code> mount caps + 3-player LAN bandwidth &amp; spillover measurements). Unconsumed standalone features remain cleanly isolated on the <strong>Standalone / Later Track</strong>.
           </p>
           <div class="chips" style="margin-top:8px;">
-            <span class="chip"><b>Phase 0 Merged:</b> origin/main @ c95966d16 (PR #973; Audit @ b1e9bd1c3)</span>
-            <span class="chip"><b>Upfront Kernel:</b> CellId (Dormant = Stash) · Versioned Input</span>
-            <span class="chip"><b>Hot WASM ABI:</b> Flat Batched Linear Mem (NOT WIT lists)</span>
-            <span class="chip"><b>Reset Surface:</b> Linear Mem + Globals + Tables (Post-Init)</span>
-            <span class="chip"><b>Handshake Scope:</b> Sim Mods Only (View/HUD Excluded)</span>
-            <span class="chip"><b>Evidence:</b> App A · 8 Spikes (3-OS CI) + Phase 0 Real Sim (PR #973)</span>
+            <span class="chip"><b>Shipped on main:</b> Phase 0 (#973) · Phase 1 (#1031) · Phase 2A (#1081–#1063)</span>
+            <span class="chip"><b>Phase 2B (PR #1109 · 7/7 CI):</b> 154/154 Equivalence · CellId · Inputs · Components · Caps</span>
+            <span class="chip"><b>Base Game Verdict (2A.3):</b> 100% Native Rust (WASM Mods Only · Wasmtime 51.0.1)</span>
+            <span class="chip"><b>Sim WASM ABI v3:</b> Flat 4 KiB Batched I/O · Mem+Globals Reset · Tables Immutable</span>
+            <span class="chip"><b>View WASM (Ph 3 Spike #5):</b> Stateful Hybrid Hostcalls (0.91 &mu;s/frame @ 160A)</span>
+            <span class="chip"><b>Evidence:</b> App A · 8 Pre-Ph2 Spikes + 2A.3 4-Machine Eval + 2B LAN + Ph 3 Spikes</span>
           </div>
         </div>
 
@@ -901,19 +900,19 @@
             <p style="font-size:13px;">Apply the real-consumer rule everywhere: KOTOR+JA modding ships first; unconsumed standalone tools (open adapter, <code>kjk-server</code>, RP, <code>.kjkui.toml</code>) wait for a real consumer.</p>
           </div>
           <div class="card">
-            <span class="badge emerald">Principle 02</span>
-            <h4>Data-Driven WASM Decision</h4>
-            <p style="font-size:13px;">Phase 2A.3 builds the Wasmtime host &amp; measures 1 ported subsystem across 3 OSes; keeping WASM permanently in base KJK is decided from those real numbers.</p>
+            <span class="badge emerald">Principle 02 · Decided in 2A.3</span>
+            <h4>Native Base Game, WASM for Mods</h4>
+            <p style="font-size:13px;">Phase 2A.3 (PR <code>#1063</code>, <code>docs/wasm-host-findings.md</code>) settled the 5% rule: base KJK stays 100% native Rust (<code>dist</code> unmodded delta <code>-0.7% / -1.4%</code>), while <code>wasm_host</code> (Wasmtime 51.0.1) sandboxes Tier-3 mods with 3-OS bit-exact parity.</p>
           </div>
           <div class="card">
-            <span class="badge violet">Principle 03</span>
-            <h4>Host-Only State &amp; Post-Init Reset</h4>
-            <p style="font-size:13px;">125 Hz WASM guests restore linear memory, mutable globals, and tables from a post-init image every tick; Tier-2 scripts store state in host KV/tables—never serialized VM heaps.</p>
+            <span class="badge violet">Principle 03 · Verified in 2A.3 &amp; 2B.3</span>
+            <h4>Host-Only State &amp; Minimal Reset</h4>
+            <p style="font-size:13px;">125 Hz sim WASM forbids table-mutating instructions at load time, resets linear memory + up to 16 exported mutable globals post-init, and stores persistent state in host <code>ModComponentTables</code> (<code>all_peers</code> / <code>authority_only</code>). View WASM (Phase 3) is client-only and stateful.</p>
           </div>
           <div class="card">
             <span class="badge amber">Principle 04 · Sized for 1 Eng</span>
-            <h4>Incremental Phase Splits</h4>
-            <p style="font-size:13px;">Every roadmap estimate assumes <strong>1 full-time engineer</strong>. Phase 0 (<code>0.1</code> + <code>0.2</code> + <code>0.3</code>, merged on <code>main</code> in PR <code>#973</code>) is complete; Phase 2A splits into 2A.1 (kernel), 2A.2 (registries), and 2A.3 (WASM).</p>
+            <h4>Equivalence-Gated Increments</h4>
+            <p style="font-size:13px;">Phases 0, 1, and 2A shipped incrementally with zero unmodded regression; Phase 2B.0 added converted checkpoint equivalence (<code>154/154</code> recordings) so format changes prove bit-exact first-party behavior automatically.</p>
           </div>
         </div>
 
@@ -942,41 +941,37 @@
       <section class="doc-sec" id="audit">
         <div class="sec-head">
           <h2><span class="sec-num">§01</span>Verified Ground-Truth Codebase Audit</h2>
-          <span class="sec-kicker">Audit Snapshot: origin/main @ 3cf68c747 (Spikes @ a32c75faf &amp; 7ba651d08; origin/main advancing)</span>
+          <span class="sec-kicker">Updated through Phase 2A (origin/main @ 82f5464f0) &amp; Phase 2B (PR #1109)</span>
         </div>
 
         <div class="callout emerald">
-          <div class="callout-title">Metric Discipline: Local Spikes + Verified 3-OS WASM CI</div>
-          <p>Every number carries an explicit provenance tag: <strong><code>[Measured · origin/main]</code></strong> comes from existing benchmarks on <code>origin/main</code>; <strong><code>[Measured · Spike #1–#7]</code></strong> comes from local Apple M4 Pro (<code>arm64</code> macOS) <code>--release</code> runs; <strong><code>[Measured · Spike #8 + PR #964]</code></strong> includes verified <strong>3-OS GitHub Actions CI parity</strong> (<code>ubuntu-latest</code> x86_64, <code>windows-latest</code> x86_64, <code>macos-latest</code> arm64) emitting bit-identical BLAKE3 digests; and <strong><code>[Measured · Phase 0A/0B]</code></strong> measures real <code>SimWorld::step</code> on M4 Pro (<code>183ccc5e5</code>, merged in PR <code>#973</code>).</p>
+          <div class="callout-title">Metric Discipline: Local Spikes + Production 2A/2B Measurements + 3-OS WASM CI</div>
+          <p>Every number carries an explicit provenance tag: <strong><code>[Measured · origin/main]</code></strong> comes from existing benchmarks on <code>origin/main</code>; <strong><code>[Measured · Spike #1–#8]</code></strong> comes from pre-Phase-2 validation spikes; <strong><code>[Measured · Phase 0]</code></strong> measures real <code>SimWorld::step</code> on PR <code>#973</code>; <strong><code>[Measured · Phase 2A.3]</code></strong> comes from production <code>wasm_host</code> + <code>docs/wasm-host-findings.md</code> across M4 Pro and 3-OS GitHub Actions CI (PR <code>#1063</code>); <strong><code>[Measured · Phase 2B]</code></strong> comes from converted 154-recording equivalence, multi-chunk WASM ticks, and 3-player LAN bandwidth runs on PR <code>#1109</code>; and <strong><code>[Measured · Phase 3 Spikes]</code></strong> comes from our 5 pre-Phase-3 audits and Wasmtime 51.0.1 <code>view_wasm</code> benchmark.</p>
         </div>
 
         <div class="grid-2">
           <div class="card">
-            <span class="badge emerald">Verified Strengths (Audit Snapshot @ 3cf68c747)</span>
-            <h3>7 Existing Superpowers to Keep</h3>
+            <span class="badge emerald">Verified Strengths &amp; Walls Retired (Phases 0, 1, 2A, 2B)</span>
+            <h3>Existing Superpowers + Completed Modding Foundations</h3>
             <ul>
-              <li><strong>Workspace Scale:</strong> 29 crates in <code>crates/</code> + <code>xtask</code> (Rust 2024, <code>bevy_ecs</code> 0.19.1 in <code>sim</code>, <code>bevy</code> 0.19.1 + <code>wgpu</code> in <code>game</code>, <code>kira</code> 0.12.5, <code>rapier3d</code> 0.36).</li>
-              <li><strong>Strict Sim/View Boundary:</strong> Outside <code>crates/sim</code>, ECS <code>World</code>, components, and <code>advance()</code> do not compile. Views read only <code>Presented</code> snapshots and <code>Notice</code>s.</li>
-              <li><strong>Field-Agnostic XOR Codec (<code>crates/net/src/codec.rs</code>):</strong> Splits entity state into per-tick <code>hot</code> + <code>Arc</code>-memoized <code>cold</code> <code>EntityPart</code>s and diffs via 8-byte group XOR masks + <code>lz4_flex::block</code> + BLAKE3 checks without naming gameplay fields. <code>[Measured · origin/main]</code>: <code>end_m01aa</code> fight at 100 ms RTT uses ~60 KB/s down (~97 KB/s unpacked) and ~4 KB/s up; lag rewind up to 400 ms + 100 ms defender grace.</li>
-              <li><strong>Bit-Exact Determinism &amp; Async Step Worker:</strong> <code>SingleThreadedExecutor</code>, dual PCG32 streams (<code>shared</code> + <code>authority</code>), portable <code>collision::trig</code>, <code>7</code> crates enforcing <code>clippy.toml</code> libm bans, pinned <code>bumps/SIM_HASH</code>, and <code>game::sim_worker</code> + <code>ViewClock</code>.</li>
-              <li><strong>35-Chapter TOML Rulebook (<code>crates/rules</code> + <code>data/rules/*.toml</code>):</strong> Includes <code>data/rules/engine.toml</code> (<code>tick.hz = 125</code>, range <code>[60, 250]</code>) and 2DA cell overrides, audited by <code>approved_tests::rulebook</code>. Note: fixed tick constants are referenced across 55 files in <code>crates/</code>.</li>
-              <li><strong>Read-Only Layered VFS (<code>crates/vfs</code>):</strong> KOTOR precedence + Workshop + JA <code>MD/</code> + <code>vfs::rows</code> canonicalization + BLAKE3 cached digests (<code>MAX_WORLD_GROUPS = 8</code>).</li>
-              <li><strong>NWScript VM vs. Unmerged PR Foundations:</strong> On <code>origin/main</code>, <code>crates/script_ncs</code> provides <code>asm</code>, <code>disasm</code>, and the <code>vm</code> only—<strong>no <code>.nss &rarr; .ncs</code> compiler exists on <code>origin/main</code> yet</strong> (identified in Spike #5 as a major binary gap for <code>[CompileList]</code>). In-house NWScript compilation, JA <code>.bsp</code> room cutting, <code>level_editor</code>, additive journals, and <code>multi_pc</code> co-op v15 live in unmerged PRs #767 and #883.</li>
+              <li><strong>Strict Sim/View Boundary &amp; Determinism:</strong> Outside <code>crates/sim</code>, ECS <code>World</code> and <code>advance()</code> do not compile. <code>SingleThreadedExecutor</code>, dual PCG32 streams, portable <code>collision::trig</code>, <code>clippy.toml</code> libm bans, pinned <code>bumps/SIM_HASH</code>, and <strong>Phase 2B.0 converted replay equivalence</strong> (<code>154/154</code> recordings checked across format bumps via LZ4 checkpoints) guarantee unmodded determinism.</li>
+              <li><strong>Runtime RuleBook &amp; Virtual Staging (Phase 0, PR #973):</strong> <code>Arc&lt;RuleBook&gt;</code> (1,525 rules) and non-destructive <code>vfs::profile</code> staging removed the compile-time rulebook wall.</li>
+              <li><strong>RecordDB, Clean-Room Virtual HoloPatcher &amp; <code>.nss</code> Compiler (Phase 1, PR #1031):</strong> <code>crates/record</code>, virtual TSLPatcher execution, in-house <code>.nss &rarr; .ncs</code> compilation, and save power/feat label remapping are live on <code>main</code>.</li>
+              <li><strong>Composable Sim Hooks &amp; Wasmtime 51.0.1 Host (Phase 2A, PRs #1081–#1063):</strong> <code>sim_core</code> + <code>mod_abi</code> + <code>wasm_host</code> + <code>data/sim-areas.json</code> deliver 5 combat/power/style/AI hooks with 3-OS bit-exact <code>wasm-determinism</code> CI and <code>-0.7% / -1.4%</code> unmodded delta in <code>dist</code>.</li>
+              <li><strong>Cells, Mod Inputs, Synced Components &amp; Desync Attribution (Phase 2B, PR #1109):</strong> <code>CellId</code> in <code>sim_core</code>, <code>Command::extra: u64</code> (48 mod held bits), <code>Action::Mod</code> (tag <code>81</code>), <code>all_peers</code> &amp; <code>authority_only</code> <code>ModComponentTables</code>, <code>kjk_component_tick</code> (ABI v3), per-mod BLAKE3 desync attribution, and <code>32/96/512 B/entity</code> caps are complete and CI-green.</li>
             </ul>
           </div>
 
           <div class="card">
-            <span class="badge rose">Verified Couplings to Unravel</span>
-            <h3>8 Concrete Architectural Walls</h3>
+            <span class="badge rose">Remaining Walls (Targeted by Phase 3+)</span>
+            <h3>What Still Blocks Full Client/View &amp; Multiplayer Modularity</h3>
             <ul>
-              <li><strong>Compile-Time Rulebook Freeze:</strong> <code>crates/rules/build.rs</code> emits static <code>pub const</code>s consumed across <code>sim</code> and <code>collision</code> (e.g. <code>collision::player::*</code>). Runtime overrides are impossible without restarting/recompiling.</li>
-              <li><strong>Closed Monolithic Sim:</strong> <code>build_schedule()</code> (<code>crates/sim/src/world/state.rs</code>) hardcodes 30+ KOTOR/JA systems. <code>Snapshot</code> (<code>KJKS</code> v125 / oldest v72), <code>Save</code> (<code>KJKV</code> v99 / oldest v59), <code>Recording</code> (<code>KJKR</code> v60), <code>Announcement</code> (<code>KJKA</code> v5), <code>Command</code>, <code>Action</code>, and <code>Notice::Screen</code> are closed types.</li>
-              <li><strong>Single-Module Static Geometry Assumption:</strong> <code>SimWorld</code> owns one KOTOR-sized <code>Level</code> at a time; <code>crates/collision</code> assumes static baked BVHs + discrete door states—no cells, large sector coords, moving reference frames, or live terrain/building edits.</li>
-              <li><strong><code>crates/net</code> Leaks Experience State:</strong> While <code>msg.rs</code> IDs <code>1..=10, 13, 14</code> are engine-pure, IDs <code>11 (SCREEN)</code>, <code>12 (SOUND)</code>, <code>15 (EXPLOSION)</code>, and <code>16..=20 (LOBBY, CHOOSE, READY, START, CLOSED)</code> are KOTOR-specific, and <code>net/Cargo.toml</code> depends on <code>session</code>; <code>wire.rs</code> is at <code>PROTOCOL_VERSION = 14</code> (15 in PR #883).</li>
-              <li><strong>KOTOR-Locked UI:</strong> <code>crates/ui</code> couples <code>Screen</code> to <code>.gui</code> layouts, requires KOTOR 2 installed for <code>ui::skin</code>, and binds to monolithic <code>ViewModel</code> / <code>GameAction</code>.</li>
-              <li><strong>Mixed View &amp; Renderer in <code>crates/game</code>:</strong> Pure Bevy/wgpu PBR, TAA/DLSS, AO, lightmaps, and Ragdolls live alongside saber trails, <code>duel_view</code>, and hardcoded GLA→KOTOR retargeting.</li>
-              <li><strong><code>crates/vfs</code> Format Coupling &amp; Global Singletons:</strong> <code>vfs/Cargo.toml</code> depends on <code>fmt_ja</code>, <code>fmt_odyssey</code>, <code>rules</code>, <code>script_ncs</code>; PR #767 uses global <code>vfs::project::ACTIVE</code> (<code>OnceLock</code>); <code>session::COLLISION</code> uses <code>AtomicU8</code>.</li>
-              <li><strong>Authority-Only NWScript &amp; Missing Compiler on <code>origin/main</code>:</strong> Cannot drive 125 Hz movement, prediction, or combat state machines, and <code>script_ncs</code> lacks <code>.nss &rarr; .ncs</code> compilation on <code>origin/main</code> until PR #767 lands.</li>
+              <li><strong><code>crates/net</code> Leaks Experience State (Phase 3.1):</strong> <code>crates/net/Cargo.toml</code> still depends on <code>session</code> (14 references across 5 files) and hardcodes KOTOR message tags <code>11 (SCREEN)</code>, <code>12 (SOUND)</code>, <code>15 (EXPLOSION)</code>, and <code>16..=20 (LOBBY..CLOSED)</code> (plus PR #883's <code>21..=22</code>), plus Movie Duels <code>Welcome::{stances, collision}</code> / <code>Refusal::Stances</code>. Sim hooks have no discrete <code>ModNotice</code> channel yet.</li>
+              <li><strong>Raw-File Multiplayer Handshake (Phase 3.0):</strong> <code>ProfileMount::content_digest_with</code> hashes every non-system file in mounted mod folders (85.8% of <code>sith-bleed</code> is docs/Rust source), and base/Workshop <code>override/</code> hashes <code>.tga</code> textures (25.0% / 92.9 MiB of KOTOR 2 Workshop), breaking co-op whenever peers differ on cosmetic/UI mods. Meanwhile <code>powers/*.toml</code>, <code>styles/*.toml</code>, and <code>[wasm]</code> hook/rule/row metadata lack explicit handshake digests.</li>
+              <li><strong>Compiled-In UI Tokens &amp; Unprofiled <code>GuiAssets</code> (Phase 3.2):</strong> <code>crates/ui/build.rs</code> compiles both the 4 palettes (<code>tokens.rs</code>) and <code>texture</code>/<code>border</code>/<code>sound</code> (<code>own_tokens.rs</code>) into Rust constants; <code>layout_files::folder()</code> reads <code>data/ui/layouts/</code> from the checkout; and <code>crates/game/src/runtime.rs</code> opens <code>GuiAssets</code> without profile overlay directories.</li>
+              <li><strong>Monolithic 69-Field <code>ViewModel</code> &amp; Unversioned Captures (Phase 3.3):</strong> 40 files in <code>crates/game</code> mutate one <code>ResMut&lt;Ui&gt;</code>, 43 files in <code>crates/ui</code> read <code>ViewModel</code> directly, and 78 unversioned JSON captures mirror its flat fields (29 fields used) with no <code>UiDataBus</code> or declarative layout bindings.</li>
+              <li><strong>No Client-Only <code>view_wasm</code> Host (Phase 3.4):</strong> <code>Snapshot::mod_components</code> is replicated to every peer in <code>PresentedSnapshot</code>, but 0 readers exist in <code>crates/game</code> yet.</li>
+              <li><strong>Deferred Standalone Walls (Phase 5+):</strong> Multi-sector streaming, 6DOF nested frames, dynamic collision chunks, 55-file non-125 Hz timer audit, <code>kjk-server</code>, RP affordances, and OpenXR remain on the Standalone / Later Track.</li>
             </ul>
           </div>
         </div>
@@ -998,7 +993,7 @@
             <div class="widget-title">Interactive Explorer · Workspace Topology (Today vs. Target L0–L5)</div>
             <div class="seg-tabs" role="tablist" aria-label="Architecture view mode">
               <button class="seg-tab active" type="button" data-arch-mode="target" aria-selected="true">Target: L0–L5 Modular Stack</button>
-              <button class="seg-tab" type="button" data-arch-mode="today" aria-selected="false">Today: origin/main @ 3cf68c747</button>
+              <button class="seg-tab" type="button" data-arch-mode="today" aria-selected="false">Today: Post-2A / 2B (PR #1109)</button>
             </div>
           </div>
           <div class="grid-2" style="margin-bottom:0;">
@@ -1141,19 +1136,19 @@
       <!-- =============================================================== -->
       <section class="doc-sec" id="world-kernel">
         <div class="sec-head">
-          <h2><span class="sec-num">§04</span>World Kernel: Minimal <code>CellId</code> Now &amp; Deferred Track</h2>
-          <span class="sec-kicker">Active / Dormant Cells + origin_mm Now · Versioned Format Extensions Later</span>
+          <h2><span class="sec-num">§04</span>World Kernel: Minimal <code>CellId</code> Shipped (2B.1) &amp; Deferred Track</h2>
+          <span class="sec-kicker">Active / Dormant CellId Shipped in sim_core (PR #1109) · origin_mm &amp; Multi-Sector Deferred</span>
         </div>
-        <p>Spec v2.1 attempted to lock large coordinates, 6DOF moving ship frames, Simulation LOD, and dynamic collision chunks into the kernel before any module consumed them. However, KJK already evolves snapshot and save formats routinely (<code>KJKS</code> v125 reads back to v72; <code>KJKV</code> v99 reads back to v59). <strong>Spec v2.2 trims upfront kernel scope to what is actually needed now:</strong> every entity belongs to a <code>CellId</code> (Active or Dormant) and every cell carries a lightweight <code>origin_mm: [i64; 3]</code> (24 B/cell, defaulting to <code>[0,0,0]</code>, 0 B/entity). Everything else below moves cleanly to the <strong>Deferred Track</strong> until a real module consumes it.</p>
+        <p>KJK already evolves snapshot and save formats routinely (<code>KJKS</code> reads back to v72; <code>KJKV</code> reads back to v59). <strong>Phase 2B.1 (PR #1109) implemented the minimal <code>CellId</code> container directly inside <code>crates/sim_core</code></strong> beside <code>SimId</code> (avoiding a separate single-type <code>kjk_cells</code> crate): every active and stashed module gets a unique <code>CellId(pub u32)</code> stored in <code>Place::cell</code> with monotonic allocation via <code>Snapshot::next_cell</code>, migrating pre-2B snapshots and saves cleanly while keeping <code>script.left</code>, <code>explored</code>, and <code>story.visited</code> keyed by module name. <strong><code>origin_mm: [i64; 3]</code> was intentionally deferred</strong> (nothing reads it yet, and a later snapshot bump can add it in one line). Everything else below stays on the <strong>Deferred Track</strong> until a real module consumes it.</p>
 
         <div class="grid-2">
           <div class="card">
-            <span class="badge cyan">Locked Upfront · World Cells (<code>CellId</code>)</span>
-            <h3>Active &amp; Dormant Cells Only in v1</h3>
+            <span class="badge emerald">Shipped in Phase 2B.1 (PR #1109) · World Cells (<code>CellId</code>)</span>
+            <h3>Active &amp; Dormant Cells in <code>sim_core</code></h3>
             <ul>
-              <li><strong>Every Entity Belongs to a <code>CellId</code>:</strong> KOTOR modules instantiate a single active <code>CellId(0)</code> with zero streaming overhead.</li>
-              <li><strong>Active vs. Dormant (Grounded in KOTOR's Module Stash):</strong> In v1, cells are strictly <strong>Active</strong> (the current live module stepping at 125 Hz) or <strong>Dormant</strong>—defined concretely as <strong>KOTOR's existing saved state for visited modules the party has left (<code>stash</code>)</strong>, giving Dormant cells a real Day-1 consumer! Multi-rate Simulation LOD (<code>tick_divider</code>, elapsed-time scaling) is <strong>cut from v1</strong>.</li>
-              <li><strong>Per-Cell Partitioning:</strong> Snapshots, persistent delta saves, and net interest management operate per cell cleanly once cells exist.</li>
+              <li><strong><code>CellId(pub u32)</code> in <code>sim_core</code>:</strong> Lives beside <code>SimId</code>; <code>Place::cell</code> and <code>Place::same_level</code> identify cells across re-entries, and <code>Mismatch::State</code> reports <code>(module, cell, tick)</code> on desync.</li>
+              <li><strong>Active vs. Dormant (Grounded in KOTOR's Module Stash):</strong> Active = the current live module stepping at 125 Hz; Dormant = visited modules held in <code>Snapshot::stash</code> (which now also move each cell's <code>mod_components</code> and <code>authority_components</code> across transitions). Multi-rate Simulation LOD stays <strong>cut from v1</strong>.</li>
+              <li><strong>Clean Pre-2B Migration:</strong> Old snapshots and saves assign stashed modules cells <code>0..n-1</code> and the active module cell <code>n</code>, while <code>first_party_hash</code> omits <code>next_cell</code> and <code>Place::cell</code> so converted equivalence stays bit-exact.</li>
             </ul>
           </div>
 
@@ -1161,7 +1156,7 @@
             <span class="badge amber">Deferred Track · Coords &amp; Nested Frames</span>
             <h3><code>origin_mm</code> Anchor &amp; Yaw-Only Spike #6 Limits</h3>
             <ul>
-              <li><strong>Cell <code>origin_mm: [i64; 3]</code> (Corrected Span):</strong> Carrying a 24-byte <code>[i64; 3]</code> millimetre anchor per <code>Cell</code> gives <strong><code>&plusmn;0.97 light-years</code></strong> (<code>1.95 ly</code> total, <code>&plusmn;9.22 &times; 10<sup>12</sup> km</code>) of deterministic coordinate reach with zero per-entity byte cost, while keeping local physics in <code>f32</code> metres. Multi-sector streaming sits on the Deferred Track.</li>
+              <li><strong>Cell <code>origin_mm: [i64; 3]</code> (Deferred Until Consumed):</strong> Deferred out of Phase 2B.1 because no current consumer reads sector anchors; when an open-world/space module arrives, adding 24 B/cell gives <strong><code>&plusmn;0.97 light-years</code></strong> (<code>1.95 ly</code> total, <code>&plusmn;9.22 &times; 10<sup>12</sup> km</code>) of deterministic coordinate reach with zero per-entity byte cost while keeping local physics in <code>f32</code> metres.</li>
               <li><strong>Nested Frames (Deferred + Scope Caveat):</strong> Moving child frames (starship interiors) are <em>not</em> locked in Phase 2B. Spike #6 proved only <strong>yaw-only (<code>+Z</code> vertical axis) rotation</strong> (<code>0.000001 m/s</code> handoff, camera-rel <code>f64</code> <code>ViewClock</code> endpoint promotion to prevent <code>587.96 m</code> crossing snaps); 3D 6DOF pitch/roll requires full deterministic quaternions/matrices and full 3D <code>&omega; &times; r</code> handoffs when a space-sim consumer exists.</li>
             </ul>
           </div>
@@ -1239,20 +1234,22 @@
           <p style="font-size:12px;color:var(--muted);margin:10px 0 0;"><strong>Phase Naming Note:</strong> Because Phase 2A.1 preserves <code>crates/sim/src/world/state.rs:710–776</code> verbatim for bit-exact <code>SIM_HASH</code>, systems such as <code>wander</code> (Phase 07 <code>WorldInteract</code>) and projectile <code>fly</code> (Phase 05 <code>ActionCombat</code>) sit in their exact legacy chain slots. Mod authors must anchor hooks to explicit <strong>system stage IDs</strong> in the system list above, not phase names.</p>
         </div>
 
-        <div class="callout cyan" style="margin-top:-6px;">
-          <div class="callout-title">First-Party Composable Extension Contracts &amp; Phase 2A.2 Gate ("Add 1 Force Power via SDK")</div>
-          <p style="font-size:13px;margin-bottom:8px;">Specs must define signatures, state bounds, and tie-breaking—not just registry names. Each hook receives a bounded mutable slice/command buffer, cannot mutate unrelated entities, and executes in deterministic <code>(priority: i16, mod_load_idx: u16, entry_id: InternId)</code> order. Extending closed enums (<code>Notice</code>/<code>Snapshot</code>) uses Phase 2B sparse sections so Phase 2A stays wire-compatible:</p>
+        <div class="callout emerald" style="margin-top:-6px;">
+          <div class="callout-title">Shipped Extension Contracts (Phase 2A.1/2A.2 PRs #1081, #1051, #1053 + Phase 2B.2/2B.3 PR #1109)</div>
+          <p style="font-size:13px;margin-bottom:8px;"><strong>Real-code insight from Phase 2A.1:</strong> instead of breaking <code>crates/sim</code> into separate L4 crates upfront (high rebase churn), Phase 2A.1 extracted <code>crates/sim_core</code> (<code>SimId</code>, <code>CellId</code>, <code>HookKey</code>, <code>HookList</code>, traits) + <code>data/sim-areas.json</code> area ownership enforcement while keeping <code>state.rs</code> order and <code>SIM_HASH</code> bit-exact. All <strong>7 composable hooks</strong> now ship across Phase 2A + 2B in deterministic <code>HookKey { priority, mod_index, entry }</code> order, proven by 3 real sample mods (<code>sith-bleed</code>, <code>storm-bolt</code>, <code>form-zero</code>):</p>
           <div class="table-wrap" style="margin-bottom:0;">
             <table>
               <thead>
-                <tr><th>Registry &amp; Host</th><th>Contract Signature</th><th>Allowed State Mutation</th><th>Tie-Break / Ordering Rule</th></tr>
+                <tr><th>Hook Trait &amp; WASM Export</th><th>Shipped In</th><th>Allowed State Mutation</th><th>Where It Runs</th></tr>
               </thead>
               <tbody>
-                <tr><td><code>PowerEffectRegistry</code><br>(<code>sim.abilities</code>)</td><td><code>fn apply(ctx: &amp;CastCtx, out: &amp;mut EffectCmds)</code></td><td>Write caster/target <code>ModEffectState</code> slots + spawn host-owned <code>StatusEntry</code>; no raw world access.</td><td>Keyed by <code>RecordId</code>; conflicts on same <code>PowerId</code> reject or last-wins by load order.</td></tr>
-                <tr><td><code>StatusEffectRegistry</code><br>(<code>sim.combat</code>)</td><td><code>fn tick(state: &amp;mut [u8], dt_ms: u32, out: &amp;mut StatDelta)</code></td><td>Mutates only its own fixed host component row + emits bounded <code>StatDelta</code> (def/save/speed).</td><td>Ticks in <code>(tick_priority, mod_load_idx, SimId)</code> order.</td></tr>
-                <tr><td><code>SaberMoveCatalog</code> &amp; <code>FeatModifierHook</code></td><td><code>fn eval_move(actor: &amp;ActorView, form: FormId) -&gt; MoveSpec</code></td><td>Read-only over actor/weapon stats + RuleBook; returns swing arc, cost, i-frame/hit windows.</td><td>Forms register by <code>FormId</code>; multiple <code>FeatModifierHook</code>s compose additively/multiplicatively in load order.</td></tr>
-                <tr><td><code>DamageHookChain</code><br>(<code>sim.combat</code>)</td><td><code>fn on_damage(ev: &amp;DamageCtx, acc: &amp;mut DamageMod)</code></td><td>Adjusts damage scale, resistance, or queues deferred status tag in <code>acc</code>; cannot despawn directly.</td><td>Strictly ordered by <code>(phase_hook, priority: i16, mod_load_idx)</code> across all mods.</td></tr>
-                <tr><td><code>AiTacticProvider</code><br>(<code>sim.ai</code>)</td><td><code>fn score(perception: &amp;AiView, out: &amp;mut Vec&lt;TacticBid&gt;)</code></td><td>Pure scoring over visible enemies/allies/cooldowns; emits scored <code>TacticBid</code>s using registered powers.</td><td>Highest utility score wins; exact score ties break by <code>(mod_load_idx, bid_tag)</code>.</td></tr>
+                <tr><td><code>DamageHook</code> / <code>kjk_on_damage</code></td><td>Phase 2A.2 / 2A.3 (+ 2B.3 comp writes)</td><td>Scales damage, attaches lasting effect, or queues target <code>CompWrite</code>s on non-parried hits.</td><td>Host / authority only.</td></tr>
+                <tr><td><code>StatusHook</code> / <code>kjk_tick</code></td><td>Phase 2A.2 / 2A.3 (batched 85/call)</td><td>Ticks lasting effects in batches and returns bounded <code>StatDelta</code> (vitality / Force points).</td><td>Host / authority only.</td></tr>
+                <tr><td><code>PowerHook</code> / <code>kjk_apply</code></td><td>Phase 2A.2 / 2A.3 (+ <code>powers/*.toml</code>)</td><td>Emits up to 8 bounded <code>EffectCmd</code>s for custom Force powers (<code>storm-bolt</code> sample).</td><td>Host / authority only.</td></tr>
+                <tr><td><code>TacticHook</code> / <code>kjk_score</code></td><td>Phase 2A.2 (PR #1051) / 2A.3</td><td>Pure AI scoring emitting <code>TacticBid</code>s; ties break deterministically by <code>HookKey</code>.</td><td>Host / authority only.</td></tr>
+                <tr><td><code>SaberMove</code> / <code>kjk_eval_move</code></td><td>Phase 2A.2 (PR #1053) / 2B.2 / 2B.3</td><td>Modifies move damage, swing time, block cost; reads <code>MoveActor::inputs</code> + <code>all_peers</code> components (never <code>authority_only</code>).</td><td><strong>Host + client prediction / rewind</strong> (<code>move_actors</code>, <code>sabers::sabers</code>).</td></tr>
+                <tr><td><code>ModAction</code> / <code>kjk_on_action</code></td><td>Phase 2B.2 (PR #1109, ABI v2)</td><td>Handles <code>Action::Mod</code> (tag <code>81</code>, max 64 B payload, pause-aware) with mod's shifted held bits; returns up to 8 <code>EffectCmd</code>s.</td><td>Host / authority only.</td></tr>
+                <tr><td><code>ComponentTick</code> / <code>kjk_component_tick</code></td><td>Phase 2B.3 (PR #1109, ABI v3)</td><td>Batched tick over a mod's own <code>ModComponentTables</code> rows (<code>most_component_rows(stride)</code> per 4 KiB call); mutates/removes rows + emits <code>StatDelta</code>.</td><td>Host / authority only.</td></tr>
               </tbody>
             </table>
           </div>
@@ -1260,33 +1257,30 @@
 
         <div class="grid-2">
           <div class="card">
-            <h3>Versioned Input Envelope v2 (VR Poses Deferred)</h3>
-            <pre><span class="kw">pub struct</span> <span class="ty">BaseInput</span> {
-    <span class="kw">pub</span> version: <span class="ty">u16</span>,            <span class="cm">// Wire version (VR poses added only when needed)</span>
-    <span class="kw">pub</span> angles: [<span class="ty">i16</span>; <span class="nb">3</span>],        <span class="cm">// Quantized view look</span>
-    <span class="kw">pub</span> move_axes: [<span class="ty">i8</span>; <span class="nb">3</span>],      <span class="cm">// Strafe, forward, vertical</span>
-    <span class="kw">pub</span> aim: [<span class="ty">i8</span>; <span class="nb">3</span>],            <span class="cm">// Crosshair offset</span>
-    <span class="kw">pub</span> hot_bits: <span class="ty">u64</span>,           <span class="cm">// Profile-allocated continuous bits</span>
-    <span class="kw">pub</span> extra_bits: <span class="ty">Option</span>&lt;<span class="ty">Box</span>&lt;[<span class="ty">u64</span>]&gt;&gt;, <span class="cm">// Overflow (0 B when &lt;= 64)</span>
-    <span class="kw">pub</span> cursor_ray: [<span class="ty">i16</span>; <span class="nb">4</span>],    <span class="cm">// Tactical/RTwP screen ray</span>
-    <span class="cm">// Deferred Track: Versioned TrackedPoses extension only when a VR module lands</span>
+            <span class="badge emerald">Shipped in Phase 2B.2 (PR #1109)</span>
+            <h3>Actual Input Design: <code>Command::extra: u64</code> + <code>Action::Mod</code></h3>
+            <pre><span class="cm">// Shipped in crates/sim/src/input.rs (Command stays Copy, 0 heap alloc!)</span>
+<span class="kw">pub struct</span> <span class="ty">Command</span> {
+    <span class="cm">// Existing fields untouched (avoids ~600-line churn across 140 files):</span>
+    <span class="kw">pub</span> angles: [<span class="ty">i16</span>; <span class="nb">3</span>],
+    <span class="kw">pub</span> forward: <span class="ty">i8</span>, <span class="kw">pub</span> right: <span class="ty">i8</span>, <span class="kw">pub</span> up: <span class="ty">i8</span>,
+    <span class="kw">pub</span> buttons: <span class="ty">u16</span>, <span class="kw">pub</span> holds: <span class="ty">u8</span>,
+    <span class="kw">pub</span> weapon: <span class="ty">u8</span>, <span class="kw">pub</span> force: <span class="ty">u16</span>, <span class="kw">pub</span> reply: <span class="ty">u8</span>, <span class="kw">pub</span> aim: [<span class="ty">i8</span>; <span class="nb">3</span>],
+    <span class="cm">// New in 2B.2 (varint in replay/snapshot; net mask bit 10; host carry_extra):</span>
+    <span class="kw">pub</span> extra: <span class="ty">u64</span>,   <span class="cm">// bits 0..16 first-party (vehicles); bits 16..64 mods (48 cap)</span>
 }
 
-<span class="cm">// Discrete / edge-triggered mod inputs use 0 continuous bits:</span>
-<span class="kw">pub struct</span> <span class="ty">ModAction</span> {
-    <span class="kw">pub</span> mod_id: <span class="ty">InternId</span>,
-    <span class="kw">pub</span> action_id: <span class="ty">u16</span>,
-    <span class="kw">pub</span> payload: <span class="ty">SmallVec</span>&lt;[<span class="ty">u8</span>; <span class="nb">64</span>]&gt;,
-}</pre>
+<span class="cm">// Discrete / pause-aware mod actions (wire tag 81; tags 76..=80 free for PR #883):</span>
+<span class="ty">Action::Mod</span> { <span class="nb">mod_index</span>: <span class="ty">u16</span>, <span class="nb">tag</span>: <span class="ty">u16</span>, <span class="nb">payload</span>: <span class="ty">Vec</span>&lt;<span class="ty">u8</span>&gt; } <span class="cm">// max 64 B</span></pre>
           </div>
 
           <div class="card">
-            <h3>Solving the Global 64-Bit Limit (Per-Profile Allocation)</h3>
+            <span class="badge cyan">Real-Code Insight · Why We Dropped <code>BaseInput</code> Rewrite</span>
+            <h3>Per-Profile <code>[inputs.&lt;id&gt;]</code> &amp; Controls Integration</h3>
             <ul>
-              <li><strong>No Global <code>u64</code> Bitset Across All Mods:</strong> At profile mount, the resolver collects all declared continuous/held actions from enabled mods' <code>inputs.toml</code> in canonical load order.</li>
-              <li><strong>Fast Hot Bank + Transparent Overflow:</strong> Slots <code>0..64</code> pack into <code>hot_bits: u64</code> (prioritizing base experience movement/attack/block inputs). If a massive modpack exceeds 64 held inputs, slots <code>64+</code> spill cleanly into <code>extra_bits</code> (zero wire bytes for normal profiles!).</li>
-              <li><strong>Discrete Actions Cost Zero Bits:</strong> Toggles, ability bar clicks, RP emotes, and pause/menu actions emit reliable <code>ModAction</code> messages rather than consuming continuous per-tick input bits.</li>
-              <li><strong>Versioned Growth Without Bloat:</strong> Carrying <code>version: u16</code> lets future VR modules add quantized <code>TrackedPoses</code> in a clean minor/major input bump without locking speculative pose structs before any OpenXR module exists.</li>
+              <li><strong>Zero 140-File Churn &amp; <code>Command: Copy</code> Preserved:</strong> Replacing <code>buttons</code>/<code>holds</code> with a heap-boxed overflow bitset would have rewritten ~600 lines across ~140 files for no real gain. Adding <code>Command::extra: u64</code> keeps <code>Command: Copy</code>, adds only 1 varint byte when zero, reserves 16 bits for future first-party inputs (vehicles), and allocates <strong>48 held bits</strong> to mods in profile load order (mount refuses profiles over 48 naming the mods).</li>
+              <li><strong>No Redundant Per-Command <code>version: u16</code>:</strong> Snapshots, replays, flight recorder (v3), and network protocol (v16) already version their whole streams; per-command version headers would waste 2 B on every tick.</li>
+              <li><strong>Three Input Kinds in <code>mod.toml</code>:</strong> <code>[inputs.&lt;id&gt;]</code> declares <code>held</code> (bit in <code>Command::extra</code>, shifted down to bit 0 per mod in <code>MoveActor::inputs</code> / <code>ActionCtx::inputs</code>), <code>cast</code> (casts a named Force power), or <code>action</code> (sends <code>Action::Mod</code> with <code>tag</code> and <code>during_pause</code>), all rebindable under <code>modkey.&lt;mod&gt;.&lt;input&gt;</code> on the Controls screen.</li>
             </ul>
           </div>
         </div>
@@ -1302,42 +1296,42 @@
         </div>
 
         <div class="callout rose">
-          <div class="callout-title">Critical Rollback Invariant: Complete Post-Init Reset &amp; Host-Only Tier-2 State</div>
-          <p><code>FullRollback</code> rewinds up to 400 ms (50 ticks at 125 Hz) and replays from a restored snapshot. <strong>Any mutable state kept inside WASM linear memory, mutable WASM <code>global</code>s, or mutable <code>table</code>s is invisible to the host</strong>—causing silent co-op desyncs.</p>
+          <div class="callout-title">Production WASM Contract (Shipped in Phase 2A.3 PRs #1055/#1060/#1063 &amp; Phase 2B.3 PR #1109)</div>
+          <p><code>FullRollback</code> client prediction rewinds up to 400 ms (50 ticks at 125 Hz) and replays from a restored snapshot (running <code>SaberMove</code> hooks on predicted ticks; the other 6 hooks run on the authority only). <strong>Any mutable state kept inside WASM linear memory or mutable <code>global</code>s is invisible to the host</strong>—causing silent co-op desyncs.</p>
           <ul>
-            <li><strong>Complete Post-Init Reset (Memory + Globals + Tables):</strong> Following peer review #2 and Spike #8 (<code>966aa0578</code>), resetting linear memory alone leaks WASM mutable <code>global</code>s and indirect <code>table</code>s (<code>9a4e91b075f15129 != 0132ac7192f9f510</code>). Because Wasmtime 29 can only inspect <em>exported</em> globals/tables—and <code>rustc</code> leaves <code>__stack_pointer</code> and <code>__indirect_function_table</code> unexported by default—SDK builds export them (<code>--export=__stack_pointer --export-table</code>) and a load-time <code>wasmparser</code> validator rejects any module with unexported mutable globals or tables. The host runs <code>init_post_load()</code> once, snapshots linear memory + exported globals + table slots, and restores all three in <strong><code>+0.05–0.14 &mu;s/tick</code></strong> on top of 64 KiB <code>memcpy</code> reset (<code>+1.89 &mu;s/tick</code> @ 160A; <code>BIT-EXACT</code> convergence <code>fc0978be7ee50c35</code>) <code>[Measured · Spike #8]</code>.</li>
-            <li><strong>Hot ABI Verdict (Spike #8 Proof):</strong> Canonical WIT Component <code>list&lt;T&gt;</code> marshaling costs <strong><code>152.08 &mu;s/tick</code> (<code>20.13&times;</code> Native)</strong> at 160 actors vs. flat batched <code>#[repr(C)]</code> linear memory at <strong><code>22.05 &mu;s/tick</code> (<code>2.92&times;</code> Native)</strong>. Spec v2.3 mandates <strong>batched linear memory for 125 Hz hot ticks</strong> and reserves WIT solely for cold registration &amp; mod-to-mod RPCs.</li>
-            <li><strong>Data-Driven Base-Game WASM Choice:</strong> Phase 2A.3 implements the Wasmtime host core and measures one real ported subsystem across Windows/Linux/macOS; whether to keep it permanently WASM in the base game (vs. optional mod-only host) is decided from Phase 2A.3's measured cost.</li>
-            <li><strong>Deterministic Fuel Exhaustion:</strong> Every peer enforces the identical per-phase Wasmtime fuel budget. On exhaustion, the guest traps deterministically, the host discards uncommitted phase mutations, and logs <code>ModFault::FuelExhausted</code>.</li>
+            <li><strong>Pinned Wasmtime 51.0.1 + Immutable Tables Insight (PR #1055):</strong> Production <code>crates/wasm_host</code> pins <code>wasmtime = "=51.0.1"</code> (<code>cranelift</code> + <code>runtime</code> only; no WASI, no component model, no pooling allocator) and <code>wasmparser = "=0.263.0"</code>, with <code>WASM2 - SIMD</code>, <code>cranelift_nan_canonicalization(true)</code>, <code>memory_init_cow(false)</code>, and <code>WASM_STACK_BYTES = 512 KiB</code>. Rather than copying indirect tables every call, <code>wasm_host::validate</code> <strong>forbids all table-mutating and passive-segment instructions</strong> (<code>table.set/fill/copy/grow/init</code>, <code>elem.drop</code>, <code>memory.init</code>, <code>data.drop</code>) and rejects unexported mutable globals (max 16). After <code>init_post_load()</code>, the host flips <code>Limits.started = true</code> (trapping further growth) and resets only linear memory + exported mutable globals before each dirty call.</li>
+            <li><strong>Base Game Stays 100% Native Rust (PR #1063, <code>docs/wasm-host-findings.md</code>):</strong> Production 4-machine evaluation settled the 5% rule: no first-party subsystem moves to WASM because (1) <code>combat::effects::settle</code> mutates faction/Fury/Force state that status hooks cannot express, (2) the <code>2.2–3.5%</code> percentage came from a heavy 1,154 &mu;s colliding scene whereas +6–17 &mu;s over native is 9–25% of a light 69.4 &mu;s step, and (3) keeping the base game native delivers <strong>zero unmodded slowdown in <code>dist</code></strong> (<code>-0.7%</code> @ 40A, <code>-1.4%</code> @ 160A).</li>
+            <li><strong>Deterministic Fuel Only — No Per-Call Wall Clock (PR #1063):</strong> Every call receives <code>CALL_FUEL = 1_000_000</code> (~45 &mu;s runaway cap on M4 Pro, &gt;700&times; headroom over real hooks). Early per-call <code>Instant::now()</code> timing slowed hot calls and was removed; fuel alone bounds execution identically across peers.</li>
+            <li><strong>Flat Batched 4 KiB I/O Buffer (<code>ABI_VERSION = 3</code>):</strong> Status ticks batch up to <code>85</code> entries/call; Phase 2B.3's <code>kjk_component_tick</code> batches up to <code>most_component_rows(stride)</code> rows/call (<code>169</code> rows @ 8 B, <code>84</code> rows @ 32 B), running <code>sith-bleed</code> in <strong><code>2.06 &mu;s/step</code></strong> at 160 chars (and <strong><code>8.32 &mu;s/step</code></strong> for 3 mods &times; 32 B = 9 chunks at the full 96 B/char combined cap!).</li>
           </ul>
         </div>
 
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Tier</th><th>Authoring Surface</th><th>State Storage (Host-Only Rule)</th><th>Runtime &amp; Safety</th><th>Measured Cost &amp; Caveats</th></tr>
+              <tr><th>Tier</th><th>Authoring Surface</th><th>State Storage (Host-Only Rule)</th><th>Runtime &amp; Safety</th><th>Measured Production Cost</th></tr>
             </thead>
             <tbody>
               <tr>
-                <td><span class="badge emerald">Tier 1 · Data</span></td>
-                <td><code>*.rec.toml</code>, <code>rules/*.toml</code>, <code>ui_patches/</code>, <code>inputs.toml</code>, legacy 2DA/GFF/HoloPatcher</td>
+                <td><span class="badge emerald">Tier 1 · Data (Shipped)</span></td>
+                <td><code>*.rec.toml</code>, <code>rules/*.toml</code>, <code>powers/*.toml</code>, <code>styles/*.toml</code>, <code>[inputs.*]</code>, <code>[components.*]</code>, legacy 2DA/GFF/HoloPatcher</td>
                 <td>Host <code>RecordDB</code> &amp; <code>Arc&lt;RuleBook&gt;</code></td>
-                <td>Parsed at profile mount; validated by strict schema.</td>
-                <td>End-to-end Phase 0 <code>RuleBook</code> (PR <code>#973</code>; <code>183ccc5e5</code>) in <code>SimWorld::step</code>: <strong><code>+0.7–1.5%</code> @ 40A / <code>+2.2–3.8%</code> @ 160A</strong> wanderers; within noise on 40–64 seats <code>[Measured · Phase 0B]</code>.</td>
+                <td>Parsed at profile mount; validated by <code>kjk mod check --strict</code>.</td>
+                <td>Phase 0 <code>RuleBook</code> (PR <code>#973</code>) + Phase 2A (PR <code>#1063</code>): <strong><code>-0.7%</code> @ 40A / <code>-1.4%</code> @ 160A</strong> in players' <code>dist</code> build; Phase 2B unmodded <code>release</code> step: <strong><code>+0.6%</code> @ 40A / <code>+0.9%</code> @ 160A</strong>.</td>
               </tr>
               <tr>
-                <td><span class="badge cyan">Tier 2 · Scripts</span></td>
-                <td>Compiled NWScript (<code>.ncs</code>) + KJK Event Script (Luau/Rhai inside WASM)</td>
-                <td><strong>Host KV / Component Tables ONLY:</strong> Neither option (a) Authority-Only nor (b) Stateless callbacks ever serializes an interpreter heap into <code>KJKV</code> (saving VM heaps breaks on mod/VM changes).</td>
-                <td>Post-init VM state captured after script load so scripts stay loaded while per-call transient state resets cleanly.</td>
-                <td>Budget-capped microseconds per event <code>[Target · Unmeasured]</code></td>
+                <td><span class="badge cyan">Tier 2 · Scripts (NWScript Live · Luau/Rhai Ph 4)</span></td>
+                <td>Compiled NWScript (<code>.nss &rarr; .ncs</code> live in Phase 1 PR #1031) + future KJK Event Script (Luau/Rhai in Phase 4)</td>
+                <td><strong>Host KV / Component Tables ONLY:</strong> Never serializes a Tier-2 VM heap into <code>KJKV</code>.</td>
+                <td>NWScript runs on authority via <code>script_ncs</code>; Phase 4 Luau/Rhai uses post-init reset.</td>
+                <td>In-house <code>.nss &rarr; .ncs</code> compiler shipped in Phase 1; Luau/Rhai unmeasured (Phase 4).</td>
               </tr>
               <tr>
-                <td><span class="badge violet">Tier 3 · Systems</span></td>
-                <td>Rust / Zig / C++ compiled to <strong>WASM</strong> (flat batched ABI for hot 125 Hz paths; WIT for cold/inter-mod RPC)</td>
-                <td>Host-owned <code>Fixed(N)</code> &amp; <code>CappedBuf(Max)</code> schemas (registration-capped); guest mem/globals/tables reset post-init.</td>
-                <td>Wasmtime AOT + NaN canonicalization + no WASI clock/FS/net + <code>kjk:math</code> trig imports + <code>.cwasm</code> disk cache.</td>
-                <td><strong>Real KJK Effects + Damage Port (Spike #8, M4 Pro):</strong> Batched WASM w/ NaN+fuel+reset = <code>4.67 &mu;s</code> @ 40A (<code>4.52&times;</code> Nat), <strong><code>22.05 &mu;s</code> @ 160A (<code>2.92&times;</code> Nat)</strong>; 2 simultaneous mods + reset = <code>55.00 &mu;s</code> @ 160A. Avoid WIT <code>list&lt;T&gt;</code> on hot paths (<code>152.08 &mu;s</code> = <code>20.13&times;</code> Nat).</td>
+                <td><span class="badge violet">Tier 3 · Sim WASM (Shipped 2A.3 &amp; 2B.3)</span></td>
+                <td><code>no_std</code> Rust compiled to <code>wasm32-unknown-unknown</code> depending solely on zero-dep <code>mod_abi</code> (<code>ABI_VERSION = 3</code>, <code>kjk_abi_version</code>)</td>
+                <td>Host-owned <code>ModComponentTables</code>: <code>size = 1..=64</code> fixed or <code>max = 1..=512</code> variable; <code>all_peers</code> (32/96 B caps) or <code>authority_only</code> (512 B cap).</td>
+                <td>Wasmtime 51.0.1 Cranelift + NaN canon + <code>kjk</code> trig imports + disk cache <code>wasm/module-v2</code> + <code>CALL_FUEL = 1M</code> + immutable tables.</td>
+                <td><strong>Production 2A.3 / 2B.3 (M4 Pro):</strong> KOTOR 2 <code>sith-bleed</code> step = <strong><code>97.6 &mu;s</code></strong> (<code>-0.1%</code> vs no hooks); <code>kjk_component_tick</code> @ 160 bleeding chars = <strong><code>2.06 &mu;s/step</code></strong> (1 chunk); 3 mods &times; 32 B @ 160 chars (9 chunks) = <strong><code>8.32 &mu;s/step</code></strong>.</td>
               </tr>
             </tbody>
           </table>
@@ -1345,36 +1339,37 @@
 
         <div class="grid-2">
           <div class="card">
-            <h3>Ergonomic Host-Owned State (Fixed + Variable Buffers)</h3>
-            <p style="font-size:13px;">To overcome fixed-struct limits (queues, AI plans, inventories, path caches) without hidden WASM globals, the SDK provides derive macros over host-owned fixed and bounded buffers:</p>
-            <pre><span class="cm">// Declared by mod, allocated &amp; rolled back by kjk_sim_core</span>
-<span class="kw">#[derive(KjkComponent)]</span>
-<span class="kw">#[kjk(id = "rtwp:action_queue", net = "AllPeers")]</span>
-<span class="kw">pub struct</span> <span class="ty">ActionQueue</span> {
-    <span class="kw">pub</span> round_timer_ms: <span class="ty">u16</span>,
-    <span class="kw">pub</span> entries: <span class="ty">CappedList</span>&lt;<span class="ty">QueuedAction</span>, <span class="nb">4</span>&gt;, <span class="cm">// Max 4 slots</span>
-}
+            <span class="badge emerald">Shipped in Phase 2B.3 (PR #1109)</span>
+            <h3>Host-Owned Components (<code>mod.toml</code> + <code>mod_abi</code> LE Helpers)</h3>
+            <p style="font-size:13px;">Phase 2B.3 intentionally left out a <code>mod_derive</code> proc-macro crate in favor of explicit <code>mod.toml</code> declarations and zero-dependency little-endian helpers (<code>read_u32_le</code>, <code>write_u32_le</code>, <code>read_u64_le</code>, <code>write_u64_le</code>) in <code>mod_abi</code>:</p>
+            <pre><span class="cm"># samples/mods/sith-bleed/mod.toml (frees the poison lasting-effect slot!)</span>
+<span class="kw">[capabilities]</span>
+<span class="nb">wasm</span> = <span class="kw">true</span>
+<span class="nb">inputs</span> = <span class="kw">true</span>
+<span class="nb">components</span> = <span class="kw">true</span>
 
-<span class="kw">#[derive(KjkComponent)]</span>
-<span class="kw">#[kjk(id = "ai:nav_plan", net = "AuthorityOnly")]</span>
-<span class="kw">pub struct</span> <span class="ty">NavPathCache</span> {
-    <span class="kw">pub</span> waypoints: <span class="ty">CappedBuf</span>&lt;<span class="nb">512</span>&gt;, <span class="cm">// Saved in KJKV, 0 B on wire</span>
-}</pre>
+<span class="kw">[components.bleed]</span>
+<span class="nb">size</span> = <span class="nb">8</span>                 <span class="cm"># Fixed(1..=64) XOR max = 1..=512 (Variable)</span>
+<span class="nb">sync</span> = <span class="st">"all_peers"</span>       <span class="cm"># "all_peers" (<=32B/mod, <=96B total) | "authority_only" (<=512B)</span>
+
+<span class="kw">[wasm.hooks]</span>
+<span class="nb">kjk_on_damage</span> = <span class="nb">0</span>        <span class="cm"># attaches 8 B bleed row on spell hit; boosts saber dmg</span>
+<span class="nb">kjk_component_tick</span> = <span class="nb">0</span>   <span class="cm"># deals -400 vitality/s, sets COMP_FLAG_REMOVE at end_ms</span></pre>
           </div>
 
           <div class="card">
-            <h3>Batched WIT Interface &amp; Mod-to-Mod APIs</h3>
-            <pre><span class="kw">package</span> <span class="ty">kjk:sim@0.1.0</span>;
-
-<span class="kw">interface</span> <span class="ty">host-services</span> {
-    <span class="cm">// Host trig saves 3.57 us/tick @ 160 actors under NaN canon [Measured · Spike #2 toy loop]</span>
-    <span class="nb">sin-cos</span>: <span class="kw">func</span>(rad: <span class="ty">f32</span>) -&gt; <span class="ty">tuple</span>&lt;<span class="ty">f32</span>, <span class="ty">f32</span>&gt;;
-    <span class="nb">next-u32</span>: <span class="kw">func</span>(stream: <span class="ty">rng-stream</span>) -&gt; <span class="ty">u32</span>;
-    <span class="nb">trace-batch</span>: <span class="kw">func</span>(cell: <span class="ty">cell-id</span>, rays: <span class="ty">list</span>&lt;<span class="ty">trace-req</span>&gt;) -&gt; <span class="ty">list</span>&lt;<span class="ty">trace-hit</span>&gt;;
-    <span class="nb">sample-pose-sockets</span>: <span class="kw">func</span>(reqs: <span class="ty">list</span>&lt;<span class="ty">pose-req</span>&gt;) -&gt; <span class="ty">list</span>&lt;<span class="ty">mat4</span>&gt;;
+            <span class="badge cyan">Host Imports (Now) &amp; Cold WIT RPC (Phase 4)</span>
+            <h3>Deterministic Host Trig Now · Mod-to-Mod WIT Later</h3>
+            <pre><span class="cm">// Live today in crates/wasm_host/src/host.rs (module "kjk"):</span>
+<span class="cm">// Finite-guarded deterministic trig backed by crates/collision::trig</span>
+<span class="kw">extern</span> <span class="st">"C"</span> {
+    <span class="kw">fn</span> <span class="nb">sin_cos_deg</span>(deg: <span class="ty">f32</span>) -&gt; <span class="ty">u64</span>;
+    <span class="kw">fn</span> <span class="nb">sin_cos</span>(rad: <span class="ty">f32</span>) -&gt; <span class="ty">u64</span>;
+    <span class="kw">fn</span> <span class="nb">atan2_deg</span>(y: <span class="ty">f32</span>, x: <span class="ty">f32</span>) -&gt; <span class="ty">f32</span>;
 }
 
-<span class="cm">// Mods can also export WIT interfaces for other mods to call!</span>
+<span class="cm">// Phase 4 (Cold Mod-to-Mod WIT RPC — never on 125 Hz hot ticks):</span>
+<span class="kw">package</span> <span class="ty">kjk:sim@0.1.0</span>;
 <span class="kw">interface</span> <span class="ty">quest-framework</span> {
     <span class="nb">advance-stage</span>: <span class="kw">func</span>(quest: <span class="ty">intern-id</span>, stage: <span class="ty">u16</span>) -&gt; <span class="ty">bool</span>;
 }</pre>
@@ -1412,19 +1407,20 @@
 
         <div class="grid-2">
           <div class="card">
-            <span class="badge cyan">Per-Mod Desync &amp; MAX_DATAGRAM Protection</span>
-            <h3>Registration Caps + Send-Rate Throttling</h3>
+            <span class="badge emerald">Shipped in Phase 2B.3 &amp; 2B.4 (PR #1109 · Protocol v16)</span>
+            <h3>Hashed <code>Parts</code> Layout, Desync Attribution &amp; Measured Caps</h3>
             <ul>
-              <li><strong>Per-Mod Desync Attribution:</strong> Each <code>ComponentSection</code> computes its own BLAKE3 digest per <code>(cell_id, mod_id, component_id)</code>. Spike #8 verified pinpointing the exact diverged mod (<code>mod-sith-bleed</code>), component, and tick while untouched mods stay identical.</li>
-              <li><strong>Fixed Datagram Limit (<code>MAX_DATAGRAM = 1,120 B</code>):</strong> Rejecting an 8 KiB/cell fault mid-fight breaks large battles (a 64 B component &times; 160 actors = 10 KiB!). Instead: <strong>(a)</strong> enforce per-entity schema byte caps at <strong>registration/mount time</strong> (startup reject, never a mid-fight crash), and <strong>(b)</strong> when a crowded cell's delta exceeds its per-tick datagram share, <strong>gracefully reduce send frequency</strong> for lower-priority mod sections rather than faulting.</li>
+              <li><strong>Inside Hashed <code>Parts</code> (Not After <code>Stash</code>):</strong> Phase 2B.3 discovered that placing <code>mod_components</code> after <code>stash</code> would omit them from <code>Snapshot::hash</code> and wire deltas. Instead, <code>all_peers</code> sections sit <strong>inside</strong> hashed <code>Parts</code> (XOR-delta + LZ4 synced), <code>authority_only</code> sections live in <code>Snapshot::encode()</code> only (0 B on wire, omitted from <code>Parts::hash</code>), and dormant cell sections live inside <code>Stashed</code>.</li>
+              <li><strong>Per-Mod Desync Attribution (Shipped):</strong> Each section carries an 8-byte BLAKE3 digest; <code>Announcement::component_digests</code>, <code>CodecError::Check { corrupt_components }</code>, and <code>ClientStats::component_desyncs</code> (logged to <code>net.json</code>) pinpoint <code>(mod_id, component_id, cell, tick)</code>.</li>
+              <li><strong>Mount Caps &amp; Measured LAN Bandwidth (2B.4):</strong> Mount enforces <strong><code>32 B/entity</code> per mod</strong> (<code>all_peers</code>), <strong><code>96 B/entity</code> combined</strong> (<code>all_peers</code>), and <strong><code>512 B/entity</code></strong> (<code>authority_only</code>), with rate-limited <code>ServerEvent::ModComponentBudget</code> warnings above <code>1,024 B/frame</code>. Measured on 3-player LAN (125 Hz sim / 62.5 Hz snaps, 0 check failures): Sith Bleed on 20 chars adds <strong><code>+0.03 KB/s</code></strong> (<code>100%</code> single-MTU); 1 mod &times; 32 B @ 160 chars every tick adds <code>+366.81 KB/s</code> (<code>7.10</code> frags/frame, 0 reliable fallbacks); <strong>3 mods &times; 32 B (full 96 B cap) @ 160 chars every tick spills 100% onto the 256 KB/s reliable channel</strong> (<code>rel_deltas = 770</code>, degrading delivery from 62.5 Hz to ~8.8 Hz). Per-section throttling stays deferred to owner sign-off.</li>
             </ul>
           </div>
           <div class="card">
-            <span class="badge emerald">Handshake Scope &amp; Standalone Net Track</span>
-            <h3>Sim-Only Digest · Later Dedicated Server</h3>
+            <span class="badge cyan">Phase 3.0 &amp; 3.1 (Spiked) · Handshake &amp; Net Decoupling</span>
+            <h3>Sim-Only Digest Caveats · Decoupled <code>AppNotice</code>/<code>ModNotice</code></h3>
             <ul>
-              <li><strong>Sim-Only Multiplayer Handshake:</strong> Handshakes compare ordered <code>[(sim_mod_id, version, blake3)]</code> + <code>RuleBook::edition()</code>. <strong>Client-side view, HUD, audio, and texture mods are excluded</strong>—players run different UI/view mods without breaking co-op compatibility. Commercial installs are verified locally and never transmitted.</li>
-              <li><strong>Standalone / Later Net Track:</strong> <code>kjk-server</code> (persistent dedicated worlds) and extra <code>NetPolicy</code> modes (<code>InputBufferedAuthoritative</code>, <code>PerSeatInterestAndVisibility</code>) have no real consumer in KJK today and ship only when an RTwP/open-world consumer requires them.</li>
+              <li><strong>Sim-Only Handshake Insights (Phase 3 Spike #2):</strong> Auditing <code>collision_odyssey</code> proved it reads <strong>both <code>.mdl</code> and <code>.mdx</code></strong> (plus <code>TXI</code>/<code>TPC</code> <code>blending additive</code>). Phase 3.0 therefore keeps <code>.mdl</code> + <code>.mdx</code> in the sim handshake, excludes textures/audio/UI/docs/source (saving <code>85.8%</code> of <code>sith-bleed</code> bytes and <code>25.0%</code> / <code>92.9 MiB</code> of KOTOR 2 Workshop bytes), adds missing explicit digests for <code>powers/*.toml</code>, <code>styles/*.toml</code>, and <code>[wasm]</code> hook/rule/row metadata, and relies on <code>Announcement::check</code> (<code>Mismatch::Collision</code>) if a texture ever alters additive collision—matching the existing <code>dialog.tlk</code> / <code>streamwaves/</code> contract.</li>
+              <li><strong>Net Decoupling (Phase 3.1, Protocol v17):</strong> Drops <code>session</code> from <code>crates/net/Cargo.toml</code> (14 refs in 5 files), moves KOTOR messages <code>11/12/15/16..=20</code> (plus PR #883's <code>21..=22</code>) into <code>crates/session</code> codecs over <code>AppNotice</code> + <code>AppLobby</code> (+2 B/discrete message, 0 B on snapshots), and adds <code>ModNotice</code> (tag <code>24</code>, max 256 B). <code>kjk-server</code> and extra <code>NetPolicy</code> modes stay on the Standalone Track.</li>
             </ul>
           </div>
         </div>
@@ -1461,33 +1457,33 @@
         </div>
 
         <div class="callout cyan">
-          <div class="callout-title">View-Side Mod API (<code>view_wasm</code> / Client-Only · Never Synced Over Net)</div>
-          <p style="font-size:13px;margin-bottom:8px;">Because view modules read <code>PresentedSnapshot</code> + <code>ModNotice</code> without touching <code>SimWorld</code> or sim RNG, two co-op peers can run different HUD/camera/audio mods in the same session:</p>
+          <div class="callout-title">View-Side Mod API (<code>view_wasm</code> / Client-Only · Spiked on Wasmtime 51.0.1 for Phase 3.4)</div>
+          <p style="font-size:13px;margin-bottom:8px;">Because view modules read <code>PresentedSnapshot</code> + <code>ModNotice</code> without touching <code>SimWorld</code> or sim RNG, two co-op peers can run different HUD/camera/audio mods in the same session. <strong>Phase 3 Spike #5</strong> benchmarked real <code>wasm32-unknown-unknown</code> view guests on Wasmtime 51.0.1 (160 entities + 160 components + 24 outputs) and settled the execution model: <strong>stateful <code>Store</code> + Hybrid ABI (batched read hostcalls + typed quota-enforced output hostcalls) sharing <code>wasm_host</code>'s <code>Engine</code></strong> runs in <strong><code>0.91 &mu;s/frame</code></strong> (5,466 fuel) vs <code>7.80 &mu;s/frame</code> for per-entity hostcalls (8.6&times; slower) and <code>14.44 &mu;s/frame</code> for stateless 1.06 MiB stack reset (+13.67 &mu;s/frame). View guests reset from <code>Image</code> only on <code>SceneSwap</code> or trap/fuel fault (<code>24.15 &mu;s</code> recovery, <code>VIEW_FRAME_FUEL = 2_000_000</code>):</p>
           <div class="grid-2" style="margin-bottom:0;">
             <div>
-              <strong style="font-size:12.5px;color:var(--cyan);">Strictly Read-Only Inputs</strong>
+              <strong style="font-size:12.5px;color:var(--cyan);">Strictly Read-Only Inputs (Batched Read Hostcalls)</strong>
               <ul style="font-size:12.8px;margin-bottom:0;">
-                <li><strong><code>PresentedSnapshot</code> + View-Readable Sections:</strong> Read interpolated core transforms plus mod <code>ComponentSection</code>s tagged <code>net/view = "ViewReadable"</code>.</li>
-                <li><strong><code>Notice</code> / <code>ModNotice</code> Streams &amp; <code>ViewClock</code>:</strong> Subscribe to discrete sim events (sabers, hits, proximity speech) and subframe interpolation <code>alpha</code>.</li>
+                <li><strong><code>PresentedSnapshot</code> + <code>all_peers</code> Components:</strong> Read interpolated core transforms plus <code>Snapshot::mod_components</code> (already replicated in Phase 2B.3; <code>authority_only</code> stays invisible).</li>
+                <li><strong><code>ModNotice</code> Streams &amp; <code>ViewClock</code>:</strong> Subscribe to discrete sim events (Phase 3.1) and subframe interpolation <code>alpha</code> / <code>dt_secs</code>.</li>
               </ul>
             </div>
             <div>
-              <strong style="font-size:12.5px;color:var(--emerald);">Presentation Outputs Only</strong>
+              <strong style="font-size:12.5px;color:var(--emerald);">Presentation Outputs Only (Quota-Enforced Hostcalls)</strong>
               <ul style="font-size:12.8px;margin-bottom:0;">
-                <li><strong><code>CameraRig</code>, <code>VfxEmitter</code> &amp; <code>AudioTrigger</code>:</strong> Register chase/isometric/lock-on camera offsets, custom particles/trails, and <code>kira</code> spatial audio cues.</li>
-                <li><strong><code>UiDataBus</code> &amp; Intents:</strong> Push values into <code>kjk.ui.odyssey</code> <code>ui_patches</code> (or future panels) and emit user actions back toward Phase 01 as reliable <code>ModAction</code> requests.</li>
+                <li><strong><code>CameraRig</code>, <code>VfxEmitter</code> &amp; <code>AudioTrigger</code>:</strong> Additive/override camera offsets in <code>play_view::place_camera</code> (yielding to photo/fixed cam), existing VFX queues (<code>HookVisuals</code>, <code>combat_fx::Added</code>, <code>BlasterShots.pulses</code>, <code>saber_marks::Cuts</code>), and <code>kira</code> <code>sound::{Now, Cues, Loops, Hush}</code>.</li>
+                <li><strong><code>UiDataBus</code> &amp; <code>Action::Mod</code> Intents:</strong> Push namespaced values (<code>mod.&lt;id&gt;.&lt;key&gt;</code>) into declarative <code>ui/*.toml</code> bindings and emit validated <code>Action::Mod</code> (Phase 2B.2 tag 81, max 64 B) into <code>loot::Outgoing</code>.</li>
               </ul>
             </div>
           </div>
         </div>
 
         <div class="callout amber">
-          <div class="callout-title">What PR #843 (UI Design Reference) Already Gives Phase 3, and What Phase 3 Must Change</div>
-          <p style="font-size:13px;margin-bottom:8px;">PR #843 builds the first version of the UI patches as first-party tooling. A layout file in <code>data/ui/layouts</code> is a TOML file that either changes a KOTOR layout or builds a new one from KOTOR's parts. It can change a control, add one, or remove one with <code>remove = true</code>. It is read into the same structure as a <code>.gui</code>, so the painter, the control trees and the UI catalogue treat both the same way. The HUD and every layer drawn over play are built by the ui crate through one call, <code>OverPlay::compose</code>, which is where a <code>replaces = ["ui.hud"]</code> capability would hook in. The control trees, <code>kjk gui list --json</code> and the in-game catalogue with its agent bridge are an early version of the UI workspace of <code>kjk-studio</code> (§10). Phase 3 builds on these instead of starting over. Three parts of PR #843 do not fit this spec yet, and Phase 3 must change them:</p>
+          <div class="callout-title">What PR #843 (UI Design Reference) Already Gives Phase 3, and What Phase 3 Audits Found Must Change</div>
+          <p style="font-size:13px;margin-bottom:8px;">PR #843 builds the first version of the UI patches as first-party tooling. A layout file in <code>data/ui/layouts</code> is a TOML file that either changes a KOTOR layout or builds a new one from KOTOR's parts. It can change a control, add one, or remove one with <code>remove = true</code>. It is read into the same structure as a <code>.gui</code>, so the painter, the control trees and the UI catalogue treat both the same way. The HUD and every layer drawn over play are built by the ui crate through one call, <code>OverPlay::compose</code>, which is where a <code>replaces = ["ui.hud"]</code> capability hooks in (while keeping <code>kotor_hud.0 = true</code> and replacing positional <code>ui.layers[0]/[1]</code> lookups in <code>float_layers</code> with explicit layer roles). Phase 3 builds on these instead of starting over. Four concrete codebase gaps audited in Phase 3 Spikes #3–#4 must change:</p>
           <ul style="font-size:12.8px;margin-bottom:0;">
-            <li><strong>The palettes are compiled into the game.</strong> <code>crates/ui/build.rs</code> writes the four palettes of <code>data/ui/tokens.json</code> into Rust constants. This is the same pattern as the compile-time rulebook that Phase 0 removed, and it means a mod cannot change the colours by shipping a tokens file. Phase 3 reads the palettes when a profile is mounted, as the newer token types (fonts, textures, nine-slice borders and sounds) are read already.</li>
-            <li><strong>Layout files are read from the checkout, not from the mod layers.</strong> <code>layout_files::folder()</code> is the repository's <code>data/ui/layouts</code>, and one setting, <code>ui.layout_overrides</code>, turns every override on or off. Phase 3 loads layout files through <code>vfs</code> from each mod's <code>ui/</code> folder, in the profile's load order. When two mods change the same field of the same control, the mod loaded last wins and the conflict is reported, as §03 does for records. A layout file with a mistake must give an error that names the file and the control, never a crash.</li>
-            <li><strong>Captures and stand-ins depend on the whole <code>ViewModel</code>.</strong> The 78 captures in <code>data/ui/captures</code> are saved <code>ViewModel</code>s, and the stand-ins of the catalogue build <code>ViewModel</code>s. When Phase 3 splits the <code>ViewModel</code> into what <code>UiDataBus</code> carries, every capture must be converted. <code>kjk gui captures --rewrite</code> already reads and writes every capture, and it is the place to do the conversion.</li>
+            <li><strong>Both palettes and <code>texture</code>/<code>border</code>/<code>sound</code> tokens are compiled into Rust.</strong> <code>crates/ui/build.rs</code> generates both <code>tokens.rs</code> (4 palettes + <code>REFUSED</code> + <code>CATALOGUE</code>) and <code>own_tokens.rs</code> (<code>texture</code>, <code>border</code>, <code>sound</code>), while <code>Tokens::parse()</code> validates and discards them. Phase 3.2 moves all 56 leaf tokens into runtime <code>UiTokens</code> layered from embedded defaults + each active mod's <code>ui/tokens.json</code> (~15–30 &mu;s Rust parse).</li>
+            <li><strong><code>GuiAssets</code> never receives a profiled <code>Resolver</code>, and layout files read from the checkout.</strong> <code>crates/game/src/runtime.rs:571–599</code> opens <code>GuiAssets</code> via <code>installs::open</code> instead of <code>open_with_profile</code>, and <code>layout_files::folder()</code> reads checkout-only <code>data/ui/layouts</code>. Phase 3.2 wires profiled resolvers into <code>GuiAssets</code>, loads <code>ui/*.toml</code> through VFS in load order, uses <code>Spec</code>'s existing <code>Option&lt;...&gt;</code> fields for field-level conflict reporting (last mod wins), and isolates malformed mod layers onto a trial clone so a bad layout logs <code>(mod, file, control)</code> instead of closing the screen unseen.</li>
+            <li><strong><code>ViewModel</code> is a 69-field monolith and all 78 captures are unversioned JSON.</strong> Forty files in <code>crates/game</code> write one <code>ResMut&lt;Ui&gt;</code>, 43 files in <code>crates/ui</code> read <code>ViewModel</code>, and only 29 of its 69 fields appear across the 78 captures (1.69 MiB total). Phase 3.3 groups <code>ViewModel</code> into 5 domain structs + <code>UiDataBus</code>, adds declarative <code>bind_*</code> / <code>on_press</code> layout fields (documented in <code>docs/UI-LAYOUTS.md</code>), versions <code>Capture</code>, and rewrites all 78 captures via <code>kjk gui captures --rewrite</code>.</li>
           </ul>
         </div>
       </section>
@@ -1588,45 +1584,45 @@ kjk mod legacy-parity ./corpus/</pre>
         </div>
 
         <div class="callout amber">
-          <div class="callout-title">Estimation Basis &amp; Core-vs-Standalone Split</div>
-          <p style="font-size:13px;">All roadmap durations assume <strong>1 full-time systems engineer</strong> working sequentially alongside active PRs on <code>main</code>. Per Peer Review #2, <strong>Phase 0</strong> (<code>0.1</code> + <code>0.2</code> + <code>0.3</code>, combined in PR <code>#973</code> @ <code>c95966d16</code>) is <strong>merged on <code>main</code></strong>, <strong>Phase 2A</strong> is split into three separately gated steps (<code>2A.1</code> kernel, <code>2A.2</code> extension registries, <code>2A.3</code> WASM host + evaluation), and unconsumed standalone deliverables move cleanly off the core KOTOR+JA critical path.</p>
+          <div class="callout-title">Progress &amp; Core-vs-Standalone Split (Updated Spec v2.4)</div>
+          <p style="font-size:13px;">All roadmap durations assume <strong>1 full-time systems engineer</strong> working sequentially alongside active PRs on <code>main</code>. <strong>Phases 0, 1, and 2A (2A.1, 2A.2, 2A.3) are merged on <code>main</code></strong> (PRs <code>#973</code>, <code>#1031</code>, <code>#1081</code>, <code>#1051</code>, <code>#1053</code>, <code>#1055</code>, <code>#1060</code>, <code>#1063</code>). <strong>Phase 2B (2B.0–2B.4) is implemented and 7/7 CI green in PR <code>#1109</code></strong>. <strong>Phase 3</strong> is spiked and decomposed into 6 focused PRs (3.0–3.5) coordinated around active PRs <code>#883</code>, <code>#942</code>, and <code>#1085</code> (<code>docs/superpowers/plans/2026-12-07-modding-phase-3.md</code>), while unconsumed standalone deliverables remain cleanly off the core KOTOR+JA critical path.</p>
         </div>
 
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Risk</th><th>Root Cause</th><th>Honest Mitigation &amp; Verification</th></tr>
+              <tr><th>Risk</th><th>Root Cause</th><th>Verified Mitigation &amp; Current Status</th></tr>
             </thead>
             <tbody>
               <tr>
-                <td><strong>WASM State, Globals &amp; Tier-2 Heaps</strong></td>
+                <td><strong>WASM State, Globals &amp; Tables</strong></td>
                 <td>Linear memory reset alone misses mutable WASM <code>global</code>s &amp; <code>table</code>s; serializing VM heaps in <code>KJKV</code> breaks on mod updates.</td>
-                <td>Restore <strong>post-init linear memory + mutable globals + tables</strong> after script load (bounded 64 KiB stack <code>+1.89 &mu;s/tick</code> <code>memcpy</code> reset <code>[Measured · Spike #8]</code>); store all Tier-2 state strictly in host KV/component tables.</td>
+                <td><span class="badge emerald">Retired (2A.3 · PR #1055)</span> <code>wasm_host::validate</code> forbids table-mutating/passive ops and unexported mutable globals (max 16), resets linear mem + globals post-init, and runs 3-OS <code>wasm-determinism</code> CI. Tier-2 scripts (Phase 4) store state strictly in host tables.</td>
               </tr>
               <tr>
                 <td><strong>WIT Overhead vs. Datagram Limits</strong></td>
-                <td>WIT <code>list&lt;T&gt;</code> canonical ABI costs <code>20.13&times;</code> Native; an 8 KiB/cell mid-fight fault contradicts <code>MAX_DATAGRAM = 1,120 B</code>.</td>
-                <td>Use <strong>flat batched linear memory</strong> for 125 Hz hot ticks (<code>2.92&times;</code> Native <code>[Measured · Spike #8]</code>), check per-entity caps at <strong>registration time</strong>, and gracefully throttle send frequency instead of faulting mid-fight.</td>
+                <td>WIT <code>list&lt;T&gt;</code> costs <code>20.13&times;</code> Native; 3 mods rewriting 96 B/char on 160 chars every tick exceeds 16 fragments/frame.</td>
+                <td><span class="badge emerald">Mitigated (2A.3 &amp; 2B.4)</span> Hot sim hooks use 4 KiB flat batched linear memory (<code>2.06–8.32 &mu;s/step</code> @ 160A); mount enforces <code>32/96/512 B/entity</code> caps + <code>1,024 B</code> server warning. Measured 96 B/char every-tick spillover (<code>262 KB/s</code> reliable, ~8.8 Hz); per-section throttling left to owner decision.</td>
               </tr>
               <tr>
                 <td><strong>HoloPatcher Clean-Room Risk</strong></td>
                 <td>PyKotor / HoloPatcher is <code>LGPL-3.0-or-later</code> (KJK is MIT); TSLRCM uses a standalone GUI installer.</td>
-                <td>Strict two-agent clean-room wall + black-box parsed GFF/2DA/TLK/ERF parity tests on a <strong>directive-complete corpus</strong> including <code>[CompileList]</code> (K1CP, Powers of the Triumvirate, HLFP, etc.).</td>
+                <td><span class="badge emerald">Shipped (Phase 1 · PR #1031)</span> Clean-room virtual patcher + in-house <code>.nss &rarr; .ncs</code> compiler + <code>RecordDB</code> merged on <code>main</code> with parsed GFF/2DA/TLK/ERF parity tests.</td>
               </tr>
               <tr>
-                <td><strong>Phase 0 &amp; Phase 2A Scope</strong></td>
-                <td><code>1,142</code> <code>rules::</code> refs across <code>sim</code>+<code>collision</code>; combining kernel split, registries, and WASM into one PR hides massive risk.</td>
-                <td><strong>Phase 0 merged on <code>main</code></strong> (<code>c95966d16</code>, PR <code>#973</code> combining <code>0.1</code>+<code>0.2</code>+<code>0.3</code> across <code>rules</code>/<code>vfs</code>/<code>sim</code>/<code>collision</code>/<code>net</code>/<code>game</code>/<code>launcher</code>; measured <code>183ccc5e5</code> <code>SimWorld::step</code> <code>+0.7–+3.8%</code> wanderers / noise on seats); split Phase 2A into <strong>2A.1 / 2A.2 / 2A.3</strong> with separate gates.</td>
+                <td><strong>Unmodded Regression Across Format Bumps</strong></td>
+                <td>Snapshot/replay bumps change wire hashes and break ordinary replay checks.</td>
+                <td><span class="badge emerald">Retired (2B.0 · PR #1109)</span> <code>first_party_hash</code> + LZ4 checkpoint equivalence proved <code>154/154</code> recordings bit-exact across all 5 Phase 2B format changes; <code>dist</code> unmodded delta after 2A is <code>-0.7% / -1.4%</code> and 2B <code>release</code> delta is <code>+0.6% / +0.9%</code>.</td>
               </tr>
               <tr>
-                <td><strong>Unconsumed Standalone Scope Creep</strong></td>
-                <td>Speculative mechanisms (open adapter, <code>kjk-server</code>, RP affordances, 3D/flexbox UI, sub-125 Hz timer audit, extra net policies).</td>
-                <td>Isolate onto the <strong>Standalone / Later Track</strong> until a real module consumes each mechanism.</td>
+                <td><strong>Sim-Only Handshake Soundness (Phase 3.0)</strong></td>
+                <td><code>collision_odyssey</code> parses <code>.mdl</code>+<code>.mdx</code> and checks <code>TXI</code>/<code>TPC</code> additive flags; <code>powers</code>/<code>styles</code>/<code>[wasm]</code> metadata lack explicit digests.</td>
+                <td><span class="badge cyan">Planned (Phase 3.0)</span> Keep <code>.mdl</code>/<code>.mdx</code> sim-affecting, add explicit <code>powers</code>/<code>styles</code>/<code>[wasm]</code> metadata digests, exclude textures/audio/UI/docs/source, and rely on <code>Announcement::check</code> (<code>Mismatch::Collision</code>) as safety net.</td>
               </tr>
               <tr>
-                <td><strong>PR Churn &amp; Rebase Risk</strong></td>
-                <td>Large rewrites across <code>sim</code>, <code>net</code>, <code>ui</code>, <code>game</code> conflict with ongoing gameplay PRs on <code>main</code>.</td>
-                <td>Short incremental PRs, exact <code>state.rs</code> order in Phase 2A.1, view-only mods excluded from net handshake, and <code>approved_tests</code> on every slice.</td>
+                <td><strong>PR Churn &amp; Rebase Risk (Phase 3)</strong></td>
+                <td>Open PRs <code>#883</code> (100 files, net/lobby), <code>#1085</code> (77 files, UI), and <code>#942</code> (31 files, camera) overlap Phase 3.</td>
+                <td><span class="badge cyan">Planned (3.0–3.5)</span> Start immediately with 3.0 (0 overlap with all 3 PRs), sequence 3.1 after #883, 3.2 after #1085, and 3.4 after #942; keep every PR independently gated.</td>
               </tr>
             </tbody>
           </table>
@@ -1650,14 +1646,14 @@ kjk mod legacy-parity ./corpus/</pre>
       <!-- =============================================================== -->
       <section class="doc-sec" id="decisions">
         <div class="sec-head">
-          <h2><span class="sec-num">§12</span>Pre-Phase-2 Kernel Decisions Gate (7 Core Locks)</h2>
-          <span class="sec-kicker">Grounded in Spike #8 &amp; Phase 0 (PR #973) · Standalone / Unconsumed Track Separated</span>
+          <h2><span class="sec-num">§12</span>Kernel Decisions Gate (7 Locks — Resolved Through Phases 2A &amp; 2B)</h2>
+          <span class="sec-kicker">All 7 Core Locks Executed Across PRs #973, #1031, #1081–#1063 &amp; #1109 · Standalone Track Separated</span>
         </div>
-        <p>KJK already upgrades formats routinely (<code>KJKS</code> v125 reads v72; <code>KJKV</code> v99 reads v59). Only these <strong>7 core decisions</strong> lock before Phase 2 starts; all unconsumed features sit on the Deferred / Standalone Track.</p>
+        <p>All seven pre-Phase-2 kernel decisions have now been implemented and empirically verified through Phase 2A (merged on <code>main</code>) and Phase 2B (PR <code>#1109</code>), with concrete refinements captured from real production code and measurements. Remaining open owner choices for Phase 3 (coordination with PRs #883/#942/#1085, <code>ViewModel</code> domain split, and optional component send-rate throttling) are documented in <code>docs/superpowers/plans/2026-12-07-modding-phase-3.md</code>.</p>
 
-        <div class="callout cyan">
-          <div class="callout-title">Reviewer Focus Guide · Updated From Review #2 &amp; Spike #8</div>
-          <p style="font-size:13px;">Items <strong>#1–#3</strong> lock minimal format containers (Hybrid snapshots + registration-time caps + throttling, <code>CellId</code> Active/Dormant = KOTOR stash, versioned <code>BaseInput</code> + sim-only handshake). Items <strong>#4–#7</strong> incorporate Review #2's fixes and Spike #8's data (concrete SDK Force-power gate, post-init mem/global/table reset + host-only Tier-2 state, 3-step Phase 2A split with data-driven WASM choice).</p>
+        <div class="callout emerald">
+          <div class="callout-title">Resolution Summary · How Phases 2A &amp; 2B Refined the 7 Locks</div>
+          <p style="font-size:13px;"><strong>#1</strong> shipped Hybrid <code>Parts</code> + <code>32/96/512 B</code> mount caps + <code>1,024 B</code> server warning (throttling deferred pending owner sign-off on 96 B spillover data). <strong>#2</strong> shipped <code>CellId</code> in <code>sim_core</code> (<code>origin_mm</code> deferred). <strong>#3</strong> shipped <code>Command::extra: u64</code> (16 first-party + 48 mod bits, <code>Copy</code> preserved) + <code>Action::Mod</code> tag 81; sim-only handshake lands in Phase 3.0. <strong>#4</strong> shipped 7 hooks + 3 sample mods (<code>sith-bleed</code>, <code>storm-bolt</code>, <code>form-zero</code>). <strong>#5</strong> shipped Wasmtime 51.0.1 + linear-mem/global reset + immutable-table validation + <code>CALL_FUEL = 1M</code>. <strong>#6</strong> settled the 5% rule: base game stays 100% native Rust (PR <code>#1063</code>). <strong>#7</strong> preserved exact <code>state.rs</code> order with bit-exact <code>SIM_HASH</code> in 2A and <code>154/154</code> converted equivalence in 2B.</p>
         </div>
 
         <div class="widget" id="widgetDecisions">
@@ -1694,29 +1690,50 @@ kjk mod legacy-parity ./corpus/</pre>
       <!-- =============================================================== -->
       <section class="doc-sec" id="appendix-spikes">
         <div class="sec-head">
-          <h2><span class="sec-num">App A</span>Empirical Spikes, Phase 0 &amp; Verification Evidence</h2>
-          <span class="sec-kicker">8 Spikes + Phase 0 Real Sim (PR #973) · PR #964 Verified Bit-Exact Across Linux, Windows &amp; macOS</span>
+          <h2><span class="sec-num">App A</span>Empirical Spikes, Production 2A/2B Measurements &amp; Evidence</h2>
+          <span class="sec-kicker">8 Pre-Phase-2 Spikes · Phase 0 (#973) · Phase 2A.3 (#1063) · Phase 2B (#1109) · Phase 3 Spikes</span>
         </div>
 
-        <p>Before locking Phase 2A traits, every high-uncertainty claim was tested across 8 isolated spike branches and real production <strong>Phase 0</strong> wiring (measured on <code>183ccc5e5</code> Phase 0A+0B, and merged with full <code>net</code>/<code>game</code>/<code>launcher</code> wiring on <code>main</code> @ <code>c95966d16</code>, PR <code>#973</code>). <strong>Spike #8</strong> (<code>spike/wasm-dogfood-ci</code> @ <code>966aa0578</code>, Draft PR <code>#964</code>, run <code>46854148862</code>) is <strong>green across all 3 OSes</strong>—<code>ubuntu-latest</code> (<code>linux/x86_64</code>), <code>windows-latest</code> (<code>windows/x86_64</code>), and <code>macos-latest</code> (<code>macos/aarch64</code>)—with 10/10 BLAKE3 digests (including complete post-init <code>mem + global + table</code> rollback) matching bit-for-bit.</p>
+        <p>Every major architectural decision is backed by measured production code or isolated empirical spikes across <strong>Phase 0</strong> (PR <code>#973</code>), <strong>Phase 2A.3</strong> (PR <code>#1063</code>, <code>docs/wasm-host-findings.md</code> across Apple M4 Pro + Linux/Windows/macOS CI), <strong>Phase 2B</strong> (PR <code>#1109</code>: <code>154/154</code> converted replay equivalence, multi-chunk WASM <code>kjk_component_tick</code> scaling, and 3-player LAN bandwidth + 96 B/char spillover measurements), <strong>Phase 3 pre-work spikes</strong> (<code>docs/superpowers/plans/2026-12-07-modding-phase-3.md</code>, including Wasmtime 51.0.1 <code>view_wasm</code> Hybrid ABI benchmarks), and the original 8 pre-Phase-2 spikes.</p>
 
         <div class="callout emerald">
           <div class="callout-title">Measurement Environment &amp; Verified Cross-OS Scope</div>
           <p style="font-size:13px;">
             <strong>Local Workstation:</strong> Apple M4 Pro (<code>arm64</code>, macOS APFS, <code>rustc 1.98.1</code>) ·
-            <strong>3-OS GitHub Actions Matrix (PR #964, runs <code>46839223619</code> &amp; <code>46854148862</code>):</strong> <code>windows/x86_64</code>, <code>linux/x86_64</code>, <code>macos/aarch64</code> ·
-            <strong>Base Commits:</strong> <code>origin/main @ a32c75faf</code> (#1), <code>7ba651d08</code> (#2–#7), <code>b1e9bd1c3</code> (Spike #8), <code>c95966d16</code> (Phase 0 PR #973; bench @ <code>183ccc5e5</code>).
+            <strong>3-OS GitHub Actions Matrix (<code>wasm-determinism</code> workflow, PR #964 / #1063 / #1109):</strong> <code>windows/x86_64</code>, <code>linux/x86_64</code>, <code>macos/aarch64</code> ·
+            <strong>Production Commits:</strong> <code>c95966d16</code> (Phase 0 PR #973), <code>c29794057</code> (Phase 1 PR #1031), <code>629d27594</code> (Phase 2A.3 PR #1063), <code>53f691f3d</code> (Phase 2B PR #1109, 7/7 CI green).
             Note: 3-OS CI also surfaced a real Wasmtime Linux platform quirk—custom non-mmap <code>MemoryCreator</code> instances panic on Linux unless <code>cfg.memory_init_cow(false)</code> is set.
           </p>
         </div>
 
-        <h3>A.1 Master Scorecard Across All 8 Spikes + Phase 0</h3>
+        <h3>A.1 Master Scorecard Across Production Phases &amp; Spikes</h3>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>#</th><th>Workstream &amp; Branch (SHA)</th><th>Primary Question Tested</th><th>Observed Measurement &amp; Caveats</th><th>Spec v2.3 Verdict</th></tr>
+              <tr><th>#</th><th>Workstream &amp; Branch / PR</th><th>Primary Question Tested</th><th>Observed Measurement &amp; Caveats</th><th>Spec v2.4 Verdict</th></tr>
             </thead>
             <tbody>
+              <tr>
+                <td><strong>Ph 2A.3</strong></td>
+                <td><strong>Production WASM Host Eval</strong><br><code>main @ 629d27594</code> (PR #1063 · <code>docs/wasm-host-findings.md</code>)</td>
+                <td>Does a ported subsystem stay &lt; 5% at 160A on all 4 machines, and what is unmodded <code>dist</code> overhead?</td>
+                <td><strong>4-Machine Eval (M4 Pro + Linux/Win/macOS CI):</strong> Batched 160A status guest adds <code>+2.2%–+3.5%</code> (<code>25.5–62.0 &mu;s</code>) on heavy 1,154 &mu;s scene, but +6–17 &mu;s over native is 9–25% of light 69.4 &mu;s step, and <code>settle</code> cannot run in a status hook. KOTOR 2 <code>sith-bleed</code> = <code>97.6 &mu;s</code> (<code>-0.1%</code>). Unmodded players' <code>dist</code> build = <strong><code>-0.7%</code> @ 40A / <code>-1.4%</code> @ 160A</strong>. <code>CALL_FUEL = 1M</code> (~45 &mu;s cap).</td>
+                <td><span class="badge emerald">Merged (PR #1063)</span> Base game stays 100% native Rust; WASM is mods-only (3-OS bit-exact).</td>
+              </tr>
+              <tr>
+                <td><strong>Ph 2B</strong></td>
+                <td><strong>Equivalence, Components &amp; LAN Bandwidth</strong><br><code>feat/modding-phase-2b</code> (PR #1109 · 7/7 CI)</td>
+                <td>Zero unmodded regression across format bumps, real <code>kjk_component_tick</code> cost, and 3-player LAN bandwidth up to 96 B/char cap?</td>
+                <td><strong>154/154</strong> converted recordings same (0 diverged; 949.8 MiB LZ4 corpus); unmodded <code>sim rates</code> <code>+0.6%</code> @ 40A / <code>+0.9%</code> @ 160A. WASM <code>kjk_component_tick</code> @ 160A: <code>2.06 &mu;s</code> (1 mod &times; 8 B), <code>8.32 &mu;s</code> (3 mods &times; 32 B = 9 chunks). 3p LAN: Sith Bleed 20 chars <strong><code>+0.03 KB/s</code></strong> (100% single-MTU); 1 mod &times; 32 B/tick <code>466.63 KB/s</code> (7.10 frags, 0 rel); <strong>3 mods &times; 32 B/tick (96 B cap)</strong> = <code>100%</code> reliable spillover (<code>262.35 KB/s</code>, ~8.8 Hz).</td>
+                <td><span class="badge emerald">7/7 CI Green (PR #1109)</span> Mount caps <code>32/96/512 B</code> + <code>1,024 B</code> warning shipped; throttling deferred to owner.</td>
+              </tr>
+              <tr>
+                <td><strong>Ph 3 Spikes</strong></td>
+                <td><strong>Pre-Phase-3 Audits &amp; <code>view_wasm</code> Bench</strong><br><code>docs/superpowers/plans/2026-12-07-modding-phase-3.md</code></td>
+                <td>Sim-only handshake soundness, UI token/capture state, PR #883/#942/#1085 overlaps, and <code>view_wasm</code> ABI speed on Wasmtime 51.0.1?</td>
+                <td><strong><code>view_wasm</code> (160A + 160 comp + 24 outs, M4 Pro):</strong> Stateful Hybrid hostcalls (shared <code>Engine</code>) = <strong><code>0.91 &mu;s/frame</code></strong> (5,466 fuel) vs per-entity hostcalls <code>7.80 &mu;s</code> (8.6&times;) vs stateless 1.06 MiB reset <code>14.44 &mu;s</code> (15.9&times;); trap recovery <code>24.15 &mu;s</code>. Caught <code>collision_odyssey</code> reading <code>.mdx</code> + <code>TXI</code>/<code>TPC</code> additive, <code>own_tokens.rs</code> compile-time constants, unprofiled <code>GuiAssets</code>, and 29/69 <code>ViewModel</code> fields in 78 captures.</td>
+                <td><span class="badge cyan">Ready for Phase 3</span> 6-PR plan (3.0–3.5); start 3.0 immediately (0 open-PR overlap).</td>
+              </tr>
               <tr>
                 <td><strong>#8</strong></td>
                 <td><strong>Real KJK WASM Dogfood + 3-OS CI</strong><br><code>spike/wasm-dogfood-ci</code> (<code>966aa0578</code>, PR #964)</td>
@@ -1977,45 +1994,45 @@ kjk mod legacy-parity ./corpus/</pre>
     today: [
       {
         id: "NOW-APP",
-        name: "Binaries & Editor (PR #767 + PR #883)",
-        badge: "rose",
-        crates: "launcher · game · save_editor · edit · level_edit & level_editor (PR #767)",
-        summary: "crates/game mixes Bevy/wgpu rendering with KOTOR saber trails and GLA retargeting; level_edit uses global vfs::project::ACTIVE OnceLock.",
+        name: "Binaries, Presentation & Editor (Post-2B)",
+        badge: "amber",
+        crates: "launcher · game · save_editor · edit · level_editor (PR #767)",
+        summary: "crates/game exposes PresentedSnapshot, ViewClock, SceneSwap, Action::Mod (loot::Outgoing), and clean VFX/audio resource queues, but GuiAssets still opens unprofiled installs and view_wasm is not wired yet (Phase 3).",
         solves: [
-          "Verified strength: clean SimWorld privacy boundary via PresentedSnapshot.",
-          "Gap: no dedicated persistent kjk-server binary; new genres require Rust forks."
+          "Verified strength: clean SimWorld privacy boundary; kjk mod check/new/build and xtask replay-corpus --converted live.",
+          "Remaining Phase 3 gaps: runtime UiTokens, VFS ui/*.toml overrides, ViewModel/UiDataBus split, and view_wasm host."
         ]
       },
       {
         id: "NOW-SIM",
-        name: "Monolithic Simulation & Closed Formats",
-        badge: "rose",
-        crates: "sim (KJKS v125, KJKV v99, KJKR v60, KJKA v5) · session · script_ncs · rules (35 TOMLs) · ui",
-        summary: "build_schedule() wires 30+ systems in one fixed chain at 125 Hz on one static KOTOR-sized Level. Command, Action, Notice::Screen, and ViewModel are closed.",
+        name: "Modular Core + 7 Composable Hooks + WASM Host (Shipped 2A & 2B)",
+        badge: "emerald",
+        crates: "sim_core · mod_abi (ABI v3) · wasm_host (Wasmtime 51.0.1) · sim (KJKS + CellId + ModComponentTables) · record · rules (1,525 runtime rules) · script_ncs (.nss compiler)",
+        summary: "Runtime Arc<RuleBook>, RecordDB + virtual HoloPatcher, 7 composable hooks (native + WASM), CellId, Command::extra (48 mod held bits), Action::Mod (tag 81), synced/authority-only components, and 154/154 converted equivalence are complete.",
         solves: [
-          "Verified strength: bit-exact determinism guarded by 7 clippy.tomls and bumps/SIM_HASH.",
-          "Gap: no cells, no large coordinates, no nested frames, no runtime RuleBook overrides, KOTOR 2 required by ui::skin."
+          "Verified strength: base game stays 100% native Rust (-0.7%/-1.4% in dist); 3-OS bit-exact wasm-determinism CI green.",
+          "Deferred Track: multi-sector origin_mm, 6DOF nested frames, 16 m collision chunks, and non-125 Hz timer audit."
         ]
       },
       {
         id: "NOW-NET",
-        name: "Field-Agnostic XOR Codec + Leaked Lobby",
+        name: "Hybrid Parts Codec + Desync Attribution (Protocol v16 · Phase 3 Decoupling Next)",
         badge: "amber",
-        crates: "net (wire PROTOCOL_VERSION=14 / PR #883 v15, link, codec, io::{udp,steam}, session)",
-        summary: "net::codec is already field-agnostic (~60 KB/s down, ~4 KB/s up [Measured · origin/main]), but net depends on session::lobby and hardcodes msg IDs 11, 12, 15, 16..=20.",
+        crates: "net (PROTOCOL_VERSION=16, leaving 15 for PR #883; codec + mod_components XOR; 32/96/512 B caps; 1,024 B budget warning)",
+        summary: "Parts::mod_components XOR-syncs with per-mod BLAKE3 desync attribution while authority_components stay off the wire. Remaining Phase 3.0/3.1 work: drop crates/net dependency on session::lobby, move KOTOR tags 11/12/15/16..=22 into AppNotice/AppLobby, add ModNotice, and switch handshake to sim-only digests.",
         solves: [
-          "Verified strength: 400 ms lag rewind, Steam relay, and exact byte XOR diffing.",
-          "Gap: cannot negotiate arbitrary mod stacks, per-cell interest, or non-KOTOR lobbies."
+          "Verified strength: Sith Bleed adds +0.03 KB/s on 20 chars; 400 ms lag rewind & Steam relay intact.",
+          "Phase 3.0/3.1 target: asymmetric co-op with independent client UI/palette/texture/view_wasm mods."
         ]
       },
       {
         id: "NOW-BASE",
-        name: "29-Crate Workspace Foundation",
+        name: "VFS, Collision & Audio Foundation",
         badge: "emerald",
-        crates: "vfs · collision · fmt_odyssey · asset_odyssey · collision_odyssey · fmt_ja · asset_ja · store · audio · ragdoll",
-        summary: "Strongest base on origin/main @ 3cf68c747: portable collision::trig, layered VFS + rows-by-label, BLAKE3 store caching.",
+        crates: "vfs (profile staging + CleanManifest) · collision · collision_odyssey · fmt_odyssey · asset_odyssey · fmt_ja · asset_ja · store (wasm/module-v2 cache) · audio (kira) · ragdoll",
+        summary: "Strongest foundation on origin/main + PR #1109: layered VFS profiles, portable collision::trig, BLAKE3 store caching, and kira spatial audio.",
         solves: [
-          "Gap: crates/collision imports rules::movement constants and assumes static baked BVHs; crates/vfs depends directly on fmt_ja/fmt_odyssey/rules/script_ncs."
+          "Phase 3.0 catch: collision_odyssey reads both .mdl and .mdx plus TXI/TPC additive flags — .mdx stays in the sim handshake."
         ]
       }
     ]
@@ -2735,16 +2752,16 @@ kjk mod legacy-parity ./corpus/</pre>
       gates: "Merged on main @ c95966d16 (PR #973) · approved_tests (rulebook + sim_determinism + old_saves_load), phase0_rulebook_staging (5/5), cargo check sim/ui/game/launcher, publish-check (0 findings)."
     },
     {
-      phase: "Phase 1 · RecordDB, Virtual HoloPatcher (Directive Corpus) & SDK v0.1",
-      tag: "Core Path · Size M–L (4–6 wks, 1 eng) · Low–Med Rebase Risk",
-      crates: "new kjk_record, crates/vfs, crates/saves, crates/fmt_odyssey, crates/script_ncs",
+      phase: "Phase 1 (Merged on main @ c29794057, PR #1031) · RecordDB, Virtual HoloPatcher & SDK v0.1",
+      tag: "Core Path · Shipped on main (PR #1031)",
+      crates: "crates/record, crates/patcher, crates/vfs, crates/saves, crates/fmt_odyssey, crates/script_ncs",
       deliverables: [
-        "Generalize vfs::rows into kjk_record (namespaced RecordId -> InternId persisted in KJKV) + *.rec.toml w/ deleted=true tombstones, +add(), -remove(), and before/conflicts/optional_after rules.",
-        "Implement LGPL-clean-room virtual HoloPatcher/TSLPatcher runner cached in kjk_store + Tier-1 Agent SDK templates/kjk mod check (engine_api 0.1).",
-        "[Standalone / Later Track — split out from Core]: kjk_adapter_open (glTF/KTX2/OGG) & universal glTF kjk_anim IR wait until a non-KOTOR consumer exists."
+        "Shipped crates/record (RecordDB, *.rec.toml with tombstones/list ops, mod.toml v0.1 manifest & dependency solver) and save-file power/feat label remapping (phase1_save_remap).",
+        "Shipped LGPL-clean-room virtual HoloPatcher/TSLPatcher runner cached in crates/store, in-house .nss -> .ncs script compiler in script_ncs, and Tier-1 SDK + kjk mod check/new/build CLI.",
+        "[Standalone / Later Track — split out from Core]: kjk_adapter_open (glTF/KTX2/OGG) & universal glTF kjk_anim IR remain deferred until a non-KOTOR consumer exists."
       ],
-      value: "TSLPatcher mods stay read-only & reversible; saves survive mod reordering; AI agents author Tier-1 data mods immediately.",
-      gates: "Semantic parity diff vs black-box HoloPatcher across directive-complete corpus including [CompileList] (K1CP, Powers of the Triumvirate, HLFP), kjk chain k1/tsl."
+      value: "TSLPatcher mods stay read-only & reversible; saves survive mod reordering; Tier-1 data/script mods validate cleanly via CLI.",
+      gates: "Merged on main @ c29794057 (PR #1031) · parsed GFF/2DA/TLK/ERF parity tests, phase1_save_remap, kjk mod check, publish-check."
     },
     {
       phase: "Phase 1.5 + Spike #8 · Pre-Phase-2 Empirical Spikes (Completed · 3-OS CI Green)",
@@ -2758,62 +2775,66 @@ kjk mod legacy-parity ./corpus/</pre>
       gates: "PR #964 run 46854148862 (all 3 OSes 10/10 bit-exact BLAKE3) + ci/clippy + ci/tests + publish-check (0 findings)."
     },
     {
-      phase: "Phase 2A.1 · Bit-Exact Kernel Extraction (No Snapshot Changes)",
-      tag: "Core Path · Size M (2–3 wks, 1 eng) · High Rebase Risk",
-      crates: "crates/sim -> kjk_sim_core + native L4 crates (exact state.rs:710–776 order)",
+      phase: "Phase 2A.1 (Merged on main @ 2e786945a, PR #1081) · Sim Core, Area Boundaries & Bit-Exact Pipeline",
+      tag: "Core Path · Shipped on main (PR #1081)",
+      crates: "new crates/sim_core, data/sim-areas.json, crates/sim (exact state.rs order preserved)",
       deliverables: [
-        "Split SimWorld::build_schedule() into the 11-phase pipeline matching exact state.rs order (system-stage IDs anchor hooks cleanly).",
-        "Extract KOTOR world/NWScript, JA locomotion, and KJK combat into native L4 crates while keeping KJKS/Command bytes & closed enums untouched."
+        "Extracted crates/sim_core (SimId, HookKey, HookList, hook traits) and enforced internal area ownership via data/sim-areas.json + phase2a1_areas/phase2a1_stages approved tests instead of high-churn upfront crate splits.",
+        "Preserved exact SimWorld::build_schedule() execution order with bit-identical bumps/SIM_HASH and zero unmodded regression in players' dist builds."
       ],
-      value: "Strict Engine vs. Experience compile firewall verified bit-for-bit against origin/main.",
-      gates: "Exact identical bumps/SIM_HASH, bit-identical kjk trace-diff, <= 3% native dispatch target, kjk sim probes."
+      value: "Clean engine/hook boundary with zero rebase shock and bit-exact unmodded simulation parity.",
+      gates: "Merged on main @ 2e786945a (PR #1081) · exact bumps/SIM_HASH, phase2a1_areas, phase2a1_stages, kjk sim probes."
     },
     {
-      phase: "Phase 2A.2 · Composable Extension Registries ('Add 1 Force Power' Gate)",
-      tag: "Core Path · Size M (2–3 wks, 1 eng) · Med–High Rebase Risk",
-      crates: "PowerEffectRegistry, StatusEffectRegistry, SaberMoveCatalog, FeatModifierHook, DamageHookChain, AiTacticProvider",
+      phase: "Phase 2A.2 (Merged on main, PRs #1081, #1051, #1053) · Composable Extension Hooks & SDK Samples",
+      tag: "Core Path · Shipped on main (PRs #1081, #1051, #1053)",
+      crates: "sim_core::hooks (DamageHook, StatusHook, PowerHook, TacticHook, SaberMove), powers/*.toml, styles/*.toml, samples/mods/{sith-bleed,storm-bolt,form-zero}",
       deliverables: [
-        "Define concrete signatures, bounded StateDelta mutations, and (priority, mod_load_idx) tie-breaking for all 5 first-party registries without altering Phase 2A.1 snapshot bytes.",
-        "Prove composability end-to-end by building one complete new Force power using ONLY the SDK (record, animation, effect, HUD icon, input, AI tactic)."
+        "Shipped all 5 Phase 2A hooks (DamageHook, batched StatusHook, PowerHook, TacticHook in PR #1051, SaberMove + mod lightsaber styles in PR #1053) ordered deterministically by HookKey { priority, mod_index, entry }.",
+        "Proved composability with three real sample mods: sith-bleed (34 probes), storm-bolt (custom Force power shape), and form-zero (custom lightsaber style)."
       ],
-      value: "Behavior mods compose safely instead of fighting over a single sim.combat replacement slot.",
-      gates: "End-to-end SDK Force power test + 2 simultaneous combat mods determinism test + unchanged SIM_HASH when unmodded."
+      value: "Multiple combat, power, style, and AI mods compose safely without colliding over a single replacement slot.",
+      gates: "Merged on main · phase2a2_saber_styles, sith bleed probes (34/34), unchanged unmodded SIM_HASH."
     },
     {
-      phase: "Phase 2A.3 · WASM Host Core & Dogfood Evaluation (Moved Out of Phase 4)",
-      tag: "Core Path · Size M–L (3–4 wks, 1 eng) · Med Rebase Risk",
-      crates: "new kjk_wasm_host (post-init reset, fuel, batched linear-mem ABI, cold WIT)",
+      phase: "Phase 2A.3 (Merged on main @ 629d27594, PRs #1055, #1060, #1063) · WASM Host Core & 4-Machine Verdict",
+      tag: "Core Path · Shipped on main (PRs #1055, #1060, #1063)",
+      crates: "new crates/mod_abi (no_std, zero deps), new crates/wasm_host (Wasmtime 51.0.1 + wasmparser 0.263.0), .github/workflows/wasm-determinism.yml, docs/wasm-host-findings.md",
       deliverables: [
-        "Build Wasmtime host core once upfront: NaN canonicalization, host collision::trig imports, deterministic fuel traps, .cwasm cache, flat batched linear-memory ABI for 125 Hz hot paths, and post-init reset of linear memory + mutable globals + tables.",
-        "Port 1 real first-party subsystem to WASM behind this host, benchmark across Windows/Linux/macOS, and decide from real measurements whether base KJK keeps it as WASM (avoiding unnecessary Wasmtime/slowdown tax if unjustified)."
+        "Shipped mod_abi + wasm_host (PR #1055) with Cranelift, NaN canonicalization, host collision::trig imports, CALL_FUEL = 1_000_000, store disk cache (wasm/module-v2), immutable-table validation (forbidding table-mutating/passive ops instead of copying tables), and post-init linear-mem + exported-global reset.",
+        "Wired profile WASM loading & co-op digest checks (PR #1060) and ran 4-machine evaluation (PR #1063, docs/wasm-host-findings.md): decided base KJK stays 100% native Rust (-0.7%/-1.4% dist delta), removed per-call wall-clock timing, and proved 3-OS bit-exact WASM determinism in CI."
       ],
-      value: "Eliminates Phase 4 rewrite surprise and grounds base-game WASM vs native on hard 3-OS numbers.",
-      gates: "Cross-OS x86_64/arm64 bit-exact BLAKE3 CI, negative mem+global+table leak fuzz test, measured frame budget sign-off."
+      value: "Production 3-OS bit-exact WASM mod runtime with zero slowdown to unmodded players and a settled native-base-game architecture.",
+      gates: "Merged on main @ 629d27594 (PR #1063) · 3-OS wasm-determinism CI green, phase2a3_mod_abi_layout, phase2a3_wasm_host, phase2a3_wasm_mods, phase2a3_wasm_timing."
     },
     {
-      phase: "Phase 2B · Minimal Versioned Formats (Dormant = Stash, Hybrid Parts + Throttle)",
-      tag: "Core Path · Size M (3–4 wks, 1 eng) · High Rebase Risk",
-      crates: "kjk_cells, kjk_sim_core, kjk_saves",
+      phase: "Phase 2B (CI Green · PR #1109, feat/modding-phase-2b) · Equivalence, CellIds, Inputs, Synced Components & Caps",
+      tag: "Core Path · Implemented & 7/7 CI Green (PR #1109)",
+      crates: "crates/mod_abi (ABI v3), crates/sim_core, crates/sim, crates/wasm_host, crates/net (Protocol v16), crates/session, crates/game, crates/launcher, crates/replay_corpus",
       deliverables: [
-        "Introduce CellId (Active = current module; Dormant = KOTOR's stored visited-module stash) + 24 B origin_mm [i64; 3] and versioned BaseInput.",
-        "Switch Snapshot to Hybrid layout (Parts core + sparse ComponentSections) with registration-time per-entity byte caps and graceful cell send-frequency throttling for MAX_DATAGRAM (1,120 B).",
-        "Keep Sim LOD, 6DOF frames, 16 m collision chunks, and VR TrackedPoses on Deferred Track."
+        "2B.0: first_party_hash + Recording::decode_converting + KJKZ LZ4 checkpoints (949.8 MiB corpus); verified 154/154 recordings bit-exact across all Phase 2B format bumps (plus throwaway mutation proofs).",
+        "2B.1: CellId(pub u32) in sim_core, Place::cell, Snapshot::next_cell, stash/save migration (origin_mm intentionally deferred until consumed).",
+        "2B.2: Command::extra: u64 (16 first-party + 48 mod held bits, Command stays Copy), [inputs.<id>] (held/cast/action + during_pause), Action::Mod (tag 81, 64 B max; leaving 76..=80 & Protocol 15 free for PR #883), kjk_on_action (ABI v2), and modkey.<mod>.<input> Controls screen.",
+        "2B.3: [components.<id>] (Fixed 1..=64 / Variable 1..=512; all_peers in hashed Parts & Stashed, authority_only off-wire), kjk_component_tick (ABI v3, 2.06 us @ 160A / 8.32 us @ 3x32B), per-mod BLAKE3 desync attribution, and poison-free sith-bleed rewrite (xtask duo 982 snaps / 0 diverged).",
+        "2B.4: Mount caps (32 B/mod, 96 B total all_peers, 512 B authority_only), 1,024 B server warning, per-mod kjk net bandwidth, and 3-player LAN measurements (+0.03 KB/s Sith Bleed; 96 B/tick spills 100% to 256 KB/s reliable channel -> ~8.8 Hz; throttling deferred to owner)."
       ],
-      value: "Safe additive synced mod components without mid-fight faults or unconsumed genre over-engineering.",
-      gates: "Semantic equivalence vs Phase 2A, intentional SIM_HASH re-pin, registration-cap & datagram-throttle probes."
+      value: "Tier-3 mods own persistent synced/authority-only per-entity state, custom keys, and pause-aware actions with exact desync attribution and proven unmodded equivalence.",
+      gates: "PR #1109 7/7 CI green (ci/clippy, ci/tests, editor, 3-OS wasm-determinism + equal digests) · 154/154 converted corpus check · sim rates +0.6%/+0.9% · net codec & probes · sith bleed 34/34 · xtask duo."
     },
     {
-      phase: "Phase 3 · Decoupled Netcode, Sim-Only Handshake, View Mod API & UI Patches",
-      tag: "Core Path · Size L (5–7 wks, 1 eng) · High Rebase Risk",
-      crates: "crates/net, crates/ui, crates/game -> kjk_render (+ View API)",
+      phase: "Phase 3 (Spiked & Planned · 6 PRs: 3.0–3.5) · Sim-Only Handshake, Decoupled Net, UI Tokens/Bus & View WASM",
+      tag: "Core Path · Spiked & Ready (docs/superpowers/plans/2026-12-07-modding-phase-3.md)",
+      crates: "crates/vfs, crates/net, crates/session, crates/ui, crates/wasm_host, crates/game",
       deliverables: [
-        "Decouple kjk_net from session::lobby and KOTOR messages; enforce sim-only handshake digests (view/HUD/audio mods excluded) + per-mod BLAKE3 desync attribution.",
-        "Expose concrete read-only View Mod API (PresentedSnapshot + ModNotice -> CameraRig, VfxEmitter, AudioTrigger, UiDataBus) + surgical ui_patches/*.toml for kjk.ui.odyssey.",
-        "Build the UI patches on PR #843's layout files (§08). Read the palettes of data/ui/tokens.json when a profile is mounted instead of compiling them in. Load layout files through vfs from each mod's ui/ folder in load order, with the last mod winning a conflict on a control field and the conflict reported. Convert the 78 captures with kjk gui captures --rewrite when the ViewModel is split for UiDataBus.",
+        "3.0 (0 open-PR overlap — start first): Sim-only multiplayer handshake keeping .mdl/.mdx (collision_odyssey catch), adding missing powers/styles/[wasm] metadata digests, excluding textures/audio/UI/docs/source (saving 85.8% of sith-bleed & 25% of K2 Workshop), relying on Announcement::check for TXI/TPC additive safety.",
+        "3.1 (coordinate PR #883): Drop session dep from crates/net (14 refs in 5 files), wrap KOTOR messages 11/12/15/16..=22 into AppNotice + AppLobby (+2 B/msg), add ModNotice (tag 24, max 256 B), Protocol v17.",
+        "3.2 (coordinate PR #1085): Remove both palettes (tokens.rs) and own_tokens.rs codegen from crates/ui/build.rs into runtime UiTokens, wire profiled Resolvers into GuiAssets (runtime.rs gap), load ui/*.toml via VFS with field-level Spec conflict reporting and fault-isolated fallback.",
+        "3.3: Split 69-field ViewModel into 5 domain structs + UiDataBus, add declarative bind_*/on_press (Action::Mod) layout fields, add LayerRole for replaces=['ui.hud'], version Capture and rewrite all 78 captures via kjk gui captures --rewrite.",
+        "3.4 (coordinate PR #942) & 3.5: Stateful ViewHost sharing wasm_host Engine with Hybrid ABI (0.91 us/frame @ 160A, 2M fuel, Image recovery on SceneSwap/fault) driving CameraRig, VfxEmitter, AudioTrigger, UiDataBus, and Action::Mod; prove asymmetric co-op with client-only samples/mods/sith-bleed-hud.",
         "[Standalone / Later Track — split out from Core]: headless kjk-server, InputBuffered/PerSeatInterest policies, RP Affordances/OnBodyContact, 3D UI panels, .kjkui.toml (taffy), and 55-file 60/20 Hz timer audit wait for real consumers."
       ],
-      value: "Clean multiplayer w/ independent client UI/view mods; core KOTOR+JA experience decoupled from presentation.",
-      gates: "kjk net probes, kjk net session, cargo xtask duo, headless ui::probes::raster approval suite."
+      value: "Asymmetric co-op with independent client UI/palette/texture/camera/VFX/audio mods, clean session-free netcode, and sub-microsecond view WASM.",
+      gates: "phase3_handshake, phase3_net_decouple, phase3_ui_tokens_vfs, phase3_ui_data_bus, phase3_view_wasm, asymmetric xtask duo (--guest-profile), ui_catalogue + gui probes + net probes."
     },
     {
       phase: "Phase 4 · Host-Only Tier-2 Scripts, Agent SDK v0.2 & Mod Sync",
@@ -2839,7 +2860,7 @@ kjk mod legacy-parity ./corpus/</pre>
     }
   ];
 
-  const openPhases = new Set([0, 3]);
+  const openPhases = new Set([6, 7]);
   function renderRoadmap() {
     const acc = document.getElementById("roadmapAccordion");
     if (!acc) return;
@@ -2885,52 +2906,52 @@ kjk mod legacy-parity ./corpus/</pre>
   renderRoadmap();
 
   /* ------------------------------------------------------------------ */
-  /* Widget 8: Trimmed 7-Item Pre-Phase-2 Kernel Gate Checklist         */
+  /* Widget 8: 7-Item Kernel Gate Checklist (Resolved in 2A & 2B)       */
   /* ------------------------------------------------------------------ */
   const kernelDecisions = [
     {
       id: "k1",
-      title: "1. Hybrid Snapshot Layout + Registration Caps + Datagram Throttling",
-      proposal: "Keep net::codec Parts core + sparse trailing ComponentSections (-41.9% p95 spike [Spike #4]), reject oversized per-entity schemas at registration time (never mid-fight), and throttle cell send frequency cleanly to stay inside MAX_DATAGRAM (1,120 B)."
+      title: "1. [Shipped 2B.3/2B.4 · PR #1109] Hybrid Snapshot Layout + 32/96/512 B Caps (Throttling Deferred)",
+      proposal: "Shipped mod_components inside hashed Parts + authority_components off-wire + Stashed cell sections + mount caps (32/96/512 B/entity) + 1,024 B server warning. Measured 96 B/char every-tick spillover (262 KB/s reliable, ~8.8 Hz); throttling remains an owner decision."
     },
     {
       id: "k2",
-      title: "2. Minimal CellId (Active = Live Module, Dormant = KOTOR Stash) + 24 B origin_mm",
-      proposal: "Ground Dormant cells directly in KOTOR's saved visited-module stash; carry 24 B origin_mm per cell (+/- 0.97 ly span). Cut Sim LOD & defer 6DOF frames / 16 m collision chunks."
+      title: "2. [Shipped 2B.1 · PR #1109] Minimal CellId in sim_core (Dormant = Stash; origin_mm Deferred)",
+      proposal: "Shipped CellId(pub u32) inside sim_core, Place::cell, and Snapshot::next_cell with pre-2B migration. origin_mm [i64; 3], Sim LOD, 6DOF frames, and 16 m collision chunks remain cleanly deferred."
     },
     {
       id: "k3",
-      title: "3. Versioned BaseInput + Sim-Only Multiplayer Handshake",
-      proposal: "Add version: u16 on BaseInput + profile-allocated hot_bits/extra_bits (VR TrackedPoses waits for a VR module). Hash sim-affecting mods only in multiplayer handshakes so view/HUD mods need not match."
+      title: "3. [Shipped 2B.2 · Ph 3.0] Command::extra: u64 + Action::Mod (Sim-Only Handshake in Phase 3.0)",
+      proposal: "Kept Command Copy (no 140-file rewrite or per-command version) via Command::extra: u64 (16 first-party + 48 mod held bits) + Action::Mod tag 81 (64 B max). Sim-only handshake (.mdl/.mdx kept, textures/UI/audio/docs excluded) is ready for Phase 3.0."
     },
     {
       id: "k4",
-      title: "4. Concrete First-Party Extension Contracts + \"Add 1 Force Power via SDK\" Gate",
-      proposal: "Lock explicit signatures, state mutation limits, and (priority, mod_load_idx) rules for PowerEffectRegistry, StatusEffectRegistry, SaberMoveCatalog, FeatModifierHook, DamageHookChain, and AiTacticProvider—keeping closed snapshot enums until Phase 2B."
+      title: "4. [Shipped 2A.2 & 2B.2/2B.3] 7 Composable Extension Hooks + Real SDK Sample Mods",
+      proposal: "Shipped DamageHook, StatusHook, PowerHook, TacticHook, SaberMove, ModAction, and ComponentTick in deterministic HookKey order, proven end-to-end by sith-bleed (poison-free), storm-bolt, and form-zero."
     },
     {
       id: "k5",
-      title: "5. Complete Post-Init WASM Reset (Mem+Globals+Tables) & Host-Only Tier-2 State",
-      proposal: "Use flat batched linear memory on 125 Hz hot paths (2.92x Native vs WIT list<T> 20.13x [Spike #8]); reset linear mem, globals & tables from post-init image (+1.89 us memcpy @ 64 KiB stack); store ALL Tier-2 script state in host KV tables—never serialized VM heaps."
+      title: "5. [Shipped 2A.3 · PR #1055/#1063] Wasmtime 51.0.1 + Immutable Tables + Mem/Global Reset + 1M Fuel",
+      proposal: "Flat 4 KiB batched I/O buffer (ABI v3), forbidden table-mutating/passive instructions so tables never need copying, post-init linear-mem + exported-global reset, CALL_FUEL = 1_000_000 (no per-call wall clock), and 3-OS wasm-determinism CI."
     },
     {
       id: "k6",
-      title: "6. Phase 2A Split (2A.1 Kernel / 2A.2 Registries / 2A.3 WASM Host + Data-Driven Eval)",
-      proposal: "Move Wasmtime host build into Phase 2A.3, port 1 real subsystem across 3 OSes, and decide from measured cost whether base KJK keeps it as WASM permanently."
+      title: "6. [Decided 2A.3 · PR #1063] Base Game Stays 100% Native Rust; WASM Is Mods-Only",
+      proposal: "4-machine production evaluation (docs/wasm-host-findings.md) settled the 5% rule: base KJK stays native Rust (-0.7%/-1.4% unmodded dist delta), while wasm_host sandboxes community Tier-3 mods."
     },
     {
       id: "k7",
-      title: "7. Exact state.rs Order in 2A.1 (Post-Phase 0 @ c95966d16)",
-      proposal: "Now that Phase 0 is merged on main (c95966d16, PR #973), Phase 2A.1 preserves exact origin/main state.rs:710–776 order (wander in WorldInteract, fly in ActionCombat, ready_grenades pre-think, party::combat pre-falls) for bit-exact SIM_HASH."
+      title: "7. [Shipped 2A.1 & 2B.0] Exact state.rs Order + Converted 154/154 Replay Equivalence",
+      proposal: "Phase 2A.1 preserved state.rs order with bit-exact SIM_HASH via sim_core + data/sim-areas.json; Phase 2B.0 added first_party_hash + LZ4 checkpoint equivalence proving 154/154 recordings unchanged across format bumps."
     }
   ];
 
-  const storageKey = "kjk-mod-v23-decisions";
+  const storageKey = "kjk-mod-v24-decisions";
   let lockedSet = new Set((() => {
     try {
       const raw = localStorage.getItem(storageKey);
-      return raw ? JSON.parse(raw) : [];
-    } catch (_) { return []; }
+      return raw ? JSON.parse(raw) : ["k1", "k2", "k3", "k4", "k5", "k6", "k7"];
+    } catch (_) { return ["k1", "k2", "k3", "k4", "k5", "k6", "k7"]; }
   })());
 
   function saveDecisions() {
@@ -2981,6 +3002,68 @@ kjk mod legacy-parity ./corpus/</pre>
   /* Widget 9: Appendix A · Full Per-Spike Evidence & Benchmarks        */
   /* ------------------------------------------------------------------ */
   const appendixSpikes = [
+    {
+      title: "Phase 2A.3 (PR #1063) · Production Wasmtime 51.0.1 Evaluation & 5% Rule Verdict",
+      badge: "origin/main @ 629d27594 · PR #1063 (Merged)",
+      badgeClass: "emerald",
+      meta: "Merged: origin/main @ 629d27594 · Report: docs/wasm-host-findings.md · Workflow: .github/workflows/wasm-determinism.yml",
+      summary: "Measured production wasm_host (Wasmtime 51.0.1 + Cranelift + NaN canon + CALL_FUEL=1M) across Apple M4 Pro and all 3 GitHub CI runners (Linux, Windows, macOS) on batched 40A/160A status scenes, fight scenes, KOTOR 2 sith-bleed, 50-tick SaberMove prediction rewinds, and unmodded players' dist builds. Settled the 5% rule: base game stays 100% native Rust; WASM is exclusively for mods.",
+      tableHtml: `
+        <div class="table-wrap"><table>
+          <thead><tr><th>Machine / Scene (125 Hz, Release / Dist)</th><th>No Hooks (&mu;s)</th><th>Native Hook (&mu;s)</th><th>WASM Hook (&mu;s)</th><th>WASM Added</th></tr></thead>
+          <tbody>
+            <tr><td><strong>M4 Pro · Status 160A</strong> (2 batched calls)</td><td>1,154.0</td><td>1,177.6</td><td>1,194.8</td><td>+3.5% (+40.8 &mu;s; +17.2 &mu;s vs native)</td></tr>
+            <tr><td><strong>Linux CI · Status 160A</strong> (2 batched calls)</td><td>1,164.9</td><td>1,184.9</td><td>1,190.4</td><td>+2.2% (+25.5 &mu;s; +5.5 &mu;s vs native)</td></tr>
+            <tr><td><strong>Windows CI · Status 160A</strong> (2 batched calls)</td><td>1,426.5</td><td>1,462.8</td><td>1,472.8</td><td>+3.2% (+46.3 &mu;s; +10.0 &mu;s vs native)</td></tr>
+            <tr><td><strong>macOS CI · Status 160A</strong> (2 batched calls)</td><td>2,133.8</td><td>2,145.2</td><td>2,195.8</td><td>+2.9% (+62.0 &mu;s; +50.6 &mu;s vs native)</td></tr>
+            <tr><td><strong>M4 Pro · KOTOR 2 <code>sith-bleed</code></strong> (19 chars)</td><td>97.7 (RB50: 2,202)</td><td>97.6 (RB50: 2,203)</td><td><strong>97.6 (RB50: 2,198)</strong></td><td><strong>-0.1%</strong> (within noise)</td></tr>
+            <tr><td><strong>M4 Pro · Players' <code>dist</code> Unmodded</strong> (40A / 160A)</td><td>41.8 / 65.2 (base)</td><td>&mdash;</td><td><strong>41.5 / 64.3 (tip)</strong></td><td><strong>-0.7% / -1.4%</strong> (0 slowdown)</td></tr>
+          </tbody>
+        </table></div>`,
+      checks: "Merged on main @ 629d27594 (PR #1063) · 3-OS wasm-determinism CI green · phase2a3_wasm_timing · replay corpus 113/113 same · publish-check (0 findings)."
+    },
+    {
+      title: "Phase 2B (PR #1109) · Converted Equivalence, Multi-Chunk Component Tick & 3-Player LAN Bandwidth",
+      badge: "feat/modding-phase-2b @ 53f691f3d · PR #1109 (7/7 CI Green)",
+      badgeClass: "emerald",
+      meta: "Branch: feat/modding-phase-2b · Tests: phase2b_{equivalence,cell_ids,mod_inputs,components,bandwidth}.rs · Docs: docs/{EQUIVALENCE,NET,MODS,WASM}.md",
+      summary: "Verified 154/154 converted replay recordings (0 diverged, 949.8 MiB LZ4 checkpoint corpus; throwaway format-bump and +1 damage mutation proofs passed), timed real multi-chunk WASM kjk_component_tick scaling up to the full 96 B/char cap, and measured 3-player LAN bandwidth across 9 scenarios including 96 B/char every-tick reliable-channel spillover.",
+      tableHtml: `
+        <div class="table-wrap"><table>
+          <thead><tr><th>3-Player LAN Scenario (125 Hz sim / 62.5 Hz snaps)</th><th>Mean / Max KB/s</th><th>Avg Frags / Rel Deltas</th><th>Single-MTU %</th><th>Warnings / Fails</th></tr></thead>
+          <tbody>
+            <tr><td>Baseline proving ground (no mods)</td><td>9.85 / 9.85</td><td>1.00 / 0 rel</td><td>100.0%</td><td>0 / 0</td></tr>
+            <tr><td>Case 1 · Sith Bleed, 20 bleeding chars (8 B timestamps)</td><td>21.82 / 21.91 (<strong>+0.03</strong>)</td><td>1.00 / 0 rel</td><td>100.0%</td><td>0 / 0</td></tr>
+            <tr><td>Baseline 160 chars (arena, no mods)</td><td>99.82 / 100.48</td><td>2.01 / 0 rel</td><td>0.0%</td><td>0 / 0</td></tr>
+            <tr><td>Case 2 · 1 mod &times; 32 B/char, 160 chars, every tick</td><td>466.63 / 466.83 (+366.81)</td><td>7.10 / 0 rel</td><td>0.0%</td><td>3 / 0</td></tr>
+            <tr><td>Case 3 · 1 mod &times; 32 B/char, 160 chars, 1 Hz</td><td>111.06 / 111.72 (+11.24)</td><td>2.16 / 0 rel</td><td>0.0%</td><td>0 / 0</td></tr>
+            <tr><td><strong>Stress · 3 mods &times; 32 B (96 B cap), 160 chars, 1 Hz</strong></td><td>167.81 / 171.97</td><td>2.00 / 76 rel (~41.7 Hz)</td><td>0.0%</td><td>6 / 0</td></tr>
+            <tr><td><strong>Stress · 3 mods &times; 32 B (96 B cap), 160 chars, every tick</strong></td><td>262.35 / 262.36 (cap)</td><td><strong>100% reliable (770 rel, ~8.8 Hz)</strong></td><td>0.0%</td><td>9 / 0</td></tr>
+          </tbody>
+        </table></div>
+        <p style="font-size:12.5px;"><strong>Multi-Chunk WASM <code>kjk_component_tick</code> CPU Scaling (160 chars, M4 Pro):</strong> 1 mod &times; 8 B (1 chunk) = <code>2.06 &mu;s/step</code> · 3 mods &times; 8 B (3 chunks) = <code>5.74 &mu;s/step</code> · 1 mod &times; 32 B (3 chunks) = <code>3.25 &mu;s/step</code> · <strong>3 mods &times; 32 B (9 chunks, full 96 B/char cap) = <code>8.32 &mu;s/step</code></strong> (~0.10% of 8 ms tick). CPU is negligible; network delta churn is the sole limiter.</p>`,
+      checks: "PR #1109 7/7 CI green (ci/clippy, ci/tests, editor, 3-OS wasm-determinism + equal digests) · 154/154 check --converted (233 s) · sim rates +0.6%/+0.9% · xtask duo (982 rebuilt, 0 diverged) · sith bleed 34/34."
+    },
+    {
+      title: "Phase 3 Spikes · View WASM Benchmark (Wasmtime 51.0.1) & Pre-Phase-3 Ground-Truth Audits",
+      badge: "docs/superpowers/plans/2026-12-07-modding-phase-3.md",
+      badgeClass: "cyan",
+      meta: "Base: PR #1109 (53f691f3d) · Benchmark: standalone wasm32-unknown-unknown guest on Wasmtime 51.0.1 (20,000 frames/cell, M4 Pro)",
+      summary: "Settled all 5 Phase 3 architectural unknowns empirically: (1) PR #883 net diff adds tags 21..=22; (2) collision_odyssey reads both .mdl and .mdx plus TXI/TPC additive flags, while 85.8% of sith-bleed and 25% of K2 Workshop are non-sim; (3) crates/ui/build.rs compiles both tokens.rs and own_tokens.rs, and GuiAssets lacks profiled Resolvers; (4) only 29/69 ViewModel fields appear in 78 captures (1.69 MiB); (5) stateful Hybrid view_wasm runs in 0.91 us/frame.",
+      tableHtml: `
+        <div class="table-wrap"><table>
+          <thead><tr><th><code>view_wasm</code> Model (160 Entities + 160 Comps + 24 Outputs)</th><th>Shared Engine (<code>nan=ON</code>)</th><th>Separate Engine (<code>nan=OFF</code>)</th><th>Fuel / Frame</th></tr></thead>
+          <tbody>
+            <tr><td><strong>A1</strong> Packed 64 KiB linear-mem I/O (stateful)</td><td>0.78 &mu;s/frame</td><td>0.30 &mu;s/frame</td><td>6,395</td></tr>
+            <tr><td><strong>A2</strong> Packed 64 KiB linear-mem I/O (stateless 1.06 MiB reset)</td><td>14.44 &mu;s/frame (+13.67 &mu;s)</td><td>13.92 &mu;s/frame (+13.62 &mu;s)</td><td>6,395</td></tr>
+            <tr><td><strong>B1</strong> Per-entity hostcalls, sparse (2 ent + 20 comp + 23 outs)</td><td>0.73 &mu;s/frame</td><td>0.76 &mu;s/frame</td><td>721</td></tr>
+            <tr><td><strong>B2</strong> Per-entity hostcalls, full (343 hostcalls/frame)</td><td>7.80 &mu;s/frame</td><td>7.81 &mu;s/frame</td><td>7,065</td></tr>
+            <tr><td><strong>C · Winner: Hybrid (2 batch reads + 23 output hostcalls, stateful)</strong></td><td><strong>0.91 &mu;s/frame</strong></td><td><strong>0.53 &mu;s/frame</strong></td><td><strong>5,466</strong></td></tr>
+            <tr><td>Fault recovery (<code>Trap</code> + 1.06 MiB <code>Image</code> restore)</td><td>24.15 &mu;s/fault</td><td>24.50 &mu;s/fault</td><td>&mdash;</td></tr>
+          </tbody>
+        </table></div>`,
+      checks: "Real wasm32-unknown-unknown guest compiled & benchmarked on Wasmtime 51.0.1 (20,000 frames/cell) · compiler-verified ResType scan across all crates · real Steam K1/TSL/Workshop/JA scan · all 78 capture JSONs analyzed."
+    },
     {
       title: "Spike #8 · Real KJK Combat Effects+Damage WASM Port & 3-OS CI Parity",
       badge: "spike/wasm-dogfood-ci · 966aa0578 (PR #964 Green @ 966aa0578)",
