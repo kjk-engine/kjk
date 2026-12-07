@@ -218,7 +218,8 @@ fn mod_action_wire_dispatch_and_pause_rules() {
 
     // Host dispatch: `ModAction::on_action` receives only its own mod's input
     // bits shifted down to bit 0, plus the tag and payload.
-    struct RecordAction(Arc<Mutex<Vec<(u64, u16, Vec<u8>)>>>);
+    type ActionLog = Arc<Mutex<Vec<(u64, u16, Vec<u8>)>>>;
+    struct RecordAction(ActionLog);
     impl ModAction for RecordAction {
         fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds) {
             self.0
@@ -314,30 +315,32 @@ fn controls_screen_lists_and_rebinds_mod_keys() {
     use ui::screens::key_mapping::{KeyEntry, KeyMapping};
     use ui::vm::{KeyRow, ViewModel};
 
-    let mut vm = ViewModel::default();
-    vm.keys = vec![
-        KeyRow {
-            action: "use".into(),
-            label: "Use".into(),
-            key: "KeyE".into(),
-            movement: false,
-            shares: Vec::new(),
-        },
-        KeyRow {
-            action: String::new(),
-            label: "Sith Bleed".into(),
-            key: String::new(),
-            movement: false,
-            shares: Vec::new(),
-        },
-        KeyRow {
-            action: "modkey.sith-bleed.cast_bleed".into(),
-            label: "Cast Force Bleed".into(),
-            key: "KeyO".into(),
-            movement: false,
-            shares: Vec::new(),
-        },
-    ];
+    let vm = ViewModel {
+        keys: vec![
+            KeyRow {
+                action: "use".into(),
+                label: "Use".into(),
+                key: "KeyE".into(),
+                movement: false,
+                shares: Vec::new(),
+            },
+            KeyRow {
+                action: String::new(),
+                label: "Sith Bleed".into(),
+                key: String::new(),
+                movement: false,
+                shares: Vec::new(),
+            },
+            KeyRow {
+                action: "modkey.sith-bleed.cast_bleed".into(),
+                label: "Cast Force Bleed".into(),
+                key: "KeyO".into(),
+                movement: false,
+                shares: Vec::new(),
+            },
+        ],
+        ..Default::default()
+    };
 
     let mut page = KeyMapping::new(&vm);
     let mut out = Vec::new();

@@ -36,9 +36,10 @@ struct StaticComponentMods {
 
 impl ModHooks for StaticComponentMods {
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks::default();
-        hooks.components = self.descriptors.clone();
-        hooks
+        Hooks {
+            components: self.descriptors.clone(),
+            ..Default::default()
+        }
     }
 
     fn digest(&self) -> [u8; 32] {
@@ -420,8 +421,10 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
         }
     }
 
-    let mut hooks = Hooks::default();
-    hooks.components = vec![synced_desc.clone(), auth_desc.clone()];
+    let mut hooks = Hooks {
+        components: vec![synced_desc.clone(), auth_desc.clone()],
+        ..Default::default()
+    };
     hooks
         .saber_move
         .insert(
@@ -541,8 +544,10 @@ fn component_tick_native_parity_and_removal() {
         }
     }
 
-    let mut hooks = Hooks::default();
-    hooks.components = vec![desc];
+    let mut hooks = Hooks {
+        components: vec![desc],
+        ..Default::default()
+    };
     hooks
         .component_tick
         .insert(

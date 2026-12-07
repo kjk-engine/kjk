@@ -305,6 +305,8 @@ fn save_remaps_stashed_module_creatures_and_preserves_legacy_empty_labels() {
         entities: vec![empty_entity(SimId(42), stashed_sheet)],
         spawned: Vec::new(),
         roster: None,
+        mod_components: Vec::new(),
+        authority_components: Vec::new(),
     }]);
 
     // 1. Stashed visited module creature sheets remap cleanly.

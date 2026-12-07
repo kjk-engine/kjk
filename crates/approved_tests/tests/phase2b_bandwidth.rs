@@ -39,7 +39,7 @@ fn component_mount_limits_are_enforced_and_name_mods() {
         "ok-mod",
         "[components.a]\nsize = 32\nsync = \"all_peers\"\n",
     );
-    assert!(session::mod_hooks::resolve_components(&[ok_32.clone()]).is_ok());
+    assert!(session::mod_hooks::resolve_components(std::slice::from_ref(&ok_32)).is_ok());
 
     // 33 B/char single mod all_peers (16 + 17): refused naming mod and 32 limit.
     let over_per_mod = solved_with_components(
@@ -196,8 +196,10 @@ impl ComponentTick for BenchTick {
 
 impl ModHooks for BenchMods {
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks::default();
-        hooks.components = vec![self.desc.clone()];
+        let mut hooks = Hooks {
+            components: vec![self.desc.clone()],
+            ..Default::default()
+        };
         hooks
             .component_tick
             .insert(
