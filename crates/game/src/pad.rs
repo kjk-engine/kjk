@@ -431,6 +431,10 @@ pub struct PadFeel {
     pub ads: f32,
     /// How the right stick's push becomes a turn (`LookCurve`).
     pub curve: LookCurve,
+    /// The pad's Crouch chord toggles crouching on and off (Crouch
+    /// (toggle)) instead of crouching while held: the controller page's
+    /// "Toggle crouch", off by default.
+    pub crouch_toggle: bool,
 }
 
 /// The Non-linear look curve (`LookCurve::NonLinear`): the share of the turn
@@ -490,6 +494,7 @@ impl Default for PadFeel {
             rumble: true,
             ads: ADS,
             curve: LookCurve::NonLinear,
+            crouch_toggle: false,
         }
     }
 }
@@ -1436,7 +1441,7 @@ pub(crate) fn sample(
     (mut boost, mut was_busy, mut flicked, mut stepping, mut orbited, mut pressed, mut wheeled): Kept,
     (picking, wheel, photo): Overlays,
     scripted: Option<Res<ScriptedPad>>,
-    mut kept_keys: Local<Bits>,
+    (mut kept_keys, mut crouched, mut roll_left): (Local<Bits>, Local<bool>, Local<f32>),
 ) {
     if headless.0 {
         let pad = scripted.and_then(|scripted| scripted.0);
@@ -1587,9 +1592,14 @@ pub(crate) fn sample(
             }
             // The tap on the orbit's chord fires as it is let go (below).
             let on_release = *action == TAP_ON_ORBIT && tap == Some(*chord);
-            next.held |= Bits::from(pad.pressed(chord.button)) * bit(*action);
-            next.pressed |=
-                Bits::from(pad.just_pressed(chord.button) && !on_release) * bit(*action);
+            // With "Toggle crouch" on, the pad's Crouch chord toggles.
+            let action = if *action == Action::Crouch && feel.crouch_toggle {
+                Action::CrouchToggle
+            } else {
+                *action
+            };
+            next.held |= Bits::from(pad.pressed(chord.button)) * bit(action);
+            next.pressed |= Bits::from(pad.just_pressed(chord.button) && !on_release) * bit(action);
         }
         if menus {
             continue;
@@ -1640,8 +1650,34 @@ pub(crate) fn sample(
     }
     next.aim = look;
     next.turn = stick_turn(look, &feel, &mut boost, time.delta_secs());
+    // Crouch (toggle) turns crouching on or off; a jump or a press of Crouch
+    // (hold) ends it, and so does a screen or a conversation taking the
+    // keys. While it is on, Crouch reads as held. Pressed while running, it
+    // rolls as a tap of Crouch (hold) does (`sim::motion`'s roll from a
+    // crouch at a run): Crouch is held for `ROLL_TAP_MS` and crouching is
+    // not left on, so every press while running is one roll.
+    if menus || next.pressed(Action::Jump) || next.pressed(Action::Crouch) {
+        *crouched = false;
+    }
+    if next.pressed(Action::CrouchToggle) {
+        let (forward, right) = step(&next, next.held(Action::Walk), || false);
+        let running = (forward, right) != (0, 0) && !walks(forward, right);
+        if running && !*crouched {
+            *roll_left = ROLL_TAP_MS;
+        } else {
+            *crouched = !*crouched;
+        }
+    }
+    if *crouched || *roll_left > 0.0 {
+        next.held |= bit(Action::Crouch);
+    }
+    *roll_left = (*roll_left - time.delta_secs() * 1000.0).max(0.0);
     *actions = next;
 }
+
+/// How long a press of Crouch (toggle) while running holds Crouch, so that
+/// the character rolls as for a tap of Crouch (hold) (ms).
+const ROLL_TAP_MS: f32 = 150.0;
 
 /// The turn (degrees, x to the right, y down) the right stick at `look`
 /// (past its dead middle) makes over `seconds`: its push shaped by the look

@@ -7,6 +7,8 @@ pub(super) fn checks() -> sim::probe::Checks {
     vec![
         ("stick rest", stick_rest()),
         ("camera chords", camera_chords()),
+        ("pad crouch toggle", pad_crouch_toggle()),
+        ("crouch press while running", crouch_press_while_running()),
         ("dead zone none", dead_zone_none()),
         ("look curves", look_curves()),
         ("full stick spin", full_stick_spin()),
@@ -996,32 +998,151 @@ fn camera_chords() -> Result<String, String> {
     world.button(pad, DPadLeft, true);
     let step = read(&world.actions());
     world.button(pad, DPadLeft, false);
+    // Keys as the window sends them (`KeyboardInput`), so a press is fresh
+    // on its frame, as a toggle needs.
     let key = |world: &mut PadWorld, key: KeyCode, down: bool| {
-        let mut keys = world.0.world_mut().resource_mut::<ButtonInput<KeyCode>>();
-        if down {
-            keys.press(key);
-        } else {
-            keys.release(key);
-        }
+        use bevy::input::ButtonState;
+        use bevy::input::keyboard::{Key as Logical, KeyboardInput};
+        world.0.world_mut().write_message(KeyboardInput {
+            key_code: key,
+            logical_key: Logical::Unidentified(bevy::input::keyboard::NativeKey::Unidentified),
+            state: if down {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            },
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
         world.0.update();
         let actions = world.actions();
         [Action::SwapShoulder, Action::Crouch, Action::Walk].map(|action| actions.held(action))
     };
+    let tap = |world: &mut PadWorld, code: KeyCode| {
+        key(world, code, true);
+        key(world, code, false)
+    };
     let ctrl = key(&mut world, KeyCode::ControlLeft, true);
     key(&mut world, KeyCode::ControlLeft, false);
+    let caps = key(&mut world, KeyCode::CapsLock, true);
+    key(&mut world, KeyCode::CapsLock, false);
     let shift = key(&mut world, KeyCode::ShiftRight, true);
     key(&mut world, KeyCode::ShiftRight, false);
     let walk = key(&mut world, KeyCode::ShiftLeft, true);
+    key(&mut world, KeyCode::ShiftLeft, false);
+    // C toggles: on, kept on across frames, off; on again, and a jump or a
+    // tap of Crouch (hold) ends it.
+    let toggled_on = tap(&mut world, KeyCode::KeyC)[1];
+    world.0.update();
+    let kept = world.actions().held(Action::Crouch);
+    let toggled_off = tap(&mut world, KeyCode::KeyC)[1];
+    tap(&mut world, KeyCode::KeyC);
+    let jumped = tap(&mut world, KeyCode::Space)[1];
+    tap(&mut world, KeyCode::KeyC);
+    let held_tap = tap(&mut world, KeyCode::ControlLeft)[1];
+    let toggle = [toggled_on, kept, toggled_off, jumped, held_tap];
     check(
         orbit == (true, false, 0)
             && style == (false, true, 0)
             && step == (false, false, -1)
-            && ctrl == [true, false, false]
+            && ctrl == [false, true, false]
+            && caps == [true, false, false]
             && shift == [false, false, false]
-            && walk == [false, false, true],
+            && walk == [false, false, true]
+            && toggle == [true, true, false, false, false],
         format!(
             "LB+left {orbit:?}, LB+right {style:?}, left alone {step:?} (orbit, style, step); \
-             left Ctrl {ctrl:?}, right Shift {shift:?}, left Shift {walk:?} (shoulder, crouch, walk)"
+             left Ctrl {ctrl:?}, Caps Lock {caps:?}, right Shift {shift:?}, left Shift {walk:?} \
+             (shoulder, crouch, walk); C on, kept, C off, jump ends, Ctrl tap ends {toggle:?}"
+        ),
+    )
+}
+
+/// The controller page's "Toggle crouch" on: the pad's Crouch chord (B)
+/// crouches on its first press and stays crouched once let go, and stands
+/// on the next; off (the default), B crouches only while held.
+fn pad_crouch_toggle() -> Result<String, String> {
+    use GamepadButton::East;
+    let crouching = |toggle: bool| {
+        let (mut world, pad) = PadWorld::sampling();
+        world.0.insert_resource(PadFeel {
+            crouch_toggle: toggle,
+            ..PadFeel::default()
+        });
+        world.button(pad, East, true);
+        let pressed = world.actions().held(Action::Crouch);
+        world.button(pad, East, false);
+        let let_go = world.actions().held(Action::Crouch);
+        world.button(pad, East, true);
+        world.button(pad, East, false);
+        let again = world.actions().held(Action::Crouch);
+        [pressed, let_go, again]
+    };
+    let (held, toggled) = (crouching(false), crouching(true));
+    check(
+        held == [true, false, false] && toggled == [true, true, false],
+        format!("held {held:?}, toggled {toggled:?} (pressed, let go, pressed again)"),
+    )
+}
+
+/// With "Toggle crouch" on and the left stick pushed to run, a press of B
+/// rolls as a tap does in hold mode: Crouch reads as held on the press, for
+/// `ROLL_TAP_MS` and no longer, and crouching is not left on. Standing
+/// still, the same press leaves crouching on. With it off, B held while
+/// running holds Crouch as long as it is held, as on `main`.
+fn crouch_press_while_running() -> Result<String, String> {
+    use GamepadButton::East;
+    let run = |toggle: bool, push: f32| {
+        let (mut world, pad) = PadWorld::sampling();
+        world.0.insert_resource(PadFeel {
+            crouch_toggle: toggle,
+            ..PadFeel::default()
+        });
+        // Moved out from the middle, so play takes it as a push, not a
+        // parked stick (`Settle`).
+        for share in [0.1, 0.3, 0.6, 1.0] {
+            world.axis(pad, GamepadAxis::LeftStickY, push * share);
+        }
+        let mut frames = Vec::new();
+        world.button(pad, East, true);
+        frames.push(world.actions().held(Action::Crouch));
+        world.button(pad, East, false);
+        for _ in 0..8 {
+            world
+                .0
+                .world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(50));
+            world.0.update();
+            frames.push(world.actions().held(Action::Crouch));
+        }
+        frames
+    };
+    let rolled = run(true, 1.0);
+    let still = run(true, 0.0);
+    // Held mode: B kept down while running.
+    let (mut world, pad) = PadWorld::sampling();
+    for share in [0.1, 0.3, 0.6, 1.0] {
+        world.axis(pad, GamepadAxis::LeftStickY, share);
+    }
+    world.button(pad, East, true);
+    let held = world.actions().held(Action::Crouch);
+    world.0.update();
+    let still_held = world.actions().held(Action::Crouch);
+    world.button(pad, East, false);
+    let let_go = world.actions().held(Action::Crouch);
+    let crouched_for = rolled.iter().filter(|held| **held).count();
+    check(
+        rolled[0]
+            && (2..=5).contains(&crouched_for)
+            && !rolled[rolled.len() - 1]
+            && still.iter().all(|held| *held)
+            && [held, still_held, let_go] == [true, true, false],
+        format!(
+            "toggle while running {rolled:?} ({crouched_for} frames of 50 ms held); toggle standing {still:?}; \
+             hold mode held, still held, let go {:?}",
+            [held, still_held, let_go]
         ),
     )
 }

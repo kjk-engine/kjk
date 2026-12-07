@@ -144,6 +144,9 @@ pub enum Action {
     /// Open or close the console (`console_view`), active whenever it is
     /// bound.
     Console,
+    /// Crouch on, or off again (`pad::sample`): the toggle beside Crouch,
+    /// which crouches only while held. A jump or a press of Crouch ends it.
+    CrouchToggle,
 }
 
 /// The action bar's slots, from the first to the tenth.
@@ -172,7 +175,7 @@ pub(crate) const UNBOUND: &str = "none";
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 66] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 67] = [
     (
         Action::Forward,
         "forward",
@@ -211,7 +214,14 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 66] = [
     (
         Action::Crouch,
         "crouch",
-        "Crouch",
+        "Crouch (hold)",
+        Some(Input::Key(KeyCode::ControlLeft)),
+        true,
+    ),
+    (
+        Action::CrouchToggle,
+        "crouch_toggle",
+        "Crouch (toggle)",
         Some(Input::Key(KeyCode::KeyC)),
         true,
     ),
@@ -565,7 +575,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 66] = [
         Action::SwapShoulder,
         "swap_shoulder",
         "Swap camera shoulder",
-        Some(Input::Key(KeyCode::ControlLeft)),
+        Some(Input::Key(KeyCode::CapsLock)),
         false,
     ),
     (
@@ -1045,7 +1055,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 78] = [
+const DEFAULTS: [(&str, &str); 79] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "0.78"),
@@ -1053,6 +1063,7 @@ const DEFAULTS: [(&str, &str); 78] = [
     ("pad.invert", "false"),
     ("pad.deadzone", "0.15"),
     ("pad.rumble", "true"),
+    (ui::screens::options::CROUCH_TOGGLE, "false"),
     ("camera.invert", "false"),
     ("camera.view", "third"),
     ("sound.music", "1.00"),
@@ -1275,8 +1286,10 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// (`ADDED_12`): Swap camera shoulder on the left Ctrl, and on the
 /// controller the camera's orbit on LB with the D-pad's left and Saber
 /// style on LB with its right. A file that leaves one unbound takes it,
-/// unless another action holds it there.
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "12");
+/// unless another action holds it there. Layout 13 split Crouch in two: Crouch (hold)
+/// on the left Ctrl and Crouch (toggle) on C, where Crouch was, with Swap
+/// camera shoulder moved to Caps Lock to free the left Ctrl (`ADDED_13`).
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "13");
 
 /// The settings' names of the actions layout 9 added.
 const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
@@ -1290,6 +1303,15 @@ const ADDED_12: [(&str, &[&str]); 3] = [
     ("swap_shoulder", &["key."]),
     ("orbit", &["pad."]),
     ("saber_style", &["pad."]),
+];
+
+/// The keys layout 13 moved, each with the default it had before: Swap
+/// camera shoulder off the left Ctrl, Crouch (hold) off C, and Crouch
+/// (toggle), new, on C.
+const ADDED_13: [(&str, &str); 3] = [
+    ("swap_shoulder", "ControlLeft"),
+    ("crouch", "KeyC"),
+    ("crouch_toggle", ""),
 ];
 
 /// The settings' names of the action bar slots that layout 6 added.
@@ -1382,6 +1404,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.invert",
             "pad.deadzone",
             "pad.rumble",
+            ui::screens::options::CROUCH_TOGGLE,
             crate::aim_assist::ON,
         ],
         "options_aim_assist" => &crate::aim_assist::TUNING_KEYS,
@@ -2031,6 +2054,10 @@ impl Settings {
                     dead.clamp(0.0, 0.6)
                 }),
             rumble: on("pad.rumble"),
+            crouch_toggle: self
+                .values
+                .get(ui::screens::options::CROUCH_TOGGLE)
+                .is_some_and(|value| value == "true"),
             ads: self
                 .values
                 .get(ui::screens::options::ADS_SENSITIVITY)
@@ -2591,6 +2618,19 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
                 }
             }
             place_defaults(read, |placed| placed == name, prefixes);
+        }
+    }
+    if saved < 13 {
+        // Each still on its old default key takes its new one, the shoulder
+        // first so that the left Ctrl is free for Crouch (hold), and Crouch
+        // (hold) before Crouch (toggle) takes C. A key the player chose is
+        // kept.
+        for (name, old) in ADDED_13 {
+            let setting = format!("key.{name}");
+            if read.get(&setting).is_some_and(|value| value == old) {
+                read.remove(&setting);
+            }
+            place_defaults(read, |placed| placed == name, &["key."]);
         }
     }
     // A slot that layout 6 added takes its default key, unless another

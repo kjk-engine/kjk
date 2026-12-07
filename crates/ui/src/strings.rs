@@ -175,6 +175,12 @@ Left and right, or a click on its minus and plus arrows, step it down and up, fr
 pub const AIM_ASSIST: &str = "Aim Assist";
 pub const AIM_ASSIST_HELP: &str = "Aim assist only applies to a controller. It never helps the mouse, and it only works while the character holds a blaster, or while it uses a held Force power such as Force Lightning or Drain Life, which it helps as it helps a blaster aimed down its sights.\n\nWhile the reticle is over or near an enemy, the right stick turns the view more slowly. While you push a stick, the view follows an enemy that moves and is drawn gently toward it. When you raise the blaster to aim down its sights, the view is drawn onto an enemy close to the reticle. Pushing the right stick hard away from the enemy turns all of this off for that push.\n\nAim assist only helps with an enemy you can see.";
 pub const AIM_ASSIST_TUNING: &str = "Aim Assist Tuning";
+pub const TOGGLE_CROUCH: &str = "Toggle crouch";
+pub const TOGGLE_CROUCH_HELP: &str = "ON: The controller's Crouch button (B by default) crouches when pressed and stands when pressed again. A jump also stands the character up. Pressed while running, it rolls, as a tap of the button does when this is off.
+
+OFF: The character crouches only while the button is held, the default.
+
+On the keyboard both are always there: Crouch (hold) on the left Ctrl and Crouch (toggle) on C.";
 pub const AIM_PRESET: &str = "Preset";
 pub const AIM_PRESET_DEFAULT: &str = "Default";
 pub const AIM_PRESET_HIGH: &str = "High";

@@ -914,6 +914,10 @@ enum Reshape {
     Raise(&'static [&'static str], &'static str),
     /// Controls moved down by one control's height (`like`) and the gap.
     Lower(&'static [&'static str], &'static str),
+    /// Controls made as tall as another (`like`).
+    Tall(&'static [&'static str], &'static str),
+    /// A control made shorter by another's height (`like`) and the gap.
+    Shorter(&'static str, &'static str),
     /// Every focus link cleared: the focus moves to the nearest control in
     /// the direction pressed.
     Unlinked,
@@ -927,7 +931,7 @@ enum Reshape {
 /// preset under them. The gameplay page's ways to the camera page and to
 /// the sabers' page are framed buttons, as Mouse Settings is, not check
 /// boxes.
-const RESHAPED: [(&str, Reshape); 24] = [
+const RESHAPED: [(&str, Reshape); 29] = [
     (
         "options_camera",
         Reshape::Stack(("BTN_ADVANCED", "SLI_MOVIE"), CAMERA_BUTTONS),
@@ -1003,7 +1007,27 @@ const RESHAPED: [(&str, Reshape); 24] = [
     ),
     (
         "options_controller",
-        Reshape::Stack(("BTN_RESOLUTION", "CB_FORCESPEED"), &["BTN_CURVE"]),
+        Reshape::Tall(CONTROLLER_BOXES, "BTN_RESOLUTION"),
+    ),
+    (
+        "options_controller",
+        Reshape::Under("CB_GRASS", "CB_SHADOWS"),
+    ),
+    (
+        "options_controller",
+        Reshape::Under("CB_FORCESPEED", "CB_GRASS"),
+    ),
+    (
+        "options_controller",
+        Reshape::Stack(("CB_FORCESPEED", "CB_FORCESPEED"), CONTROLLER_CROUCH),
+    ),
+    (
+        "options_controller",
+        Reshape::Shorter("LBL_BAR4", "BTN_RESOLUTION"),
+    ),
+    (
+        "options_controller",
+        Reshape::Stack(("BTN_RESOLUTION", "LBL_BAR4"), &["BTN_CURVE"]),
     ),
     ("options_controller", Reshape::Unlinked),
 ];
@@ -1012,6 +1036,9 @@ const RESHAPED: [(&str, Reshape); 24] = [
 /// button added under Look Speed. The Look Curve button is added under
 /// them.
 const CONTROLLER_BOXES: &[&str] = &["CB_SHADOWS", "CB_GRASS", "CB_FORCESPEED"];
+/// The controller page's own check box, "Toggle crouch", a copy of the
+/// layout's under Aim Assist.
+const CONTROLLER_CROUCH: &[&str] = &["CB_CROUCH"];
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
@@ -1101,6 +1128,7 @@ const PAGES: [Spec; 15] = [
             ("CB_SHADOWS", ToggleAs("pad.invert", strings::INVERT_LOOK)),
             ("CB_GRASS", ToggleAs("pad.rumble", strings::VIBRATION)),
             ("CB_FORCESPEED", ToggleAs(AIM_ASSIST, strings::AIM_ASSIST)),
+            ("CB_CROUCH", ToggleAs(CROUCH_TOGGLE, strings::TOGGLE_CROUCH)),
             (
                 "BTN_ADVANCED",
                 OpenAs("options_aim_assist", strings::AIM_ASSIST_TUNING),
@@ -1117,6 +1145,7 @@ const PAGES: [Spec; 15] = [
             ("CB_SHADOWS", Told(42453)),
             ("CB_GRASS", Told(42290)),
             ("CB_FORCESPEED", Ours(strings::AIM_ASSIST_HELP)),
+            ("CB_CROUCH", Ours(strings::TOGGLE_CROUCH_HELP)),
             ("BTN_ADVANCED", Ours(strings::AIM_ASSIST_TUNING_HELP)),
         ],
     },
@@ -1465,6 +1494,11 @@ const INTERFACE: [Line; 6] = [
 /// The setting that turns aim assist on or off (`game::aim_assist`). It is
 /// on while unset.
 pub const AIM_ASSIST: &str = "pad.aim_assist";
+
+/// The setting of the controller page's "Toggle crouch": `true` when the
+/// pad's Crouch chord toggles crouching (`game::pad::PadFeel::crouch_toggle`),
+/// `false` (the default) when it crouches while held.
+pub const CROUCH_TOGGLE: &str = "pad.toggle_crouch";
 /// Aim assist's tuning settings (`game::aim_assist::AimAssistTune`).
 /// The setting of aim assist's preset (`game::aim_assist::PRESET`).
 pub const AIM_PRESET: &str = "aim_assist.preset";
@@ -2725,6 +2759,10 @@ impl Screen for Page {
                 Reshape::Raise(tags, to) => crate::screens::raise_to(gui, tags, to),
                 Reshape::Lower(tags, like) => {
                     crate::screens::lower_by(gui, tags, like, RESHAPE_GAP)
+                }
+                Reshape::Tall(tags, like) => crate::screens::as_tall(gui, tags, like),
+                Reshape::Shorter(tag, like) => {
+                    crate::screens::shorter_by(gui, tag, like, RESHAPE_GAP)
                 }
                 Reshape::Unlinked => crate::screens::unlink(gui),
             }

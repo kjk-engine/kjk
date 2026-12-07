@@ -1044,7 +1044,11 @@ fn chords_read() -> Result<String, String> {
 /// LB with its left). In a second file, a Swap camera shoulder and a Saber
 /// style the player moved keep their bindings, and a Lock-On the player
 /// bound keeps its button. In a third, of layout 11, a Crouch the player
-/// put on the left Ctrl keeps it, and Swap camera shoulder stays unbound.
+/// put on the left Ctrl keeps it, Swap camera shoulder takes Caps Lock and
+/// Crouch (toggle) takes C. In a fourth, of layout 12 (Swap camera shoulder
+/// saved on the left Ctrl, Crouch on C), all three move to layout 13's
+/// defaults: no setting left for them. In a fifth, of layout 12, with Use
+/// moved to Caps Lock, the shoulder is left unbound and Use keeps it.
 fn lock_on_takes_buttons() -> Result<String, String> {
     let file = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
         pairs
@@ -1076,6 +1080,18 @@ fn lock_on_takes_buttons() -> Result<String, String> {
         ("key.swap_shoulder", "none"),
     ]);
     relayout(&mut ctrl);
+    let mut twelve = file(&[
+        ("keys.layout", "12"),
+        ("key.crouch", "KeyC"),
+        ("key.swap_shoulder", "ControlLeft"),
+    ]);
+    relayout(&mut twelve);
+    let mut caps = file(&[
+        ("keys.layout", "12"),
+        ("key.use", "CapsLock"),
+        ("key.swap_shoulder", "ControlLeft"),
+    ]);
+    relayout(&mut caps);
     let got = |read: &BTreeMap<String, String>, key: &str| read.get(key).cloned();
     let some = |value: &str| Some(value.to_string());
     check(
@@ -1090,8 +1106,14 @@ fn lock_on_takes_buttons() -> Result<String, String> {
             && got(&moved, "pad.saber_style") == some("LB+North")
             && got(&moved, "pad.orbit").is_none()
             && got(&ctrl, "key.crouch") == some("ControlLeft")
-            && got(&ctrl, "key.swap_shoulder") == some(UNBOUND),
-        format!("old {old:?}; moved {moved:?}; ctrl {ctrl:?}"),
+            && got(&ctrl, "key.swap_shoulder").is_none()
+            && got(&ctrl, "key.crouch_toggle").is_none()
+            && ["key.crouch", "key.swap_shoulder", "key.crouch_toggle"]
+                .iter()
+                .all(|key| got(&twelve, key).is_none())
+            && got(&caps, "key.use") == some("CapsLock")
+            && got(&caps, "key.swap_shoulder") == some(UNBOUND),
+        format!("old {old:?}; moved {moved:?}; ctrl {ctrl:?}; twelve {twelve:?}; caps {caps:?}"),
     )
 }
 

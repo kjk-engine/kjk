@@ -437,6 +437,31 @@ pub(crate) fn lower_by(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], like: &st
     shift(gui, tags, by);
 }
 
+/// `gui`'s controls `tags` made as tall as the control `like`, each keeping
+/// its top: check boxes as tall as a button, so more fit. Nothing without
+/// `like`.
+pub(crate) fn as_tall(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], like: &str) {
+    let Some(height) = gui.find(like).map(|like| like.extent.height) else {
+        return;
+    };
+    for control in &mut gui.controls {
+        if tags.contains(&control.tag.as_str()) {
+            control.extent.height = height;
+        }
+    }
+}
+
+/// `gui`'s control `tag` made shorter by the height of the control `like`
+/// and `gap`: room under it for one such control. Nothing without either.
+pub(crate) fn shorter_by(gui: &mut fmt_odyssey::gui::Gui, tag: &str, like: &str, gap: i32) {
+    let Some(by) = gui.find(like).map(|like| like.extent.height + gap) else {
+        return;
+    };
+    if let Some(control) = gui.controls.iter_mut().find(|control| control.tag == tag) {
+        control.extent.height -= by;
+    }
+}
+
 /// `gui`'s controls `tags` moved `by` pixels down (up below 0).
 fn shift(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], by: i32) {
     for control in &mut gui.controls {
