@@ -671,6 +671,14 @@ pub(crate) struct View {
     /// (`camera_tune::Orbit::may_stand`): the camera aims along its own
     /// line, turned or not, and the crosshair is hidden (`Aim`).
     loose: bool,
+    /// While `loose`, the camera's own heading (yaw, degrees): turned only
+    /// by the mouse and the right stick (`looked`), never by the character
+    /// turning under it as it runs, so the camera cannot wobble as the view
+    /// catches up with each of the stick's small turns. None while not loose.
+    free_heading: Option<f32>,
+    /// The mouse's and the right stick's turn of the camera's yaw since the
+    /// camera last took it (degrees).
+    looked: f32,
     /// A turn just handed to the character (`camera_tune::Orbit::hand`)
     /// and the camera not holding its heading for it yet: the mouse's
     /// turns since (yaw and pitch), for the heading to take.
@@ -1046,6 +1054,8 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             lock_point: None,
             lock_reach: 1.0,
             loose: false,
+            free_heading: None,
+            looked: 0.0,
             handed: None,
             hold: None,
             owed: [0.0; 2],
@@ -1828,6 +1838,20 @@ impl View {
             framing.shoulder
         };
         let mut orbit = [self.orbit[0] + self.owed[0], self.orbit[1] + self.owed[1]];
+        // Free of the character (weapons away, Always Face Forward off), the
+        // camera keeps its own heading, which only the mouse and the right
+        // stick turn: the character turning under it as it runs (each of an
+        // analog stick's small changes of way) never moves it.
+        let looked = std::mem::take(&mut self.looked);
+        if self.loose && self.lock_yaw.is_none() {
+            let heading = self.free_heading.map_or(at.view[1] + orbit[0], |heading| {
+                crate::camera_tune::around(heading + looked)
+            });
+            self.free_heading = Some(heading);
+            orbit[0] = crate::camera_tune::around(heading - at.view[1]);
+        } else {
+            self.free_heading = None;
+        }
         // Locked on, the camera looks along the lock's own yaw, measured
         // from the view it follows this frame, so it turns as smoothly as
         // the frames come, not as the view's steps do.
@@ -2153,6 +2177,7 @@ fn view_keys(
         // else.
         if view.following {
             let turned = [-orbit.turned.x, orbit.turned.y];
+            view.looked += turned[0];
             if orbit.hand != Vec2::ZERO || view.handed.is_some() {
                 let [yaw, pitch] = view.handed.unwrap_or([0.0; 2]);
                 view.handed = Some([yaw + turned[0], pitch + turned[1]]);
