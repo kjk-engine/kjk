@@ -150,11 +150,13 @@ fn fill_depth(
 
 /// The box and the materials that blades share, one material for each look
 /// and part. Blades with the same textures and colour are then drawn
-/// together.
+/// together. The materials are kept by their ids alone, as
+/// `scene::SharedImages` keeps its images, so a material that no blade uses
+/// any more is let go with its textures, as after a change of area.
 #[derive(Resource, Default)]
 pub struct Looks {
     mesh: Option<Handle<Mesh>>,
-    materials: HashMap<Look, Handle<CapsuleMaterial>>,
+    materials: HashMap<Look, AssetId<CapsuleMaterial>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -187,21 +189,26 @@ impl Looks {
             tint: own.map(|own| own.map(f32::to_bits)),
             part,
         };
-        self.materials
-            .entry(look)
-            .or_insert_with(|| {
-                materials.add(CapsuleMaterial {
-                    capsule: Capsule {
-                        tint: own.map_or(Vec4::ZERO, |own| Vec3::from_array(own).extend(1.0)),
-                        brightness: 1.0,
-                        part: part as u32,
-                        behind: asset_ja::UNIT,
-                    },
-                    glow: Some(glow.clone()),
-                    core: Some(core.clone()),
-                })
-            })
-            .clone()
+        if let Some(handle) = self
+            .materials
+            .get(&look)
+            .and_then(|&id| materials.get_strong_handle(id))
+        {
+            return handle;
+        }
+        self.materials.retain(|_, &mut id| materials.contains(id));
+        let handle = materials.add(CapsuleMaterial {
+            capsule: Capsule {
+                tint: own.map_or(Vec4::ZERO, |own| Vec3::from_array(own).extend(1.0)),
+                brightness: 1.0,
+                part: part as u32,
+                behind: asset_ja::UNIT,
+            },
+            glow: Some(glow.clone()),
+            core: Some(core.clone()),
+        });
+        self.materials.insert(look, handle.id());
+        handle
     }
 }
 
