@@ -406,6 +406,7 @@ crates/sim/src/input.rs USE_HELD  # bit flag: a command button
 crates/sim/src/input.rs WALKING  # bit flag: a command button
 crates/sim/src/install.rs APART  # arrival placement: the spacing of players' candidate spots
 crates/sim/src/install.rs ARRIVAL_SEARCH_M  # arrival placement: the walkmesh search's depth
+crates/sim/src/install.rs COMPONENT_DIGESTS_SINCE  # format version threshold: install version that added component digests
 crates/sim/src/install.rs FLOOR_BELOW  # arrival placement: the floor search's depth
 crates/sim/src/install.rs JUMP_FLOOR_STEPS  # jump placement: the floor search's depth
 crates/sim/src/install.rs JUMP_LINE_DROP_M  # jump placement: the walk back's tolerance
