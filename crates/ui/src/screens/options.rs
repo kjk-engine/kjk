@@ -686,7 +686,7 @@ const ANISOTROPY: &[(&str, &str)] = &[
 pub const ADS_SENSITIVITY: &str = "pad.ads_speed";
 
 /// The ADS look speeds the controller page offers (`ADS_SENSITIVITY`), each
-/// a share of the look speed from the hip, 0% to 150% in steps of 1%. 78%
+/// a share of the look speed from the hip, 0% to 150% in steps of 1%. 75%
 /// is the default.
 const ADS_SPEEDS: &[(&str, &str)] = &[
     ("0", "ADS Look Speed: 0%"),
@@ -1351,7 +1351,7 @@ const PAGES: [Spec; 15] = [
             ("LBL_TITLE", Text(strings::CONTROLLER_OPTIONS)),
             ("SLI_GAMMA", Slider("pad.sensitivity")),
             ("LBL_GAMMA", Text(strings::LOOK_SPEED)),
-            ("BTN_ADS", Dial(ADS_SENSITIVITY, ADS_SPEEDS, "0.78")),
+            ("BTN_ADS", Dial(ADS_SENSITIVITY, ADS_SPEEDS, "0.75")),
             ("BTN_RESOLUTION", Dial("pad.deadzone", DEAD_ZONES, "0.13")),
             ("BTN_CURVE", Cycle(LOOK_CURVE, LOOK_CURVES)),
             ("CB_SHADOWS", ToggleAs("pad.invert", strings::INVERT_LOOK)),

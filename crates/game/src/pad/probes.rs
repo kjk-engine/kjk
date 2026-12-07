@@ -958,15 +958,19 @@ fn full_stick_spin() -> Result<String, String> {
     )
 }
 
-/// Down the sights the stick turns at 78% of its speed from the hip by
-/// default, and as fast at 100%.
+/// Down the sights the stick turns at the zoom's share of its speed from the
+/// hip by default (75%, `AIM_FOV`), so the view crosses the screen as fast as
+/// from the hip, and as fast in degrees at 100%.
 fn ads_default() -> Result<String, String> {
     let turn = Vec2::new(10.0, -4.0);
     let ads = PadFeel::default().ads;
     let aimed = aimed_turn(turn, 1.0, ads);
     let same = aimed_turn(turn, 1.0, 1.0);
     check(
-        (ads - 0.78).abs() < 1e-6 && (aimed - turn * 0.78).length() < 1e-4 && same == turn,
+        (ads - crate::camera_tune::AIM_FOV).abs() < 1e-6
+            && (ads - 0.75).abs() < 1e-6
+            && (aimed - turn * 0.75).length() < 1e-4
+            && same == turn,
         format!("default {ads}, aimed {aimed}, at 100% {same}"),
     )
 }

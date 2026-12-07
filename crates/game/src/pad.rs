@@ -409,12 +409,11 @@ pub(crate) const TURN: f32 = 177.0;
 
 /// The default ADS look speed (`PadFeel::ads`): down the sights the stick
 /// turns the view at this share of its speed from the hip (the options' ADS
-/// Look Speed, 78%). It is as Battlefield turns by default (Uniform Soldier
-/// Aiming, its zoom coefficient 178%: a push moves the view about as far
-/// across the screen as from the hip). For the sights' narrower view (about
-/// 47 degrees high, 65 from the hip), that is atan(1.78 tan 23.6) /
-/// atan(1.78 tan 32.5) of the hip's turn.
-pub(crate) const ADS: f32 = 0.78;
+/// Look Speed, 75%). It is the sights' zoom (`camera_tune::AIM_FOV`, the
+/// view narrowed to 75% of the hip's), so a push moves the view across the
+/// screen as fast down the sights as from the hip. The turn's boost at the
+/// stick's edge (`BOOST`) is the same share both ways, so it keeps the match.
+pub(crate) const ADS: f32 = crate::camera_tune::AIM_FOV;
 
 /// How a pad turns the view and how far its sticks rest.
 #[derive(Resource, Debug, Clone, Copy, PartialEq)]
