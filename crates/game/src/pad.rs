@@ -1698,6 +1698,13 @@ fn connected(pads: Query<(Entity, &Gamepad, Option<&Name>), Added<Gamepad>>) {
 const PRESSES_LOGGED: u32 = 40;
 const OTHER_LOGGED: u32 = 8;
 
+#[derive(Default)]
+struct HeardLog {
+    presses: u32,
+    other: u32,
+    sticks: Vec<(Entity, bool)>,
+}
+
 /// The first presses (a pad's buttons, keys and mouse clicks) and each pad's
 /// first push of either stick, in the run's log: what a player's pad sends, by
 /// the names it arrives as.
@@ -1705,38 +1712,37 @@ fn heard(
     pads: Query<(Entity, &Gamepad)>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
-    mut logged: Local<(u32, u32, Vec<(Entity, bool)>)>,
+    mut logged: Local<HeardLog>,
 ) {
-    let (count, other_count, moved) = &mut *logged;
     // Keys and mouse clicks too: Steam Input can turn a pad's buttons into
     // keyboard keys and mouse clicks (a keyboard-and-mouse layout).
     for key in keys.iter().flat_map(|keys| keys.get_just_pressed()) {
-        if *count < PRESSES_LOGGED {
-            *count += 1;
+        if logged.presses < PRESSES_LOGGED {
+            logged.presses += 1;
             info!(target: "pad", ?key, "key pressed");
         }
     }
     for button in mouse.iter().flat_map(|mouse| mouse.get_just_pressed()) {
-        if *count < PRESSES_LOGGED {
-            *count += 1;
+        if logged.presses < PRESSES_LOGGED {
+            logged.presses += 1;
             info!(target: "pad", ?button, "mouse pressed");
         }
     }
     for (entity, pad) in &pads {
         for button in pad.digital().get_just_pressed() {
             if is_known(*button) {
-                if *count < PRESSES_LOGGED {
-                    *count += 1;
+                if logged.presses < PRESSES_LOGGED {
+                    logged.presses += 1;
                     info!(target: "pad", ?entity, ?button, "pressed");
                 }
-            } else if *other_count < OTHER_LOGGED {
-                *other_count += 1;
+            } else if logged.other < OTHER_LOGGED {
+                logged.other += 1;
                 info!(target: "pad", ?entity, ?button, "unmapped button pressed");
             }
         }
         for (right, stick) in [(false, pad.left_stick()), (true, pad.right_stick())] {
-            if stick.length() > 0.5 && !moved.contains(&(entity, right)) {
-                moved.push((entity, right));
+            if stick.length() > 0.5 && !logged.sticks.contains(&(entity, right)) {
+                logged.sticks.push((entity, right));
                 let side = if right { "right" } else { "left" };
                 info!(target: "pad", ?entity, side, x = stick.x, y = stick.y, "stick moved");
             }
