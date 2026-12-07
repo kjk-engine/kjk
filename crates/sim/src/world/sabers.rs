@@ -1718,21 +1718,32 @@ impl Step<'_> {
         let now = self.now;
         let kicks = &self.book.saber_moves.kicks;
         let ps = &self.men[a].ps;
-        let z = match ps.legs.anim {
-            motion::Anim::BOTH_A7_KICK_RL => 0.0,
+        let air_kick = matches!(
+            ps.legs.anim,
             motion::Anim::BOTH_A7_KICK_F_AIR
-            | motion::Anim::BOTH_A7_KICK_B_AIR
-            | motion::Anim::BOTH_A7_KICK_L_AIR
-            | motion::Anim::BOTH_A7_KICK_R_AIR => -ps.maxs_z * 0.25,
-            _ => ps.maxs_z * 0.5,
+                | motion::Anim::BOTH_A7_KICK_B_AIR
+                | motion::Anim::BOTH_A7_KICK_L_AIR
+                | motion::Anim::BOTH_A7_KICK_R_AIR
+        );
+        let z = if ps.legs.anim == motion::Anim::BOTH_A7_KICK_RL {
+            0.0
+        } else if air_kick {
+            -ps.maxs_z * 0.25
+        } else {
+            ps.maxs_z * 0.5
+        };
+        let reach = if air_kick && self.men[a].kit.bare {
+            kick.reach.min(self.book.duel.kicks.bare_air_reach)
+        } else {
+            kick.reach
         };
         let start = math::add(ps.origin, [0.0, 0.0, z]);
         let segment = sweep::Segment {
             from: start,
-            to: math::mad(start, kick.reach, kick.direction),
-            length: kick.reach,
+            to: math::mad(start, reach, kick.direction),
+            length: reach,
         };
-        let bodies = self.targets(a, kick.reach + 32.0);
+        let bodies = self.targets(a, reach + 32.0);
         let Some(&(victim, _, point, _)) = self.cut(&bodies, &[segment], kicks.r#box).first()
         else {
             return;

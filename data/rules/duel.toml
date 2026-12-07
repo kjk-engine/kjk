@@ -1255,7 +1255,7 @@ applies = ["kind:unarmed"]
 [kicks.split_lift]
 name = "Split Kick Lift"
 type = "f32"
-value = 175.0
+value = 165.0
 unit = "units/s"
 range = [0.0, 500.0]
 summary = "Starting a split kick launches the kicker upward at {duel.kicks.split_lift:m} so the split happens in mid-air."
@@ -1266,7 +1266,7 @@ applies = ["kind:unarmed"]
 [kicks.split_window_pct]
 name = "Split Kick Hit Window"
 type = "i32"
-value = [28, 65]
+value = [52, 75]
 labels = ["from", "to"]
 unit = "%"
 range = [0, 100]
@@ -1278,7 +1278,7 @@ applies = ["kind:unarmed"]
 [kicks.split_push]
 name = "Split Kick Knockback"
 type = "f32"
-value = [45.0, 70.0]
+value = [30.0, 50.0]
 labels = ["least", "most"]
 unit = "units/s"
 range = [0.0, 500.0]
@@ -1296,6 +1296,17 @@ range = [0.0, 256.0]
 summary = "A bare-handed character in the air makes an air kick when more than {duel.kicks.bare_air_above:m} above the ground, reachable on a normal jump without Force Jump."
 source = "unarmed combat overhaul (2026-12-06)"
 see = "sim::motion::saber"
+applies = ["kind:unarmed"]
+
+[kicks.bare_air_reach]
+name = "Bare-Handed Air Kick Reach"
+type = "f32"
+value = 32.0
+unit = "units"
+range = [8.0, 128.0]
+summary = "A bare-handed air kick reaches {duel.kicks.bare_air_reach:m} ahead of the kicker so contact matches the extended foot."
+source = "unarmed combat overhaul (2026-12-06)"
+see = "sim::world::sabers"
 applies = ["kind:unarmed"]
 
 [kicks.spin_window_ms]

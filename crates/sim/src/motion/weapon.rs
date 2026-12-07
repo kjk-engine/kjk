@@ -264,7 +264,9 @@ impl Move<'_, '_> {
                     0
                 };
                 let start = self.rules.duel.kicks.split_window_pct[0];
-                let hop_at = (start / 2).max(1);
+                // Launch upward right as the squat springs into the airborne split
+                // (~38% for a 52% hit window) so hop apex aligns with stretched legs.
+                let hop_at = (start * 3 / 4).max(1);
                 if pct >= hop_at && pct < start {
                     self.ps.velocity[0] = 0.0;
                     self.ps.velocity[1] = 0.0;

@@ -528,26 +528,31 @@ pub fn baton_names() -> impl Iterator<Item = (u16, String)> {
         .map(|(animation, name)| (animation, name.to_string()))
 }
 
-/// KOTOR's unarmed martial arts attacks (`UNARMED`..`UNARMED + 12`), mapped
-/// to the three unarmed styles (Fast = Flurry `f10a2*`, Medium = Unarmed
-/// Complex `c10a1..3`, Strong = Power Attack `f10a3*`, K1 fallback
-/// `g8a1..2`, and martial charge wind-up `g10w1`).
+/// KOTOR's unarmed martial arts finishers (`UNARMED`..`UNARMED + 12`),
+/// played as the 3rd-hit finisher after a JA jab-cross chain:
+/// Fast = crisp martial strikes (`g10a1`, `g10a2`, `c10a4`),
+/// Medium = Echani Unarmed Complex (`c10a1`, `c10a2`, `c10a3`),
+/// Strong = Power Attack finishers (`f10a3b`, `f10a3a`, `powerpunch`),
+/// K1 fallback (`g8a1`, `g8a2`), and martial kick charge wind-up (`g10w1`).
 pub const UNARMED: u16 = 4810;
 const UNARMED_CHARGE: u16 = UNARMED + 11;
 const UNARMED_COUNT: u16 = 12;
 
+/// How long the karate-chop charge arms blend out over the JA kick (seconds).
+const CHARGE_RELEASE_BLEND: f32 = 0.30;
+
 /// KOTOR's unarmed martial arts attack clips (`UNARMED`).
 pub fn unarmed_names() -> impl Iterator<Item = (u16, String)> {
     [
-        (UNARMED, "f10a2a"),
-        (UNARMED + 1, "f10a2b"),
-        (UNARMED + 2, "f10a2c"),
+        (UNARMED, "g10a1"),
+        (UNARMED + 1, "g10a2"),
+        (UNARMED + 2, "c10a4"),
         (UNARMED + 3, "c10a1"),
         (UNARMED + 4, "c10a2"),
         (UNARMED + 5, "c10a3"),
-        (UNARMED + 6, "f10a3a"),
-        (UNARMED + 7, "f10a3b"),
-        (UNARMED + 8, "f10a3c"),
+        (UNARMED + 6, "f10a3b"),
+        (UNARMED + 7, "f10a3a"),
+        (UNARMED + 8, "powerpunch"),
         (UNARMED + 9, "g8a1"),
         (UNARMED + 10, "g8a2"),
         (UNARMED_CHARGE, "g10w1"),
@@ -556,18 +561,28 @@ pub fn unarmed_names() -> impl Iterator<Item = (u16, String)> {
     .map(|(animation, name)| (animation, name.to_string()))
 }
 
-/// A retargeted body's bare-handed martial arts strikes (KOTOR 2's Unarmed
-/// Complex `c10a*` / `f10a*` clips, falling back to `g8a1`/`g8a2` in K1)
-/// driven by `Fighter::punched_at` and `Fighter::unarmed.style`, plus the
-/// martial wind-up (`g10w1`) while charging a heavy kick.
+/// A retargeted body's bare-handed martial arts chain:
+/// - Hits 1 and 2 of each combo use clean JA jab/cross (`BOTH_MELEE1`/`BOTH_MELEE2`).
+/// - Hit 3 triggers a complete, uninterrupted KOTOR 2 martial finisher for the
+///   active style (`Fast` / `Medium` / `Strong`), letting it finish smoothly
+///   before resetting to jab-cross so clips never chop or jitter.
+/// - Holding Kick past the tap window plays the martial wind-up (`g10w1`),
+///   and releasing into the JA kick blends the upper-body karate-chop arms out
+///   over `CHARGE_RELEASE_BLEND` while the lower body fires the JA kick.
 #[derive(Default, Clone, Copy)]
 pub struct UnarmedSwings {
     punched_at: u64,
-    step: u8,
+    /// Beats into the current jab (0) -> cross (1) -> finisher (2) chain.
+    combo: u8,
+    /// Rotation index among the 3 finishers of the active style.
+    finisher_idx: u8,
+    /// Active KOTOR finisher: `(clip_id, started_ms, play_speed)`.
     current: Option<(u16, f64, f32)>,
-    before: Option<(u16, f64, f32)>,
     cut: Option<f64>,
     charge_ms: u16,
+    /// When a charged kick releases, `(released_ms, charge_frac)` so upper-body
+    /// karate-chop arms fade smoothly into the JA kick instead of snapping.
+    charge_release: Option<(f64, f32)>,
     moving: bool,
 }
 
@@ -588,27 +603,55 @@ impl UnarmedSwings {
             return;
         };
         self.moving = moving;
+        let [tap_ms, full_ms] = rules::duel::kicks::CHARGE_MS;
+        let prev_charge = self.charge_ms;
         self.charge_ms = if kicking {
             0
         } else {
             fighter.unarmed.kick_charge_ms
         };
+        if kicking && prev_charge >= tap_ms {
+            let frac = (f32::from(prev_charge - tap_ms) / f32::from((full_ms - tap_ms).max(1)))
+                .clamp(0.0, 1.0);
+            self.charge_release = Some((ms, frac));
+        } else if !kicking {
+            self.charge_release = None;
+        }
         if kicking || self.charge_ms > 0 {
             self.current = None;
-            self.before = None;
             self.cut = None;
+            self.combo = 0;
             self.punched_at = fighter.punched_at;
             return;
         }
+        if self.punched_at != 0 && ms - (self.punched_at as f64) > 1800.0 {
+            self.combo = 0;
+        }
+        if let Some((_, from, speed)) = self.current
+            && (((ms - from) / 1000.0) as f32) * speed >= 1.35
+        {
+            self.current = None;
+        }
         if fighter.punched_at != 0 && fighter.punched_at != self.punched_at {
             self.punched_at = fighter.punched_at;
-            let idx = usize::from(style.min(2));
-            let base = UNARMED + (idx as u16) * 3;
-            let speed = rules::duel::speed::FISTS[idx] as f32 / 100.0;
-            let clip = base + u16::from(self.step % 3);
-            self.step = self.step.wrapping_add(1);
-            self.before = self.current.replace((clip, ms, speed));
-            self.cut = None;
+            if self.current.is_none() {
+                if self.combo < 2 {
+                    self.combo += 1;
+                } else {
+                    self.combo = 0;
+                    let idx = usize::from(style.min(2));
+                    let base = UNARMED + (idx as u16) * 3;
+                    let speed = match idx {
+                        0 => 1.08,
+                        2 => 0.92,
+                        _ => 1.0,
+                    };
+                    let clip = base + u16::from(self.finisher_idx % 3);
+                    self.finisher_idx = self.finisher_idx.wrapping_add(1);
+                    self.current = Some((clip, ms, speed));
+                    self.cut = None;
+                }
+            }
         }
         let held_up = fighter.pain_until as f64 > ms
             || fighter.saber.floored()
@@ -632,6 +675,16 @@ impl UnarmedSwings {
                 return vec![(anim, at, weight)];
             }
         }
+        if let Some((released_ms, frac)) = self.charge_release {
+            let elapsed = ((ms - released_ms) / 1000.0).max(0.0) as f32;
+            if elapsed < CHARGE_RELEASE_BLEND
+                && let Some(anim) = find(UNARMED_CHARGE + UPPER).or_else(|| find(UNARMED_CHARGE))
+            {
+                let at = (anim.length() * 0.45 * frac + elapsed * 0.35).min(anim.length());
+                let weight = (1.0 - elapsed / CHARGE_RELEASE_BLEND).clamp(0.0, 1.0);
+                return vec![(anim, at, weight)];
+            }
+        }
         let resolve = |wanted: u16| -> Option<&'a Animator> {
             let primary = if self.moving {
                 find(wanted + UPPER).or_else(|| find(wanted))
@@ -650,44 +703,23 @@ impl UnarmedSwings {
         let Some((clip, from, speed)) = self.current else {
             return Vec::new();
         };
-        let into = |from: f64, speed: f32| (((ms - from) / 1000.0).max(0.0) as f32) * speed;
-        let at = into(from, speed);
-        let ending = |at: f32, length: f32, fade: f32| {
-            ((length - at) / fade.max(f32::EPSILON)).clamp(0.0, 1.0)
-        };
-        let mut shown = Vec::new();
-        if at < BATON_BLEND
-            && let Some((prev_clip, prev_from, prev_speed)) = self.before
-            && let Some(anim) = resolve(prev_clip)
-        {
-            let prev_at = into(prev_from, prev_speed);
-            if prev_at < anim.length() {
-                shown.push((
-                    anim,
-                    prev_at,
-                    ending(prev_at, anim.length(), anim.transition()),
-                ));
-            }
-        }
+        let at = (((ms - from) / 1000.0).max(0.0) as f32) * speed;
         let Some(anim) = resolve(clip).filter(|a| at < a.length()) else {
-            return shown;
+            return Vec::new();
         };
-        let fade_in = if self.before.is_some() {
-            BATON_BLEND
-        } else {
-            anim.transition().min(BATON_BLEND)
-        };
-        let weight = (at / fade_in.max(f32::EPSILON)).min(1.0)
-            * ending(at, anim.length(), anim.transition());
-        shown.push((anim, at, weight));
+        let fade_in = anim.transition().min(BATON_BLEND).max(0.08);
+        let fade_out = anim.transition().max(0.18);
+        let ending = ((anim.length() - at) / fade_out).clamp(0.0, 1.0);
+        let mut weight = (at / fade_in).min(1.0) * ending;
         if let Some(cut) = self.cut {
             let left = 1.0 - (((ms - cut) / 1000.0).max(0.0) as f32 / BATON_BLEND).min(1.0);
-            shown.retain_mut(|(_, _, w)| {
-                *w *= left;
-                *w > 0.0
-            });
+            weight *= left;
         }
-        shown
+        if weight > 0.0 {
+            vec![(anim, at, weight)]
+        } else {
+            Vec::new()
+        }
     }
 }
 

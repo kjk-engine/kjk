@@ -409,16 +409,41 @@ impl Step<'_> {
         man.f.weapon_wait_ms = man.ps.legs.timer.max(0);
     }
 
-    /// `v`'s ready blade parries `g`'s grab: `v` plays a saber parry sweep
-    /// and `g` recoils into the stumble.
+    /// `v`'s ready blade parries `g`'s grab: `v` sweeps a knockaway blade
+    /// parry (`Move::K1_T_` / `BOTH_K1_S1_T_`) with a parry spark event, and
+    /// `g` recoils backward into the stumble.
     fn parry_grab(&mut self, g: usize, v: usize, to_grabber: [f32; 3]) {
+        use crate::combat::fighter::{Event, Location, Outcome};
         let anims = &self.level.anims;
+        let grabber_id = self.men[g].id;
+        let mid = math::scale(math::add(self.men[g].ps.origin, self.men[v].ps.origin), 0.5);
+        let at = [
+            mid[0].round() as i32,
+            mid[1].round() as i32,
+            (mid[2] + self.men[v].ps.maxs_z * 0.5).round() as i32,
+        ];
         {
             let victim = &mut self.men[v];
-            motion::react(&mut victim.ps, anims, Anim::BOTH_P1_S1_TR, false);
+            victim.f.saber.current_move = Move::K1_T_;
+            victim.f.saber.blocked = crate::combat::saber::Blocked::None;
+            motion::react(&mut victim.ps, anims, Anim::BOTH_K1_S1_T_, false);
+            victim.f.weapon_wait_ms = victim.ps.torso.timer.max(0);
+            victim.f.combat_until = self.now + self.book.combat.timing.combat_ms;
+            victim.f.record(Event {
+                sequence: 0,
+                tick: 0,
+                by: Some(grabber_id),
+                result: Outcome::Parried,
+                location: Location::None,
+                damage: 0,
+                weapon: Some(Delivery::Unarmed),
+                at: Some(at),
+                visual: None,
+                wild: false,
+            });
         }
         self.stumble(g);
-        let recoil = self.book.saber_moves.kicks.push[1];
+        let recoil = self.book.saber_moves.kicks.hard_push[1];
         let grabber = &mut self.men[g];
         grabber.ps.velocity[0] += to_grabber[0] * recoil;
         grabber.ps.velocity[1] += to_grabber[1] * recoil;

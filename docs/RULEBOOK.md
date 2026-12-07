@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `09843d39111e5877`.
+Edition `6973b590731da972`.
 
 ## Contents
 
@@ -13972,25 +13972,25 @@ A character who kicks to one side while an enemy stands on each side does the sp
 
 <sub>Source: the owner's call of 18 November 2026, from a preview. Code: `sim::motion::clip_speed`.</sub>
 
-<a id="duel-kicks-split-lift"></a>**Split Kick Lift** = **4.4 meters per second** (`175 units/s`) · `duel.kicks.split_lift`
+<a id="duel-kicks-split-lift"></a>**Split Kick Lift** = **4.2 meters per second** (`165 units/s`) · `duel.kicks.split_lift`
 
-Starting a split kick launches the kicker upward at 4.4 meters per second so the split happens in mid-air.
+Starting a split kick launches the kicker upward at 4.2 meters per second so the split happens in mid-air.
 
 <sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::motion::weapon`.</sub>
 
-<a id="duel-kicks-split-window-pct"></a>**Split Kick Hit Window** = **28% / 65%** (`28 / 65%`) · `duel.kicks.split_window_pct`
+<a id="duel-kicks-split-window-pct"></a>**Split Kick Hit Window** = **52% / 75%** (`52 / 75%`) · `duel.kicks.split_window_pct`
 
-from **28%** · to **65%**
+from **52%** · to **75%**
 
-The split kick strikes from 28% to 65% of its animation, when both legs are stretched out.
+The split kick strikes from 52% to 75% of its animation, when both legs are stretched out.
 
 <sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::kick::kick`.</sub>
 
-<a id="duel-kicks-split-push"></a>**Split Kick Knockback** = **1.1 meters per second / 1.8 meters per second** (`45 / 70 units/s`) · `duel.kicks.split_push`
+<a id="duel-kicks-split-push"></a>**Split Kick Knockback** = **0.76 meters per second / 1.3 meters per second** (`30 / 50 units/s`) · `duel.kicks.split_push`
 
-least **1.1 meters per second** · most **1.8 meters per second**
+least **0.76 meters per second** · most **1.3 meters per second**
 
-A split kick knocks each flanked target back at 1.1 meters per second to 1.8 meters per second.
+A split kick knocks each flanked target back at 0.76 meters per second to 1.3 meters per second.
 
 <sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::combat::saber::kick::kick`.</sub>
 
@@ -13999,6 +13999,12 @@ A split kick knocks each flanked target back at 1.1 meters per second to 1.8 met
 A bare-handed character in the air makes an air kick when more than 0.41 meters above the ground, reachable on a normal jump without Force Jump.
 
 <sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::motion::saber`.</sub>
+
+<a id="duel-kicks-bare-air-reach"></a>**Bare-Handed Air Kick Reach** = **0.81 meters** (`32 units`) · `duel.kicks.bare_air_reach`
+
+A bare-handed air kick reaches 0.81 meters ahead of the kicker so contact matches the extended foot.
+
+<sub>Source: unarmed combat overhaul (2026-12-06). Code: `sim::world::sabers`.</sub>
 
 <a id="duel-kicks-spin-window-ms"></a>**Spin Kick Window** = **0.3 seconds** (`300 ms`) · `duel.kicks.spin_window_ms`
 
