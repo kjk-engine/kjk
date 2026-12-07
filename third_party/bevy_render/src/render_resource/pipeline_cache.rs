@@ -262,19 +262,27 @@ fn resolve_shader(
                 .record_pipeline(pipeline, id);
             Ok(module)
         } else {
-            let compiled = {
-                let _span = bevy_log::info_span!("shader module").entered();
-                cache.compile_uncached(id, shader_defs)
-            };
+            let prepared = cache.prepare_uncached(id, shader_defs);
+            // Release the read lock before calling `create_shader_module` so slow
+            // drivers compiling a shader do not starve writers (`set_shader` or
+            // `insert_compiled` on sibling worker threads).
             drop(cache);
+            let compiled = prepared.and_then(|prepared| {
+                let _span = bevy_log::info_span!("shader module").entered();
+                prepared.finish()
+            });
             match compiled {
-                Ok((module, deps)) => {
-                    let stored = shader_cache
-                        .write()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert_compiled(pipeline, id, shader_defs, Arc::new(module), deps);
-                    Ok(stored)
-                }
+                Ok((module, deps, generation)) => shader_cache
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert_compiled_checked(
+                        pipeline,
+                        id,
+                        shader_defs,
+                        Arc::new(module),
+                        deps,
+                        generation,
+                    ),
                 Err(err) => Err(err),
             }
         }
