@@ -253,6 +253,25 @@ impl Move<'_, '_> {
             hold_view = true;
         } else if current.kick() || is_kick(legs.anim) {
             still = true;
+            if legs.anim == BOTH_A7_KICK_RL && self.ps.ground.is_some() {
+                let speed =
+                    super::anim::clip_speed_with_rules(BOTH_A7_KICK_RL, self.rules).max(0.01);
+                let total = ((self.animator.table.get(BOTH_A7_KICK_RL).length_ms() as f32) / speed)
+                    .round() as i32;
+                let pct = if total > 0 {
+                    (total - legs.timer) * 100 / total
+                } else {
+                    0
+                };
+                let start = self.rules.duel.kicks.split_window_pct[0];
+                let hop_at = (start / 2).max(1);
+                if pct >= hop_at && pct < start {
+                    self.ps.velocity[0] = 0.0;
+                    self.ps.velocity[1] = 0.0;
+                    self.hop(self.rules.duel.kicks.split_lift);
+                    self.ps.ground = None;
+                }
+            }
         } else if matches!(current, STABDOWN | STABDOWN_DUAL | STABDOWN_STAFF) {
             let moves = &self.rules.weapons_in_hand.moves;
             if legs.timer < moves.stab_down_still {
@@ -777,16 +796,7 @@ impl Move<'_, '_> {
                     }
                     arms.fighter.unarmed.kick_charge_ms = next;
                     if next >= tap_ms {
-                        // Visible coiled wind-up pose while charging past the tap window.
-                        self.animator.play(
-                            self.ps,
-                            Parts::WHOLE,
-                            Anim::BOTH_CROUCH1IDLE,
-                            play_flags::OVER_ANY | play_flags::HOLD_FULL,
-                        );
-                        let hold = self.ms.max(1) * 2;
-                        self.ps.legs.timer = hold;
-                        self.ps.torso.timer = hold;
+                        self.still();
                     }
                     return true;
                 }
@@ -880,13 +890,7 @@ impl Move<'_, '_> {
                 }
             }
         }
-        if kick == SaberMove::KICK_RL {
-            self.still();
-            self.ps.velocity[0] = 0.0;
-            self.ps.velocity[1] = 0.0;
-            self.hop(self.rules.duel.kicks.split_lift);
-            self.ps.ground = None;
-        } else if !airborne {
+        if !airborne {
             self.still();
         }
         true

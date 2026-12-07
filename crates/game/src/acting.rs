@@ -528,12 +528,13 @@ pub fn baton_names() -> impl Iterator<Item = (u16, String)> {
         .map(|(animation, name)| (animation, name.to_string()))
 }
 
-/// KOTOR's unarmed martial arts attacks (`UNARMED`..`UNARMED + 11`), mapped
+/// KOTOR's unarmed martial arts attacks (`UNARMED`..`UNARMED + 12`), mapped
 /// to the three unarmed styles (Fast = Flurry `f10a2*`, Medium = Unarmed
-/// Complex `c10a1..3`, Strong = Power Attack `f10a3*`, with K1 fallback
-/// `g8a1..2`).
+/// Complex `c10a1..3`, Strong = Power Attack `f10a3*`, K1 fallback
+/// `g8a1..2`, and martial charge wind-up `g10w1`).
 pub const UNARMED: u16 = 4810;
-const UNARMED_COUNT: u16 = 11;
+const UNARMED_CHARGE: u16 = UNARMED + 11;
+const UNARMED_COUNT: u16 = 12;
 
 /// KOTOR's unarmed martial arts attack clips (`UNARMED`).
 pub fn unarmed_names() -> impl Iterator<Item = (u16, String)> {
@@ -549,6 +550,7 @@ pub fn unarmed_names() -> impl Iterator<Item = (u16, String)> {
         (UNARMED + 8, "f10a3c"),
         (UNARMED + 9, "g8a1"),
         (UNARMED + 10, "g8a2"),
+        (UNARMED_CHARGE, "g10w1"),
     ]
     .into_iter()
     .map(|(animation, name)| (animation, name.to_string()))
@@ -556,7 +558,8 @@ pub fn unarmed_names() -> impl Iterator<Item = (u16, String)> {
 
 /// A retargeted body's bare-handed martial arts strikes (KOTOR 2's Unarmed
 /// Complex `c10a*` / `f10a*` clips, falling back to `g8a1`/`g8a2` in K1)
-/// driven by `Fighter::punched_at` and `Fighter::unarmed.style`.
+/// driven by `Fighter::punched_at` and `Fighter::unarmed.style`, plus the
+/// martial wind-up (`g10w1`) while charging a heavy kick.
 #[derive(Default, Clone, Copy)]
 pub struct UnarmedSwings {
     punched_at: u64,
@@ -564,6 +567,7 @@ pub struct UnarmedSwings {
     current: Option<(u16, f64, f32)>,
     before: Option<(u16, f64, f32)>,
     cut: Option<f64>,
+    charge_ms: u16,
     moving: bool,
 }
 
@@ -584,7 +588,12 @@ impl UnarmedSwings {
             return;
         };
         self.moving = moving;
-        if kicking || fighter.unarmed.kick_charge_ms > 0 {
+        self.charge_ms = if kicking {
+            0
+        } else {
+            fighter.unarmed.kick_charge_ms
+        };
+        if kicking || self.charge_ms > 0 {
             self.current = None;
             self.before = None;
             self.cut = None;
@@ -612,6 +621,17 @@ impl UnarmedSwings {
     /// The martial arts clips at `ms` (sim ms), laid in order over the pose.
     pub fn shown<'a>(&self, bound: &'a Bound, ms: f64) -> Vec<(&'a Animator, f32, f32)> {
         let find = |wanted: u16| bound.iter().find(|(a, _)| *a == wanted).map(|(_, c)| c);
+        let [tap_ms, full_ms] = rules::duel::kicks::CHARGE_MS;
+        if self.charge_ms >= tap_ms {
+            if let Some(anim) = find(UNARMED_CHARGE).or_else(|| find(UNARMED + 6)) {
+                let frac = (f32::from(self.charge_ms - tap_ms)
+                    / f32::from((full_ms - tap_ms).max(1)))
+                .clamp(0.0, 1.0);
+                let at = (anim.length() * 0.45 * frac).min(anim.length());
+                let weight = (frac * 3.0).clamp(0.25, 1.0);
+                return vec![(anim, at, weight)];
+            }
+        }
         let resolve = |wanted: u16| -> Option<&'a Animator> {
             let primary = if self.moving {
                 find(wanted + UPPER).or_else(|| find(wanted))

@@ -5981,7 +5981,7 @@ fn place<T: Transforms>(
             // A stun baton (wield 1) swings KOTOR's own swings; bare hands
             // (wield 8) use KOTOR 2's Unarmed Complex / K1 natural strikes.
             baton.follow(free, figure.breath.wield == 1, ms);
-            let bare = !armed && figure.wield == sim::combat::rounds::UNARMED;
+            let bare = !figure.equipped && figure.wield == sim::combat::rounds::UNARMED;
             let kicking = sim::motion::is_kick(at.state.legs.anim);
             unarmed.follow(free, bare, figure.fist_style, moving, kicking, ms);
             // A player's own body (its gait) keeps JA's; JA's own pain,

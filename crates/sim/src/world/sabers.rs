@@ -1718,10 +1718,13 @@ impl Step<'_> {
         let now = self.now;
         let kicks = &self.book.saber_moves.kicks;
         let ps = &self.men[a].ps;
-        let z = if ps.legs.anim == motion::Anim::BOTH_A7_KICK_RL {
-            0.0
-        } else {
-            ps.maxs_z * 0.5
+        let z = match ps.legs.anim {
+            motion::Anim::BOTH_A7_KICK_RL => 0.0,
+            motion::Anim::BOTH_A7_KICK_F_AIR
+            | motion::Anim::BOTH_A7_KICK_B_AIR
+            | motion::Anim::BOTH_A7_KICK_L_AIR
+            | motion::Anim::BOTH_A7_KICK_R_AIR => -ps.maxs_z * 0.25,
+            _ => ps.maxs_z * 0.5,
         };
         let start = math::add(ps.origin, [0.0, 0.0, z]);
         let segment = sweep::Segment {
