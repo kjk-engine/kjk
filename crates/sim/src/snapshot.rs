@@ -483,7 +483,11 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// 135: a fighter's Force state carries the strikes still being dealt out to it
 /// (`ForceState::streams`). Old saves: old saves read no streams: a strike
 /// saved mid-way was already dealt whole.
-pub const VERSION: u32 = 135 + crate::pending::SNAPSHOT;
+/// 136: a channelled power keeps the `spells.2da` row it started with
+/// (`Channel::row`). Old saves: an old snapshot's channel reads the row it ran
+/// as then: the lowest row of its power and level that the caster knows, else
+/// the caster's best row of the power (`Channel::with_row_before`)..
+pub const VERSION: u32 = 136 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 
