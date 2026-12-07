@@ -1864,12 +1864,36 @@ items, a player's sheet's base items (model variation 1 until the
 inventory). The weapon of the hand out hangs at the right hand's `rhand`
 node (JA's `*r_hand` bolt on `--body ja`), two blades in both hands; a
 blade weapon is gripped JA's way (`asset_ja::rig::Grip`). A K1 hilt's blade
-planes give way to JA's blade (glow sprites and core, `single_1`'s or
-`dual_1`'s length, the planes' colour), lit as the sim lights it
+planes give way to JA's blade (`single_1`'s or `dual_1`'s length and
+radius, the planes' colour), lit as the sim lights it
 (`blades::slots`), growing and trailing per drawn frame; a thrown saber
 flies, spinning, where the snapshots have it. Dumps list each character's
 weapons and lit blades (`characters.roster`), `blade_ends` the blades
 drawn.
+
+A blade is drawn as two tubes of glowing haze around the blade's line
+(`game::saber_capsule`): a thin core and a wide glow. For each pixel, the
+shader steps the eye's ray through each tube and adds up its density. The
+core's density is JA's core texture by the distance from the blade's line,
+and the glow's is JA's glow texture. Seen from the side, this adds up to
+JA's core quad and glow sprites, so the blade keeps JA's widths, colours,
+softness and jitter, and a mod's own blade textures carry over. Seen down
+the blade, the ray crosses more of each tube, and the tubes round over at
+the tip. Behind the emitter, each tube fades out within a quarter of its
+radius, inside the hilt's metal, so no glow reaches back over the hilt and
+the hand.
+
+The steps stop at the scene's depth, so the emitter's metal and the hand
+hide the part of the blade behind them and leave the part in front. The
+shader reads the depth prepass's texture, under multi-sample anti-aliasing
+too. The blade does not ask for the prepass, so the GPU load check still
+leaves it out on a GPU fast enough to do without it. While a blade is lit
+and the prepass is left out, the main pass's depth is copied into the
+prepass texture after the solid surfaces are drawn, which costs one copy on
+the GPU and nothing on the CPU. A blade whose glow or core texture is
+missing is drawn as JA's sprites. `KJK_SABER_BLADE=sprites` draws JA's own
+blade for every hilt (camera-facing glow sprites from the tip to the hilt
+and a core quad), to compare.
 
 A KOTOR lightsaber can be drawn with a JA hilt instead (the base game's or
 a mod folder's, `docs/VFS.md`; `kjk sabers` lists them; the options offer

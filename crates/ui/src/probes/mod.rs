@@ -6,6 +6,7 @@ mod bark;
 mod block_reticle;
 mod chargen;
 mod clicks;
+mod components;
 mod console;
 mod debug_character;
 mod dialog;
@@ -69,6 +70,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(draw::rasters());
     checks.extend(paint::all());
     checks.extend(paint::toggle_pictures());
+    checks.extend(paint::whole_lines());
     checks.extend(tree::all());
     checks.extend(stack::all());
     checks.extend(stack::mod_layouts());
@@ -123,7 +125,22 @@ pub fn all() -> Vec<Check> {
     for (name, probe) in crate::icons::MADE.iter().filter_map(|family| family.probe) {
         checks.push(check(name, probe()));
     }
+    checks.extend(components::slider());
     checks.extend(menus::display_options());
+    checks.extend(menus::graphics_flow());
+    checks.extend(menus::graphics_keeps_tab());
+    checks.extend(menus::graphics_sliders_on_line());
+    checks.extend(menus::graphics_stray_input());
+    checks.extend(menus::graphics_in_conversation());
+    checks.extend(menus::graphics_words_shown());
+    checks.extend(menus::graphics_datapad_grid());
+    checks.extend(menus::graphics_arrow_reach());
+    checks.extend(menus::graphics_staged_display());
+    checks.push(check(
+        "datapad_cache",
+        crate::components::datapad::cache_probe(),
+    ));
+    checks.extend(menus::datapad_one_body());
     checks.extend(menus::interface_options());
     checks.extend(menus::camera_options());
     checks.extend(menus::reticle_options());

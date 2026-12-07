@@ -13,6 +13,41 @@ a new control goes"). The components are these.
   colour is the colour itself, so a KOTOR 1 campaign does not recolour
   it, while the frame around it is recoloured with the rest of the
   layout.
+- `slider` is a slider for any value, placed over KOTOR's own slider
+  (such as `optsound:SLI_MUSIC`). Its option `look` is `volume`,
+  `level`, `centred` or `squares`. `volume`, the default, keeps KOTOR's wedge,
+  which grows from quiet to loud. `level` draws the slider's rim and a
+  flat bar from the left end to the value, for an amount from none to
+  full. `centred` draws a flat bar from a mark to the value, for a
+  value whose normal is in the middle, such as an exposure. The mark
+  sits at the option `centre`, or where the screen's value `centre`
+  puts it, which also chooses the `centred` look. `squares` draws a row
+  of 16 squares over five ticks. The squares are lit from the left end
+  to the value, or from the screen's `centre` to the value when the
+  screen gives one, and a longer tick then marks the centre. It has no
+  thumb. A lit square has a whole outline and a partial fill, so a
+  value laid over the squares stays readable. Its option `gap` leaves a share of the width empty in the
+  middle, for a label laid over the slider, and the squares then stand
+  in two halves. Every look is cut from the slider's own art and
+  KOTOR's thumb.
+- `scroll` draws KOTOR's scroll bar for rows that a screen lays out
+  itself as copies of one row, such as the graphics menu's rows. The
+  control is a copy of a KOTOR list box (such as
+  `optfeedback:LB_OPTIONS`) with `kind = "panel"`, so it keeps the box's
+  frame and its scroll bar's art. It has no options. The screen gives the
+  values `count` (how many rows there are), `shown` (how many show at
+  once) and `first` (the first row shown, from 0).
+- `datapad` draws the datapad that the graphics menu sits in during
+  play. Its option `part` is `back` or `front`. The `back` part draws the
+  datapad's shadow on the world and the dark glass of its screen, so it
+  goes first in the layout. The `front` part draws the screen's tint,
+  scan lines, darker edges and corner glares over the menu, and then the
+  datapad's body, so it goes last. The body is kjk's own art, the one
+  exception to drawing every part with KOTOR's art. Its source and its
+  renders are in `crates/ui/art/datapad`. The renders are built into
+  the game and resampled to the window's height. The screen effects are
+  made textures (`icons::MADE`, the `kjk_datapad_` family). A KOTOR 1
+  campaign gets the blue render and a KOTOR 2 campaign the brown one.
 
 ## What a component's paint can use
 

@@ -410,8 +410,8 @@ for bit.
 (`scene::BLADE_CORE_GLOW`, through `OdysseyMaterial::glowing`). A blaster
 bolt or tracer is drawn 3 times as bright and a muzzle flash 2 times
 (`blaster_view::BOLT_GLOW`, `FLASH_GLOW`, through their particles'
-colour). The glow sprites around a blade's core are drawn as they are.
-They overlap, so their sum already passes white in the float frame. Every
+colour). The glow around a blade's core is 1.22 times as bright
+(`scene::BLADE_GLOW`). Near the core, it passes white in the float frame. Every
 other effect is drawn as under Classic. An additive effect whose layers add
 up past white also blooms, such as a deflection's flare.
 

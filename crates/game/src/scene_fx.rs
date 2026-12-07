@@ -50,7 +50,6 @@ impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "refraction.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<RefractionMaterial>::default())
-            .add_systems(Startup, keep_transmission)
             .add_systems(
                 PostUpdate,
                 // Before the meshes' changes are sent on: after it, the
@@ -60,24 +59,6 @@ impl Plugin for EffectsPlugin {
                     .before(bevy::asset::AssetEventSystems),
             );
     }
-}
-
-/// An empty refraction batch kept for good: Bevy makes the view
-/// transmission texture, and `heat_haze` copies the scene into it, only
-/// while the transmissive phase has an item, and `speed_blur`, which reads
-/// it from the transparent phase, puts none there: without a distortion
-/// on screen it would show black.
-fn keep_transmission(
-    mut commands: Commands,
-    mut meshes: ResMut<Assets<Mesh>>,
-    mut refractions: ResMut<Assets<RefractionMaterial>>,
-) {
-    commands.spawn((
-        Mesh3d(meshes.add(Batch::default().into_mesh())),
-        MeshMaterial3d(refractions.add(RefractionMaterial::default())),
-        Transform::IDENTITY,
-        NoFrustumCulling,
-    ));
 }
 
 /// The screen copy a distortion shows (see the module docs).

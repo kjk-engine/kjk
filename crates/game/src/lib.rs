@@ -91,6 +91,7 @@ mod gait;
 pub mod glow_shell;
 pub mod going_view;
 mod gpu_load;
+pub mod graphics_guard;
 pub mod grapple_view;
 pub mod grass;
 mod grenade_view;
@@ -189,7 +190,7 @@ pub use minigame_view::takes_view;
 pub use prepasses::load_check_probes;
 pub use ragdolls::doll_fits;
 #[cfg(feature = "probes")]
-pub use ui_view::hide_probes;
+pub use ui_view::{hide_probes, world_rest_probes};
 pub mod catalogue_view;
 pub mod story_watch;
 
@@ -211,6 +212,7 @@ mod room_queries;
 #[cfg(feature = "probes")]
 pub use room_queries::probes as room_query_probes;
 pub mod runtime;
+pub mod saber_capsule;
 mod saber_flight;
 mod saber_marks;
 pub mod save_view;

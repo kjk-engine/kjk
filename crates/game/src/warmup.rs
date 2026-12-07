@@ -26,7 +26,8 @@
 //! run whose session loads behind its loading screen (`kjk play`) draws
 //! those first while it loads (`prewarm`), through a camera carrying the
 //! same features as the scene's: the scene's own warm-up then finds them
-//! already compiled.
+//! already compiled. An area change during play does the same while the
+//! next module is planned (`prewarm_install`).
 
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -74,10 +75,16 @@ impl Plugin for WarmupPlugin {
             .add_systems(
                 Update,
                 (
+                    prewarm_install
+                        .run_if(resource_exists::<crate::sim_host::Loading>)
+                        .before(prewarm_more),
                     prewarm_more
                         .run_if(resource_exists::<PrewarmQueue>)
                         .before(finish),
-                    finish.run_if(resource_exists::<Warmup>),
+                    // A pre-warm can end in the frame its scene is spawned.
+                    // The scene's warm-up then begins after it is gone, and
+                    // does not take over a warm-up that is being removed.
+                    finish.run_if(resource_exists::<Warmup>).before(start),
                 ),
             )
             .init_resource::<Shapes>()
@@ -330,6 +337,7 @@ pub(crate) struct WarmMaterials<'w> {
     refraction: ResMut<'w, Assets<RefractionMaterial>>,
     grass: ResMut<'w, Assets<GrassMaterial>>,
     glow: ResMut<'w, Assets<GlowMaterial>>,
+    capsule: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
     /// None in a run without the game's screens (`kjk view`, `kjk module`).
     ui: Option<ResMut<'w, Assets<UiMaterial>>>,
 }
@@ -469,6 +477,10 @@ fn spawn_pair_stand_ins(
 ) -> Vec<Entity> {
     let mut spawned = Vec::new();
     let mut shapes: HashMap<(String, String, String), Sample> = HashMap::new();
+    let capsule_box = pairs
+        .iter()
+        .any(|pair| pair == "capsule")
+        .then(|| meshes.add(crate::saber_capsule::unit_box()));
     let mut get_shape = |topo: &str, skinned: &str, attrs: &str| -> Option<Sample> {
         let key = (topo.to_string(), skinned.to_string(), attrs.to_string());
         if let Some(sample) = shapes.get(&key) {
@@ -540,6 +552,14 @@ fn spawn_pair_stand_ins(
                     })
                     .clone();
                 spawned.push(spawn_one_stand_in(commands, &sample, handle));
+            }
+            ["capsule"] => {
+                if let Some(mesh) = &capsule_box {
+                    let handle = materials
+                        .capsule
+                        .add(crate::saber_capsule::CapsuleMaterial::default());
+                    spawned.push(spawn_one_stand_in(commands, &(mesh.clone(), None), handle));
+                }
             }
             ["glow", index, topo, skinned, attrs] => {
                 let (Ok(index), Some(sample)) =
@@ -701,6 +721,10 @@ fn collect_pairs<'a>(
             push(format!("grass 1 {shape}"));
         }
     }
+    // A blade drawn as a capsule (`saber_capsule`) may light in any scene.
+    if crate::saber_capsule::enabled() {
+        push("capsule".into());
+    }
     out
 }
 
@@ -743,6 +767,7 @@ pub(crate) fn start(
         remember_pairs(module, &pairs);
     }
 
+    let same_camera = warmed.camera_key == Some(camera_key);
     if let Some(mut prev) = previous {
         let opt = session::load_pace_opt_enabled();
         if !prev.scene && prev.camera_key == camera_key {
@@ -751,33 +776,35 @@ pub(crate) fn start(
             if opt && !same_module {
                 drop_unused_pairs(&pairs, &mut prev, queue.as_deref_mut());
             }
-            let all_covered = pairs.iter().all(|pair| prev.lines.contains(pair));
-            if all_covered || opt {
-                if opt && !all_covered {
-                    let missing: Vec<String> = pairs
-                        .iter()
-                        .filter(|pair| !prev.lines.contains(*pair))
-                        .cloned()
-                        .collect();
-                    if !missing.is_empty() {
-                        // Queue any missing pairs onto PrewarmQueue when one is
-                        // already pacing Metal compilation, or spawn them now
-                        // if prewarm already drained.
-                        if let Some(mut queued) = queue {
-                            queued.0.extend(missing.iter().cloned());
-                        } else {
-                            let spawned = spawn_pair_stand_ins(
-                                &mut commands,
-                                &missing,
-                                false,
-                                &mut meshes,
-                                &mut bindposes,
-                                &mut materials,
-                            );
-                            prev.stand_ins.extend(spawned);
-                        }
-                        prev.lines.extend(missing);
+            // An install's pre-warm (`prewarm_install`) leaves out the pairs
+            // this run has already drawn with the same camera, so those
+            // count as drawn and need no stand-ins.
+            let missing: Vec<String> = pairs
+                .iter()
+                .filter(|pair| {
+                    !prev.lines.contains(*pair) && !(same_camera && warmed.lines.contains(*pair))
+                })
+                .cloned()
+                .collect();
+            if missing.is_empty() || opt {
+                if !missing.is_empty() {
+                    // Queue any missing pairs onto PrewarmQueue when one is
+                    // already pacing Metal compilation, or spawn them now
+                    // if prewarm already drained.
+                    if let Some(mut queued) = queue {
+                        queued.0.extend(missing.iter().cloned());
+                    } else {
+                        let spawned = spawn_pair_stand_ins(
+                            &mut commands,
+                            &missing,
+                            false,
+                            &mut meshes,
+                            &mut bindposes,
+                            &mut materials,
+                        );
+                        prev.stand_ins.extend(spawned);
                     }
+                    prev.lines.extend(missing);
                 }
                 prev.scene = true;
                 prev.phase = "pipeline warm-up";
@@ -791,7 +818,6 @@ pub(crate) fn start(
         commands.remove_resource::<PrewarmQueue>();
     }
 
-    let same_camera = warmed.camera_key == Some(camera_key);
     if same_camera && pairs.iter().all(|pair| warmed.lines.contains(pair)) {
         if warmed.scene_warmed {
             compiled.0.stage.store(WARM, Ordering::Relaxed);
@@ -905,9 +931,10 @@ fn finish(
         warmed.scene_warmed = false;
     }
     warmed.lines.extend(warmup.lines.iter().cloned());
-    if warmup.scene {
-        warmed.scene_warmed = true;
-    }
+    // A pre-warm draws mesh pairs alone. A scene that uses them may still
+    // need pipelines of its own (`shadow_tiles`), so the scene's warm-up
+    // waits for those after a pre-warm (`start`).
+    warmed.scene_warmed = warmup.scene;
     for &entity in &warmup.stand_ins {
         commands.entity(entity).try_despawn();
     }
@@ -1591,49 +1618,193 @@ pub(crate) fn prewarm(
         .as_deref()
         .and_then(|module| Some(remembered_pairs(&store::Store::open()?, module)))
         .unwrap_or_else(Vec::new);
-    let pairs = if stored.is_empty() {
+    let mut pairs: Vec<String> = if stored.is_empty() {
         CORE_PAIRS.iter().map(|s| (*s).to_string()).collect()
     } else {
         stored
     };
-    let first = pairs.len().min(PREWARM_BATCH);
-    let mut spawned = spawn_pair_stand_ins(
-        &mut commands,
-        &pairs[..first],
-        true,
-        &mut meshes,
-        &mut bindposes,
-        &mut materials,
-    );
-    if first < pairs.len() {
-        commands.insert_resource(PrewarmQueue(pairs[first..].to_vec()));
+    if crate::saber_capsule::enabled() && !pairs.iter().any(|pair| pair == "capsule") {
+        pairs.push("capsule".into());
     }
-    let mut camera = commands.spawn((
-        crate::scene::camera_view(),
-        Camera {
-            // Render before the main menu's 3D backdrop (`order: -5`) and UI
-            // (`order: 0`) so prewarming during desktop menu never clears over them.
-            order: -10,
-            ..default()
-        },
-        RenderLayers::layer(LAYER),
-    ));
-    if let Some(target) = screen.iter().flatten().next() {
-        camera.insert(target.clone());
-    }
-    crate::scene::attach_camera_features(&mut camera, &features);
-    spawned.push(camera.id());
-    let camera_key = features.pipeline_key();
-    let mut prewarm = Warmup::begin(
+    let target = screen.iter().flatten().next().cloned();
+    let stands = PrewarmStands {
+        commands: &mut commands,
+        meshes: &mut meshes,
+        bindposes: &mut bindposes,
+        materials: &mut materials,
+    };
+    stands.begin(
         &compiled,
-        spawned,
-        "pipeline pre-warm (loading)",
-        false,
-        camera_key,
+        &features,
+        target,
+        module,
         pairs,
+        true,
+        "pipeline pre-warm (loading)",
     );
-    prewarm.module = module;
-    commands.insert_resource(prewarm);
+}
+
+/// The camera of an install's pipeline pre-warm (`prewarm_install`). It is
+/// not one of the scene's cameras (`lifecycle_view::SceneCamera`), so the
+/// views that place, rest or read the scene's camera leave it alone while
+/// the area left is still drawn. A session's pre-warm (`prewarm`) begins
+/// before the session's first scene exists, and its camera stays among the
+/// scene's cameras. The views that keep the cameras' features in step with
+/// the settings and the scene then keep its features in step too. Without
+/// that, the first warm-up of a run compiled 35 more pipelines.
+#[derive(Component)]
+pub(crate) struct PrewarmCamera;
+
+/// What `prewarm` and `prewarm_install` draw their stand-ins with.
+struct PrewarmStands<'a, 'w, 's, 'm> {
+    commands: &'a mut Commands<'w, 's>,
+    meshes: &'a mut Assets<Mesh>,
+    bindposes: &'a mut Assets<SkinnedMeshInverseBindposes>,
+    materials: &'a mut WarmMaterials<'m>,
+}
+
+impl PrewarmStands<'_, '_, '_, '_> {
+    /// Draws `pairs` through a camera of their own that carries the scene's
+    /// camera features and draws into `target` (none: the window). The
+    /// first `PREWARM_BATCH` pairs are drawn now, and `prewarm_more` draws
+    /// the rest, a batch a frame. `module` is the module the pairs are
+    /// remembered for. Returns the camera.
+    #[allow(clippy::too_many_arguments)]
+    fn begin(
+        self,
+        compiled: &Compiled,
+        features: &crate::scene::SceneCameraFeatures,
+        target: Option<RenderTarget>,
+        module: Option<String>,
+        pairs: Vec<String>,
+        include_ui: bool,
+        phase: &'static str,
+    ) -> Entity {
+        let first = pairs.len().min(PREWARM_BATCH);
+        let mut spawned = spawn_pair_stand_ins(
+            self.commands,
+            &pairs[..first],
+            include_ui,
+            self.meshes,
+            self.bindposes,
+            self.materials,
+        );
+        if first < pairs.len() {
+            self.commands
+                .insert_resource(PrewarmQueue(pairs[first..].to_vec()));
+        }
+        let mut camera = self.commands.spawn((
+            crate::scene::camera_view(),
+            Camera {
+                // Render before the main menu's 3D backdrop (`order: -5`),
+                // the scene's cameras and the UI (`order: 0`), so that a
+                // pre-warm never clears over them.
+                order: -10,
+                ..default()
+            },
+            RenderLayers::layer(LAYER),
+        ));
+        if let Some(target) = target {
+            camera.insert(target);
+        }
+        crate::scene::attach_camera_features(&mut camera, features);
+        let camera = camera.id();
+        spawned.push(camera);
+        let mut warmup = Warmup::begin(
+            compiled,
+            spawned,
+            phase,
+            false,
+            features.pipeline_key(),
+            pairs,
+        );
+        warmup.module = module;
+        self.commands.insert_resource(warmup);
+        camera
+    }
+}
+
+/// While a module installs during play (an area change, or a save loaded in
+/// play), the pairs remembered for it that this run has not drawn yet are
+/// drawn behind the loading screen, as `prewarm` draws a session's. The
+/// module is planned on a thread of its own for 200 to 350 ms, and the
+/// render thread has little else to do meanwhile. On macOS the render
+/// thread compiles each new pipeline before its frame ends: an area's took
+/// 50 to 160 ms after its scene was spawned, and the loading screen waited
+/// for them. The scene's warm-up (`start`) now finds them compiled. The
+/// camera draws where the scene's cameras draw, with their features, so
+/// that its pipelines are the ones the scene's meshes ask for.
+#[allow(clippy::too_many_arguments)]
+fn prewarm_install(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    mut materials: WarmMaterials,
+    loading: Res<crate::sim_host::Loading>,
+    scene_cameras: Query<Option<&RenderTarget>, With<crate::scene::FlyCamera>>,
+    (compiled, warmup, warmed): (Option<Res<Compiled>>, Option<Res<Warmup>>, Res<WarmedSet>),
+    features: crate::scene::SceneCameraFeatures,
+    mut seen: Local<Option<Instant>>,
+) {
+    // A new install under way: started, not committed yet.
+    let Some(started) = loading
+        .started
+        .filter(|_| loading.active && loading.committed.is_none())
+    else {
+        return;
+    };
+    if *seen == Some(started) {
+        return;
+    }
+    // With DLSS or FSR the pre-warm waits until the loading screen covers
+    // the area left, 150 ms into the install. Its camera then cannot show in
+    // the frames the player sees.
+    if features.vendor_upscaler() && !crate::lifecycle_view::screen_up(&loading) {
+        return;
+    }
+    *seen = Some(started);
+    // Only once a scene was warmed with the cameras the next one will have;
+    // a session's first scene has `prewarm`.
+    let Some(compiled) = compiled else {
+        return;
+    };
+    let camera_key = features.pipeline_key();
+    if warmup.is_some() || !warmed.scene_warmed || warmed.camera_key != Some(camera_key) {
+        return;
+    }
+    let Some(store) = store::Store::open() else {
+        return;
+    };
+    let pairs: Vec<String> = remembered_pairs(&store, &loading.module)
+        .into_iter()
+        .filter(|pair| !warmed.lines.contains(pair))
+        .collect();
+    info!(
+        target: "pipelines",
+        module = %loading.module,
+        pairs = pairs.len(),
+        "pipeline pre-warm (install): the module's remembered pairs not drawn yet"
+    );
+    let Some(target) = scene_cameras.iter().next().filter(|_| !pairs.is_empty()) else {
+        return;
+    };
+    let target = target.cloned();
+    let stands = PrewarmStands {
+        commands: &mut commands,
+        meshes: &mut meshes,
+        bindposes: &mut bindposes,
+        materials: &mut materials,
+    };
+    let camera = stands.begin(
+        &compiled,
+        &features,
+        target,
+        Some(loading.module.clone()),
+        pairs,
+        false,
+        "pipeline pre-warm (install)",
+    );
+    commands.entity(camera).insert(PrewarmCamera);
 }
 
 /// Verifies every `CORE_PAIRS` entry parses through `spawn_pair_stand_ins` and
@@ -1649,6 +1820,7 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
     world.init_resource::<Assets<RefractionMaterial>>();
     world.init_resource::<Assets<GrassMaterial>>();
     world.init_resource::<Assets<GlowMaterial>>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
 
     let pairs: Vec<String> = CORE_PAIRS.iter().map(|s| (*s).to_string()).collect();
     type StandInParams<'w, 's> = (

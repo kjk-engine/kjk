@@ -49,6 +49,8 @@ macro_rules! probes {
 #[cfg(feature = "probes")]
 mod gui_catalogue;
 #[cfg(feature = "probes")]
+mod gui_monkey;
+#[cfg(feature = "probes")]
 mod gui_verbs;
 #[cfg(feature = "probes")]
 mod power_registry_probes;

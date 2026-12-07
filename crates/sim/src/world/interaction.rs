@@ -641,10 +641,10 @@ fn key_use_from(
         if let Some(entity) = body {
             return Some(creature(entity));
         }
+        // A static door looked at is a wall: the key is not spent on it.
         if let Some(entity) = trace.entity
-            && objects
-                .binary_search_by_key(&entity, |object| object.index)
-                .is_ok()
+            && let Ok(at) = objects.binary_search_by_key(&entity, |object| object.index)
+            && !(objects[at].facts.as_ref()).is_some_and(|facts| facts.is_static_door())
         {
             return Some(KeyUse::Object(entity));
         }

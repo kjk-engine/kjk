@@ -60,6 +60,11 @@ pub const MADE: &[Made] = &[
         make: |name, _| ring_icon(name),
         probe: None,
     },
+    Made {
+        prefix: crate::components::datapad::PREFIX,
+        make: crate::components::datapad::made,
+        probe: Some(("datapad_textures", crate::components::datapad::probe)),
+    },
 ];
 
 /// The made texture `name` names, if it is one (`MADE`).

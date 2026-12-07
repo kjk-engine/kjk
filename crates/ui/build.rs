@@ -68,6 +68,26 @@ fn palettes(tokens: &Path) -> String {
         );
     }
     let _ = writeln!(rust, "pub const REFUSED: [f32; 3] = {};", colour("refused"));
+    // The datapad's colours, with their alpha (1 where the file gives none).
+    let with_alpha = |path: &str| -> String {
+        let mut at = &tokens["color"];
+        for part in path.split('.') {
+            at = &at[part];
+        }
+        let alpha = at["$value"]["alpha"].as_f64().unwrap_or(1.0);
+        let rgb = colour(path);
+        format!(
+            "[{}, {alpha:?}]",
+            rgb.trim_start_matches('[').trim_end_matches(']')
+        )
+    };
+    for (token, name) in [
+        ("datapad.glass", "DATAPAD_GLASS"),
+        ("datapad.tint-k1", "DATAPAD_TINT_K1"),
+        ("datapad.tint-tsl", "DATAPAD_TINT_TSL"),
+    ] {
+        let _ = writeln!(rust, "pub const {name}: [f32; 4] = {};", with_alpha(token));
+    }
     let _ = writeln!(
         rust,
         "pub const CATALOGUE: Catalogue = Catalogue {{ label: {}, value: {}, key: {}, plate: {}, divider: {}, \
@@ -147,6 +167,10 @@ fn modules(screens: &Path) -> String {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let name = entry.file_name().to_string_lossy().into_owned();
+            // A module in a folder of its own has its mod.rs there.
+            if entry.path().join("mod.rs").is_file() {
+                return Some(name);
+            }
             name.strip_suffix(".rs")
                 .filter(|module| *module != "mod")
                 .map(str::to_string)

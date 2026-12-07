@@ -10,7 +10,8 @@
 //!   no highlight border to show the focus;
 //! - a glyph is read half a texel inside its cell, so its neighbours on
 //!   the sheet never bleed in;
-//! - text wraps on spaces (a word too long for a line breaks), lines past
+//! - text wraps on spaces (a word too long for a line breaks, after a
+//!   hyphen where it has one), lines past
 //!   the box are dropped, and `ALIGNMENT` is a bit field: 1, 2, 4 left,
 //!   centre, right; 8, 16, 32 top, middle, bottom; lines start on whole
 //!   pixels;
@@ -91,6 +92,10 @@ const FLOW_ICON: f32 = 0.8;
 /// height, a button's, the room after the last hint, between a hint's
 /// buttons and words, and between hints; their font.
 const HINT_BAR: f32 = 22.0;
+/// The bar under a row's selected tab (`Look::tab`): its height, and how
+/// far in from each end of the tab it stops, in layout pixels.
+const TAB_BAR: f32 = 2.0;
+const TAB_BAR_INSET: f32 = 10.0;
 const HINT_ICON: f32 = 17.0;
 const HINT_END: f32 = 14.0;
 const HINT_GAP: f32 = 4.0;
@@ -367,6 +372,25 @@ pub struct ListView {
     pub offset: i32,
     /// The list shows its last rows (a log), until the player scrolls it.
     pub follow: bool,
+    /// Read rows (`fit`) take this many layout pixels more width, the room
+    /// of the list's scroll bar, while their words fit without scrolling
+    /// at that width.
+    pub bar_room: i32,
+    /// Layout pixels kept clear under read rows, at the list's foot. The
+    /// rows are cut there and scroll in the height above it.
+    pub foot: i32,
+    /// Read rows show whole lines only: a line that would be cut at the
+    /// list's foot is left for the next scroll, so no letter is cut
+    /// through.
+    pub whole_lines: bool,
+}
+
+impl ListView {
+    /// Whether the list shows words to read, each row as tall as its
+    /// lines, rather than rows to pick or the credits' roll.
+    pub fn reads(&self) -> bool {
+        self.fit && !self.pick && self.roll.is_none()
+    }
 }
 
 /// How a control's or a list row's usual look is changed. Any of these may
@@ -391,6 +415,15 @@ pub struct Look {
     /// to the opacity `DIMMED` and in shades of grey. The HUD dims an action
     /// bar slot that the character cannot use now.
     pub dimmed: bool,
+    /// Chosen (`ControlState::selected`) without the focus, it keeps its
+    /// plain border and shows the choice by its words in the highlight
+    /// colour alone. The graphics menu's open tab looks so, so that only
+    /// the control with the focus has the highlight frame.
+    pub chosen_words: bool,
+    /// A tab of a row of tabs inside a page. The selected one, while it
+    /// does not have the focus, shows a thin bar under its words in the
+    /// highlight colour, so it does not rest on its colour alone.
+    pub tab: bool,
 }
 
 /// What a screen says of a control this frame.
@@ -504,6 +537,31 @@ pub(crate) fn words_view(textures: &dyn Textures, state: &ControlState) -> Optio
     })
 }
 
+/// The prototype that the read rows of `view` (`ListView::fit`) are drawn
+/// with in `list`, and the height they are shown in. The rows take the
+/// view's `bar_room` more width while all of them fit in that height at
+/// that width, and the view's `foot` is left out of the height.
+pub fn read_proto(
+    textures: &mut dyn Textures,
+    source: Source,
+    list: &Control,
+    proto: &Control,
+    view: &ListView,
+) -> (Control, i32) {
+    let room = list.extent.top + list.extent.height - proto.extent.top - view.foot;
+    let mut wide = proto.clone();
+    if view.bar_room > 0 {
+        wide.extent.width += view.bar_room;
+        let total: i32 = (view.rows.iter())
+            .map(|row| row_height(textures, source, &wide, true, &row.text) + list.padding)
+            .sum();
+        if total - list.padding <= room {
+            return (wide, room);
+        }
+    }
+    (proto.clone(), room)
+}
+
 /// What every painter of one frame paints with besides its textures and
 /// its layout's source: the palette, a pulsing border's alpha this frame
 /// (`Stack::pulsing`), and whether each control leaves a mark for a
@@ -579,7 +637,7 @@ pub(crate) fn none(name: &str) -> bool {
     name.is_empty() || name == "0"
 }
 
-fn rgba(rgb: [f32; 3], alpha: f32) -> [f32; 4] {
+pub(crate) fn rgba(rgb: [f32; 3], alpha: f32) -> [f32; 4] {
     [rgb[0], rgb[1], rgb[2], alpha]
 }
 
@@ -1177,7 +1235,7 @@ impl<'a> Painter<'a> {
             }
             .or(control.border.as_ref())
         } else {
-            (state.focused || state.selected)
+            (state.focused || (state.selected && !state.look.chosen_words))
                 .then(|| textured(&control.hilight))
                 .flatten()
                 .or(control.border.as_ref())
@@ -1196,7 +1254,8 @@ impl<'a> Painter<'a> {
         // The quads drawn at that alpha start here, when any is.
         let mut pulses = state.look.pulsing.then_some(out.quads.len());
         let marked = !(control.kind == Kind::CheckBox && state.look.unmarked);
-        if let Some(border) = border.filter(|_| marked) {
+        let whole = crate::components::draws_whole(control, state);
+        if let Some(border) = border.filter(|_| marked && !whole) {
             let mut tint = if state.disabled || state.look.greyed {
                 self.palette.disabled
             } else if state.look.refused {
@@ -1224,7 +1283,21 @@ impl<'a> Painter<'a> {
         } else if let Some(fill) = &state.fill {
             self.image(Source::Campaign, fill, rect, rgba([1.0; 3], alpha), out);
         }
+        if state.look.tab && state.selected && !state.focused {
+            let [left, top, width, height] = rect;
+            let inset = (width * 0.1).min(TAB_BAR_INSET);
+            out.quads.push(Quad::solid(
+                [
+                    left + inset,
+                    top + height - 2.0 * TAB_BAR,
+                    width - 2.0 * inset,
+                    TAB_BAR,
+                ],
+                rgba(self.palette.hilight, 1.0),
+            ));
+        }
         if can_hover
+            && !whole
             && !matches!(control.kind, Kind::ListBox | Kind::CheckBox)
             && let Some(hilight) = textured(&control.hilight)
         {
@@ -1268,7 +1341,7 @@ impl<'a> Painter<'a> {
         match control.kind {
             Kind::ListBox => self.list(control, state, out),
             Kind::Progress => self.progress(control, state, out),
-            Kind::Slider => self.thumb(control, state, out),
+            Kind::Slider if !whole => self.thumb(control, state, out),
             _ => {}
         }
         crate::components::paint(control, state, self, out);
@@ -1409,11 +1482,40 @@ impl<'a> Painter<'a> {
         else {
             return;
         };
+        let read = view
+            .reads()
+            .then(|| read_proto(&mut *self.textures, self.source, list, proto, view));
+        let (proto, room) = match &read {
+            Some((proto, room)) => (proto, *room),
+            None => (
+                proto,
+                list.extent.top + list.extent.height - proto.extent.top,
+            ),
+        };
         let height = proto_height(proto, Some(view));
-        let clip = rect_of(list);
+        let [left, top, width, tall] = rect_of(list);
+        let mut clip = [left, top, width, tall - view.foot as f32];
+        if view.whole_lines
+            && view.reads()
+            && let Some(font) = proto.text.as_ref().map(|words| words.font.clone())
+            && let Some((_, font)) = font_at(
+                &mut *self.textures,
+                self.source,
+                &font,
+                proto.own.text_size.unwrap_or(1.0),
+            )
+        {
+            let line = font.line_height();
+            let rect = rect_of(proto);
+            let inside = (proto.border.as_ref()).map_or(rect, |border| {
+                inner(rect, dimension(&*self.textures, border))
+            });
+            let first_line = inside[1] - view.offset as f32;
+            let lines = ((top + clip[3] - first_line) / line + 0.01).floor();
+            clip[3] = (first_line + lines * line - top).clamp(0.0, clip[3]);
+        }
         let mut top = -view.offset;
         let mut first = view.first;
-        let room = list.extent.top + list.extent.height - proto.extent.top;
         let mut each = |row: &Row| {
             if view.fit {
                 row_height(&mut *self.textures, self.source, proto, true, &row.text)
@@ -1535,7 +1637,7 @@ impl<'a> Painter<'a> {
             }
         }
         if let Some(bar) = list.scrollbar.as_deref() {
-            if view.fit && !view.pick && view.roll.is_none() {
+            if view.reads() {
                 // Read words: the bar measures them in layout pixels.
                 let heights: Vec<i32> = view
                     .rows
@@ -1788,6 +1890,10 @@ impl<'a> Painter<'a> {
                 clip[1] += y;
             }
         }
+        if let Some(glass) = out.glass.as_mut().filter(|glass| glass.quads.0 >= start) {
+            glass.rect[0] += x;
+            glass.rect[1] += y;
+        }
         for mark in &mut out.marks[marked..] {
             mark.rect[0] += x;
             mark.rect[1] += y;
@@ -2008,11 +2114,22 @@ pub fn wrap(font: &asset_odyssey::font::Font, bytes: &[u8], width: f32) -> Vec<V
             if !line.is_empty() {
                 lines.push(std::mem::take(&mut line));
             }
-            for &byte in word {
-                if !line.is_empty() && font.measure(&line) + font.advance(byte) > width {
-                    lines.push(std::mem::take(&mut line));
+            for piece in word.split_inclusive(|&byte| byte == b'-') {
+                if font.measure(&line) + font.measure(piece) <= width {
+                    line.extend_from_slice(piece);
+                    continue;
                 }
-                line.push(byte);
+                if !line.is_empty() && font.measure(piece) <= width {
+                    lines.push(std::mem::take(&mut line));
+                    line.extend_from_slice(piece);
+                    continue;
+                }
+                for &byte in piece {
+                    if !line.is_empty() && font.measure(&line) + font.advance(byte) > width {
+                        lines.push(std::mem::take(&mut line));
+                    }
+                    line.push(byte);
+                }
             }
         }
         lines.push(line);

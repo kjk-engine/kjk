@@ -385,10 +385,9 @@ pub fn probes() -> sim::probe::Checks {
         sharpening: 0.6,
         ..Display::default()
     };
-    let wrong_choices: Vec<_> = crate::temporal::CHOICES
-        .iter()
+    let wrong_choices: Vec<_> = crate::temporal::choices()
         .filter(|(choice, _)| wanted(*choice, &display).is_some() != choice.temporal())
-        .map(|(_, name)| *name)
+        .map(|(_, name)| name)
         .collect();
     vec![
         (

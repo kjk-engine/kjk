@@ -1092,6 +1092,10 @@ impl Page for Abilities {
         let told = || description(&chosen.map_or(Vec::new(), |entry| entry.description.clone()));
         let pick = |kind: Kind| ControlState {
             selected: self.kind == kind,
+            look: Look {
+                tab: true,
+                ..Look::default()
+            },
             ..ControlState::default()
         };
         match control.tag.as_str() {
@@ -1227,6 +1231,10 @@ impl Page for Messages {
         if let Some((_, _, log)) = LOGS.iter().find(|(button, ..)| *button == tag) {
             return ControlState {
                 selected: *log == self.log,
+                look: Look {
+                    tab: true,
+                    ..Look::default()
+                },
                 ..ControlState::default()
             };
         }

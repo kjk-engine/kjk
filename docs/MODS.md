@@ -204,6 +204,12 @@ appears once at level-up, as the mod made it.
   learned and shown. Install the mod on Windows instead, where the patcher
   uses the compiler that ships with the mod, and copy the patched game
   folder over.
+- kjk's own menu layouts and its design tokens: the files in
+  `data/ui/layouts` and `data/ui/tokens.json`, such as the graphics menu's
+  datapad. A mod cannot replace them yet, from the override folder or from
+  a profile (https://github.com/kjk-engine/kjk/issues/1106). A mod can
+  still replace the pictures of the datapad (`kjk_datapad_body` and the
+  others) and the textures that KOTOR's own menus use.
 
 ## Console commands from a mod
 

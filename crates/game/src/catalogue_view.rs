@@ -519,7 +519,8 @@ impl Catalogue {
         }
         let (stack, vm) = self.staged.stack_mut();
         match words.as_slice() {
-            ["press", tag] => stack.press(tag),
+            ["press", tag] => crate::ui_view::press(stack, tag, None),
+            ["press", tag, after] => crate::ui_view::press(stack, tag, Some(after)),
             ["double", tag, row] => match row.parse() {
                 Ok(row) => stack.double(tag, row),
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),
@@ -710,7 +711,10 @@ fn step(
             .is_some_and(|keys| keys.get_just_pressed().next().is_some()),
         input.click || input.wheel != 0.0 || input.moved,
         pads.iter().any(|(pad, sticks)| {
-            pad.digital().get_just_pressed().next().is_some() || sticks.left.length() > STICK
+            pad.digital()
+                .get_just_pressed()
+                .any(|button| crate::pad::is_known(*button))
+                || sticks.left.length() > STICK
         }),
     );
     if !scripted {

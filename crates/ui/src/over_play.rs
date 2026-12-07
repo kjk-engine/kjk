@@ -39,6 +39,10 @@ struct Summaries {
     pub ok: Option<[f32; 4]>,
 }
 
+/// The name of the layers the HUD draws, which the datapad fades in as
+/// it leaves for play.
+pub const HUD_LAYER: &str = "hud";
+
 /// How far below the top-centre target block the area name stands, in
 /// layout pixels of the HUD.
 const UNDER_BLOCK: i32 = 4;
@@ -423,7 +427,7 @@ impl OverPlay {
         };
         let mut layers = Vec::new();
         if composed.hud_shown {
-            layers.push(("hud", HUD, hud.map(|hud| hud.list)));
+            layers.push((HUD_LAYER, HUD, hud.map(|hud| hud.list)));
         }
         let mut drawing = Drawing {
             over: self,
@@ -563,7 +567,7 @@ const UNDER: &[Layer] = &[
 /// a break or a ready check, and photo mode's corner lines.
 const OVER: &[Layer] = &[
     Layer {
-        screen: "hud",
+        screen: HUD_LAYER,
         layout: crate::screens::hud::LAYOUT,
         shows: |shows| shows.in_play,
         draw: |drawing| {

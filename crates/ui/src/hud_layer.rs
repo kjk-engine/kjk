@@ -601,10 +601,13 @@ impl Hud {
         let mut out = DrawList {
             size: kept.out.size,
             fill: kept.out.fill,
+            left: kept.out.left,
+            centre: None,
             quads,
             wide: kept.out.wide.clone(),
             sized: kept.out.sized.clone(),
             marks: kept.out.marks.clone(),
+            glass: None,
         };
         let mut block_at = None;
         if !banner {
