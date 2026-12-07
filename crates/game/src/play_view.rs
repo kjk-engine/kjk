@@ -14,7 +14,9 @@
 //! The third-person camera keeps an aim point a little above the watched
 //! player's eye and a place backed off behind it along the view, each
 //! chasing where it should be by a share of the distance every 50 ms, the
-//! place the more stiffly the steeper the view and the faster it turns; a
+//! place the more stiffly the steeper the view and the faster it turns (with
+//! the quirks; without them the place turns with the view at once and only
+//! the character's movement is chased, `follow_camera`); a
 //! small box traced through the level and its doors keeps both out of the
 //! walls (`follow_camera`). Without the quirks the camera does not lag
 //! across the view and is not pulled into the player under a low ceiling.
@@ -1397,6 +1399,25 @@ fn follow_camera(
         camera.short = (apart(place, camera.target) - apart(camera.shown, camera.target)).max(0.0);
         camera.last_yaw = yaw;
         camera.started = true;
+        return;
+    }
+
+    // Without the quirks the camera turns with the view at once, in every
+    // Camera Follow mode: its place is the view's own offset from a pivot
+    // that trails the character, so a turn neither lags nor sways back
+    // after it stops. Camera Follow only sets how closely the pivot keeps up
+    // with the character as it moves (the place's damp: JA 30%, Tight 65%
+    // each 50 ms, Off at once).
+    if !quirks {
+        let keep = (1.0 - place_damp).powf(frame_ms / DAMP_INTERVAL_MS);
+        let pivot = chase(aim, camera.target, keep);
+        camera.target = trace(focus, pivot);
+        let offset: [f32; 3] = std::array::from_fn(|i| free[i] - backed_from[i]);
+        let wanted: [f32; 3] = std::array::from_fn(|i| camera.target[i] + offset[i]);
+        camera.location = put(camera.target, wanted);
+        camera.shown = put(camera.target, aside(wanted));
+        camera.last_yaw = yaw;
+        kept_out(camera, apart(aside(wanted), camera.target), frame_ms);
         return;
     }
 
