@@ -156,7 +156,10 @@ pub const fn align4(n: usize) -> usize {
 pub const fn most_component_rows(stride: usize) -> usize {
     let per_row = size_of::<ComponentRowHeader>() + stride + size_of::<StatDelta>();
     let avail = IO_BYTES - output_offset(size_of::<ComponentStep>());
-    if per_row == 0 { 0 } else { avail / per_row }
+    match avail.checked_div(per_row) {
+        Some(n) => n,
+        None => 0,
+    }
 }
 
 /// Byte offset of the `StatDelta` array inside a `kjk_component_tick` output
