@@ -126,6 +126,7 @@ pub mod snapshot {
     pub const PERAGUS_TELOS_2026_12_04: crate::Since = crate::Since(crate::Stored::Snapshot, 133);
     pub const FIX_1052: crate::Since = crate::Since(crate::Stored::Snapshot, 134);
     pub const STREAMED_FORCE_CHANNELS: crate::Since = crate::Since(crate::Stored::Snapshot, 135);
+    pub const POWER_REGISTRY_CHANNEL_ROW: crate::Since = crate::Since(crate::Stored::Snapshot, 136);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }
@@ -137,6 +138,7 @@ pub mod pack {
     pub const FIX_UI_RULES: crate::Since = crate::Since(crate::Stored::Pack, 24);
     pub const FEAT_POWER_ROWS: crate::Since = crate::Since(crate::Stored::Pack, 25);
     pub const FIX_1003_NOT_REORIENTING: crate::Since = crate::Since(crate::Stored::Pack, 26);
+    pub const TRUE_SITH_ASSASSINS: crate::Since = crate::Since(crate::Stored::Pack, 27);
     #[allow(unused_imports)]
     pub use crate::pending::since::pack::*;
 }
