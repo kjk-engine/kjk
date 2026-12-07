@@ -211,8 +211,9 @@ pub fn button_name(button: GamepadButton) -> String {
 /// Whether `button` is a standard gamepad button (`BUTTONS`) that a chord or
 /// the key mapping screen may bind. Bevy 0.20 surfaces unmapped controller
 /// inputs as `GamepadButton::Other(code)` (for instance, DualShock 4 and
-/// DualSense emit `Other(6)` / `Other(7)` on a light pull of L2/R2 before
-/// `LeftTrigger2` / `RightTrigger2`), which must not be captured as bindings.
+/// DualSense emit `Other(6)` / `Other(7)` on Windows WGI — and platform-specific
+/// raw codes elsewhere — on a light pull of L2/R2 before `LeftTrigger2` /
+/// `RightTrigger2`), which must not be captured as bindings.
 pub(crate) fn is_bindable(button: GamepadButton) -> bool {
     BUTTONS.contains(&button)
 }
@@ -1692,15 +1693,18 @@ fn connected(pads: Query<(Entity, &Gamepad, Option<&Name>), Added<Gamepad>>) {
     }
 }
 
-/// How many presses a run's log keeps (`heard`), and how many unmapped
-/// `GamepadButton::Other` presses it logs separately so they cannot crowd out
-/// mapped buttons.
+/// How many presses a run's log keeps (`heard`): separate budgets for pad
+/// buttons, keyboard keys, mouse clicks, and unmapped `GamepadButton::Other`
+/// presses so menu clicks or unmapped buttons cannot crowd out mapped pad input.
 const PRESSES_LOGGED: u32 = 40;
+const MOUSE_LOGGED: u32 = 16;
 const OTHER_LOGGED: u32 = 8;
 
 #[derive(Default)]
 struct HeardLog {
-    presses: u32,
+    pad_presses: u32,
+    key_presses: u32,
+    mouse_presses: u32,
     other: u32,
     sticks: Vec<(Entity, bool)>,
 }
@@ -1717,22 +1721,22 @@ fn heard(
     // Keys and mouse clicks too: Steam Input can turn a pad's buttons into
     // keyboard keys and mouse clicks (a keyboard-and-mouse layout).
     for key in keys.iter().flat_map(|keys| keys.get_just_pressed()) {
-        if logged.presses < PRESSES_LOGGED {
-            logged.presses += 1;
+        if logged.key_presses < PRESSES_LOGGED {
+            logged.key_presses += 1;
             info!(target: "pad", ?key, "key pressed");
         }
     }
     for button in mouse.iter().flat_map(|mouse| mouse.get_just_pressed()) {
-        if logged.presses < PRESSES_LOGGED {
-            logged.presses += 1;
+        if logged.mouse_presses < MOUSE_LOGGED {
+            logged.mouse_presses += 1;
             info!(target: "pad", ?button, "mouse pressed");
         }
     }
     for (entity, pad) in &pads {
         for button in pad.digital().get_just_pressed() {
             if is_known(*button) {
-                if logged.presses < PRESSES_LOGGED {
-                    logged.presses += 1;
+                if logged.pad_presses < PRESSES_LOGGED {
+                    logged.pad_presses += 1;
                     info!(target: "pad", ?entity, ?button, "pressed");
                 }
             } else if logged.other < OTHER_LOGGED {

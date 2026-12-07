@@ -142,5 +142,6 @@ features = [
     "Devices_Power",
     "System_Power",
     "Gaming_Input_ForceFeedback",
+    "Win32_UI_WindowsAndMessaging",
 ]
 optional = true

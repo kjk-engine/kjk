@@ -107,25 +107,28 @@ The copies are `gilrs` 0.11.2 and `gilrs-core` 0.6.8 from crates.io
 (`Apache-2.0/MIT`, with `LICENSE-APACHE` and `LICENSE-MIT` from upstream):
 
 1. `gilrs/src/mapping/mod.rs` & `gilrs/src/gamepad.rs`: honours the trailing
-   `~` inversion modifier in `SDL_GameControllerDB` axis and trigger mappings
-   (backport of upstream `9949d168`, unreleased after 0.11.2), fixing inverted
-   stick axes on controllers whose SDL entry marks `righty:a3~` / `lefty:a1~`
-   (Switch 2 Pro, NSO GameCube, Backbone One, Xbox 360 and Logitech RumblePad 2
-   on macOS, and others).
+   `~` inversion modifier in `SDL_GameControllerDB` mappings for stick axes
+   (backport of upstream `9949d168`, unreleased after 0.11.2) and extends it to
+   analog trigger mappings (`1.0 - val`, per SDL's convention), fixing inverted
+   stick axes and triggers on controllers whose SDL entry uses `~`.
 2. `gilrs/SDL_GameControllerDB/gamecontrollerdb.txt`: refreshed from upstream
    `mdqinc/SDL_GameControllerDB` (adds mappings published after May 2026).
 3. `gilrs/src/ff/server.rs`: skips redundant zero-magnitude force-feedback
    writes when a controller is not vibrating (backport of upstream `5d30414d`),
    preventing Nintendo Switch Pro controller firmware hangs.
 4. `gilrs-core/src/platform/windows_wgi/gamepad.rs`:
-   - Ignores unfocused `RawGameController` readings where WGI zeroes all axes,
-     buttons, and switches (releasing held buttons/switches without converting
-     `0.0` into `-32768` / `-1.0` on every stick axis, matching SDL2's
-     `SDL_windows_gaming_input.c`), so non-XInput controllers do not slam
-     sticks to the corner or park axes on startup or Alt+Tab.
-   - Falls back to process-local COM `IUnknown` identity when
-     `RawGameController::NonRoamableId()` fails with `E_INVALIDARG`
-     (`0x80070057`, upstream gilrs issue #208 on Windows 11 24H2/25H2).
+   - Checks `GetForegroundWindow` / `GetWindowThreadProcessId` before ignoring
+     all-zero unfocused `RawGameController` readings (releasing held buttons
+     and switches and recentering axes to their initial focused rest reading
+     instead of converting `0.0` into `-32768` / `-1.0`), avoiding both
+     unfocused stick slams and false positives on 2-axis D-pad controllers.
+   - Falls back to process-local COM `IUnknown` identity (logging a one-time
+     warning) when `RawGameController::NonRoamableId()` fails (e.g.
+     `E_INVALIDARG` / `0x80070057`, upstream gilrs issue #208 on Windows 11
+     24H2/25H2).
+   - Waits for `EventType::Connected` before inserting a newly discovered
+     hot-plugged controller in `handle_event` (backport of upstream `6d8c47c`),
+     preventing an index-out-of-bounds panic in `gilrs::Gilrs::gamepad`.
 5. `gilrs-core/src/platform/macos/{io_kit,gamepad}.rs`: moves D-pad usages from
    the Button page to `PAGE_GENERIC_DESKTOP` (backport of upstream `409fef63`)
    so controllers with more than 15 buttons (such as Xbox Elite Series 2) do

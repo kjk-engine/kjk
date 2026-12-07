@@ -292,10 +292,11 @@ impl Gilrs {
 
                             match self.gamepad(id).axis_or_btn_name(nec) {
                                 Some(AxisOrBtn::Btn(b)) => {
-                                    let mut val = btn_value(&axis_info, val);
-                                    if self.gamepad(id).is_axis_inverted(nec) {
-                                        val = 1.0 - val;
-                                    }
+                                    let val = mapped_btn_value(
+                                        &axis_info,
+                                        val,
+                                        self.gamepad(id).is_axis_inverted(nec),
+                                    );
 
                                     if val >= self.axis_to_btn_pressed
                                         && !self.gamepad(id).state().is_pressed(nec)
@@ -322,10 +323,12 @@ impl Gilrs {
                                     }
                                 }
                                 Some(AxisOrBtn::Axis(a)) => {
-                                    let mut val = axis_value(&axis_info, val, a);
-                                    if self.gamepad(id).is_axis_inverted(nec) {
-                                        val = -val;
-                                    }
+                                    let val = mapped_axis_value(
+                                        &axis_info,
+                                        val,
+                                        a,
+                                        self.gamepad(id).is_axis_inverted(nec),
+                                    );
                                     EventType::AxisChanged(a, val, nec)
                                 }
                                 None => EventType::AxisChanged(
@@ -1194,6 +1197,24 @@ fn axis_value(info: &AxisInfo, val: i32, axis: Axis) -> f32 {
     utils::clamp(val, -1.0, 1.0)
 }
 
+fn mapped_axis_value(info: &AxisInfo, val: i32, axis: Axis, inverted: bool) -> f32 {
+    let val = axis_value(info, val, axis);
+    if inverted && val != 0.0 {
+        -val
+    } else {
+        val
+    }
+}
+
+fn mapped_btn_value(info: &AxisInfo, val: i32, inverted: bool) -> f32 {
+    let val = btn_value(info, val);
+    if inverted {
+        1.0 - val
+    } else {
+        val
+    }
+}
+
 fn btn_value(info: &AxisInfo, val: i32) -> f32 {
     let range = info.max as f32 - info.min as f32;
     let mut val = val as f32 - info.min as f32;
@@ -1246,7 +1267,9 @@ const _: () = {
 
 #[cfg(test)]
 mod tests {
-    use super::{axis_value, btn_value, Axis, AxisInfo};
+    use super::{
+        axis_value, btn_value, mapped_axis_value, mapped_btn_value, Axis, AxisInfo,
+    };
 
     #[test]
     fn axis_value_documented_case() {
@@ -1290,5 +1313,35 @@ mod tests {
 
         assert_eq!(0.0, btn_value(&info, i32::MIN));
         assert_eq!(1.0, btn_value(&info, i32::MAX));
+    }
+
+    #[test]
+    fn inverted_axis_and_trigger_values() {
+        let stick = AxisInfo {
+            min: 0,
+            max: 255,
+            deadzone: None,
+        };
+        assert_eq!(0.0, mapped_axis_value(&stick, 127, Axis::RightStickX, true));
+        assert_eq!(
+            -mapped_axis_value(&stick, 255, Axis::RightStickX, false),
+            mapped_axis_value(&stick, 255, Axis::RightStickX, true)
+        );
+        assert_eq!(
+            -mapped_axis_value(&stick, 0, Axis::RightStickY, false),
+            mapped_axis_value(&stick, 0, Axis::RightStickY, true)
+        );
+
+        let trigger = AxisInfo {
+            min: i16::MIN as i32,
+            max: i16::MAX as i32,
+            deadzone: None,
+        };
+        // An inverted trigger (e.g. `lefttrigger:a4~`) rests at `max` (0.0) and
+        // pulls toward `min` (1.0).
+        assert_eq!(0.0, mapped_btn_value(&trigger, i16::MAX as i32, true));
+        assert_eq!(1.0, mapped_btn_value(&trigger, i16::MIN as i32, true));
+        assert_eq!(0.0, mapped_btn_value(&trigger, i16::MIN as i32, false));
+        assert_eq!(1.0, mapped_btn_value(&trigger, i16::MAX as i32, false));
     }
 }

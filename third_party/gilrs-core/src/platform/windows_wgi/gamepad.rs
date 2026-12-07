@@ -12,6 +12,7 @@ use crate::{utils, AxisInfo, Event, EventType, PlatformError, PowerInfo};
 #[cfg(feature = "serde-serialize")]
 use serde::{Deserialize, Serialize};
 use std::fmt::{Display, Formatter, Result as FmtResult};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread;
 use std::thread::JoinHandle;
@@ -25,6 +26,7 @@ use windows::Gaming::Input::{
     RawGameController,
 };
 use windows::System::Power::BatteryStatus;
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 const SDL_HARDWARE_BUS_USB: u32 = 0x03;
 // const SDL_HARDWARE_BUS_BLUETOOTH: u32 = 0x05;
@@ -140,7 +142,7 @@ impl Gilrs {
                 let mut controllers: Vec<RawGameController> = Vec::new();
                 // To avoid allocating every update, store old and new readings for every controller
                 // and swap their memory
-                let mut readings: Vec<(ControllerIdentity, Reading, Reading)> = Vec::new();
+                let mut readings: Vec<TrackedReading> = Vec::new();
                 let mut last_failed_get_id: Option<Instant> = None;
                 loop {
                     match stop_rx.try_recv() {
@@ -151,6 +153,7 @@ impl Gilrs {
                         }
                         Err(TryRecvError::Empty) => {}
                     }
+                    let focused = process_has_foreground_window();
                     controllers.clear();
                     // Avoiding using RawGameControllers().into_iter() here due to it causing an
                     // unhandled exception when the app is running through steam.
@@ -180,29 +183,52 @@ impl Gilrs {
                             }
                         };
                         // Find readings for this controller or insert new ones.
-                        let index = match readings.iter().position(|(other_id, ..)| id == *other_id)
-                        {
+                        let index = match readings.iter().position(|tracked| id == tracked.id) {
                             None => {
-                                let reading = match WgiGamepad::FromGameController(controller) {
-                                    Ok(wgi_gamepad) => {
-                                        Reading::Gamepad(wgi_gamepad.GetCurrentReading().unwrap())
-                                    }
-                                    _ => {
-                                        let raw = RawGamepadReading::new(controller).unwrap();
-                                        if raw.is_unfocused() {
-                                            continue;
+                                let (reading, rest_axes) =
+                                    match WgiGamepad::FromGameController(controller) {
+                                        Ok(wgi_gamepad) => match wgi_gamepad.GetCurrentReading() {
+                                            Ok(r) => (Reading::Gamepad(r), Vec::new()),
+                                            Err(e) => {
+                                                warn!(
+                                                    "WGI GetCurrentReading failed on init: {e}"
+                                                );
+                                                continue;
+                                            }
+                                        },
+                                        _ => {
+                                            let raw = match RawGamepadReading::new(controller) {
+                                                Ok(r) => r,
+                                                Err(e) => {
+                                                    warn!(
+                                                        "WGI RawGamepadReading::new failed on init: \
+                                                         {e}"
+                                                    );
+                                                    continue;
+                                                }
+                                            };
+                                            if !focused && raw.is_all_zero() {
+                                                continue;
+                                            }
+                                            let rest = raw.axes.clone();
+                                            (Reading::Raw(raw), rest)
                                         }
-                                        Reading::Raw(raw)
-                                    }
-                                };
+                                    };
 
-                                readings.push((id, reading.clone(), reading));
+                                readings.push(TrackedReading {
+                                    id,
+                                    old: reading.clone(),
+                                    new: reading,
+                                    rest_axes,
+                                });
                                 readings.len() - 1
                             }
                             Some(i) => i,
                         };
 
-                        let (_, old_reading, new_reading) = &mut readings[index];
+                        let tracked = &mut readings[index];
+                        let old_reading = &mut tracked.old;
+                        let new_reading = &mut tracked.new;
 
                         // Make last update's reading the old reading and get a new one.
                         std::mem::swap(old_reading, new_reading);
@@ -215,7 +241,29 @@ impl Gilrs {
                         if let (Reading::Raw(old), Reading::Raw(new)) =
                             (&mut *old_reading, &*new_reading)
                         {
-                            if new.is_unfocused() {
+                            if !focused && new.is_all_zero() {
+                                // WGI zeroes all RawGameController readings while unfocused.
+                                // Release held buttons/switches and recenter axes to their initial
+                                // focused rest reading instead of converting 0.0 into -32768 (-1.0)
+                                // on every stick axis.
+                                for index in 0..old.axes.len() {
+                                    if let Some(&rest) = tracked.rest_axes.get(index) {
+                                        if old.axes[index] != rest {
+                                            old.axes[index] = rest;
+                                            let value = ((rest * 65535.0) - 32768.0) as i32;
+                                            let _ = tx.send(WgiEvent::new(
+                                                controller.clone(),
+                                                EventType::AxisValueChanged(
+                                                    value,
+                                                    crate::EvCode(EvCode {
+                                                        kind: EvCodeKind::Axis,
+                                                        index: index as u32,
+                                                    }),
+                                                ),
+                                            ));
+                                        }
+                                    }
+                                }
                                 for index in 0..old.buttons.len() {
                                     if old.buttons[index] {
                                         old.buttons[index] = false;
@@ -313,23 +361,31 @@ impl Gilrs {
     }
 
     fn handle_event(&mut self, wgi_event: WgiEvent) -> Option<Event> {
-        // Find the index of the gamepad in our vec or insert it
-        let id = match self.gamepads.iter().position(|gamepad| {
-            match controller_identity(&wgi_event.raw_game_controller) {
-                Ok(id) => id == gamepad.identity,
-                _ => false,
-            }
-        }) {
+        let incoming_id = controller_identity(&wgi_event.raw_game_controller).ok()?;
+        // Find the index of the gamepad in our vec or insert it once its
+        // Connected event arrives (backport of upstream 6d8c47c so a polled
+        // input event racing ahead of RawGameControllerAdded cannot index
+        // past gilrs's gamepads_data vec).
+        let id = match self
+            .gamepads
+            .iter()
+            .position(|gamepad| gamepad.identity == incoming_id)
+        {
             Some(id) => id,
-            None => match Gamepad::new(self.gamepads.len() as u32, wgi_event.raw_game_controller) {
-                Ok(gamepad) => {
-                    self.gamepads.push(gamepad);
-                    self.gamepads.len() - 1
-                }
-                Err(_) => {
+            None => {
+                if !matches!(wgi_event.event, EventType::Connected) {
                     return None;
                 }
-            },
+                match Gamepad::new(self.gamepads.len() as u32, wgi_event.raw_game_controller) {
+                    Ok(gamepad) => {
+                        self.gamepads.push(gamepad);
+                        self.gamepads.len() - 1
+                    }
+                    Err(_) => {
+                        return None;
+                    }
+                }
+            }
         };
 
         match wgi_event.event {
@@ -400,20 +456,36 @@ impl RawGamepadReading {
         Ok(())
     }
 
-    /// WGI `RawGameController::GetCurrentReading` zeroes all axes, buttons,
-    /// and switches when the application window does not have focus. Treating
-    /// those zeros as real readings converts `0.0` into `-32768` (`-1.0`) on
-    /// every axis and slams sticks to the corner (cf. SDL2
-    /// `SDL_windows_gaming_input.c`).
-    fn is_unfocused(&self) -> bool {
-        self.axes.len() >= 2
-            && self.axes.iter().all(|&a| a == 0.0)
+    /// Whether every axis, button, and switch in this reading is zeroed,
+    /// which WGI produces when the application window does not have focus.
+    /// Combined with `process_has_foreground_window()` so genuine focused
+    /// readings (e.g. up-left `(0.0, 0.0)` on 2-axis D-pad controllers or
+    /// resting pedals) are never dropped.
+    fn is_all_zero(&self) -> bool {
+        self.axes.iter().all(|&a| a == 0.0)
             && self.buttons.iter().all(|&b| !b)
             && self
                 .switches
                 .iter()
                 .all(|&s| s == GameControllerSwitchPosition::Center)
     }
+}
+
+struct TrackedReading {
+    id: ControllerIdentity,
+    old: Reading,
+    new: Reading,
+    rest_axes: Vec<f64>,
+}
+
+fn process_has_foreground_window() -> bool {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid == std::process::id()
 }
 
 /// Treats switches like a two axes similar to a Directional pad.
@@ -598,7 +670,8 @@ pub struct Gamepad {
     raw_game_controller: RawGameController,
     /// An ID for this device that will survive disconnects and restarts when
     /// WGI provides one (`NonRoamableId`), or its process-local COM identity
-    /// when `NonRoamableId` fails with `E_INVALIDARG` (gilrs issue #208).
+    /// when `NonRoamableId` returns an error (such as `E_INVALIDARG` in gilrs
+    /// issue #208).
     identity: ControllerIdentity,
     /// If the controller has a [Gamepad](https://learn.microsoft.com/en-us/uwp/api/windows.gaming.input.gamepad?view=winrt-22621)
     /// mapping, this is used to access the mapped values.
@@ -836,7 +909,14 @@ fn controller_identity(
 ) -> windows::core::Result<ControllerIdentity> {
     match controller.NonRoamableId() {
         Ok(id) => Ok(ControllerIdentity::Persistent(id)),
-        Err(_) => {
+        Err(e) => {
+            static WARNED: AtomicBool = AtomicBool::new(false);
+            if !WARNED.swap(true, Ordering::Relaxed) {
+                warn!(
+                    "RawGameController::NonRoamableId failed ({e}); falling back to \
+                     process-local COM identity"
+                );
+            }
             let unknown = controller.cast::<IUnknown>()?;
             Ok(ControllerIdentity::ProcessLocal(
                 Interface::as_raw(&unknown) as usize,
