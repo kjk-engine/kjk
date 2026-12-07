@@ -178,21 +178,42 @@ pub fn resolve_inputs(solved: &[record::SolvedMod]) -> Result<ModInputs, String>
     })
 }
 
+/// Maximum `all_peers` component bytes per character for any single mod (Phase 2B.4).
+pub const MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY: usize = 32;
+/// Maximum `all_peers` component bytes per character across all mods in a profile (Phase 2B.4).
+pub const MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY: usize = 96;
+/// Maximum `authority_only` component bytes per character across a profile (Phase 2B.4).
+pub const MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY: usize = 512;
+
 /// Resolves all `[components.<id>]` declarations of `solved` in load order and
-/// declaration order (Phase 2B.3).
+/// declaration order, enforcing per-mod and total per-character byte limits
+/// (Phase 2B.3 / 2B.4).
 pub fn resolve_components(
     solved: &[record::SolvedMod],
 ) -> Result<Vec<ComponentDescriptor>, String> {
     let mut out = Vec::new();
+    let mut total_all_peers: usize = 0;
+    let mut total_authority: usize = 0;
+    let mut all_peers_by_mod: Vec<(String, usize)> = Vec::new();
+    let mut authority_by_mod: Vec<(String, usize)> = Vec::new();
+
     for (load_index, solved_mod) in (0u32..).zip(solved) {
+        let mut mod_all_peers: usize = 0;
+        let mut mod_authority: usize = 0;
         for (local_index, spec) in (0u16..).zip(&solved_mod.manifest.components) {
             let size = match spec.size {
                 record::ModComponentSize::Fixed(n) => ComponentSize::Fixed(n),
                 record::ModComponentSize::Variable(n) => ComponentSize::Variable(n),
             };
             let sync = match spec.sync {
-                record::ModComponentSync::AllPeers => ComponentSync::AllPeers,
-                record::ModComponentSync::AuthorityOnly => ComponentSync::AuthorityOnly,
+                record::ModComponentSync::AllPeers => {
+                    mod_all_peers += size.max_bytes();
+                    ComponentSync::AllPeers
+                }
+                record::ModComponentSync::AuthorityOnly => {
+                    mod_authority += size.max_bytes();
+                    ComponentSync::AuthorityOnly
+                }
             };
             out.push(ComponentDescriptor {
                 mod_id: solved_mod.manifest.id.clone(),
@@ -203,6 +224,47 @@ pub fn resolve_components(
                 local_index,
             });
         }
+        if mod_all_peers > MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY {
+            return Err(format!(
+                "The mod {} declares {} bytes per character of `all_peers` components, which exceeds the per-mod limit of {} bytes per character.",
+                solved_mod.manifest.id, mod_all_peers, MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY
+            ));
+        }
+        if mod_authority > MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY {
+            return Err(format!(
+                "The mod {} declares {} bytes per character of `authority_only` components, which exceeds the limit of {} bytes per character.",
+                solved_mod.manifest.id, mod_authority, MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY
+            ));
+        }
+        if mod_all_peers > 0 {
+            all_peers_by_mod.push((solved_mod.manifest.id.clone(), mod_all_peers));
+            total_all_peers += mod_all_peers;
+        }
+        if mod_authority > 0 {
+            authority_by_mod.push((solved_mod.manifest.id.clone(), mod_authority));
+            total_authority += mod_authority;
+        }
+    }
+
+    if total_all_peers > MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY {
+        let list = all_peers_by_mod
+            .iter()
+            .map(|(id, bytes)| format!("{id} ({bytes} B)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "The profile's mods declare {total_all_peers} bytes per character of `all_peers` components, which exceeds the total limit of {MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY} bytes per character: {list}."
+        ));
+    }
+    if total_authority > MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY {
+        let list = authority_by_mod
+            .iter()
+            .map(|(id, bytes)| format!("{id} ({bytes} B)"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!(
+            "The profile's mods declare {total_authority} bytes per character of `authority_only` components, which exceeds the total limit of {MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY} bytes per character: {list}."
+        ));
     }
     Ok(out)
 }

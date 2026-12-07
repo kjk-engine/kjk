@@ -216,6 +216,23 @@ Each component sets either `size = N` (fixed width, 1 to 64 bytes) or `max = N`
   lacks or resized a component logs a warning naming the mod and clears that
   section so play continues.
 
+### Component bandwidth limits and design advice
+
+Profile mount and `kjk mod check` enforce per-character byte limits:
+
+- At most 32 bytes per character of `all_peers` components for one mod.
+- At most 96 bytes per character of `all_peers` components across all mods in a profile.
+- At most 512 bytes per character of `authority_only` components across a profile.
+
+Store **end timestamps** (`start_ms`, `end_ms`), not per-tick countdowns or
+counters, in `all_peers` components. Unchanged component bytes compress to a
+single `BLOB_SAME` flag bit on the wire. In 3-player LAN measurements
+(`docs/NET.md`), Sith Bleed's 8-byte timestamp component on 20 bleeding
+characters adds only **0.03 KB/s** per client (100% single-datagram frames).
+A 32-byte component on 160 characters changing once per second adds **11.2 KB/s**,
+whereas mutating all 32 bytes every tick adds **366.8 KB/s** (7.10 fragments per
+frame) and triggers the host's per-frame component budget warning (1,024 bytes).
+
 ## KOTOR 2's powers and feats in a modded KOTOR 1
 
 kjk adds KOTOR 2's Force powers and feats to KOTOR 1 when both games are

@@ -543,9 +543,9 @@ pub fn synthetic() -> Probes {
     let (delta, same) = round_trip(Some(&base), &base);
     probes.check(
         "unchanged",
-        "a snapshot against itself: 11 bytes (head, end, tail hot, 7 cold tail, stash)",
+        "a snapshot against itself: 12 bytes (head, end, tail hot, 7 cold tail, mod_components, stash)",
         format!("{} bytes {delta:?}, rebuilt {same}", delta.len()),
-        same && delta == [0; 11],
+        same && delta == [0; 12],
     );
 
     let mut now = base.clone();
@@ -555,9 +555,9 @@ pub fn synthetic() -> Probes {
     let (delta, same) = round_trip(Some(&base), &now);
     probes.check(
         "one byte",
-        "one byte of the first record: 6 bytes (op, 3-byte group mask of a 154-byte record, byte mask, the byte), plus 11",
+        "one byte of the first record: 6 bytes (op, 3-byte group mask of a 154-byte record, byte mask, the byte), plus 12",
         format!("{} bytes, rebuilt {same}", delta.len()),
-        same && delta.len() == 11 + 6,
+        same && delta.len() == 12 + 6,
     );
 
     let mut now = base.clone();
@@ -566,9 +566,9 @@ pub fn synthetic() -> Probes {
     let (delta, same) = round_trip(Some(&base), &now);
     probes.check(
         "head and tail",
-        "a byte of each: masked head (5) + end (1) + masked tail (4) + 7 cold tail + stash (1)",
+        "a byte of each: masked head (5) + end (1) + masked tail (4) + 7 cold tail + mod_components (1) + stash (1)",
         format!("{} bytes, rebuilt {same}", delta.len()),
-        same && delta.len() == 5 + 1 + 4 + 8,
+        same && delta.len() == 5 + 1 + 4 + 9,
     );
 
     let mut now = base.clone();
@@ -576,9 +576,9 @@ pub fn synthetic() -> Probes {
     let (delta, same) = round_trip(Some(&base), &now);
     probes.check(
         "tail grows",
-        "3 bytes inserted after the tail's first: head (1) + end (1) + spliced (7) + 7 cold tail + stash (1)",
+        "3 bytes inserted after the tail's first: head (1) + end (1) + spliced (7) + 7 cold tail + mod_components (1) + stash (1)",
         format!("{} bytes, rebuilt {same}", delta.len()),
-        same && delta.len() == 7 + 10,
+        same && delta.len() == 7 + 11,
     );
 
     let edits: [(&str, &[(u32, usize)]); 7] = [
@@ -899,7 +899,7 @@ fn decoder_errors(probes: &mut Probes, base: &Parts) {
         refused(
             "trailing",
             "a byte after the stash: Trailing",
-            [0; 11].into_iter().chain([9]).collect(),
+            [0; 12].into_iter().chain([9]).collect(),
             true,
             "trailing",
         ),

@@ -69,6 +69,7 @@ pub use msg::{
     CopyAssembly, InstallRequest, LevelRequest, MAX_SAVE_PARTS, SAVE_PART, SavePart, Welcome,
 };
 pub use server::{
-    CopyRefusal, CopySent, EncodeJob, EncodedJob, MAX_QUEUED_COPIES, RECONNECT_US, Server,
-    ServerConfig, ServerEvent, ServerStats, TAKEOVER_QUIET_US,
+    CopyRefusal, CopySent, EncodeJob, EncodedJob, MAX_QUEUED_COPIES,
+    MOD_COMPONENT_FRAME_WARN_BYTES, RECONNECT_US, Server, ServerConfig, ServerEvent, ServerStats,
+    TAKEOVER_QUIET_US,
 };

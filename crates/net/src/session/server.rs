@@ -182,6 +182,17 @@ pub struct ServerConfig {
     pub quorum_percent: u8,
 }
 
+/// Per-mod `mod_components` byte threshold above which the server emits a
+/// rate-limited `ServerEvent::ModComponentBudget` warning (Phase 2B.4).
+pub const MOD_COMPONENT_FRAME_WARN_BYTES: usize = 1024;
+
+fn is_power_of_ten(mut count: u64) -> bool {
+    while count >= 10 && count.is_multiple_of(10) {
+        count /= 10;
+    }
+    count == 1
+}
+
 /// What happened, for the host's log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerEvent {
@@ -229,6 +240,15 @@ pub enum ServerEvent {
     /// (`Server::begin` gave the host another seat, and nobody keeps the
     /// first one any more).
     Moved { peer: Peer, from: Seat, to: Seat },
+    /// One mod's `all_peers` component sections exceeded
+    /// `MOD_COMPONENT_FRAME_WARN_BYTES` on a snapshot frame (rate-limited at
+    /// powers of ten: 1, 10, 100, ...).
+    ModComponentBudget {
+        mod_id: String,
+        bytes: usize,
+        limit: usize,
+        count: u64,
+    },
 }
 
 /// The co-op lobby before the world exists: players gather, and no one is
@@ -617,6 +637,10 @@ pub struct Server {
     host_seat: u8,
     /// Consecutive unchanged ticks with default commands and no actions.
     idle_ticks: u32,
+    /// Last tick checked for per-mod component frame byte warnings.
+    last_comp_warn_tick: u64,
+    /// Per-mod count of ticks exceeding `MOD_COMPONENT_FRAME_WARN_BYTES`.
+    comp_warn_counts: std::collections::BTreeMap<String, u64>,
 }
 
 impl Server {
@@ -653,6 +677,8 @@ impl Server {
             next_copy: 0,
             lobby: None,
             host_seat: 0,
+            last_comp_warn_tick: 0,
+            comp_warn_counts: std::collections::BTreeMap::new(),
         }
     }
 
@@ -2361,6 +2387,31 @@ impl Server {
         let cached = match self.cache.iter().position(|(at, _)| *at == key) {
             Some(at) => at,
             None if sync_encode => {
+                if newest.tick != self.last_comp_warn_tick {
+                    self.last_comp_warn_tick = newest.tick;
+                    let mod_blob = &newest.parts().mod_components;
+                    if mod_blob.len() > MOD_COMPONENT_FRAME_WARN_BYTES
+                        && !Arc::ptr_eq(&base.stepped.parts().mod_components, mod_blob)
+                        && base.stepped.parts().mod_components != *mod_blob
+                    {
+                        for (mod_id, bytes) in sim::components::mod_section_byte_sizes(mod_blob) {
+                            if bytes > MOD_COMPONENT_FRAME_WARN_BYTES {
+                                let count =
+                                    self.comp_warn_counts.entry(mod_id.clone()).or_insert(0);
+                                *count += 1;
+                                let c = *count;
+                                if is_power_of_ten(c) {
+                                    self.events.push_back(ServerEvent::ModComponentBudget {
+                                        mod_id,
+                                        bytes,
+                                        limit: MOD_COMPONENT_FRAME_WARN_BYTES,
+                                        count: c,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
                 let mut frame = Vec::new();
                 encode_frame(self.epoch, newest, Some(&base.stepped), &mut frame);
                 self.cache.push((key, frame));

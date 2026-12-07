@@ -680,6 +680,17 @@ impl Solo {
                                 late.len()
                             );
                         }
+                        ServerEvent::ModComponentBudget {
+                            mod_id,
+                            bytes,
+                            limit,
+                            count,
+                        } => {
+                            bevy::log::warn!(
+                                target: "net",
+                                "mod {mod_id:?} component sections added {bytes} bytes to a snapshot frame (budget {limit} bytes; occurrence {count})"
+                            );
+                        }
                         event => bevy::log::info!(target: "net", "{event:?}"),
                     }
                 }
