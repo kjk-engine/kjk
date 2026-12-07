@@ -1227,11 +1227,10 @@ pub(super) fn scripts(
     let blacked_out = super::movement::screen_blacked_out(&area, now);
     let (acted, used_items) = seat_actions(
         state,
-        library,
+        (library, &hooks),
         &view,
         (&inputs.0, blacked_out),
         &seats,
-        &hooks,
         &mut scripts.notices,
         &mut out,
     );

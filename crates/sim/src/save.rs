@@ -841,14 +841,18 @@ fn fit_components(snapshot: &mut Snapshot, level: &Level) -> Vec<String> {
     gone
 }
 
+struct FittedGone {
+    stances: Vec<String>,
+    powers: Vec<String>,
+    feats: Vec<String>,
+    components: Vec<String>,
+}
+
 fn fitted_world(
     snapshot: &Snapshot,
     level: Level,
     script: ScriptVmState,
-    gone: Vec<String>,
-    powers_gone: Vec<String>,
-    feats_gone: Vec<String>,
-    components_gone: Vec<String>,
+    gone: FittedGone,
     rules: Arc<rules::RuleBook>,
 ) -> Result<SimWorld, InstallError> {
     let mut script = script;
@@ -860,10 +864,10 @@ fn fitted_world(
         world.restance();
     }
     world.set_script_state(script);
-    world.stances_gone_with(gone);
-    world.powers_gone_with(powers_gone);
-    world.feats_gone_with(feats_gone);
-    world.components_gone_with(components_gone);
+    world.stances_gone_with(gone.stances);
+    world.powers_gone_with(gone.powers);
+    world.feats_gone_with(gone.feats);
+    world.components_gone_with(gone.components);
     Ok(world)
 }
 
@@ -1073,10 +1077,12 @@ impl Save {
             &snapshot,
             level,
             script,
-            stances_gone,
-            powers_gone,
-            feats_gone,
-            components_gone,
+            FittedGone {
+                stances: stances_gone,
+                powers: powers_gone,
+                feats: feats_gone,
+                components: components_gone,
+            },
             rules,
         )
         .map_err(|error| error.to_string())?;
@@ -1178,10 +1184,12 @@ impl Save {
             &snapshot,
             level,
             script,
-            gone,
-            powers_gone,
-            feats_gone,
-            components_gone,
+            FittedGone {
+                stances: gone,
+                powers: powers_gone,
+                feats: feats_gone,
+                components: components_gone,
+            },
             rules,
         )
     }

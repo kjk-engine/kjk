@@ -194,6 +194,7 @@ pub struct Welcome {
 
 /// The level a client builds to join: a stage by its id, or the current
 /// module install's announcement.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LevelRequest {
     /// A level without a module (`arena`, `course`), by name and digest.

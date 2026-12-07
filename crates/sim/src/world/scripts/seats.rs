@@ -9,11 +9,10 @@ use super::*;
 /// something, and the items' casts; a refusal is told to its player.
 pub(super) fn seat_actions(
     state: &mut State,
-    library: &script::Library,
+    (library, hooks): (&script::Library, &crate::hooks::Hooks),
     view: &View,
     (inputs, blacked_out): (&crate::input::TickInput, bool),
     party: &[(crate::input::Seat, ObjectId)],
-    hooks: &crate::hooks::Hooks,
     notices: &mut Vec<(Option<ObjectId>, crate::notice::Notice)>,
     out: &mut Out,
 ) -> (bool, Vec<script::Cast>) {

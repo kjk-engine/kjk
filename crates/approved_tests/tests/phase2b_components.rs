@@ -275,8 +275,8 @@ fn corrupt_component_section_names_mod_component_cell_and_tick() {
             assert!(cell.is_some());
             assert_eq!(*tick, 1);
             assert_eq!(
-                components,
-                &vec![CorruptSection {
+                components.as_ref(),
+                &[CorruptSection {
                     mod_id: "sith-bleed".into(),
                     component_id: "bleed".into(),
                 }]

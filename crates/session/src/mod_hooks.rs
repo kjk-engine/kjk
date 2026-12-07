@@ -149,7 +149,7 @@ pub fn resolve_inputs(solved: &[record::SolvedMod]) -> Result<ModInputs, String>
         }
         if mod_held > 0 {
             held_by_mod.push((solved_mod.manifest.id.clone(), mod_held));
-            if total_held <= usize::from(sim::hooks::MOST_MOD_HELD_INPUTS) {
+            if total_held <= sim::hooks::MOST_MOD_HELD_INPUTS {
                 input_ranges.push(ModInputRange {
                     mod_index: load_index,
                     start: start_bit as u8,
@@ -159,7 +159,7 @@ pub fn resolve_inputs(solved: &[record::SolvedMod]) -> Result<ModInputs, String>
         }
     }
 
-    if total_held > usize::from(sim::hooks::MOST_MOD_HELD_INPUTS) {
+    if total_held > sim::hooks::MOST_MOD_HELD_INPUTS {
         let mods_list = held_by_mod
             .iter()
             .map(|(id, count)| format!("{id} ({count})"))
@@ -504,10 +504,13 @@ impl ModHooks for ProfileMods {
     /// memory. A module that fails then is left out and the reason is
     /// printed to standard error.
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks::default();
-        hooks.input_ranges = self.input_ranges.clone();
-        hooks.pause_actions = self.pause_actions.iter().copied().collect();
-        hooks.components = self.components.clone();
+        #[cfg_attr(not(feature = "wasm-mods"), allow(unused_mut))]
+        let mut hooks = Hooks {
+            input_ranges: self.input_ranges.clone(),
+            pause_actions: self.pause_actions.iter().copied().collect(),
+            components: self.components.clone(),
+            ..Default::default()
+        };
         #[cfg(feature = "wasm-mods")]
         for module in &self.modules {
             let handle = match module.compiled.guest() {

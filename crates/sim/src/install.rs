@@ -1698,7 +1698,7 @@ pub enum Mismatch {
         host: SnapshotHash,
         here: SnapshotHash,
         /// Mod components whose section digest differed from the host's.
-        components: Vec<crate::components::CorruptSection>,
+        components: Box<[crate::components::CorruptSection]>,
     },
 }
 
@@ -1912,7 +1912,7 @@ impl Announcement {
                 tick: after.tick,
                 host: self.after,
                 here,
-                components,
+                components: components.into_boxed_slice(),
             })
         }
     }
