@@ -271,7 +271,7 @@ fn log_tail(run: &Path) -> Result<String, String> {
         .map(|n| format!("log line {n:06} of a long run\n"))
         .collect();
     std::fs::write(run.join("kjk.log"), &log).map_err(|error| error.to_string())?;
-    let parts = gather(run, "", None, None);
+    let parts = gather_for_run(run, Some(run), false, "", None, None);
     let text = parts
         .iter()
         .find(|part| part.name == "kjk.log")

@@ -370,17 +370,6 @@ fn tail(bytes: Vec<u8>, most: usize) -> Vec<u8> {
     bytes[start..].to_vec()
 }
 
-/// The report's parts from `run` (the run's folder), with `note`, the world
-/// `now`, the settings' file and the breadcrumbs.
-fn gather(
-    run: &Path,
-    note: &str,
-    now: Option<Vec<u8>>,
-    settings: Option<&crate::settings::Settings>,
-) -> Vec<Part> {
-    gather_for_run(run, Some(run), false, note, now, settings)
-}
-
 /// Gathers report parts for `run`. When `is_crashed` is true (`CrashedRun`):
 /// - `breadcrumbs.txt` is read from `run` on disk rather than the fresh main
 ///   menu run's in-memory `CRUMBS` (`tick 0`).
