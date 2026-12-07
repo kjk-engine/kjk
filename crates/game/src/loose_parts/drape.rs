@@ -26,12 +26,10 @@ use bevy::prelude::*;
 use super::{Skirt, Solving};
 use crate::dangly::{NO_SLOT, SLOT, SwaySlots};
 
-/// A skinned mesh of a body replaced by a copy with slots: its entity, its
-/// own mesh, and the copy's first slot.
+/// A skinned mesh (or split body/head sibling pair) of a body replaced by
+/// copies sharing the same sway slots.
 struct Swapped {
-    entity: Entity,
-    own: Handle<Mesh>,
-    copy: AssetId<Mesh>,
+    entities: Vec<(Entity, Handle<Mesh>, AssetId<Mesh>)>,
     first: u32,
 }
 
@@ -54,10 +52,12 @@ impl Draped {
     /// copy gives its slots back (`dangly::free_slots`).
     fn undrape(self, commands: &mut Commands) {
         for swapped in self.swapped.into_iter().flatten() {
-            commands
-                .entity(swapped.entity)
-                .try_insert(Mesh3d(swapped.own))
-                .try_remove::<NoFrustumCulling>();
+            for (entity, own, _) in swapped.entities {
+                commands
+                    .entity(entity)
+                    .try_insert(Mesh3d(own))
+                    .try_remove::<NoFrustumCulling>();
+            }
         }
     }
 }
@@ -73,7 +73,7 @@ impl Draping {
         for draped in self.draped.values() {
             for (sheet, swapped) in draped.swapped.iter().enumerate() {
                 if let Some(swapped) = swapped
-                    && swapped.entity == entity
+                    && swapped.entities.iter().any(|&(e, ..)| e == entity)
                 {
                     return Some((swapped.first, &draped.was[sheet]));
                 }
@@ -85,11 +85,12 @@ impl Draping {
     /// Whether `entity` is currently draped with swapped mesh asset `mesh_id`.
     pub(crate) fn is_draped_mesh(&self, entity: Entity, mesh_id: AssetId<Mesh>) -> bool {
         self.draped.values().any(|draped| {
-            draped
-                .swapped
-                .iter()
-                .flatten()
-                .any(|swapped| swapped.entity == entity && swapped.copy == mesh_id)
+            draped.swapped.iter().flatten().any(|swapped| {
+                swapped
+                    .entities
+                    .iter()
+                    .any(|&(e, _, copy)| e == entity && copy == mesh_id)
+            })
         })
     }
 }
@@ -114,43 +115,54 @@ fn attach(
             continue;
         }
         let parent = *nodes.get(node)?;
-        let (entity, mesh) = children.iter().find_map(|(entity, mesh, child_of)| {
-            let fits = child_of.parent() == parent
-                && meshes
-                    .get(&mesh.0)
-                    .is_some_and(|m| m.count_vertices() == count);
-            fits.then(|| (entity, mesh.0.clone()))
-        })?;
-        let copy = meshes.get(&mesh)?.clone();
-        found.push(Some((entity, mesh, copy, drawn)));
+        let matching: Vec<(Entity, Handle<Mesh>, Mesh)> = children
+            .iter()
+            .filter_map(|(entity, mesh, child_of)| {
+                let fits = child_of.parent() == parent
+                    && meshes
+                        .get(&mesh.0)
+                        .is_some_and(|m| m.count_vertices() == count);
+                let copy = fits.then(|| meshes.get(&mesh.0).cloned()).flatten()?;
+                Some((entity, mesh.0.clone(), copy))
+            })
+            .collect();
+        if matching.is_empty() {
+            return None;
+        }
+        found.push(Some((matching, drawn)));
     }
     let wanted: u32 = (found.iter().flatten())
-        .map(|(_, _, _, drawn)| 2 * drawn.len() as u32)
+        .map(|(_, drawn)| 2 * drawn.len() as u32)
         .sum();
     let first = slots.take(wanted)?;
     let mut next = first;
     let mut swapped = Vec::with_capacity(found.len());
     for one in found {
-        let Some((entity, own, mut copy, drawn)) = one else {
+        let Some((matching, drawn)) = one else {
             swapped.push(None);
             continue;
         };
-        let mut slot_of = vec![NO_SLOT; copy.count_vertices()];
+        let vcount = matching[0].2.count_vertices();
+        let mut slot_of = vec![NO_SLOT; vcount];
         for (k, &vertex) in drawn.iter().enumerate() {
             slot_of[vertex as usize] = next + 2 * k as u32;
         }
-        copy.insert_attribute(SLOT, VertexAttributeValues::Uint32(slot_of));
-        let handle = meshes.add(copy);
         let count = 2 * drawn.len() as u32;
-        let copy_id = handle.id();
-        slots.hold_run(copy_id, next, count);
-        commands
-            .entity(entity)
-            .insert((Mesh3d(handle), NoFrustumCulling));
+        let mut entities = Vec::with_capacity(matching.len());
+        for (idx, (entity, own, mut copy)) in matching.into_iter().enumerate() {
+            copy.insert_attribute(SLOT, VertexAttributeValues::Uint32(slot_of.clone()));
+            let handle = meshes.add(copy);
+            let copy_id = handle.id();
+            if idx == 0 {
+                slots.hold_run(copy_id, next, count);
+            }
+            commands
+                .entity(entity)
+                .insert((Mesh3d(handle), NoFrustumCulling));
+            entities.push((entity, own, copy_id));
+        }
         swapped.push(Some(Swapped {
-            entity,
-            own,
-            copy: copy_id,
+            entities,
             first: next,
         }));
         next += count;

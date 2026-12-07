@@ -277,8 +277,12 @@ fn skin(nodes: &[NodeIr], own: &[usize], mesh_node: usize, skin: &mdl::Skin) -> 
         rest_inverse_binds.push(multiply(&invert_rigid(&nodes[node].world), mesh_world));
         resolved.push(node);
     }
-    let joints = resolved;
+    let mut joints = resolved;
     let count = joints.len();
+    let mut fallback_slot = joints
+        .iter()
+        .position(|&node| node == mesh_node)
+        .map(|slot| slot as u16);
     let (vertex_joints, vertex_weights) = skin
         .bones
         .iter()
@@ -288,10 +292,37 @@ fn skin(nodes: &[NodeIr], own: &[usize], mesh_node: usize, skin: &mdl::Skin) -> 
             let mut w = [0f32; 4];
             for k in 0..4 {
                 let slot = slots[k];
-                if slot >= 0.0 && (slot as usize) < count {
+                if slot >= 0.0
+                    && (slot as usize) < count
+                    && weights[k].is_finite()
+                    && weights[k] > 0.0
+                {
                     j[k] = slot as u16;
                     w[k] = weights[k];
                 }
+            }
+            let sum: f32 = w.iter().sum();
+            if sum > 0.0 {
+                for weight in &mut w {
+                    *weight /= sum;
+                }
+            } else {
+                // An unweighted vertex (or one whose bone slots were all
+                // invalid) would otherwise be skinned by the zero matrix and
+                // pulled to world origin; bind it rigidly to the mesh's node.
+                let slot = *fallback_slot.get_or_insert_with(|| {
+                    let slot = joints.len() as u16;
+                    let file = match (skin.q_bones.get(mesh_local), skin.t_bones.get(mesh_local)) {
+                        (Some(q), Some(t)) => matrix(*t, quaternion(*q)),
+                        _ => IDENTITY,
+                    };
+                    inverse_binds.push(file);
+                    rest_inverse_binds.push(IDENTITY);
+                    joints.push(mesh_node);
+                    slot
+                });
+                j[0] = slot;
+                w[0] = 1.0;
             }
             (j, w)
         })
@@ -527,6 +558,9 @@ impl ModelIr {
         };
         let mut built = Built::default();
         ir.add(&model.root, None, &IDENTITY, 1.0, (0, &mut built));
+        for animation in &mut ir.animations {
+            animation.strip_rest_orientations(&ir.nodes);
+        }
         for (mesh, source, owner) in built.skins {
             let node = ir.meshes[mesh].node;
             ir.meshes[mesh].skin = skin(&ir.nodes, &built.models[owner], node, source);
