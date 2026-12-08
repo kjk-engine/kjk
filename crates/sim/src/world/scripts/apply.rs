@@ -951,6 +951,9 @@ pub(in crate::world) fn apply(
                     let fighter = &mut fighting.0;
                     let real = fighter.combat_until > clock.time_ms;
                     if on && !real {
+                        if !matches!(fighter.sheath, Sheath::Lit | Sheath::Drawn) {
+                            fighter.sheath = Sheath::Fight;
+                        }
                         fighter.fake_until = crate::combat::fighter::HELD;
                     } else if !on && fighter.faking(clock.time_ms) {
                         fighter.fake_until = 0;

@@ -643,8 +643,9 @@ pub(super) fn move_actors(
         let fights = (member && fight.0)
             || fighting.0.target.is_some()
             || fighting.0.combat_until > clock.time_ms;
+        let talk_pending = scripts.state.has_pending_talk();
         if fighting.0.sheath == Sheath::Lit
-            && (fights || (member && !scene_held.talks(&talking.0, id.0)))
+            && (fights || (member && !scene_held.talks(&talking.0, id.0) && !talk_pending))
         {
             fighting.0.sheath = Sheath::Fight;
         }
