@@ -6,18 +6,20 @@
 // copied, modified, or distributed except according to those terms.
 
 use crate::{
+    MappingError,
     ev::{
-        state::{AxisData, ButtonData, GamepadState},
         Axis, AxisOrBtn, Button, Code, Event, EventType,
+        state::{AxisData, ButtonData, GamepadState},
     },
     ff::{
-        server::{self, FfMessage, Message},
         Error as FfError,
+        server::{self, FfMessage, Message},
     },
-    mapping::{Mapping, MappingData, MappingDb},
-    utils, MappingError,
+    mapping::{AxisRange, HalfAxisMapping, Mapping, MappingData, MappingDb, MatchKind},
+    utils,
 };
 
+use fnv::FnvHashMap;
 use gilrs_core::{
     self, AxisInfo, Error as PlatformError, Event as RawEvent, EventType as RawEventType,
 };
@@ -25,12 +27,15 @@ use gilrs_core::{
 use uuid::Uuid;
 
 use std::cmp::Ordering;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
 use std::{
     collections::VecDeque,
-    error,
+    env, error,
     fmt::{self, Display},
+    fs,
     sync::mpsc::{Receiver, Sender},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 pub use gilrs_core::PowerInfo;
@@ -39,6 +44,99 @@ pub use gilrs_core::PowerInfo;
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_DEADZONE: f32 = 0.1;
+
+/// Device filter parsed from SDL's `SDL_GAMECONTROLLER_IGNORE_DEVICES` and
+/// `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` environment variables.
+/// Steam sets these when Steam Input exposes a virtual gamepad (`28de:11ff`)
+/// so games ignore the underlying physical controller.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct IgnoredDevices {
+    ignore: Vec<(u16, u16)>,
+    except: Option<Vec<(u16, u16)>>,
+}
+
+impl IgnoredDevices {
+    fn from_env() -> Self {
+        let ignore = env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES").ok();
+        let except = env::var("SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT").ok();
+        Self::from_env_strings(ignore.as_deref(), except.as_deref())
+    }
+
+    pub(crate) fn from_env_strings(ignore: Option<&str>, except: Option<&str>) -> Self {
+        let ignore_list = ignore.map(Self::parse_list).unwrap_or_default();
+        // Match SDL: if `EXCEPT` parses to no valid pairs (empty, malformed, or
+        // unreadable `@file`), do not lock out all controllers.
+        let except_list = except.and_then(|raw| {
+            let parsed = Self::parse_list(raw);
+            if parsed.is_empty() {
+                None
+            } else {
+                Some(parsed)
+            }
+        });
+        Self {
+            ignore: ignore_list,
+            except: except_list,
+        }
+    }
+
+    fn parse_list(raw: &str) -> Vec<(u16, u16)> {
+        let mut out = Vec::new();
+        for token in raw.split(',') {
+            let token = token.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if let Some(path) = token.strip_prefix('@') {
+                if let Ok(contents) = fs::read_to_string(path.trim()) {
+                    for line in contents.lines() {
+                        out.extend(Self::parse_list(line));
+                    }
+                }
+                continue;
+            }
+            if let Some((vid_str, pid_str)) = token.split_once('/') {
+                if let (Some(vid), Some(pid)) = (Self::parse_u16(vid_str), Self::parse_u16(pid_str))
+                {
+                    out.push((vid, pid));
+                }
+            }
+        }
+        out
+    }
+
+    fn parse_u16(s: &str) -> Option<u16> {
+        let s = s.trim();
+        if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+            u16::from_str_radix(hex, 16).ok()
+        } else {
+            s.parse::<u16>().ok()
+        }
+    }
+
+    fn matches(list: &[(u16, u16)], vid: u16, pid: u16) -> bool {
+        list.iter()
+            .any(|&(v, p)| (v == 0 || v == vid) && (p == 0 || p == pid))
+    }
+
+    pub(crate) fn should_ignore(&self, vendor: Option<u16>, product: Option<u16>) -> bool {
+        if self.ignore.is_empty() && self.except.is_none() {
+            return false;
+        }
+        let (Some(vid), Some(pid)) = (vendor, product) else {
+            return false;
+        };
+        if vid == 0 && pid == 0 {
+            return Self::matches(&self.ignore, 0, 0);
+        }
+        // Match SDL (`SDL_ShouldIgnoreJoystick`): when `EXCEPT` is active, it
+        // takes precedence and `IGNORE` is not consulted.
+        if let Some(ref except) = self.except {
+            return !Self::matches(except, vid, pid);
+        }
+        Self::matches(&self.ignore, vid, pid)
+    }
+}
 
 /// Main object responsible of managing gamepads.
 ///
@@ -137,6 +235,7 @@ pub struct Gilrs {
     rx: Receiver<FfMessage>,
     counter: u64,
     mappings: MappingDb,
+    ignored_devices: IgnoredDevices,
     default_filters: bool,
     events: VecDeque<Event>,
     axis_to_btn_pressed: f32,
@@ -176,7 +275,7 @@ impl Gilrs {
         is_blocking: bool,
         blocking_timeout: Option<Duration>,
     ) -> Option<Event> {
-        use crate::ev::filter::{axis_dpad_to_button, deadzone, Filter, Jitter};
+        use crate::ev::filter::{Filter, Jitter, axis_dpad_to_button, deadzone};
 
         let ev = if self.default_filters {
             let jitter_filter = Jitter::new();
@@ -212,176 +311,211 @@ impl Gilrs {
         is_blocking: bool,
         blocking_timeout: Option<Duration>,
     ) -> Option<Event> {
-        if let Ok(msg) = self.rx.try_recv() {
-            return match msg {
-                FfMessage::EffectCompleted { event } => Some(event),
-            };
-        }
-        if let Some(ev) = self.events.pop_front() {
-            Some(ev)
+        #[cfg(not(target_arch = "wasm32"))]
+        let deadline = if is_blocking {
+            blocking_timeout.map(|t| Instant::now() + t)
         } else {
+            None
+        };
+
+        loop {
+            if let Ok(msg) = self.rx.try_recv() {
+                return match msg {
+                    FfMessage::EffectCompleted { event } => Some(event),
+                };
+            }
+            if let Some(ev) = self.events.pop_front() {
+                return Some(ev);
+            }
+
             let event = if is_blocking {
-                self.inner.next_event_blocking(blocking_timeout)
+                #[cfg(not(target_arch = "wasm32"))]
+                let remaining = match deadline {
+                    Some(d) => Some(d.checked_duration_since(Instant::now())?),
+                    None => None,
+                };
+                #[cfg(target_arch = "wasm32")]
+                let remaining = blocking_timeout;
+                self.inner.next_event_blocking(remaining)
             } else {
                 self.inner.next_event()
             };
 
-            match event {
-                Some(RawEvent {
-                    id,
-                    event: event_type,
-                    time,
-                    ..
-                }) => {
-                    trace!("Original event: {:?}", event);
-                    let id = GamepadId(id);
+            let RawEvent {
+                id,
+                event: event_type,
+                time,
+                ..
+            } = event?;
 
-                    let event = match event_type {
-                        RawEventType::ButtonPressed(nec) => {
-                            let nec = Code(nec);
-                            match self.gamepad(id).axis_or_btn_name(nec) {
-                                Some(AxisOrBtn::Btn(b)) => {
-                                    self.events.push_back(Event {
-                                        id,
-                                        time,
-                                        event: EventType::ButtonChanged(b, 1.0, nec),
-                                    });
+            trace!("Original event: {:?}", event);
+            let id = GamepadId(id);
 
-                                    EventType::ButtonPressed(b, nec)
-                                }
-                                Some(AxisOrBtn::Axis(a)) => EventType::AxisChanged(a, 1.0, nec),
-                                None => {
-                                    self.events.push_back(Event {
-                                        id,
-                                        time,
-                                        event: EventType::ButtonChanged(Button::Unknown, 1.0, nec),
-                                    });
-
-                                    EventType::ButtonPressed(Button::Unknown, nec)
-                                }
-                            }
-                        }
-                        RawEventType::ButtonReleased(nec) => {
-                            let nec = Code(nec);
-                            match self.gamepad(id).axis_or_btn_name(nec) {
-                                Some(AxisOrBtn::Btn(b)) => {
-                                    self.events.push_back(Event {
-                                        id,
-                                        time,
-                                        event: EventType::ButtonChanged(b, 0.0, nec),
-                                    });
-
-                                    EventType::ButtonReleased(b, nec)
-                                }
-                                Some(AxisOrBtn::Axis(a)) => EventType::AxisChanged(a, 0.0, nec),
-                                None => {
-                                    self.events.push_back(Event {
-                                        id,
-                                        time,
-                                        event: EventType::ButtonChanged(Button::Unknown, 0.0, nec),
-                                    });
-
-                                    EventType::ButtonReleased(Button::Unknown, nec)
-                                }
-                            }
-                        }
-                        RawEventType::AxisValueChanged(val, nec) => {
-                            // Let's trust at least our backend code
-                            let axis_info = *self.gamepad(id).inner.axis_info(nec).unwrap();
-                            let nec = Code(nec);
-
-                            match self.gamepad(id).axis_or_btn_name(nec) {
-                                Some(AxisOrBtn::Btn(b)) => {
-                                    let val = mapped_btn_value(
-                                        &axis_info,
-                                        val,
-                                        self.gamepad(id).is_axis_inverted(nec),
-                                    );
-
-                                    if val >= self.axis_to_btn_pressed
-                                        && !self.gamepad(id).state().is_pressed(nec)
-                                    {
-                                        self.events.push_back(Event {
-                                            id,
-                                            time,
-                                            event: EventType::ButtonChanged(b, val, nec),
-                                        });
-
-                                        EventType::ButtonPressed(b, nec)
-                                    } else if val <= self.axis_to_btn_released
-                                        && self.gamepad(id).state().is_pressed(nec)
-                                    {
-                                        self.events.push_back(Event {
-                                            id,
-                                            time,
-                                            event: EventType::ButtonChanged(b, val, nec),
-                                        });
-
-                                        EventType::ButtonReleased(b, nec)
-                                    } else {
-                                        EventType::ButtonChanged(b, val, nec)
-                                    }
-                                }
-                                Some(AxisOrBtn::Axis(a)) => {
-                                    let val = mapped_axis_value(
-                                        &axis_info,
-                                        val,
-                                        a,
-                                        self.gamepad(id).is_axis_inverted(nec),
-                                    );
-                                    EventType::AxisChanged(a, val, nec)
-                                }
-                                None => EventType::AxisChanged(
-                                    Axis::Unknown,
-                                    axis_value(&axis_info, val, Axis::Unknown),
-                                    nec,
-                                ),
-                            }
-                        }
-                        RawEventType::Connected => {
-                            match id.0.cmp(&self.gamepads_data.len()) {
-                                Ordering::Equal => {
-                                    self.gamepads_data.push(GamepadData::new(
-                                        id,
-                                        self.tx.clone(),
-                                        self.inner.gamepad(id.0).unwrap(),
-                                        &self.mappings,
-                                    ));
-                                }
-                                Ordering::Less => {
-                                    self.gamepads_data[id.0] = GamepadData::new(
-                                        id,
-                                        self.tx.clone(),
-                                        self.inner.gamepad(id.0).unwrap(),
-                                        &self.mappings,
-                                    );
-                                }
-                                Ordering::Greater => {
-                                    error!(
-                                        "Platform implementation error: got Connected event with \
-                                         id {}, when expected id {}",
-                                        id.0,
-                                        self.gamepads_data.len()
-                                    );
-                                }
-                            }
-
-                            EventType::Connected
-                        }
-                        RawEventType::Disconnected => {
-                            let _ = self.tx.send(Message::Close { id: id.0 });
-
-                            EventType::Disconnected
-                        }
-                        _ => {
-                            unimplemented!()
-                        }
-                    };
-
-                    Some(Event { id, event, time })
-                }
-                None => None,
+            if !matches!(event_type, RawEventType::Connected)
+                && self.gamepads_data.get(id.0).is_some_and(|d| d.ignored)
+            {
+                continue;
             }
+
+            let event = match event_type {
+                RawEventType::ButtonPressed(nec) => {
+                    let nec = Code(nec);
+                    match self.gamepad(id).axis_or_btn_name(nec) {
+                        Some(AxisOrBtn::Btn(b)) => {
+                            self.events.push_back(Event {
+                                id,
+                                time,
+                                event: EventType::ButtonChanged(b, 1.0, nec),
+                            });
+
+                            EventType::ButtonPressed(b, nec)
+                        }
+                        Some(AxisOrBtn::Axis(a)) => EventType::AxisChanged(a, 1.0, nec),
+                        None => {
+                            self.events.push_back(Event {
+                                id,
+                                time,
+                                event: EventType::ButtonChanged(Button::Unknown, 1.0, nec),
+                            });
+
+                            EventType::ButtonPressed(Button::Unknown, nec)
+                        }
+                    }
+                }
+                RawEventType::ButtonReleased(nec) => {
+                    let nec = Code(nec);
+                    match self.gamepad(id).axis_or_btn_name(nec) {
+                        Some(AxisOrBtn::Btn(b)) => {
+                            self.events.push_back(Event {
+                                id,
+                                time,
+                                event: EventType::ButtonChanged(b, 0.0, nec),
+                            });
+
+                            EventType::ButtonReleased(b, nec)
+                        }
+                        Some(AxisOrBtn::Axis(a)) => EventType::AxisChanged(a, 0.0, nec),
+                        None => {
+                            self.events.push_back(Event {
+                                id,
+                                time,
+                                event: EventType::ButtonChanged(Button::Unknown, 0.0, nec),
+                            });
+
+                            EventType::ButtonReleased(Button::Unknown, nec)
+                        }
+                    }
+                }
+                RawEventType::AxisValueChanged(val, raw_nec) => {
+                    // Let's trust at least our backend code
+                    let axis_info = *self.gamepad(id).inner.axis_info(raw_nec).unwrap();
+                    let nec = Code(raw_nec);
+
+                    if let Some(halves) = self.gamepads_data[id.0].mapping.half_axis(&raw_nec) {
+                        process_half_axis(
+                            id,
+                            time,
+                            nec,
+                            val,
+                            &axis_info,
+                            halves,
+                            &mut self.gamepads_data[id.0].half_axis_pressed,
+                            self.axis_to_btn_pressed,
+                            self.axis_to_btn_released,
+                            &mut self.events,
+                        );
+                        continue;
+                    }
+
+                    match self.gamepad(id).axis_or_btn_name(nec) {
+                        Some(AxisOrBtn::Btn(b)) => {
+                            let val = mapped_btn_value(
+                                &axis_info,
+                                val,
+                                self.gamepad(id).is_axis_inverted(nec),
+                            );
+
+                            if val >= self.axis_to_btn_pressed
+                                && !self.gamepad(id).state().is_pressed(nec)
+                            {
+                                self.events.push_back(Event {
+                                    id,
+                                    time,
+                                    event: EventType::ButtonChanged(b, val, nec),
+                                });
+
+                                EventType::ButtonPressed(b, nec)
+                            } else if val <= self.axis_to_btn_released
+                                && self.gamepad(id).state().is_pressed(nec)
+                            {
+                                self.events.push_back(Event {
+                                    id,
+                                    time,
+                                    event: EventType::ButtonChanged(b, val, nec),
+                                });
+
+                                EventType::ButtonReleased(b, nec)
+                            } else {
+                                EventType::ButtonChanged(b, val, nec)
+                            }
+                        }
+                        Some(AxisOrBtn::Axis(a)) => {
+                            let val = mapped_axis_value(
+                                &axis_info,
+                                val,
+                                a,
+                                self.gamepad(id).is_axis_inverted(nec),
+                            );
+                            EventType::AxisChanged(a, val, nec)
+                        }
+                        None => EventType::AxisChanged(
+                            Axis::Unknown,
+                            axis_value(&axis_info, val, Axis::Unknown),
+                            nec,
+                        ),
+                    }
+                }
+                RawEventType::Connected => {
+                    let inner_gp = self.inner.gamepad(id.0).unwrap();
+                    let ignored = self
+                        .ignored_devices
+                        .should_ignore(inner_gp.vendor_id(), inner_gp.product_id());
+                    let data =
+                        GamepadData::new(id, self.tx.clone(), inner_gp, &self.mappings, ignored);
+                    match id.0.cmp(&self.gamepads_data.len()) {
+                        Ordering::Equal => {
+                            self.gamepads_data.push(data);
+                        }
+                        Ordering::Less => {
+                            self.gamepads_data[id.0] = data;
+                        }
+                        Ordering::Greater => {
+                            error!(
+                                "Platform implementation error: got Connected event with \
+                                 id {}, when expected id {}",
+                                id.0,
+                                self.gamepads_data.len()
+                            );
+                        }
+                    }
+
+                    if ignored {
+                        continue;
+                    }
+
+                    EventType::Connected
+                }
+                RawEventType::Disconnected => {
+                    let _ = self.tx.send(Message::Close { id: id.0 });
+
+                    EventType::Disconnected
+                }
+                _ => {
+                    unimplemented!()
+                }
+            };
+
+            return Some(Event { id, event, time });
         }
     }
 
@@ -447,11 +581,15 @@ impl Gilrs {
         let tx = self.tx.clone();
         for id in 0..self.inner.last_gamepad_hint() {
             let gamepad = self.inner.gamepad(id).unwrap();
+            let ignored = self
+                .ignored_devices
+                .should_ignore(gamepad.vendor_id(), gamepad.product_id());
             self.gamepads_data.push(GamepadData::new(
                 GamepadId(id),
                 tx.clone(),
                 gamepad,
                 &self.mappings,
+                ignored,
             ))
         }
     }
@@ -490,6 +628,9 @@ impl Gilrs {
         // Make sure that it will not panic even with invalid GamepadId, so ConnectedGamepadIterator
         // will always work.
         if let Some(data) = self.gamepads_data.get(id.0) {
+            if data.ignored {
+                return None;
+            }
             let inner = self.inner.gamepad(id.0)?;
 
             if inner.is_connected() {
@@ -749,6 +890,12 @@ impl GilrsBuilder {
 
         let (tx, rx) = server::init(self.force_feedback);
 
+        let ignored_devices = if self.env_mappings {
+            IgnoredDevices::from_env()
+        } else {
+            IgnoredDevices::default()
+        };
+
         let mut gilrs = Gilrs {
             inner,
             next_id: 0,
@@ -756,6 +903,7 @@ impl GilrsBuilder {
             rx,
             counter: 0,
             mappings: self.mappings,
+            ignored_devices,
             default_filters: self.default_filters,
             events: VecDeque::new(),
             axis_to_btn_pressed: self.axis_to_btn_pressed,
@@ -858,7 +1006,7 @@ impl Gamepad<'_> {
 
     /// Returns true if gamepad is connected.
     pub fn is_connected(&self) -> bool {
-        self.inner.is_connected()
+        !self.data.ignored && self.inner.is_connected()
     }
 
     /// Examines cached gamepad state to check if given button is pressed. Panics if `btn` is
@@ -1011,6 +1159,8 @@ pub(crate) struct GamepadData {
     mapping: Mapping,
     tx: Sender<Message>,
     id: GamepadId,
+    ignored: bool,
+    half_axis_pressed: FnvHashMap<(gilrs_core::EvCode, bool), bool>,
     // Flags used by the deadzone filter.
     pub(crate) have_sent_nonzero_for_axis: [bool; 6],
 }
@@ -1021,26 +1171,73 @@ impl GamepadData {
         tx: Sender<Message>,
         gamepad: &gilrs_core::Gamepad,
         db: &MappingDb,
+        ignored: bool,
     ) -> Self {
         let uuid = Uuid::from_bytes(gamepad.uuid());
-        let mapping = db
-            .get(uuid)
-            .map(
-                |s| match Mapping::parse_sdl_mapping(s, gamepad.buttons(), gamepad.axes()) {
-                    Ok(result) => result,
+        let vid = gamepad.vendor_id().unwrap_or(0);
+        let pid = gamepad.product_id().unwrap_or(0);
+        if ignored {
+            info!(
+                "Ignoring gamepad '{}' ({:04x}:{:04x}, uuid {}) due to \
+                 SDL_GAMECONTROLLER_IGNORE_DEVICES",
+                gamepad.name(),
+                vid,
+                pid,
+                uuid
+            );
+            return GamepadData {
+                state: GamepadState::new(),
+                mapping: Mapping::new(),
+                tx,
+                id,
+                ignored: true,
+                half_axis_pressed: FnvHashMap::default(),
+                have_sent_nonzero_for_axis: Default::default(),
+            };
+        }
+
+        let (mapping, source_desc) = match db.get_with_kind(uuid) {
+            Some((s, kind)) => {
+                match Mapping::parse_sdl_mapping(s, gamepad.buttons(), gamepad.axes()) {
+                    Ok(result) => {
+                        let kind_label = match kind {
+                            MatchKind::Exact => "exact",
+                            MatchKind::VersionBlind => "version-blind",
+                        };
+                        let desc = format!("sdl:{} ({})", result.name(), kind_label);
+                        (result, desc)
+                    }
                     Err(e) => {
                         warn!(
                             "Unable to parse SDL mapping for UUID {uuid}\n\t{e:?}\n\tDefault \
-                             mapping will be used.",
+                         mapping will be used.",
                         );
-                        Mapping::default(gamepad)
+                        (
+                            Mapping::default(gamepad),
+                            "default (parse error)".to_owned(),
+                        )
                     }
-                },
-            )
-            .unwrap_or_else(|| {
-                warn!("No mapping found for UUID {uuid}\n\tDefault mapping will be used.");
-                Mapping::default(gamepad)
-            });
+                }
+            }
+            None => {
+                if !uuid.is_nil() {
+                    warn!("No mapping found for UUID {uuid}\n\tDefault mapping will be used.");
+                }
+                (Mapping::default(gamepad), "default".to_owned())
+            }
+        };
+
+        info!(
+            "Gamepad {} '{}' ({:04x}:{:04x}, uuid {}): mapping={}, axes={}, buttons={}",
+            id.0,
+            gamepad.name(),
+            vid,
+            pid,
+            uuid,
+            source_desc,
+            gamepad.axes().len(),
+            gamepad.buttons().len()
+        );
 
         if gamepad.is_ff_supported() && gamepad.is_connected() {
             if let Some(device) = gamepad.ff_device() {
@@ -1053,6 +1250,8 @@ impl GamepadData {
             mapping,
             tx,
             id,
+            ignored: false,
+            half_axis_pressed: FnvHashMap::default(),
             have_sent_nonzero_for_axis: Default::default(),
         }
     }
@@ -1078,6 +1277,10 @@ impl GamepadData {
     /// gamepad.
     pub fn is_pressed(&self, btn: Button) -> bool {
         assert_ne!(btn, Button::Unknown);
+
+        if let Some(key) = self.mapping.half_axis_rev(&AxisOrBtn::Btn(btn)) {
+            return self.half_axis_pressed.get(&key).copied().unwrap_or(false);
+        }
 
         self.button_code(btn)
             .or_else(|| btn.to_nec())
@@ -1199,19 +1402,101 @@ fn axis_value(info: &AxisInfo, val: i32, axis: Axis) -> f32 {
 
 fn mapped_axis_value(info: &AxisInfo, val: i32, axis: Axis, inverted: bool) -> f32 {
     let val = axis_value(info, val, axis);
-    if inverted && val != 0.0 {
-        -val
-    } else {
-        val
-    }
+    if inverted && val != 0.0 { -val } else { val }
 }
 
 fn mapped_btn_value(info: &AxisInfo, val: i32, inverted: bool) -> f32 {
     let val = btn_value(info, val);
-    if inverted {
-        1.0 - val
-    } else {
-        val
+    if inverted { 1.0 - val } else { val }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_half_axis(
+    id: GamepadId,
+    time: SystemTime,
+    nec: Code,
+    raw_val: i32,
+    axis_info: &AxisInfo,
+    halves: HalfAxisMapping,
+    half_pressed: &mut FnvHashMap<(gilrs_core::EvCode, bool), bool>,
+    axis_to_btn_pressed: f32,
+    axis_to_btn_released: f32,
+    out: &mut VecDeque<Event>,
+) {
+    // Use `Axis::Unknown` so platform Y-inversion does not flip a half-axis
+    // before splitting into its `+aN` (upper) and `-aN` (lower) halves.
+    let norm = axis_value(axis_info, raw_val, Axis::Unknown);
+    for (is_upper, target) in [(true, halves.upper), (false, halves.lower)] {
+        let Some(half) = target else {
+            continue;
+        };
+        let raw_half = if is_upper {
+            norm.max(0.0)
+        } else {
+            (-norm).max(0.0)
+        };
+        let val = utils::clamp(
+            if half.inverted {
+                1.0 - raw_half
+            } else {
+                raw_half
+            },
+            0.0,
+            1.0,
+        );
+        match half.target {
+            AxisOrBtn::Btn(b) => {
+                let pressed_slot = half_pressed.entry((nec.0, is_upper)).or_insert(false);
+                if val >= axis_to_btn_pressed && !*pressed_slot {
+                    *pressed_slot = true;
+                    out.push_back(Event {
+                        id,
+                        time,
+                        event: EventType::ButtonPressed(b, nec),
+                    });
+                    out.push_back(Event {
+                        id,
+                        time,
+                        event: EventType::ButtonChanged(b, val, nec),
+                    });
+                } else if val <= axis_to_btn_released && *pressed_slot {
+                    *pressed_slot = false;
+                    out.push_back(Event {
+                        id,
+                        time,
+                        event: EventType::ButtonReleased(b, nec),
+                    });
+                    out.push_back(Event {
+                        id,
+                        time,
+                        event: EventType::ButtonChanged(b, val, nec),
+                    });
+                } else {
+                    out.push_back(Event {
+                        id,
+                        time,
+                        event: EventType::ButtonChanged(b, val, nec),
+                    });
+                }
+            }
+            AxisOrBtn::Axis(a) => {
+                let mut axis_val = match half.output {
+                    AxisRange::LowerHalf => -val,
+                    AxisRange::UpperHalf | AxisRange::Full => val,
+                };
+                if gilrs_core::IS_Y_AXIS_REVERSED
+                    && (a == Axis::LeftStickY || a == Axis::RightStickY || a == Axis::DPadY)
+                    && axis_val != 0.0
+                {
+                    axis_val = -axis_val;
+                }
+                out.push_back(Event {
+                    id,
+                    time,
+                    event: EventType::AxisChanged(a, utils::clamp(axis_val, -1.0, 1.0), nec),
+                });
+            }
+        }
     }
 }
 
@@ -1268,8 +1553,12 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::{
-        axis_value, btn_value, mapped_axis_value, mapped_btn_value, Axis, AxisInfo,
+        Axis, AxisInfo, AxisOrBtn, AxisRange, Button, Code, EventType, FnvHashMap, GamepadId,
+        HalfAxisMapping, IgnoredDevices, SystemTime, VecDeque, axis_value, btn_value,
+        mapped_axis_value, mapped_btn_value, process_half_axis,
     };
+    use crate::mapping::HalfAxisTarget;
+    use gilrs_core::native_ev_codes as nec;
 
     #[test]
     fn axis_value_documented_case() {
@@ -1343,5 +1632,206 @@ mod tests {
         assert_eq!(1.0, mapped_btn_value(&trigger, i16::MIN as i32, true));
         assert_eq!(0.0, mapped_btn_value(&trigger, i16::MIN as i32, false));
         assert_eq!(1.0, mapped_btn_value(&trigger, i16::MAX as i32, false));
+    }
+
+    #[test]
+    fn half_axis_split_triggers_emit_independent_events() {
+        let info = AxisInfo {
+            min: i16::MIN as i32,
+            max: i16::MAX as i32,
+            deadzone: None,
+        };
+        let halves = HalfAxisMapping {
+            upper: Some(HalfAxisTarget {
+                target: AxisOrBtn::Btn(Button::LeftTrigger2),
+                output: AxisRange::Full,
+                inverted: false,
+            }),
+            lower: Some(HalfAxisTarget {
+                target: AxisOrBtn::Btn(Button::RightTrigger2),
+                output: AxisRange::Full,
+                inverted: false,
+            }),
+        };
+        let nec = Code(nec::AXIS_LEFTZ);
+        let mut pressed = FnvHashMap::default();
+        let mut out = VecDeque::new();
+        let now = SystemTime::UNIX_EPOCH;
+
+        // Pull LT (+a2) fully.
+        process_half_axis(
+            GamepadId(0),
+            now,
+            nec,
+            i16::MAX as i32,
+            &info,
+            halves,
+            &mut pressed,
+            0.75,
+            0.65,
+            &mut out,
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e.event, EventType::ButtonPressed(Button::LeftTrigger2, _)))
+        );
+        assert!(out.iter().any(|e| matches!(
+            e.event,
+            EventType::ButtonChanged(Button::LeftTrigger2, v, _) if (v - 1.0).abs() < 1e-4
+        )));
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e.event, EventType::ButtonPressed(Button::RightTrigger2, _)))
+        );
+        assert_eq!(pressed.get(&(nec.0, true)), Some(&true));
+        assert_eq!(pressed.get(&(nec.0, false)), Some(&false));
+
+        // Pull RT (-a2) fully: LT must release and RT must press.
+        out.clear();
+        process_half_axis(
+            GamepadId(0),
+            now,
+            nec,
+            i16::MIN as i32,
+            &info,
+            halves,
+            &mut pressed,
+            0.75,
+            0.65,
+            &mut out,
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e.event, EventType::ButtonReleased(Button::LeftTrigger2, _)))
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e.event, EventType::ButtonPressed(Button::RightTrigger2, _)))
+        );
+        assert!(out.iter().any(|e| matches!(
+            e.event,
+            EventType::ButtonChanged(Button::RightTrigger2, v, _) if (v - 1.0).abs() < 1e-4
+        )));
+        assert_eq!(pressed.get(&(nec.0, true)), Some(&false));
+        assert_eq!(pressed.get(&(nec.0, false)), Some(&true));
+
+        // Return to center: RT must release.
+        out.clear();
+        process_half_axis(
+            GamepadId(0),
+            now,
+            nec,
+            0,
+            &info,
+            halves,
+            &mut pressed,
+            0.75,
+            0.65,
+            &mut out,
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e.event, EventType::ButtonReleased(Button::RightTrigger2, _)))
+        );
+        assert_eq!(pressed.get(&(nec.0, false)), Some(&false));
+    }
+
+    #[test]
+    fn half_axis_dpad_emits_both_directions() {
+        let info = AxisInfo {
+            min: 0,
+            max: 255,
+            deadzone: None,
+        };
+        let halves = HalfAxisMapping {
+            upper: Some(HalfAxisTarget {
+                target: AxisOrBtn::Btn(Button::DPadDown),
+                output: AxisRange::Full,
+                inverted: false,
+            }),
+            lower: Some(HalfAxisTarget {
+                target: AxisOrBtn::Btn(Button::DPadUp),
+                output: AxisRange::Full,
+                inverted: false,
+            }),
+        };
+        let nec = Code(nec::AXIS_LSTICKY);
+        let mut pressed = FnvHashMap::default();
+        let mut out = VecDeque::new();
+        let now = SystemTime::UNIX_EPOCH;
+
+        // Raw 255 (+1.0) -> DPadDown
+        process_half_axis(
+            GamepadId(0),
+            now,
+            nec,
+            255,
+            &info,
+            halves,
+            &mut pressed,
+            0.75,
+            0.65,
+            &mut out,
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e.event, EventType::ButtonPressed(Button::DPadDown, _)))
+        );
+        assert!(
+            !out.iter()
+                .any(|e| matches!(e.event, EventType::ButtonPressed(Button::DPadUp, _)))
+        );
+
+        // Raw 0 (-1.0) -> DPadDown released, DPadUp pressed
+        out.clear();
+        process_half_axis(
+            GamepadId(0),
+            now,
+            nec,
+            0,
+            &info,
+            halves,
+            &mut pressed,
+            0.75,
+            0.65,
+            &mut out,
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e.event, EventType::ButtonReleased(Button::DPadDown, _)))
+        );
+        assert!(
+            out.iter()
+                .any(|e| matches!(e.event, EventType::ButtonPressed(Button::DPadUp, _)))
+        );
+    }
+
+    #[test]
+    fn ignored_devices_env_parsing() {
+        // Steam Input hides physical Steam Deck (28de:1205) and Stadia (18d1:9400)
+        // while keeping Steam Virtual Gamepad (28de:11ff).
+        let ignore = IgnoredDevices::from_env_strings(Some("0x28DE/0x1205, 0x18D1/0x9400"), None);
+        assert!(ignore.should_ignore(Some(0x28de), Some(0x1205)));
+        assert!(ignore.should_ignore(Some(0x18d1), Some(0x9400)));
+        assert!(!ignore.should_ignore(Some(0x28de), Some(0x11ff)));
+        assert!(!ignore.should_ignore(Some(0x054c), Some(0x09cc)));
+        assert!(!ignore.should_ignore(None, None));
+
+        // Allowlist (`SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT`) keeps only Steam Virtual Gamepad
+        // and takes precedence over `IGNORE` (matching SDL).
+        let except = IgnoredDevices::from_env_strings(Some("0x28DE/0x11FF"), Some("0x28DE/0x11FF"));
+        assert!(!except.should_ignore(Some(0x28de), Some(0x11ff)));
+        assert!(except.should_ignore(Some(0x28de), Some(0x1205)));
+        assert!(except.should_ignore(Some(0x18d1), Some(0x9400)));
+
+        // Malformed / missing `@file` in `EXCEPT` must not lock out all controllers.
+        let bad_except = IgnoredDevices::from_env_strings(None, Some("@/nonexistent/file"));
+        assert!(!bad_except.should_ignore(Some(0x28de), Some(0x1205)));
+
+        // Wildcard product ID (`0x0000`) ignores all devices from a vendor.
+        let wildcard = IgnoredDevices::from_env_strings(Some("0x18D1/0x0000"), None);
+        assert!(wildcard.should_ignore(Some(0x18d1), Some(0x9400)));
+        assert!(wildcard.should_ignore(Some(0x18d1), Some(0x1234)));
+        assert!(!wildcard.should_ignore(Some(0x28de), Some(0x11ff)));
     }
 }

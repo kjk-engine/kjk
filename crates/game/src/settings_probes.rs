@@ -226,6 +226,7 @@ fn aim_command() -> Result<String, String> {
             blade: matches!(hand, Hand::Lightsaber | Hand::Blade),
             blaster: matches!(hand, Hand::Blaster),
             off_blaster: false,
+            bare: false,
             single_blade: false,
         };
         let sent = player_command(&actions, look, uses, || in_hand);
@@ -1292,23 +1293,51 @@ fn block_shares() -> Result<String, String> {
 fn shared_button() -> Result<String, String> {
     use crate::sim_host::{InHand, share_button};
     use sim::combat::saber::SaberRules::{DuelAdvanced as Mda, Ja};
-    let hand = |rules, blade: bool| InHand {
+    let hand = |rules, blade: bool, bare: bool| InHand {
         rules,
         blade,
-        blaster: !blade,
+        blaster: !blade && !bare,
         off_blaster: false,
+        bare,
         single_blade: false,
     };
     // A lightsaber, lit or put away, and a vibroblade are each a blade
     // (`InHand::of`), whether the player moves their own character or the
     // companion they lead.
     let rows = [
-        ("MDA, lightsaber", hand(Mda, true), true, (false, true)),
-        ("MDA, blaster", hand(Mda, false), true, (true, false)),
-        ("MDA, vibroblade", hand(Mda, true), true, (false, true)),
-        ("JA, lightsaber", hand(Ja, true), true, (true, false)),
-        ("MDA, Block rebound", hand(Mda, true), false, (true, true)),
-        ("JA, Block rebound", hand(Ja, true), false, (true, true)),
+        (
+            "MDA, lightsaber",
+            hand(Mda, true, false),
+            true,
+            (false, true),
+        ),
+        ("MDA, blaster", hand(Mda, false, false), true, (true, false)),
+        (
+            "MDA, vibroblade",
+            hand(Mda, true, false),
+            true,
+            (false, true),
+        ),
+        (
+            "MDA, bare hands",
+            hand(Mda, false, true),
+            true,
+            (false, true),
+        ),
+        ("JA, lightsaber", hand(Ja, true, false), true, (true, false)),
+        ("JA, bare hands", hand(Ja, false, true), true, (true, false)),
+        (
+            "MDA, Block rebound",
+            hand(Mda, true, false),
+            false,
+            (true, true),
+        ),
+        (
+            "JA, Block rebound",
+            hand(Ja, true, false),
+            false,
+            (true, true),
+        ),
     ];
     let pressed = sim::Command {
         buttons: sim::buttons::ALT_ATTACK,
@@ -1351,6 +1380,7 @@ fn next_feat_style() -> Result<String, String> {
             blade: single_blade,
             blaster: false,
             off_blaster: false,
+            bare: false,
             single_blade,
         };
         let sent = player_command(&actions, look, uses, || in_hand);

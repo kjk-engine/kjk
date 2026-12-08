@@ -2391,6 +2391,7 @@ enum Look {
         shows: Box<acting::Shows>,
         throw: acting::Throw,
         baton: acting::BatonSwings,
+        unarmed: Box<acting::UnarmedSwings>,
         draw: Box<acting::Once>,
         flinch: Box<acting::Flinch>,
         gait: Option<Box<crate::gait::Gait>>,
@@ -2410,6 +2411,7 @@ impl Look {
             shows: Box::default(),
             throw: acting::Throw::default(),
             baton: acting::BatonSwings::default(),
+            unarmed: Box::default(),
             draw: Box::default(),
             flinch: Box::default(),
             gait: None,
@@ -6129,6 +6131,7 @@ fn place<T: Transforms>(
             shows,
             throw,
             baton,
+            unarmed,
             draw,
             flinch,
             gait,
@@ -6145,8 +6148,12 @@ fn place<T: Transforms>(
             // throw, swing or flinch is laid over them (`drawn_acting`).
             let free = at.fighter.as_ref().filter(|f| f.grapple.is_none());
             throw.follow(free, figure.launcher);
-            // A stun baton (wield 1) swings KOTOR's own swings.
+            // A stun baton (wield 1) swings KOTOR's own swings. Bare hands
+            // (wield 8) throw KOTOR 2's finishers, or KOTOR's own strikes.
             baton.follow(free, figure.breath.wield == 1, ms);
+            let bare = !figure.equipped && figure.wield == sim::combat::rounds::UNARMED;
+            let kicking = sim::motion::is_kick(at.state.legs.anim);
+            unarmed.follow(free, bare, (moving, kicking), ms);
             // A player's own body (its gait) keeps JA's; JA's own pain,
             // drawn on the pose, is the flinch where the sim plays it.
             let pained = gait.is_some() || pained(&at.state);
@@ -6438,6 +6445,7 @@ fn place<T: Transforms>(
                 }
             };
             let swung = baton.shown(acted, ms);
+            let punched = unarmed.shown(acted, ms).into_iter().flatten();
             // A body a blast throws keeps its JA pose, which its ragdoll
             // starts from (`as_drawn_dead`).
             let whole = under <= 1.0 - WHOLE && gripping.is_none() && aims.is_empty();
@@ -6455,7 +6463,8 @@ fn place<T: Transforms>(
                 lay(
                     &mut (shown.into_iter())
                         .chain(throw.shown(acted, ms))
-                        .chain(swung),
+                        .chain(swung)
+                        .chain(punched),
                     transforms,
                 );
                 plant(
@@ -6576,7 +6585,8 @@ fn place<T: Transforms>(
             lay(
                 &mut (shown.into_iter())
                     .chain(throw.shown(acted, ms))
-                    .chain(swung),
+                    .chain(swung)
+                    .chain(punched),
                 transforms,
             );
             plant(

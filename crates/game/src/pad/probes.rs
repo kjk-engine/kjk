@@ -26,6 +26,10 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("keys held through a screen", held_through_screen()),
         ("D-pad repeats in menus", dpad_repeats()),
         ("unmapped other button ignored", unmapped_other_ignored()),
+        (
+            "camera, triggers, and start from mapped pad",
+            emulated_controller_camera_triggers_start(),
+        ),
     ]
 }
 
@@ -333,7 +337,7 @@ impl PadWorld {
             .init_resource::<ModActions>()
             .init_resource::<PadPresses>()
             .init_resource::<Time>()
-            .add_systems(PreUpdate, sample.after(bevy::input::InputSystems));
+            .add_systems(PreUpdate, sample.after(Settled));
         let pad = world.0.world_mut().spawn_empty().id();
         world.plug(pad, true);
         (world, pad)
@@ -926,6 +930,90 @@ fn unmapped_other_ignored() -> Result<String, String> {
             && raw_trigger == ["Pad:LeftTrigger2", "Released:Pad:LeftTrigger2"],
         format!(
             "device={device_after_other:?}, presses={presses_after_other:?}, raw_other={raw_other:?}, raw_trigger={raw_trigger:?}"
+        ),
+    )
+}
+
+/// Emulates a mapped controller (right stick X/Y, RT/LT triggers, Start, plus
+/// unmapped `GamepadAxis::Other`) through Bevy's `InputPlugin`, `SticksPlugin`,
+/// `sample`, and `ui_input::gather`: right stick X turns yaw alone, right stick
+/// Y turns pitch alone (non-inverted), RT attacks without turning the camera,
+/// unmapped axes do nothing, and Start registers in both play and screens.
+fn emulated_controller_camera_triggers_start() -> Result<String, String> {
+    let (mut world, pad) = PadWorld::sampling();
+    // Advance Time by one 60 Hz tick on each frame so `actions.turn` scales with dt.
+    let step_dt = |world: &mut PadWorld| {
+        world
+            .0
+            .world_mut()
+            .resource_mut::<Time>()
+            .advance_by(std::time::Duration::from_secs_f32(1.0 / 60.0));
+    };
+
+    // Sweep both right-stick axes gently from center through 0.1 (<= dead 0.15)
+    // as a real thumbstick does when leaving rest, so `Settle` marks them Live.
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::RightStickX, 0.1);
+    world.axis(pad, GamepadAxis::RightStickY, 0.1);
+    world.axis(pad, GamepadAxis::RightStickX, 0.0);
+    world.axis(pad, GamepadAxis::RightStickY, 0.0);
+
+    // Push right stick X right (+0.9): yaw turns positive, pitch stays 0.
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::RightStickX, 0.9);
+    let turn_x = world.actions().turn;
+
+    // Recenter X and push right stick Y up (+0.9): pitch turns negative (up), yaw stays 0.
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::RightStickX, 0.0);
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::RightStickY, 0.9);
+    let turn_y = world.actions().turn;
+
+    // Recenter Y, then pull RT (RightTrigger2): fires Attack and leaves turn at zero.
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::RightStickY, 0.0);
+    step_dt(&mut world);
+    world.button(pad, GamepadButton::RightTrigger2, true);
+    let rt_actions = world.actions();
+    world.button(pad, GamepadButton::RightTrigger2, false);
+
+    // Unmapped `GamepadAxis::Other` must never move sticks or turn the camera.
+    step_dt(&mut world);
+    world.axis(pad, GamepadAxis::Other(0x0003_0002), 1.0);
+    let other_axis_turn = world.actions().turn;
+
+    // Press Start in play: recorded in `PadPresses`.
+    step_dt(&mut world);
+    world.button(pad, GamepadButton::Start, true);
+    let start_in_play = world
+        .0
+        .world()
+        .resource::<PadPresses>()
+        .pressed
+        .contains(&GamepadButton::Start);
+    world.button(pad, GamepadButton::Start, false);
+
+    // Press Start on a screen: mapped to `Key::Accept` by `ui_input::gather`.
+    let (mut screens, screen_pad) = PadWorld::screens();
+    screens.button(screen_pad, GamepadButton::Start, true);
+    let screen_keys = screens.screen_keys(1);
+    let start_on_screen = screen_keys.contains(&ui::input::Key::Accept);
+
+    check(
+        turn_x.x > 0.0
+            && turn_x.y == 0.0
+            && turn_y.x == 0.0
+            && turn_y.y < 0.0
+            && rt_actions.held(Action::Attack)
+            && rt_actions.turn == Vec2::ZERO
+            && other_axis_turn == Vec2::ZERO
+            && start_in_play
+            && start_on_screen,
+        format!(
+            "turn_x={turn_x:?}, turn_y={turn_y:?}, rt_attack={}, rt_turn={:?}, other_axis_turn={other_axis_turn:?}, start_in_play={start_in_play}, start_on_screen={start_on_screen}",
+            rt_actions.held(Action::Attack),
+            rt_actions.turn
         ),
     )
 }

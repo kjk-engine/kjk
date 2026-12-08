@@ -405,6 +405,7 @@ fn input() -> Result<String, String> {
             blade: true,
             blaster: false,
             off_blaster: false,
+            bare: false,
             single_blade: false,
         },
     );
