@@ -2317,7 +2317,7 @@ fn draw(
         (mut sim_blades, mut audit),
         (mut aim, mut camera_aim, mut near, mut taken),
         watching,
-        (mut taken_shot, photo, look_turn),
+        (mut taken_shot, photo, look_turn, stim),
     ): (
         ResMut<LiveBlades>,
         (Option<ResMut<SimBlades>>, Option<ResMut<AuditLog>>),
@@ -2332,6 +2332,7 @@ fn draw(
             ResMut<ShotTaken>,
             Option<Res<crate::photo_mode::PhotoMode>>,
             Option<Res<crate::target_view::LookTurn>>,
+            Option<Res<crate::stim_fx::StimFx>>,
         ),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
@@ -2806,6 +2807,12 @@ fn draw(
     // own perfect block (`blade_fx::ClashShake`).
     let wide = framed_fov(&view.camera, &view.tune);
     let fov = screen.as_ref().map_or(wide, |screen| screen.fov(wide, ms));
+    // A medpac or a stim landing kicks the view out a little and eases it
+    // back (`stim_fx`).
+    let fov = fov
+        + stim
+            .as_deref()
+            .map_or(0.0, crate::stim_fx::StimFx::fov_kick);
     let roll = crate::view_rng::mix32_salted(ms.to_bits() as u32, 0x5ac3);
     // A script's shake runs on the world's clock, the perfect block's on the
     // real one, so that the perfect block's slow motion does not stretch it.

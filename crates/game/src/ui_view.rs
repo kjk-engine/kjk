@@ -687,10 +687,11 @@ fn requests(
         Option<ResMut<crate::camera_tune::Orbit>>,
         Option<ResMut<crate::progress::Told>>,
     ),
-    (mut world_pad, mut power_wheel, mut photo): (
+    (mut world_pad, mut power_wheel, mut photo, mut stim): (
         ResMut<crate::pad::ScriptedPad>,
         ResMut<crate::wheel_view::Wheel>,
         Option<ResMut<crate::photo_mode::PhotoMode>>,
+        Option<ResMut<crate::stim_fx::StimFx>>,
     ),
     (mut overlay, mut console_log, mut lines, mut report): (
         Option<ResMut<crate::console_view::Overlay>>,
@@ -758,6 +759,11 @@ fn requests(
             ["powerwheel", ..] => {
                 if !power_wheel.script(&words) {
                     warn!(target: "console", "ui: {words:?} is no power wheel request");
+                }
+            }
+            ["stim", what @ ..] => {
+                if !stim.as_deref_mut().is_some_and(|stim| stim.script(what)) {
+                    warn!(target: "console", "ui stim: {what:?} is no medpac and stim effect request");
                 }
             }
             ["camera", what @ ..] => {

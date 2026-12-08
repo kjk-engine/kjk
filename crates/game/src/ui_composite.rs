@@ -85,6 +85,11 @@ pub struct UiComposite {
     /// The two glows of `glow_mask`'s red and green channels: each one's
     /// colour, in stored values, and how far it has faded in (0 to 1).
     pub glows: [[f32; 4]; 2],
+    /// The medpac and stim effect's weights this frame (`stim_fx::Weights::words`):
+    /// the cyan vignette, its pulse, the colour split, the lens punch, the
+    /// corner blur, the contrast, the highlights' lift, and the seconds into
+    /// the run. All 0 while it does not show.
+    pub stim: [f32; 8],
 }
 
 impl UiComposite {
@@ -107,11 +112,13 @@ impl UiComposite {
     }
 
     /// Whether the composite draws more than the screens this frame: the low
-    /// health vignette or a target glow, which only its own pass draws
+    /// health vignette, a target glow or the medpac and stim effect, which only its own pass draws
     /// (`ui_composite.wesl`). A pass before it then leaves the screens to it
     /// (`merge_choice`).
     pub(crate) fn draws_more(&self) -> bool {
-        self.vignette > 0.0 || self.glows.iter().any(|glow| glow[3] > 0.0)
+        self.vignette > 0.0
+            || self.glows.iter().any(|glow| glow[3] > 0.0)
+            || self.stim[..7].iter().any(|weight| *weight != 0.0)
     }
 
     /// The settings as the shaders read them (`ui_over::screens_over`). They
@@ -148,6 +155,7 @@ impl UiComposite {
             vignette: 0.0,
             glow_mask: None,
             glows: [[0.0; 4]; 2],
+            stim: [0.0; 8],
         }
     }
 }
@@ -372,10 +380,10 @@ pub(crate) fn settings_buffer(device: &RenderDevice, label: &'static str, size: 
     })
 }
 
-/// Writes `words`, at most 16 of them, into the start of `buffer` as
+/// Writes `words`, at most 24 of them, into the start of `buffer` as
 /// little-endian 32-bit values.
 pub(crate) fn write_words(queue: &RenderQueue, buffer: &Buffer, words: &[u32]) {
-    let mut bytes = [0u8; 64];
+    let mut bytes = [0u8; 96];
     let used = &mut bytes[..words.len() * 4];
     let (chunks, _) = used.as_chunks_mut::<4>();
     for (chunk, word) in chunks.iter_mut().zip(words) {
@@ -435,7 +443,7 @@ fn composite(
     let entry = view_cache
         .entry(view_key)
         .or_insert_with(|| ViewUiCompositeCache {
-            settings_buf: settings_buffer(&device, "ui_composite", 64),
+            settings_buf: settings_buffer(&device, "ui_composite", 96),
             bind_groups: Vec::with_capacity(4),
             still: None,
         });
@@ -495,11 +503,13 @@ fn composite(
     }
     let mask_view = mask.map_or(&drawn.screens.texture_view, |mask| &mask.texture_view);
     // The screens' settings, the vignette in their eighth value, then the
-    // two glows (`ui_composite.wesl`'s `CompositeSettings`).
-    let mut words = [0.0f32; 16];
+    // two glows and the medpac and stim effect (`ui_composite.wesl`'s
+    // `CompositeSettings`).
+    let mut words = [0.0f32; 24];
     words[..8].copy_from_slice(&composite.settings(composite.vignette));
     words[8..12].copy_from_slice(&glows[0]);
-    words[12..].copy_from_slice(&glows[1]);
+    words[12..16].copy_from_slice(&glows[1]);
+    words[16..].copy_from_slice(&composite.stim);
     write_words(&queue, &entry.settings_buf, &words.map(f32::to_bits));
     let key = (drawn.key(world.id()), mask_view.id());
     let bindings = cached_bind_group(&mut entry.bind_groups, key, || {

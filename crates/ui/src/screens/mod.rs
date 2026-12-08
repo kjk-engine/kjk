@@ -259,6 +259,7 @@ pub const SCREENS: &[Registered] = &[
     page("options_camera_melee"),
     page("options_camera_guns"),
     page("options_reticle"),
+    page("options_health_fx"),
     page(crate::feedback::PAGE),
 ];
 

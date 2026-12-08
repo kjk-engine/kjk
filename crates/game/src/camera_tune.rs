@@ -269,7 +269,6 @@ pub(crate) fn defaults() -> impl Iterator<Item = (&'static str, &'static str)> {
         (TRACKING, "tight"),
         (SWAY, "false"),
         (BODY_FADE, "true"),
-        (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
     ]
     .into_iter()
     .chain(PROFILES.into_iter().flat_map(Profile::defaults))

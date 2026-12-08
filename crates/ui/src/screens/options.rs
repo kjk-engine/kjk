@@ -855,12 +855,6 @@ const CAMERA_SWAY: &[(&str, &str)] = &[
     ("true", strings::CAMERA_SWAY_ON),
 ];
 
-/// Whether the red vignette shows at low health (`draw::LOW_HEALTH_VIGNETTE`).
-const LOW_HEALTH_VIGNETTE: &[(&str, &str)] = &[
-    ("true", strings::LOW_HEALTH_VIGNETTE_ON),
-    ("false", strings::LOW_HEALTH_VIGNETTE_OFF),
-];
-
 /// Whether the character always faces where the camera looks with its
 /// weapons put away (`camera_tune::FACE_FORWARD`), or stands still while
 /// the camera turns around it until it moves.
@@ -1106,7 +1100,7 @@ pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
-const PAGES: [Spec; 14] = [
+const PAGES: [Spec; 15] = [
     Spec {
         name: "options",
         layout: "optionsmain",
@@ -1247,6 +1241,21 @@ const PAGES: [Spec; 14] = [
         help: &[],
     },
     // Ours, a list on the feedback page's layout as well, opened from the
+    // camera page: the effects drawn over the screen as the player's health
+    // changes (`HEALTH_FX`).
+    Spec {
+        name: "options_health_fx",
+        layout: "optfeedback",
+        roles: &[
+            ("LBL_TITLE", Text(strings::HEALTH_EFFECTS)),
+            ("LB_OPTIONS", List(&HEALTH_FX)),
+            ("BTN_DEFAULT", Defaults),
+            ("BTN_BACK", Back),
+        ],
+        first: "LB_OPTIONS",
+        help: &[],
+    },
+    // Ours, a list on the feedback page's layout as well, opened from the
     // camera page: which reticles show (`RETICLES`).
     Spec {
         name: "options_reticle",
@@ -1297,8 +1306,8 @@ const PAGES: [Spec; 14] = [
     // Ours, on the sound page's layout: the ways to the default, melee and
     // guns cameras' pages, how closely the camera follows, whether it sways
     // after a turn, whether the body
-    // fades near it, the way to the Reticle Settings page, and whether
-    // the red vignette shows at low health. The layout's sliders are hidden
+    // fades near it, the way to the Reticle Settings page, and the way to
+    // the Health Screen Effects page. The layout's sliders are hidden
     // here.
     Spec {
         name: "options_camera",
@@ -1333,7 +1342,7 @@ const PAGES: [Spec; 14] = [
             ("BTN_RETICLE", OpenAs("options_reticle", strings::RETICLE)),
             (
                 "BTN_VIGNETTE",
-                Cycle(crate::draw::LOW_HEALTH_VIGNETTE, LOW_HEALTH_VIGNETTE),
+                OpenAs("options_health_fx", strings::HEALTH_EFFECTS),
             ),
             ("BTN_DEFAULT", Defaults),
             ("BTN_BACK", Back),
@@ -1348,7 +1357,7 @@ const PAGES: [Spec; 14] = [
             ("BTN_SWAY", Ours(strings::CAMERA_SWAY_HELP)),
             ("BTN_FADE", Ours(strings::BODY_FADE_HELP)),
             ("BTN_RETICLE", Ours(strings::RETICLE_HELP)),
-            ("BTN_VIGNETTE", Ours(strings::LOW_HEALTH_VIGNETTE_HELP)),
+            ("BTN_VIGNETTE", Ours(strings::HEALTH_EFFECTS_HELP)),
         ],
     },
     // Ours, the same layout: the default camera, while the weapons are
@@ -1738,6 +1747,22 @@ const AIM_ASSIST_TUNING: [Line; 11] = [
         Values::Choice(AIM_HEAD_BIASES, "0"),
     ),
     ticked_by(AIM_DEBUG, strings::AIM_DEBUG, strings::AIM_DEBUG_HELP),
+];
+
+/// The Health Screen Effects page's rows, which the camera page's Health
+/// Screen Effects button opens: the low health vignette and the medpac and
+/// stim effect, both on while unset.
+const HEALTH_FX: [Line; 2] = [
+    ticked_on_by(
+        crate::draw::LOW_HEALTH_VIGNETTE,
+        strings::LOW_HEALTH_VIGNETTE,
+        strings::LOW_HEALTH_VIGNETTE_HELP,
+    ),
+    ticked_on_by(
+        crate::draw::STIM_EFFECT,
+        strings::STIM_EFFECT,
+        strings::STIM_EFFECT_HELP,
+    ),
 ];
 
 /// The Reticle Settings page's rows, which the camera page's Reticle

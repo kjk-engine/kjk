@@ -242,6 +242,7 @@ pub mod sim_worker;
 pub mod skeleton;
 mod skin_once;
 pub mod solo;
+pub mod stim_fx;
 #[cfg(feature = "probes")]
 pub use solo::reload_probes as solo_reload_probes;
 pub mod sound;

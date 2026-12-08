@@ -551,6 +551,17 @@ pub fn low_health_vignette(settings: &std::collections::BTreeMap<String, String>
     settings.get(LOW_HEALTH_VIGNETTE).map(String::as_str) != Some("false")
 }
 
+/// The Health Screen Effects page's "Medpac and Stim Effect": a short cyan
+/// surge over the screen's edges when a medpac heals the player or its stim
+/// takes effect (`game::stim_fx`). On unless its setting says `false`.
+pub const STIM_EFFECT: &str = "display.stim_effect";
+
+/// Whether "Medpac and Stim Effect" is on in `settings`: on unless its
+/// setting says `false`.
+pub fn stim_effect(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(STIM_EFFECT).map(String::as_str) != Some("false")
+}
+
 /// The setting of kjk's Reticle option "Reticle on enemies":
 /// `true` draws the reticle round a hostile target too, in the games' red
 /// (`screens::hud::interaction_reticle_texture`). `false` draws it only

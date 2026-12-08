@@ -1055,7 +1055,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 80] = [
+const DEFAULTS: [(&str, &str); 82] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1117,6 +1117,8 @@ const DEFAULTS: [(&str, &str); 80] = [
     (ui::draw::RETICLE_FORCE, "false"),
     (ui::draw::RETICLE_GRENADE, "true"),
     (ui::draw::RETICLE_FIRST_PERSON, "true"),
+    (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
+    (ui::draw::STIM_EFFECT, "true"),
     (ui::draw::INTERACTION_STEPPING, "true"),
     (ui::draw::INTERACT_RETICLE, "true"),
     (ui::draw::ENEMY_RETICLE, "false"),
@@ -1476,6 +1478,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::CORNER_NOTICES,
             ui::draw::TARGET_TOP,
         ],
+        "options_health_fx" => &[ui::draw::LOW_HEALTH_VIGNETTE, ui::draw::STIM_EFFECT],
         "options_reticle" => &[
             ui::draw::INTERACTION_STEPPING,
             ui::draw::INTERACT_RETICLE,
