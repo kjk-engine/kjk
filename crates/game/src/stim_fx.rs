@@ -507,6 +507,8 @@ fn run(
                 "seconds": fx.run,
                 "cause": fx.cause,
                 "kind": format!("{:?}", fx.kind),
+                "heal_cast": heal_cast,
+                "rose_at": fx.rose_at,
                 "weights": {
                     "tint": weights.tint,
                     "pulse": weights.pulse,

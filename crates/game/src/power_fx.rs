@@ -453,6 +453,12 @@ fn changes(
         .is_some_and(|(power, _)| power == Power::Heal);
     if f.fp < before.fp && pressed && healing && !cast {
         cues.push(on(entity, ja("heal.wav"), Channel::Item, ms));
+    }
+    // A Heal cast, for the screen's Force Heal effect (`HealsCast`): paid
+    // with a heal selected, as its hand goes out or its button is pressed.
+    // Taken whichever sound it made: a Heal puts its hand out, so the
+    // KOTOR cast above usually claims it first.
+    if f.fp < before.fp && healing && (hand_new || pressed) {
         powers.heal_cast = Some(now);
     }
     // Hits on it: lightning, drain, protect.
