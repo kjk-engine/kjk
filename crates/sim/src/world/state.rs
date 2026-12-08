@@ -312,7 +312,7 @@ impl SimWorld {
                 &driving,
                 tsl,
                 away,
-                allow_hybrid,
+                false,
             );
         }
         let schedule = build_schedule();
@@ -498,7 +498,7 @@ impl SimWorld {
                 &driving,
                 tsl,
                 away,
-                allow_hybrid,
+                !allow_hybrid,
             );
         }
         self.world.resource_mut::<DespawnedIds>().0.clear();
@@ -859,7 +859,7 @@ fn sync_entity(
     driving: &[Seat],
     tsl: bool,
     away: bool,
-    allow_hybrid: bool,
+    sanitize_hybrid: bool,
 ) {
     match entity.kind {
         Kind::Avatar(seat) => {
@@ -867,7 +867,7 @@ fn sync_entity(
                 .player
                 .unwrap_or_else(|| MotionState::standing(scale(entity.position, 1.0 / UNIT), 0.0));
             let mut sheet = entity.sheet.unwrap_or_else(Sheet::dev_soldier);
-            if !allow_hybrid && sheet.hybrid_offhand_blaster().is_some() {
+            if sanitize_hybrid && sheet.hybrid_offhand_blaster().is_some() {
                 sheet.weapons[1] = None;
             }
             if tsl {
@@ -942,7 +942,7 @@ fn sync_entity(
                 em.remove::<(Player, Fighting, Avatar)>();
             }
             if let Some(mut sheet) = entity.sheet {
-                if !allow_hybrid && sheet.hybrid_offhand_blaster().is_some() {
+                if sanitize_hybrid && sheet.hybrid_offhand_blaster().is_some() {
                     sheet.weapons[1] = None;
                 }
                 if kind == ObjectKind::Creature
