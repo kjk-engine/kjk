@@ -571,6 +571,7 @@ crates/sim/src/script/engine.rs ATTACK_POWER  # a `last` kind id
 crates/sim/src/script/engine.rs ATTACK_RESULT  # a `last` kind id
 crates/sim/src/script/engine.rs BLOCKING_CREATURE  # a `last` kind id
 crates/sim/src/script/engine.rs BLOCKING_DOOR  # a `last` kind id
+crates/sim/src/script/engine.rs CLICKED  # a `last` kind id
 crates/sim/src/script/engine.rs CLOSED  # a `last` kind id
 crates/sim/src/script/engine.rs COMBAT_FEAT  # a `last` kind id
 crates/sim/src/script/engine.rs DAMAGE  # a `last` kind id
@@ -580,6 +581,8 @@ crates/sim/src/script/engine.rs DISARMED  # a `last` kind id
 crates/sim/src/script/engine.rs DISTURBED  # a `last` kind id
 crates/sim/src/script/engine.rs DISTURB_ITEM  # a `last` kind id
 crates/sim/src/script/engine.rs EFFECTS  # iterator kind id
+crates/sim/src/script/engine.rs ENTERED  # a `last` kind id
+crates/sim/src/script/engine.rs EXITED  # a `last` kind id
 crates/sim/src/script/engine.rs FACTION  # iterator kind id
 crates/sim/src/script/engine.rs FEAT_TALENTS  # a talent value's encoding
 crates/sim/src/script/engine.rs FORCE_POWER  # a `last` kind id

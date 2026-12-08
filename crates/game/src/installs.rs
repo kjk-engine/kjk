@@ -151,6 +151,19 @@ pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
         .unwrap_or(Game::Kotor1)
 }
 
+/// The KOTOR game for `module`, preferring `profile`'s declared game when a
+/// profile is loaded (so mod-added modules like M4-78's `801dro` open on the
+/// profile's game instead of falling back to K1).
+pub fn game_of_module_for(
+    discovery: &Discovery,
+    module: &str,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> Game {
+    profile
+        .map(|loaded| loaded.profile.game)
+        .unwrap_or_else(|| game_of_module(discovery, module))
+}
+
 fn opened(
     found: &vfs::Install,
     profile: Option<(

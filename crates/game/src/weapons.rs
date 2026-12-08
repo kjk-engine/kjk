@@ -1226,12 +1226,20 @@ pub fn arm(
                     held.follows.push(n);
                     held.ends
                         .push((Vec3::from_array(spec.origin), Vec3::from_array(spec.dir)));
+                    let trail_color = if spec.own.is_none()
+                        && spec.trail_color == SaberColor::Blue.trail()
+                    {
+                        [0.65, 0.72, 0.80]
+                    } else {
+                        spec.trail_color
+                    };
                     blades.push(BladeSpec {
                         model: held.model,
                         length: spec.length.max(10.0),
                         radius: spec.radius,
                         live: true,
                         trail_only: true,
+                        trail_color,
                         meshes: Vec::new(),
                         reach: 0.0,
                         ..spec
@@ -1336,13 +1344,16 @@ pub fn arm(
 }
 
 /// Whether each of `sheet`'s two hands holds a lightsaber, for `arm`. A
-/// hand that holds a melee weapon or a blaster holds none. For a hand that
-/// holds nothing, bare fists or a stun baton, it is not known (`None`).
+/// hand that holds a melee weapon, blaster, or stun baton holds none. For a
+/// hand with no weapon equipped, it is not known (`None`).
 pub fn sheet_lightsabers(sheet: &Sheet) -> [Option<bool>; 2] {
     let kit = Kit::of(sheet);
     [0, 1].map(|hand| match kit.held(hand) {
         sim::combat::saber::Held::Blade(blade) => Some(blade.saber),
         sim::combat::saber::Held::Blaster(_) => Some(false),
+        sim::combat::saber::Held::Other if sheet.weapons[usize::from(hand)].is_some() => {
+            Some(false)
+        }
         _ => None,
     })
 }
