@@ -182,7 +182,7 @@ pub(super) const QUALITY: [Row; 12] = [
     ),
 ];
 
-pub(super) const LIGHTING_AND_EFFECTS: [Row; 16] = [
+pub(super) const LIGHTING_AND_EFFECTS: [Row; 17] = [
     row(
         "display.tonemap",
         strings::TONEMAP,
@@ -200,6 +200,12 @@ pub(super) const LIGHTING_AND_EFFECTS: [Row; 16] = [
         strings::EXPOSURE_BIAS,
         strings::EXPOSURE_BIAS_HELP,
         Kind::Slide(Values::Choice(EXPOSURE_BIASES, "0.0"), Some("0.0")),
+    ),
+    row(
+        "display.dark_room_light",
+        strings::DARK_ROOM_LIGHT,
+        strings::DARK_ROOM_LIGHT_HELP,
+        Kind::Slide(Values::Choice(DARK_ROOM_LIGHTS, "0.00"), None),
     ),
     row(
         "display.pbr",
@@ -400,6 +406,20 @@ pub(super) const BLOOMS: &[(&str, &str)] = &[
     ("2.00", "200%"),
 ];
 
+pub(super) const DARK_ROOM_LIGHTS: &[(&str, &str)] = &[
+    ("0.00", strings::OFF),
+    ("0.10", "10%"),
+    ("0.20", "20%"),
+    ("0.30", "30%"),
+    ("0.40", "40%"),
+    ("0.50", "50%"),
+    ("0.60", "60%"),
+    ("0.70", "70%"),
+    ("0.80", "80%"),
+    ("0.90", "90%"),
+    ("1.00", "100%"),
+];
+
 pub(super) const EXPOSURE_BIASES: &[(&str, &str)] = &[
     ("-1.0", "-1.0 EV"),
     ("-0.9", "-0.9 EV"),
@@ -560,6 +580,7 @@ pub(super) fn lock(vm: &ViewModel, row: &Row) -> Option<&'static str> {
             "display.tonemap"
             | "display.bloom"
             | "display.exposure_bias"
+            | "display.dark_room_light"
             | "display.pbr"
             | "display.water"
             | "display.soft_particles",

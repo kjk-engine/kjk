@@ -1199,7 +1199,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 65] = [
+const DEFAULTS: [(&str, &str); 66] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     ("pad.invert", "false"),
@@ -1226,6 +1226,7 @@ const DEFAULTS: [(&str, &str); 65] = [
     ("display.tonemap", "agx"),
     ("display.bloom", "1.00"),
     ("display.exposure_bias", "0.0"),
+    ("display.dark_room_light", "0.00"),
     ("display.pbr", "true"),
     ("display.pbr_specular", "1.00"),
     (EFFECTS, "high"),
@@ -1531,6 +1532,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.tonemap",
             "display.bloom",
             "display.exposure_bias",
+            "display.dark_room_light",
             "display.pbr",
             "display.pbr_specular",
             "display.water",
@@ -2400,6 +2402,7 @@ impl Settings {
             tonemap: get("display.tonemap").map_or(TonemapMode::AgX, TonemapMode::named),
             bloom_strength: (BLOOM_BASE * bloom_scale).clamp(0.0, 0.30),
             exposure_bias: f32_or("display.exposure_bias", 0.0, -1.0, 1.0),
+            dark_room_light: f32_or("display.dark_room_light", 0.0, 0.0, 2.0),
             pbr: bool_or("display.pbr", true),
             pbr_specular: f32_or("display.pbr_specular", 1.0, 0.25, 1.50),
             ao_quality: self.ambient_occlusion(),

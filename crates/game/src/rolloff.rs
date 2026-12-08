@@ -472,9 +472,18 @@ fn tell_shader(
     } else {
         0
     };
-    if area.0.enhanced != enhanced || area.0.visual_scales != visual_scales {
+    let dark_room_light = if lighting.enhanced() {
+        visual.dark_room_light
+    } else {
+        0.0
+    };
+    if area.0.enhanced != enhanced
+        || area.0.visual_scales != visual_scales
+        || (area.0.sun_color.w - dark_room_light).abs() > 1e-6
+    {
         area.0.enhanced = enhanced;
         area.0.visual_scales = visual_scales;
+        area.0.sun_color.w = dark_room_light;
         area.upload(&mut buffers);
     }
 }

@@ -2589,6 +2589,7 @@ impl<'t> Spawner<'t> {
             .into_iter()
             .flatten()
             .collect();
+        let shore_water = material::is_shore_water(part.texture.as_deref(), diffuse);
         let surface_at = |alpha: f32, enhanced: bool, fading: bool| {
             let base = material::weapon_surface(
                 material::surface_for_lighting(
@@ -2606,17 +2607,29 @@ impl<'t> Spawner<'t> {
                 placed.envmap.is_some(),
                 part.transparency_hint,
             );
-            promoted_surface(
-                worn,
-                (
-                    part.transparency_hint,
-                    part.skin.is_some(),
-                    alpha,
-                    fading,
-                    enhanced,
-                ),
-                diffuse,
-            )
+            // A shore-water overlay (such as Telos's `tel_sand02`) needs alpha
+            // blending under Enhanced lighting so its dry-beach edge can fade
+            // smoothly even when a texture mod supplies an opaque replacement,
+            // and must never be promoted to a hard binary cutout.
+            if enhanced && shore_water {
+                if worn == Surface::Opaque {
+                    Surface::OpaqueAlpha
+                } else {
+                    worn
+                }
+            } else {
+                promoted_surface(
+                    worn,
+                    (
+                        part.transparency_hint,
+                        part.skin.is_some(),
+                        alpha,
+                        fading,
+                        enhanced,
+                    ),
+                    diffuse,
+                )
+            }
         };
         let classic_surface = surface_at(part.alpha, false, false);
         let enhanced_surface = surface_at(part.alpha, true, false);
@@ -4474,6 +4487,7 @@ fn pick_lights(
     let flash = (area.0.flash_at, area.0.flash_colour);
     let enhanced = area.0.enhanced;
     let visual_scales = area.0.visual_scales;
+    let dark_room_light = area.0.sun_color.w;
     // A fight's light keeps out of the rooms not linked with its own. Each
     // fight's light's room is looked up once, and both the list and the
     // facts use it.
@@ -4511,6 +4525,7 @@ fn pick_lights(
     (area.0.flash_at, area.0.flash_colour) = flash;
     area.0.enhanced = enhanced;
     area.0.visual_scales = visual_scales;
+    area.0.sun_color.w = dark_room_light;
     area.upload(&mut buffers);
     let round = |x: f32| (x * 100.0).round() / 100.0;
     let fights = fight_rooms.iter().map(|&(index, room)| {
