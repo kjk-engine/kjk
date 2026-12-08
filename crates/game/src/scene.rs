@@ -3343,9 +3343,10 @@ impl<'t> Spawner<'t> {
         let core = list(material(&spec.core, true, BLADE_CORE_GLOW), false);
         let trail_quads = list(material(&spec.trail_texture, false, 1.0), true);
         let trail_core_name = crate::viewer_ja::second_stage(&spec.trail_texture);
-        let trail_core = self
-            .textures
-            .contains_key(trail_core_name.as_str())
+        // Non-lightsaber melee weapons (`trail_only`) have no glowing plasma
+        // core; adding the un-faded white second stage turns vibroswords into
+        // blinding white lightsaber blades mid-swing.
+        let trail_core = (!spec.trail_only && self.textures.contains_key(trail_core_name.as_str()))
             .then(|| list(material(&trail_core_name, false, 1.0), true));
         let mut glow_parts = Vec::new();
         let mut trail_parts = Vec::new();
@@ -3465,7 +3466,14 @@ impl<'t> Spawner<'t> {
             trail: spec.trail.clone(),
             trail_quads,
             trail_core,
-            trail_color: own.unwrap_or(spec.trail_color),
+            trail_color: {
+                let raw = own.unwrap_or(spec.trail_color);
+                if spec.trail_only {
+                    raw.map(|c| c * 0.45)
+                } else {
+                    raw
+                }
+            },
             shown: spec.shown.clone(),
             glow_empty: true,
             trail_empty: true,

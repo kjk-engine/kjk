@@ -401,7 +401,11 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
             }),
         profile,
     };
-    runtime::open_screens(installs::game_of_module(&discover(), options.stage));
+    runtime::open_screens(installs::game_of_module_for(
+        &discover(),
+        options.stage,
+        options.profile.as_deref(),
+    ));
     launch(
         cmds.as_deref().unwrap_or(""),
         headless,

@@ -144,23 +144,47 @@ fn skinned_lock(ir: &ModelIr, mesh: &MeshIr, head: usize, first: usize) -> Optio
     if free.is_empty() {
         return None;
     }
-    let to_head = crate::skin::to_mat4(&ir.nodes[head].world).inverse()
-        * crate::skin::to_mat4(&ir.nodes[mesh.node].world);
-    let normals = match mesh.normals.len() == count {
-        true => (mesh.normals.iter())
-            .map(|&n| {
-                to_head
-                    .transform_vector3(Vec3::from_array(n))
-                    .normalize_or(Vec3::Z)
-            })
-            .collect(),
-        false => vec![Vec3::Z; count],
+    let head_inv = crate::skin::to_mat4(&ir.nodes[head].world).inverse();
+    let to_head = head_inv * crate::skin::to_mat4(&ir.nodes[mesh.node].world);
+    let joint_to_head: Vec<glam::Mat4> = (skin.joints.iter().zip(&skin.inverse_binds))
+        .map(|(&node, inv_bind)| {
+            head_inv * crate::skin::to_mat4(&ir.nodes[node].world) * crate::skin::to_mat4(inv_bind)
+        })
+        .collect();
+    let vertex_matrix = |v: usize| {
+        let mut blended = glam::Mat4::ZERO;
+        let mut sum = 0.0f32;
+        for (&joint, &weight) in skin.vertex_joints[v].iter().zip(&skin.vertex_weights[v]) {
+            if weight <= 0.0 {
+                continue;
+            }
+            if let Some(&mat) = joint_to_head.get(usize::from(joint)) {
+                blended += mat * weight;
+                sum += weight;
+            }
+        }
+        if sum > 0.0 {
+            blended * (1.0 / sum)
+        } else {
+            to_head
+        }
     };
+    let mut positions = Vec::with_capacity(count);
+    let mut normals = Vec::with_capacity(count);
+    for v in 0..count {
+        let mat = vertex_matrix(v);
+        positions.push(mat.transform_point3(Vec3::from_array(mesh.positions[v])));
+        let normal = match mesh.normals.get(v) {
+            Some(&n) if mesh.normals.len() == count => mat
+                .transform_vector3(Vec3::from_array(n))
+                .normalize_or(Vec3::Z),
+            _ => Vec3::Z,
+        };
+        normals.push(normal);
+    }
     let lock = Lock {
         node: first + head,
-        positions: (mesh.positions.iter())
-            .map(|&p| to_head.transform_point3(Vec3::from_array(p)))
-            .collect(),
+        positions,
         normals,
         triangles: mesh.indices.as_chunks::<3>().0.to_vec(),
         freedom,

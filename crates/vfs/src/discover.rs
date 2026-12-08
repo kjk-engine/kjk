@@ -444,11 +444,15 @@ fn subscriptions(library: &Path, app: u32) -> Option<(PathBuf, Vec<u64>)> {
                 (!id.is_empty() && id != "0").then(|| id.to_string())
             })
     });
-    let roots = if library.join("userdata").is_dir() {
-        vec![library.to_path_buf()]
-    } else {
-        steam_roots()
-    };
+    let mut roots = Vec::new();
+    if library.join("userdata").is_dir() {
+        roots.push(library.to_path_buf());
+    }
+    for root in steam_roots() {
+        if !roots.iter().any(|known| same_dir(known, &root)) {
+            roots.push(root);
+        }
+    }
     let mut lists: Vec<(PathBuf, String)> = roots
         .iter()
         .flat_map(|root| {
@@ -944,10 +948,61 @@ fn openjk_homes() -> Vec<PathBuf> {
         .collect()
 }
 
+/// Parse the Steam install path from `reg query HKCU\Software\Valve\Steam /v SteamPath` output.
+#[cfg(any(windows, feature = "probes"))]
+pub(crate) fn parse_reg_steam_path(output: &str) -> Option<PathBuf> {
+    for line in output.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed
+            .strip_prefix("SteamPath")
+            .or_else(|| trimmed.strip_prefix("steampath"))
+        else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(after_type) = rest
+            .strip_prefix("REG_SZ")
+            .or_else(|| rest.strip_prefix("REG_EXPAND_SZ"))
+        else {
+            continue;
+        };
+        let value = after_type.trim();
+        if !value.is_empty() {
+            return Some(PathBuf::from(value));
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn windows_registry_steam_path() -> Option<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    use std::sync::OnceLock;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static CACHED: OnceLock<Option<PathBuf>> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let output = std::process::Command::new("reg")
+                .args(["query", r"HKCU\Software\Valve\Steam", "/v", "SteamPath"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            parse_reg_steam_path(&String::from_utf8_lossy(&output.stdout))
+        })
+        .clone()
+}
+
 /// This OS's Steam folders that exist.
 fn steam_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if cfg!(windows) {
+        #[cfg(windows)]
+        if let Some(reg_path) = windows_registry_steam_path() {
+            roots.push(reg_path);
+        }
         roots.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
         roots.push(PathBuf::from(r"C:\Program Files\Steam"));
     } else if let Some(home) = std::env::home_dir() {
@@ -961,8 +1016,13 @@ fn steam_roots() -> Vec<PathBuf> {
             roots.push(home.join("snap/steam/common/.local/share/Steam"));
         }
     }
-    roots.retain(|root| root.is_dir());
-    roots
+    let mut unique: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        if root.is_dir() && !unique.iter().any(|known| same_dir(known, &root)) {
+            unique.push(root);
+        }
+    }
+    unique
 }
 
 /// Steam roots for this OS, then every library listed in their
