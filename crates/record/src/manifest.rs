@@ -10,10 +10,14 @@ use serde::Serialize;
 use toml_edit::{DocumentMut, Item, TableLike};
 use vfs::Game;
 
-/// Supported Tier-1 engine API contract version.
-pub const SUPPORTED_ENGINE_API: &str = "0.1";
-/// Supported mod tier number for `mod.toml` v0.1.
+/// Frozen Phase 4 engine API contract version (`engine_api = "0.2"`).
+pub const SUPPORTED_ENGINE_API: &str = "0.2";
+/// All accepted `engine_api` versions (`"0.1"` retained for Phase 1–3 mods).
+pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2"];
+/// Default mod tier number when `[mod].tier` is omitted.
 pub const SUPPORTED_TIER: u8 = 1;
+/// Supported mod tier numbers (Tier-1 data, Tier-2 cold scripts, Tier-3 WASM).
+pub const SUPPORTED_TIERS: &[u8] = &[1, 2, 3];
 
 /// Declared mod capabilities in `[capabilities]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -43,6 +47,29 @@ pub struct ModCapabilities {
     pub view_look_steer: bool,
     /// The mod stores world-scoped key/value state (`[kv]`, PR 4.3).
     pub kv: bool,
+    /// The mod ships host-only Tier-2 cold event scripts (`[scripts]`, PR 4.6).
+    pub scripts: bool,
+}
+
+/// Optional `[scripts]` declaration for Tier-2 Rhai cold event scripts (PR 4.6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScriptsSection {
+    /// Entry `.rhai` file relative to the mod folder.
+    pub entry: String,
+    /// Hook ordering priority among script subscribers (lower runs first).
+    pub priority: i32,
+    /// Static event topic patterns (`"bounty.*"`, `"*"`, etc.).
+    pub topics: Vec<String>,
+    /// Static module tag filters for `on_module_enter`.
+    pub modules: Vec<String>,
+    /// Static trigger tag filters for `on_trigger`.
+    pub triggers: Vec<String>,
+    /// Static item tag filters for `on_item_use`.
+    pub items: Vec<String>,
+    /// Static entity tag filters for `on_entity_death`.
+    pub entities: Vec<String>,
+    /// Static quest ID filters for `on_quest_stage`.
+    pub quests: Vec<String>,
 }
 
 /// Optional `[kv]` quota and cross-mod visibility declaration in `mod.toml` (PR 4.3).
@@ -231,9 +258,11 @@ pub fn classify_mod_sim_impact_with_stock(
         || (caps.inputs && manifest.inputs.is_empty())
         || caps.components
         || caps.kv
+        || caps.scripts
         || manifest.wasm.is_some()
         || !manifest.components.is_empty()
         || manifest.kv.is_some()
+        || manifest.scripts.is_some()
     {
         return ModSimImpact::SimAffecting;
     }
@@ -248,7 +277,7 @@ pub fn classify_mod_sim_impact_with_stock(
                 || (p.starts_with("records/") && p.ends_with(".toml"))
                 || (p.starts_with("powers/") && p.ends_with(".toml"))
                 || (p.starts_with("styles/") && p.ends_with(".toml"))
-                || (p.starts_with("scripts/") && p.ends_with(".nss"))
+                || (p.starts_with("scripts/") && (p.ends_with(".nss") || p.ends_with(".rhai")))
                 || p.rsplit('/')
                     .next()
                     .and_then(|name| name.rsplit_once('.'))
@@ -267,6 +296,7 @@ pub fn classify_mod_sim_impact_with_stock(
         || has_matching_file(&root.join("powers"), "toml")
         || has_matching_file(&root.join("styles"), "toml")
         || has_matching_file(&root.join("scripts"), "nss")
+        || has_matching_file(&root.join("scripts"), "rhai")
     {
         return ModSimImpact::SimAffecting;
     }
@@ -896,6 +926,8 @@ pub struct ModManifest {
     pub components: Vec<ModComponentSpec>,
     /// Optional world-scoped KV quota and exported prefixes (`[kv]`, PR 4.3).
     pub kv: Option<ModKvSpec>,
+    /// Optional Tier-2 cold event script configuration (`[scripts]`, PR 4.6).
+    pub scripts: Option<ScriptsSection>,
 }
 
 impl ModManifest {
@@ -919,6 +951,7 @@ impl ModManifest {
                     | "inputs"
                     | "components"
                     | "kv"
+                    | "scripts"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -984,9 +1017,9 @@ impl ModManifest {
                     .ok_or_else(|| "mod.toml `[mod].tier` must be an integer".to_string())?;
                 let parsed = u8::try_from(raw)
                     .map_err(|_| format!("mod.toml `[mod].tier` out of range: {raw}"))?;
-                if parsed != SUPPORTED_TIER {
+                if !SUPPORTED_TIERS.contains(&parsed) {
                     return Err(format!(
-                        "unsupported mod.toml `[mod].tier` {parsed} (expected {SUPPORTED_TIER})"
+                        "unsupported mod.toml `[mod].tier` {parsed} (expected 1, 2, or 3)"
                     ));
                 }
                 parsed
@@ -994,9 +1027,9 @@ impl ModManifest {
         };
 
         let engine_api = required_str(mod_tbl, "engine_api", "[mod]")?;
-        if engine_api != SUPPORTED_ENGINE_API {
+        if !SUPPORTED_ENGINE_APIS.contains(&engine_api.as_str()) {
             return Err(format!(
-                "unsupported `[mod].engine_api` {engine_api:?} (expected {SUPPORTED_ENGINE_API:?})"
+                "unsupported `[mod].engine_api` {engine_api:?} (expected \"0.1\" or {SUPPORTED_ENGINE_API:?})"
             ));
         }
 
@@ -1117,6 +1150,7 @@ impl ModManifest {
                         "view_wasm" => caps.view_wasm = b,
                         "view_look_steer" => caps.view_look_steer = b,
                         "kv" => caps.kv = b,
+                        "scripts" => caps.scripts = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
@@ -1274,6 +1308,26 @@ impl ModManifest {
             );
         }
 
+        let scripts = match doc.get("scripts") {
+            None => None,
+            Some(item) => Some(scripts_section(item)?),
+        };
+        match (capabilities.scripts, scripts.is_some()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.scripts = true` but no `[scripts]` section"
+                        .to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has a `[scripts]` section but `capabilities.scripts` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+
         Ok(ModManifest {
             id,
             name,
@@ -1301,6 +1355,7 @@ impl ModManifest {
             inputs,
             components,
             kv,
+            scripts,
         })
     }
 
@@ -1465,6 +1520,65 @@ fn kv_section(item: &Item) -> Result<ModKvSpec, String> {
         max_keys,
         all_peers_max_bytes,
         exported_prefixes,
+    })
+}
+
+/// Reads and checks a Tier-2 `[scripts]` section (PR 4.6).
+fn scripts_section(item: &Item) -> Result<ScriptsSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[scripts]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "entry"
+                | "priority"
+                | "topics"
+                | "modules"
+                | "triggers"
+                | "items"
+                | "entities"
+                | "quests"
+        ) {
+            return Err(format!("unknown key `{key}` in `[scripts]`"));
+        }
+    }
+    let entry = required_str(tbl, "entry", "[scripts]")?;
+    if !entry.ends_with(".rhai") {
+        return Err(format!(
+            "mod.toml `[scripts].entry` ({entry:?}) must be a `.rhai` file"
+        ));
+    }
+    if entry.starts_with('/') || entry.contains('\\') || entry.split('/').any(|s| s == "..") {
+        return Err(format!(
+            "mod.toml `[scripts].entry` ({entry:?}) must be a safe relative path inside the mod folder"
+        ));
+    }
+    let priority = match tbl.get("priority") {
+        None => 0,
+        Some(v) => {
+            let raw = v
+                .as_integer()
+                .ok_or_else(|| "mod.toml `[scripts].priority` must be an integer".to_string())?;
+            i32::try_from(raw)
+                .map_err(|_| format!("mod.toml `[scripts].priority` out of i32 range: {raw}"))?
+        }
+    };
+    let topics = optional_str_array(tbl, "topics", "[scripts]", false)?;
+    let modules = optional_str_array(tbl, "modules", "[scripts]", true)?;
+    let triggers = optional_str_array(tbl, "triggers", "[scripts]", true)?;
+    let items = optional_str_array(tbl, "items", "[scripts]", true)?;
+    let entities = optional_str_array(tbl, "entities", "[scripts]", true)?;
+    let quests = optional_str_array(tbl, "quests", "[scripts]", true)?;
+    Ok(ScriptsSection {
+        entry,
+        priority,
+        topics,
+        modules,
+        triggers,
+        items,
+        entities,
+        quests,
     })
 }
 

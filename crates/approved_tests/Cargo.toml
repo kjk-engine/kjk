@@ -53,6 +53,7 @@ vfs = { workspace = true, features = ["probes"] }
 # (`phase2a3_wasm_timing`): only with `--features wasm`, which the workflow
 # `wasm-determinism` passes. The `ci` tests job leaves Wasmtime out.
 wasm_host = { workspace = true, optional = true }
+script_host = { workspace = true, optional = true }
 wasm-encoder = { version = "=0.263.0", optional = true }
 # The rig's timelines live in kjk's library and the weapon holdings in the
 # game's, both of which build Bevy: only with `--features rig`
@@ -68,6 +69,7 @@ save_editor = { workspace = true, features = ["probes"], optional = true }
 rig = ["dep:launcher", "dep:game"]
 editor = ["dep:edit", "dep:save_editor"]
 wasm = ["dep:wasm_host", "dep:wasm-encoder", "session/wasm-mods"]
+script-mods = ["dep:script_host", "session/script-mods"]
 
 [[test]]
 name = "phase2a3_wasm_host"
@@ -80,6 +82,10 @@ required-features = ["wasm"]
 [[test]]
 name = "phase4_mod_rpc_determinism"
 required-features = ["wasm"]
+
+[[test]]
+name = "phase4_script_determinism"
+required-features = ["script-mods"]
 
 [[test]]
 name = "phase2a3_wasm_timing"
