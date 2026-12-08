@@ -1424,19 +1424,32 @@ impl Resolver {
         })
     }
 
-    /// A sound by resref as the games look one up: a WAV of the layers,
-    /// else of any stream folder (music, sounds, voices), there a WAV or an
-    /// MP3 (`stream`; a mod's new tracks are MP3s, TSLRCM's
-    /// `mus_a_arriv.mp3`).
+    /// A sound by resref as the games look one up: `override/` (and mod
+    /// overlays, WAV or MP3) first, then `streamsounds/` (WAV or MP3,
+    /// where both games stream `c_`/`p_`/`n_` one-shots and creature sound
+    /// sets), then the lower archive layers (`patch.erf`, RIMs, ERFs,
+    /// `chitin.key`), and finally any other stream folder (`streammusic`,
+    /// `streamwaves`/`streamvoice`). Keeping `streammusic` below the
+    /// archives preserves TSL's `mus_s_lightshort` and `mus_s_darkshort`
+    /// archive jingles (`music`).
     pub fn sound(&self, resref: &str) -> Option<&Location> {
         let wav = ResType::WAV;
-        self.find(resref, wav)
-            .map(|found| found.location)
-            .or_else(|| {
-                self.streams
-                    .iter()
-                    .find_map(|layer| self.stream(&layer.name, resref, wav))
-            })
+        let found = self.find_any(resref, &SOUNDS).map(|(_, found)| found);
+        if let Some(ref found) = found
+            && found.layer.rank >= Rank::Directory
+        {
+            return Some(found.location);
+        }
+        if let Some(streamed) = self.stream("streamsounds", resref, wav) {
+            return Some(streamed);
+        }
+        if let Some(found) = found {
+            return Some(found.location);
+        }
+        self.streams
+            .iter()
+            .filter(|layer| !layer.name.eq_ignore_ascii_case("streamsounds"))
+            .find_map(|layer| self.stream(&layer.name, resref, wav))
     }
 
     /// A music track by resref as the games stream one: from `streammusic`
