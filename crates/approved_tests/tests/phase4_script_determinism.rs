@@ -116,8 +116,7 @@ fn sandbox_rejects_hot_hooks_disabled_ops_omitted_packages_and_bombs() {
         let mut cx = ColdCx::new("probe", 0, 0, false, &mut backend);
         let err = loop_mod
             .on_trigger("t1", 1, &mut cx, None)
-            .err()
-            .expect("infinite loop must halt");
+            .expect_err("infinite loop must halt");
         assert!(err.to_string().contains("op budget"), "got {err}");
         assert!(loop_mod.last_ops_used() > CALL_OPS_BUDGET);
     }
@@ -139,8 +138,7 @@ fn sandbox_rejects_hot_hooks_disabled_ops_omitted_packages_and_bombs() {
         let mut cx = ColdCx::new("probe", 0, 0, false, &mut backend);
         let err = oom_mod
             .on_trigger("t1", 1, &mut cx, None)
-            .err()
-            .expect("string bomb must be rejected");
+            .expect_err("string bomb must be rejected");
         assert!(matches!(err, ScriptError::Runtime { .. }), "got {err:?}");
     }
 }
