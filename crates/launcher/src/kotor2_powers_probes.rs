@@ -331,6 +331,7 @@ pub(crate) fn lent_with_mods_row(data: &Data, table: &str, label: &[u8]) -> Resu
         offset: 0,
         size: bytes.len() as u64,
         held: Some(bytes),
+        kjkm: None,
     };
     resolver.layers.push(std::sync::Arc::new(Layer {
         name: "override".into(),

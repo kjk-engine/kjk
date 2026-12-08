@@ -31,11 +31,13 @@ use std::time::{Duration, SystemTime};
 
 /// The folder of the installed lighting downloads (`kjk lighting install`).
 pub const LIGHTING: &str = "lighting";
+/// The folder of co-op synced `.kjkmod` archives (`KJK_HOME/synced-mods/`).
+pub const SYNCED_MODS: &str = "synced-mods";
 
 /// The folders under the root that hold what the player installed rather
 /// than what kjk made. `gc` and `superseded` leave everything in them alone,
 /// however long it goes unused.
-pub const KEPT: &[&str] = &[LIGHTING];
+pub const KEPT: &[&str] = &[LIGHTING, SYNCED_MODS];
 
 /// A file's key: the hex BLAKE3 of what made it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]

@@ -10826,6 +10826,7 @@ fn synthetic_layered_resolver(
                     offset: 0,
                     size: held.len() as u64,
                     held: Some(held),
+                    kjkm: None,
                 };
                 ((name, restype), location)
             })

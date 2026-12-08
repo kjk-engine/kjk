@@ -175,6 +175,8 @@ pub struct Location {
     pub offset: u64,
     pub size: u64,
     pub held: Option<Arc<[u8]>>,
+    /// Direct zero-extraction `KJKM` v1 archive entry reference (PR 4.4).
+    pub kjkm: Option<(Arc<crate::kjkm::KjkmArchive>, String)>,
 }
 
 const ARCHIVE_FILES_KEPT: usize = 64;
@@ -229,21 +231,45 @@ impl Location {
             offset,
             size,
             held: None,
+            kjkm: None,
+        }
+    }
+
+    /// A resource entry read lazily on demand from a mounted `KJKM` v1 archive
+    /// with zero disk extraction (PR 4.4).
+    pub fn from_kjkm(
+        archive: Arc<crate::kjkm::KjkmArchive>,
+        entry_path: String,
+        size: u64,
+    ) -> Location {
+        Location {
+            path: PathBuf::from(&entry_path),
+            offset: 0,
+            size,
+            held: None,
+            kjkm: Some((archive, entry_path)),
         }
     }
 
     /// Physical `(path, offset, size)` key when backed by disk, or `None` when
-    /// backed by an in-memory buffer (`held`).
+    /// backed by an in-memory buffer (`held`) or `KJKM` archive (`kjkm`).
     pub fn cache_key(&self) -> Option<(&Path, u64, u64)> {
-        self.held
-            .is_none()
-            .then_some((self.path.as_path(), self.offset, self.size))
+        (self.held.is_none() && self.kjkm.is_none()).then_some((
+            self.path.as_path(),
+            self.offset,
+            self.size,
+        ))
     }
 
     /// Fails without reading when the span runs past the file's end.
     pub fn read(&self) -> io::Result<Vec<u8>> {
         if let Some(held) = &self.held {
             return Ok(held.to_vec());
+        }
+        if let Some((archive, entry_path)) = &self.kjkm {
+            return archive
+                .read_entry(entry_path)
+                .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()));
         }
         if (self.offset > 0 || is_archive_path(&self.path)) && cfg!(any(unix, windows)) {
             let (file, len) = open_archive(&self.path)?;
@@ -722,14 +748,74 @@ impl Resolver {
             )));
         }
         let mod_folders: Vec<(&str, &Path)> = mount.overlay_dirs().collect();
-        Self::base_with_options(
+        let kjkm_archives: Vec<(&str, Arc<crate::kjkm::KjkmArchive>)> = mount
+            .kjkm_archives()
+            .map(|(n, a)| (n, Arc::clone(a)))
+            .collect();
+        let mut resolver = Self::base_with_options(
             game,
             index,
             quality,
             mount.profile.uses_override(),
             mount.profile.uses_workshop(),
             &mod_folders,
-        )
+        )?;
+        for (mod_name, archive) in kjkm_archives {
+            resolver.mount_kjkm_archive(mod_name, archive);
+        }
+        Ok(resolver)
+    }
+
+    /// Mounts a `KJKM` v1 archive directly into this resolver at `Rank::Override`
+    /// with zero disk writes (PR 4.4). Entries under `override/` (depth-checked
+    /// per game) and top-level resource files are exposed through lazy
+    /// [`Location::from_kjkm`] readers.
+    pub fn mount_kjkm_archive(&mut self, mod_name: &str, archive: Arc<crate::kjkm::KjkmArchive>) {
+        let mut resources = BTreeMap::new();
+        for entry in archive.entries() {
+            let candidate_name = if let Some(rest) = entry.path.strip_prefix("override/") {
+                let slash_count = rest.bytes().filter(|&b| b == b'/').count();
+                let allowed = match self.game {
+                    Game::Kotor2 => slash_count <= 1,
+                    _ => slash_count == 0,
+                };
+                if !allowed {
+                    continue;
+                }
+                rest.rsplit('/').next().unwrap_or(rest)
+            } else if !entry.path.contains('/') {
+                entry.path.as_str()
+            } else {
+                continue;
+            };
+            if !resource_file(candidate_name) {
+                continue;
+            }
+            let Some((resref, ext)) = candidate_name.rsplit_once('.') else {
+                continue;
+            };
+            let Some(restype) = ResType::from_extension(ext) else {
+                continue;
+            };
+            resources.insert(
+                (resref.to_string(), restype),
+                Location::from_kjkm(
+                    Arc::clone(&archive),
+                    entry.path.clone(),
+                    u64::from(entry.uncompressed_len),
+                ),
+            );
+        }
+        if !resources.is_empty() {
+            self.push(Layer {
+                name: format!("kjkmod/{mod_name}"),
+                rank: Rank::Directory,
+                resources,
+                hidden: BTreeSet::new(),
+            });
+            self.stack_rulebook();
+            self.stack_rows();
+        }
     }
 
     /// Returns a copy of this resolver with only the mods' UI files (`ui/`),
@@ -1202,6 +1288,7 @@ impl Resolver {
                 offset: 0,
                 size: bytes.len() as u64,
                 held: Some(bytes),
+                kjkm: None,
             };
             resources.insert((table.to_string(), ResType::TWO_DA), location);
         }

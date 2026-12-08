@@ -63,6 +63,8 @@ symphonia = { version = "0.6.1", default-features = false, features = ["wav", "p
 miniz_oxide = "0.9.1"
 lz4_flex = "0.14.0"
 blake3 = "1"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast", "zeroize", "std"] }
+getrandom = "0.3"
 libc = "0.2"
 # The setup's folder picker: the platform's own dialog (Windows, macOS; the
 # XDG portal on Linux and the Steam Deck).

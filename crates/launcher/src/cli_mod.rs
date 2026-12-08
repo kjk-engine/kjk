@@ -184,6 +184,94 @@ pub enum ModCommand {
         #[arg(long = "json", conflicts_with = "format")]
         json: bool,
     },
+    /// Run automated mod verification checks (stateless sandbox, determinism, rollback, view WASM).
+    Test {
+        /// Path to a mod folder or `.kjkmod` archive.
+        path: PathBuf,
+        #[arg(long)]
+        verify_stateless: bool,
+        #[arg(long)]
+        verify_determinism: bool,
+        #[arg(long)]
+        verify_rollback: bool,
+        #[arg(long)]
+        verify_view: bool,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Generate a fresh Ed25519 signing keypair for `.kjkmod` archives.
+    Keygen {
+        /// Destination path for the keypair TOML file.
+        #[arg(long)]
+        out: PathBuf,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Pack a mod folder into a canonical `KJKM` v1 `.kjkmod` archive (optionally signing it).
+    Pack {
+        /// Mod folder containing `mod.toml`.
+        dir: PathBuf,
+        /// Output `.kjkmod` file path (defaults to `<parent>/<id>-<version>.kjkmod`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Compression method (`store`, `deflate`, or `lz4`).
+        #[arg(long, value_enum, default_value_t = crate::cli_mod_pkg::PackCompression::Deflate)]
+        compression: crate::cli_mod_pkg::PackCompression,
+        /// Optional Ed25519 key file to sign the archive immediately after packing.
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Sign an existing `.kjkmod` archive with an Ed25519 secret key (`SIG1` trailer).
+    Sign {
+        /// Path to the `.kjkmod` archive.
+        archive: PathBuf,
+        /// Path to the Ed25519 signing key file.
+        #[arg(long)]
+        key: PathBuf,
+        /// Optional output path (overwrites `archive` in place if omitted).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Verify a `.kjkmod` archive's integrity, manifest, Ed25519 signature, and trust ring/TOFU.
+    Verify {
+        /// Path to the `.kjkmod` archive.
+        archive: PathBuf,
+        /// Optional path to `trust_ring.toml`.
+        #[arg(long)]
+        trust_ring: Option<PathBuf>,
+        /// Optional path to local TOFU `trusted_keys.toml`.
+        #[arg(long)]
+        trusted_keys: Option<PathBuf>,
+        /// Pin a new unpinned valid signing key into `--trusted-keys` (TOFU).
+        #[arg(long)]
+        trust_tofu: bool,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
 }
 
 pub(crate) fn run(cmd: ModCommand) -> ExitCode {
@@ -234,6 +322,79 @@ pub(crate) fn run(cmd: ModCommand) -> ExitCode {
         } => {
             let effective = if json { OutputFormat::Json } else { format };
             let (code, text) = exec_legacy_parity(&source, &against, only_source, effective);
+            (code, effective == OutputFormat::Json, text)
+        }
+        ModCommand::Test {
+            path,
+            verify_stateless,
+            verify_determinism,
+            verify_rollback,
+            verify_view,
+            format,
+            json,
+        } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = crate::cli_mod_pkg::exec_test(
+                &path,
+                verify_stateless,
+                verify_determinism,
+                verify_rollback,
+                verify_view,
+                effective,
+            );
+            (code, effective == OutputFormat::Json, text)
+        }
+        ModCommand::Keygen { out, format, json } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = crate::cli_mod_pkg::exec_keygen(&out, effective);
+            (code, effective == OutputFormat::Json, text)
+        }
+        ModCommand::Pack {
+            dir,
+            out,
+            compression,
+            key,
+            format,
+            json,
+        } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = crate::cli_mod_pkg::exec_pack(
+                &dir,
+                out.as_deref(),
+                compression,
+                key.as_deref(),
+                effective,
+            );
+            (code, effective == OutputFormat::Json, text)
+        }
+        ModCommand::Sign {
+            archive,
+            key,
+            out,
+            format,
+            json,
+        } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) =
+                crate::cli_mod_pkg::exec_sign(&archive, &key, out.as_deref(), effective);
+            (code, effective == OutputFormat::Json, text)
+        }
+        ModCommand::Verify {
+            archive,
+            trust_ring,
+            trusted_keys,
+            trust_tofu,
+            format,
+            json,
+        } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = crate::cli_mod_pkg::exec_verify(
+                &archive,
+                trust_ring.as_deref(),
+                trusted_keys.as_deref(),
+                trust_tofu,
+                effective,
+            );
             (code, effective == OutputFormat::Json, text)
         }
     };

@@ -961,6 +961,7 @@ fn layer_from_parts(
                     offset: 0,
                     size: bytes.len() as u64,
                     held: Some(bytes.clone()),
+                    kjkm: None,
                 },
             );
         }

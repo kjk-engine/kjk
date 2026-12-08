@@ -238,6 +238,30 @@ pub fn classify_mod_sim_impact_with_stock(
         return ModSimImpact::SimAffecting;
     }
 
+    if root.is_file() {
+        let Ok(archive) = vfs::kjkm::KjkmArchive::open(root) else {
+            return ModSimImpact::SimAffecting;
+        };
+        let has_sim_entry = archive.entries().iter().any(|entry| {
+            let p = entry.path.as_str();
+            (p.starts_with("rules/") && p.ends_with(".toml"))
+                || (p.starts_with("records/") && p.ends_with(".toml"))
+                || (p.starts_with("powers/") && p.ends_with(".toml"))
+                || (p.starts_with("styles/") && p.ends_with(".toml"))
+                || (p.starts_with("scripts/") && p.ends_with(".nss"))
+                || p.rsplit('/')
+                    .next()
+                    .and_then(|name| name.rsplit_once('.'))
+                    .and_then(|(_, ext)| fmt_odyssey::ResType::from_extension(ext))
+                    .is_some_and(fmt_odyssey::is_sim_restype)
+        });
+        return if has_sim_entry {
+            ModSimImpact::SimAffecting
+        } else {
+            ModSimImpact::ClientOnly
+        };
+    }
+
     if has_matching_file(&root.join("rules"), "toml")
         || has_matching_file(&root.join("records"), "toml")
         || has_matching_file(&root.join("powers"), "toml")
@@ -830,6 +854,9 @@ pub struct ModManifest {
     /// Unified mod state schema version (`[mod].schema_version`, PR 4.3).
     /// Defaults to `0` when omitted.
     pub schema_version: u32,
+    /// Opt-in flag allowing a co-op host to redistribute this mod's `.kjkmod`
+    /// archive to joining peers (`[mod].redistributable`, defaults to `false`, PR 4.4).
+    pub redistributable: bool,
     pub game: Game,
     pub tier: u8,
     pub engine_api: String,
@@ -890,6 +917,7 @@ impl ModManifest {
                 "id" | "name"
                     | "version"
                     | "schema_version"
+                    | "redistributable"
                     | "game"
                     | "tier"
                     | "engine_api"
@@ -918,6 +946,12 @@ impl ModManifest {
                 }
                 raw as u32
             }
+        };
+        let redistributable = match mod_tbl.get("redistributable") {
+            None => false,
+            Some(item) => item
+                .as_bool()
+                .ok_or_else(|| "mod.toml `[mod].redistributable` must be a boolean".to_string())?,
         };
         let game_raw = required_str(mod_tbl, "game", "[mod]")?;
         let game = Game::from_key(&game_raw)
@@ -1189,6 +1223,7 @@ impl ModManifest {
             name,
             version,
             schema_version,
+            redistributable,
             game,
             tier,
             engine_api,

@@ -136,6 +136,25 @@ impl LoadedProfile {
                         plain_folders.push((idx, folder));
                     }
                 }
+                LayerKind::KjkMod => {
+                    let Some(rel) = &layer.path else {
+                        continue;
+                    };
+                    let archive_path = resolve_path(&base_dir, rel);
+                    let source = record::ModSource::open(&archive_path).map_err(|err| {
+                        format!(
+                            "virtual kjkmod layer {:?} ({}): {err}",
+                            layer.name,
+                            archive_path.display()
+                        )
+                    })?;
+                    let manifest = source.manifest()?;
+                    mod_entries.push(record::ModEntry {
+                        manifest,
+                        root: archive_path,
+                        profile_index: Some(idx),
+                    });
+                }
                 LayerKind::TslPatch => {
                     let Some(rel) = &layer.path else {
                         continue;
@@ -194,6 +213,22 @@ impl LoadedProfile {
         let mut applied_rule_count = 0usize;
 
         for (folder, owner) in ordered_rule_folders {
+            if folder.is_file() {
+                // Direct zero-extraction `KJKM` v1 archive (`LayerKind::KjkMod`, PR 4.4).
+                let source = record::ModSource::open(&folder)?;
+                let rule_entries = source.list_subdir("rules", "toml")?;
+                for rel in rule_entries {
+                    let text = source.read_to_string(&rel, 2 * 1024 * 1024)?;
+                    let changed = match owner {
+                        Some(id) => book.apply_mod_toml(&text, id),
+                        None => book.apply_toml(&text),
+                    }
+                    .map_err(|err| format!("{}::{rel}: {err}", folder.display()))?;
+                    applied_rule_files.push(folder.join(&rel));
+                    applied_rule_count += changed;
+                }
+                continue;
+            }
             let rules_dir = folder.join("rules");
             if !rules_dir.is_dir() {
                 continue;

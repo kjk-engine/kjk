@@ -11,11 +11,13 @@ mod db;
 mod id;
 mod manifest;
 mod patch;
+pub mod pkg;
 mod powers;
 mod scripts;
 mod solver;
 mod styles;
 mod text;
+pub mod trust;
 
 pub use db::{
     ConflictDiagnostic, FieldOrigin, RecordDB, RecordError, collect_rec_files,
@@ -34,6 +36,7 @@ pub use manifest::{
 pub use patch::{
     FieldOp, FieldValue, RecordPatch, parse_record_file, parse_record_toml, validate_patch_offline,
 };
+pub use pkg::ModSource;
 pub use powers::{
     PowerShape, mod_power_shapes, parse_power_toml, power_files, power_shapes_digest,
 };

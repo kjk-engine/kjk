@@ -18,9 +18,11 @@ pub mod anim_audit;
 mod cli_host;
 mod cli_join;
 pub mod cli_mod;
+pub mod cli_mod_pkg;
 pub mod cli_mod_wasm;
 mod cli_play;
 mod cli_profile;
+pub mod cli_save;
 mod commands_verb;
 mod headless_net;
 mod installs_report;
@@ -266,10 +268,15 @@ enum Command {
         #[arg(long, num_args = 2, value_names = ["GAME", "FOLDER"])]
         check: Option<Vec<String>>,
     },
-    /// Scaffold, validate, and parity-check Tier-1 mods. Opens no window.
+    /// Scaffold, validate, pack, sign, verify, and test mods. Opens no window.
     Mod {
         #[command(subcommand)]
         cmd: cli_mod::ModCommand,
+    },
+    /// Inspect and migrate `.kjkv` save files. Opens no window.
+    Save {
+        #[command(subcommand)]
+        cmd: cli_save::SaveCommand,
     },
     /// Inspect and verify mod profiles and install purity. Opens no window.
     Profile {
@@ -1016,6 +1023,7 @@ pub fn run() -> ExitCode {
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
         Some(Command::Mod { cmd }) => cli_mod::run(cmd),
+        Some(Command::Save { cmd }) => cli_save::run(cmd),
         Some(Command::Profile { cmd }) => cli_profile::run(cmd),
         Some(Command::Modules { game, module }) => {
             modules::run(&discover(), &game, module.as_deref())
