@@ -32,6 +32,7 @@ sync = "all_peers"
 [wasm]
 module = "mandalorian_jetpack.wasm"
 rows = ["feat.FEAT_JETPACK"]
+motion_require_feat = "FEAT_JETPACK"
 
 [wasm.hooks]
 kjk_move_tick = 0

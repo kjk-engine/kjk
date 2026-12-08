@@ -268,14 +268,18 @@ pub enum Cause {
     /// Something only the host runs (creature minds, damage, spawns,
     /// transitions).
     Authority,
+    /// A predicted-written `AllPeers` mod component row for this seat diverged
+    /// from the host's authoritative value.
+    ModComponent,
 }
 
 impl Cause {
-    pub const ALL: [Cause; 4] = [
+    pub const ALL: [Cause; 5] = [
         Cause::OwnMissed,
         Cause::OwnDiffers,
         Cause::OtherSeat,
         Cause::Authority,
+        Cause::ModComponent,
     ];
 
     pub fn name(self) -> &'static str {
@@ -284,6 +288,7 @@ impl Cause {
             Cause::OwnDiffers => "own command differs",
             Cause::OtherSeat => "another seat",
             Cause::Authority => "authority only",
+            Cause::ModComponent => "mod component",
         }
     }
 }
@@ -320,7 +325,7 @@ pub struct ClientStats {
     /// Predicted avatars compared with the host's, and those that differed.
     pub compared: u64,
     pub mismatches: u64,
-    pub by_cause: [u64; 4],
+    pub by_cause: [u64; 5],
     pub mismatch_log: Vec<Mismatch>,
     /// Rewinds, ticks stepped again in them, the deepest.
     pub rewinds: u64,
@@ -473,9 +478,12 @@ struct Play {
     /// The predicted clock's offset when each command was made, by tick
     /// modulo 128 (for the host's slack reports).
     offsets: [(u64, i64); 128],
-    /// This seat's avatar as predicted, and the bolts in flight
-    /// (creatures', players'), by tick.
-    history: VecDeque<(u64, EntityState, Bolts)>,
+    /// This seat's avatar as predicted, the bolts in flight (creatures',
+    /// players'), and the 64-bit hash of its predicted-written `AllPeers` mod
+    /// component rows, by tick.
+    history: VecDeque<(u64, EntityState, Bolts, u64)>,
+    /// Mod IDs that export `kjk_move_tick` and declare `AllPeers` components.
+    predicted_motion_mods: Arc<[String]>,
     /// Other seats' commands as last used by the host.
     others: TickInput,
     predicted: Presented,
@@ -487,6 +495,8 @@ struct Play {
 
 impl Play {
     fn new(world: SimWorld, snapshot: &Snapshot, seat: Seat) -> Play {
+        let predicted_motion_mods: Arc<[String]> =
+            Arc::from(world.hooks().predicted_motion_mod_ids());
         Play {
             world: Some(Box::new(world)),
             stepped: snapshot.tick,
@@ -502,6 +512,7 @@ impl Play {
             own: VecDeque::new(),
             offsets: [(u64::MAX, 0); 128],
             history: VecDeque::new(),
+            predicted_motion_mods,
             others: TickInput::default(),
             predicted: Presented::new(snapshot.clone()),
             remote: Presented::new(snapshot.clone()),
@@ -2325,8 +2336,8 @@ fn observe(session: &mut Session) {
         .history
         .binary_search_by_key(&tick, |(at, ..)| *at)
         .ok()
-        .map(|at| (play.history[at].1, play.history[at].2));
-    if let Some((_, bolts)) = predicted {
+        .map(|at| (play.history[at].1, play.history[at].2, play.history[at].3));
+    if let Some((_, bolts, _)) = predicted {
         let host = Bolts::of(&newest.snapshot);
         let stats = &mut session.stats;
         if host.creatures != bolts.creatures {
@@ -2336,11 +2347,18 @@ fn observe(session: &mut Session) {
         }
         stats.player_bolt_ticks += u64::from(host.players != bolts.players);
     }
-    let predicted = predicted.map(|(own, _)| own);
-    if let (Some(predicted), Some(id)) = (predicted, play.own_id) {
+    let predicted = predicted.map(|(own, _, comp_hash)| (own, comp_hash));
+    if let (Some((predicted, predicted_comp_hash)), Some(id)) = (predicted, play.own_id) {
         let host = newest.snapshot.get(id);
+        let entity_differs = host.is_none_or(|host| !predict_key_eq(host, &predicted));
+        let comp_differs = !play.predicted_motion_mods.is_empty()
+            && sim::components::hash_entity_sections(
+                &newest.snapshot.mod_components,
+                id,
+                &play.predicted_motion_mods,
+            ) != predicted_comp_hash;
         session.stats.compared += 1;
-        if host.is_none_or(|host| !predict_key_eq(host, &predicted)) {
+        if entity_differs || comp_differs {
             session.differs = true;
             let missed = session
                 .misses
@@ -2352,6 +2370,8 @@ fn observe(session: &mut Session) {
                 Cause::OwnDiffers
             } else if others != play.others {
                 Cause::OtherSeat
+            } else if !entity_differs && comp_differs {
+                Cause::ModComponent
             } else {
                 Cause::Authority
             };
@@ -2520,6 +2540,7 @@ fn start_rebase(session: &mut Session, now: NetTime) {
             .copied()
             .collect(),
         to: play.made,
+        predicted_motion_mods: Arc::clone(&play.predicted_motion_mods),
         full_from: session.view_from.min(play.made.saturating_sub(1)),
         worked: play.world.as_deref().map(SimWorld::worked_out),
         spare,
@@ -2633,18 +2654,18 @@ fn apply(session: &mut Session, done: Done, starting: bool) {
     // is, uncorrected.
     let switched = done.own_id != play.own_id;
     // Where the body was predicted at the tick reached, before and now.
-    let at = |history: &VecDeque<(u64, EntityState, Bolts)>| {
+    let at = |history: &VecDeque<(u64, EntityState, Bolts, u64)>| {
         history
             .iter()
             .find(|(at, ..)| *at == reached)
-            .map(|(_, entity, _)| entity.position)
+            .map(|(_, entity, _, _)| entity.position)
     };
     let before = at(&play.history);
     let after = done
         .history
         .iter()
         .find(|(at, ..)| *at == reached)
-        .map(|(_, entity, _)| entity.position)
+        .map(|(_, entity, _, _)| entity.position)
         .or_else(|| {
             (reached == tick)
                 .then(|| done.own_id.and_then(|id| done.base.get(id)))
@@ -2862,7 +2883,13 @@ fn remember(play: &mut Play, snapshot: &Snapshot) {
     while play.history.back().is_some_and(|(at, ..)| *at >= tick) {
         play.history.pop_back();
     }
-    play.history.push_back((tick, *own, Bolts::of(snapshot)));
+    let comp_hash = sim::components::hash_entity_sections(
+        &snapshot.mod_components,
+        id,
+        &play.predicted_motion_mods,
+    );
+    play.history
+        .push_back((tick, *own, Bolts::of(snapshot), comp_hash));
     while play.history.len() > OWN {
         play.history.pop_front();
     }

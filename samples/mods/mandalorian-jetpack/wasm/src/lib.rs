@@ -4,8 +4,8 @@ use core::panic::PanicInfo;
 
 use mod_abi::wasm::{NOTICE_SEAT_BROADCAST, write_notice_trailer};
 use mod_abi::{
-    COMP_WRITE_SET, MotionCtx, MotionOut, motion_comp, motion_out_flags, push_motion_comp_write,
-    read_u32_le, write_u32_le,
+    COMP_WRITE_SET, MotionCtx, MotionOut, motion_comp, motion_out_flags,
+    push_motion_comp_write_end, read_u32_le, write_u32_le,
 };
 
 mod_abi::export_io_buffer!();
@@ -115,8 +115,9 @@ pub extern "C" fn kjk_move_tick(
 
     let thrust_key = (ctx.mod_inputs & 1) != 0;
     let midair_jump = ctx.grounded == 0 && ctx.up >= 10 && ctx.velocity[2] <= 180.0;
-    let wants_thrust = thrust_key || midair_jump;
-    let can_burn = (state & STATE_OVERHEATED == 0) && fuel > 0;
+    let incapacitated = ctx.cc_flags != 0;
+    let wants_thrust = !incapacitated && (thrust_key || midair_jump);
+    let can_burn = !incapacitated && (state & STATE_OVERHEATED == 0) && fuel > 0;
 
     let thrusting = wants_thrust && can_burn;
     let hovering = !thrusting && (state & STATE_HOVER != 0) && ctx.grounded == 0 && can_burn;
@@ -211,13 +212,14 @@ pub extern "C" fn kjk_move_tick(
         row[0..2].copy_from_slice(&fuel.to_le_bytes());
         row[2..4].copy_from_slice(&state.to_le_bytes());
         write_u32_le(&mut row, 4, now32);
-        if unsafe { push_motion_comp_write(output, output_len, 0, COMP_WRITE_SET, &row) } {
-            // 4 (count) + 8 (CompWriteHeader) + 8 (payload) = 20 bytes
-            trailer_off += 20;
+        if let Some(end) =
+            unsafe { push_motion_comp_write_end(output, output_len, 0, COMP_WRITE_SET, &row) }
+        {
+            trailer_off = end;
         }
     }
 
-    if notice_tag != 0 && ctx.is_predict == 0 && trailer_off < output_len as usize {
+    if notice_tag != 0 && trailer_off < output_len as usize {
         let mut payload = [0u8; 8];
         payload[0..4].copy_from_slice(&ctx.entity.to_le_bytes());
         payload[4..6].copy_from_slice(&fuel.to_le_bytes());

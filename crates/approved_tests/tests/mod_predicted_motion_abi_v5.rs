@@ -1,9 +1,11 @@
 //! Integration and determinism verification suite for Seam C:
 //! Predicted per-tick motion hooks (`kjk_move_tick`, Sim ABI v5),
-//! `MotionCtx` (96 B) / `MotionOut` (48 B), `AllPeers`-only predicted writes,
+//! `MotionCtx` (120 B) / `MotionOut` (56 B), `AllPeers`-only predicted writes,
 //! notice drop on `StepReason::Predict`, true wire snapshot-restore +
 //! corrected-input misprediction rollback replay hash parity, tri-version
-//! v3/v4/v5 backwards parity, and `samples/mods/mandalorian-jetpack`.
+//! v3/v4/v5 backwards parity, isolated multi-mod composition, host-side
+//! `motion_require_feat` gating, negative gravity safety, grounded legs anim
+//! override, CC-flag enforcement, and `Cause::ModComponent` client rollback.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -64,7 +66,7 @@ fn build_jetpack_world(host: &Host, sim_bytes: &[u8], seats: u8) -> (SimWorld, L
     sheet.feats.insert(JETPACK_FEAT_ROW);
 
     let mut mod_feat_rows = BTreeMap::new();
-    mod_feat_rows.insert(0u32, vec![JETPACK_FEAT_ROW]);
+    mod_feat_rows.insert(0u32, vec![Some(JETPACK_FEAT_ROW)]);
 
     let level = Level::arena();
     let mut world = SimWorld::new(
@@ -631,4 +633,612 @@ fn sim_abi_v3_v4_v5_backwards_parity_on_v5_host() {
             "host must reject unsupported Sim ABI v{bad}"
         );
     }
+}
+
+/// Builds a minimal valid Sim WASM module exporting `kjk_move_tick` while
+/// claiming `abi_version`. ABI v3 and v4 must be rejected at load time.
+fn synth_move_tick_guest(abi_version: u32) -> Vec<u8> {
+    let mut module = Module::new();
+    let mut types = TypeSection::new();
+    types.ty().function([], [ValType::I32]);
+    types.ty().function([], []);
+    types.ty().function(
+        [ValType::I32, ValType::I32, ValType::I32, ValType::I32],
+        [ValType::I32],
+    );
+    module.section(&types);
+
+    let mut funcs = FunctionSection::new();
+    funcs.function(0);
+    funcs.function(0);
+    funcs.function(1);
+    funcs.function(2);
+    module.section(&funcs);
+
+    let mut mems = MemorySection::new();
+    let pages = (IO_BYTES as u64).div_ceil(65536).max(1);
+    mems.memory(MemoryType {
+        minimum: pages,
+        maximum: Some(pages),
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+    module.section(&mems);
+
+    let mut exports = ExportSection::new();
+    exports.export("memory", ExportKind::Memory, 0);
+    exports.export("kjk_abi_version", ExportKind::Func, 0);
+    exports.export("io_buffer", ExportKind::Func, 1);
+    exports.export("init_post_load", ExportKind::Func, 2);
+    exports.export("kjk_move_tick", ExportKind::Func, 3);
+    module.section(&exports);
+
+    let mut codes = CodeSection::new();
+    let mut f0 = Function::new([]);
+    f0.instruction(&Instruction::I32Const(abi_version as i32));
+    f0.instruction(&Instruction::End);
+    codes.function(&f0);
+
+    let mut f1 = Function::new([]);
+    f1.instruction(&Instruction::I32Const(0));
+    f1.instruction(&Instruction::End);
+    codes.function(&f1);
+
+    let mut f2 = Function::new([]);
+    f2.instruction(&Instruction::End);
+    codes.function(&f2);
+
+    let mut f3 = Function::new([]);
+    f3.instruction(&Instruction::I32Const(0));
+    f3.instruction(&Instruction::End);
+    codes.function(&f3);
+
+    module.section(&codes);
+    module.finish()
+}
+
+#[test]
+fn legacy_abi_v3_v4_cannot_export_kjk_move_tick() {
+    let host = Host::with_cache(None).expect("wasm host");
+    for old in [ABI_VERSION_V3, ABI_VERSION_V4] {
+        let wasm = synth_move_tick_guest(old);
+        let validated = validate(&format!("move-v{old}"), &wasm).expect("validates structurally");
+        let err = Guest::load_with(&host, &validated, &[])
+            .err()
+            .expect("v3/v4 exporting kjk_move_tick must be rejected");
+        assert!(
+            err.to_string().contains("kjk_move_tick"),
+            "unexpected error for v{old}: {err}"
+        );
+    }
+    let ok_wasm = synth_move_tick_guest(ABI_VERSION);
+    let ok_val = validate("move-v5", &ok_wasm).expect("v5 validates");
+    assert!(Guest::load_with(&host, &ok_val, &[]).is_ok());
+}
+
+#[test]
+fn multi_mod_motion_composition_isolation_and_claim_priority() {
+    use sim::hooks::{CompRowRef, CompWrite, MotionCtx, MotionOut, motion_out_flags};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let saw_default_in_second = Arc::new(AtomicBool::new(false));
+    let saw_flag = Arc::clone(&saw_default_in_second);
+
+    let mut hooks = Hooks::default();
+    hooks
+        .motion
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            Box::new(
+                |_ctx: &MotionCtx,
+                 _rows: &[CompRowRef<'_>],
+                 out: &mut MotionOut,
+                 _w: &mut Vec<CompWrite>| {
+                    out.accel = [100.0, 0.0, 200.0];
+                    out.impulse = [10.0, 0.0, 20.0];
+                    out.gravity_permille = 500;
+                    out.air_accel_permille = 2000;
+                    out.max_speed_permille = 1500;
+                    out.flags =
+                        motion_out_flags::SUPPRESS_FALL_EVENT | motion_out_flags::SET_LEGS_ANIM;
+                    out.claim_priority = 5;
+                    out.legs_anim = 14;
+                },
+            ),
+        )
+        .unwrap();
+    hooks
+        .motion
+        .insert(
+            HookKey {
+                priority: 10,
+                mod_index: 1,
+                entry: 0,
+            },
+            Box::new(
+                move |_ctx: &MotionCtx,
+                      _rows: &[CompRowRef<'_>],
+                      out: &mut MotionOut,
+                      _w: &mut Vec<CompWrite>| {
+                    if out.is_plain() {
+                        saw_flag.store(true, Ordering::Relaxed);
+                    }
+                    out.accel = [50.0, -25.0, 100.0];
+                    out.impulse = [5.0, 0.0, 10.0];
+                    out.gravity_permille = 500;
+                    out.air_accel_permille = 1500;
+                    out.max_speed_permille = 800;
+                    out.flags =
+                        motion_out_flags::SUPPRESS_FALL_HOLD | motion_out_flags::SET_LEGS_ANIM;
+                    out.claim_priority = 2; // lower priority than mod 0 -> mod 0 keeps legs_anim
+                    out.legs_anim = 20;
+                },
+            ),
+        )
+        .unwrap();
+
+    let mut tables = sim::components::ModComponentTables::default();
+    let ps = sim::motion::MotionState::standing([0.0; 3], 0.0);
+    let feats = sim::combat::sheet::Rows::<8>::default();
+    let combined = sim::hooks::run_motion_hooks(
+        &hooks,
+        sim::SimId(1),
+        true,
+        false,
+        1000,
+        8,
+        &ps,
+        &Command::default(),
+        &feats,
+        5000,
+        10000,
+        0,
+        || [0.0, 0.0, 1.0],
+        &mut tables,
+    )
+    .expect("combined motion output");
+
+    assert!(
+        saw_default_in_second.load(Ordering::Relaxed),
+        "second motion hook must start from isolated MotionOut::default()"
+    );
+    assert_eq!(combined.accel, [150.0, -25.0, 300.0]);
+    assert_eq!(combined.impulse, [15.0, 0.0, 30.0]);
+    assert_eq!(combined.gravity_permille, 250);
+    assert_eq!(combined.air_accel_permille, 3000);
+    assert_eq!(combined.max_speed_permille, 1200);
+    assert_eq!(
+        combined.flags,
+        motion_out_flags::SUPPRESS_FALL_EVENT
+            | motion_out_flags::SUPPRESS_FALL_HOLD
+            | motion_out_flags::SET_LEGS_ANIM
+    );
+    assert_eq!(
+        combined.legs_anim, 14,
+        "higher claim_priority must win SET_LEGS_ANIM arbitration"
+    );
+}
+
+#[test]
+fn negative_gravity_and_grounded_legs_anim_surviving_footsteps() {
+    use sim::hooks::{CompRowRef, CompWrite, MotionCtx, MotionOut, motion_out_flags};
+
+    // 1. Negative gravity must safely lift an airborne actor without NaN in land().
+    let mut neg_hooks = Hooks::default();
+    neg_hooks
+        .motion
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            Box::new(
+                |_ctx: &MotionCtx,
+                 _rows: &[CompRowRef<'_>],
+                 out: &mut MotionOut,
+                 _w: &mut Vec<CompWrite>| {
+                    out.gravity_permille = -1000;
+                    out.flags = motion_out_flags::LEAVE_GROUND;
+                },
+            ),
+        )
+        .unwrap();
+    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("world");
+    world.set_hooks(neg_hooks);
+    let input = tick_input_for(1, Command::default());
+    let mut snap = world.snapshot();
+    for tick in 1..=30u64 {
+        snap = sim::step(&mut world, tick, &input, 8, StepReason::Authority);
+    }
+    let me = snap.own(Seat(0)).expect("seat 0");
+    assert!(me.position[2].is_finite() && me.velocity[2].is_finite());
+    assert!(
+        me.position[2] > 0.2,
+        "negative gravity must float actor upward, got z={}",
+        me.position[2]
+    );
+
+    // 2. Grounded SET_LEGS_ANIM must survive footsteps() while walking forward.
+    let anim_inair = sim::motion::Anim::BOTH_INAIR1;
+    let mut anim_hooks = Hooks::default();
+    anim_hooks
+        .motion
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            Box::new(
+                move |_ctx: &MotionCtx,
+                      _rows: &[CompRowRef<'_>],
+                      out: &mut MotionOut,
+                      _w: &mut Vec<CompWrite>| {
+                    out.flags =
+                        motion_out_flags::SET_LEGS_ANIM | motion_out_flags::SUPPRESS_FOOTSTEPS;
+                    out.legs_anim = anim_inair.index();
+                },
+            ),
+        )
+        .unwrap();
+    let mut world2 = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("world2");
+    world2.set_hooks(anim_hooks);
+    let walk = tick_input_for(
+        1,
+        Command {
+            forward: 127,
+            ..Command::default()
+        },
+    );
+    let mut snap2 = world2.snapshot();
+    for tick in 1..=10u64 {
+        snap2 = sim::step(&mut world2, tick, &walk, 8, StepReason::Authority);
+    }
+    let me2 = snap2.own(Seat(0)).expect("seat 0");
+    let me2_ps = me2.player.expect("motion state");
+    assert!(me2_ps.ground.is_some(), "actor should remain grounded");
+    assert_eq!(
+        me2_ps.legs.anim, anim_inair,
+        "grounded SET_LEGS_ANIM must not be overwritten by footsteps()"
+    );
+    assert_eq!(
+        me2_ps.footstep_cycle, 0,
+        "SUPPRESS_FOOTSTEPS must prevent footstep cycle advance"
+    );
+}
+
+#[test]
+fn motion_host_gating_positional_feat_mask_and_cc_flags() {
+    use sim::hooks::{CompRowRef, CompWrite, MotionCtx, MotionOut, motion_cc_flags};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen_mask = Arc::new(AtomicU64::new(0));
+    let seen_cc = Arc::new(AtomicU64::new(0));
+    let c = Arc::clone(&calls);
+    let sm = Arc::clone(&seen_mask);
+    let sc = Arc::clone(&seen_cc);
+
+    let mut hooks = Hooks::default();
+    hooks.mod_feat_rows.insert(0, vec![None, Some(42)]);
+    hooks.motion_require_feat.insert(0, Some(42));
+    hooks
+        .motion
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            Box::new(
+                move |ctx: &MotionCtx,
+                      _rows: &[CompRowRef<'_>],
+                      _out: &mut MotionOut,
+                      _w: &mut Vec<CompWrite>| {
+                    c.fetch_add(1, Ordering::Relaxed);
+                    sm.store(ctx.feat_mask, Ordering::Relaxed);
+                    sc.store(u64::from(ctx.cc_flags), Ordering::Relaxed);
+                },
+            ),
+        )
+        .unwrap();
+
+    let mut tables = sim::components::ModComponentTables::default();
+    let ps = sim::motion::MotionState::standing([0.0; 3], 0.0);
+    let empty_feats = sim::combat::sheet::Rows::<8>::default();
+    sim::hooks::run_motion_hooks(
+        &hooks,
+        sim::SimId(1),
+        true,
+        false,
+        1000,
+        8,
+        &ps,
+        &Command::default(),
+        &empty_feats,
+        1000,
+        1000,
+        0,
+        || [0.0, 0.0, 1.0],
+        &mut tables,
+    );
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        0,
+        "motion_require_feat must skip hook completely when actor lacks feat"
+    );
+
+    let mut has_feat = sim::combat::sheet::Rows::<8>::default();
+    has_feat.insert(42);
+    sim::hooks::run_motion_hooks(
+        &hooks,
+        sim::SimId(1),
+        true,
+        false,
+        1000,
+        8,
+        &ps,
+        &Command::default(),
+        &has_feat,
+        1000,
+        1000,
+        motion_cc_flags::STUNNED | motion_cc_flags::GRIPPED,
+        || [0.0, 0.0, 1.0],
+        &mut tables,
+    );
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        seen_mask.load(Ordering::Relaxed),
+        0b10,
+        "unresolved slot 0 must preserve positional bit 1 for slot 1"
+    );
+    assert_eq!(
+        seen_cc.load(Ordering::Relaxed),
+        u64::from(motion_cc_flags::STUNNED | motion_cc_flags::GRIPPED)
+    );
+}
+
+#[test]
+fn client_detects_predicted_mod_component_divergence_and_rolls_back() {
+    use net::handshake::Credentials;
+    use net::link;
+    use net::session::{
+        Cause, Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig,
+    };
+    use net::{NetTime, Peer};
+    use sim::TickRate;
+    use sim::hooks::{CompRowRef, CompWrite, ModHooks, MotionCtx, MotionOut};
+
+    /// Profile hook factory installing:
+    /// - mod 0 (`pred-mod`): exports `kjk_move_tick` + `AllPeers` component `fuel`
+    /// - mod 1 (`auth-mod`): NO `kjk_move_tick` + `AllPeers` component `mark` (authority-only writes)
+    struct TestProfile;
+    impl ModHooks for TestProfile {
+        fn hooks(&self) -> Hooks {
+            let mut hooks = Hooks {
+                components: self.components().to_vec(),
+                ..Hooks::default()
+            };
+            hooks
+                .motion
+                .insert(
+                    HookKey {
+                        priority: 0,
+                        mod_index: 0,
+                        entry: 0,
+                    },
+                    Box::new(
+                        |_ctx: &MotionCtx,
+                         rows: &[CompRowRef<'_>],
+                         _out: &mut MotionOut,
+                         writes: &mut Vec<CompWrite>| {
+                            if rows.is_empty() {
+                                writes.push(CompWrite::Set {
+                                    comp_index: 0,
+                                    bytes: 100u32.to_le_bytes().to_vec(),
+                                });
+                            }
+                        },
+                    ),
+                )
+                .unwrap();
+            hooks
+        }
+        fn digest(&self) -> [u8; 32] {
+            [0x5A; 32]
+        }
+        fn components(&self) -> &[ComponentDescriptor] {
+            static COMPS: std::sync::OnceLock<Vec<ComponentDescriptor>> =
+                std::sync::OnceLock::new();
+            COMPS.get_or_init(|| {
+                vec![
+                    ComponentDescriptor {
+                        mod_id: "pred-mod".into(),
+                        component_id: "fuel".into(),
+                        size: ComponentSize::Fixed(4),
+                        sync: ComponentSync::AllPeers,
+                        mod_index: 0,
+                        local_index: 0,
+                    },
+                    ComponentDescriptor {
+                        mod_id: "auth-mod".into(),
+                        component_id: "mark".into(),
+                        size: ComponentSize::Fixed(4),
+                        sync: ComponentSync::AllPeers,
+                        mod_index: 1,
+                        local_index: 0,
+                    },
+                ]
+            })
+        }
+    }
+
+    let level = Level::arena().with_mods(Some(Arc::new(TestProfile)));
+    let mut world = SimWorld::new(
+        WorldConfig {
+            seed: 7,
+            seats: 2,
+            wanderers: 0,
+            guests: sim::Guests::Avatars,
+            ..WorldConfig::one_seat()
+        },
+        level.clone(),
+    )
+    .expect("world");
+    let initial = world.snapshot();
+
+    let creds = |name: &str| Credentials {
+        build: "pr5-test".into(),
+        games: Vec::new(),
+        name: name.into(),
+        reconnect: None,
+        client_mods: net::handshake::ClientModsSummary::default(),
+    };
+    let host_peer = Peer::Local(0);
+    let guest_peer = Peer::Local(1);
+    let link_cfg = link::Config::default();
+    let mut server = Server::new(
+        ServerConfig {
+            seats: 2,
+            rate: TickRate::default(),
+            every: 1,
+            link: link_cfg,
+            load_wait_us: 30_000_000,
+            secret: [0x33; 32],
+            join_key: None,
+            credentials: creds("host"),
+            stances: Vec::new(),
+            collision: 0,
+            quorum_percent: 100,
+        },
+        LevelRequest::Stage(level.id()),
+    );
+    server.in_process(host_peer);
+    server.stepped(NetTime(0), &TickInput::default(), &initial);
+
+    let mut client = Client::connect(
+        creds("guest"),
+        host_peer,
+        0x7788,
+        NetTime(0),
+        ClientConfig {
+            link: link_cfg,
+            rejoin_us: 0,
+            rebase_every_us: 160_000, // 20 ticks: clears initial join miss, then waits between rewinds
+            ..ClientConfig::default()
+        },
+    )
+    .expect("client connect");
+
+    let mut now_us = 0u64;
+    let pump = |now: NetTime, server: &mut Server, client: &mut Client, level: &Level| {
+        for _ in 0..8 {
+            let mut moved = false;
+            while let Some((_to, pkt)) = client.poll_transmit(now) {
+                server.receive(now, guest_peer, &pkt);
+                moved = true;
+            }
+            while let Some((to, pkt)) = server.poll_transmit(now) {
+                if to == guest_peer {
+                    client.receive(now, host_peer, &pkt);
+                    moved = true;
+                }
+            }
+            while let Some(ev) = client.poll_event() {
+                if let ClientEvent::NeedLevel(_) = ev {
+                    client.provide_level(now, Ok(level.clone()));
+                    moved = true;
+                }
+            }
+            while server.poll_event().is_some() {}
+            if !moved {
+                break;
+            }
+        }
+    };
+
+    for _ in 0..24 {
+        now_us += 8_000;
+        pump(NetTime(now_us), &mut server, &mut client, &level);
+        if client.seat().is_some() && client.next_tick().is_some() {
+            break;
+        }
+    }
+    let seat = client.seat().expect("guest joined");
+    let mut host_tick = initial.tick;
+    let own_id = initial.own(seat).expect("own entity").id;
+
+    // 1. Steady state + authority-only mutation on non-motion `auth-mod:mark`:
+    //    must cause ZERO `Cause::ModComponent` mismatches!
+    for step_idx in 0..32u64 {
+        now_us += 8_000;
+        let now = NetTime(now_us);
+        let _ = client.frame(now, Command::default());
+        pump(now, &mut server, &mut client, &level);
+        if step_idx == 24 {
+            // Mutate non-motion mod's AllPeers table on host only (after initial join rebase).
+            world
+                .mod_components_mut()
+                .set(1, own_id, 999u32.to_le_bytes().to_vec());
+        }
+        host_tick += 1;
+        let input = server.commands_for(host_tick);
+        let snap = sim::step(&mut world, host_tick, &input, 8, StepReason::Authority);
+        server.stepped(now, &input, &snap);
+        pump(now, &mut server, &mut client, &level);
+    }
+    assert_eq!(
+        client.stats().by_cause[Cause::ModComponent as usize],
+        0,
+        "authority-only non-motion AllPeers table must not trigger ModComponent rollback"
+    );
+
+    // 2. Authority mutates predicted-motion `pred-mod:fuel` directly (e.g. EMP drain):
+    //    client MUST detect `Cause::ModComponent`, rewind, and converge to 42!
+    let rewinds_before = client.stats().rewinds;
+    world
+        .mod_components_mut()
+        .set(0, own_id, 42u32.to_le_bytes().to_vec());
+    for _ in 0..16 {
+        now_us += 8_000;
+        let now = NetTime(now_us);
+        let _ = client.frame(now, Command::default());
+        pump(now, &mut server, &mut client, &level);
+        host_tick += 1;
+        let input = server.commands_for(host_tick);
+        let snap = sim::step(&mut world, host_tick, &input, 8, StepReason::Authority);
+        server.stepped(now, &input, &snap);
+        pump(now, &mut server, &mut client, &level);
+    }
+    assert!(
+        client.stats().by_cause[Cause::ModComponent as usize] >= 1,
+        "client must record Cause::ModComponent when predicted AllPeers row diverges; stats={:?}",
+        client.stats().by_cause
+    );
+    assert!(
+        client.stats().rewinds > rewinds_before,
+        "Cause::ModComponent mismatch must trigger a prediction rewind"
+    );
+    let final_frame = client
+        .frame(NetTime(now_us + 8_000), Command::default())
+        .expect("frame");
+    let pred_fuel = final_frame
+        .predicted
+        .current()
+        .mod_components
+        .iter()
+        .find(|s| s.mod_id == "pred-mod" && s.component_id == "fuel")
+        .and_then(|s| s.rows.iter().find(|(id, _)| *id == own_id))
+        .map(|(_, b)| b.clone());
+    assert_eq!(
+        pred_fuel,
+        Some(42u32.to_le_bytes().to_vec()),
+        "rewound prediction must carry host's authoritative mod component value"
+    );
 }

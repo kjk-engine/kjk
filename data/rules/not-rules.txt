@@ -959,6 +959,10 @@ crates/mod_abi/src/lib.rs SUPPRESS_FALL_HOLD  # MotionOut::flags bit suppressing
 crates/mod_abi/src/lib.rs SUPPRESS_FORCE_JUMP  # MotionOut::flags bit suppressing Force Jump while mod flight owns vertical motion, a bit flag
 crates/mod_abi/src/lib.rs SET_TORSO_ANIM  # MotionOut::flags bit overriding torso animation id, a bit flag
 crates/mod_abi/src/lib.rs SET_LEGS_ANIM  # MotionOut::flags bit overriding legs animation id, a bit flag
+crates/mod_abi/src/lib.rs SUPPRESS_FOOTSTEPS  # MotionOut::flags bit suppressing stock footstep sound and gait logic, a bit flag
+crates/mod_abi/src/lib.rs RESTRICTED  # MotionCtx::cc_flags bit indicating crowd-control movement restriction, a bit flag
+crates/mod_abi/src/lib.rs GRIPPED  # MotionCtx::cc_flags bit indicating Force Grip/Choke hold, a bit flag
+crates/mod_abi/src/lib.rs MIN_GRAVITY_PERMILLE  # lower signed host clamp on kjk_move_tick gravity_permille, a sandbox bound
 crates/mod_abi/src/lib.rs MAX_GRAVITY_PERMILLE  # upper host clamp on kjk_move_tick gravity_permille, a sandbox bound
 crates/mod_abi/src/lib.rs MIN_AIR_ACCEL_PERMILLE  # lower host clamp on kjk_move_tick air_accel_permille, a sandbox bound
 crates/mod_abi/src/lib.rs MAX_AIR_ACCEL_PERMILLE  # upper host clamp on kjk_move_tick air_accel_permille, a sandbox bound

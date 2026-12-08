@@ -380,10 +380,13 @@ impl<F: Fn(&ActionCtx, &[u8], &mut EffectCmds) + Send + Sync> ModAction for F {
 /// A predicted per-tick motion hook (`kjk_move_tick`, ABI v5) running in
 /// `Stage::MoveActors` on both authority and client prediction for eligible
 /// actors (seats or entities carrying a row in this mod's `all_peers` tables).
+/// `predict` is a host-side flag used solely to drop discrete notices on
+/// prediction ticks; guests never observe it.
 pub trait MotionHook: Send + Sync {
     fn on_motion(
         &self,
         ctx: &MotionCtx,
+        predict: bool,
         comp_rows: &[CompRowRef<'_>],
         out: &mut MotionOut,
         comp_writes: &mut Vec<CompWrite>,
@@ -400,6 +403,7 @@ impl<F: Fn(&MotionCtx, &[CompRowRef<'_>], &mut MotionOut, &mut Vec<CompWrite>) +
     fn on_motion(
         &self,
         ctx: &MotionCtx,
+        _predict: bool,
         comp_rows: &[CompRowRef<'_>],
         out: &mut MotionOut,
         comp_writes: &mut Vec<CompWrite>,

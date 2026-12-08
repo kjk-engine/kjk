@@ -699,6 +699,8 @@ fn section(module: &str) -> WasmSection {
         hooks: vec![("kjk_on_damage".to_string(), 0)],
         rules: vec!["saber_bonus".to_string()],
         rows: vec![("spells".to_string(), "SITH_BLEED".to_string())],
+        motion_require_feat: None,
+        motion_require_component: None,
     }
 }
 

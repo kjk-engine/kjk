@@ -551,14 +551,33 @@ impl ModComponentTables {
         let Some(desc) = self.descriptors.get(table_idx) else {
             return;
         };
-        let valid = desc.size.matches_len(bytes.len());
-        if !valid {
+        if !desc.size.matches_len(bytes.len()) {
             return;
         }
         let table = &mut self.tables[table_idx];
         match table.binary_search_by_key(&entity, |(id, _)| *id) {
             Ok(pos) => table[pos].1 = bytes,
             Err(pos) => table.insert(pos, (entity, bytes)),
+        }
+    }
+
+    /// Overwrites an existing row in place (reusing its `Vec<u8>` buffer) or
+    /// inserts a new row when `entity` does not yet have one.
+    pub fn set_slice(&mut self, table_idx: usize, entity: SimId, bytes: &[u8]) {
+        let Some(desc) = self.descriptors.get(table_idx) else {
+            return;
+        };
+        if !desc.size.matches_len(bytes.len()) {
+            return;
+        }
+        let table = &mut self.tables[table_idx];
+        match table.binary_search_by_key(&entity, |(id, _)| *id) {
+            Ok(pos) => {
+                let slot = &mut table[pos].1;
+                slot.clear();
+                slot.extend_from_slice(bytes);
+            }
+            Err(pos) => table.insert(pos, (entity, bytes.to_vec())),
         }
     }
 
@@ -735,7 +754,7 @@ impl ModComponentTables {
                 continue;
             }
             match write {
-                CompWrite::Set { bytes, .. } => self.set(table_idx, target, bytes.clone()),
+                CompWrite::Set { bytes, .. } => self.set_slice(table_idx, target, bytes),
                 CompWrite::Remove { .. } => self.remove(table_idx, target),
             }
         }
@@ -747,7 +766,7 @@ impl ModComponentTables {
             match write {
                 CompWrite::Set { comp_index, bytes } => {
                     if let Some(table_idx) = self.index_of(mod_index, *comp_index) {
-                        self.set(table_idx, target, bytes.clone());
+                        self.set_slice(table_idx, target, bytes);
                     }
                 }
                 CompWrite::Remove { comp_index } => {
@@ -757,6 +776,33 @@ impl ModComponentTables {
                 }
             }
         }
+    }
+
+    /// Computes a canonical 64-bit BLAKE3 digest over `entity`'s `AllPeers`
+    /// rows belonging to any mod in `mod_ids`. Matches [`hash_entity_sections`]
+    /// identically so prediction history and authority snapshots can be compared
+    /// in O(1) without allocating a full `Snapshot`.
+    pub fn hash_entity_all_peers(&self, entity: SimId, mod_ids: &[String]) -> u64 {
+        if mod_ids.is_empty() {
+            return 0;
+        }
+        let mut rows: Vec<(&str, &str, &[u8])> = Vec::new();
+        for (desc, table) in self.descriptors.iter().zip(&self.tables) {
+            if desc.sync != ComponentSync::AllPeers
+                || table.is_empty()
+                || !mod_ids.iter().any(|id| id == &desc.mod_id)
+            {
+                continue;
+            }
+            if let Ok(pos) = table.binary_search_by_key(&entity, |(id, _)| *id) {
+                rows.push((
+                    desc.mod_id.as_str(),
+                    desc.component_id.as_str(),
+                    table[pos].1.as_slice(),
+                ));
+            }
+        }
+        hash_canonical_entity_rows(&mut rows)
     }
 
     /// Copies rows of `table_idx` into mutable buffers for `ComponentTick`.
@@ -811,4 +857,52 @@ impl ModComponentTables {
             }
         }
     }
+}
+
+/// Computes a canonical 64-bit BLAKE3 digest over `entity`'s rows in `sections`
+/// belonging to any mod in `mod_ids`. Matches
+/// [`ModComponentTables::hash_entity_all_peers`] byte-for-byte.
+pub fn hash_entity_sections(
+    sections: &[ComponentSection],
+    entity: SimId,
+    mod_ids: &[String],
+) -> u64 {
+    if mod_ids.is_empty() || sections.is_empty() {
+        return 0;
+    }
+    let mut rows: Vec<(&str, &str, &[u8])> = Vec::new();
+    for section in sections {
+        if !mod_ids.iter().any(|id| id == &section.mod_id) {
+            continue;
+        }
+        if let Ok(pos) = section.rows.binary_search_by_key(&entity, |(id, _)| *id) {
+            rows.push((
+                section.mod_id.as_str(),
+                section.component_id.as_str(),
+                section.rows[pos].1.as_slice(),
+            ));
+        }
+    }
+    hash_canonical_entity_rows(&mut rows)
+}
+
+fn hash_canonical_entity_rows(rows: &mut [(&str, &str, &[u8])]) -> u64 {
+    if rows.is_empty() {
+        return 0;
+    }
+    rows.sort_unstable_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-pred-comp-v1\0");
+    for &(mod_id, comp_id, bytes) in rows.iter() {
+        hasher.update(mod_id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(comp_id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(&(bytes.len() as u32).to_le_bytes());
+        hasher.update(bytes);
+    }
+    let digest = hasher.finalize();
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&digest.as_bytes()[..8]);
+    u64::from_le_bytes(out)
 }

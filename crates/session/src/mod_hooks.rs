@@ -605,6 +605,20 @@ pub fn wasm_meta_digest(mods: &[WasmMod]) -> [u8; 32] {
             hasher.update(&(label.len() as u64).to_le_bytes());
             hasher.update(label.as_bytes());
         }
+        if let Some(feat) = &m.section.motion_require_feat {
+            hasher.update(&[1]);
+            hasher.update(&(feat.len() as u64).to_le_bytes());
+            hasher.update(feat.as_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
+        if let Some(comp) = &m.section.motion_require_component {
+            hasher.update(&[1]);
+            hasher.update(&(comp.len() as u64).to_le_bytes());
+            hasher.update(comp.as_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
     }
     *hasher.finalize().as_bytes()
 }
@@ -636,7 +650,9 @@ pub struct ProfileMods {
     input_ranges: Vec<ModInputRange>,
     pause_actions: Vec<(u16, u16)>,
     components: Vec<ComponentDescriptor>,
-    mod_feat_rows: std::collections::BTreeMap<u32, Vec<u16>>,
+    mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
+    motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
+    motion_require_component: std::collections::BTreeMap<u32, u16>,
     #[cfg(feature = "wasm-mods")]
     modules: Vec<Module>,
 }
@@ -738,16 +754,30 @@ pub fn hooks_of_full(
     let pause_actions = inputs.pause_actions.clone();
     let components = components.to_vec();
     let mut mod_feat_rows = std::collections::BTreeMap::new();
+    let mut motion_require_feat = std::collections::BTreeMap::new();
+    let mut motion_require_component = std::collections::BTreeMap::new();
     for wasm in mods {
-        let feat_rows: Vec<u16> = wasm
+        let feat_rows: Vec<Option<u16>> = wasm
             .section
             .rows
             .iter()
             .filter(|(table, _)| table.eq_ignore_ascii_case("feat"))
-            .filter_map(|(table, label)| rows(table, label))
+            .map(|(table, label)| rows(table, label))
             .collect();
         if !feat_rows.is_empty() {
             mod_feat_rows.insert(wasm.load_index, feat_rows);
+        }
+        if let Some(feat_label) = &wasm.section.motion_require_feat {
+            motion_require_feat.insert(wasm.load_index, rows("feat", feat_label));
+        }
+        if let Some(comp_id) = &wasm.section.motion_require_component
+            && let Some(desc) = components.iter().find(|d| {
+                d.mod_index == wasm.load_index
+                    && d.component_id == *comp_id
+                    && d.sync == ComponentSync::AllPeers
+            })
+        {
+            motion_require_component.insert(wasm.load_index, desc.local_index);
         }
     }
     #[cfg(feature = "wasm-mods")]
@@ -760,6 +790,8 @@ pub fn hooks_of_full(
                 pause_actions,
                 components,
                 mod_feat_rows,
+                motion_require_feat,
+                motion_require_component,
                 modules,
             });
         }
@@ -782,6 +814,8 @@ pub fn hooks_of_full(
             pause_actions,
             components,
             mod_feat_rows,
+            motion_require_feat,
+            motion_require_component,
             modules,
         })
     }
@@ -796,6 +830,8 @@ pub fn hooks_of_full(
                 pause_actions,
                 components,
                 mod_feat_rows,
+                motion_require_feat,
+                motion_require_component,
             }),
         }
     }
@@ -814,6 +850,8 @@ impl ModHooks for ProfileMods {
             pause_actions: self.pause_actions.iter().copied().collect(),
             components: self.components.clone(),
             mod_feat_rows: self.mod_feat_rows.clone(),
+            motion_require_feat: self.motion_require_feat.clone(),
+            motion_require_component: self.motion_require_component.clone(),
             ..Default::default()
         };
         #[cfg(feature = "wasm-mods")]

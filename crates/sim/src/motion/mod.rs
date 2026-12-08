@@ -788,6 +788,12 @@ impl Move<'_, '_> {
 
         if !dead {
             self.weapon_step();
+            let suppress_footsteps = self.motion_out().is_some_and(|mo| {
+                mo.flags & crate::hooks::motion_out_flags::SUPPRESS_FOOTSTEPS != 0
+            });
+            if !suppress_footsteps {
+                self.footsteps();
+            }
             if let Some(mo) = self.motion_out() {
                 use crate::hooks::motion_out_flags;
                 if mo.flags & motion_out_flags::SET_LEGS_ANIM != 0
@@ -803,7 +809,6 @@ impl Move<'_, '_> {
                         .play(self.ps, Parts::UPPER, anim, play_flags::OVER_ANY);
                 }
             }
-            self.footsteps();
         } else if let Some(arms) = self.arms.as_mut() {
             // A dead body keeps no camera turn, so a body brought back to
             // life starts with no aim.
@@ -1204,7 +1209,7 @@ impl Move<'_, '_> {
         let rise = self.ps.origin[2] - self.origin_before[2];
         let v0 = self.velocity_before[2];
         let g = -self.effective_gravity();
-        let impact = if g.abs() < 1e-3 {
+        let impact = if g >= -1e-3 {
             v0
         } else {
             let half = g / 2.0;

@@ -744,6 +744,12 @@ pub struct WasmSection {
     /// The rows that the host passes to `init_post_load` after the rules, in
     /// this order, each as a table and a label (`spells.SITH_BLEED`).
     pub rows: Vec<(String, String)>,
+    /// Optional `feat.2da` label required on an actor before the host calls
+    /// `kjk_move_tick` (zero WASM calls for actors lacking the feat).
+    pub motion_require_feat: Option<String>,
+    /// Optional component ID declared in `[components.<id>]` required on an
+    /// actor before the host calls `kjk_move_tick`.
+    pub motion_require_component: Option<String>,
 }
 
 impl WasmSection {
@@ -771,16 +777,23 @@ impl WasmSection {
         id: &str,
         find: &dyn Fn(&str, &str) -> Option<usize>,
     ) -> Result<(), String> {
-        match self
+        if let Some((table, label)) = self
             .rows
             .iter()
             .find(|(table, label)| find(table, label).is_none())
         {
-            Some((table, label)) => Err(format!(
+            return Err(format!(
                 "{id}: `[wasm].rows` lists the row `{table}.{label}`, and the table {table}.2da has no row with the label {label} with this profile's mods. The module would get NaN for it."
-            )),
-            None => Ok(()),
+            ));
         }
+        if let Some(feat_label) = &self.motion_require_feat
+            && find("feat", feat_label).is_none()
+        {
+            return Err(format!(
+                "{id}: `[wasm].motion_require_feat` names `{feat_label}`, and feat.2da has no row with that label with this profile's mods."
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -1034,6 +1047,17 @@ impl ModManifest {
             _ => {}
         }
 
+        if let Some(wasm_sec) = &wasm
+            && let Some(req_comp) = &wasm_sec.motion_require_component
+            && !components
+                .iter()
+                .any(|c| c.id == *req_comp && c.sync == ModComponentSync::AllPeers)
+        {
+            return Err(format!(
+                "mod.toml `[wasm].motion_require_component` names {req_comp:?}, which is not a declared `all_peers` component in `[components]`"
+            ));
+        }
+
         let view_wasm = match doc.get("view_wasm") {
             None => None,
             Some(item) => Some(view_wasm_section(item)?),
@@ -1132,7 +1156,15 @@ fn wasm_section(item: &Item) -> Result<WasmSection, String> {
         .as_table_like()
         .ok_or_else(|| "mod.toml `[wasm]` must be a table".to_string())?;
     for (key, _) in tbl.iter() {
-        if !matches!(key, "module" | "hooks" | "rules" | "rows") {
+        if !matches!(
+            key,
+            "module"
+                | "hooks"
+                | "rules"
+                | "rows"
+                | "motion_require_feat"
+                | "motion_require_component"
+        ) {
             return Err(format!("unknown key `{key}` in `[wasm]`"));
         }
     }
@@ -1181,11 +1213,45 @@ fn wasm_section(item: &Item) -> Result<WasmSection, String> {
             rules.len() + rows.len()
         ));
     }
+    let motion_require_feat = match tbl.get("motion_require_feat") {
+        None => None,
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| {
+                    "mod.toml `[wasm].motion_require_feat` must be a string".to_string()
+                })?
+                .trim();
+            if s.is_empty() {
+                return Err("mod.toml `[wasm].motion_require_feat` must be non-empty".to_string());
+            }
+            Some(s.to_string())
+        }
+    };
+    let motion_require_component = match tbl.get("motion_require_component") {
+        None => None,
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| {
+                    "mod.toml `[wasm].motion_require_component` must be a string".to_string()
+                })?
+                .trim();
+            if s.is_empty() {
+                return Err(
+                    "mod.toml `[wasm].motion_require_component` must be non-empty".to_string(),
+                );
+            }
+            Some(s.to_string())
+        }
+    };
     Ok(WasmSection {
         module,
         hooks,
         rules,
         rows,
+        motion_require_feat,
+        motion_require_component,
     })
 }
 

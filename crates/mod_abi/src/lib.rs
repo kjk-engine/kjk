@@ -249,22 +249,23 @@ pub unsafe fn damage_comp<'a>(
 
 /// Appends a component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`) to an
 /// output trailer starting at `count_off` (e.g. `size_of::<DamageMod>()`,
-/// `size_of::<EffectCmds>()`, or `size_of::<MotionOut>()`). Returns `true` if
-/// the write fit within `output_len`.
+/// `size_of::<EffectCmds>()`, or `size_of::<MotionOut>()`). Returns `Some(end)`
+/// with the byte offset immediately after the appended write on success, or
+/// `None` if it did not fit within `output_len`.
 ///
 /// # Safety
 /// `output` must point to at least `output_len` writable bytes.
-pub unsafe fn push_comp_write_at(
+pub unsafe fn push_comp_write_at_end(
     output: *mut u8,
     output_len: u32,
     count_off: usize,
     comp_index: u16,
     op: u8,
     bytes: &[u8],
-) -> bool {
+) -> Option<usize> {
     let cap = output_len as usize;
     if count_off + 4 > cap {
-        return false;
+        return None;
     }
     // SAFETY: `count_off + 4 <= cap`.
     let count = unsafe { output.add(count_off).cast::<u32>().read_unaligned() };
@@ -272,7 +273,7 @@ pub unsafe fn push_comp_write_at(
     let hdr_size = core::mem::size_of::<CompWriteHeader>();
     for _ in 0..count {
         if pos + hdr_size > cap {
-            return false;
+            return None;
         }
         let hdr = unsafe { output.add(pos).cast::<CompWriteHeader>().read_unaligned() };
         pos += hdr_size + wasm::align4(usize::from(hdr.len));
@@ -284,7 +285,7 @@ pub unsafe fn push_comp_write_at(
     };
     let padded = wasm::align4(payload_len);
     if pos + hdr_size + padded > cap {
-        return false;
+        return None;
     }
     let hdr = CompWriteHeader {
         comp_index,
@@ -310,7 +311,27 @@ pub unsafe fn push_comp_write_at(
             .cast::<u32>()
             .write_unaligned(count + 1);
     }
-    true
+    Some(pos + padded)
+}
+
+/// Appends a component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`) to an
+/// output trailer starting at `count_off` (e.g. `size_of::<DamageMod>()`,
+/// `size_of::<EffectCmds>()`, or `size_of::<MotionOut>()`). Returns `true` if
+/// the write fit within `output_len`.
+///
+/// # Safety
+/// `output` must point to at least `output_len` writable bytes.
+pub unsafe fn push_comp_write_at(
+    output: *mut u8,
+    output_len: u32,
+    count_off: usize,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> bool {
+    unsafe {
+        push_comp_write_at_end(output, output_len, count_off, comp_index, op, bytes).is_some()
+    }
 }
 
 /// Appends a target component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
@@ -340,6 +361,36 @@ pub unsafe fn push_damage_comp_write(
 }
 
 /// Appends an actor component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
+/// to the `kjk_move_tick` output trailer (at `MotionOut::writes_offset`,
+/// falling back to `size_of::<MotionOut>()`), returning the byte offset
+/// immediately after the appended write so a trailing notice block can be
+/// placed without manual size arithmetic.
+///
+/// # Safety
+/// `output` must be the pointer and `output_len` the capacity passed by the
+/// host to `kjk_move_tick`.
+pub unsafe fn push_motion_comp_write_end(
+    output: *mut u8,
+    output_len: u32,
+    comp_index: u16,
+    op: u8,
+    bytes: &[u8],
+) -> Option<usize> {
+    let cap = output_len as usize;
+    let count_off = if cap >= 4 {
+        let off = usize::from(unsafe { output.add(2).cast::<u16>().read_unaligned() });
+        if off >= core::mem::size_of::<MotionOut>() && off.is_multiple_of(4) {
+            off
+        } else {
+            core::mem::size_of::<MotionOut>()
+        }
+    } else {
+        core::mem::size_of::<MotionOut>()
+    };
+    unsafe { push_comp_write_at_end(output, output_len, count_off, comp_index, op, bytes) }
+}
+
+/// Appends an actor component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
 /// to the `kjk_move_tick` output trailer (after `MotionOut`).
 ///
 /// # Safety
@@ -352,16 +403,7 @@ pub unsafe fn push_motion_comp_write(
     op: u8,
     bytes: &[u8],
 ) -> bool {
-    unsafe {
-        push_comp_write_at(
-            output,
-            output_len,
-            core::mem::size_of::<MotionOut>(),
-            comp_index,
-            op,
-            bytes,
-        )
-    }
+    unsafe { push_motion_comp_write_end(output, output_len, comp_index, op, bytes).is_some() }
 }
 
 /// Appends an actor component write (`COMP_WRITE_SET` or `COMP_WRITE_REMOVE`)
@@ -918,8 +960,9 @@ impl MoveMod {
 /// Clamping bounds for [`MotionOut`].
 pub const MAX_MOTION_ACCEL: f32 = 4000.0;
 pub const MAX_MOTION_IMPULSE: f32 = 1500.0;
-pub const MAX_GRAVITY_PERMILLE: u32 = 2000;
-pub const MIN_AIR_ACCEL_PERMILLE: u32 = 1000;
+pub const MIN_GRAVITY_PERMILLE: i32 = -2000;
+pub const MAX_GRAVITY_PERMILLE: i32 = 2000;
+pub const MIN_AIR_ACCEL_PERMILLE: u32 = 0;
 pub const MAX_AIR_ACCEL_PERMILLE: u32 = 10_000;
 pub const MIN_MAX_SPEED_PERMILLE: u32 = 250;
 pub const MAX_MAX_SPEED_PERMILLE: u32 = 3000;
@@ -938,52 +981,118 @@ pub mod motion_out_flags {
     pub const SET_LEGS_ANIM: u32 = 1 << 4;
     /// Applies `MotionOut::torso_anim` if valid.
     pub const SET_TORSO_ANIM: u32 = 1 << 5;
+    /// Skips the engine's `footsteps()` gait pass on this tick.
+    pub const SUPPRESS_FOOTSTEPS: u32 = 1 << 6;
 }
 
-/// Input to the predicted per-tick motion hook `kjk_move_tick` (96 bytes,
-/// align 8). Followed by `comp_count` packed `CompHeader` + 4-byte-aligned
+/// Crowd-control and traversal restriction flags in [`MotionCtx::cc_flags`].
+pub mod motion_cc_flags {
+    /// Actor is stunned or immobilized by a Force power or script status.
+    pub const STUNNED: u16 = 1 << 0;
+    /// Actor is knocked down or getting up (`SaberState::floored`).
+    pub const FLOORED: u16 = 1 << 1;
+    /// Actor is held by Force Grip (`ForceState::gripped_by`).
+    pub const GRIPPED: u16 = 1 << 2;
+    /// Actor is in a restricted/non-combat traversal zone (e.g. spacesuit/seafloor) or scene-held.
+    pub const RESTRICTED: u16 = 1 << 3;
+}
+
+/// Input to the predicted per-tick motion hook `kjk_move_tick` (120 bytes,
+/// align 8). Starts with a self-describing `(struct_size, comp_offset)` header
+/// so future fields can be appended without breaking existing guests. Followed
+/// at `comp_offset` by `comp_count` packed `CompHeader` + 4-byte-aligned
 /// `all_peers` component rows for `entity`.
+///
+/// Guests are never told whether the host is executing on authority or client
+/// prediction so prediction and authority remain bit-identical.
 ///
 /// Note: `sim::motion` rounds entity velocity with `f32::round_ties_even` at
 /// the end of every 125 Hz tick (`8 ms`). Accelerations below ~62 units/s²
 /// round to 0; use `gravity_permille` (e.g. `0..=150`) to hover cleanly.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionCtx {
+    pub struct_size: u16,
+    pub comp_offset: u16,
+    pub cc_flags: u16,
+    pub motion_flags: u16,
     pub now_ms: u64,
     pub mod_inputs: u64,
     pub feat_mask: u64,
     pub origin: [f32; 3],
     pub velocity: [f32; 3],
     pub view: [f32; 3],
+    pub ground_normal: [f32; 3],
     pub takeoff_z: f32,
     pub gravity: f32,
     pub run_speed: f32,
     pub dt_ms: u32,
     pub entity: u32,
-    pub motion_flags: u16,
+    pub fp: i32,
+    pub max_fp: i32,
     pub buttons: u16,
     pub holds: u8,
     pub grounded: u8,
     pub forward: i8,
     pub right: i8,
     pub up: i8,
-    pub is_predict: u8,
     pub comp_count: u8,
-    pub pad0: u8,
-    pub pad1: u32,
+    pub pad: u32,
 }
 
-/// Output of the predicted per-tick motion hook `kjk_move_tick` (48 bytes,
-/// align 4). May be followed by a `u32` component write count +
-/// `CompWriteHeader` records and/or an ABI v4+ `NOTICE_TRAILER_MAGIC` block
-/// (notices are emitted only on authority steps and dropped during prediction).
+impl Default for MotionCtx {
+    #[inline]
+    fn default() -> Self {
+        let size = core::mem::size_of::<MotionCtx>() as u16;
+        MotionCtx {
+            struct_size: size,
+            comp_offset: size,
+            cc_flags: 0,
+            motion_flags: 0,
+            now_ms: 0,
+            mod_inputs: 0,
+            feat_mask: 0,
+            origin: [0.0; 3],
+            velocity: [0.0; 3],
+            view: [0.0; 3],
+            ground_normal: [0.0; 3],
+            takeoff_z: 0.0,
+            gravity: 0.0,
+            run_speed: 0.0,
+            dt_ms: 0,
+            entity: 0,
+            fp: 0,
+            max_fp: 0,
+            buttons: 0,
+            holds: 0,
+            grounded: 0,
+            forward: 0,
+            right: 0,
+            up: 0,
+            comp_count: 0,
+            pad: 0,
+        }
+    }
+}
+
+/// Output of the predicted per-tick motion hook `kjk_move_tick` (56 bytes,
+/// align 4). Starts with a self-describing header (`struct_size`,
+/// `writes_offset`, `notices_offset`, `claim_priority`). May be followed at
+/// `writes_offset` by a `u32` component write count + `CompWriteHeader`
+/// records and/or an ABI v4+ `NOTICE_TRAILER_MAGIC` block (notices are emitted
+/// only on authority steps and dropped automatically by the host during
+/// prediction).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MotionOut {
+    pub struct_size: u16,
+    pub writes_offset: u16,
+    pub notices_offset: u16,
+    pub claim_priority: u8,
+    pub pad_hdr: u8,
     pub accel: [f32; 3],
     pub impulse: [f32; 3],
-    pub gravity_permille: u32,
+    pub gravity_permille: i32,
     pub air_accel_permille: u32,
     pub max_speed_permille: u32,
     pub flags: u32,
@@ -995,7 +1104,13 @@ pub struct MotionOut {
 impl Default for MotionOut {
     #[inline]
     fn default() -> Self {
+        let size = core::mem::size_of::<MotionOut>() as u16;
         MotionOut {
+            struct_size: size,
+            writes_offset: size,
+            notices_offset: 0,
+            claim_priority: 0,
+            pad_hdr: 0,
             accel: [0.0; 3],
             impulse: [0.0; 3],
             gravity_permille: 1000,
@@ -1020,7 +1135,17 @@ impl MotionOut {
                 0.0
             }
         };
+        let size = core::mem::size_of::<MotionOut>() as u16;
         MotionOut {
+            struct_size: size,
+            writes_offset: if self.writes_offset >= size {
+                self.writes_offset
+            } else {
+                size
+            },
+            notices_offset: self.notices_offset,
+            claim_priority: self.claim_priority,
+            pad_hdr: 0,
             accel: [
                 clamp_f(self.accel[0], MAX_MOTION_ACCEL),
                 clamp_f(self.accel[1], MAX_MOTION_ACCEL),
@@ -1031,14 +1156,16 @@ impl MotionOut {
                 clamp_f(self.impulse[1], MAX_MOTION_IMPULSE),
                 clamp_f(self.impulse[2], MAX_MOTION_IMPULSE),
             ],
-            gravity_permille: self.gravity_permille.min(MAX_GRAVITY_PERMILLE),
+            gravity_permille: self
+                .gravity_permille
+                .clamp(MIN_GRAVITY_PERMILLE, MAX_GRAVITY_PERMILLE),
             air_accel_permille: self
                 .air_accel_permille
                 .clamp(MIN_AIR_ACCEL_PERMILLE, MAX_AIR_ACCEL_PERMILLE),
             max_speed_permille: self
                 .max_speed_permille
                 .clamp(MIN_MAX_SPEED_PERMILLE, MAX_MAX_SPEED_PERMILLE),
-            flags: self.flags & 0x3F,
+            flags: self.flags & 0x7F,
             legs_anim: self.legs_anim,
             torso_anim: self.torso_anim,
             pad: 0,
@@ -1058,7 +1185,8 @@ impl MotionOut {
 }
 
 /// Finds a read-only component row for `(entity, comp_index)` in a
-/// `kjk_move_tick` input buffer.
+/// `kjk_move_tick` input buffer, respecting `MotionCtx::comp_offset` so guests
+/// remain forward-compatible with future `MotionCtx` extensions.
 ///
 /// # Safety
 /// `input` must be the pointer and `input_len` the length passed by the host
@@ -1069,16 +1197,19 @@ pub unsafe fn motion_comp<'a>(
     entity: u32,
     comp_index: u16,
 ) -> Option<&'a [u8]> {
-    unsafe {
-        find_comp(
-            input,
-            core::mem::size_of::<MotionCtx>(),
-            input_len as usize,
-            entity,
-            comp_index,
-        )
-    }
+    let total = input_len as usize;
+    let offset = if total >= 4 {
+        let hdr_off = usize::from(unsafe { input.add(2).cast::<u16>().read_unaligned() });
+        if hdr_off > 0 && hdr_off <= total {
+            hdr_off
+        } else {
+            core::mem::size_of::<MotionCtx>()
+        }
+    } else {
+        core::mem::size_of::<MotionCtx>()
+    };
+    unsafe { find_comp(input, offset, total, entity, comp_index) }
 }
 
-const _: () = assert!(size_of::<MotionCtx>() == 96 && align_of::<MotionCtx>() == 8);
-const _: () = assert!(size_of::<MotionOut>() == 48 && align_of::<MotionOut>() == 4);
+const _: () = assert!(size_of::<MotionCtx>() == 120 && align_of::<MotionCtx>() == 8);
+const _: () = assert!(size_of::<MotionOut>() == 56 && align_of::<MotionOut>() == 4);

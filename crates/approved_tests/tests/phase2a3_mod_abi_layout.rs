@@ -90,15 +90,17 @@ fn value_types_keep_their_layout() {
         layout!(ActionCtx, 32, 8, [
             now_ms: 0, inputs: 8, actor: 16, target: 20, tag: 24, payload_len: 26, reserved: 28,
         ]),
-        layout!(MotionCtx, 96, 8, [
-            now_ms: 0, mod_inputs: 8, feat_mask: 16, origin: 24, velocity: 36, view: 48,
-            takeoff_z: 60, gravity: 64, run_speed: 68, dt_ms: 72, entity: 76, motion_flags: 80,
-            buttons: 82, holds: 84, grounded: 85, forward: 86, right: 87, up: 88, is_predict: 89,
-            comp_count: 90, pad0: 91, pad1: 92,
+        layout!(MotionCtx, 120, 8, [
+            struct_size: 0, comp_offset: 2, cc_flags: 4, motion_flags: 6, now_ms: 8,
+            mod_inputs: 16, feat_mask: 24, origin: 32, velocity: 44, view: 56,
+            ground_normal: 68, takeoff_z: 80, gravity: 84, run_speed: 88, dt_ms: 92,
+            entity: 96, fp: 100, max_fp: 104, buttons: 108, holds: 110, grounded: 111,
+            forward: 112, right: 113, up: 114, comp_count: 115, pad: 116,
         ]),
-        layout!(MotionOut, 48, 4, [
-            accel: 0, impulse: 12, gravity_permille: 24, air_accel_permille: 28,
-            max_speed_permille: 32, flags: 36, legs_anim: 40, torso_anim: 42, pad: 44,
+        layout!(MotionOut, 56, 4, [
+            struct_size: 0, writes_offset: 2, notices_offset: 4, claim_priority: 6, pad_hdr: 7,
+            accel: 8, impulse: 20, gravity_permille: 32, air_accel_permille: 36,
+            max_speed_permille: 40, flags: 44, legs_anim: 48, torso_anim: 50, pad: 52,
         ]),
         layout!(ViewEntityExt, 40, 4, [
             id: 0, aim_pos: 4, velocity: 16, saber_style: 28, saber_lit: 29, grounded: 30,

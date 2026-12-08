@@ -154,11 +154,39 @@ pub struct Hooks {
     /// `during_pause = true` in `mod.toml`.
     pub pause_actions: std::collections::BTreeSet<(u16, u16)>,
     /// Resolved `feat.2da` row indices for each mod's `[wasm].rows` entries
-    /// (table == `"feat"`), keyed by `mod_index`, used to build `MotionCtx::feat_mask`.
-    pub mod_feat_rows: std::collections::BTreeMap<u32, Vec<u16>>,
+    /// (table == `"feat"`), keyed by `mod_index`, preserving positional bit
+    /// slots (`None` when a feat label was unresolved) for `MotionCtx::feat_mask`.
+    pub mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
+    /// Optional host-side feat gate for `kjk_move_tick` (`[wasm].motion_require_feat`).
+    /// When present for `mod_index`, actors lacking that feat row skip WASM entirely.
+    pub motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
+    /// Optional host-side `AllPeers` component gate for `kjk_move_tick`
+    /// (`[wasm].motion_require_component`), storing the component's `local_index`.
+    pub motion_require_component: std::collections::BTreeMap<u32, u16>,
 }
 
 impl Hooks {
+    /// Sorted, deduplicated mod IDs that both register a `kjk_move_tick`
+    /// motion hook and declare at least one `AllPeers` component. Prediction
+    /// rollback hashing tracks only these tables so authority-only damage/buff
+    /// components never trigger false rollbacks.
+    pub fn predicted_motion_mod_ids(&self) -> Vec<String> {
+        if self.motion.is_empty() || self.components.is_empty() {
+            return Vec::new();
+        }
+        let motion_mods: std::collections::BTreeSet<u32> =
+            self.motion.keys().map(|k| k.mod_index).collect();
+        let mut ids: Vec<String> = self
+            .components
+            .iter()
+            .filter(|d| d.sync == ComponentSync::AllPeers && motion_mods.contains(&d.mod_index))
+            .map(|d| d.mod_id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// Whether no list has a hook.
     pub fn is_empty(&self) -> bool {
         self.damage.is_empty()
@@ -877,9 +905,16 @@ pub fn run_power(
 }
 
 /// Runs predicted per-tick `MotionHook`s for one actor just before
-/// `motion::move_body_with_rules` (`world::movement`). Skips each hook when the
-/// actor is neither player-controlled (`is_seat`) nor present in that mod's
-/// `all_peers` component tables, keeping idle NPCs at zero cost.
+/// `motion::move_body_with_rules` (`world::movement`). Skips each hook on the
+/// host when its declared `motion_require_feat` or `motion_require_component`
+/// gate is not satisfied, or when the actor is neither player-controlled
+/// (`is_seat`) nor present in that mod's `all_peers` component tables.
+///
+/// Each hook executes in isolation starting from `MotionOut::default()`, and
+/// the host deterministically aggregates all hook outputs (summing accelerations
+/// and impulses, multiplying permille factors, ORing non-animation flags, and
+/// arbitrating animation overrides by `(claim_priority, HookKey)`), clamping
+/// once at the end.
 #[allow(clippy::too_many_arguments)]
 pub fn run_motion_hooks(
     hooks: &Hooks,
@@ -891,63 +926,153 @@ pub fn run_motion_hooks(
     ps: &crate::motion::MotionState,
     cmd: &crate::input::Command,
     feats: &crate::combat::sheet::Rows<8>,
+    fp: i32,
+    max_fp: i32,
+    cc_flags: u16,
+    mut ground_normal: impl FnMut() -> [f32; 3],
     components: &mut crate::components::ModComponentTables,
 ) -> Option<MotionOut> {
     if hooks.motion.is_empty() {
         return None;
     }
-    let mut acc = MotionOut::default();
     let mut ran = false;
+    let mut accel_sum = [0.0f32; 3];
+    let mut impulse_sum = [0.0f32; 3];
+    let mut grav_prod: i64 = 1000;
+    let mut air_prod: u64 = 1000;
+    let mut speed_prod: u64 = 1000;
+    let mut flags_or: u32 = 0;
+    let mut best_legs: Option<(u8, HookKey, u16)> = None;
+    let mut best_torso: Option<(u8, HookKey, u16)> = None;
+    let mut cached_normal: Option<[f32; 3]> = None;
     let mut comp_writes = Vec::new();
-    for (key, hook) in hooks.motion.keyed() {
-        let has_row = components.has_all_peers_row_for_mod(key.mod_index, id);
-        if !is_seat && !has_row {
-            continue;
-        }
-        let mut feat_mask = 0u64;
-        if let Some(rows) = hooks.mod_feat_rows.get(&key.mod_index) {
-            for (bit, &row) in rows.iter().take(64).enumerate() {
-                if feats.has(row) {
-                    feat_mask |= 1u64 << bit;
+    let mut pending_writes: Vec<(u32, Vec<CompWrite>)> = Vec::new();
+    {
+        let mut comp_rows = Vec::new();
+        for (key, hook) in hooks.motion.keyed() {
+            if let Some(req_feat) = hooks.motion_require_feat.get(&key.mod_index)
+                && !req_feat.is_some_and(|row| feats.has(row))
+            {
+                continue;
+            }
+            components.collect_rows_for_mod(key.mod_index, &[id], true, &mut comp_rows);
+            if let Some(&req_comp) = hooks.motion_require_component.get(&key.mod_index)
+                && !comp_rows.iter().any(|row| row.comp_index == req_comp)
+            {
+                continue;
+            }
+            if !is_seat && comp_rows.is_empty() {
+                continue;
+            }
+            let mut feat_mask = 0u64;
+            if let Some(rows) = hooks.mod_feat_rows.get(&key.mod_index) {
+                for (bit, &row) in rows.iter().take(64).enumerate() {
+                    if let Some(row) = row
+                        && feats.has(row)
+                    {
+                        feat_mask |= 1u64 << bit;
+                    }
                 }
             }
+            let normal = *cached_normal.get_or_insert_with(&mut ground_normal);
+            let ctx = MotionCtx {
+                struct_size: size_of::<MotionCtx>() as u16,
+                comp_offset: size_of::<MotionCtx>() as u16,
+                cc_flags,
+                motion_flags: ps.flags,
+                now_ms,
+                mod_inputs: hooks.mod_inputs(key.mod_index, cmd.extra),
+                feat_mask,
+                origin: ps.origin,
+                velocity: ps.velocity,
+                view: ps.view,
+                ground_normal: normal,
+                takeoff_z: ps.takeoff_z,
+                gravity: ps.gravity,
+                run_speed: ps.run_speed,
+                dt_ms,
+                entity: id.0,
+                fp,
+                max_fp,
+                buttons: cmd.buttons,
+                holds: cmd.holds,
+                grounded: u8::from(ps.ground.is_some()),
+                forward: cmd.forward,
+                right: cmd.right,
+                up: cmd.up,
+                comp_count: 0,
+                pad: 0,
+            };
+            let mut single = MotionOut::default();
+            comp_writes.clear();
+            hook.on_motion(&ctx, is_predict, &comp_rows, &mut single, &mut comp_writes);
+            single = single.bounded();
+            for axis in 0..3 {
+                accel_sum[axis] += single.accel[axis];
+                impulse_sum[axis] += single.impulse[axis];
+            }
+            grav_prod = (grav_prod.saturating_mul(i64::from(single.gravity_permille)) / 1000)
+                .clamp(-1_000_000, 1_000_000);
+            air_prod = (air_prod.saturating_mul(u64::from(single.air_accel_permille)) / 1000)
+                .min(1_000_000);
+            speed_prod = (speed_prod.saturating_mul(u64::from(single.max_speed_permille)) / 1000)
+                .min(1_000_000);
+            flags_or |= single.flags
+                & !(motion_out_flags::SET_LEGS_ANIM | motion_out_flags::SET_TORSO_ANIM);
+            if single.flags & motion_out_flags::SET_LEGS_ANIM != 0 {
+                let candidate = (single.claim_priority, key, single.legs_anim);
+                if best_legs.is_none_or(|cur| (candidate.0, candidate.1) >= (cur.0, cur.1)) {
+                    best_legs = Some(candidate);
+                }
+            }
+            if single.flags & motion_out_flags::SET_TORSO_ANIM != 0 {
+                let candidate = (single.claim_priority, key, single.torso_anim);
+                if best_torso.is_none_or(|cur| (candidate.0, candidate.1) >= (cur.0, cur.1)) {
+                    best_torso = Some(candidate);
+                }
+            }
+            if !comp_writes.is_empty() {
+                pending_writes.push((key.mod_index, std::mem::take(&mut comp_writes)));
+            }
+            ran = true;
         }
-        let ctx = MotionCtx {
-            now_ms,
-            mod_inputs: hooks.mod_inputs(key.mod_index, cmd.extra),
-            feat_mask,
-            origin: ps.origin,
-            velocity: ps.velocity,
-            view: ps.view,
-            takeoff_z: ps.takeoff_z,
-            gravity: ps.gravity,
-            run_speed: ps.run_speed,
-            dt_ms,
-            entity: id.0,
-            motion_flags: ps.flags,
-            buttons: cmd.buttons,
-            holds: cmd.holds,
-            grounded: u8::from(ps.ground.is_some()),
-            forward: cmd.forward,
-            right: cmd.right,
-            up: cmd.up,
-            is_predict: u8::from(is_predict),
-            comp_count: 0,
-            pad0: 0,
-            pad1: 0,
-        };
-        comp_writes.clear();
-        let mut comp_rows = Vec::new();
-        components.collect_rows_for_mod(key.mod_index, &[id], true, &mut comp_rows);
-        hook.on_motion(&ctx, &comp_rows, &mut acc, &mut comp_writes);
-        drop(comp_rows);
-        acc = acc.bounded();
-        if !comp_writes.is_empty() {
-            components.apply_all_peers_writes(key.mod_index, id, &comp_writes);
-        }
-        ran = true;
     }
-    (ran && !acc.is_plain()).then_some(acc)
+    for (mod_index, writes) in pending_writes {
+        components.apply_all_peers_writes(mod_index, id, &writes);
+    }
+    if !ran {
+        return None;
+    }
+    let mut acc = MotionOut {
+        accel: accel_sum,
+        impulse: impulse_sum,
+        gravity_permille: grav_prod.clamp(
+            i64::from(MIN_GRAVITY_PERMILLE),
+            i64::from(MAX_GRAVITY_PERMILLE),
+        ) as i32,
+        air_accel_permille: air_prod.clamp(
+            u64::from(MIN_AIR_ACCEL_PERMILLE),
+            u64::from(MAX_AIR_ACCEL_PERMILLE),
+        ) as u32,
+        max_speed_permille: speed_prod.clamp(
+            u64::from(MIN_MAX_SPEED_PERMILLE),
+            u64::from(MAX_MAX_SPEED_PERMILLE),
+        ) as u32,
+        flags: flags_or,
+        legs_anim: 0,
+        torso_anim: 0,
+        ..MotionOut::default()
+    };
+    if let Some((_, _, anim)) = best_legs {
+        acc.flags |= motion_out_flags::SET_LEGS_ANIM;
+        acc.legs_anim = anim;
+    }
+    if let Some((_, _, anim)) = best_torso {
+        acc.flags |= motion_out_flags::SET_TORSO_ANIM;
+        acc.torso_anim = anim;
+    }
+    acc = acc.bounded();
+    (!acc.is_plain()).then_some(acc)
 }
 
 /// Runs the `ModAction` hooks belonging to `mod_index` for an `Action::Mod`
