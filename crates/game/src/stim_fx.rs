@@ -26,6 +26,13 @@
 //! pulse, and a cubic decay. Damage while it runs breaks it off
 //! (`StimFx::interrupt_stim_effect`): it fades out over `INTERRUPT_S`.
 //!
+//! A Force Heal landing on the player (a Heal cast, by the player or a
+//! companion, with the player's health rising close to it) draws a calmer
+//! effect of the same cyan-blue: one slow swell of the edge vignette over
+//! `FORCE_DURATION_S`, its ripple drifting slower, the bright parts softly
+//! lifted, and no colour split, lens punch, corner blur or kick of the view
+//! (`force_envelope`). Its own toggle is "Force Heal Effect".
+//!
 //! The Health Screen Effects page's "Medpac and Stim Effect" turns it off
 //! (`ui::draw::stim_effect`). A run's `dump` writes it (`stim_fx`), and a
 //! run's commands drive it (`ui stim`, `StimFx::script`).
@@ -192,11 +199,74 @@ pub(crate) fn envelope(t: f32) -> Weights {
     }
 }
 
+/// How long the Force Heal effect runs (seconds): calmer and longer than the
+/// medpac's surge.
+pub(crate) const FORCE_DURATION_S: f32 = 1.0;
+
+/// How long after a Heal is cast (sim ms) the player's health rising counts
+/// as that Heal landing on the player.
+const HEAL_WINDOW_MS: u64 = 600;
+
+/// The Force Heal effect's weights `t` of the way through its run (0 to 1;
+/// outside it none): the medpac's cyan-blue vignette in one slow swell,
+/// up and back down (`sin(πt)^1.5`), its inner edge drawn in as it swells,
+/// the bright parts softly lifted. No colour split, no lens punch, no
+/// corner blur and no kick of the view: the Force calms, it does not jolt.
+pub(crate) fn force_envelope(t: f32) -> Weights {
+    if !(0.0..1.0).contains(&t) {
+        return Weights::default();
+    }
+    let swell = (std::f32::consts::PI * t).sin().max(0.0).powf(1.5);
+    Weights {
+        tint: 0.8 * swell,
+        pulse: 0.7 * swell,
+        exposure: 0.35 * swell,
+        ..Weights::default()
+    }
+}
+
+/// Which effect a run draws.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A medpac or a stim: the adrenaline surge (`envelope`).
+    #[default]
+    Stim,
+    /// A Force Heal landing on the player (`force_envelope`).
+    ForceHeal,
+}
+
+impl Kind {
+    fn duration(self) -> f32 {
+        match self {
+            Kind::Stim => DURATION_S,
+            Kind::ForceHeal => FORCE_DURATION_S,
+        }
+    }
+
+    fn weights(self, t: f32) -> Weights {
+        match self {
+            Kind::Stim => envelope(t),
+            Kind::ForceHeal => force_envelope(t),
+        }
+    }
+
+    /// How fast the vignette's ripple moves, as a share of its seconds: the
+    /// Force Heal's drifts slower.
+    fn ripple(self) -> f32 {
+        match self {
+            Kind::Stim => 1.0,
+            Kind::ForceHeal => 0.35,
+        }
+    }
+}
+
 /// The effect's state: whether a run is under way and how far it is, and
 /// what the player's snapshot showed last (to see a use land and damage
 /// come in).
 #[derive(Resource, Debug, Default)]
 pub(crate) struct StimFx {
+    /// Which effect the run draws.
+    kind: Kind,
     /// Seconds into the run under way.
     run: Option<f32>,
     /// The run broken off by damage: the weights it had then, and the
@@ -214,11 +284,17 @@ pub(crate) struct StimFx {
     health: Option<i32>,
     /// What started the last run, for `dump`.
     cause: Option<&'static str>,
+    /// When the player's health last rose (sim ms).
+    rose_at: Option<u64>,
+    /// The last Heal cast already taken as landing on the player (sim ms),
+    /// so one cast starts one run.
+    heal_taken: Option<u64>,
 }
 
 impl StimFx {
-    /// Starts the effect from the top.
-    pub(crate) fn trigger(&mut self, cause: &'static str) {
+    /// Starts the effect of `kind` from the top.
+    pub(crate) fn trigger(&mut self, cause: &'static str, kind: Kind) {
+        self.kind = kind;
         self.run = Some(0.0);
         self.fading = None;
         self.cause = Some(cause);
@@ -229,7 +305,7 @@ impl StimFx {
     /// when no run is under way.
     pub(crate) fn interrupt_stim_effect(&mut self) {
         if let Some(run) = self.run.take() {
-            let now = envelope(run / DURATION_S);
+            let now = self.kind.weights(run / self.kind.duration());
             self.fading = Some((now, 0.0));
         }
     }
@@ -237,14 +313,15 @@ impl StimFx {
     /// The weights showing now.
     pub(crate) fn weights(&self) -> Weights {
         if let Some(share) = self.held {
-            return envelope(share);
+            return self.kind.weights(share);
         }
         if let Some((from, seconds)) = self.fading {
             let left = 1.0 - smooth(seconds / INTERRUPT_S);
             return from.scaled(left);
         }
-        self.run
-            .map_or_else(Weights::default, |run| envelope(run / DURATION_S))
+        self.run.map_or_else(Weights::default, |run| {
+            self.kind.weights(run / self.kind.duration())
+        })
     }
 
     /// The field of view's kick now (degrees).
@@ -254,9 +331,10 @@ impl StimFx {
 
     /// Moves the run on by `seconds`, ending it at its end.
     fn advance(&mut self, seconds: f32) {
+        let duration = self.kind.duration();
         if let Some(run) = self.run.as_mut() {
             *run += seconds;
-            if *run >= DURATION_S {
+            if *run >= duration {
                 self.run = None;
             }
         }
@@ -268,12 +346,14 @@ impl StimFx {
         }
     }
 
-    /// A run's command (`ui stim ...`): `go` starts the effect, `interrupt`
-    /// breaks it off, `hold T` holds it at `T` of the way through (0 to 1)
-    /// for a picture, `free` lets it go. False for anything else.
+    /// A run's command (`ui stim ...`): `go` starts the medpac and stim
+    /// effect, `force` the Force Heal effect, `interrupt` breaks it off,
+    /// `hold T` holds the last one started at `T` of the way through (0 to
+    /// 1) for a picture, `free` lets it go. False for anything else.
     pub(crate) fn script(&mut self, words: &[&str]) -> bool {
         match words {
-            ["go"] => self.trigger("command"),
+            ["go"] => self.trigger("command", Kind::Stim),
+            ["force"] => self.trigger("command", Kind::ForceHeal),
             ["interrupt"] => self.interrupt_stim_effect(),
             ["hold", share] => match share.parse::<f32>() {
                 Ok(share) => self.held = Some(share.clamp(0.0, 0.999)),
@@ -289,8 +369,18 @@ impl StimFx {
     /// (the time it lands passed since the last snapshot, the use still
     /// under way or ended in its own time, not broken off) starts the effect
     /// when `on`: an injection lands as the hand reaches the thigh
-    /// (`items::impact_ms`). Health lost while it runs breaks it off.
-    fn watch(&mut self, fighter: &sim::combat::Fighter, now_ms: u64, on: bool) {
+    /// (`items::impact_ms`). A Heal cast (`heal_cast`, sim ms, by anyone:
+    /// the player or a companion) with the player's health rising within
+    /// `HEAL_WINDOW_MS` of it starts the Force Heal effect when `force_on`;
+    /// a medpac or a stim landing at the same moment is the one shown.
+    /// Health lost while either runs breaks it off.
+    fn watch(
+        &mut self,
+        fighter: &sim::combat::Fighter,
+        now_ms: u64,
+        (on, force_on): (bool, bool),
+        heal_cast: Option<u64>,
+    ) {
         use sim::combat::items::{Use, use_of};
         let landed = self
             .using
@@ -308,10 +398,29 @@ impl StimFx {
         if hurt {
             self.interrupt_stim_effect();
         }
+        if self.health.is_some_and(|was| health > was) {
+            self.rose_at = Some(now_ms);
+        }
+        let force_heal = heal_cast
+            .filter(|cast| self.heal_taken != Some(*cast))
+            .filter(|cast| {
+                self.rose_at
+                    .is_some_and(|rose| rose.abs_diff(*cast) <= HEAL_WINDOW_MS)
+            });
         match landed {
-            Some(Use::Heal { .. } | Use::Squad { .. }) if on => self.trigger("medpac"),
-            Some(Use::Stim(_)) if on => self.trigger("stim"),
-            _ => {}
+            Some(Use::Heal { .. } | Use::Squad { .. }) if on => {
+                self.trigger("medpac", Kind::Stim);
+            }
+            Some(Use::Stim(_)) if on => self.trigger("stim", Kind::Stim),
+            _ => {
+                if let Some(cast) = force_heal.filter(|_| force_on) {
+                    self.trigger("force heal", Kind::ForceHeal);
+                    self.heal_taken = Some(cast);
+                }
+            }
+        }
+        if let Some(cast) = force_heal {
+            self.heal_taken = Some(cast);
         }
         self.using = fighter.pack.using;
         self.lands = sim::combat::items::lands_at(&fighter.pack);
@@ -340,30 +449,38 @@ fn run(
         Option<Res<crate::ui_view::Ui>>,
         Option<Res<crate::photo_mode::PhotoMode>>,
     ),
-    mut fx: ResMut<StimFx>,
+    (mut fx, heals): (ResMut<StimFx>, Option<Res<crate::power_fx::HealsCast>>),
     mut composites: Query<&mut UiComposite>,
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
 ) {
     let on = ui
         .as_deref()
         .is_none_or(|ui| ui::draw::stim_effect(&ui.vm.settings));
+    let force_on = ui
+        .as_deref()
+        .is_none_or(|ui| ui::draw::force_heal_effect(&ui.vm.settings));
+    let heal_cast = heals.as_deref().and_then(|heals| heals.last);
     let snapshot = presented.as_deref().map(|presented| presented.0.current());
     let fighter = snapshot.zip(seat.as_deref()).and_then(|(snapshot, seat)| {
         let me = snapshot.standing(seat.0)?;
         Some((me.fighter?, snapshot.time_ms))
     });
     match fighter {
-        Some((fighter, now_ms)) => fx.watch(&fighter, now_ms, on),
+        Some((fighter, now_ms)) => fx.watch(&fighter, now_ms, (on, force_on), heal_cast),
         None => {
             fx.using = None;
             fx.health = None;
         }
     }
-    if !on {
+    let kind_on = match fx.kind {
+        Kind::Stim => on,
+        Kind::ForceHeal => force_on,
+    };
+    if !kind_on {
         fx.run = None;
         fx.fading = None;
     }
-    let seconds = fx.run.unwrap_or(0.0);
+    let seconds = fx.run.unwrap_or(0.0) * fx.kind.ripple();
     let weights = fx.weights();
     fx.advance(time.delta_secs());
     let photo_on = photo
@@ -389,6 +506,7 @@ fn run(
                 "held": fx.held,
                 "seconds": fx.run,
                 "cause": fx.cause,
+                "kind": format!("{:?}", fx.kind),
                 "weights": {
                     "tint": weights.tint,
                     "pulse": weights.pulse,
@@ -425,7 +543,7 @@ pub fn probes() -> sim::probe::Checks {
         was = now;
     }
     let mut fx = StimFx::default();
-    fx.trigger("probe");
+    fx.trigger("probe", Kind::Stim);
     fx.advance(DURATION_S * 0.3);
     let before = fx.weights();
     fx.interrupt_stim_effect();
@@ -435,9 +553,11 @@ pub fn probes() -> sim::probe::Checks {
     fx.advance(INTERRUPT_S * 0.6);
     let gone = fx.weights();
     let mut ran = StimFx::default();
-    ran.trigger("probe");
+    ran.trigger("probe", Kind::Stim);
     ran.advance(DURATION_S + 0.01);
     let landings = landings();
+    let healed = force_heals();
+    let swell_mid = force_envelope(0.5);
     vec![
         (
             "envelope",
@@ -482,6 +602,28 @@ pub fn probes() -> sim::probe::Checks {
             ),
         ),
         (
+            "force heal: one calm swell",
+            check(
+                force_envelope(-0.1).none()
+                    && force_envelope(1.0).none()
+                    && (swell_mid.tint - 0.8).abs() < 1e-3
+                    && swell_mid.aberration == 0.0
+                    && swell_mid.distortion == 0.0
+                    && swell_mid.blur == 0.0
+                    && swell_mid.fov == 0.0
+                    && force_envelope(0.25).tint < swell_mid.tint
+                    && force_envelope(0.75).tint < swell_mid.tint,
+                format!("{swell_mid:?}"),
+            ),
+        ),
+        (
+            "force heal landings",
+            check(
+                healed == ["force heal", "none", "none", "medpac", "none"],
+                format!("{healed:?}"),
+            ),
+        ),
+        (
             "ends after its duration",
             check(
                 ran.run.is_none() && ran.weights().none(),
@@ -508,12 +650,12 @@ fn landings() -> Vec<&'static str> {
     let outcome = |row: u16, broken: bool, on: bool| {
         let mut fx = StimFx::default();
         let mut fighter = begun(row);
-        fx.watch(&fighter, 500, on);
+        fx.watch(&fighter, 500, (on, true), None);
         if broken {
             fighter.pack.using = None;
-            fx.watch(&fighter, 600, on);
+            fx.watch(&fighter, 600, (on, true), None);
         }
-        fx.watch(&fighter, 700, on);
+        fx.watch(&fighter, 700, (on, true), None);
         if fx.run.is_some() {
             fx.cause.unwrap_or("?")
         } else {
@@ -525,11 +667,11 @@ fn landings() -> Vec<&'static str> {
         .unwrap_or(0);
     let mut hurt = StimFx::default();
     let mut fighter = begun(64);
-    hurt.watch(&fighter, 500, true);
-    hurt.watch(&fighter, 700, true);
+    hurt.watch(&fighter, 500, (true, true), None);
+    hurt.watch(&fighter, 700, (true, true), None);
     hurt.advance(0.1);
     fighter.hp -= 500;
-    hurt.watch(&fighter, 800, true);
+    hurt.watch(&fighter, 800, (true, true), None);
     let interrupted = if hurt.run.is_none() && hurt.fading.is_some() {
         "interrupted"
     } else {
@@ -543,4 +685,61 @@ fn landings() -> Vec<&'static str> {
         outcome(64, false, false),
         interrupted,
     ]
+}
+
+/// What `StimFx::watch` makes of a Heal in turn: health rising 0.2 s after
+/// a Heal was cast (its effect shown), the same cast seen again on the next
+/// snapshot (one run a cast), health rising with no Heal cast (Drain Life,
+/// regeneration: nothing), a medpac landing as a Heal lands (the medpac's
+/// effect shown), and a Heal with its effect turned off.
+#[cfg(feature = "probes")]
+fn force_heals() -> Vec<&'static str> {
+    let shown = |fx: &StimFx| {
+        if fx.run.is_some() {
+            fx.cause.unwrap_or("?")
+        } else {
+            "none"
+        }
+    };
+    let healed = |fighter: &mut sim::combat::Fighter| fighter.hp += 2000;
+    let mut out = Vec::new();
+    // A Heal cast at 1000, the health up at 1200.
+    let mut fx = StimFx::default();
+    let mut fighter = sim::combat::Fighter::fresh(100, 0);
+    fighter.hp = 3000;
+    fx.watch(&fighter, 1000, (true, true), Some(1000));
+    healed(&mut fighter);
+    fx.watch(&fighter, 1200, (true, true), Some(1000));
+    out.push(shown(&fx));
+    // The same cast again: no new run.
+    fx.run = None;
+    fx.watch(&fighter, 1300, (true, true), Some(1000));
+    out.push(shown(&fx));
+    // Health up with no Heal cast.
+    let mut fx = StimFx::default();
+    let mut fighter = sim::combat::Fighter::fresh(100, 0);
+    fighter.hp = 3000;
+    fx.watch(&fighter, 1000, (true, true), None);
+    healed(&mut fighter);
+    fx.watch(&fighter, 1200, (true, true), None);
+    out.push(shown(&fx));
+    // A medpac landing (begun at 560, so it lands at 1200) as a Heal lands.
+    let mut fx = StimFx::default();
+    let mut fighter = sim::combat::Fighter::fresh(100, 0);
+    fighter.hp = 3000;
+    fighter.pack.using = Some((64, 2060));
+    fighter.pack.last = (64, 560);
+    fx.watch(&fighter, 1000, (true, true), Some(1000));
+    healed(&mut fighter);
+    fx.watch(&fighter, 1200, (true, true), Some(1000));
+    out.push(shown(&fx));
+    // The effect turned off.
+    let mut fx = StimFx::default();
+    let mut fighter = sim::combat::Fighter::fresh(100, 0);
+    fighter.hp = 3000;
+    fx.watch(&fighter, 1000, (true, false), Some(1000));
+    healed(&mut fighter);
+    fx.watch(&fighter, 1200, (true, false), Some(1000));
+    out.push(shown(&fx));
+    out
 }

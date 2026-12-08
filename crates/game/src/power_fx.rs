@@ -189,9 +189,19 @@ struct Seen {
     grip_sounded: u64,
 }
 
+/// The latest Heal cast heard (sim ms), by anyone: the screen's Force Heal
+/// effect starts when the player's health rises close to it
+/// (`stim_fx::StimFx`).
+#[derive(Resource, Default, Debug)]
+pub(crate) struct HealsCast {
+    pub last: Option<u64>,
+}
+
 #[derive(Resource, Default)]
 struct Powers {
     seen: BTreeMap<SimId, Seen>,
+    /// A Heal cast heard this frame (sim ms), for `HealsCast`.
+    heal_cast: Option<u64>,
     /// Grenades in flight as last seen, and when.
     lobs: BTreeMap<SimId, Missile>,
     lobs_ms: u64,
@@ -200,14 +210,16 @@ struct Powers {
 
 impl Plugin for PowerFxPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Powers>().add_systems(
-            PostUpdate,
-            sound
+        app.init_resource::<Powers>()
+            .init_resource::<HealsCast>()
+            .add_systems(
+                PostUpdate,
+                sound
                 // Only in a session (the menu waits without one).
                 .run_if(resource_exists::<crate::sim_host::PresentedSnapshot>)
                 .after(bevy::transform::TransformSystems::Propagate)
                 .before(FightDrawn),
-        );
+            );
     }
 }
 
@@ -215,7 +227,7 @@ fn sound(
     presented: Res<PresentedSnapshot>,
     swap: Res<SceneSwap>,
     mut powers: ResMut<Powers>,
-    (mut cues, mut loops): (ResMut<Cues>, ResMut<Loops>),
+    (mut cues, mut loops, mut heals): (ResMut<Cues>, ResMut<Loops>, ResMut<HealsCast>),
     tables: Option<Res<WeaponSounds>>,
 ) {
     let powers = &mut *powers;
@@ -224,6 +236,7 @@ fn sound(
             generation: swap.generation,
             ..Powers::default()
         };
+        heals.last = None;
     }
     for snapshot in &presented.1 {
         let channels: BTreeMap<SimId, Power> = snapshot
@@ -241,6 +254,9 @@ fn sound(
             (&swap.level, tables.as_deref()),
             &mut cues.0,
         );
+    }
+    if let Some(cast) = powers.heal_cast.take() {
+        heals.last = Some(cast);
     }
     let current = presented.0.current();
     for entity in &current.entities {
@@ -437,6 +453,7 @@ fn changes(
         .is_some_and(|(power, _)| power == Power::Heal);
     if f.fp < before.fp && pressed && healing && !cast {
         cues.push(on(entity, ja("heal.wav"), Channel::Item, ms));
+        powers.heal_cast = Some(now);
     }
     // Hits on it: lightning, drain, protect.
     let fresh = f.next_event.wrapping_sub(before.next_event);

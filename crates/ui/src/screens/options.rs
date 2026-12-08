@@ -1750,9 +1750,9 @@ const AIM_ASSIST_TUNING: [Line; 11] = [
 ];
 
 /// The Health Screen Effects page's rows, which the camera page's Health
-/// Screen Effects button opens: the low health vignette and the medpac and
-/// stim effect, both on while unset.
-const HEALTH_FX: [Line; 2] = [
+/// Screen Effects button opens: the low health vignette, the medpac and
+/// stim effect and the Force Heal effect, all on while unset.
+const HEALTH_FX: [Line; 3] = [
     ticked_on_by(
         crate::draw::LOW_HEALTH_VIGNETTE,
         strings::LOW_HEALTH_VIGNETTE,
@@ -1762,6 +1762,11 @@ const HEALTH_FX: [Line; 2] = [
         crate::draw::STIM_EFFECT,
         strings::STIM_EFFECT,
         strings::STIM_EFFECT_HELP,
+    ),
+    ticked_on_by(
+        crate::draw::FORCE_HEAL_EFFECT,
+        strings::FORCE_HEAL_EFFECT,
+        strings::FORCE_HEAL_EFFECT_HELP,
     ),
 ];
 

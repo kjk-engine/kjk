@@ -562,6 +562,17 @@ pub fn stim_effect(settings: &std::collections::BTreeMap<String, String>) -> boo
     settings.get(STIM_EFFECT).map(String::as_str) != Some("false")
 }
 
+/// The Health Screen Effects page's "Force Heal Effect": a slow cyan-blue
+/// swell at the screen's edges when a Force Heal lands on the player
+/// (`game::stim_fx`). On unless its setting says `false`.
+pub const FORCE_HEAL_EFFECT: &str = "display.force_heal_effect";
+
+/// Whether "Force Heal Effect" is on in `settings`: on unless its setting
+/// says `false`.
+pub fn force_heal_effect(settings: &std::collections::BTreeMap<String, String>) -> bool {
+    settings.get(FORCE_HEAL_EFFECT).map(String::as_str) != Some("false")
+}
+
 /// The setting of kjk's Reticle option "Reticle on enemies":
 /// `true` draws the reticle round a hostile target too, in the games' red
 /// (`screens::hud::interaction_reticle_texture`). `false` draws it only
