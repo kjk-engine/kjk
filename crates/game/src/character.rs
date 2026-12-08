@@ -1295,8 +1295,10 @@ fn show(
         Res<crate::script_screens::Shown>,
         Res<crate::workbench_view::OpenBench>,
     ),
-    scene: Option<Res<crate::scene::SceneContent>>,
-    active_rules: Option<Res<crate::profile::ActiveRules>>,
+    (scene, active_rules): (
+        Option<Res<crate::scene::SceneContent>>,
+        Option<Res<crate::profile::ActiveRules>>,
+    ),
     mut ui: ResMut<Ui>,
 ) {
     let ui = &mut *ui;
