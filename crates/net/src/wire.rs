@@ -69,7 +69,11 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// 18: Phase 4 PR 4.2 per-entity `EntityPart::mods` (`OP_MOD_XOR = 6`,
 /// `OP_NEW_MOD = 7`) and compact `Parts::mod_components` section header+digest
 /// table so crowded modded worlds fit inside single-MTU interest-culled frames.
-pub const PROTOCOL_VERSION: u16 = 18;
+/// 19: Phase 4 PR 4.7 splits `rules_edition: u64` and `sync_capable: bool` out
+/// of `Credentials::build` (keeping `build` pure `KJK_GIT_SHA`), adds
+/// `Refusal::RulesEdition` (code 16) and `Refusal::SyncUnavailable` (code 17),
+/// and introduces lobby/idle-only `.kjkmod` co-op sync (`net::mod_sync`).
+pub const PROTOCOL_VERSION: u16 = 19;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -722,8 +726,15 @@ impl ClientModsSummary {
 /// What a client says about itself in `Connect`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credentials {
-    /// The build (`KJK_GIT_SHA`).
+    /// The build (`KJK_GIT_SHA` — kept pure in protocol v19; rulebook overlay
+    /// identity is carried separately in `rules_edition`).
     pub build: String,
+    /// Runtime rulebook overlay handshake edition (`RuleBook::handshake_edition()`,
+    /// split out of `build` in protocol v19 so lobby mod sync can negotiate
+    /// mismatched modded rule overlays without tripping a false build mismatch).
+    pub rules_edition: u64,
+    /// Whether this peer supports opt-in lobby/idle `.kjkmod` co-op sync.
+    pub sync_capable: bool,
     /// The games the session needs, with their fingerprints.
     pub games: Vec<GameFingerprint>,
     /// The player's name.
@@ -765,6 +776,8 @@ impl Credentials {
             });
         }
         put_text(out, &self.build);
+        put_u64(out, self.rules_edition);
+        out.push(u8::from(self.sync_capable));
         put_text(out, &self.name);
         match self.reconnect {
             Some(token) => {
@@ -811,6 +824,16 @@ impl Credentials {
     /// Reads credentials, refusing anything over the limits.
     pub fn decode(input: &mut Reader<'_>) -> Result<Credentials, WireError> {
         let build = input.text("build")?;
+        let rules_edition = input.u64("rules_edition")?;
+        let sync_capable = match input.u8("sync_capable")? {
+            0 => false,
+            1 => true,
+            _ => {
+                return Err(WireError::Invalid {
+                    what: "sync_capable",
+                });
+            }
+        };
         let name = input.text("name")?;
         let reconnect = match input.u8("reconnect flag")? {
             0 => None,
@@ -846,6 +869,8 @@ impl Credentials {
         }
         Ok(Credentials {
             build,
+            rules_edition,
+            sync_capable,
             games,
             name,
             reconnect,
@@ -874,6 +899,12 @@ impl Credentials {
             return Err(Refusal::Build {
                 host: host.build.clone(),
                 here: here.build.clone(),
+            });
+        }
+        if host.rules_edition != here.rules_edition {
+            return Err(Refusal::RulesEdition {
+                host: host.rules_edition,
+                here: here.rules_edition,
             });
         }
         for game in &host.games {
@@ -966,6 +997,11 @@ pub enum Refusal {
     /// The host does not allow client-only mods (for example in a duel), and
     /// the joining player reported `count` active client-only mods.
     ClientMods { count: u16 },
+    /// Runtime rulebook overlay editions differ between host and peer (protocol v19).
+    RulesEdition { host: u64, here: u64 },
+    /// The joining player needs mods synced from the host, but the host is in
+    /// active gameplay (`.kjkmod` co-op sync is strictly lobby/idle only).
+    SyncUnavailable,
 }
 
 impl Refusal {
@@ -1101,6 +1137,12 @@ impl Refusal {
                 out.push(15);
                 put_u16(out, *count);
             }
+            Refusal::RulesEdition { host, here } => {
+                out.push(16);
+                put_u64(out, *host);
+                put_u64(out, *here);
+            }
+            Refusal::SyncUnavailable => out.push(17),
         }
     }
 
@@ -1173,6 +1215,11 @@ impl Refusal {
             15 => Refusal::ClientMods {
                 count: input.u16("client mods count")?,
             },
+            16 => Refusal::RulesEdition {
+                host: input.u64("host rules_edition")?,
+                here: input.u64("client rules_edition")?,
+            },
+            17 => Refusal::SyncUnavailable,
             got => {
                 return Err(WireError::Kind {
                     what: "refusal",
@@ -1268,6 +1315,14 @@ impl fmt::Display for Refusal {
                     "the host does not allow client-only mods, and this machine has {count} active client-only {noun}"
                 )
             }
+            Refusal::RulesEdition { host, here } => write!(
+                f,
+                "the host runs rulebook edition {host:016x}, this machine runs {here:016x}"
+            ),
+            Refusal::SyncUnavailable => write!(
+                f,
+                "the host is currently in active gameplay; mod sync is only available while the host is in the lobby or idle"
+            ),
         }
     }
 }

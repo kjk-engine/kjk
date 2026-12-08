@@ -23,16 +23,25 @@ on:
     branches: [main]
     paths:
       - "crates/wasm_host/**"
+      - "crates/script_host/**"
+      - "crates/saves/**"
+      - "crates/net/src/codec*"
+      - "crates/net/src/mod_sync.rs"
+      - "crates/record/src/pkg*"
+      - "crates/record/src/trust.rs"
+      - "crates/vfs/src/**"
       - "samples/mods/sith-bleed/wasm/**"
       - "samples/mods/sith-bleed-hud/**"
       - "samples/mods/target-lock-on/**"
       - "samples/mods/saber-blaster-stance/**"
       - "samples/mods/mandalorian-jetpack/**"
+      - "samples/mods/bounty-board/**"
       - "crates/sim/src/motion/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
       - "crates/approved_tests/tests/phase2a3_*"
       - "crates/approved_tests/tests/phase3_*"
+      - "crates/approved_tests/tests/phase4_*"
       - "crates/approved_tests/tests/mod_*"
       - "crates/sim/src/hooks.rs"
       - "crates/sim/src/notice.rs"
@@ -49,16 +58,25 @@ on:
     types: [opened, synchronize, reopened, closed]
     paths:
       - "crates/wasm_host/**"
+      - "crates/script_host/**"
+      - "crates/saves/**"
+      - "crates/net/src/codec*"
+      - "crates/net/src/mod_sync.rs"
+      - "crates/record/src/pkg*"
+      - "crates/record/src/trust.rs"
+      - "crates/vfs/src/**"
       - "samples/mods/sith-bleed/wasm/**"
       - "samples/mods/sith-bleed-hud/**"
       - "samples/mods/target-lock-on/**"
       - "samples/mods/saber-blaster-stance/**"
       - "samples/mods/mandalorian-jetpack/**"
+      - "samples/mods/bounty-board/**"
       - "crates/sim/src/motion/**"
       - "crates/mod_abi/**"
       - "crates/approved_tests/src/lib.rs"
       - "crates/approved_tests/tests/phase2a3_*"
       - "crates/approved_tests/tests/phase3_*"
+      - "crates/approved_tests/tests/phase4_*"
       - "crates/approved_tests/tests/mod_*"
       - "crates/sim/src/hooks.rs"
       - "crates/sim/src/notice.rs"
@@ -119,9 +137,10 @@ jobs:
         env:
           KJK_WASM_DIGESTS: ${{ runner.temp }}/digests/host.txt
           KJK_WASM_MOD_DIGESTS: ${{ runner.temp }}/digests/sith-bleed.txt
+          KJK_SCRIPT_DIGESTS: ${{ runner.temp }}/digests/scripts.txt
         run: |
           mkdir -p "${{ runner.temp }}/digests"
-          cargo test --release -p approved_tests --features wasm --test phase2a3_wasm_host --test phase2a3_wasm_mods --test phase2a3_mod_abi_layout --test phase2a3_wasm_timing --test phase3_handshake --test phase3_mod_notices --test phase3_view_wasm --test phase3_sample_view_mod --test mod_view_abi_v2 --test mod_hybrid_saber_blaster --test mod_predicted_motion_abi_v5 -- --nocapture
+          cargo test --release -p approved_tests --features wasm,script-mods --test phase2a3_wasm_host --test phase2a3_wasm_mods --test phase2a3_mod_abi_layout --test phase2a3_wasm_timing --test phase3_handshake --test phase3_mod_notices --test phase3_view_wasm --test phase3_sample_view_mod --test mod_view_abi_v2 --test mod_hybrid_saber_blaster --test mod_predicted_motion_abi_v5 --test phase4_mod_rpc_determinism --test phase4_script_determinism --test phase4_interop_events --test phase4_save_lifecycle --test phase4_kjkmod_security --test phase4_net_mod_sync -- --nocapture
 
       # The step and rewind time of the proving ground with 40 and 160
       # characters, with no hooks, a native hook and a WASM guest: a status

@@ -10117,6 +10117,8 @@ fn stance_sets_coop() {
     // A credentials value that holds the stance entry when `digest` is given.
     let credentials = |digest: Option<[u8; 32]>| Credentials {
         build: "build".to_string(),
+        rules_edition: 0,
+        sync_capable: false,
         games: digest
             .map(|digest| GameFingerprint {
                 game: STANCE_GAME.to_string(),

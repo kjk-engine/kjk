@@ -710,6 +710,8 @@ fn net_client_handshake_and_prediction_with_runtime_rulebook() {
 
     let net_creds = |name: &str, book: &RuleBook| Credentials {
         build: format!("phase0-net-test:rules-{:016x}", book.handshake_edition()),
+        rules_edition: 0,
+        sync_capable: false,
         games: Vec::new(),
         name: name.to_string(),
         reconnect: None,
@@ -1350,6 +1352,8 @@ fn vfs_profile_world_data_coop_fingerprint() {
     // and accepts matching ModFolder.
     let creds = |name: &str, world: &vfs::fingerprint::WorldData| Credentials {
         build: format!("phase1-0-coop:rules-{:016x}", rules::EDITION),
+        rules_edition: 0,
+        sync_capable: false,
         games: vec![GameFingerprint {
             game: Game::Kotor1.key().to_string(),
             digest: world.digest,

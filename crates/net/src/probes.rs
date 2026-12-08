@@ -832,6 +832,8 @@ pub fn rtt() -> Probes {
 fn host_credentials() -> Credentials {
     Credentials {
         build: "0192afa".to_string(),
+        rules_edition: 0,
+        sync_capable: false,
         games: vec![GameFingerprint {
             game: "k1".to_string(),
             digest: [1; 32],
@@ -1526,6 +1528,8 @@ pub fn handshake() -> Probes {
     };
     let largest = Credentials {
         build: "b".repeat(MAX_TEXT),
+        rules_edition: 0,
+        sync_capable: false,
         name: "n".repeat(MAX_TEXT),
         reconnect: Some(u64::MAX),
         games: (0..MAX_GAMES).map(game).collect(),
@@ -1605,6 +1609,8 @@ fn variant(refusal: &Refusal) -> &'static str {
         Refusal::InUse => "in use",
         Refusal::Stances { .. } => "stances",
         Refusal::ClientMods { .. } => "client mods",
+        Refusal::RulesEdition { .. } => "rules edition",
+        Refusal::SyncUnavailable => "sync unavailable",
     }
 }
 

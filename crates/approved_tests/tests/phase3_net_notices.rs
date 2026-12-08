@@ -131,6 +131,8 @@ mod p0_1_tests {
     fn test_creds(name: &str) -> Credentials {
         Credentials {
             build: "phase3-p0-1".into(),
+            rules_edition: 0,
+            sync_capable: false,
             games: Vec::new(),
             name: name.into(),
             reconnect: None,
@@ -1170,6 +1172,8 @@ fn mod_notices_deliver_over_reliable_stream_under_sustained_load() {
 
     let creds = |name: &str| Credentials {
         build: "phase3-notice-test".into(),
+        rules_edition: 0,
+        sync_capable: false,
         games: Vec::new(),
         name: name.into(),
         reconnect: None,

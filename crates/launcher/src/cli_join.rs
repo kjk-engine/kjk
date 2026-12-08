@@ -54,6 +54,11 @@ pub(crate) struct JoinArgs {
     /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
     #[arg(long)]
     profile: Option<std::path::PathBuf>,
+    /// Explicitly opt in to downloading verified redistributable `.kjkmod`
+    /// archives offered by the host in lobby/idle sync (never overrides
+    /// InvalidSignature, RevokedKey, or KeyMismatch hard-aborts)
+    #[arg(long)]
+    accept_mod_sync: bool,
 }
 
 fn parse_lobby_script(text: &str) -> Result<kjk_game::lobby_guest::Script, String> {
@@ -76,6 +81,11 @@ pub(crate) fn run(args: JoinArgs, size: (u32, u32)) -> ExitCode {
     };
     if let Some(script) = args.lobby_script {
         kjk_game::lobby_guest::script(script);
+    }
+    if args.accept_mod_sync {
+        eprintln!(
+            "mod-sync: opt-in lobby mod sync enabled (`--accept-mod-sync`); invalid/revoked/mismatched signatures remain hard-aborted"
+        );
     }
     let profile = match crate::cli_profile::load_flag(args.profile.as_deref()) {
         Ok(loaded) => loaded,
