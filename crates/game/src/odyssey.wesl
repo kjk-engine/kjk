@@ -1942,10 +1942,10 @@ fn apply_dark_room_lift(
         mix(vec3<f32>(1.0), clamp(amb_lin / max(amb_luma, 0.02), vec3<f32>(0.75), vec3<f32>(1.25)), 0.30),
         amb_luma > 0.008,
     );
-    let fill = vec3<f32>(0.24 * lift) * tint * hemi * ao_mod;
+    let fill = vec3<f32>(0.10 * lift) * tint * hemi * ao_mod;
     let cur_luma = dot(lin, LUMA);
     let target_luma = dot(fill, LUMA);
-    let dark_w = 1.0 - smoothstep(0.0, max(target_luma * 2.5, 0.12), cur_luma);
+    let dark_w = 1.0 - smoothstep(0.0, max(target_luma * 3.0, 0.08), cur_luma);
     return lin + fill * dark_w;
 }
 
