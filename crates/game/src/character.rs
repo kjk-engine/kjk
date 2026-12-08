@@ -304,7 +304,8 @@ fn listed_chart(chart: &[[Option<u16>; 3]], tsl: bool) -> Vec<[Option<u16>; 3]> 
 /// The probes of the feat list (`kjk sim probes`, group "feat list").
 #[cfg(feature = "probes")]
 pub fn feat_list_probes() -> sim::probe::Checks {
-    let list = |tsl| listed_feats(|row| matches!(row, 5 | 207 | 212 | 238), tsl).collect::<Vec<_>>();
+    let list =
+        |tsl| listed_feats(|row| matches!(row, 5 | 207 | 212 | 238), tsl).collect::<Vec<_>>();
     let chart = [
         [Some(5), Some(6), None],
         [Some(207), None, None],
