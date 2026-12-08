@@ -2258,6 +2258,12 @@ impl Thing {
         self.facts.as_ref().map_or("", |facts| facts.tag.as_str())
     }
 
+    /// Whether it is a creature or a player: a body that turns and stands
+    /// in a shot.
+    pub fn creature(&self) -> bool {
+        matches!(self.kind, None | Some(ObjectKind::Creature))
+    }
+
     /// Whether it has hit points and none left: a dead character, a broken
     /// placeable. Such a thing hears no heartbeat nor a conversation's end,
     /// and a dead character's queue does not move.

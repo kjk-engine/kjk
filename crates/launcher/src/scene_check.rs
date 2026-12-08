@@ -3434,6 +3434,7 @@ pub fn probes() -> sim::probe::Checks {
         owner: script_ncs::vm::ObjectId(2),
         pc: script_ncs::vm::ObjectId(1),
         asker: script_ncs::vm::ObjectId(1),
+        partner: script_ncs::vm::ObjectId::INVALID,
         entry: 0,
         speaker: script_ncs::vm::ObjectId(2),
         replies: Vec::new(),

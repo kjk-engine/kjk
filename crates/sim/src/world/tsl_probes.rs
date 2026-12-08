@@ -1941,6 +1941,7 @@ fn level_up_dlg_world() -> Result<(SimWorld, crate::script::dialogue::Start), St
         owner: pc,
         pc,
         asker: pc,
+        partner: ObjectId::INVALID,
         dialog: "hold_dlg".into(),
         bark: false,
         cue: None,

@@ -6393,7 +6393,11 @@ fn dialogue_coop() {
 /// `SetOrientOnClick` with TRUE on it, and that `SetOrientOnClick` with
 /// FALSE stops any creature from turning (`not_reorienting_no_turn`,
 /// `orient_on_click_over_file`, `orient_off_without_file`, issue 1003, the
-/// Exile's body on the Ebon Hawk's medbay bed), await approval.
+/// Exile's body on the Ebon Hawk's medbay bed), await approval. The check
+/// that a non-player's lines naming no listener, in a conversation another
+/// non-player started with it, are said to that other non-player and not
+/// to the host (`partner_listens`, Mira and the refugee in Nar Shaddaa's
+/// `ref_mira`) awaits approval.
 #[test]
 fn scene_mode() {
     probed("scene", &sim::scene_probes::all(), 164);

@@ -163,6 +163,7 @@ fn started(dialog: &str) -> Result<(SimWorld, Vec<u32>, u64), String> {
         owner: ObjectId(ids[0]),
         pc: ObjectId(player),
         asker: ObjectId(player),
+        partner: ObjectId::INVALID,
         dialog: dialog.into(),
         bark: false,
         cue: None,

@@ -162,7 +162,20 @@ where they part, the choice is ours and named.
   The listener (`Conversation::listener_now`) is the one `Listener` names
   (`OWNER` and `PLAYER` as in `AnimList`); else the previous line's
   speaker; else, at the first line or the speaker talking twice running,
-  the player (`Step::player`). A line held for an interjection whose
+  the conversation's other party. That is the player (`Step::player`)
+  unless two non-players converse. When a non-player asks another
+  non-player, the one that is not the conversation's owner is the other
+  party (`Conversation::partner`). It is the one who asked, or a companion
+  in the party that was asked. TSL's `BeginConversation` passes that one to
+  `CSWSObject::StartDialog`, and `CGuiInGame::HandleDialogEntry` falls
+  back to it. So in Nar Shaddaa's `ref_mira`, where Mira asks the refugee,
+  the refugee's first line is said to Mira, and the camera stands at her
+  shoulder, not at the player's. A creature that asks itself is its own
+  other party, because `StartDialog` does not check for that. Lupo starts
+  `enter_lupo` with himself (`a_lupo_con`), so his first line, said to
+  Bik, is said to no one else, and he does not turn to the player. The
+  other party must be a creature still in the area. Otherwise the player
+  stands in [verify K1's exe]. A line held for an interjection whose
   speaker left meanwhile is said by the owner, and a `Listener` naming
   that owner then names no one either, so the line is not said to the one
   saying it; a line naming its own speaker as its listener keeps it

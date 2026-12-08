@@ -79,6 +79,7 @@ const PROBES: &[Probe] = &[
     ("equipped_in_talk_stays_out", equipped_in_talk_stays_out),
     ("drawn_put_away_in_talk", drawn_put_away_in_talk),
     ("conversed_owns", conversed_owns),
+    ("partner_listens", partner_listens),
     ("script_talk_starts_in_place", script_talk_starts_in_place),
     ("talk_end_clears_video", talk_end_clears_video),
     ("load_clears_video", load_clears_video),
@@ -3262,31 +3263,10 @@ fn drawn_put_away_in_talk() -> Found {
 /// asks.
 fn conversed_owns() -> Found {
     let owner = |caller: Option<u32>, script: &str| -> Result<&'static str, String> {
-        let stage = Stage {
-            walker: true,
-            ..Stage::default()
-        };
-        let mut ground = Ground::staged(1, stage)?;
-        let host = ground.body(0)?;
-        ground.put(host, [-6.0, -3.0]);
-        let talker = ground.place(TALKER, [-7.0, -3.0])?;
-        let walker = ground.place(WALKER, [-7.0, -2.0])?;
-        let by = match caller {
-            Some(index) => ground.object(index)?,
-            None => host,
-        };
-        ground.run_by(script, by);
+        let (mut ground, named) = conversed(Stage::default(), caller, script)?;
         for _ in 0..steps(1000) {
             if let Some(c) = ground.last.talk.conversations.first() {
-                let named = [
-                    (host, "the host"),
-                    (talker, "the talker"),
-                    (walker, "the walker"),
-                ];
-                return Ok(named
-                    .iter()
-                    .find(|(id, _)| ObjectId(id.0) == c.owner)
-                    .map_or("another", |(_, name)| name));
+                return Ok(named.name(c.owner));
             }
             ground.step();
         }
@@ -3307,6 +3287,82 @@ fn conversed_owns() -> Found {
             "the host asks the talker",
             owner(None, "probe_converse_talker")?,
             "the talker",
+        ),
+    ])
+}
+
+/// The host, the talker and the walker, by name (`conversed`).
+struct Named([(SimId, &'static str); 3]);
+
+impl Named {
+    /// Which of the three `id` is, else "another".
+    fn name(&self, id: ObjectId) -> &'static str {
+        (self.0.iter())
+            .find(|(who, _)| ObjectId(who.0) == id)
+            .map_or("another", |(_, name)| name)
+    }
+}
+
+/// One seat on the ground staged as `stage` with the walker: the host, the
+/// talker and the walker placed side by side, and `script` run by `caller`
+/// (the object of that index, else the host).
+fn conversed(stage: Stage, caller: Option<u32>, script: &str) -> Result<(Ground, Named), String> {
+    let stage = Stage {
+        walker: true,
+        ..stage
+    };
+    let mut ground = Ground::staged(1, stage)?;
+    let host = ground.body(0)?;
+    ground.put(host, [-6.0, -3.0]);
+    let talker = ground.place(TALKER, [-7.0, -3.0])?;
+    let walker = ground.place(WALKER, [-7.0, -2.0])?;
+    let by = match caller {
+        Some(index) => ground.object(index)?,
+        None => host,
+    };
+    ground.run_by(script, by);
+    let named = [
+        (host, "the host"),
+        (talker, "the talker"),
+        (walker, "the walker"),
+    ];
+    Ok((ground, Named(named)))
+}
+
+/// S2: the talker asks the walker (`ActionStartConversation`), and neither
+/// is a player. The walker is the conversation's owner. Its two lines name no
+/// listener: the first line, and the line it says twice running. Both are
+/// said to the talker, the other party (`Conversation::partner`), not to
+/// the host. TSL's `HandleDialogEntry` falls back to the one that
+/// `BeginConversation` passed to `StartDialog`. So in Nar Shaddaa's
+/// `ref_mira`, where Mira asks the refugee, the camera films the refugee's
+/// first line over Mira's shoulder. When the host asks the talker, the
+/// talker's lines are said to the host.
+fn partner_listens() -> Found {
+    let listeners = |caller: Option<u32>, script: &str| -> Result<Vec<&'static str>, String> {
+        let stage = Stage {
+            talk: in_turn(&["", ""]),
+            ..Stage::default()
+        };
+        let (mut ground, named) = conversed(stage, caller, script)?;
+        let mut heard = Vec::new();
+        for entry in [0, 1] {
+            ground.until_entry(entry)?;
+            let listener = ground.line().map(|(_, listener)| listener);
+            heard.push(listener.map_or("no one", |id| named.name(id)));
+        }
+        Ok(heard)
+    };
+    rows(&[
+        (
+            "the talker asks the walker",
+            listeners(Some(TALKER), "probe_converse_walker")?,
+            vec!["the talker"; 2],
+        ),
+        (
+            "the host asks the talker",
+            listeners(None, "probe_converse_talker")?,
+            vec!["the host"; 2],
         ),
     ])
 }

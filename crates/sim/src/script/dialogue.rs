@@ -122,6 +122,9 @@ pub struct Start {
     /// guest clicked, the PC itself when its own player did; `INVALID`
     /// when a script asked.
     pub asker: ObjectId,
+    /// The other party when no player takes part (`Conversation::partner`),
+    /// else `INVALID`.
+    pub partner: ObjectId,
     pub dialog: String,
     /// Only bark its first line (`SpeakOneLinerConversation`).
     pub bark: bool,
@@ -146,6 +149,15 @@ pub struct Conversation {
     /// store or a pazaak match it opens for its player opens for this body
     /// instead (I30 P8).
     pub asker: ObjectId,
+    /// The other party when two non-players converse. TSL's
+    /// `BeginConversation` passes it to `CSWSObject::StartDialog`, and
+    /// `HandleDialogEntry` falls back to it. It is the one who asked when
+    /// the one asked is the `owner`, and the companion asked when the asker
+    /// is the `owner`. A line with no `Listener` is said to it, not to
+    /// `pc`, at the first line or when its speaker talks twice running
+    /// (`Step::listener_for`). It is `INVALID` when a player takes part,
+    /// because the player is then the other party.
+    pub partner: ObjectId,
     /// The entry shown, and who says it.
     pub entry: u32,
     pub speaker: ObjectId,
@@ -600,6 +612,7 @@ impl Default for Conversation {
             owner: ObjectId::INVALID,
             pc: ObjectId::INVALID,
             asker: ObjectId::INVALID,
+            partner: ObjectId::INVALID,
             entry: 0,
             speaker: ObjectId::INVALID,
             replies: Vec::new(),
@@ -984,6 +997,7 @@ impl Talk {
             out.u8(u8::from(start.bark));
             super::state::encode_cue(out, start.cue);
             out.u32(start.after_talk.unwrap_or(u32::MAX));
+            out.u32(start.partner.0);
         }
         out.u32(self.next);
         out.u32(self.heard.len() as u32);
@@ -1015,6 +1029,7 @@ impl Talk {
             input,
             crate::since::save::REEL_NOTES,
             crate::since::save::FEAT_COOP_SHARED_TALK,
+            crate::since::save::FIX_NPC_CONVERSATION_CAMERA,
         )?;
         let mut talk = Talk {
             conversations: told.conversations,
@@ -1034,6 +1049,12 @@ impl Talk {
                     Some(input.u32()?).filter(|id| *id != u32::MAX)
                 } else {
                     None
+                },
+                // Older saves: a player takes part, as every start was read.
+                partner: if input.since(crate::since::save::FIX_NPC_CONVERSATION_CAMERA) {
+                    ObjectId(input.u32()?)
+                } else {
+                    ObjectId::INVALID
                 },
             });
         }

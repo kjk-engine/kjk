@@ -452,7 +452,9 @@ impl Step<'_> {
     /// Whom `speaker`'s line `node` is said to (S2): the one its `Listener`
     /// names (`participant`); else the previous line's speaker
     /// (`Conversation::pair`); else, at the first line or the speaker
-    /// talking twice running, `pc` (`Step::player`). A line held for a
+    /// talking twice running, the other party (`Conversation::partner`)
+    /// when two non-players converse and it is still there, else `pc`
+    /// (`Step::player`). A line held for a
     /// speaker who left meanwhile is said by the owner (`speaker`); its
     /// `Listener` naming that owner then names no one either, so the line
     /// is not said to the one saying it. A line that names its own speaker
@@ -471,8 +473,9 @@ impl Step<'_> {
             .flatten()
             .filter(|&named| !(stood_in && named == speaker));
         let previous = c.pair.0;
+        let partner = Some(c.partner).filter(|&partner| self.view.thing(partner).is_some());
         named.unwrap_or(if previous == ObjectId::INVALID || previous == speaker {
-            pc
+            partner.unwrap_or(pc)
         } else {
             previous
         })
@@ -521,9 +524,8 @@ impl Step<'_> {
         c: &Conversation,
     ) -> Option<crate::script::Change> {
         let (from, toward) = (self.view.thing(who)?, self.view.thing(to)?);
-        let body = matches!(from.kind, None | Some(ObjectKind::Creature));
         if who == to
-            || !body
+            || !from.creature()
             || c.lock_turn.contains(&who)
             || self.state.lock_turn.contains(&who.0)
             || !self.state.turns_on_click(

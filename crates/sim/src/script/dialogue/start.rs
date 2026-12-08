@@ -217,6 +217,7 @@ impl Step<'_> {
             owner: start.owner,
             pc: start.pc,
             asker: start.asker,
+            partner: start.partner,
             entry,
             speaker,
             shown_ms: now,
