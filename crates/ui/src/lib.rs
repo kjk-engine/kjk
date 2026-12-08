@@ -16,6 +16,7 @@ pub mod icons;
 pub mod input;
 pub mod intent;
 pub mod layout_files;
+pub mod mod_sync;
 pub mod motion;
 pub mod over_play;
 pub mod paint;

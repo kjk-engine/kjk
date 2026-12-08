@@ -1,4 +1,4 @@
-//! Opt-in co-op `.kjkmod` sync consent screen model (`ui::screens::mod_sync`, PR 4.7).
+//! Opt-in co-op `.kjkmod` sync consent view model (`ui::mod_sync`, PR 4.7).
 //!
 //! Displays every mod the host offers to sync before any archive is downloaded
 //! or mounted:

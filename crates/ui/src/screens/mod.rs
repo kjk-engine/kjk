@@ -32,7 +32,6 @@ pub mod lost;
 pub mod main_menu;
 pub mod map;
 pub mod message;
-pub mod mod_sync;
 pub mod new_or_load;
 pub mod options;
 pub mod options_in_game;

@@ -30,7 +30,7 @@ use record::ModSource;
 use record::trust::{
     TofuStore, TrustRing, TrustVerdict, generate_signing_key, sign_kjkm, verify_kjkm,
 };
-use ui::screens::mod_sync::{
+use ui::mod_sync::{
     ModSyncConsentModal, ModSyncDecision, ModSyncRow, ModSyncTrustBadge, ModSyncViewCaps,
 };
 use vfs::kjkm::{Compression, KjkmArchive};
