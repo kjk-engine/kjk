@@ -496,6 +496,11 @@ pub const LIGHT_COMBAT: u32 = 1;
 /// `GpuLight::kind.y` of a light that reaches everything, static meshes too
 /// (`odyssey.wesl`).
 pub const LIGHT_DYNAMIC_ALL: u32 = 1;
+/// `GpuLight::kind.w` of an animated room or placeable lamp (`own_fx`): it
+/// lights baked room surfaces via `LIGHT_COMBAT`, while keeping its own
+/// `dynamic_type` and sorting with ordinary lamps in `pick_lights` so it
+/// never crowds out real fight lights or suns.
+pub const LIGHT_SOURCE_ROOM_ANIMATED: u32 = 1;
 
 /// The `GpuLight::kind` of a fight's light. It reaches everything, the
 /// rooms' baked surfaces too. An ambient-only light lights from every side.
@@ -507,6 +512,18 @@ pub fn fight_kind(ambient_only: bool) -> UVec4 {
 /// baked surfaces never take it.
 pub fn lamp_kind(ambient_only: bool, dynamic_type: u32) -> UVec4 {
     UVec4::new(u32::from(ambient_only), dynamic_type, 0, 0)
+}
+
+/// The `GpuLight::kind` of an animated room or placeable lamp: preserves its
+/// model's `dynamic_type` and ranks as an ordinary lamp in `pick_lights`,
+/// while lighting baked room surfaces via `LIGHT_COMBAT`.
+pub fn animated_lamp_kind(ambient_only: bool, dynamic_type: u32) -> UVec4 {
+    UVec4::new(
+        u32::from(ambient_only),
+        dynamic_type,
+        LIGHT_COMBAT,
+        LIGHT_SOURCE_ROOM_ANIMATED,
+    )
 }
 
 /// The lights a material is lit by, as the shader reads them: the

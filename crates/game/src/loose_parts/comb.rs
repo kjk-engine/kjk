@@ -30,12 +30,11 @@ use crate::dangly::{Dangly, NO_SLOT, SLOT, SwaySlots};
 enum Held {
     /// The danglymesh's entity.
     Dangly { entity: Entity, unculled: bool },
-    /// The skinned mesh's entity, its own mesh, and the copy's first slot.
+    /// The skinned mesh entities (one, or a body/head split pair), each
+    /// entity's own mesh, whether it was unculled, and the shared copy's first slot.
     Skinned {
-        entity: Entity,
-        own: Handle<Mesh>,
+        entities: Vec<(Entity, Handle<Mesh>, bool)>,
         first: u32,
-        unculled: bool,
     },
 }
 
@@ -108,35 +107,43 @@ fn attach(
                     })
                 }
                 Drawn::Skinned(count, free) => {
-                    let (entity, own, culled_off) =
-                        skinned
-                            .iter()
-                            .find_map(|(entity, mesh, child_of, culled_off)| {
-                                let fits = child_of.parent() == parent
-                                    && meshes
-                                        .get(&mesh.0)
-                                        .is_some_and(|m| m.count_vertices() == *count);
-                                fits.then(|| (entity, mesh.0.clone(), culled_off))
-                            })?;
-                    let mut copy = meshes.get(&own)?.clone();
+                    let matching: Vec<(Entity, Handle<Mesh>, Mesh, bool)> = skinned
+                        .iter()
+                        .filter_map(|(entity, mesh, child_of, culled_off)| {
+                            if child_of.parent() != parent {
+                                return None;
+                            }
+                            let copy = meshes
+                                .get(&mesh.0)
+                                .filter(|m| m.count_vertices() == *count)
+                                .cloned()?;
+                            Some((entity, mesh.0.clone(), copy, culled_off))
+                        })
+                        .collect();
+                    if matching.is_empty() {
+                        return None;
+                    }
                     let wanted = 2 * free.len() as u32;
                     let first = slots.take(wanted)?;
                     let mut slot_of = vec![NO_SLOT; *count];
                     for (k, &vertex) in free.iter().enumerate() {
                         slot_of[vertex as usize] = first + 2 * k as u32;
                     }
-                    copy.insert_attribute(SLOT, VertexAttributeValues::Uint32(slot_of));
-                    let handle = meshes.add(copy);
-                    slots.hold_run(handle.id(), first, wanted);
-                    commands
-                        .entity(entity)
-                        .try_insert((Mesh3d(handle), NoFrustumCulling));
-                    Some(Held::Skinned {
-                        entity,
-                        own,
-                        first,
-                        unculled: !culled_off,
-                    })
+                    let mut entities = Vec::with_capacity(matching.len());
+                    for (idx, (entity, own, mut copy, culled_off)) in
+                        matching.into_iter().enumerate()
+                    {
+                        copy.insert_attribute(SLOT, VertexAttributeValues::Uint32(slot_of.clone()));
+                        let handle = meshes.add(copy);
+                        if idx == 0 {
+                            slots.hold_run(handle.id(), first, wanted);
+                        }
+                        commands
+                            .entity(entity)
+                            .try_insert((Mesh3d(handle), NoFrustumCulling));
+                        entities.push((entity, own, !culled_off));
+                    }
+                    Some(Held::Skinned { entities, first })
                 }
             }
         })
@@ -154,15 +161,12 @@ fn release(combed: Combed, danglies: &mut Danglies, commands: &mut Commands) {
                     commands.entity(entity).try_remove::<NoFrustumCulling>();
                 }
             }
-            Held::Skinned {
-                entity,
-                own,
-                unculled,
-                ..
-            } => {
-                commands.entity(entity).try_insert(Mesh3d(own));
-                if unculled {
-                    commands.entity(entity).try_remove::<NoFrustumCulling>();
+            Held::Skinned { entities, .. } => {
+                for (entity, own, unculled) in entities {
+                    commands.entity(entity).try_insert(Mesh3d(own));
+                    if unculled {
+                        commands.entity(entity).try_remove::<NoFrustumCulling>();
+                    }
                 }
             }
         }

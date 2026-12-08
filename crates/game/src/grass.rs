@@ -427,6 +427,7 @@ fn unlightmapped_tuft_color(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> 
                     sun: p.sun,
                     sun2: p.sun2,
                     hybrid: rp.hybrid,
+                    rescued: rp.rescued,
                 }
             })
         })

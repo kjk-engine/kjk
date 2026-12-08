@@ -12458,3 +12458,159 @@ fn computer_terminal_unvoiced_replies_immediate() {
         1,
     );
 }
+
+/// Constant rest-pose orientation keys baked onto supermodel nodes (such as
+/// `S_Male02`'s `teethUa`/`teethLa`) clear their orientations while keeping
+/// the `NodeTrack` bound, so `local()` falls back to the child head's own
+/// rest orientation without turning the node into a `held` node or dropping
+/// zero-length pose clips. Moving orientation tracks remain untouched. No
+/// installs (proposed 2026-12-07, awaiting approval).
+#[test]
+fn strip_rest_orientations_clears_constant_rest_keys_only() {
+    use asset_odyssey::anim::{AnimationIr, NodeTrack};
+    use asset_odyssey::model::{IDENTITY, NodeIr};
+
+    let rest_rot = [0.0, -0.7069, -0.7073, 0.0];
+    let nodes = vec![
+        NodeIr {
+            name: "teethUa".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: rest_rot,
+            world: IDENTITY,
+            animated: true,
+        },
+        NodeIr {
+            name: "head_g".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world: IDENTITY,
+            animated: true,
+        },
+    ];
+    let mut anim = AnimationIr {
+        name: "nodno".into(),
+        length: 1.0,
+        transition: 0.25,
+        root: None,
+        tracks: vec![
+            NodeTrack {
+                node: "teethUa".into(),
+                positions: vec![],
+                orientations: vec![(0.0, rest_rot), (1.0, rest_rot)],
+            },
+            NodeTrack {
+                node: "head_g".into(),
+                positions: vec![],
+                orientations: vec![
+                    (0.0, [0.0, 0.0, 0.0, 1.0]),
+                    (0.5, [0.0, 0.0, 0.2588, 0.9659]),
+                ],
+            },
+        ],
+        settings: vec![],
+        events: vec![],
+    };
+    anim.strip_rest_orientations(&nodes);
+    assert_eq!(anim.tracks.len(), 2);
+    assert_eq!(anim.tracks[0].node, "teethUa");
+    assert!(anim.tracks[0].orientations.is_empty());
+    let child_rest = [0.0, 0.0, 0.0, 1.0];
+    let (_, turn) = anim.local(Some(0), ([0.0; 3], child_rest), 1.0, 0.5);
+    assert_eq!(turn, child_rest);
+    assert_eq!(anim.tracks[1].node, "head_g");
+    assert_eq!(anim.tracks[1].orientations.len(), 2);
+}
+
+/// Skinned meshes whose per-vertex bone weights sum slightly below 1.0 (such
+/// as vanilla `p_mirabb.mdl` Torso v457 at 0.996988 or `pmbnm.mdl` rarm v46
+/// at 0.999523) normalize to 1.0 so vertices never pull toward world origin,
+/// and degenerate zero-weight vertices bind rigidly to the mesh's own node.
+/// No installs (proposed 2026-12-07, awaiting approval).
+#[test]
+fn skin_normalizes_sub_unit_and_zero_vertex_weights() {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node, Skin};
+
+    let dummy = |name: &str, number: u16| Node {
+        flags: 1,
+        number,
+        name: name.to_string(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: vec![],
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: None,
+        children: vec![],
+        animated: true,
+    };
+    let skin_mesh = Mesh {
+        bounds: [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+        textures: [String::new(), String::new(), String::new(), String::new()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: false,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0, 0.0]; 3],
+        uv2: vec![],
+        faces: vec![Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [0xffff; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        skin: Some(Skin {
+            bone_map: vec![0.0, 1.0, 2.0],
+            q_bones: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            t_bones: vec![[0.0; 3]; 3],
+            bones: vec![
+                [1.0, -1.0, -1.0, -1.0],
+                [2.0, 0.0, 1.0, -1.0],
+                [-1.0, -1.0, -1.0, -1.0],
+            ],
+            weights: vec![
+                [0.996_988, 0.0, 0.0, 0.0],
+                [0.6, 0.299_523, 0.1, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+            ],
+        }),
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let mut root = dummy("root", 0);
+    root.mesh = Some(skin_mesh);
+    root.children = vec![dummy("lshin_g", 1), dummy("rarm", 2)];
+    let model = Model {
+        name: "test_skin".into(),
+        classification: 4,
+        subclassification: 0,
+        affected_by_fog: true,
+        supermodel: None,
+        bounding_box: [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: vec![],
+    };
+    let ir = ModelIr::from_model(&model);
+    let skin = ir.meshes[0].skin.as_ref().expect("skin builds");
+    assert!((skin.vertex_weights[0][0] - 1.0).abs() < 1e-6);
+    let sum1: f32 = skin.vertex_weights[1].iter().sum();
+    assert!((sum1 - 1.0).abs() < 1e-6);
+    assert_eq!(skin.vertex_joints[2][0], 0);
+    assert_eq!(skin.vertex_weights[2], [1.0, 0.0, 0.0, 0.0]);
+}

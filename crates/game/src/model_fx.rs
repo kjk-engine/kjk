@@ -734,7 +734,21 @@ impl ModelFx {
                         .collect()
                 };
                 if fx.light_nodes.contains(&node_name) {
-                    let keys = keys();
+                    use fmt_odyssey::mdl::{
+                        CONTROLLER_LIGHT_COLOR, CONTROLLER_LIGHT_MULTIPLIER,
+                        CONTROLLER_LIGHT_RADIUS,
+                    };
+                    let keys: Vec<(u32, Keys)> = keys()
+                        .into_iter()
+                        .filter(|(kind, _)| {
+                            matches!(
+                                *kind,
+                                CONTROLLER_LIGHT_COLOR
+                                    | CONTROLLER_LIGHT_RADIUS
+                                    | CONTROLLER_LIGHT_MULTIPLIER
+                            )
+                        })
+                        .collect();
                     if !keys.is_empty() {
                         fx.lights
                             .entry(name.clone())
@@ -792,6 +806,37 @@ impl ModelFx {
                 }
             }
         }
+    }
+
+    /// Whether any clip of this model actually animates a light property
+    /// (colour, radius, or multiplier) of light node `node` (lowercase) away
+    /// from its rest values `rest`. Constant position/orientation or rest-only
+    /// keys on a light node do not count.
+    pub fn animates_light(&self, node: &str, rest: &asset_odyssey::model::LightIr) -> bool {
+        use fmt_odyssey::mdl::{
+            CONTROLLER_LIGHT_COLOR, CONTROLLER_LIGHT_MULTIPLIER, CONTROLLER_LIGHT_RADIUS,
+        };
+        const EPS: f32 = 1e-4;
+        self.lights.values().any(|by_node| {
+            by_node.get(node).is_some_and(|controllers| {
+                controllers.iter().any(|(kind, keys)| match *kind {
+                    CONTROLLER_LIGHT_COLOR => keys.iter().any(|(_, v)| {
+                        v.len() >= 3
+                            && ((v[0] - rest.color[0]).abs() > EPS
+                                || (v[1] - rest.color[1]).abs() > EPS
+                                || (v[2] - rest.color[2]).abs() > EPS)
+                    }),
+                    CONTROLLER_LIGHT_RADIUS => keys
+                        .iter()
+                        .any(|(_, v)| v.first().is_some_and(|&r| (r - rest.radius).abs() > EPS)),
+                    CONTROLLER_LIGHT_MULTIPLIER => keys.iter().any(|(_, v)| {
+                        v.first()
+                            .is_some_and(|&m| (m - rest.multiplier).abs() > EPS)
+                    }),
+                    _ => false,
+                })
+            })
+        })
     }
 
     /// What clip `clip` keys controller `kind` of light node `node` to at

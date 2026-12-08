@@ -136,6 +136,42 @@ impl AnimationIr {
             events: animation.events.clone(),
         }
     }
+
+    /// Clears orientation keys from tracks whose every key equals the clip's
+    /// own source model rest orientation for that node, while keeping the
+    /// `NodeTrack` in `self.tracks`.
+    ///
+    /// Keeping the track ensures `bind`, `held_nodes`, and zero-length pose
+    /// clips continue to bind the node and reset it to the target model's own
+    /// rest pose via `local()`, rather than leaving the node held or snapping a
+    /// child model's differently-oriented rest node (such as `teethUa`/
+    /// `teethLa` on `n_admoffh` and `pmhc01` under `S_Male02`) to the
+    /// supermodel's pivot.
+    pub fn strip_rest_orientations(&mut self, nodes: &[crate::model::NodeIr]) {
+        // 0.9995 (~1.8°) tolerates 10-bit compressed quaternion rounding
+        // while leaving genuine small rotations intact.
+        const REST_COS: f32 = 0.999_5;
+        for track in &mut self.tracks {
+            if track.orientations.is_empty() {
+                continue;
+            }
+            let Some(rest) = nodes
+                .iter()
+                .find(|node| node.name.eq_ignore_ascii_case(&track.node))
+                .map(|node| normalised(node.rotation))
+            else {
+                continue;
+            };
+            let rest_only = track.orientations.iter().all(|&(_, q)| {
+                let q = normalised(q);
+                let dot = q[0] * rest[0] + q[1] * rest[1] + q[2] * rest[2] + q[3] * rest[3];
+                dot.abs() >= REST_COS
+            });
+            if rest_only {
+                track.orientations.clear();
+            }
+        }
+    }
 }
 
 impl AnimationIr {
