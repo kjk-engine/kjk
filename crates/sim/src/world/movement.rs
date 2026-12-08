@@ -336,10 +336,11 @@ pub(super) fn ready_grenades(
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
     (module, clock): (Res<Module>, Res<Clock>),
-    (inputs, grenade_keys, hooks): (
+    (inputs, grenade_keys, hooks, mod_components): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
         Res<crate::hooks::Hooks>,
+        Res<crate::components::ModComponentTables>,
     ),
     level: Res<Static>,
     (mut bumped, mut sent, mut move_meter): (
@@ -1080,6 +1081,8 @@ pub(super) fn move_actors(
             moves: crate::hooks::MoveSite {
                 hooks: &hooks.saber_move,
                 styles: level.0.styles(),
+                input_ranges: &hooks.input_ranges,
+                components: Some(&mod_components),
             },
         };
         // A made box it stands in (made where it stood) holds it not: it

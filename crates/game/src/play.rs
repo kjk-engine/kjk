@@ -1081,6 +1081,12 @@ pub fn load_for(
         seat: sim::Seat(options.seat),
         step_policy: crate::sim_host::StepPolicy::from_env(),
         rules: active_rules,
+        mod_inputs: options
+            .profile
+            .as_ref()
+            .map_or_else(session::mod_hooks::ModInputs::default, |loaded| {
+                loaded.inputs.clone()
+            }),
     };
     let view = PlayViewSetup {
         bodies,
@@ -1149,6 +1155,9 @@ pub(crate) fn from_save(
             target: "save-migrate",
             "feat {gone:?} is absent from the current mods and was cleared from saved sheets/items"
         );
+    }
+    for gone in world.components_gone() {
+        bevy::log::warn!(target: "save-migrate", "{gone}");
     }
     if let Some(report) = world.reconciled() {
         bevy::log::warn!(target: "save-migrate", "{report}");

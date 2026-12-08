@@ -952,7 +952,7 @@ pub fn assess_with_rules(
     game: Game,
     rng: &mut SimRng,
     book: &rules::RuleBook,
-    hooked: DamageSite<'_>,
+    mut hooked: DamageSite<'_>,
 ) -> Assessed {
     let mut outcome = Outcome::Hit;
     // Its types took all of it: no minimum hundredth.

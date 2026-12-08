@@ -20,7 +20,9 @@ use crate::world::LevelId;
 pub const MAGIC: &[u8; 4] = b"KJKF";
 /// 2: a tick's command carries its held duel bits (`Command::holds`), so a
 /// file of 1 is refused rather than read misaligned.
-pub const VERSION: u32 = 2;
+/// 3: a tick's command carries its extra input bits (`Command::extra`, varint)
+/// and ticks may carry `Action::Mod` (Phase 2B.2).
+pub const VERSION: u32 = 3;
 
 /// Ticks a chunk holds: a second at the default rate.
 pub const BATCH: u64 = 60;

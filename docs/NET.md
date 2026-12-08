@@ -18,12 +18,15 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   (past that, dropped), so online guessing goes at 32 a second at most;
   a captured proof can still be attacked offline, and a reconnect token
   travels in clear (see below). Hellos are limited per host too (8 a
-  second). Protocol 3.
+  second). Protocol 16.
 - `codec`: snapshots as exact XOR deltas against one the peer confirmed,
-  deflated when that is smaller (`pack`: a fight's deltas by half,
+  LZ4-compressed when that is smaller (`pack`: a fight's deltas by half,
   keyframes by ~10); an 8-byte hash check on every rebuild. The modules
-  left go whole in a keyframe and as one byte in a delta (they change only
-  at an install, which starts an epoch).
+  left go as a 32-byte digest and max entity ID (`BLOB_DIGEST`) in a keyframe
+  and as one byte (`BLOB_SAME`) in a delta (they change only at an install,
+  which starts an epoch). Synced mod components (`Parts::mod_components`)
+  travel as one delta-compressed blob after `tail_cold`; `authority_only`
+  components never leave the host.
 - `session`: `Server` (seats, input buffer, slack, snapshots, installs),
   `Client` (rebuild, clocks, commands, prediction, view).
 - `io`: `Udp` (`[::]` takes IPv4 too; 1 MiB receive buffer), `Loopback`,
@@ -263,6 +266,30 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   creatures are ~70%: their Force state (`regen_at` moves every tick
   while a pool is full), player state and place, last command and timers
   (`kjk net bandwidth`).
+
+## Mod component bandwidth and limits
+
+Synced mod components (`sync = "all_peers"`) are XOR-diffed per snapshot frame in `Parts::mod_components`. To keep co-op traffic within the game's framing and bandwidth budgets, profile mount (`session::mod_hooks::resolve_components`) and `kjk mod check` enforce three hard caps:
+
+- At most **32 bytes per character** of `all_peers` components for any single mod (`MAX_MOD_ALL_PEERS_BYTES_PER_ENTITY`).
+- At most **96 bytes per character** of `all_peers` components across all mods in a profile (`MAX_TOTAL_ALL_PEERS_BYTES_PER_ENTITY`).
+- At most **512 bytes per character** of `authority_only` components across a profile (`MAX_AUTHORITY_ONLY_BYTES_PER_ENTITY`).
+
+At runtime, the host emits a rate-limited `ServerEvent::ModComponentBudget` warning (at occurrences 1, 10, 100, ...) whenever a single mod's changed component sections exceed 1,024 bytes on a snapshot frame (`MOD_COMPONENT_FRAME_WARN_BYTES`). `kjk net bandwidth` reports each mod's component sections under its own `mod component: <mod_id>` group.
+
+Measured in 3-player LAN sessions (`seats = 3`, 125 Hz sim, 62.5 Hz snapshots, `crates/approved_tests/tests/phase2b_bandwidth.rs`):
+
+| Case | Entities | Downlink (mean / max) | Added by mod | Avg frags/frame | Single-datagram |
+|---|---:|---:|---:|---:|---:|
+| Baseline 3-player fight (proving ground, no mods) | 5 | 9.85 / 9.85 KB/s | — | 1.00 | 100.0% |
+| 3-player fight with Sith Bleed (proving ground) | 5 | 9.83 / 9.87 KB/s | ~0.00 KB/s | 1.00 | 100.0% |
+| Baseline 20 characters (arena, no mods) | 20 | 21.79 / 21.87 KB/s | — | 1.00 | 100.0% |
+| Sith Bleed, 20 characters bleeding (8 B timestamps) | 20 | 21.82 / 21.91 KB/s | +0.03 KB/s | 1.00 | 100.0% |
+| Baseline 160 characters (arena, no mods) | 160 | 99.82 / 100.48 KB/s | — | 2.01 | 0.0% |
+| 160 chars, 32 B `all_peers` changing every tick (incompressible) | 160 | 466.63 / 466.83 KB/s | +366.81 KB/s | 7.10 | 0.0% |
+| 160 chars, 32 B `all_peers` changing once per second (1 Hz) | 160 | 111.06 / 111.72 KB/s | +11.24 KB/s | 2.16 | 0.0% |
+
+One mod at the 32 B/char cap changing every byte every tick across 160 characters stays below 16 fragments/frame (7.10 avg) and uses unreliable fragmented datagrams (0 reliable deltas), though it adds 366.8 KB/s per client. Three mods simultaneously at the 96 B/char combined cap rewriting all 160 characters every tick (~15.4 KB/frame of component deltas plus ~1.6 KB/frame of entity deltas) would reach ~16 fragments/frame and spill onto the 256 KB/s reliable channel; per-connection throttling is intentionally not implemented because it would require per-client world views and break single-encoding and duo snapshot-hash verification.
 
 ## Commands
 ```bash

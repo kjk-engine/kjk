@@ -217,6 +217,9 @@ impl SimWorld {
             shared: SimRng::new(config.seed, 0),
             authority,
             next_id,
+            next_cell: 0,
+            mod_components: Vec::new(),
+            authority_components: Vec::new(),
             seats_held: config.seats,
         };
         let start = if level.module.is_some() {
@@ -255,12 +258,16 @@ impl SimWorld {
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
         world.insert_resource(super::RuleBookRes(rules));
-        match level.mods() {
-            Some(mods) => world.insert_resource(mods.hooks()),
-            None => {
-                world.init_resource::<crate::hooks::Hooks>();
-            }
-        }
+        let hooks = match level.mods() {
+            Some(mods) => mods.hooks(),
+            None => crate::hooks::Hooks::default(),
+        };
+        let mut mod_components =
+            crate::components::ModComponentTables::new(hooks.components.clone());
+        mod_components
+            .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
+        world.insert_resource(hooks);
+        world.insert_resource(mod_components);
         populate_resources(&mut world, snapshot, &level, &instances);
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
@@ -304,7 +311,24 @@ impl SimWorld {
     /// or with none. `restore_from` keeps the hooks it has, unless it moves
     /// the world to a level built with other mods.
     pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
+        let descriptors = hooks.components.clone();
         self.world.insert_resource(hooks);
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .set_descriptors(descriptors);
+    }
+
+    /// The world's mod component tables (Phase 2B.3).
+    pub fn mod_components(&self) -> &crate::components::ModComponentTables {
+        self.world
+            .resource::<crate::components::ModComponentTables>()
+    }
+
+    /// Mutable access to the world's mod component tables, outside any step.
+    pub fn mod_components_mut(&mut self) -> &mut crate::components::ModComponentTables {
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .into_inner()
     }
 
     /// The world's mod hooks.
@@ -349,8 +373,15 @@ impl SimWorld {
             let hooks = level
                 .mods()
                 .map_or_else(Default::default, |mods| mods.hooks());
+            let descriptors = hooks.components.clone();
             self.world.insert_resource::<crate::hooks::Hooks>(hooks);
+            self.world
+                .resource_mut::<crate::components::ModComponentTables>()
+                .set_descriptors(descriptors);
         }
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
         if !preserve_faces {
             *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();
         }
@@ -439,6 +470,7 @@ impl SimWorld {
         let streams = self.world.resource::<Streams>();
         let (shared, authority) = (streams.shared, streams.authority);
         let next_id = self.world.resource::<NextId>().0;
+        let next_cell = self.world.resource::<NextCell>().0;
         let seats_held = self.world.resource::<SeatsHeld>().0;
         let module = self.world.resource::<Module>();
         let (area_sound, fade, world_fade_in, video_effect) = (
@@ -497,6 +529,16 @@ impl SimWorld {
             .into_iter()
             .map(|row| entity_state(row, time_ms))
             .collect();
+        let (mod_components, authority_components) = {
+            let tables = self
+                .world
+                .resource::<crate::components::ModComponentTables>();
+            if !tables.is_empty() {
+                tables.to_sections()
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
         let mut snapshot = Snapshot {
             tick,
             time_ms,
@@ -538,10 +580,44 @@ impl SimWorld {
             shared,
             authority,
             next_id,
+            next_cell,
+            mod_components,
+            authority_components,
             seats_held,
         };
         snapshot.screens.transit.refused = snapshot.transit_refusal(barred);
         snapshot
+    }
+
+    /// The cell ID assigned to `module` (active or stashed), matching names
+    /// case-insensitively.
+    pub fn cell_of(&self, module: &str) -> Option<crate::snapshot::CellId> {
+        let state = self.world.resource::<Module>();
+        if let Some(place) = &state.place
+            && place.module.eq_ignore_ascii_case(module)
+        {
+            return Some(place.cell);
+        }
+        state
+            .stash
+            .iter()
+            .find(|stashed| stashed.place.module.eq_ignore_ascii_case(module))
+            .map(|stashed| stashed.place.cell)
+    }
+
+    /// The module name that holds `cell` (active or stashed).
+    pub fn module_of(&self, cell: crate::snapshot::CellId) -> Option<&str> {
+        let state = self.world.resource::<Module>();
+        if let Some(place) = &state.place
+            && place.cell == cell
+        {
+            return Some(place.module.as_str());
+        }
+        state
+            .stash
+            .iter()
+            .find(|stashed| stashed.place.cell == cell)
+            .map(|stashed| stashed.place.module.as_str())
     }
 }
 
@@ -566,7 +642,7 @@ fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, In
     let place = level.place();
     let same = match (&snapshot.place, &place) {
         (None, None) => true,
-        (Some(a), Some(b)) => a == b,
+        (Some(a), Some(b)) => a.same_level(b),
         _ => false,
     };
     if !same {
@@ -617,6 +693,7 @@ fn populate_resources(
         authority: snapshot.authority,
     });
     world.insert_resource(NextId(snapshot.next_id));
+    world.insert_resource(NextCell(snapshot.next_cell));
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));
@@ -699,6 +776,7 @@ fn populate_resources(
         stances_gone: Vec::new(),
         powers_gone: Vec::new(),
         feats_gone: Vec::new(),
+        components_gone: Vec::new(),
         arrival_fallback: None,
         explored: snapshot.explored.clone(),
         visuals: snapshot.visuals.clone(),

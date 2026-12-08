@@ -710,17 +710,22 @@ impl Restore<'_> {
             }
             let (entities, roster) = self.left_objects(module, kept);
             stash.retain(|stashed| !stashed.place.module.eq_ignore_ascii_case(module));
+            let cell = sim::CellId(self.snapshot.next_cell);
+            self.snapshot.next_cell = self.snapshot.next_cell.saturating_add(1);
             stash.push(Stashed {
                 // Another digest than any data's: the next arrival takes the
                 // module on and reconciles it (`sim::Restamp`).
                 place: Place {
                     module: module.clone(),
                     digest: [0; 32],
+                    cell,
                     ..here.clone()
                 },
                 entities,
                 spawned: Vec::new(),
                 roster: Some(roster),
+                mod_components: Vec::new(),
+                authority_components: Vec::new(),
             });
             self.state.spawned.insert(module.clone());
         }

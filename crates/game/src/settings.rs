@@ -162,6 +162,34 @@ pub const PAD_BAR: usize = 4;
 /// action with no key or chord.
 pub(crate) const UNBOUND: &str = "none";
 
+/// The prefix of mod input key bindings in `settings.json`
+/// (`modkey.<mod>.<input>`).
+pub const MODKEY_PREFIX: &str = "modkey.";
+
+/// Parses a mod input's `default_key` (or saved `modkey.*` value) into a
+/// [`Binding`]. Accepts full `Binding::named` strings (`KeyO`, `Shift+KeyB`,
+/// `F6`, `MouseBack`) as well as single-letter (`O`) or single-digit (`7`)
+/// shorthands.
+pub fn mod_key_binding(raw: &str) -> Option<Binding> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == UNBOUND {
+        return None;
+    }
+    if let Some(binding) = Binding::named(trimmed) {
+        return Some(binding);
+    }
+    if trimmed.len() == 1 {
+        let ch = trimmed.chars().next()?;
+        if ch.is_ascii_alphabetic() {
+            return Binding::named(&format!("Key{}", ch.to_ascii_uppercase()));
+        }
+        if ch.is_ascii_digit() {
+            return Binding::named(&format!("Digit{ch}"));
+        }
+    }
+    None
+}
+
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
@@ -921,10 +949,27 @@ impl KeyMap {
     /// held. It does not count while another action's binding on the same
     /// key or button, with more modifiers, counts too. So with Shift + Right
     /// mouse bound, Right mouse alone does not also fire.
+    /// Every currently bound base key/mouse binding.
+    pub fn bindings(&self) -> Vec<Binding> {
+        self.0.values().copied().collect()
+    }
+
     pub fn read(
         &self,
         keys: Option<&ButtonInput<KeyCode>>,
         mouse: Option<&ButtonInput<MouseButton>>,
+    ) -> Vec<(Action, bool, bool)> {
+        self.read_with_extra(keys, mouse, &[])
+    }
+
+    /// Like [`KeyMap::read`], also treating `extra` (e.g. active mod bindings)
+    /// as candidates for modifier precedence so a mod chord such as `Shift + X`
+    /// suppresses a bare base binding on `X`.
+    pub fn read_with_extra(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+        extra: &[Binding],
     ) -> Vec<(Action, bool, bool)> {
         let held = keys.map_or(Mods::default(), Mods::held);
         let live = |binding: &Binding| {
@@ -935,7 +980,7 @@ impl KeyMap {
         self.0
             .iter()
             .map(|(action, binding)| {
-                let outdone = self.0.values().any(|other| {
+                let outdone = self.0.values().chain(extra.iter()).any(|other| {
                     other.input == binding.input
                         && other.mods != binding.mods
                         && other.mods.covers(binding.mods)
@@ -957,6 +1002,143 @@ impl KeyMap {
         let name = self.binding(action).map_or_else(String::new, Binding::name);
         ui::screens::key_mapping::key_name(&name).into_bytes()
     }
+}
+
+/// The active profile's resolved mod inputs, inserted when a profiled session
+/// starts so the controls screen and key sampler see them.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveModInputs(pub session::mod_hooks::ModInputs);
+
+/// Resolved mod inputs paired with their current keyboard/mouse bindings.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct ModKeyMap {
+    pub entries: Vec<(session::mod_hooks::ResolvedModInput, Option<Binding>)>,
+}
+
+impl ModKeyMap {
+    /// Reads each bound mod input from the keyboard and optional mouse,
+    /// returning `(entry_index, held, just_pressed)` with the same modifier
+    /// precedence as [`KeyMap::read`].
+    pub fn read(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+    ) -> Vec<(usize, bool, bool)> {
+        self.read_with_extra(keys, mouse, &[])
+    }
+
+    /// Like [`ModKeyMap::read`], also treating `extra` (the base game's
+    /// bindings) as candidates for modifier precedence so a base chord such as
+    /// `Shift + X` suppresses a bare mod binding on `X`.
+    pub fn read_with_extra(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+        extra: &[Binding],
+    ) -> Vec<(usize, bool, bool)> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+        let held = keys.map_or(Mods::default(), Mods::held);
+        let live = |binding: &Binding| {
+            let (down, went) = binding.input.state(keys, mouse);
+            let on = down && held.covers(binding.mods);
+            (on, on && went)
+        };
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (_, binding))| {
+                let binding = binding.as_ref()?;
+                let outdone = self
+                    .entries
+                    .iter()
+                    .filter_map(|(_, b)| b.as_ref())
+                    .chain(extra.iter())
+                    .any(|other| {
+                        other.input == binding.input
+                            && other.mods != binding.mods
+                            && other.mods.covers(binding.mods)
+                            && live(other).0
+                    });
+                let (on, went) = if outdone {
+                    (false, false)
+                } else {
+                    live(binding)
+                };
+                Some((idx, on, went))
+            })
+            .collect()
+    }
+}
+
+/// Verifies cross-precedence between base [`KeyMap`] and [`ModKeyMap`]: an
+/// active mod chord (`Shift + X`) suppresses a bare base binding (`X`), and an
+/// active base chord (`Shift + Y`) suppresses a bare mod binding (`Y`).
+pub fn check_cross_modifier_precedence() -> Result<(), String> {
+    let mut keys = ButtonInput::<KeyCode>::default();
+    let shift_x = Binding::named("Shift+KeyX").ok_or("parse Shift+KeyX")?;
+    let bare_x = Binding::named("KeyX").ok_or("parse KeyX")?;
+    let shift_y = Binding::named("Shift+KeyY").ok_or("parse Shift+KeyY")?;
+    let bare_y = Binding::named("KeyY").ok_or("parse KeyY")?;
+    let mut key_map = KeyMap::default();
+    key_map.0.insert(Action::Use, bare_x);
+    key_map.0.insert(Action::Jump, shift_y);
+    let mod_keys = ModKeyMap {
+        entries: vec![
+            (
+                session::mod_hooks::ResolvedModInput {
+                    mod_id: "m".into(),
+                    mod_name: "M".into(),
+                    mod_index: 0,
+                    input_id: "shift_x".into(),
+                    setting_key: "modkey.m.shift_x".into(),
+                    name: "Shift X".into(),
+                    default_key: None,
+                    kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 16 },
+                },
+                Some(shift_x),
+            ),
+            (
+                session::mod_hooks::ResolvedModInput {
+                    mod_id: "m".into(),
+                    mod_name: "M".into(),
+                    mod_index: 0,
+                    input_id: "bare_y".into(),
+                    setting_key: "modkey.m.bare_y".into(),
+                    name: "Bare Y".into(),
+                    default_key: None,
+                    kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 17 },
+                },
+                Some(bare_y),
+            ),
+        ],
+    };
+    let mod_bindings: Vec<Binding> = mod_keys.entries.iter().filter_map(|(_, b)| *b).collect();
+    let base_bindings = key_map.bindings();
+
+    keys.press(KeyCode::ShiftLeft);
+    keys.press(KeyCode::KeyX);
+    let base_out = key_map.read_with_extra(Some(&keys), None, &mod_bindings);
+    let mod_out = mod_keys.read_with_extra(Some(&keys), None, &base_bindings);
+    if base_out.iter().any(|(a, on, _)| *a == Action::Use && *on) {
+        return Err("bare base X was not suppressed by active mod Shift+X".into());
+    }
+    if !mod_out.iter().any(|(i, on, _)| *i == 0 && *on) {
+        return Err("mod Shift+X did not fire".into());
+    }
+
+    keys.release(KeyCode::KeyX);
+    keys.press(KeyCode::KeyY);
+    let base_out = key_map.read_with_extra(Some(&keys), None, &mod_bindings);
+    let mod_out = mod_keys.read_with_extra(Some(&keys), None, &base_bindings);
+    if !base_out.iter().any(|(a, on, _)| *a == Action::Jump && *on) {
+        return Err("base Shift+Y did not fire".into());
+    }
+    if mod_out.iter().any(|(i, on, _)| *i == 1 && *on) {
+        return Err("bare mod Y was not suppressed by active base Shift+Y".into());
+    }
+    Ok(())
 }
 
 /// How the mouse turns the view.
@@ -1821,6 +2003,8 @@ impl Settings {
                 {
                     self.values.insert(name.clone(), default.clone());
                 }
+                self.values
+                    .retain(|name, _| !name.starts_with(MODKEY_PREFIX));
             }
             ("reset", "pad") => {
                 self.values.remove(PAD_MODIFIER);
@@ -1860,7 +2044,9 @@ impl Settings {
                 }
             }
             (name, key)
-                if name.starts_with("key.") && key != UNBOUND && Binding::named(key).is_none() =>
+                if (name.starts_with("key.") || name.starts_with(MODKEY_PREFIX))
+                    && key != UNBOUND
+                    && Binding::named(key).is_none() =>
             {
                 warn!("{key}: not a key a binding may use");
                 return;
@@ -2285,6 +2471,54 @@ impl Settings {
                 shares: shares(*action),
             })
             .collect()
+    }
+
+    /// The resolved bindings for each mod input in `inputs`, applying saved
+    /// `modkey.<mod>.<input>` overrides over each mod's `default_key`.
+    pub fn mod_keys(&self, inputs: &session::mod_hooks::ModInputs) -> ModKeyMap {
+        ModKeyMap {
+            entries: inputs
+                .entries
+                .iter()
+                .map(|entry| {
+                    let default = entry.default_key.as_deref().and_then(mod_key_binding);
+                    let binding = match self.values.get(&entry.setting_key) {
+                        Some(key) if key == UNBOUND => None,
+                        Some(key) => Binding::named(key).or(default),
+                        None => default,
+                    };
+                    (entry.clone(), binding)
+                })
+                .collect(),
+        }
+    }
+
+    /// As [`Self::rows`], appending each mod's keys under a section heading
+    /// carrying the mod's display name.
+    pub fn rows_with_mods(&self, inputs: &session::mod_hooks::ModInputs) -> Vec<KeyRow> {
+        let mut rows = self.rows();
+        let mod_keys = self.mod_keys(inputs);
+        let mut last_mod: Option<&str> = None;
+        for (entry, binding) in &mod_keys.entries {
+            if last_mod != Some(entry.mod_id.as_str()) {
+                last_mod = Some(entry.mod_id.as_str());
+                rows.push(KeyRow {
+                    action: String::new(),
+                    label: entry.mod_name.clone(),
+                    key: String::new(),
+                    movement: false,
+                    shares: Vec::new(),
+                });
+            }
+            rows.push(KeyRow {
+                action: entry.setting_key.clone(),
+                label: entry.name.clone(),
+                key: binding.map_or_else(String::new, Binding::name),
+                movement: false,
+                shares: Vec::new(),
+            });
+        }
+        rows
     }
 
     /// The pad's rows the key mapping's controller tab shows: the chord
@@ -2727,7 +2961,14 @@ impl Plugin for SettingsPlugin {
             app.insert_resource(reset);
         }
         crate::scene::set_anisotropy(settings.anisotropy());
+        let initial_mods = app
+            .world()
+            .get_resource::<ActiveModInputs>()
+            .cloned()
+            .unwrap_or_else(ActiveModInputs::default);
+        let mod_keys = settings.mod_keys(&initial_mods.0);
         app.insert_resource(settings.keys())
+            .insert_resource(mod_keys)
             .insert_resource(settings.mouse())
             .insert_resource(settings.pads())
             .insert_resource(settings.pad())
@@ -2743,14 +2984,40 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
-            .add_systems(Update, (apply.after(crate::ui_view::Stepped), follow_area));
+            .add_systems(
+                Update,
+                (
+                    apply.after(crate::ui_view::Stepped),
+                    sync_mod_inputs,
+                    follow_area,
+                ),
+            );
     }
 }
 
 /// The settings as the screens show them.
-fn show(settings: Res<Settings>, ui: Option<ResMut<Ui>>) {
+fn show(settings: Res<Settings>, mod_inputs: Option<Res<ActiveModInputs>>, ui: Option<ResMut<Ui>>) {
     if let Some(mut ui) = ui {
-        settings.shown(&mut ui);
+        let empty = session::mod_hooks::ModInputs::default();
+        let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
+        settings.shown_with_mods(&mut ui, inputs);
+    }
+}
+
+/// Refreshes [`ModKeyMap`] and the controls screen whenever [`ActiveModInputs`]
+/// is inserted or updated (e.g. when a profiled session starts after startup).
+fn sync_mod_inputs(
+    settings: Res<Settings>,
+    mod_inputs: Option<Res<ActiveModInputs>>,
+    mut mod_keys: ResMut<ModKeyMap>,
+    ui: Option<ResMut<Ui>>,
+) {
+    let Some(mod_inputs) = mod_inputs.filter(|res| res.is_changed()) else {
+        return;
+    };
+    *mod_keys = settings.mod_keys(&mod_inputs.0);
+    if let Some(mut ui) = ui {
+        settings.shown_with_mods(&mut ui, &mod_inputs.0);
     }
 }
 
@@ -2758,6 +3025,10 @@ impl Settings {
     /// `ui`'s copy of the settings brought up to date. `ui` counts each
     /// time a setting in its copy changes (`Ui::settings_revision`).
     pub(crate) fn shown(&self, ui: &mut Ui) {
+        self.shown_with_mods(ui, &session::mod_hooks::ModInputs::default());
+    }
+
+    pub(crate) fn shown_with_mods(&self, ui: &mut Ui, mod_inputs: &session::mod_hooks::ModInputs) {
         let shown = self.values_shown();
         if ui.vm.settings != shown {
             ui.vm.settings = shown;
@@ -2766,7 +3037,7 @@ impl Settings {
         ui.vm.movie_duels = movie_duels();
         ui.vm.movie_duels_incomplete =
             matches!(movie_duels_found(), vfs::MovieDuels::Incomplete { .. });
-        ui.vm.keys = self.rows();
+        ui.vm.keys = self.rows_with_mods(mod_inputs);
         ui.vm.pad_keys = self.pad_rows();
     }
 }
@@ -2775,7 +3046,12 @@ impl Settings {
 pub(crate) fn apply(
     (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
     mut settings: ResMut<Settings>,
-    (mut keys, mut mouse): (ResMut<KeyMap>, ResMut<MouseFeel>),
+    (mut keys, mut mod_keys, mod_inputs, mut mouse): (
+        ResMut<KeyMap>,
+        ResMut<ModKeyMap>,
+        Option<Res<ActiveModInputs>>,
+        ResMut<MouseFeel>,
+    ),
     (mut pads, mut pad): (ResMut<crate::pad::PadMap>, ResMut<crate::pad::PadFeel>),
     (mut volumes, mut display, mut camera): (
         ResMut<Volumes>,
@@ -2805,7 +3081,10 @@ pub(crate) fn apply(
         _ => true,
     });
     if changed {
+        let empty = session::mod_hooks::ModInputs::default();
+        let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
         *keys = settings.keys();
+        *mod_keys = settings.mod_keys(inputs);
         *mouse = settings.mouse();
         pads.set_if_neq(settings.pads());
         pad.set_if_neq(settings.pad());
@@ -2822,7 +3101,7 @@ pub(crate) fn apply(
         cloth.set_if_neq(settings.cloth());
         camera.set_if_neq(settings.camera());
         if let Some(mut ui) = ui {
-            settings.shown(&mut ui);
+            settings.shown_with_mods(&mut ui, inputs);
         }
     }
 }

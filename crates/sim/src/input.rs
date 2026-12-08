@@ -45,6 +45,10 @@ pub struct Command {
     /// Bits held beyond `buttons` (`holds`): the duel modes' block and
     /// kick (`saber::duel`), and a blaster's aim and feat attack.
     pub holds: u8,
+    /// Extra held input bits (Phase 2B.2): bits 0..16 are reserved for
+    /// first-party inputs (Phase 2C vehicles), and bits 16..64 (48 bits) are
+    /// assigned to mods' `held` inputs at profile mount.
+    pub extra: u64,
 }
 
 impl Command {
@@ -256,6 +260,7 @@ impl TickInput {
                 reply,
                 aim,
                 holds,
+                extra,
             } = *command;
             for angle in angles {
                 out.u16(angle as u16);
@@ -271,6 +276,7 @@ impl TickInput {
                 out.i8(step);
             }
             out.u8(holds);
+            out.varint(extra);
         }
         out.u16(self.views.len() as u16);
         for (seat, lag) in &self.views {
@@ -316,6 +322,11 @@ impl TickInput {
                 reply: input.u8()?,
                 aim: [input.i8()?, input.i8()?, input.i8()?],
                 holds: input.u8()?,
+                extra: if input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
+                    input.varint()?
+                } else {
+                    0
+                },
             };
             commands.insert(Seat(seat), command);
         }

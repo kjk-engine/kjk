@@ -824,6 +824,16 @@ pub struct Actions {
     /// itself then. With a blaster in hand it makes the feat attack. With a
     /// blade it is only the attack under the block.
     pub feat_under_block: bool,
+    /// Held mod input bits currently down (bits 16..64 for `Command::extra`).
+    pub mod_extra: u64,
+}
+
+/// Mod inputs (`ModKeyMap::entries` indices) currently held or pressed this
+/// frame, sampled beside [`Actions`].
+#[derive(Resource, Debug, Clone, Default)]
+pub struct ModActions {
+    pub held: Vec<usize>,
+    pub pressed: Vec<usize>,
 }
 
 pub(crate) const fn bit(action: Action) -> u64 {
@@ -1225,6 +1235,7 @@ pub(crate) struct Desk<'w, 's> {
 /// plays only what its script says).
 type Bound<'w> = (
     Option<Res<'w, KeyMap>>,
+    Option<Res<'w, crate::settings::ModKeyMap>>,
     Option<Res<'w, PadMap>>,
     Option<Res<'w, PadFeel>>,
     Res<'w, crate::scene::Headless>,
@@ -1357,16 +1368,18 @@ impl Pressed {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sample(
     desk: Desk,
-    (key_map, pad_map, feel, headless): Bound,
+    (key_map, mod_key_map, pad_map, feel, headless): Bound,
     mut gamepads: Query<(Entity, &mut Gamepad, &Sticks)>,
     taken: crate::leader_view::Busy,
     time: Res<Time>,
     mut actions: ResMut<Actions>,
+    mut mod_actions: ResMut<ModActions>,
     mut presses: ResMut<PadPresses>,
     (mut boost, mut was_busy, mut flicked, mut stepping, mut orbited, mut pressed, mut wheeled): Kept,
     (picking, wheel, photo): Overlays,
     scripted: Option<Res<ScriptedPad>>,
     mut kept_keys: Local<u64>,
+    mut kept_mods: Local<Vec<usize>>,
 ) {
     if headless.0 {
         let pad = scripted.and_then(|scripted| scripted.0);
@@ -1374,6 +1387,8 @@ pub(crate) fn sample(
             device: pad.map_or(Device::Keys, Device::Pad),
             ..Actions::default()
         };
+        mod_actions.held.clear();
+        mod_actions.pressed.clear();
         *presses = PadPresses::default();
         return;
     }
@@ -1408,8 +1423,13 @@ pub(crate) fn sample(
     // takes it (`swallow`) and one on a free pointer are the pointer's.
     let grabbed = crate::sim_host::grabbed(desk.cursors.iter());
     let mouse = desk.mouse.as_deref().filter(|_| grabbed);
+    let mod_bindings: Vec<crate::settings::Binding> =
+        mod_key_map.as_deref().map_or_else(Vec::new, |m| {
+            m.entries.iter().filter_map(|(_, b)| *b).collect()
+        });
     let (mut held, mut down) = (0, 0);
-    for (action, on, pressed) in key_map.read(desk.keys.as_deref(), mouse) {
+    for (action, on, pressed) in key_map.read_with_extra(desk.keys.as_deref(), mouse, &mod_bindings)
+    {
         held |= u64::from(on) * bit(action);
         down |= u64::from(pressed) * bit(action);
     }
@@ -1420,6 +1440,40 @@ pub(crate) fn sample(
     }
     let open = open_keys(taken, key_map);
     (next.held, next.pressed) = gate_keys(open, &mut kept_keys, held, down);
+    mod_actions.held.clear();
+    mod_actions.pressed.clear();
+    if let Some(mod_keys) = mod_key_map.as_deref()
+        && !mod_keys.entries.is_empty()
+    {
+        let base_bindings = key_map.bindings();
+        let mut raw_held = Vec::new();
+        for (idx, on, went) in mod_keys.read_with_extra(desk.keys.as_deref(), mouse, &base_bindings)
+        {
+            if on {
+                raw_held.push(idx);
+            }
+            if open.is_none() && !kept_mods.contains(&idx) {
+                if on {
+                    if let session::mod_hooks::ResolvedModInputKind::Held { bit } =
+                        mod_keys.entries[idx].0.kind
+                    {
+                        next.mod_extra |= 1u64 << bit;
+                    }
+                    mod_actions.held.push(idx);
+                }
+                if went {
+                    mod_actions.pressed.push(idx);
+                }
+            }
+        }
+        if open.is_some() {
+            *kept_mods = raw_held;
+        } else {
+            kept_mods.retain(|idx| raw_held.contains(idx));
+        }
+    } else {
+        kept_mods.clear();
+    }
     let typed = desk
         .keys
         .as_deref()
@@ -1812,6 +1866,7 @@ impl Plugin for PadPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(SticksPlugin)
             .init_resource::<Actions>()
+            .init_resource::<ModActions>()
             .init_resource::<ScriptedPad>()
             .init_resource::<PadPresses>()
             .add_message::<Rumble>()
