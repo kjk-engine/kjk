@@ -5196,7 +5196,7 @@ pub fn run_due_with_rules(
     pazaak::engaged_stop_watching(&mut step);
     step.levels();
     step.state.dress_changed(library.items(), view, step.out);
-    light_cutscene_sabers(view, &step.state, step.out);
+    light_cutscene_sabers(view, step.state, step.out);
     step.summary_closed();
     step.level_up_dlg();
     // A module a script started: the party leaves it as this step ends,
@@ -5243,13 +5243,7 @@ fn lights_cutscene_saber(animation: u16) -> bool {
 /// cutscenes in mods like Expanded Jedi Training), unless the same step
 /// explicitly called `SetLightsaberPowered` for that creature.
 fn light_cutscene_sabers(view: &View, state: &State, out: &mut Out) {
-    let talking = !state.talk.conversations.is_empty()
-        || !state.talk.asked.is_empty()
-        || state.actions.values().any(|queue| {
-            queue
-                .iter()
-                .any(|queued| matches!(queued.action, Action::Converse { .. }))
-        });
+    let talking = !state.talk.conversations.is_empty() || state.has_pending_talk();
     if !talking {
         return;
     }
