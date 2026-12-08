@@ -212,8 +212,7 @@ pub fn exec_pack(
             target.display(),
             signed_pubkey
                 .as_deref()
-                .map(|pk| format!("\nsigned_by  = {pk}"))
-                .unwrap_or_default()
+                .map_or_else(String::new, |pk| format!("\nsigned_by  = {pk}"))
         ),
     };
     (ExitCode::SUCCESS, out)
@@ -371,18 +370,16 @@ pub fn exec_verify(
     if trust_tofu
         && let record::trust::TrustVerdict::UntrustedNewKey { pubkey } = verdict
         && let Some(tofu_path) = trusted_keys_path
-    {
-        if let Err(err) = tofu
+        && let Err(err) = tofu
             .pin(&manifest.id, pubkey)
             .and_then(|()| tofu.save_to_file(tofu_path))
-        {
-            return diag_error(
-                format,
-                "KJK-P003",
-                err,
-                "Ensure trusted_keys.toml is writable.",
-            );
-        }
+    {
+        return diag_error(
+            format,
+            "KJK-P003",
+            err,
+            "Ensure trusted_keys.toml is writable.",
+        );
     }
     let digest = hex_encode(&archive.mod_digest());
     let out = match format {
@@ -584,7 +581,7 @@ pub fn exec_test(
                     manifest.id,
                     checks.len(),
                     failures.len(),
-                    serde_json::to_string_pretty(&failures).unwrap_or_default()
+                    serde_json::to_string_pretty(&failures).unwrap_or_else(|_| "[]".to_string())
                 )
             }
         }
