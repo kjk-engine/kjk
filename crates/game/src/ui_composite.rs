@@ -19,18 +19,28 @@ use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{sampler, texture_2d, uniform_buffer_sized};
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferInitDescriptor,
-    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, FilterMode, FragmentState,
-    Operations, Origin3d, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    TexelCopyTextureInfo, TextureAspect, TextureFormat, TextureSampleType,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, Buffer,
+    BufferDescriptor, BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites,
+    FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor,
+    ShaderStages, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    TextureUsages, TextureView, TextureViewDescriptor, TextureViewId,
 };
-use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::GpuImage;
-use bevy::render::view::{ExtractedView, ViewTarget};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 const SHADER: Handle<Shader> = uuid_handle!("8e0b6a41-27c3-4f5d-9a1e-6c4d2b7f3e90");
+/// `kjk::ui_over`: the screens drawn over the frame. This pass uses it, and
+/// so do `rolloff` and `sharpen` when they draw the screens themselves.
+const OVER_SHADER: Handle<Shader> = uuid_handle!("cc293db8-f9a9-4c5c-bda8-cbe2db582972");
+
+/// Loads `kjk::ui_over`. Every plugin whose shader imports it calls this, so
+/// the module is there whichever of those plugins an app adds.
+pub(crate) fn load_over_shader(app: &mut App) {
+    load_internal_asset!(app, OVER_SHADER, "ui_over.wesl", crate::shader_checks::wesl);
+}
 
 /// On the camera that composites: the screens' image, the snapshot image for
 /// seamless menu transitions, and the frame's gamma (1 as drawn).
@@ -55,9 +65,53 @@ pub struct UiComposite {
     /// world alone with the brightness still applied (a photo mode
     /// screenshot: `photo_mode::bare_shot`).
     pub bare: bool,
+    /// The world drawn this frame is kept as a still, for the frames it
+    /// rests behind a docked menu (`ui_view::rest_scene`).
+    pub keep_world: bool,
+    /// The world is not drawn this frame, and the still kept last shows in
+    /// its place.
+    pub show_still: bool,
+    /// A menu is docked beside the world. The still is kept for as long, and
+    /// freed once no menu is docked.
+    pub docked: bool,
 }
 
 impl UiComposite {
+    /// Whether drawing the screens would leave the frame exactly as it is.
+    /// That is the case when the screens are left out (`bare`), nothing is
+    /// captured, no transition runs, the gamma is 1, and no still is kept or
+    /// shown.
+    pub(crate) fn changes_nothing(&self) -> bool {
+        self.bare
+            && !self.capture
+            && self.progress < 0.0
+            && (self.gamma - 1.0).abs() <= 1e-4
+            && !self.uses_still()
+    }
+
+    /// Whether this frame keeps or shows the world's still. Only this pass
+    /// can do either, so an earlier pass must not draw the screens.
+    pub(crate) fn uses_still(&self) -> bool {
+        self.keep_world || self.show_still
+    }
+
+    /// The settings as the shaders read them (`ui_over::screens_over`). They
+    /// are the gamma, the progress, the wipe's direction, 1 when the screens
+    /// are left out, and the tint. `last` fills the eighth value, which a
+    /// pass may use for a setting of its own.
+    pub(crate) fn settings(&self, last: f32) -> [f32; 8] {
+        [
+            self.gamma,
+            self.progress,
+            self.direction,
+            if self.bare { 1.0 } else { 0.0 },
+            self.tint[0],
+            self.tint[1],
+            self.tint[2],
+            last,
+        ]
+    }
+
     pub fn new(screens: Handle<Image>, previous: Handle<Image>) -> UiComposite {
         UiComposite {
             screens,
@@ -69,6 +123,9 @@ impl UiComposite {
             tint: [0.0; 3],
             held: false,
             bare: false,
+            keep_world: false,
+            show_still: false,
+            docked: false,
         }
     }
 }
@@ -77,6 +134,7 @@ pub struct UiCompositePlugin;
 
 impl Plugin for UiCompositePlugin {
     fn build(&self, app: &mut App) {
+        load_over_shader(app);
         load_internal_asset!(app, SHADER, "ui_composite.wesl", crate::shader_checks::wesl);
         app.add_plugins(ExtractComponentPlugin::<UiComposite>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -165,72 +223,247 @@ fn prepare(
     }
 }
 
+/// What a pass that runs before the screens' composite does with the
+/// screens on a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Merge {
+    /// The composite's own pass draws the screens, if it draws anything.
+    Separate,
+    /// Drawing the screens would change nothing, so neither pass draws them.
+    Nothing,
+    /// The earlier pass draws the screens in its own pass.
+    Draw,
+}
+
+/// Whether a pass that runs before the screens' composite may draw the
+/// screens itself. It may not when `KJK_FUSE_POST=off`. It also may not when
+/// another pass runs between the two, which Video Grade and ReShade's depth
+/// view do.
+pub(crate) fn merge_allowed(has_video_grade: bool) -> bool {
+    crate::material::fuse_post_enabled()
+        && !has_video_grade
+        && !crate::reshade::depth_debug_enabled()
+}
+
+/// What a pass does with the screens on this frame. `allowed` says whether
+/// it may draw them (`merge_allowed`, and the pass's own conditions). A
+/// camera without `UiComposite`, or whose screens are held back, is left to
+/// the composite's own pass, which then draws nothing. A camera that keeps or
+/// shows the world's still is also left to the composite's own pass.
+pub(crate) fn merge_choice(allowed: bool, composite: Option<&UiComposite>) -> Merge {
+    match composite {
+        Some(composite) if allowed && !composite.held && !composite.uses_still() => {
+            if composite.changes_nothing() {
+                Merge::Nothing
+            } else {
+                Merge::Draw
+            }
+        }
+        _ => Merge::Separate,
+    }
+}
+
+/// The screens and the previous screens of a composite, once both images are
+/// on the GPU.
+pub(crate) struct Screens<'a> {
+    pub composite: &'a UiComposite,
+    pub screens: &'a GpuImage,
+    pub previous: &'a GpuImage,
+}
+
+impl<'a> Screens<'a> {
+    pub(crate) fn find(
+        composite: &'a UiComposite,
+        images: &'a RenderAssets<GpuImage>,
+    ) -> Option<Screens<'a>> {
+        Some(Screens {
+            composite,
+            screens: images.get(&composite.screens)?,
+            previous: images.get(&composite.previous)?,
+        })
+    }
+
+    /// Copies the screens into the previous screens' image when the
+    /// composite asks for it (`capture`). A transition then wipes from that
+    /// copy to the new screens.
+    pub(crate) fn capture(&self, ctx: &mut RenderContext) {
+        let size = self.screens.texture_descriptor.size;
+        if !self.composite.capture || size != self.previous.texture_descriptor.size {
+            return;
+        }
+        ctx.command_encoder().copy_texture_to_texture(
+            self.screens.texture.as_image_copy(),
+            self.previous.texture.as_image_copy(),
+            size,
+        );
+    }
+
+    /// The key of a cached bind group that reads `source` and these images.
+    pub(crate) fn key(&self, source: TextureViewId) -> [TextureViewId; 3] {
+        [
+            source,
+            self.screens.texture_view.id(),
+            self.previous.texture_view.id(),
+        ]
+    }
+}
+
+/// A pass's bind group for `key`, kept between frames. Each pass keeps at
+/// most four, the one used last at the end, and makes a new one with `make`
+/// when none matches.
+pub(crate) fn cached_bind_group<K: PartialEq>(
+    groups: &mut Vec<(K, BindGroup)>,
+    key: K,
+    make: impl FnOnce() -> BindGroup,
+) -> &BindGroup {
+    if let Some(pos) = groups.iter().position(|(known, _)| *known == key) {
+        let found = groups.remove(pos);
+        groups.push(found);
+    } else {
+        if groups.len() >= 4 {
+            groups.remove(0);
+        }
+        groups.push((key, make()));
+    }
+    &groups[groups.len() - 1].1
+}
+
+/// A uniform buffer of `size` bytes that the queue writes into each frame.
+pub(crate) fn settings_buffer(device: &RenderDevice, label: &'static str, size: u64) -> Buffer {
+    device.create_buffer(&BufferDescriptor {
+        label: Some(label),
+        size,
+        usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
+/// Writes `words`, at most 16 of them, into the start of `buffer` as
+/// little-endian 32-bit values.
+pub(crate) fn write_words(queue: &RenderQueue, buffer: &Buffer, words: &[u32]) {
+    let mut bytes = [0u8; 64];
+    let used = &mut bytes[..words.len() * 4];
+    let (chunks, _) = used.as_chunks_mut::<4>();
+    for (chunk, word) in chunks.iter_mut().zip(words) {
+        *chunk = word.to_le_bytes();
+    }
+    queue.write_buffer(buffer, 0, used);
+}
+
+struct ViewUiCompositeCache {
+    settings_buf: Buffer,
+    bind_groups: Vec<([TextureViewId; 3], BindGroup)>,
+    still: Option<Still>,
+}
+
+/// The world as last kept (`UiComposite::keep_world`), as large as the
+/// window's main texture and in its format.
+struct Still {
+    texture: Texture,
+    view: TextureView,
+    filled: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn composite(
-    view: ViewQuery<(&ViewTarget, &UiComposite, &PipelineId)>,
+    view: ViewQuery<(&ExtractedView, &ViewTarget, &UiComposite, &PipelineId)>,
     pipeline: Res<Pipeline>,
+    mut fused: Option<ResMut<crate::rolloff::FusedPostViews>>,
     cache: Res<PipelineCache>,
+    compiled: Res<crate::warmup::Compiled>,
     images: Res<RenderAssets<GpuImage>>,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    mut view_cache: Local<HashMap<RetainedViewEntity, ViewUiCompositeCache>>,
     mut ctx: RenderContext,
 ) {
-    let (target, composite, id) = view.into_inner();
-    if composite.held {
+    let (extracted, target, composite, id) = view.into_inner();
+    let view_key = extracted.retained_view_entity;
+    // The pass before this one has drawn the screens already.
+    if fused
+        .as_deref_mut()
+        .is_some_and(|f| f.composited.remove(&view_key))
+    {
         return;
     }
-    let (Some(render), Some(screens), Some(previous)) = (
-        cache.get_render_pipeline(id.0),
-        images.get(&composite.screens),
-        images.get(&composite.previous),
+    if composite.held || composite.changes_nothing() {
+        return;
+    }
+    let (Some(render), Some(drawn)) = (
+        compiled.render(&cache, id.0),
+        Screens::find(composite, &images),
     ) else {
         return;
     };
-    if composite.capture && screens.texture_descriptor.size == previous.texture_descriptor.size {
-        ctx.command_encoder().copy_texture_to_texture(
-            TexelCopyTextureInfo {
-                texture: &screens.texture,
-                mip_level: 0,
-                origin: Origin3d::ZERO,
-                aspect: TextureAspect::All,
-            },
-            TexelCopyTextureInfo {
-                texture: &previous.texture,
-                mip_level: 0,
-                origin: Origin3d::ZERO,
-                aspect: TextureAspect::All,
-            },
-            screens.texture_descriptor.size,
-        );
+    drawn.capture(&mut ctx);
+    let entry = view_cache
+        .entry(view_key)
+        .or_insert_with(|| ViewUiCompositeCache {
+            settings_buf: settings_buffer(&device, "ui_composite", 32),
+            bind_groups: Vec::with_capacity(4),
+            still: None,
+        });
+    if composite.docked {
+        let main = target.main_texture();
+        let fits = entry.still.as_ref().is_some_and(|still| {
+            still.texture.size() == main.size() && still.texture.format() == main.format()
+        });
+        if !fits && !composite.keep_world {
+            entry.still = None;
+        } else if !fits {
+            let texture = device.create_texture(&TextureDescriptor {
+                label: Some("ui_composite_world_still"),
+                size: main.size(),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: TextureDimension::D2,
+                format: main.format(),
+                usage: TextureUsages::COPY_DST | TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&TextureViewDescriptor::default());
+            entry.still = Some(Still {
+                texture,
+                view,
+                filled: false,
+            });
+        }
+        if composite.keep_world
+            && let Some(still) = entry.still.as_mut()
+        {
+            ctx.command_encoder().copy_texture_to_texture(
+                main.as_image_copy(),
+                still.texture.as_image_copy(),
+                main.size(),
+            );
+            still.filled = true;
+        }
+    } else {
+        entry.still = None;
     }
     let post = target.post_process_write();
-    let data = [
-        composite.gamma,
-        composite.progress,
-        composite.direction,
-        if composite.bare { 1.0 } else { 0.0 },
-        composite.tint[0],
-        composite.tint[1],
-        composite.tint[2],
-        0.0,
-    ];
-    let settings = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("ui_composite"),
-        contents: &data
-            .iter()
-            .flat_map(|value: &f32| value.to_le_bytes())
-            .collect::<Vec<u8>>(),
-        usage: BufferUsages::UNIFORM,
-    });
-    let bindings = device.create_bind_group(
-        "ui_composite",
-        &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((
-            post.source,
-            &screens.texture_view,
-            &previous.texture_view,
-            &pipeline.sampler,
-            settings.as_entire_binding(),
-        )),
+    let world = match entry.still.as_ref() {
+        Some(still) if composite.show_still && still.filled => &still.view,
+        _ => post.source,
+    };
+    write_words(
+        &queue,
+        &entry.settings_buf,
+        &composite.settings(0.0).map(f32::to_bits),
     );
+    let bindings = cached_bind_group(&mut entry.bind_groups, drawn.key(world.id()), || {
+        device.create_bind_group(
+            "ui_composite",
+            &cache.get_bind_group_layout(&pipeline.layout),
+            &BindGroupEntries::sequential((
+                world,
+                &drawn.screens.texture_view,
+                &drawn.previous.texture_view,
+                &pipeline.sampler,
+                entry.settings_buf.as_entire_binding(),
+            )),
+        )
+    });
     // The pass's time on the GPU, where a run measures it
     // (`console::gpu_times`).
     let diagnostics = ctx.diagnostic_recorder();
@@ -253,7 +486,7 @@ fn composite(
                 multiview_mask: None,
             });
         pass.set_pipeline(render);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());

@@ -142,83 +142,45 @@ pub enum Antialias {
     Upscale(Upscaler, Scale),
 }
 
-/// Each choice and its setting's value, in the options' order. kjk's own
-/// upscaler is not offered at the window's size, since that is TAA.
-pub const CHOICES: [(Antialias, &str); 18] = [
-    (Antialias::Msaa(1), "1"),
-    (Antialias::Msaa(2), "2"),
-    (Antialias::Msaa(4), "4"),
-    (Antialias::Taa, "taa"),
-    (
-        Antialias::Upscale(Upscaler::Taa, Scale::Quality),
-        "taa_quality",
-    ),
-    (
-        Antialias::Upscale(Upscaler::Taa, Scale::Balanced),
-        "taa_balanced",
-    ),
-    (
-        Antialias::Upscale(Upscaler::Taa, Scale::Performance),
-        "taa_performance",
-    ),
-    (
-        Antialias::Upscale(Upscaler::Taa, Scale::UltraPerformance),
-        "taa_ultra_performance",
-    ),
-    (Antialias::Upscale(Upscaler::Dlss, Scale::Full), "dlaa"),
-    (
-        Antialias::Upscale(Upscaler::Dlss, Scale::Quality),
-        "dlss_quality",
-    ),
-    (
-        Antialias::Upscale(Upscaler::Dlss, Scale::Balanced),
-        "dlss_balanced",
-    ),
-    (
-        Antialias::Upscale(Upscaler::Dlss, Scale::Performance),
-        "dlss_performance",
-    ),
-    (
-        Antialias::Upscale(Upscaler::Dlss, Scale::UltraPerformance),
-        "dlss_ultra_performance",
-    ),
-    (Antialias::Upscale(Upscaler::Fsr, Scale::Full), "fsr_native"),
-    (
-        Antialias::Upscale(Upscaler::Fsr, Scale::Quality),
-        "fsr_quality",
-    ),
-    (
-        Antialias::Upscale(Upscaler::Fsr, Scale::Balanced),
-        "fsr_balanced",
-    ),
-    (
-        Antialias::Upscale(Upscaler::Fsr, Scale::Performance),
-        "fsr_performance",
-    ),
-    (
-        Antialias::Upscale(Upscaler::Fsr, Scale::UltraPerformance),
-        "fsr_ultra_performance",
-    ),
-];
+/// Each choice and its setting's value, in the options' order
+/// (`ui::antialias::VALUES`). kjk's own upscaler is not offered at the
+/// window's size, since that is TAA.
+pub fn choices() -> impl Iterator<Item = (Antialias, &'static str)> {
+    ui::antialias::VALUES
+        .into_iter()
+        .map(|value| (Antialias::named(value), value))
+}
 
 impl Antialias {
-    /// The choice a setting names: 4 samples when it names none.
+    /// The choice a setting names: 4 samples when it names none
+    /// (`ui::antialias::normal`).
     pub fn named(name: &str) -> Antialias {
-        let trimmed = name.trim();
-        if trimmed.eq_ignore_ascii_case("off") {
-            return Antialias::Msaa(1);
+        use ui::antialias::{DLAA, DLSS, FSR, MSAA_2X, MSAA_4X, OFF, TAA};
+        let scale = |tier: usize| match tier {
+            1 => Scale::Quality,
+            2 => Scale::Balanced,
+            3 => Scale::Performance,
+            4 => Scale::UltraPerformance,
+            _ => Scale::Full,
+        };
+        match ui::antialias::split(name) {
+            (OFF, _) => Antialias::Msaa(1),
+            (MSAA_2X, _) => Antialias::Msaa(2),
+            (MSAA_4X, _) => Antialias::Msaa(4),
+            (TAA, 0) => Antialias::Taa,
+            (TAA, tier) => Antialias::Upscale(Upscaler::Taa, scale(tier)),
+            (FSR, tier) => Antialias::Upscale(Upscaler::Fsr, scale(tier)),
+            (DLAA, _) => Antialias::Upscale(Upscaler::Dlss, Scale::Full),
+            (DLSS, tier) => Antialias::Upscale(Upscaler::Dlss, scale(tier)),
+            _ => Antialias::Msaa(4),
         }
-        CHOICES
-            .iter()
-            .find(|(_, value)| *value == trimmed)
-            .map_or(Antialias::Msaa(4), |(choice, _)| *choice)
     }
 
     pub fn name(self) -> &'static str {
-        CHOICES
-            .iter()
-            .find(|(choice, _)| *choice == self)
-            .map_or("4", |(_, value)| value)
+        ui::antialias::VALUES
+            .into_iter()
+            .find(|value| Antialias::named(value) == self)
+            .unwrap_or("4")
     }
 
     /// Whether it resolves frames together (jitter, motion vectors).
@@ -255,8 +217,7 @@ pub fn chosen(display: &Display) -> Antialias {
 /// The choices this machine offers: DLSS's where its card and build have it,
 /// and FSR's in a build with the `fsr` feature.
 pub fn offered(dlss: bool) -> Vec<String> {
-    CHOICES
-        .iter()
+    choices()
         .filter(|(choice, _)| match choice {
             Antialias::Upscale(Upscaler::Dlss, _) => dlss,
             Antialias::Upscale(Upscaler::Fsr, _) => cfg!(feature = "fsr"),

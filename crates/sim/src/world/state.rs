@@ -1,6 +1,7 @@
 //! A world made, restored from a snapshot, and taken as one: what every
 //! change to the snapshot's format touches.
 
+use super::stages::staged;
 use super::*;
 
 pub(super) type EntityRow = (
@@ -216,6 +217,9 @@ impl SimWorld {
             shared: SimRng::new(config.seed, 0),
             authority,
             next_id,
+            next_cell: 0,
+            mod_components: Vec::new(),
+            authority_components: Vec::new(),
             seats_held: config.seats,
         };
         let start = if level.module.is_some() {
@@ -254,6 +258,16 @@ impl SimWorld {
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
         world.insert_resource(super::RuleBookRes(rules));
+        let hooks = match level.mods() {
+            Some(mods) => mods.hooks(),
+            None => crate::hooks::Hooks::default(),
+        };
+        let mut mod_components =
+            crate::components::ModComponentTables::new(hooks.components.clone());
+        mod_components
+            .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
+        world.insert_resource(hooks);
+        world.insert_resource(mod_components);
         populate_resources(&mut world, snapshot, &level, &instances);
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
@@ -292,6 +306,41 @@ impl SimWorld {
         self.world.insert_resource(super::RuleBookRes(rules));
     }
 
+    /// Replaces the world's mod hooks (`crate::hooks`), outside any step. A
+    /// world starts with the hooks of its level's mods (`Level::with_mods`),
+    /// or with none. `restore_from` keeps the hooks it has, unless it moves
+    /// the world to a level built with other mods.
+    pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
+        let descriptors = hooks.components.clone();
+        self.world.insert_resource(hooks);
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .set_descriptors(descriptors);
+    }
+
+    /// The world's mod component tables (Phase 2B.3).
+    pub fn mod_components(&self) -> &crate::components::ModComponentTables {
+        self.world
+            .resource::<crate::components::ModComponentTables>()
+    }
+
+    /// Mutable access to the world's mod component tables, outside any step.
+    pub fn mod_components_mut(&mut self) -> &mut crate::components::ModComponentTables {
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .into_inner()
+    }
+
+    /// The world's mod hooks.
+    pub fn hooks(&self) -> &crate::hooks::Hooks {
+        self.world.resource::<crate::hooks::Hooks>()
+    }
+
+    /// The runtime [`rules::RuleBook`] bound to this world, shared.
+    pub fn rule_book(&self) -> Arc<rules::RuleBook> {
+        Arc::clone(&self.world.resource::<super::RuleBookRes>().0)
+    }
+
     /// The runtime [`rules::RuleBook`] bound to this world.
     pub fn rules(&self) -> &rules::RuleBook {
         &self.world.resource::<super::RuleBookRes>().0
@@ -299,10 +348,19 @@ impl SimWorld {
 
     /// Rebuilds the world in place from `snapshot` in `level`, reusing the
     /// allocated ECS `World`, compiled `Schedule`, and query state.
+    ///
+    /// The world's hooks change exactly when the level's mods change. When
+    /// `level` was built with other mods than the world's current level
+    /// (`Level::same_mods`), the world takes the hooks of `level`'s mods, or
+    /// no hooks when `level` has no mods. When both levels have the same
+    /// mods, or both have none, the world keeps the hooks it has, including
+    /// hooks a caller set with `set_hooks`.
     pub fn restore_from(&mut self, snapshot: &Snapshot, level: &Level) -> Result<(), InstallError> {
         let instances = validate_snapshot(snapshot, level)?;
-        let same_level = self.world.resource::<Static>().0.id() == level.id()
-            && Arc::ptr_eq(&self.world.resource::<Static>().0.placed, &level.placed);
+        let current = &self.world.resource::<Static>().0;
+        let same_mods = current.same_mods(level);
+        let same_level =
+            current.id() == level.id() && Arc::ptr_eq(&current.placed, &level.placed) && same_mods;
         let preserve_faces = same_level
             && Arc::ptr_eq(
                 self.world.resource::<Module>().instances.made_shared(),
@@ -311,6 +369,19 @@ impl SimWorld {
         if !same_level {
             *self.world.resource_mut::<Static>() = Static(level.clone());
         }
+        if !same_mods {
+            let hooks = level
+                .mods()
+                .map_or_else(Default::default, |mods| mods.hooks());
+            let descriptors = hooks.components.clone();
+            self.world.insert_resource::<crate::hooks::Hooks>(hooks);
+            self.world
+                .resource_mut::<crate::components::ModComponentTables>()
+                .set_descriptors(descriptors);
+        }
+        self.world
+            .resource_mut::<crate::components::ModComponentTables>()
+            .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
         if !preserve_faces {
             *self.world.resource_mut::<MadeFaces>() = MadeFaces::default();
         }
@@ -399,6 +470,7 @@ impl SimWorld {
         let streams = self.world.resource::<Streams>();
         let (shared, authority) = (streams.shared, streams.authority);
         let next_id = self.world.resource::<NextId>().0;
+        let next_cell = self.world.resource::<NextCell>().0;
         let seats_held = self.world.resource::<SeatsHeld>().0;
         let module = self.world.resource::<Module>();
         let (area_sound, fade, world_fade_in, video_effect) = (
@@ -457,6 +529,16 @@ impl SimWorld {
             .into_iter()
             .map(|row| entity_state(row, time_ms))
             .collect();
+        let (mod_components, authority_components) = {
+            let tables = self
+                .world
+                .resource::<crate::components::ModComponentTables>();
+            if !tables.is_empty() {
+                tables.to_sections()
+            } else {
+                (Vec::new(), Vec::new())
+            }
+        };
         let mut snapshot = Snapshot {
             tick,
             time_ms,
@@ -498,10 +580,44 @@ impl SimWorld {
             shared,
             authority,
             next_id,
+            next_cell,
+            mod_components,
+            authority_components,
             seats_held,
         };
         snapshot.screens.transit.refused = snapshot.transit_refusal(barred);
         snapshot
+    }
+
+    /// The cell ID assigned to `module` (active or stashed), matching names
+    /// case-insensitively.
+    pub fn cell_of(&self, module: &str) -> Option<crate::snapshot::CellId> {
+        let state = self.world.resource::<Module>();
+        if let Some(place) = &state.place
+            && place.module.eq_ignore_ascii_case(module)
+        {
+            return Some(place.cell);
+        }
+        state
+            .stash
+            .iter()
+            .find(|stashed| stashed.place.module.eq_ignore_ascii_case(module))
+            .map(|stashed| stashed.place.cell)
+    }
+
+    /// The module name that holds `cell` (active or stashed).
+    pub fn module_of(&self, cell: crate::snapshot::CellId) -> Option<&str> {
+        let state = self.world.resource::<Module>();
+        if let Some(place) = &state.place
+            && place.cell == cell
+        {
+            return Some(place.module.as_str());
+        }
+        state
+            .stash
+            .iter()
+            .find(|stashed| stashed.place.cell == cell)
+            .map(|stashed| stashed.place.module.as_str())
     }
 }
 
@@ -526,7 +642,7 @@ fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, In
     let place = level.place();
     let same = match (&snapshot.place, &place) {
         (None, None) => true,
-        (Some(a), Some(b)) => a == b,
+        (Some(a), Some(b)) => a.same_level(b),
         _ => false,
     };
     if !same {
@@ -577,6 +693,7 @@ fn populate_resources(
         authority: snapshot.authority,
     });
     world.insert_resource(NextId(snapshot.next_id));
+    world.insert_resource(NextCell(snapshot.next_cell));
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));
@@ -633,6 +750,7 @@ fn populate_resources(
     world.insert_resource(party::Leaving::default());
     world.insert_resource(scripts::SpellsAt::default());
     world.insert_resource(scripts::Casts::default());
+    world.insert_resource(scripts::ShapedCasts::default());
     world.insert_resource(scripts::LetGo::default());
     world.insert_resource(scripts::Ordered::default());
     world.insert_resource(scripts::Spent::default());
@@ -658,6 +776,7 @@ fn populate_resources(
         stances_gone: Vec::new(),
         powers_gone: Vec::new(),
         feats_gone: Vec::new(),
+        components_gone: Vec::new(),
         arrival_fallback: None,
         explored: snapshot.explored.clone(),
         visuals: snapshot.visuals.clone(),
@@ -797,68 +916,80 @@ fn tick_opening_doors(clock: Res<Clock>, mut objects: Query<&mut Object>) {
     }
 }
 
-fn build_schedule() -> Schedule {
+pub(super) fn build_schedule() -> Schedule {
     let mut schedule = Schedule::default();
     schedule.set_executor(SingleThreadedExecutor::new());
     schedule.add_systems(
         (
-            party::breaks,
+            staged(party::breaks, Stage::SessionBreaks),
             (
-                drivers::assign.run_if(on_authority),
-                minigame::steer,
+                staged(drivers::assign, Stage::InputDrivers),
+                staged(minigame::steer, Stage::InputMinigame),
                 (
-                    scene::hold,
-                    remote::launch.run_if(on_authority),
-                    hold_talkers,
-                    restrict_seats,
-                    ready_grenades,
-                    tick_opening_doors,
+                    staged(scene::hold, Stage::InputSceneHold),
+                    staged(remote::launch, Stage::InputRemoteLaunch),
+                    staged(hold_talkers, Stage::InputHoldTalkers),
+                    staged(restrict_seats, Stage::InputRestrictSeats),
+                    staged(ready_grenades, Stage::InputReadyGrenades),
+                    staged(tick_opening_doors, Stage::InputOpeningDoors),
                 )
                     .chain(),
-                (made_faces, minds::think.run_if(on_authority)).chain(),
-                powers::force,
                 (
-                    stances::picks,
-                    feat_styles::feat_styles,
-                    move_actors,
-                    remote::flight::fly,
-                    remote::kit::kit.run_if(on_authority),
+                    staged(made_faces, Stage::DecideFaces),
+                    staged(minds::think, Stage::DecideMinds),
                 )
                     .chain(),
-                fire,
-                sabers::sabers,
-                (strikes::strikes, grapples::grapples).chain(),
-                fly,
+                staged(powers::force, Stage::PreForce),
                 (
-                    hurt,
-                    objects::objects,
-                    party::combat,
-                    falls::falls.run_if(on_authority),
+                    staged(stances::picks, Stage::PreStances),
+                    staged(feat_styles::feat_styles, Stage::PreFeatStyles),
+                    staged(move_actors, Stage::MoveActors),
+                    staged(remote::flight::fly, Stage::MoveRemoteFlight),
+                    staged(remote::kit::kit, Stage::MoveRemoteKit),
                 )
                     .chain(),
-                (interact, party::ready).chain(),
-                containers::containers,
+                staged(fire, Stage::CombatFire),
+                staged(sabers::sabers, Stage::CombatSabers),
                 (
-                    locks::locks.run_if(on_authority),
-                    covert::covert.run_if(on_authority),
+                    staged(strikes::strikes, Stage::CombatStrikes),
+                    staged(grapples::grapples, Stage::CombatGrapples),
                 )
                     .chain(),
-                wander,
-                spawn_wanderers.run_if(on_authority),
-                (integrate, charting::explore.run_if(on_authority)).chain(),
-                expire,
-                history::remember.run_if(on_authority),
+                staged(fly, Stage::CombatBolts),
                 (
-                    (
-                        scripts::scripts,
-                        scene::hold,
-                        scripts::apply,
-                        locks::refused,
-                        super::shut_in::free_shut_in,
-                    )
-                        .chain()
-                        .run_if(on_authority),
-                    bars::settle.run_if(on_authority),
+                    staged(hurt, Stage::HitHurt),
+                    staged(objects::objects, Stage::HitObjects),
+                    staged(party::combat, Stage::HitPartyCombat),
+                    staged(falls::falls, Stage::HitFalls),
+                )
+                    .chain(),
+                (
+                    staged(interact, Stage::WorldInteract),
+                    staged(party::ready, Stage::WorldPartyReady),
+                )
+                    .chain(),
+                staged(containers::containers, Stage::WorldContainers),
+                (
+                    staged(locks::locks, Stage::WorldLocks),
+                    staged(covert::covert, Stage::WorldCovert),
+                )
+                    .chain(),
+                staged(wander, Stage::WorldWander),
+                staged(spawn_wanderers, Stage::WorldSpawnWanderers),
+                (
+                    staged(integrate, Stage::PostIntegrate),
+                    staged(charting::explore, Stage::PostExplore),
+                )
+                    .chain(),
+                staged(expire, Stage::PostExpire),
+                staged(history::remember, Stage::PostHistory),
+                (
+                    staged(scripts::scripts, Stage::StoryScripts),
+                    staged(scene::hold, Stage::StorySceneHold),
+                    staged(scripts::apply, Stage::StoryApply),
+                    staged(locks::refused, Stage::StoryLocksRefused),
+                    staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
+                    staged(bars::settle, Stage::StoryBars),
                 )
                     .chain(),
             )

@@ -170,6 +170,20 @@ const OPAQUE_WATER: u32 = 1 << 30;
 /// Shoreline transition mesh with painted shallow water over wet sand
 /// (`LUN_sand02`), seamlessly transitioned into `water_modern` in Enhanced mode.
 const SHORE_WATER: u32 = 1 << 31;
+/// The flags that decide whether `shade` draws a surface from its texture,
+/// tint and vertex colour alone. A surface is drawn that way when, of these
+/// flags, it has `UNLIT` and no other. The shader has the same mask
+/// (`odyssey.wesl`'s `PLAIN_UNLIT_MASK`).
+const PLAIN_UNLIT_MASK: u32 = UNLIT
+    | ROOM
+    | ENVMAP
+    | HAS_LIGHTMAP
+    | WATER
+    | OPAQUE_WATER
+    | SHORE_WATER
+    | SHADOWED
+    | HAS_PBR_RM
+    | OPAQUE_SURFACE;
 
 /// Bits of `LightList::enhanced`:
 /// - `ENHANCED_BIT`: Enhanced mode active (HDR lights/glows, AO, bloom, tonemap).
@@ -357,6 +371,76 @@ pub fn rt_reflections_enabled() -> bool {
     *ENABLED.get_or_init(|| phase6_enabled() && env_enabled("KJK_RT_REFLECTIONS"))
 }
 
+/// Whether static room sub-meshes sharing a material and spatial cell are merged at spawn
+/// (`KJK_MERGE_ROOMS=off` disables).
+pub(crate) fn merge_rooms_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_MERGE_ROOMS"))
+}
+
+/// Whether rigid static placeable sub-meshes sharing a material inside one model are merged
+/// at spawn (`KJK_MERGE_PROPS=off` disables).
+pub(crate) fn merge_props_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_MERGE_PROPS"))
+}
+
+/// Whether identical immutable meshes are deduplicated across instances for hardware instancing
+/// (`KJK_SHARE_MESHES=off` disables).
+pub(crate) fn share_meshes_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_SHARE_MESHES"))
+}
+
+/// Horizontal game-XY cell size in metres for static room mesh merging (`KJK_MERGE_CELL_M`,
+/// default `0.0` which merges the whole room per material since rooms are already VIS-culled).
+pub(crate) fn merge_cell_meters() -> f32 {
+    static CELL: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *CELL.get_or_init(|| {
+        std::env::var("KJK_MERGE_CELL_M")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0)
+    })
+}
+
+/// Whether intermediate static `NodeIr` entities are omitted on pure-static unreferenced rooms
+/// (`KJK_PRUNE_ROOM_NODES=off` disables).
+pub(crate) fn prune_room_nodes_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_PRUNE_ROOM_NODES"))
+}
+
+/// Whether adjacent full-screen `PostProcess` passes (`rolloff`, `sharpen`, `ui_composite`)
+/// fuse into a single full-screen pass (`KJK_FUSE_POST=off` disables).
+pub(crate) fn fuse_post_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_FUSE_POST"))
+}
+
+/// Whether `heat_haze` skips its pre-transparent full-screen `ViewTransmissionTexture` copy
+/// when neither modern water nor speed blur is active (`KJK_SKIP_IDLE_TRANSMISSION=off` disables).
+pub(crate) fn skip_idle_transmission_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_SKIP_IDLE_TRANSMISSION"))
+}
+
+/// Whether `OdysseyMaterial` specializes `odyssey.wesl` by lightmap, directional
+/// lightmap, PBR RM map, shadow, and plain-unlit features to cut fragment VGPR
+/// pressure (`KJK_SPLIT_SHADERS=off` disables).
+pub(crate) fn split_shaders_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_SPLIT_SHADERS"))
+}
+
+/// Whether main-camera screen-space `32x18` tiled local light culling and
+/// precomputed `LightList` category bitmasks are active (`KJK_TILED_LIGHTS=off` disables).
+pub(crate) fn tiled_lights_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| env_enabled("KJK_TILED_LIGHTS"))
+}
+
 /// The alpha a punch-through texel must be above to be drawn. Both games'
 /// executables draw a texture whose TXI says `blending punchthrough` with
 /// the alpha test "greater than 0.35", and every other texture with
@@ -370,6 +454,13 @@ pub const PUNCH_THROUGH_CUT: f32 = 0.35;
 /// Most lights a surface is lit by at once: the nearest to the camera win.
 /// Our chosen cap (the shader's light list is this long).
 pub const MAX_LIGHTS: usize = 32;
+
+/// Main-camera screen-space tiled local light culling grid (`32x18 = 576` tiles,
+/// packed 4 tiles per `UVec4` into `TILE_MASK_WORDS = 144` words).
+pub const TILE_COLS: usize = 32;
+pub const TILE_ROWS: usize = 18;
+pub const TILE_COUNT: usize = TILE_COLS * TILE_ROWS;
+pub const TILE_MASK_WORDS: usize = TILE_COUNT / 4;
 
 /// A light as the shader reads it, in Bevy world space.
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -405,6 +496,11 @@ pub const LIGHT_COMBAT: u32 = 1;
 /// `GpuLight::kind.y` of a light that reaches everything, static meshes too
 /// (`odyssey.wesl`).
 pub const LIGHT_DYNAMIC_ALL: u32 = 1;
+/// `GpuLight::kind.w` of an animated room or placeable lamp (`own_fx`): it
+/// lights baked room surfaces via `LIGHT_COMBAT`, while keeping its own
+/// `dynamic_type` and sorting with ordinary lamps in `pick_lights` so it
+/// never crowds out real fight lights or suns.
+pub const LIGHT_SOURCE_ROOM_ANIMATED: u32 = 1;
 
 /// The `GpuLight::kind` of a fight's light. It reaches everything, the
 /// rooms' baked surfaces too. An ambient-only light lights from every side.
@@ -418,9 +514,21 @@ pub fn lamp_kind(ambient_only: bool, dynamic_type: u32) -> UVec4 {
     UVec4::new(u32::from(ambient_only), dynamic_type, 0, 0)
 }
 
+/// The `GpuLight::kind` of an animated room or placeable lamp: preserves its
+/// model's `dynamic_type` and ranks as an ordinary lamp in `pick_lights`,
+/// while lighting baked room surfaces via `LIGHT_COMBAT`.
+pub fn animated_lamp_kind(ambient_only: bool, dynamic_type: u32) -> UVec4 {
+    UVec4::new(
+        u32::from(ambient_only),
+        dynamic_type,
+        LIGHT_COMBAT,
+        LIGHT_SOURCE_ROOM_ANIMATED,
+    )
+}
+
 /// The lights a material is lit by, as the shader reads them: the
 /// lightning's flash, and the first `count` of `lights`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+#[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 pub struct LightList {
     /// The lightning's light (`weather::Flash`): xyz where (Bevy world
     /// space), w its radius (0: none).
@@ -442,6 +550,38 @@ pub struct LightList {
     /// Packed `(ao_strength << 16) | pbr_specular` (`pack_visual_scales`).
     pub visual_scales: u32,
     pub lights: [GpuLight; MAX_LIGHTS],
+    /// Precomputed bitmasks over `0..count` (appended after `lights` so shaders
+    /// reading only the prefix stay layout-compatible):
+    /// `x`: combat lights (`kind.z == LIGHT_COMBAT`),
+    /// `y`: non-combat lights (`kind.z != LIGHT_COMBAT`),
+    /// `z`: non-combat `LIGHT_DYNAMIC_ALL` lights,
+    /// `w`: non-combat non-ambient-only lights (`kind.x == 0`).
+    pub light_masks: UVec4,
+    /// Main-camera physical viewport `[min_x, min_y, width, height]` that
+    /// `tile_masks` was built for; `z <= 0 || w <= 0` disables tile lookup.
+    pub tile_viewport: Vec4,
+    /// Per-tile `u32` bitmasks of overlapping `LIGHT_COMBAT` lights (`32x18` grid,
+    /// 4 tiles packed per `UVec4`).
+    pub tile_masks: [UVec4; TILE_MASK_WORDS],
+}
+
+impl Default for LightList {
+    fn default() -> Self {
+        Self {
+            flash_at: Vec4::ZERO,
+            flash_colour: Vec4::ZERO,
+            sun_pos_valid: Vec4::ZERO,
+            sun_color: Vec4::ZERO,
+            count: 0,
+            enhanced: 0,
+            combat_count: 0,
+            visual_scales: 0,
+            lights: [GpuLight::default(); MAX_LIGHTS],
+            light_masks: UVec4::ZERO,
+            tile_viewport: Vec4::ZERO,
+            tile_masks: [UVec4::ZERO; TILE_MASK_WORDS],
+        }
+    }
 }
 
 /// What `AREA_LIGHTS` holds: the lights `scene::pick_lights` chose and the
@@ -458,33 +598,150 @@ impl AreaLights {
     }
 }
 
+/// Exact 2D projected tangent bounds for a sphere `(a, d, r)` with `d > r`
+/// onto NDC via focal length `f` (positive).
+fn project_sphere_axis(a: f32, d: f32, r: f32, f: f32) -> (f32, f32) {
+    let t2 = a * a + d * d - r * r;
+    if t2 <= 0.0 {
+        return (-1.0, 1.0);
+    }
+    let t = t2.sqrt();
+    let min_den = d * t + a * r;
+    let max_den = d * t - a * r;
+    let lo = if min_den <= 1e-4 {
+        -1.0
+    } else {
+        ((a * t - d * r) / min_den) * f
+    };
+    let hi = if max_den <= 1e-4 {
+        1.0
+    } else {
+        ((a * t + d * r) / max_den) * f
+    };
+    (lo.min(hi), lo.max(hi))
+}
+
 impl LightList {
-    /// The first `MAX_LIGHTS` of `lights`, tracking leading combat lights and the
-    /// dominant non-combat outdoor sun lamp in O(1) for the fragment shaders.
+    /// The first `MAX_LIGHTS` of `lights`, tracking leading combat lights,
+    /// category bitmasks, and the dominant non-combat outdoor sun lamp in O(1).
     pub fn of(lights: impl IntoIterator<Item = GpuLight>) -> LightList {
         let mut list = LightList::default();
         let mut best_score = 0.0_f32;
-        for (slot, light) in list.lights.iter_mut().zip(lights) {
+        for (idx, (slot, light)) in list.lights.iter_mut().zip(lights).enumerate() {
             *slot = light;
             list.count += 1;
+            let bit = 1u32 << idx;
             if light.kind.z == LIGHT_COMBAT {
                 list.combat_count = list.count;
-            } else if light.position_radius.w > 12.0 && light.position_radius.y > 0.0 {
-                let mult = light.color_multiplier.w.max(0.0);
-                let r = light.color_multiplier.x.max(0.0).powf(2.2) * mult;
-                let g = light.color_multiplier.y.max(0.0).powf(2.2) * mult;
-                let b = light.color_multiplier.z.max(0.0).powf(2.2) * mult;
-                let luma = 0.299 * r + 0.587 * g + 0.114 * b;
-                let elev = light.position_radius.y.clamp(0.0, 100.0) * 0.01;
-                let score = luma * (0.25 + elev);
-                if score > best_score {
-                    best_score = score;
-                    list.sun_pos_valid = light.position_radius.truncate().extend(1.0);
-                    list.sun_color = Vec4::new(r * 1.15, g * 1.15, b * 1.15, 0.0);
+                list.light_masks.x |= bit;
+            } else {
+                list.light_masks.y |= bit;
+                if light.kind.y == LIGHT_DYNAMIC_ALL {
+                    list.light_masks.z |= bit;
+                }
+                if light.kind.x == 0 {
+                    list.light_masks.w |= bit;
+                }
+                if light.position_radius.w > 12.0 && light.position_radius.y > 0.0 {
+                    let mult = light.color_multiplier.w.max(0.0);
+                    let r = light.color_multiplier.x.max(0.0).powf(2.2) * mult;
+                    let g = light.color_multiplier.y.max(0.0).powf(2.2) * mult;
+                    let b = light.color_multiplier.z.max(0.0).powf(2.2) * mult;
+                    let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+                    let elev = light.position_radius.y.clamp(0.0, 100.0) * 0.01;
+                    let score = luma * (0.25 + elev);
+                    if score > best_score {
+                        best_score = score;
+                        list.sun_pos_valid = light.position_radius.truncate().extend(1.0);
+                        list.sun_color = Vec4::new(r * 1.15, g * 1.15, b * 1.15, 0.0);
+                    }
                 }
             }
         }
         list
+    }
+
+    /// Projects all active `LIGHT_COMBAT` bounding spheres into the main camera's
+    /// `32x18` screen-space tile grid (`tile_masks`).
+    pub fn update_tiles(&mut self, view_from_world: Mat4, proj: Mat4, viewport: Vec4) {
+        self.tile_masks = [UVec4::ZERO; TILE_MASK_WORDS];
+        if self.light_masks.x == 0 || viewport.z <= 0.0 || viewport.w <= 0.0 {
+            self.tile_viewport = Vec4::ZERO;
+            return;
+        }
+        self.tile_viewport = viewport;
+        let is_perspective = proj.w_axis.w.abs() < 0.5;
+        let fx = proj.x_axis.x.abs();
+        let fy = proj.y_axis.y.abs();
+        let near = if is_perspective {
+            proj.w_axis.z.abs().max(0.05)
+        } else {
+            0.05
+        };
+
+        let mut set_rect = |bit: u32, x0: usize, x1: usize, y0: usize, y1: usize| {
+            for ty in y0..=y1 {
+                let row = ty * TILE_COLS;
+                for tx in x0..=x1 {
+                    let idx = row + tx;
+                    let word = &mut self.tile_masks[idx >> 2];
+                    match idx & 3 {
+                        0 => word.x |= bit,
+                        1 => word.y |= bit,
+                        2 => word.z |= bit,
+                        _ => word.w |= bit,
+                    }
+                }
+            }
+        };
+
+        let mut remaining = self.light_masks.x;
+        while remaining != 0 {
+            let idx = remaining.trailing_zeros() as usize;
+            remaining &= remaining - 1;
+            let light = self.lights[idx];
+            let bit = 1u32 << idx;
+            let radius = (light.position_radius.w + light.way.w.max(0.0)).max(0.0);
+            if radius <= 0.0 {
+                continue;
+            }
+            if !is_perspective || fx <= 1e-4 || fy <= 1e-4 {
+                set_rect(bit, 0, TILE_COLS - 1, 0, TILE_ROWS - 1);
+                continue;
+            }
+            let c = view_from_world.transform_point3(light.position_radius.truncate());
+            // Right-handed view space looks down -Z; forward distance is -c.z.
+            let d = -c.z;
+            if d + radius <= 0.0 {
+                // Entire bounding sphere is behind the camera plane.
+                continue;
+            }
+            if d - radius <= near {
+                // Sphere intersects or encloses the near plane.
+                set_rect(bit, 0, TILE_COLS - 1, 0, TILE_ROWS - 1);
+                continue;
+            }
+            let (mut min_nx, mut max_nx) = project_sphere_axis(c.x, d, radius, fx);
+            let (mut min_ny, mut max_ny) = project_sphere_axis(c.y, d, radius, fy);
+            // Account for asymmetric / jittered projection offset if any.
+            min_nx -= proj.z_axis.x.abs();
+            max_nx += proj.z_axis.x.abs();
+            min_ny -= proj.z_axis.y.abs();
+            max_ny += proj.z_axis.y.abs();
+            if max_nx < -1.0 || min_nx > 1.0 || max_ny < -1.0 || min_ny > 1.0 {
+                continue;
+            }
+            let tx_lo = ((min_nx * 0.5 + 0.5) * TILE_COLS as f32).floor() as isize - 1;
+            let tx_hi = ((max_nx * 0.5 + 0.5) * TILE_COLS as f32).floor() as isize + 1;
+            // NDC +1 is top of screen (frag y = 0 => tile row 0).
+            let ty_lo = ((0.5 - max_ny * 0.5) * TILE_ROWS as f32).floor() as isize - 1;
+            let ty_hi = ((0.5 - min_ny * 0.5) * TILE_ROWS as f32).floor() as isize + 1;
+            let x0 = tx_lo.clamp(0, (TILE_COLS - 1) as isize) as usize;
+            let x1 = tx_hi.clamp(0, (TILE_COLS - 1) as isize) as usize;
+            let y0 = ty_lo.clamp(0, (TILE_ROWS - 1) as isize) as usize;
+            let y1 = ty_hi.clamp(0, (TILE_ROWS - 1) as isize) as usize;
+            set_rect(bit, x0, x1, y0, y1);
+        }
     }
 }
 
@@ -738,9 +995,16 @@ impl AreaLight {
 impl Lighting {
     /// For the material cache.
     pub fn bits(&self) -> [u32; 11] {
-        let [a, b, c] = self.self_illum.map(f32::to_bits);
-        let [d, e, f] = self.ambient.map(f32::to_bits);
-        let [g, h, i] = self.diffuse.map(f32::to_bits);
+        let norm = |v: f32| {
+            if v == 0.0 {
+                0.0f32.to_bits()
+            } else {
+                v.to_bits()
+            }
+        };
+        let [a, b, c] = self.self_illum.map(norm);
+        let [d, e, f] = self.ambient.map(norm);
+        let [g, h, i] = self.diffuse.map(norm);
         [
             a,
             b,
@@ -751,7 +1015,7 @@ impl Lighting {
             g,
             h,
             i,
-            self.alpha.to_bits(),
+            norm(self.alpha),
             u32::from(self.is_static)
                 | (u32::from(self.is_room) << 1)
                 | (u32::from(self.fogged) << 2)
@@ -2125,6 +2389,7 @@ impl OdysseyMaterial {
             && blend(self.surface).is_none();
         let alpha_test = self.params.flags & (DISCARD_ZERO_ALPHA | PUNCH_THROUGH) != 0;
         let area_lights = self.lights.id() == AREA_LIGHTS.id();
+        let flag = |bit: u32| self.params.flags & bit != 0;
         WarmupSpec {
             surface: self.surface,
             culled: self.culled,
@@ -2139,6 +2404,11 @@ impl OdysseyMaterial {
             room_unlit,
             alpha_test,
             area_lights,
+            plain_unlit: self.params.flags & PLAIN_UNLIT_MASK == UNLIT,
+            has_lightmap: flag(HAS_LIGHTMAP),
+            has_dir_lightmap: flag(HAS_DIR_LIGHTMAP),
+            has_pbr_rm: flag(HAS_PBR_RM),
+            shadowed: flag(SHADOWED),
         }
     }
 
@@ -2184,6 +2454,25 @@ impl OdysseyMaterial {
         }
         if spec.area_lights {
             mat.lights = AREA_LIGHTS;
+        }
+        for (wanted, bit) in [
+            (spec.has_lightmap, HAS_LIGHTMAP),
+            (spec.has_dir_lightmap, HAS_DIR_LIGHTMAP),
+            (spec.has_pbr_rm, HAS_PBR_RM),
+            (spec.shadowed, SHADOWED),
+        ] {
+            if wanted {
+                mat.params.flags |= bit;
+            }
+        }
+        // The stand-in starts unlit. When the material it stands for is not
+        // drawn from its texture alone, the stand-in loses `UNLIT`. The key
+        // reads `UNLIT` in one other place, together with `ROOM`, and the
+        // room flag is already set above.
+        if spec.plain_unlit {
+            mat.params.flags |= UNLIT;
+        } else if mat.params.flags & PLAIN_UNLIT_MASK == UNLIT {
+            mat.params.flags &= !UNLIT;
         }
         if spec.motion_only {
             mat = mat.motion_only();
@@ -2286,6 +2575,12 @@ impl OdysseyMaterial {
             Some((bump, alpha)) => self.water(bump, alpha),
             None => self,
         }
+    }
+
+    /// Whether the material is water (`water`). Under modern water, such a
+    /// surface reads the frame behind it to refract it (`heat_haze`).
+    pub(crate) fn is_water(&self) -> bool {
+        self.params.flags & WATER != 0
     }
 
     /// Marks an opaque ocean/water mesh (`wateralpha 1` with bump + envmap)
@@ -2865,6 +3160,112 @@ pub fn phase5_probes() -> sim::probe::Checks {
         sim::probe::check(ok, format!("water_tex_check={ok} classic_ok={classic_ok}"))
     };
 
+    let ss_budget_check = || -> Result<String, String> {
+        let ao_720 =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(1280, 720), true, true);
+        let ao_4k =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(3840, 2160), true, true);
+        let ao_1440 =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(2560, 1440), true, true);
+        let ao_ultrawide =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(3440, 1440), true, true);
+        let ao_4k_off =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(3840, 2160), true, false);
+        let ao_4k_nojit =
+            crate::ambient_occlusion::use_quarter_checker(UVec2::new(3840, 2160), false, true);
+        let ssr_720 = crate::ssr::half_target_size(1280, 720, true);
+        let ssr_4k = crate::ssr::half_target_size(3840, 2160, true);
+        let ssr_4k_off = crate::ssr::half_target_size(3840, 2160, false);
+        let ssr_ultrawide = crate::ssr::half_target_size(3440, 1440, true);
+        let ok = !ao_720
+            && ao_4k
+            && !ao_1440
+            && !ao_ultrawide
+            && !ao_4k_off
+            && !ao_4k_nojit
+            && ssr_720 == UVec2::new(640, 360)
+            && ssr_4k == UVec2::new(1280, 720)
+            && ssr_4k_off == UVec2::new(1920, 1080)
+            && ssr_ultrawide == UVec2::new(1720, 720);
+        sim::probe::check(
+            ok,
+            format!(
+                "ao_720={ao_720} ao_1440={ao_1440} ao_ultrawide={ao_ultrawide} ao_4k={ao_4k} ssr_720={ssr_720:?} ssr_4k={ssr_4k:?} ssr_4k_off={ssr_4k_off:?} ssr_ultrawide={ssr_ultrawide:?}"
+            ),
+        )
+    };
+
+    let volumetrics_cull_check = || -> Result<String, String> {
+        let fov_y = std::f32::consts::FRAC_PI_3;
+        let aspect = 16.0 / 9.0;
+        let f = 1.0 / (0.5 * fov_y).tan();
+        let proj = Mat4::from_cols(
+            Vec4::new(f / aspect, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, f, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 0.0, -1.0),
+            Vec4::new(0.0, 0.0, 0.1, 0.0),
+        );
+        let world_from_view = Mat4::IDENTITY;
+        let sun_ahead = crate::volumetrics::sun_in_frustum(
+            world_from_view.inverse(),
+            proj,
+            Vec3::new(0.0, 0.2, -1.0).normalize(),
+        );
+        let sun_behind = crate::volumetrics::sun_in_frustum(
+            world_from_view.inverse(),
+            proj,
+            Vec3::new(0.0, 0.0, 1.0),
+        );
+        let mut state = crate::volumetrics::VolumetricState {
+            sun_dir: Vec4::new(0.0, 0.0, 1.0, 1.0), // behind camera -> culled
+            light_count: 3,
+            ..Default::default()
+        };
+        // Light 0: far in-frustum (z=-20, r=2 -> min_dist=18)
+        state.lights[0] = crate::volumetrics::VolLight {
+            pos_radius: Vec4::new(1.0, 0.0, -20.0, 2.0),
+            color_strength: Vec4::ONE,
+            aim_cone: Vec4::ZERO,
+        };
+        // Light 1: off-frustum far right (x=80, z=-10, r=2 -> culled)
+        state.lights[1] = crate::volumetrics::VolLight {
+            pos_radius: Vec4::new(80.0, 0.0, -10.0, 2.0),
+            color_strength: Vec4::ONE,
+            aim_cone: Vec4::ZERO,
+        };
+        // Light 2: near in-frustum (z=-10, r=2 -> min_dist=8, sorted first!)
+        state.lights[2] = crate::volumetrics::VolLight {
+            pos_radius: Vec4::new(0.5, 0.0, -10.0, 2.0),
+            color_strength: Vec4::ONE,
+            aim_cone: Vec4::ZERO,
+        };
+        let culled = crate::volumetrics::cull_volumetrics(
+            &state,
+            world_from_view,
+            proj,
+            UVec4::new(0, 0, 3840, 2160),
+        );
+        let sorted_near_first = culled.lights.len() == 2
+            && (culled.lights[0].pos_radius.z - (-10.0)).abs() < 1e-3
+            && (culled.lights[1].pos_radius.z - (-20.0)).abs() < 1e-3;
+        let has_tight_scissor = culled
+            .scissor
+            .is_some_and(|[_, _, sw, sh]| sw < 3840 && sh < 2160 && sw > 0 && sh > 0);
+        let ok = sun_ahead
+            && !sun_behind
+            && !culled.sun1_visible
+            && sorted_near_first
+            && has_tight_scissor;
+        sim::probe::check(
+            ok,
+            format!(
+                "sun_ahead={sun_ahead} sun_behind={sun_behind} visible={} scissor={:?}",
+                culled.lights.len(),
+                culled.scissor
+            ),
+        )
+    };
+
     let mut checks = vec![
         ("ssr f16 alpha pack/unpack roundtrip", ssr_pack_check()),
         (
@@ -2874,6 +3275,14 @@ pub fn phase5_probes() -> sim::probe::Checks {
         (
             "volumetric henyey-greenstein phase positive and forward-peaked",
             volumetrics_hg_check(),
+        ),
+        (
+            "screen-space AO quarter-checker and SSR half-res cap budgets",
+            ss_budget_check(),
+        ),
+        (
+            "volumetric frustum culling, front-distance sort, and tight scissor rect",
+            volumetrics_cull_check(),
         ),
         (
             "phase 5 enhanced bitmask and opaque surface flag non-overlapping",
@@ -2922,7 +3331,7 @@ pub fn phase6_probes() -> sim::probe::Checks {
         combined |= b;
     }
 
-    vec![
+    let mut checks = vec![
         (
             "phase 6 rt direct mode parsing",
             sim::probe::check(modes_ok, format!("modes_ok={modes_ok}")),
@@ -2930,6 +3339,200 @@ pub fn phase6_probes() -> sim::probe::Checks {
         (
             "phase 6 enhanced feature bits power-of-two and unique",
             sim::probe::check(distinct, format!("bits={bits:?}")),
+        ),
+    ];
+    checks.extend(tiled_and_split_probes());
+    checks
+}
+
+#[cfg(feature = "probes")]
+fn tiled_and_split_probes() -> sim::probe::Checks {
+    let mk_light =
+        |pos: Vec3, radius: f32, ambient: u32, dynamic_kind: u32, combat: u32| GpuLight {
+            position_radius: pos.extend(radius),
+            color_multiplier: Vec4::new(1.0, 1.0, 1.0, 1.0),
+            kind: UVec4::new(ambient, dynamic_kind, combat, 0),
+            way: Vec4::ZERO,
+            unseen: UVec4::ZERO,
+            aim: Vec4::ZERO,
+        };
+
+    // 1. LightList::of category bitmasks.
+    let mut list = LightList::of([
+        // 0: combat light on the left of camera
+        mk_light(
+            Vec3::new(-4.0, 0.0, -10.0),
+            1.5,
+            0,
+            LIGHT_DYNAMIC_ALL,
+            LIGHT_COMBAT,
+        ),
+        // 1: combat light behind camera
+        mk_light(
+            Vec3::new(0.0, 0.0, 10.0),
+            2.0,
+            0,
+            LIGHT_DYNAMIC_ALL,
+            LIGHT_COMBAT,
+        ),
+        // 2: combat light enclosing the camera
+        mk_light(
+            Vec3::new(0.0, 0.0, 0.0),
+            3.0,
+            0,
+            LIGHT_DYNAMIC_ALL,
+            LIGHT_COMBAT,
+        ),
+        // 3: non-combat ambient light (dynamic-only: kind.y = 0)
+        mk_light(Vec3::new(0.0, 5.0, -5.0), 10.0, 1, 0, 0),
+        // 4: non-combat point light (dynamic_all, non-ambient)
+        mk_light(Vec3::new(2.0, 3.0, -5.0), 8.0, 0, LIGHT_DYNAMIC_ALL, 0),
+    ]);
+    let masks_ok = list.combat_count == 3
+        && list.light_masks.x == 0b00111
+        && list.light_masks.y == 0b11000
+        && list.light_masks.z == 0b10000
+        && list.light_masks.w == 0b10000;
+
+    // 2. LightList::update_tiles screen-space bounding sphere projection (Bevy reverse-Z).
+    let view_from_world = Mat4::IDENTITY;
+    let fy = 1.0_f32;
+    let fx = fy / (16.0 / 9.0);
+    let proj = Mat4::from_cols(
+        Vec4::new(fx, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, fy, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, 0.0, -1.0),
+        Vec4::new(0.0, 0.0, 0.1, 0.0),
+    );
+    let viewport = Vec4::new(0.0, 0.0, 1280.0, 720.0);
+    list.update_tiles(view_from_world, proj, viewport);
+
+    let tile_mask_at = |tx: usize, ty: usize| -> u32 {
+        let idx = ty * TILE_COLS + tx;
+        let word = list.tile_masks[idx >> 2];
+        match idx & 3 {
+            0 => word.x,
+            1 => word.y,
+            2 => word.z,
+            _ => word.w,
+        }
+    };
+    let mut hits_l0 = 0usize;
+    let mut hits_l1 = 0usize;
+    let mut hits_l2 = 0usize;
+    let mut l0_right_edge = false;
+    for ty in 0..TILE_ROWS {
+        for tx in 0..TILE_COLS {
+            let m = tile_mask_at(tx, ty);
+            if (m & (1 << 0)) != 0 {
+                hits_l0 += 1;
+                if tx == TILE_COLS - 1 {
+                    l0_right_edge = true;
+                }
+            }
+            if (m & (1 << 1)) != 0 {
+                hits_l1 += 1;
+            }
+            if (m & (1 << 2)) != 0 {
+                hits_l2 += 1;
+            }
+        }
+    }
+    let tiles_ok = hits_l0 > 0
+        && hits_l0 < TILE_COUNT / 2
+        && !l0_right_edge
+        && hits_l1 == 0
+        && hits_l2 == TILE_COUNT;
+
+    // 3. No combat lights -> zeroed viewport and tile masks.
+    let mut empty = LightList::of([mk_light(
+        Vec3::new(0.0, 0.0, -5.0),
+        10.0,
+        0,
+        LIGHT_DYNAMIC_ALL,
+        0,
+    )]);
+    empty.update_tiles(view_from_world, proj, viewport);
+    let empty_ok =
+        empty.tile_viewport == Vec4::ZERO && empty.tile_masks.iter().all(|&w| w == UVec4::ZERO);
+
+    // 4. OdysseyKey split-shader feature bits reflect material bindings.
+    let base_img = Handle::default();
+    let area = AreaLight::ambient([0.5; 3]);
+    let plain_lighting = Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: false,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    };
+    let mut plain = OdysseyMaterial::new(
+        Vec4::ONE,
+        Some(base_img.clone()),
+        None,
+        None,
+        Surface::Blend,
+        &plain_lighting,
+        &area,
+    );
+    plain.params.flags = UNLIT;
+    let plain_key = OdysseyKey::from(&plain);
+    let mut shadowed_area = area;
+    shadowed_area.shadowed = true;
+    let mut lit_lm = OdysseyMaterial::new(
+        Vec4::ONE,
+        Some(base_img.clone()),
+        Some(base_img.clone()),
+        None,
+        Surface::Opaque,
+        &plain_lighting,
+        &shadowed_area,
+    );
+    lit_lm.dir_lightmap = Some(base_img.clone());
+    lit_lm.pbr_rm = Some(base_img);
+    lit_lm.params.flags |= HAS_DIR_LIGHTMAP | HAS_PBR_RM;
+    let lit_key = OdysseyKey::from(&lit_lm);
+    let keys_ok = plain_key.plain_unlit
+        && !plain_key.has_lightmap
+        && !plain_key.has_dir_lightmap
+        && !plain_key.has_pbr_rm
+        && !plain_key.shadowed
+        && !lit_key.plain_unlit
+        && lit_key.has_lightmap
+        && (lit_key.has_dir_lightmap == lit_key.enhanced)
+        && (lit_key.has_pbr_rm == lit_key.enhanced)
+        && lit_key.shadowed;
+
+    vec![
+        (
+            "light list category masks",
+            sim::probe::check(
+                masks_ok,
+                format!(
+                    "combat_count={} masks={:?}",
+                    list.combat_count, list.light_masks
+                ),
+            ),
+        ),
+        (
+            "tiled combat light projection",
+            sim::probe::check(
+                tiles_ok,
+                format!(
+                    "hits_l0={hits_l0} right_edge={l0_right_edge} hits_l1={hits_l1} hits_l2={hits_l2}"
+                ),
+            ),
+        ),
+        (
+            "tiled combat light empty fast path",
+            sim::probe::check(empty_ok, format!("empty_ok={empty_ok}")),
+        ),
+        (
+            "odyssey key split shader flags",
+            sim::probe::check(keys_ok, format!("keys_ok={keys_ok}")),
         ),
     ]
 }
@@ -3037,6 +3640,16 @@ pub(crate) struct WarmupSpec {
     pub room_unlit: bool,
     pub alpha_test: bool,
     pub area_lights: bool,
+    /// The material is drawn from its texture alone (`PLAIN_UNLIT_MASK`).
+    pub plain_unlit: bool,
+    /// The material has a baked lightmap (`HAS_LIGHTMAP`).
+    pub has_lightmap: bool,
+    /// The material has a directional lightmap (`HAS_DIR_LIGHTMAP`).
+    pub has_dir_lightmap: bool,
+    /// The material has a roughness and metalness map (`HAS_PBR_RM`).
+    pub has_pbr_rm: bool,
+    /// The material takes the characters' shadows (`SHADOWED`).
+    pub shadowed: bool,
 }
 
 /// What a material's pipeline depends on: its blend and whether it writes
@@ -3079,6 +3692,20 @@ pub struct OdysseyKey {
     /// Enhanced MSAA Alpha-to-Coverage for `Surface::Cutout` (pipeline-keyed from
     /// the global Enhanced flag + `KJK_A2C`, without requiring `AREA_LIGHTS`).
     a2c: bool,
+    /// Unlit blended surface without room light, envmap, lightmap, water, or shadows
+    /// (`PLAIN_UNLIT_MASK == UNLIT`), compiling a minimal ~50-line fragment shader.
+    plain_unlit: bool,
+    /// Carries a baked lightmap (`HAS_LIGHTMAP`), stripping bicubic lightmap sampling
+    /// and linear-lightmap decoding from characters, placeables, and doors.
+    has_lightmap: bool,
+    /// Carries a directional lightmap (`HAS_DIR_LIGHTMAP`), eliminating 9 live VGPRs
+    /// on every surface without directional lightmaps.
+    has_dir_lightmap: bool,
+    /// Carries a companion PBR roughness/metalness map (`HAS_PBR_RM`).
+    has_pbr_rm: bool,
+    /// Receives cast/contact shadows (`SHADOWED`), stripping the 14-register `Near`
+    /// struct and shadow evaluation from unshadowed skyboxes, backdrops, and emissives.
+    shadowed: bool,
 }
 
 impl OdysseyKey {
@@ -3094,6 +3721,9 @@ impl From<&OdysseyMaterial> for OdysseyKey {
         let particles = material.particles.id() != NO_PARTICLES.id();
         let surface_blend = blend(surface);
         let depth_write = writes_depth(surface);
+        let enhanced =
+            crate::rolloff::enhanced_in_shaders() && material.lights.id() == AREA_LIGHTS.id();
+        let split = split_shaders_enabled();
         OdysseyKey {
             blend: surface_blend,
             depth_write,
@@ -3114,8 +3744,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: crate::fitted_lights::in_shaders(),
-            enhanced: crate::rolloff::enhanced_in_shaders()
-                && material.lights.id() == AREA_LIGHTS.id(),
+            enhanced,
             traced: crate::ray_structures::traced_in_shaders(),
             room_unlit: material.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT)
                 && !particles
@@ -3134,6 +3763,11 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                 && surface == Surface::Cutout
                 && !particles
                 && a2c_enabled(),
+            plain_unlit: split && material.params.flags & PLAIN_UNLIT_MASK == UNLIT,
+            has_lightmap: !split || material.params.flags & HAS_LIGHTMAP != 0,
+            has_dir_lightmap: enhanced && (!split || material.params.flags & HAS_DIR_LIGHTMAP != 0),
+            has_pbr_rm: enhanced && (!split || material.params.flags & HAS_PBR_RM != 0),
+            shadowed: !split || material.params.flags & SHADOWED != 0,
         }
     }
 }
@@ -3527,6 +4161,7 @@ impl Material for OdysseyMaterial {
             if (key.fitted || use_rays) && !key.particles {
                 fragment.shader_defs.push("FITTED_LIGHTS".into());
             }
+            let split = split_shaders_enabled();
             if key.enhanced {
                 fragment.shader_defs.push("ENHANCED_LIGHTING".into());
             }
@@ -3535,6 +4170,24 @@ impl Material for OdysseyMaterial {
             }
             if key.room_unlit {
                 fragment.shader_defs.push("ROOM_SURFACE".into());
+            }
+            if split && key.plain_unlit && !key.particles {
+                fragment.shader_defs.push("PLAIN_UNLIT_SURFACE".into());
+            }
+            if (!split || key.has_lightmap) && !key.particles {
+                fragment.shader_defs.push("HAS_LIGHTMAP_TEX".into());
+            }
+            if key.enhanced && (!split || key.has_dir_lightmap) && !key.particles {
+                fragment.shader_defs.push("HAS_DIR_LIGHTMAP_TEX".into());
+            }
+            if key.enhanced && (!split || key.has_pbr_rm) && !key.particles {
+                fragment.shader_defs.push("HAS_PBR_RM_TEX".into());
+            }
+            if (!split || key.shadowed) && !key.particles {
+                fragment.shader_defs.push("SHADOWED_SURFACE".into());
+            }
+            if tiled_lights_enabled() && !key.particles {
+                fragment.shader_defs.push("TILED_LIGHTS".into());
             }
             let use_a2c = key.a2c && descriptor.multisample.count > 1 && overdraw == 0;
             if use_a2c {
@@ -3562,6 +4215,9 @@ impl Material for OdysseyMaterial {
             }
             if key.particles {
                 fragment.shader_defs.push("PARTICLE_SURFACE".into());
+            }
+            if crate::visual_settings::ss_opt_enabled() {
+                fragment.shader_defs.push("SS_OPT".into());
             }
             // A surface of the opaque pass is in the prepass the occlusion
             // is worked out from, so it takes the occlusion. What is truly

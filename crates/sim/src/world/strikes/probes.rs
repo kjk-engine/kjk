@@ -719,11 +719,13 @@ const BRAWL_STEPS: u64 = 6000;
 type Taken = (u64, Option<SimId>, Option<Delivery>);
 
 /// What a brawl saw: the attacks each side began (when, what its torso
-/// showed in the snapshot, and its chain after it), the blows each took
-/// (when, from whom, with what), when the foe died, the last snapshot.
+/// showed in the snapshot, its chain after it, and its punch chain), the
+/// blows each took (when, from whom, with what), when the foe died, the
+/// last snapshot.
 struct Brawl {
     thrown: [Vec<(u64, Anim)>; 2],
     chains: [Vec<u8>; 2],
+    fists: [Vec<crate::combat::fighter::Fists>; 2],
     taken: [Vec<Taken>; 2],
     ids: [SimId; 2],
     died: Option<u64>,
@@ -858,6 +860,7 @@ fn brawl_holding(weapon: Option<Weapon>, foe_hp: u16) -> Result<Brawl, String> {
     let mut seen = Brawl {
         thrown: [Vec::new(), Vec::new()],
         chains: [Vec::new(), Vec::new()],
+        fists: [Vec::new(), Vec::new()],
         taken: [Vec::new(), Vec::new()],
         ids,
         died: None,
@@ -883,6 +886,7 @@ fn brawl_holding(weapon: Option<Weapon>, foe_hp: u16) -> Result<Brawl, String> {
             if fighter.weapon_wait_ms > was.weapon_wait_ms {
                 seen.thrown[side].push((snapshot.time_ms, ps.torso.anim));
                 seen.chains[side].push(fighter.saber.chain);
+                seen.fists[side].push(fighter.fists);
             }
             if fighter.hp < was.hp {
                 let event = fighter.newest().next();
@@ -904,9 +908,11 @@ fn brawl_holding(weapon: Option<Weapon>, foe_hp: u16) -> Result<Brawl, String> {
 
 /// The checks of a bare-handed brawl (see the module documentation), on
 /// the proving ground: the player, its hands empty and attack held, throws
-/// the left punch, then the right, in turn, a round apart, each shown on
-/// its torso in the snapshot; its blows land halfway through its punches
-/// and punch the foe to death, every one its fists'; the foe, its hands
+/// the left punch, then the right, in turn, each shown on its torso in the
+/// snapshot. Every third punch is a finisher (`duel::fists::CHAIN`), and
+/// each punch lasts as long as its chain and style play it
+/// (`punch_timing_of`). Its blows land when its punches strike, and punch
+/// the foe to death, every one its fists'; the foe, its hands
 /// empty, closes in and punches the player, its fists' blows from its own
 /// punches, which its snapshot shows; two runs end the same. For the
 /// approved test `fists_brawl`.
@@ -927,16 +933,33 @@ pub fn fist_probes() -> Vec<(&'static str, Result<String, String>)> {
                 .enumerate()
                 .all(|(n, (_, anim))| *anim == punch(n as u8))
     };
-    let apart: Vec<u64> = player
-        .windows(2)
-        .map(|pair| pair[1].0 - pair[0].0)
+    // How long the player's punch `n` lasts and when it strikes, as its
+    // chain and style throw it.
+    let timing = |n: usize| {
+        let (fists, chain) = (seen.fists[0][n], seen.chains[0][n]);
+        punch_timing_of(
+            fists,
+            chain.wrapping_add(1),
+            &AnimTable::stand_in(),
+            &rules::DEFAULTS,
+        )
+    };
+    // How far each gap between the player's punches is from the length of
+    // the punch it follows.
+    let off_pace: Vec<u64> = (player.windows(2).enumerate())
+        .map(|(n, pair)| (pair[1].0 - pair[0].0).abs_diff(timing(n).0 as u64))
         .collect();
-    // How long after the player's punch began each of its blows landed.
+    let finishers = seen.fists[0]
+        .iter()
+        .filter(|fists| fists.finishing())
+        .count();
+    let chain = rules::duel::fists::CHAIN as usize + 1;
+    // How long after the player's punch struck each of its blows landed.
     let into: Vec<u64> = foe_took
         .iter()
         .filter_map(|(hit, ..)| {
-            let (begun, anim) = player.iter().rev().find(|(begun, _)| begun < hit)?;
-            (hit - begun).checked_sub(u64::from(punch_hit_ms(&AnimTable::stand_in(), *anim)))
+            let n = player.iter().rposition(|(begun, _)| begun < hit)?;
+            (hit - player[n].0).checked_sub(u64::from(timing(n).1))
         })
         .collect();
     let fists_of = |took: &[Taken], by: SimId| {
@@ -954,19 +977,24 @@ pub fn fist_probes() -> Vec<(&'static str, Result<String, String>)> {
             ),
         ),
         (
-            "a_round_apart",
+            "punches_paced_by_their_chain",
             check(
-                !apart.is_empty() && apart.iter().all(|gap| *gap == ROUND_MS),
-                format!("{apart:?} ms apart"),
+                !off_pace.is_empty()
+                    && off_pace.iter().all(|ms| *ms < STEP_MS)
+                    && finishers == player.len() / chain,
+                format!(
+                    "{off_pace:?} ms off pace, {finishers} finishers in {}",
+                    player.len()
+                ),
             ),
         ),
         (
-            "halfway_through_the_punch",
+            "on_the_punch_strike",
             check(
                 !into.is_empty()
                     && into.len() == foe_took.len()
                     && into.iter().all(|ms| *ms < STEP_MS),
-                format!("{into:?} ms past the punches' middles"),
+                format!("{into:?} ms past the punches' strikes"),
             ),
         ),
         (

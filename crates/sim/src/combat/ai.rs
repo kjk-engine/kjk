@@ -25,7 +25,7 @@
 //! creature's last command.
 
 use crate::combat::Fighter;
-use crate::combat::force::{self, Power};
+use crate::combat::force::{self, Power, Shapes};
 use crate::combat::grenades;
 use crate::combat::pace::Pace;
 use crate::combat::saber::Style;
@@ -463,13 +463,18 @@ pub fn pull_reach_with_rules(level: u8, book: &rules::RuleBook) -> f32 {
 /// within its rank's throw range (`saber::throw::RANGE_PER_LEVEL`). It
 /// casts a power on itself or its side at any distance. It casts a
 /// scripted power from a foe's menu within the row's range
-/// (`force::scripted_reach`).
-pub fn power_reach(row: u16, scripted: Scripted) -> f32 {
-    power_reach_with_rules(row, scripted, &rules::DEFAULTS)
+/// (`force::scripted_reach`). `shapes` says which power each row casts as.
+pub fn power_reach(row: u16, scripted: Scripted, shapes: &Shapes) -> f32 {
+    power_reach_with_rules(row, scripted, shapes, &rules::DEFAULTS)
 }
 
 /// [`power_reach`] reading a live [`rules::RuleBook`].
-pub fn power_reach_with_rules(row: u16, scripted: Scripted, book: &rules::RuleBook) -> f32 {
+pub fn power_reach_with_rules(
+    row: u16,
+    scripted: Scripted,
+    shapes: &Shapes,
+    book: &rules::RuleBook,
+) -> f32 {
     if crate::combat::saber::throw::is_throw(row) {
         let ranks: u8 = if row == crate::combat::spells::FORCE_POWER_LIGHT_SABER_THROW_ADVANCED {
             2
@@ -484,7 +489,7 @@ pub fn power_reach_with_rules(row: u16, scripted: Scripted, book: &rules::RuleBo
             _ => force::scripted_reach_with_rules(talent, book),
         };
     }
-    match force::of_row(row) {
+    match shapes.of_row(row) {
         Some((Power::Grip, _)) => book.force.grip.range,
         Some((Power::Lightning, 3)) => book.force.lightning.radius,
         Some((Power::Lightning | Power::Drain, _)) => book.force.drain.radius,
@@ -507,15 +512,23 @@ fn press(row: u16) -> Option<Cast> {
 /// at the character's push rank and pays Force Push's cost. Throw
 /// Lightsaber also needs a drawn, lit lightsaber in hand with no throw in
 /// flight. It holds the button for grip, lightning and drain. It presses
-/// the button once for every other power, a scripted power too.
+/// the button once for every other power, a scripted power too. `shapes`
+/// says which power each row casts as.
 pub fn power_cast(
     row: u16,
     sheet: &Sheet,
     fighter: &Fighter,
     cost: &dyn Fn(u16) -> Option<i32>,
-    scripted: Scripted,
+    (scripted, shapes): (Scripted, &Shapes),
 ) -> Option<Cast> {
-    power_cast_with_rules(row, sheet, fighter, cost, scripted, &rules::DEFAULTS)
+    power_cast_with_rules(
+        row,
+        sheet,
+        fighter,
+        cost,
+        (scripted, shapes),
+        &rules::DEFAULTS,
+    )
 }
 
 /// [`power_cast`] reading a live [`rules::RuleBook`].
@@ -524,11 +537,11 @@ pub fn power_cast_with_rules(
     sheet: &Sheet,
     fighter: &Fighter,
     cost: &dyn Fn(u16) -> Option<i32>,
-    scripted: Scripted,
+    (scripted, shapes): (Scripted, &Shapes),
     book: &rules::RuleBook,
 ) -> Option<Cast> {
     if row == force::PULL {
-        let _ = force::best(&sheet.powers, Power::Pull)?;
+        let _ = force::best(&sheet.powers, Power::Pull, shapes)?;
         let affords = cost(force::data_row(row)).is_some_and(|cost| fighter.fp >= cost);
         return affords.then_some(Cast::Press(force::PULL));
     }
@@ -551,7 +564,7 @@ pub fn power_cast_with_rules(
         return press(row);
     }
     let powers = &book.minds.powers;
-    match force::of_row(row)?.0 {
+    match shapes.of_row(row)?.0 {
         Power::Grip => Some(Cast::Hold(
             buttons::FORCE_GRIP,
             powers.scripted_grip_hold_ms,
@@ -564,14 +577,15 @@ pub fn power_cast_with_rules(
 
 /// A Force Push a mind starts itself now (`Pace::may_push`), with how far it
 /// reaches (units), if it knows the power, can pay for it and its wait since
-/// its last push or pull is over.
+/// its last push or pull is over. `shapes` says which power each row casts
+/// as.
 pub fn push_cast(
     sheet: &Sheet,
     fighter: &Fighter,
     cost: &dyn Fn(u16) -> Option<i32>,
-    now: u64,
+    (now, shapes): (u64, &Shapes),
 ) -> Option<(Cast, f32)> {
-    push_cast_with_rules(sheet, fighter, cost, now, &rules::DEFAULTS)
+    push_cast_with_rules(sheet, fighter, cost, (now, shapes), &rules::DEFAULTS)
 }
 
 /// [`push_cast`] reading a live [`rules::RuleBook`].
@@ -579,16 +593,16 @@ pub fn push_cast_with_rules(
     sheet: &Sheet,
     fighter: &Fighter,
     cost: &dyn Fn(u16) -> Option<i32>,
-    now: u64,
+    (now, shapes): (u64, &Shapes),
     book: &rules::RuleBook,
 ) -> Option<(Cast, f32)> {
-    let (row, _) = force::best(&sheet.powers, Power::Push)?;
+    let (row, _) = force::best(&sheet.powers, Power::Push, shapes)?;
     if fighter.force.push_pull_ready > now {
         return None;
     }
     Some((
-        power_cast_with_rules(row, sheet, fighter, cost, &no_scripted, book)?,
-        power_reach_with_rules(row, &no_scripted, book),
+        power_cast_with_rules(row, sheet, fighter, cost, (&no_scripted, shapes), book)?,
+        power_reach_with_rules(row, &no_scripted, shapes, book),
     ))
 }
 

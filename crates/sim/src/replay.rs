@@ -9,10 +9,13 @@ use crate::input::TickInput;
 use crate::install::{Announcement, InstallError};
 use crate::save::ScriptVmState;
 use crate::snapshot::{Snapshot, SnapshotHash};
-use crate::wire::{DecodeError, Reader, Writer};
+use crate::wire::{DecodeError, Reader, Versions, Writer};
 use crate::world::{Level, LevelId, SimWorld, StepReason, step};
 
 const MAGIC: &[u8; 4] = b"KJKR";
+/// The oldest `KJKR` version `Recording::decode_converting` accepts for the
+/// converted replay corpus check (Phase 2B.0's baseline).
+pub const CONVERTING_OLDEST: u32 = 60;
 /// 2: commands carry view angles (I13). 3: the level it starts in, module
 /// installs (I14). 4: a tick's command count takes two bytes (every seat
 /// fits). 5: announcements carry their seats. 6: commands carry the weapon
@@ -128,7 +131,20 @@ pub struct Recording {
     /// recorder's segment has `None`, because a segment does not carry the
     /// list, and its sets are not checked.
     pub stances: Option<Vec<(String, [u8; 32])>>,
+    /// The digest of the mod profile the recording was made with
+    /// (`Level::profile_digest`): `Some(None)` without a profile. A replay
+    /// needs a level built with the same profile (`check_profile`). A
+    /// recording read from a flight recorder's segment has `None`, because a
+    /// segment does not carry it, and its profile is not checked.
+    pub profile: Option<Option<[u8; 32]>>,
 }
+
+/// The tag of the part of a recording's file that names its mod profile.
+/// The part follows the installs, and only a recording made with a profile
+/// has it, so the file of a recording made without one is the same as
+/// before profiles were recorded, and older recordings read as made without
+/// a profile.
+const PROFILE_TAG: &[u8; 4] = b"PROF";
 
 /// Collects a recording while a host steps: the ticks kept as the
 /// recording's file has them (a few bytes each, where a `TickInput` held
@@ -144,10 +160,12 @@ impl Recorder {
     /// Starts from the snapshot the world is at in `level`, hashing every
     /// `every` ticks. `stances` are the stance sets that world plays
     /// (`SimWorld::stance_ids`, or `played_ids` with the start's rules).
+    /// The recording names the level (`Level::id`) and the digest of the mod
+    /// profile it was built with (`Level::profile_digest`).
     pub fn new(
         hz: u32,
         start: Snapshot,
-        level: LevelId,
+        level: &Level,
         every: u64,
         stances: Vec<(String, [u8; 32])>,
     ) -> Self {
@@ -155,7 +173,7 @@ impl Recorder {
         Recorder {
             recording: Recording {
                 hz,
-                level,
+                level: level.id(),
                 start,
                 script: ScriptVmState::default(),
                 ticks: Vec::new(),
@@ -163,6 +181,7 @@ impl Recorder {
                 end,
                 installs: Vec::new(),
                 stances: Some(stances),
+                profile: Some(level.profile_digest()),
             },
             ticks: Writer::default(),
             count: 0,
@@ -221,6 +240,31 @@ pub struct Divergence {
     pub reason: Option<String>,
 }
 
+/// Which point of a replay a kept checkpoint snapshot belongs to, for
+/// `kjk sim replay --keep-checkpoints` and `--converted` (`docs/EQUIVALENCE.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckpointPoint {
+    /// A periodic checkpoint recorded at `tick`.
+    Tick(u64),
+    /// Right after module install `index` (0-based) at `tick`.
+    Install { index: usize, tick: u64 },
+    /// The final snapshot at the end of the recording at `tick`.
+    End(u64),
+}
+
+impl CheckpointPoint {
+    /// The file name under a recording's checkpoints directory.
+    pub fn file_name(self) -> String {
+        match self {
+            CheckpointPoint::Tick(tick) => format!("tick-{tick:010}.kjks"),
+            CheckpointPoint::Install { index, tick } => {
+                format!("install-{index:04}-{tick:010}.kjks")
+            }
+            CheckpointPoint::End(tick) => format!("end-{tick:010}.kjks"),
+        }
+    }
+}
+
 impl Recording {
     /// Whether the world `start` makes in `level` plays exactly the stance
     /// sets this recording names. That world plays the level's sets when
@@ -249,6 +293,39 @@ impl Recording {
         Err(InstallError::StanceSets { missing })
     }
 
+    /// Whether `level` was built with the mod profile this recording was
+    /// made with: both without a profile, or both with profiles of the same
+    /// digest. A recording whose profile is not known is not checked.
+    pub fn check_profile(&self, level: &Level) -> Result<(), String> {
+        let Some(recorded) = self.profile else {
+            return Ok(());
+        };
+        let here = level.profile_digest();
+        if here == recorded {
+            return Ok(());
+        }
+        let named = |digest: Option<[u8; 32]>| match digest {
+            Some(digest) => format!("the mod profile {}", short_hex(&digest)),
+            None => "no mod profile".to_string(),
+        };
+        Err(format!(
+            "the recording was made with {}, and this level was built with {}. Replay it with the profile it was made with",
+            named(recorded),
+            named(here)
+        ))
+    }
+
+    /// Whether the recording may play in `level`. Three checks run in this
+    /// order: the mod profile (`check_profile`), the level's data
+    /// (`LevelId::check`) and the stance sets (`check_stances`). The profile
+    /// is checked first, because a mod changes the level's data too, and
+    /// only the profile's message names the fix.
+    pub fn check_level(&self, level: &Level) -> Result<(), String> {
+        self.check_profile(level)?;
+        self.level.check(level).map_err(|error| error.to_string())?;
+        self.check_stances(level).map_err(|error| error.to_string())
+    }
+
     /// Steps the recording from its start in `level`; the final snapshot,
     /// or where it diverged. A recording that installs modules needs
     /// `play_with`.
@@ -274,18 +351,41 @@ impl Recording {
         levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
         watch: &mut dyn FnMut(&Snapshot),
     ) -> Result<Snapshot, Divergence> {
-        self.play_checked(level, levels, watch, true)
+        self.play_checked(
+            level,
+            levels,
+            watch,
+            true,
+            &std::sync::Arc::new(rules::RuleBook::defaults()),
+        )
     }
 
     /// The same; with `check_data` false the levels' data need not be what
     /// the recording was made with (another edition, a mod): it steps on,
-    /// and says where it diverged.
+    /// and says where it diverged. The world plays by `rules`, the rule book
+    /// of the mod profile the levels were built with (`RuleBook::defaults`
+    /// without one), in every module it goes to.
     pub fn play_checked(
         &self,
         level: &Level,
         levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
         watch: &mut dyn FnMut(&Snapshot),
         check_data: bool,
+        rules: &std::sync::Arc<rules::RuleBook>,
+    ) -> Result<Snapshot, Divergence> {
+        self.play_keeping_checkpoints(level, levels, watch, &mut |_, _| Ok(()), check_data, rules)
+    }
+
+    /// As `play_checked`, and calls `keep` with the snapshot at every
+    /// checkpoint it compares, after every module install, and at the end.
+    pub fn play_keeping_checkpoints(
+        &self,
+        level: &Level,
+        levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
+        watch: &mut dyn FnMut(&Snapshot),
+        keep: &mut dyn FnMut(CheckpointPoint, &Snapshot) -> Result<(), String>,
+        check_data: bool,
+        rules: &std::sync::Arc<rules::RuleBook>,
     ) -> Result<Snapshot, Divergence> {
         let failed = |tick: u64, reason: String| Divergence {
             tick,
@@ -294,16 +394,20 @@ impl Recording {
             reason: Some(reason),
         };
         if check_data {
-            self.level
-                .check(level)
-                .and_then(|()| self.check_stances(level))
-                .map_err(|error| failed(self.start.tick, error.to_string()))?;
+            self.check_level(level)
+                .map_err(|error| failed(self.start.tick, error))?;
         }
-        let mut world = SimWorld::from_snapshot(&self.start, level.clone())
+        // The companions' kept templates the level lacks, as an install and
+        // a save's load add them (`install::with_party_templates`). Without
+        // them, a recording that starts in a module whose scripts lack a
+        // companion's template (HK-47 on the Star Forge) made the companion
+        // another way and diverged.
+        let level = crate::install::with_party_templates(level.clone(), &self.script.party);
+        let mut world = SimWorld::from_snapshot_with_rules(&self.start, level, rules.clone())
             .map_err(|error| failed(self.start.tick, error.to_string()))?;
         world.set_script_state(self.script.clone());
         let mut checkpoints = self.checkpoints.iter().peekable();
-        let mut installs = self.installs.iter().peekable();
+        let mut installs = self.installs.iter().enumerate().peekable();
         let mut last = self.start.clone();
         // The start's installs (made before any tick), then each tick's
         // step and the installs made after it.
@@ -329,9 +433,11 @@ impl Recording {
                             reason: None,
                         });
                     }
+                    keep(CheckpointPoint::Tick(number), &last)
+                        .map_err(|reason| failed(number, reason))?;
                 }
             }
-            while let Some(announcement) = installs.next_if(|a| a.tick == number) {
+            while let Some((index, announcement)) = installs.next_if(|(_, a)| a.tick == number) {
                 let next = levels(announcement).map_err(|reason| failed(number, reason))?;
                 if check_data {
                     announcement
@@ -349,6 +455,14 @@ impl Recording {
                         reason: Some(format!("installing {}", announcement.module)),
                     });
                 }
+                keep(
+                    CheckpointPoint::Install {
+                        index,
+                        tick: number,
+                    },
+                    &last,
+                )
+                .map_err(|reason| failed(number, reason))?;
                 // The world as the module's entry left it, as its host
                 // sees it after the install (a recording ending there).
                 last = world.snapshot();
@@ -363,7 +477,122 @@ impl Recording {
                 reason: None,
             });
         }
+        keep(CheckpointPoint::End(last.tick), &last).map_err(|reason| failed(last.tick, reason))?;
         Ok(last)
+    }
+
+    /// Steps a recording decoded through `decode_converting` and compares
+    /// each kept checkpoint, module install and the end by
+    /// `Snapshot::first_party_hash` against the hashes returned by
+    /// `expected`. Used only by the converted replay corpus check
+    /// (`docs/EQUIVALENCE.md`).
+    pub fn play_converted(
+        &self,
+        level: &Level,
+        levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
+        watch: &mut dyn FnMut(&Snapshot),
+        expected: &mut dyn FnMut(CheckpointPoint) -> Result<Option<SnapshotHash>, String>,
+        check_data: bool,
+        rules: &std::sync::Arc<rules::RuleBook>,
+    ) -> Result<(Snapshot, usize), Divergence> {
+        let failed = |tick: u64, reason: String| Divergence {
+            tick,
+            recorded: SnapshotHash([0; 32]),
+            replayed: SnapshotHash([0; 32]),
+            reason: Some(reason),
+        };
+        if check_data {
+            self.check_level(level)
+                .map_err(|error| failed(self.start.tick, error))?;
+        }
+        let level = crate::install::with_party_templates(level.clone(), &self.script.party);
+        let mut world = SimWorld::from_snapshot_with_rules(&self.start, level, rules.clone())
+            .map_err(|error| failed(self.start.tick, error.to_string()))?;
+        world.set_script_state(self.script.clone());
+        let mut checkpoints = self.checkpoints.iter().peekable();
+        let mut installs = self.installs.iter().enumerate().peekable();
+        let mut last = self.start.clone();
+        let mut checked = 0usize;
+        let first = self.start.tick;
+        for number in first..=first + self.ticks.len() as u64 {
+            if number > first {
+                let tick = &self.ticks[(number - first - 1) as usize];
+                last = step(
+                    &mut world,
+                    number,
+                    &tick.input,
+                    tick.msec,
+                    StepReason::Replay,
+                );
+                watch(&last);
+                if checkpoints.next_if(|(at, _)| *at == number).is_some()
+                    && let Some(recorded) = expected(CheckpointPoint::Tick(number))
+                        .map_err(|reason| failed(number, reason))?
+                {
+                    let replayed = last.first_party_hash();
+                    if replayed != recorded {
+                        return Err(Divergence {
+                            tick: number,
+                            recorded,
+                            replayed,
+                            reason: None,
+                        });
+                    }
+                    checked += 1;
+                }
+            }
+            while let Some((index, announcement)) = installs.next_if(|(_, a)| a.tick == number) {
+                let next = levels(announcement).map_err(|reason| failed(number, reason))?;
+                if check_data {
+                    announcement
+                        .check(&next)
+                        .map_err(|mismatch| failed(number, mismatch.to_string()))?;
+                }
+                last = world
+                    .install(next, announcement.arrival())
+                    .map_err(|error| failed(number, error.to_string()))?;
+                if let Some(recorded) = expected(CheckpointPoint::Install {
+                    index,
+                    tick: number,
+                })
+                .map_err(|reason| failed(number, reason))?
+                {
+                    let replayed = last.first_party_hash();
+                    if replayed != recorded {
+                        return Err(Divergence {
+                            tick: number,
+                            recorded,
+                            replayed,
+                            reason: Some(format!("installing {}", announcement.module)),
+                        });
+                    }
+                    checked += 1;
+                }
+                last = world.snapshot();
+            }
+        }
+        let end_expected = expected(CheckpointPoint::End(last.tick))
+            .map_err(|reason| failed(last.tick, reason))?
+            .ok_or_else(|| {
+                failed(
+                    last.tick,
+                    format!(
+                        "missing end checkpoint {}",
+                        CheckpointPoint::End(last.tick).file_name()
+                    ),
+                )
+            })?;
+        let replayed = last.first_party_hash();
+        if replayed != end_expected {
+            return Err(Divergence {
+                tick: last.tick,
+                recorded: end_expected,
+                replayed,
+                reason: None,
+            });
+        }
+        checked += 1;
+        Ok((last, checked))
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -402,6 +631,10 @@ impl Recording {
         for announcement in &self.installs {
             announcement.write(&mut out);
         }
+        if let Some(Some(profile)) = self.profile {
+            out.bytes(PROFILE_TAG);
+            out.bytes(&profile);
+        }
         out.0
     }
 
@@ -416,19 +649,48 @@ impl Recording {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        Self::decode_inner(bytes, false)
+    }
+
+    /// Decodes a recording made by an older build (back to
+    /// `CONVERTING_OLDEST`), converting its start snapshot through the
+    /// stored-format decoder and reading ticks according to the recording's
+    /// version. Used only by the converted replay corpus check
+    /// (`docs/EQUIVALENCE.md`).
+    pub fn decode_converting(bytes: &[u8]) -> Result<Self, DecodeError> {
+        Self::decode_inner(bytes, true)
+    }
+
+    fn decode_inner(bytes: &[u8], converting: bool) -> Result<Self, DecodeError> {
         let mut input = Reader::new("recording", bytes);
-        input.header(MAGIC, VERSION)?;
+        let replay_version = if converting {
+            input.check(MAGIC, CONVERTING_OLDEST, VERSION)?
+        } else {
+            input.header(MAGIC, VERSION)?;
+            VERSION
+        };
         let hz = input.u32()?;
         let level = LevelId::read(&mut input)?;
         let stances = crate::world::stances::read_ids(&mut input)?;
-        let start = Snapshot::decode(input.section()?)?;
-        let mut section = Reader::new("recording's scripts", input.section()?);
+        let mut versions = Versions::THIS_BUILD;
+        let start = if converting {
+            Snapshot::decode_stored(input.section()?, &mut versions)?
+        } else {
+            Snapshot::decode(input.section()?)?
+        };
+        let mut section =
+            Reader::new("recording's scripts", input.section()?).with_versions(versions);
         let script = ScriptVmState::decode(&mut section)?;
         section.finish()?;
+        let mut input = input.with_versions(versions);
         let count = input.u64()?;
         let mut ticks = Vec::new();
         for _ in 0..count {
-            ticks.push(decode_tick(&mut input)?);
+            ticks.push(if converting {
+                decode_tick_converting(&mut input, replay_version)?
+            } else {
+                decode_tick(&mut input)?
+            });
         }
         let mut checkpoints = Vec::new();
         for _ in 0..input.u32()? {
@@ -437,8 +699,22 @@ impl Recording {
         let end = SnapshotHash(input.array()?);
         let mut installs = Vec::new();
         for _ in 0..input.u32()? {
-            installs.push(Announcement::read(&mut input)?);
+            installs.push(if converting {
+                Announcement::read_converting(&mut input)?
+            } else {
+                Announcement::read(&mut input)?
+            });
         }
+        let profile = match input.at() < bytes.len() {
+            true => {
+                let at = input.at();
+                if input.take(PROFILE_TAG.len())? != PROFILE_TAG {
+                    return Err(input.invalid("recording's profile tag", at));
+                }
+                Some(input.array()?)
+            }
+            false => None,
+        };
         input.finish()?;
         Ok(Recording {
             hz,
@@ -450,8 +726,17 @@ impl Recording {
             end,
             installs,
             stances: Some(stances),
+            profile: Some(profile),
         })
     }
+}
+
+/// The first 8 bytes of `digest` in hex, for a message.
+fn short_hex(digest: &[u8; 32]) -> String {
+    digest[..8]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 pub(crate) fn encode_tick(msec: u32, input: &TickInput, out: &mut Writer) {
@@ -465,4 +750,11 @@ pub(crate) fn decode_tick(input: &mut Reader) -> Result<RecordedTick, DecodeErro
         msec,
         input: TickInput::decode(input)?,
     })
+}
+
+fn decode_tick_converting(
+    input: &mut Reader,
+    _replay_version: u32,
+) -> Result<RecordedTick, DecodeError> {
+    decode_tick(input)
 }

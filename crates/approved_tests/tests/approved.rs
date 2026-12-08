@@ -882,7 +882,7 @@ fn held_node_straightened() {
     #[cfg(not(feature = "rig"))]
     println!("held_node_straightened skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("held node straightened", &kjk::probes::straightened(), 3);
+    probed("held node straightened", &kjk::probes::straightened(), 5);
 }
 
 /// A companion whose template no module of the session ships, drawn from
@@ -893,13 +893,16 @@ fn held_node_straightened() {
 /// same models as the Temple Summit draws her with, and keeps her
 /// portrait from the Temple Summit (`kept_companion_portrait`). Needs
 /// `--features rig`; the K1 checks need a K1 install, else they are skipped.
-/// (proposed 2026-11-11)
+/// (proposed 2026-11-11) A lightsaber that only the Star Forge ships, kept
+/// in her hand, is drawn on the Temple Summit only when its template is
+/// read from the Star Forge (`kept_module_weapon_drawn`, proposed
+/// 2026-12-06, awaiting approval).
 #[test]
 fn kept_companion_drawn() {
     #[cfg(not(feature = "rig"))]
     println!("kept_companion_drawn skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("kept companion drawn", &kjk::probes::kept_companion(), 3);
+    probed("kept companion drawn", &kjk::probes::kept_companion(), 4);
 }
 
 /// A character's look follows its alignment as both executables dress one
@@ -5544,7 +5547,8 @@ fn choice_effects() {
         ("heal below the limit", FORCE_POWER_HEAL, limit - 0.01, true),
     ];
     for (what, row, health, wanted) in wise {
-        assert_eq!(wise_for(row, health), wanted, "{what}");
+        let none = sim::combat::force::Shapes::none();
+        assert_eq!(wise_for(row, health, none), wanted, "{what}");
     }
     // A rank is outranked when the character knows a rank that lists it
     // as a prerequisite in `spells.2da`. Force Barrier (135) is needed by
@@ -5560,9 +5564,10 @@ fn choice_effects() {
         FORCE_POWER_MASTER_FORCE_BARRIER,
     );
     // Master Energy Resistance (133) needs Resist Energy 2 (40) and Resist
-    // Energy 1 (42). `force::of_row` orders only Resist Energy 1 and 2.
-    // Mass Stasis (44) needs Stun (46) and Stasis (29), and `force::of_row`
-    // puts all three on one line of the same level.
+    // Energy 1 (42). The first-party shapes order only Resist Energy 1 and
+    // 2. Mass Stasis (44) needs Stun (46) and Stasis (29), and the
+    // first-party shapes put all three on one line of the same level.
+    let none = sim::combat::force::Shapes::none();
     use sim::combat::spells::{
         FORCE_POWER_MASS_STASIS, FORCE_POWER_MASTER_ENERGY_RESISTANCE, FORCE_POWER_RESIST_ENERGY_1,
         FORCE_POWER_RESIST_ENERGY_2, FORCE_POWER_STASIS,
@@ -5635,7 +5640,7 @@ fn choice_effects() {
     ];
     for (what, row, known, wanted) in ranks {
         assert_eq!(
-            outranked(row, |r| known.contains(&r), &needs),
+            outranked(row, |r| known.contains(&r), &needs, none),
             wanted,
             "{what}"
         );
@@ -5684,7 +5689,7 @@ fn choice_effects() {
     ];
     for (what, row, known, wanted) in highest {
         assert_eq!(
-            highest_known(row, &knowing(known), Some(&needs)),
+            highest_known(row, &knowing(known), Some(&needs), none),
             wanted,
             "{what}"
         );
@@ -5914,6 +5919,7 @@ fn choice_ranks() {
         kind,
         droids_only: false,
         running: false,
+        heals_caster: false,
     };
     let target = Target {
         in_reach: false,
@@ -6070,6 +6076,71 @@ fn real_mods() {
         // mod it lacks are left out and named on the standard error.
         probed("real mods", &kjk::probes::real_mods(), 3 * named);
     }
+}
+
+/// Force Bleed, the sample mod in `samples/mods/sith-bleed`
+/// (`kjk::probes::sith_bleed`, `kjk sim probes --only "sith bleed"`): its
+/// rows merged, its compiled script up to date, its menu, level-up and
+/// level-up chart, its place on the power wheel and its icon, cast, damage
+/// over time, save, status icon, an enemy's cast, a save and load and a
+/// co-op client's copy of the bleeding target. Native mod hooks add the
+/// lightsaber bonus, a second mock mod's damage hook runs beside it in both
+/// load orders, the same scene with both hooks ends with the same hash
+/// twice, and a test status hook and a test power hook change the target's
+/// vitality by their exact amounts. An enemy who knows the power waits
+/// until the target has stopped bleeding before it casts the power again.
+/// With a test enemy tactic hook that bids for the power, the enemy recasts
+/// it only when the bleed has at most 1 second left. A test enemy tactic
+/// hook's bid is cast, and two bids of the same score follow the tie rule.
+/// A test hook's bid for a heal while nobody is hurt is refused and not
+/// cast. No check is marked as expected to fail (`samples/mods/sith-bleed/GAPS.md`),
+/// and a check that cannot reach its assertion fails. Without a KOTOR 2
+/// install every check is skipped and says so. Needs `--features rig`.
+/// (proposed 2026-12-05, amended 2026-12-05, awaiting approval)
+#[test]
+fn sith_bleed() {
+    #[cfg(not(feature = "rig"))]
+    println!("sith_bleed skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("sith bleed", &kjk::probes::sith_bleed(), 29);
+}
+
+/// Storm Bolt, the sample mod in `samples/mods/storm-bolt`
+/// (`kjk::probes::power_registry`, `kjk sim probes --only "power
+/// registry"`). The mod's row casts as Force Lightning at level 2, for a
+/// player and for an enemy, and a save made during its channel loads. The
+/// level's digest differs without the mod's power file, and `kjk mod check`
+/// refuses each bad power file. Without a KOTOR 2 install every check is
+/// skipped and says so. Needs `--features rig`. (proposed 2026-12-05,
+/// awaiting approval)
+#[test]
+fn power_registry() {
+    #[cfg(not(feature = "rig"))]
+    println!("power_registry skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("power registry", &kjk::probes::power_registry(), 7);
+}
+
+/// Form Zero, the sample mod in `samples/mods/form-zero`
+/// (`kjk::probes::saber_styles`, `kjk sim probes --only "saber styles"`).
+/// Seven checks run duels of made-up fighters on made-up stance sets and
+/// need no game data. A player and an enemy matched by a `tags` row stand
+/// in the style's set. A style with 900 thousandths of damage deals 90% of
+/// the base style's first blow, one with 1100 thousandths of swing time
+/// takes 110% of its first swing's ticks, and one with 800 thousandths of
+/// block cost spends 80% of its first block's points. Five checks load the
+/// mod over the clean KOTOR 2 install: the level's library has the style,
+/// the level's digest differs without the mod, a save made with the mod
+/// loads, and `kjk mod check` refuses each bad style file. Without a KOTOR 2
+/// install those five are skipped and say so. The check of the player's
+/// stance set on game data is skipped without Movie Duels. Needs
+/// `--features rig`. (proposed 2026-12-05, awaiting approval)
+#[test]
+fn saber_styles() {
+    #[cfg(not(feature = "rig"))]
+    println!("saber_styles skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("saber styles", &kjk::probes::saber_styles(), 12);
 }
 
 /// TSL's workbench, lab station and upgrade bench (`kjk sim probes --only
@@ -6583,11 +6654,14 @@ fn choice_scores() {
     let offer = |choice: Choice| {
         let (Choice::Power(row) | Choice::Item(row) | Choice::Grenade(row)) = choice;
         let (kind, droids_only) = kind_of(row, None).expect("a listed row");
+        let none = sim::combat::force::Shapes::none();
         Option_ {
             choice,
             kind,
             droids_only,
             running: false,
+            heals_caster: matches!(choice, Choice::Power(row)
+                if sim::combat::choose::heals_caster(row, none, true)),
         }
     };
     let running = |choice: Choice| Option_ {
@@ -6599,6 +6673,7 @@ fn choice_scores() {
         kind: Kind::Buff,
         droids_only: false,
         running: false,
+        heals_caster: false,
     };
     let foe = Target {
         in_reach: false,
@@ -8141,7 +8216,11 @@ fn pazaak() {
 /// was proposed on 2026-11-17. A double weapon counts as its own balanced
 /// off-hand weapon, so Master Two-Weapon Fighting leaves 0 to hit on the
 /// main end and -2 on the off end. A quarterstaff counts as a double
-/// weapon, so an untrained character takes -4 and -10.
+/// weapon, so an untrained character takes -4 and -10. The `power_chart`
+/// check was amended on 2026-12-05 (awaiting approval). A mod's power that
+/// needs only Force Wound, as Force Choke does, begins a row of its own on
+/// the power chart, and Force Choke stays between Force Wound and Force
+/// Kill.
 #[test]
 fn feats() {
     probed("feats", &sim::feats::probes(), 20);
@@ -8632,6 +8711,39 @@ fn restore_from_matches_from_snapshot() {
             );
         }
     }
+
+    // Phase 2B.3: `restore_from` replaces mod component tables rather than
+    // merging into them, so rows written after the target snapshot disappear.
+    let mut comp_hooks = sim::hooks::Hooks::default();
+    comp_hooks.components.push(sim::hooks::ComponentDescriptor {
+        mod_id: "rewind-test".into(),
+        component_id: "mark".into(),
+        size: sim::hooks::ComponentSize::Fixed(4),
+        sync: sim::hooks::ComponentSync::AllPeers,
+        mod_index: 0,
+        local_index: 0,
+    });
+    live.restore_from(&snap_arena, &arena)
+        .expect("restore arena");
+    live.set_hooks(comp_hooks);
+    let first_id = snap_arena.entities[0].id;
+    let second_id = snap_arena.entities[1].id;
+    live.mod_components_mut()
+        .set(0, first_id, 0x11223344u32.to_le_bytes().to_vec());
+    let snap_with_first = live.snapshot();
+    live.mod_components_mut()
+        .set(0, second_id, 0x55667788u32.to_le_bytes().to_vec());
+    live.restore_from(&snap_with_first, &arena)
+        .expect("rewind to snap_with_first");
+    assert_eq!(
+        live.snapshot().mod_components,
+        snap_with_first.mod_components,
+        "restore_from must replace mod component tables without keeping stale rows"
+    );
+    assert!(
+        live.mod_components().get(0, second_id).is_none(),
+        "stale row on second_id must be cleared on rewind"
+    );
 }
 
 /// Phase 1 bandwidth and single-MTU framing budget: in 3-player co-op fight
@@ -9066,10 +9178,11 @@ fn tsl_armour_body_letters() {
 /// which has a head. With a TSL install (else skipped), she wears these
 /// bodies. With nothing on she wears `p_handmaidenba` from row 638. In the
 /// basic clothes (`g_a_clothes01`, letter B) she wears her own clothes,
-/// `p_handmaidenbb`. In a Jedi robe (`a_robe_02`, letter I) she wears
-/// row 638's `pfbim`. In her mother's robe (`a_robe_x01`, letter N) her
-/// row names her own clothes, so she wears `p_handmaidenbb` (proposed
-/// 2026-11-19, issue 584).
+/// `p_handmaidenbb` (and dark-side row 669 wears `p_handmaidenbd`), because
+/// row 638's `modelb` redirects back to 454. In a Jedi robe (`a_robe_02`,
+/// letter I) she wears row 638's `pfbim`. In a Master robe (`a_robe_x01`,
+/// letter N) row 638's `modeln` is a plain model (`pfbnm`), so both row 454
+/// and row 669 follow `modela = &638` and wear `pfbnm`.
 #[test]
 fn tsl_appearance_redirects() {
     let discovery = discovery();
@@ -9079,15 +9192,17 @@ fn tsl_appearance_redirects() {
     }
     let install = module_source(&discovery, vfs::Game::Kotor2, "152har").expect("it opens");
     let mut tables = asset_odyssey::tables::Tables::default();
-    for (item, appearance, body) in [
-        (None, 638, "p_handmaidenba"),
-        (Some("g_a_clothes01"), 454, "p_handmaidenbb"),
-        (Some("a_robe_02"), 638, "pfbim"),
-        (Some("a_robe_x01"), 454, "p_handmaidenbb"),
+    for (start, item, appearance, body) in [
+        (454, None, 638, "p_handmaidenba"),
+        (454, Some("g_a_clothes01"), 454, "p_handmaidenbb"),
+        (454, Some("a_robe_02"), 638, "pfbim"),
+        (454, Some("a_robe_x01"), 638, "pfbnm"),
+        (669, Some("g_a_clothes01"), 669, "p_handmaidenbd"),
+        (669, Some("a_robe_x01"), 638, "pfbnm"),
     ] {
         let look = asset_odyssey::creature::resolve_appearance(
             &install,
-            454,
+            start,
             item.map(str::to_string),
             &mut tables,
         )
@@ -9095,7 +9210,7 @@ fn tsl_appearance_redirects() {
         assert_eq!(
             (look.appearance, look.body.as_str()),
             (appearance, body),
-            "{item:?}"
+            "row {start} + {item:?}"
         );
     }
 }
@@ -9472,8 +9587,9 @@ fn console_page() {
 
 /// The rulebook (`data/rules/`, proposed 2026-10-24): `docs/RULEBOOK.md`
 /// is the page `cargo xtask rulebook` writes from it; every rule is read by
-/// the code; every literal constant in `crates/sim` is a rule's alias or
-/// listed in `data/rules/not-rules.txt` (`rules::audit`); a table change
+/// the code; every literal constant in `crates/sim` and `crates/sim_core`
+/// is a rule's alias or listed in `data/rules/not-rules.txt`
+/// (`rules::audit`); a table change
 /// changes its cell (`vfs::resolver::change_cell`) and, for each game
 /// installed, names a row and a column its table has.
 #[test]
@@ -9640,6 +9756,16 @@ fn old_saves_load() {
             .to_string();
         assert!(error.contains(says), "{what}: {error}");
     }
+    // A save that v0.25.0-rc.2 wrote after loading one of rc.1: its
+    // companion's template still in rc.1's layout. It loads, and the
+    // template is written in this build's layout from then on.
+    let (resaved, template) = sim::fixtures::resaved_companion(&sink);
+    let save = sim::Save::decode(&resaved).expect("a save rc.2 wrote from one of rc.1 loads");
+    assert_eq!(
+        save.script.party.available[&0].template_data.as_deref(),
+        Some(&template[..]),
+        "the companion's template is re-encoded in this build's layout"
+    );
     // The network's snapshots stay at this build's version alone
     // (`Snapshot::decode`): checked once a stored snapshot is older than
     // this build's, which no fixture is yet.
@@ -10319,7 +10445,15 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 9] = [
+const PREPASS_READERS: [(&str, &str); 11] = [
+    (
+        "saber_capsule.rs",
+        "While a lightsaber blade is lit and the depth prepass is left out, `saber_capsule::fill_depth` copies the main pass's depth into the prepass's depth texture for the blade's shader. It reads no prepass and declares nothing.",
+    ),
+    (
+        "saber_capsule.wesl",
+        "A lightsaber blade reads the depth so that its glow and core stop at what is nearer, such as the emitter's metal and the hand. It declares nothing. While a blade is lit and the prepass is left out, `saber_capsule::fill_depth` copies the main pass's depth into the prepass texture before the see-through surfaces are drawn.",
+    ),
     (
         "dlss_pass.rs",
         "kjk's DLSS pass reads the depth and the motion. `temporal::apply` declares `Need::TEMPORAL` for it.",
@@ -10530,6 +10664,120 @@ fn ported_armor_ankle_bind_rotation() {
     kjk_game::cast::ported_armor_ankle_bind_probe();
 }
 
+/// JA's `_humanoid.gla` splays both legs ~15° outward in base pose while KOTOR
+/// feet rest flat: un-splaying into a standing or combat pose must keep
+/// `rfoot_g`/`lfoot_g` level instead of rolling boots onto their outer edges.
+#[test]
+fn ja_splayed_base_pose_feet_stay_level() {
+    #[cfg(not(feature = "rig"))]
+    println!("ja_splayed_base_pose_feet_stay_level skipped: run with --features rig");
+    #[cfg(feature = "rig")]
+    kjk_game::cast::ja_splayed_base_pose_feet_probe();
+}
+
+/// Modded Odyssey MDLs occasionally ship zero-length or non-finite vertex
+/// normals (e.g. shoulder pads in TSL armor remodels): `ModelIr::from_model`
+/// repairs degenerate normals from incident face normals while keeping valid
+/// authored normals untouched.
+#[test]
+fn model_ir_repairs_zero_vertex_normals() {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node};
+
+    let mesh = Mesh {
+        bounds: [0.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        textures: ["tex".into(), "".into(), "".into(), "".into()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: false,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+        normals: vec![
+            [0.6, 0.8, 0.0],      // valid authored normal -> keep
+            [0.0, 0.0, 0.0],      // zero normal on XY face -> repair to +Z
+            [f32::NAN, 0.0, 0.0], // non-finite normal on XY face -> repair to +Z
+            [0.0, 0.0, 0.0],      // zero normal on degenerate face -> fallback +Z
+        ],
+        uv1: vec![[0.0; 2]; 4],
+        uv2: Vec::new(),
+        faces: vec![
+            Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [u16::MAX; 3],
+                vertices: [0, 1, 2],
+            },
+            Face {
+                normal: [0.0, 0.0, 1.0],
+                distance: 0.0,
+                material: 0,
+                adjacent: [u16::MAX; 3],
+                vertices: [3, 3, 3],
+            },
+        ],
+        indices: vec![0, 1, 2, 3, 3, 3],
+        skin: None,
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let root = Node {
+        flags: 0,
+        number: 0,
+        name: "pad".into(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: Vec::new(),
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: Some(mesh),
+        children: Vec::new(),
+        animated: false,
+    };
+    let ir = ModelIr::from_model(&Model {
+        name: "pad".into(),
+        classification: 0,
+        subclassification: 0,
+        affected_by_fog: false,
+        supermodel: None,
+        bounding_box: [0.0; 6],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: Vec::new(),
+    });
+    let normals = &ir.meshes[0].normals;
+    assert_eq!(
+        normals[0],
+        [0.6, 0.8, 0.0],
+        "valid authored normal preserved"
+    );
+    assert_eq!(
+        normals[1],
+        [0.0, 0.0, 1.0],
+        "zero normal repaired from face"
+    );
+    assert_eq!(normals[2], [0.0, 0.0, 1.0], "NaN normal repaired from face");
+    assert_eq!(
+        normals[3],
+        [0.0, 0.0, 1.0],
+        "degenerate-face zero normal gets unit fallback"
+    );
+}
+
 /// Helper to serialize a minimal `TwoDa` table into binary 2DA V2.b bytes.
 fn synthetic_twoda(columns: &[&str], rows: &[Vec<&str>]) -> Vec<u8> {
     fmt_odyssey::twoda::TwoDa {
@@ -10603,6 +10851,8 @@ fn synthetic_layered_resolver(
         lent: None,
         rows: Arc::default(),
         overlay_dirs: Vec::new(),
+        power_shapes: Arc::default(),
+        saber_styles: Arc::default(),
     }
 }
 
@@ -12155,4 +12405,248 @@ fn streams_survive_a_snapshot() {
             );
         }
     }
+}
+
+/// Some triggers in Echoes of the Republic list their four corners in an
+/// order that makes two edges cross (`sley99ad`'s `sleycut1` and `740KOR`'s
+/// `to_745kor`). Such a trigger covers the whole four-sided area its
+/// corners make, its middle included. A concave trigger whose edges do not
+/// cross still leaves out its notch (QUIRKS Q-0024). No installs (proposed
+/// 2026-12-06, awaiting approval).
+#[test]
+fn bowtie_trigger_outline() {
+    use sim::module::inside_outline;
+    // Pattern 1: edges (1,2) and (3,0) cross (Z-order: TL, TR, BL, BR).
+    let z_quad = [
+        [-2.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [-2.0, 3.0, 0.0],
+        [2.0, 3.0, 0.0],
+    ];
+    for p in [[0.0, 1.5], [-1.5, 0.5], [1.5, 2.5], [0.0, 0.5], [0.0, 2.5]] {
+        assert!(inside_outline(&z_quad, p), "z_quad must contain {p:?}");
+    }
+    for p in [[-3.0, 1.5], [3.0, 1.5], [0.0, -0.5], [0.0, 3.5]] {
+        assert!(!inside_outline(&z_quad, p), "z_quad must exclude {p:?}");
+    }
+    // Pattern 2: edges (0,1) and (2,3) cross.
+    let x_quad = [
+        [0.0, 0.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, 2.0, 0.0],
+    ];
+    for p in [
+        [1.0, 1.0],
+        [0.25, 1.0],
+        [1.75, 1.0],
+        [1.0, 0.25],
+        [1.0, 1.75],
+    ] {
+        assert!(inside_outline(&x_quad, p), "x_quad must contain {p:?}");
+    }
+    assert!(!inside_outline(&x_quad, [-0.5, 1.0]));
+    assert!(!inside_outline(&x_quad, [2.5, 1.0]));
+    // Non-self-intersecting concave L-shape (Q-0024): notch stays outside.
+    let l_shape = [
+        [0.0, 0.0, 0.0],
+        [4.0, 0.0, 0.0],
+        [4.0, 2.0, 0.0],
+        [2.0, 2.0, 0.0],
+        [2.0, 4.0, 0.0],
+        [0.0, 4.0, 0.0],
+    ];
+    assert!(inside_outline(&l_shape, [1.0, 1.0]));
+    assert!(inside_outline(&l_shape, [1.0, 3.0]));
+    assert!(inside_outline(&l_shape, [3.0, 1.0]));
+    assert!(!inside_outline(&l_shape, [3.0, 3.0]));
+}
+
+/// A closed static door that names another module is no target, the
+/// transition banner does not name it, and using it does nothing, as in
+/// both games' programs. Echoes of the Republic's sealed doors stay shut
+/// this way. Once a script opens a static door, it is still no target, but
+/// the banner names it and walking into its doorway leads out. K1's Yavin
+/// Space Station works this way. Its access panel opens the static door
+/// `yavinarea`, which leads to the Ebon Hawk. No installs (proposed
+/// 2026-12-06, awaiting approval).
+#[test]
+fn static_door_leads_out_only_when_open() {
+    probed(
+        "static door leads out only when open",
+        &sim::talk_end_probes::static_door_leads_out_only_when_open_probes(),
+        2,
+    );
+}
+
+/// An unvoiced computer terminal entry (`ConversationType = 1`) with no
+/// delay (`Delay = u32::MAX`) offers its replies right away when one of its
+/// worded replies has no condition (Echoes of the Republic's
+/// `tatbnthntrterm`, `corbnthntrterm`, `yavgwing`). An entry with only a
+/// silent reply still stays up for its reading time. So does an entry whose
+/// only worded reply has a condition that fails. No installs (proposed
+/// 2026-12-06, awaiting approval).
+#[test]
+fn computer_terminal_unvoiced_replies_immediate() {
+    probed(
+        "computer terminal unvoiced replies immediate",
+        &sim::talk_end_probes::computer_terminal_unvoiced_replies_immediate_probes(),
+        1,
+    );
+}
+
+/// Constant rest-pose orientation keys baked onto supermodel nodes (such as
+/// `S_Male02`'s `teethUa`/`teethLa`) clear their orientations while keeping
+/// the `NodeTrack` bound, so `local()` falls back to the child head's own
+/// rest orientation without turning the node into a `held` node or dropping
+/// zero-length pose clips. Moving orientation tracks remain untouched. No
+/// installs (proposed 2026-12-07, awaiting approval).
+#[test]
+fn strip_rest_orientations_clears_constant_rest_keys_only() {
+    use asset_odyssey::anim::{AnimationIr, NodeTrack};
+    use asset_odyssey::model::{IDENTITY, NodeIr};
+
+    let rest_rot = [0.0, -0.7069, -0.7073, 0.0];
+    let nodes = vec![
+        NodeIr {
+            name: "teethUa".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: rest_rot,
+            world: IDENTITY,
+            animated: true,
+        },
+        NodeIr {
+            name: "head_g".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world: IDENTITY,
+            animated: true,
+        },
+    ];
+    let mut anim = AnimationIr {
+        name: "nodno".into(),
+        length: 1.0,
+        transition: 0.25,
+        root: None,
+        tracks: vec![
+            NodeTrack {
+                node: "teethUa".into(),
+                positions: vec![],
+                orientations: vec![(0.0, rest_rot), (1.0, rest_rot)],
+            },
+            NodeTrack {
+                node: "head_g".into(),
+                positions: vec![],
+                orientations: vec![
+                    (0.0, [0.0, 0.0, 0.0, 1.0]),
+                    (0.5, [0.0, 0.0, 0.2588, 0.9659]),
+                ],
+            },
+        ],
+        settings: vec![],
+        events: vec![],
+    };
+    anim.strip_rest_orientations(&nodes);
+    assert_eq!(anim.tracks.len(), 2);
+    assert_eq!(anim.tracks[0].node, "teethUa");
+    assert!(anim.tracks[0].orientations.is_empty());
+    let child_rest = [0.0, 0.0, 0.0, 1.0];
+    let (_, turn) = anim.local(Some(0), ([0.0; 3], child_rest), 1.0, 0.5);
+    assert_eq!(turn, child_rest);
+    assert_eq!(anim.tracks[1].node, "head_g");
+    assert_eq!(anim.tracks[1].orientations.len(), 2);
+}
+
+/// Skinned meshes whose per-vertex bone weights sum slightly below 1.0 (such
+/// as vanilla `p_mirabb.mdl` Torso v457 at 0.996988 or `pmbnm.mdl` rarm v46
+/// at 0.999523) normalize to 1.0 so vertices never pull toward world origin,
+/// and degenerate zero-weight vertices bind rigidly to the mesh's own node.
+/// No installs (proposed 2026-12-07, awaiting approval).
+#[test]
+fn skin_normalizes_sub_unit_and_zero_vertex_weights() {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node, Skin};
+
+    let dummy = |name: &str, number: u16| Node {
+        flags: 1,
+        number,
+        name: name.to_string(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: vec![],
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: None,
+        children: vec![],
+        animated: true,
+    };
+    let skin_mesh = Mesh {
+        bounds: [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+        textures: [String::new(), String::new(), String::new(), String::new()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: false,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0, 0.0]; 3],
+        uv2: vec![],
+        faces: vec![Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [0xffff; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        skin: Some(Skin {
+            bone_map: vec![0.0, 1.0, 2.0],
+            q_bones: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            t_bones: vec![[0.0; 3]; 3],
+            bones: vec![
+                [1.0, -1.0, -1.0, -1.0],
+                [2.0, 0.0, 1.0, -1.0],
+                [-1.0, -1.0, -1.0, -1.0],
+            ],
+            weights: vec![
+                [0.996_988, 0.0, 0.0, 0.0],
+                [0.6, 0.299_523, 0.1, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+            ],
+        }),
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let mut root = dummy("root", 0);
+    root.mesh = Some(skin_mesh);
+    root.children = vec![dummy("lshin_g", 1), dummy("rarm", 2)];
+    let model = Model {
+        name: "test_skin".into(),
+        classification: 4,
+        subclassification: 0,
+        affected_by_fog: true,
+        supermodel: None,
+        bounding_box: [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: vec![],
+    };
+    let ir = ModelIr::from_model(&model);
+    let skin = ir.meshes[0].skin.as_ref().expect("skin builds");
+    assert!((skin.vertex_weights[0][0] - 1.0).abs() < 1e-6);
+    let sum1: f32 = skin.vertex_weights[1].iter().sum();
+    assert!((sum1 - 1.0).abs() < 1e-6);
+    assert_eq!(skin.vertex_joints[2][0], 0);
+    assert_eq!(skin.vertex_weights[2], [1.0, 0.0, 0.0, 0.0]);
 }

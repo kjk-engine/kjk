@@ -291,6 +291,14 @@ pub enum Action {
     /// A live co-op player's conversation pick (`Reply`, `Skip`, `Point`, or
     /// `Leave`) sent reliably as an action rather than via `Command::reply`.
     DialogPick(crate::script::dialogue::Pick),
+    /// A mod action declared in `mod.toml` (`[inputs.<id>]`, kind = "action",
+    /// Phase 2B.2). Delivered on the authority to the `ModAction` hooks of
+    /// `mod_index` with `tag` and up to `MAX_MOD_ACTION_PAYLOAD` (64) bytes.
+    Mod {
+        mod_index: u16,
+        tag: u16,
+        payload: Vec<u8>,
+    },
 }
 
 /// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
@@ -652,6 +660,8 @@ const JOIN_TALKS: u8 = 72;
 const SCREEN: u8 = 73;
 const DIALOG_PICK: u8 = 74;
 const CHEAT: u8 = 75;
+// Tags 76..=80 are reserved for pull request 883 (Multi-PC co-op).
+const MOD_ACTION: u8 = 81;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -1126,6 +1136,18 @@ impl Action {
                 out.u8(CHEAT);
                 order.encode(out);
             }
+            Action::Mod {
+                mod_index,
+                tag,
+                payload,
+            } => {
+                out.u8(MOD_ACTION);
+                out.u16(*mod_index);
+                out.u16(*tag);
+                let len = payload.len().min(sim_core::hooks::MAX_MOD_ACTION_PAYLOAD);
+                out.u8(len as u8);
+                out.bytes(&payload[..len]);
+            }
         }
     }
 
@@ -1364,6 +1386,21 @@ impl Action {
                 })
             }
             CHEAT => Action::Cheat(CheatOrder::decode(input)?),
+            MOD_ACTION => {
+                let mod_index = input.u16()?;
+                let tag = input.u16()?;
+                let len_at = input.at();
+                let len = usize::from(input.u8()?);
+                if len > sim_core::hooks::MAX_MOD_ACTION_PAYLOAD {
+                    return Err(input.invalid("mod action payload", len_at));
+                }
+                let payload = input.take(len)?.to_vec();
+                Action::Mod {
+                    mod_index,
+                    tag,
+                    payload,
+                }
+            }
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1431,7 +1468,8 @@ impl Action {
             | Action::PickStance { .. }
             | Action::JoinTalks(_)
             | Action::Screen(_)
-            | Action::DialogPick(_) => None,
+            | Action::DialogPick(_)
+            | Action::Mod { .. } => None,
         }
     }
 

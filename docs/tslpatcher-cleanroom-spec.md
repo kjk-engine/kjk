@@ -108,7 +108,7 @@ Keys beginning with `!` control patcher behavior rather than naming data fields:
 - `!SaveName=<name>`: Alias for `!Filename` used in `[GFFList]` / `[CompileList]` subsections.
 - `!ReplaceFile=<0|1>`: `1` replaces/overwrites the destination resource (or in `[GFFList]`, replaces the target with the mod's file before patching); `0` preserves an existing destination resource (skipping write in `[InstallList]` / `[CompileList]`, or patching the existing destination resource in place in `[GFFList]`).
 - `!DefaultDestination=<path>`: Section-level fallback destination applied to entries in that list/subsection that omit `!Destination=`.
-- `!FieldPath=<path>`: Used inside `[GFFList]` `AddField<k>` subsections to specify the parent struct or parent `List` path inside the GFF tree.
+- `Path=<path>` (alias `!FieldPath=<path>`): Used inside top-level `[GFFList]` `AddField<k>` subsections to specify the parent struct or parent `List` path inside the GFF tree.
 
 Boolean flags accept `1`/`true`/`yes` (`true`) and `0`/`false`/`no` (`false`), case-insensitive; unrecognized boolean values return `PatchError::InvalidDirectiveValue`.
 
@@ -317,13 +317,13 @@ The patcher maintains a deterministic `TokenEnv`:
        - Integers (`Byte`, `Char`, `Word`, `Short`, `DWord`, `Int`, `DWord64`, `Int64`, `StrRef`): checked parse into target width.
        - Floats (`Float`, `Double`): IEEE-754 parse (`to_bits`).
        - `String` (`CExoString`): `code_page_bytes`.
-       - `ResRef` (`CResRef`): lowercased, validated to `<= 16` ASCII bytes without NUL (`PatchError::ResRefTooLong`).
+       - `ResRef` (`CResRef`): lowercased, validated to `<= 16` ASCII bytes without NUL (`PatchError::ResRefTooLong`; empty `""` clears the ResRef).
        - `Vector` (`[f32; 3]`) / `Orientation` (`[f32; 4]`): parsed from space-, comma-, or `|`-separated floats.
 4. **Adding Fields & List Elements (`AddField<k>=<sub_section>`)**:
    Inside `[<filename>]`, `AddField<k>=<sub_section>` evaluates `[<sub_section>]`:
-   - `!FieldPath=<path>`: `\`- or `/`-separated path from `gff.root` (omitted or empty/`\` = root struct).
-     - When adding a field to a struct, `!FieldPath` resolves to the parent `GffStruct` and `Label=<name>` (1..=16 ASCII bytes) names the new `GffField`.
-     - When appending a `Struct` to a `List`, `!FieldPath` names the parent `GffValue::List` field and `AddField<k>` appends a new `GffStruct` to that list.
+   - `Path=<path>` (alias `!FieldPath=<path>`): `\`- or `/`-separated path from `gff.root` at depth 0 (omitted or empty/`\` = root struct; ignored in nested `AddField` sections, which attach directly to the newly created struct).
+     - When adding a field to a struct, `Path` resolves to the parent `GffStruct` and `Label=<name>` (1..=16 ASCII bytes) names the new `GffField`.
+     - When appending a `Struct` to a `List`, `Path` names the parent `GffValue::List` field and `AddField<k>` appends a new `GffStruct` to that list.
    - `FieldType=<type>`:
      - Integers: `Byte` (`u8`), `Char` (`i8`), `Word` (`u16`), `Short` (`i16`), `DWord` / `Uint32` (`u32`), `Int` / `Int32` (`i32`), `DWord64` (`u64`), `Int64` (`i64`).
      - Floating-point: `Float` (`f32::to_bits`), `Double` (`f64::to_bits`).

@@ -436,8 +436,8 @@ the games' own compiled scripts; nothing of them is in the repo.
   TSL's tutorials pick their mouse-and-keyboard lines by it), the rumble
   routines do nothing, `SetForceAlwaysUpdate` and the AI levels change
   nothing (every object and mind is stepped every tick here),
-  `EnableRendering` on changes nothing (off is still a gap: no body is
-  hidden yet), `RemoveEffectByID` takes off the lasting visuals of that
+  `EnableRendering` hides or shows a creature, door or placeable (and
+  `WillNotRender` on a creature template starts it hidden), `RemoveEffectByID` takes off the lasting visuals of that
   `visualeffects.2da` row (`k_fab_fade_sp`'s fade-in shimmer; [verify]
   other effects' IDs), `EffectDisguise` lasts as a `Modifies::Disguise`
   (drawn as that appearance, read by `GetAppearanceType`),

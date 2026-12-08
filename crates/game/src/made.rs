@@ -372,6 +372,7 @@ impl Made {
         let kept = level
             .template(ObjectKind::Creature, template)
             .and_then(|facts| viewer::Kept::of(&facts));
+        let installer = self.setup.installer.clone();
         let (has, template) = (template.to_string(), template.to_string());
         self.read(
             level,
@@ -379,7 +380,11 @@ impl Made {
             move |load, resolver| load.has(resolver, &has),
             move |load, source, models| match kept {
                 Some(kept) if !load.has(source.0, &template) => {
-                    load.place_kept(source, (index, &template, &kept), at, models)
+                    let owners = kept
+                        .items()
+                        .map(|item| owner_of(installer.as_deref(), item));
+                    let owners = owners.each_ref().map(Option::as_ref);
+                    load.place_kept(source, (index, &template, &kept), owners, at, models)
                 }
                 _ => load.place(source, (index, &template), at, models),
             },
@@ -397,14 +402,9 @@ impl Made {
             move |load, source, models| {
                 // A module's own armour and headgear are read from that
                 // module.
-                let owner = |item: Option<&str>| {
-                    item.and_then(sim::inventory::module_of)
-                        .zip(installer.as_deref())
-                        .and_then(|(module, installer)| installer.resolver(module).ok())
-                };
                 let owners = (
-                    owner(guise.armour.as_deref()),
-                    owner(guise.headgear.as_deref()),
+                    owner_of(installer.as_deref(), guise.armour.as_deref()),
+                    owner_of(installer.as_deref(), guise.headgear.as_deref()),
                 );
                 let at = ([0.0; 3], 0.0);
                 let body = (
@@ -627,7 +627,8 @@ impl Made {
                     .ok_or(format!("{template}: no item model"))?;
             let parsed =
                 viewer::parsed(resolver, &model)?.ok_or(format!("{template}: no model {model}"))?;
-            let ir = asset_odyssey::model::ModelIr::from_model(&parsed);
+            let mut ir = asset_odyssey::model::ModelIr::from_model(&parsed);
+            strip_floor_saber_planes(&mut ir);
             let models = vec![Placed {
                 facing: lying.yaw.to_radians(),
                 attach: Some(asset_odyssey::item::ground_turn(turn)),
@@ -1333,6 +1334,15 @@ fn track_disguises(
     }
 }
 
+/// The archives of the module whose own template `item` is
+/// (`sim::inventory::module_of`), opened from `installer`. There are none
+/// for an item that is not a module's own, or for a module that does not
+/// open.
+fn owner_of(installer: Option<&Installer>, item: Option<&str>) -> Option<Resolver> {
+    let module = sim::inventory::module_of(item?)?;
+    installer?.resolver(module).ok()
+}
+
 /// The first of `names`' modules (each one's resolver opened the first time
 /// it is asked) that `has` the template, else the first (its refusal is
 /// noted).
@@ -1790,4 +1800,19 @@ pub fn light_mines(
         }
         !found
     });
+}
+
+/// Drops saber-textured blade/slash planes from a weapon placed on the floor
+/// (`load_floor_item`) so dropped lightsabers and modded vibroweapons with
+/// `FLAG_SABER` slash planes lie unlit on the ground.
+fn strip_floor_saber_planes(ir: &mut asset_odyssey::model::ModelIr) {
+    let textures: Vec<String> = ir.saber_textures().map(str::to_string).collect();
+    if !textures.is_empty() {
+        ir.meshes.retain(|mesh| {
+            !mesh
+                .texture
+                .as_ref()
+                .is_some_and(|texture| textures.contains(texture))
+        });
+    }
 }

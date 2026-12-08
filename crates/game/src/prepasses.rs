@@ -281,15 +281,24 @@ impl Default for LoadCheck {
 
 impl LoadCheck {
     fn reason(&self) -> String {
-        match self.last {
-            Some(WindowReading { gpu, render }) => format!(
+        match self.reading() {
+            Ok((gpu, render)) => format!(
                 "GPU {gpu:.2} ms of a {render:.2} ms render frame ({:.0}%), growth without the prepass {:.2}",
                 100.0 * gpu / render.max(1e-6),
                 self.growth
             ),
-            None if !self.timer => "this GPU cannot be timed".into(),
-            None if self.scene_windows == 0 => "no GPU reading yet".into(),
-            None => "no GPU reading in the last window".into(),
+            Err(why) => why.into(),
+        }
+    }
+
+    /// The last window's median GPU time and mean render frame, in
+    /// milliseconds, or why there is no reading.
+    pub(crate) fn reading(&self) -> Result<(f64, f64), &'static str> {
+        match self.last {
+            Some(WindowReading { gpu, render }) => Ok((gpu, render)),
+            None if !self.timer => Err("this GPU cannot be timed"),
+            None if self.scene_windows == 0 => Err("no GPU reading yet"),
+            None => Err("no GPU reading in the last window"),
         }
     }
 
@@ -571,15 +580,23 @@ fn derive(
     prepasses.load_decides = forced.0.is_none() && depth == load_depth;
 }
 
+impl Prepasses {
+    /// Why the prepasses are as they are: the features that need them, the
+    /// environment variable, or the GPU load check's reason now.
+    pub(crate) fn why(&self, check: &LoadCheck) -> String {
+        match self.why_check && self.load_decides {
+            true => check.reason(),
+            false => self.why.clone(),
+        }
+    }
+}
+
 fn facts(prepasses: Res<Prepasses>, check: Res<LoadCheck>, mut facts: ResMut<DumpFacts>) {
     if !facts.wanted() {
         return;
     }
     let [none, full] = prepasses.frames;
-    let why = match prepasses.why_check && prepasses.load_decides {
-        true => check.reason(),
-        false => prepasses.why.clone(),
-    };
+    let why = prepasses.why(&check);
     let (timed, gpu_sum, render_sum) = check.run.timed;
     let lost = check.run.lost;
     facts.0.insert(

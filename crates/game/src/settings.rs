@@ -162,6 +162,34 @@ pub const PAD_BAR: usize = 4;
 /// action with no key or chord.
 pub(crate) const UNBOUND: &str = "none";
 
+/// The prefix of mod input key bindings in `settings.json`
+/// (`modkey.<mod>.<input>`).
+pub const MODKEY_PREFIX: &str = "modkey.";
+
+/// Parses a mod input's `default_key` (or saved `modkey.*` value) into a
+/// [`Binding`]. Accepts full `Binding::named` strings (`KeyO`, `Shift+KeyB`,
+/// `F6`, `MouseBack`) as well as single-letter (`O`) or single-digit (`7`)
+/// shorthands.
+pub fn mod_key_binding(raw: &str) -> Option<Binding> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == UNBOUND {
+        return None;
+    }
+    if let Some(binding) = Binding::named(trimmed) {
+        return Some(binding);
+    }
+    if trimmed.len() == 1 {
+        let ch = trimmed.chars().next()?;
+        if ch.is_ascii_alphabetic() {
+            return Binding::named(&format!("Key{}", ch.to_ascii_uppercase()));
+        }
+        if ch.is_ascii_digit() {
+            return Binding::named(&format!("Digit{ch}"));
+        }
+    }
+    None
+}
+
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
@@ -921,10 +949,27 @@ impl KeyMap {
     /// held. It does not count while another action's binding on the same
     /// key or button, with more modifiers, counts too. So with Shift + Right
     /// mouse bound, Right mouse alone does not also fire.
+    /// Every currently bound base key/mouse binding.
+    pub fn bindings(&self) -> Vec<Binding> {
+        self.0.values().copied().collect()
+    }
+
     pub fn read(
         &self,
         keys: Option<&ButtonInput<KeyCode>>,
         mouse: Option<&ButtonInput<MouseButton>>,
+    ) -> Vec<(Action, bool, bool)> {
+        self.read_with_extra(keys, mouse, &[])
+    }
+
+    /// Like [`KeyMap::read`], also treating `extra` (e.g. active mod bindings)
+    /// as candidates for modifier precedence so a mod chord such as `Shift + X`
+    /// suppresses a bare base binding on `X`.
+    pub fn read_with_extra(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+        extra: &[Binding],
     ) -> Vec<(Action, bool, bool)> {
         let held = keys.map_or(Mods::default(), Mods::held);
         let live = |binding: &Binding| {
@@ -935,7 +980,7 @@ impl KeyMap {
         self.0
             .iter()
             .map(|(action, binding)| {
-                let outdone = self.0.values().any(|other| {
+                let outdone = self.0.values().chain(extra.iter()).any(|other| {
                     other.input == binding.input
                         && other.mods != binding.mods
                         && other.mods.covers(binding.mods)
@@ -957,6 +1002,143 @@ impl KeyMap {
         let name = self.binding(action).map_or_else(String::new, Binding::name);
         ui::screens::key_mapping::key_name(&name).into_bytes()
     }
+}
+
+/// The active profile's resolved mod inputs, inserted when a profiled session
+/// starts so the controls screen and key sampler see them.
+#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
+pub struct ActiveModInputs(pub session::mod_hooks::ModInputs);
+
+/// Resolved mod inputs paired with their current keyboard/mouse bindings.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct ModKeyMap {
+    pub entries: Vec<(session::mod_hooks::ResolvedModInput, Option<Binding>)>,
+}
+
+impl ModKeyMap {
+    /// Reads each bound mod input from the keyboard and optional mouse,
+    /// returning `(entry_index, held, just_pressed)` with the same modifier
+    /// precedence as [`KeyMap::read`].
+    pub fn read(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+    ) -> Vec<(usize, bool, bool)> {
+        self.read_with_extra(keys, mouse, &[])
+    }
+
+    /// Like [`ModKeyMap::read`], also treating `extra` (the base game's
+    /// bindings) as candidates for modifier precedence so a base chord such as
+    /// `Shift + X` suppresses a bare mod binding on `X`.
+    pub fn read_with_extra(
+        &self,
+        keys: Option<&ButtonInput<KeyCode>>,
+        mouse: Option<&ButtonInput<MouseButton>>,
+        extra: &[Binding],
+    ) -> Vec<(usize, bool, bool)> {
+        if self.entries.is_empty() {
+            return Vec::new();
+        }
+        let held = keys.map_or(Mods::default(), Mods::held);
+        let live = |binding: &Binding| {
+            let (down, went) = binding.input.state(keys, mouse);
+            let on = down && held.covers(binding.mods);
+            (on, on && went)
+        };
+        self.entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, (_, binding))| {
+                let binding = binding.as_ref()?;
+                let outdone = self
+                    .entries
+                    .iter()
+                    .filter_map(|(_, b)| b.as_ref())
+                    .chain(extra.iter())
+                    .any(|other| {
+                        other.input == binding.input
+                            && other.mods != binding.mods
+                            && other.mods.covers(binding.mods)
+                            && live(other).0
+                    });
+                let (on, went) = if outdone {
+                    (false, false)
+                } else {
+                    live(binding)
+                };
+                Some((idx, on, went))
+            })
+            .collect()
+    }
+}
+
+/// Verifies cross-precedence between base [`KeyMap`] and [`ModKeyMap`]: an
+/// active mod chord (`Shift + X`) suppresses a bare base binding (`X`), and an
+/// active base chord (`Shift + Y`) suppresses a bare mod binding (`Y`).
+pub fn check_cross_modifier_precedence() -> Result<(), String> {
+    let mut keys = ButtonInput::<KeyCode>::default();
+    let shift_x = Binding::named("Shift+KeyX").ok_or("parse Shift+KeyX")?;
+    let bare_x = Binding::named("KeyX").ok_or("parse KeyX")?;
+    let shift_y = Binding::named("Shift+KeyY").ok_or("parse Shift+KeyY")?;
+    let bare_y = Binding::named("KeyY").ok_or("parse KeyY")?;
+    let mut key_map = KeyMap::default();
+    key_map.0.insert(Action::Use, bare_x);
+    key_map.0.insert(Action::Jump, shift_y);
+    let mod_keys = ModKeyMap {
+        entries: vec![
+            (
+                session::mod_hooks::ResolvedModInput {
+                    mod_id: "m".into(),
+                    mod_name: "M".into(),
+                    mod_index: 0,
+                    input_id: "shift_x".into(),
+                    setting_key: "modkey.m.shift_x".into(),
+                    name: "Shift X".into(),
+                    default_key: None,
+                    kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 16 },
+                },
+                Some(shift_x),
+            ),
+            (
+                session::mod_hooks::ResolvedModInput {
+                    mod_id: "m".into(),
+                    mod_name: "M".into(),
+                    mod_index: 0,
+                    input_id: "bare_y".into(),
+                    setting_key: "modkey.m.bare_y".into(),
+                    name: "Bare Y".into(),
+                    default_key: None,
+                    kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 17 },
+                },
+                Some(bare_y),
+            ),
+        ],
+    };
+    let mod_bindings: Vec<Binding> = mod_keys.entries.iter().filter_map(|(_, b)| *b).collect();
+    let base_bindings = key_map.bindings();
+
+    keys.press(KeyCode::ShiftLeft);
+    keys.press(KeyCode::KeyX);
+    let base_out = key_map.read_with_extra(Some(&keys), None, &mod_bindings);
+    let mod_out = mod_keys.read_with_extra(Some(&keys), None, &base_bindings);
+    if base_out.iter().any(|(a, on, _)| *a == Action::Use && *on) {
+        return Err("bare base X was not suppressed by active mod Shift+X".into());
+    }
+    if !mod_out.iter().any(|(i, on, _)| *i == 0 && *on) {
+        return Err("mod Shift+X did not fire".into());
+    }
+
+    keys.release(KeyCode::KeyX);
+    keys.press(KeyCode::KeyY);
+    let base_out = key_map.read_with_extra(Some(&keys), None, &mod_bindings);
+    let mod_out = mod_keys.read_with_extra(Some(&keys), None, &base_bindings);
+    if !base_out.iter().any(|(a, on, _)| *a == Action::Jump && *on) {
+        return Err("base Shift+Y did not fire".into());
+    }
+    if mod_out.iter().any(|(i, on, _)| *i == 1 && *on) {
+        return Err("bare mod Y was not suppressed by active base Shift+Y".into());
+    }
+    Ok(())
 }
 
 /// How the mouse turns the view.
@@ -1286,6 +1468,20 @@ const RETIRED: [&str; 8] = [
     "lay_mine",
 ];
 
+/// The pages a reset of `page` resets. "options_graphics" names the
+/// graphics menu as one page, as it was before it had tabs, and resets all
+/// three of them.
+fn reset_pages(page: &str) -> Vec<&str> {
+    match page {
+        "options_graphics" => vec![
+            "options_graphics_display",
+            "options_graphics_quality",
+            "options_graphics_lighting",
+        ],
+        page => vec![page],
+    }
+}
+
 /// What a page's Default button puts back.
 fn page_keys(page: &str) -> &'static [&'static str] {
     match page {
@@ -1310,38 +1506,44 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.rumble",
         ],
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
-        "options_graphics" => &[
+        // The graphics menu's tabs (`ui::screens::graphics`). The window's
+        // mode and size are kept, as the Display tab only applies them.
+        "options_graphics_display" => &[
             "display.vsync",
             ui::screens::options::FRAME_LIMIT,
             "display.gamma",
+            "display.overlay_key",
+        ],
+        "options_graphics_quality" => &[
             "display.preset",
             "display.lighting",
-            "display.tonemap",
-            "display.bloom",
-            "display.exposure_bias",
             "display.msaa",
             ui::screens::options::SHARPENING,
-            "display.pbr",
-            "display.pbr_specular",
             "display.shadows",
-            "display.contact_shadows",
             AMBIENT_OCCLUSION,
             "display.ao_strength",
-            "display.rt_direct",
-            "display.rt_gi",
-            "display.rt_gi_strength",
-            "display.rt_reflections",
-            "display.water",
-            "display.ssr",
-            "display.ssr_strength",
-            "display.volumetrics",
-            "display.volumetrics_strength",
-            "display.soft_particles",
             EFFECTS,
             "display.grass",
             ANISOTROPY,
             CLOTH,
-            "display.overlay_key",
+        ],
+        "options_graphics_lighting" => &[
+            "display.tonemap",
+            "display.bloom",
+            "display.exposure_bias",
+            "display.pbr",
+            "display.pbr_specular",
+            "display.water",
+            "display.ssr",
+            "display.ssr_strength",
+            "display.contact_shadows",
+            "display.volumetrics",
+            "display.volumetrics_strength",
+            "display.soft_particles",
+            "display.rt_direct",
+            "display.rt_gi",
+            "display.rt_gi_strength",
+            "display.rt_reflections",
         ],
         "options_interface" => &[
             ui::draw::MenuWidth::SETTING,
@@ -1405,6 +1607,19 @@ pub(crate) fn file() -> Option<PathBuf> {
         .or_else(|| folder().map(|folder| folder.join("settings.json")))
 }
 
+/// The key whose value, a JSON map of settings, sets each of them as it
+/// is, with no preset bundling or naming. Undo in the "Keep these
+/// settings?" box puts the settings back with it (`graphics_guard`).
+pub const RESTORE: &str = "restore";
+
+/// The key that holds, while the "Keep these settings?" box asks, each
+/// setting its Undo would put back, with the value to put back and the
+/// value the box asks about. A start that finds it puts back each setting
+/// that still holds the value asked about, so a game killed while the box
+/// asked does not keep a change the player never kept (`graphics_guard`).
+/// A setting changed since, by an older build that kept the note, stays.
+pub const UNDO_ON_START: &str = "display.undo_on_start";
+
 /// Graphics keys managed by `display.preset`; changing any of them manually
 /// flips `display.preset` to `"custom"`.
 const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
@@ -1426,6 +1641,26 @@ const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
     "display.grass",
     ANISOTROPY,
 ];
+
+/// Puts back in `read` the settings a "Keep these settings?" box left
+/// unanswered when the game stopped (`UNDO_ON_START`). Returns whether it
+/// changed `read`.
+fn undo_unkept(read: &mut BTreeMap<String, String>) -> bool {
+    let Some(values) = read.remove(UNDO_ON_START) else {
+        return false;
+    };
+    match serde_json::from_str::<BTreeMap<String, (String, String)>>(&values) {
+        Ok(note) => {
+            for (key, (back, asked)) in note {
+                if read.get(&key) == Some(&asked) {
+                    read.insert(key, back);
+                }
+            }
+        }
+        Err(error) => warn!("{UNDO_ON_START}: {error}"),
+    }
+    true
+}
 
 impl Settings {
     fn default_values() -> BTreeMap<String, String> {
@@ -1470,7 +1705,8 @@ impl Settings {
         {
             match serde_json::from_slice::<BTreeMap<String, String>>(&bytes) {
                 Ok(mut read) => {
-                    changed = relayout(&mut read)
+                    changed = undo_unkept(&mut read)
+                        | relayout(&mut read)
                         | retire_mda(&mut read, movie_duels_found() != vfs::MovieDuels::Absent)
                         | block_on_alt(&mut read);
                     changed |= one_shadow_setting(&mut read)
@@ -1563,6 +1799,21 @@ impl Settings {
             }
         }
         self.values != saved
+    }
+
+    /// Whether each of `keys` the preset bundles still holds the preset's
+    /// value. Custom holds whatever they hold.
+    fn preset_holds(&self, keys: &[&str]) -> bool {
+        let mut preset = Settings {
+            values: self.values.clone(),
+            path: None,
+            held_rules: None,
+        };
+        let named = self.value("display.preset").unwrap_or("custom");
+        !preset.apply_graphics_preset(named)
+            || (keys.iter())
+                .filter(|key| BUNDLED_GRAPHICS_KEYS.contains(key))
+                .all(|key| preset.value(key) == self.value(key))
     }
 
     /// Applies a curated graphics preset (`classic`, `low`, `medium`, `high`,
@@ -1694,6 +1945,32 @@ impl Settings {
     /// the pad's chords, `pad`) back. Keys must name a key a binding may
     /// use, chords a chord (or `none`).
     pub fn apply(&mut self, key: &str, value: &str) {
+        if key == UNDO_ON_START {
+            if value.is_empty() {
+                self.values.remove(key);
+            } else {
+                self.values.insert(key.into(), value.into());
+            }
+            self.save();
+            return;
+        }
+        if key == RESTORE {
+            match serde_json::from_str::<BTreeMap<String, String>>(value) {
+                Ok(values) => {
+                    let (graphics, other): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                        values.into_iter().partition(|(key, _)| {
+                            ui::screens::graphics::keys().any(|known| known == key)
+                        });
+                    if !other.is_empty() {
+                        warn!("{RESTORE}: {:?} are not graphics settings", other.keys());
+                    }
+                    self.values.extend(graphics);
+                    self.save();
+                }
+                Err(error) => warn!("{RESTORE}: {error}"),
+            }
+            return;
+        }
         if key == "display.preset" {
             if self.apply_graphics_preset(value) || value == "custom" {
                 self.values.insert(key.into(), value.into());
@@ -1726,6 +2003,8 @@ impl Settings {
                 {
                     self.values.insert(name.clone(), default.clone());
                 }
+                self.values
+                    .retain(|name, _| !name.starts_with(MODKEY_PREFIX));
             }
             ("reset", "pad") => {
                 self.values.remove(PAD_MODIFIER);
@@ -1749,16 +2028,25 @@ impl Settings {
                 }
             }
             ("reset", page) => {
-                if page_keys(page).contains(&SABER_RULES) {
+                let keys: Vec<&str> = reset_pages(page)
+                    .into_iter()
+                    .flat_map(|page| page_keys(page).iter().copied())
+                    .collect();
+                if keys.contains(&SABER_RULES) {
                     self.held_rules = None;
                 }
-                for name in page_keys(page) {
+                for name in &keys {
                     self.values
                         .insert(name.to_string(), defaults[*name].clone());
                 }
+                if !self.preset_holds(&keys) {
+                    self.values.insert("display.preset".into(), "custom".into());
+                }
             }
             (name, key)
-                if name.starts_with("key.") && key != UNBOUND && Binding::named(key).is_none() =>
+                if (name.starts_with("key.") || name.starts_with(MODKEY_PREFIX))
+                    && key != UNBOUND
+                    && Binding::named(key).is_none() =>
             {
                 warn!("{key}: not a key a binding may use");
                 return;
@@ -1968,6 +2256,7 @@ impl Settings {
     /// run in the setting's place.
     pub fn values_shown(&self) -> BTreeMap<String, String> {
         let mut shown = self.values.clone();
+        shown.remove(UNDO_ON_START);
         if let Some(rules) = self.held_rules {
             shown.insert(SABER_RULES.into(), rules.name().into());
         }
@@ -2182,6 +2471,54 @@ impl Settings {
                 shares: shares(*action),
             })
             .collect()
+    }
+
+    /// The resolved bindings for each mod input in `inputs`, applying saved
+    /// `modkey.<mod>.<input>` overrides over each mod's `default_key`.
+    pub fn mod_keys(&self, inputs: &session::mod_hooks::ModInputs) -> ModKeyMap {
+        ModKeyMap {
+            entries: inputs
+                .entries
+                .iter()
+                .map(|entry| {
+                    let default = entry.default_key.as_deref().and_then(mod_key_binding);
+                    let binding = match self.values.get(&entry.setting_key) {
+                        Some(key) if key == UNBOUND => None,
+                        Some(key) => Binding::named(key).or(default),
+                        None => default,
+                    };
+                    (entry.clone(), binding)
+                })
+                .collect(),
+        }
+    }
+
+    /// As [`Self::rows`], appending each mod's keys under a section heading
+    /// carrying the mod's display name.
+    pub fn rows_with_mods(&self, inputs: &session::mod_hooks::ModInputs) -> Vec<KeyRow> {
+        let mut rows = self.rows();
+        let mod_keys = self.mod_keys(inputs);
+        let mut last_mod: Option<&str> = None;
+        for (entry, binding) in &mod_keys.entries {
+            if last_mod != Some(entry.mod_id.as_str()) {
+                last_mod = Some(entry.mod_id.as_str());
+                rows.push(KeyRow {
+                    action: String::new(),
+                    label: entry.mod_name.clone(),
+                    key: String::new(),
+                    movement: false,
+                    shares: Vec::new(),
+                });
+            }
+            rows.push(KeyRow {
+                action: entry.setting_key.clone(),
+                label: entry.name.clone(),
+                key: binding.map_or_else(String::new, Binding::name),
+                movement: false,
+                shares: Vec::new(),
+            });
+        }
+        rows
     }
 
     /// The pad's rows the key mapping's controller tab shows: the chord
@@ -2624,7 +2961,14 @@ impl Plugin for SettingsPlugin {
             app.insert_resource(reset);
         }
         crate::scene::set_anisotropy(settings.anisotropy());
+        let initial_mods = app
+            .world()
+            .get_resource::<ActiveModInputs>()
+            .cloned()
+            .unwrap_or_else(ActiveModInputs::default);
+        let mod_keys = settings.mod_keys(&initial_mods.0);
         app.insert_resource(settings.keys())
+            .insert_resource(mod_keys)
             .insert_resource(settings.mouse())
             .insert_resource(settings.pads())
             .insert_resource(settings.pad())
@@ -2640,14 +2984,40 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
-            .add_systems(Update, (apply.after(crate::ui_view::Stepped), follow_area));
+            .add_systems(
+                Update,
+                (
+                    apply.after(crate::ui_view::Stepped),
+                    sync_mod_inputs,
+                    follow_area,
+                ),
+            );
     }
 }
 
 /// The settings as the screens show them.
-fn show(settings: Res<Settings>, ui: Option<ResMut<Ui>>) {
+fn show(settings: Res<Settings>, mod_inputs: Option<Res<ActiveModInputs>>, ui: Option<ResMut<Ui>>) {
     if let Some(mut ui) = ui {
-        settings.shown(&mut ui);
+        let empty = session::mod_hooks::ModInputs::default();
+        let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
+        settings.shown_with_mods(&mut ui, inputs);
+    }
+}
+
+/// Refreshes [`ModKeyMap`] and the controls screen whenever [`ActiveModInputs`]
+/// is inserted or updated (e.g. when a profiled session starts after startup).
+fn sync_mod_inputs(
+    settings: Res<Settings>,
+    mod_inputs: Option<Res<ActiveModInputs>>,
+    mut mod_keys: ResMut<ModKeyMap>,
+    ui: Option<ResMut<Ui>>,
+) {
+    let Some(mod_inputs) = mod_inputs.filter(|res| res.is_changed()) else {
+        return;
+    };
+    *mod_keys = settings.mod_keys(&mod_inputs.0);
+    if let Some(mut ui) = ui {
+        settings.shown_with_mods(&mut ui, &mod_inputs.0);
     }
 }
 
@@ -2655,6 +3025,10 @@ impl Settings {
     /// `ui`'s copy of the settings brought up to date. `ui` counts each
     /// time a setting in its copy changes (`Ui::settings_revision`).
     pub(crate) fn shown(&self, ui: &mut Ui) {
+        self.shown_with_mods(ui, &session::mod_hooks::ModInputs::default());
+    }
+
+    pub(crate) fn shown_with_mods(&self, ui: &mut Ui, mod_inputs: &session::mod_hooks::ModInputs) {
         let shown = self.values_shown();
         if ui.vm.settings != shown {
             ui.vm.settings = shown;
@@ -2663,16 +3037,21 @@ impl Settings {
         ui.vm.movie_duels = movie_duels();
         ui.vm.movie_duels_incomplete =
             matches!(movie_duels_found(), vfs::MovieDuels::Incomplete { .. });
-        ui.vm.keys = self.rows();
+        ui.vm.keys = self.rows_with_mods(mod_inputs);
         ui.vm.pad_keys = self.pad_rows();
     }
 }
 
 /// The screens' setting changes, applied, saved and shown back.
-fn apply(
+pub(crate) fn apply(
     (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
     mut settings: ResMut<Settings>,
-    (mut keys, mut mouse): (ResMut<KeyMap>, ResMut<MouseFeel>),
+    (mut keys, mut mod_keys, mod_inputs, mut mouse): (
+        ResMut<KeyMap>,
+        ResMut<ModKeyMap>,
+        Option<Res<ActiveModInputs>>,
+        ResMut<MouseFeel>,
+    ),
     (mut pads, mut pad): (ResMut<crate::pad::PadMap>, ResMut<crate::pad::PadFeel>),
     (mut volumes, mut display, mut camera): (
         ResMut<Volumes>,
@@ -2702,7 +3081,10 @@ fn apply(
         _ => true,
     });
     if changed {
+        let empty = session::mod_hooks::ModInputs::default();
+        let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
         *keys = settings.keys();
+        *mod_keys = settings.mod_keys(inputs);
         *mouse = settings.mouse();
         pads.set_if_neq(settings.pads());
         pad.set_if_neq(settings.pad());
@@ -2719,7 +3101,7 @@ fn apply(
         cloth.set_if_neq(settings.cloth());
         camera.set_if_neq(settings.camera());
         if let Some(mut ui) = ui {
-            settings.shown(&mut ui);
+            settings.shown_with_mods(&mut ui, inputs);
         }
     }
 }
@@ -2760,9 +3142,41 @@ pub fn binding_probes() -> sim::probe::Checks {
 pub fn file_probes() -> sim::probe::Checks {
     let mut checks = probes::file_checks();
     checks.push(("graphics presets and reset", graphics_preset_probe()));
+    checks.push((
+        "graphics change undone",
+        crate::graphics_guard::undo_probe(),
+    ));
+    checks.push((
+        "graphics change undone when the game stops",
+        crate::graphics_guard::undo_at_exit_probe(),
+    ));
+    checks.extend(crate::graphics_guard::flow_probes());
+    checks.push((
+        "anti-aliasing values the graphics menu knows",
+        antialias_values_probe(),
+    ));
     checks.push(("lighting choice follows the areas", lighting_choice_probe()));
     checks.push(("v0.24.0's saved effects", stale_effects_probe()));
     checks
+}
+
+/// The graphics menu splits every value of `display.msaa` into a method
+/// and a tier (`ui::screens::graphics`). It knows exactly the values the
+/// game has (`temporal::choices`).
+#[cfg(feature = "probes")]
+fn antialias_values_probe() -> Result<String, String> {
+    let game: Vec<&str> = crate::temporal::choices().map(|(_, value)| value).collect();
+    let mut menu = ui::antialias::VALUES.to_vec();
+    let mut sorted = game.clone();
+    sorted.sort_unstable();
+    menu.sort_unstable();
+    if sorted == menu {
+        Ok(format!("{} values", game.len()))
+    } else {
+        Err(format!(
+            "the game has {game:?}, and the menu knows {menu:?}"
+        ))
+    }
 }
 
 /// What a file saved under v0.24.0 holds once this version has read it:
@@ -2845,8 +3259,10 @@ fn graphics_preset_probe() -> Result<String, String> {
         && s.value("display.rt_reflections") == Some(rt)
         && s.value("display.msaa") == Some("taa");
 
-    // Anti-aliasing chosen by hand names Custom. A temporal mode is kept by
-    // High, and any choice is kept by Classic.
+    // Anti-aliasing chosen by hand names Custom. A preset chosen after it
+    // leaves the anti-aliasing as it is in three cases. The High preset
+    // leaves a temporal mode, the Classic preset leaves any mode, and the
+    // Medium preset leaves FSR.
     s.apply("display.msaa", "dlaa");
     let antialias_flip = s.value("display.preset") == Some("custom");
     s.apply("display.preset", "high");
@@ -2854,7 +3270,10 @@ fn graphics_preset_probe() -> Result<String, String> {
     s.apply("display.msaa", "2");
     s.apply("display.preset", "classic");
     let classic_kept = s.value("display.msaa") == Some("2");
-    let antialias_ok = antialias_flip && temporal_kept && classic_kept;
+    s.apply("display.msaa", "fsr_balanced");
+    s.apply("display.preset", "medium");
+    let fsr_kept = s.value("display.msaa") == Some("fsr_balanced");
+    let antialias_ok = antialias_flip && temporal_kept && classic_kept && fsr_kept;
 
     // Respects baked lighting when active.
     s.apply("display.lighting", crate::lighting_bakes::SETTING_VALUE);
@@ -2877,14 +3296,27 @@ fn graphics_preset_probe() -> Result<String, String> {
     s.apply("display.preset", "ultra");
     let tonemap_kept = tonemap_no_flip && s.value("display.tonemap") == Some("off");
 
-    // Resetting options_graphics restores defaults without touching display.mode/size.
+    // Resetting the graphics menu's tabs restores defaults without touching
+    // display.mode/size.
     s.apply("display.mode", "borderless");
     s.apply("display.size", "1920x1080");
-    s.apply("reset", "options_graphics");
+    for tab in ["display", "quality", "lighting"] {
+        s.apply("reset", &format!("options_graphics_{tab}"));
+    }
     let reset_ok = s.value("display.preset") == Some("custom")
         && s.value("display.lighting") == Some("classic")
         && s.value("display.tonemap") == Some("agx")
         && s.value("display.mode") == Some("borderless")
+        && s.value("display.size") == Some("1920x1080");
+
+    // "options_graphics", the menu before it had tabs, resets all three.
+    s.apply("display.preset", "ultra");
+    s.apply("display.tonemap", "off");
+    s.apply("display.gamma", "0.60");
+    s.apply("reset", "options_graphics");
+    let whole_reset_ok = s.value("display.lighting") == Some("classic")
+        && s.value("display.tonemap") == Some("agx")
+        && s.value("display.gamma") == Settings::defaults().value("display.gamma")
         && s.value("display.size") == Some("1920x1080");
 
     sim::probe::check(
@@ -2895,9 +3327,10 @@ fn graphics_preset_probe() -> Result<String, String> {
             && baked_kept
             && custom_noop
             && tonemap_kept
-            && reset_ok,
+            && reset_ok
+            && whole_reset_ok,
         format!(
-            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} tonemap_kept={tonemap_kept} reset={reset_ok}"
+            "low={low_ok} ultra={ultra_ok} antialias={antialias_ok} custom_flip={custom_flip_ok} baked={baked_kept} custom_noop={custom_noop} tonemap_kept={tonemap_kept} reset={reset_ok} whole_reset={whole_reset_ok}"
         ),
     )
 }

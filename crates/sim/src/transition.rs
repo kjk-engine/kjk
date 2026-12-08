@@ -3,7 +3,8 @@
 //! snapshot, as KOTOR's client finds the one its area transition panel
 //! names: each door and trigger that leads to a module offers itself when
 //! the line the player faces, `REACH` long across the floor, meets it and
-//! it is in sight of the player's eyes; the nearest wins. A door is met by
+//! it is in sight of the player's eyes; the nearest wins. A static door
+//! offers itself only once a script has opened it. A door is met by
 //! its pick volume (`target::DOOR_RADIUS`; KOTOR's, its model's box) and
 //! must stand ahead; a trigger by its outline, where the line crosses it
 //! first. KOTOR asks again every frame: nothing holds.
@@ -56,6 +57,13 @@ pub fn faced(
             let facts = instances.of_entity(entity)?;
             let link = facts.exit()?;
             let [x, y] = match kind {
+                // A closed static door leads nowhere until a script opens it.
+                ObjectKind::Door
+                    if facts.is_static_door()
+                        && entity.object.is_none_or(|object| object.state == 0) =>
+                {
+                    return None;
+                }
                 ObjectKind::Door => {
                     let at = entity.position;
                     let ahead = (at[0] - feet[0]) * fx + (at[1] - feet[1]) * fy;

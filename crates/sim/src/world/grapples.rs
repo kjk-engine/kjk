@@ -65,12 +65,13 @@ use bevy_ecs::prelude::*;
 use collision::{Contents, Extents, UNIT};
 
 use super::{
-    Avatar, Clock, Fighting, Hit, Hits, Id, Object, Player, PlayerSheet, Static, StepReason,
-    Streams, door_states, held_with_rules, in_party, object_bulk, sheet_of, side_of, strikes,
+    Avatar, Clock, Fighting, Hit, Hits, Id, Object, Player, PlayerSheet, Static, Streams,
+    door_states, held_with_rules, in_party, object_bulk, sheet_of, side_of, strikes,
 };
 use crate::combat::damage::{self, Source};
-use crate::combat::grab::{Grapple, grab_roll_with_rules};
-use crate::combat::saber::{Move, blades, sweep};
+use crate::combat::grab::{Grapple, grab_resisted_with_rules};
+use crate::combat::saber::duel::{exchange, meter, standing};
+use crate::combat::saber::{Kit, Move, SaberRules, blades, sweep};
 use crate::combat::sheet::{Delivery, Sheet, flags};
 use crate::combat::{Fighter, Weapon, effects, items, mind};
 use crate::math;
@@ -159,6 +160,7 @@ struct Step<'a> {
     msec: i32,
     rng: &'a mut SimRng,
     hits: &'a mut Vec<Hit>,
+    rules: SaberRules,
     book: &'a rules::RuleBook,
 }
 
@@ -166,7 +168,7 @@ struct Step<'a> {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn grapples(
     clock: Res<Clock>,
-    (level, rulebook): (Res<Static>, Res<super::RuleBookRes>),
+    (level, rules, rulebook): (Res<Static>, Res<super::Rules>, Res<super::RuleBookRes>),
     mut hits: ResMut<Hits>,
     mut streams: ResMut<Streams>,
     scripts: Res<super::scripts::Scripts>,
@@ -180,9 +182,6 @@ pub(super) fn grapples(
         &mut Fighting,
     )>,
 ) {
-    if clock.reason == StepReason::Predict {
-        return;
-    }
     // Nothing to do while no one grabs or is held.
     let grabbing = actors.iter().any(|(.., player, fighting)| {
         fighting.0.grapple.is_some() || player.0.torso.anim == Anim::BOTH_KYLE_GRAB
@@ -229,6 +228,7 @@ pub(super) fn grapples(
         msec: clock.msec as i32,
         rng: &mut streams.authority,
         hits: &mut hits.0,
+        rules: rules.0,
         book,
     };
     step.reaches();
@@ -249,7 +249,8 @@ impl Step<'_> {
         self.level.anims.get(anim).length_ms().max(0)
     }
 
-    /// Each grab whose reach comes this step: its victim and its roll.
+    /// Each grab whose reach comes this step: ready-blade parry, Fortitude
+    /// save with openings, break-free counter, or hold.
     fn reaches(&mut self) {
         let left = self.book.duel.grab.reach_left_ms[1];
         for g in 0..self.men.len() {
@@ -261,15 +262,61 @@ impl Step<'_> {
             if !man.f.alive() || man.f.grapple.is_some() || !reaching {
                 continue;
             }
-            let held = self.victim(g).filter(|&v| {
-                let d20 = i64::from(self.rng.below(self.book.interaction.checks.die)) + 1;
-                let (grabber, victim) = (&self.men[g], &self.men[v]);
-                grab_roll_with_rules(d20, &grabber.sheet, &victim.sheet, victim.f.hp, self.book)
-            });
-            match held {
-                Some(v) => self.begin(g, v),
-                None => self.stumble(g),
+            let Some(v) = self.victim(g) else {
+                self.stumble(g);
+                continue;
+            };
+            let (grabber, victim) = (&self.men[g], &self.men[v]);
+            let to_grabber = level_toward(victim.ps.origin, grabber.ps.origin);
+            let flanked = behind(&victim.ps, grabber.ps.origin);
+            let tired = self.rules.block_points()
+                && exchange::tired_with_rules(i32::from(victim.f.saber.duel.points), self.book);
+            let staggered = staggered(&victim.f, self.now);
+            if !flanked && blade_ready(&victim.f, &victim.sheet, tired, self.now, self.book) {
+                self.parry_grab(g, v, to_grabber);
+                continue;
             }
+            let grab = &self.book.duel.grab;
+            let hurt = health_vs(&victim.f, &victim.sheet, grab.hurt_below_pct).is_lt();
+            let opening = staggered || tired || hurt || flanked;
+            let d20 = i64::from(self.rng.below(self.book.interaction.checks.die)) + 1;
+            if grab_resisted_with_rules(d20, &grabber.sheet, &victim.sheet, opening, self.book) {
+                self.break_free(g, v);
+                continue;
+            }
+            let flank_finisher =
+                flanked && health_vs(&victim.f, &victim.sheet, grab.flank_below_pct).is_le();
+            let finisher_cap = hurt || flank_finisher;
+            if self.rules.block_points() {
+                let cap = standing::cap_with_rules(self.men[g].sheet.level, self.book);
+                meter::grab_held_with_rules(&mut self.men[g].f, cap, self.book);
+            }
+            self.begin(g, v, finisher_cap);
+        }
+    }
+
+    /// `v` made its Fortitude save against `g`'s grab: a Force user pushes
+    /// `g` back and down (`BOTH_FORCEPUSH`); anyone else shoves `g` away into
+    /// a stumble.
+    fn break_free(&mut self, g: usize, v: usize) {
+        let has_force = self.men[v].sheet.force_points() > 0;
+        let away = level_toward(self.men[v].ps.origin, self.men[g].ps.origin);
+        if has_force {
+            let anims = &self.level.anims;
+            let victim = &mut self.men[v];
+            if victim.f.alive() && !victim.f.saber.floored() {
+                motion::react(&mut victim.ps, anims, Anim::BOTH_FORCEPUSH, true);
+            }
+            let grab = &self.book.duel.grab;
+            let kicks = &self.book.saber_moves.kicks;
+            let grabber = &mut self.men[g];
+            grabber.ps.velocity = math::scale(away, grab.throw_speed);
+            grabber.ps.velocity[2] = kicks.lift;
+            grabber.f.knock_down(self.now, kicks.down_ms);
+        } else {
+            let push = self.book.duel.grab.break_push;
+            self.men[g].ps.velocity = math::scale(away, push);
+            self.stumble(g);
         }
     }
 
@@ -309,6 +356,7 @@ impl Step<'_> {
                 && !man.beast
                 && man.sheet.flags & flags::DROID == 0
                 && f.grapple.is_none()
+                && f.unarmed.grab_guard_until <= self.now
                 && !f.saber.floored()
                 && f.saber.lock.is_none()
                 && man.ps.ground.is_some()
@@ -342,9 +390,49 @@ impl Step<'_> {
         man.f.weapon_wait_ms = man.ps.legs.timer.max(0);
     }
 
+    /// `v`'s ready blade parries `g`'s grab: `v` sweeps a knockaway blade
+    /// parry (`Move::K1_T_` / `BOTH_K1_S1_T_`) with a parry spark event, and
+    /// `g` recoils backward into the stumble.
+    fn parry_grab(&mut self, g: usize, v: usize, to_grabber: [f32; 3]) {
+        use crate::combat::fighter::{Event, Location, Outcome};
+        let anims = &self.level.anims;
+        let grabber_id = self.men[g].id;
+        let mid = math::scale(math::add(self.men[g].ps.origin, self.men[v].ps.origin), 0.5);
+        let at = [
+            mid[0].round() as i32,
+            mid[1].round() as i32,
+            (mid[2] + self.men[v].ps.maxs_z * 0.5).round() as i32,
+        ];
+        {
+            let victim = &mut self.men[v];
+            victim.f.saber.current_move = Move::K1_T_;
+            victim.f.saber.blocked = crate::combat::saber::Blocked::None;
+            motion::react(&mut victim.ps, anims, Anim::BOTH_K1_S1_T_, false);
+            victim.f.weapon_wait_ms = victim.ps.torso.timer.max(0);
+            victim.f.combat_until = self.now + self.book.combat.timing.combat_ms;
+            victim.f.record(Event {
+                sequence: 0,
+                tick: 0,
+                by: Some(grabber_id),
+                result: Outcome::Parried,
+                location: Location::None,
+                damage: 0,
+                weapon: Some(Delivery::Unarmed),
+                at: Some(at),
+                visual: None,
+                wild: false,
+            });
+        }
+        self.stumble(g);
+        let recoil = self.book.duel.grab.parry_push;
+        let grabber = &mut self.men[g];
+        grabber.ps.velocity[0] += to_grabber[0] * recoil;
+        grabber.ps.velocity[1] += to_grabber[1] * recoil;
+    }
+
     /// `g` holds `v`: the finisher its keys pick (`finisher`) begins on
     /// both.
-    fn begin(&mut self, g: usize, v: usize) {
+    fn begin(&mut self, g: usize, v: usize, finisher_cap: bool) {
         let now = self.now;
         let book = self.book;
         let grabber = &self.men[g].f;
@@ -372,12 +460,15 @@ impl Step<'_> {
             // (wp_saber.cpp:3168-3169).
             f.saber.on = false;
             f.saber.current_move = Move::NONE;
+            // A kick charged as the grab began is dropped with it.
+            f.unarmed.kick_charge_ms = 0;
             f.combat_until = now + book.combat.timing.combat_ms;
             f.grapple = Some(Grapple {
                 partner,
                 finisher,
                 grabber,
                 since: now,
+                finisher_cap,
                 ..Grapple::BLANK
             });
         }
@@ -536,6 +627,7 @@ impl Step<'_> {
         let victim = &mut self.men[v];
         let id = victim.id;
         victim.f.grapple = None;
+        victim.f.unarmed.grab_guard_until = now + self.book.duel.grab.guard_ms;
         victim.f.weapon_wait_ms = 0;
         if victim.f.alive() {
             victim
@@ -586,12 +678,22 @@ impl Step<'_> {
         let mut direction = math::sub(victim.ps.origin, from);
         direction[2] = 0.0;
         math::normalize(&mut direction);
+        let (_, _, blows) = clips(held.finisher, book);
+        let blow_count = (blows.len() + usize::from(held.finisher == 3)).max(1) as u64;
+        let cap_hundredths = if held.finisher_cap {
+            book.duel.grab.finisher_hundredths
+        } else {
+            book.duel.grab.clinch_hundredths
+        };
+        let cadence_ms = (book.combat.timing.round_ms * cap_hundredths.max(1) as u64
+            / (100 * blow_count))
+            .max(1) as u32;
         self.hits.push(Hit {
             attacker: held.partner,
             target: victim.id,
             source: Source::Weapon {
                 weapon,
-                cadence_ms: book.combat.timing.round_ms as u32,
+                cadence_ms,
                 share: 1000,
                 area: false,
                 second: None,
@@ -633,8 +735,10 @@ impl Step<'_> {
     /// marked it (`held.dead`).
     fn release(&mut self, v: usize, held: Grapple) {
         let down_ms = self.book.saber_moves.kicks.down_ms;
+        let guard_ms = self.book.duel.grab.guard_ms;
         let victim = &mut self.men[v];
         victim.f.grapple = None;
+        victim.f.unarmed.grab_guard_until = self.now + guard_ms;
         if victim.f.alive() {
             victim.f.saber.knock_down(self.now, down_ms);
         }
@@ -681,6 +785,7 @@ impl Step<'_> {
         let now = self.now;
         let victim = &mut self.men[v];
         victim.f.grapple = None;
+        victim.f.unarmed.grab_guard_until = now + self.book.duel.grab.guard_ms;
         victim.f.weapon_wait_ms = 0;
         if victim.f.alive() {
             victim.f.blasted_ms = now;
@@ -742,4 +847,49 @@ fn held_weapon(sheet: &Sheet, fighter: &Fighter, book: &rules::RuleBook) -> Weap
     } else {
         Weapon::UNARMED
     }
+}
+
+/// The level direction from `from` toward `to`.
+fn level_toward(from: math::Vec3, to: math::Vec3) -> math::Vec3 {
+    let mut toward = math::sub(to, from);
+    toward[2] = 0.0;
+    math::normalize(&mut toward);
+    toward
+}
+
+/// Whether `from` stands behind a body (`ps`, by the way it faces): a grab
+/// from there is never parried, and finds an opening.
+pub(super) fn behind(ps: &MotionState, from: math::Vec3) -> bool {
+    let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
+    math::dot(level_toward(ps.origin, from), forward) < 0.0
+}
+
+/// Whether `f` reels: a broken swing, or in pain.
+fn staggered(f: &Fighter, now: u64) -> bool {
+    f.saber.current_move.broken() || f.pain_until > now
+}
+
+/// Whether `f` (with `sheet`) parries a grab from in front with a ready
+/// blade: a lit lightsaber or another blade in its hand, not thrown, while
+/// it is not `tired`, reeling or swinging (`Step::parry_grab`). A mind does
+/// not grab one that would (`minds::grab_if_hurt`).
+pub(super) fn blade_ready(
+    f: &Fighter,
+    sheet: &Sheet,
+    tired: bool,
+    now: u64,
+    book: &rules::RuleBook,
+) -> bool {
+    let blade = Kit::of_with_rules(sheet, book).blade(f.hand);
+    blade.is_some_and(|blade| !blade.saber || f.saber.on)
+        && f.saber.thrown.is_none()
+        && !tired
+        && !staggered(f, now)
+        && !f.saber.current_move.attack()
+}
+
+/// How `f`'s health compares with `pct`% of its maximum (`sheet`).
+pub(super) fn health_vs(f: &Fighter, sheet: &Sheet, pct: i32) -> std::cmp::Ordering {
+    // `hp` is in hundredths of a point, the maximum in whole points.
+    (i64::from(f.hp) * 100).cmp(&(i64::from(sheet.max_hp) * 100 * i64::from(pct)))
 }

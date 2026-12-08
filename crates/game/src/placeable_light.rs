@@ -114,6 +114,18 @@ pub fn clips(
     game: Game,
     ir: &ModelIr,
 ) -> BTreeMap<String, Arc<AnimationIr>> {
+    let mut lookup = crate::viewer::ModelCache::Owned(cache);
+    clips_in(&mut lookup, resolver, game, ir)
+}
+
+/// Same as [`clips`], borrowing a [`crate::viewer::ModelCache`] so multiple
+/// placeables can resolve supermodel clips in parallel against a shared cache.
+pub(crate) fn clips_in(
+    cache: &mut crate::viewer::ModelCache<'_, '_>,
+    resolver: &Resolver,
+    game: Game,
+    ir: &ModelIr,
+) -> BTreeMap<String, Arc<AnimationIr>> {
     let mut clips: BTreeMap<String, Arc<AnimationIr>> = (ir.animations.iter())
         .map(|clip| (clip.name.to_ascii_lowercase(), Arc::new(clip.clone())))
         .collect();
@@ -121,7 +133,7 @@ pub fn clips(
         if clips.contains_key(&name) {
             continue;
         }
-        match crate::viewer::clip(cache, resolver, game, ir, &name) {
+        match crate::viewer::clip_in(cache, resolver, game, ir, &name) {
             Ok(Some(found)) => {
                 clips.insert(name, found);
             }

@@ -32,6 +32,7 @@ pub fn probes() -> Checks {
     checks.push(("prune_keeps_crashes", prune(&root.join("prune"))));
     checks.push(("software_adapter_refused", software_adapter()));
     checks.push(("long_pause_clamped", long_pause()));
+    checks.push(("splash_slow_frame_recovers", splash_slow_frame_recovers()));
     checks.push(("native_crash_told", native_crash(&root.join("native"))));
     let _ = std::fs::remove_dir_all(&root);
     checks
@@ -286,6 +287,44 @@ fn long_pause() -> Result<String, String> {
         format!(
             "max_delta {max_delta:?}, {slept} ticks after the pause, {next} the frame after \
              ({fresh} on a fresh clock)"
+        ),
+    )
+}
+
+/// Issue #871: on slow integrated GPUs (<10 FPS during cold startup, where
+/// `dt > 0.1` every frame), the startup splash overlay must still start after
+/// its warmup ceiling, allow skipping during warmup, and always dismiss by its
+/// wall-clock ceiling rather than staying `#121212` black forever.
+fn splash_slow_frame_recovers() -> Result<String, String> {
+    // 1. Slow frames (>100ms dt) still start once wall-clock reaches 1.5s and
+    //    always dismiss by the wall-clock ceiling.
+    let mut slow = crate::splash::SplashClock::default();
+    let mut wall = 0.0f32;
+    let mut started_at = None;
+    let mut dismissed_at = None;
+    for _ in 0..40 {
+        wall += 0.25;
+        let visible = slow.advance(0.25, wall, false);
+        if slow.started && started_at.is_none() {
+            started_at = Some(wall);
+        }
+        if visible.is_none() {
+            dismissed_at = Some(wall);
+            break;
+        }
+    }
+    // 2. Pressing a key during slow warmup starts the skip fade immediately.
+    let mut skip = crate::splash::SplashClock::default();
+    let _ = skip.advance(0.25, 0.25, true);
+    let skipped_during_warmup = skip.started && skip.skip_at.is_some();
+
+    let ok = started_at.is_some_and(|t| t <= 1.75)
+        && dismissed_at.is_some_and(|t| t <= 6.5)
+        && skipped_during_warmup;
+    check(
+        ok,
+        format!(
+            "started_at={started_at:?}, dismissed_at={dismissed_at:?}, skipped_during_warmup={skipped_during_warmup}"
         ),
     )
 }

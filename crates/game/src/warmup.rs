@@ -26,7 +26,8 @@
 //! run whose session loads behind its loading screen (`kjk play`) draws
 //! those first while it loads (`prewarm`), through a camera carrying the
 //! same features as the scene's: the scene's own warm-up then finds them
-//! already compiled.
+//! already compiled. An area change during play does the same while the
+//! next module is planned (`prewarm_install`).
 
 use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -74,10 +75,16 @@ impl Plugin for WarmupPlugin {
             .add_systems(
                 Update,
                 (
+                    prewarm_install
+                        .run_if(resource_exists::<crate::sim_host::Loading>)
+                        .before(prewarm_more),
                     prewarm_more
                         .run_if(resource_exists::<PrewarmQueue>)
                         .before(finish),
-                    finish.run_if(resource_exists::<Warmup>),
+                    // A pre-warm can end in the frame its scene is spawned.
+                    // The scene's warm-up then begins after it is gone, and
+                    // does not take over a warm-up that is being removed.
+                    finish.run_if(resource_exists::<Warmup>).before(start),
                 ),
             )
             .init_resource::<Shapes>()
@@ -282,6 +289,10 @@ pub(crate) struct Warmup {
     scene: bool,
     camera_key: crate::scene::CameraPipelineKey,
     lines: Vec<String>,
+    /// The module whose remembered pairs a pre-warm draws. The main menu
+    /// pre-warms the last-played module, which may not be the one the
+    /// player then loads.
+    module: Option<String>,
 }
 
 impl Warmup {
@@ -304,6 +315,7 @@ impl Warmup {
             scene,
             camera_key,
             lines,
+            module: None,
         }
     }
 }
@@ -325,6 +337,7 @@ pub(crate) struct WarmMaterials<'w> {
     refraction: ResMut<'w, Assets<RefractionMaterial>>,
     grass: ResMut<'w, Assets<GrassMaterial>>,
     glow: ResMut<'w, Assets<GlowMaterial>>,
+    capsule: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
     /// None in a run without the game's screens (`kjk view`, `kjk module`).
     ui: Option<ResMut<'w, Assets<UiMaterial>>>,
 }
@@ -338,23 +351,85 @@ fn canonical_surface(surface: Surface) -> Surface {
     }
 }
 
+/// How many flags an `odyssey` pair line has between its surface and its
+/// shape. Each flag is written as 0 or 1.
+const ODYSSEY_FLAGS: usize = 17;
+
+/// A `WarmupSpec`'s flags, in the order an `odyssey` pair line writes them.
+fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
+    [
+        spec.culled,
+        spec.particles,
+        spec.listed_quads,
+        spec.cut,
+        spec.motion_only,
+        spec.on_top,
+        spec.glowing,
+        spec.water,
+        spec.ocean_shore,
+        spec.room_unlit,
+        spec.alpha_test,
+        spec.area_lights,
+        spec.plain_unlit,
+        spec.has_lightmap,
+        spec.has_dir_lightmap,
+        spec.has_pbr_rm,
+        spec.shadowed,
+    ]
+}
+
+/// The `WarmupSpec` of a surface with the flags `odyssey_flags` lists.
+fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
+    let [
+        culled,
+        particles,
+        listed_quads,
+        cut,
+        motion_only,
+        on_top,
+        glowing,
+        water,
+        ocean_shore,
+        room_unlit,
+        alpha_test,
+        area_lights,
+        plain_unlit,
+        has_lightmap,
+        has_dir_lightmap,
+        has_pbr_rm,
+        shadowed,
+    ] = flags;
+    WarmupSpec {
+        surface,
+        culled,
+        particles,
+        listed_quads,
+        cut,
+        motion_only,
+        on_top,
+        glowing,
+        water,
+        ocean_shore,
+        room_unlit,
+        alpha_test,
+        area_lights,
+        plain_unlit,
+        has_lightmap,
+        has_dir_lightmap,
+        has_pbr_rm,
+        shadowed,
+    }
+}
+
 fn format_odyssey_pair(spec: WarmupSpec, shape: &str) -> String {
-    let b = |v: bool| u8::from(v);
+    let flags: Vec<&str> = odyssey_flags(spec)
+        .iter()
+        .map(|&on| if on { "1" } else { "0" })
+        .collect();
     format!(
-        "odyssey {} {} {} {} {} {} {} {} {} {} {} {} {} {shape}",
+        "odyssey {} {} {shape}",
         canonical_surface(spec.surface).name(),
-        b(spec.culled),
-        b(spec.particles),
-        b(spec.listed_quads),
-        b(spec.cut),
-        b(spec.motion_only),
-        b(spec.on_top),
-        b(spec.glowing),
-        b(spec.water),
-        b(spec.ocean_shore),
-        b(spec.room_unlit),
-        b(spec.alpha_test),
-        b(spec.area_lights),
+        flags.join(" ")
     )
 }
 
@@ -402,6 +477,10 @@ fn spawn_pair_stand_ins(
 ) -> Vec<Entity> {
     let mut spawned = Vec::new();
     let mut shapes: HashMap<(String, String, String), Sample> = HashMap::new();
+    let capsule_box = pairs
+        .iter()
+        .any(|pair| pair == "capsule")
+        .then(|| meshes.add(crate::saber_capsule::unit_box()));
     let mut get_shape = |topo: &str, skinned: &str, attrs: &str| -> Option<Sample> {
         let key = (topo.to_string(), skinned.to_string(), attrs.to_string());
         if let Some(sample) = shapes.get(&key) {
@@ -420,74 +499,21 @@ fn spawn_pair_stand_ins(
     for pair in pairs {
         let words: Vec<&str> = pair.split_whitespace().collect();
         match words.as_slice() {
-            [
-                "odyssey",
-                surface,
-                culled,
-                particles,
-                listed,
-                cut,
-                motion_only,
-                on_top,
-                glowing,
-                water,
-                ocean_shore,
-                room_unlit,
-                alpha_test,
-                area_lights,
-                topo,
-                skinned,
-                attrs,
-            ] => {
-                let (
-                    Some(surface),
-                    Some(culled),
-                    Some(particles),
-                    Some(listed_quads),
-                    Some(cut),
-                    Some(motion_only),
-                    Some(on_top),
-                    Some(glowing),
-                    Some(water),
-                    Some(ocean_shore),
-                    Some(room_unlit),
-                    Some(alpha_test),
-                    Some(area_lights),
-                    Some(sample),
-                ) = (
+            ["odyssey", surface, rest @ ..] if rest.len() == ODYSSEY_FLAGS + 3 => {
+                let (flags, shape) = rest.split_at(ODYSSEY_FLAGS);
+                let flags: Option<Vec<bool>> =
+                    flags.iter().map(|word| parse_bool_flag(word)).collect();
+                let (Some(surface), Some(Ok(flags)), [topo, skinned, attrs]) = (
                     Surface::from_name(surface),
-                    parse_bool_flag(culled),
-                    parse_bool_flag(particles),
-                    parse_bool_flag(listed),
-                    parse_bool_flag(cut),
-                    parse_bool_flag(motion_only),
-                    parse_bool_flag(on_top),
-                    parse_bool_flag(glowing),
-                    parse_bool_flag(water),
-                    parse_bool_flag(ocean_shore),
-                    parse_bool_flag(room_unlit),
-                    parse_bool_flag(alpha_test),
-                    parse_bool_flag(area_lights),
-                    get_shape(topo, skinned, attrs),
-                )
-                else {
+                    flags.map(<[bool; ODYSSEY_FLAGS]>::try_from),
+                    shape,
+                ) else {
                     continue;
                 };
-                let spec = WarmupSpec {
-                    surface,
-                    culled,
-                    particles,
-                    listed_quads,
-                    cut,
-                    motion_only,
-                    on_top,
-                    glowing,
-                    water,
-                    ocean_shore,
-                    room_unlit,
-                    alpha_test,
-                    area_lights,
+                let Some(sample) = get_shape(topo, skinned, attrs) else {
+                    continue;
                 };
+                let spec = odyssey_spec(surface, flags);
                 let handle = odyssey_cache
                     .entry(spec)
                     .or_insert_with(|| {
@@ -526,6 +552,14 @@ fn spawn_pair_stand_ins(
                     })
                     .clone();
                 spawned.push(spawn_one_stand_in(commands, &sample, handle));
+            }
+            ["capsule"] => {
+                if let Some(mesh) = &capsule_box {
+                    let handle = materials
+                        .capsule
+                        .add(crate::saber_capsule::CapsuleMaterial::default());
+                    spawned.push(spawn_one_stand_in(commands, &(mesh.clone(), None), handle));
+                }
             }
             ["glow", index, topo, skinned, attrs] => {
                 let (Ok(index), Some(sample)) =
@@ -687,6 +721,10 @@ fn collect_pairs<'a>(
             push(format!("grass 1 {shape}"));
         }
     }
+    // A blade drawn as a capsule (`saber_capsule`) may light in any scene.
+    if crate::saber_capsule::enabled() {
+        push("capsule".into());
+    }
     out
 }
 
@@ -703,6 +741,7 @@ pub(crate) fn start(
     refracting: Query<MeshData, (With<MeshMaterial3d<RefractionMaterial>>, Without<StandIn>)>,
     grassy: Query<MeshData, (With<MeshMaterial3d<GrassMaterial>>, Without<StandIn>)>,
     previous: Option<ResMut<Warmup>>,
+    mut queue: Option<ResMut<PrewarmQueue>>,
     compiled: Option<Res<Compiled>>,
     shapes: Option<Res<Shapes>>,
     features: crate::scene::SceneCameraFeatures,
@@ -723,19 +762,55 @@ pub(crate) fn start(
         refracting.iter(),
         grassy.iter(),
     );
-    if let Some(module) = module.as_deref().and_then(|m| m.0.as_deref()) {
+    let scene_module = module.as_deref().and_then(|m| m.0.as_deref());
+    if let Some(module) = scene_module {
         remember_pairs(module, &pairs);
     }
 
+    let same_camera = warmed.camera_key == Some(camera_key);
     if let Some(mut prev) = previous {
-        if !prev.scene
-            && prev.camera_key == camera_key
-            && pairs.iter().all(|pair| prev.lines.contains(pair))
-        {
-            prev.scene = true;
-            prev.phase = "pipeline warm-up";
-            prev.frame = compiled.frames();
-            return;
+        let opt = session::load_pace_opt_enabled();
+        if !prev.scene && prev.camera_key == camera_key {
+            let same_module = (prev.module.as_deref().zip(scene_module))
+                .is_some_and(|(prewarmed, scene)| prewarmed.eq_ignore_ascii_case(scene));
+            if opt && !same_module {
+                drop_unused_pairs(&pairs, &mut prev, queue.as_deref_mut());
+            }
+            // An install's pre-warm (`prewarm_install`) leaves out the pairs
+            // this run has already drawn with the same camera, so those
+            // count as drawn and need no stand-ins.
+            let missing: Vec<String> = pairs
+                .iter()
+                .filter(|pair| {
+                    !prev.lines.contains(*pair) && !(same_camera && warmed.lines.contains(*pair))
+                })
+                .cloned()
+                .collect();
+            if missing.is_empty() || opt {
+                if !missing.is_empty() {
+                    // Queue any missing pairs onto PrewarmQueue when one is
+                    // already pacing Metal compilation, or spawn them now
+                    // if prewarm already drained.
+                    if let Some(mut queued) = queue {
+                        queued.0.extend(missing.iter().cloned());
+                    } else {
+                        let spawned = spawn_pair_stand_ins(
+                            &mut commands,
+                            &missing,
+                            false,
+                            &mut meshes,
+                            &mut bindposes,
+                            &mut materials,
+                        );
+                        prev.stand_ins.extend(spawned);
+                    }
+                    prev.lines.extend(missing);
+                }
+                prev.scene = true;
+                prev.phase = "pipeline warm-up";
+                prev.frame = compiled.frames();
+                return;
+            }
         }
         for &entity in &prev.stand_ins {
             commands.entity(entity).try_despawn();
@@ -743,7 +818,6 @@ pub(crate) fn start(
         commands.remove_resource::<PrewarmQueue>();
     }
 
-    let same_camera = warmed.camera_key == Some(camera_key);
     if same_camera && pairs.iter().all(|pair| warmed.lines.contains(pair)) {
         if warmed.scene_warmed {
             compiled.0.stage.store(WARM, Ordering::Relaxed);
@@ -796,10 +870,29 @@ pub(crate) fn start(
     ));
 }
 
-/// The stand-ins go once the render world has drawn them and gone quiet:
-/// a few frames on, two in a row that compiled nothing and left nothing
-/// waiting (a material or shader not ready yet holds its pipeline back a
-/// frame or more).
+/// Takes the pairs that `pairs` does not use out of a running pre-warm's
+/// queue, and out of the pairs it will count as warm. The pre-warm was for
+/// another module, and without this the loading screen would also wait for
+/// that module's pairs.
+fn drop_unused_pairs(pairs: &[String], prewarm: &mut Warmup, queue: Option<&mut PrewarmQueue>) {
+    let Some(queue) = queue else {
+        return;
+    };
+    let used: HashSet<&String> = pairs.iter().collect();
+    let (kept, dropped): (Vec<String>, Vec<String>) = std::mem::take(&mut queue.0)
+        .into_iter()
+        .partition(|pair| used.contains(pair));
+    queue.0 = kept;
+    let dropped: HashSet<String> = dropped.into_iter().collect();
+    prewarm.lines.retain(|line| !dropped.contains(line));
+}
+
+/// The stand-ins go once the render world has drawn them and gone quiet.
+/// With `KJK_LOAD_PACE_OPT` on (the default), that is 2 frames after they
+/// were spawned, once a frame compiled nothing and left nothing waiting.
+/// With it off, it is 4 frames after, once 2 such frames have passed. A
+/// material or shader that is not ready yet holds its pipeline back a frame
+/// or more, and the render world counts that pipeline as waiting.
 fn finish(
     mut commands: Commands,
     warmup: Res<Warmup>,
@@ -820,7 +913,16 @@ fn finish(
     }
     let counts = &compiled.0;
     let frames = counts.frames.load(Ordering::Relaxed);
-    if frames < warmup.frame + 4 || counts.quiet.load(Ordering::Relaxed) < 2 {
+    // `watch` counts a frame as quiet only when nothing waits, so a quiet
+    // frame needs no separate check of `waiting`.
+    let (settle_frames, quiet_frames) = if session::load_pace_opt_enabled() {
+        (2, 1)
+    } else {
+        (4, 2)
+    };
+    let ready = frames >= warmup.frame + settle_frames
+        && counts.quiet.load(Ordering::Relaxed) >= quiet_frames;
+    if !ready {
         return;
     }
     if warmed.camera_key != Some(warmup.camera_key) {
@@ -829,9 +931,10 @@ fn finish(
         warmed.scene_warmed = false;
     }
     warmed.lines.extend(warmup.lines.iter().cloned());
-    if warmup.scene {
-        warmed.scene_warmed = true;
-    }
+    // A pre-warm draws mesh pairs alone. A scene that uses them may still
+    // need pipelines of its own (`shadow_tiles`), so the scene's warm-up
+    // waits for those after a pre-warm (`start`).
+    warmed.scene_warmed = warmup.scene;
     for &entity in &warmup.stand_ins {
         commands.entity(entity).try_despawn();
     }
@@ -1127,26 +1230,26 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v9", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v10", &[normalized.as_bytes()])
 }
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
 const CORE_PAIRS: [&str; 14] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 1 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).
@@ -1510,52 +1613,198 @@ pub(crate) fn prewarm(
     let Some(compiled) = compiled else {
         return;
     };
+    let module = module.as_deref().and_then(|m| m.0.clone());
     let stored = module
         .as_deref()
-        .and_then(|m| m.0.as_deref())
         .and_then(|module| Some(remembered_pairs(&store::Store::open()?, module)))
         .unwrap_or_else(Vec::new);
-    let pairs = if stored.is_empty() {
+    let mut pairs: Vec<String> = if stored.is_empty() {
         CORE_PAIRS.iter().map(|s| (*s).to_string()).collect()
     } else {
         stored
     };
-    let first = pairs.len().min(PREWARM_BATCH);
-    let mut spawned = spawn_pair_stand_ins(
-        &mut commands,
-        &pairs[..first],
-        true,
-        &mut meshes,
-        &mut bindposes,
-        &mut materials,
-    );
-    if first < pairs.len() {
-        commands.insert_resource(PrewarmQueue(pairs[first..].to_vec()));
+    if crate::saber_capsule::enabled() && !pairs.iter().any(|pair| pair == "capsule") {
+        pairs.push("capsule".into());
     }
-    let mut camera = commands.spawn((
-        crate::scene::camera_view(),
-        Camera {
-            // Render before the main menu's 3D backdrop (`order: -5`) and UI
-            // (`order: 0`) so prewarming during desktop menu never clears over them.
-            order: -10,
-            ..default()
-        },
-        RenderLayers::layer(LAYER),
-    ));
-    if let Some(target) = screen.iter().flatten().next() {
-        camera.insert(target.clone());
-    }
-    crate::scene::attach_camera_features(&mut camera, &features);
-    spawned.push(camera.id());
-    let camera_key = features.pipeline_key();
-    commands.insert_resource(Warmup::begin(
+    let target = screen.iter().flatten().next().cloned();
+    let stands = PrewarmStands {
+        commands: &mut commands,
+        meshes: &mut meshes,
+        bindposes: &mut bindposes,
+        materials: &mut materials,
+    };
+    stands.begin(
         &compiled,
-        spawned,
-        "pipeline pre-warm (loading)",
-        false,
-        camera_key,
+        &features,
+        target,
+        module,
         pairs,
-    ));
+        true,
+        "pipeline pre-warm (loading)",
+    );
+}
+
+/// The camera of an install's pipeline pre-warm (`prewarm_install`). It is
+/// not one of the scene's cameras (`lifecycle_view::SceneCamera`), so the
+/// views that place, rest or read the scene's camera leave it alone while
+/// the area left is still drawn. A session's pre-warm (`prewarm`) begins
+/// before the session's first scene exists, and its camera stays among the
+/// scene's cameras. The views that keep the cameras' features in step with
+/// the settings and the scene then keep its features in step too. Without
+/// that, the first warm-up of a run compiled 35 more pipelines.
+#[derive(Component)]
+pub(crate) struct PrewarmCamera;
+
+/// What `prewarm` and `prewarm_install` draw their stand-ins with.
+struct PrewarmStands<'a, 'w, 's, 'm> {
+    commands: &'a mut Commands<'w, 's>,
+    meshes: &'a mut Assets<Mesh>,
+    bindposes: &'a mut Assets<SkinnedMeshInverseBindposes>,
+    materials: &'a mut WarmMaterials<'m>,
+}
+
+impl PrewarmStands<'_, '_, '_, '_> {
+    /// Draws `pairs` through a camera of their own that carries the scene's
+    /// camera features and draws into `target` (none: the window). The
+    /// first `PREWARM_BATCH` pairs are drawn now, and `prewarm_more` draws
+    /// the rest, a batch a frame. `module` is the module the pairs are
+    /// remembered for. Returns the camera.
+    #[allow(clippy::too_many_arguments)]
+    fn begin(
+        self,
+        compiled: &Compiled,
+        features: &crate::scene::SceneCameraFeatures,
+        target: Option<RenderTarget>,
+        module: Option<String>,
+        pairs: Vec<String>,
+        include_ui: bool,
+        phase: &'static str,
+    ) -> Entity {
+        let first = pairs.len().min(PREWARM_BATCH);
+        let mut spawned = spawn_pair_stand_ins(
+            self.commands,
+            &pairs[..first],
+            include_ui,
+            self.meshes,
+            self.bindposes,
+            self.materials,
+        );
+        if first < pairs.len() {
+            self.commands
+                .insert_resource(PrewarmQueue(pairs[first..].to_vec()));
+        }
+        let mut camera = self.commands.spawn((
+            crate::scene::camera_view(),
+            Camera {
+                // Render before the main menu's 3D backdrop (`order: -5`),
+                // the scene's cameras and the UI (`order: 0`), so that a
+                // pre-warm never clears over them.
+                order: -10,
+                ..default()
+            },
+            RenderLayers::layer(LAYER),
+        ));
+        if let Some(target) = target {
+            camera.insert(target);
+        }
+        crate::scene::attach_camera_features(&mut camera, features);
+        let camera = camera.id();
+        spawned.push(camera);
+        let mut warmup = Warmup::begin(
+            compiled,
+            spawned,
+            phase,
+            false,
+            features.pipeline_key(),
+            pairs,
+        );
+        warmup.module = module;
+        self.commands.insert_resource(warmup);
+        camera
+    }
+}
+
+/// While a module installs during play (an area change, or a save loaded in
+/// play), the pairs remembered for it that this run has not drawn yet are
+/// drawn behind the loading screen, as `prewarm` draws a session's. The
+/// module is planned on a thread of its own for 200 to 350 ms, and the
+/// render thread has little else to do meanwhile. On macOS the render
+/// thread compiles each new pipeline before its frame ends: an area's took
+/// 50 to 160 ms after its scene was spawned, and the loading screen waited
+/// for them. The scene's warm-up (`start`) now finds them compiled. The
+/// camera draws where the scene's cameras draw, with their features, so
+/// that its pipelines are the ones the scene's meshes ask for.
+#[allow(clippy::too_many_arguments)]
+fn prewarm_install(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    mut materials: WarmMaterials,
+    loading: Res<crate::sim_host::Loading>,
+    scene_cameras: Query<Option<&RenderTarget>, With<crate::scene::FlyCamera>>,
+    (compiled, warmup, warmed): (Option<Res<Compiled>>, Option<Res<Warmup>>, Res<WarmedSet>),
+    features: crate::scene::SceneCameraFeatures,
+    mut seen: Local<Option<Instant>>,
+) {
+    // A new install under way: started, not committed yet.
+    let Some(started) = loading
+        .started
+        .filter(|_| loading.active && loading.committed.is_none())
+    else {
+        return;
+    };
+    if *seen == Some(started) {
+        return;
+    }
+    // With DLSS or FSR the pre-warm waits until the loading screen covers
+    // the area left, 150 ms into the install. Its camera then cannot show in
+    // the frames the player sees.
+    if features.vendor_upscaler() && !crate::lifecycle_view::screen_up(&loading) {
+        return;
+    }
+    *seen = Some(started);
+    // Only once a scene was warmed with the cameras the next one will have;
+    // a session's first scene has `prewarm`.
+    let Some(compiled) = compiled else {
+        return;
+    };
+    let camera_key = features.pipeline_key();
+    if warmup.is_some() || !warmed.scene_warmed || warmed.camera_key != Some(camera_key) {
+        return;
+    }
+    let Some(store) = store::Store::open() else {
+        return;
+    };
+    let pairs: Vec<String> = remembered_pairs(&store, &loading.module)
+        .into_iter()
+        .filter(|pair| !warmed.lines.contains(pair))
+        .collect();
+    info!(
+        target: "pipelines",
+        module = %loading.module,
+        pairs = pairs.len(),
+        "pipeline pre-warm (install): the module's remembered pairs not drawn yet"
+    );
+    let Some(target) = scene_cameras.iter().next().filter(|_| !pairs.is_empty()) else {
+        return;
+    };
+    let target = target.cloned();
+    let stands = PrewarmStands {
+        commands: &mut commands,
+        meshes: &mut meshes,
+        bindposes: &mut bindposes,
+        materials: &mut materials,
+    };
+    let camera = stands.begin(
+        &compiled,
+        &features,
+        target,
+        Some(loading.module.clone()),
+        pairs,
+        false,
+        "pipeline pre-warm (install)",
+    );
+    commands.entity(camera).insert(PrewarmCamera);
 }
 
 /// Verifies every `CORE_PAIRS` entry parses through `spawn_pair_stand_ins` and
@@ -1571,6 +1820,7 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
     world.init_resource::<Assets<RefractionMaterial>>();
     world.init_resource::<Assets<GrassMaterial>>();
     world.init_resource::<Assets<GlowMaterial>>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
 
     let pairs: Vec<String> = CORE_PAIRS.iter().map(|s| (*s).to_string()).collect();
     type StandInParams<'w, 's> = (
@@ -1609,15 +1859,17 @@ pub(crate) fn core_pairs_probe() -> Result<String, String> {
         let mat = materials
             .get(&handle.0)
             .ok_or_else(|| format!("missing material asset for {line}"))?;
+        // The word "odyssey", the surface, the flags, then the shape's three words.
+        let words = ODYSSEY_FLAGS + 5;
         let shape = line
             .split_whitespace()
-            .skip(14)
+            .skip(ODYSSEY_FLAGS + 2)
             .collect::<Vec<_>>()
             .join(" ");
         let round_trip = format_odyssey_pair(mat.warmup_spec(), &shape);
         let mut round_trip_words: Vec<_> = round_trip.split_whitespace().collect();
         let mut line_words: Vec<_> = line.split_whitespace().collect();
-        if round_trip_words.len() != 17 || line_words.len() != 17 {
+        if round_trip_words.len() != words || line_words.len() != words {
             return Err(format!("token count mismatch: {round_trip:?} vs {line:?}"));
         }
         // `WarmupSpec::cut` only applies to `Opaque | Mask(_)` (`warmup_spec`).

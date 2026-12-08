@@ -38,11 +38,27 @@ const OCCLUSION_RAMP_MS: f32 = 300.0;
 /// Surfaces within this distance (metres) of a sound's origin do not occlude it.
 const OCCLUSION_SKIN_M: f32 = 0.20;
 
-/// Per-loop smoothed occlusion factors keyed by `(sound_name, decimetre_pos)`.
+/// The size (metres) of the cells that listeners and loops are put in for
+/// keeping traced lines (`HoldOcclusion::ray_cache`).
+const RAY_CELL_M: f32 = 0.15;
+/// The most traced lines kept. Past it they are all traced again.
+const MOST_RAYS: usize = 256;
+
+/// Each loop's gain between clear and muffled, eased over
+/// `OCCLUSION_RAMP_MS`, by the loop's name and place to the decimetre. The
+/// lines traced from the listener to the loops are kept by each loop's cell
+/// (`RAY_CELL_M`) while the listener stays in its cell and the doors stay
+/// as they were, so a loop that stands still is not traced every frame.
 #[derive(Default)]
 struct HoldOcclusion {
     gains: BTreeMap<(String, [i32; 3]), f32>,
     last_ms: Option<f64>,
+    /// The doors' states and the listener's cell the kept lines were traced
+    /// with.
+    last_doors: Option<Vec<u8>>,
+    last_listener: Option<[i32; 3]>,
+    /// Whether the line to each loop's cell is blocked.
+    ray_cache: BTreeMap<[i32; 3], bool>,
 }
 
 impl HoldOcclusion {
@@ -57,9 +73,34 @@ impl HoldOcclusion {
         )
     }
 
+    /// The cell (`RAY_CELL_M`) a place (metres) is in.
+    fn cell(at: [f32; 3]) -> [i32; 3] {
+        at.map(|x| (x / RAY_CELL_M).round() as i32)
+    }
+
+    /// Forgets the traced lines when the listener (metres) has left its
+    /// cell, when a door has opened or shut, or when more than `MOST_RAYS`
+    /// are kept, so loops that keep moving cannot pile them up.
+    fn begin_frame(&mut self, listener_m: Option<[f32; 3]>, doors: Option<&[u8]>) {
+        let q = listener_m.map(Self::cell);
+        let doors_same = match (&self.last_doors, doors) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.as_slice() == b,
+            _ => false,
+        };
+        if self.last_listener != q || !doors_same || self.ray_cache.len() > MOST_RAYS {
+            self.ray_cache.clear();
+            self.last_listener = q;
+            self.last_doors = doors.map(<[u8]>::to_vec);
+        }
+    }
+
     fn clear(&mut self) {
         self.gains.clear();
         self.last_ms = None;
+        self.last_doors = None;
+        self.last_listener = None;
+        self.ray_cache.clear();
     }
 
     fn dt_ms(&mut self, now_ms: f64, jumped: bool) -> f32 {
@@ -135,16 +176,20 @@ pub fn load(
 ) -> Bank {
     let mut bank = Bank::default();
     let store = Store::open();
-    let names: BTreeSet<String> = names
+    let names: Vec<String> = names
         .into_iter()
         .map(|name| name.as_ref().to_ascii_lowercase())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
         .collect();
-    for name in names {
-        let bytes = files.read(&name).or_else(|| {
+    let clips = session::load_map(&names, |name| {
+        let bytes = files.read(name).or_else(|| {
             let stem = name.strip_suffix(".wav")?;
             files.read(&format!("{stem}.mp3"))
         });
-        let clip = bytes.map(|bytes| decoded(store.as_ref(), &bytes));
+        bytes.map(|bytes| decoded(store.as_ref(), &bytes))
+    });
+    for (name, clip) in names.into_iter().zip(clips) {
         bank.put(name, clip);
     }
     if !bank.not_read.is_empty() {
@@ -172,10 +217,12 @@ impl Bank {
         notes: &mut Vec<String>,
     ) {
         let lost = self.not_read.len();
-        for resref in resrefs {
-            let clip = resolver
+        let clips = session::load_map(resrefs, |resref| {
+            resolver
                 .and_then(|r| kotor_file(r, resref))
-                .map(|bytes| Clip::kotor(&bytes));
+                .map(|bytes| Clip::kotor(&bytes))
+        });
+        for (resref, clip) in resrefs.iter().zip(clips) {
             self.put(format!("k1/{}", resref.to_ascii_lowercase()), clip);
         }
         if self.not_read.len() > lost {
@@ -770,19 +817,25 @@ fn mix(
         mixing.cued.push_back((now as f32, name));
     }
     let mut active_holds = BTreeSet::new();
+    mixing
+        .occlusion
+        .begin_frame(listener_eye_m, doors.as_deref());
     for hold in loops.0.drain(..) {
         match mixing.bank.clips.get(&hold.name) {
             Some(clip) => {
-                let muffle = matches!(
-                    (&swap, listener_eye_m),
-                    (Some(_), Some(_))
-                        if !matches!(hold.falloff, Falloff::Everywhere | Falloff::Unplaced)
-                ) && occluded(
-                    &swap.as_ref().expect("checked").level,
-                    doors.as_deref(),
-                    listener_eye_m.expect("checked"),
-                    (hold.at * UNIT).to_array(),
-                );
+                let muffle = match (&swap, listener_eye_m) {
+                    (Some(swap), Some(listener))
+                        if !matches!(hold.falloff, Falloff::Everywhere | Falloff::Unplaced) =>
+                    {
+                        let at = (hold.at * UNIT).to_array();
+                        *(mixing.occlusion.ray_cache)
+                            .entry(HoldOcclusion::cell(at))
+                            .or_insert_with(|| {
+                                occluded(&swap.level, doors.as_deref(), listener, at)
+                            })
+                    }
+                    _ => false,
+                };
                 let key = HoldOcclusion::key(&hold.name, hold.at);
                 active_holds.insert(key.clone());
                 let factor = mixing.occlusion.step(key, muffle, dt_ms);
@@ -870,10 +923,27 @@ pub(crate) fn occlusion_probe() -> Result<String, String> {
     let full = tracker.step(key, true, OCCLUSION_RAMP_MS / 2.0);
     let full_ok = (full - MUFFLED).abs() < 1e-6;
 
+    // Verify ray_cache retains entries while listener/doors stay fixed and
+    // clears on listener movement (>15 cm) or door state change.
+    tracker.begin_frame(Some(left), shut_states.as_deref());
+    let q_right = HoldOcclusion::cell(right);
+    tracker.ray_cache.insert(q_right, true);
+    tracker.begin_frame(Some(left), shut_states.as_deref());
+    let cache_kept = tracker.ray_cache.get(&q_right) == Some(&true);
+    tracker.begin_frame(Some(left), open_states.as_deref());
+    let cache_cleared_doors = tracker.ray_cache.is_empty();
+    tracker.ray_cache.insert(q_right, false);
+    tracker.begin_frame(
+        Some([left[0] + 1.0, left[1], left[2]]),
+        open_states.as_deref(),
+    );
+    let cache_cleared_move = tracker.ray_cache.is_empty();
+    let cache_ok = cache_kept && cache_cleared_doors && cache_cleared_move;
+
     sim::probe::check(
-        shut_blocked && open_clear && side_clear && start_ok && half_ok && full_ok,
+        shut_blocked && open_clear && side_clear && start_ok && half_ok && full_ok && cache_ok,
         format!(
-            "shut={shut_blocked}, open={open_clear}, side={side_clear}, ramp=({start_ok},{half:.3},{full:.3})"
+            "shut={shut_blocked}, open={open_clear}, side={side_clear}, ramp=({start_ok},{half:.3},{full:.3}), cache={cache_ok}"
         ),
     )
 }

@@ -464,3 +464,69 @@ pub(super) fn all() -> Vec<Check> {
         }),
     ]
 }
+
+/// A read list that shows whole lines only (`ListView::whole_lines`), such
+/// as the graphics menu's description, cuts no line through at its foot,
+/// where the same list without it does.
+pub(super) fn whole_lines() -> Vec<Check> {
+    let mut fake = Fake::new();
+    // Letters 8 wide and 16 high, on lines 18 apart, so that a list 50
+    // high cuts its third line through.
+    fake.font = Arc::new(Font {
+        texture: "grid".into(),
+        glyphs: vec![
+            asset_odyssey::font::Glyph {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                height: 16.0,
+            };
+            256
+        ],
+        height: 16.0,
+        spacing_r: 1.0,
+        spacing_b: 2.0,
+    });
+    let mut painter = Painter::new(&mut fake, Palette::K1);
+    let mut list = button("LB_DESC", [0, 0, 100, 50], b"");
+    list.kind = Kind::ListBox;
+    list.proto = Some(Box::new(Control {
+        kind: Kind::Label,
+        ..button("PROTOITEM", [0, 0, 100, 18], b"")
+    }));
+    // The glyphs that reach past the list's cut, and those cut through
+    // by it.
+    let mut cut = |whole_lines: bool| {
+        let state = ControlState {
+            list: Some(crate::paint::ListView {
+                rows: vec![crate::paint::Row {
+                    text: vec![b'a'; 2000],
+                    ..crate::paint::Row::default()
+                }],
+                fit: true,
+                whole_lines,
+                ..crate::paint::ListView::default()
+            }),
+            ..ControlState::default()
+        };
+        let mut out = DrawList::default();
+        painter.control(&list, &state, &mut out);
+        out.quads
+            .iter()
+            .filter_map(|quad| {
+                let clip = quad.clip?;
+                let (top, bottom, end) =
+                    (quad.rect[1], quad.rect[1] + quad.rect[3], clip[1] + clip[3]);
+                (top < end - 0.01 && bottom > end + 0.01).then_some(top)
+            })
+            .count()
+    };
+    let (plain, whole) = (cut(false), cut(true));
+    vec![check(
+        "whole_lines",
+        expect(
+            &format!("{plain} glyphs cut through without whole lines, {whole} with them"),
+            plain > 0 && whole == 0,
+        )
+        .map(|()| format!("{plain} glyphs cut through without whole lines, none with them")),
+    )]
+}

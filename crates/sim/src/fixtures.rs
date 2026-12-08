@@ -187,6 +187,24 @@ fn fill(save: &mut Save, ground: &Level) {
     // The proving ground has no stance sets. A made-up one gives a later
     // build a save that names a set to read.
     save.stances.push(("fixture_set".into(), [7; 32]));
+    if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
+        snapshot
+            .mod_components
+            .push(crate::components::ComponentSection {
+                mod_id: "fixture-mod".into(),
+                component_id: "synced".into(),
+                size: crate::hooks::ComponentSize::Fixed(4),
+                rows: vec![(first_id, vec![1, 2, 3, 4])],
+            });
+        snapshot
+            .authority_components
+            .push(crate::components::ComponentSection {
+                mod_id: "fixture-mod".into(),
+                component_id: "secret".into(),
+                size: crate::hooks::ComponentSize::Variable(16),
+                rows: vec![(first_id, vec![5, 6])],
+            });
+    }
 
     let script = &mut save.script;
     script.numbers.insert("K_FIXTURE_NUMBER".into(), 7);
@@ -281,6 +299,32 @@ fn fill(save: &mut Save, ground: &Level) {
             template_data: Some(crate::pack::creature_bytes(&facts).into()),
         },
     );
+}
+
+/// The kitchen sink `sink` as v0.25.0-rc.2 saved a game that it had loaded
+/// from v0.25.0-rc.1, and the template its companion should have once that
+/// save is loaded. The companion's template has a sheet, written in the
+/// layout from before the Wrist Launcher's item slot, but the save is
+/// written with this build's versions. rc.2 left such templates as they
+/// were, then could not read them back (`migrate::save`).
+pub fn resaved_companion(sink: &Save) -> (Vec<u8>, Vec<u8>) {
+    let mut save = sink.clone();
+    let npc = save
+        .script
+        .party
+        .available
+        .get_mut(&0)
+        .expect("the kitchen sink keeps a companion");
+    let bytes = npc.template_data.as_deref().expect("its template");
+    let mut facts = crate::pack::creature_of(bytes, crate::wire::Versions::THIS_BUILD)
+        .expect("its template reads");
+    facts.sheet = Some(crate::combat::sheet::Sheet::dev_soldier());
+    let before = crate::wire::Versions {
+        snapshot: crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05.1 - 1,
+        ..crate::wire::Versions::THIS_BUILD
+    };
+    npc.template_data = Some(crate::pack::creature_bytes_as(&facts, before).into());
+    (save.encode(), crate::pack::creature_bytes(&facts))
 }
 
 /// The module the kitchen sink left before the proving ground, kept in its
@@ -411,13 +455,17 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         shared: _,
         authority: _,
         next_id: _,
+        next_cell: _,
+        mod_components: _,
+        authority_components: _,
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id,
+        targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id, next_cell,
+        mod_components, authority_components,
     );
     let State {
         numbers: _,

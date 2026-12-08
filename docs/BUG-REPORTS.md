@@ -39,6 +39,7 @@ What a zip holds:
 | `data.txt` | a digest of each recorded module's data, to tell another edition or a mod |
 | `now.kjkv` | the game as it was, like a save: your characters' names are in it |
 | `settings.json` | your settings, without the install's id |
+| `performance.txt` | how fast the game drew its frames in the 5 seconds before you pressed F12. It also gives how long the main thread, the render thread and the graphics card took for each frame, how much memory the graphics card has, whether ReShade draws effects, and the frame rate limit, v-sync and anti-aliasing the game used |
 | `dropped.txt` | when the zip would pass GitHub's 25 MB, which recordings were left out |
 
 Every text has your home folder, user name and computer name taken out. No

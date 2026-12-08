@@ -83,7 +83,7 @@ pub use history::REWIND_MS;
 pub(crate) mod covert;
 mod minds;
 #[cfg(feature = "probes")]
-pub use minds::{battle_ring_probes, probes as minds_probes};
+pub use minds::{battle_ring_probes, probes as minds_probes, tactic_probes};
 #[cfg(feature = "probes")]
 #[allow(
     clippy::disallowed_methods,
@@ -209,6 +209,7 @@ mod movement;
 #[cfg(feature = "probes")]
 pub mod push_probes;
 mod shut_in;
+mod stages;
 pub(crate) mod state;
 #[cfg(feature = "probes")]
 pub mod step_down_probes;
@@ -218,6 +219,9 @@ pub(crate) use movement::*;
 #[cfg(feature = "probes")]
 pub(crate) use sabers::parries_held;
 pub use sabers::seen_cuts;
+pub use stages::{Phase, Stage};
+#[cfg(feature = "probes")]
+pub use stages::{ScheduledSystem, scheduled_systems, stage_order};
 use {bolts::*, harm::*, state::*};
 pub use {firing::*, interaction::*, level::*};
 
@@ -329,6 +333,9 @@ struct Streams {
 #[derive(Resource)]
 struct NextId(u32);
 
+#[derive(Resource)]
+struct NextCell(u32);
+
 /// The seats the session holds (`Snapshot::seats_held`): its players and
 /// its guests, a body or not.
 #[derive(Resource)]
@@ -434,6 +441,9 @@ struct Module {
     /// This is not state.
     powers_gone: Vec<String>,
     feats_gone: Vec<String>,
+    /// Warnings for mod component sections cleared on save load because the
+    /// current profile lacks or resized them (`SimWorld::components_gone`).
+    components_gone: Vec<String>,
     /// Where the party stood instead of an arrival over no floor, as it
     /// entered the module (`SimWorld::arrival_fallback`): not state.
     arrival_fallback: Option<String>,
@@ -1003,7 +1013,7 @@ impl SimWorld {
     pub fn set_saber_rules(&mut self, rules: crate::combat::saber::SaberRules) {
         let before = self.saber_rules();
         self.world.resource_mut::<Rules>().0 = rules;
-        if before.duel() != rules.duel() {
+        if before.stance_sets() != rules.stance_sets() {
             self.restance();
         }
     }
@@ -1508,6 +1518,20 @@ impl SimWorld {
         }
         self.world.resource_mut::<Inputs>().0 = input.clone();
         self.schedule.run(&mut self.world);
+        // Drop component rows for despawned entities at the end of every step
+        // (rather than inside `snapshot()`) so `advance_only` and `step` keep
+        // identical component tables and `snapshot()` remains read-only.
+        let has_components = !self
+            .world
+            .resource::<crate::components::ModComponentTables>()
+            .is_empty();
+        if has_components {
+            let mut live: Vec<SimId> = self.rows.iter(&self.world).map(|row| row.0.0).collect();
+            live.sort_unstable_by_key(|id| id.0);
+            self.world
+                .resource_mut::<crate::components::ModComponentTables>()
+                .retain_entities(|id| live.binary_search_by_key(&id.0, |e| e.0).is_ok());
+        }
     }
 }
 

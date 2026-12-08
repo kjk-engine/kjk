@@ -501,27 +501,38 @@ fn mark(
         hitboxes: &hitboxes,
         draping: draping.as_deref(),
     };
+    // Each struck body's meshes as posed now, worked out once this frame
+    // however many blades, marks and burns meet it.
+    let mut posed: BTreeMap<SimId, Vec<Posed>> = BTreeMap::new();
     for &(by, victim, _) in &state.hits {
-        let posed = world.posed_of(victim, &meshes);
-        for &(_, _, index) in wielders.0.iter().filter(|(who, ..)| *who == by) {
-            let Some(Some([hilt, tip])) = drawn.0.get(index) else {
-                continue;
-            };
-            if let Some(at) = touched(&posed, (*hilt, *tip)) {
+        let blades = (wielders.0.iter())
+            .filter(|(who, ..)| *who == by)
+            .filter_map(|&(_, _, index)| *drawn.0.get(index)?)
+            .collect::<Vec<_>>();
+        if blades.is_empty() {
+            continue;
+        }
+        let body = posed
+            .entry(victim)
+            .or_insert_with(|| world.posed_of(victim, &meshes));
+        for [hilt, tip] in blades {
+            if let Some(at) = touched(body, (hilt, tip)) {
                 wanted.push(Asked {
                     who: victim,
                     at,
-                    ray: *tip - *hilt,
+                    ray: tip - hilt,
                 });
             }
         }
     }
     for asked in wanted {
-        let posed = world.posed_of(asked.who, &meshes);
+        let body = posed
+            .entry(asked.who)
+            .or_insert_with(|| world.posed_of(asked.who, &meshes));
         lay(
             (state, &mut gone),
             (asked, None),
-            posed,
+            body,
             now,
             &mut looks,
             (&mut meshes, &mut materials),
@@ -538,8 +549,10 @@ fn mark(
         }
         let body = crate::cast::entity(presented.0.current(), hit.victim).and_then(|e| e.player);
         let aim = bolt_aim(hit.node, body.as_ref(), hit.from);
-        let posed = world.posed_of(hit.victim, &meshes);
-        let Some(at) = burn_place(&posed, &meshes, (hit.from, hit.way), aim) else {
+        let struck = posed
+            .entry(hit.victim)
+            .or_insert_with(|| world.posed_of(hit.victim, &meshes));
+        let Some(at) = burn_place(struck, &meshes, (hit.from, hit.way), aim) else {
             continue;
         };
         let asked = Asked {
@@ -551,7 +564,7 @@ fn mark(
         let laid = lay(
             (state, &mut gone),
             (asked, Some(size)),
-            posed,
+            struck,
             now,
             &mut looks,
             (&mut meshes, &mut materials),
@@ -592,35 +605,36 @@ fn mark(
         return;
     }
     // A dump's check: how far the middle of a mark's triangle is drawn off
-    // the bodies' skin (the nearest point of their nearest triangle), the
-    // most of any. A mark across a cut, run from the body to the limb, spans
-    // open air.
-    let off_skin_cm = {
-        let skin: Vec<[Vec3; 3]> = roots
-            .0
-            .values()
-            .flat_map(|&root| std::iter::once(root).chain(children.iter_descendants(root)))
-            .filter_map(|entity| {
-                let (mesh3d, _, skin, ..) = scene_meshes.get(entity).ok()?;
-                as_drawn(&world, &meshes, (entity, mesh3d, skin))
-            })
-            .flat_map(|drawn| triangles_of(&drawn))
-            .collect();
-        marks
-            .iter()
-            .filter_map(|(entity, _, _, mesh3d, skin)| {
-                as_drawn(&world, &meshes, (entity, mesh3d, skin))
-            })
-            .flat_map(|drawn| triangles_of(&drawn))
-            .map(|[a, b, c]| {
-                let middle = (a + b + c) / 3.0;
-                skin.iter()
-                    .map(|&triangle| nearest_on_triangle(middle, triangle).distance(middle))
-                    .fold(f32::MAX, f32::min)
-            })
-            .fold(0.0, f32::max)
-            * 100.0
-    };
+    // the skin of the bodies that bear marks (the nearest point of their
+    // nearest triangle), the most of any. A mark across a cut, run from the
+    // body to the limb, spans open air. Only those bodies are read, because
+    // each mark lies on its own body. The marks going this frame are left
+    // out.
+    let marked: BTreeSet<SimId> = state.laid.iter().map(|laid| laid.who).collect();
+    let skin: Vec<[Vec3; 3]> = (marked.iter())
+        .filter_map(|who| roots.0.get(who))
+        .flat_map(|&root| std::iter::once(root).chain(children.iter_descendants(root)))
+        .filter_map(|entity| {
+            let (mesh3d, _, skin, ..) = scene_meshes.get(entity).ok()?;
+            as_drawn(&world, &meshes, (entity, mesh3d, skin))
+        })
+        .flat_map(|drawn| triangles_of(&drawn))
+        .collect();
+    let off_skin_cm = marks
+        .iter()
+        .filter(|(_, mark, material, ..)| !gone.contains(&mark.0) && !dark.contains(&material.id()))
+        .filter_map(|(entity, _, _, mesh3d, skin)| {
+            as_drawn(&world, &meshes, (entity, mesh3d, skin))
+        })
+        .flat_map(|drawn| triangles_of(&drawn))
+        .map(|[a, b, c]| {
+            let middle = (a + b + c) / 3.0;
+            skin.iter()
+                .map(|&triangle| nearest_on_triangle(middle, triangle).distance(middle))
+                .fold(f32::MAX, f32::min)
+        })
+        .fold(0.0, f32::max)
+        * 100.0;
     facts.0.insert(
         "body_marks".into(),
         serde_json::json!({
@@ -931,7 +945,7 @@ fn touched(posed: &[Posed], (hilt, tip): (Vec3, Vec3)) -> Option<Vec3> {
 fn lay(
     (state, gone): (&mut State, &mut BTreeSet<u32>),
     (asked, bolt): (Asked, Option<BurnSize>),
-    posed: Vec<Posed>,
+    posed: &[Posed],
     now: f32,
     looks: &mut Looks,
     (meshes, materials): (&mut Assets<Mesh>, &mut Assets<GlowMaterial>),
@@ -1197,16 +1211,16 @@ fn head_weighted(indices: &[[u16; 4]], weights: &[[f32; 4]], head_joints: &[bool
 /// burn), a mesh that hangs under the head node is never marked, nor is a
 /// triangle with a corner that is the head's. A lightsaber's mark may reach
 /// the head.
-fn cover(
-    posed: Vec<Posed>,
+fn cover<'a>(
+    posed: &'a [Posed],
     meshes: &Assets<Mesh>,
     hit: (Vec3, Vec3),
     axes: (Vec3, Vec3),
     depth: (f32, f32),
     spare_head: bool,
-) -> Vec<(Posed, Mesh)> {
+) -> Vec<(&'a Posed, Mesh)> {
     posed
-        .into_iter()
+        .iter()
         .filter(|posed| !(spare_head && posed.head_mesh))
         .filter_map(|posed| {
             let mesh = meshes.get(&posed.mesh)?;

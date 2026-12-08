@@ -36,6 +36,7 @@ fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
 blake3.workspace = true
+lz4_flex.workspace = true
 commands.workspace = true
 console.workspace = true
 movie.workspace = true
@@ -69,7 +70,7 @@ sha2 = { version = "0.10", optional = true }
 embed-resource = "3.0.12"
 
 [features]
-default = ["probes", "steam"]
+default = ["probes", "steam", "wasm-mods"]
 # The verbs that check and measure rather than play (`kjk sim`, `kjk
 # collision`, `kjk combat`, ...; `src/verbs.rs`) and the probes they run,
 # the game's and the layers' (`game/probes`). `--no-default-features`
@@ -79,6 +80,9 @@ probes = ["game/probes", "commands/probes", "dep:original_hook", "dep:sha2"]
 steam = ["game/steam"]
 # DLSS as an anti-aliasing choice (`game/dlss`); needs NVIDIA's SDK to build.
 dlss = ["game/dlss"]
+# WASM mods (`game/wasm-mods`, docs/WASM.md). The players' build has it
+# (`cargo xtask dist`). A build without it refuses a profile with a WASM mod.
+wasm-mods = ["game/wasm-mods"]
 # FSR 3.1 as an anti-aliasing choice (`game/fsr`).
 fsr = ["game/fsr"]
 

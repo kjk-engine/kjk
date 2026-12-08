@@ -1,0 +1,56 @@
+# Force Bleed. The columns are copied from Force Wound (FORCE_POWER_WOUND),
+# the first-party hostile power that is cast at one target. The name and the
+# description are the mod's own lines in text/strings.toml.
+[[records]]
+record = "tsl:2da/spells/SITH_BLEED"
+
+[records.fields]
+name = "@sith-bleed.name"
+spelldesc = "@sith-bleed.description"
+forcepoints = "25"
+goodevil = "E"
+usertype = "1"
+prerequisites = { ref_row = "spells:FORCE_POWER_WOUND" }
+guardian = "6"
+consular = "6"
+sentinel = "6"
+weapmstr = "6"
+jedimaster = "6"
+watchman = "6"
+marauder = "6"
+sithlord = "6"
+assassin = "6"
+inate = "0"
+maxcr = "3"
+category = "0x1301"
+range = "M"
+iconresref = "ip_plague"
+impactscript = "sith_bleed"
+conjtime = "170"
+conjanim = "hand"
+castanim = "self"
+casttime = "1330"
+casthandvisual = "v_con_dark"
+castsound = "v_useforce"
+catchtime = "0"
+proj = "0"
+itemimmunity = "0"
+forcehostile = "2"
+forcepriority = "0"
+dark_recom = "13"
+light_recom = "56"
+exclusion = "0x02"
+requireitemmask = "0x0000"
+forbiditemmask = "0x0000"
+pips = "1"
+hostilesetting = "1"
+formmask = "0x19"
+
+# The icon a bleeding target shows. It reuses Force Plague's icon.
+[[records]]
+record = "tsl:2da/effecticon/SITH_BLEED"
+
+[records.fields]
+iconresref = "ip_plague"
+good = "0"
+priority = "71"

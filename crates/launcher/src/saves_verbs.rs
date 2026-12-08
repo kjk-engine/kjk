@@ -439,6 +439,7 @@ fn restored_story(
         module: story.place.module.clone(),
         digest: [0; 32],
         players: seats,
+        cell: sim::CellId(0),
     };
     let level = installers
         .module(discovery, &place, seats)

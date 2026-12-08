@@ -75,6 +75,8 @@ pub mod xp;
 pub use actions::DOOR_REACH;
 #[cfg(feature = "probes")]
 pub(crate) use engine::MOVE_TO_LOCATION_RANGE;
+#[cfg(feature = "probes")]
+pub(crate) use engine::chooser_casts;
 pub(crate) use engine::immune_effect;
 pub use engine::{CONVERSATION_RANGE, bound};
 pub use engine::{last, local};
@@ -809,6 +811,11 @@ pub struct Library {
     /// save-game remapping across mod load-order changes (not part of the level digest).
     power_labels: Vec<(u16, String)>,
     feat_labels: Vec<(u16, String)>,
+    /// The power shapes that mods give their own `spells.2da` rows
+    /// (`with_shapes`).
+    shapes: crate::combat::force::Shapes,
+    /// The lightsaber styles that mods declare (`with_styles`).
+    styles: crate::combat::saber::styles::ModStyles,
 }
 
 /// A script library's digest, and the digests of parts of it. A co-op
@@ -985,7 +992,55 @@ impl Library {
             untalked: [0; 32],
             power_labels: Vec::new(),
             feat_labels: Vec::new(),
+            shapes: crate::combat::force::Shapes::new(),
+            styles: crate::combat::saber::styles::ModStyles::new(),
         }
+    }
+
+    /// The power shapes that mods give their own `spells.2da` rows, in the
+    /// digest when there are any. Two co-op peers whose mods shape rows
+    /// differently therefore have different level digests.
+    pub fn with_shapes(mut self, shapes: crate::combat::force::Shapes) -> Library {
+        if shapes.is_empty() {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"shapes");
+        for &(row, power, level) in shapes.rows() {
+            hasher.update(&row.to_le_bytes());
+            hasher.update(crate::combat::force::shape_name(power).as_bytes());
+            hasher.update(&[0, level]);
+        }
+        self.shapes = shapes;
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// The power shapes that mods give their own `spells.2da` rows
+    /// (`with_shapes`).
+    pub fn shapes(&self) -> &crate::combat::force::Shapes {
+        &self.shapes
+    }
+
+    /// The lightsaber styles that mods declare, in the digest when there
+    /// are any. Two co-op peers whose mods declare different styles
+    /// therefore have different level digests.
+    pub fn with_styles(mut self, styles: crate::combat::saber::styles::ModStyles) -> Library {
+        if styles.is_empty() {
+            return self;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        styles.digest(&mut hasher);
+        self.styles = styles;
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// The lightsaber styles that mods declare (`with_styles`).
+    pub fn styles(&self) -> &crate::combat::saber::styles::ModStyles {
+        &self.styles
     }
 
     /// Attaches canonical `spells.2da` and `feat.2da` row labels for save
@@ -2735,14 +2790,15 @@ pub(crate) fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Shee
 }
 
 /// Whether the object `made` starts hidden: the latest `EnableRendering` a
-/// script called on it in the step that made it hid it. The object is put in
-/// the world after the step's changes, so it would miss the change otherwise.
+/// script called on it in the step that made it, or else its template's
+/// `WillNotRender`. The object is put in the world after the step's changes,
+/// so it would miss the change otherwise.
 pub(crate) fn made_hidden(made: &Made, changes: &[Change]) -> bool {
     last_change(changes, |change| match *change {
         Change::Render { who, enabled } if who == made.id => Some(!enabled),
         _ => None,
     })
-    .unwrap_or(false)
+    .unwrap_or(made.facts.will_not_render)
 }
 
 /// A faction set at run time (`None`: the sheet's) after a creature joins
@@ -3377,6 +3433,22 @@ impl Step<'_> {
                 || self.view.thing(who).is_none()
                     && !self.state.items.contains_key(&who.0)
                     && !self.out.made.iter().any(|made| made.id == who))
+    }
+
+    /// Whether any non-AI story work is still queued to run (delayed commands,
+    /// pending scripts, or queued conversations / story code actions), so an
+    /// unlocked covering fade may still be lifted by it.
+    pub(super) fn story_work_pending(&self) -> bool {
+        self.state.pending.iter().any(|p| !p.ai)
+            || self.state.delayed.iter().any(|d| !d.ai)
+            || self.state.actions.values().any(|queue| {
+                queue.iter().any(|queued| {
+                    matches!(
+                        queued.action,
+                        Action::Converse { .. } | Action::Code { ai: false, .. }
+                    )
+                })
+            })
     }
 
     /// A player closed the party selection screen (`View::chosen`): the
@@ -4348,8 +4420,8 @@ impl Step<'_> {
         let talent = self.library.spell(row);
         let ms = talent.cast_ms;
         if starting {
-            let able =
-                thing.character.is_some() && (cheat || engine::can_cast(self.view, thing, row));
+            let able = thing.character.is_some()
+                && (cheat || engine::can_cast(self.view, thing, row, self.library));
             // Both executables' cast action ends at once when the items
             // worn bar the power, a cheat's too; the AI picks such a power
             // as it would any other (`ModuleData::power_barred`).
@@ -4400,7 +4472,9 @@ impl Step<'_> {
             {
                 *fake = true;
             }
-            if let Some(cost) = engine::cast_cost(self.view, thing, row).filter(|_| !cheat) {
+            if let Some(cost) =
+                engine::cast_cost(self.view, thing, row, self.library).filter(|_| !cheat)
+            {
                 self.out.changes.push(Change::Pay { who, cost });
             }
             let (object, at) = match target {
@@ -4706,13 +4780,29 @@ impl Step<'_> {
                     .insert((pending.caller.0, last::PATTERN), bits);
             }
             let entered = hooked(Hook::Enter);
+            let exited = hooked(Hook::Exit);
+            let clicked = hooked(Hook::Click);
+            if pending.perception == 0
+                && let Some(who) = pending.entering
+            {
+                let caller = pending.caller.0;
+                if entered {
+                    self.state.last.insert((caller, last::ENTERED), who.0);
+                }
+                if exited {
+                    self.state.last.insert((caller, last::EXITED), who.0);
+                }
+                if clicked {
+                    self.state.last.insert((caller, last::CLICKED), who.0);
+                }
+            }
             let on_enter = kind == Some(ObjectKind::Trigger) && entered;
             let cue = pending.entering.filter(|_| on_enter).map(|entering| Cue {
                 trigger: pending.caller,
                 entering,
             });
             let comings = matches!(kind, Some(ObjectKind::Trigger | ObjectKind::Encounter))
-                && (entered || hooked(Hook::Exit));
+                && (entered || exited);
             let guest = pending
                 .entering
                 .filter(|&body| comings && self.view.guest_companion(&self.state.party, body));
@@ -5067,6 +5157,7 @@ pub fn run_due_with_rules(
         .map(|delayed| delayed.order)
         .collect();
     let destroyed_before = step.out.destroyed.len();
+    let mut dropped_story_delayed = false;
     while step.runs < RUNS_PER_STEP {
         let Some(due) = step.state.next_due(view.now_ms) else {
             break;
@@ -5076,12 +5167,31 @@ pub fn run_due_with_rules(
                 && step.out.destroyed[destroyed_before..].contains(&due.caller)
         };
         if step.gone(due.caller) && !due_before_destroyed() {
+            dropped_story_delayed |= !due.ai;
             continue;
         }
         step.run_delayed(&due);
     }
     step.advance();
     dialogue::advance(&mut step);
+    // QUIRKS.md Q-0767: if a destroyed caller dropped a non-AI delayed command
+    // (for example a cutscene NPC destroyed before its delayed `SetGlobalFadeIn`
+    // fired) and no conversations, transitions, or story work remain, lift any
+    // unlocked covering fade so the player is not stranded on a black screen.
+    if dropped_story_delayed
+        && !step.out.lost
+        && step.out.new_module.is_none()
+        && step.out.world_fade_in(view) == crate::snapshot::WorldFadeIn::Done
+        && step.state.talk.conversations.is_empty()
+        && step.state.talk.asked.is_empty()
+        && !step.story_work_pending()
+        && let Some(fade) = step.out.fade(view).filter(|fade| fade.out && !fade.locked)
+    {
+        step.out.fade = Some(fade.lifted(view.now_ms));
+        step.report.line(
+            "lifted orphaned fade after destroyed caller dropped delayed command".to_string(),
+        );
+    }
     pazaak::leaving_module(&mut step);
     pazaak::engaged_stop_watching(&mut step);
     step.levels();

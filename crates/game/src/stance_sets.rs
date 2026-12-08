@@ -137,7 +137,7 @@ pub fn wishes(
     let Some(sets) = level
         .anims()
         .stances()
-        .filter(|sets| snapshot.saber_rules.duel() && !sets.is_empty())
+        .filter(|sets| snapshot.saber_rules.stance_sets() && !sets.is_empty())
     else {
         return Vec::new();
     };

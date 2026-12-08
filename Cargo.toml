@@ -1,9 +1,12 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
-# Crates of others that kjk builds with a change. They are listed in
-# third_party/README.md and are not part of the workspace.
-exclude = ["third_party/*"]
+# The WASM test guests are a workspace of their own, built for
+# `wasm32-unknown-unknown` by the approved test `phase2a3_wasm_host`.
+# Crates of others that kjk builds with a change live under
+# `third_party/*`; they are listed in third_party/README.md and are not
+# part of the workspace.
+exclude = ["crates/wasm_host/guests", "third_party/*"]
 
 [workspace.package]
 edition = "2024"
@@ -18,6 +21,9 @@ fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
 sim = { path = "crates/sim" }
+sim_core = { path = "crates/sim_core" }
+mod_abi = { path = "crates/mod_abi" }
+wasm_host = { path = "crates/wasm_host" }
 original_find = { path = "crates/original_find" }
 original_hook = { path = "crates/original_hook" }
 collision = { path = "crates/collision" }
@@ -37,6 +43,7 @@ edit = { path = "crates/edit" }
 game = { path = "crates/game" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
+replay_corpus = { path = "crates/replay_corpus" }
 glam = "0.33.2"
 ragdoll = { path = "crates/ragdoll" }
 loose = { path = "crates/loose" }
@@ -79,6 +86,11 @@ console = { path = "crates/console" }
 commands = { path = "crates/commands" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# A Rust parser for `approved_tests::sim_areas`. Bevy's derive macros already
+# build all three, so the lock file gains no crate.
+syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "visit-mut"] }
+proc-macro2 = { version = "1", default-features = false, features = ["span-locations"] }
+quote = { version = "1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
 tracing-chrome = "0.7"
 # The logs of the crates outside the game, which Bevy's own logger shows.
@@ -173,11 +185,16 @@ codegen-units = 16
 
 # sp-fidelity 0.3.4 with two FSR shaders changed so that naga 30 can convert
 # them to SPIR-V for Vulkan, sp-fidelity-wgpu 0.3.4 without wgpu's OpenGL
-# and WebGPU backends and with a persistent wgpu::PipelineCache, and
+# and WebGPU backends and with a persistent wgpu::PipelineCache,
 # bevy_render / bevy_shader 0.20.1 with parallel shader compilation and a
-# persistent wgpu::PipelineCache (third_party/README.md).
+# persistent wgpu::PipelineCache, and gilrs 0.11.2 / gilrs-core 0.6.8 with
+# inverted-axis SDL mappings, updated gamecontrollerdb.txt, Windows WGI
+# unfocused-reading / NonRoamableId fixes, and macOS D-pad fixes
+# (third_party/README.md).
 [patch.crates-io]
 sp-fidelity = { path = "third_party/sp-fidelity" }
 sp-fidelity-wgpu = { path = "third_party/sp-fidelity-wgpu" }
 bevy_render = { path = "third_party/bevy_render" }
 bevy_shader = { path = "third_party/bevy_shader" }
+gilrs = { path = "third_party/gilrs" }
+gilrs-core = { path = "third_party/gilrs-core" }

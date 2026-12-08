@@ -396,12 +396,12 @@ pub fn create_surfaces(
             };
             let caps = surface.get_capabilities(&render_adapter);
             let present_mode = present_mode(&window, &caps);
-            let formats = caps.formats;
+            let formats = &caps.formats;
             // For future HDR output support, we'll need to request a format that supports HDR,
             // but as of wgpu 0.15 that is not yet supported.
             // Prefer sRGB formats for surfaces, but fall back to first available format if no sRGB formats are available.
             let mut format = *formats.first().expect("No supported formats for surface");
-            for available_format in formats {
+            for &available_format in formats {
                 // Rgba8UnormSrgb and Bgra8UnormSrgb and the only sRGB formats wgpu exposes that we can use for surfaces.
                 if available_format == TextureFormat::Rgba8UnormSrgb
                     || available_format == TextureFormat::Bgra8UnormSrgb
@@ -440,6 +440,18 @@ pub fn create_surfaces(
                 color_space: wgpu::SurfaceColorSpace::Auto,
             };
 
+            info!(
+                width = configuration.width,
+                height = configuration.height,
+                format = ?configuration.format,
+                view_formats = ?configuration.view_formats,
+                present_mode = ?configuration.present_mode,
+                alpha_mode = ?configuration.alpha_mode,
+                available_present_modes = ?caps.present_modes,
+                available_formats = ?caps.formats,
+                "Configured window swapchain surface"
+            );
+
             render_device.configure_surface(&surface, &configuration);
 
             commands.entity(entity).insert(SurfaceData {
@@ -469,7 +481,41 @@ pub fn create_surfaces(
     }
 }
 
+fn env_present_mode() -> Option<wgpu::PresentMode> {
+    static PARSED: std::sync::OnceLock<Option<wgpu::PresentMode>> = std::sync::OnceLock::new();
+    *PARSED.get_or_init(|| {
+        let raw = std::env::var("KJK_PRESENT_MODE").ok()?;
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "fifo" => Some(wgpu::PresentMode::Fifo),
+            "fifo_relaxed" | "fiforelaxed" => Some(wgpu::PresentMode::FifoRelaxed),
+            "mailbox" => Some(wgpu::PresentMode::Mailbox),
+            "immediate" => Some(wgpu::PresentMode::Immediate),
+            "" => None,
+            other => {
+                warn!(value = other, "Ignoring unrecognized KJK_PRESENT_MODE");
+                None
+            }
+        }
+    })
+}
+
 fn present_mode(window: &ExtractedWindow, caps: &wgpu::SurfaceCapabilities) -> wgpu::PresentMode {
+    if let Some(forced) = env_present_mode() {
+        static LOGGED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        if caps.present_modes.contains(&forced) {
+            LOGGED.get_or_init(|| {
+                info!(present_mode = ?forced, "Using KJK_PRESENT_MODE override");
+            });
+            return forced;
+        }
+        LOGGED.get_or_init(|| {
+            warn!(
+                present_mode = ?forced,
+                available = ?caps.present_modes,
+                "KJK_PRESENT_MODE override not supported by surface; using default selection"
+            );
+        });
+    }
     let present_mode = match window.present_mode {
         PresentMode::Fifo => wgpu::PresentMode::Fifo,
         PresentMode::FifoRelaxed => wgpu::PresentMode::FifoRelaxed,

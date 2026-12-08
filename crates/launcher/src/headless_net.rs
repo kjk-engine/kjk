@@ -7,8 +7,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use kjk_game::profile::LoadedProfile;
 use kjk_game::stage::{self, Stage};
-use kjk_game::{settings::Settings, solo, world_data};
+use kjk_game::{settings::Settings, solo, world_data_with_profile};
 use net::handshake::{GameFingerprint, JoinKey, Refusal};
 use net::io::{SocketConfig, Udp};
 use net::netem::{Conditions, Netem};
@@ -34,6 +35,7 @@ pub(crate) struct HostRun<'a> {
     pub(crate) quorum: Option<u8>,
     pub(crate) aim: Option<&'a str>,
     pub(crate) password: Option<&'a str>,
+    pub(crate) profile: Option<Arc<LoadedProfile>>,
 }
 
 /// Options for [`run_bots`].
@@ -44,18 +46,25 @@ pub(crate) struct BotsRun<'a> {
     pub(crate) conditions: Conditions,
     pub(crate) bots: u8,
     pub(crate) seconds: u64,
+    pub(crate) profile: Option<Arc<LoadedProfile>>,
 }
 
 fn host_world_data(
     discovery: &Discovery,
     stage_name: &str,
+    profile: Option<&LoadedProfile>,
 ) -> Result<Vec<GameFingerprint>, String> {
     let mut games = vec![Game::JediAcademy];
     if !matches!(stage_name, "course" | "duel" | "ring" | "arena") {
         games.push(Game::Kotor1);
         games.push(Game::Kotor2);
     }
-    world_data(discovery, &games, &|_| {})
+    if let Some(loaded) = profile
+        && !games.contains(&loaded.profile.game)
+    {
+        games.push(loaded.profile.game);
+    }
+    world_data_with_profile(discovery, &games, profile, &|_| {})
 }
 
 fn percentile_ms(samples_ns: &mut [u64], pct: usize) -> f64 {
@@ -69,10 +78,15 @@ fn percentile_ms(samples_ns: &mut [u64], pct: usize) -> f64 {
 
 /// Runs a headless authoritative server at 125 Hz with zero GPU/window/audio init.
 pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
+    let active_rules = spec
+        .profile
+        .as_ref()
+        .map(|loaded| Arc::clone(&loaded.rules))
+        .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let discovery = crate::discover();
     let (anims, _) = stage::anims(&discovery);
     let anims = Arc::new(anims);
-    let stage = match Stage::named(
+    let stage = match Stage::named_with_profile(
         &discovery,
         spec.stage,
         spec.arrive,
@@ -80,6 +94,7 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
         false,
         spec.seats,
         1,
+        spec.profile.as_deref(),
     ) {
         Ok(stage) => stage.with_sheet(spec.sheet).with_guests(spec.guests),
         Err(error) => {
@@ -87,22 +102,24 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let (mut world, announcement) = match stage.world(1) {
+    let (mut world, announcement) = match stage.world_with_rules(1, Arc::clone(&active_rules)) {
         Ok(built) => built,
         Err(error) => {
             eprintln!("world {}: {error}", spec.stage);
             return ExitCode::from(2);
         }
     };
-    let data = match host_world_data(&discovery, spec.stage) {
+    let saber_rules = Settings::load().saber_rules();
+    world.set_saber_rules(saber_rules);
+    let data = match host_world_data(&discovery, spec.stage, spec.profile.as_deref()) {
         Ok(data) => data,
         Err(error) => {
             eprintln!("world data: {error}");
             return ExitCode::from(2);
         }
     };
-    let mut credentials = solo::credentials("host", data);
-    let saber_duel = Settings::load().saber_rules().duel();
+    let mut credentials = solo::credentials_with_rules("host", data, &active_rules);
+    let saber_duel = saber_rules.stance_sets();
     let stances = world
         .level()
         .anims()
@@ -111,7 +128,7 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
     if let Some(sets) = stances {
         credentials.games.push(GameFingerprint {
             game: net::wire::STANCE_GAME.to_string(),
-            digest: sets.digest(),
+            digest: sets.base_digest(),
             groups: Vec::new(),
         });
     }
@@ -143,7 +160,7 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
             secret: solo::random_key(),
             join_key: spec.password.map(JoinKey::new),
             credentials,
-            stances: stances.map_or_else(Vec::new, |sets| sets.ids()),
+            stances: stances.map_or_else(Vec::new, |sets| sets.base_ids()),
             collision: ::session::collision().code(),
             quorum_percent: quorum,
         },
@@ -152,14 +169,28 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
     let init_snap = world.snapshot();
     server.stepped(NetTime(0), &TickInput::default(), &init_snap);
     let _ = spec.aim;
-    outln!(
-        "[headless-host] listening={} stage={} seats={} quorum={}% duration={}s",
-        bound,
-        spec.stage,
-        spec.seats,
-        quorum,
-        spec.seconds
-    );
+    match &spec.profile {
+        Some(loaded) => outln!(
+            "[headless-host] listening={} stage={} seats={} quorum={}% duration={}s profile={} mods={} hooks={} mod_styles={}",
+            bound,
+            spec.stage,
+            spec.seats,
+            quorum,
+            spec.seconds,
+            loaded.profile.name,
+            loaded.solved_mods.len(),
+            world.level().mods().is_some(),
+            world.level().styles().len(),
+        ),
+        None => outln!(
+            "[headless-host] listening={} stage={} seats={} quorum={}% duration={}s",
+            bound,
+            spec.stage,
+            spec.seats,
+            quorum,
+            spec.seconds
+        ),
+    }
 
     let tick_us = 1_000_000 / u64::from(rate.hz());
     let end_us = spec.seconds.saturating_mul(1_000_000);
@@ -408,10 +439,12 @@ struct BotState {
     final_loss_ppm: u64,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_module_cached(
     discovery: &Discovery,
     anims: &Arc<sim::motion::AnimTable>,
     cache: &mut HashMap<String, Level>,
+    profile: Option<&LoadedProfile>,
     module: &str,
     seats: u8,
     players: u8,
@@ -419,7 +452,7 @@ fn load_module_cached(
     if let Some(level) = cache.get(module) {
         return Ok(level.clone());
     }
-    let level = Stage::named(
+    let level = Stage::named_with_profile(
         discovery,
         module,
         None,
@@ -427,6 +460,7 @@ fn load_module_cached(
         false,
         seats,
         players,
+        profile,
     )?
     .level;
     cache.insert(module.to_string(), level.clone());
@@ -438,6 +472,7 @@ fn resolve_level(
     anims: &Arc<sim::motion::AnimTable>,
     presets: &[(LevelId, Level)],
     cache: &mut HashMap<String, Level>,
+    profile: Option<&LoadedProfile>,
     request: &LevelRequest,
 ) -> Result<Level, String> {
     match request {
@@ -445,10 +480,19 @@ fn resolve_level(
             .iter()
             .find(|(known, _)| known == id)
             .map(|(_, level)| level.clone())
-            .ok_or_else(|| format!("unknown stage level {id:?}")),
-        LevelRequest::Module(ann) => {
-            load_module_cached(discovery, anims, cache, &ann.module, ann.seats, ann.players)
-        }
+            .map_or_else(
+                || load_module_cached(discovery, anims, cache, profile, &id.name, 1, 1),
+                Ok,
+            ),
+        LevelRequest::Module(ann) => load_module_cached(
+            discovery,
+            anims,
+            cache,
+            profile,
+            &ann.module,
+            ann.seats,
+            ann.players,
+        ),
     }
 }
 
@@ -456,12 +500,14 @@ fn resolve_install(
     discovery: &Discovery,
     anims: &Arc<sim::motion::AnimTable>,
     cache: &mut HashMap<String, Level>,
+    profile: Option<&LoadedProfile>,
     request: &InstallRequest,
 ) -> Result<Level, String> {
     load_module_cached(
         discovery,
         anims,
         cache,
+        profile,
         &request.module,
         request.seats,
         request.players,
@@ -485,16 +531,31 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let active_rules = spec
+        .profile
+        .as_ref()
+        .map(|loaded| Arc::clone(&loaded.rules))
+        .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let discovery = Arc::new(crate::discover());
     let games: Vec<Game> = discovery.installs.iter().map(|i| i.game).collect();
-    let data = match world_data(&discovery, &games, &|_| {}) {
-        Ok(data) => data,
-        Err(error) => {
-            eprintln!("world data: {error}");
-            return ExitCode::from(2);
-        }
-    };
+    let mut data =
+        match world_data_with_profile(&discovery, &games, spec.profile.as_deref(), &|_| {}) {
+            Ok(data) => data,
+            Err(error) => {
+                eprintln!("world data: {error}");
+                return ExitCode::from(2);
+            }
+        };
     let (anims, _) = stage::anims(&discovery);
+    if kjk_game::stance_sets::wanted()
+        && let Some(sets) = anims.stances().filter(|sets| !sets.is_empty())
+    {
+        data.push(GameFingerprint {
+            game: net::wire::STANCE_GAME.to_string(),
+            digest: sets.base_digest(),
+            groups: Vec::new(),
+        });
+    }
     let anims = Arc::new(anims);
     let presets = Arc::new(vec![
         {
@@ -533,6 +594,8 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
             let anims = &anims;
             let presets = &presets;
             let data = &data;
+            let active_rules = &active_rules;
+            let profile = spec.profile.as_deref();
             let conditions = spec.conditions;
             handles.push(scope.spawn(move || {
                 let mut module_cache: HashMap<String, Level> = HashMap::new();
@@ -576,7 +639,8 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                             } else {
                                 format!("{}-{}", spec.name, bot.idx)
                             };
-                            let creds = solo::credentials(&bot_name, data.clone());
+                            let creds =
+                                solo::credentials_with_rules(&bot_name, data.clone(), active_rules);
                             let nonce = 0x9e37_79b9_7f4a_7c15_u64
                                 .wrapping_add(u64::from(bot.idx) * 0xbf58_476d_1ce4_e5b9);
                             let config = ClientConfig {
@@ -590,7 +654,7 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                                 key,
                                 nonce_key: [0; 32],
                                 rebuild_beside: false,
-                                ..ClientConfig::default()
+                                rules: Arc::clone(active_rules),
                             };
                             if let Ok(client) =
                                 Client::connect(creds, Peer::Addr(server_addr), nonce, now, config)
@@ -619,13 +683,19 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                                         anims,
                                         presets,
                                         &mut module_cache,
+                                        profile,
                                         &req,
                                     );
                                     client.provide_level(now, level);
                                 }
                                 ClientEvent::Installing(req) => {
-                                    let level =
-                                        resolve_install(discovery, anims, &mut module_cache, &req);
+                                    let level = resolve_install(
+                                        discovery,
+                                        anims,
+                                        &mut module_cache,
+                                        profile,
+                                        &req,
+                                    );
                                     client.provide_level(now, level);
                                 }
                                 ClientEvent::Ended(reason) => {

@@ -1119,6 +1119,21 @@ fn workshop_subscriptions() -> Result<String, String> {
         }
         told.push(format!("{name}: {note}"));
     }
+    let reg_sample = "\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\r\n    SteamPath    REG_SZ    d:/games/steam\r\n\r\n";
+    if crate::discover::parse_reg_steam_path(reg_sample)
+        != Some(std::path::PathBuf::from("d:/games/steam"))
+    {
+        return Err("failed to parse Windows registry SteamPath".into());
+    }
+    let reg_spaced = "    SteamPath    REG_SZ    E:\\Program Files\\Steam\n";
+    if crate::discover::parse_reg_steam_path(reg_spaced)
+        != Some(std::path::PathBuf::from(r"E:\Program Files\Steam"))
+    {
+        return Err("failed to parse Windows registry SteamPath with spaces".into());
+    }
+    if crate::discover::parse_reg_steam_path("ERROR: unable to find key").is_some() {
+        return Err("invalid registry output parsed as SteamPath".into());
+    }
     Ok(told.join("; "))
 }
 

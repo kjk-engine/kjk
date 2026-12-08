@@ -56,7 +56,10 @@ const MAGIC: &[u8; 4] = b"KJKT";
 /// 26: a creature template carries its `NotReorienting`
 /// (`ObjectData::not_reorienting`). Old saves: old packs read `not_reorienting
 /// = false`; the import step writes the store's packs again.
-pub const VERSION: u32 = 26 + crate::pending::PACK;
+/// 27: a creature template carries TSL's WillNotRender
+/// (`ObjectData::will_not_render`). Old saves: old packs read `will_not_render
+/// = false`: no kept companion starts unrendered.
+pub const VERSION: u32 = 27 + crate::pending::PACK;
 
 /// The oldest version read in a save's companions' templates: v0.1.0's
 /// (`crate::since::pack`, `bumps/README.md`).
@@ -86,7 +89,7 @@ impl Templates {
         out.u32(self.creatures.len() as u32);
         for (name, facts) in &self.creatures {
             out.string(name);
-            encode_creature(facts, &mut out);
+            encode_creature(facts, &mut out, Versions::THIS_BUILD);
         }
         out.u32(self.named_items.len() as u32);
         for (name, items) in &self.named_items {
@@ -257,8 +260,14 @@ pub(crate) fn decode_item(input: &mut Reader) -> Result<ItemFacts, DecodeError> 
 /// A creature template's facts as bytes of their own (the party table
 /// keeps a companion's, `script::party::Npc::template_data`).
 pub(crate) fn creature_bytes(facts: &ObjectData) -> Vec<u8> {
+    creature_bytes_as(facts, Versions::THIS_BUILD)
+}
+
+/// `creature_bytes` as the build of `versions` wrote them: the sheet in the
+/// layout of that snapshot version (a fixture's old bytes).
+pub(crate) fn creature_bytes_as(facts: &ObjectData, versions: Versions) -> Vec<u8> {
     let mut out = Writer::default();
-    encode_creature(facts, &mut out);
+    encode_creature(facts, &mut out, versions);
     out.0
 }
 
@@ -268,9 +277,21 @@ pub(crate) fn creature_of(bytes: &[u8], versions: Versions) -> Result<ObjectData
     decode_creature(&mut Reader::new("a kept companion", bytes).with_versions(versions))
 }
 
+/// `creature_of`, failing unless the read ends on the last byte.
+pub(crate) fn whole_creature_of(
+    bytes: &[u8],
+    versions: Versions,
+) -> Result<ObjectData, DecodeError> {
+    let mut input = Reader::new("a kept companion", bytes).with_versions(versions);
+    let facts = decode_creature(&mut input)?;
+    input.finish()?;
+    Ok(facts)
+}
+
 /// A creature template: what a creature made from it has (no place, no
-/// link, no outline: those are a placement's).
-fn encode_creature(facts: &ObjectData, out: &mut Writer) {
+/// link, no outline: those are a placement's). The sheet is written in the
+/// layout of `versions`.
+fn encode_creature(facts: &ObjectData, out: &mut Writer, versions: Versions) {
     out.string(&facts.tag);
     out.string(&facts.cased_tag);
     out.string(&facts.template);
@@ -282,7 +303,7 @@ fn encode_creature(facts: &ObjectData, out: &mut Writer) {
     match &facts.sheet {
         Some(sheet) => {
             out.u8(1);
-            sheet.encode(out);
+            sheet.encode_as(out, versions);
         }
         None => out.u8(0),
     }
@@ -332,6 +353,7 @@ fn encode_creature(facts: &ObjectData, out: &mut Writer) {
     }
     out.u8(u8::from(facts.interruptable));
     out.u8(u8::from(facts.not_reorienting));
+    out.u8(u8::from(facts.will_not_render));
 }
 
 fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
@@ -443,6 +465,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
         map_note: None,
         interruptable: true,
         not_reorienting: false,
+        will_not_render: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -453,6 +476,8 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
     facts.interruptable = input.u8()? != 0;
     facts.not_reorienting =
         input.since(crate::since::pack::FIX_1003_NOT_REORIENTING) && input.u8()? != 0;
+    facts.will_not_render =
+        input.since(crate::since::pack::TRUE_SITH_ASSASSINS) && input.u8()? != 0;
     Ok(facts)
 }
 

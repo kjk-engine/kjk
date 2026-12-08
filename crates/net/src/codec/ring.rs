@@ -157,6 +157,12 @@ impl ClientRing {
         self.held.back()
     }
 
+    /// Mutable access to the newest snapshot held (for desync attribution tests).
+    #[doc(hidden)]
+    pub fn newest_mut(&mut self) -> Option<&mut Rebuilt> {
+        self.held.back_mut()
+    }
+
     /// Snapshots held.
     pub fn len(&self) -> usize {
         self.held.len()

@@ -91,15 +91,75 @@ impl SaberRules {
             })
     }
 
-    /// The Advanced rules: the block button, perfect blocks, one bar.
+    /// The Advanced rules as a whole. A site that asks one narrower question
+    /// calls the method below that names it.
     pub fn duel(self) -> bool {
         self != SaberRules::Ja
     }
 
+    /// Whether a fighter has a block button. A held block raises a guard,
+    /// turns blows and bolts, and makes the fighter's own swing harmless
+    /// (`docs/SABER-RULES.md` section 2).
+    pub fn block_button(self) -> bool {
+        self.duel()
+    }
+
+    /// Whether a block can be perfect, with its window, its parry and its
+    /// slowed world (`docs/SABER-RULES.md` section 3).
+    pub fn perfect_blocks(self) -> bool {
+        self.duel()
+    }
+
+    /// Whether every fighter has one bar of block points, which a player
+    /// reads as Stamina. Moves, blocks and kicks spend it, it refills, and a
+    /// fighter whose bar ran out is tired (`docs/SABER-RULES.md` section 1).
+    pub fn block_points(self) -> bool {
+        self.duel()
+    }
+
+    /// Whether a swing that meets a blade is decided by the exchange: the
+    /// block states, the bounces, the mishaps and a lock's super break
+    /// (`docs/SABER-RULES.md` sections 4, 5 and 8).
+    pub fn blade_exchange(self) -> bool {
+        self.duel()
+    }
+
+    /// Whether attacks follow the Advanced attack rules: fakes, the second
+    /// blade's own attack, a swing's start time, chained punches and a
+    /// broken staff (`docs/SABER-RULES.md` sections 6 and 9.1).
+    pub fn duel_attacks(self) -> bool {
+        self.duel()
+    }
+
+    /// Whether the kick key kicks with a weapon in hand and grabs work
+    /// (`docs/SABER-RULES.md` section 9.2).
+    pub fn duel_kicks(self) -> bool {
+        self.duel()
+    }
+
+    /// Whether a bolt meets a blade by the Jedi Defense feat and its arc
+    /// (`docs/SABER-RULES.md` section 7).
+    pub fn bolt_blocks(self) -> bool {
+        self.duel()
+    }
+
+    /// Whether enemies fight at the Advanced pace: chain limits, Force
+    /// powers only between exchanges, and the choice of a gun target
+    /// (`docs/SABER-RULES.md` section 10).
+    pub fn paced_enemies(self) -> bool {
+        self.duel()
+    }
+
+    /// Whether fighters with a lit blade stand, walk and guard in their
+    /// stance sets (`docs/SKELETON.md`, "Stance sets").
+    pub fn stance_sets(self) -> bool {
+        self.duel()
+    }
+
     /// Whether targeted blocks apply under these rules when the session's
-    /// flag is `flag`: only under the Advanced rules, with the flag set.
+    /// flag is `flag`: only where blocks can be perfect, with the flag set.
     pub fn targeted(self, flag: bool) -> bool {
-        self.duel() && flag
+        self.perfect_blocks() && flag
     }
 
     /// The next rules in a menu's cycle.
@@ -194,8 +254,6 @@ pub struct Duel {
     pub aimed: bool,
     /// The swing under way is an attack fake.
     pub fake: bool,
-    /// The kick key was held on the last command (it kicks on a press).
-    pub kick_held: bool,
     /// A creature's block stance (MDA): it holds its ground facing its foe.
     pub stance: bool,
     /// A scene held it on its last step (a scene's start refills it).
@@ -222,9 +280,6 @@ pub struct Duel {
     pub meditate_at: u64,
     /// When the hilt last wore.
     pub wear_at: u64,
-    /// A fighter knocked down by a kick is not knocked down by another kick
-    /// until then (`kicks::CREATURE_GUARD_MS`, `kicks::PLAYER_GUARD_MS`).
-    pub kick_guard_until: u64,
     /// Why the next reaction move plays (the duel attack speed's pace).
     pub pace: Pace,
     /// How worn the blade's hilt is.
@@ -264,7 +319,6 @@ impl Duel {
         block_held: false,
         aimed: false,
         fake: false,
-        kick_held: false,
         stance: false,
         scened: false,
         warn: false,
@@ -277,7 +331,6 @@ impl Duel {
         aimed_at: 0,
         meditate_at: 0,
         wear_at: 0,
-        kick_guard_until: 0,
         pace: Pace::Own,
         wear: 0,
         parry: 0,
@@ -297,7 +350,8 @@ impl Duel {
             self.broken,
             self.aimed,
             self.fake,
-            self.kick_held,
+            // Retired: the kick key's state is `Fighter::unarmed`'s now.
+            false,
             self.stance,
             self.scened,
         ]
@@ -314,7 +368,8 @@ impl Duel {
             self.aimed_at,
             self.meditate_at,
             self.wear_at,
-            self.kick_guard_until,
+            // Retired: the kick guard is `Fighter::unarmed`'s now.
+            0,
             self.parry_at,
             self.parry_until,
         ]
@@ -388,7 +443,7 @@ impl Duel {
             aimed_at,
             meditate_at,
             wear_at,
-            kick_guard_until,
+            _retired_kick_guard,
             parry_at,
             parry_until,
         ] = times;
@@ -436,7 +491,6 @@ impl Duel {
             broken: flag(2),
             aimed: flag(3),
             fake: flag(4),
-            kick_held: flag(5),
             stance: flag(6),
             scened: flag(7),
             perfect_until,
@@ -447,7 +501,6 @@ impl Duel {
             aimed_at,
             meditate_at,
             wear_at,
-            kick_guard_until,
             pace,
             wear,
             parry,

@@ -1,4 +1,6 @@
 [toolchain]
 channel = "1.98.1"
 components = ["rustfmt", "clippy"]
+# The WASM mods' test guests (`crates/wasm_host/guests`) build for it.
+targets = ["wasm32-unknown-unknown"]
 profile = "minimal"

@@ -501,6 +501,7 @@ pub(crate) struct Joined {
     /// net feel's samples.
     facts: serde_json::Value,
     feel: crate::net_feel::Feel,
+    logged_component_desyncs: usize,
     #[cfg(feature = "steam")]
     steam_info: Option<(Instant, Option<net::io::SteamLinkInfo>)>,
 }
@@ -574,6 +575,7 @@ pub fn install(
         frames: 0,
         facts: serde_json::Value::Null,
         feel: crate::net_feel::Feel::default(),
+        logged_component_desyncs: 0,
         #[cfg(feature = "steam")]
         steam_info: None,
     });
@@ -1068,6 +1070,30 @@ pub(crate) fn advance(
     let clock = client.clock();
     let seat = client.seat();
     drop(client);
+    for desync in stats
+        .component_desyncs
+        .iter()
+        .skip(joined.logged_component_desyncs)
+    {
+        match desync.cell {
+            Some(cell) => bevy::log::warn!(
+                target: "net",
+                "snapshot desync in mod {:?} component {:?} (cell {}, tick {})",
+                desync.mod_id,
+                desync.component_id,
+                cell.0,
+                desync.tick,
+            ),
+            None => bevy::log::warn!(
+                target: "net",
+                "snapshot desync in mod {:?} component {:?} (tick {})",
+                desync.mod_id,
+                desync.component_id,
+                desync.tick,
+            ),
+        }
+    }
+    joined.logged_component_desyncs = stats.component_desyncs.len();
     if let Some(t) = perf_lock {
         crate::perf::counter(
             "net.join",
@@ -1106,6 +1132,12 @@ pub(crate) fn advance(
             "rebuilt": stats.rebuilt,
             "keyframes": stats.keyframes,
             "check_failures": stats.check_failures,
+            "component_desyncs": stats.component_desyncs.iter().map(|d| serde_json::json!({
+                "mod": d.mod_id,
+                "component": d.component_id,
+                "cell": d.cell.map(|c| c.0),
+                "tick": d.tick,
+            })).collect::<Vec<_>>(),
             "no_baseline": stats.no_baseline,
             "other_epoch": stats.other_epoch,
             "commands": stats.commands,

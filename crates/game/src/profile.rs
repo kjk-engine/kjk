@@ -16,6 +16,8 @@ pub struct LoadedProfile {
     pub profile: Profile,
     pub base_dir: PathBuf,
     pub solved_mods: Vec<record::SolvedMod>,
+    pub inputs: session::mod_hooks::ModInputs,
+    pub components: Vec<sim::hooks::ComponentDescriptor>,
     pub rules: Arc<RuleBook>,
     pub applied_rule_files: Vec<PathBuf>,
     pub applied_rule_count: usize,
@@ -90,30 +92,34 @@ impl LoadedProfile {
         let solved =
             record::solve_order(&mod_entries, Some(profile.game)).map_err(|err| err.to_string())?;
         let solved_mods = solved.mods;
+        let inputs = session::mod_hooks::resolve_inputs(&solved_mods)?;
+        let components = session::mod_hooks::resolve_components(&solved_mods)?;
 
         // Interleave plain folders (without mod.toml) back into solved mod order
         // at their original profile_index so `rules/*.toml` precedence honors the
-        // player's profile layer order.
-        let mut ordered_rule_folders = Vec::with_capacity(plain_folders.len() + solved_mods.len());
+        // player's profile layer order. A mod's folder keeps its ID, under
+        // which its rule files may define numbers of their own (`mods.<id>.*`).
+        let mut ordered_rule_folders: Vec<(PathBuf, Option<&str>)> =
+            Vec::with_capacity(plain_folders.len() + solved_mods.len());
         let mut plain_iter = plain_folders.into_iter().peekable();
         for m in &solved_mods {
             let mod_idx = m.profile_index.unwrap_or(usize::MAX);
             while let Some(&(plain_idx, _)) = plain_iter.peek() {
                 if plain_idx < mod_idx {
-                    ordered_rule_folders.push(plain_iter.next().expect("peeked").1);
+                    ordered_rule_folders.push((plain_iter.next().expect("peeked").1, None));
                 } else {
                     break;
                 }
             }
-            ordered_rule_folders.push(m.root.clone());
+            ordered_rule_folders.push((m.root.clone(), Some(m.manifest.id.as_str())));
         }
-        ordered_rule_folders.extend(plain_iter.map(|(_, path)| path));
+        ordered_rule_folders.extend(plain_iter.map(|(_, path)| (path, None)));
 
         let mut book = RuleBook::defaults();
         let mut applied_rule_files = Vec::new();
         let mut applied_rule_count = 0usize;
 
-        for folder in ordered_rule_folders {
+        for (folder, owner) in ordered_rule_folders {
             let rules_dir = folder.join("rules");
             if !rules_dir.is_dir() {
                 continue;
@@ -133,9 +139,11 @@ impl LoadedProfile {
             for file in entries {
                 let text = fs::read_to_string(&file)
                     .map_err(|err| format!("reading mod rule overlay {}: {err}", file.display()))?;
-                let changed = book
-                    .apply_toml(&text)
-                    .map_err(|err| format!("{}: {err}", file.display()))?;
+                let changed = match owner {
+                    Some(id) => book.apply_mod_toml(&text, id),
+                    None => book.apply_toml(&text),
+                }
+                .map_err(|err| format!("{}: {err}", file.display()))?;
                 applied_rule_files.push(file);
                 applied_rule_count += changed;
             }
@@ -160,6 +168,8 @@ impl LoadedProfile {
             profile,
             base_dir,
             solved_mods,
+            inputs,
+            components,
             rules: Arc::new(book),
             applied_rule_files,
             applied_rule_count,

@@ -63,6 +63,9 @@ const WAIT_VOICE: u32 = 2;
 const WAIT_ANIMS: u32 = 4;
 /// `WaitFlags`: the line waits until its own fade (`FadeType`) is done.
 const WAIT_FADE: u32 = 8;
+/// `CameraAngle`: the line is filmed by one of the area's placed cameras
+/// (its `CameraID`).
+const PLACED_CAMERA: u32 = 6;
 /// How long a line shows before a skip may end it (ms): a skip meant for
 /// the line before, arriving late, does not end this one unseen.
 pub const SKIP_AFTER_MS: u64 = rules::dialogue::lines::SKIP_AFTER_MS;
@@ -863,7 +866,10 @@ impl Talk {
     /// The conversation `who`'s pause or resume (`ActionPauseConversation`,
     /// `ActionResumeConversation`) acts on: the one whose script called it
     /// (`talk`) where `who` takes part in it or is its PC (a guest's line
-    /// pausing `GetPCSpeaker`'s); else the one `who` takes part in.
+    /// pausing `GetPCSpeaker`'s); else the one `who` takes part in; else a
+    /// paused conversation whose `pc` is `who` (e.g. a trigger calling
+    /// `AssignCommand(GetFirstPC(), ActionResumeConversation())` to resume a
+    /// guest's paused non-cutscene conversation).
     pub(super) fn held_by(
         &self,
         who: ObjectId,
@@ -877,6 +883,7 @@ impl Talk {
                 c.pc == who || c.takes_part(who, host)
             })
             .or_else(|| conversations.iter().position(|c| c.takes_part(who, host)))
+            .or_else(|| conversations.iter().position(|c| c.pc == who && c.paused))
     }
 
     /// The conversation under way `id` takes part in, if any
@@ -1594,7 +1601,7 @@ impl Step<'_> {
         // Its end script's store opens for whoever asked, as its nodes' do.
         self.state.talk.ending = Some(c.asker);
         let user = self.state.talk.user.replace(c.listener);
-        self.finish(id, (c.owner, c.pc), &c.dialog, (aborted, Heard::Area));
+        self.finish(id, (c.owner, c.pc), &c.dialog, (aborted, Heard::Area), true);
         (self.state.talk.ending, self.state.talk.user) = (None, user);
         if !aborted {
             super::pazaak::watch_after_talk(self.view, self.state, &c);
@@ -1607,6 +1614,7 @@ impl Step<'_> {
         (owner, pc): (ObjectId, ObjectId),
         dialog: &str,
         (aborted, heard): (bool, Heard),
+        had_node: bool,
     ) {
         let now = self.view.now_ms;
         self.line(Line::Ended {
@@ -1634,20 +1642,31 @@ impl Step<'_> {
         if !aborted {
             self.heard_end(owner, heard);
         }
-        if let Some(script) = self.state.talk.missed_script.remove(&id)
-            && !self.out.lost
+        let missed = self.state.talk.missed_script.remove(&id);
+        let dead_end = !self.out.lost
             && self.out.new_module.is_none()
             && self.state.talk.conversations.is_empty()
-            && self.state.talk.asked.is_empty()
+            && self.state.talk.asked.is_empty();
+        if dead_end
+            && self.out.world_fade_in(self.view) == crate::snapshot::WorldFadeIn::Done
             && let Some(fade) = self
                 .out
                 .fade(self.view)
                 .filter(|fade| fade.out && !fade.locked)
         {
-            self.out.fade = Some(fade.lifted(now));
-            self.report.line(format!(
-                "dialogue {dialog}: lifted fade after missing script {script}"
-            ));
+            if let Some(script) = missed {
+                self.out.fade = Some(fade.lifted(now));
+                self.report.line(format!(
+                    "dialogue {dialog}: lifted fade after missing script {script}"
+                ));
+            } else if had_node && !self.story_work_pending() {
+                // QUIRKS.md Q-0767: lift an orphaned unlocked fade when no
+                // non-AI story work remains after the conversation ends.
+                self.out.fade = Some(fade.lifted(now));
+                self.report.line(format!(
+                    "dialogue {dialog}: lifted orphaned fade with no pending work"
+                ));
+            }
         }
     }
 

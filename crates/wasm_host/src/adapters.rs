@@ -1,0 +1,576 @@
+//! The hook traits implemented by calls into a guest.
+//!
+//! Each adapter keeps a `GuestHandle` and names one hook function. Its trait
+//! method makes one guest call through `GuestHandle::run`. The status hook
+//! makes one call per step for up to `MOST_STATUS_ENTRIES` entries. A fault
+//! leaves the hook's output as it was before the call, so the sim goes on
+//! as if the hook had not run. After a call that succeeded, the adapter
+//! holds the output within the hook's bounds (`DamageMod::bounded`,
+//! `TacticBids::bounded`, `MoveMod::bounded`) before the sim sees it.
+//!
+//! The hook traits take `&self`, so a handle keeps its guest behind a
+//! `Mutex`. The sim calls the hooks from one thread, so the lock is never
+//! contended. Several adapters of one module use one handle.
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use mod_abi::wasm::{
+    COMP_FLAG_REMOVE, ComponentRowHeader, ComponentStep, IO_BYTES, MOST_STATUS_ENTRIES, StatusStep,
+    align4, component_deltas_offset, most_component_rows, output_offset,
+};
+use mod_abi::{
+    ActionCtx, AiView, COMP_WRITE_REMOVE, COMP_WRITE_SET, CastCtx, CompHeader, CompWriteHeader,
+    DamageCtx, DamageMod, EffectCmds, LastingView, MAX_MOD_ACTION_PAYLOAD, MoveActor, MoveMod,
+    StatDelta, StatusEntry, TacticBids,
+};
+use sim_core::hooks::{
+    AiTactic, CompRowRef, CompWrite, ComponentRowMut, ComponentTick, DamageHook, ModAction,
+    PowerEffect, SaberMove, StatusEffect,
+};
+
+use crate::fault::ModFault;
+use crate::flat::{Output, Put, Take};
+use crate::guest::Guest;
+use crate::validate::{HOOK_EXPORTS, hook};
+
+/// The most running effects of the target that the damage hook receives.
+/// The input and the output of the call then fit the I/O buffer.
+const MOST_DAMAGE_EFFECTS: usize =
+    (IO_BYTES - size_of::<DamageCtx>() - size_of::<DamageMod>()) / size_of::<LastingView>();
+
+/// A loaded guest that several adapters use, and the faults of its calls.
+#[derive(Clone)]
+pub struct GuestHandle(Arc<Shared>);
+
+struct Shared {
+    guest: Mutex<Guest>,
+    faults: AtomicU64,
+    last_fault: Mutex<Option<ModFault>>,
+}
+
+impl GuestHandle {
+    pub fn new(guest: Guest) -> GuestHandle {
+        GuestHandle(Arc::new(Shared {
+            guest: Mutex::new(guest),
+            faults: AtomicU64::new(0),
+            last_fault: Mutex::new(None),
+        }))
+    }
+
+    /// Runs `f` with the guest, for a caller that needs `Guest` itself.
+    pub fn with<R>(&self, f: impl FnOnce(&mut Guest) -> R) -> R {
+        let mut guest = self
+            .0
+            .guest
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        f(&mut guest)
+    }
+
+    /// How many calls of this guest have faulted.
+    pub fn faults(&self) -> u64 {
+        self.0.faults.load(Ordering::Relaxed)
+    }
+
+    /// The fault of the last call that faulted.
+    pub fn last_fault(&self) -> Option<ModFault> {
+        self.0
+            .last_fault
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+
+    /// Calls the hook at `hook` in `HOOK_EXPORTS` with `input`, and sets
+    /// `out` to what the guest wrote when the call succeeds and the output
+    /// is valid. The input and the output are written straight into the
+    /// guest's I/O buffer and read straight from it. On a fault `out` keeps
+    /// its value and the fault is reported (`report`).
+    fn run<O: Output>(&self, hook: usize, input: &impl Put, out: &mut O) {
+        let result = self.with(|guest| {
+            guest.call_at(
+                hook,
+                input.size(),
+                out.size(),
+                |input_bytes, output_bytes| {
+                    input.put(input_bytes);
+                    out.put(output_bytes);
+                },
+                |output_bytes| {
+                    let written = O::take(output_bytes);
+                    if written.valid() {
+                        Ok(written)
+                    } else {
+                        Err(format!(
+                            "`{}` wrote a list longer than its limit",
+                            HOOK_EXPORTS[hook]
+                        ))
+                    }
+                },
+            )
+        });
+        match result {
+            Ok(written) => *out = written.settled(),
+            Err(fault) => self.report(fault),
+        }
+    }
+
+    /// Calls the status hook once with `entries` and `out`, which have the
+    /// same length of at most `MOST_STATUS_ENTRIES`. When the call succeeds,
+    /// each entry's slot and each delta become what the guest wrote. The
+    /// host never reads an entry's `bearer` or `reserved` back, nor any
+    /// padding byte. On a fault both slices keep their values.
+    fn run_status(&self, step: StatusStep, entries: &mut [StatusEntry], out: &mut [StatDelta]) {
+        const ENTRY: usize = size_of::<StatusEntry>();
+        const DELTA: usize = size_of::<StatDelta>();
+        let count = entries.len();
+        let deltas_at = count * ENTRY;
+        let both = RefCell::new((entries, out));
+        let result = self.with(|guest| {
+            guest.call_at(
+                hook::STATUS,
+                step.size(),
+                count * (ENTRY + DELTA),
+                |input, output| {
+                    let (entries, out) = &*both.borrow();
+                    step.put(input);
+                    let (entry_bytes, delta_bytes) = output.split_at_mut(deltas_at);
+                    entries.put(entry_bytes);
+                    out.put(delta_bytes);
+                },
+                |output| {
+                    let (entries, out) = &mut *both.borrow_mut();
+                    let (entry_bytes, delta_bytes) = output.split_at(deltas_at);
+                    for (at, entry) in entries.iter_mut().enumerate() {
+                        entry.slot = LastingView::take(&entry_bytes[at * ENTRY..]);
+                    }
+                    for (at, delta) in out.iter_mut().enumerate() {
+                        *delta = StatDelta::take(&delta_bytes[at * DELTA..]);
+                    }
+                    Ok(())
+                },
+            )
+        });
+        if let Err(fault) = result {
+            self.report(fault);
+        }
+    }
+
+    /// Calls `kjk_component_tick` for one batch of rows (at most
+    /// `most_component_rows(stride)`). Updates each row's bytes and `remove`
+    /// flag and fills `deltas` on success; leaves both unchanged on fault.
+    fn run_component_tick(
+        &self,
+        step: ComponentStep,
+        rows: &mut [ComponentRowMut],
+        deltas: &mut [StatDelta],
+    ) {
+        const HDR: usize = size_of::<ComponentRowHeader>();
+        const DELTA: usize = size_of::<StatDelta>();
+        let stride = usize::from(step.stride);
+        let count = rows.len();
+        let deltas_at = component_deltas_offset(count, stride);
+        let output_len = deltas_at + count * DELTA;
+        let both = RefCell::new((rows, deltas));
+        let result = self.with(|guest| {
+            guest.call_at(
+                hook::COMPONENT_TICK,
+                step.size(),
+                output_len,
+                |input, output| {
+                    let (rows, deltas) = &*both.borrow();
+                    step.put(input);
+                    let (row_bytes, delta_bytes) = output.split_at_mut(deltas_at);
+                    let row_slot = HDR + stride;
+                    for (at, row) in rows.iter().enumerate() {
+                        let base = at * row_slot;
+                        let len = row.bytes.len().min(stride);
+                        let hdr = ComponentRowHeader {
+                            entity: row.entity,
+                            len: len as u16,
+                            flags: 0,
+                        };
+                        hdr.put(&mut row_bytes[base..base + HDR]);
+                        row_bytes[base + HDR..base + HDR + len].copy_from_slice(&row.bytes[..len]);
+                    }
+                    deltas.put(delta_bytes);
+                },
+                |output| {
+                    let (rows, deltas) = &mut *both.borrow_mut();
+                    let (row_bytes, delta_bytes) = output.split_at(deltas_at);
+                    let row_slot = HDR + stride;
+                    for (at, row) in rows.iter_mut().enumerate() {
+                        let base = at * row_slot;
+                        let hdr = ComponentRowHeader::take(&row_bytes[base..base + HDR]);
+                        if hdr.flags & COMP_FLAG_REMOVE != 0 {
+                            row.remove = true;
+                        } else {
+                            let new_len = usize::from(hdr.len).min(stride);
+                            row.bytes.clear();
+                            row.bytes
+                                .extend_from_slice(&row_bytes[base + HDR..base + HDR + new_len]);
+                        }
+                    }
+                    for (at, delta) in deltas.iter_mut().enumerate() {
+                        *delta = StatDelta::take(&delta_bytes[at * DELTA..]);
+                    }
+                    Ok(())
+                },
+            )
+        });
+        if let Err(fault) = result {
+            self.report(fault);
+        }
+    }
+
+    /// Counts `fault` and keeps it as the last fault. The 1st, 10th, 100th,
+    /// 1,000th fault of the guest, and so on at every power of 10, is
+    /// printed to standard error with the mod's ID and the count. A mod
+    /// that faults on every call therefore prints a few lines and not one
+    /// line per call, and a new kind of fault that starts later is still
+    /// seen.
+    fn report(&self, fault: ModFault) {
+        let count = self.0.faults.fetch_add(1, Ordering::Relaxed) + 1;
+        if is_power_of_ten(count) {
+            eprintln!(
+                "{fault}. This is fault {count} of this mod. The next one printed is fault {}.",
+                count * 10
+            );
+        }
+        *self
+            .0
+            .last_fault
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(fault);
+    }
+}
+
+/// Whether `count` is 1, 10, 100, 1,000 and so on.
+fn is_power_of_ten(mut count: u64) -> bool {
+    while count >= 10 && count.is_multiple_of(10) {
+        count /= 10;
+    }
+    count == 1
+}
+
+/// An adapter: a struct that keeps a handle, and its constructor, which
+/// refuses a guest that does not export the adapter's hook function.
+macro_rules! adapter {
+    ($(#[$doc:meta])* $name:ident, $hook:expr) => {
+        $(#[$doc])*
+        pub struct $name(GuestHandle);
+
+        impl $name {
+            /// The hook of `handle`'s guest. Refused when the guest does
+            /// not export the hook function.
+            pub fn new(handle: &GuestHandle) -> Result<$name, ModFault> {
+                let export = HOOK_EXPORTS[$hook];
+                handle.with(|guest| {
+                    if guest.has_hook(export) {
+                        Ok($name(handle.clone()))
+                    } else {
+                        Err(ModFault::invalid(
+                            guest.mod_id(),
+                            format!("it does not export the hook function `{export}`"),
+                        ))
+                    }
+                })
+            }
+        }
+    };
+}
+
+adapter!(
+    /// A `DamageHook` that calls `kjk_on_damage`. The target's effects past
+    /// the first `MOST_DAMAGE_EFFECTS` are left out of the input.
+    WasmDamageHook,
+    hook::DAMAGE
+);
+adapter!(
+    /// A `StatusEffect` that calls `kjk_tick` once per step for every
+    /// `MOST_STATUS_ENTRIES` entries, in order.
+    WasmStatusEffect,
+    hook::STATUS
+);
+adapter!(
+    /// A `PowerEffect` that calls `kjk_apply`.
+    WasmPowerEffect,
+    hook::POWER
+);
+adapter!(
+    /// An `AiTactic` that calls `kjk_score`.
+    WasmAiTactic,
+    hook::TACTIC
+);
+adapter!(
+    /// A `SaberMove` that calls `kjk_eval_move`.
+    WasmSaberMove,
+    hook::SABER_MOVE
+);
+adapter!(
+    /// A `ModAction` that calls `kjk_on_action`.
+    WasmModAction,
+    hook::ACTION
+);
+adapter!(
+    /// A `ComponentTick` that calls `kjk_component_tick` in batches fitting
+    /// inside `IO_BYTES`.
+    WasmComponentTick,
+    hook::COMPONENT_TICK
+);
+
+/// Packs read-only component rows into `out` as `CompHeader` + 4-byte-aligned
+/// payload bytes, stopping before exceeding `budget` bytes. Returns how many
+/// rows fit and the total bytes written.
+fn pack_comp_rows(rows: &[CompRowRef<'_>], budget: usize) -> (usize, usize) {
+    const HDR: usize = size_of::<CompHeader>();
+    let mut used = 0usize;
+    let mut count = 0usize;
+    for row in rows {
+        let need = HDR + align4(row.bytes.len());
+        if used + need > budget {
+            break;
+        }
+        used += need;
+        count += 1;
+    }
+    (count, used)
+}
+
+fn write_comp_rows(rows: &[CompRowRef<'_>], count: usize, out: &mut [u8]) {
+    const HDR: usize = size_of::<CompHeader>();
+    let mut pos = 0usize;
+    for row in &rows[..count] {
+        let hdr = CompHeader {
+            entity: row.entity,
+            comp_index: row.comp_index,
+            len: row.bytes.len() as u16,
+        };
+        hdr.put(&mut out[pos..pos + HDR]);
+        pos += HDR;
+        out[pos..pos + row.bytes.len()].copy_from_slice(row.bytes);
+        pos += align4(row.bytes.len());
+    }
+}
+
+impl DamageHook for WasmDamageHook {
+    fn on_damage(&self, ev: &DamageCtx, target_effects: &[LastingView], acc: &mut DamageMod) {
+        let mut writes = Vec::new();
+        self.on_damage_with_components(ev, target_effects, &[], acc, &mut writes);
+    }
+
+    fn on_damage_with_components(
+        &self,
+        ev: &DamageCtx,
+        target_effects: &[LastingView],
+        comp_rows: &[CompRowRef<'_>],
+        acc: &mut DamageMod,
+        writes: &mut Vec<CompWrite>,
+    ) {
+        const CTX: usize = size_of::<DamageCtx>();
+        const EFF: usize = size_of::<LastingView>();
+        const MOD: usize = size_of::<DamageMod>();
+        const WHDR: usize = size_of::<CompWriteHeader>();
+        // Reserve output space for DamageMod (+ optional component write trailer).
+        let want_trailer = 512usize;
+        let max_effects = target_effects.len().min(MOST_DAMAGE_EFFECTS);
+        let eff_bytes = max_effects * EFF;
+        let comp_budget = IO_BYTES
+            .saturating_sub(CTX + eff_bytes + MOD + 8)
+            .min(if comp_rows.is_empty() { 0 } else { 1536 });
+        let (comp_count, comp_bytes) = pack_comp_rows(comp_rows, comp_budget);
+        let input_len = CTX + eff_bytes + comp_bytes;
+        let out_avail = IO_BYTES.saturating_sub(output_offset(input_len));
+        let output_len = out_avail.min(MOD + want_trailer).max(MOD);
+        let ctx = DamageCtx {
+            lasting_count: max_effects as u8,
+            comp_count: comp_count as u8,
+            ..*ev
+        };
+        let effects = &target_effects[..max_effects];
+        let result = self.0.with(|guest| {
+            guest.call_at(
+                hook::DAMAGE,
+                input_len,
+                output_len,
+                |input, output| {
+                    ctx.put(&mut input[..CTX]);
+                    effects.put(&mut input[CTX..CTX + eff_bytes]);
+                    if comp_count > 0 {
+                        write_comp_rows(comp_rows, comp_count, &mut input[CTX + eff_bytes..]);
+                    }
+                    acc.put(&mut output[..MOD]);
+                },
+                |output| {
+                    let written = DamageMod::take(&output[..MOD]);
+                    let mut parsed_writes = Vec::new();
+                    if output.len() >= MOD + 4 {
+                        let count = u32::take(&output[MOD..MOD + 4]) as usize;
+                        let mut pos = MOD + 4;
+                        for _ in 0..count.min(16) {
+                            if pos + WHDR > output.len() {
+                                break;
+                            }
+                            let hdr = CompWriteHeader::take(&output[pos..pos + WHDR]);
+                            pos += WHDR;
+                            let len = usize::from(hdr.len);
+                            if pos + len > output.len() {
+                                break;
+                            }
+                            match hdr.op {
+                                COMP_WRITE_SET => {
+                                    parsed_writes.push(CompWrite::Set {
+                                        comp_index: hdr.comp_index,
+                                        bytes: output[pos..pos + len].to_vec(),
+                                    });
+                                }
+                                COMP_WRITE_REMOVE => {
+                                    parsed_writes.push(CompWrite::Remove {
+                                        comp_index: hdr.comp_index,
+                                    });
+                                }
+                                _ => {}
+                            }
+                            pos += align4(len);
+                        }
+                    }
+                    Ok((written, parsed_writes))
+                },
+            )
+        });
+        match result {
+            Ok((written, parsed_writes)) => {
+                *acc = written.settled();
+                writes.extend(parsed_writes);
+            }
+            Err(fault) => self.0.report(fault),
+        }
+    }
+}
+
+impl StatusEffect for WasmStatusEffect {
+    fn tick(&self, entry: &mut StatusEntry, now_ms: u64, dt_ms: u32, out: &mut StatDelta) {
+        self.tick_all(
+            now_ms,
+            dt_ms,
+            std::slice::from_mut(entry),
+            std::slice::from_mut(out),
+        );
+    }
+
+    fn tick_all(
+        &self,
+        now_ms: u64,
+        dt_ms: u32,
+        entries: &mut [StatusEntry],
+        out: &mut [StatDelta],
+    ) {
+        let count = entries.len().min(out.len());
+        let chunks = entries[..count]
+            .chunks_mut(MOST_STATUS_ENTRIES)
+            .zip(out[..count].chunks_mut(MOST_STATUS_ENTRIES));
+        for (entries, out) in chunks {
+            let step = StatusStep {
+                now_ms,
+                dt_ms,
+                count: entries.len() as u32,
+            };
+            self.0.run_status(step, entries, out);
+        }
+    }
+}
+
+impl PowerEffect for WasmPowerEffect {
+    fn apply(&self, ctx: &CastCtx, out: &mut EffectCmds) {
+        self.0.run(hook::POWER, ctx, out);
+    }
+}
+
+impl AiTactic for WasmAiTactic {
+    fn score(&self, view: &AiView, out: &mut TacticBids) {
+        self.0.run(hook::TACTIC, view, out);
+    }
+}
+
+impl SaberMove for WasmSaberMove {
+    fn eval_move(&self, actor: &MoveActor, out: &mut MoveMod) {
+        self.0.run(hook::SABER_MOVE, actor, out);
+    }
+
+    fn eval_move_with_components(
+        &self,
+        actor: &MoveActor,
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut MoveMod,
+    ) {
+        if comp_rows.is_empty() {
+            self.eval_move(actor, out);
+            return;
+        }
+        const ACT: usize = size_of::<MoveActor>();
+        const MOD: usize = size_of::<MoveMod>();
+        let budget = IO_BYTES.saturating_sub(ACT + MOD + 16);
+        let (comp_count, comp_bytes) = pack_comp_rows(comp_rows, budget);
+        let input_len = ACT + comp_bytes;
+        let result = self.0.with(|guest| {
+            guest.call_at(
+                hook::SABER_MOVE,
+                input_len,
+                MOD,
+                |input, output| {
+                    actor.put(&mut input[..ACT]);
+                    write_comp_rows(comp_rows, comp_count, &mut input[ACT..]);
+                    out.put(output);
+                },
+                |output| Ok(MoveMod::take(output)),
+            )
+        });
+        match result {
+            Ok(written) => *out = written.settled(),
+            Err(fault) => self.0.report(fault),
+        }
+    }
+}
+
+impl ModAction for WasmModAction {
+    fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds) {
+        let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
+        let ctx = ActionCtx {
+            payload_len: slice.len() as u16,
+            ..*ctx
+        };
+        self.0.run(hook::ACTION, &(&ctx, slice), out);
+    }
+}
+
+impl ComponentTick for WasmComponentTick {
+    fn tick_component(
+        &self,
+        now_ms: u64,
+        dt_ms: u32,
+        comp_index: u16,
+        stride: u16,
+        rows: &mut [ComponentRowMut],
+        deltas: &mut [StatDelta],
+    ) {
+        let count = rows.len().min(deltas.len());
+        let batch = most_component_rows(usize::from(stride)).max(1);
+        for (row_chunk, delta_chunk) in rows[..count]
+            .chunks_mut(batch)
+            .zip(deltas[..count].chunks_mut(batch))
+        {
+            let step = ComponentStep {
+                now_ms,
+                dt_ms,
+                comp_index,
+                count: row_chunk.len() as u16,
+                stride,
+                reserved: 0,
+                pad: 0,
+            };
+            self.0.run_component_tick(step, row_chunk, delta_chunk);
+        }
+    }
+}

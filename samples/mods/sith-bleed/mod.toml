@@ -1,0 +1,40 @@
+[mod]
+id = "sith-bleed"
+name = "Sith Bleed"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.1"
+description = "Adds Force Bleed, a dark side Force power. A target that fails a Fortitude save takes 4 damage every second for 12 seconds."
+
+[capabilities]
+rules = true
+records = true
+assets = true
+tsl_patch = false
+wasm = true
+inputs = true
+components = true
+
+[inputs.cast_bleed]
+name = "Cast Force Bleed"
+default_key = "KeyO"
+kind = "cast"
+power = "SITH_BLEED"
+
+[components.bleed]
+size = 8
+sync = "all_peers"
+
+# The damage and component tick hooks, built from the Rust crate in `wasm/` with
+# `kjk mod build samples/mods/sith-bleed`. The host passes the rule
+# `mods.sith-bleed.saber_bonus` and the row of `SITH_BLEED` in the merged
+# `spells.2da` to the module's `init_post_load`.
+[wasm]
+module = "sith_bleed.wasm"
+rules = ["saber_bonus"]
+rows = ["spells.SITH_BLEED"]
+
+[wasm.hooks]
+kjk_on_damage = 0
+kjk_component_tick = 0

@@ -141,7 +141,7 @@ fn trooper_chest_burn() -> Result<String, String> {
                 .collect::<Vec<_>>()
         })
         .collect();
-    let covered = cover(posed, &meshes, (at, way), axes, BOLT_DEPTH, true);
+    let covered = cover(&posed, &meshes, (at, way), axes, BOLT_DEPTH, true);
     let parents: Vec<&RestMesh> = covered
         .iter()
         .map(|(posed, _)| &facts[index(posed)])

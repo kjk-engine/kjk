@@ -207,6 +207,36 @@ pub fn in_hands(
     })
 }
 
+/// `in_hands` for each of `ids`, by character, leaving out those with no
+/// blade in hand. From `cast::PARALLEL_FROM` characters on, they are worked
+/// out on the compute threads, a few characters to a task.
+pub fn in_hands_of(
+    level: &sim::Level,
+    (history, ms): (&[Arc<Snapshot>], f64),
+    ids: &[SimId],
+    own: Option<&cast::Own<'_>>,
+) -> BTreeMap<SimId, Vec<(Blade, Hand)>> {
+    let of = |ids: &[SimId]| -> Vec<(SimId, Vec<(Blade, Hand)>)> {
+        (ids.iter())
+            .map(|&id| (id, in_hands(level, (history, ms), id, own)))
+            .filter(|(_, blades)| !blades.is_empty())
+            .collect()
+    };
+    let parallel = ids.len() >= cast::PARALLEL_FROM;
+    match bevy::tasks::ComputeTaskPool::try_get().filter(|_| parallel) {
+        Some(pool) => {
+            let size = ids.len().div_ceil(pool.thread_num() * 4).max(1);
+            let parts = pool.scope(|scope| {
+                for chunk in ids.chunks(size) {
+                    scope.spawn(async move { of(chunk) });
+                }
+            });
+            parts.into_iter().flatten().collect()
+        }
+        None => of(ids).into_iter().collect(),
+    }
+}
+
 fn holds_blade(level: &sim::Level, (history, ms): (&[Arc<Snapshot>], f64), id: SimId) -> bool {
     let has = || {
         let (a, ..) = around(history, ms)?;
@@ -511,6 +541,7 @@ pub fn show(
     mut commands: Commands,
     folder: Option<Res<RunFolder>>,
     mut opened: Local<bool>,
+    mut was_empty: Local<bool>,
     (presented, swap): (
         Option<Res<crate::sim_host::PresentedSnapshot>>,
         Option<Res<crate::sim_host::SceneSwap>>,
@@ -551,27 +582,32 @@ pub fn show(
     if let (Some(presented), Some(swap)) = (presented, swap) {
         bodies(&mut quads, eye, presented.0.current(), &swap.level);
     }
-    let mesh = quads.mesh();
-    match &sim.mesh {
-        Some(handle) => {
-            if let Some(mut old) = meshes.get_mut(handle) {
-                *old = mesh;
+    let empty = quads.is_empty();
+    let skip_mesh = session::load_pace_opt_enabled() && empty && (sim.mesh.is_none() || *was_empty);
+    if !skip_mesh {
+        *was_empty = empty;
+        let mesh = quads.mesh();
+        match &sim.mesh {
+            Some(handle) => {
+                if let Some(mut old) = meshes.get_mut(handle) {
+                    *old = mesh;
+                }
             }
-        }
-        None => {
-            let handle = meshes.add(mesh);
-            let material = materials.add(StandardMaterial {
-                base_color: Color::WHITE,
-                unlit: true,
-                ..default()
-            });
-            commands.spawn((
-                Mesh3d(handle.clone()),
-                MeshMaterial3d(material),
-                Transform::IDENTITY,
-                bevy::camera::visibility::NoFrustumCulling,
-            ));
-            sim.mesh = Some(handle);
+            None => {
+                let handle = meshes.add(mesh);
+                let material = materials.add(StandardMaterial {
+                    base_color: Color::WHITE,
+                    unlit: true,
+                    ..default()
+                });
+                commands.spawn((
+                    Mesh3d(handle.clone()),
+                    MeshMaterial3d(material),
+                    Transform::IDENTITY,
+                    bevy::camera::visibility::NoFrustumCulling,
+                ));
+                sim.mesh = Some(handle);
+            }
         }
     }
     if dump_due.0
@@ -653,6 +689,11 @@ pub(crate) struct Quads {
 }
 
 impl Quads {
+    /// Whether no lines were added to this overlay.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.positions.is_empty()
+    }
+
     /// A line from `a` to `b` (Bevy space), `width` metres wide, facing
     /// `eye`.
     pub(crate) fn line(&mut self, eye: Vec3, a: Vec3, b: Vec3, width: f32, colour: [f32; 4]) {

@@ -174,3 +174,145 @@ cargo llvm-cov report --summary-only
 The example's words: `trace PKG OUT (random SEED SEEDS N | FILE...)`.
 Branch coverage needs the compiler's unstable branch option (`--branch`
 under `RUSTC_BOOTSTRAP=1`); it changes only that measuring build.
+
+## Replay corpus
+
+The replay corpus proves that a branch steps the sim exactly as its base
+commit does, on the two games' own data. The traces above drive the
+movement code and the saber rules. The corpus also runs scripts,
+conversations, containers, locks, the party and the creature minds.
+
+The corpus is a list of scripted `kjk` runs that write recordings, kept
+in `data/replay-corpus/corpus.json`. Each entry has a name, the `kjk`
+arguments of its run, a `why` text, and an optional `replay_env` map. The
+map holds the environment variables that `kjk sim replay` needs to rebuild
+the level of a staged run (`KJK_REPLAY_STAGE` and `KJK_REPLAY_HOSTILE`,
+`docs/RUN.md`). In the arguments, `{out}` stands for the entry's own
+folder.
+
+```bash
+cp ~/Library/Application\ Support/kjk/settings.json /tmp/kjk-settings.json
+export KJK_SETTINGS=/tmp/kjk-settings.json
+# In a worktree of the merge base:
+cargo xtask replay-corpus record --out ~/Library/Caches/kjk-replay-corpus/<base commit>
+# In the branch's worktree:
+cargo xtask replay-corpus check --from ~/Library/Caches/kjk-replay-corpus/<base commit>
+```
+
+Both commands build `kjk` in release first. `--kjk PATH` uses another
+binary instead, and `--only NAME,NAME` runs only the entries named. A name
+that the corpus (for `record`) or the manifest (for `check`) does not have
+is refused. Both commands refuse to start when `KJK_SETTINGS` is not set,
+so that no run changes the owner's settings. Each run's saves go to
+`<dir>/saves` unless `KJK_SAVES` names another folder. Every run clears
+the `KJK_REPLAY_*` variables it would inherit, so that only its entry's
+`replay_env` reaches it.
+
+Both commands run as many `kjk` processes at once as `--jobs N` says. The
+default is half the processor's cores. A run folder's name ends with the
+process id of the `kjk` that made it, so each run takes only its own
+folders, and the folders its logs name (a chain's playthroughs). Runs side
+by side, and any other `kjk` run in the same checkout, never take or
+remove each other's folders.
+
+`record` runs every entry as `kjk --mute ARGS` in the repository's root.
+It copies every `*.kjkr` file and every log in the run folders that the
+run made into `<dir>/<entry>/<run folder>/`, and then removes those run
+folders. A playthrough that cuts its recording writes the earlier parts as
+`inputs-<tick>.kjkr` beside `inputs.kjkr`, and `record` keeps all of them.
+It then replays each recording once on the same build. A recording that
+does not replay to its own end on the build that made it is not
+deterministic. `record` leaves it out of the manifest's recordings and
+fails, unless the entry's `known_unstable` map names it with a reason.
+That map names a recording by its route and file name
+(`star_forge_dark/inputs.kjkr`), because a chain names each route's run
+folder by the time of the run. A run that exits with a failure (a blocked
+route, a failed check) still counts when it wrote recordings. Last,
+`record` runs `kjk --mute sim rates --hz 125 --entities 40,160` and
+writes `<dir>/manifest.json`. The manifest holds the commit, each
+recording's file, tick count and end hash, and the step times as numbers,
+read from the facts of `sim rates`. `record --only` records the entries
+named again and keeps the manifest's other entries. It refuses when the
+manifest was recorded on another commit.
+
+`sim rates` steps one second of sim time before it times any step, so
+that a world's first ticks are not timed. It times five rounds of each
+cell, each with a fresh world, and shows the median of each figure. It
+measures the snapshot's size on every 50th tick only, and does not time
+the step after it, because encoding the snapshot fills the processor's
+caches with it.
+
+`check` replays every recording of the manifest with `kjk --mute sim
+replay`, with its entry's `replay_env` set. It prints each recording as
+the same, diverged (with the tick and both hashes), or not replayed (with
+the reason). It exits with a failure when any recording is not the same,
+and also when it replayed no recording at all. It also prints the
+manifest's step times beside the current build's, with the change of each
+mean. A manifest recorded before 2026-12-06 kept the printed lines of
+`sim rates`, and `check` shows them as they are.
+
+The `record` half always runs on a build of the merge base, never on an
+older recording. A recording holds its start snapshot, and the
+snapshot's format changes several times a week. A recording made on last
+week's `main` does not load on this week's. The corpus is therefore a
+list of runs and not a folder of recordings, and it is recorded again
+whenever the base moves. The recordings are kept outside the repository,
+keyed by the base commit.
+
+The corpus's runs do not run in CI, because they need the games' data,
+which CI does not have. CI checks the rest. The approved tests
+`replay_corpus_*` check the corpus tool's logic without `kjk` or game
+data (the `replay_corpus` crate): the `--only` names, the list and the
+manifest, the verdict, the merge of `record --only`, the run folders and
+the step times. `sim_determinism` replays a recording of the placeholder
+arena, made without game data, to its end hash. CI times nothing, because
+a slow runner would fail a timing check.
+
+What the corpus does not cover is listed in the `notes` of `corpus.json`.
+
+## Converted replay check across format changes
+
+The ordinary replay check requires the recording's exact `KJKR` and `KJKS` versions. When a branch changes the snapshot or replay layout, the ordinary check cannot decode recordings made on the base commit, and every snapshot hash changes because the snapshot head contains the format version.
+
+The converted check lets a branch prove that unmodded gameplay still steps the same way across a format change:
+
+1. When `cargo xtask replay-corpus record` runs its self-replay on the base build, it passes `--keep-checkpoints <dir> --keep-every 50` to `kjk sim replay`. That writes an LZ4-compressed snapshot every 50th periodic checkpoint (every 5,000 ticks), after every module install, and at the end into `<stem>.checkpoints/` beside each recording. Keeping every 100-tick checkpoint uncompressed exceeded 25 GiB because late-game snapshots carry the full visited-module stash; keeping every 50th checkpoint compressed keeps disk usage modest while still checking every module transition and final state.
+2. On the branch, run:
+
+```bash
+cargo xtask replay-corpus check --from ~/Library/Caches/kjk-replay-corpus/<base commit> --converted
+```
+
+3. For each recording, `kjk sim replay --converted <checkpoints dir>` decodes the recording with `Recording::decode_converting` and decodes each kept base checkpoint with `Snapshot::decode_any`. Both decoders use the `since` gates that already read older save and snapshot versions.
+4. The branch steps the sim from the converted start snapshot and compares `Snapshot::first_party_hash()` against the `first_party_hash()` of each converted base checkpoint, each post-install snapshot, and the final snapshot. If any checkpoint directory is missing or any hash differs, the check fails.
+
+### Maintaining `Snapshot::first_party_hash`
+
+`Snapshot::first_party_hash()` hashes the same state as `Snapshot::hash()`, except that it leaves out the head's `VERSION` field and any additive fields that a format-changing branch introduces. It also hashes the stash through `Stash::first_party_digest()`, which omits the same additive fields from stashed modules.
+
+When a pull request adds a new snapshot field that must not affect unmodded first-party equivalence (for example, cell IDs, mod input bits, or mod component sections):
+
+1. Document the field in the list comment on `Snapshot::first_party_hash()` in `crates/sim/src/snapshot.rs`.
+2. Omit only that field in `encode_head_first_party`, `encode_entities_first_party`, `encode_tail_first_party`, or `Stash::first_party_digest`.
+3. Name every field added to the omitted list in the pull request description so reviewers can verify that no first-party gameplay field was excluded.
+
+To see which systems of the tick the corpus runs, replay it on a build
+with coverage. Only `sim` and the `kjk` binary need the instrumentation,
+so the dependencies come from a copy of the build seed and are not built
+again:
+
+```bash
+cp -c -R ~/Library/Caches/kjk-seed/target /tmp/target-cov   # on Linux: cp -R --reflink=auto
+eval "$(cargo llvm-cov show-env --sh --release)"
+export CARGO_TARGET_DIR=/tmp/target-cov CARGO_LLVM_COV_TARGET_DIR=/tmp/target-cov \
+  CARGO_LLVM_COV_BUILD_DIR=/tmp/target-cov __CARGO_LLVM_COV_RUSTC_WRAPPER_CRATE_NAMES=sim,kjk
+cargo clean -p sim --release && cargo build --release -p launcher --bin kjk
+LLVM_PROFILE_FILE="/tmp/prof/k-%p-%m.profraw" cargo xtask replay-corpus check \
+  --from <dir> --kjk /tmp/target-cov/release/kjk
+```
+
+Then merge the profiles with `llvm-profdata merge` and read each system's
+regions with `llvm-cov export`. A system counts as run when a region after
+its early returns ran at least once. On 2026-12-05 the instrumented build
+took 7 minutes, and its check took 18 minutes against 10 for the release
+build. The check then replayed one recording at a time.

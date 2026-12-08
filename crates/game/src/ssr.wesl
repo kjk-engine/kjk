@@ -55,6 +55,59 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         }
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
+
+    let vp_origin = vec2<f32>(ssr.bounds.xy);
+    let vp_size = max(vec2<f32>(ssr.bounds.zw - ssr.bounds.xy), vec2<f32>(1.0));
+    let bounds_min_i = vec2<i32>(ssr.bounds.xy);
+    let bounds_max_i = max(vec2<i32>(ssr.bounds.zw) - vec2<i32>(1), bounds_min_i);
+    let half_dims = max(vec2<f32>(textureDimensions(half_tex)), vec2<f32>(1.0));
+    let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
+@if(SS_OPT) {
+    let h_coord = max(((in.position.xy - vp_origin) / vp_size) * half_dims - vec2<f32>(0.5), vec2<f32>(0.0));
+    let h0 = vec2<i32>(floor(h_coord));
+    let f = h_coord - vec2<f32>(h0);
+
+    let c00 = clamp(h0, vec2<i32>(0), half_max);
+    let c10 = clamp(h0 + vec2<i32>(1, 0), vec2<i32>(0), half_max);
+    let c01 = clamp(h0 + vec2<i32>(0, 1), vec2<i32>(0), half_max);
+    let c11 = clamp(h0 + vec2<i32>(1, 1), vec2<i32>(0), half_max);
+
+    let s00 = textureLoad(half_tex, c00, 0i);
+    let s10 = textureLoad(half_tex, c10, 0i);
+    let s01 = textureLoad(half_tex, c01, 0i);
+    let s11 = textureLoad(half_tex, c11, 0i);
+
+    // Fast miss exit: when all 4 half-res taps missed or are invalid, skip all
+    // 5 full-res depth loads, 5 normal loads, 5 normalizations, and 4 exp2 calls.
+    let max_a = max(max(s00.a, s10.a), max(s01.a, s11.a));
+    let sum_rgb = max(s00.rgb, vec3<f32>(0.0)) + max(s10.rgb, vec3<f32>(0.0))
+        + max(s01.rgb, vec3<f32>(0.0)) + max(s11.rgb, vec3<f32>(0.0));
+    if max_a <= 1e-5 && max(sum_rgb.r, max(sum_rgb.g, sum_rgb.b)) <= 1e-5 {
+        if ssr.frame_debug.y != 0u {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+    }
+
+    // Smooth-region fast path: when all 4 taps are valid and closely agree,
+    // bilinear interpolation avoids full-res depth/normal bilateral fetches.
+    if s00.a >= 0.0 && s10.a >= 0.0 && s01.a >= 0.0 && s11.a >= 0.0 {
+        let min_rgb = min(min(s00.rgb, s10.rgb), min(s01.rgb, s11.rgb));
+        let max_rgb = max(max(s00.rgb, s10.rgb), max(s01.rgb, s11.rgb));
+        let diff_rgb = max_rgb - min_rgb;
+        let min_a = min(min(s00.a, s10.a), min(s01.a, s11.a));
+        if max(diff_rgb.r, max(diff_rgb.g, diff_rgb.b)) < 0.002 && (max_a - min_a) < 0.002 {
+            let top = mix(s00, s10, f.x);
+            let bot = mix(s01, s11, f.x);
+            let blended = mix(top, bot, f.y);
+            if ssr.frame_debug.y != 0u {
+                return vec4<f32>(sanitize_hdr(blended.rgb), 1.0);
+            }
+            let out_col = src.rgb * (1.0 - clamp(blended.a, 0.0, 1.0)) + blended.rgb;
+            return vec4<f32>(sanitize_hdr(out_col), 1.0);
+        }
+    }
+
     let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
     let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
     let d = textureLoad(depth_tex, depth_i, 0i);
@@ -71,10 +124,67 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let has_n = dot(raw_n, raw_n) > 1e-6;
     let center_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
 
-    let vp_origin = vec2<f32>(ssr.bounds.xy);
-    let bounds_min_i = vec2<i32>(ssr.bounds.xy);
-    let bounds_max_i = max(vec2<i32>(ssr.bounds.zw) - vec2<i32>(1), bounds_min_i);
-    let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
+    let inv_depth_sigma = 1.0 / max(pixel_dist * 0.12, 0.20);
+    let samples = array<vec4<f32>, 4>(s00, s10, s01, s11);
+    let coords = array<vec2<i32>, 4>(c00, c10, c01, c11);
+    let bweights = array<f32, 4>(
+        (1.0 - f.x) * (1.0 - f.y),
+        f.x * (1.0 - f.y),
+        (1.0 - f.x) * f.y,
+        f.x * f.y,
+    );
+    var acc_refl = vec3<f32>(0.0);
+    var acc_atten = 0.0;
+    var w_sum = 0.0;
+    for (var k = 0u; k < 4u; k++) {
+        let s = samples[k];
+        if s.a < -0.5 {
+            continue;
+        }
+        let hc = coords[k];
+        let full_tap = clamp(
+            vec2<i32>(vp_origin + ((vec2<f32>(hc) + vec2<f32>(0.5)) / half_dims) * vp_size),
+            bounds_min_i,
+            bounds_max_i,
+        );
+        let tap_d = textureLoad(depth_tex, clamp(full_tap, vec2<i32>(0), depth_size_i - vec2<i32>(1)), 0i);
+        if tap_d <= 1e-6 {
+            continue;
+        }
+        let tap_dist = view_distance(tap_d);
+        let dw = exp2(-abs(pixel_dist - tap_dist) * (inv_depth_sigma * 1.44269504));
+
+        let tap_raw_n = textureLoad(normal_tex, clamp(full_tap, vec2<i32>(0), norm_size_i - vec2<i32>(1)), 0i).rgb * 2.0 - vec3<f32>(1.0);
+        var nw = 1.0;
+        if has_n && dot(tap_raw_n, tap_raw_n) > 1e-6 {
+            let tap_n = normalize(tap_raw_n);
+            let ndot = max(dot(center_n, tap_n), 0.0);
+            let ndot2 = ndot * ndot;
+            let ndot4 = ndot2 * ndot2;
+            nw = ndot4 * ndot4;
+        }
+        let w = bweights[k] * dw * max(nw, 0.01);
+        acc_refl = acc_refl + s.rgb * w;
+        acc_atten = acc_atten + max(s.a, 0.0) * w;
+        w_sum = w_sum + w;
+    }
+} @else {
+    let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
+    let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
+    let d = textureLoad(depth_tex, depth_i, 0i);
+    if d <= 1e-6 {
+        if ssr.frame_debug.y != 0u {
+            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        }
+        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+    }
+    let pixel_dist = view_distance(d);
+    let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
+    let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
+    let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
+    let has_n = dot(raw_n, raw_n) > 1e-6;
+    let center_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
+
     let h_coord = max((in.position.xy - vp_origin - vec2<f32>(0.5)) * 0.5, vec2<f32>(0.0));
     let h0 = vec2<i32>(floor(h_coord));
     let f = fract(h_coord);
@@ -115,6 +225,7 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
             w_sum = w_sum + w;
         }
     }
+}
 
     var refl = vec3<f32>(0.0);
     var atten = 0.0;
@@ -139,19 +250,27 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @group(0) @binding(6) var water_spectrum_tex: texture_2d<f32>;
 @group(0) @binding(7) var water_spectrum_sampler: sampler;
 @if(RAY_QUERIES) {
-const DDGI_DIM_X: u32 = 16u;
-const DDGI_DIM_Y: u32 = 8u;
-const DDGI_DIM_Z: u32 = 16u;
-const DDGI_COUNT: u32 = 2048u;
+const DDGI_NEAR_DIM_X: u32 = 16u;
+const DDGI_NEAR_DIM_Y: u32 = 8u;
+const DDGI_NEAR_DIM_Z: u32 = 16u;
+const DDGI_FAR_DIM_X: u32 = 16u;
+const DDGI_FAR_DIM_Y: u32 = 16u;
+const DDGI_FAR_DIM_Z: u32 = 16u;
+const DDGI_FAR_BASE: u32 = 2048u;
+const DDGI_TOTAL_COUNT: u32 = 6144u;
 const MAX_LIGHTS: u32 = 32u;
 const LIGHT_COMBAT: u32 = 1u;
 const RAY_WALLS: u32 = 3u;
 
 struct DdgiHeader {
-    origin_flags: vec4<i32>,
-    spacing_frame: vec4<f32>,
+    near_origin_flags: vec4<i32>,
+    near_spacing_frame: vec4<f32>,
+    far_origin_unused: vec4<i32>,
+    far_spacing_maxd: vec4<f32>,
+    cam_center: vec4<f32>,
     sky_ambient: vec4<f32>,
     bounce_params: vec4<f32>,
+    far_params: vec4<f32>,
 }
 
 struct DdgiProbe {
@@ -164,7 +283,7 @@ struct DdgiProbe {
 
 struct DdgiVolume {
     header: DdgiHeader,
-    probes: array<DdgiProbe, 2048>,
+    probes: array<DdgiProbe, 6144>,
 }
 
 struct GpuLight {
@@ -192,15 +311,33 @@ struct LightList {
 @group(0) @binding(9) var<storage, read> ddgi: DdgiVolume;
 @group(0) @binding(10) var<storage, read> lights: LightList;
 
-fn rt_ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
-    if (ddgi.header.origin_flags.w & 1) == 0 {
-        return vec3<f32>(0.0);
+fn rt_ddgi_sample_cascade(is_far: bool, world_pos: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    let origin = select(ddgi.header.near_origin_flags.xyz, ddgi.header.far_origin_unused.xyz, is_far);
+    let spacing = max(
+        select(ddgi.header.near_spacing_frame.xyz, ddgi.header.far_spacing_maxd.xyz, is_far),
+        vec3<f32>(0.1),
+    );
+    let dims = select(
+        vec3<i32>(i32(DDGI_NEAR_DIM_X), i32(DDGI_NEAR_DIM_Y), i32(DDGI_NEAR_DIM_Z)),
+        vec3<i32>(i32(DDGI_FAR_DIM_X), i32(DDGI_FAR_DIM_Y), i32(DDGI_FAR_DIM_Z)),
+        is_far,
+    );
+    let p_bias = world_pos + n * select(0.14, 0.24, is_far);
+    var edge_fade = 1.0;
+    if is_far {
+        let fade_end_cells = vec3<f32>(5.75, 5.75, 5.75);
+        let d_rel = abs(p_bias - ddgi.header.cam_center.xyz) / (fade_end_cells * spacing);
+        let r = max(length(d_rel.xz), d_rel.y);
+        if r >= 1.0 {
+            return vec4<f32>(0.0);
+        }
+        edge_fade = 1.0 - smoothstep(0.65, 1.0, r);
     }
-    let origin = ddgi.header.origin_flags.xyz;
-    let spacing = max(ddgi.header.spacing_frame.xyz, vec3<f32>(0.1));
-    let n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(surf_n), dot(surf_n, surf_n) > 1e-8);
     let nw = n * n;
-    let grid_f = (world_pos + n * 0.14) / spacing - vec3<f32>(0.5);
+    let ax = select(1u, 0u, n.x > 0.0);
+    let ay = select(3u, 2u, n.y > 0.0);
+    let az = select(5u, 4u, n.z > 0.0);
+    let grid_f = p_bias / spacing - vec3<f32>(0.5);
     let base_cell = vec3<i32>(floor(grid_f));
     let frac = grid_f - vec3<f32>(base_cell);
     var acc = vec3<f32>(0.0);
@@ -209,9 +346,9 @@ fn rt_ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
         for (var dy = 0; dy <= 1; dy++) {
             for (var dx = 0; dx <= 1; dx++) {
                 let cell = base_cell + vec3<i32>(dx, dy, dz);
-                if cell.x < origin.x || cell.x >= origin.x + i32(DDGI_DIM_X)
-                    || cell.y < origin.y || cell.y >= origin.y + i32(DDGI_DIM_Y)
-                    || cell.z < origin.z || cell.z >= origin.z + i32(DDGI_DIM_Z)
+                if cell.x < origin.x || cell.x >= origin.x + dims.x
+                    || cell.y < origin.y || cell.y >= origin.y + dims.y
+                    || cell.z < origin.z || cell.z >= origin.z + dims.z
                 {
                     continue;
                 }
@@ -222,22 +359,54 @@ fn rt_ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
                     continue;
                 }
                 let sx = u32(cell.x) & 15u;
-                let sy = u32(cell.y) & 7u;
                 let sz = u32(cell.z) & 15u;
-                let slot = sx | (sy << 4u) | (sz << 7u);
-                let p = ddgi.probes[min(slot, DDGI_COUNT - 1u)];
-                if p.cell_state.w <= 0 || any(p.cell_state.xyz != cell) {
+                let slot = select(
+                    sx | ((u32(cell.y) & 7u) << 4u) | (sz << 7u),
+                    DDGI_FAR_BASE + (sx | ((u32(cell.y) & 15u) << 4u) | (sz << 8u)),
+                    is_far,
+                );
+                let cs = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].cell_state;
+                if cs.w <= 0 || any(cs.xyz != cell) {
                     continue;
                 }
-                let x = select(p.irrad[1].rgb, p.irrad[0].rgb, n.x > 0.0);
-                let y = select(p.irrad[3].rgb, p.irrad[2].rgb, n.y > 0.0);
-                let z = select(p.irrad[5].rgb, p.irrad[4].rgb, n.z > 0.0);
-                acc = acc + (x * nw.x + y * nw.y + z * nw.z) * tri;
-                w_sum = w_sum + tri;
+                let back_r = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].vis[0].w;
+                let valid_w = 1.0 - smoothstep(0.25, 0.45, back_r);
+                if valid_w <= 1e-4 {
+                    continue;
+                }
+                let w = tri * valid_w;
+                let x = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ax].rgb;
+                let y = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[ay].rgb;
+                let z = ddgi.probes[min(slot, DDGI_TOTAL_COUNT - 1u)].irrad[az].rgb;
+                acc = acc + (x * nw.x + y * nw.y + z * nw.z) * w;
+                w_sum = w_sum + w;
             }
         }
     }
-    return select(vec3<f32>(0.0), acc / max(w_sum, 1e-4), w_sum > 1e-4) * ddgi.header.bounce_params.z;
+    let irr = select(vec3<f32>(0.0), (acc / max(w_sum, 1e-4)) * ddgi.header.bounce_params.z, w_sum > 1e-4);
+    let cov = edge_fade * smoothstep(0.0, 0.25, w_sum);
+    return vec4<f32>(irr, cov);
+}
+
+fn rt_ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
+    let flags = ddgi.header.near_origin_flags.w;
+    if (flags & 1) == 0 {
+        return vec3<f32>(0.0);
+    }
+    let n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(surf_n), dot(surf_n, surf_n) > 1e-8);
+    // Pick a single cascade per reflection hit so SSR never double-samples and C1 never leaks
+    // into C0 wall gaps; fall back directly to C1 when RT GI is off (C1-only reflections mode).
+    if (flags & 64) == 0 {
+        let spacing0 = max(ddgi.header.near_spacing_frame.xyz, vec3<f32>(0.1));
+        let p_bias0 = world_pos + n * 0.14;
+        let d_rel0 = abs(p_bias0 - ddgi.header.cam_center.xyz) / (vec3<f32>(5.75, 2.15, 5.75) * spacing0);
+        if max(length(d_rel0.xz), d_rel0.y) < 0.80 {
+            let c0 = rt_ddgi_sample_cascade(false, world_pos, n);
+            return c0.rgb * c0.w;
+        }
+    }
+    let c1 = rt_ddgi_sample_cascade(true, world_pos, n);
+    return c1.rgb * c1.w;
 }
 
 fn rt_reflection_fallback(
@@ -270,7 +439,7 @@ fn rt_reflection_fallback(
     var hit_col = vec3<f32>(0.0);
     var hit_t = 36.0;
     if hit.kind == RAY_QUERY_INTERSECTION_NONE {
-        if (ddgi.header.origin_flags.w & 2) == 0 && ddgi.header.sky_ambient.w > 0.01 {
+        if (ddgi.header.near_origin_flags.w & 2) == 0 && ddgi.header.sky_ambient.w > 0.01 {
             let hemi = 0.5 + 0.5 * clamp(refl_dir.y, 0.0, 1.0);
             hit_col = ddgi.header.sky_ambient.rgb * hemi;
         } else {
@@ -288,15 +457,20 @@ fn rt_reflection_fallback(
         let hit_n_raw = -refl_dir + vec3<f32>(0.0, 0.15, 0.0);
         let hit_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(hit_n_raw), dot(hit_n_raw, hit_n_raw) > 1e-8);
         var rad = rt_ddgi_sample(hit_pos, hit_n);
-        if (ddgi.header.origin_flags.w & 2) == 0 && ddgi.header.sky_ambient.w > 0.01 {
+        if (ddgi.header.near_origin_flags.w & 2) == 0 && ddgi.header.sky_ambient.w > 0.01 {
             rad = rad + ddgi.header.sky_ambient.rgb * 0.20;
         }
         let n_lights = min(lights.count, MAX_LIGHTS);
         for (var i = 0u; i < n_lights; i++) {
             let lgt = lights.lights[min(i, MAX_LIGHTS - 1u)];
             let r = lgt.position_radius.w;
-            let d = length(lgt.position_radius.xyz - hit_pos);
-            if d < r && r > 1e-4 {
+            if r <= 1e-4 {
+                continue;
+            }
+            let to_l = lgt.position_radius.xyz - hit_pos;
+            let d2 = dot(to_l, to_l);
+            if d2 < r * r {
+                let d = sqrt(d2);
                 let fall = clamp(1.0 - d / r, 0.0, 1.0);
                 let lcol = pow(max(lgt.color_multiplier.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
                 let lscale = select(0.30, 0.45, lgt.kind.z == LIGHT_COMBAT);
@@ -576,13 +750,15 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     var hi_t = hit_t;
     let binary_thick = select(1.35, 4.0, is_water_ssr);
     let bin_steps = select(3u, 2u, half_mode);
+    let is_persp_ssr = view.clip_from_view[3][3] < 0.5;
     for (var j = 0u; j < bin_steps; j++) {
         let mid_t = 0.5 * (lo_t + hi_t);
         let clip_pos = clip_origin + clip_dir * mid_t;
         if clip_pos.w <= 1e-4 {
             break;
         }
-        let ndc_xy = clip_pos.xy / clip_pos.w;
+        let inv_w = 1.0 / clip_pos.w;
+        let ndc_xy = clip_pos.xy * inv_w;
         if abs(ndc_xy.x) > 1.0 || abs(ndc_xy.y) > 1.0 {
             break;
         }
@@ -591,8 +767,9 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         let tap_depth = textureLoad(depth_tex, tap, 0i);
         var hit_mid = false;
         var mid_delta = 0.0;
-        if tap_depth > min_depth_val {
-            let ray_dist = view_distance(clip_pos.z / clip_pos.w);
+        let ray_depth = clip_pos.z * inv_w;
+        if tap_depth > min_depth_val && !(is_persp_ssr && tap_depth <= ray_depth) {
+            let ray_dist = view_distance(ray_depth);
             let occ_dist = view_distance(tap_depth);
             let delta = ray_dist - occ_dist;
             if delta > 0.01 && delta < binary_thick && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) {
@@ -662,9 +839,16 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
 @if(SSR_HALF_TRACE) {
 @fragment
 fn trace_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
-    let half_u = vec2<u32>(in.position.xy);
     let max_px = max(ssr.bounds.zw, ssr.bounds.xy + vec2<u32>(1u)) - vec2<u32>(1u);
+@if(SS_OPT) {
+    let vp_origin = vec2<f32>(ssr.bounds.xy);
+    let vp_size = max(vec2<f32>(ssr.bounds.zw - ssr.bounds.xy), vec2<f32>(1.0));
+    let frame_uv = clamp(in.uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    let full_px = clamp(vec2<u32>(vp_origin + frame_uv * vp_size), ssr.bounds.xy, max_px);
+} @else {
+    let half_u = vec2<u32>(in.position.xy);
     let full_px = clamp(ssr.bounds.xy + half_u * 2u, ssr.bounds.xy, max_px);
+}
     let pixel_f = vec2<f32>(full_px) + vec2<f32>(0.5);
     return trace_ssr(full_px, pixel_f, in.position.xy, true);
 }

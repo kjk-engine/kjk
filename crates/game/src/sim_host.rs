@@ -294,6 +294,8 @@ pub struct SimSetup {
     pub step_policy: StepPolicy,
     /// Runtime rulebook used when creating a fresh `SimWorld` or loopback client.
     pub rules: Arc<rules::RuleBook>,
+    /// Resolved mod inputs of the active profile, if any.
+    pub mod_inputs: session::mod_hooks::ModInputs,
 }
 
 /// The network role of a run (`kjk play`, `kjk host`, `kjk join`).
@@ -1045,7 +1047,7 @@ impl Slowed {
                     .seen
                     .is_some_and(|(was, before)| was == id && before != at)
         });
-        if on && snapshot.saber_rules.duel() && blocked {
+        if on && snapshot.saber_rules.perfect_blocks() && blocked {
             self.until = now + f64::from(slow_motion::MS) / 1000.0;
         }
         self.seen = seen;
@@ -1195,7 +1197,9 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             seat,
             step_policy,
             rules: rulebook,
+            mod_inputs,
         } = setup;
+        app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
         let player = matches!(driver, Driver::Player(_));
         if player {
             app.insert_resource(PlayerCursor);
@@ -1275,7 +1279,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
                     Recorder::new(
                         rate.hz(),
                         last.clone(),
-                        world.level().id(),
+                        world.level(),
                         RECORD_EVERY,
                         world.stance_ids(),
                     )
@@ -1731,11 +1735,19 @@ pub(crate) fn player_command(
         .iter()
         .filter(|(on, _)| *on)
         .fold(bar.holds, |bits, (_, bit)| bits | bit),
+        extra: actions.mod_extra,
     };
     let mut command = share_button(command, actions.block_shared, || *hand);
     let own_key = held(Action::DuelAltAttack);
     if (own_key || actions.feat_under_block) && hand.blaster {
         command.holds |= sim::holds::FEAT;
+    } else if (own_key || actions.feat_under_block) && hand.bare {
+        command.holds |= sim::holds::GRAB;
+        // On the pad, LB with RT also sets ATTACK (`UNDER_BLOCK`); drop it so
+        // grabbing does not throw a punch at the same time.
+        if actions.feat_under_block {
+            command.buttons &= !buttons::ATTACK;
+        }
     } else if own_key {
         // The alternate attack's own key is never the shared button's press.
         command.buttons |= buttons::ALT_ATTACK;
@@ -1756,6 +1768,11 @@ pub(crate) struct InHand {
     /// What it holds is a blaster, which aims with the alternate attack's
     /// button (`pad::step`).
     pub blaster: bool,
+    /// Bare hands (`Delivery::Unarmed`). Under the Advanced rules, the shared
+    /// right mouse button stays reserved for Block (`share_button`) so players
+    /// kick with `G` on keyboard/mouse and `LT` on pad, and grab with `R` or
+    /// `LB + RT` (`holds::GRAB`).
+    pub bare: bool,
     /// What it holds is a single blade with no blade in the other hand
     /// (`sim::combat::picks::single_blade`). The next-feat key then cycles
     /// the saber style, as the saber style key does.
@@ -1763,9 +1780,9 @@ pub(crate) struct InHand {
 }
 
 impl InHand {
-    /// Under the duel rules, with a lightsaber or a melee blade in hand.
+    /// Under the duel rules, with a lightsaber, a melee blade, or bare hands.
     fn blocks(self) -> bool {
-        self.rules.duel() && self.blade
+        self.rules.block_button() && (self.blade || self.bare)
     }
 
     /// What the body `seat` moves holds in `last` (`Snapshot::body`: its own
@@ -1787,6 +1804,7 @@ impl InHand {
             rules: last.saber_rules,
             blade: matches!(delivery, Some(Delivery::Saber(_) | Delivery::Melee)),
             blaster: matches!(delivery, Some(Delivery::Blaster(_))),
+            bare: matches!(delivery, Some(Delivery::Unarmed)),
             single_blade,
         }
     }
@@ -1881,7 +1899,7 @@ impl Authority {
                 Recorder::new(
                     self.setup.rate.hz(),
                     after.clone(),
-                    self.world.level().id(),
+                    self.world.level(),
                     RECORD_EVERY,
                     self.world.stance_ids(),
                 )
@@ -2300,6 +2318,7 @@ fn store(
         feat_labels: authority.world.feat_labels(),
     };
     let world = save.encode();
+    let copy_world = save.encode_without_authority();
     let story = saves::Story::of(&save, authority.world.level());
     let root = crate::save_view::folder().ok_or("no folder for saves here")?;
     let id = match slot {
@@ -2312,7 +2331,7 @@ fn store(
     // same (`play::load`).
     let bytes = blake3::hash(&world);
     info!(target: "saves", id, tick, %hash, save = %bytes, "saved");
-    Ok((id, meta, world))
+    Ok((id, meta, copy_world))
 }
 
 /// A session started from a save, or from a save's story
@@ -2476,6 +2495,7 @@ fn probe_host_clock_offset(
             landing: Landing::Always,
         },
         rules: Arc::new(rules::RuleBook::defaults()),
+        mod_inputs: session::mod_hooks::ModInputs::default(),
     };
     install(app.world_mut(), setup)?;
     app.add_systems(Update, advance);
@@ -2761,10 +2781,14 @@ const LIVE_SCREENS: [&str; 5] = [
     "loading",
 ];
 
-fn holds_world(stack: &ui::screen::Stack) -> bool {
-    stack
-        .screens()
-        .any(|screen| !LIVE_SCREENS.contains(&screen.0))
+/// Whether the screens open in `stack` hold the world. They do in a game
+/// played alone while any screen is open that is not in `LIVE_SCREENS`,
+/// and never in a game others can join (`hosting`).
+pub(crate) fn menu_holds_world(hosting: bool, stack: &ui::screen::Stack) -> bool {
+    !hosting
+        && stack
+            .screens()
+            .any(|screen| !LIVE_SCREENS.contains(&screen.0))
 }
 
 struct Ingested {
@@ -3022,8 +3046,13 @@ fn advance(
                 Some(save) => {
                     let seats = authority.last.seats();
                     let tick = authority.last.tick;
-                    let (mut world, mut first) =
-                        crate::play::from_save(&save, &prepared.plan.level, seats, Some(tick))?;
+                    let (mut world, mut first) = crate::play::from_save(
+                        &save,
+                        &prepared.plan.level,
+                        seats,
+                        Some(tick),
+                        authority.world.rule_book(),
+                    )?;
                     // A headless session has no settings, so a save it
                     // loads takes targeted blocks from the environment.
                     let live = matches!(authority.source, Source::Live { .. });
@@ -3244,9 +3273,10 @@ fn advance(
     let mut on_break = live && authority.on_break();
     let summary_up = live && input.summary_up() && !authority.solo.hosting();
     let menu_up = live
-        && !authority.solo.hosting()
         && matches!(authority.driver, Driver::Player(None))
-        && ui.as_deref().is_some_and(|ui| holds_world(&ui.stack))
+        && ui
+            .as_deref()
+            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack))
         && !authority.solo.action_waiting();
     let unseen = picture
         .as_deref()

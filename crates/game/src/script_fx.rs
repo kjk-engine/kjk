@@ -463,6 +463,7 @@ struct Asked {
     anchor: Anchor,
     since: u64,
     until: Option<u64>,
+    permanent: bool,
     source: Option<SimId>,
     kept: Kept,
     glows: bool,
@@ -629,6 +630,7 @@ fn at_hook(
         anchor: Anchor::At(point - Vec3::Z * IMPACT_M),
         since: now,
         until: None,
+        permanent: false,
         source: None,
         kept: None,
         glows: false,
@@ -1032,10 +1034,12 @@ fn beam_from(row_beam: bool, made_beam: bool, by: Option<SimId>, on: SimId) -> O
     by.filter(|by| (row_beam || made_beam) && *by != on)
 }
 
-/// Whether a spawned script visual persists indefinitely (`type_fd = D` with no
-/// explicit duration, or an explicit `until` timestamp).
-fn is_lasting(until: Option<u64>, row: &Row) -> bool {
-    until.is_some() || !row.fire_and_forget
+/// Whether a spawned script visual persists (`permanent` duration with
+/// `type_fd = D`, or an explicit `until` timestamp). Instant (`ms == 0`)
+/// creature visuals have `until: None, permanent: false` and play once even
+/// when their `visualeffects.2da` row has `Type_FD = D`.
+fn is_lasting(until: Option<u64>, permanent: bool, row: &Row) -> bool {
+    until.is_some() || (permanent && !row.fire_and_forget)
 }
 
 /// The probes of a beam's source (`kjk sim probes`, group "beam source").
@@ -1084,24 +1088,34 @@ pub fn beam_source_probes() -> sim::probe::Checks {
     .collect::<Vec<_>>();
     checks.push((
         "permanent type_fd=D visual stays lasting without until",
-        check(is_lasting(None, &perm_beam), "type_fd=D".into()),
+        check(is_lasting(None, true, &perm_beam), "type_fd=D".into()),
+    ));
+    checks.push((
+        "instant type_fd=D visual does not stay lasting without until",
+        check(
+            !is_lasting(None, false, &perm_beam),
+            "instant type_fd=D".into(),
+        ),
     ));
     checks.push((
         "fire_and_forget type_fd=F visual does not stay lasting without until",
-        check(!is_lasting(None, &one_shot), "type_fd=F".into()),
+        check(!is_lasting(None, true, &one_shot), "type_fd=F".into()),
     ));
     checks.push((
         "cessation Row::end() is fire_and_forget and does not stay lasting",
         check(
             end_row
                 .as_ref()
-                .is_some_and(|row| row.fire_and_forget && !is_lasting(None, row)),
+                .is_some_and(|row| row.fire_and_forget && !is_lasting(None, false, row)),
             format!("{end_row:?}"),
         ),
     ));
     checks.push((
         "timed type_fd=F visual lasts until its explicit end",
-        check(is_lasting(Some(1000), &one_shot), "timed type_fd=F".into()),
+        check(
+            is_lasting(Some(1000), false, &one_shot),
+            "timed type_fd=F".into(),
+        ),
     ));
     checks
 }
@@ -1141,6 +1155,7 @@ fn new_visuals(
                     anchor: Anchor::On(entity.id),
                     since: now,
                     until: Some(until),
+                    permanent: false,
                     source,
                     kept: Some((entity.id, number)),
                     glows: true,
@@ -1173,6 +1188,7 @@ fn new_visuals(
                 anchor,
                 since: now,
                 until,
+                permanent: false,
                 source,
                 kept: until.map(|_| (entity.id, visual.row)),
                 glows: true,
@@ -1232,6 +1248,7 @@ fn new_holds(
             anchor: Anchor::On(entity.id),
             since: now,
             until: Some(until),
+            permanent: false,
             source: None,
             kept: Some((entity.id, number)),
             glows: true,
@@ -1268,6 +1285,7 @@ fn new_uncloaks(
                 anchor: Anchor::On(entity.id),
                 since: snapshot.time_ms,
                 until: None,
+                permanent: false,
                 source: None,
                 kept: None,
                 glows: true,
@@ -1310,11 +1328,13 @@ fn new_on_objects(
             },
             false => row.clone(),
         };
+        let until = on.until();
         asked.push(Asked {
             row,
             anchor: Anchor::On(on.on),
             since: on.since,
-            until: on.until(),
+            until,
+            permanent: until.is_none(),
             source,
             kept: None,
             glows: true,
@@ -1408,6 +1428,7 @@ fn asked_by_hand(
         anchor: Anchor::On(on),
         since,
         until: (seconds > 0.0).then(|| since + (seconds * 1000.0) as u64),
+        permanent: false,
         source,
         kept: None,
         glows: true,
@@ -1528,6 +1549,7 @@ fn spawn(
                 anchor: asked.anchor,
                 since: until,
                 until: None,
+                permanent: false,
                 source: None,
                 kept: asked.kept,
                 glows: asked.glows,
@@ -1796,7 +1818,7 @@ fn spawn(
                 aims,
                 since: asked.since,
                 until: asked.until,
-                lasting: is_lasting(asked.until, &asked.row),
+                lasting: is_lasting(asked.until, asked.permanent, &asked.row),
                 source: if node == Node::Hand {
                     asked.source
                 } else {
@@ -2346,17 +2368,19 @@ fn glow(
         *screen = OwnScreen { widen, blur, shake };
     }
     view.glows.retain_mut(|live| {
-        let root = object_root(
+        if now >= live.until || current.get(live.on).is_none() {
+            live.glow.remove(&mut commands);
+            return false;
+        }
+        let Some(root) = object_root(
             current,
             live.on,
             roots.as_deref(),
             made.as_deref(),
             &placed,
             &scene,
-        );
-        let Some(root) = root.filter(|_| now < live.until) else {
-            live.glow.remove(&mut commands);
-            return false;
+        ) else {
+            return true;
         };
         live.glow.cover(
             root,

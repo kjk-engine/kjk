@@ -336,7 +336,12 @@ pub(super) fn ready_grenades(
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
     (module, clock): (Res<Module>, Res<Clock>),
-    (inputs, grenade_keys): (Res<Inputs>, Res<GrenadeHolsterKeys>),
+    (inputs, grenade_keys, hooks, mod_components): (
+        Res<Inputs>,
+        Res<GrenadeHolsterKeys>,
+        Res<crate::hooks::Hooks>,
+        Res<crate::components::ModComponentTables>,
+    ),
     level: Res<Static>,
     (mut bumped, mut sent, mut move_meter): (
         ResMut<Bumped>,
@@ -597,10 +602,14 @@ pub(super) fn move_actors(
             }
         }
         let unmanned_leader = lent.is_some() && avatar.is_some_and(|a| a.0 == LEADER_SEAT);
+        let guest_steered = avatar.is_some_and(|a| a.0 != LEADER_SEAT)
+            && object.is_some()
+            && fighting.0.mind.steered;
         let scripted = driven.0.contains(&id.0)
             || (predicting
                 && fighting.0.mind.moving
                 && (lent == Some(id.0)
+                    || guest_steered
                     || (avatar.is_some() && object.is_none() && !unmanned_leader)));
         // A scene's attacker whose blow begins (`CutsceneAttack`) plays it
         // at once, up from a knockdown (a script's push): KOTOR's attack
@@ -781,7 +790,7 @@ pub(super) fn move_actors(
         // key kicks with the staff as the alternate attack does. A blaster's
         // aim and feat attack stay too, because they work under every
         // rule set.
-        if !rules.duel() {
+        if !rules.block_button() {
             command.holds &= !crate::input::holds::BLOCK;
         }
         // A creature its appearance gives no movement (`moverate` NOMOVE,
@@ -897,9 +906,20 @@ pub(super) fn move_actors(
         let my_box = blocking(id.0, &player.0, object, rulebook);
         let living: &[Body] = if fighting.0.alive() { &everyone } else { &[] };
         jams.release_with_rules(own, &mut player.0.jam, &my_box, living, rulebook);
+        // QUIRKS.md Q-0768: in co-op, a guest's companion executing a scripted
+        // move during its own private conversation (`held == false`) passes
+        // through the host rather than getting body-blocked in narrow doorways
+        // (e.g. Taris Undercity gate `tar04_outwom043`). Single-player keeps
+        // Q-0267 intact.
+        let in_talk_move = held
+            || (players.len() > 1
+                && scripted
+                && avatar.is_some_and(|a| a.0 != LEADER_SEAT)
+                && !talking.0.conversations.is_empty()
+                && scene_held.talks(&talking.0, id.0));
         let bodies = if !fighting.0.alive() {
             lying
-        } else if passes && held {
+        } else if passes && in_talk_move {
             &outside
         } else if passes {
             &beside_players
@@ -965,7 +985,7 @@ pub(super) fn move_actors(
             || fighting.0.mind.task == crate::combat::ai::Task::Engage;
         let allow_stage2 = fighting.0.mind.moving && !fighting.0.mind.wandering && !in_combat;
         let mind_waits = fighting.0.mind.waits_at_shut;
-        let opens_held = avatar.is_none()
+        let opens_held = avatar.is_none_or(|a| a.0 != LEADER_SEAT)
             && crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), true);
         let stepped = kotor.and_then(|rates| {
             let multiplier = crate::combat::effects::kotor_multiplier_with_rules(
@@ -1057,6 +1077,13 @@ pub(super) fn move_actors(
             drew,
             rules,
             targeted,
+            id: id.0,
+            moves: crate::hooks::MoveSite {
+                hooks: &hooks.saber_move,
+                styles: level.0.styles(),
+                input_ranges: &hooks.input_ranges,
+                components: Some(&mod_components),
+            },
         };
         // A made box it stands in (made where it stood) holds it not: it
         // walks out of it.
@@ -1589,11 +1616,15 @@ pub(super) fn move_actors(
         }
         // A creature opens what it runs into only as `opens_doors` has it.
         // A player's body opens nothing it runs into: KOTOR opens a door,
-        // or leaves by one, only when it is used.
-        match keyed_by(avatar.map(|avatar| avatar.0), id.0, lent) {
-            Some(_) => {}
-            None if avatar.is_some() => {}
-            None if opens_doors(&fighting.0) => {
+        // or leaves by one, only when it is used. A guest-driven companion
+        // whose script took over (`seat.is_none()` and not seat 0 / `lent`)
+        // keeps creature door-opening parity with AI companions.
+        let guest_scripted_companion =
+            seat.is_none() && avatar.is_some_and(|a| a.0 != LEADER_SEAT) && lent != Some(id.0);
+        match keyed_by(avatar.map(|a| a.0), id.0, lent) {
+            Some(_) if !guest_scripted_companion => {}
+            None if avatar.is_some() && !guest_scripted_companion => {}
+            _ if opens_doors(&fighting.0) => {
                 // A door it touches it opens only where its walk leads
                 // through it (`walk::heads_through`).
                 let origin = player.0.origin;
@@ -1615,7 +1646,7 @@ pub(super) fn move_actors(
                         .map(|entity| (id.0, entity)),
                 );
             }
-            None => {}
+            _ => {}
         }
     }
     // The party keeps its personal spaces in a scene (`spaced`), after

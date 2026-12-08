@@ -180,7 +180,7 @@ pub(super) fn duel_skeleton() -> Result<SkeletonData, String> {
 
 /// Which animations a duel's table leaves out (`anims`).
 #[derive(Clone, PartialEq)]
-pub(super) enum Missing {
+pub(crate) enum Missing {
     None,
     /// About one in nine.
     Sparse,
@@ -191,7 +191,7 @@ pub(super) enum Missing {
 /// The animations: each a run of the skeleton's frames found from its
 /// name (4 to 33 frames of 30 to 79 ms), with the skeleton; some left out
 /// as `missing` says.
-pub(super) fn duel_anims(missing: &Missing) -> Result<AnimTable, String> {
+pub(crate) fn duel_anims(missing: &Missing) -> Result<AnimTable, String> {
     let table = AnimTable::from_lookup(|name| {
         let h = blake3::hash(name.as_bytes());
         let b = h.as_bytes();
@@ -514,6 +514,10 @@ fn button_names(word: &str) -> Result<(u16, u8), String> {
                 holds |= crate::input::holds::FEAT;
                 0
             }
+            "grab" => {
+                holds |= crate::input::holds::GRAB;
+                0
+            }
             "walk" => buttons::WALKING,
             "use" => buttons::USE,
             "style" => buttons::SABER_STYLE,
@@ -536,6 +540,7 @@ fn hold_names(word: &str) -> Result<u8, String> {
             "kick" => crate::input::holds::KICK,
             "aim" => crate::input::holds::AIM,
             "feat" => crate::input::holds::FEAT,
+            "grab" => crate::input::holds::GRAB,
             other => return Err(format!("no hold {other}")),
         };
     }
@@ -573,6 +578,8 @@ struct Duel {
     /// The Force powers a creature's script chooses against seat 0, each tick
     /// (`talent WHO ROW`).
     talents: Vec<(String, u16)>,
+    /// The level's mod styles (`style ID BASE SKELETON ...`).
+    styles: Vec<crate::combat::saber::styles::ModStyle>,
 }
 
 impl Duel {
@@ -595,6 +602,7 @@ impl Duel {
             kept: None,
             picks: Vec::new(),
             talents: Vec::new(),
+            styles: Vec::new(),
         }
     }
 
@@ -602,7 +610,8 @@ impl Duel {
         if self.setups.is_empty() {
             return Err("begin: no fighters".to_string());
         }
-        let mut level = duel_level(self.friendly, &self.missing, self.sets)?;
+        let styles = crate::combat::saber::styles::ModStyles::of(self.styles.clone());
+        let mut level = duel_level(self.friendly, &self.missing, self.sets)?.with_styles(&styles);
         if !self.creatures.is_empty() && self.costs.is_none() {
             self.costs = Some(10);
         }
@@ -795,6 +804,8 @@ impl Duel {
                     entities: vec![entity],
                     spawned: Vec::new(),
                     roster: None,
+                    mod_components: Vec::new(),
+                    authority_components: Vec::new(),
                 });
                 start.stash = crate::snapshot::Stash::new(left);
             }
@@ -1165,6 +1176,40 @@ pub fn run(scenario: &Scenario, trace: &mut Trace) -> Result<u64, String> {
     drive(&mut Duel::new(), scenario, Some(trace))
 }
 
+/// The mod style of a `style` directive's words `a`, the `entry`th of the
+/// scenario.
+fn mod_style(a: &[String], entry: usize) -> Result<crate::combat::saber::styles::ModStyle, String> {
+    use crate::combat::saber::styles::{ModStyle, Who};
+    let word = |i: usize| a.get(i).cloned().ok_or("style: too few words".to_string());
+    let base = word(1)?;
+    let base = crate::combat::saber::Style::named(&base)
+        .ok_or_else(|| format!("style: no base style {base}"))?;
+    let mut moves = crate::hooks::MoveMod::default();
+    let mut who = Who::default();
+    for (key, value) in pairs(a.get(3..).unwrap_or(&[])) {
+        match key {
+            "damage" => moves.damage_permille = int(value)?,
+            "time" => moves.swing_time_permille = int(value)?,
+            "block" => moves.block_cost_permille = int(value)?,
+            "player" => who.player = value == "1",
+            "tags" => who.tags = value.split(',').map(str::to_string).collect(),
+            other => return Err(format!("style: no key {other}")),
+        }
+    }
+    Ok(ModStyle {
+        id: word(0)?,
+        base,
+        skeleton: word(2)?,
+        moves,
+        who,
+        key: crate::hooks::HookKey {
+            priority: 0,
+            mod_index: 0,
+            entry: entry as u32,
+        },
+    })
+}
+
 /// Plays the duel scenario `text` (its first) with no trace: every tick's
 /// snapshot, for a probe.
 pub(super) fn play(text: &str) -> Result<Vec<Snapshot>, String> {
@@ -1227,6 +1272,17 @@ fn drive(
                 "synthetic" => duel.sets = true,
                 other => return Err(at(format!("no stances {other} (synthetic)"))),
             },
+            // `style ID BASE SKELETON [damage=N] [time=N] [block=N] [player=1]
+            // [tags=A,B]`: a mod style of the base style BASE in a copy of the
+            // set SKELETON, before `begin` (`combat::saber::styles`). Each
+            // multiplier is in thousandths and is 1000 when left out.
+            "style" => {
+                if duel.world.is_some() {
+                    return Err(at("style: only before begin".into()));
+                }
+                let style = mod_style(a, duel.styles.len()).map_err(at)?;
+                duel.styles.push(style);
+            }
             // `stance SEAT SET`: the seat's stance set, before `begin`.
             "stance" => {
                 if duel.world.is_some() {

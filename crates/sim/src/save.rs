@@ -797,26 +797,77 @@ pub fn restore_player_gender(
 /// the fit found gone. Under MDA in a level with sets, a fighter the fit left
 /// in no set takes its table row's set. Under JA's rules, or in a level
 /// without sets, no stance upkeep runs, so the world is the saved one.
+fn fit_components(snapshot: &mut Snapshot, level: &Level) -> Vec<String> {
+    let descriptors = level.mods().map_or(&[][..], |mods| mods.components());
+    let mut gone = Vec::new();
+    crate::components::fit_sections(
+        &mut snapshot.mod_components,
+        crate::hooks::ComponentSync::AllPeers,
+        descriptors,
+        &mut gone,
+    );
+    crate::components::fit_sections(
+        &mut snapshot.authority_components,
+        crate::hooks::ComponentSync::AuthorityOnly,
+        descriptors,
+        &mut gone,
+    );
+    let mut stashed_changed = false;
+    let mut modules = snapshot.stash.to_vec();
+    for stashed in &mut modules {
+        let before_all = stashed.mod_components.len();
+        let before_auth = stashed.authority_components.len();
+        crate::components::fit_sections(
+            &mut stashed.mod_components,
+            crate::hooks::ComponentSync::AllPeers,
+            descriptors,
+            &mut gone,
+        );
+        crate::components::fit_sections(
+            &mut stashed.authority_components,
+            crate::hooks::ComponentSync::AuthorityOnly,
+            descriptors,
+            &mut gone,
+        );
+        if stashed.mod_components.len() != before_all
+            || stashed.authority_components.len() != before_auth
+        {
+            stashed_changed = true;
+        }
+    }
+    if stashed_changed {
+        snapshot.stash = crate::snapshot::Stash::new(modules);
+    }
+    gone
+}
+
+struct FittedGone {
+    stances: Vec<String>,
+    powers: Vec<String>,
+    feats: Vec<String>,
+    components: Vec<String>,
+}
+
 fn fitted_world(
     snapshot: &Snapshot,
     level: Level,
     script: ScriptVmState,
-    gone: Vec<String>,
-    powers_gone: Vec<String>,
-    feats_gone: Vec<String>,
+    gone: FittedGone,
+    rules: Arc<rules::RuleBook>,
 ) -> Result<SimWorld, InstallError> {
     let mut script = script;
     if let Some(module) = level.module() {
         restore_player_gender(&mut script, &module.globals, &snapshot.personas);
     }
-    let mut world = SimWorld::from_snapshot(snapshot, level)?;
+    let mut world = SimWorld::from_snapshot_with_rules(snapshot, level, rules)?;
     if !world.stance_ids().is_empty() {
         world.restance();
     }
     world.set_script_state(script);
-    world.stances_gone_with(gone);
-    world.powers_gone_with(powers_gone);
-    world.feats_gone_with(feats_gone);
+    world.stances_gone_with(gone.stances);
+    world.powers_gone_with(gone.powers);
+    world.feats_gone_with(gone.feats);
+    world.components_gone_with(gone.components);
     Ok(world)
 }
 
@@ -887,6 +938,18 @@ impl Save {
     /// the stance sets `level` has (`fit`), and the world names the sets
     /// that are gone (`SimWorld::stances_gone`).
     pub fn world(&self, level: &Level, seats: u8, tick: Option<u64>) -> Result<SimWorld, String> {
+        self.world_with_rules(level, seats, tick, Arc::new(rules::RuleBook::defaults()))
+    }
+
+    /// Rebuilds the world from this save in `level` using `rules` while the
+    /// world is constructed.
+    pub fn world_with_rules(
+        &self,
+        level: &Level,
+        seats: u8,
+        tick: Option<u64>,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<SimWorld, String> {
         let restamp = self.restamp(level)?;
         let mut snapshot = self.snapshot.clone();
         let (_, stances_gone) = fit_snapshot(&mut snapshot, &self.stances, level);
@@ -898,6 +961,7 @@ impl Save {
             &self.feat_labels,
             level,
         );
+        let components_gone = fit_components(&mut snapshot, level);
         // The companions' kept templates the level lacks, as an install adds
         // them (`install::with_party_templates`).
         let level = crate::install::with_party_templates(level.clone(), &self.script.party);
@@ -924,7 +988,13 @@ impl Save {
             snapshot.roster = roster.map(Arc::new);
             report
         });
-        snapshot.place = level.place();
+        let saved_cell = snapshot.place.as_ref().map(|place| place.cell);
+        snapshot.place = level.place().map(|mut place| {
+            if let Some(cell) = saved_cell {
+                place.cell = cell;
+            }
+            place
+        });
         snapshot.seats_held = self.seats_for(seats);
         // The world makes its droids again (`crate::remote`).
         snapshot.remotes.clear();
@@ -1007,9 +1077,13 @@ impl Save {
             &snapshot,
             level,
             script,
-            stances_gone,
-            powers_gone,
-            feats_gone,
+            FittedGone {
+                stances: stances_gone,
+                powers: powers_gone,
+                feats: feats_gone,
+                components: components_gone,
+            },
+            rules,
         )
         .map_err(|error| error.to_string())?;
         if let Some(report) = reconciled {
@@ -1080,6 +1154,16 @@ impl Save {
     /// stance sets `level` has (`fit`), and the world names the sets that are
     /// gone (`SimWorld::stances_gone`).
     pub fn world_as_saved(&self, level: Level) -> Result<SimWorld, InstallError> {
+        self.world_as_saved_with_rules(level, Arc::new(rules::RuleBook::defaults()))
+    }
+
+    /// Rebuilds the saved world in `level` without reconciling or re-stamping,
+    /// using `rules` while the world is constructed.
+    pub fn world_as_saved_with_rules(
+        &self,
+        level: Level,
+        rules: Arc<rules::RuleBook>,
+    ) -> Result<SimWorld, InstallError> {
         let mut snapshot = self.snapshot.clone();
         let (_, gone) = fit_snapshot(&mut snapshot, &self.stances, &level);
         let mut script = self.script.clone();
@@ -1090,7 +1174,24 @@ impl Save {
             &self.feat_labels,
             &level,
         );
-        fitted_world(&snapshot, level, script, gone, powers_gone, feats_gone)
+        let components_gone = fit_components(&mut snapshot, &level);
+        // The companions' kept templates the level lacks, as `world` and an
+        // install add them, so that a playthrough resumed from a checkpoint
+        // plays as a loaded game does, and its recording replays
+        // (`Recording::play_checked` adds them too).
+        let level = crate::install::with_party_templates(level, &script.party);
+        fitted_world(
+            &snapshot,
+            level,
+            script,
+            FittedGone {
+                stances: gone,
+                powers: powers_gone,
+                feats: feats_gone,
+                components: components_gone,
+            },
+            rules,
+        )
     }
 
     /// The seats a session asking for `seats` holds going on from this
@@ -1133,6 +1234,31 @@ impl Save {
         self.script.encode(&mut script);
         out.section(&script.0);
         out.0
+    }
+
+    /// Encodes the save without any `authority_only` mod component rows
+    /// (neither active nor stashed), for co-op save copies sent to peers so
+    /// `authority_only` rows never leave the host.
+    pub fn encode_without_authority(&self) -> Vec<u8> {
+        let has_active = !self.snapshot.authority_components.is_empty();
+        let has_stashed = self
+            .snapshot
+            .stash
+            .iter()
+            .any(|m| !m.authority_components.is_empty());
+        if !has_active && !has_stashed {
+            return self.encode();
+        }
+        let mut shared = self.clone();
+        shared.snapshot.authority_components.clear();
+        if has_stashed {
+            let mut stripped = shared.snapshot.stash.to_vec();
+            for stashed in &mut stripped {
+                stashed.authority_components.clear();
+            }
+            shared.snapshot.stash = crate::snapshot::Stash::new(stripped);
+        }
+        shared.encode()
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {

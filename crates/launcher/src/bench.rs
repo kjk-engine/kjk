@@ -1086,11 +1086,19 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                 }
                 let gpu_ms = measured.gpu("ms");
                 if options.gpu {
+                    // A pass that also draws the screens records its time
+                    // under its name with `_ui` added (`rolloff`, `sharpen`).
+                    // Both names count as the pass.
                     let ms = |pass: &str| {
-                        gpu_ms
-                            .get(pass)
-                            .and_then(Value::as_f64)
-                            .map_or("-".to_string(), |v| format!("{v:.2}"))
+                        let times = [pass.to_string(), format!("{pass}_ui")]
+                            .iter()
+                            .filter_map(|name| gpu_ms.get(name).and_then(Value::as_f64))
+                            .collect::<Vec<_>>();
+                        if times.is_empty() {
+                            "-".to_string()
+                        } else {
+                            format!("{:.2}", times.iter().sum::<f64>())
+                        }
                     };
                     outln!(
                         "  {:<16} gpu ms: shadows {}, opaque {}, transparent {}, roll-off {}, all spans {}",
@@ -1111,7 +1119,10 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                             ms("early prepass"),
                         );
                     }
-                    if gpu_ms.contains_key("taa_upscale") || gpu_ms.contains_key("sharpen") {
+                    if ["taa_upscale", "sharpen", "sharpen_ui"]
+                        .iter()
+                        .any(|pass| gpu_ms.contains_key(*pass))
+                    {
                         outln!(
                             "  {:<16} gpu ms: upscale {}, sharpen {}",
                             "",

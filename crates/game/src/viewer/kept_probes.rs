@@ -7,6 +7,7 @@
 use fmt_odyssey::gff::Gff;
 use sim::inventory::Held;
 use sim::module::{Body, ObjectData};
+use vfs::resolver::Resolver;
 
 use super::{CreatureLoad, Kept, Placed, resolver};
 use crate::probe_kit::{Checks, check, not_installed};
@@ -14,16 +15,21 @@ use crate::probe_kit::{Checks, check, not_installed};
 const TEMPLATE: &str = "p_bastilla004";
 const OWN_MODULE: &str = "unk_m44ac";
 const ELSEWHERE: &str = "sta_m45aa";
+/// A lightsaber whose template only the Star Forge's own archives ship.
+const STAR_FORGE_SABER: &str = "sta_temp_saber2";
 
 /// A creature with no `appearance.2da` row keeps nothing. With a K1
 /// install, dark side Bastila placed on the Star Forge from her kept facts
 /// is drawn with the same models her own module draws her with, and keeps
-/// her portrait on the Star Forge.
+/// her portrait on the Star Forge. A lightsaber that only the Star Forge
+/// ships, kept in her hand, is drawn on the Temple Summit only when its
+/// template is read from the Star Forge.
 pub fn probes() -> Checks {
     vec![
         ("kept_needs_an_appearance", no_appearance()),
         ("kept_companion_drawn", drawn_elsewhere()),
         ("kept_companion_portrait", portrait_elsewhere()),
+        ("kept_module_weapon_drawn", module_weapon_drawn()),
     ]
 }
 
@@ -75,6 +81,16 @@ fn names(models: &[Placed]) -> Vec<String> {
     models.iter().map(|placed| placed.ir.name.clone()).collect()
 }
 
+/// What the party table keeps of dark side Bastila, read from her template
+/// in her own module.
+fn kept_bastila(own: &Resolver) -> Result<Kept, String> {
+    let utc = own
+        .read(TEMPLATE, fmt_odyssey::ResType::UTC)
+        .and_then(|bytes| Gff::parse(&bytes).ok())
+        .ok_or(format!("{OWN_MODULE} has no {TEMPLATE}"))?;
+    Kept::of(&facts(&utc)?).ok_or("nothing kept".into())
+}
+
 fn drawn_elsewhere() -> Result<String, String> {
     let discovery = crate::discover();
     let game = vfs::Game::Kotor1;
@@ -83,11 +99,7 @@ fn drawn_elsewhere() -> Result<String, String> {
     }
     let own = resolver(&discovery, game, Some(OWN_MODULE))?;
     let elsewhere = resolver(&discovery, game, Some(ELSEWHERE))?;
-    let utc = own
-        .read(TEMPLATE, fmt_odyssey::ResType::UTC)
-        .and_then(|bytes| Gff::parse(&bytes).ok())
-        .ok_or(format!("{OWN_MODULE} has no {TEMPLATE}"))?;
-    let kept = Kept::of(&facts(&utc)?).ok_or("nothing kept")?;
+    let kept = kept_bastila(&own)?;
     let at = ([0.0; 3], 0.0);
     let mut load = CreatureLoad::default();
     let lacks = !load.has(&elsewhere, TEMPLATE);
@@ -95,6 +107,7 @@ fn drawn_elsewhere() -> Result<String, String> {
     let kept_view = load.place_kept(
         (&elsewhere, game),
         (1, TEMPLATE, &kept),
+        [None; 4],
         at,
         &mut kept_models,
     )?;
@@ -111,6 +124,44 @@ fn drawn_elsewhere() -> Result<String, String> {
         format!(
             "{ELSEWHERE} lacks the template {lacks}, kept {kept:?} draws {kept_names:?}, \
              {OWN_MODULE} draws {own_names:?}"
+        ),
+    )
+}
+
+/// Dark side Bastila on the Temple Summit, kept with the Star Forge's own
+/// lightsaber in her right hand. The Temple Summit's archives lack that
+/// lightsaber's template, so it is drawn only when the Star Forge's
+/// archives are passed as the hand's owner.
+fn module_weapon_drawn() -> Result<String, String> {
+    let discovery = crate::discover();
+    let game = vfs::Game::Kotor1;
+    if discovery.get(game).is_none() {
+        return Ok(not_installed(game));
+    }
+    let own = resolver(&discovery, game, Some(OWN_MODULE))?;
+    let star_forge = resolver(&discovery, game, Some(ELSEWHERE))?;
+    let uti = fmt_odyssey::ResType::UTI;
+    let only_star_forge = own.read(STAR_FORGE_SABER, uti).is_none()
+        && star_forge.read(STAR_FORGE_SABER, uti).is_some();
+    let mut kept = kept_bastila(&own)?;
+    kept.weapons = [Some(format!("{STAR_FORGE_SABER}@{ELSEWHERE}")), None];
+    let weapons_drawn = |owner: Option<&Resolver>| {
+        let mut load = CreatureLoad::default();
+        load.place_kept(
+            (&own, game),
+            (1, TEMPLATE, &kept),
+            [None, None, owner, None],
+            ([0.0; 3], 0.0),
+            &mut Vec::new(),
+        )?;
+        Ok::<_, String>(load.weapons)
+    };
+    let (with_owner, without_owner) = (weapons_drawn(Some(&star_forge))?, weapons_drawn(None)?);
+    check(
+        only_star_forge && with_owner == 1 && without_owner == 0,
+        format!(
+            "only {ELSEWHERE} ships {STAR_FORGE_SABER}: {only_star_forge}, weapons drawn \
+             with its archives {with_owner}, without them {without_owner}"
         ),
     )
 }

@@ -463,14 +463,8 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
     );
     let mut last = world.snapshot();
     let recording_from = |world: &SimWorld, start: &Snapshot, level: &Level| {
-        Recorder::new(
-            rate.hz(),
-            start.clone(),
-            level.id(),
-            100,
-            world.stance_ids(),
-        )
-        .with_script(world.script_state().clone())
+        Recorder::new(rate.hz(), start.clone(), level, 100, world.stance_ids())
+            .with_script(world.script_state().clone())
     };
     let mut recorder = recording_from(&world, &last, &start_level);
     // A reload ends a recording (it does not replay) and starts the next:
@@ -805,6 +799,17 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 }
                 ServerEvent::Refused { peer, refusal } => {
                     events.push(format!("{:.0} ms: {peer:?} refused: {refusal}", ms(now)));
+                }
+                ServerEvent::ModComponentBudget {
+                    mod_id,
+                    bytes,
+                    limit,
+                    count,
+                } => {
+                    events.push(format!(
+                        "{:.0} ms: mod {mod_id} component budget warning ({bytes} B > {limit} B, #{count})",
+                        ms(now)
+                    ));
                 }
                 // This harness has no lobby, so its host never moves seat.
                 ServerEvent::Loaded { .. }
@@ -3419,6 +3424,16 @@ impl Determinism {
     /// Sends idle zero commands for every seat instead of pilot actions.
     pub fn idle(self) -> Determinism {
         Determinism { idle: true, ..self }
+    }
+
+    /// Attaches `mods` to every level used in this session (host and clients).
+    pub fn with_mods(self, mods: Arc<dyn sim::hooks::ModHooks>) -> Determinism {
+        Determinism {
+            arena: self.arena.with_mods(Some(Arc::clone(&mods))),
+            stashed: self.stashed.with_mods(Some(Arc::clone(&mods))),
+            ground: self.ground.with_mods(Some(mods)),
+            ..self
+        }
     }
 
     /// Overrides the determinism world/pilot setup (e.g. 3p co-op budget tests).

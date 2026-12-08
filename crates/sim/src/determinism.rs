@@ -126,6 +126,7 @@ pub fn pilot(seed: u64, tick: u64, seats: u8) -> TickInput {
                 reply: 0,
                 aim: [0; 3],
                 holds: 0,
+                extra: 0,
             },
         );
     }
@@ -320,6 +321,7 @@ pub fn proving_ground_named(name: &str) -> Level {
         trap: None,
         interruptable: true,
         not_reorienting: false,
+        will_not_render: false,
         pitch_variation: 0.0,
         encounter: None,
         spared_locks: Vec::new(),
@@ -582,7 +584,7 @@ pub fn run(setup: &Setup, ticks: u64) -> Report {
     let mut recorder = Recorder::new(
         hz,
         a.last.clone(),
-        levels.arena.id(),
+        &levels.arena,
         RECORD_EVERY,
         a.world.stance_ids(),
     );

@@ -35,7 +35,7 @@
 //! body's personal space (its appearance's; a player's a humanoid's,
 //! `HUMAN_SPACE_M`) and `FIST_M` past it, about as far as JA's punch
 //! reaches (20 units out, 8 on, a 6-unit box), its blow halfway through the
-//! punch (`punch_hit_ms`), a round's cadence. Its blow lands on the foe in
+//! punch (`punch_timing`), a round's cadence. Its blow lands on the foe in
 //! front within reach (`FRONT`): its target if that is one, else the
 //! nearest; with friendly fire off the party's fists pass through the party
 //! as its shots do (`Targets::met_by`).
@@ -76,6 +76,7 @@ use super::{
 };
 use crate::combat::Weapon;
 use crate::combat::damage::{FriendlyFire, Source};
+use crate::combat::fighter::Fists;
 use crate::combat::items;
 use crate::combat::mind;
 use crate::combat::picks::Melee;
@@ -242,13 +243,8 @@ fn blow_cadence_ms(swing: Option<BatonSwing>, book: &rules::RuleBook) -> u32 {
     })
 }
 
-/// When `anim`'s blow lands (ms into it): halfway, the fist out; half a
-/// round where the table lacks it.
-pub(crate) fn punch_hit_ms(anims: &AnimTable, anim: Anim) -> u16 {
-    punch_hit_ms_with_rules(anims, anim, &rules::DEFAULTS)
-}
-
-/// [`punch_hit_ms`] reading a live [`rules::RuleBook`].
+/// When `anim`'s blow lands (ms into it), at its normal speed: halfway, the
+/// fist out; half a round where the table lacks it.
 pub(crate) fn punch_hit_ms_with_rules(
     anims: &AnimTable,
     anim: Anim,
@@ -354,11 +350,9 @@ pub(super) fn strikes(
         let swings = beast.is_none() && in_hand.delivery == Delivery::Baton;
         let baton =
             swings.then(|| baton_swing_with_rules(fighter.saber.chain.wrapping_add(1), book));
-        // Under the Advanced rules bare hands chain their punches
-        // (`chained`). Under JA's they throw one a round.
-        let chains = beast.is_none()
-            && in_hand.delivery == Delivery::Unarmed
-            && scene.saber_rules(&talking.0, id.0, rules.0).duel();
+        // Bare hands chain their punches under both Jedi Academy and Advanced
+        // rules (`chained`), dealing one round's damage across the round.
+        let chains = beast.is_none() && in_hand.delivery == Delivery::Unarmed;
         let pressed = fighter.last_command.buttons & buttons::ATTACK != 0;
         let keys = fighter.fists;
         fighter.fists.held = pressed;
@@ -384,14 +378,7 @@ pub(super) fn strikes(
                         fighter.hand,
                         book,
                     )),
-                    ..fists(
-                        punch_hit_ms_with_rules(
-                            anims,
-                            punch(fighter.saber.chain.wrapping_add(1)),
-                            book,
-                        ),
-                        book,
-                    )
+                    ..fists(punch_timing(fighter, anims, book).1, book)
                 },
                 humanoid_space_with_rules(personal_space, book),
             ),
@@ -413,15 +400,12 @@ pub(super) fn strikes(
             .filter(within);
         let held_up = fighter.force.stunned(now) || fighter.pain_until > now;
         let wait = fighter.weapon_wait_ms;
-        // The punch under way, the chain's last.
-        let thrown = punch(fighter.saber.chain.wrapping_add(1));
-        // A baton swing lasts its interval, and a chained punch its clip.
-        let base = match (baton, chains) {
-            (Some(swing), _) => i32::from(swing.interval_ms),
-            (None, true) => chained(anims, thrown, book),
-            (None, false) => book.combat.timing.round_ms as i32,
-        };
-        let round = round_ms(&sheet, beast.map(|strike| strike.hit_ms), base, book);
+        let fist_style = sheet.picks.hands().fist_style();
+        let beast_hit = beast.map(|strike| strike.hit_ms);
+        // The attack under way: a baton swing, the punch its style plays
+        // (`punch_timing`), or a round.
+        let punching = chains.then(|| punch_timing(fighter, anims, book).0);
+        let round = attack_ms(&sheet, beast_hit, baton, punching, book);
         if wait > 0 {
             // A press during a chained punch throws the next one as it ends.
             if chains && pressed && !keys.held {
@@ -515,7 +499,11 @@ pub(super) fn strikes(
                         cadence_ms: match (beast, baton) {
                             (Some(_), _) => cadence(round, true, book),
                             (None, Some(_)) => blow_cadence_ms(baton, book),
-                            (None, None) => cadence(base, false, book),
+                            (None, None) => cadence(
+                                punching.unwrap_or(book.combat.timing.round_ms as i32),
+                                false,
+                                book,
+                            ),
                         },
                         share: 1000,
                         area: false,
@@ -554,13 +542,26 @@ pub(super) fn strikes(
         // A new attack; the timer's overrun carries into it, so the rounds
         // keep their length. A baton's next swing lasts its own interval,
         // and a chained punch as long as its own clip.
-        let next = match (swings, chains) {
-            (true, _) => i32::from(baton_swing_with_rules(fighter.saber.chain, book).interval_ms),
-            (false, true) => chained(anims, punch(fighter.saber.chain), book),
-            (false, false) => book.combat.timing.round_ms as i32,
-        };
-        fighter.weapon_wait_ms =
-            wait.max(-msec) + round_ms(&sheet, beast.map(|strike| strike.hit_ms), next, book);
+        // Bare hands chain plain punches up to a finisher
+        // (`duel::fists::CHAIN`), and begin again after the finisher or a
+        // pause (`duel::fists::CHAIN_RESET_MS`).
+        if chains {
+            let fists = &book.duel.fists;
+            let paused = now.saturating_sub(fighter.punched_at) > fists.chain_reset_ms;
+            let count = match fighter.punched_at == 0 || paused {
+                true => 0,
+                false => fighter.fists.count,
+            };
+            let finishes = i32::from(count) >= fists.chain;
+            fighter.fists.finisher = if finishes { finisher_pick(now) } else { 0 };
+            fighter.fists.style = fist_style as u8;
+            fighter.fists.count = if finishes { 0 } else { count + 1 };
+        }
+        let next_swing = swings.then(|| baton_swing_with_rules(fighter.saber.chain, book));
+        let next_punch =
+            chains.then(|| punch_timing_of(fighter.fists, fighter.saber.chain, anims, book).0);
+        let next = attack_ms(&sheet, beast_hit, next_swing, next_punch, book);
+        fighter.weapon_wait_ms = wait.max(-msec) + next;
         fighter.combat_until = now + book.combat.timing.combat_ms;
         if beast.is_none() {
             let (kit, line) = feat_line_with_rules(&sheet, false, book);
@@ -573,9 +574,16 @@ pub(super) fn strikes(
             // Attacking shows a mind-tricking character again (JA).
             fighter.force.tricked = 0;
             // Only a punch with bare hands can be followed by the spin
-            // kick, not a stun baton's blow.
+            // kick, not a stun baton's blow. Under Advanced rules each punch
+            // also spends its style's Stamina.
             if in_hand.delivery == Delivery::Unarmed {
                 fighter.punched_at = now;
+                if scene.saber_rules(&talking.0, id.0, rules.0).block_points() {
+                    let cap = crate::combat::saber::duel::standing::cap_with_rules(kit.level, book);
+                    crate::combat::saber::duel::meter::punched_with_rules(
+                        fighter, fist_style, cap, book,
+                    );
+                }
             }
             // A baton's swing is KOTOR's own clip, which the view draws on
             // the upper body. Fists throw JA's punch.
@@ -601,13 +609,31 @@ pub(super) fn feat_line_with_rules(
     (Kit::of_with_rules(sheet, book), line)
 }
 
+/// How long an attack lasts (ms). A punch with bare hands (`punch`, from
+/// `punch_timing_of`) lasts as long as its style plays it, and Flurry does
+/// not make it faster again (`duel::speed::FISTS` counts it). A baton swing
+/// (`baton`) lasts its interval, and anything else a round, each made
+/// shorter by Flurry (`round_ms`).
+fn attack_ms(
+    sheet: &crate::combat::Sheet,
+    beast: Option<u16>,
+    baton: Option<BatonSwing>,
+    punch: Option<i32>,
+    book: &rules::RuleBook,
+) -> i32 {
+    match (baton, punch) {
+        (_, Some(length)) => length,
+        (Some(swing), None) => round_ms(sheet, beast, i32::from(swing.interval_ms), book),
+        (None, None) => round_ms(sheet, beast, book.combat.timing.round_ms as i32, book),
+    }
+}
+
 /// How long an attack lasts (ms). A beast's (`beast`, its model's hit
 /// moment) takes `beasts::EVERY_MS`, or as long as its hit moment where
-/// that comes later. A humanoid's punch takes `base`: KOTOR's round, or a
-/// chained punch's own clip (`chained`). A baton swing takes its interval.
-/// It is shorter by the attack speed the line chosen for the fists or baton
-/// carries (`Kit::line_speed`, Flurry's), and its blow still deals the
-/// damage of `base` (`cadence`).
+/// that comes later. A humanoid's attack takes `base`: KOTOR's round, or a
+/// baton swing's interval. It is shorter by the attack speed the line
+/// chosen for the fists or baton carries (`Kit::line_speed`, Flurry's), and
+/// its blow still deals the damage of `base` (`cadence`).
 fn round_ms(
     sheet: &crate::combat::Sheet,
     beast: Option<u16>,
@@ -622,6 +648,70 @@ fn round_ms(
     }
     let (kit, line) = feat_line_with_rules(sheet, false, book);
     base * 1000 / i32::from(kit.line_speed_with_rules(line, book))
+}
+
+/// The punch under way of `fighter`: how long it lasts and when its blow
+/// strikes (ms into it). See [`punch_timing_of`].
+pub(crate) fn punch_timing(
+    fighter: &crate::combat::Fighter,
+    anims: &AnimTable,
+    book: &rules::RuleBook,
+) -> (i32, u16) {
+    punch_timing_of(
+        fighter.fists,
+        fighter.saber.chain.wrapping_add(1),
+        anims,
+        book,
+    )
+}
+
+/// A punch with bare hands: how long it lasts and when its blow strikes
+/// (ms into it), at the speed of the style it is thrown in
+/// (`Fists::style`, `duel::speed::FISTS`). A plain punch `chain` plays its
+/// clip, and strikes halfway through, the fist out
+/// (`punch_hit_ms_with_rules`). A finisher is [`finisher_timing`].
+pub(crate) fn punch_timing_of(
+    fists: Fists,
+    chain: u8,
+    anims: &AnimTable,
+    book: &rules::RuleBook,
+) -> (i32, u16) {
+    if fists.finishing() {
+        return finisher_timing(fists, book);
+    }
+    let anim = punch(chain);
+    let hit = i32::from(punch_hit_ms_with_rules(anims, anim, book));
+    at_style_speed(fists, chained(anims, anim, book), hit, book)
+}
+
+/// The finisher `fists` throws (`Fists::finisher`): how long it lasts and
+/// when its blow strikes (ms into it), at its style's speed. Each is one of
+/// KOTOR 2's finisher clips for the style, which lasts
+/// `duel::fists::FINISHER_MS` and strikes at its own moment
+/// (`duel::fists::FINISHER_HIT_MS`), so the view plays the clip at the
+/// style's speed to strike with the sim.
+pub fn finisher_timing(fists: Fists, book: &rules::RuleBook) -> (i32, u16) {
+    let rules = &book.duel.fists;
+    let at = usize::from(fists.style.min(Fists::STYLES - 1)) * usize::from(Fists::FINISHERS)
+        + usize::from(fists.finisher.clamp(1, Fists::FINISHERS) - 1);
+    let hit = rules.finisher_hit_ms[at.min(rules.finisher_hit_ms.len() - 1)];
+    at_style_speed(fists, rules.finisher_ms, hit, book)
+}
+
+/// Which of its style's finishers (1 to `Fists::FINISHERS`) a finisher
+/// begun at `now` (sim ms) throws: a hash of the moment, so the sim and a
+/// replay pick the same one without drawing from the sim's random numbers.
+fn finisher_pick(now: u64) -> u8 {
+    let mixed = now.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+    (mixed % u64::from(Fists::FINISHERS)) as u8 + 1
+}
+
+/// `length` and `hit` (ms, at the normal speed) at the speed of `fists`'s
+/// style (`duel::speed::FISTS`).
+fn at_style_speed(fists: Fists, length: i32, hit: i32, book: &rules::RuleBook) -> (i32, u16) {
+    let speed = book.duel.speed.fists[usize::from(fists.style.min(Fists::STYLES - 1))].max(1);
+    let hit = (hit * 100 / speed).clamp(0, i32::from(u16::MAX)) as u16;
+    ((length * 100 / speed).max(1), hit)
 }
 
 /// How long a chained punch `anim` lasts (ms): its clip, or a round where

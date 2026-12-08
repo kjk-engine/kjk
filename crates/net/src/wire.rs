@@ -59,8 +59,10 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// LZ4 hot/cold encoding, and seats send conversation picks reliably as
 /// `Action::DialogPick` (wire tag 74). 14: a seat may send console cheat
 /// orders (`Action::Cheat`, wire tag 75), and the lobby says who may cheat
-/// (`Lobby::cheats`).
-pub const PROTOCOL_VERSION: u16 = 14;
+/// (`Lobby::cheats`). 15: reserved for pull request 883 (Multi-PC co-op).
+/// 16: Phase 2B mod input bits (`Command::extra`), mod actions
+/// (`Action::Mod`, tag 81), and synced mod component snapshot parts.
+pub const PROTOCOL_VERSION: u16 = 16;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -87,7 +89,7 @@ pub const MAX_GAMES: usize = 4;
 /// The most groups per game in a `Credentials`, and in a
 /// `Refusal::GameData`.
 pub const MAX_GROUPS: usize = 8;
-/// The name of the game entry that carries `StanceSets::digest` in
+/// The name of the game entry that carries `StanceSets::base_digest` in
 /// `Credentials::games`. It has no groups.
 pub const STANCE_GAME: &str = "movie-duels-stances";
 /// The most stance sets a `Refusal::Stances` names.
@@ -1091,14 +1093,20 @@ impl fmt::Display for Refusal {
                 write!(f, "the host runs build {host}, this is build {here}")
             }
             Refusal::GameData { game, groups } => {
-                // A group is a folder, a file at the data's root, or a
-                // Steam Workshop item (`workshop/<id>`, the items past the
-                // groups a handshake carries in `workshop/later`).
+                // A group is a folder, a file at the data's root, a Steam
+                // Workshop item (`workshop/<id>`, the items past the groups
+                // a handshake carries in `workshop/later`), the mod profile
+                // (`profile`), the WASM modules of the profile's mods
+                // (`wasm`), or the folders that did not fit in the groups
+                // (`more/data`).
                 let named: Vec<String> = groups
                     .iter()
                     .map(|group| match group.strip_prefix("workshop/") {
                         Some("later") => "later Steam Workshop items".to_string(),
                         Some(id) => format!("Steam Workshop item {id}"),
+                        None if group == "wasm" => "WASM code of the profile's mods".to_string(),
+                        None if group == "more/data" => "other game data".to_string(),
+                        None if group == "profile" => "mod profile".to_string(),
                         None if group.contains('.') => group.clone(),
                         None => format!("{group} folder"),
                     })

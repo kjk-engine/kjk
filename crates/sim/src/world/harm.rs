@@ -25,13 +25,24 @@ pub(super) fn hurt(
     mut battering: ResMut<objects::Battering>,
     mut notices: ResMut<crate::notice::Notices>,
     mut module: ResMut<Module>,
-    (scene_held, talking, saber_rules, damage_taken, rulebook, mut progressed): (
+    (
+        scene_held,
+        talking,
+        saber_rules,
+        damage_taken,
+        rulebook,
+        mut progressed,
+        hooks,
+        mut mod_components,
+    ): (
         Res<scene::Held>,
         Res<Talking>,
         Res<super::Rules>,
         Res<super::DamageTaken>,
         Res<super::RuleBookRes>,
         ResMut<super::Progressed>,
+        Res<crate::hooks::Hooks>,
+        ResMut<crate::components::ModComponentTables>,
     ),
     mut states_ended: ResMut<scripts::StatesEnded>,
     // A benched character is out of the area in TSL (`Away`): found here too.
@@ -87,6 +98,7 @@ pub(super) fn hurt(
     // the slices of earlier strikes due now (already assessed).
     let mut streamed = Vec::new();
     let mut sliced: Vec<(usize, i32)> = Vec::new();
+    let mut hit_spells: Vec<(usize, u16)> = Vec::new();
     module.visuals.retain(|visual| visual.kept(now));
     let removed = std::mem::take(&mut scripts.state.removed);
     let remove = |actors: &mut Vec<_>, from: u32, to: u32| {
@@ -107,6 +119,8 @@ pub(super) fn hurt(
             }
         }
     };
+    // The power each row casts as, a mod's shaped rows included.
+    let shapes = force::Shapes::of(level.0.scripts().map(|library| &**library));
     let applied = std::mem::take(&mut scripts.state.applied);
     let count = applied.len() as u32;
     for (index, applied) in applied.into_iter().enumerate() {
@@ -117,7 +131,7 @@ pub(super) fn hurt(
         let at = find(&actors, target);
         let channelled = applied.cast()
             && matches!(
-                force::of_row(applied.spell),
+                shapes.of_row(applied.spell),
                 Some((force::Power::Lightning | force::Power::Drain, _))
             );
         // A poison decides its link (`EffectLinkEffects`): kept off where
@@ -288,12 +302,8 @@ pub(super) fn hurt(
                         let fighter = &mut fighting.0;
                         let mut of = *of;
                         match *modifies {
-                            effects::Modifies::ForcePoints => {
-                                fighter.fp = fighter.fp.saturating_add(i32::from(*amount) * 100);
-                            }
-                            effects::Modifies::Vitality => {
-                                let more = i32::from(*amount) * 100;
-                                fighter.pack.vitality = fighter.pack.vitality.saturating_add(more);
+                            effects::Modifies::ForcePoints | effects::Modifies::Vitality => {
+                                effects::add_temporary_points(fighter, *modifies, *amount);
                             }
                             // Fury's kills are counted afresh.
                             effects::Modifies::Fury => fighter.effects.fury = Some(0),
@@ -559,6 +569,9 @@ pub(super) fn hurt(
                 if channelled && matches!(source, Source::Script { .. }) {
                     streamed.push(hits.len());
                 }
+                if applied.spell != 0 {
+                    hit_spells.push((hits.len(), applied.spell));
+                }
                 hits.push(Hit {
                     attacker: by,
                     target,
@@ -629,6 +642,43 @@ pub(super) fn hurt(
         if rolled.saved {
             end_looks(fighter, end, now);
             float(&mut progressed, &level, id.0, FEEDBACK_SAVED, now);
+        }
+    }
+    // The status hooks on every running lasting effect, before the effects
+    // settle (`crate::hooks`).
+    // Each hook runs once on every entry, and only the characters that had
+    // an entry build their sheet.
+    if !hooks.status.is_empty() {
+        let mut batch = crate::hooks::StatusBatch::default();
+        for (at, (id, .., fighting)) in actors.iter().enumerate() {
+            batch.gather(at, id.0, &fighting.0, now);
+        }
+        for ticked in batch.run(&hooks.status, now, clock.msec) {
+            let (.., object, sheet, _, fighting) = &mut actors[ticked.bearer];
+            let worn = sheet_of(*sheet, *object);
+            let effective = effects::sheet_now_with_rules(worn, &fighting.0, now, rulebook);
+            let most = (effective.max_hp, effective.pool_with_rules(rulebook));
+            batch.settle(&ticked, &mut fighting.0, most);
+        }
+    }
+    // Host-only per-step mod component hooks (Phase 2B.3), settled through
+    // the same vitality/FP clamping path as status hooks.
+    if !hooks.component_tick.is_empty() && !mod_components.is_empty() {
+        for (entity, delta) in crate::hooks::run_component_ticks(
+            &hooks.component_tick,
+            &mut mod_components,
+            now,
+            clock.msec,
+        ) {
+            if let Some(at) = find(&actors, entity) {
+                let (.., object, sheet, _, fighting) = &mut actors[at];
+                if fighting.0.alive() {
+                    let worn = sheet_of(*sheet, *object);
+                    let effective = effects::sheet_now_with_rules(worn, &fighting.0, now, rulebook);
+                    let most = (effective.max_hp, effective.pool_with_rules(rulebook));
+                    crate::hooks::apply_stat_delta(&mut fighting.0, delta, most);
+                }
+            }
         }
     }
     for (id, .., fighting) in actors.iter_mut() {
@@ -801,7 +851,7 @@ pub(super) fn hurt(
                 held(&who[by].0, &actors[by].5.0).delivery,
                 Delivery::Unarmed | Delivery::Baton
             );
-            beast && bare && matches!(hit.source, Source::Weapon { .. })
+            beast && bare && hit.source.is_weapon_like()
         });
         if let (
             Some(by),
@@ -827,7 +877,7 @@ pub(super) fn hurt(
         // (`stealth::OPENER_MS`): on a target that has not perceived the
         // attacker it lands unaware (S14); the opener is spent.
         let opener = attacker
-            .filter(|by| *by != at && matches!(hit.source, Source::Weapon { .. }))
+            .filter(|by| *by != at && hit.source.is_weapon_like())
             .filter(|by| actors[*by].5.0.covert.opener_until >= clock.time_ms)
             .map(|by| {
                 spent.push(by);
@@ -886,18 +936,30 @@ pub(super) fn hurt(
             .and_then(|object| object.facts.as_ref()?.body)
             .is_some_and(|body| body.immobile())
             || actors[at].5.0.grapple.is_some();
-        // An invisible attacker its target does not see through
-        // (`Modifies::Invisibility`): the target's DEX bonus to Defense is
-        // lost against it.
-        let unseen = attacker.filter(|by| *by != at).is_some_and(|by| {
-            actors[by].5.0.effects.invisible(clock.time_ms).0
-                && !actors[at].5.0.effects.sees_invisible(clock.time_ms)
-        });
+        // An attacker is unseen when it is invisible (`Modifies::Invisibility`)
+        // and its target does not see invisible creatures. The target loses
+        // its Dexterity bonus to Defense against every hit from an unseen
+        // attacker. The hit is also a sneak attack (`ambush`) while the
+        // attacker's invisibility is a normal one. The attacker's attack ends
+        // a normal invisibility, so only its opening hit is a sneak attack.
+        // An invisibility of another type does not end, and its hits are not
+        // sneak attacks.
+        let (unseen, ambush) = attacker
+            .filter(|by| *by != at)
+            .filter(|_| {
+                !actors[at].5.0.effects.sees_invisible(clock.time_ms)
+                    && !target_sheet
+                        .gear
+                        .has(crate::combat::gear::traits::TRUE_SEEING)
+            })
+            .map_or((false, false), |by| {
+                actors[by].5.0.effects.invisible(clock.time_ms)
+            });
         // What the attacker's feats add to hit for where the fight stands
         // (`Blow::aim`): Dual Strike's when another of its side attacks the
         // target too, Close Combat's with a ranged weapon at short range.
-        let aim = match (hit.source, attacker, attacker_origin) {
-            (Source::Weapon { weapon, .. }, Some(by), Some(from)) if by != at => {
+        let aim = match (hit.source.weapon(), attacker, attacker_origin) {
+            (Some(weapon), Some(by), Some(from)) if by != at => {
                 let feats = &who[by].0.feats;
                 let teamed = (0..actors.len()).any(|other| {
                     other != by
@@ -920,8 +982,9 @@ pub(super) fn hurt(
             _ => 0,
         };
         let (_, avatar, _, _, player, fighting) = &mut actors[at];
-        // A body a seat plays (`world::played`) never flinches and is never
-        // caught unaware.
+        // A body a seat plays (`world::played`) never flinches. It is caught
+        // unaware only by an attacker's opener out of stealth mode or by an
+        // unseen attacker's opening hit (`ambush`).
         let played = super::played(hit.target, *avatar, lent);
         let member = match (target_party, avatar.is_some()) {
             (false, _) => damage::Member::Outsider,
@@ -930,14 +993,14 @@ pub(super) fn hurt(
         };
         // The dead take nothing more; the downed nothing but the story's
         // death of a companion.
-        let death = matches!(hit.source, Source::Death);
+        let death = hit.source.is_death();
         if !fighting.0.alive() && !(death && fighting.0.downed() && member.dies_of_death()) {
             continue;
         }
         let was_down = fighting.0.downed();
         // A sneak attack: a weapon's hit on one who cannot answer it.
-        let sneak = match (hit.source, attacker, attacker_origin) {
-            (Source::Weapon { .. }, Some(by), Some(from)) if by != at => {
+        let sneak = match (hit.source.is_weapon_like(), attacker, attacker_origin) {
+            (true, Some(by), Some(from)) if by != at => {
                 let force = &fighting.0.force;
                 let exposure = specials::Exposure {
                     behind: specials::behind(player.0.origin, player.0.view[1], from),
@@ -945,6 +1008,7 @@ pub(super) fn hurt(
                         || force.gripped_by.is_some()
                         || fighting.0.saber.floored(),
                     unaware: opener == Some(true)
+                        || ambush
                         || !played
                             && (fighting.0.target.is_none()
                                 || fighting.0.mind.aware_at > clock.time_ms),
@@ -1000,6 +1064,11 @@ pub(super) fn hurt(
                 defending.gear.immune |= 1 << kind;
             }
         }
+        let hit_spell = hit_spells
+            .iter()
+            .find_map(|&(at, sp)| (at == index).then_some(sp))
+            .unwrap_or(0);
+        let mut comp_writes = Vec::new();
         let assessed = match (slice, hit.source) {
             (Some(damage), Source::Script { damage_type, .. }) => damage::Assessed {
                 outcome: crate::combat::Outcome::Hit,
@@ -1007,6 +1076,9 @@ pub(super) fn hurt(
                 push: None,
                 saved: false,
                 damage_type,
+                // The strike's first assessment ran the damage hooks and
+                // took their status request.
+                status: None,
             },
             _ => damage::assess_with_rules(
                 &blow,
@@ -1016,6 +1088,15 @@ pub(super) fn hurt(
                 level.0.game(),
                 &mut streams.authority,
                 rulebook,
+                crate::hooks::DamageSite {
+                    hooks: &hooks.damage,
+                    target: hit.target,
+                    effects: Some(&fighting.0.effects),
+                    now: clock.time_ms,
+                    spell: hit_spell,
+                    components: Some(&mod_components),
+                    writes: Some(&mut comp_writes),
+                },
             ),
         };
         let surprised = fighting.0.target.is_none();
@@ -1025,8 +1106,8 @@ pub(super) fn hurt(
         let mut assessed = assessed;
         // A blade turns a beast's attack (`sabers::strike_block`): no
         // damage, no push, and the attacker hears it was parried.
-        if let (true, Some(by), Some(from), Source::Weapon { weapon, .. }) =
-            (strike, attacker, attacker_origin, hit.source)
+        if let (true, Some(by), Some(from), Some(weapon)) =
+            (strike, attacker, attacker_origin, hit.source.weapon())
             && assessed.outcome != crate::combat::Outcome::Refused
         {
             let rules = scene_held.saber_rules(&talking.0, hit.target, saber_rules.0);
@@ -1065,7 +1146,7 @@ pub(super) fn hurt(
         if !death && slice.is_none() {
             // The options' damage multipliers come first. A blow the story
             // stages keeps its number, so a scene plays out as written.
-            if !matches!(hit.source, Source::Script { staged: true, .. }) {
+            if hit.source.scales_difficulty() {
                 assessed.damage =
                     damage_taken
                         .0
@@ -1075,11 +1156,11 @@ pub(super) fn hurt(
             // weapon hit's budget (C2); an energy shield takes what it covers,
             // until spent; a battle stim's vitality goes before hit points;
             // protect turns its share of the rest (paid from FP); rage last.
-            if extra > 0 && matches!(hit.source, Source::Weapon { .. }) {
+            if extra > 0 && hit.source.is_weapon_like() {
                 assessed.damage =
                     effects::extra_attack_damage_with_rules(assessed.damage, extra, rulebook);
             }
-            if let Source::Weapon { weapon, .. } = hit.source {
+            if let Some(weapon) = hit.source.weapon() {
                 if !weapon.delivery.ranged()
                     && !parried
                     && assessed.outcome != crate::combat::Outcome::Refused
@@ -1207,6 +1288,22 @@ pub(super) fn hurt(
             clock.tick,
             member,
         );
+        // The status a damage hook asked for, on a blow that was not
+        // parried, on a target that still stands.
+        if let Some(status) = assessed.status.filter(|_| !parried && fighting.0.alive()) {
+            crate::hooks::put_status(
+                &mut fighting.0,
+                status,
+                hit.attacker,
+                &mut scripts.state.next_effect,
+                clock.time_ms,
+            );
+        }
+        if !parried && fighting.0.alive() && !comp_writes.is_empty() {
+            for (mod_index, write) in comp_writes {
+                mod_components.apply_writes(mod_index, hit.target, &[write]);
+            }
+        }
         // A creature with Min1HP takes a blow's damage, but its hit points
         // stop at 1. Its damaged script still runs for the part the floor
         // held, so a script waiting for 1 HP sees the creature there on the
@@ -1237,8 +1334,7 @@ pub(super) fn hurt(
             if min_one_held {
                 watched.hp = watched.hp.max(fighting.0.hp.saturating_add(held));
             }
-            if matches!(hit.source, Source::Script { staged: true, .. }) || scripted_cutscene_attack
-            {
+            if (hit.source.stages_death() && !death) || scripted_cutscene_attack {
                 let staged_part =
                     resolved
                         .damage
@@ -1323,7 +1419,7 @@ pub(super) fn hurt(
             );
         }
         // How the attacker's blow came out, for its AI (`GetLastAttackResult`).
-        if matches!(hit.source, Source::Weapon { .. }) {
+        if hit.source.is_weapon_like() {
             let key = (hit.attacker.0, crate::script::last::ATTACK_RESULT);
             scripts.state.last.insert(key, resolved.outcome as u32);
         }
@@ -1363,13 +1459,12 @@ pub(super) fn hurt(
         }
         // A mind trick or a droid's scramble breaks on any damage, and on
         // another's attack reaching it.
-        let attacked = attacker.is_some_and(|by| by != at)
-            && matches!(hit.source, Source::Weapon { .. } | Source::Blast { .. });
+        let attacked = attacker.is_some_and(|by| by != at) && hit.source.is_attack();
         if (resolved.damage > 0 || attacked) && break_fragile(&mut fighting.0, clock.time_ms) {
             broken.push(at);
         }
         // A weapon's kill feeds its attacker's Fury.
-        let killed = resolved.died && matches!(hit.source, Source::Weapon { .. });
+        let killed = resolved.died && hit.source.is_weapon_like();
         // A death KOTOR stages plays its dying clip where it stands.
         // KOTOR's rules: a blow it stages pushes nothing and makes no JA
         // flinch (a scene's blow plays its own reaction, `blows::HURT`).
@@ -1463,7 +1558,7 @@ pub(super) fn hurt(
         if attacker_blade
             && landed
             && attacker.is_some_and(|by| by != at)
-            && matches!(hit.source, Source::Weapon { .. })
+            && hit.source.triggers_shields()
         {
             let back: Vec<Hit> = fighting
                 .0
