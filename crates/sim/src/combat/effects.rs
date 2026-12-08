@@ -814,7 +814,7 @@ impl Effects {
                     other != at
                         && (m.spell, m.modifies, m.of) == (l.spell, l.modifies, l.of)
                         && m.amount.signum() == l.amount.signum()
-                        && (m.amount.abs(), at) > (l.amount.abs(), other)
+                        && (m.amount.unsigned_abs(), at) > (l.amount.unsigned_abs(), other)
                 })
         };
         running
@@ -1371,7 +1371,7 @@ pub fn sheet_now_with_rules(
         match l.modifies {
             Modifies::Ability => {
                 if let Some(score) = sheet.abilities.get_mut(of) {
-                    *score = (i16::from(*score) + l.amount).clamp(1, 255) as u8;
+                    *score = i16::from(*score).saturating_add(l.amount).clamp(1, 255) as u8;
                 }
             }
             Modifies::Defence => defence = defence.saturating_add(small(l.amount)),
@@ -1399,7 +1399,7 @@ pub fn sheet_now_with_rules(
             }
             Modifies::Skill => {
                 if let Some(rank) = sheet.skills.get_mut(of) {
-                    *rank = (i16::from(*rank) + l.amount).clamp(0, 255) as u8;
+                    *rank = i16::from(*rank).saturating_add(l.amount).clamp(0, 255) as u8;
                 }
             }
             Modifies::Disguise => sheet.gear.disguise = Some(l.amount as u16),

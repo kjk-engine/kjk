@@ -1,0 +1,17 @@
+[mod]
+id = "sith-bleed-hud"
+name = "Sith Bleed HUD"
+version = "0.1.0"
+game = "tsl"
+tier = 1
+engine_api = "0.1"
+description = "Client-only HUD timer bar, crimson light pulse, and bleed pulse audio cue for Sith Bleed."
+
+[capabilities]
+ui = true
+view_wasm = true
+
+[view_wasm]
+module = "sith_bleed_hud.wasm"
+priority = 0
+components = ["sith-bleed:bleed"]

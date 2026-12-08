@@ -20,6 +20,7 @@
 
 #![no_std]
 
+pub mod view;
 pub mod wasm;
 
 /// The ID that stands for "no character" in a hook's value.

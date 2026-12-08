@@ -330,6 +330,7 @@ impl PadWorld {
             .0
             .insert_resource(crate::scene::Headless(false))
             .init_resource::<Actions>()
+            .init_resource::<ModActions>()
             .init_resource::<PadPresses>()
             .init_resource::<Time>()
             .add_systems(PreUpdate, sample.after(bevy::input::InputSystems));

@@ -137,14 +137,18 @@ pub struct Recording {
     /// recording read from a flight recorder's segment has `None`, because a
     /// segment does not carry it, and its profile is not checked.
     pub profile: Option<Option<[u8; 32]>>,
+    /// True when the recording carried the pre-Phase-3 `PROF` (v1) profile
+    /// digest format rather than the sim-only `PRF2` (v2) format.
+    pub profile_legacy_v1: bool,
 }
 
-/// The tag of the part of a recording's file that names its mod profile.
-/// The part follows the installs, and only a recording made with a profile
-/// has it, so the file of a recording made without one is the same as
-/// before profiles were recorded, and older recordings read as made without
-/// a profile.
+/// Legacy pre-Phase-3 tag (`PROF`, v1) naming a recording's raw-folder mod
+/// profile digest.
 const PROFILE_TAG: &[u8; 4] = b"PROF";
+/// Phase 3+ tag (`PRF2`, v2) naming a recording's sim-only mod profile digest.
+/// Only a recording made with a profile writes it, so unmodded recordings are
+/// unchanged.
+const PROFILE_TAG_V2: &[u8; 4] = b"PRF2";
 
 /// Collects a recording while a host steps: the ticks kept as the
 /// recording's file has them (a few bytes each, where a `TickInput` held
@@ -182,6 +186,7 @@ impl Recorder {
                 installs: Vec::new(),
                 stances: Some(stances),
                 profile: Some(level.profile_digest()),
+                profile_legacy_v1: false,
             },
             ticks: Writer::default(),
             count: 0,
@@ -303,6 +308,14 @@ impl Recording {
         let here = level.profile_digest();
         if here == recorded {
             return Ok(());
+        }
+        if self.profile_legacy_v1
+            && let Some(legacy) = recorded
+        {
+            return Err(format!(
+                "the recording was made with an older profile digest format (PROF v1, {}); re-record with this build or replay with converted replay checking",
+                short_hex(&legacy)
+            ));
         }
         let named = |digest: Option<[u8; 32]>| match digest {
             Some(digest) => format!("the mod profile {}", short_hex(&digest)),
@@ -632,7 +645,12 @@ impl Recording {
             announcement.write(&mut out);
         }
         if let Some(Some(profile)) = self.profile {
-            out.bytes(PROFILE_TAG);
+            let tag = if self.profile_legacy_v1 {
+                PROFILE_TAG
+            } else {
+                PROFILE_TAG_V2
+            };
+            out.bytes(tag);
             out.bytes(&profile);
         }
         out.0
@@ -705,15 +723,24 @@ impl Recording {
                 Announcement::read(&mut input)?
             });
         }
-        let profile = match input.at() < bytes.len() {
+        let (profile, profile_legacy_v1) = match input.at() < bytes.len() {
             true => {
                 let at = input.at();
-                if input.take(PROFILE_TAG.len())? != PROFILE_TAG {
+                let tag = input.take(PROFILE_TAG.len())?;
+                if tag == PROFILE_TAG_V2 {
+                    (Some(Some(input.array()?)), false)
+                } else if tag == PROFILE_TAG {
+                    let digest: [u8; 32] = input.array()?;
+                    if converting {
+                        (None, true)
+                    } else {
+                        (Some(Some(digest)), true)
+                    }
+                } else {
                     return Err(input.invalid("recording's profile tag", at));
                 }
-                Some(input.array()?)
             }
-            false => None,
+            false => (Some(None), false),
         };
         input.finish()?;
         Ok(Recording {
@@ -726,7 +753,8 @@ impl Recording {
             end,
             installs,
             stances: Some(stances),
-            profile: Some(profile),
+            profile,
+            profile_legacy_v1,
         })
     }
 }

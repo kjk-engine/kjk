@@ -220,3 +220,36 @@ pub fn mod_saber_styles(mod_dir: &Path, by: &str) -> Result<Vec<SaberStyle>, Str
     }
     Ok(styles)
 }
+
+/// Deterministic BLAKE3 digest of all declared `styles/*.toml` lightsaber styles.
+pub fn saber_styles_digest(styles: &[SaberStyle]) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-saber-styles-v1\n");
+    for s in styles {
+        for part in [
+            s.by.as_str(),
+            s.id.as_str(),
+            s.base.as_str(),
+            s.skeleton.as_str(),
+        ] {
+            hasher.update(&(part.len() as u64).to_le_bytes());
+            hasher.update(part.as_bytes());
+        }
+        hasher.update(&s.damage_permille.to_le_bytes());
+        hasher.update(&s.swing_time_permille.to_le_bytes());
+        hasher.update(&s.block_cost_permille.to_le_bytes());
+        hasher.update(&[u8::from(s.player)]);
+        hasher.update(&s.load_index.to_le_bytes());
+        hasher.update(&(s.templates.len() as u64).to_le_bytes());
+        for t in &s.templates {
+            hasher.update(&(t.len() as u64).to_le_bytes());
+            hasher.update(t.as_bytes());
+        }
+        hasher.update(&(s.tags.len() as u64).to_le_bytes());
+        for t in &s.tags {
+            hasher.update(&(t.len() as u64).to_le_bytes());
+            hasher.update(t.as_bytes());
+        }
+    }
+    *hasher.finalize().as_bytes()
+}

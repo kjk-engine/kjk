@@ -29,6 +29,7 @@ mod flat;
 mod guest;
 mod host;
 mod validate;
+pub mod view;
 
 pub use adapters::{
     GuestHandle, WasmAiTactic, WasmComponentTick, WasmDamageHook, WasmModAction, WasmPowerEffect,
@@ -40,4 +41,9 @@ pub use host::{CACHE_KIND, Host, WASM_STACK_BYTES, WASMTIME_VERSION};
 pub use validate::{
     FEATURES, MOST_EXPORTED_MUTABLE_GLOBALS, MOST_FUNCTIONS, MOST_MEMORY_PAGES, MOST_TABLE_SLOTS,
     MOST_TABLES, Validated, validate,
+};
+pub use view::{
+    CompiledView, ValidatedView, ViewAudioLoop, ViewAudioTrigger, ViewBusValue, ViewCameraOutput,
+    ViewFrameInput, ViewFrameOutput, ViewGuest, ViewGuestConfig, ViewModActionCall, ViewStepResult,
+    ViewVfxCommand, validate_view,
 };

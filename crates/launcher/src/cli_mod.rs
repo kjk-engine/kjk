@@ -338,6 +338,18 @@ pub fn exec_new(
 
 /// Validates a Tier-1 mod directory/`mod.toml` or staging profile `.toml`.
 pub fn exec_check(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
+    let discovery = kjk_game::discover();
+    exec_check_with_discovery(path, format, strict, &discovery)
+}
+
+/// Like [`exec_check`], using an explicit [`vfs::Discovery`] to locate game
+/// installs for stock texture comparisons.
+pub fn exec_check_with_discovery(
+    path: &Path,
+    format: OutputFormat,
+    strict: bool,
+    discovery: &vfs::Discovery,
+) -> (ExitCode, String) {
     if !path.exists() {
         return check_error(
             path,
@@ -361,7 +373,7 @@ pub fn exec_check(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode,
         } else {
             path
         };
-        check_single_mod(path, mod_dir, format, strict)
+        check_single_mod(path, mod_dir, format, strict, discovery)
     } else {
         check_profile(path, format, strict)
     }
@@ -372,6 +384,7 @@ fn check_single_mod(
     mod_dir: &Path,
     format: OutputFormat,
     strict: bool,
+    discovery: &vfs::Discovery,
 ) -> (ExitCode, String) {
     let manifest_path = mod_dir.join("mod.toml");
     let manifest = match ModManifest::from_file(&manifest_path) {
@@ -456,6 +469,15 @@ fn check_single_mod(
         Ok(hooks) => hooks,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let view_wasm_modules =
+        match crate::cli_mod_wasm::view_mods_checked(&mods, false, &mut warnings) {
+            Ok(modules) => modules,
+            Err(err) => return check_error(display_path, "mod", format, &err),
+        };
+    let ui_layouts = match ui_assets_checked(&mods, &mut warnings) {
+        Ok(count) => count,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
     if let Err(err) = inputs_checked(&mods, &spell_labels, &unseen) {
         return check_error(display_path, "mod", format, &err);
     }
@@ -503,11 +525,36 @@ fn check_single_mod(
         );
     }
 
+    let stock = if matches!(manifest.game, Game::Kotor1 | Game::Kotor2) {
+        discovery
+            .get(manifest.game)
+            .and_then(|found| vfs::DirIndex::of_install(found).ok())
+            .map(|index| vfs::resolver::StockTxiLookup::from_index(manifest.game, &index))
+    } else {
+        None
+    };
+    if stock.is_none()
+        && matches!(manifest.game, Game::Kotor1 | Game::Kotor2)
+        && record::mod_has_txi_or_tpc_files(&manifest, mod_dir)
+    {
+        warnings.push(format!(
+            "no {} install was found, so .txi and .tpc textures could not be compared against stock layers. Any additive texture is conservatively labelled sim-affecting, and a .txi that removes a stock additive flag cannot be detected without an install",
+            manifest.game.key()
+        ));
+    }
+
     let ok = !strict || warnings.is_empty();
     let code = if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)
+    };
+
+    let sim_impact =
+        record::classify_mod_sim_impact_with_stock(&manifest, mod_dir, None, None, stock.as_ref());
+    let impact_label = match sim_impact {
+        record::ModSimImpact::SimAffecting => "sim-affecting",
+        record::ModSimImpact::ClientOnly => "client-only",
     };
 
     let out = match format {
@@ -521,6 +568,7 @@ fn check_single_mod(
             "game": manifest.game.key(),
             "tier": manifest.tier,
             "engine_api": manifest.engine_api,
+            "sim_impact": sim_impact,
             "rule_files": rule_files,
             "rule_overrides": rule_changes,
             "record_files": rec_files.iter().map(|(r, _)| r).collect::<Vec<_>>(),
@@ -528,19 +576,22 @@ fn check_single_mod(
             "power_shapes": power_count,
             "saber_styles": style_count,
             "wasm_hooks": wasm_hooks,
+            "view_wasm_modules": view_wasm_modules,
+            "ui_layouts": ui_layouts,
             "text_lines": text_count,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
             manifest.game.key(),
             manifest.tier,
             manifest.engine_api,
+            impact_label,
             rule_changes,
             rule_files.len(),
             record_count,
@@ -833,6 +884,15 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         Ok(hooks) => hooks,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let view_wasm_modules = match crate::cli_mod_wasm::view_mods_checked(&mods, true, &mut warnings)
+    {
+        Ok(modules) => modules,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let ui_layouts = match ui_assets_checked(&mods, &mut warnings) {
+        Ok(count) => count,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
     if let Err(err) = inputs_checked(&mods, &defined, &table) {
         return check_error(path, "profile", format, &err);
     }
@@ -884,6 +944,8 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             "power_shapes": power_count,
             "saber_styles": style_count,
             "wasm_hooks": wasm_hooks,
+            "view_wasm_modules": view_wasm_modules,
+            "ui_layouts": ui_layouts,
             "text_lines": text_count,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
@@ -913,6 +975,90 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         _ => out,
     };
     (code, out)
+}
+
+/// Validates `ui/tokens.json` and `ui/*.toml` layout files across `mods`
+/// (Phase 3.5), layering tokens in profile order and verifying every layout
+/// file parses cleanly against the active token table.
+fn ui_assets_checked(
+    mods: &[(&ModManifest, &Path)],
+    warnings: &mut Vec<String>,
+) -> Result<usize, String> {
+    let mut tokens = ui::tokens::UiTokens::embedded().as_ref().clone();
+    let mut owners = BTreeMap::new();
+    let mut diags = Vec::new();
+    for &(manifest, dir) in mods {
+        let tokens_path = dir.join("ui").join("tokens.json");
+        if tokens_path.is_file() {
+            let json = fs::read_to_string(&tokens_path)
+                .map_err(|e| format!("{}: read {}: {e}", manifest.id, tokens_path.display()))?;
+            tokens
+                .apply_override_json(&manifest.id, &json, &mut owners, &mut diags)
+                .map_err(|e| format!("{}: ui/tokens.json: {e}", manifest.id))?;
+        }
+    }
+    for diag in diags {
+        warnings.push(format!(
+            "UI token `{}` overridden by `{}` (previously set by `{}`)",
+            diag.token, diag.winner_mod, diag.earlier_mod
+        ));
+    }
+    let layout_tokens = tokens.as_layout_tokens();
+    let mut layout_count = 0usize;
+    let mut hud_replacers: Vec<&str> = Vec::new();
+    let mut hud_layout_mods: Vec<&str> = Vec::new();
+    for &(manifest, dir) in mods {
+        if manifest.replaces.iter().any(|r| r == "ui.hud") {
+            hud_replacers.push(manifest.id.as_str());
+        }
+        let ui_dir = dir.join("ui");
+        if !ui_dir.is_dir() {
+            if manifest.capabilities.ui {
+                warnings.push(format!(
+                    "{}: `capabilities.ui = true` but no `ui/` folder found",
+                    manifest.id
+                ));
+            }
+            continue;
+        }
+        let mut toml_files: Vec<PathBuf> = fs::read_dir(&ui_dir)
+            .map_err(|e| format!("{}: read {}: {e}", manifest.id, ui_dir.display()))?
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("toml"))
+            .collect();
+        toml_files.sort();
+        for path in toml_files {
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("?");
+            if file_name.eq_ignore_ascii_case("hud.toml") {
+                hud_layout_mods.push(manifest.id.as_str());
+            }
+            let text = fs::read_to_string(&path)
+                .map_err(|e| format!("{}: read {}: {e}", manifest.id, path.display()))?;
+            let label = format!("{}/ui/{file_name}", manifest.id);
+            ui::layout_files::parse(&label, &text, &layout_tokens)?;
+            layout_count += 1;
+        }
+    }
+    if let Some((winner, earlier)) = hud_replacers.split_last() {
+        for prev in earlier {
+            if prev != winner {
+                warnings.push(format!(
+                    "HUD replacement conflict: `{winner}` overrides `{prev}` (both declare `replaces = [\"ui.hud\"]`)"
+                ));
+            }
+        }
+    }
+    if let Some((winner, earlier)) = hud_layout_mods.split_last() {
+        for prev in earlier {
+            if prev != winner {
+                warnings.push(format!(
+                    "HUD layout conflict: `{winner}/ui/hud.toml` overrides `{prev}/ui/hud.toml`"
+                ));
+            }
+        }
+    }
+    Ok(layout_count)
 }
 
 /// Validates `[inputs.<id>]` declarations across `mods`: default key binding

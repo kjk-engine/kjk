@@ -37,6 +37,98 @@ use crate::script::Cast;
 use crate::script::effects::{Applied, Effect};
 use crate::snapshot::SimId;
 
+/// Per-tick collector enforcing hard count and byte limits on discrete
+/// `Notice::Mod` messages emitted by simulation hooks (Phase 3.1a).
+#[derive(Debug, Default)]
+pub struct ModNoticeSink {
+    per_mod: std::collections::BTreeMap<u16, (usize, usize)>,
+    per_seat: std::collections::BTreeMap<u8, (usize, usize)>,
+    out: Vec<(crate::input::Seat, crate::notice::ModNotice)>,
+    dropped: usize,
+}
+
+impl ModNoticeSink {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pushes one mod notice for `seat` (or broadcasts to `0..seat_count` when
+    /// `seat` is `None`). Enforces:
+    /// - `payload.len() <= MAX_MOD_NOTICE_PAYLOAD` (256 B)
+    /// - at most 8 notices and 512 payload bytes per mod per tick
+    /// - at most 16 notices and 1,024 payload bytes per seat per tick
+    ///
+    /// Returns `true` if accepted for at least one seat, or `false` if dropped.
+    pub fn push(
+        &mut self,
+        seat: Option<crate::input::Seat>,
+        mod_index: u16,
+        tag: u16,
+        payload: Vec<u8>,
+        seat_count: u8,
+    ) -> bool {
+        use sim_core::hooks::wasm::{
+            MAX_MOD_NOTICE_BYTES_PER_MOD_TICK, MAX_MOD_NOTICE_BYTES_PER_SEAT_TICK,
+            MAX_MOD_NOTICE_PAYLOAD, MAX_MOD_NOTICES_PER_MOD_TICK, MAX_MOD_NOTICES_PER_SEAT_TICK,
+        };
+        let len = payload.len();
+        if len > MAX_MOD_NOTICE_PAYLOAD {
+            self.dropped += 1;
+            return false;
+        }
+        let mod_slot = self.per_mod.entry(mod_index).or_insert((0, 0));
+        if mod_slot.0 + 1 > MAX_MOD_NOTICES_PER_MOD_TICK
+            || mod_slot.1 + len > MAX_MOD_NOTICE_BYTES_PER_MOD_TICK
+        {
+            self.dropped += 1;
+            return false;
+        }
+        let targets: Vec<u8> = match seat {
+            Some(s) => vec![s.0],
+            None => (0..seat_count.max(1)).collect(),
+        };
+        let mut accepted_any = false;
+        for s in targets {
+            let seat_slot = self.per_seat.entry(s).or_insert((0, 0));
+            if seat_slot.0 + 1 > MAX_MOD_NOTICES_PER_SEAT_TICK
+                || seat_slot.1 + len > MAX_MOD_NOTICE_BYTES_PER_SEAT_TICK
+            {
+                self.dropped += 1;
+                continue;
+            }
+            seat_slot.0 += 1;
+            seat_slot.1 += len;
+            self.out.push((
+                crate::input::Seat(s),
+                crate::notice::ModNotice {
+                    mod_index,
+                    tag,
+                    payload: payload.clone(),
+                },
+            ));
+            accepted_any = true;
+        }
+        if accepted_any {
+            mod_slot.0 += 1;
+            mod_slot.1 += len;
+        }
+        accepted_any
+    }
+
+    /// How many notices were dropped due to payload, per-mod, or per-seat caps.
+    pub fn dropped(&self) -> usize {
+        self.dropped
+    }
+
+    /// Drains all accepted notices and resets per-tick counters.
+    pub fn drain(&mut self) -> Vec<(crate::input::Seat, crate::notice::ModNotice)> {
+        self.per_mod.clear();
+        self.per_seat.clear();
+        self.dropped = 0;
+        std::mem::take(&mut self.out)
+    }
+}
+
 /// The hooks of a world, one ordered list for each kind.
 ///
 /// A world built in a level that has a profile's mods (`Level::with_mods`)

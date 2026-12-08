@@ -455,7 +455,7 @@ fn labels_in_columns() -> Check {
     };
     let state = Lobby::default().state(&control, &vm);
     let mut fake = Fake::new();
-    let shown = Painter::new(&mut fake, Palette::K1).shown_words(&control, &state);
+    let shown = Painter::new(&mut fake, Palette::k1()).shown_words(&control, &state);
     let shown = String::from_utf8_lossy(&shown).into_owned();
     let words: Vec<&str> = shown.split(['\n', ' ']).collect();
     let ok = words.iter().all(|word| word.len() <= 6) && shown.starts_with("Cande.");

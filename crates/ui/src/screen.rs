@@ -217,6 +217,10 @@ pub trait Screen: Send + Sync {
     fn window(&mut self, _window: (f32, f32), _vm: &ViewModel) {}
     /// Adjusts the layout once it is loaded (a box grown for its text).
     fn shape(&self, _gui: &mut Gui) {}
+    /// Like [`Self::shape`], with access to the active runtime UI tokens.
+    fn shape_with_tokens(&self, gui: &mut Gui, _tokens: &crate::tokens::UiTokens) {
+        self.shape(gui);
+    }
     /// True when the screen's view changed what `shape` makes (the action
     /// bar setup page's icon grid, laid out for the icons it shows). The
     /// stack then loads and shapes the layout again, and the screen's first
@@ -1191,7 +1195,7 @@ impl Stack {
             entries: Vec::new(),
             factory,
             clock: 0.0,
-            palette: Palette::K1,
+            palette: Palette::k1(),
             veil_world: false,
             presses: Vec::new(),
             later: Vec::new(),
@@ -1677,7 +1681,7 @@ impl Stack {
                             Some(Err(why)) => frame.refusals.push(format!("layout {why}")),
                             None => {}
                         }
-                        entry.screen.shape(&mut gui);
+                        entry.screen.shape_with_tokens(&mut gui, assets.tokens());
                         entry.dock = dock;
                         // The conversation is drawn outside the stack, and
                         // KOTOR 2 does not stretch its box either.
@@ -2123,7 +2127,9 @@ fn read(control: &Control, state: &ControlState) -> bool {
 
 impl Entry {
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
-        self.screen.state(control, vm)
+        let mut state = self.screen.state(control, vm);
+        vm.bus.apply_bindings(control, &mut state);
+        state
     }
 
     /// Its layout as drawn and hit this frame: grown where its screen grows
@@ -3456,7 +3462,19 @@ impl Entry {
                     self.screen.row(&tag, row, vm, out);
                 }
             }
-            None => self.screen.press(&tag, vm, out),
+            None => {
+                if let Some(spec) = gui
+                    .find(&tag)
+                    .and_then(|control| control.own.on_press.as_deref())
+                    && let Some((mod_id, input_id)) = crate::bus::parse_mod_input(spec)
+                {
+                    out.push(Intent::Game(crate::intent::GameAction::ModInput {
+                        mod_id,
+                        input_id,
+                    }));
+                }
+                self.screen.press(&tag, vm, out);
+            }
         }
     }
 

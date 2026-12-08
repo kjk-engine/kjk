@@ -4,6 +4,7 @@
 
 pub mod antialias;
 pub mod assets;
+pub mod bus;
 pub mod catalogue;
 pub mod components;
 pub mod device_frame;

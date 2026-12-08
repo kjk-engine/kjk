@@ -1781,6 +1781,9 @@ pub struct ViewModel {
     /// (`screens::message::Pages`): a tutorial window's
     /// (`ShowTutorialWindow`), a datapad's words (`DisplayDatapad`).
     pub pages: Vec<Vec<u8>>,
+    /// Declarative UI data bus (`core.*` and `mod:<mod_id>:<key>`).
+    #[serde(default, skip_serializing_if = "crate::bus::UiDataBus::is_empty")]
+    pub bus: crate::bus::UiDataBus,
     /// The pages are a datapad's words (`DisplayDatapad`): they show in
     /// KOTOR 2's datapad box, not its message box.
     pub pages_datapad: bool,

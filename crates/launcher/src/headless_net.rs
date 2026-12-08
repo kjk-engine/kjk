@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use kjk_game::profile::LoadedProfile;
 use kjk_game::stage::{self, Stage};
-use kjk_game::{settings::Settings, solo, world_data_with_profile};
+use kjk_game::{default_allow_client_mods, settings::Settings, solo, world_data_and_client_mods};
 use net::handshake::{GameFingerprint, JoinKey, Refusal};
 use net::io::{SocketConfig, Udp};
 use net::netem::{Conditions, Netem};
@@ -36,6 +36,7 @@ pub(crate) struct HostRun<'a> {
     pub(crate) aim: Option<&'a str>,
     pub(crate) password: Option<&'a str>,
     pub(crate) profile: Option<Arc<LoadedProfile>>,
+    pub(crate) allow_client_mods: Option<bool>,
 }
 
 /// Options for [`run_bots`].
@@ -53,7 +54,7 @@ fn host_world_data(
     discovery: &Discovery,
     stage_name: &str,
     profile: Option<&LoadedProfile>,
-) -> Result<Vec<GameFingerprint>, String> {
+) -> Result<(Vec<GameFingerprint>, Vec<String>), String> {
     let mut games = vec![Game::JediAcademy];
     if !matches!(stage_name, "course" | "duel" | "ring" | "arena") {
         games.push(Game::Kotor1);
@@ -64,7 +65,7 @@ fn host_world_data(
     {
         games.push(loaded.profile.game);
     }
-    world_data_with_profile(discovery, &games, profile, &|_| {})
+    world_data_and_client_mods(discovery, &games, profile, &|_| {})
 }
 
 fn percentile_ms(samples_ns: &mut [u64], pct: usize) -> f64 {
@@ -111,14 +112,24 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
     };
     let saber_rules = Settings::load().saber_rules();
     world.set_saber_rules(saber_rules);
-    let data = match host_world_data(&discovery, spec.stage, spec.profile.as_deref()) {
-        Ok(data) => data,
-        Err(error) => {
-            eprintln!("world data: {error}");
-            return ExitCode::from(2);
-        }
+    let allow_client_mods = spec
+        .allow_client_mods
+        .unwrap_or_else(|| default_allow_client_mods(world.level()));
+    let (data, client_only_mods) =
+        match host_world_data(&discovery, spec.stage, spec.profile.as_deref()) {
+            Ok(data) => data,
+            Err(error) => {
+                eprintln!("world data: {error}");
+                return ExitCode::from(2);
+            }
+        };
+    let advertised = if allow_client_mods {
+        client_only_mods.as_slice()
+    } else {
+        &[]
     };
-    let mut credentials = solo::credentials_with_rules("host", data, &active_rules);
+    let mut credentials =
+        solo::credentials_with_rules_and_client_mods("host", data, &active_rules, advertised);
     let saber_duel = saber_rules.stance_sets();
     let stances = world
         .level()
@@ -165,7 +176,8 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
             quorum_percent: quorum,
         },
         request,
-    );
+    )
+    .with_allow_client_mods(allow_client_mods);
     let init_snap = world.snapshot();
     server.stepped(NetTime(0), &TickInput::default(), &init_snap);
     let _ = spec.aim;
@@ -538,8 +550,8 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
         .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let discovery = Arc::new(crate::discover());
     let games: Vec<Game> = discovery.installs.iter().map(|i| i.game).collect();
-    let mut data =
-        match world_data_with_profile(&discovery, &games, spec.profile.as_deref(), &|_| {}) {
+    let (mut data, client_only_mods) =
+        match world_data_and_client_mods(&discovery, &games, spec.profile.as_deref(), &|_| {}) {
             Ok(data) => data,
             Err(error) => {
                 eprintln!("world data: {error}");
@@ -594,6 +606,7 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
             let anims = &anims;
             let presets = &presets;
             let data = &data;
+            let client_only_mods = &client_only_mods;
             let active_rules = &active_rules;
             let profile = spec.profile.as_deref();
             let conditions = spec.conditions;
@@ -639,8 +652,12 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                             } else {
                                 format!("{}-{}", spec.name, bot.idx)
                             };
-                            let creds =
-                                solo::credentials_with_rules(&bot_name, data.clone(), active_rules);
+                            let creds = solo::credentials_with_rules_and_client_mods(
+                                &bot_name,
+                                data.clone(),
+                                active_rules,
+                                client_only_mods,
+                            );
                             let nonce = 0x9e37_79b9_7f4a_7c15_u64
                                 .wrapping_add(u64::from(bot.idx) * 0xbf58_476d_1ce4_e5b9);
                             let config = ClientConfig {
@@ -648,6 +665,7 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                                 audit: false,
                                 keep: false,
                                 margins: Margins::default(),
+                                client_mod_names: client_only_mods.clone(),
                                 rejoin_us: 5_000_000,
                                 rebase_on: RebaseOn::Caller,
                                 rebase_every_us: bot_rebase_us,

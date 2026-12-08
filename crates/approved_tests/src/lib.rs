@@ -150,6 +150,22 @@ pub fn sith_bleed_module(scratch: &str) -> Option<Vec<u8>> {
     Some(std::fs::read(dir.join("sith_bleed.wasm")).expect("the built module"))
 }
 
+/// The presentation view WASM module of `samples/mods/sith-bleed-hud`, built
+/// once per test binary into `scratch` (`CARGO_TARGET_TMPDIR`), or `None` when
+/// `wasm32-unknown-unknown` is not installed (`build_wasm`).
+pub fn sith_bleed_hud_module(scratch: &str) -> Option<Vec<u8>> {
+    static BUILT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    let dir = BUILT
+        .get_or_init(|| {
+            build_wasm(
+                &workspace().join("samples/mods/sith-bleed-hud/wasm"),
+                &PathBuf::from(scratch).join("wasm-view-mods"),
+            )
+        })
+        .as_ref()?;
+    Some(std::fs::read(dir.join("sith_bleed_hud.wasm")).expect("the built view module"))
+}
+
 /// The native copy of Sith Bleed's damage hook, as the probe group `sith
 /// bleed` registers it: writes `[components.bleed]` on a `SourceKind::Script`
 /// hit with `spell == row`, and scales lightsaber hits by `bonus` percent while

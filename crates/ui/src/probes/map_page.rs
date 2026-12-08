@@ -67,7 +67,7 @@ fn vm(notes: &[([f32; 2], &str)]) -> ViewModel {
 
 fn quads(page: &Map, vm: &ViewModel) -> Vec<Quad> {
     let mut textures = Fake::new();
-    let mut painter = Painter::new(&mut textures, Palette::K1);
+    let mut painter = Painter::new(&mut textures, Palette::k1());
     page.quads(&layout(), vm, &mut painter)
 }
 
@@ -171,7 +171,7 @@ fn chosen() -> Check {
         .iter()
         .all(|tag| page.state(&button(tag, [0, 0, 1, 1], b""), &lone).disabled);
     let lit = |(side, colour): (f32, [f32; 3]), chosen: bool| {
-        let palette = Palette::K1;
+        let palette = Palette::k1();
         if chosen {
             near(side, 24.0) && colour == palette.hilight
         } else {

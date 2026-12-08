@@ -51,7 +51,7 @@ pub fn standalone_path(name: &str) -> Option<PathBuf> {
 /// The standalone layouts that the game's own screens draw, as they were
 /// when this was built. A build that runs away from its checkout has no
 /// folder of layout files, and reads these copies instead.
-const BUILT_IN: [(&str, &str); 2] = [
+const BUILT_IN: [(&str, &str); 3] = [
     (
         "graphics_datapad",
         include_str!("../../../data/ui/layouts/graphics_datapad.toml"),
@@ -59,6 +59,10 @@ const BUILT_IN: [(&str, &str); 2] = [
     (
         "graphics_page",
         include_str!("../../../data/ui/layouts/graphics_page.toml"),
+    ),
+    (
+        "layout_test",
+        include_str!("../../../data/ui/layouts/layout_test.toml"),
     ),
 ];
 
@@ -81,6 +85,21 @@ pub fn standalone_text(name: &str) -> Option<Result<(String, String), String>> {
     Some(Ok((label, built_in.1.to_string())))
 }
 
+/// Embedded first-party layout TOML text for shipped binaries that lack a
+/// `CARGO_MANIFEST_DIR` checkout on disk.
+pub fn embedded_layout(name: &str) -> Option<&'static str> {
+    let key = name.trim_start_matches(PREFIX).to_ascii_lowercase();
+    match key.as_str() {
+        "graphics_datapad" => Some(include_str!(
+            "../../../data/ui/layouts/graphics_datapad.toml"
+        )),
+        "graphics_page" => Some(include_str!("../../../data/ui/layouts/graphics_page.toml")),
+        "layout_test" => Some(include_str!("../../../data/ui/layouts/layout_test.toml")),
+        "optionsmain" => Some(include_str!("../../../data/ui/layouts/optionsmain.toml")),
+        _ => None,
+    }
+}
+
 /// Where a standalone layout is placed in the window (`dock` in its file).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dock {
@@ -88,6 +107,27 @@ pub enum Dock {
     /// stays visible to its right: the stack draws no veil, no black bars
     /// and none of the screens under it.
     Left,
+}
+
+/// Field-level conflict reported when two enabled mods write the same field on
+/// the same control of a layout.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutConflict {
+    pub layout: String,
+    pub tag: String,
+    pub field: String,
+    pub earlier_mod: String,
+    pub winner_mod: String,
+}
+
+/// Isolated failure in one mod's `ui/<layout>.toml` layer. Earlier valid layers
+/// and the stock screen remain open and intact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutError {
+    pub mod_id: String,
+    pub file: String,
+    pub control: Option<String>,
+    pub message: String,
 }
 
 /// The names that `data/ui/tokens.json` gives colours and fonts. Reading
@@ -102,6 +142,19 @@ pub struct Tokens {
 }
 
 impl Tokens {
+    /// Constructs a `Tokens` table directly from runtime `UiTokens` maps.
+    pub fn from_parts(
+        colours: BTreeMap<String, [f32; 3]>,
+        fonts: BTreeMap<String, String>,
+        font_sizes: BTreeMap<String, f32>,
+    ) -> Tokens {
+        Tokens {
+            colours,
+            fonts,
+            font_sizes,
+        }
+    }
+
     /// The tokens of the checkout, or the copy this was built with where
     /// the file is not there.
     pub fn read() -> Result<Tokens, String> {
@@ -311,6 +364,11 @@ pub struct OwnSpec {
     pub hint_color: Option<[f32; 3]>,
     pub prompt: Option<String>,
     pub pulse: Option<bool>,
+    pub bind_text: Option<String>,
+    pub bind_progress: Option<String>,
+    pub bind_visible: Option<String>,
+    pub bind_color: Option<String>,
+    pub on_press: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -852,6 +910,51 @@ pub const FIELDS: &[Field] = &[
         name: "pulse",
         read: |reader, _, spec| {
             spec.own.pulse = reader.flag("pulse")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "bind_text",
+        read: |reader, _, spec| {
+            spec.own.bind_text = reader.text("bind_text")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "bind_progress",
+        read: |reader, _, spec| {
+            spec.own.bind_progress = reader.text("bind_progress")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "bind_visible",
+        read: |reader, _, spec| {
+            spec.own.bind_visible = reader.text("bind_visible")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "bind_color",
+        read: |reader, _, spec| {
+            spec.own.bind_color = reader.text("bind_color")?;
+            Ok(())
+        },
+    },
+    Field {
+        name: "on_press",
+        read: |reader, _, spec| {
+            let action = reader.text("on_press")?;
+            if let Some(ref spec_str) = action {
+                let Some((mod_id, input_id)) = crate::bus::parse_mod_input(spec_str) else {
+                    return Err(reader.fail(format!(
+                        "`on_press` is {spec_str:?}; expected \"<sim_mod_id>:<input_id>\""
+                    )));
+                };
+                spec.own.on_press = Some(format!("{mod_id}:{input_id}"));
+            } else {
+                spec.own.on_press = None;
+            }
             Ok(())
         },
     },
@@ -1443,6 +1546,11 @@ fn change(control: &mut Control, spec: &Spec, words: &dyn Fn(&str) -> Vec<u8>) {
     own.hint_color = wanted.hint_color.or(own.hint_color);
     own.prompt = wanted.prompt.clone().or(own.prompt.take());
     own.pulse = wanted.pulse.or(own.pulse);
+    own.bind_text = wanted.bind_text.clone().or(own.bind_text.take());
+    own.bind_progress = wanted.bind_progress.clone().or(own.bind_progress.take());
+    own.bind_visible = wanted.bind_visible.clone().or(own.bind_visible.take());
+    own.bind_color = wanted.bind_color.clone().or(own.bind_color.take());
+    own.on_press = wanted.on_press.clone().or(own.on_press.take());
     control.looping = spec.looping.unwrap_or(control.looping);
     control.padding = spec.padding.unwrap_or(control.padding);
     if let Some(component) = &spec.component {
@@ -1803,6 +1911,211 @@ pub fn read(path: &Path, tokens: &Tokens) -> Result<File, String> {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
     let text = std::fs::read_to_string(path).map_err(|error| format!("{name}: {error}"))?;
     parse(&name, &text, tokens)
+}
+
+/// Returns the list of field names explicitly written by `spec` (for exact
+/// field-level conflict tracking across mod layout layers).
+pub fn written_fields(spec: &Spec) -> Vec<&'static str> {
+    let mut fields = Vec::new();
+    if spec.remove {
+        fields.push("remove");
+    }
+    if spec.kind.is_some() {
+        fields.push("kind");
+    }
+    if spec.part.is_some() {
+        fields.push("part");
+    }
+    if spec.parent.is_some() {
+        fields.push("parent");
+    }
+    for (slot, name) in spec.rect.iter().zip(["left", "top", "width", "height"]) {
+        if slot.is_some() {
+            fields.push(name);
+        }
+    }
+    if spec.words.is_some() {
+        fields.push("text");
+    }
+    if spec.font.is_some() {
+        fields.push("font");
+    }
+    if spec.align.is_some() {
+        fields.push("align");
+    }
+    if spec.text_color.is_some() {
+        fields.push("text_color");
+    }
+    for (slot, name) in
+        spec.borders
+            .iter()
+            .zip(["border", "hilight", "selected", "hilight_selected"])
+    {
+        if slot.is_some() {
+            fields.push(name);
+        }
+    }
+    if spec.frames.is_some() {
+        fields.push("frames");
+    }
+    if spec.component.is_some() {
+        fields.push("component");
+    }
+    if spec.move_to.is_some() {
+        fields.push("move_to");
+    }
+    if spec.looping.is_some() {
+        fields.push("looping");
+    }
+    if spec.padding.is_some() {
+        fields.push("padding");
+    }
+    if spec.own.text_size.is_some() {
+        fields.push("text_size");
+    }
+    if spec.own.lit_by.is_some() {
+        fields.push("lit_by");
+    }
+    if spec.own.lit_as_chosen.is_some() {
+        fields.push("lit_as_chosen");
+    }
+    if spec.own.hint.is_some() {
+        fields.push("hint");
+    }
+    if spec.own.hint_color.is_some() {
+        fields.push("hint_color");
+    }
+    if spec.own.prompt.is_some() {
+        fields.push("prompt");
+    }
+    if spec.own.pulse.is_some() {
+        fields.push("pulse");
+    }
+    if spec.own.bind_text.is_some() {
+        fields.push("bind_text");
+    }
+    if spec.own.bind_progress.is_some() {
+        fields.push("bind_progress");
+    }
+    if spec.own.bind_visible.is_some() {
+        fields.push("bind_visible");
+    }
+    if spec.own.bind_color.is_some() {
+        fields.push("bind_color");
+    }
+    if spec.own.on_press.is_some() {
+        fields.push("on_press");
+    }
+    if spec.more.color.is_some() {
+        fields.push("color");
+    }
+    if spec.more.alpha.is_some() {
+        fields.push("alpha");
+    }
+    if spec.more.left_scrollbar.is_some() {
+        fields.push("left_scrollbar");
+    }
+    if spec.more.start_from_left.is_some() {
+        fields.push("start_from_left");
+    }
+    if spec.more.value.is_some() {
+        fields.push("value");
+    }
+    if spec.more.thumb.is_some() {
+        fields.push("thumb");
+    }
+    if spec.more.progress.is_some() {
+        fields.push("progress");
+    }
+    if spec.more.row_height.is_some() {
+        fields.push("row_height");
+    }
+    fields
+}
+
+/// Layers enabled mods' `ui/<layout>.toml` override files onto `gui` in
+/// ascending profile load order.
+///
+/// Each mod file is parsed and applied to a cloned working `Gui` so a
+/// malformed mod file (or a delete-then-edit error) is isolated into `errors`
+/// and never drops the screen or corrupts earlier valid layers. Disjoint field
+/// edits on the same control compose cleanly; overlapping `(tag, field)` writes
+/// record a [`LayoutConflict`] naming both mods (last mod wins).
+pub fn apply_mod_layers(
+    gui: &mut Gui,
+    layout: &str,
+    layers: &[(&str, &Path)],
+    tokens: &Tokens,
+    parts: &mut Parts,
+) -> (Vec<LayoutConflict>, Vec<LayoutError>) {
+    let mut owners: BTreeMap<(String, &'static str), String> = BTreeMap::new();
+    let mut conflicts = Vec::new();
+    let mut errors = Vec::new();
+
+    for &(mod_id, path) in layers {
+        let label = format!("{mod_id}/ui/{}.toml", layout.to_ascii_lowercase());
+        let file = match std::fs::read_to_string(path)
+            .map_err(|err| format!("{label}: {err}"))
+            .and_then(|text| parse(&label, &text, tokens))
+        {
+            Ok(file) => file,
+            Err(message) => {
+                errors.push(LayoutError {
+                    mod_id: mod_id.to_string(),
+                    file: label,
+                    control: None,
+                    message,
+                });
+                continue;
+            }
+        };
+        let File::Override { ref controls, .. } = file else {
+            errors.push(LayoutError {
+                mod_id: mod_id.to_string(),
+                file: label,
+                control: None,
+                message: "expected an override layout (`override = ...`), not a standalone layout"
+                    .to_string(),
+            });
+            continue;
+        };
+
+        let mut candidate = gui.clone();
+        if let Err(message) = apply_override(&mut candidate, layout, &label, &file, tokens, parts) {
+            let control = controls
+                .iter()
+                .find(|spec| message.contains(&spec.tag))
+                .map(|spec| spec.tag.clone());
+            errors.push(LayoutError {
+                mod_id: mod_id.to_string(),
+                file: label,
+                control,
+                message,
+            });
+            continue;
+        }
+
+        // Layer succeeded: commit to `gui` and record field ownership/conflicts.
+        *gui = candidate;
+        for spec in controls {
+            let tag_lower = spec.tag.to_ascii_lowercase();
+            for field in written_fields(spec) {
+                if let Some(earlier) = owners.insert((tag_lower.clone(), field), mod_id.to_string())
+                    && earlier != mod_id
+                {
+                    conflicts.push(LayoutConflict {
+                        layout: layout.to_ascii_lowercase(),
+                        tag: spec.tag.clone(),
+                        field: field.to_string(),
+                        earlier_mod: earlier,
+                        winner_mod: mod_id.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    (conflicts, errors)
 }
 
 /// The tags a `[[repeat]]` writes for one of its controls, named as the

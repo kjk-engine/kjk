@@ -1714,7 +1714,7 @@ fn draw(
         (mut sim_blades, mut audit),
         (mut aim, mut camera_aim, mut near, mut taken),
         watching,
-        (mut taken_shot, photo),
+        (mut taken_shot, photo, mod_cam_cmd, mut mod_cam_active),
     ): (
         ResMut<LiveBlades>,
         (Option<ResMut<SimBlades>>, Option<ResMut<AuditLog>>),
@@ -1725,7 +1725,12 @@ fn draw(
             ResMut<CameraTaken>,
         ),
         Option<ResMut<crate::dialogue_view::Watching>>,
-        (ResMut<ShotTaken>, Option<Res<crate::photo_mode::PhotoMode>>),
+        (
+            ResMut<ShotTaken>,
+            Option<Res<crate::photo_mode::PhotoMode>>,
+            Option<Res<crate::view_mods::ModCameraCommand>>,
+            Option<ResMut<crate::view_mods::ModCameraActive>>,
+        ),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
     (
@@ -2315,13 +2320,27 @@ fn draw(
         (me, sim::math::dot(apart, apart).sqrt())
     });
     taken.0 = talk.is_some() || view.fixed || watching || photo.is_some();
-    let (shot, aimed) = place_camera(
+    let mod_pose = mod_cam_cmd.as_deref().and_then(|c| c.0);
+    let wall_trace = |from_m: [f32; 3], to_m: [f32; 3]| {
+        stop_short(
+            (&view.level, view.doors.as_deref()),
+            from_m.map(|x| x / UNIT),
+            to_m.map(|x| x / UNIT),
+        )
+        .map(|x| x * UNIT)
+    };
+    let (shot, aimed, mod_active) = place_camera(
         view,
-        (photo, talk, first),
+        (photo, talk, first, watching),
         (camera_soles, fov, shaken),
+        (mod_pose, time.elapsed_secs()),
+        wall_trace,
         &mut transforms,
         &mut cameras,
     );
+    if let Some(active) = mod_cam_active.as_deref_mut() {
+        active.0 = mod_active;
+    }
     taken_shot.shot = shot;
     aim.0 = aimed.filter(|_| !watching);
     // Walk mode starts where play's own camera first stands, behind the
@@ -4560,18 +4579,28 @@ fn placed_shot(camera: &PlacedCamera) -> TalkShot {
 /// a `camera` command took it. The shot taken, and the line aimed along.
 fn place_camera(
     view: &View,
-    (photo, talk, first): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>),
+    (photo, talk, first, watching): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>, bool),
     (soles, fov, shaken): (Vec3, f32, [f32; 2]),
+    (mod_pose, clock_secs): (Option<crate::view_mods::ModCameraPose>, f32),
+    wall_trace: impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
     transforms: &mut Query<&mut Transform>,
     cameras: &mut Query<(Entity, &mut Projection), SceneCamera>,
-) -> (Option<TalkShot>, Option<sim::target::Look>) {
+) -> (Option<TalkShot>, Option<sim::target::Look>, bool) {
     if view.fixed && photo.is_none() {
-        return (None, None);
+        return (None, None, false);
     }
-    let (shot, aim) = camera_shot(
+    let (base_shot, base_aim) = camera_shot(
         (&view.camera, view.orbit, view.camera_mode),
         (photo, talk, first),
         (soles, fov),
+    );
+    let (shot, aim, mod_active) = crate::view_mods::apply_mod_camera(
+        base_shot,
+        base_aim,
+        mod_pose,
+        (photo.is_some(), talk.is_some(), view.fixed, watching),
+        clock_secs,
+        wall_trace,
     );
     let (location, angles, fov) = shot;
     // A screen shake turns the camera, not where it aims, and not the
@@ -4592,7 +4621,7 @@ fn place_camera(
             perspective.fov = fov.to_radians();
         }
     }
-    (Some(shot), aim)
+    (Some(shot), aim, mod_active)
 }
 
 /// How wide the camera sees (degrees up and down) before the screen's own

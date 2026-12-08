@@ -353,11 +353,41 @@ pub struct Added(pub Vec<(String, Clip)>);
 #[derive(Resource, Default)]
 pub struct Forget(pub Vec<String>);
 
-/// Interface sounds (by bank name) to start now, heard alike everywhere,
+/// One immediate interface or 2D sound request (`Now`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NowSound {
+    pub name: String,
+    pub gain: f32,
+    pub rate: f64,
+}
+
+impl NowSound {
+    pub fn with_gain_rate(name: String, gain: f32, rate: f64) -> Self {
+        Self { name, gain, rate }
+    }
+}
+
+impl From<String> for NowSound {
+    fn from(name: String) -> Self {
+        Self {
+            name,
+            gain: 1.0,
+            rate: 1.0,
+        }
+    }
+}
+
+impl From<&str> for NowSound {
+    fn from(name: &str) -> Self {
+        Self::from(name.to_string())
+    }
+}
+
+/// Interface and 2D sounds (by bank name) to start now, heard alike everywhere,
 /// whatever waits (`Mixer::play_now`); clips not yet in the bank come in
 /// `Added`.
 #[derive(Resource, Default)]
-pub struct Now(pub Vec<String>);
+pub struct Now(pub Vec<NowSound>);
 
 /// The beds playing after the last mix (not those played to their end).
 #[derive(Resource, Default)]
@@ -794,9 +824,9 @@ fn mix(
         }
         mixing.cued.push_back((cue.ms, cue.name));
     }
-    for name in heard_now.0.drain(..) {
-        let Some(clip) = mixing.bank.clips.get(&name) else {
-            mixing.unknown.insert(name);
+    for entry in heard_now.0.drain(..) {
+        let Some(clip) = mixing.bank.clips.get(&entry.name) else {
+            mixing.unknown.insert(entry.name);
             continue;
         };
         mixer.play_now(Sound {
@@ -808,13 +838,13 @@ fn mix(
             },
             channel: Channel::Auto,
             follows: false,
-            gain: 1.0,
-            rate: 1.0,
+            gain: entry.gain,
+            rate: entry.rate,
         });
         if mixing.cued.len() == CUED_KEPT {
             mixing.cued.pop_front();
         }
-        mixing.cued.push_back((now as f32, name));
+        mixing.cued.push_back((now as f32, entry.name));
     }
     let mut active_holds = BTreeSet::new();
     mixing

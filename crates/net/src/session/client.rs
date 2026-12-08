@@ -146,6 +146,9 @@ pub struct ClientConfig {
     pub rebuild_beside: bool,
     /// Runtime rulebook used when building prediction and rebase worlds.
     pub rules: Arc<sim::RuleBook>,
+    /// Client-only mod display IDs sent over the reliable stream after join
+    /// so the host's lobby can display them without inflating `Connect`.
+    pub client_mod_names: Vec<String>,
 }
 
 impl Default for ClientConfig {
@@ -162,6 +165,7 @@ impl Default for ClientConfig {
             nonce_key: [0; 32],
             rebuild_beside: false,
             rules: Arc::new(sim::RuleBook::defaults()),
+            client_mod_names: Vec::new(),
         }
     }
 }
@@ -243,6 +247,12 @@ pub enum ClientEvent {
     Starting,
     /// The host closed the lobby, with the reason a player reads.
     Closed(String),
+    /// Batched discrete events emitted by sim mod hooks for one tick in one epoch.
+    ModNotices {
+        tick: u64,
+        epoch: u16,
+        notices: Vec<sim::notice::ModNotice>,
+    },
 }
 
 /// Why this seat's predicted avatar differed from the host's.
@@ -347,6 +357,8 @@ pub struct ClientStats {
     /// Mod component sections that failed their per-section BLAKE3 digest on
     /// a failed snapshot frame rebuild (Phase 2B.3).
     pub component_desyncs: Vec<ComponentDesync>,
+    /// Mod notices dropped because their scene epoch did not match the current epoch.
+    pub other_epoch_notices: u64,
 }
 
 /// One mod component section flagged during a client frame check failure.
@@ -980,6 +992,11 @@ impl Client {
         if self.in_process {
             link.set_in_process();
         }
+        if !self.config.client_mod_names.is_empty() {
+            let _ = link.send_reliable(
+                &Message::ClientMods(self.config.client_mod_names.clone()).to_bytes(),
+            );
+        }
         self.rejoin = None;
         self.withheld = None;
         self.state = State::Connected(Box::new(Session {
@@ -1342,6 +1359,7 @@ impl Client {
                 | Message::Screen(_)
                 | Message::Sound(_)
                 | Message::Explosion(_)
+                | Message::ModNotices { .. }
                 | Message::SaveCopy(_)
                 | Message::Lobby { .. }
                 | Message::Start
@@ -1364,6 +1382,7 @@ impl Client {
                 session.clocks = Clocks::new(session.rate, welcome.every, self.config.margins);
                 session.clocks.rtt_us = rtt;
                 session.clocks.rtt_min_us = rtt_min;
+                drop_stale_mod_notices(&mut self.events, &mut session.stats, welcome.epoch);
                 self.events.push_back(ClientEvent::Welcome(welcome));
             }
             Message::Level(request) => {
@@ -1442,7 +1461,10 @@ impl Client {
                 announcement,
             } => {
                 match &mut session.install {
-                    Some(install) => install.announced = Some((epoch, announcement)),
+                    Some(install) => {
+                        install.announced = Some((epoch, announcement));
+                        drop_stale_mod_notices(&mut self.events, &mut session.stats, epoch);
+                    }
                     // Joined while the host was installing: nothing to
                     // commit; the level and a keyframe follow the resume.
                     None => {
@@ -1451,6 +1473,7 @@ impl Client {
                         session.play = None;
                         session.told_loaded = false;
                         self.unsent.clear();
+                        drop_stale_mod_notices(&mut self.events, &mut session.stats, epoch);
                     }
                 }
                 self.try_commit(now);
@@ -1484,6 +1507,26 @@ impl Client {
             Message::Explosion(explosion) => {
                 self.events.push_back(ClientEvent::Explosion(explosion))
             }
+            Message::ModNotices {
+                tick,
+                epoch,
+                notices,
+            } => {
+                let current_epoch = session
+                    .install
+                    .as_ref()
+                    .and_then(|install| install.announced.as_ref().map(|(e, _)| *e))
+                    .unwrap_or(session.epoch);
+                if epoch != current_epoch {
+                    session.stats.other_epoch_notices += notices.len() as u64;
+                } else if !notices.is_empty() {
+                    self.events.push_back(ClientEvent::ModNotices {
+                        tick,
+                        epoch,
+                        notices,
+                    });
+                }
+            }
             Message::SaveCopy(part) => {
                 if let Some(copy) = session.copies.take(&part) {
                     self.events.push_back(ClientEvent::SaveCopy(copy));
@@ -1498,7 +1541,8 @@ impl Client {
             | Message::Resync
             | Message::Action(_)
             | Message::Choose { .. }
-            | Message::Ready(_) => {}
+            | Message::Ready(_)
+            | Message::ClientMods(_) => {}
         }
     }
 
@@ -1701,6 +1745,7 @@ impl Client {
         } else {
             tell_loaded(session, &loaded, &mut self.unsent);
         }
+        drop_stale_mod_notices(&mut self.events, &mut session.stats, epoch);
         self.events
             .push_back(ClientEvent::Installed { epoch, agreed });
         if agreed {
@@ -3140,4 +3185,20 @@ fn present(session: &mut Session, now: NetTime, elapsed: i64) {
             }
         }
     }
+}
+
+/// Removes queued `ClientEvent::ModNotices` events whose scene epoch does not
+/// match `epoch`, counting every dropped notice in `stats.other_epoch_notices`.
+fn drop_stale_mod_notices(events: &mut VecDeque<ClientEvent>, stats: &mut ClientStats, epoch: u16) {
+    events.retain(|event| match event {
+        ClientEvent::ModNotices {
+            epoch: notice_epoch,
+            notices,
+            ..
+        } if *notice_epoch != epoch => {
+            stats.other_epoch_notices += notices.len() as u64;
+            false
+        }
+        _ => true,
+    });
 }

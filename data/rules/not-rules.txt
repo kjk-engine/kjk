@@ -889,3 +889,47 @@ crates/mod_abi/src/lib.rs MOST_MOD_HELD_INPUTS  # capacity of Command::extra bit
 crates/mod_abi/src/wasm.rs ABI_VERSION  # mod ABI version checked against kjk_abi_version, a format version
 crates/sim/src/action.rs MOD_ACTION  # a player action's wire tag
 crates/sim/src/replay.rs CONVERTING_OLDEST  # oldest replay format version the converting replay reader decodes, a format version
+crates/mod_abi/src/wasm.rs ABI_VERSION_V3  # previous mod ABI version still accepted for backward compatibility, a format version
+crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_PAYLOAD  # mod notice wire payload cap (bytes), an ABI limit
+crates/mod_abi/src/wasm.rs MAX_MOD_NOTICES_PER_MOD_TICK  # per-mod per-tick notice count cap, an ABI limit
+crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_BYTES_PER_MOD_TICK  # per-mod per-tick notice byte cap, an ABI limit
+crates/mod_abi/src/wasm.rs MAX_MOD_NOTICES_PER_SEAT_TICK  # per-seat per-tick notice count cap, an ABI limit
+crates/mod_abi/src/wasm.rs MAX_MOD_NOTICE_BYTES_PER_SEAT_TICK  # per-seat per-tick notice byte cap, an ABI limit
+crates/mod_abi/src/wasm.rs NOTICE_SEAT_BROADCAST  # sentinel seat value meaning broadcast to all peers, a wire constant
+crates/mod_abi/src/wasm.rs NOTICE_TRAILER_MAGIC  # magic u32 framing a hook output's mod notice trailer, a wire constant
+crates/mod_abi/src/wasm.rs NOTICE_TRAILER_RESERVE  # bytes reserved at the end of a component tick batch for a notice trailer, an ABI limit
+crates/mod_abi/src/view.rs VIEW_ABI_VERSION  # view WASM ABI version checked against kjk_view_abi_version, a format version
+crates/mod_abi/src/view.rs VIEW_FRAME_FUEL  # per-frame Wasmtime fuel limit for view WASM mods, a sandbox limit
+crates/mod_abi/src/view.rs VIEW_INIT_FUEL  # initialization Wasmtime fuel limit for view WASM mods, a sandbox limit
+crates/mod_abi/src/view.rs FUEL_SINGLE_OP  # fuel debited per single-item view hostcall, a sandbox debit
+crates/mod_abi/src/view.rs FUEL_BATCH_BASE  # base fuel debited per batch-read view hostcall, a sandbox debit
+crates/mod_abi/src/view.rs MAX_VFX_PER_FRAME  # per-frame VFX emission cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_LIGHT_PULSES_PER_FRAME  # per-frame light pulse cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_BURST_PARTICLES  # per-burst particle count cap for view mods, a sandbox quota
+crates/mod_abi/src/view.rs MAX_AUDIO_TRIGGERS_PER_FRAME  # per-frame audio trigger cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_AUDIO_LOOPS_PER_MOD  # active looping audio cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_AUDIO_CLIP_CACHE_BYTES  # decoded audio clip cache cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_BUS_KEYS_PER_MOD  # UiDataBus key cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_BUS_TEXT_BYTES  # UiDataBus text byte length cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_ACTIONS_PER_TICK  # per-sim-tick send_mod_input call cap per view mod, a sandbox quota
+crates/mod_abi/src/view.rs MAX_ACTION_PAYLOAD_BYTES  # send_mod_input payload byte cap, an ABI limit
+crates/mod_abi/src/view.rs MAX_MOD_REL_PATH_BYTES  # maximum relative path byte length inside a mod folder, an ABI limit
+crates/mod_abi/src/view.rs MAX_AUDIO_PATH_BYTES  # maximum relative audio clip path byte length in view hostcalls, an ABI limit
+crates/mod_abi/src/view.rs MIN_AUDIO_GAIN  # lower clamp bound on view mod audio gain, a sandbox bound
+crates/mod_abi/src/view.rs MAX_AUDIO_GAIN  # upper clamp bound on view mod audio gain, a sandbox bound
+crates/mod_abi/src/view.rs MIN_AUDIO_RATE  # lower clamp bound on view mod audio playback rate, a sandbox bound
+crates/mod_abi/src/view.rs MAX_AUDIO_RATE  # upper clamp bound on view mod audio playback rate, a sandbox bound
+crates/mod_abi/src/view.rs MAX_CAMERA_OFFSET_M  # maximum view mod camera distance from the stock camera in metres, a sandbox bound
+crates/mod_abi/src/view.rs MIN_CAMERA_DFOV  # minimum view mod additive camera FOV delta (degrees), a sandbox bound
+crates/mod_abi/src/view.rs MAX_CAMERA_DFOV  # maximum view mod additive camera FOV delta (degrees), a sandbox bound
+crates/mod_abi/src/view.rs BREAKER_FAULT_THRESHOLD  # consecutive view mod faults before circuit breaker trips, a sandbox limit
+crates/mod_abi/src/view.rs BREAKER_MAX_TRIPS  # circuit breaker trips before session-wide disable, a sandbox limit
+crates/mod_abi/src/view.rs PAUSED  # ViewFrameInfo::flags bit for tactical pause, a bit flag
+crates/mod_abi/src/view.rs TALKING  # ViewFrameInfo::flags bit for active conversation, a bit flag
+crates/mod_abi/src/view.rs CAMERA_TAKEN  # ViewFrameInfo::flags bit for fixed/script camera, a bit flag
+crates/mod_abi/src/view.rs UI_OPEN  # ViewFrameInfo::flags bit for open UI screen, a bit flag
+crates/mod_abi/src/view.rs ALIVE  # ViewEntity::flags bit for living fighter, a bit flag
+crates/mod_abi/src/view.rs FIGHTER  # ViewEntity::flags bit for fighter entity, a bit flag
+crates/mod_abi/src/view.rs PARTY  # ViewEntity::flags bit for party member entity, a bit flag
+crates/mod_abi/src/view.rs HOSTILE  # ViewEntity::flags bit for hostile entity, a bit flag
+crates/mod_abi/src/view.rs STEALTH  # ViewEntity::flags bit for stealthed entity, a bit flag

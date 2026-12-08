@@ -70,11 +70,14 @@ const RIGHT_TOP: i32 = align::RIGHT | align::TOP;
 /// the screens' own `palette`. Any other campaign keeps `palette`.
 pub fn palette(campaign: Option<vfs::Game>, palette: Palette) -> Palette {
     match campaign {
-        Some(vfs::Game::Kotor2) => Palette {
-            base: crate::skin::TSL_ENGINE.base,
-            hilight: crate::skin::TSL_ENGINE.hilight,
-            ..palette
-        },
+        Some(vfs::Game::Kotor2) => {
+            let tsl = crate::skin::tsl_engine();
+            Palette {
+                base: tsl.base,
+                hilight: tsl.hilight,
+                ..palette
+            }
+        }
         _ => palette,
     }
 }

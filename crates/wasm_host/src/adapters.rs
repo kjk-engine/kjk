@@ -17,8 +17,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use mod_abi::wasm::{
-    COMP_FLAG_REMOVE, ComponentRowHeader, ComponentStep, IO_BYTES, MOST_STATUS_ENTRIES, StatusStep,
-    align4, component_deltas_offset, most_component_rows, output_offset,
+    COMP_FLAG_REMOVE, ComponentRowHeader, ComponentStep, IO_BYTES, MOST_STATUS_ENTRIES,
+    NOTICE_SEAT_BROADCAST, NOTICE_TRAILER_MAGIC, NOTICE_TRAILER_RESERVE, StatusStep, align4,
+    component_deltas_offset, most_component_rows, output_offset, parse_notice_trailer,
 };
 use mod_abi::{
     ActionCtx, AiView, COMP_WRITE_REMOVE, COMP_WRITE_SET, CastCtx, CompHeader, CompWriteHeader,
@@ -27,7 +28,7 @@ use mod_abi::{
 };
 use sim_core::hooks::{
     AiTactic, CompRowRef, CompWrite, ComponentRowMut, ComponentTick, DamageHook, ModAction,
-    PowerEffect, SaberMove, StatusEffect,
+    PendingModNotice, PowerEffect, SaberMove, StatusEffect,
 };
 
 use crate::fault::ModFault;
@@ -48,6 +49,7 @@ struct Shared {
     guest: Mutex<Guest>,
     faults: AtomicU64,
     last_fault: Mutex<Option<ModFault>>,
+    notices: Mutex<Vec<PendingModNotice>>,
 }
 
 impl GuestHandle {
@@ -56,7 +58,29 @@ impl GuestHandle {
             guest: Mutex::new(guest),
             faults: AtomicU64::new(0),
             last_fault: Mutex::new(None),
+            notices: Mutex::new(Vec::new()),
         }))
+    }
+
+    fn record_notices(&self, parsed: Vec<PendingModNotice>) {
+        if parsed.is_empty() {
+            return;
+        }
+        let mut queue = self
+            .0
+            .notices
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        queue.extend(parsed);
+    }
+
+    pub fn drain_notices(&self, out: &mut Vec<PendingModNotice>) {
+        let mut queue = self
+            .0
+            .notices
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        out.append(&mut *queue);
     }
 
     /// Runs `f` with the guest, for a caller that needs `Guest` itself.
@@ -172,9 +196,18 @@ impl GuestHandle {
         let stride = usize::from(step.stride);
         let count = rows.len();
         let deltas_at = component_deltas_offset(count, stride);
-        let output_len = deltas_at + count * DELTA;
+        let base_out_len = deltas_at + count * DELTA;
         let both = RefCell::new((rows, deltas));
         let result = self.with(|guest| {
+            let v4 = guest.abi_version() >= 4;
+            let out_avail = IO_BYTES.saturating_sub(output_offset(step.size()));
+            let output_len = if v4 {
+                out_avail
+                    .min(base_out_len + NOTICE_TRAILER_RESERVE)
+                    .max(base_out_len)
+            } else {
+                base_out_len
+            };
             guest.call_at(
                 hook::COMPONENT_TICK,
                 step.size(),
@@ -182,7 +215,8 @@ impl GuestHandle {
                 |input, output| {
                     let (rows, deltas) = &*both.borrow();
                     step.put(input);
-                    let (row_bytes, delta_bytes) = output.split_at_mut(deltas_at);
+                    let (row_bytes, rest) = output.split_at_mut(deltas_at);
+                    let delta_bytes = &mut rest[..count * DELTA];
                     let row_slot = HDR + stride;
                     for (at, row) in rows.iter().enumerate() {
                         let base = at * row_slot;
@@ -199,7 +233,8 @@ impl GuestHandle {
                 },
                 |output| {
                     let (rows, deltas) = &mut *both.borrow_mut();
-                    let (row_bytes, delta_bytes) = output.split_at(deltas_at);
+                    let (row_bytes, rest) = output.split_at(deltas_at);
+                    let delta_bytes = &rest[..count * DELTA];
                     let row_slot = HDR + stride;
                     for (at, row) in rows.iter_mut().enumerate() {
                         let base = at * row_slot;
@@ -216,12 +251,23 @@ impl GuestHandle {
                     for (at, delta) in deltas.iter_mut().enumerate() {
                         *delta = StatDelta::take(&delta_bytes[at * DELTA..]);
                     }
-                    Ok(())
+                    let mut parsed_notices = Vec::new();
+                    if v4 && output.len() > base_out_len {
+                        parse_notice_trailer(&output[base_out_len..], |seat, tag, payload| {
+                            parsed_notices.push(PendingModNotice {
+                                seat: (seat != NOTICE_SEAT_BROADCAST).then_some(seat),
+                                tag,
+                                payload: payload.to_vec(),
+                            });
+                        });
+                    }
+                    Ok(parsed_notices)
                 },
             )
         });
-        if let Err(fault) = result {
-            self.report(fault);
+        match result {
+            Ok(parsed_notices) => self.record_notices(parsed_notices),
+            Err(fault) => self.report(fault),
         }
     }
 
@@ -373,8 +419,8 @@ impl DamageHook for WasmDamageHook {
         const EFF: usize = size_of::<LastingView>();
         const MOD: usize = size_of::<DamageMod>();
         const WHDR: usize = size_of::<CompWriteHeader>();
-        // Reserve output space for DamageMod (+ optional component write trailer).
-        let want_trailer = 512usize;
+        // Reserve output space for DamageMod, optional component writes, and ABI v4 notices.
+        let want_trailer = 512usize + NOTICE_TRAILER_RESERVE;
         let max_effects = target_effects.len().min(MOST_DAMAGE_EFFECTS);
         let eff_bytes = max_effects * EFF;
         let comp_budget = IO_BYTES
@@ -391,6 +437,7 @@ impl DamageHook for WasmDamageHook {
         };
         let effects = &target_effects[..max_effects];
         let result = self.0.with(|guest| {
+            let v4 = guest.abi_version() >= 4;
             guest.call_at(
                 hook::DAMAGE,
                 input_len,
@@ -406,9 +453,16 @@ impl DamageHook for WasmDamageHook {
                 |output| {
                     let written = DamageMod::take(&output[..MOD]);
                     let mut parsed_writes = Vec::new();
-                    if output.len() >= MOD + 4 {
+                    let mut pos = MOD;
+                    // Valid component write counts are 0..=16, so NOTICE_TRAILER_MAGIC
+                    // at output[MOD..] unambiguously identifies a direct notice trailer
+                    // with no preceding component writes.
+                    let direct_notices = v4
+                        && output.len() >= MOD + 4
+                        && u32::take(&output[MOD..MOD + 4]) == NOTICE_TRAILER_MAGIC;
+                    if !direct_notices && output.len() >= MOD + 4 {
                         let count = u32::take(&output[MOD..MOD + 4]) as usize;
-                        let mut pos = MOD + 4;
+                        pos = MOD + 4;
                         for _ in 0..count.min(16) {
                             if pos + WHDR > output.len() {
                                 break;
@@ -436,17 +490,32 @@ impl DamageHook for WasmDamageHook {
                             pos += align4(len);
                         }
                     }
-                    Ok((written, parsed_writes))
+                    let mut parsed_notices = Vec::new();
+                    if v4 && pos < output.len() {
+                        parse_notice_trailer(&output[pos..], |seat, tag, payload| {
+                            parsed_notices.push(PendingModNotice {
+                                seat: (seat != NOTICE_SEAT_BROADCAST).then_some(seat),
+                                tag,
+                                payload: payload.to_vec(),
+                            });
+                        });
+                    }
+                    Ok((written, parsed_writes, parsed_notices))
                 },
             )
         });
         match result {
-            Ok((written, parsed_writes)) => {
+            Ok((written, parsed_writes, parsed_notices)) => {
                 *acc = written.settled();
                 writes.extend(parsed_writes);
+                self.0.record_notices(parsed_notices);
             }
             Err(fault) => self.0.report(fault),
         }
+    }
+
+    fn drain_notices(&self, out: &mut Vec<PendingModNotice>) {
+        self.0.drain_notices(out);
     }
 }
 
@@ -541,7 +610,60 @@ impl ModAction for WasmModAction {
             payload_len: slice.len() as u16,
             ..*ctx
         };
-        self.0.run(hook::ACTION, &(&ctx, slice), out);
+        let input_pair = (&ctx, slice);
+        let in_len = input_pair.size();
+        let base_out_len = out.size();
+        let result = self.0.with(|guest| {
+            let v4 = guest.abi_version() >= 4;
+            let out_avail = IO_BYTES.saturating_sub(output_offset(in_len));
+            let output_len = if v4 {
+                out_avail
+                    .min(base_out_len + NOTICE_TRAILER_RESERVE)
+                    .max(base_out_len)
+            } else {
+                base_out_len
+            };
+            guest.call_at(
+                hook::ACTION,
+                in_len,
+                output_len,
+                |input, output| {
+                    input_pair.put(input);
+                    out.put(&mut output[..base_out_len]);
+                },
+                |output| {
+                    let written = EffectCmds::take(&output[..base_out_len]);
+                    if !written.valid() {
+                        return Err(format!(
+                            "`{}` wrote a list longer than its limit",
+                            HOOK_EXPORTS[hook::ACTION]
+                        ));
+                    }
+                    let mut parsed_notices = Vec::new();
+                    if v4 && output.len() > base_out_len {
+                        parse_notice_trailer(&output[base_out_len..], |seat, tag, payload| {
+                            parsed_notices.push(PendingModNotice {
+                                seat: (seat != NOTICE_SEAT_BROADCAST).then_some(seat),
+                                tag,
+                                payload: payload.to_vec(),
+                            });
+                        });
+                    }
+                    Ok((written, parsed_notices))
+                },
+            )
+        });
+        match result {
+            Ok((written, parsed_notices)) => {
+                *out = written.settled();
+                self.0.record_notices(parsed_notices);
+            }
+            Err(fault) => self.0.report(fault),
+        }
+    }
+
+    fn drain_notices(&self, out: &mut Vec<PendingModNotice>) {
+        self.0.drain_notices(out);
     }
 }
 
@@ -572,5 +694,9 @@ impl ComponentTick for WasmComponentTick {
             };
             self.0.run_component_tick(step, row_chunk, delta_chunk);
         }
+    }
+
+    fn drain_notices(&self, out: &mut Vec<PendingModNotice>) {
+        self.0.drain_notices(out);
     }
 }

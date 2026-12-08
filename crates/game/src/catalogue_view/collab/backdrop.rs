@@ -14,7 +14,7 @@ use bevy::camera::visibility::{NoFrustumCulling, RenderLayers};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use ui::draw::{DrawList, Quad};
-use ui::paint::{CATALOGUE, opaque};
+use ui::paint::{catalogue, opaque};
 
 use crate::ui_material::{UiMaterial, UiParams};
 
@@ -65,12 +65,12 @@ impl Backdrop {
     }
 }
 
-const DARK: [f32; 4] = opaque(CATALOGUE.stripes[0]);
-const LIGHT: [f32; 4] = opaque(CATALOGUE.stripes[1]);
-
 /// Stripes that run down to the right at 45 degrees, their width half their
 /// spacing, 1/16 of the window's height apart.
 fn stripes(window: (f32, f32)) -> DrawList {
+    let cat = catalogue();
+    let dark = opaque(cat.stripes[0]);
+    let light = opaque(cat.stripes[1]);
     let spacing = (window.1 / 16.0).max(16.0);
     let reach = window.0 + window.1;
     let middle = [window.0 / 2.0, window.1 / 2.0];
@@ -80,7 +80,7 @@ fn stripes(window: (f32, f32)) -> DrawList {
         ..DrawList::default()
     };
     list.quads
-        .push(Quad::solid([0.0, 0.0, window.0, window.1], DARK));
+        .push(Quad::solid([0.0, 0.0, window.0, window.1], dark));
     let mut offset = -reach / 2.0;
     while offset < reach / 2.0 {
         let centre = [middle[0] + offset * across, middle[1] - offset * across];
@@ -92,7 +92,7 @@ fn stripes(window: (f32, f32)) -> DrawList {
         ];
         list.quads.push(Quad {
             spin: std::f32::consts::FRAC_PI_4,
-            ..Quad::solid(rect, LIGHT)
+            ..Quad::solid(rect, light)
         });
         offset += spacing;
     }

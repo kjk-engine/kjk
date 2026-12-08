@@ -59,11 +59,6 @@ const CORNER: f32 = 44.0;
 /// to its right.
 const FACE: f32 = 1126.0;
 
-/// The screen's dark glass under the menu, and its tint in each game's
-/// colour (`data/ui/tokens.json`, `color.datapad`).
-const GLASS: [f32; 4] = crate::paint::tokens::DATAPAD_GLASS;
-const TINT_K1: [f32; 4] = crate::paint::tokens::DATAPAD_TINT_K1;
-const TINT_TSL: [f32; 4] = crate::paint::tokens::DATAPAD_TINT_TSL;
 /// The scan lines: one line of black at this alpha every `LINE_EVERY`
 /// pixels of the window.
 const LINE_ALPHA: f32 = 0.2;
@@ -136,7 +131,8 @@ impl Component for Datapad {
                     [0.0, 0.0, 0.0, SHADOW_ALPHA],
                 ));
             }
-            out.quads.push(Quad::solid(screen, GLASS));
+            out.quads
+                .push(Quad::solid(screen, painter.textures.tokens().datapad_glass));
             out.glass = Some(Glass {
                 quads: (out.quads.len(), out.quads.len()),
                 rect: screen,
@@ -214,7 +210,12 @@ fn made_plain(name: &str, recoloured: bool) -> Option<crate::icons::Drawn> {
     }
     match name {
         TINT => {
-            let tint = if recoloured { TINT_K1 } else { TINT_TSL };
+            let tokens = crate::tokens::UiTokens::embedded();
+            let tint = if recoloured {
+                tokens.datapad_tint_k1
+            } else {
+                tokens.datapad_tint_tsl
+            };
             Some((1, 1, tint.map(byte).to_vec()))
         }
         GLARE => Some(soft(64, 64, |x, y| {

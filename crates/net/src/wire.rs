@@ -62,7 +62,11 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// (`Lobby::cheats`). 15: reserved for pull request 883 (Multi-PC co-op).
 /// 16: Phase 2B mod input bits (`Command::extra`), mod actions
 /// (`Action::Mod`, tag 81), and synced mod component snapshot parts.
-pub const PROTOCOL_VERSION: u16 = 16;
+/// 17: Phase 3 client-only mod digest and count in `Credentials`, duel policy
+/// in `Welcome::allow_client_mods`, `Refusal::ClientMods` (code 15), batched
+/// reliable `Message::ModNotices` (tag 24), and post-join reliable
+/// `Message::ClientMods` (tag 25) for lobby display names.
+pub const PROTOCOL_VERSION: u16 = 17;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -86,6 +90,8 @@ pub const MAX_TEXT: usize = 128;
 pub const MAX_REFUSAL_GROUP_TEXT: usize = 96;
 /// The most games a `Credentials` names.
 pub const MAX_GAMES: usize = 4;
+/// The most client-only mod IDs reported in `Credentials` / `Lobby` / `Refusal`.
+pub const MAX_CLIENT_MODS: usize = 16;
 /// The most groups per game in a `Credentials`, and in a
 /// `Refusal::GameData`.
 pub const MAX_GROUPS: usize = 8;
@@ -674,6 +680,42 @@ pub struct GameFingerprint {
     pub groups: Vec<(String, [u8; 32])>,
 }
 
+/// Fixed-size summary of a peer's active client-only mods sent inside
+/// `Handshake::Connect` so the datagram stays within `MAX_DATAGRAM`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClientModsSummary {
+    /// Number of distinct active client-only mods on this peer.
+    pub count: u16,
+    /// BLAKE3 digest of the lowercased, sorted, deduplicated client-only mod
+    /// IDs, or `[0; 32]` when `count` is 0.
+    pub digest: [u8; 32],
+}
+
+impl ClientModsSummary {
+    /// Builds the summary from `ids`. Letter case and load order do not change
+    /// the digest.
+    pub fn from_ids(ids: &[String]) -> Self {
+        let mut normalized: Vec<String> = ids.iter().map(|id| id.to_ascii_lowercase()).collect();
+        normalized.sort();
+        normalized.dedup();
+        let count = u16::try_from(normalized.len()).unwrap_or(u16::MAX);
+        if count == 0 {
+            return Self::default();
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-client-mods-v1\n");
+        hasher.update(&u32::from(count).to_le_bytes());
+        for id in &normalized {
+            hasher.update(&(id.len() as u32).to_le_bytes());
+            hasher.update(id.as_bytes());
+        }
+        Self {
+            count,
+            digest: *hasher.finalize().as_bytes(),
+        }
+    }
+}
+
 /// What a client says about itself in `Connect`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Credentials {
@@ -685,6 +727,9 @@ pub struct Credentials {
     pub name: String,
     /// The token of a seat to take back after a drop.
     pub reconnect: Option<u64>,
+    /// Fixed-size count and digest of active client-only mods, checked by the
+    /// host when `allow_client_mods` is false.
+    pub client_mods: ClientModsSummary,
 }
 
 impl Credentials {
@@ -711,6 +756,11 @@ impl Credentials {
         for game in &self.games {
             limit("groups", game.groups.len(), MAX_GROUPS)?;
         }
+        if self.client_mods.count == 0 && self.client_mods.digest != [0; 32] {
+            return Err(WireError::Invalid {
+                what: "client_mods digest",
+            });
+        }
         put_text(out, &self.build);
         put_text(out, &self.name);
         match self.reconnect {
@@ -730,6 +780,8 @@ impl Credentials {
                 out.extend_from_slice(digest);
             }
         }
+        put_u16(out, self.client_mods.count);
+        out.extend_from_slice(&self.client_mods.digest);
         Ok(())
     }
 
@@ -782,22 +834,39 @@ impl Credentials {
                 groups,
             });
         }
+        let client_mod_count = input.u16("client_mods count")?;
+        let client_mod_digest = input.array("client_mods digest")?;
+        if client_mod_count == 0 && client_mod_digest != [0; 32] {
+            return Err(WireError::Invalid {
+                what: "client_mods digest",
+            });
+        }
         Ok(Credentials {
             build,
             games,
             name,
             reconnect,
+            client_mods: ClientModsSummary {
+                count: client_mod_count,
+                digest: client_mod_digest,
+            },
         })
     }
 
-    /// The host's check of a client's build and data against its own:
-    /// the same build, and for every game the host plays, the same
-    /// digest. A difference names the groups that differ (either side's
-    /// group missing from the other counts), sorted, so the refusal says
-    /// "your override folder differs", not a hash. A `-dirty` build is
-    /// accepted only against the same dirty build, which string equality
-    /// already means; warning about it is the caller's.
+    /// The host's check of a client's build and data against its own under the
+    /// default co-op policy (`allow_client_mods = true`).
     pub fn check(host: &Credentials, here: &Credentials) -> Result<(), Refusal> {
+        Self::check_with_policy(host, here, true)
+    }
+
+    /// The host's check of a client's build, simulation world data, and
+    /// (when `allow_client_mods` is `false`, as in PvP duels) client-only mod
+    /// list against its own.
+    pub fn check_with_policy(
+        host: &Credentials,
+        here: &Credentials,
+        allow_client_mods: bool,
+    ) -> Result<(), Refusal> {
         if host.build != here.build {
             return Err(Refusal::Build {
                 host: host.build.clone(),
@@ -833,6 +902,11 @@ impl Credentials {
             return Err(Refusal::GameData {
                 game: game.game.clone(),
                 groups: differ,
+            });
+        }
+        if !allow_client_mods && here.client_mods.count > 0 {
+            return Err(Refusal::ClientMods {
+                count: here.client_mods.count,
             });
         }
         Ok(())
@@ -886,6 +960,9 @@ pub enum Refusal {
         sets: Vec<(String, [u8; 4])>,
         more: bool,
     },
+    /// The host does not allow client-only mods (for example in a duel), and
+    /// the joining player reported `count` active client-only mods.
+    ClientMods { count: u16 },
 }
 
 impl Refusal {
@@ -939,6 +1016,19 @@ impl Refusal {
             "The host's Movie Duels stance sets differ from this machine's: {}.{tail}",
             differ.join(", ")
         )
+    }
+
+    /// What a client tells its player about `Refusal::ClientMods`, naming the
+    /// client-only mods active on this machine.
+    pub fn client_mods_text(here: &[String]) -> String {
+        if here.is_empty() {
+            "The host does not allow client-only mods.".to_string()
+        } else {
+            format!(
+                "The host does not allow client-only mods. Disable these client-only mods to join: {}.",
+                here.join(", ")
+            )
+        }
     }
 
     /// Appends the refusal. Texts are cut to `MAX_TEXT` bytes and groups
@@ -1002,6 +1092,11 @@ impl Refusal {
                     out.extend_from_slice(digest);
                 }
                 out.push(u8::from(*more));
+            }
+            Refusal::ClientMods { count } => {
+                // Code 14 is reserved for PR #883 (`SamePlayer`).
+                out.push(15);
+                put_u16(out, *count);
             }
         }
     }
@@ -1072,6 +1167,9 @@ impl Refusal {
                 };
                 Refusal::Stances { sets, more }
             }
+            15 => Refusal::ClientMods {
+                count: input.u16("client mods count")?,
+            },
             got => {
                 return Err(WireError::Kind {
                     what: "refusal",
@@ -1105,6 +1203,9 @@ impl fmt::Display for Refusal {
                         Some("later") => "later Steam Workshop items".to_string(),
                         Some(id) => format!("Steam Workshop item {id}"),
                         None if group == "wasm" => "WASM code of the profile's mods".to_string(),
+                        None if group == "additive_txi" => {
+                            "additive TXI texture blending overrides".to_string()
+                        }
                         None if group == "more/data" => "other game data".to_string(),
                         None if group == "profile" => "mod profile".to_string(),
                         None if group.contains('.') => group.clone(),
@@ -1155,6 +1256,13 @@ impl fmt::Display for Refusal {
                     f,
                     "the host plays Movie Duels stance sets this machine lacks or has with other frames: {}{tail}",
                     names.join(", ")
+                )
+            }
+            Refusal::ClientMods { count } => {
+                let noun = if *count == 1 { "mod" } else { "mods" };
+                write!(
+                    f,
+                    "the host does not allow client-only mods, and this machine has {count} active client-only {noun}"
                 )
             }
         }

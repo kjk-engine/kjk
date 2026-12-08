@@ -65,7 +65,8 @@
 //!                 [--host-args 'ARGS']  # more for `kjk host`, e.g.
 //!                                    # '--follow end_trask --xp 6000'
 //!                 [--join-args 'ARGS']  # more for `kjk join`
-//!                 [--profile PATH]  # mod profile passed to both host, join, and replay
+//!                 [--profile PATH]  # mod profile passed to host, replay, and (unless --guest-profile is set) join
+//!                 [--guest-profile PATH]  # separate mod profile passed only to `kjk join` (asymmetric co-op)
 //!                 [--film S]        # each side films S s from its shot on
 //!                 [--camera 'X Y Z YAW PITCH']  # both sides' camera, pinned
 //!                 [--host-saves DIR]  # the host's saves start as these
@@ -130,8 +131,10 @@ struct Options {
     host_args: Vec<String>,
     /// Extra arguments for `kjk join`, as one string.
     join_args: Vec<String>,
-    /// Mod profile TOML passed to host, join, and replay.
+    /// Mod profile TOML passed to host, replay, and (by default) join.
     profile: Option<PathBuf>,
+    /// Separate mod profile TOML passed only to `kjk join` (asymmetric co-op).
+    guest_profile: Option<PathBuf>,
     /// Seconds each side films (`film`) after its screenshot.
     film: u64,
     /// Both sides' camera, pinned (`camera`), if given.
@@ -354,6 +357,7 @@ fn options(args: &[String]) -> Result<Options, String> {
             args.split_whitespace().map(str::to_string).collect()
         }),
         profile: named.remove("profile").map(PathBuf::from),
+        guest_profile: named.remove("guest-profile").map(PathBuf::from),
         film: named
             .remove("film")
             .map_or(Ok(0), |s| s.parse().map_err(|_| "--film: seconds"))?,
@@ -734,7 +738,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         if let Some(delay) = &options.plan_delay {
             join_args.extend(["--plan-delay".to_string(), delay.clone()]);
         }
-        if let Some(profile) = &options.profile {
+        if let Some(profile) = options.guest_profile.as_ref().or(options.profile.as_ref()) {
             join_args.extend([
                 "--profile".to_string(),
                 profile.to_string_lossy().into_owned(),

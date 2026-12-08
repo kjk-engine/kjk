@@ -5,7 +5,8 @@
 //! ```text
 //! message   = type u8, then per type (reliable, in order):
 //!   1 Welcome    seat u8, seats u8, hz varint, every u8, tick varint,
-//!                epoch u16, reconnect token u64, stance sets u8 (0 or 1)
+//!                epoch u16, reconnect token u64, stance sets u8 (0 or 1),
+//!                collision u8, allow client mods u8 (0 or 1)
 //!   2 Level      0 name text, digest 32   (a stage: arena, course)
 //!                1 announcement (KJKA)     (a module)
 //!   3 Snapshot   payload                   (a keyframe, or a delta too large)
@@ -37,6 +38,11 @@
 //!  19 Start      (host to client: the game is starting; the welcome
 //!                follows once the host's world is loaded)
 //!  20 Closed     reason text       (host to client: the lobby ended)
+//!  24 ModNotices tick varint, epoch u16, count varint,
+//!                (mod_index u16, tag u16, payload bytes)*  (host to client:
+//!                all discrete mod notices for one seat on one tick)
+//!  25 ClientMods count varint, (mod_id text)*  (client to host: active
+//!                client-only mod IDs for lobby display)
 //! request   = game text, module text, arrival text, seats u8, players u8
 //! payload   = since varint, every u8, varint(len) codec frame,
 //!             seats varint, (seat u8, command)*    seats rising
@@ -93,6 +99,14 @@ const CHOOSE: u8 = 17;
 const READY: u8 = 18;
 const START: u8 = 19;
 const CLOSED: u8 = 20;
+// Tags 21..=23 are reserved for PR #883 (Multi-PC co-op lobby messages).
+const MOD_NOTICES: u8 = 24;
+const CLIENT_MODS: u8 = 25;
+
+/// Maximum payload bytes accepted in one notice inside `Message::ModNotices`.
+pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
+/// Maximum notices packed into one `Message::ModNotices` batch (one seat, one tick).
+pub const MAX_MOD_NOTICES_PER_BATCH: usize = 16;
 
 /// Bytes of a save copy in one `SaveCopy` message. A connection sends a
 /// part only when nothing else of its reliable channel is in flight, so a
@@ -190,6 +204,9 @@ pub struct Welcome {
     /// The host's collision (`collision_odyssey::Collision::code`). A
     /// client builds its levels with it, so its walls are the host's.
     pub collision: u8,
+    /// Whether the host allows client-only mods (`true` in co-op, `false` in
+    /// duels unless overridden).
+    pub allow_client_mods: bool,
 }
 
 /// The level a client builds to join: a stage by its id, or the current
@@ -306,6 +323,14 @@ pub enum Message<'a> {
     Start,
     /// The lobby ended, with the reason a player reads.
     Closed(String),
+    /// Batched discrete events emitted by sim mod hooks for one seat on one tick.
+    ModNotices {
+        tick: u64,
+        epoch: u16,
+        notices: Vec<sim::notice::ModNotice>,
+    },
+    /// Client-only mod display IDs sent reliably after join for the lobby.
+    ClientMods(Vec<String>),
 }
 
 impl Message<'_> {
@@ -323,6 +348,7 @@ impl Message<'_> {
                 put_u64(out, welcome.token);
                 out.push(u8::from(welcome.stances));
                 out.push(welcome.collision);
+                out.push(u8::from(welcome.allow_client_mods));
             }
             Message::Level(LevelRequest::Stage(id)) => {
                 out.extend_from_slice(&[LEVEL, 0]);
@@ -415,6 +441,33 @@ impl Message<'_> {
                 out.push(CLOSED);
                 put_text(out, reason);
             }
+            Message::ModNotices {
+                tick,
+                epoch,
+                notices,
+            } => {
+                out.push(MOD_NOTICES);
+                put_varint(out, *tick);
+                put_u16(out, *epoch);
+                let batch = &notices[..notices.len().min(MAX_MOD_NOTICES_PER_BATCH)];
+                put_varint(out, batch.len() as u64);
+                for notice in batch {
+                    put_u16(out, notice.mod_index);
+                    put_u16(out, notice.tag);
+                    let payload =
+                        &notice.payload[..notice.payload.len().min(MAX_MOD_NOTICE_PAYLOAD)];
+                    put_varint(out, payload.len() as u64);
+                    out.extend_from_slice(payload);
+                }
+            }
+            Message::ClientMods(mods) => {
+                out.push(CLIENT_MODS);
+                let items = &mods[..mods.len().min(wire::MAX_CLIENT_MODS)];
+                put_varint(out, items.len() as u64);
+                for id in items {
+                    put_text(out, id);
+                }
+            }
         }
     }
 
@@ -444,6 +497,15 @@ impl Message<'_> {
                     _ => return Err(WireError::Invalid { what: "stances" }),
                 },
                 collision: input.u8("collision")?,
+                allow_client_mods: match input.u8("allow client mods")? {
+                    0 => false,
+                    1 => true,
+                    _ => {
+                        return Err(WireError::Invalid {
+                            what: "allow client mods",
+                        });
+                    }
+                },
             }),
             LEVEL => match input.u8("level kind")? {
                 0 => Message::Level(LevelRequest::Stage(LevelId {
@@ -539,6 +601,36 @@ impl Message<'_> {
             READY => Message::Ready(input.u8("ready")? != 0),
             START => Message::Start,
             CLOSED => Message::Closed(input.text("reason")?),
+            MOD_NOTICES => {
+                let tick = input.varint("mod notices tick")?;
+                let epoch = input.u16("mod notices epoch")?;
+                let count = input.count("mod notices", MAX_MOD_NOTICES_PER_BATCH)?;
+                let mut notices = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let mod_index = input.u16("mod notice mod_index")?;
+                    let tag = input.u16("mod notice tag")?;
+                    let len = input.count("mod notice payload", MAX_MOD_NOTICE_PAYLOAD)?;
+                    let payload = input.take(len, "mod notice payload")?.to_vec();
+                    notices.push(sim::notice::ModNotice {
+                        mod_index,
+                        tag,
+                        payload,
+                    });
+                }
+                Message::ModNotices {
+                    tick,
+                    epoch,
+                    notices,
+                }
+            }
+            CLIENT_MODS => {
+                let count = input.count("client mods", wire::MAX_CLIENT_MODS)?;
+                let mut mods = Vec::with_capacity(count);
+                for _ in 0..count {
+                    mods.push(input.text("client mod")?);
+                }
+                Message::ClientMods(mods)
+            }
             got => {
                 return Err(WireError::Kind {
                     what: "message",

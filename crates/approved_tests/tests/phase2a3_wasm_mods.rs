@@ -185,7 +185,7 @@ fn outputs(host: &Host, bytes: &[u8]) -> String {
 #[test]
 fn sith_bleed_module_matches_the_native_hook() {
     const OUTPUTS: &str = "47997181df28797bee8d70f8f0f2f745f07ec69848ff76ff6381f16a664cfc69";
-    const BINARY: &str = "e9f086419e25924f885f06e5aa928cf6ac2aa0aebc5805a6e6f3d456eaef45b8";
+    const BINARY: &str = "49194d29ce2d02569f54fc486939c972dbacdcc38de6c0f46ff61420dd116403";
     let Some(bytes) = sith_bleed_bytes() else {
         return;
     };

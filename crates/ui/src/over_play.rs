@@ -30,6 +30,11 @@ pub struct OverPlay {
     console_bar: Option<Option<fmt_odyssey::gui::Control>>,
     /// Whether kjk's overrides of the layouts were on when they were read.
     overrides: Option<bool>,
+    /// Asset layout generation when these layouts were read (`GuiAssets::layout_generation`).
+    layout_generation: Option<u64>,
+    /// Standalone replacement HUD layout (`ui/hud.toml`) when a mod declares
+    /// `replaces = ["ui.hud"]`.
+    custom_hud: Option<Option<Gui>>,
 }
 
 /// The status summaries' layer and their OK as drawn (window pixels: left,
@@ -61,14 +66,19 @@ fn physical_window(frame: &Frame<'_>, window: (f32, f32)) -> ((i32, i32), f32) {
 
 impl OverPlay {
     /// The layouts read again once kjk's overrides of them are switched on
-    /// or off.
+    /// or off, or when the active mod profile / tokens reload.
     fn follow_overrides(&mut self, assets: &GuiAssets) {
-        if self.overrides.replace(assets.overrides()) != Some(assets.overrides()) {
+        let overrides_changed =
+            self.overrides.replace(assets.overrides()) != Some(assets.overrides());
+        let gen_changed = self.layout_generation.replace(assets.layout_generation())
+            != Some(assets.layout_generation());
+        if overrides_changed || gen_changed {
             self.bark = None;
             self.dialog = None;
             self.summary = None;
             self.transition = None;
             self.console_bar = None;
+            self.custom_hud = None;
         }
     }
 
@@ -279,7 +289,14 @@ impl OverPlay {
     ) -> Option<status_summary::Corner> {
         let factor = frame.scale_factor;
         let hidden = crate::feedback::on(&frame.vm.settings, crate::feedback::HIDE_MENU_BUTTONS);
-        let hud = self.hud.gui(frame.assets, frame.vm, window)?.gui;
+        let Some(placed) = self.hud.gui(frame.assets, frame.vm, window) else {
+            // Fallback anchor geometry when stock `mipc28x6` is absent or replaced.
+            return Some(status_summary::Corner {
+                top: 12.0 * factor,
+                under: None,
+            });
+        };
+        let hud = placed.gui;
         let (width, height) = hud.frame();
         let (scale, [left, top]) = fit(window, (width as f32, height as f32));
         let backing = hud
@@ -354,7 +371,7 @@ impl OverPlay {
             gui.find("LB_MESSAGES")?.scrollbar.as_deref().cloned()
         });
         let mut brush = frame.brush;
-        brush.palette = crate::paint::Palette::TSL;
+        brush.palette = assets.tokens().tsl;
         let mut painter = brush.painter(assets, Source::Campaign);
         Some(crate::screens::console::draw(
             &mut painter,
@@ -380,6 +397,41 @@ impl OverPlay {
         Some(out)
     }
 
+    fn custom_hud(&mut self, assets: &GuiAssets) -> Option<&fmt_odyssey::gui::Gui> {
+        self.custom_hud
+            .get_or_insert_with(|| match assets.mod_standalone_layout("hud") {
+                Ok(gui) => gui,
+                Err(why) => {
+                    assets.warn_once(&format!(
+                        "replacement HUD layout failed ({why}); falling back to stock HUD"
+                    ));
+                    None
+                }
+            })
+            .as_ref()
+    }
+
+    /// Resolves a free-pointer click on the active HUD (custom replacement HUD
+    /// when `assets.replaces_hud()` is active and loads cleanly, otherwise the
+    /// stock HUD).
+    pub fn click(
+        &mut self,
+        assets: &mut GuiAssets,
+        vm: &crate::vm::ViewModel,
+        window: (f32, f32),
+        point: [f32; 2],
+    ) -> Option<crate::hud_layer::Click> {
+        self.follow_overrides(assets);
+        if assets.replaces_hud()
+            && let Some(gui) = self.custom_hud(assets)
+        {
+            let at = crate::hud_layer::in_frame(gui, window, point);
+            return crate::hud_layer::mod_input_at(gui, vm, at)
+                .map(|(mod_id, input_id)| crate::hud_layer::Click::ModInput { mod_id, input_id });
+        }
+        self.hud.click(assets, vm, window, point)
+    }
+
     /// Everything drawn over play and the screens of the stack, `screens`,
     /// in a window of `window` pixels, under to over: the HUD, the layers
     /// of `UNDER`, the screens, and the layers of `OVER`. Each layer says
@@ -402,15 +454,68 @@ impl OverPlay {
     ) -> Composed {
         self.follow_overrides(frame.assets);
         use crate::screens::hud::LAYOUT as HUD;
-        let fresh;
-        let block = match &state.floating {
-            Some(placed) => placed.block,
-            None => {
-                fresh = self.hud.target_block(frame, window, None);
-                fresh.as_ref()
+        let hud_replaced = frame.assets.replaces_hud();
+        let (hud, hud_layout_name) = if hud_replaced {
+            if let (Some(gui), Some(_)) = (self.custom_hud(frame.assets), frame.vm.hud.as_ref()) {
+                let (width, height) = gui.frame();
+                let scale = fit(window, (width as f32, height as f32)).0;
+                let vm = frame.vm;
+                let brush = frame.brush;
+                let scale_factor = frame.scale_factor;
+                let layer = sized(frame.assets, (window, scale_factor), scale, |assets, _| {
+                    let mut list = DrawList::default();
+                    let mut painter = brush.painter(assets, Source::Skin);
+                    painter.layout(
+                        gui,
+                        &|control| {
+                            let mut st = crate::paint::ControlState::default();
+                            vm.bus.apply_bindings(control, &mut st);
+                            st
+                        },
+                        &mut list,
+                    );
+                    crate::hud_layer::append_combat_markers(
+                        &crate::hud_layer::CombatMarkers {
+                            frame_at: (width, height),
+                            vm,
+                            assets,
+                            source: Source::Skin,
+                            window,
+                            scale_factor,
+                            marked: brush.marks(),
+                            include_dot: true,
+                            banner: false,
+                        },
+                        &mut list,
+                    );
+                    Some(crate::hud_layer::Layer {
+                        list,
+                        block_at: None,
+                    })
+                });
+                (layer, "hud")
+            } else {
+                let fresh;
+                let block = match &state.floating {
+                    Some(placed) => placed.block,
+                    None => {
+                        fresh = self.hud.target_block(frame, window, None);
+                        fresh.as_ref()
+                    }
+                };
+                (self.hud.layer(frame, window, false, block), HUD)
             }
+        } else {
+            let fresh;
+            let block = match &state.floating {
+                Some(placed) => placed.block,
+                None => {
+                    fresh = self.hud.target_block(frame, window, None);
+                    fresh.as_ref()
+                }
+            };
+            (self.hud.layer(frame, window, false, block), HUD)
         };
-        let hud = self.hud.layer(frame, window, false, block);
         let covered = state.talking || state.minigame || state.faded;
         let shows = Shows {
             hud: hud.is_some() && !covered,
@@ -427,7 +532,12 @@ impl OverPlay {
         };
         let mut layers = Vec::new();
         if composed.hud_shown {
-            layers.push((HUD_LAYER, HUD, hud.map(|hud| hud.list)));
+            layers.push((
+                LayerRole::Hud,
+                HUD_LAYER,
+                hud_layout_name,
+                hud.map(|hud| hud.list),
+            ));
         }
         let mut drawing = Drawing {
             over: self,
@@ -438,7 +548,12 @@ impl OverPlay {
         };
         let mut drawn = |layers: &mut Vec<_>, list: &[Layer]| {
             for layer in list.iter().filter(|layer| (layer.shows)(&shows)) {
-                layers.push((layer.screen, layer.layout, (layer.draw)(&mut drawing)));
+                layers.push((
+                    layer.role,
+                    layer.screen,
+                    layer.layout,
+                    (layer.draw)(&mut drawing),
+                ));
             }
         };
         drawn(&mut layers, UNDER);
@@ -478,9 +593,22 @@ struct Drawing<'a, 'f, 's> {
     ok: Option<[f32; 4]>,
 }
 
-/// A layer drawn over play: the module that draws it, the layout it draws
-/// (empty for a layer drawn without one), when it shows, and what it draws.
+/// Semantic role of each layer in a composed UI frame.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LayerRole {
+    Hud,
+    Floaty,
+    Under,
+    #[default]
+    Screen,
+    Over,
+    Console,
+}
+
+/// A layer drawn over play: its role, the module that draws it, the layout it
+/// draws (empty for a layer drawn without one), when it shows, and what it draws.
 struct Layer {
+    role: LayerRole,
     screen: &'static str,
     layout: &'static str,
     shows: fn(&Shows) -> bool,
@@ -491,6 +619,7 @@ struct Layer {
 /// over.
 const UNDER: &[Layer] = &[
     Layer {
+        role: LayerRole::Floaty,
         screen: "floaty",
         layout: "",
         shows: |shows| shows.hud && !shows.hidden,
@@ -500,30 +629,35 @@ const UNDER: &[Layer] = &[
         },
     },
     Layer {
+        role: LayerRole::Under,
         screen: "transition",
         layout: transition::LAYOUT,
         shows: |shows| shows.hud && !shows.hidden,
         draw: |drawing| drawing.over.transition(drawing.frame, drawing.window),
     },
     Layer {
+        role: LayerRole::Under,
         screen: "wheel",
         layout: crate::screens::hud::LAYOUT,
         shows: |shows| shows.hud,
         draw: |drawing| drawing.over.hud.wheel(drawing.frame, drawing.window),
     },
     Layer {
+        role: LayerRole::Under,
         screen: "arena_line",
         layout: "",
         shows: |shows| shows.hud && !shows.hidden,
         draw: |drawing| drawing.over.arena_line(drawing.frame, drawing.window),
     },
     Layer {
+        role: LayerRole::Under,
         screen: "arena_panel",
         layout: "",
         shows: |shows| shows.hud && !shows.hidden,
         draw: |drawing| drawing.over.arena_panel(drawing.frame, drawing.window),
     },
     Layer {
+        role: LayerRole::Under,
         screen: "feed",
         layout: "",
         shows: |shows| shows.in_play,
@@ -533,12 +667,14 @@ const UNDER: &[Layer] = &[
         },
     },
     Layer {
+        role: LayerRole::Under,
         screen: "bark",
         layout: bark::LAYOUT,
         shows: |shows| !shows.talking && !shows.hidden,
         draw: |drawing| drawing.over.bark(drawing.frame, drawing.window),
     },
     Layer {
+        role: LayerRole::Under,
         screen: "status_summary",
         layout: status_summary::LAYOUT,
         shows: |shows| shows.in_play && !shows.covered,
@@ -550,12 +686,14 @@ const UNDER: &[Layer] = &[
         },
     },
     Layer {
+        role: LayerRole::Under,
         screen: "dialog",
         layout: dialog::LAYOUT,
         shows: |shows| shows.in_play,
         draw: |drawing| drawing.over.dialog(drawing.frame, drawing.window),
     },
     Layer {
+        role: LayerRole::Under,
         screen: "dialog",
         layout: dialog::LAYOUT,
         shows: |shows| shows.in_play,
@@ -567,6 +705,7 @@ const UNDER: &[Layer] = &[
 /// a break or a ready check, and photo mode's corner lines.
 const OVER: &[Layer] = &[
     Layer {
+        role: LayerRole::Over,
         screen: HUD_LAYER,
         layout: crate::screens::hud::LAYOUT,
         shows: |shows| shows.in_play,
@@ -576,6 +715,7 @@ const OVER: &[Layer] = &[
         },
     },
     Layer {
+        role: LayerRole::Over,
         screen: "photo",
         layout: "",
         shows: |_| true,
@@ -587,12 +727,13 @@ const OVER: &[Layer] = &[
     },
 ];
 
-/// The layers drawn, each named by its module and layout.
-fn named(layers: Vec<(&'static str, &'static str, Option<DrawList>)>) -> Vec<Shown> {
+/// The layers drawn, each named by its role, module and layout.
+fn named(layers: Vec<(LayerRole, &'static str, &'static str, Option<DrawList>)>) -> Vec<Shown> {
     layers
         .into_iter()
-        .filter_map(|(screen, layout, list)| {
+        .filter_map(|(role, screen, layout, list)| {
             Some(Shown {
+                role,
                 screen: screen.to_string(),
                 layout: layout.to_string(),
                 list: list?,
@@ -654,10 +795,11 @@ pub struct Composed {
     pub ok: Option<[f32; 4]>,
 }
 
-/// One layer of a frame: the module that drew it (a screen's, or one drawn
-/// over play), the layout it drew (empty for a layer drawn without one),
-/// and what it drew.
+/// One layer of a frame: its semantic role, the module that drew it (a screen's,
+/// or one drawn over play), the layout it drew (empty for a layer drawn without
+/// one), and what it drew.
 pub struct Shown {
+    pub role: LayerRole,
     pub screen: String,
     pub layout: String,
     pub list: DrawList,

@@ -30,7 +30,7 @@ pub mod vis;
 pub mod wav;
 
 pub use error::FormatError;
-pub use restype::ResType;
+pub use restype::{ResType, is_sim_restype};
 
 /// One resource in an ERF-family or RIM archive.
 #[derive(Debug, Clone)]

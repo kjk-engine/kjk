@@ -59,8 +59,9 @@ impl Bus {
 }
 
 /// A character's sound slots: a new sound in a slot cuts off the one
-/// there (any voice slot cuts off another), except `Auto`, which only
-/// adds.
+/// there (any voice slot cuts off another), except `Auto` and `Mod(_, 0)`,
+/// which only add. `Mod(tag, slot)` isolates each view mod's channels from
+/// base-game channels and from other view mods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Auto,
@@ -68,11 +69,17 @@ pub enum Channel {
     Voice,
     Item,
     Body,
+    Mod(u32, u8),
 }
 
 impl Channel {
-    fn cuts_off(self, other: Channel) -> bool {
-        self != Channel::Auto && self == other
+    /// Whether a new sound on `self` cuts off an active sound on `other` for the
+    /// same entity.
+    pub fn cuts_off(self, other: Channel) -> bool {
+        match self {
+            Channel::Auto | Channel::Mod(_, 0) => false,
+            _ => self == other,
+        }
     }
 }
 

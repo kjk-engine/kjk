@@ -63,6 +63,8 @@ pub struct Ui {
     pub assets: Option<GuiAssets>,
     pub vm: ViewModel,
     pub(crate) layers: Vec<DrawList>,
+    /// Semantic role of each entry in `layers` (1:1 with `layers`, Phase 3.3a).
+    pub(crate) layer_roles: Vec<ui::over_play::LayerRole>,
     /// The console's `nav`, `type` and `back`, for this frame's step.
     scripted: Vec<Vec<String>>,
     /// Where the console's `ui down` and `ui drag` hold the main button
@@ -160,6 +162,7 @@ impl Ui {
             assets,
             vm,
             layers: Vec::new(),
+            layer_roles: Vec::new(),
             scripted: Vec::new(),
             scripted_hold: None,
             over: ui::over_play::OverPlay::default(),
@@ -1135,6 +1138,17 @@ fn step(
         || input.click
         || input.held
         || input.wheel != 0.0;
+    if let Some(presented) = presented.as_deref() {
+        let snap = presented.0.current();
+        let hud = ui.vm.hud.clone();
+        let target = ui.vm.target.clone();
+        ui.vm.bus.populate_core(
+            hud.as_ref(),
+            target.as_ref(),
+            snap.in_combat,
+            snap.paused_by.is_some(),
+        );
+    }
     let frame = match &mut ui.assets {
         Some(assets) => ui.stack.step(assets, &ui.vm, &input),
         None => Default::default(),
@@ -1191,6 +1205,7 @@ fn step(
     }
     let mut layers = frame.layers;
     let mut page_fading_over_datapad = frame.over;
+    let mut layer_roles = vec![ui::over_play::LayerRole::Screen; layers.len()];
     // The floating target block holds its place under a free pointer
     // (`hud::FloatHold`).
     let free = cursors.iter().next().is_some_and(|cursor| cursor.visible);
@@ -1203,6 +1218,7 @@ fn step(
         let screens = ui.stack.screens().zip(ui.stack.layouts());
         let mut screens: Vec<_> = (screens.zip(std::mem::take(&mut layers)))
             .map(|((screen, layout), list)| ui::over_play::Shown {
+                role: ui::over_play::LayerRole::Screen,
                 screen: screen.0.to_string(),
                 layout: layout.to_string(),
                 list,
@@ -1212,6 +1228,7 @@ fn step(
             page_fading_over_datapad
                 .take()
                 .map(|list| ui::over_play::Shown {
+                    role: ui::over_play::LayerRole::Screen,
                     screen: PAGE_FADING.into(),
                     layout: String::new(),
                     list,
@@ -1259,9 +1276,16 @@ fn step(
                 ui::motion::fade(&mut layer.list, hud);
             }
         }
-        layers = composed.layers.drain(..).map(|layer| layer.list).collect();
+        layer_roles.clear();
+        for shown in composed.layers.drain(..) {
+            layer_roles.push(shown.role);
+            layers.push(shown.list);
+        }
     }
-    layers.extend(page_fading_over_datapad);
+    if let Some(fading) = page_fading_over_datapad {
+        layer_roles.push(ui::over_play::LayerRole::Screen);
+        layers.push(fading);
+    }
     kotor_hud.0 = composed.hud;
     ui.floating.block_at = composed.block_at;
     ui.floating.shown = composed.hud_shown;
@@ -1275,12 +1299,20 @@ fn step(
         .filter(|_| input.click && free && composed.hud_shown && !ui.stack.is_open())
         && let Some(assets) = ui.assets.as_mut()
     {
-        match ui.over.hud.click(assets, &ui.vm, window, point) {
+        match ui.over.click(assets, &ui.vm, window, point) {
             Some(ui::hud_layer::Click::Watch(id)) => watch.icon = Some(id),
             Some(ui::hud_layer::Click::Portrait(id)) => picked.0 = Some(id),
             Some(ui::hud_layer::Click::Solo) => solo.0 = true,
             Some(ui::hud_layer::Click::Map) => {
                 ui.stack.open("map", &ui.vm);
+            }
+            Some(ui::hud_layer::Click::ModInput { mod_id, input_id }) => {
+                intents
+                    .0
+                    .push(Intent::Game(ui::intent::GameAction::ModInput {
+                        mod_id,
+                        input_id,
+                    }));
             }
             None => {}
         }
@@ -1294,10 +1326,14 @@ fn step(
         settings_revision,
         ..
     } = &mut *ui;
-    if let Some(mut frame) = drawing((assets, vm, stack), (*scale_factor, *settings_revision)) {
-        layers.extend(over.console(&mut frame, window));
+    if let Some(mut frame) = drawing((assets, vm, stack), (*scale_factor, *settings_revision))
+        && let Some(console_layer) = over.console(&mut frame, window)
+    {
+        layers.push(console_layer);
+        layer_roles.push(ui::over_play::LayerRole::Console);
     }
     ui.layers = layers;
+    ui.layer_roles = layer_roles;
     // In a window the summary waiting for its OK frees the pointer and
     // holds the player as a screen does, and so does the console.
     open.0 = ui.stack.is_open() || hold.0 || ui.vm.console.is_some();
@@ -1361,9 +1397,13 @@ fn float_layers(mut ui: ResMut<Ui>) {
         let pointer = ui.float_pointer;
         let block = over_parts(ui)
             .and_then(|(over, mut frame)| over.hud.target_block(&mut frame, window, pointer));
+        let hud_idx = ui
+            .layer_roles
+            .iter()
+            .position(|&role| role == ui::over_play::LayerRole::Hud);
         if shown
             && block != before
-            && let Some(hud) = ui.layers.first_mut()
+            && let Some(hud) = hud_idx.and_then(|idx| ui.layers.get_mut(idx))
         {
             let was = before.map_or(0, |block| block.quads.len());
             let quads = block.iter().flat_map(|block| block.quads.iter().cloned());
@@ -1381,13 +1421,28 @@ fn float_layers(mut ui: ResMut<Ui>) {
     }
     let words = over_parts(ui).and_then(|(over, mut frame)| over.floaty(&mut frame, window));
     if words != before {
-        match (before.is_some(), &words) {
-            (true, Some(words)) => ui.layers[1] = words.clone(),
-            (true, None) => {
-                ui.layers.remove(1);
+        let floaty_idx = ui
+            .layer_roles
+            .iter()
+            .position(|&role| role == ui::over_play::LayerRole::Floaty);
+        match (floaty_idx, &words) {
+            (Some(idx), Some(words)) => ui.layers[idx] = words.clone(),
+            (Some(idx), None) => {
+                ui.layers.remove(idx);
+                ui.layer_roles.remove(idx);
             }
-            (false, Some(words)) => ui.layers.insert(1, words.clone()),
-            (false, None) => {}
+            (None, Some(words)) => {
+                let insert_at = ui
+                    .layer_roles
+                    .iter()
+                    .position(|&role| role == ui::over_play::LayerRole::Hud)
+                    .map_or(0, |idx| idx + 1)
+                    .min(ui.layers.len());
+                ui.layers.insert(insert_at, words.clone());
+                ui.layer_roles
+                    .insert(insert_at, ui::over_play::LayerRole::Floaty);
+            }
+            (None, None) => {}
         }
         ui.floating.changed = true;
     }

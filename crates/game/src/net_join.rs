@@ -63,6 +63,10 @@ pub struct Joining {
     /// Whether the host's session plays stance sets (`Welcome::stances`).
     /// The joined player builds its levels with them only then.
     pub stances: bool,
+    /// The host's install epoch from `Welcome`.
+    pub epoch: u16,
+    /// Whether the host allows client-only mods (`Welcome::allow_client_mods`).
+    pub allow_client_mods: bool,
     /// How much longer each module's plan takes here (`--plan-delay`).
     pub plan_delay: Duration,
     /// The socket's receive buffer, as the OS gave it.
@@ -224,6 +228,29 @@ pub fn connect_with_rules(
     remember: bool,
     rules: Arc<rules::RuleBook>,
 ) -> Result<Joining, String> {
+    connect_with_rules_and_client_mods(
+        host,
+        credentials,
+        key,
+        conditions,
+        remember,
+        rules,
+        Vec::new(),
+    )
+}
+
+/// [`connect_with_rules`] carrying this machine's client-only mod IDs so the
+/// client reports them on the reliable stream after join and lists them if the
+/// host refuses with `Refusal::ClientMods`.
+pub fn connect_with_rules_and_client_mods(
+    host: Peer,
+    credentials: net::handshake::Credentials,
+    key: Option<net::handshake::JoinKey>,
+    conditions: Conditions,
+    remember: bool,
+    rules: Arc<rules::RuleBook>,
+    client_mods: Vec<String>,
+) -> Result<Joining, String> {
     let kept = if remember {
         crate::seat_tokens::recall(&host)
     } else {
@@ -237,17 +264,21 @@ pub fn connect_with_rules(
             key,
             conditions,
             Arc::clone(&rules),
+            &client_mods,
         ) {
             Err(Attempt::Refused(net::handshake::Refusal::InUse)) => {
                 info!(target: "net", "the seat's kept token is in use: joining as a new player");
-                attempt(host, credentials, key, conditions, rules)
+                attempt(host, credentials, key, conditions, rules, &client_mods)
             }
             joined => joined,
         },
-        None => attempt(host, credentials, key, conditions, rules),
+        None => attempt(host, credentials, key, conditions, rules, &client_mods),
     };
     let joining = joined.map_err(|failed| match failed {
-        Attempt::Refused(why) => format!("{host}: {}", crate::stance_sets::refusal_text(&why)),
+        Attempt::Refused(why) => format!(
+            "{host}: {}",
+            crate::stance_sets::refusal_text_with_client_mods(&why, &client_mods)
+        ),
         Attempt::Failed(error) => error,
     })?;
     if remember && let Some(token) = joining.client().token() {
@@ -267,6 +298,7 @@ fn with_token(
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
     rules: Arc<rules::RuleBook>,
+    client_mods: &[String],
 ) -> Result<Joining, Attempt> {
     let started = Instant::now();
     let patience = Duration::from_micros(net::link::TIMEOUT_US);
@@ -276,7 +308,14 @@ fn with_token(
             reconnect: Some(token),
             ..credentials.clone()
         };
-        match attempt(host, credentials, key, conditions, Arc::clone(&rules)) {
+        match attempt(
+            host,
+            credentials,
+            key,
+            conditions,
+            Arc::clone(&rules),
+            client_mods,
+        ) {
             Err(Attempt::Refused(net::handshake::Refusal::InUse))
                 if started.elapsed() < patience =>
             {
@@ -308,8 +347,9 @@ fn attempt(
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
     rules: Arc<rules::RuleBook>,
+    client_mods: &[String],
 ) -> Result<Joining, Attempt> {
-    let joined = attempt_through_lobby(host, credentials, key, conditions, rules);
+    let joined = attempt_through_lobby(host, credentials, key, conditions, rules, client_mods);
     crate::lobby_guest::ended();
     joined
 }
@@ -321,6 +361,7 @@ fn attempt_through_lobby(
     key: Option<net::handshake::JoinKey>,
     conditions: Conditions,
     rules: Arc<rules::RuleBook>,
+    client_mods: &[String],
 ) -> Result<Joining, Attempt> {
     let started = Instant::now();
     let clock = crate::solo::clock();
@@ -344,12 +385,14 @@ fn attempt_through_lobby(
             rebase_every_us: net::session::client::REBASE_EVERY_US,
             rebuild_beside: true,
             rules,
+            client_mod_names: client_mods.to_vec(),
             ..ClientConfig::default()
         },
     )
     .map_err(|error| format!("the join request: {error}"))?;
     let mut socket = Netem::new(socket, conditions);
-    let (mut seat, mut seats, mut stances) = (Seat(0), 1, false);
+    let (mut seat, mut seats, mut stances, mut epoch, mut allow_client_mods) =
+        (Seat(0), 1, false, 0, true);
     // In a host's co-op lobby the join waits for the host to start the
     // game, for as long as the connection lasts: the timeout covers the
     // handshake only.
@@ -382,6 +425,8 @@ fn attempt_through_lobby(
                     seat = welcome.seat;
                     seats = welcome.seats;
                     stances = welcome.stances;
+                    epoch = welcome.epoch;
+                    allow_client_mods = welcome.allow_client_mods;
                     let collision =
                         session::Collision::from_code(welcome.collision).ok_or_else(|| {
                             "the host builds its levels with a collision this build does not know"
@@ -402,6 +447,8 @@ fn attempt_through_lobby(
                         seat,
                         seats,
                         stances,
+                        epoch,
+                        allow_client_mods,
                         plan_delay: Duration::ZERO,
                         recv_buffer,
                     });
@@ -532,6 +579,9 @@ pub fn install(
     states.0.insert("world".into(), true);
     states.0.insert("loading".into(), false);
     let seat = joining.seat;
+    if let Some(mut mod_notices) = app.get_resource_mut::<crate::view_mods::IncomingModNotices>() {
+        mod_notices.set_epoch(joining.epoch);
+    }
     app.insert_resource(crate::sim_host::AuthoritySnapshot(
         first.current_shared().clone(),
     ));
@@ -678,13 +728,14 @@ pub(crate) fn advance(
         Option<Res<crate::bar_view::BarUse>>,
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
-    (mut outgoing, mut told, mut shown, (mut heard, mut exploded), mut copies): (
+    (mut outgoing, mut told, mut shown, (mut heard, mut exploded, mut mod_notices), mut copies): (
         Option<ResMut<crate::loot::Outgoing>>,
         Option<ResMut<crate::loot::Told>>,
         Option<ResMut<crate::script_screens::Shown>>,
         (
             Option<ResMut<crate::ambience::Heard>>,
             Option<ResMut<crate::made::Exploded>>,
+            Option<ResMut<crate::view_mods::IncomingModNotices>>,
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
@@ -771,6 +822,19 @@ pub(crate) fn advance(
                     exploded.0.push(explosion);
                 }
             }
+            ClientEvent::ModNotices {
+                tick,
+                epoch,
+                notices,
+            } => {
+                if let Some(mod_notices) = mod_notices.as_deref_mut() {
+                    mod_notices.push_batch(crate::view_mods::ModNoticeBatch {
+                        tick,
+                        epoch,
+                        notices,
+                    });
+                }
+            }
             // The host saved (I30 P17): its copy kept among this player's
             // saves.
             ClientEvent::SaveCopy(copy) => {
@@ -787,6 +851,9 @@ pub(crate) fn advance(
             }
             ClientEvent::Installed { epoch, agreed } => {
                 info!(target: "net", epoch, agreed, "installed");
+                if let Some(mod_notices) = mod_notices.as_deref_mut() {
+                    mod_notices.set_epoch(epoch);
+                }
             }
             ClientEvent::Playing { tick } if joined.generation == 0 => {
                 // The host's world, from here: the view starts over in it,
@@ -835,6 +902,9 @@ pub(crate) fn advance(
             }
             ClientEvent::Welcome(welcome) => {
                 info!(target: "net", seat = welcome.seat.0, "joined again");
+                if let Some(mod_notices) = mod_notices.as_deref_mut() {
+                    mod_notices.set_epoch(welcome.epoch);
+                }
                 if let Some(again) = talk_again.as_deref_mut() {
                     again.0 = true;
                 }

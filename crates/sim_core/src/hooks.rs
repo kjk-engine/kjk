@@ -161,6 +161,25 @@ pub struct CompRowRef<'a> {
     pub bytes: &'a [u8],
 }
 
+/// A discrete mod-emitted notice routed from authority hooks to client views
+/// over the reliable stream (Phase 3.1a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModNotice {
+    pub mod_index: u16,
+    pub tag: u16,
+    pub payload: Vec<u8>,
+}
+
+/// A raw notice emitted by a hook before `ModNoticeSink` stamps `mod_index`
+/// and applies per-mod / per-seat caps. `seat: None` means broadcast to all
+/// active seats.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingModNotice {
+    pub seat: Option<u8>,
+    pub tag: u16,
+    pub payload: Vec<u8>,
+}
+
 /// A target component row write emitted by a damage hook.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompWrite {
@@ -232,6 +251,9 @@ pub trait DamageHook: Send + Sync {
         let _ = (comp_rows, writes);
         self.on_damage(ev, target_effects, acc);
     }
+
+    /// Drains any discrete mod notices emitted during recent damage hook calls.
+    fn drain_notices(&self, _out: &mut Vec<PendingModNotice>) {}
 }
 
 /// Host-only per-step hook over a mod's own component rows (Phase 2B.3).
@@ -247,6 +269,9 @@ pub trait ComponentTick: Send + Sync {
         rows: &mut [ComponentRowMut],
         deltas: &mut [StatDelta],
     );
+
+    /// Drains any discrete mod notices emitted during recent component tick calls.
+    fn drain_notices(&self, _out: &mut Vec<PendingModNotice>) {}
 }
 
 impl<F: Fn(&DamageCtx, &[LastingView], &mut DamageMod) + Send + Sync> DamageHook for F {
@@ -328,6 +353,9 @@ impl ModInputRange {
 /// (`seats.rs`, Phase 2B.2). Its commands are applied like a power hook's.
 pub trait ModAction: Send + Sync {
     fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds);
+
+    /// Drains any discrete mod notices emitted during recent action hook calls.
+    fn drain_notices(&self, _out: &mut Vec<PendingModNotice>) {}
 }
 
 impl<F: Fn(&ActionCtx, &[u8], &mut EffectCmds) + Send + Sync> ModAction for F {

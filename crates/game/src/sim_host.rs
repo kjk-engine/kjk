@@ -296,6 +296,8 @@ pub struct SimSetup {
     pub rules: Arc<rules::RuleBook>,
     /// Resolved mod inputs of the active profile, if any.
     pub mod_inputs: session::mod_hooks::ModInputs,
+    /// Loaded mod profile for mounting client-side `[view_wasm]` guests and UI overlays.
+    pub view_profile: Option<Arc<crate::profile::LoadedProfile>>,
 }
 
 /// The network role of a run (`kjk play`, `kjk host`, `kjk join`).
@@ -1198,8 +1200,42 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             step_policy,
             rules: rulebook,
             mod_inputs,
+            view_profile,
         } = setup;
         app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
+        if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
+            ui.vm.bus.clear_all_mods();
+        }
+        if let Some(mut notices) = app.get_resource_mut::<crate::view_mods::IncomingModNotices>() {
+            notices.clear();
+        }
+        if let Some(mut mod_cam) = app.get_resource_mut::<crate::view_mods::ModCameraCommand>() {
+            mod_cam.0 = None;
+        }
+        if let Some(mut mod_cam_active) =
+            app.get_resource_mut::<crate::view_mods::ModCameraActive>()
+        {
+            mod_cam_active.0 = false;
+        }
+        let allow_client_mods = match &net {
+            Net::Solo => true,
+            Net::Host(listen) => listen.allow_client_mods,
+            Net::Join(joining) => joining.allow_client_mods,
+        };
+        if let Some(mut view_rt) = app.get_resource_mut::<crate::view_mods::ViewModRuntime>()
+            && let Err(err) = view_rt.apply_policy(view_profile.as_deref(), allow_client_mods)
+        {
+            warn!(target: "mods", "failed to mount view_wasm mods: {err}");
+        }
+        let campaign = level
+            .module()
+            .and_then(|module| vfs::Game::from_key(&module.game))
+            .or_else(|| view_profile.as_deref().map(|loaded| loaded.profile.game));
+        if let (Some(campaign), Some(mut ui)) =
+            (campaign, app.get_resource_mut::<crate::ui_view::Ui>())
+        {
+            crate::runtime::set_campaign_with_profile(&mut ui, campaign, view_profile.as_deref());
+        }
         let player = matches!(driver, Driver::Player(_));
         if player {
             app.insert_resource(PlayerCursor);
@@ -2483,6 +2519,7 @@ fn probe_host_clock_offset(
         },
         rules: Arc::new(rules::RuleBook::defaults()),
         mod_inputs: session::mod_hooks::ModInputs::default(),
+        view_profile: None,
     };
     install(app.world_mut(), setup)?;
     app.add_systems(Update, advance);
@@ -2818,6 +2855,9 @@ fn ingest_landed(
                 sim::notice::Notice::Explosion(explosion) => {
                     authority.solo.record_explosion(seat, explosion)
                 }
+                sim::notice::Notice::Mod(mod_notice) => {
+                    authority.solo.record_mod_notice(seat, mod_notice)
+                }
                 notice => {
                     let text = crate::loot::words(&notice, ui.as_deref_mut());
                     authority.solo.record_notice(seat, &text);
@@ -2908,13 +2948,22 @@ fn advance(
         ResMut<ReloadRequest>,
         Res<RunFolder>,
     ),
-    (mut outgoing, mut told, mut shown, (mut heard, mut exploded), mut ui, camera_aim, picture): (
+    (
+        mut outgoing,
+        mut told,
+        mut shown,
+        (mut heard, mut exploded, mut mod_notices),
+        mut ui,
+        camera_aim,
+        picture,
+    ): (
         Option<ResMut<crate::loot::Outgoing>>,
         Option<ResMut<crate::loot::Told>>,
         Option<ResMut<crate::script_screens::Shown>>,
         (
             Option<ResMut<crate::ambience::Heard>>,
             Option<ResMut<crate::made::Exploded>>,
+            Option<ResMut<crate::view_mods::IncomingModNotices>>,
         ),
         Option<ResMut<crate::ui_view::Ui>>,
         Res<CameraAim>,
@@ -3476,6 +3525,12 @@ fn advance(
     if let Some(exploded) = exploded.as_deref_mut() {
         exploded.0.extend(authority.solo.take_explosions());
     }
+    if let Some(mod_notices) = mod_notices.as_deref_mut() {
+        mod_notices.set_epoch(authority.solo.epoch());
+        for batch in authority.solo.take_mod_notices() {
+            mod_notices.push_batch(batch);
+        }
+    }
     let mut orders = Vec::new();
     let due_len = due.len();
     let last_due = due.last().map(|(tick, _)| *tick);
@@ -3657,6 +3712,9 @@ fn advance(
                         sim::notice::Notice::Explosion(explosion) => {
                             authority.solo.explosion(seat, explosion)
                         }
+                        sim::notice::Notice::Mod(mod_notice) => {
+                            authority.solo.record_mod_notice(seat, mod_notice)
+                        }
                         notice => {
                             let text = crate::loot::words(&notice, ui.as_deref_mut());
                             authority.solo.notice(seat, &text);
@@ -3698,6 +3756,9 @@ fn advance(
                         sim::notice::Notice::Sound(sound) => authority.solo.sound(seat, sound),
                         sim::notice::Notice::Explosion(explosion) => {
                             authority.solo.explosion(seat, explosion)
+                        }
+                        sim::notice::Notice::Mod(mod_notice) => {
+                            authority.solo.record_mod_notice(seat, mod_notice)
                         }
                         _ => {}
                     }

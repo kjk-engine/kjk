@@ -639,6 +639,7 @@ fn wasm_mods_take_one_group() {
                 ..fingerprint(world)
             },
         ],
+        client_mods: net::handshake::ClientModsSummary::default(),
     };
     for peer in &peers {
         let theirs = full_world(peer);
@@ -1034,7 +1035,9 @@ fn stage_external_mod(
         .expect("the sample's manifest")
         .replace("id = \"sith-bleed\"", &format!("id = \"{id}\""))
         .replace("records = true", "records = false")
-        .replace("assets = true", "assets = false");
+        .replace("assets = true", "assets = false")
+        .replace("power = \"SITH_BLEED\"", "power = \"FORCE_POWER_WOUND\"")
+        .replace("spells.SITH_BLEED", "spells.FORCE_POWER_WOUND");
     std::fs::write(dest.join("mod.toml"), manifest).expect("the external mod's manifest");
 
     let rules = std::fs::read_to_string(dest.join("rules/balance.toml"))
@@ -1134,7 +1137,13 @@ fn mod_build_works_outside_the_repository() {
         .expect("wasm validation passes on the external vendored mod");
     assert_eq!(
         checked,
-        Some((vec!["kjk_on_damage".to_string()], "the module file"))
+        Some((
+            vec![
+                "kjk_on_damage".to_string(),
+                "kjk_component_tick".to_string(),
+            ],
+            "the module file"
+        ))
     );
 
     let abs_mod_abi = workspace

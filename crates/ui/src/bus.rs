@@ -1,0 +1,423 @@
+//! UI data bus for declarative layout bindings.
+//!
+//! `UiDataBus` lives directly on `ViewModel` (`#[serde(default, skip_serializing_if = "UiDataBus::is_empty")]`),
+//! keeping all existing UI captures untouched while allowing both built-in
+//! `core.*` keys and mod-scoped `mod:<mod_id>:<key>` keys to drive layout
+//! controls declaratively via `bind_text`, `bind_progress`, `bind_visible`, and
+//! `bind_color`.
+
+use std::collections::BTreeMap;
+
+use fmt_odyssey::gui::{Control, Gui, Kind};
+use serde::{Deserialize, Serialize};
+
+use crate::paint::ControlState;
+use crate::vm::{HudView, TargetView};
+
+/// Maximum distinct bus keys a single mod may hold at once.
+pub const MAX_MOD_BUS_KEYS: usize = 64;
+
+/// Maximum UTF-8 byte length of a mod-authored text value.
+pub const MAX_MOD_BUS_TEXT_BYTES: usize = 128;
+
+/// Maximum UTF-8 byte length of a mod identifier (matches `record::MOST_MOD_ID_BYTES`).
+pub const MAX_MOD_ID_BYTES: usize = 64;
+
+/// One typed value stored in [`UiDataBus`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum BusValue {
+    Bool(bool),
+    Int(i64),
+    Float(f32),
+    Ratio(f32, f32),
+    Text(String),
+    Color([f32; 3]),
+}
+
+impl BusValue {
+    /// Truthiness for `bind_visible`.
+    pub fn as_bool(&self) -> bool {
+        match self {
+            BusValue::Bool(v) => *v,
+            BusValue::Int(v) => *v != 0,
+            BusValue::Float(v) => v.is_finite() && *v != 0.0,
+            BusValue::Ratio(cur, max) => {
+                cur.is_finite() && max.is_finite() && *cur > 0.0 && *max > 0.0
+            }
+            BusValue::Text(s) => !s.is_empty(),
+            BusValue::Color(_) => true,
+        }
+    }
+
+    /// Normalised `[0.0, 1.0]` share for `bind_progress`.
+    pub fn as_ratio(&self) -> Option<f32> {
+        match self {
+            BusValue::Ratio(cur, max) => {
+                if !cur.is_finite() || !max.is_finite() || *max <= 0.0 {
+                    Some(0.0)
+                } else {
+                    Some((*cur / *max).clamp(0.0, 1.0))
+                }
+            }
+            BusValue::Float(v) => {
+                if v.is_finite() {
+                    Some(v.clamp(0.0, 1.0))
+                } else {
+                    Some(0.0)
+                }
+            }
+            BusValue::Int(v) => Some((*v as f32).clamp(0.0, 1.0)),
+            BusValue::Bool(v) => Some(if *v { 1.0 } else { 0.0 }),
+            _ => None,
+        }
+    }
+
+    /// Formatted string for `bind_text`.
+    pub fn as_text(&self) -> String {
+        match self {
+            BusValue::Text(s) => s.clone(),
+            BusValue::Int(v) => v.to_string(),
+            BusValue::Float(v) => format!("{v:.1}"),
+            BusValue::Ratio(cur, max) => format!("{cur:.0}/{max:.0}"),
+            BusValue::Bool(v) => {
+                if *v {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                }
+            }
+            BusValue::Color([r, g, b]) => format!(
+                "#{:02x}{:02x}{:02x}",
+                (r.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (g.clamp(0.0, 1.0) * 255.0).round() as u8,
+                (b.clamp(0.0, 1.0) * 255.0).round() as u8,
+            ),
+        }
+    }
+
+    /// RGB colour triple for `bind_color`.
+    pub fn as_color(&self) -> Option<[f32; 3]> {
+        match self {
+            BusValue::Color(rgb) => Some(*rgb),
+            _ => None,
+        }
+    }
+}
+
+/// Key-value bus attached to [`crate::vm::ViewModel`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiDataBus {
+    values: BTreeMap<String, BusValue>,
+    #[serde(skip)]
+    revision: u64,
+}
+
+impl UiDataBus {
+    /// True when no keys are stored (used by `serde(skip_serializing_if)` so
+    /// existing captures serialize identically).
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    /// Monotonic revision bumped only when a key's value actually changes.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Reads a key from the bus. Mod-scoped keys (`mod:<mod_id>:<key>`)
+    /// match the mod identifier case-insensitively.
+    pub fn get(&self, key: &str) -> Option<&BusValue> {
+        if let Some(val) = self.values.get(key) {
+            return Some(val);
+        }
+        let rest = key.strip_prefix("mod:")?;
+        let (mod_id, local) = rest.split_once(':')?;
+        if !mod_id.bytes().any(|b| b.is_ascii_uppercase()) {
+            return None;
+        }
+        let normalized = format!("mod:{}:{local}", mod_id.to_ascii_lowercase());
+        self.values.get(&normalized)
+    }
+
+    /// All stored key-value pairs.
+    pub fn values(&self) -> &BTreeMap<String, BusValue> {
+        &self.values
+    }
+
+    fn set_internal(&mut self, key: String, value: BusValue) {
+        if self.values.get(&key) != Some(&value) {
+            self.values.insert(key, value);
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    fn remove_internal(&mut self, key: &str) {
+        if self.values.remove(key).is_some() {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Sets a read-only core key (`core.<name>`).
+    pub fn set_core(&mut self, key: &str, value: BusValue) {
+        let full = if key.starts_with("core.") {
+            key.to_string()
+        } else {
+            format!("core.{key}")
+        };
+        self.set_internal(full, value);
+    }
+
+    /// Populates the standard `core.*` HUD keys from the current view model state.
+    pub fn populate_core(
+        &mut self,
+        hud: Option<&HudView>,
+        target: Option<&TargetView>,
+        combat: bool,
+        paused: bool,
+    ) {
+        if let Some(hud) = hud {
+            self.set_core("core.hp", BusValue::Int(i64::from(hud.hp.0)));
+            self.set_core("core.max_hp", BusValue::Int(i64::from(hud.hp.1)));
+            self.set_core("core.fp", BusValue::Int(i64::from(hud.fp.0)));
+            self.set_core("core.max_fp", BusValue::Int(i64::from(hud.fp.1)));
+            self.set_core(
+                "core.hp_ratio",
+                BusValue::Ratio(hud.hp.0 as f32, hud.hp.1.max(1) as f32),
+            );
+            self.set_core(
+                "core.fp_ratio",
+                BusValue::Ratio(hud.fp.0 as f32, hud.fp.1.max(1) as f32),
+            );
+        } else {
+            for key in [
+                "core.hp",
+                "core.max_hp",
+                "core.fp",
+                "core.max_fp",
+                "core.hp_ratio",
+                "core.fp_ratio",
+            ] {
+                self.remove_internal(key);
+            }
+        }
+
+        if let Some(target) = target {
+            let name = String::from_utf8_lossy(&target.name).into_owned();
+            self.set_core("core.target.name", BusValue::Text(name));
+            if let Some((cur, max)) = target.hp {
+                self.set_core(
+                    "core.target.hp_ratio",
+                    BusValue::Ratio(cur as f32, max.max(1) as f32),
+                );
+            } else {
+                self.remove_internal("core.target.hp_ratio");
+            }
+        } else {
+            self.remove_internal("core.target.name");
+            self.remove_internal("core.target.hp_ratio");
+        }
+
+        self.set_core("core.combat", BusValue::Bool(combat));
+        self.set_core("core.paused", BusValue::Bool(paused));
+    }
+
+    /// Sets a mod-namespaced key under `"mod:<mod_id>:<key>"`.
+    ///
+    /// Enforces namespace isolation, lowercased mod ID matching, the 64-key
+    /// per-mod cap, and the 128-byte text length cap. Returns `false` if
+    /// the mod ID or key is invalid or the mod has already reached
+    /// [`MAX_MOD_BUS_KEYS`] distinct keys.
+    pub fn set_mod(&mut self, mod_id: &str, key: &str, value: BusValue) -> bool {
+        let Some(mod_id) = normalize_mod_id(mod_id) else {
+            return false;
+        };
+        if !valid_key(key) {
+            return false;
+        }
+        let prefix = format!("mod:{mod_id}:");
+        let full = format!("{prefix}{key}");
+        if !self.values.contains_key(&full) {
+            let existing = self
+                .values
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .count();
+            if existing >= MAX_MOD_BUS_KEYS {
+                return false;
+            }
+        }
+        let clamped = clamp_value(value);
+        self.set_internal(full, clamped);
+        true
+    }
+
+    /// Removes one mod-namespaced key.
+    pub fn remove_mod(&mut self, mod_id: &str, key: &str) {
+        let Some(mod_id) = normalize_mod_id(mod_id) else {
+            return;
+        };
+        if !valid_key(key) {
+            return;
+        }
+        let full = format!("mod:{mod_id}:{key}");
+        self.remove_internal(&full);
+    }
+
+    /// Clears every key owned by `mod_id` (e.g. on profile change or disable).
+    pub fn clear_mod(&mut self, mod_id: &str) {
+        let Some(mod_id) = normalize_mod_id(mod_id) else {
+            return;
+        };
+        let prefix = format!("mod:{mod_id}:");
+        let before = self.values.len();
+        self.values.retain(|k, _| !k.starts_with(&prefix));
+        if self.values.len() != before {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Clears all `mod:*` keys while preserving `core.*` keys.
+    pub fn clear_all_mods(&mut self) {
+        let before = self.values.len();
+        self.values.retain(|k, _| !k.starts_with("mod:"));
+        if self.values.len() != before {
+            self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    /// Applies any declarative `bind_*` fields from `control.own` onto `state`.
+    pub fn apply_bindings(&self, control: &Control, state: &mut ControlState) {
+        let own = &control.own;
+        if let Some(key) = own.bind_visible.as_deref() {
+            let (negated, lookup) = match key.strip_prefix('!') {
+                Some(rest) => (true, rest),
+                None => (false, key),
+            };
+            let visible = self.get(lookup).is_some_and(BusValue::as_bool);
+            let show = if negated { !visible } else { visible };
+            if !show {
+                state.hidden = true;
+            }
+        }
+        if let Some(key) = own.bind_text.as_deref()
+            && let Some(val) = self.get(key)
+        {
+            state.text = Some(crate::strings::bytes(&val.as_text()));
+            state.strref = None;
+        }
+        if let Some(key) = own.bind_progress.as_deref()
+            && let Some(val) = self.get(key)
+            && let Some(ratio) = val.as_ratio()
+        {
+            state.value = Some(ratio);
+        }
+        if let Some(key) = own.bind_color.as_deref()
+            && let Some(val) = self.get(key)
+            && let Some(rgb) = val.as_color()
+        {
+            state.tint = Some(rgb);
+            if control.kind == Kind::Progress {
+                state.bar.1 = Some(rgb);
+            }
+        }
+    }
+}
+
+/// True when `control` (or any descendant) uses at least one declarative `bind_*` field.
+pub fn control_has_bindings(control: &Control) -> bool {
+    let own = &control.own;
+    if own.bind_text.is_some()
+        || own.bind_progress.is_some()
+        || own.bind_visible.is_some()
+        || own.bind_color.is_some()
+    {
+        return true;
+    }
+    control.children.iter().any(control_has_bindings)
+}
+
+/// True when any control in `gui` uses a declarative `bind_*` field.
+pub fn gui_has_bindings(gui: &Gui) -> bool {
+    gui.controls.iter().any(control_has_bindings)
+}
+
+/// Validates and lowercases a mod identifier using the same rule as
+/// `record::validate_mod_id`: non-empty, at most [`MAX_MOD_ID_BYTES`] bytes,
+/// ASCII `[a-z0-9._-]`, and not starting or ending with `.` or `-`.
+pub fn normalize_mod_id(raw: &str) -> Option<String> {
+    let id = raw.trim().to_ascii_lowercase();
+    if id.is_empty() || id.len() > MAX_MOD_ID_BYTES {
+        return None;
+    }
+    if id.starts_with('.') || id.ends_with('.') || id.starts_with('-') || id.ends_with('-') {
+        return None;
+    }
+    if !id
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(id)
+}
+
+/// True when `raw` is accepted by [`normalize_mod_id`].
+pub fn is_valid_mod_id(raw: &str) -> bool {
+    normalize_mod_id(raw).is_some()
+}
+
+/// Parses and lowercases an `on_press` declared action input specification
+/// (`"<sim_mod_id>:<input_id>"`).
+pub fn parse_mod_input(spec: &str) -> Option<(String, String)> {
+    let (raw_mod, raw_input) = spec.split_once(':')?;
+    let mod_id = normalize_mod_id(raw_mod)?;
+    let input_id = normalize_mod_id(raw_input)?;
+    Some((mod_id, input_id))
+}
+
+fn valid_key(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('.')
+        && !s.ends_with('.')
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.')
+}
+
+fn truncate_utf8(mut s: String, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s.truncate(end);
+    s
+}
+
+fn clamp_value(value: BusValue) -> BusValue {
+    match value {
+        BusValue::Text(s) => BusValue::Text(truncate_utf8(s, MAX_MOD_BUS_TEXT_BYTES)),
+        BusValue::Color([r, g, b]) => BusValue::Color([
+            if r.is_finite() {
+                r.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            if g.is_finite() {
+                g.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            if b.is_finite() {
+                b.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+        ]),
+        other => other,
+    }
+}
