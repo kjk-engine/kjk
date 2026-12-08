@@ -1893,18 +1893,19 @@ kjk mod legacy-parity ./corpus/</pre>
       <section class="doc-sec" id="appendix-extensions">
         <div class="sec-head">
           <h2><span class="sec-num">App B</span>Five Ambitious Modding Spikes &amp; Post-Phase-3 Extension Track</h2>
-          <span class="sec-kicker">Local Unmerged Spike Branch (spike/modding-experiments @ 37f5fabaf) · Not Pushed to origin</span>
+          <span class="sec-kicker">Stacked Extension PRs #1124 (E) &rarr; #1125 (A) &rarr; #1126 (D) &rarr; #1127 (B) &rarr; #1128 (C) · Hardened After Architectural Audit</span>
         </div>
 
-        <div class="callout amber">
-          <div class="callout-title">B.1 Provenance &amp; Scope Boundary (Unmerged Local Spike — Not Yet on <code>origin</code>)</div>
+        <div class="callout emerald">
+          <div class="callout-title">B.1 Provenance &amp; Stacked PR Lineage (Post-Audit Hardening Complete)</div>
           <p style="font-size:13px;margin-bottom:0;">
-            <strong>Branch:</strong> <code>spike/modding-experiments</code> (local-only, <strong>not pushed to <code>origin</code></strong>; readers cannot fetch <code>37f5fabaf</code> until follow-up PRs are pushed) ·
-            <strong>HEAD:</strong> <code>37f5fabaf</code> (4 commits: <code>5b546c443</code>, <code>2a5daaf2d</code>, <code>1225c5246</code>, <code>37f5fabaf</code>) ·
-            <strong>Base:</strong> <code>3329a644e</code> (one commit behind local <code>feat/modding-phase-3</code> head <code>757edc085</code>; 31 commits ahead of PR <code>#1111</code> remote tip <code>0f7121abb</code>) ·
-            <strong>Date:</strong> 2026-12-08 ·
-            <strong>Measurement Machine:</strong> Apple M4 Pro (<code>arm64</code>, macOS, <code>--release</code>, single machine; no 3-OS CI run, no same-machine unmodded A/B against <code>main</code>/<code>757edc085</code>, and no 154/154 converted recording equivalence run yet).
-            All five experimental mods pass <code>kjk mod check --strict</code> with <code>0</code> warnings, and <code>phase4_mod_spikes</code> (6/6), <code>phase2a3_mod_abi_layout</code> (2/2), Phase 0/2/3 targeted regressions (94/94), <code>approved::rulebook</code> (1,544 rules), <code>cargo fmt --check</code>, and <code>publish-check</code> pass locally.
+            The five post-Phase-3 modding seams originally prototyped on <code>spike/modding-experiments</code> have been split into five reviewable PRs stacked on Phase 3 (PR <code>#1111</code>):
+            <strong>PR #1124</strong> (Seam E · UI Surfaces &amp; Radial Wheel),
+            <strong>PR #1125</strong> (Seam A · Extensible Saber Styles),
+            <strong>PR #1126</strong> (Seam D · View ABI v2 &amp; Target Lock-On),
+            <strong>PR #1127</strong> (Seam B · Hybrid Saber+Blaster), and
+            <strong>PR #1128</strong> (Seam C · Predicted Motion ABI v5).
+            Following five independent per-seam architectural audits and a cross-stack architectural review, all Section 1 correctness/security/determinism invariants and 80/20 Section 2 structural hardenings were implemented across the stack (summarized in <strong>B.8</strong> below), while speculative Section 3 rewrites remain explicitly deferred.
           </p>
         </div>
 
@@ -1964,22 +1965,22 @@ kjk mod legacy-parity ./corpus/</pre>
           </table>
         </div>
 
-        <h3>B.3 Provisional Sim ABI v5 Layouts &amp; View ABI v2 Hostcall Surface</h3>
+        <h3>B.3 Finalized Sim ABI v5 Layouts &amp; View ABI v2 Hostcall Surface</h3>
         <div class="grid-2">
           <div class="card">
-            <span class="badge amber">Provisional Sim ABI v5 · <code>MotionCtx</code> (96 B, align 8) &amp; <code>MotionOut</code> (48 B, align 4)</span>
-            <p style="font-size:12.5px;margin-bottom:8px;">Pinned in <code>crates/approved_tests/tests/phase2a3_mod_abi_layout.rs</code>. Host clamps <code>MotionOut::bounded()</code> before applying: <code>|accel| &le; 4000.0</code>, <code>|impulse| &le; 1500.0</code>, <code>gravity_permille &isin; [0, 2000]</code>, <code>air_accel_permille &isin; [1000, 10000]</code>, <code>max_speed_permille &isin; [250, 3000]</code> (non-finite floats zeroed).</p>
+            <span class="badge emerald">Sim ABI v5 (PR #1128) · Self-Describing <code>MotionCtx</code> (120 B, align 8) &amp; <code>MotionOut</code> (56 B, align 4)</span>
+            <p style="font-size:12.5px;margin-bottom:8px;">Pinned in <code>crates/approved_tests/tests/phase2a3_mod_abi_layout.rs</code>. Every hook runs in isolation from <code>MotionOut::default()</code>; the host deterministically aggregates outputs (summing <code>accel</code>/<code>impulse</code>, multiplying permille scales, ORing non-anim flags, arbitrating anim overrides by <code>(claim_priority, HookKey)</code>) and clamps once: <code>|accel| &le; 4000.0</code>, <code>|impulse| &le; 1500.0</code>, <code>gravity_permille &isin; [-2000, 2000]</code>, <code>air_accel_permille &isin; [0, 10000]</code>, <code>max_speed_permille &isin; [250, 3000]</code>. <code>is_predict</code> was removed so guests cannot diverge between authority and prediction.</p>
             <div class="table-wrap" style="margin-bottom:0;">
               <table>
                 <thead><tr><th>Struct</th><th>Byte Offsets &amp; Fields (<code>#[repr(C)]</code>)</th></tr></thead>
                 <tbody>
                   <tr>
-                    <td><code>MotionCtx</code><br>(96 B, align 8)</td>
-                    <td><code>0</code>:<code>now_ms:u64</code> · <code>8</code>:<code>mod_inputs:u64</code> · <code>16</code>:<code>feat_mask:u64</code> · <code>24</code>:<code>origin:[f32;3]</code> · <code>36</code>:<code>velocity:[f32;3]</code> · <code>48</code>:<code>view:[f32;3]</code> · <code>60</code>:<code>takeoff_z:f32</code> · <code>64</code>:<code>gravity:f32</code> · <code>68</code>:<code>run_speed:f32</code> · <code>72</code>:<code>dt_ms:u32</code> · <code>76</code>:<code>entity:u32</code> · <code>80</code>:<code>motion_flags:u16</code> · <code>82</code>:<code>buttons:u16</code> · <code>84</code>:<code>holds:u8</code> · <code>85</code>:<code>grounded:u8</code> · <code>86</code>:<code>forward:i8</code> · <code>87</code>:<code>right:i8</code> · <code>88</code>:<code>up:i8</code> · <code>89</code>:<code>is_predict:u8</code> · <code>90</code>:<code>comp_count:u8</code> · <code>91</code>:<code>pad0:u8</code> · <code>92</code>:<code>pad1:u32</code></td>
+                    <td><code>MotionCtx</code><br>(120 B, align 8)</td>
+                    <td><code>0</code>:<code>struct_size:u16</code> · <code>2</code>:<code>comp_offset:u16</code> · <code>4</code>:<code>cc_flags:u16</code> (<code>STUNNED</code>, <code>FLOORED</code>, <code>GRIPPED</code>, <code>RESTRICTED</code>) · <code>6</code>:<code>motion_flags:u16</code> · <code>8</code>:<code>now_ms:u64</code> · <code>16</code>:<code>mod_inputs:u64</code> · <code>24</code>:<code>feat_mask:u64</code> · <code>32</code>:<code>origin:[f32;3]</code> · <code>44</code>:<code>velocity:[f32;3]</code> · <code>56</code>:<code>view:[f32;3]</code> · <code>68</code>:<code>ground_normal:[f32;3]</code> · <code>80</code>:<code>takeoff_z:f32</code> · <code>84</code>:<code>gravity:f32</code> · <code>88</code>:<code>run_speed:f32</code> · <code>92</code>:<code>dt_ms:u32</code> · <code>96</code>:<code>entity:u32</code> · <code>100</code>:<code>fp:i32</code> · <code>104</code>:<code>max_fp:i32</code> · <code>108</code>:<code>buttons:u16</code> · <code>110</code>:<code>holds:u8</code> · <code>111</code>:<code>grounded:u8</code> · <code>112</code>:<code>forward:i8</code> · <code>113</code>:<code>right:i8</code> · <code>114</code>:<code>up:i8</code> · <code>115</code>:<code>comp_count:u8</code> · <code>116</code>:<code>pad:u32</code></td>
                   </tr>
                   <tr>
-                    <td><code>MotionOut</code><br>(48 B, align 4)</td>
-                    <td><code>0</code>:<code>accel:[f32;3]</code> · <code>12</code>:<code>impulse:[f32;3]</code> · <code>24</code>:<code>gravity_permille:u32</code> · <code>28</code>:<code>air_accel_permille:u32</code> · <code>32</code>:<code>max_speed_permille:u32</code> · <code>36</code>:<code>flags:u32</code> (<code>LEAVE_GROUND</code>, <code>SUPPRESS_FALL_EVENT</code>, <code>SUPPRESS_FALL_HOLD</code>, <code>SUPPRESS_FORCE_JUMP</code>, <code>SET_TORSO_ANIM</code>, <code>SET_LEGS_ANIM</code>) · <code>40</code>:<code>legs_anim:u16</code> · <code>42</code>:<code>torso_anim:u16</code> · <code>44</code>:<code>pad:u32</code></td>
+                    <td><code>MotionOut</code><br>(56 B, align 4)</td>
+                    <td><code>0</code>:<code>struct_size:u16</code> · <code>2</code>:<code>writes_offset:u16</code> · <code>4</code>:<code>notices_offset:u16</code> · <code>6</code>:<code>claim_priority:u8</code> · <code>7</code>:<code>pad_hdr:u8</code> · <code>8</code>:<code>accel:[f32;3]</code> · <code>20</code>:<code>impulse:[f32;3]</code> · <code>32</code>:<code>gravity_permille:i32</code> · <code>36</code>:<code>air_accel_permille:u32</code> · <code>40</code>:<code>max_speed_permille:u32</code> · <code>44</code>:<code>flags:u32</code> (<code>LEAVE_GROUND</code>, <code>SUPPRESS_FORCE_JUMP</code>, <code>SUPPRESS_FALL_HOLD</code>, <code>SUPPRESS_FALL_EVENT</code>, <code>SET_LEGS_ANIM</code>, <code>SET_TORSO_ANIM</code>, <code>SUPPRESS_FOOTSTEPS</code>) · <code>48</code>:<code>legs_anim:u16</code> · <code>50</code>:<code>torso_anim:u16</code> · <code>52</code>:<code>pad:u32</code></td>
                   </tr>
                 </tbody>
               </table>
@@ -1987,17 +1988,18 @@ kjk mod legacy-parity ./corpus/</pre>
           </div>
 
           <div class="card">
-            <span class="badge cyan">View ABI v2 · 5 New <code>"kjk_view"</code> Imports &amp; Quotas</span>
-            <p style="font-size:12.5px;margin-bottom:8px;">Pinned struct layouts: <code>ViewEntityExt</code> (40 B, align 4: <code>0:id</code>, <code>4:aim_pos</code>, <code>16:velocity</code>, <code>28:saber_style</code>, <code>29:saber_lit</code>, <code>30:grounded</code>, <code>32:flags_ext</code>) and <code>ViewInputState</code> (64 B, align 8: <code>0:pressed_mask</code>, <code>8:held_mask</code>, <code>16:camera_pos</code>, <code>28..36:yaw/pitch/fov</code>, <code>40..52:mouse/stick</code>, <code>56..60:viewport</code>).</p>
+            <span class="badge cyan">View ABI v2 (PR #1126) · 6 New <code>"kjk_view"</code> Imports &amp; Quotas</span>
+            <p style="font-size:12.5px;margin-bottom:8px;">Pinned struct layouts: <code>ViewEntityExt</code> (40 B, align 4), <code>ViewInputState</code> (64 B, align 8, populated with previous-frame <code>LastSceneCamera</code> &amp; viewport), and <code>WorldMarkerDesc</code> (64 B, align 4: <code>size</code>, <code>id</code>, <code>entity_id</code>, <code>style</code>, <code>flags</code>, <code>pos</code>, <code>color</code>, <code>size_px</code>, <code>reserved:[u32;3]</code> verified zero). v1 guests are import-gated from calling v2 hostcalls.</p>
             <div class="table-wrap" style="margin-bottom:0;">
               <table>
-                <thead><tr><th>Import</th><th>Fuel / Cap</th><th>Return Codes</th></tr></thead>
+                <thead><tr><th>Import</th><th>Fuel / Cap</th><th>Return Codes &amp; Hardening</th></tr></thead>
                 <tbody>
-                  <tr><td><code>read_entity_ext(id, dst)</code></td><td><code>20</code> fuel</td><td><code>1</code> found, <code>0</code> missing, <code>-1</code> write error</td></tr>
+                  <tr><td><code>read_entity_ext(id, dst)</code></td><td><code>20</code> fuel</td><td><code>1</code> found (O(log N) binary search), <code>0</code> missing, <code>-1</code> error</td></tr>
+                  <tr><td><code>read_entities_ext_batch(start, max, dst)</code></td><td><code>20 + 2*N</code> fuel</td><td>Records copied (&ge;0) or <code>-1</code> error</td></tr>
                   <tr><td><code>read_view_inputs(dst)</code></td><td><code>20</code> fuel</td><td><code>64</code> (bytes written), <code>-1</code> error</td></tr>
-                  <tr><td><code>has_los(ax..bz)</code></td><td><code>250</code> fuel · cap <code>16</code>/frame</td><td><code>1</code> clear, <code>0</code> blocked, <code>-1</code> invalid/over cap (<em>currently fails open when checker absent — must return <code>-1</code></em>)</td></tr>
-                  <tr><td><code>set_look_steer(yaw, pitch, blend, flags)</code></td><td><code>20</code> fuel · 540&deg;/s yaw, 360&deg;/s pitch</td><td><code>0</code> accepted, <code>-1</code> non-finite</td></tr>
-                  <tr><td><code>set_world_marker(id, pos, rgba, sz, style)</code></td><td><code>20</code> fuel · cap <code>8</code>/frame</td><td><code>0</code> accepted/updated, <code>-1</code> invalid/over cap</td></tr>
+                  <tr><td><code>has_los(ax..bz)</code></td><td><code>250</code> fuel · <code>16</code>/mod, <code>64</code> global</td><td><code>1</code> clear, <code>0</code> blocked (or &gt;128 m), <code>-1</code> invalid/no checker (fails closed), <code>-2</code> budget exhausted; uses lazy <code>Level::line_unremembered</code></td></tr>
+                  <tr><td><code>set_look_steer(yaw, pitch, blend, flags)</code></td><td><code>20</code> fuel · 540&deg;/s yaw, 360&deg;/s pitch</td><td><code>0</code> accepted, <code>-1</code> invalid, <code>-2</code> denied (requires <code>capabilities.view_look_steer = true</code> AND <code>frame_flags::LOOK_STEER_ALLOWED</code>)</td></tr>
+                  <tr><td><code>set_world_marker(desc_ptr)</code></td><td><code>20</code> fuel · cap <code>32</code>/frame</td><td><code>0</code> accepted/updated, <code>-1</code> invalid/non-zero reserved/over cap; back-to-front depth sorted</td></tr>
                 </tbody>
               </table>
             </div>
@@ -2055,24 +2057,49 @@ kjk mod legacy-parity ./corpus/</pre>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Invariant</th><th>Status</th><th>Ground-Truth Detail / Required Fix Before Merge</th></tr>
+              <tr><th>Invariant</th><th>Status</th><th>Ground-Truth Detail (Enforced Across PRs #1124&ndash;#1128)</th></tr>
             </thead>
             <tbody>
-              <tr><td>Predicted <code>MotionHook</code> writes restricted to <code>AllPeers</code> tables; notices dropped on Predict; <code>ps.gravity</code> never mutated</td><td><span class="badge emerald">Enforced &amp; Tested</span></td><td><code>components.rs:723–734</code>, <code>WasmMotionHook</code> notice drop, and <code>spike5</code> check 60-tick identical-input Authority vs. Predict (1 seat) and twice-run single-process Authority hashes.</td></tr>
-              <tr><td><code>kind = "view"</code> inputs classified <code>ClientOnly</code></td><td><span class="badge emerald">Enforced &amp; Tested</span></td><td><code>manifest.rs:206–209</code> + <code>spike2</code>. <em>Still add an explicit test verifying <code>kind = "view"</code> never leaks into <code>Command::extra</code>.</em></td></tr>
-              <tr><td><code>MotionCtx</code> (96 B) / <code>MotionOut</code> (48 B) / View ABI v2 struct layouts &amp; v1/v2 dual acceptance</td><td><span class="badge emerald">Enforced &amp; Tested</span></td><td>Const/layout pins in <code>phase2a3_mod_abi_layout.rs</code>; <code>view.rs:853</code> accepts both v1 and v2 guests.</td></tr>
-              <tr><td><code>MotionHook</code> misprediction rollback replay + 3-OS CI parity + v3/v4 guest parity on v5 host</td><td><span class="badge rose">Not Enforced Yet</span></td><td><strong>PR C Merge Blocker:</strong> Current <code>spike5</code> steps identical inputs without restoring a snapshot after a misprediction, and has no 3-OS CI run.</td></tr>
-              <tr><td>Hostile hidden / invisible / <code>covert.stealth</code> entities withheld from view mods regardless of <code>Kind</code></td><td><span class="badge rose">Not Enforced Yet</span></td><td><strong>PR D Merge Blocker:</strong> <code>game/src/view_mods.rs:931–943</code> treats every <code>Kind::Avatar</code> as party (leaking hidden/invisible PvP opponents) and passes <code>covert.stealth</code> fighters with only a <code>STEALTH</code> flag. Replace <code>Kind</code> shortcut with faction hostility relation and strip stealthed hostiles.</td></tr>
-              <tr><td><code>has_los</code> fails closed (<code>-1</code>) when no checker is attached</td><td><span class="badge rose">Not Enforced Yet</span></td><td><strong>PR D Merge Blocker:</strong> <code>wasm_host/src/view.rs:2033</code> uses <code>map_or(true, ...)</code> (fails open). Return <code>-1</code> instead; note <code>has_los</code> is a point-to-point geometry trace, not a fog-of-war system.</td></tr>
-              <tr><td><code>set_look_steer</code> aim-assist disabled in PvP / <code>allow_client_mods = false</code></td><td><span class="badge rose">Not Enforced Yet</span></td><td><strong>PR D Merge Blocker:</strong> Turn rates are clamped (540&deg;/s yaw, 360&deg;/s pitch), but no rule currently disables <code>set_look_steer</code> when <code>allow_client_mods = false</code> or full friendly fire is active.</td></tr>
+              <tr><td>Predicted <code>MotionHook</code> writes restricted to <code>AllPeers</code> tables; notices dropped on Predict; <code>is_predict</code> removed; <code>ps.gravity</code> never mutated</td><td><span class="badge emerald">Enforced &amp; Tested</span></td><td><code>components.rs</code>, <code>WasmMotionHook</code> host-side <code>predict: bool</code> notice drop, isolated per-hook <code>MotionOut::default()</code> + host aggregation, and v3/v4 rejection of <code>kjk_move_tick</code> in <code>guest.rs::start</code>.</td></tr>
+              <tr><td><code>MotionHook</code> misprediction rollback replay, <code>Cause::ModComponent</code> rollback hashing, tri-version v3/v4/v5 parity &amp; 3-OS CI</td><td><span class="badge emerald">Enforced &amp; Tested</span></td><td><code>net::session::client</code> hashes only the local seat's predicted-written <code>AllPeers</code> rows (skipping authority-only/non-motion tables) and triggers <code>Cause::ModComponent</code> rewind; verified in <code>mod_predicted_motion_abi_v5</code> + 3-OS CI.</td></tr>
+              <tr><td><code>kind = "view"</code> inputs classified <code>ClientOnly</code> &amp; routed cleanly through <code>pad::ModActions</code></td><td><span class="badge emerald">Enforced &amp; Tested</span></td><td><code>manifest.rs</code> + <code>mod_view_abi_v2</code> verify <code>kind = "view"</code> never touches <code>sim_mod_index</code> or <code>Command::extra</code> and reaches view mods from live input.</td></tr>
+              <tr><td>Hostile hidden / invisible / <code>covert.stealth</code> entities, undetected traps/mines, and invisible-entity components withheld from view mods</td><td><span class="badge emerald">Enforced &amp; Tested</span></td><td><code>game/src/view_mods.rs</code> strips stealthed/invisible hostiles by faction relation (no <code>Kind::Avatar</code> party shortcut), strips undetected <code>ObjectKind::Trigger</code> traps/mines, and filters <code>mod_components</code> by <code>visible_ids</code>.</td></tr>
+              <tr><td><code>has_los</code> fails closed (<code>-1</code>), uses unremembered geometry trace, caps distance (128 m) &amp; global frame budget (64)</td><td><span class="badge emerald">Enforced &amp; Tested</span></td><td><code>Level::line_unremembered</code> + lazy <code>OnceLock</code> sight states + shared <code>AtomicU32</code> global cap returning <code>los_status::BUDGET_EXHAUSTED = -2</code>.</td></tr>
+              <tr><td><code>set_look_steer</code> gated by <code>capabilities.view_look_steer</code> + PvP / <code>allow_client_mods</code> policy + unified <code>steer_protected</code></td><td><span class="badge emerald">Enforced &amp; Tested</span></td><td><code>frame_flags::LOOK_STEER_ALLOWED</code> + <code>look_steer_status::DENIED = -2</code> + <code>sim_host::steer_protected(...)</code> shared across solo and <code>net_join</code> (clearing stale <code>ModLookSteer</code> in cutscenes/menus/duels).</td></tr>
+              <tr><td><code>MotionCtx</code> (120 B) / <code>MotionOut</code> (56 B) / <code>WorldMarkerDesc</code> (64 B) / View ABI v2 struct layouts &amp; v1/v2 import gating</td><td><span class="badge emerald">Enforced &amp; Tested</span></td><td>Const/layout pins in <code>phase2a3_mod_abi_layout.rs</code>; <code>ViewGuest::instantiate_fresh</code> rejects v2 imports from v1 guests.</td></tr>
             </tbody>
           </table>
         </div>
 
         <h3>B.7 SDK v0.2 Ergonomics Lessons</h3>
-        <div class="callout cyan" style="margin-bottom:0;">
+        <div class="callout cyan">
           <div class="callout-title">Typed Batch Readers for <code>mod_abi::view</code> (Folded Into Phase 4 SDK v0.2)</div>
           <p style="font-size:13px;margin-bottom:0;">Writing three real <code>no_std</code> view WASM mods exposed a silent ABI footgun: <code>read_frame_info</code> and <code>read_view_inputs</code> return <strong>bytes written</strong> (32 / 64), <code>read_entity_by_id</code> and <code>read_entity_ext</code> return <strong><code>1</code>/<code>0</code></strong>, while <code>read_component_batch</code> and <code>read_notices_batch</code> return <strong>record count</strong> (not byte length). Both <code>mandalorian_jetpack_view</code> and <code>saber_blaster_stance_view</code> initially parsed the return value as a byte count and skipped every record because <code>1 &lt; sizeof(Header)</code>. Rather than breaking View ABI v1/v2 return codes or creating a separate milestone, Phase 4's SDK v0.2 work should add zero-dependency typed iterator helpers (<code>for_each_component</code>, <code>for_each_notice</code>, <code>read_frame_info_checked</code>) directly in <code>mod_abi::view</code>.</p>
+        </div>
+
+        <h3>B.8 Post-Audit Architectural Hardening &amp; Deferred Decisions (PRs #1124&ndash;#1128)</h3>
+        <div class="grid-2" style="margin-bottom:0;">
+          <div class="card">
+            <span class="badge emerald">Adopted Architectural Contracts (Section 1 + 80/20 Section 2)</span>
+            <ul style="font-size:12.6px;margin-bottom:0;">
+              <li><strong>PR #1124 (Seam E · UI):</strong> Single load-time layout layer resolver (<code>GuiAssets::resolve_mod_layout_layers</code>) partitioning <code>Standalone</code> vs. <code>Override</code>; zero-alloc <code>UiDataBus::set_core</code> / <code>populate_dialog_with_page_size</code> clearing stale keys on shrink &amp; close; <code>Arc&lt;Gui&gt;</code> + full-keyed <code>DrawList</code> cache on <code>OverPlay</code>; unified <code>UiAction</code> / reverse-draw-order <code>hit_test_gui</code>; <code>#</code> expansion in <code>[[repeat]]</code>; dynamic <code>dialog_page_size()</code> and configurable <code>radial_wheel</code> actions.</li>
+              <li><strong>PR #1125 (Seam A · Styles):</strong> Live <code>move_actors</code> &amp; <code>minds.rs</code> construct <code>Kit::of_with_styles</code>; <code>Kit::unlock_mask: u64</code> (<code>MAX_STYLE_UNLOCKS = 64</code>) + <code>Bound::unlock_bit</code> + 3-way <code>HookKey</code>-interleaved <code>MoveSite::eval_with_unlock_mask</code> prevents vanilla Medium leakage, double-apply, and cross-mod stacking. <code>stance::SWAPPED</code> length stays 10 to preserve <code>STANDING_AT</code> indices.</li>
+              <li><strong>PR #1126 (Seam D · View ABI v2):</strong> 64-byte extensible <code>WorldMarkerDesc</code> (cap 32, back-to-front depth sort), <code>capabilities.view_look_steer</code> + v1/v2 import gating, <code>LastSceneCamera</code> camera/viewport feed, O(N log N) entity sorting &amp; binary search, zero-copy <code>READ_ENTITIES_BATCH</code> + <code>READ_ENTITIES_EXT_BATCH</code>, lazy unremembered LOS with 128 m / 64-global caps, trap &amp; component privacy filtering, additive camera composition, and framerate-independent <code>steer_look</code>.</li>
+              <li><strong>PR #1127 (Seam B · Hybrid):</strong> <code>lower_weapon</code> respects <code>co_wielded</code>; <code>firing.rs</code> gates hybrid off-hand shots on <code>rulebook.weapons.pistol.allow_saber_blaster</code>; <code>Shooting::shots</code> wired into <code>Figure::follow</code> and dual-hand <code>recoil::turns</code>; <code>&amp;RuleBook</code> threaded through equip/inventory/<code>net_join</code>; <code>SimWorld::restore_from</code> sanitizes hybrid pairs when the rule disables them; <code>saber-blaster-stance</code> uses attacker-scoped 12 B <code>weave</code> rows with <code>kjk_component_tick</code> expiry.</li>
+              <li><strong>PR #1128 (Seam C · Predicted Motion ABI v5):</strong> Self-describing <code>MotionCtx</code> (120 B) / <code>MotionOut</code> (56 B) with <code>cc_flags</code>, <code>ground_normal</code>, <code>fp</code>/<code>max_fp</code>, signed <code>gravity_permille</code> (safe <code>land()</code> for <code>g &ge; -1e-3</code>), <code>SUPPRESS_FOOTSTEPS</code>, and post-<code>footsteps()</code> anim application; 1 call/actor with host-side <code>motion_require_feat</code> / <code>motion_require_component</code> gating, single-pass row collection, and in-place component overwrites; isolated per-hook execution + host reduction; positional <code>mod_feat_rows</code>; and <code>Cause::ModComponent</code> prediction rollback hashing over predicted-written <code>AllPeers</code> tables only.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <span class="badge amber">Explicitly Deferred / Rejected Decisions &amp; Rationale</span>
+            <ul style="font-size:12.6px;margin-bottom:0;">
+              <li><strong>Rejected · Batching <code>kjk_move_tick</code> across actors:</strong> Blocked in architectural review because <code>IO_BYTES = 4096</code> and authority vs. client prediction step different actor sets — batching would make <code>CALL_FUEL</code> exhaustion and cross-actor state carryover non-deterministic between host and client. Per-actor calls with host-side <code>motion_require_feat</code>/<code>motion_require_component</code> gating deliver the 80/20 win without breaking determinism.</li>
+              <li><strong>Rejected · Static-analysis skip of <code>Guest::reset()</code>:</strong> Keeping unconditional post-init memory/global reset guarantees zero state leakage across rollback ticks and platforms.</li>
+              <li><strong>Deferred · <code>StyleId(u8)</code> / <code>StyleAnimMap</code> rewrite (Seam A):</strong> Wait until custom GLA/animation modding arrives rather than prematurely replacing the 7-variant <code>Style</code> enum.</li>
+              <li><strong>Deferred · <code>[weapons.pairing]</code> N&times;N config matrix (Seam B):</strong> Wait until a second asymmetric weapon pairing (e.g. shield+saber or baton+blaster) is designed end-to-end; <code>allow_saber_blaster</code> remains the clean opt-in rulebook switch.</li>
+              <li><strong>Deferred · <code>DamageCtx</code> struct changes (Seam B):</strong> Kept frozen in PR #1127 so Sim ABI v4 damage mods suffer zero churn.</li>
+              <li><strong>Deferred · <code>default_gamepad</code> Settings UI (Seam D) &amp; generic <code>UiTokens</code> numeric map (Seam E):</strong> Follow-up UI/UX polish once the five extension PRs land.</li>
+            </ul>
+          </div>
         </div>
       </section>
 
