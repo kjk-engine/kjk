@@ -50,7 +50,13 @@ const SEAT_HEIGHT_M: f32 = 0.7;
 /// A square of two triangles `half` metres either way of the proving
 /// ground's middle, `z` metres over its floor.
 fn square(half: f32, z: f32) -> [[Vec3; 3]; 2] {
-    let corner = |x: f32, y: f32| ground_point(x * half, y * half, z);
+    rectangle([half, half], z)
+}
+
+/// A rectangle of two triangles, `half[0]` metres either way of the proving
+/// ground's middle along x and `half[1]` along y, `z` metres over its floor.
+fn rectangle(half: [f32; 2], z: f32) -> [[Vec3; 3]; 2] {
+    let corner = |x: f32, y: f32| ground_point(x * half[0], y * half[1], z);
     let [a, b, c, d] =
         [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].map(|(x, y)| corner(x, y));
     [[a, b, c], [a, c, d]]
@@ -71,12 +77,21 @@ fn level_of(name: &str, builder: LevelBuilder, walkable: &[[Vec3; 3]]) -> Level 
 /// A level named `name` whose collision is the squares `walkable` (in its
 /// walkmesh too) and `drawn` (in its collision alone).
 fn floors(name: &str, walkable: &[[Vec3; 3]], drawn: &[[Vec3; 3]]) -> Level {
+    floors_drawn_as(name, walkable, (drawn, Contents::SOLID))
+}
+
+/// `floors`, with the `drawn` triangles of the `contents` given.
+fn floors_drawn_as(
+    name: &str,
+    walkable: &[[Vec3; 3]],
+    (drawn, contents): (&[[Vec3; 3]], Contents),
+) -> Level {
     let mut builder = LevelBuilder::new();
     for &triangle in walkable {
         builder.triangle(triangle, Tag::level(Contents::SOLID, 1));
     }
     for &triangle in drawn {
-        builder.triangle(triangle, Tag::level(Contents::SOLID, 0));
+        builder.triangle(triangle, Tag::level(contents, 0));
     }
     level_of(name, builder, walkable)
 }
@@ -209,6 +224,72 @@ fn place_inside_a_seat() -> Result<String, String> {
         off <= 0.001 && rise.abs() <= 0.05,
         format!("{off:.2} m from the mark, soles {rise:.2} m over the floor"),
     )
+}
+
+/// The height (metres) of `place_on_a_low_seat`'s seats over the floor. It
+/// is lower than a step, as the seats of the chairs on the Republic
+/// cruiser's bridge (222tel) are drawn 0.40 m over its walkmesh.
+const LOW_SEAT_HEIGHT_M: f32 = 0.4;
+/// The half sizes (metres) of a chair's seat and of a bench's seat, along x
+/// and along y.
+const CHAIR_HALF_M: [f32; 2] = [0.25, 0.25];
+const BENCH_HALF_M: [f32; 2] = [1.0, 0.25];
+/// The height (metres) of a pedestal's top over the floor, as the base of
+/// the torture cage in Korriban's academy (`korr_m35aa`) lies 0.12 m over
+/// the walkmesh.
+const PEDESTAL_HEIGHT_M: f32 = 0.12;
+
+/// A place on a seat drawn over the walkmesh stays at the walkmesh's height
+/// when the seat is lower than a step and narrower than a body. The seat
+/// is drawn as part of the room, so it is in the level's collision but not
+/// in its walkmesh. The executables put a creature at the walkmesh's height
+/// under its place, and its sitting animation then puts it on the seat. A
+/// body lifted onto the seat sits in the air over it (the bridge crew in
+/// 222tel). The check is made for a chair and for a bench. A pedestal as
+/// narrow as the chair, but with non-walkable faces in the walkmesh, leaves
+/// no room for the walker's column at the walkmesh's height, so a place on
+/// it stands on its top.
+fn place_on_a_low_seat() -> Result<String, String> {
+    let mark = ground_point(0.0, 0.0, 0.0);
+    let floor = square(SEAT_FLOOR_HALF_M, 0.0);
+    let pedestal = Contents(Contents::SOLID.0 | Contents::NONWALK.0);
+    let cases = [
+        (
+            "chair",
+            CHAIR_HALF_M,
+            LOW_SEAT_HEIGHT_M,
+            Contents::SOLID,
+            0.0,
+        ),
+        (
+            "bench",
+            BENCH_HALF_M,
+            LOW_SEAT_HEIGHT_M,
+            Contents::SOLID,
+            0.0,
+        ),
+        (
+            "pedestal",
+            CHAIR_HALF_M,
+            PEDESTAL_HEIGHT_M,
+            pedestal,
+            PEDESTAL_HEIGHT_M,
+        ),
+    ];
+    let mut lines = Vec::new();
+    let mut ok = true;
+    for (name, half, height, contents, stands_at) in cases {
+        let seat = rectangle(half, height);
+        let level = floors_drawn_as(name, &floor, (&seat, contents));
+        let place = jump_from(&level, mark)?;
+        let soles = (place[2] + crate::motion::SOLE_Z) * UNIT;
+        let (off, rise) = (flat_m(place, mark), soles - mark[2]);
+        ok &= off <= 0.001 && (rise - stands_at).abs() <= 0.05;
+        lines.push(format!(
+            "{name} {off:.2} m from the mark, soles {rise:.2} m over the floor"
+        ));
+    }
+    told(ok, lines.join("; "))
 }
 
 /// The slope (height over distance) of `on_a_slope`'s floor: a floor whose
@@ -543,6 +624,10 @@ pub fn probes() -> Checks {
         (
             "a place inside a drawn seat stays where it is",
             place_inside_a_seat(),
+        ),
+        (
+            "a place on a low drawn seat stays at the walkmesh's height where it has room",
+            place_on_a_low_seat(),
         ),
         (
             "a place on a steep slope stays where it is",
