@@ -318,7 +318,7 @@ pub(super) fn sabers(
                     avatar.map(|avatar| avatar.0)
                 };
                 let sheet = sheet_of(*sheet, *object);
-                let mut kit = Kit::of_with_rules(&sheet, book);
+                let mut kit = Kit::of_with_styles(&sheet, book, level.0.style_unlocks());
                 // A throw the items worn bar is not thrown (both executables'
                 // cast action, `ModuleData::power_barred`).
                 let barred = kit.throw.as_ref().zip(level.0.module.as_ref()).is_some_and(
@@ -406,6 +406,7 @@ pub(super) fn sabers(
         moves: crate::hooks::MoveSite {
             hooks: &hooks.saber_move,
             styles: level.0.styles(),
+            unlocks: level.0.style_unlocks(),
             input_ranges: &hooks.input_ranges,
             components: Some(&mod_components),
         },
@@ -641,12 +642,13 @@ impl Step<'_> {
             // change per-blow damage on chained swings.
             let swing_time_permille = (mv.attack() || mv.start())
                 .then(|| {
-                    self.moves.eval(
+                    self.moves.eval_for_kit(
                         man.id,
                         man.f.saber.style,
                         man.f.stance_set,
                         mv,
                         man.f.last_command.extra,
+                        &man.kit,
                     )
                 })
                 .flatten()
@@ -757,12 +759,13 @@ impl Step<'_> {
         let paced = man
             .kit
             .paced_with_rules(blow.style, blow.cadence_ms, self.book);
-        let paced = match self.moves.eval(
+        let paced = match self.moves.eval_for_kit(
             blow.by,
             Some(blow.style),
             man.f.stance_set,
             blow.swung,
             man.f.last_command.extra,
+            &man.kit,
         ) {
             Some(moves) => MoveMod::apply(i64::from(paced), moves.damage_permille) as u32,
             None => paced,

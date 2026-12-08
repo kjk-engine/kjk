@@ -1269,6 +1269,16 @@ fn show(
                 ),
             )
         });
+        let saber_info = fighter.saber.queued.or(fighter.saber.style).map(|style| {
+            let spec = style.spec();
+            let meta = swap
+                .as_ref()
+                .and_then(|s| s.level.style_unlocks().hud_meta(style));
+            let name = meta.and_then(|(name, _)| name).unwrap_or(spec.display_name);
+            let color = meta.and_then(|(_, color)| color).unwrap_or(spec.hud_color);
+            (style as u8, name, color)
+        });
+        ui.vm.bus.populate_saber(saber_info, fighter.saber.on);
     }
     if facts.wanted() {
         facts.0.insert(

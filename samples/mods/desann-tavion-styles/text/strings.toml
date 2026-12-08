@@ -1,0 +1,13 @@
+[lines]
+desann_1_name = "Desann Style"
+desann_1_desc = "Unlocks the heavy Desann (purple) single-blade lightsaber style. Desann swings carry heavy damage bonuses, force fatigued parries on defenders, and chain freely without Strong style momentum limits."
+desann_2_name = "Improved Desann Style"
+desann_2_desc = "Raises the Desann (purple) lightsaber style to rank 2, increasing clash offence and melee damage bonus to +8."
+desann_3_name = "Master Desann Style"
+desann_3_desc = "Raises the Desann (purple) lightsaber style to rank 3, increasing clash offence and melee damage bonus to +10."
+tavion_1_name = "Tavion Style"
+tavion_1_desc = "Unlocks the agile Tavion (cyan) single-blade lightsaber style. Tavion transitions play 50% faster, chains run without spin limits, and crouching attacks execute an acrobatic spin slash."
+tavion_2_name = "Improved Tavion Style"
+tavion_2_desc = "Raises the Tavion (cyan) lightsaber style to rank 2, improving clash offence and reducing attack penalty."
+tavion_3_name = "Master Tavion Style"
+tavion_3_desc = "Raises the Tavion (cyan) lightsaber style to rank 3, maximizing clash offence and eliminating attack penalties."

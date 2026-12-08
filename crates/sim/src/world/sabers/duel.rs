@@ -603,12 +603,13 @@ impl Step<'_> {
     fn block_cost_permille(&self, d: usize) -> u32 {
         let man = &self.men[d];
         self.moves
-            .eval(
+            .eval_for_kit(
                 man.id,
                 Some(man.style()),
                 man.f.stance_set,
                 man.f.saber.current_move,
                 man.f.last_command.extra,
+                &man.kit,
             )
             .map_or(exchange::PLAIN_BLOCK_COST, |moves| {
                 moves.block_cost_permille

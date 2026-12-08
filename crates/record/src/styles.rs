@@ -27,7 +27,7 @@ use crate::ModManifest;
 use crate::powers::toml_files;
 
 /// The keys of one `[[style]]` entry.
-const KEYS: [&str; 7] = [
+const KEYS: [&str; 10] = [
     "id",
     "base",
     "skeleton",
@@ -35,13 +35,18 @@ const KEYS: [&str; 7] = [
     "swing_time_permille",
     "block_cost_permille",
     "who",
+    "unlock_feats",
+    "display_name",
+    "hud_color",
 ];
 
 /// The keys of an entry's `who` table.
 const WHO_KEYS: [&str; 3] = ["player", "templates", "tags"];
 
-/// The names of the base styles a mod style may vary.
-pub const BASE_STYLES: [&str; 5] = ["fast", "medium", "strong", "dual", "staff"];
+/// The names of the base styles a mod style may vary or unlock.
+pub const BASE_STYLES: [&str; 7] = [
+    "fast", "medium", "strong", "desann", "tavion", "dual", "staff",
+];
 
 /// The least and the largest value of a multiplier, in thousandths.
 pub const PERMILLE_RANGE: (u32, u32) = (500, 2000);
@@ -121,59 +126,132 @@ fn style(entry: &dyn TableLike, display: &str, by: &str) -> Result<SaberStyle, S
                 format!("{display}: `{key}` must be a whole number from {least} to {most}")
             })
     };
-    let who = entry
-        .get("who")
-        .and_then(Item::as_table_like)
-        .ok_or_else(|| {
-            format!("{display}: `who` must be a table, such as `{{ player = true }}`")
-        })?;
-    if let Some((key, _)) = who.iter().find(|(key, _)| !WHO_KEYS.contains(key)) {
-        return Err(format!(
-            "{display}: unknown key `{key}` in `who`. The keys are {}",
-            listed(&WHO_KEYS)
-        ));
-    }
-    let names = |key: &str| -> Result<Vec<String>, String> {
-        let Some(item) = who.get(key) else {
-            return Ok(Vec::new());
-        };
-        let list = item
-            .as_array()
-            .ok_or_else(|| format!("{display}: `who.{key}` must be a list of strings"))?;
-        list.iter()
-            .map(|value| {
-                value
-                    .as_str()
-                    .filter(|name| !name.trim().is_empty())
-                    .map(str::to_string)
+    let unlock_feats = match entry.get("unlock_feats") {
+        None => Vec::new(),
+        Some(item) => {
+            let list = item.as_array().ok_or_else(|| {
+                format!("{display}: `unlock_feats` must be a list of feat labels")
+            })?;
+            let feats: Vec<String> = list
+                .iter()
+                .map(|value| {
+                    value
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_string)
+                        .ok_or_else(|| {
+                            format!("{display}: `unlock_feats` entries must be non-empty strings")
+                        })
+                })
+                .collect::<Result<_, _>>()?;
+            if feats.is_empty() || feats.len() > 3 {
+                return Err(format!(
+                    "{display}: `unlock_feats` must list between 1 and 3 feat labels"
+                ));
+            }
+            feats
+        }
+    };
+    let display_name = match entry.get("display_name") {
+        None => None,
+        Some(_) => Some(text("display_name")?),
+    };
+    let hud_color = match entry.get("hud_color") {
+        None => None,
+        Some(item) => {
+            let arr = item
+                .as_array()
+                .filter(|a| a.len() == 3)
+                .ok_or_else(|| format!("{display}: `hud_color` must be `[r, g, b]` (0..=255)"))?;
+            let mut rgb = [0u8; 3];
+            for (slot, val) in rgb.iter_mut().zip(arr.iter()) {
+                let n = val
+                    .as_integer()
+                    .and_then(|v| u8::try_from(v).ok())
                     .ok_or_else(|| {
-                        format!("{display}: `who.{key}` must be a list of non-empty strings")
+                        format!("{display}: `hud_color` channels must be integers 0..=255")
+                    })?;
+                *slot = n;
+            }
+            Some(rgb)
+        }
+    };
+    let skeleton = match entry.get("skeleton") {
+        Some(_) => text("skeleton")?,
+        None if !unlock_feats.is_empty() => String::new(),
+        None => {
+            return Err(format!(
+                "{display}: `skeleton` must be a non-empty string unless `unlock_feats` is set"
+            ));
+        }
+    };
+    let (player, templates, tags) = match entry.get("who") {
+        None if !unlock_feats.is_empty() => (false, Vec::new(), Vec::new()),
+        None => {
+            return Err(format!(
+                "{display}: `who` must be a table, such as `{{ player = true }}`"
+            ));
+        }
+        Some(item) => {
+            let who = item.as_table_like().ok_or_else(|| {
+                format!("{display}: `who` must be a table, such as `{{ player = true }}`")
+            })?;
+            if let Some((key, _)) = who.iter().find(|(key, _)| !WHO_KEYS.contains(key)) {
+                return Err(format!(
+                    "{display}: unknown key `{key}` in `who`. The keys are {}",
+                    listed(&WHO_KEYS)
+                ));
+            }
+            let names = |key: &str| -> Result<Vec<String>, String> {
+                let Some(item) = who.get(key) else {
+                    return Ok(Vec::new());
+                };
+                let list = item
+                    .as_array()
+                    .ok_or_else(|| format!("{display}: `who.{key}` must be a list of strings"))?;
+                list.iter()
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .filter(|name| !name.trim().is_empty())
+                            .map(str::to_string)
+                            .ok_or_else(|| {
+                                format!(
+                                    "{display}: `who.{key}` must be a list of non-empty strings"
+                                )
+                            })
                     })
-            })
-            .collect()
+                    .collect()
+            };
+            let player = match who.get("player") {
+                None => false,
+                Some(item) => item
+                    .as_bool()
+                    .ok_or_else(|| format!("{display}: `who.player` must be true or false"))?,
+            };
+            let (templates, tags) = (names("templates")?, names("tags")?);
+            if !player && templates.is_empty() && tags.is_empty() && unlock_feats.is_empty() {
+                return Err(format!(
+                    "{display}: `who` names no character. Give `player = true`, `templates` or `tags`"
+                ));
+            }
+            (player, templates, tags)
+        }
     };
-    let player = match who.get("player") {
-        None => false,
-        Some(item) => item
-            .as_bool()
-            .ok_or_else(|| format!("{display}: `who.player` must be true or false"))?,
-    };
-    let (templates, tags) = (names("templates")?, names("tags")?);
-    if !player && templates.is_empty() && tags.is_empty() {
-        return Err(format!(
-            "{display}: `who` names no character. Give `player = true`, `templates` or `tags`"
-        ));
-    }
     Ok(SaberStyle {
         id,
         base,
-        skeleton: text("skeleton")?,
+        skeleton,
         damage_permille: permille("damage_permille")?,
         swing_time_permille: permille("swing_time_permille")?,
         block_cost_permille: permille("block_cost_permille")?,
         player,
         templates,
         tags,
+        unlock_feats,
+        display_name,
+        hud_color,
         by: by.to_string(),
         load_index: 0,
     })
@@ -249,6 +327,23 @@ pub fn saber_styles_digest(styles: &[SaberStyle]) -> [u8; 32] {
         for t in &s.tags {
             hasher.update(&(t.len() as u64).to_le_bytes());
             hasher.update(t.as_bytes());
+        }
+        hasher.update(&(s.unlock_feats.len() as u64).to_le_bytes());
+        for f in &s.unlock_feats {
+            hasher.update(&(f.len() as u64).to_le_bytes());
+            hasher.update(f.as_bytes());
+        }
+        if let Some(name) = &s.display_name {
+            hasher.update(&[1]);
+            hasher.update(&(name.len() as u64).to_le_bytes());
+            hasher.update(name.as_bytes());
+        } else {
+            hasher.update(&[0]);
+        }
+        if let Some(rgb) = s.hud_color {
+            hasher.update(&[1, rgb[0], rgb[1], rgb[2]]);
+        } else {
+            hasher.update(&[0]);
         }
     }
     *hasher.finalize().as_bytes()

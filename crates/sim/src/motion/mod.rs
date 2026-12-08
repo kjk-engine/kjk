@@ -31,7 +31,7 @@ use crate::math::{self, Vec3, dot, length, mad, normalize, scale};
 #[cfg(feature = "probes")]
 pub(crate) use anim::is_kick;
 pub use anim::is_run;
-pub use anim::{Anim, AnimInfo, AnimTable, Part, clip_speed, is_grapple};
+pub use anim::{Anim, AnimInfo, AnimTable, Part, clip_speed, is_grapple, is_saber_swing_anim};
 use anim::{Animator, Parts, play_flags};
 pub(crate) use anim::{is_knockdown, is_leap, is_special_move, is_spin, roll_playing};
 #[cfg(feature = "probes")]

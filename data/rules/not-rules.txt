@@ -498,7 +498,6 @@ crates/sim/src/motion/mod.rs STEP  # bit flag: a step's events
 crates/sim/src/motion/mod.rs TOUCH_LIMIT  # a buffer's size: the most entities one step records as touched
 crates/sim/src/motion/mod.rs USE_SPENT  # bit flag: motion_flags
 crates/sim/src/motion/saber.rs FROM_QUADRANT  # a table of moves: what a creature swings from each quadrant (game facts)
-crates/sim/src/motion/saber.rs GROUP_SIZE  # the animation list's layout: animations per style group
 crates/sim/src/motion/slide.rs CLEAR  # the slide's slack along a plane; no playtester feels it
 crates/sim/src/motion/slide.rs PLANE_LIMIT  # the slide's bookkeeping: planes one sweep turns along
 crates/sim/src/motion/slide.rs PUSH_OFF  # a hair off a plane so the next trace does not graze it; no playtester feels it
@@ -933,3 +932,4 @@ crates/mod_abi/src/view.rs FIGHTER  # ViewEntity::flags bit for fighter entity, 
 crates/mod_abi/src/view.rs PARTY  # ViewEntity::flags bit for party member entity, a bit flag
 crates/mod_abi/src/view.rs HOSTILE  # ViewEntity::flags bit for hostile entity, a bit flag
 crates/mod_abi/src/view.rs STEALTH  # ViewEntity::flags bit for stealthed entity, a bit flag
+crates/sim/src/combat/saber/mod.rs VANILLA  # ordered list of the five stock lightsaber styles (an enum's stock values)

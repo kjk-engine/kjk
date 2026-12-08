@@ -389,9 +389,14 @@ pub fn wear_of_with_rules(
     let w = &book.duel.wear;
     let [heavy, medium, other] = w.gains;
     let base = match style {
-        _ if special || super::heavy(style) => heavy,
+        _ if special || super::heavy_wear(style) => heavy,
         Style::Medium => medium,
-        _ => other,
+        Style::Fast
+        | Style::Dual
+        | Style::Staff
+        | Style::Strong
+        | Style::Desann
+        | Style::Tavion => other,
     };
     let mut worn = f32::from(base);
     if raging {

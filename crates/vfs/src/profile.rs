@@ -92,6 +92,7 @@ pub struct PowerShape {
 /// style's number. `player`, `templates` and `tags` name the characters who
 /// take it, as a row of `data/duel_stances.toml` does. The `record` crate
 /// reads these files.
+/// A lightsaber style declared by a mod (`styles/*.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaberStyle {
     pub id: String,
@@ -103,47 +104,19 @@ pub struct SaberStyle {
     pub player: bool,
     pub templates: Vec<String>,
     pub tags: Vec<String>,
+    /// Optional `feat.2da` labels (rank 1..=3) that unlock this style directly
+    /// as a selectable melee feat line (works with or without Movie Duels).
+    pub unlock_feats: Vec<String>,
+    /// Optional HUD display name override.
+    pub display_name: Option<String>,
+    /// Optional HUD badge RGB color override (0..=255 per channel).
+    pub hud_color: Option<[u8; 3]>,
     /// The id of the mod that declares it.
     pub by: String,
     /// The position of that mod in the profile's load order. It orders the
     /// style among the mods' hooks (`sim::hooks::HookKey::mod_index`).
     pub load_index: u32,
 }
-
-impl SaberStyle {
-    /// The style as a row: the ID, the base style, the skeleton, the three
-    /// multipliers (damage, swing time, block cost), whether a player's
-    /// character takes it, its templates, its tags, and the declaring mod
-    /// with its position in the load order.
-    pub fn row(&self) -> StyleRow {
-        (
-            self.id.clone(),
-            self.base.clone(),
-            self.skeleton.clone(),
-            [
-                self.damage_permille,
-                self.swing_time_permille,
-                self.block_cost_permille,
-            ],
-            self.player,
-            self.templates.clone(),
-            self.tags.clone(),
-            (self.by.clone(), self.load_index),
-        )
-    }
-}
-
-/// A lightsaber style as a row (`SaberStyle::row`).
-pub type StyleRow = (
-    String,
-    String,
-    String,
-    [u32; 3],
-    bool,
-    Vec<String>,
-    Vec<String>,
-    (String, u32),
-);
 
 /// Serializable mod-staging profile (`profiles/<name>.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]

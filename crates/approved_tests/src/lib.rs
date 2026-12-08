@@ -265,7 +265,28 @@ impl Source for ResolverSource {
     }
 
     fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
-        self.0.saber_style_rows()
+        self.0
+            .saber_styles()
+            .iter()
+            .map(|s| asset_odyssey::module::StyleRow {
+                id: s.id.clone(),
+                base: s.base.clone(),
+                skeleton: s.skeleton.clone(),
+                moves: [
+                    s.damage_permille,
+                    s.swing_time_permille,
+                    s.block_cost_permille,
+                ],
+                player: s.player,
+                templates: s.templates.clone(),
+                tags: s.tags.clone(),
+                unlock_feats: s.unlock_feats.clone(),
+                display_name: s.display_name.clone(),
+                hud_color: s.hud_color,
+                by: s.by.clone(),
+                load_index: s.load_index,
+            })
+            .collect()
     }
 
     fn lent_icon_map(&self) -> std::collections::BTreeMap<u16, u16> {

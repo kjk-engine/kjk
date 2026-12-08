@@ -1115,10 +1115,9 @@ impl Resolver {
             .collect()
     }
 
-    /// The lightsaber styles its mods declare (`saber_styles`), each as a
-    /// row (`SaberStyle::row`).
-    pub fn saber_style_rows(&self) -> Vec<crate::profile::StyleRow> {
-        self.saber_styles.iter().map(|style| style.row()).collect()
+    /// The lightsaber styles its mods declare (`saber_styles`).
+    pub fn saber_styles(&self) -> &[crate::profile::SaberStyle] {
+        &self.saber_styles
     }
 
     /// Canonical-to-install `effecticon.2da` row remapping for lent KOTOR 2

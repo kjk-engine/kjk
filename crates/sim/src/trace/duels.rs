@@ -1202,6 +1202,9 @@ fn mod_style(a: &[String], entry: usize) -> Result<crate::combat::saber::styles:
             mod_index: 0,
             entry: entry as u32,
         },
+        unlock_feat_rows: Vec::new(),
+        display_name: None,
+        hud_color: None,
     })
 }
 

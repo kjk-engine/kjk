@@ -40,6 +40,9 @@ pub struct Level {
     /// The mod styles of its scripts' library, each bound to the number of
     /// its own stance set (`ModStyles::bind`). Empty without mod styles.
     pub(super) styles: Arc<[crate::combat::saber::styles::Bound]>,
+    /// Feat-gated style unlocks resolved from `ModStyles` (works with or
+    /// without Movie Duels stance sets, built identically on host and client).
+    pub(super) style_unlocks: Arc<crate::combat::saber::styles::StyleUnlocks>,
     /// The mods of the profile the level was built with (`with_mods`). Not
     /// in its digest: a recording or a save compares the profile's digest
     /// on its own (`Recording::profile`).
@@ -163,6 +166,7 @@ impl Level {
             arena: None,
             companions: Arc::default(),
             styles: Arc::new([]),
+            style_unlocks: Arc::new(crate::combat::saber::styles::StyleUnlocks::new()),
             mods: None,
             digests: Arc::new(OnceLock::new()),
         }
@@ -260,14 +264,22 @@ impl Level {
     /// styles twice is the same as a level given them once. The level's digest covers
     /// the styles only through its script library (`Library::with_styles`).
     pub fn with_styles(self, styles: &crate::combat::saber::styles::ModStyles) -> Level {
-        let Some(sets) = self.anims.stances().filter(|_| !styles.is_empty()) else {
+        if styles.is_empty() {
             return self;
+        }
+        let style_unlocks = Arc::new(styles.unlocks());
+        let Some(sets) = self.anims.stances() else {
+            return Level {
+                style_unlocks,
+                ..self
+            };
         };
         let (sets, bound) = styles.bind(sets);
         let anims = (*self.anims).clone().with_stances(Arc::new(sets));
         Level {
             anims: Arc::new(anims),
             styles: bound.into(),
+            style_unlocks,
             ..self
         }
     }
@@ -275,6 +287,11 @@ impl Level {
     /// The mod styles bound to their stance sets (`with_scripts`).
     pub fn styles(&self) -> &[crate::combat::saber::styles::Bound] {
         &self.styles
+    }
+
+    /// Feat-gated mod style unlocks active in this level.
+    pub fn style_unlocks(&self) -> &crate::combat::saber::styles::StyleUnlocks {
+        &self.style_unlocks
     }
 
     /// This level with `globals` declared in its module's catalogue

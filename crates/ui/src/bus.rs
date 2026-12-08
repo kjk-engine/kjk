@@ -241,6 +241,20 @@ impl UiDataBus {
         self.set_core("core.paused", BusValue::Bool(paused));
     }
 
+    /// Populates `core.saber.*` keys from the local player's active saber state.
+    pub fn populate_saber(&mut self, style: Option<(u8, &str, [f32; 3])>, lit: bool) {
+        self.set_core_ref("core.saber.lit", BusValue::Bool(lit));
+        if let Some((code, name, [r, g, b])) = style {
+            self.set_core_ref("core.saber.style", BusValue::Int(i64::from(code)));
+            self.set_core_str("core.saber.style_name", name);
+            self.set_core_ref("core.saber.style_color", BusValue::Color([r, g, b]));
+        } else {
+            self.set_core_ref("core.saber.style", BusValue::Int(0));
+            self.set_core_str("core.saber.style_name", "");
+            self.remove_internal("core.saber.style_color");
+        }
+    }
+
     /// Populates `core.dialog.*` keys from the active conversation view using
     /// the default page size ([`DEFAULT_DIALOG_PAGE_SIZE`]).
     pub fn populate_dialog(&mut self, dialog: Option<&crate::vm::DialogView>) {
@@ -397,6 +411,7 @@ impl UiDataBus {
             }
         }
     }
+
     /// Sets a mod-namespaced key under `"mod:<mod_id>:<key>"`.
     ///
     /// Enforces namespace isolation, lowercased mod ID matching, the 64-key

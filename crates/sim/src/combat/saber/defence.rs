@@ -9,7 +9,7 @@
 use crate::combat::Fighter;
 use crate::combat::fighter::Outcome;
 use crate::math::{self, Vec3};
-use crate::motion::{Anim, MotionState};
+use crate::motion::MotionState;
 use crate::rng::SimRng;
 
 use super::power;
@@ -118,11 +118,7 @@ pub fn ready(guard: &Guard, now: u64) -> bool {
     if current.attack() {
         return false;
     }
-    let swinging = guard
-        .ps
-        .torso
-        .anim
-        .between(Anim::BOTH_A1_T__B_, Anim::BOTH_H1_S1_BR)
+    let swinging = crate::motion::anim::is_saber_swing_anim(guard.ps.torso.anim)
         && saber.blocked == Blocked::None
         && !matches!(current, Move::READY | Move::NONE)
         && !current.parry()

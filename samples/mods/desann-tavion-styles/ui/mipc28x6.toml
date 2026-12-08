@@ -1,0 +1,15 @@
+override = "mipc28x6"
+
+[[control]]
+tag = "LBL_SABER_STYLE"
+kind = "label"
+left = 290
+top = 8
+width = 220
+height = 20
+font = "font.small"
+align = "centre middle"
+text_color = "color.desann-tavion.purple"
+bind_text = "core.saber.style_name"
+bind_color = "core.saber.style_color"
+bind_visible = "core.saber.lit"

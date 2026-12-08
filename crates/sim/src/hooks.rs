@@ -225,13 +225,17 @@ pub trait ModHooks: Send + Sync {
 /// The empty lightsaber move list, for a site that runs no hooks.
 static NO_MOVE_HOOKS: HookList<dyn SaberMove> = HookList::new();
 
-/// What scales a character's lightsaber moves: the code hooks `hooks` and
-/// the level's mod styles `styles` (`Level::styles`). Both run as entries of
-/// one list, in the order of their keys.
+static NO_STYLE_UNLOCKS: crate::combat::saber::styles::StyleUnlocks =
+    crate::combat::saber::styles::StyleUnlocks::new();
+
+/// What scales a character's lightsaber moves: the code hooks `hooks`,
+/// the level's mod styles `styles` (`Level::styles`), and feat-gated
+/// style unlocks (`Level::style_unlocks`).
 #[derive(Clone, Copy)]
 pub struct MoveSite<'a> {
     pub hooks: &'a HookList<dyn SaberMove>,
     pub styles: &'a [crate::combat::saber::styles::Bound],
+    pub unlocks: &'a crate::combat::saber::styles::StyleUnlocks,
     pub input_ranges: &'a [ModInputRange],
     pub components: Option<&'a crate::components::ModComponentTables>,
 }
@@ -242,6 +246,7 @@ impl MoveSite<'static> {
         MoveSite {
             hooks: &NO_MOVE_HOOKS,
             styles: &[],
+            unlocks: &NO_STYLE_UNLOCKS,
             input_ranges: &[],
             components: None,
         }
@@ -253,7 +258,31 @@ impl MoveSite<'_> {
     /// nothing else when it is true.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.hooks.is_empty() && self.styles.is_empty()
+        self.hooks.is_empty() && self.styles.is_empty() && self.unlocks.is_empty()
+    }
+
+    /// Evaluates move hooks and mod styles, including feat-gated style
+    /// multipliers when `kit` holds the style's unlock feat.
+    pub fn eval_for_kit(
+        &self,
+        id: crate::snapshot::SimId,
+        style: Option<crate::combat::saber::Style>,
+        stance_set: u8,
+        saber_move: crate::combat::saber::Move,
+        extra: u64,
+        kit: &crate::combat::saber::Kit,
+    ) -> Option<MoveMod> {
+        let tier = style.map_or(0, |s| match s {
+            crate::combat::saber::Style::Desann => kit.desann,
+            crate::combat::saber::Style::Tavion => kit.tavion,
+            crate::combat::saber::Style::Fast => kit.flurry,
+            crate::combat::saber::Style::Medium => kit.critical.max(1),
+            crate::combat::saber::Style::Strong => kit.power,
+            crate::combat::saber::Style::Dual | crate::combat::saber::Style::Staff => {
+                kit.two_weapon
+            }
+        });
+        self.eval_with_tier(id, style, stance_set, saber_move, extra, tier)
     }
 
     /// What the hooks and the styles make of the move `saber_move` of the
@@ -268,6 +297,18 @@ impl MoveSite<'_> {
         saber_move: crate::combat::saber::Move,
         extra: u64,
     ) -> Option<MoveMod> {
+        self.eval_with_tier(id, style, stance_set, saber_move, extra, 0)
+    }
+
+    fn eval_with_tier(
+        &self,
+        id: crate::snapshot::SimId,
+        style: Option<crate::combat::saber::Style>,
+        stance_set: u8,
+        saber_move: crate::combat::saber::Move,
+        extra: u64,
+        unlocked_tier: u8,
+    ) -> Option<MoveMod> {
         if self.is_empty() {
             return None;
         }
@@ -279,6 +320,10 @@ impl MoveSite<'_> {
             inputs: 0,
         };
         let mut out = MoveMod::default();
+        if let Some(style) = style {
+            self.unlocks.apply_moves(style, unlocked_tier, &mut out);
+            out = out.bounded();
+        }
         let mut styles = self.styles.iter().peekable();
         let mut comp_rows = Vec::new();
         for (key, hook) in self.hooks.keyed() {

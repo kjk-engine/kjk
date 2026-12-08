@@ -14,6 +14,7 @@
 //! bound styles as their own entries (`hooks::MoveSite`), in the same order
 //! as hooks that code registers.
 
+use crate::combat::sheet::Rows;
 use crate::hooks::{HookKey, MoveActor, MoveMod};
 use crate::skeleton::{StanceRow, StanceSets};
 
@@ -28,7 +29,8 @@ pub struct Who {
     pub tags: Vec<String>,
 }
 
-/// One mod style. `skeleton` names the stance set it copies. `key` is its
+/// One mod style. `skeleton` names the stance set it copies (may be empty
+/// when `unlock_feat_rows` unlocks a style directly by feat). `key` is its
 /// place in the order of the lightsaber move hooks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModStyle {
@@ -38,6 +40,100 @@ pub struct ModStyle {
     pub moves: MoveMod,
     pub who: Who,
     pub key: HookKey,
+    /// Resolved `feat.2da` row indices (rank 1..=3) that unlock this style
+    /// as a standalone melee feat line (empty for Movie Duels variant styles).
+    pub unlock_feat_rows: Vec<u16>,
+    /// Optional HUD display name override.
+    pub display_name: Option<String>,
+    /// Optional HUD badge RGB color override (0..=255 per channel).
+    pub hud_color: Option<[u8; 3]>,
+}
+
+/// Resolved feat-gated style unlock entry stored on `Level` (built identically
+/// on host and client) so `Kit::of_with_styles` and `MoveSite` check real
+/// character feats without touching `StanceSet` numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StyleUnlock {
+    pub style: Style,
+    pub feat_rows: Vec<u16>,
+    pub moves: MoveMod,
+    pub key: HookKey,
+    pub display_name: Option<String>,
+    pub hud_color: Option<[u8; 3]>,
+}
+
+/// All feat-gated style unlocks active in one level.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StyleUnlocks {
+    entries: Vec<StyleUnlock>,
+}
+
+impl StyleUnlocks {
+    pub const fn new() -> StyleUnlocks {
+        StyleUnlocks {
+            entries: Vec::new(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn entries(&self) -> &[StyleUnlock] {
+        &self.entries
+    }
+
+    /// Highest unlocked tier (`0..=3`) for `style` given a character's `feats` bitset.
+    /// Zero when no mod unlocks `style` or the character lacks every unlock feat.
+    pub fn tier_for(&self, style: Style, feats: &Rows<8>) -> u8 {
+        let mut best = 0u8;
+        for entry in &self.entries {
+            if entry.style != style {
+                continue;
+            }
+            let mut tier = 0u8;
+            for (rank, &row) in entry.feat_rows.iter().enumerate() {
+                if feats.has(row) {
+                    tier = tier.max((rank + 1).min(3) as u8);
+                }
+            }
+            best = best.max(tier);
+        }
+        best
+    }
+
+    /// Optional HUD metadata (`display_name`, `hud_color`) declared by a mod for `style`.
+    pub fn hud_meta(&self, style: Style) -> Option<(Option<&str>, Option<[f32; 3]>)> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|e| e.style == style && (e.display_name.is_some() || e.hud_color.is_some()))
+            .map(|e| {
+                (
+                    e.display_name.as_deref(),
+                    e.hud_color.map(|[r, g, b]| {
+                        [
+                            f32::from(r) / 255.0,
+                            f32::from(g) / 255.0,
+                            f32::from(b) / 255.0,
+                        ]
+                    }),
+                )
+            })
+    }
+
+    /// Scales `out` by any feat-gated mod style multipliers for `style` when
+    /// the actor actually holds at least rank 1 of that style's unlock feats.
+    pub fn apply_moves(&self, style: Style, unlocked_tier: u8, out: &mut MoveMod) {
+        if unlocked_tier == 0 {
+            return;
+        }
+        for entry in &self.entries {
+            if entry.style == style && !entry.moves.is_plain() {
+                out.scale_by(entry.moves);
+            }
+        }
+    }
 }
 
 impl ModStyle {
@@ -113,7 +209,40 @@ impl ModStyles {
             hasher.update(&style.key.priority.to_le_bytes());
             hasher.update(&style.key.mod_index.to_le_bytes());
             hasher.update(&style.key.entry.to_le_bytes());
+            hasher.update(&(style.unlock_feat_rows.len() as u32).to_le_bytes());
+            for &row in &style.unlock_feat_rows {
+                hasher.update(&row.to_le_bytes());
+            }
+            if let Some(name) = &style.display_name {
+                hasher.update(&[1]);
+                text(hasher, name);
+            } else {
+                hasher.update(&[0]);
+            }
+            if let Some(rgb) = style.hud_color {
+                hasher.update(&[1, rgb[0], rgb[1], rgb[2]]);
+            } else {
+                hasher.update(&[0]);
+            }
         }
+    }
+
+    /// Collects all feat-gated style unlocks declared in this table.
+    pub fn unlocks(&self) -> StyleUnlocks {
+        let entries = self
+            .styles
+            .iter()
+            .filter(|style| !style.unlock_feat_rows.is_empty())
+            .map(|style| StyleUnlock {
+                style: style.base,
+                feat_rows: style.unlock_feat_rows.clone(),
+                moves: style.moves.bounded(),
+                key: style.key,
+                display_name: style.display_name.clone(),
+                hud_color: style.hud_color,
+            })
+            .collect();
+        StyleUnlocks { entries }
     }
 
     /// `sets` with a stance set for each style whose skeleton's set it has,
@@ -131,6 +260,9 @@ impl ModStyles {
         let mut rows = Vec::new();
         let mut bound = Vec::new();
         for style in &self.styles {
+            if style.skeleton.is_empty() {
+                continue;
+            }
             let name = style.set_name();
             let set = match sets.number_of(&name) {
                 Some(set) => set,
