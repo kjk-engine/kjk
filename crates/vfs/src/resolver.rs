@@ -1595,6 +1595,44 @@ impl Resolver {
         self.find(resref, restype)?.location.read().ok()
     }
 
+    /// Whether any copy of `(resref, restype)` in the stack comes from a mod
+    /// directory layer (`Resolved::is_mod`).
+    pub fn has_mod_copy(&self, resref: &str, restype: ResType) -> bool {
+        let Some(found) = self.find(resref, restype) else {
+            return false;
+        };
+        found.is_mod()
+            || found.shadowed.iter().any(|&(layer, location)| {
+                Resolved {
+                    layer,
+                    location,
+                    shadowed: Vec::new(),
+                }
+                .is_mod()
+            })
+    }
+
+    /// The resource's bytes from the base game archives alone (skipping
+    /// `override/`, Workshop, virtual mod folders, and synthetic layers built
+    /// on top of them); `None` when missing or unreadable.
+    pub fn read_base(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
+        resrefs(resref).find_map(|resref| {
+            let key = (resref, restype);
+            for layer in self.layers.iter().rev() {
+                if layer.rank >= Rank::Directory {
+                    continue;
+                }
+                if let Some(location) = layer.resources.get(&key) {
+                    return location.read().ok();
+                }
+                if layer.hidden.contains(&key) {
+                    return None;
+                }
+            }
+            None
+        })
+    }
+
     /// The 2DA `name`, read and parsed; `None` when it is missing or does
     /// not parse.
     pub fn two_da(&self, name: &str) -> Option<TwoDa> {

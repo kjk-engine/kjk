@@ -3,9 +3,9 @@
 use std::collections::BTreeSet;
 
 use mod_abi::wasm::{
-    EXPORT_DAMAGE, EXPORT_INIT, EXPORT_IO, EXPORT_MEMORY, EXPORT_POWER, EXPORT_SABER_MOVE,
-    EXPORT_STATUS, EXPORT_TACTIC, IMPORT_ATAN2_DEG, IMPORT_MODULE, IMPORT_SIN_COS,
-    IMPORT_SIN_COS_DEG,
+    EXPORT_ABI_VERSION, EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_INIT,
+    EXPORT_IO, EXPORT_MEMORY, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
+    IMPORT_ATAN2_DEG, IMPORT_MODULE, IMPORT_SIN_COS, IMPORT_SIN_COS_DEG,
 };
 use wasmparser::types::{EntityType, TypesRef};
 use wasmparser::{
@@ -42,12 +42,14 @@ pub const MOST_FUNCTIONS: u32 = 20_000;
 pub const MOST_EXPORTED_MUTABLE_GLOBALS: u32 = 16;
 
 /// The hook functions a module may export.
-pub(crate) const HOOK_EXPORTS: [&str; 5] = [
+pub(crate) const HOOK_EXPORTS: [&str; 7] = [
     EXPORT_DAMAGE,
     EXPORT_STATUS,
     EXPORT_POWER,
     EXPORT_TACTIC,
     EXPORT_SABER_MOVE,
+    EXPORT_ACTION,
+    EXPORT_COMPONENT_TICK,
 ];
 
 /// The index of each hook function in `HOOK_EXPORTS`.
@@ -57,6 +59,8 @@ pub(crate) mod hook {
     pub const POWER: usize = 2;
     pub const TACTIC: usize = 3;
     pub const SABER_MOVE: usize = 4;
+    pub const ACTION: usize = 5;
+    pub const COMPONENT_TICK: usize = 6;
 }
 
 /// The imports a module may name, each with its parameters and results.
@@ -73,8 +77,11 @@ const IMPORTS: [(&str, &[ValType], &[ValType]); 3] = [
 /// The exports every module must have that are functions, with their
 /// parameters and results. The hook functions are checked by
 /// `HOOK_PARAMS` and `HOOK_RESULTS` instead.
-const REQUIRED_FUNCTIONS: [(&str, &[ValType], &[ValType]); 2] =
-    [(EXPORT_INIT, &[], &[]), (EXPORT_IO, &[], &[ValType::I32])];
+const REQUIRED_FUNCTIONS: [(&str, &[ValType], &[ValType]); 3] = [
+    (EXPORT_INIT, &[], &[]),
+    (EXPORT_IO, &[], &[ValType::I32]),
+    (EXPORT_ABI_VERSION, &[], &[ValType::I32]),
+];
 
 /// The parameters of every hook function: the input's address and length,
 /// and the output's address and length.
@@ -243,6 +250,11 @@ pub fn validate(mod_id: &str, bytes: &[u8]) -> Result<Validated, ModFault> {
     }
     for (name, params, results) in REQUIRED_FUNCTIONS {
         if !export(name).is_some_and(|ty| is_func(&types, ty, params, results)) {
+            if name == EXPORT_ABI_VERSION {
+                return Err(invalid(format!(
+                    "it does not export `{EXPORT_ABI_VERSION}` (rebuild this mod with the current kjk)"
+                )));
+            }
             return Err(invalid(format!(
                 "it does not export the function `{name}` with the type {params:?} -> {results:?}"
             )));

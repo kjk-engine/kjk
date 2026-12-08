@@ -100,3 +100,62 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
 
 The copies can be removed once upstream Bevy supports persistent
 `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
+
+## gilrs 0.11.2 & gilrs-core 0.6.8
+
+The copies are `gilrs` 0.11.2 and `gilrs-core` 0.6.8 from crates.io
+(`Apache-2.0/MIT`, with `LICENSE-APACHE` and `LICENSE-MIT` from upstream):
+
+1. `gilrs/src/mapping/mod.rs` & `gilrs/src/gamepad.rs`:
+   - Honours the trailing `~` inversion modifier in `SDL_GameControllerDB`
+     mappings for stick axes (backport of upstream `9949d168`, unreleased after
+     0.11.2) and extends it to analog trigger mappings (`1.0 - val`, per SDL's
+     convention), fixing inverted stick axes and triggers on controllers whose
+     SDL entry uses `~`.
+   - Implements half-axis SDL mappings (`+aN` / `-aN`, including output half
+     ranges) so split-trigger axes (e.g. DirectInput-style raw pads with
+     `lefttrigger:+a2,righttrigger:-a2`) and axis-based D-pads
+     (`dpdown:+a1,dpup:-a1`) no longer overwrite each other on the same
+     `EvCode`.
+   - Strips SDL 2.26+ CRC16 bytes (bytes 2–3) on hardware GUIDs and adds
+     unambiguous version-blind `(bustype, vendor, product)` fallback in
+     `MappingDb` (refusing to guess when sibling versions disagree), so Steam's
+     CRC-bearing `SDL_GAMECONTROLLERCONFIG` lines and controllers with different
+     firmware/kernel versions still match their mappings instead of falling back
+     to `Mapping::default`.
+   - Honours `SDL_GAMECONTROLLER_IGNORE_DEVICES` and
+     `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` (matching SDL's precedence rules)
+     so Steam Input's hidden raw physical controller does not stay open
+     alongside `Steam Virtual Gamepad`.
+   - Overrides the Windows WGI (`feature = "wgi"`) mapping for Google Stadia
+     Controller (`18d1:9400`) to use its HID-ordered axes and buttons (matching
+     Linux/macOS/Chromium HID descriptors) instead of the DirectInput-ordered
+     `platform:Windows` entry (which left right-stick X unmapped, mapped RT to
+     `RightStickY`, and broke Start).
+   - Logs each connected gamepad's name, VID:PID, UUID, matched mapping source,
+     and axis/button counts at `info` level for bug-report diagnostics.
+2. `gilrs/SDL_GameControllerDB/gamecontrollerdb.txt`: refreshed from upstream
+   `mdqinc/SDL_GameControllerDB` (adds mappings published after May 2026).
+3. `gilrs/src/ff/server.rs`: skips redundant zero-magnitude force-feedback
+   writes when a controller is not vibrating (backport of upstream `5d30414d`),
+   preventing Nintendo Switch Pro controller firmware hangs.
+4. `gilrs-core/src/platform/windows_wgi/gamepad.rs`:
+   - Checks `GetForegroundWindow` / `GetWindowThreadProcessId` before ignoring
+     all-zero unfocused `RawGameController` readings (releasing held buttons
+     and switches and recentering axes to their initial focused rest reading
+     instead of converting `0.0` into `-32768` / `-1.0`), avoiding both
+     unfocused stick slams and false positives on 2-axis D-pad controllers.
+   - Falls back to process-local COM `IUnknown` identity (logging a one-time
+     warning) when `RawGameController::NonRoamableId()` fails (e.g.
+     `E_INVALIDARG` / `0x80070057`, upstream gilrs issue #208 on Windows 11
+     24H2/25H2).
+   - Waits for `EventType::Connected` before inserting a newly discovered
+     hot-plugged controller in `handle_event` (backport of upstream `6d8c47c`),
+     preventing an index-out-of-bounds panic in `gilrs::Gilrs::gamepad`.
+5. `gilrs-core/src/platform/macos/{io_kit,gamepad}.rs`: moves D-pad usages from
+   the Button page to `PAGE_GENERIC_DESKTOP` (backport of upstream `409fef63`)
+   so controllers with more than 15 buttons (such as Xbox Elite Series 2) do
+   not report extra buttons as D-pad presses on macOS.
+
+The copies can be removed once upstream `gilrs` and `gilrs-core` release these
+fixes on crates.io.

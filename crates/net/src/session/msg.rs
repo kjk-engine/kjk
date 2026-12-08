@@ -194,6 +194,7 @@ pub struct Welcome {
 
 /// The level a client builds to join: a stage by its id, or the current
 /// module install's announcement.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LevelRequest {
     /// A level without a module (`arena`, `course`), by name and digest.
@@ -569,7 +570,8 @@ const BUTTONS: u16 = 1 << 6;
 const SELECT: u16 = 1 << 7;
 const AIM: u16 = 1 << 8;
 const HOLDS: u16 = 1 << 9;
-const ALL: u16 = (HOLDS << 1) - 1;
+const EXTRA: u16 = 1 << 10;
+const ALL: u16 = (EXTRA << 1) - 1;
 
 /// Appends `command` coded against `before`: a varint mask of the fields
 /// that changed (one byte while only the first seven do), then each.
@@ -587,6 +589,7 @@ pub fn put_command(out: &mut Vec<u8>, before: &Command, command: &Command) {
         reply,
         aim,
         holds,
+        extra,
     } = *command;
     let mut body = Vec::new();
     let mut mask = 0;
@@ -624,6 +627,10 @@ pub fn put_command(out: &mut Vec<u8>, before: &Command, command: &Command) {
     if holds != before.holds {
         mask |= HOLDS;
         body.push(holds);
+    }
+    if extra != before.extra {
+        mask |= EXTRA;
+        put_varint(&mut body, extra);
     }
     put_varint(out, u64::from(mask));
     out.extend(body);
@@ -696,6 +703,13 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
             return Err(WireError::Invalid { what: "holds" });
         }
     }
+    let mut extra = before.extra;
+    if mask & EXTRA != 0 {
+        extra = input.varint("extra")?;
+        if extra == before.extra {
+            return Err(WireError::Invalid { what: "extra" });
+        }
+    }
     let [forward, right, up] = axes;
     Ok(Command {
         angles,
@@ -708,6 +722,7 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
         reply,
         aim,
         holds,
+        extra,
     })
 }
 

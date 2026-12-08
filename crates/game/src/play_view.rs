@@ -510,6 +510,10 @@ pub(crate) struct View {
     /// the sides it chose for its conversation's pairs (`Sides::side`).
     dialog_shot: std::sync::Mutex<Option<DialogShot>>,
     sides: std::sync::Mutex<Sides>,
+    /// Per-character filtered vertical head drop for dialog framing
+    /// (`(held_drop, target_drop, last_ms)`), suppressing breathing jitter
+    /// while still lowering for crouched/combat stances.
+    head_drops: std::sync::Mutex<std::collections::HashMap<SimId, (f32, f32, f64)>>,
     /// Cutscene stunt clips taken out of their models, by model and clip.
     stunt_clips: std::sync::Mutex<StuntClips>,
     /// How far each participant's stunt clip was heard (`stage_stunts`).
@@ -846,6 +850,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             departed: BTreeSet::new(),
             dialog_shot: std::sync::Mutex::default(),
             sides: std::sync::Mutex::default(),
+            head_drops: std::sync::Mutex::default(),
         });
         crate::minigame_view::install(app, setup.made.installer.clone());
         crate::script_fx::install(app, setup.made.installer.clone());
@@ -3441,14 +3446,56 @@ impl LineShots {
     }
 }
 
+/// Stabilizes a character's vertical `head_drop` (metres) for the dialog
+/// camera: small standing offsets (< 0.03 m) snap to 0, breathing fluctuations
+/// within a 0.06 m deadband leave the held target unchanged, larger posture
+/// transitions (such as kneeling or a 0.24 m lightsaber stance) ease smoothly
+/// toward the live drop (`tau = 0.08 s`), and gaps longer than 250 ms re-seed
+/// from the live drop.
+fn settle_head_drop(state: Option<(f32, f32, f64)>, live: f32, ms: f64) -> (f32, f32, f64) {
+    const SNAP_M: f32 = 0.03;
+    const DEADBAND_M: f32 = 0.06;
+    const TAU_S: f32 = 0.08;
+    const GAP_MS: f64 = 250.0;
+
+    let live = live.max(0.0);
+    let snap = |d: f32| if d < SNAP_M { 0.0 } else { d };
+    let Some((held, target, last_ms)) = state else {
+        let seeded = snap(live);
+        return (seeded, seeded, ms);
+    };
+    let dt_ms = ms - last_ms;
+    if dt_ms < 0.0 || dt_ms > GAP_MS {
+        let seeded = snap(live);
+        return (seeded, seeded, ms);
+    }
+    let next_target = if (live - target).abs() > DEADBAND_M {
+        snap(live)
+    } else {
+        target
+    };
+    let dt = (dt_ms / 1000.0) as f32;
+    let next_held = if dt <= 0.0 {
+        held
+    } else if (held - next_target).abs() < 1e-5 {
+        next_target
+    } else {
+        let eased = next_target + (held - next_target) * (-dt / TAU_S).exp();
+        if next_target == 0.0 && eased < 1e-4 {
+            0.0
+        } else {
+            eased
+        }
+    };
+    (next_held, next_target, ms)
+}
+
 /// Where `id`'s head is for the dialog camera (game space, metres): its
-/// `camerahook` as last drawn (`Cast::camera_node`), else its soles raised
-/// by its model's height (`Cast::model_height`, the top of its meshes at
-/// rest; KOTOR raises the body's position by 0.1 m and a height of the
-/// model's own [verify]), else by a human's (`cast::HEAD_M`). A model's own
-/// hook stays at the standing head height in any pose, so it is lowered by
-/// how far the drawn head has dropped below its rest height. The own body
-/// stands at `soles`, as predicted.
+/// stabilized `camerahook` anchor (`Cast::camera_anchor`), lowered by a
+/// filtered vertical head drop (`settle_head_drop`) so crouched/combat stances
+/// frame lower without breathing or talking head-bob shaking the camera; else
+/// its soles raised by its model's height (`Cast::model_height`), else by a
+/// human's (`cast::HEAD_M`). The own body stands at `soles`, as predicted.
 fn head_point(
     view: &View,
     id: SimId,
@@ -3463,9 +3510,16 @@ fn head_point(
             None => Vec3::from_array(cast::entity(view.history.last()?, id)?.position),
         }
     };
-    let hook = view.cast.camera_node(id).and_then(drawn).map(|hook| {
-        let head_drop = view.cast.head_drop(id, drawn).unwrap_or(0.0);
-        hook - Vec3::Z * head_drop.max(0.0)
+    let hook = view.cast.camera_anchor(id, feet, drawn).map(|anchor| {
+        let live_drop = view.cast.head_drop(id, drawn).unwrap_or(0.0);
+        let filtered = if let Ok(mut drops) = view.head_drops.lock() {
+            let next = settle_head_drop(drops.get(&id).copied(), live_drop, ms);
+            drops.insert(id, next);
+            next.0
+        } else {
+            settle_head_drop(None, live_drop, ms).0
+        };
+        anchor - Vec3::Z * filtered
     });
     let height = view.cast.model_height(id).unwrap_or(cast::HEAD_M);
     Some(

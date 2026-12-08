@@ -34,6 +34,10 @@ pub fn probes() -> Checks {
             written_whole(&at("whole")),
         ),
         ("bad_files_do_not_stop_a_start", bad_files(&at("bad"))),
+        (
+            "concurrent_list_and_write_safe",
+            concurrent_list_and_write_safe(&at("concurrent")),
+        ),
     ];
     let _ = std::fs::remove_dir_all(&root);
     checks
@@ -151,6 +155,59 @@ fn bad_files(at: &Path) -> Result<String, String> {
             "listed {listed:?}, unread {:?}, story {}, backup {backup:?}",
             listing.unread,
             story.is_some()
+        ),
+    )
+}
+
+/// Issue #921: concurrent `list`, `write_encoded`, and `write_auto` calls on
+/// the same saves directory serialize safely and leave no partial/temporary
+/// folders behind.
+fn concurrent_list_and_write_safe(at: &Path) -> Result<String, String> {
+    let root = at.join("saves");
+    let meta = Meta {
+        name: "concurrent".into(),
+        module: "korr_m39aa".into(),
+        saved: 1_794_317_848,
+        seats: 1,
+        game: Some("k1".into()),
+        ..Meta::default()
+    };
+    write_encoded(&root, Some("0001"), b"world-init", &meta, None)?;
+    let errors: Vec<String> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for thread_idx in 0..4u32 {
+            let root = root.clone();
+            let meta = meta.clone();
+            handles.push(scope.spawn(move || -> Result<(), String> {
+                for iter in 0..8u32 {
+                    if thread_idx % 2 == 0 {
+                        let _ = list(&root);
+                    } else if iter % 2 == 0 {
+                        let body = format!("world-{thread_idx}-{iter}");
+                        write_encoded(&root, Some("0001"), body.as_bytes(), &meta, None)?;
+                    } else {
+                        let body = format!("auto-{thread_idx}-{iter}");
+                        crate::safety::write_auto(&root, body.as_bytes(), &meta, None)?;
+                    }
+                }
+                Ok(())
+            }));
+        }
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok().and_then(Result::err))
+            .collect()
+    });
+    let leftover: Vec<String> = names(&root)
+        .into_iter()
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    let final_list = list(&root);
+    check(
+        errors.is_empty() && leftover.is_empty() && !final_list.saves.is_empty(),
+        format!(
+            "errors={errors:?}, leftover={leftover:?}, saves={}",
+            final_list.saves.len()
         ),
     )
 }

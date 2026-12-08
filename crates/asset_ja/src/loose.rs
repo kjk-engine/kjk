@@ -574,15 +574,13 @@ pub fn rig(model: &ModelIr, clips: &[&AnimationIr]) -> Rig {
     let pelvis = model
         .node_index(asset_odyssey::hooks::PELVIS)
         .map_or(Vec3::ZERO, |p| worlds[p]);
+    let chest = model.node_index("torsoupr_g").map(|c| worlds[c]);
     let keyed = keyed_turns(model, clips);
 
     let mut out = Rig::default();
     let mut strands: Vec<Strand> = Vec::new();
     let mut inputs: Vec<Vec<physics::Input>> = Vec::new();
-    let low_trunk_trees = found
-        .iter()
-        .filter(|(anchor, _)| anchor_of(&nodes[*anchor].name) == Anchor::LowTrunk)
-        .count();
+    let mut tree_longest: Vec<f32> = Vec::with_capacity(found.len());
     for (anchor, bones) in &found {
         let mut points: Vec<Point> = Vec::new();
         let mut index_of: BTreeMap<usize, usize> = BTreeMap::new();
@@ -670,7 +668,6 @@ pub fn rig(model: &ModelIr, clips: &[&AnimationIr]) -> Rig {
             stack.extend(kids.iter().rev());
         }
         let longest = points.iter().map(|p| p.along).fold(0.0, f32::max);
-        let kind = kind_of(anchor_of(&nodes[*anchor].name), longest, low_trunk_trees);
         let tree = out.trees.len();
         let free: Vec<f32> = loads
             .iter()
@@ -715,12 +712,45 @@ pub fn rig(model: &ModelIr, clips: &[&AnimationIr]) -> Rig {
             }
         }
         inputs.push(tree_inputs);
+        tree_longest.push(longest);
         out.trees.push(Tree {
-            kind,
+            kind: Kind::Other,
             anchor: *anchor,
             attach: nodes[bones[0]].parent.unwrap_or(*anchor),
             points,
         });
+    }
+    let back_capes: Vec<bool> = out
+        .trees
+        .iter()
+        .zip(&tree_longest)
+        .map(|(tree, &longest)| {
+            is_low_trunk_back_cape(
+                anchor_of(&nodes[tree.anchor].name),
+                Vec3::from(tree.points[0].rest),
+                chest,
+                longest,
+            )
+        })
+        .collect();
+    let low_trunk_trees = out
+        .trees
+        .iter()
+        .zip(&back_capes)
+        .filter(|(tree, back_cape)| {
+            !**back_cape && anchor_of(&nodes[tree.anchor].name) == Anchor::LowTrunk
+        })
+        .count();
+    for ((tree, &longest), &back_cape) in out.trees.iter_mut().zip(&tree_longest).zip(&back_capes) {
+        tree.kind = if back_cape {
+            Kind::Cape
+        } else {
+            kind_of(
+                anchor_of(&nodes[tree.anchor].name),
+                longest,
+                low_trunk_trees,
+            )
+        };
     }
     for (tree, inputs) in out.trees.iter_mut().zip(&inputs) {
         for (point, input) in tree.points.iter_mut().zip(inputs) {
@@ -734,6 +764,16 @@ pub fn rig(model: &ModelIr, clips: &[&AnimationIr]) -> Rig {
         .collect();
     out.links = links(&out.trees, &strands, &carried, pelvis, &anchors);
     out
+}
+
+/// A loose tree hung from the low trunk (`torso_g` / `pelvis_g`) whose root
+/// rests at or above the upper chest (`torsoupr_g`) and behind it is a back
+/// cape (e.g. a mod reusing `s_male02`'s `mrobe1_g..3_g` under `torso_g` for
+/// a shoulder cloak) rather than a waist flap or robe skirt.
+fn is_low_trunk_back_cape(anchor: Anchor, root: Vec3, chest: Option<Vec3>, longest: f32) -> bool {
+    anchor == Anchor::LowTrunk
+        && longest >= CAPE_LENGTH
+        && chest.is_some_and(|chest| root.z >= chest.z && root.y < chest.y)
 }
 
 fn kind_of(anchor: Anchor, longest: f32, low_trunk_trees: usize) -> Kind {

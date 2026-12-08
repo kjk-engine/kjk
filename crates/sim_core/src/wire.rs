@@ -84,6 +84,20 @@ impl Writer {
         self.0.extend_from_slice(&value.to_le_bytes());
     }
 
+    /// Minimal LEB128 encoding of `value` (1 byte for `0..=127`, at most 10).
+    #[inline]
+    pub fn varint(&mut self, mut value: u64) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                self.0.push(byte);
+                break;
+            }
+            self.0.push(byte | 0x80);
+        }
+    }
+
     #[inline]
     pub fn f32(&mut self, value: f32) {
         self.u32(value.to_bits());
@@ -192,6 +206,29 @@ impl<'a> ByteReader<'a> {
     #[inline]
     pub fn u64(&mut self) -> Result<u64, DecodeError> {
         Ok(u64::from_le_bytes(self.array()?))
+    }
+
+    /// Minimal LEB128 decoding of a `u64` (rejects overflow and non-minimal
+    /// encodings so one value keeps one byte sequence).
+    #[inline]
+    pub fn varint(&mut self) -> Result<u64, DecodeError> {
+        let start = self.at;
+        let mut value = 0u64;
+        let mut shift = 0u32;
+        loop {
+            let byte = self.u8()?;
+            if shift == 63 && byte > 1 {
+                return Err(self.invalid("varint", start));
+            }
+            value |= u64::from(byte & 0x7f) << shift;
+            if byte & 0x80 == 0 {
+                if shift > 0 && byte == 0 {
+                    return Err(self.invalid("varint", start));
+                }
+                return Ok(value);
+            }
+            shift += 7;
+        }
     }
 
     #[inline]

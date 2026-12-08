@@ -91,6 +91,7 @@ impl KeyMapping {
                 device
                     .rows(vm)
                     .iter()
+                    .filter(|row| !row.action.is_empty())
                     .map(move |row| setting(device, &row.action, &row.key))
             })
             .collect();
@@ -134,10 +135,15 @@ impl KeyMapping {
 const ROW: i32 = 24;
 const INDENT: i32 = 10;
 
-/// A binding's setting: its key and value (`none` for no binding).
+/// A binding's setting: its key and value (`none` for no binding). Mod keys
+/// already carry their full `modkey.<mod>.<input>` prefix in `action`.
 fn setting(device: Device, action: &str, key: &str) -> (String, String) {
     let value = if key.is_empty() { "none" } else { key };
-    (format!("{}.{action}", device.prefix()), value.to_string())
+    if device == Device::Keys && action.starts_with("modkey.") {
+        (action.to_string(), value.to_string())
+    } else {
+        (format!("{}.{action}", device.prefix()), value.to_string())
+    }
 }
 
 fn filter(selected: bool) -> ControlState {
@@ -189,6 +195,13 @@ impl Screen for KeyMapping {
                     rows: self
                         .shown(vm)
                         .map(|row| {
+                            if row.action.is_empty() {
+                                return Row {
+                                    text: strings::bytes(&row.label),
+                                    section: true,
+                                    ..Row::default()
+                                };
+                            }
                             // The action at the row's left, its binding at
                             // its right: a pad's as its buttons (`icons`).
                             let drawn = device == Device::Pad && !row.key.is_empty();
@@ -242,7 +255,9 @@ impl Screen for KeyMapping {
     }
 
     fn row(&mut self, _: &str, index: usize, vm: &ViewModel, out: &mut Vec<Intent>) {
-        if let Some(row) = self.shown(vm).nth(index) {
+        if let Some(row) = self.shown(vm).nth(index)
+            && !row.action.is_empty()
+        {
             let (key, _) = setting(self.device(), &row.action, &row.key);
             out.push(Intent::OpenFor("key_entry", key));
         }
@@ -531,12 +546,16 @@ fn pad_modifier(vm: &ViewModel) -> &str {
 }
 
 impl KeyEntry {
-    /// For a binding's setting (`key.jump`, `pad.jump`).
+    /// For a binding's setting (`key.jump`, `pad.jump`, `modkey.<mod>.<input>`).
     pub fn new(setting: &str, vm: &ViewModel) -> KeyEntry {
-        let (device, action) = match setting.split_once('.') {
-            Some(("pad", action)) => (Device::Pad, action),
-            Some((_, action)) => (Device::Keys, action),
-            None => (Device::Keys, setting),
+        let (device, action) = if setting.starts_with("modkey.") {
+            (Device::Keys, setting)
+        } else {
+            match setting.split_once('.') {
+                Some(("pad", action)) => (Device::Pad, action),
+                Some((_, action)) => (Device::Keys, action),
+                None => (Device::Keys, setting),
+            }
         };
         let row = device.rows(vm).iter().find(|row| row.action == action);
         KeyEntry {
@@ -635,7 +654,8 @@ impl KeyEntry {
             .rows(vm)
             .iter()
             .filter(|row| {
-                row.key == binding
+                !row.action.is_empty()
+                    && row.key == binding
                     && row.action != self.action
                     && !(self.device == Device::Pad && row.action == PAD_MODIFIER)
                     && !row.shares.contains(&self.action)
@@ -652,7 +672,8 @@ impl KeyEntry {
     fn refused_at_current(&self, moved: &KeyRow, vm: &ViewModel) -> bool {
         !self.current.is_empty()
             && self.device.rows(vm).iter().any(|row| {
-                row.key == self.current
+                !row.action.is_empty()
+                    && row.key == self.current
                     && row.action != self.action
                     && !(self.device == Device::Pad && row.action == PAD_MODIFIER)
                     && row.action != moved.action
@@ -806,7 +827,6 @@ impl Screen for KeyEntry {
             }
             _ => return true,
         };
-        let prefix = self.device.prefix();
         if binding == self.current {
             out.push(Intent::Close);
             return true;
@@ -825,10 +845,8 @@ impl Screen for KeyEntry {
             let (key, value) = setting(self.device, &other.action, to);
             out.push(Intent::Setting(key, value));
         }
-        out.push(Intent::Setting(
-            format!("{prefix}.{}", self.action),
-            binding.to_string(),
-        ));
+        let (key, value) = setting(self.device, &self.action, binding);
+        out.push(Intent::Setting(key, value));
         out.push(Intent::Close);
         true
     }

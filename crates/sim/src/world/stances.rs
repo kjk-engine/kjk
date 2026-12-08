@@ -351,4 +351,14 @@ impl SimWorld {
     pub(crate) fn feats_gone_with(&mut self, names: Vec<String>) {
         self.world.resource_mut::<Module>().feats_gone = names;
     }
+
+    /// Warnings for mod component sections cleared on save load because the
+    /// current profile lacks or resized them (Phase 2B.3).
+    pub fn components_gone(&self) -> &[String] {
+        &self.world.resource::<Module>().components_gone
+    }
+
+    pub(crate) fn components_gone_with(&mut self, warnings: Vec<String>) {
+        self.world.resource_mut::<Module>().components_gone = warnings;
+    }
 }

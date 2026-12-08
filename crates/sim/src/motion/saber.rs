@@ -1692,8 +1692,13 @@ impl Move<'_, '_> {
         // the speed that holds it `k` times as long is `2 - k * (2 - s)`.
         let stretched = (next.attack() || next.start())
             .then(|| {
-                arms.moves
-                    .eval(arms.id, style, arms.fighter.stance_set, next)
+                arms.moves.eval(
+                    arms.id,
+                    style,
+                    arms.fighter.stance_set,
+                    next,
+                    self.cmd.extra,
+                )
             })
             .flatten();
         let speed = match stretched {

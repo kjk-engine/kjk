@@ -800,6 +800,17 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 ServerEvent::Refused { peer, refusal } => {
                     events.push(format!("{:.0} ms: {peer:?} refused: {refusal}", ms(now)));
                 }
+                ServerEvent::ModComponentBudget {
+                    mod_id,
+                    bytes,
+                    limit,
+                    count,
+                } => {
+                    events.push(format!(
+                        "{:.0} ms: mod {mod_id} component budget warning ({bytes} B > {limit} B, #{count})",
+                        ms(now)
+                    ));
+                }
                 // This harness has no lobby, so its host never moves seat.
                 ServerEvent::Loaded { .. }
                 | ServerEvent::Asked { .. }
@@ -3413,6 +3424,16 @@ impl Determinism {
     /// Sends idle zero commands for every seat instead of pilot actions.
     pub fn idle(self) -> Determinism {
         Determinism { idle: true, ..self }
+    }
+
+    /// Attaches `mods` to every level used in this session (host and clients).
+    pub fn with_mods(self, mods: Arc<dyn sim::hooks::ModHooks>) -> Determinism {
+        Determinism {
+            arena: self.arena.with_mods(Some(Arc::clone(&mods))),
+            stashed: self.stashed.with_mods(Some(Arc::clone(&mods))),
+            ground: self.ground.with_mods(Some(mods)),
+            ..self
+        }
     }
 
     /// Overrides the determinism world/pilot setup (e.g. 3p co-op budget tests).

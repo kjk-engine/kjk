@@ -12,6 +12,6 @@ pub mod rng;
 pub mod wire;
 
 pub use hash::SnapshotHash;
-pub use id::SimId;
+pub use id::{CellId, SimId};
 pub use rng::SimRng;
 pub use wire::DecodeError;

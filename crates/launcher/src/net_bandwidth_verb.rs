@@ -113,6 +113,8 @@ fn record_cost(base: &EntityPart, now: &EntityPart) -> usize {
         entities: vec![part.clone()],
         tail: Vec::new(),
         tail_cold: Default::default(),
+        mod_components: sim::components::empty_sections_bytes(),
+        authority_components: sim::components::empty_sections_bytes(),
         stash: Stash::default(),
     };
     let mut out = Vec::new();
@@ -197,7 +199,7 @@ pub fn bandwidth(
         let mut raw = 0usize;
         let mut sent = 0usize;
         let mut by_kind: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut by_group: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut by_group: BTreeMap<String, usize> = BTreeMap::new();
         let mut sampled = 0usize;
         let mut head_tail = 0usize;
         for at in (back as usize..parts.len()).step_by(every.max(1) as usize) {
@@ -233,20 +235,75 @@ pub fn bandwidth(
                             let mut hybrid = held;
                             apply(&mut hybrid, entity);
                             let cost = record_cost(&was, &Snapshot::record_parts(&hybrid));
-                            *by_group.entry(name).or_default() += cost;
+                            *by_group.entry(name.to_string()).or_default() += cost;
                         }
                         record_cost(&was, &record)
                     }
                     None => {
                         let len = record.hot.len() + record.cold.len();
-                        *by_group.entry("records new to the client").or_default() += len;
+                        *by_group
+                            .entry("records new to the client".to_string())
+                            .or_default() += len;
                         len
                     }
                 };
                 records += cost;
                 *by_kind.entry(kind_name(entity.kind)).or_default() += cost;
             }
-            head_tail += out.len().saturating_sub(records);
+            // Per-mod component section cost (Phase 2B.4): encode each mod's
+            // sections alone against the baseline's sections for that mod.
+            let mut mod_comp_total = 0usize;
+            let old_sections = old.map_or(&[][..], |o| o.mod_components.as_slice());
+            let now_sections = snapshots[at].mod_components.as_slice();
+            let mut mod_ids: Vec<&str> = old_sections
+                .iter()
+                .chain(now_sections.iter())
+                .map(|s| s.mod_id.as_str())
+                .collect();
+            mod_ids.sort_unstable();
+            mod_ids.dedup();
+            for mod_id in mod_ids {
+                let base_mod: Vec<_> = old_sections
+                    .iter()
+                    .filter(|s| s.mod_id == mod_id)
+                    .cloned()
+                    .collect();
+                let now_mod: Vec<_> = now_sections
+                    .iter()
+                    .filter(|s| s.mod_id == mod_id)
+                    .cloned()
+                    .collect();
+                if base_mod == now_mod {
+                    continue;
+                }
+                let base_parts = Parts {
+                    mod_components: sim::components::encode_sections_arc(&base_mod),
+                    ..Parts::default()
+                };
+                let now_parts = Parts {
+                    mod_components: sim::components::encode_sections_arc(&now_mod),
+                    ..Parts::default()
+                };
+                let mut delta_mod = Vec::new();
+                codec::encode(
+                    old.map(|_| &base_parts),
+                    &now_parts,
+                    &mut delta_mod,
+                );
+                let mut same_mod = Vec::new();
+                codec::encode(
+                    old.map(|_| &base_parts),
+                    &base_parts,
+                    &mut same_mod,
+                );
+                let cost = delta_mod.len().saturating_sub(same_mod.len());
+                mod_comp_total += cost;
+                *by_group
+                    .entry(format!("mod component: {mod_id}"))
+                    .or_default() += cost;
+                *by_kind.entry("mod components").or_default() += cost;
+            }
+            head_tail += out.len().saturating_sub(records + mod_comp_total);
         }
         let rate = |bytes: usize, of: usize| {
             bytes as f64 * sent as f64 / of.max(1) as f64 / seconds / 1024.0

@@ -249,7 +249,17 @@ pub fn run(options: RunOptions) -> AppExit {
             ..default()
         },
     };
-    let base_plugins = DefaultPlugins.set(log).set(render).set(task_pools);
+    let base_plugins = DefaultPlugins
+        .set(log)
+        .set(render)
+        .set(task_pools)
+        // `kjk` renders forward-only; skipping Bevy's deferred lighting plugin
+        // avoids loading and compiling unused deferred shaders/pipelines on
+        // cold startup (especially impactful on low-power integrated GPUs).
+        .set(bevy::pbr::PbrPlugin {
+            add_default_deferred_lighting_plugin: false,
+            ..default()
+        });
     #[cfg(dlss)]
     let base_plugins = base_plugins.disable::<bevy::anti_alias::AntiAliasPlugin>();
     if options.headless {
@@ -476,7 +486,11 @@ pub fn run(options: RunOptions) -> AppExit {
     }
     laps.lap("game plugins");
     crate::launch_times::mark("app built");
+    if player.0 {
+        crate::crash::start_watchdog(folder.clone());
+    }
     let exit = app.run();
+    crate::crash::stop_watchdog();
     crate::crash::mark(&folder, crate::crash::ENDED);
     if !options.headless && exit.is_success() {
         crate::display::ended_well();

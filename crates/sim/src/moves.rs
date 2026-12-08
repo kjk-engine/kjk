@@ -246,6 +246,7 @@ impl Script {
                     // The client's camera sets it (`Command::aim`).
                     aim: [0; 3],
                     holds: segment.holds,
+                    extra: 0,
                 };
             }
             from = to;

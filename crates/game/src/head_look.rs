@@ -456,8 +456,24 @@ fn spine_of((ir, nodes): (&ModelIr, &[Entity]), end: usize) -> Option<Spine> {
         .collect::<Option<_>>()?;
     let children =
         |of: usize| (ir.nodes.iter().enumerate()).filter(move |(_, n)| n.parent == Some(of));
+    let hand_nodes: Vec<usize> = hooks::HANDS
+        .iter()
+        .filter_map(|name| ir.node_index(name))
+        .collect();
+    let has_hand = |branch: usize| {
+        hand_nodes.iter().any(|&hand| {
+            let mut at = Some(hand);
+            while let Some(node) = at {
+                if node == branch {
+                    return true;
+                }
+                at = ir.nodes[node].parent;
+            }
+            false
+        })
+    };
     let collars = children(top)
-        .filter(|(at, _)| !way.contains(at))
+        .filter(|&(at, _)| !way.contains(&at) && has_hand(at))
         .filter_map(|(at, _)| {
             let arms = children(at)
                 .filter_map(|(arm, _)| nodes.get(arm).copied())
@@ -1149,8 +1165,12 @@ pub fn straighten_probes() -> crate::probe_kit::Checks {
         (hooks::TORSO, 0, 1.0),
         (hooks::UPPER_TORSO, 1, 0.3),
         (hooks::HEAD, 2, 0.3),
-        ("necklwr_g", 2, 0.28),
-        ("neck_g", 4, 0.03),
+        ("rcollar_g", 2, 0.25),
+        ("rbicep_g", 4, -0.05),
+        (hooks::RIGHT_HAND, 5, -0.5),
+        ("breastbone", 2, 0.15),
+        ("cape_root", 2, 0.2),
+        ("cape_tip", 8, -0.3),
     ] {
         ir.nodes.push(NodeIr {
             name: name.into(),
@@ -1159,7 +1179,7 @@ pub fn straighten_probes() -> crate::probe_kit::Checks {
             ..root.clone()
         });
     }
-    let (held, neck) = (4, 5);
+    let (held, arm, breast, cape) = (4, 5, 7, 8);
     let mut world = World::new();
     let nodes: Vec<Entity> = (ir.nodes.iter())
         .map(|node| {
@@ -1171,24 +1191,28 @@ pub fn straighten_probes() -> crate::probe_kit::Checks {
         return vec![("head bone", Err("none found".into()))];
     };
     let rest = Vec3::from_array(ir.nodes[held].translation);
+    let breast_rest = Transform::from_translation(Vec3::from_array(ir.nodes[breast].translation));
+    let cape_rest = Transform::from_translation(Vec3::from_array(ir.nodes[cape].translation));
     let mut state: SystemState<Query<&mut Transform>> = SystemState::new(&mut world);
     let mut head = Head::default();
     let lean = [
         Quat::from_rotation_x(15f32.to_radians()),
         Quat::from_rotation_x(10f32.to_radians()),
     ];
-    let mut frame = |n: u32, armed: bool, world: &mut World| -> Transform {
+    let mut frame = |n: u32, armed: bool, world: &mut World| -> (Transform, Transform, Transform) {
         let Ok(mut transforms) = state.get_mut(world) else {
-            return Transform::IDENTITY;
+            return (
+                Transform::IDENTITY,
+                Transform::IDENTITY,
+                Transform::IDENTITY,
+            );
         };
-        // The pose: the spine leant, the held node and the neck turned, the
-        // held node's place left as it is.
+        // The pose: the spine leant, the collar and arm turned, the collar's
+        // place left as it is; breastbone and cape left at rest.
         for (node, turn) in [(1, lean[0]), (2, lean[1]), (held, Quat::IDENTITY)] {
             edit(&mut transforms, nodes[node], |t| t.rotation = turn);
         }
-        edit(&mut transforms, nodes[neck], |t| {
-            t.rotation = Quat::IDENTITY
-        });
+        edit(&mut transforms, nodes[arm], |t| t.rotation = Quat::IDENTITY);
         let hold = Hold {
             heading: None,
             share: 1.0,
@@ -1202,15 +1226,31 @@ pub fn straighten_probes() -> crate::probe_kit::Checks {
             &bone,
             &mut transforms,
         );
-        transforms
-            .get(nodes[held])
-            .copied()
-            .unwrap_or(Transform::IDENTITY)
+        (
+            transforms
+                .get(nodes[held])
+                .copied()
+                .unwrap_or(Transform::IDENTITY),
+            transforms
+                .get(nodes[breast])
+                .copied()
+                .unwrap_or(Transform::IDENTITY),
+            transforms
+                .get(nodes[cape])
+                .copied()
+                .unwrap_or(Transform::IDENTITY),
+        )
     };
-    let first = frame(0, true, &mut world);
-    let last = (1..2000).fold(first, |_, n| frame(n, true, &mut world));
-    let put_away = frame(2000, false, &mut world);
+    let (first, first_breast, first_cape) = frame(0, true, &mut world);
+    let (last, last_breast, last_cape) = (1..2000)
+        .fold((first, first_breast, first_cape), |_, n| {
+            frame(n, true, &mut world)
+        });
+    let (put_away, away_breast, away_cape) = frame(2000, false, &mut world);
     let out = |t: Transform| t.translation.distance(rest);
+    let untouched = |a: Transform, b: Transform| {
+        a.translation.abs_diff_eq(b.translation, 1e-5) && a.rotation.abs_diff_eq(b.rotation, 1e-5)
+    };
     vec![
         (
             "a held node set alike every frame",
@@ -1236,6 +1276,24 @@ pub fn straighten_probes() -> crate::probe_kit::Checks {
             check(
                 put_away.translation.distance(rest) < 1e-5,
                 format!("at {:?} (rest {rest:?})", put_away.translation),
+            ),
+        ),
+        (
+            "breastbone leaf is never counter-transformed as a collar",
+            check(
+                untouched(first_breast, breast_rest)
+                    && untouched(last_breast, breast_rest)
+                    && untouched(away_breast, breast_rest),
+                format!("armed {last_breast:?}, unarmed {away_breast:?}, rest {breast_rest:?}"),
+            ),
+        ),
+        (
+            "garment root on torsoupr_g is never counter-transformed as a collar",
+            check(
+                untouched(first_cape, cape_rest)
+                    && untouched(last_cape, cape_rest)
+                    && untouched(away_cape, cape_rest),
+                format!("armed {last_cape:?}, unarmed {away_cape:?}, rest {cape_rest:?}"),
             ),
         ),
     ]

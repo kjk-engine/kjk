@@ -674,6 +674,24 @@ pub(super) fn think(
     if let Some(body) = lent.filter(|body| scripts.state.goals.contains_key(&body.0)) {
         driven.0.push(body);
     }
+    // A companion a guest drives (`Seat(1+)`) following a scripted move goal
+    // also enters `driven`, symmetrically with Seat 0's PC and `lent`, so its
+    // walk runs on KOTOR's walker (`kotor_step`) with walkmesh sliding and
+    // crowd pass-through even when a non-cutscene conversation holds no other
+    // seats (e.g. a guest initiating Taris Undercity's gate dialogue
+    // `tar04_outwom043` / `k_ptar_opengate`). Seat 0's own/switched body is
+    // intentionally excluded so single-player switched-character sequences
+    // keep their existing behaviour.
+    for (id, avatar, object, _, _, fighting) in &actors {
+        if avatar.is_some_and(|seat| seat.0 != super::LEADER_SEAT)
+            && object.is_some()
+            && fighting.0.mind.steered
+            && scripts.state.goals.contains_key(&id.0.0)
+            && !driven.0.contains(&id.0)
+        {
+            driven.0.push(id.0);
+        }
+    }
     let mut minds: Vec<_> = actors
         .iter_mut()
         .filter(|(_, avatar, .., fighting)| {
@@ -900,7 +918,7 @@ pub(super) fn think(
         let spotted = fighter.target.is_none() && fighter.combat_until <= now;
         fighter.target = target.map(|entry| entry.id);
         let in_party = super::in_party(avatar, fighter);
-        let opens_held = avatar.is_none()
+        let opens_held = avatar.is_none_or(|a| a.0 != super::LEADER_SEAT)
             && crate::script::actions::walks_to_doors(scripts.state.actions.get(&id.0.0), true);
         // The doors as this mind's walks may meet them: a party member's
         // shut while the world is held (S4), unless a companion is following

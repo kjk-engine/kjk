@@ -882,7 +882,7 @@ fn held_node_straightened() {
     #[cfg(not(feature = "rig"))]
     println!("held_node_straightened skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("held node straightened", &kjk::probes::straightened(), 3);
+    probed("held node straightened", &kjk::probes::straightened(), 5);
 }
 
 /// A companion whose template no module of the session ships, drawn from
@@ -8711,6 +8711,39 @@ fn restore_from_matches_from_snapshot() {
             );
         }
     }
+
+    // Phase 2B.3: `restore_from` replaces mod component tables rather than
+    // merging into them, so rows written after the target snapshot disappear.
+    let mut comp_hooks = sim::hooks::Hooks::default();
+    comp_hooks.components.push(sim::hooks::ComponentDescriptor {
+        mod_id: "rewind-test".into(),
+        component_id: "mark".into(),
+        size: sim::hooks::ComponentSize::Fixed(4),
+        sync: sim::hooks::ComponentSync::AllPeers,
+        mod_index: 0,
+        local_index: 0,
+    });
+    live.restore_from(&snap_arena, &arena)
+        .expect("restore arena");
+    live.set_hooks(comp_hooks);
+    let first_id = snap_arena.entities[0].id;
+    let second_id = snap_arena.entities[1].id;
+    live.mod_components_mut()
+        .set(0, first_id, 0x11223344u32.to_le_bytes().to_vec());
+    let snap_with_first = live.snapshot();
+    live.mod_components_mut()
+        .set(0, second_id, 0x55667788u32.to_le_bytes().to_vec());
+    live.restore_from(&snap_with_first, &arena)
+        .expect("rewind to snap_with_first");
+    assert_eq!(
+        live.snapshot().mod_components,
+        snap_with_first.mod_components,
+        "restore_from must replace mod component tables without keeping stale rows"
+    );
+    assert!(
+        live.mod_components().get(0, second_id).is_none(),
+        "stale row on second_id must be cleared on rewind"
+    );
 }
 
 /// Phase 1 bandwidth and single-MTU framing budget: in 3-player co-op fight
@@ -9145,10 +9178,11 @@ fn tsl_armour_body_letters() {
 /// which has a head. With a TSL install (else skipped), she wears these
 /// bodies. With nothing on she wears `p_handmaidenba` from row 638. In the
 /// basic clothes (`g_a_clothes01`, letter B) she wears her own clothes,
-/// `p_handmaidenbb`. In a Jedi robe (`a_robe_02`, letter I) she wears
-/// row 638's `pfbim`. In her mother's robe (`a_robe_x01`, letter N) her
-/// row names her own clothes, so she wears `p_handmaidenbb` (proposed
-/// 2026-11-19, issue 584).
+/// `p_handmaidenbb` (and dark-side row 669 wears `p_handmaidenbd`), because
+/// row 638's `modelb` redirects back to 454. In a Jedi robe (`a_robe_02`,
+/// letter I) she wears row 638's `pfbim`. In a Master robe (`a_robe_x01`,
+/// letter N) row 638's `modeln` is a plain model (`pfbnm`), so both row 454
+/// and row 669 follow `modela = &638` and wear `pfbnm`.
 #[test]
 fn tsl_appearance_redirects() {
     let discovery = discovery();
@@ -9158,15 +9192,17 @@ fn tsl_appearance_redirects() {
     }
     let install = module_source(&discovery, vfs::Game::Kotor2, "152har").expect("it opens");
     let mut tables = asset_odyssey::tables::Tables::default();
-    for (item, appearance, body) in [
-        (None, 638, "p_handmaidenba"),
-        (Some("g_a_clothes01"), 454, "p_handmaidenbb"),
-        (Some("a_robe_02"), 638, "pfbim"),
-        (Some("a_robe_x01"), 454, "p_handmaidenbb"),
+    for (start, item, appearance, body) in [
+        (454, None, 638, "p_handmaidenba"),
+        (454, Some("g_a_clothes01"), 454, "p_handmaidenbb"),
+        (454, Some("a_robe_02"), 638, "pfbim"),
+        (454, Some("a_robe_x01"), 638, "pfbnm"),
+        (669, Some("g_a_clothes01"), 669, "p_handmaidenbd"),
+        (669, Some("a_robe_x01"), 638, "pfbnm"),
     ] {
         let look = asset_odyssey::creature::resolve_appearance(
             &install,
-            454,
+            start,
             item.map(str::to_string),
             &mut tables,
         )
@@ -9174,7 +9210,7 @@ fn tsl_appearance_redirects() {
         assert_eq!(
             (look.appearance, look.body.as_str()),
             (appearance, body),
-            "{item:?}"
+            "row {start} + {item:?}"
         );
     }
 }
@@ -12457,4 +12493,160 @@ fn computer_terminal_unvoiced_replies_immediate() {
         &sim::talk_end_probes::computer_terminal_unvoiced_replies_immediate_probes(),
         1,
     );
+}
+
+/// Constant rest-pose orientation keys baked onto supermodel nodes (such as
+/// `S_Male02`'s `teethUa`/`teethLa`) clear their orientations while keeping
+/// the `NodeTrack` bound, so `local()` falls back to the child head's own
+/// rest orientation without turning the node into a `held` node or dropping
+/// zero-length pose clips. Moving orientation tracks remain untouched. No
+/// installs (proposed 2026-12-07, awaiting approval).
+#[test]
+fn strip_rest_orientations_clears_constant_rest_keys_only() {
+    use asset_odyssey::anim::{AnimationIr, NodeTrack};
+    use asset_odyssey::model::{IDENTITY, NodeIr};
+
+    let rest_rot = [0.0, -0.7069, -0.7073, 0.0];
+    let nodes = vec![
+        NodeIr {
+            name: "teethUa".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: rest_rot,
+            world: IDENTITY,
+            animated: true,
+        },
+        NodeIr {
+            name: "head_g".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world: IDENTITY,
+            animated: true,
+        },
+    ];
+    let mut anim = AnimationIr {
+        name: "nodno".into(),
+        length: 1.0,
+        transition: 0.25,
+        root: None,
+        tracks: vec![
+            NodeTrack {
+                node: "teethUa".into(),
+                positions: vec![],
+                orientations: vec![(0.0, rest_rot), (1.0, rest_rot)],
+            },
+            NodeTrack {
+                node: "head_g".into(),
+                positions: vec![],
+                orientations: vec![
+                    (0.0, [0.0, 0.0, 0.0, 1.0]),
+                    (0.5, [0.0, 0.0, 0.2588, 0.9659]),
+                ],
+            },
+        ],
+        settings: vec![],
+        events: vec![],
+    };
+    anim.strip_rest_orientations(&nodes);
+    assert_eq!(anim.tracks.len(), 2);
+    assert_eq!(anim.tracks[0].node, "teethUa");
+    assert!(anim.tracks[0].orientations.is_empty());
+    let child_rest = [0.0, 0.0, 0.0, 1.0];
+    let (_, turn) = anim.local(Some(0), ([0.0; 3], child_rest), 1.0, 0.5);
+    assert_eq!(turn, child_rest);
+    assert_eq!(anim.tracks[1].node, "head_g");
+    assert_eq!(anim.tracks[1].orientations.len(), 2);
+}
+
+/// Skinned meshes whose per-vertex bone weights sum slightly below 1.0 (such
+/// as vanilla `p_mirabb.mdl` Torso v457 at 0.996988 or `pmbnm.mdl` rarm v46
+/// at 0.999523) normalize to 1.0 so vertices never pull toward world origin,
+/// and degenerate zero-weight vertices bind rigidly to the mesh's own node.
+/// No installs (proposed 2026-12-07, awaiting approval).
+#[test]
+fn skin_normalizes_sub_unit_and_zero_vertex_weights() {
+    use asset_odyssey::model::ModelIr;
+    use fmt_odyssey::mdl::{Face, Mesh, Model, Node, Skin};
+
+    let dummy = |name: &str, number: u16| Node {
+        flags: 1,
+        number,
+        name: name.to_string(),
+        position: [0.0; 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        controllers: vec![],
+        light: None,
+        reference: None,
+        emitter: None,
+        mesh: None,
+        children: vec![],
+        animated: true,
+    };
+    let skin_mesh = Mesh {
+        bounds: [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+        textures: [String::new(), String::new(), String::new(), String::new()],
+        diffuse: [1.0; 3],
+        ambient: [1.0; 3],
+        transparency_hint: 0,
+        render: true,
+        shadow: false,
+        lightmapped: false,
+        background: false,
+        beaming: false,
+        rotate_texture: false,
+        animate_uv: None,
+        positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        normals: vec![[0.0, 0.0, 1.0]; 3],
+        uv1: vec![[0.0, 0.0]; 3],
+        uv2: vec![],
+        faces: vec![Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [0xffff; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        skin: Some(Skin {
+            bone_map: vec![0.0, 1.0, 2.0],
+            q_bones: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            t_bones: vec![[0.0; 3]; 3],
+            bones: vec![
+                [1.0, -1.0, -1.0, -1.0],
+                [2.0, 0.0, 1.0, -1.0],
+                [-1.0, -1.0, -1.0, -1.0],
+            ],
+            weights: vec![
+                [0.996_988, 0.0, 0.0, 0.0],
+                [0.6, 0.299_523, 0.1, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+            ],
+        }),
+        dangly: None,
+        aabb: None,
+        saber: false,
+    };
+    let mut root = dummy("root", 0);
+    root.mesh = Some(skin_mesh);
+    root.children = vec![dummy("lshin_g", 1), dummy("rarm", 2)];
+    let model = Model {
+        name: "test_skin".into(),
+        classification: 4,
+        subclassification: 0,
+        affected_by_fog: true,
+        supermodel: None,
+        bounding_box: [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0],
+        radius: 1.0,
+        animation_scale: 1.0,
+        root,
+        animations: vec![],
+    };
+    let ir = ModelIr::from_model(&model);
+    let skin = ir.meshes[0].skin.as_ref().expect("skin builds");
+    assert!((skin.vertex_weights[0][0] - 1.0).abs() < 1e-6);
+    let sum1: f32 = skin.vertex_weights[1].iter().sum();
+    assert!((sum1 - 1.0).abs() < 1e-6);
+    assert_eq!(skin.vertex_joints[2][0], 0);
+    assert_eq!(skin.vertex_weights[2], [1.0, 0.0, 0.0, 0.0]);
 }

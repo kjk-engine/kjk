@@ -57,7 +57,7 @@ kjk_on_damage = 0
 | `rows` | list of strings | Rows of the merged tables, each written as the table's name and the row's label, as `spells.SITH_BLEED`. The module gets each row's number when it loads. Optional. |
 | `[wasm.hooks]` | table | Each hook function the module offers, with its priority as an integer. It must list at least one function. |
 
-The five hook functions are these:
+The hook functions are these:
 
 | Function | Hook | What it may change |
 |---|---|---|
@@ -65,7 +65,14 @@ The five hook functions are these:
 | `kjk_tick` | status | What a lasting effect does to its bearer in each step. |
 | `kjk_apply` | power | What a Force power does to the characters it catches, as up to 8 commands. |
 | `kjk_score` | enemy tactic | Bids for the power an enemy casts. |
-| `kjk_eval_move` | lightsaber move | The damage, the swing time and the block cost of a lightsaber move. |
+| `kjk_eval_move` | lightsaber move | The damage, the swing time and the block cost of a lightsaber move (also reads the mod's own held input bits in `MoveActor::inputs`). |
+| `kjk_on_action` | mod action | Handles an `Action::Mod` declared in `[inputs.<id>]`, returning up to 8 `EffectCmd`s. |
+| `kjk_component_tick` | component tick | Runs once per step on the host for each declared component table that has rows; may mutate rows, remove them (`COMP_FLAG_REMOVE`), and return vitality/Force `StatDelta`s. |
+
+Every module must also export `kjk_abi_version() -> u32` matching
+`mod_abi::wasm::ABI_VERSION`; `mod_abi::export_io_buffer!()` provides it
+automatically. A module built against an older ABI is refused with
+`"rebuild this mod with the current kjk"`.
 
 A mod is a Tier-3 mod because it has a `[wasm]` section. `[mod].tier` stays 1 or is left out, because 1 is the only value `mod.toml` v0.1 accepts.
 
@@ -145,7 +152,24 @@ folder and checks the result.
   needs a level built with the same profile. `kjk sim replay --profile
   <file>` replays with a profile.
 - A save does not name the profile. A save made with a Tier-3 mod loads
-  without it, and the game then goes on without the mod's hooks.
+  without it: any saved mod component sections whose mod, component, size, or
+  sync rule no longer match the current profile are cleared with a warning
+  naming the mod, and the game goes on without the mod's hooks.
+
+## Mod components
+
+A Tier-3 mod can store custom per-entity state in `[components.<id>]` tables
+(requiring `capabilities.components = true`), with either `size = 1..=64` or
+`max = 1..=512` and `sync = "all_peers"` or `"authority_only"`.
+
+- `mod_abi` provides `damage_comp`, `push_damage_comp_write`, and little-endian
+  helpers (`read_u32_le`, `write_u32_le`, `read_i32_le`, `write_i32_le`,
+  `read_u64_le`, `write_u64_le`) for reading and writing fixed-width rows.
+- `kjk_component_tick` ticks each non-empty table once per step on the host,
+  returning updated/removed rows and per-row `StatDelta`s applied through the
+  same vitality/Force point clamping path as `StatusEffect`.
+- `kjk_eval_move` also runs during client prediction and therefore sees only
+  `all_peers` component rows; `authority_only` rows never leave the host.
 
 ## Builds of kjk
 

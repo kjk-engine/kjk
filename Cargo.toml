@@ -185,11 +185,16 @@ codegen-units = 16
 
 # sp-fidelity 0.3.4 with two FSR shaders changed so that naga 30 can convert
 # them to SPIR-V for Vulkan, sp-fidelity-wgpu 0.3.4 without wgpu's OpenGL
-# and WebGPU backends and with a persistent wgpu::PipelineCache, and
+# and WebGPU backends and with a persistent wgpu::PipelineCache,
 # bevy_render / bevy_shader 0.20.1 with parallel shader compilation and a
-# persistent wgpu::PipelineCache (third_party/README.md).
+# persistent wgpu::PipelineCache, and gilrs 0.11.2 / gilrs-core 0.6.8 with
+# inverted-axis SDL mappings, updated gamecontrollerdb.txt, Windows WGI
+# unfocused-reading / NonRoamableId fixes, and macOS D-pad fixes
+# (third_party/README.md).
 [patch.crates-io]
 sp-fidelity = { path = "third_party/sp-fidelity" }
 sp-fidelity-wgpu = { path = "third_party/sp-fidelity-wgpu" }
 bevy_render = { path = "third_party/bevy_render" }
 bevy_shader = { path = "third_party/bevy_shader" }
+gilrs = { path = "third_party/gilrs" }
+gilrs-core = { path = "third_party/gilrs-core" }

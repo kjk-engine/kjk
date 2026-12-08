@@ -363,6 +363,9 @@ pub fn compose(
     let mut textures = body.textures.clone();
     textures.extend(dressed.textures.clone());
     let mut models = Vec::new();
+    let (mut missing, mut missing_models, mut missing_body_textures) =
+        (body.missing.clone(), Vec::new(), Vec::new());
+    let (mut creature_refusals, mut missing_clips) = (Vec::new(), Vec::new());
     let (mut ambient, mut lit, mut rooms, mut doors, mut creature_views, mut notes) = (
         [0.2; 3],
         false,
@@ -404,6 +407,15 @@ pub fn compose(
         pull_backs = module.pull_backs;
         map = module.map;
         creature_views = module.creature_views;
+        for name in module.missing {
+            if !missing.contains(&name) {
+                missing.push(name);
+            }
+        }
+        missing_models = module.missing_models;
+        missing_body_textures = module.missing_body_textures;
+        creature_refusals = module.creature_refusals;
+        missing_clips = module.missing_clips;
         notes.extend(module.creature_notes);
         sound = module.sound;
         probes = module.probes;
@@ -454,8 +466,8 @@ pub fn compose(
         models,
         textures,
         images: Default::default(),
-        missing: body.missing.clone(),
-        missing_body_textures: Vec::new(),
+        missing,
+        missing_body_textures,
         default_envmap: None,
         probes,
         lightmaps,
@@ -465,13 +477,13 @@ pub fn compose(
         fitted_lights,
         water_sdf,
         entry: None,
-        missing_models: Vec::new(),
+        missing_models,
         rooms,
         own_fx,
         instances: 0,
         creatures: 1,
-        creature_refusals: Vec::new(),
-        missing_clips: Vec::new(),
+        creature_refusals,
+        missing_clips,
         creature_notes: notes,
         weapons: 0,
         ambient,
@@ -1069,6 +1081,12 @@ pub fn load_for(
         seat: sim::Seat(options.seat),
         step_policy: crate::sim_host::StepPolicy::from_env(),
         rules: active_rules,
+        mod_inputs: options
+            .profile
+            .as_ref()
+            .map_or_else(session::mod_hooks::ModInputs::default, |loaded| {
+                loaded.inputs.clone()
+            }),
     };
     let view = PlayViewSetup {
         bodies,
@@ -1137,6 +1155,9 @@ pub(crate) fn from_save(
             target: "save-migrate",
             "feat {gone:?} is absent from the current mods and was cleared from saved sheets/items"
         );
+    }
+    for gone in world.components_gone() {
+        bevy::log::warn!(target: "save-migrate", "{gone}");
     }
     if let Some(report) = world.reconciled() {
         bevy::log::warn!(target: "save-migrate", "{report}");

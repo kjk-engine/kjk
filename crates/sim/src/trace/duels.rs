@@ -804,6 +804,8 @@ impl Duel {
                     entities: vec![entity],
                     spawned: Vec::new(),
                     roster: None,
+                    mod_components: Vec::new(),
+                    authority_components: Vec::new(),
                 });
                 start.stash = crate::snapshot::Stash::new(left);
             }

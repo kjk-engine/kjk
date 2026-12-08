@@ -364,6 +364,7 @@ fn no_blend_across_rooms() -> Result<String, String> {
         sun: 0.0,
         sun2: 0.0,
         hybrid: false,
+        rescued: false,
     };
     check(
         in_a == Ok(sample(Vec3::ONE))

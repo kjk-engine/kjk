@@ -270,6 +270,32 @@ a slow runner would fail a timing check.
 
 What the corpus does not cover is listed in the `notes` of `corpus.json`.
 
+## Converted replay check across format changes
+
+The ordinary replay check requires the recording's exact `KJKR` and `KJKS` versions. When a branch changes the snapshot or replay layout, the ordinary check cannot decode recordings made on the base commit, and every snapshot hash changes because the snapshot head contains the format version.
+
+The converted check lets a branch prove that unmodded gameplay still steps the same way across a format change:
+
+1. When `cargo xtask replay-corpus record` runs its self-replay on the base build, it passes `--keep-checkpoints <dir> --keep-every 50` to `kjk sim replay`. That writes an LZ4-compressed snapshot every 50th periodic checkpoint (every 5,000 ticks), after every module install, and at the end into `<stem>.checkpoints/` beside each recording. Keeping every 100-tick checkpoint uncompressed exceeded 25 GiB because late-game snapshots carry the full visited-module stash; keeping every 50th checkpoint compressed keeps disk usage modest while still checking every module transition and final state.
+2. On the branch, run:
+
+```bash
+cargo xtask replay-corpus check --from ~/Library/Caches/kjk-replay-corpus/<base commit> --converted
+```
+
+3. For each recording, `kjk sim replay --converted <checkpoints dir>` decodes the recording with `Recording::decode_converting` and decodes each kept base checkpoint with `Snapshot::decode_any`. Both decoders use the `since` gates that already read older save and snapshot versions.
+4. The branch steps the sim from the converted start snapshot and compares `Snapshot::first_party_hash()` against the `first_party_hash()` of each converted base checkpoint, each post-install snapshot, and the final snapshot. If any checkpoint directory is missing or any hash differs, the check fails.
+
+### Maintaining `Snapshot::first_party_hash`
+
+`Snapshot::first_party_hash()` hashes the same state as `Snapshot::hash()`, except that it leaves out the head's `VERSION` field and any additive fields that a format-changing branch introduces. It also hashes the stash through `Stash::first_party_digest()`, which omits the same additive fields from stashed modules.
+
+When a pull request adds a new snapshot field that must not affect unmodded first-party equivalence (for example, cell IDs, mod input bits, or mod component sections):
+
+1. Document the field in the list comment on `Snapshot::first_party_hash()` in `crates/sim/src/snapshot.rs`.
+2. Omit only that field in `encode_head_first_party`, `encode_entities_first_party`, `encode_tail_first_party`, or `Stash::first_party_digest`.
+3. Name every field added to the omitted list in the pull request description so reviewers can verify that no first-party gameplay field was excluded.
+
 To see which systems of the tick the corpus runs, replay it on a build
 with coverage. Only `sim` and the `kjk` binary need the instrumentation,
 so the dependencies come from a copy of the build seed and are not built

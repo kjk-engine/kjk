@@ -80,9 +80,17 @@ pub struct Hosted {
     waiting: VecDeque<(Peer, Vec<u8>)>,
     /// Players' actions held back while a break holds, for the tick that ends it.
     after_break: Vec<(Seat, Action)>,
+    /// `(mod_index, tag)` pairs of mod actions allowed to pass a tactical break.
+    pause_actions: Vec<(u16, u16)>,
 }
 
 impl Hosted {
+    fn passes_break(&self, seat: Seat, action: &Action) -> bool {
+        match action {
+            Action::Mod { mod_index, tag, .. } => self.pause_actions.contains(&(*mod_index, *tag)),
+            _ => sim::party::passes_break(seat, action),
+        }
+    }
     /// Moves what the server has to send; whether it had any.
     fn route(&mut self, now: NetTime) -> bool {
         let mut moved = false;
@@ -127,7 +135,7 @@ impl Hosted {
             })
         });
         for (seat, action) in actions {
-            if ends || action == Action::Resume || sim::party::passes_break(seat, &action) {
+            if ends || action == Action::Resume || self.passes_break(seat, &action) {
                 input.act(seat, action);
             } else {
                 self.after_break.push((seat, action));
@@ -264,6 +272,7 @@ impl OpenNet {
             host_end,
             waiting: VecDeque::new(),
             after_break: Vec::new(),
+            pause_actions: Vec::new(),
         }));
         let net = NetThread::spawn(socket, hosted.clone(), clock())
             .map_err(|error| format!("the net thread: {error}"))?;
@@ -480,14 +489,19 @@ impl Solo {
             stances: stances.map_or_else(Vec::new, |sets| sets.base_ids()),
             ..server_config(start.seats(), rate, hosting, join_key, credentials.clone())
         };
+        let pause_actions: Vec<(u16, u16)> = level
+            .mods()
+            .map_or_else(Vec::new, |mods| mods.pause_actions().to_vec());
         let (hosted, client_end, net, address, recv_buffer) = match socket {
             // The lobby's players are kept: each is welcomed into its seat
             // now that the world exists.
             Some(Listening::Lobby(open)) => {
                 let open = *open;
-                lock(&open.hosted)
-                    .server
-                    .begin(now(), config, request, &open.seats);
+                {
+                    let mut locked = lock(&open.hosted);
+                    locked.pause_actions = pause_actions;
+                    locked.server.begin(now(), config, request, &open.seats);
+                }
                 let OpenNet {
                     hosted,
                     client_end,
@@ -517,6 +531,7 @@ impl Solo {
                     host_end,
                     waiting: VecDeque::new(),
                     after_break: Vec::new(),
+                    pause_actions,
                 }));
                 let net = socket
                     .map(|socket| NetThread::spawn(socket, hosted.clone(), clock()))
@@ -665,6 +680,17 @@ impl Solo {
                                 late.len()
                             );
                         }
+                        ServerEvent::ModComponentBudget {
+                            mod_id,
+                            bytes,
+                            limit,
+                            count,
+                        } => {
+                            bevy::log::warn!(
+                                target: "net",
+                                "mod {mod_id:?} component sections added {bytes} bytes to a snapshot frame (budget {limit} bytes; occurrence {count})"
+                            );
+                        }
                         event => bevy::log::info!(target: "net", "{event:?}"),
                     }
                 }
@@ -733,13 +759,12 @@ impl Solo {
     /// change from the first seat counts too (`sim::party::passes_break`):
     /// the host steps one tick for it, and the break holds again after it.
     pub fn resume_waiting(&self) -> bool {
-        lock(&self.hosted)
+        let hosted = lock(&self.hosted);
+        hosted
             .server
             .waiting()
             .iter()
-            .any(|(seat, action)| {
-                *action == Action::Resume || sim::party::passes_break(*seat, action)
-            })
+            .any(|(seat, action)| *action == Action::Resume || hosted.passes_break(*seat, action))
     }
 
     /// Whether any player's action waits for the next tick (an item
@@ -1170,6 +1195,12 @@ impl Solo {
             "rebuilt": stats.rebuilt,
             "keyframes": stats.keyframes,
             "check_failures": stats.check_failures,
+            "component_desyncs": stats.component_desyncs.iter().map(|d| serde_json::json!({
+                "mod": d.mod_id,
+                "component": d.component_id,
+                "cell": d.cell.map(|c| c.0),
+                "tick": d.tick,
+            })).collect::<Vec<_>>(),
             "compared": stats.compared,
             "mismatches": stats.mismatches,
             "by_cause": Cause::ALL.iter()

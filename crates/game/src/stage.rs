@@ -160,7 +160,7 @@ impl Stage {
         profile: Option<&crate::profile::LoadedProfile>,
     ) -> Result<Stage, String> {
         let installer = crate::launch_times::timed("kotor stage/installer", || {
-            let game = crate::installs::game_of_module(discovery, module);
+            let game = crate::installs::game_of_module_for(discovery, module, profile);
             Installer::open_with_profile(discovery, game, anims, true, profile)
         })?;
         let installer = Arc::new(installer);
@@ -210,7 +210,7 @@ impl Stage {
         profile: Option<&crate::profile::LoadedProfile>,
     ) -> Result<Stage, String> {
         use crate::arena;
-        let game = crate::installs::game_of_module(discovery, module);
+        let game = crate::installs::game_of_module_for(discovery, module, profile);
         let installer = Arc::new(Installer::open_with_profile(
             discovery,
             game,
@@ -256,7 +256,7 @@ impl Stage {
     ) -> Result<Stage, String> {
         use crate::{arena, floor_arena};
         let module = arena::BASE_MODULE;
-        let game = crate::installs::game_of_module(discovery, module);
+        let game = crate::installs::game_of_module_for(discovery, module, profile);
         let installer = Arc::new(Installer::open_with_profile(
             discovery,
             game,

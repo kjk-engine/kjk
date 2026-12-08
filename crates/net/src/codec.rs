@@ -158,7 +158,12 @@ pub enum CodecError {
     /// Older than every snapshot held, with the ring full.
     Stale { tick: u64 },
     /// The rebuilt bytes do not hash to the frame's check.
-    Check { tick: u64 },
+    Check {
+        tick: u64,
+        /// Mod component sections whose 8-byte BLAKE3 digest did not match
+        /// their rebuilt rows (`sim::components::verify_sections_blob`).
+        corrupt_components: Vec<sim::components::CorruptSection>,
+    },
     /// The rebuilt bytes hash right but are not a snapshot this build
     /// reads (a host of another build would be refused at the handshake).
     Snapshot(DecodeError),
@@ -182,8 +187,21 @@ impl fmt::Display for CodecError {
             CodecError::Stale { tick } => {
                 write!(f, "snapshot frame: tick {tick} older than all held")
             }
-            CodecError::Check { tick } => {
-                write!(f, "snapshot frame: tick {tick} rebuilt to another hash")
+            CodecError::Check {
+                tick,
+                corrupt_components,
+            } => {
+                write!(f, "snapshot frame: tick {tick} rebuilt to another hash")?;
+                if !corrupt_components.is_empty() {
+                    f.write_str("; corrupt mod components: ")?;
+                    for (idx, bad) in corrupt_components.iter().enumerate() {
+                        if idx > 0 {
+                            f.write_str(", ")?;
+                        }
+                        write!(f, "{}/{}", bad.mod_id, bad.component_id)?;
+                    }
+                }
+                Ok(())
             }
             CodecError::Snapshot(error) => write!(f, "snapshot frame: {error}"),
         }
@@ -239,6 +257,16 @@ pub fn encode(base: Option<&Parts>, now: &Parts, out: &mut Vec<u8>) {
                 out,
             ),
         }
+    }
+    match base {
+        Some(base) if Arc::ptr_eq(&base.mod_components, &now.mod_components) => {
+            out.push(BLOB_SAME);
+        }
+        _ => encode_blob(
+            base.map(|base| base.mod_components.as_ref()),
+            &now.mod_components,
+            out,
+        ),
     }
     match base {
         Some(base) if base.stash == now.stash => out.push(BLOB_SAME),
@@ -454,6 +482,11 @@ pub fn decode(base: Option<&Parts>, delta: &[u8]) -> Result<Parts, CodecError> {
     for (i, slot) in tail_cold.iter_mut().enumerate() {
         *slot = decode_arc_blob(&mut input, base.map(|base| &base.tail_cold[i]), "tail cold")?;
     }
+    let mod_components = decode_arc_blob(
+        &mut input,
+        base.map(|base| &base.mod_components),
+        "mod components",
+    )?;
     let at = input.at;
     let stash = match (input.u8("stash")?, base) {
         (BLOB_SAME, Some(base)) => base.stash.clone(),
@@ -477,6 +510,8 @@ pub fn decode(base: Option<&Parts>, delta: &[u8]) -> Result<Parts, CodecError> {
         entities,
         tail,
         tail_cold,
+        mod_components,
+        authority_components: sim::components::empty_sections_bytes(),
         stash,
     })
 }

@@ -29,7 +29,6 @@ use bevy::light::{
 };
 use bevy::mesh::morph::MeshMorphWeights;
 use bevy::pbr::decal::ForwardDecalMaterialExt;
-use bevy::pbr::deferred::PbrDeferredLightingDepthId;
 use bevy::pbr::{
     ContactShadows, DistanceFog, ExtendedMaterial, Lightmap, Material, MeshMaterial3d,
     ScreenSpaceReflections, ScreenSpaceTransmission,
@@ -401,7 +400,6 @@ fn gates() -> Gates {
     camera_feature::<OrderIndependentTransparencySettings>(&mut gates);
     camera_feature::<NoBackgroundMotionVectors>(&mut gates);
     camera_feature::<ContactShadows>(&mut gates);
-    camera_feature::<PbrDeferredLightingDepthId>(&mut gates);
     camera_feature::<DistanceFog>(&mut gates);
     camera_feature::<ScreenSpaceReflections>(&mut gates);
     camera_feature::<ScreenSpaceTransmission>(&mut gates);

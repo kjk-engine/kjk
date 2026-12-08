@@ -56,7 +56,10 @@ const MAGIC: &[u8; 4] = b"KJKT";
 /// 26: a creature template carries its `NotReorienting`
 /// (`ObjectData::not_reorienting`). Old saves: old packs read `not_reorienting
 /// = false`; the import step writes the store's packs again.
-pub const VERSION: u32 = 26 + crate::pending::PACK;
+/// 27: a creature template carries TSL's WillNotRender
+/// (`ObjectData::will_not_render`). Old saves: old packs read `will_not_render
+/// = false`: no kept companion starts unrendered.
+pub const VERSION: u32 = 27 + crate::pending::PACK;
 
 /// The oldest version read in a save's companions' templates: v0.1.0's
 /// (`crate::since::pack`, `bumps/README.md`).

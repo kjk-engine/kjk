@@ -23,7 +23,8 @@ pub use db::{
 };
 pub use id::{RecordId, gff_file_type, is_gff_restype};
 pub use manifest::{
-    MOST_MOD_ID_BYTES, MOST_WASM_BYTES, MOST_WASM_NUMBERS, ModCapabilities, ModManifest,
+    MOST_MOD_ID_BYTES, MOST_WASM_BYTES, MOST_WASM_NUMBERS, ModCapabilities, ModComponentSize,
+    ModComponentSpec, ModComponentSync, ModInputKind, ModInputSpec, ModManifest,
     SUPPORTED_ENGINE_API, SUPPORTED_TIER, WASM_HOOKS, WasmSection, read_wasm_module,
     validate_mod_id,
 };

@@ -526,8 +526,10 @@ fn ordered(hook: fn(&crate::hooks::MoveActor, &mut MoveMod), priority: i32) -> O
     let site = MoveSite {
         hooks: &hooks,
         styles: &styles,
+        input_ranges: &[],
+        components: None,
     };
-    site.eval(SimId(1), Some(Style::Medium), STYLE_SET, Move::A_TL2BR)
+    site.eval(SimId(1), Some(Style::Medium), STYLE_SET, Move::A_TL2BR, 0)
 }
 
 /// The site runs the styles and the code hooks in the order of their keys,
@@ -542,7 +544,7 @@ fn order_and_bounds() -> Result<String, String> {
     let before = damage(ordered(sets_damage, -1));
     let after = damage(ordered(sets_damage, 1));
     let tripled = ordered(triples, 1);
-    let empty = MoveSite::none().eval(SimId(1), Some(Style::Medium), STYLE_SET, Move::A_TL2BR);
+    let empty = MoveSite::none().eval(SimId(1), Some(Style::Medium), STYLE_SET, Move::A_TL2BR, 0);
     let styles = [bound(MoveMod {
         damage_permille: 900,
         ..MoveMod::default()
@@ -550,10 +552,12 @@ fn order_and_bounds() -> Result<String, String> {
     let only_styles = MoveSite {
         hooks: &HookList::new(),
         styles: &styles,
+        input_ranges: &[],
+        components: None,
     };
     let outside = [
-        only_styles.eval(SimId(1), Some(Style::Medium), 1, Move::A_TL2BR),
-        only_styles.eval(SimId(1), Some(Style::Strong), STYLE_SET, Move::A_TL2BR),
+        only_styles.eval(SimId(1), Some(Style::Medium), 1, Move::A_TL2BR, 0),
+        only_styles.eval(SimId(1), Some(Style::Strong), STYLE_SET, Move::A_TL2BR, 0),
     ];
     let most = MoveMod {
         damage_permille: 2000,
