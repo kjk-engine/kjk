@@ -988,3 +988,21 @@ crates/sim_core/src/cold_cx.rs MAX_ALL_PEERS_KV_BYTES_PER_MOD  # per-mod wire ca
 crates/sim_core/src/cold_cx.rs MAX_ALL_PEERS_KV_BYTES_PROFILE  # profile-wide wire cap on summed all_peers KV bytes
 crates/sim_core/src/cold_cx.rs MAX_EVENT_TOPIC_BYTES  # protocol/storage limit on deferred mod event topic length
 crates/sim_core/src/cold_cx.rs MAX_EVENT_PAYLOAD_BYTES  # protocol/storage limit on deferred mod event payload length
+crates/mod_abi/src/wasm.rs ABI_VERSION_V5  # legacy Sim WASM ABI v5 accepted alongside v3, v4, and v6, a format version
+crates/mod_abi/src/wasm.rs SERVICE_IO_BYTES  # ABI v6 service_io_buffer byte size (64+4096+64+4096), a buffer layout size
+crates/mod_abi/src/wasm.rs MAX_SERVICE_PAYLOAD_BYTES  # ABI v6 max RPC request/response payload bytes, a buffer layout size
+crates/mod_abi/src/wasm.rs MAX_PROVIDER_IMAGE_BYTES  # ABI v6 max post-init linear memory image size (128 KiB) for RPC providers, a sandbox bound
+crates/mod_abi/src/wasm.rs MAX_RPC_DEPTH  # ABI v6 max nested synchronous service_call depth, a sandbox bound
+crates/mod_abi/src/wasm.rs RPC_CALL_FUEL_CAP  # ABI v6 max fuel budget granted to a single service_call, a sandbox debit
+crates/mod_abi/src/wasm.rs RPC_CALLER_FUEL_RESERVE  # ABI v6 caller fuel reserve kept on service_call, a sandbox debit
+crates/mod_abi/src/wasm.rs MAX_EVENT_WAVES  # ModEventBus max dispatch waves per tick before deferring overflow, a sandbox bound
+crates/mod_abi/src/wasm.rs MAX_EVENTS_PER_WAVE  # ModEventBus max events dispatched per wave, a sandbox bound
+crates/mod_abi/src/wasm.rs RPC_OK  # ABI v6 service_call status code for success
+crates/mod_abi/src/wasm.rs RPC_ERR_UNKNOWN_SERVICE  # ABI v6 service_call status code for unknown interface
+crates/mod_abi/src/wasm.rs RPC_ERR_UNKNOWN_METHOD  # ABI v6 service_call status code for unknown method
+crates/mod_abi/src/wasm.rs RPC_ERR_DEPTH_LIMIT  # ABI v6 service_call status code for exceeding MAX_RPC_DEPTH
+crates/mod_abi/src/wasm.rs RPC_ERR_CYCLE  # ABI v6 service_call status code for re-entrant provider cycle
+crates/mod_abi/src/wasm.rs RPC_ERR_INVALID_BUFFER  # ABI v6 service_call status code for invalid/oversized buffer
+crates/mod_abi/src/wasm.rs RPC_ERR_READ_ONLY  # ABI v6 service_call status code for illegal mutation inside read-only service
+crates/mod_abi/src/wasm.rs RPC_ERR_PROVIDER_FAULT  # ABI v6 service_call status code for trapped/faulted provider
+crates/mod_abi/src/wasm.rs RPC_ERR_OUT_OF_FUEL  # ABI v6 service_call status code for exhausted fuel budget
